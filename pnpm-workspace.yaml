@@ -5,7 +5,7 @@ overrides:
   # better-sqlite3 13.x bundles N-API prebuilds (prebuilds/<platform>.node) and
   # needs no compile step; 12.x required prebuild-install downloads that break
   # behind restricted egress. Pin cross-package so manifests stay in sync.
-  better-sqlite3: 13.0.3
+  better-sqlite3: 13.2.0
 packageExtensions:
   # astro2tsx pins emnapi core but omits the matching runtime dependency.
   # Keep its WASM peer separate from the Rolldown binding's emnapi 2 beta.

@@ -313,6 +313,18 @@ describe("bundled models.dev snapshot (refresh regression guard)", () => {
 		expect(flash?.entry.supportsReasoning).toBe(true);
 	});
 
+	it("resolves GLM-5.4 through both Coding Plan catalog providers", () => {
+		// GLM-5.4 ships on the GLM Coding Plan catalogs only; a provider pinned to either
+		// plan must resolve it through the catalog_provider hint.
+		for (const catalogProvider of ["zhipuai-coding-plan", "zai-coding-plan"]) {
+			const entry = resolveCatalogEntry(snapshot, "glm-plan", "glm-5.4", { catalogProvider });
+			expect(entry?.matchStrategy, catalogProvider).toBe("catalog_provider");
+			expect(entry?.entry.contextWindow).toBe(1_000_000);
+			expect(entry?.entry.maxOutputTokens).toBe(131_072);
+			expect(entry?.entry.supportsToolCall).toBe(true);
+		}
+	});
+
 	it("does not direct-match the legacy zhipu provider id after the upstream rename", () => {
 		// If a future refresh restores a `zhipu` provider id, revisit whether the
 		// production catalog_provider pin is still required.

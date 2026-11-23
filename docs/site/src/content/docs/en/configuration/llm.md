@@ -121,6 +121,10 @@ Caveats:
   balance path requires an account that has never subscribed plus allowlisting;
   exhausted or expired plans do not fall back to balance. The picker offers
   Anthropic for Coding Plan. See [the official account guidance](https://zcode.z.ai/en/docs/configuration).
+- GLM-5.4 is suggested for the Zhipu and Z.AI Coding Plan presets only: both
+  plans list it for every tier, while the pay-as-you-go catalogs do not carry
+  it. See [Z.AI](https://docs.z.ai/devpack/overview) and
+  [BigModel](https://docs.bigmodel.cn/cn/coding-plan/overview).
 - A protocol preset does not grant permission to use a personal plan for
   automated backend reviews. Check your plan's supported workloads and account
   permissions; use a suitable pay-as-you-go API for service workloads.
@@ -138,7 +142,7 @@ thinking effort:
 
 | Field | Values | Description |
 | --- | --- | --- |
-| `reasoning_effort` | `minimal`, `low`, `medium`, `high`, `max` | Sent as `reasoning_effort` on direct LLM calls. The Kilo and opencode adapters materialize it as `--variant`; Claude Code and Copilot CLI map it to `--effort` (a `minimal` tier maps to `low`). |
+| `reasoning_effort` | `minimal`, `low`, `medium`, `high`, `max` | Sent as `reasoning_effort` on direct LLM calls. The Kilo adapter and opencode v1 materialize it as `--variant`; opencode v2 takes it as the `provider/model#variant` model suffix. Claude Code and Copilot CLI map it to `--effort` (a `minimal` tier maps to `low`). |
 | `thinking_level` | `off`, `minimal`, `low`, `medium`, `high`, `max` | Coarser tier; converted to an effort value when `reasoning_effort` is unset. |
 | `thinking_budget_tokens` | int | Explicit thinking budget in tokens. |
 | `thinking.enabled` / `thinking.budget_tokens` | bool / int | Anthropic-style native thinking config. |

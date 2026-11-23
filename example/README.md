@@ -482,7 +482,7 @@ PRs and changelists:
    by default) injects each agent CLI's native conversation-compaction settings so
    long-running reviews summarize their own history before hitting the limit:
    - **Kilo**: `compaction.{auto,threshold_percent,prune}` in `kilo.json`.
-   - **opencode**: `compaction.{auto,prune}` in `opencode.json` (working-directory root).
+   - **opencode**: `compaction.{auto,prune}` in `opencode.json` (working-directory root). `prune` is written for v1 only; v2 drops it.
    - **Zoo**: `autoCondenseContext` / `condenseContextPercentThreshold` in Zoo Code's current `.roo/settings.json` compatibility path.
    - **Claude Code**: auto-compacts by default (no config injected).
    - **Copilot CLI**: not applicable.
@@ -564,7 +564,7 @@ search engines — treat this as a data-governance decision.
 | --- | --- | --- | --- |
 | oh-my-pi | `web_search.enabled` + `providers.webSearch*` + `searxng.*` in `config.yml` | Full chain; 16 credential env names | `injected` |
 | kilo | `permission.websearch: allow/deny` in `kilo.json` + `KILO_ENABLE_EXA` activation env | Exa only (`credentials.exa` → `EXA_API_KEY`) | `injected` |
-| opencode | `permission.websearch` in `opencode.json` + activation and `OPENCODE_WEBSEARCH_PROVIDER` env | First listed Exa or Parallel provider; only its credential is injected | `injected` |
+| opencode | v1: `permission.websearch` in `opencode.json` + activation and `OPENCODE_WEBSEARCH_PROVIDER` env. v2: `permission.websearch` plus the config `websearch` switch (`false`, or `{ provider }`) | First listed Exa or Parallel provider; only its credential is injected | `injected` |
 | claude-code | `--disallowedTools WebSearch` when disabled | None (Anthropic-owned backend) | `delegated` |
 | copilot-cli | `--excluded-tools=web_search,web_fetch` when disabled | None (Copilot subscription backend) | `delegated` |
 | zoo / pi | — | No built-in search tool | `not_applicable` |

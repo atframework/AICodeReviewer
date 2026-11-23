@@ -104,6 +104,24 @@ describe("MODEL_PROVIDER_PRESETS", () => {
 		expect(findModelProviderPreset("zai-anthropic")).toBeUndefined();
 	});
 
+	it("leads the GLM Coding Plan presets with GLM-5.4, which the catalog lists for those plans only", () => {
+		// Official plan docs list GLM-5.4 for every Coding Plan tier; the pay-as-you-go
+		// `zhipuai`/`zai` catalog providers do not carry it, so their presets cannot suggest it.
+		const snapshot = loadRawSnapshot();
+		for (const id of ["zhipuai-coding-plan", "zai-coding-plan"]) {
+			expect(findModelProviderPreset(id)?.suggestedModels.slice(0, 3), id).toEqual([
+				"glm-5.4",
+				"glm-5.3",
+				"glm-5.3-flash",
+			]);
+		}
+		for (const id of ["zhipuai", "zai"]) {
+			expect(findModelProviderPreset(id)?.suggestedModels).not.toContain("glm-5.4");
+			const models = snapshot[id]!.models;
+			expect(Object.hasOwn(models as Record<string, unknown>, "glm-5.4"), id).toBe(false);
+		}
+	});
+
 	it("findModelProviderPreset resolves by id", () => {
 		const preset = findModelProviderPreset("zhipuai-coding-plan-anthropic");
 		expect(preset?.kind).toBe("anthropic");

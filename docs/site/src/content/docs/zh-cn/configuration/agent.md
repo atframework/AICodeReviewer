@@ -99,7 +99,7 @@ AICodeReviewer 会注入各 agent CLI 的**原生**压缩设置，让 agent 在�
 | --- | --- | --- | --- |
 | `auto` | bool | `true` | 在受支持的 agent 运行时中启用自动压缩。 |
 | `threshold_percent` | int (1–100) | – | 达到模型上下文窗口的该百分比时压缩（Kilo）。 |
-| `prune` | bool | `true` | 在多轮之间修剪旧的工具输出（Kilo / opencode）。 |
+| `prune` | bool | `true` | 在多轮之间修剪旧的工具输出（Kilo；opencode 仅 v1 生效，v2 会忽略）。 |
 
 ```yaml
 agent:
@@ -116,7 +116,7 @@ agent:
 | Agent | 落点 |
 | --- | --- |
 | Kilo | `kilo.json` 中的 `compaction.{auto,threshold_percent,prune}`。 |
-| opencode | `opencode.json`（工作目录根部，由 sandbox cwd/`--dir` 发现）中的 `compaction.{auto,prune}`。 |
+| opencode | `opencode.json`（工作目录根部）中的 `compaction.{auto,prune}`。`prune` 只在 v1 写入，v2 会丢弃。 |
 | Zoo | `.roo/settings.json` 中的 `autoCondenseContext` / `condenseContextPercentThreshold`。 |
 | Claude Code | 默认自动压缩（委托给其内置能力，不注入配置）。 |
 | Copilot CLI | 不适用（没有上下文管理接口）。 |
@@ -190,7 +190,7 @@ oh-my-pi 的接口面最完整；其余 agent 各取其 CLI 暴露的能力，�
 | --- | --- | --- | --- |
 | oh-my-pi | `config.yml` 的 `web_search.enabled` | 完整 provider 链、16 个凭据 env 名、SearXNG | `injected` |
 | kilo | `kilo.json` 的 `permission.websearch: allow/deny` + `KILO_ENABLE_EXA` 激活 env | 仅 Exa（`credentials.exa` → `EXA_API_KEY`） | `injected` |
-| opencode | `opencode.json` 的 `permission.websearch` + 激活 env 与 `OPENCODE_WEBSEARCH_PROVIDER` | 首个列出的 Exa 或 Parallel；只注入所选后端凭据 | `injected` |
+| opencode | v1：`opencode.json` 的 `permission.websearch` + 激活 env 与 `OPENCODE_WEBSEARCH_PROVIDER`。v2：`permission.websearch` 加配置开关 `websearch`（`false` 或 `{ provider }`），因为 v2 无需激活 env 就会提供该工具 | 首个列出的 Exa 或 Parallel；只注入所选后端凭据 | `injected` |
 | claude-code | 禁用时追加 `--disallowedTools WebSearch` | 无（Anthropic 自有后端） | `delegated` |
 | copilot-cli | 禁用时追加 `--excluded-tools=web_search,web_fetch` | 无（Copilot 订阅后端） | `delegated` |
 | zoo / pi | — | 无内置搜索工具 | `not_applicable` |

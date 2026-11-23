@@ -462,7 +462,7 @@ AICR 采用**两层上下文管理**，两者互补：
   - **Kilo**：`kilo.json` 的 `compaction.auto` / `threshold_percent` / `prune`。
     Kilo 只为**声明了 contextWindow 的 model** 跟踪并自动压缩，因此必须启用
     `llm.model_catalog`（或在 `overrides` 中设置 `context_window`）让 contextWindow 注入 model 信息。
-  - **opencode**：`compaction.auto` / `prune`。
+  - **opencode**：`compaction.auto` / `prune`（`prune` 仅 v1 生效；v2 归一化时作为不支持的旧设置丢弃）。
   - **Zoo**：`autoCondenseContext` / `condenseContextPercentThreshold`，写入 Zoo Code 当前 `.roo/settings.json` 兼容路径。
   - **pi**：只注入 `settings.json` 的 `compaction.enabled`；触发时机与阈值由 CLI 管理，manifest 记为 delegated。
   - **oh-my-pi**：注入 `config.yml` 的 `compaction.enabled` / `thresholdPercent`，manifest 记为 injected。
@@ -478,7 +478,9 @@ AICR 采用**两层上下文管理**，两者互补：
   v7.2.40 registry 仅 kilo provider 或该 flag 下才向模型提供工具）；opencode 写 `opencode.json` 的
   `permission.websearch`，按 `providers` 顺序选择第一个 Exa/Parallel，并以对应的
   `OPENCODE_ENABLE_*` + `OPENCODE_WEBSEARCH_PROVIDER` 激活（未列 provider 时仅有 Parallel
-  凭据才选 Parallel，否则选 Exa）；claude-code 禁用时追加 `--disallowedTools WebSearch`
+  凭据才选 Parallel，否则选 Exa）；v2 不再读取这些激活 env，`websearch` 工具与其 provider 默认注册并可匿名
+  调用，因此 v2 bundle 始终写 deny 规则并以配置 `websearch: false` 隐藏工具（启用时写 `websearch.provider`
+  选择后端，verified v2.4.0）；claude-code 禁用时追加 `--disallowedTools WebSearch`
   （引擎为 Anthropic 自有后端）；
   copilot-cli 禁用时追加 `--excluded-tools=web_search,web_fetch`（Copilot 订阅后端；`--deny-url`
   只门控 shell/web-fetch，管不到 `web_search`，verified v1.0.80）。凭据走 env 名间接
@@ -538,7 +540,8 @@ AICR 采用**两层上下文管理**，两者互补：
   `cached_tokens`/`cache_creation_tokens`（`usageSource: "llm_gateway"`）。
   agent 路径（默认 `agent.default: "kilo"`）在子进程内消耗 token，**不经过本项目 gateway**；token 仅能从
   agent stdout 的 JSON 流解析——kilo（基于 opencode）每个模型回合发一个 `step-finish` 事件，字段为
-  `tokens.{total,input,output,reasoning,cache.{read,write}}` 与 `cost`（浮点 USD）。kilo 的计数是**互斥**口径：
+  `tokens.{total,input,output,reasoning,cache.{read,write}}` 与 `cost`（浮点 USD）；opencode v2 沿用同一事件
+  形状（verified v2.4.0）。kilo 的计数是**互斥**口径：
   `input` 是非缓存输入，`cache.read/write` 单列，`total = input + output + reasoning + cache.read + cache.write`。
   `extractKiloJsonStreamContent` 跨回合累加原始计数后，按项目统一约定折算成 `ChatCompletionUsage`：
   `promptTokens = input + cache.read + cache.write`（含缓存的总输入）、`completionTokens = output + reasoning`
@@ -616,11 +619,11 @@ AICR 采用**两层上下文管理**，两者互补：
 - MCP 工具名必须来自注册表，而不是从 prompt 文本反推。
 - Runtime bundle 当前默认物化本地 stdio `aicr-output` MCP server；`@aicr/mcp-output` 也支持显式启动的本地 Streamable HTTP endpoint（`--transport http`），复用同一工具注册表和 `.aicr-output-state.json` 约定。
 - 原生接入面接线（2026-08 起，对照各 CLI 当期官方文档核验）：
-  - **instructions**：合并写成工作目录根部 `AGENTS.md`（Kilo/OpenCode/Copilot CLI/Zoo 均原生自动加载；pi 在 trust 判定之前也加载 cwd/祖先 `AGENTS.md`，oh-my-pi 经规则发现原生加载）；Claude Code 另写 `CLAUDE.md`（内容为 `@AGENTS.md` 导入）。`instructions/` 保留逐来源副本供 manifest/审计使用，不再通过 Kilo/OpenCode `instructions` glob 重复加载同一内容；归一化后的文件或 skill 路径冲突直接报错，禁止静默覆盖。
-  - **skills**：统一物化为标准布局 `.agents/skills/<name>/SKILL.md`（OpenCode、Copilot CLI、oh-my-pi 原生发现；Kilo 经 kilo.json `skills.paths` 指向同一目录；pi 原生发现但项目级 skills 受 trust 门控，headless 必须 `--approve` 才会加载——bundle 目录完全由 AICR 物化，trust 是安全的）；Claude Code 另写 `.claude/skills/<name>/SKILL.md` 副本。opencode.json 加 `permission.skill: {"*": "allow"}` 避免 headless 技能加载被交互确认卡住。
-  - **MCP**：kilo 经 `kilo.json` `mcp` 段、opencode 经 `opencode.json` `mcp` 段接线；Claude Code 经 `--mcp-config <inline-json> --strict-mcp-config`（与用户/项目 MCP 配置隔离）；Copilot CLI 经 `--additional-mcp-config=<inline-json>`；oh-my-pi 原生支持 MCP，经 `$PI_CODING_AGENT_DIR/mcp.json` 接线（工具以 `mcp__<server>_<tool>` 暴露，命中现有 `<prefix>_aicr_<tool>` 归一化规则）；**pi 无内置 MCP（上游明确的设计决策）**，runtime bundle 生成用户级扩展 `.pi-agent/extensions/aicr-output.ts`。扩展 factory 只注册生命周期 handler；`session_start` 中启动 stdio JSON-RPC 子进程、完成发现并以 `pi_aicr_<tool>` 注册，`session_shutdown` 回收子进程。server 规格经 `AICR_PI_MCP_SERVERS` env 传入扩展。canonical `{type:"local",command:[...]}` 形态由 `packages/agents/src/mcp-config.ts` 转换为各家原生形态（claude stdio 的 `command`/`args` 拆分、copilot local 的 `command`/`args`/`tools`、omp 的 `command`+`args`+`env` / http `url`+`headers`）。
+  - **instructions**：合并写成工作目录根部 `AGENTS.md`（Kilo/OpenCode/Copilot CLI/Zoo 均原生自动加载；pi 在 trust 判定之前也加载 cwd/祖先 `AGENTS.md`，oh-my-pi 经规则发现原生加载）；Claude Code 另写 `CLAUDE.md`（内容为 `@AGENTS.md` 导入）。`instructions/` 保留逐来源副本供 manifest/审计使用，不再通过 Kilo/OpenCode `instructions` glob 重复加载同一内容；归一化后的文件或 skill 路径冲突直接报错，禁止静默覆盖。OpenCode v2 关闭项目发现后不再读取 bundle 根的 `AGENTS.md`，orchestrator 把同一内容镜像到本次运行隔离的 `XDG_CONFIG_HOME/opencode/AGENTS.md`（v2 仍加载的全局指令文件）。
+  - **skills**：统一物化为标准布局 `.agents/skills/<name>/SKILL.md`（OpenCode、Copilot CLI、oh-my-pi 原生发现；Kilo 经 kilo.json `skills.paths` 指向同一目录；pi 原生发现但项目级 skills 受 trust 门控，headless 必须 `--approve` 才会加载——bundle 目录完全由 AICR 物化，trust 是安全的）；Claude Code 另写 `.claude/skills/<name>/SKILL.md` 副本。opencode.json 加 `permission.skill: {"*": "allow"}` 避免 headless 技能加载被交互确认卡住；OpenCode v2 另写配置 `skills: [".agents/skills"]`，因为关闭项目发现后目录扫描不再覆盖它。
+  - **MCP**：kilo 经 `kilo.json` `mcp` 段、opencode 经 `opencode.json` `mcp` 段接线（v2 条目另设 `codemode: false`，否则其工具只能经 Code Mode 的 `execute` 调用，事件流里也只剩 `execute`）；Claude Code 经 `--mcp-config <inline-json> --strict-mcp-config`（与用户/项目 MCP 配置隔离）；Copilot CLI 经 `--additional-mcp-config=<inline-json>`；oh-my-pi 原生支持 MCP，经 `$PI_CODING_AGENT_DIR/mcp.json` 接线（工具以 `mcp__<server>_<tool>` 暴露，命中现有 `<prefix>_aicr_<tool>` 归一化规则）；**pi 无内置 MCP（上游明确的设计决策）**，runtime bundle 生成用户级扩展 `.pi-agent/extensions/aicr-output.ts`。扩展 factory 只注册生命周期 handler；`session_start` 中启动 stdio JSON-RPC 子进程、完成发现并以 `pi_aicr_<tool>` 注册，`session_shutdown` 回收子进程。server 规格经 `AICR_PI_MCP_SERVERS` env 传入扩展。canonical `{type:"local",command:[...]}` 形态由 `packages/agents/src/mcp-config.ts` 转换为各家原生形态（claude stdio 的 `command`/`args` 拆分、copilot local 的 `command`/`args`/`tools`、omp 的 `command`+`args`+`env` / http `url`+`headers`）。
   - orchestrator 给 `aicr-output` server 注入 `AICR_OUTPUT_STATE_PATH` 绝对路径（native 沙箱用宿主 agent 目录，docker 沙箱固定 `/workspace/agent/...`），状态文件落点不再依赖宿主 CLI 拉起 MCP server 时的 cwd。server 脚本路径同样按沙箱类型改写：容器沙箱用 runtime 镜像内的 `/app/packages/mcp-output/dist/server.js`，native 沙箱改写为相对本模块解析的宿主 `packages/mcp-output/dist/server.js`（`adaptMcpServersForSandbox`），否则 MCP server 在 native 沙箱内启动失败、agent 静默退化为 stdout JSON 约定。同一注入模式用于 pi/oh-my-pi 的 `PI_CODING_AGENT_DIR`：其值必须是沙箱可见路径（容器固定 `/workspace/agent/.pi-agent` 或 `.omp-agent`），由 orchestrator 在已知沙箱 workdir 后注入，而不是由适配器在 host 侧物化。
-  - manifest 增加 `nativeSurfaces.{instructions,skills,mcp}` 记录实际接线面；无原生面的 adapter（如 zoo 的 MCP）显式记为 `none` 而不是静默走 prompt-only。
+  - manifest 增加 `nativeSurfaces.{instructions,skills,mcp}` 记录实际接线面；无原生面的 adapter（如 zoo 的 MCP）显式记为 `none` 而不是静默走 prompt-only。适配器支持多个 CLI 主版本时（OpenCode），manifest 与 bundle 结果另记 `cliMajorVersion`，标明本次生成所用的契约。
 
 ### 3.7 AgentAdapter 与模型翻译
 
@@ -648,7 +651,7 @@ AICR 采用**两层上下文管理**，两者互补：
 - Zoo Code adapter 对外 `AgentKind` 使用 `zoo`；按 2026-07-02 核验的上游源码，CLI 二进制和项目配置路径仍沿用 `roo` / `.roo` / `.roomodes` 兼容面，因此不要臆造 `.zoo` 路径或 `zoo` 二进制。
 - 各 CLI 调用面（2026-08 对照当期官方文档核验；改动 adapter 前先复核官方 CLI 参考，不要沿用记忆里的 flag）：
   - **Kilo**：`kilo run --auto --format json --dir <agentDir> [--model p/m] [--variant effort]`；NDJSON 事件流由 orchestrator 提取正文/工具调用/用量/成本。
-  - **OpenCode**：`opencode --pure run --format json --auto --dir <agentDir> [--model provider/model] [--variant effort]`（`--cwd`/`--timeout` 不是 `run` 的 flag，已移除；`--pure` 禁用 runtime bundle 之外的外部插件）；当前 JSON 流的 `text` / `tool_use` 数据位于 `part`，`step_finish` 承载 usage/cost，orchestrator 兼容解析这些事件。项目根 `opencode.json` 由 sandbox cwd/`--dir` 原生发现，不把 host absolute path 写进 `OPENCODE_CONFIG`。
+  - **OpenCode**：适配器每次运行读取 `<binary> --version` 判定 CLI 主版本（v1 只输出版本号，v2 输出 `opencode v2.4.0`；`cliMajorVersion` 可显式固定，从未探测时按 v1）。v1：`opencode --pure run --format json --auto --dir <agentDir> [--model provider/model] [--variant effort]`（`--pure` 禁用 runtime bundle 之外的外部插件；`--cwd`/`--timeout` 不是 `run` 的 flag）；项目根 `opencode.json` 由 sandbox cwd/`--dir` 原生发现，不把 host absolute path 写进 `OPENCODE_CONFIG`。v2（verified v2.4.0）：`opencode run --format json --standalone [--auto] [--model provider/model#variant]`，没有 `--pure`/`--dir`/`--variant`；`--standalone` 让本次运行使用继承 bundle 环境的私有 server，而不是共享的后台 service。v2 的 `run` 以 `$PWD` 优先于 cwd 定位目录，并从工作目录逐级向上到文件系统根查找 `.opencode`/`.claude`/`.agents`/`opencode.json`（会把祖先目录里的配置、技能和插件带入评审），因此适配器的 `resolveRunIsolation` 让 orchestrator 注入与 cwd 一致的 `PWD`、以沙箱可见路径显式传入 `OPENCODE_CONFIG` 并设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。v1 形状的 `provider`/`permission`/`mcp`/`compaction`/`skills` 块在 v2 由其加载器归一化，bundle 不重复实现迁移；v2 另关 `automations`，并不再输出 v2 已不读取的 `OPENCODE_DISABLE_TERMINAL_TITLE`/`OPENCODE_DISABLE_LSP_DOWNLOAD`。两代 JSON 流的 `text` / `tool_use` 数据均位于 `part`，`step_finish` 承载 usage/cost，orchestrator 兼容解析这些事件；v2 的失败只以 stdout 的 `error` 事件出现（私有 server 的 stderr 默认被丢弃），非零退出且 stderr 为空时回退取流内最后一个 error 作为失败原因（含上下文溢出识别）。
   - **Claude Code**：`claude -p --output-format json [--model] [--effort] [--dangerously-skip-permissions] [--mcp-config json --strict-mcp-config]`，prompt 经 stdin 管道传入；stdout 的 result 信封由 orchestrator 解出正文/`usage`/`total_cost_usd`/`num_turns`。`--timeout`/`--cwd`/`--thinking` 不是通用会话 flag（已移除）；thinking 预算走 `MAX_THINKING_TOKENS`（自适应推理模型需同时设 `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING=1`），输出上限走 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，beta header 走 `ANTHROPIC_BETAS`；`ANTHROPIC_VERSION`/`ANTHROPIC_MAX_TOKENS`/`ANTHROPIC_THINKING_BUDGET_TOKENS`/`ANTHROPIC_BETA` 均不存在于 Claude Code 环境面。沙箱一次性 run 另设 `DISABLE_AUTOUPDATER`/`DISABLE_TELEMETRY`/`DISABLE_ERROR_REPORTING`/`CLAUDE_CODE_DISABLE_TERMINAL_TITLE`。
   - **Copilot CLI**：面向当前 `copilot` 二进制（`gh copilot suggest` 扩展已弃用）：`copilot --prompt <task> --silent --no-ask-user --no-color --no-auto-update [--model=m] [--effort=e] [--allow-all-tools --allow-all-paths] [--additional-mcp-config=json]`；headless 认证用 `COPILOT_GITHUB_TOKEN`（优先级高于 `GH_TOKEN`/`GITHUB_TOKEN`）。
   - **pi**：`pi --mode json --approve --no-session [--model provider/id] [--thinking level] -- <task>`；prompt 走位置参数，适配器 `buildStdin()` 返回空串避免 stdin 双写。`--approve` 让 bundle 目录的项目级 `.agents/skills` 在 headless 下通过 trust 门控；`--no-session` 保持一次性 run 无会话残留。配置目录隔离靠 orchestrator 注入的 `PI_CODING_AGENT_DIR`（指向 bundle `.pi-agent/`，含 models.json/settings.json/桥接扩展），另设 `PI_OFFLINE=1`（关更新检查与安装遥测）/`PI_TELEMETRY=0`。
@@ -1341,7 +1344,7 @@ models.dev 的 key 是 `<providerId>/<modelId>`（AI SDK 标识）。自定义 p
 
 | Adapter | 是否原生读 models.dev | 转换策略 |
 | --- | --- | --- |
-| **opencode** | 原生 provider 可交给 models.dev；OpenAI 兼容与自定义 Anthropic provider 显式注入 | 按协议指定 SDK，生成 `provider.<provider-id>.models.<model-id>`；transport/auth 放 provider `.options`，请求参数放 model `.options`。仅注入完整的 `limit.{context,output}` / `cost.{input,output}` 对及已知能力；未自定义端点的原生 Anthropic 可委托目录。 |
+| **opencode** | 原生 provider 可交给 models.dev；OpenAI 兼容与自定义 Anthropic provider 显式注入 | 按协议指定 SDK，生成 `provider.<provider-id>.models.<model-id>`；transport/auth 放 provider `.options`，请求参数放 model `.options`。仅注入完整的 `limit.{context,output}` / `cost.{input,output}` 对及已知能力；未自定义端点的原生 Anthropic 可委托目录。v2 在加载时归一化这些 v1 形状的块（`npm` 映射到内置原生实现，baseURL 约定不变），并把模型条目的 `attachment`/`reasoning`/`temperature` 视为不支持而丢弃，v2 bundle 不再输出它们。 |
 | **Kilo Code** | 是（OpenCode 派生实现） | OpenAI/Anthropic 兼容 provider 显式指定 SDK；模型注入 `limit.context/output`、`cost.input/output/cache_read/cache_write`、`attachment`、`reasoning`、`tool_call` 等原生字段。完整限额/价格对才写入对应块。 |
 | **Zoo Code** | 否（未验证到原生 models.dev 读取面） | Zoo Code 当前 `.roo/settings.json` 兼容路径的 `apiConfiguration.openAiCustomModelInfo` 注入 `contextWindow`、`maxTokens`、`supportsImages`、`supportsComputerUse`、`supportsPromptCache`、`inputPrice`、`outputPrice`。 |
 | **Claude Code** | 否（依赖内置 Anthropic 目录 + 环境变量） | 无 file 级模型元数据面；有 `maxOutputTokens` 时设置 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，有 `contextWindow` 时设置 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`（对 gateway/自定义 model ID 修正 Claude Code 假定的上下文窗口），价格依赖 Anthropic 内置目录。能力缺失时在 manifest 显式降级。 |

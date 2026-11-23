@@ -13,6 +13,7 @@ export type {
   AgentSpawnOptions,
   AgentSpawnMcpServer,
   AgentProfileConfig,
+  AgentRunIsolation,
   ModelConfigTranslation,
   ModelTranslator,
 } from "./types.js";
@@ -23,7 +24,7 @@ export { createClaudeCodeAdapter } from "./claude-code.js";
 export type { ClaudeCodeAdapterOptions } from "./claude-code.js";
 export { createCopilotCliAdapter } from "./copilot-cli.js";
 export type { CopilotCliAdapterOptions } from "./copilot-cli.js";
-export { createOpencodeAdapter } from "./opencode.js";
+export { createOpencodeAdapter, parseOpencodeMajorVersion } from "./opencode.js";
 export type { OpencodeAdapterOptions } from "./opencode.js";
 export { createZooAdapter } from "./zoo.js";
 export type { ZooAdapterOptions } from "./zoo.js";

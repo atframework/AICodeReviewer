@@ -36,7 +36,10 @@ Sources: root/package manifests, `pnpm-workspace.yaml`, `tsconfig.json`,
   (e.g. `^0.300.0` vs 0.301.0) need a manifest edit first.
 - Check TypeScript/ESLint/Astro peers together. When the newest releases have
   incompatible peer ranges, record and validate a compatible exception rather
-  than forcing an unsupported pair. TypeScript 6 runtime projects should declare
+  than forcing an unsupported pair. TypeScript 7 is outside the peer ranges of
+  typescript-eslint (`>=4.8.4 <6.1.0` at 8.73.0) and `@astrojs/check` (`^5 || ^6`
+  at 0.9.12), checked 2026-11-23: keep `~6.0.3` until both accept it.
+  TypeScript 6 runtime projects should declare
   `types: ["node"]` explicitly instead of relying on implicit `@types` inclusion.
   A major Zod bump is a schema migration: default/refinement ordering, errors,
   MCP compatibility and docs introspection all need regression evidence. Live
@@ -80,6 +83,11 @@ Sources: root/package manifests, `pnpm-workspace.yaml`, `tsconfig.json`,
   scheduling → VCS → bundle → exe) exceed Playwright's 10 s `expect.poll`
   default on cold full-suite starts; give those polls an explicit 60 s
   budget. See `tests/browser/ui-run-isolation.spec.ts`.
+- Upgrading `@playwright/test` requires `pnpm exec playwright install chromium`
+  again: the new version pins another browser revision, and every spec then
+  fails at launch with `Executable doesn't exist … chromium_headless_shell-<rev>`
+  before any test logic or server fixture is exercised. Read the first error
+  in the log before blaming the diff.
 - Live gate services (throwaway PG cluster, Redis instances) can die between
   turns; a mid-turn crash even wiped one cluster's roles. Before citing a
   zero-skip coverage run, re-verify reachability with real clients
@@ -102,6 +110,14 @@ Sources: root/package manifests, `pnpm-workspace.yaml`, `tsconfig.json`,
   database-wide lock and Redis prefix-isolation rules in
   [config/state pitfalls](AGENTS.config-and-state.md). The deployment fixture's
   30-connection limit is a service acceptance constraint, not full-suite sizing.
+- An unbounded full run on a 16-core Windows host can starve real-git fixtures:
+  `review-commits.test.ts` misses the 10 s `beforeAll` limit,
+  `git-metadata.test.ts` the 15 s test limit, and `im-review-runtime.test.ts`
+  sees a lease renewal still `running` (2026-11-23, twice in a row, 247 workers).
+  Each file passes alone, which is not proof of a flake: keep the failed logs,
+  confirm the machine is idle, then rerun the unchanged gate with
+  `--maxWorkers=8`; a green bounded run with the same tests and timeouts
+  classifies the failures as load. Do not raise the timeouts.
 
 ## Runtime image
 

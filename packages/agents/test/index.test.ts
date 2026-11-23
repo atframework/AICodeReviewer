@@ -14,6 +14,7 @@ import {
   createCopilotCliAdapter,
   createOhMyPiAdapter,
   createOpencodeAdapter,
+  parseOpencodeMajorVersion,
   createPiAdapter,
   createZooAdapter,
   createOpenAICompatibleTranslator,
@@ -1332,13 +1333,13 @@ describe("createCopilotCliAdapter", () => {
 
 describe("createOpencodeAdapter", () => {
   it("creates adapter with default binary", () => {
-    const adapter = createOpencodeAdapter();
+    const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
     expect(adapter.kind).toBe("opencode");
   });
 
   describe("buildCommand", () => {
     it("builds command with auto-approve, json format, dir, and model", () => {
-      const adapter = createOpencodeAdapter();
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
       const cmd = adapter.buildCommand("review this", {
         workingDir: "/workspace",
         timeoutMs: 300_000,
@@ -1365,7 +1366,7 @@ describe("createOpencodeAdapter", () => {
     });
 
     it("passes --variant from defaultReasoningEffort", () => {
-      const adapter = createOpencodeAdapter();
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
       const cmd = adapter.buildCommand("t", {
         workingDir: "/workspace",
         model: {
@@ -1381,7 +1382,7 @@ describe("createOpencodeAdapter", () => {
     });
 
     it("does not duplicate an already provider-qualified model id", () => {
-      const adapter = createOpencodeAdapter();
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
       const cmd = adapter.buildCommand("t", {
         workingDir: "/workspace",
         model: {
@@ -1400,7 +1401,7 @@ describe("createOpencodeAdapter", () => {
     it("denies websearch permission and skips activation env when disabled", async () => {
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-ws-off-"));
       try {
-        const adapter = createOpencodeAdapter();
+        const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
         const result = await adapter.materializeConfig(
           { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
           tempDir,
@@ -1421,7 +1422,7 @@ describe("createOpencodeAdapter", () => {
     it("enables websearch with Exa activation and credential env", async () => {
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-ws-exa-"));
       try {
-        const adapter = createOpencodeAdapter();
+        const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
         const result = await adapter.materializeConfig(
           { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
           tempDir,
@@ -1446,7 +1447,7 @@ describe("createOpencodeAdapter", () => {
     it("selects the first supported listed backend and injects only its credential", async () => {
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-ws-parallel-"));
       try {
-        const adapter = createOpencodeAdapter();
+        const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
         const result = await adapter.materializeConfig(
           { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
           tempDir,
@@ -1477,7 +1478,7 @@ describe("createOpencodeAdapter", () => {
       // backend must resolve to parallel and only its credential is injected.
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-ws-cred-fallback-"));
       try {
-        const adapter = createOpencodeAdapter();
+        const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
         const result = await adapter.materializeConfig(
           { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
           tempDir,
@@ -1504,7 +1505,7 @@ describe("createOpencodeAdapter", () => {
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-ws-warn-"));
       const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
-        const adapter = createOpencodeAdapter();
+        const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
         const result = await adapter.materializeConfig(
           { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
           tempDir,
@@ -1538,7 +1539,7 @@ describe("createOpencodeAdapter", () => {
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-adapter-"));
 
       try {
-        const adapter = createOpencodeAdapter();
+        const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
         const result = await adapter.materializeConfig(
           {
             providerKind: "openai_compatible",
@@ -1584,7 +1585,7 @@ describe("createOpencodeAdapter", () => {
     });
 
     it("injects compaction config when provided", async () => {
-      const adapter = createOpencodeAdapter();
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
       const result = await adapter.materializeConfig(
         { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
         "/tmp/test",
@@ -1596,7 +1597,7 @@ describe("createOpencodeAdapter", () => {
     });
 
     it("disables compaction when auto is false", async () => {
-      const adapter = createOpencodeAdapter();
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
       const result = await adapter.materializeConfig(
         { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
         "/tmp/test",
@@ -1605,6 +1606,239 @@ describe("createOpencodeAdapter", () => {
 
       const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
       expect(parsed.compaction).toEqual({ auto: false });
+    });
+  });
+});
+
+describe("createOpencodeAdapter (v2 CLI contract)", () => {
+  const probeModel: ModelSpec = {
+    providerKind: "openai_compatible",
+    providerId: "probe",
+    modelId: "probe-model",
+    baseUrl: "https://llm.example/v1",
+    apiKeyEnv: "PROBE_API_KEY",
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    costInputPerMTok: 0.5,
+    costOutputPerMTok: 2,
+    supportsToolCall: true,
+    supportsAttachment: true,
+    supportsReasoning: true,
+    supportsTemperature: false,
+    defaultReasoningEffort: "high",
+    supportedReasoningEfforts: ["low", "high"],
+  };
+  const planAuditSkill: RuntimeBundleSkill = {
+    name: "plan-audit",
+    description: "Audit plan vs implementation",
+    content: "---\nname: plan-audit\n---\n\n# Plan audit skill",
+  };
+
+  it("reads the CLI major from both --version layouts", () => {
+    expect(parseOpencodeMajorVersion("1.19.6")).toBe(1);
+    expect(parseOpencodeMajorVersion("opencode v2.4.0")).toBe(2);
+    expect(parseOpencodeMajorVersion("opencode-native v2.4.0")).toBe(2);
+    expect(parseOpencodeMajorVersion("local")).toBeUndefined();
+    expect(parseOpencodeMajorVersion("0.0.0-beta-202608110357")).toBeUndefined();
+  });
+
+  it("probes <binary> --version and keeps the reading for buildCommand", async () => {
+    // `node --version` prints `v<major>.<minor>.<patch>`: a real execFile probe whose
+    // major reads as the v2-or-later contract on every supported Node.
+    const adapter = createOpencodeAdapter({ binary: process.execPath });
+    const detected = await adapter.detect();
+    expect(detected.available).toBe(true);
+    expect(detected.majorVersion).toBeGreaterThanOrEqual(2);
+    const command = adapter.buildCommand("t", { workingDir: "/workspace", model: probeModel, task: "t" });
+    expect(command[0]).toBe(process.execPath);
+    expect(command).toContain("--standalone");
+    expect(command).not.toContain("--pure");
+  });
+
+  it("reports a missing binary and keeps the v1 contract when never probed", async () => {
+    const adapter = createOpencodeAdapter({ binary: "opencode-definitely-missing" });
+    expect(await adapter.detect()).toEqual({ available: false, binary: "opencode-definitely-missing" });
+    expect(adapter.buildCommand("t", { workingDir: "/workspace", model: probeModel, task: "t" }).slice(0, 2)).toEqual([
+      "opencode-definitely-missing",
+      "--pure",
+    ]);
+  });
+
+  describe("buildCommand", () => {
+    it("uses --standalone and the bundle cwd instead of --pure and --dir", () => {
+      const command = createOpencodeAdapter({ cliMajorVersion: 2 }).buildCommand("review this", {
+        workingDir: "/workspace",
+        model: probeModel,
+        task: "review this",
+      });
+      expect(command).toEqual([
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "--standalone",
+        "--auto",
+        "--model",
+        "probe/probe-model#high",
+      ]);
+    });
+
+    it("appends the reasoning effort as provider/model#variant", () => {
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 2 });
+      expect(adapter.buildCommand("t", { workingDir: "/w", model: { ...probeModel, defaultReasoningEffort: undefined, reasoningEffort: "low" }, task: "t" }))
+        .toContain("probe/probe-model#low");
+      expect(adapter.buildCommand("t", { workingDir: "/w", model: { ...probeModel, defaultReasoningEffort: undefined }, task: "t" }))
+        .toContain("probe/probe-model");
+    });
+
+    it("omits --auto when auto-approve is off", () => {
+      const command = createOpencodeAdapter({ cliMajorVersion: 2 }).buildCommand("t", {
+        workingDir: "/workspace",
+        model: probeModel,
+        autoApprove: false,
+        task: "t",
+      });
+      expect(command).not.toContain("--auto");
+    });
+  });
+
+  describe("materializeConfig", () => {
+    it("disables web search and automations unless web search is enabled", async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-v2-hermetic-"));
+      try {
+        const result = await createOpencodeAdapter({ cliMajorVersion: 2 }).materializeConfig(probeModel, tempDir);
+        const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
+        expect(parsed.permission).toEqual({ websearch: "deny" });
+        expect(parsed.websearch).toBe(false);
+        expect(parsed.automations).toBe(false);
+        expect(result.envVars.OPENCODE_DISABLE_AUTOUPDATE).toBe("true");
+        // v2 reads neither variable; its LSP servers are plain config entries.
+        expect(result.envVars.OPENCODE_DISABLE_TERMINAL_TITLE).toBeUndefined();
+        expect(result.envVars.OPENCODE_DISABLE_LSP_DOWNLOAD).toBeUndefined();
+        expect(result.envVars.OPENCODE_ENABLE_EXA).toBeUndefined();
+        expect(result.cliMajorVersion).toBe(2);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it("selects the credentialed search backend through config instead of activation env", async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-v2-search-"));
+      try {
+        const result = await createOpencodeAdapter({ cliMajorVersion: 2 }).materializeConfig(probeModel, tempDir, {
+          webSearch: {
+            enabled: true,
+            providers: ["tavily", "parallel"],
+            credentials: { parallel: "AICR_SEARCH_PARALLEL_KEY" },
+          },
+        });
+        const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
+        expect(parsed.permission).toEqual({ websearch: "allow" });
+        expect(parsed.websearch).toEqual({ provider: "parallel" });
+        expect(result.envVars.PARALLEL_API_KEY).toBe("${AICR_SEARCH_PARALLEL_KEY}");
+        expect(result.envVars.OPENCODE_ENABLE_PARALLEL).toBeUndefined();
+        expect(result.envVars.OPENCODE_WEBSEARCH_PROVIDER).toBeUndefined();
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it("drops compaction.prune and the model fields v2 discards", async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-v2-model-"));
+      try {
+        const result = await createOpencodeAdapter({ cliMajorVersion: 2 }).materializeConfig(probeModel, tempDir, {
+          compaction: { auto: true, prune: true },
+        });
+        const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
+        expect(parsed.compaction).toEqual({ auto: true });
+        expect(parsed.provider.probe.models["probe-model"]).toMatchObject({
+          limit: { context: 200_000, output: 32_000 },
+          cost: { input: 0.5, output: 2 },
+          tool_call: true,
+        });
+        expect(parsed.provider.probe.models["probe-model"]).not.toHaveProperty("attachment");
+        expect(parsed.provider.probe.models["probe-model"]).not.toHaveProperty("reasoning");
+        expect(parsed.provider.probe.models["probe-model"]).not.toHaveProperty("temperature");
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("materializeRuntimeBundle", () => {
+    it("keeps MCP tools directly callable and declares the skill path", async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), "aicr-bundle-opencode-v2-"));
+      try {
+        const result = await materializeRuntimeBundle({
+          adapter: createOpencodeAdapter({ cliMajorVersion: 2 }),
+          model: probeModel,
+          workingDir: tempDir,
+          skills: [planAuditSkill],
+          mcpServers: [
+            { name: "aicr-output", config: { type: "local", command: ["node", "/app/packages/mcp-output/dist/server.js"] } },
+          ],
+        });
+        const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
+        // v2 only exposes MCP tools through Code Mode (`execute`) unless the server opts out.
+        expect(parsed.mcp["aicr-output"]).toEqual({
+          enabled: true,
+          type: "local",
+          command: ["node", "/app/packages/mcp-output/dist/server.js"],
+          codemode: false,
+        });
+        expect(parsed.skills).toEqual([".agents/skills"]);
+        expect(parsed.permission).toEqual({ websearch: "deny", skill: { "*": "allow" } });
+        expect(result.manifest.cliMajorVersion).toBe(2);
+        expect(result.cliMajorVersion).toBe(2);
+        expect(result.manifest.nativeSurfaces?.skills).toEqual([".agents/skills", "opencode.json:permission.skill", "opencode.json:skills"]);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it("records the v1 contract without v2-only wiring", async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), "aicr-bundle-opencode-v1-contract-"));
+      try {
+        const result = await materializeRuntimeBundle({
+          adapter: createOpencodeAdapter({ cliMajorVersion: 1 }),
+          model: probeModel,
+          workingDir: tempDir,
+          skills: [planAuditSkill],
+          mcpServers: [{ name: "aicr-output", config: { type: "local", command: ["node", "server.js"] } }],
+        });
+        const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
+        expect(parsed.mcp["aicr-output"]).toEqual({ enabled: true, type: "local", command: ["node", "server.js"] });
+        expect(parsed.skills).toBeUndefined();
+        expect(result.manifest.cliMajorVersion).toBe(1);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("resolveRunIsolation", () => {
+    it("only pins PWD to the bundle on v1", async () => {
+      const isolation = await createOpencodeAdapter({ cliMajorVersion: 1 }).resolveRunIsolation?.("/workspace/agent");
+      expect(isolation).toEqual({ envVars: { PWD: "/workspace/agent" } });
+    });
+
+    it("delivers the bundle explicitly with project discovery off on v2", async () => {
+      const isolation = await createOpencodeAdapter({ cliMajorVersion: 2 }).resolveRunIsolation?.("/workspace/agent");
+      expect(isolation).toEqual({
+        envVars: {
+          PWD: "/workspace/agent",
+          OPENCODE_CONFIG: "/workspace/agent/opencode.json",
+          OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+        },
+        globalConfigCopies: [{ file: "AGENTS.md", as: "opencode/AGENTS.md" }],
+      });
+    });
+
+    it("joins a native agent directory with native separators", async () => {
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 2 });
+      const nativeDir = join(tmpdir(), "aicr-native-agent");
+      const native = await adapter.resolveRunIsolation?.(nativeDir);
+      expect(native?.envVars.OPENCODE_CONFIG).toBe(join(nativeDir, "opencode.json"));
     });
   });
 });
@@ -1924,7 +2158,7 @@ describe("materializeRuntimeBundle", () => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-bundle-opencode-"));
 
     try {
-      const adapter = createOpencodeAdapter();
+      const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
       const mcpServers: RuntimeBundleMcpServer[] = [
         {
           name: "aicr-output",
@@ -2390,7 +2624,7 @@ describe("model metadata injection (M10 catalog)", () => {
   });
 
   it("opencode injects models block for custom providers", async () => {
-    const adapter = createOpencodeAdapter();
+    const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
     const result = await adapter.materializeConfig(enrichedModel, "/tmp/test");
     const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
     expect(parsed.models).toBeUndefined();
@@ -2403,7 +2637,7 @@ describe("model metadata injection (M10 catalog)", () => {
   });
 
   it("opencode does not inject models for known providers (delegates to native catalog)", async () => {
-    const adapter = createOpencodeAdapter();
+    const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
     const result = await adapter.materializeConfig(
       { providerKind: "anthropic", providerId: "anthropic", modelId: "claude-sonnet-4-5", contextWindow: 200000 },
       "/tmp/test",
@@ -2414,7 +2648,7 @@ describe("model metadata injection (M10 catalog)", () => {
   });
 
   it("opencode omits schema-invalid partial limit and cost blocks", async () => {
-    const adapter = createOpencodeAdapter();
+    const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
     const result = await adapter.materializeConfig(
       {
         providerKind: "openai_compatible",
@@ -2432,7 +2666,7 @@ describe("model metadata injection (M10 catalog)", () => {
   });
 
   it("opencode maps custom model capabilities into its native model schema", async () => {
-    const adapter = createOpencodeAdapter();
+    const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
     const result = await adapter.materializeConfig(
       {
         providerKind: "openai_compatible",
@@ -2461,7 +2695,7 @@ describe("model metadata injection (M10 catalog)", () => {
   });
 
   it("opencode drops modality values that its config schema does not accept", async () => {
-    const adapter = createOpencodeAdapter();
+    const adapter = createOpencodeAdapter({ cliMajorVersion: 1 });
     const result = await adapter.materializeConfig(
       {
         providerKind: "openai_compatible",
@@ -2535,7 +2769,7 @@ describe("model metadata injection (M10 catalog)", () => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-bundle-opencode-"));
     try {
       const result = await materializeRuntimeBundle({
-        adapter: createOpencodeAdapter(),
+        adapter: createOpencodeAdapter({ cliMajorVersion: 1 }),
         model: { providerKind: "anthropic", providerId: "anthropic", modelId: "claude-sonnet-4-5" },
         workingDir: tempDir,
       });
@@ -2549,7 +2783,7 @@ describe("model metadata injection (M10 catalog)", () => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-bundle-opencode-injected-"));
     try {
       const result = await materializeRuntimeBundle({
-        adapter: createOpencodeAdapter(),
+        adapter: createOpencodeAdapter({ cliMajorVersion: 1 }),
         model: enrichedModel,
         workingDir: tempDir,
       });

@@ -39,7 +39,8 @@ real LLM; do not describe it as a model-quality benchmark.
 `tests/browser/` holds the Playwright suite for the dashboard management pages.
 It drives the real CLI server against a throwaway SQLite store; no external
 service or LLM is contacted. One-time setup: `pnpm exec playwright install
-chromium` (browser download is intentionally not part of `pnpm install`).
+chromium` (browser download is intentionally not part of `pnpm install`);
+repeat it after upgrading `@playwright/test`, which pins a new browser revision.
 Run after `pnpm build`:
 
 | Order | Windows command | Linux command |

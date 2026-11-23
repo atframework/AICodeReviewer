@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { AgentAdapter } from "@aicr/agents";
-import { createKiloAdapter } from "@aicr/agents";
+import { createKiloAdapter, createOpencodeAdapter } from "@aicr/agents";
 import { computeWorkspaceLayout, createReviewEvent } from "@aicr/core";
 import type { ChatCompletionClient, ModelSpec } from "@aicr/llm";
 import type { ReviewProblem } from "@aicr/outputs";
@@ -1926,6 +1926,136 @@ describe("runReviewOrchestration", () => {
     }
   });
 
+  it("reports an OpenCode v2 stream error when a failed run leaves stderr empty", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-agent-stream-error-"));
+
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      // v2 `run --format json` prints failures as `error` events and, without
+      // `--print-logs`, discards its server's stderr entirely.
+      const errorStream = [
+        { type: "step_start", timestamp: 1, sessionID: "ses_1", part: { type: "step-start" } },
+        {
+          type: "error",
+          timestamp: 2,
+          sessionID: "ses_1",
+          error: { type: "provider.no-route", message: "Model unavailable: probe/probe-model" },
+        },
+      ].map((event) => JSON.stringify(event)).join("\n");
+      const sandbox: SandboxBackend = {
+        kind: "native",
+        async materializeFs(layout) {
+          await mkdir(layout.agentDir, { recursive: true });
+          await mkdir(layout.tmpDir, { recursive: true });
+          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
+        },
+        async spawn() {
+          return { exitCode: 1, stdout: errorStream, stderr: "", timedOut: false, durationMs: 10 };
+        },
+        async teardown() {},
+      };
+      const agentAdapter: AgentAdapter = {
+        kind: "opencode",
+        async detect() {
+          return { available: true, binary: "opencode" };
+        },
+        buildCommand() {
+          return ["opencode", "run"];
+        },
+        async materializeConfig(_model, workingDir) {
+          return { configFiles: new Map(), envVars: {}, workingDir };
+        },
+      };
+      const llm: ChatCompletionClient = { async complete() { throw new Error("unused"); } };
+
+      await expect(
+        runReviewOrchestration(
+          {
+            reviewEvent: createReviewEventFixture(),
+            payload: {},
+            provider: "gitea",
+            eventName: "pull_request",
+          },
+          {
+            baseSystemPrompt: "{{TASK_CONTEXT}}",
+            sourceRootResolver: () => tempDir,
+            vcs: createVcs(tempDir),
+            llm,
+            model,
+            sandbox,
+            agentAdapter,
+          },
+        ),
+      ).rejects.toThrow(/exited with code 1: Model unavailable: probe\/probe-model/u);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies context overflow that an OpenCode v2 run reports only as a stream error", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-agent-stream-overflow-"));
+
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      const errorStream = JSON.stringify({
+        type: "error",
+        timestamp: 1,
+        sessionID: "ses_1",
+        error: {
+          type: "provider.request",
+          message: "Provider request failed: prompt is too long: 213456 tokens > 200000 maximum",
+        },
+      });
+      const sandbox: SandboxBackend = {
+        kind: "native",
+        async materializeFs(layout) {
+          await mkdir(layout.agentDir, { recursive: true });
+          await mkdir(layout.tmpDir, { recursive: true });
+          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
+        },
+        async spawn() {
+          return { exitCode: 1, stdout: errorStream, stderr: "", timedOut: false, durationMs: 10 };
+        },
+        async teardown() {},
+      };
+      const agentAdapter: AgentAdapter = {
+        kind: "opencode",
+        async detect() {
+          return { available: true, binary: "opencode" };
+        },
+        buildCommand() {
+          return ["opencode", "run"];
+        },
+        async materializeConfig(_model, workingDir) {
+          return { configFiles: new Map(), envVars: {}, workingDir };
+        },
+      };
+      const llm: ChatCompletionClient = { async complete() { throw new Error("unused"); } };
+
+      await expect(
+        runReviewOrchestration(
+          {
+            reviewEvent: createReviewEventFixture(),
+            payload: {},
+            provider: "gitea",
+            eventName: "pull_request",
+          },
+          {
+            baseSystemPrompt: "{{TASK_CONTEXT}}",
+            sourceRootResolver: () => tempDir,
+            vcs: createVcs(tempDir),
+            llm,
+            model,
+            sandbox,
+            agentAdapter,
+          },
+        ),
+      ).rejects.toThrow(/context window overflow/iu);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("repairs free-form agent stdout before publishing summary-channel results", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-agent-freeform-repair-"));
 
@@ -3285,6 +3415,109 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
       expect(bundleManifest?.envKeys).toContain("KILO_CONFIG");
       expect(agentSpawn?.env?.PI_CODING_AGENT_DIR).toBeUndefined();
       expect(bundleManifest?.envKeys).toContain("XDG_CONFIG_HOME");
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["native", "docker"] as const)("isolates an OpenCode v2 run from ancestor directories and a stale PWD (%s)", async kind => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-v2-"));
+
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      await writeWorkspaceFile(tempDir, "AGENTS.md", "# Root\nKeep problems focused.\n");
+      // v2 event shapes: text carries its string under `part`, usage under `step_finish`.
+      const stream = [
+        {
+          type: "text",
+          timestamp: 1,
+          sessionID: "ses_1",
+          part: { id: "prt_1", messageID: "msg_1", type: "text", text: JSON.stringify({ skipReason: "lgtm" }), time: { start: 1, end: 2 } },
+        },
+        {
+          type: "step_finish",
+          timestamp: 2,
+          sessionID: "ses_1",
+          part: {
+            id: "prt_2", messageID: "msg_1", type: "step-finish", cost: 0,
+            tokens: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
+          },
+        },
+      ].map((event) => JSON.stringify(event)).join("\n");
+      const spawnCalls: SandboxSpawnOptions[] = [];
+      let bundleManifest: { envKeys?: string[]; cliMajorVersion?: number } | undefined;
+      let hostAgentDir = "";
+      // The per-run agent directory is removed once the review ends, so the bundle is read at spawn time.
+      const bundleFiles: Record<string, string> = {};
+      const sandbox: SandboxBackend = {
+        kind,
+        async materializeFs(layout) {
+          hostAgentDir = layout.agentDir;
+          await mkdir(layout.agentDir, { recursive: true });
+          await mkdir(layout.tmpDir, { recursive: true });
+          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
+        },
+        async spawn(spawnOptions) {
+          spawnCalls.push(spawnOptions);
+          bundleManifest = JSON.parse(await readFile(join(hostAgentDir, "manifest.json"), "utf8"));
+          for (const [name, path] of Object.entries({
+            config: "opencode.json",
+            agents: "AGENTS.md",
+            mirroredAgents: join(".aicr-xdg-config", "opencode", "AGENTS.md"),
+          })) {
+            bundleFiles[name] = await readFile(join(hostAgentDir, path), "utf8");
+          }
+          return { exitCode: 0, stdout: stream, stderr: "", timedOut: false, durationMs: 9 };
+        },
+        async teardown() {},
+      };
+      const agentAdapter: AgentAdapter = {
+        ...createOpencodeAdapter({ cliMajorVersion: 2 }),
+        async detect() { return { available: true, binary: "opencode" }; },
+      };
+
+      await runReviewOrchestration(
+        {
+          reviewEvent: createReviewEventFixture(),
+          payload: {},
+          provider: "gitea",
+          eventName: "pull_request",
+        },
+        {
+          baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
+          sourceRootResolver: () => tempDir,
+          vcs: createVcs(tempDir),
+          llm: { async complete() { throw new Error("direct llm must not be called"); } },
+          model,
+          sandbox,
+          agentAdapter,
+        },
+      );
+
+      const agentSpawn = spawnCalls[0];
+      const agentDir = kind === "native" ? String(agentSpawn?.cwd ?? "") : "/workspace/agent";
+      const sandboxPath = (suffix: string) => kind === "native" ? join(agentDir, suffix) : `${agentDir}/${suffix}`;
+      // v2 `run` trusts `$PWD` over the working directory and walks every ancestor
+      // for config unless project discovery is off; both are pinned to the bundle.
+      expect(agentSpawn?.env?.PWD).toBe(agentDir);
+      expect(agentSpawn?.env?.OPENCODE_CONFIG).toBe(sandboxPath("opencode.json"));
+      expect(agentSpawn?.env?.OPENCODE_CONFIG_PROJECT_DISABLE).toBe("1");
+      for (const key of ["PWD", "OPENCODE_CONFIG", "OPENCODE_CONFIG_PROJECT_DISABLE"]) {
+        expect(bundleManifest?.envKeys, key).toContain(key);
+      }
+      // Project discovery off also hides the bundle's AGENTS.md, so v2 reads the
+      // mirrored copy from the run's isolated global config directory instead.
+      expect(bundleFiles.agents).toContain("Keep problems focused.");
+      expect(bundleFiles.mirroredAgents).toBe(bundleFiles.agents);
+      const config = JSON.parse(bundleFiles.config!);
+      expect(config.websearch).toBe(false);
+      expect(config.automations).toBe(false);
+      expect(bundleManifest?.cliMajorVersion).toBe(2);
+      const command = agentSpawn?.command ?? [];
+      expect(command).toContain("--standalone");
+      expect(command).not.toContain("--pure");
+      expect(command).not.toContain("--dir");
+      expect(command).not.toContain("--variant");
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

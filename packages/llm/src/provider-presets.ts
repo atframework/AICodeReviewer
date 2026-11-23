@@ -89,7 +89,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "KIMI_API_KEY",
 		catalogProvider: "kimi-code-plan-cn",
 		docsUrl: "https://www.kimi.com/code/docs/",
-		suggestedModels: ["kimi-for-coding", "k3-256k", "k3", "kimi-for-coding-highspeed"],
+		suggestedModels: ["k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k", "kimi-for-coding", "kimi-for-coding-highspeed"],
 		note: "Subscription-plan key from the Kimi Code console; not interchangeable with Kimi Open Platform (pay-as-you-go) keys.",
 	},
 	{
@@ -130,7 +130,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "ZHIPU_API_KEY",
 		catalogProvider: "zhipuai-coding-plan",
 		docsUrl: "https://docs.bigmodel.cn/cn/coding-plan/quick-start",
-		suggestedModels: ["glm-5.3", "glm-5.3-flash"],
+		suggestedModels: ["glm-5.4", "glm-5.3", "glm-5.3-flash"],
 		note: "Coding Plan account required. The Anthropic endpoint does not fall back to prepaid balance after plan exhaustion or expiry.",
 	},
 	{
@@ -151,7 +151,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "ZAI_API_KEY",
 		catalogProvider: "zai-coding-plan",
 		docsUrl: "https://docs.z.ai/devpack/tool/claude",
-		suggestedModels: ["glm-5.3", "glm-5.3-flash"],
+		suggestedModels: ["glm-5.4", "glm-5.3", "glm-5.3-flash"],
 		note: "Coding Plan account required. The Anthropic endpoint does not fall back to prepaid balance after plan exhaustion or expiry.",
 	},
 	{

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode v2 support (`@opencode/cli`). The adapter reads the CLI major version from `opencode --version` on every run and builds the command line and config for it. v2 runs `opencode run --format json --standalone --auto --model provider/model#variant`, keeps the `aicr-output` MCP tools directly callable, and disables web search and automations, which v2 offers by default. v2 runs are also isolated from the host: `PWD` is pinned to the bundle, the bundle config is passed explicitly with project discovery disabled, and the combined `AGENTS.md` is mirrored into the run's isolated config directory, so OpenCode v2 no longer pulls config, skills or plugins from ancestor directories of the agent directory.
+- The offline models.dev snapshot now contains 326 providers and 10207 models and includes GLM-5.4, suggested by the Zhipu and Z.AI GLM Coding Plan presets. The Kimi Code preset suggests the six model IDs from the current Kimi Code documentation.
+
+### Changed
+
+- Updated workspace dependencies to the latest compatible releases, including Playwright 1.65.1, Vitest 5.1.1, ESLint 10.15, Astro 7.4.13, Starlight 0.43.1, better-sqlite3 13.2, undici 8.13.1 and `@slack/socket-mode` 3.2. TypeScript remains at 6.0.3 because the typescript-eslint and `@astrojs/check` peer ranges exclude 7.x. Run `pnpm exec playwright install chromium` once after pulling this change; the upgraded Playwright pins a new browser revision.
+
+### Fixed
+
+- An OpenCode failure with empty stderr now reports the JSON stream's last `error` event and still recognizes context overflow from it. OpenCode v2 reports failures only on stdout.
+
 ## [0.4.0]
 
 ### Fixed

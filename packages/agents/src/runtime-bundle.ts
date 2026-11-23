@@ -92,6 +92,11 @@ export interface RuntimeBundleManifest {
     readonly mode: "injected" | "delegated" | "not_applicable";
   };
   /**
+   * CLI contract the bundle was generated for when the adapter supports several
+   * (OpenCode v1/v2). Absent for adapters with a single contract.
+   */
+  readonly cliMajorVersion?: number;
+  /**
    * Where bundle content was wired into adapter-native discovery surfaces. Makes
    * degradation auditable: adapters without a native MCP/instructions/skills surface
    * show up here as "none" instead of silently relying on prompt-only injection.
@@ -109,10 +114,12 @@ export interface RuntimeBundleResult {
   readonly envVars: Readonly<Record<string, string>>;
   readonly workingDir: string;
   readonly manifestPath: string;
+  /** CLI contract of the generated config, when the adapter supports several. */
+  readonly cliMajorVersion?: number;
 }
 
 const INSTRUCTIONS_DIR = "instructions";
-const AGENTS_MD_FILE = "AGENTS.md";
+export const AGENTS_MD_FILE = "AGENTS.md";
 const CLAUDE_MD_FILE = "CLAUDE.md";
 const AGENTS_SKILLS_DIR = ".agents/skills";
 const CLAUDE_SKILLS_DIR = ".claude/skills";
@@ -350,6 +357,8 @@ export async function materializeRuntimeBundle(
     }
   }
 
+  const cliMajorVersion = materialized.cliMajorVersion;
+
   if (adapter.kind === "opencode") {
     const opencodeConfigKey = "opencode.json";
     const existingConfig = allConfigFiles.get(opencodeConfigKey);
@@ -361,7 +370,14 @@ export async function materializeRuntimeBundle(
         // same canonical shape the bundle receives (opencode.ai/docs/mcp-servers).
         const mcpSection: Record<string, unknown> = {};
         for (const server of input.mcpServers) {
-          mcpSection[server.name] = { enabled: true, ...server.config };
+          mcpSection[server.name] = {
+            enabled: true,
+            ...server.config,
+            // v2 exposes an MCP server's tools only through Code Mode (`execute`)
+            // unless it opts out; the review prompt calls `aicr_output_aicr_*`
+            // directly, and only direct calls reach the stream as `tool_use`.
+            ...(cliMajorVersion === 2 ? { codemode: false } : {}),
+          };
         }
         parsed.mcp = mcpSection;
         updated = true;
@@ -373,6 +389,12 @@ export async function materializeRuntimeBundle(
         const permission = (parsed.permission ?? {}) as Record<string, unknown>;
         permission.skill = { "*": "allow" };
         parsed.permission = permission;
+        if (cliMajorVersion === 2) {
+          // v2 runs disable project discovery (adapter run isolation), which also
+          // removes `.agents/skills` from directory scanning; a config skill path
+          // resolves against the working directory.
+          parsed.skills = [AGENTS_SKILLS_DIR];
+        }
         updated = true;
       }
       if (updated) {
@@ -438,7 +460,10 @@ export async function materializeRuntimeBundle(
     skillSurfaces.push(AGENTS_SKILLS_DIR);
     if (adapter.kind === "claude-code") skillSurfaces.push(CLAUDE_SKILLS_DIR);
     if (adapter.kind === "kilo") skillSurfaces.push("kilo.json:skills.paths");
-    if (adapter.kind === "opencode") skillSurfaces.push("opencode.json:permission.skill");
+    if (adapter.kind === "opencode") {
+      skillSurfaces.push("opencode.json:permission.skill");
+      if (cliMajorVersion === 2) skillSurfaces.push("opencode.json:skills");
+    }
   }
   const hasMcpServers = (input.mcpServers?.length ?? 0) > 0;
   // pi/omp surfaces reflect actual materialization, not just intent: a pi bundle
@@ -478,6 +503,7 @@ export async function materializeRuntimeBundle(
       skills: skillSurfaces,
       mcp: mcpSurface,
     },
+    ...(cliMajorVersion !== undefined ? { cliMajorVersion } : {}),
   };
 
   const manifestRelPath = MANIFEST_FILE;
@@ -492,5 +518,6 @@ export async function materializeRuntimeBundle(
     envVars: allEnvVars,
     workingDir,
     manifestPath: manifestAbsPath,
+    ...(cliMajorVersion !== undefined ? { cliMajorVersion } : {}),
   };
 }

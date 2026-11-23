@@ -1,35 +1,57 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 import type { ModelSpec } from "@aicr/llm";
 
 import { buildOpencodeModelEntry, isOpenCodeCustomProvider, resolveCompatibleProviderNpm, resolveAiSdkBaseUrl } from "./model-metadata.js";
+import { AGENTS_MD_FILE } from "./runtime-bundle.js";
 import type {
 	AgentAdapter,
 	AgentDetectResult,
 	AgentKind,
 	AgentMaterializeOptions,
 	AgentMaterializeResult,
+	AgentRunIsolation,
 	AgentSpawnOptions,
 } from "./types.js";
 import { buildWebSearchCredentialEnvVars, warnUnsupportedWebSearchFields } from "./web-search.js";
 
 export interface OpencodeAdapterOptions {
 	readonly binary?: string;
+	/**
+	 * CLI contract to generate for. Without it the async entry points read
+	 * `<binary> --version` once per run and `buildCommand` reuses that reading; an
+	 * adapter that was never probed falls back to the v1 contract. Pin it wherever
+	 * probing must not happen (tests, pinned deployments).
+	 */
+	readonly cliMajorVersion?: 1 | 2;
 }
 
 const OPENCODE_BINARY = "opencode";
-const OPENCODE_VERSION_ARGS = ["--version"];
+const OPENCODE_VERSION_ARGS = ["--version"] as const;
+const VERSION_PROBE_TIMEOUT_MS = 10_000;
+/** One probe covers the isolation and config reads of the same run. */
+const VERSION_PROBE_TTL_MS = 5_000;
+/** Contract used until a probe or the option says otherwise. */
+const DEFAULT_CLI_MAJOR_VERSION = 1;
 export const OPENCODE_CONFIG_FILE = "opencode.json";
 const OPENCODE_CONFIG_SCHEMA = "https://opencode.ai/config.json";
+/** OpenCode reads its global config from `<XDG_CONFIG_HOME>/opencode/`. */
+const OPENCODE_GLOBAL_CONFIG_SUBDIR = "opencode";
 
 /**
- * opencode's `websearch` tool fans out to the Exa or Parallel hosted MCP backend.
- * With AICR's custom providers the tool only activates when one of the
- * `OPENCODE_ENABLE_{EXA,PARALLEL}` env vars is set; the ordered provider choice
- * is pinned through `OPENCODE_WEBSEARCH_PROVIDER`. `EXA_API_KEY` and
- * `PARALLEL_API_KEY` enable keyed usage. Verified against opencode.ai/docs/tools
- * and anomalyco/opencode `tool/websearch.ts` (2026-08-27).
+ * opencode's `websearch` tool fans out to the Exa or Parallel hosted MCP backend;
+ * `EXA_API_KEY` and `PARALLEL_API_KEY` switch to keyed usage.
+ *
+ * v1 only offers the tool next to a custom provider when one of the
+ * `OPENCODE_ENABLE_{EXA,PARALLEL}` env vars is set and takes the ordered provider
+ * choice from `OPENCODE_WEBSEARCH_PROVIDER` (verified against opencode.ai/docs/tools
+ * and anomalyco/opencode `tool/websearch.ts`, 2026-08-27).
+ *
+ * v2 registers every provider unconditionally, selects one through the config
+ * `websearch.provider`, and hides the tool only for `websearch: false` or a
+ * `websearch` deny rule, so a disabled run must write both (anomalyco/opencode
+ * v2.4.0 `tool/plugin/websearch.ts`, `plugin/websearch/*`, `tool/model-policy.ts`).
  */
 const OPENCODE_WEB_SEARCH_CREDENTIAL_ENV_NAMES: Readonly<Record<string, string>> = {
 	exa: "EXA_API_KEY",
@@ -61,24 +83,42 @@ function resolveOpencodeSearchBackend(
 	return "exa";
 }
 
-async function detectBinary(
-	binary: string,
-	versionArgs: readonly string[],
-): Promise<AgentDetectResult> {
+/**
+ * Reads the major version of `<binary> --version`. v1 prints the bare version
+ * (`1.19.6`); v2 prefixes its name (`opencode v2.4.0`). A build without a
+ * semantic version (`local`, `0.0.0-beta-...`) carries no known contract.
+ */
+export function parseOpencodeMajorVersion(version: string): 1 | 2 | undefined {
+	const match = /(?<![\w.])v?(\d+)\.(\d+)\.(\d+)(?![\w.])/u.exec(version);
+	if (!match) return undefined;
+	const major = Number.parseInt(match[1]!, 10);
+	if (major < 1) return undefined;
+	// A later major is closer to the newest known contract than to v1.
+	return major === 1 ? 1 : 2;
+}
+
+type VersionProbe = { readonly ok: true; readonly output: string } | { readonly ok: false };
+
+async function probeVersion(binary: string): Promise<VersionProbe> {
 	const { execFile } = await import("node:child_process");
 	const { promisify } = await import("node:util");
 	const execFileAsync = promisify(execFile);
 
 	try {
-		const result = await execFileAsync(binary, versionArgs as string[], {
-			timeout: 10_000,
+		const result = await execFileAsync(binary, [...OPENCODE_VERSION_ARGS], {
+			timeout: VERSION_PROBE_TIMEOUT_MS,
 			windowsHide: true,
 		});
-		const trimmed = result.stdout.trim();
-		return { available: true, binary, ...(trimmed ? { version: trimmed } : {}) };
+		return { ok: true, output: result.stdout.trim() };
 	} catch {
-		return { available: false, binary };
+		return { ok: false };
 	}
+}
+
+/** Joins below the sandbox-visible agent dir, which stays POSIX in containers on Windows hosts. */
+function joinSandboxPath(agentDir: string, ...segments: string[]): string {
+	const native = /^[A-Za-z]:[\\/]/u.test(agentDir) || agentDir.includes("\\");
+	return native ? join(agentDir, ...segments) : posix.join(agentDir, ...segments);
 }
 
 function buildOpencodeModelOptions(model: ModelSpec): Record<string, unknown> {
@@ -93,7 +133,21 @@ function buildOpencodeModelOptions(model: ModelSpec): Record<string, unknown> {
 	};
 }
 
-function buildOpencodeProviderConfig(model: ModelSpec): Record<string, unknown> {
+/**
+ * v2 drops these v1 model fields as unsupported while normalizing a v1 config
+ * (`unsupportedModel` in anomalyco/opencode v2.4.0 `core/src/config/normalize.ts`),
+ * so the v2 bundle stops carrying them rather than emitting keys that only log a
+ * diagnostic.
+ */
+const OPENCODE_V2_UNSUPPORTED_MODEL_FIELDS: readonly string[] = ["attachment", "reasoning", "temperature"];
+
+function omitOpencodeV2UnsupportedModelFields(entry: Record<string, unknown>): Record<string, unknown> {
+	return Object.fromEntries(
+		Object.entries(entry).filter(([key]) => !OPENCODE_V2_UNSUPPORTED_MODEL_FIELDS.includes(key)),
+	);
+}
+
+function buildOpencodeProviderConfig(model: ModelSpec, major: number): Record<string, unknown> {
 	const provider: Record<string, unknown> = {};
 	if (isOpenCodeCustomProvider(model)) {
 		provider.npm = resolveCompatibleProviderNpm(model);
@@ -112,7 +166,12 @@ function buildOpencodeProviderConfig(model: ModelSpec): Record<string, unknown> 
 		provider.options = providerOptions;
 	}
 
-	const modelEntry = buildOpencodeModelEntry(model) ?? {};
+	const injectedEntry = buildOpencodeModelEntry(model);
+	const modelEntry = injectedEntry
+		? major === 2
+			? omitOpencodeV2UnsupportedModelFields(injectedEntry)
+			: injectedEntry
+		: {};
 	const modelOptions = buildOpencodeModelOptions(model);
 	if (Object.keys(modelOptions).length > 0) {
 		modelEntry.options = modelOptions;
@@ -131,14 +190,18 @@ function buildOpencodeModelId(model: ModelSpec): string {
 		: `${providerPrefix}${model.modelId}`;
 }
 
-function buildOpencodeCompaction(options: AgentMaterializeOptions): Record<string, unknown> | undefined {
+function buildOpencodeCompaction(
+	options: AgentMaterializeOptions,
+	major: number,
+): Record<string, unknown> | undefined {
 	const compaction = options.compaction;
 	if (!compaction) return undefined;
 	if (!compaction.auto) {
 		return { auto: false };
 	}
 	const section: Record<string, unknown> = { auto: true };
-	if (compaction.prune !== undefined) {
+	// v2 removed `prune` ("omitted unsupported legacy setting").
+	if (compaction.prune !== undefined && major === 1) {
 		section.prune = compaction.prune;
 	}
 	return section;
@@ -146,38 +209,96 @@ function buildOpencodeCompaction(options: AgentMaterializeOptions): Record<strin
 
 export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): AgentAdapter {
 	const binary = options.binary ?? OPENCODE_BINARY;
+	let probed: { readonly at: number; readonly major: 1 | 2 } | undefined;
+	let inFlight: Promise<1 | 2> | undefined;
+
+	const readProbe = async (): Promise<VersionProbe & { readonly major?: 1 | 2 }> => {
+		const probe = await probeVersion(binary);
+		if (!probe.ok) return probe;
+		const major = parseOpencodeMajorVersion(probe.output);
+		if (major !== undefined) probed = { at: Date.now(), major };
+		return { ...probe, ...(major ? { major } : {}) };
+	};
+
+	/** The contract for this run: the pinned option, else a fresh `<binary> --version` reading. */
+	const resolveMajorVersion = async (): Promise<1 | 2> => {
+		if (options.cliMajorVersion) return options.cliMajorVersion;
+		if (probed && Date.now() - probed.at < VERSION_PROBE_TTL_MS) return probed.major;
+		if (!inFlight) {
+			const flight = readProbe().then((probe) =>
+				probe.ok && probe.major ? probe.major : (probed?.major ?? DEFAULT_CLI_MAJOR_VERSION),
+			);
+			inFlight = flight;
+			void flight.finally(() => {
+				if (inFlight === flight) inFlight = undefined;
+			});
+		}
+		return inFlight;
+	};
 
 	return {
 		kind: "opencode" as AgentKind,
 
 		async detect(): Promise<AgentDetectResult> {
-			return detectBinary(binary, OPENCODE_VERSION_ARGS);
+			const probe = await readProbe();
+			if (!probe.ok) return { available: false, binary };
+			return {
+				available: true,
+				binary,
+				...(probe.output ? { version: probe.output } : {}),
+				...(probe.major ? { majorVersion: probe.major } : {}),
+			};
 		},
 
-		// Non-interactive `opencode run` emits the same NDJSON event stream shape kilo
-		// inherits (kilo is an opencode fork), so the orchestrator extracts text, tool
-		// calls, usage, and cost from `--format json` output for both. Flag surface
-		// verified against opencode.ai/docs/cli (2026-08): `--cwd` and `--timeout` are
-		// not `run` flags and were removed; `--dir`, `--variant`, and `--auto` are.
+		/**
+		 * The v1 and v2 `run` commands share `--format json` and `--auto` but differ
+		 * everywhere else; both emit the NDJSON event stream kilo inherits, so the
+		 * orchestrator extracts text, tool calls, usage, and cost from it for both.
+		 *
+		 * v1 (opencode.ai/docs/cli, anomalyco/opencode v1.19.6 `cli/cmd/{index,run}.ts`):
+		 * `--pure` is a root flag and must precede the subcommand; `--dir` selects the
+		 * directory and `--variant` the reasoning effort. `--cwd` and `--timeout` are
+		 * not `run` flags.
+		 *
+		 * v2 (anomalyco/opencode v2.4.0 `packages/cli/src/commands/commands.ts`,
+		 * `run/run.ts`): neither flag exists. `--pure` has no equivalent, the bundle
+		 * declares no `plugins` so none load; `run` takes the directory from `PWD`
+		 * (see `resolveRunIsolation`); the effort is a `provider/model#variant` suffix
+		 * whose standard names (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+		 * `max`) need no declaration; `--standalone` keeps a private server so the run
+		 * inherits this bundle's environment instead of a shared background service.
+		 */
 		buildCommand(task: string, spawnOptions: AgentSpawnOptions): readonly string[] {
-			// `--pure` is a global flag and must precede the subcommand. Runtime bundles
-			// are self-contained, so external plugins would only add nondeterministic and
-			// potentially privileged behavior to a headless review.
-			const args: string[] = [binary, "--pure", "run", "--format", "json"];
+			const major = options.cliMajorVersion ?? probed?.major ?? DEFAULT_CLI_MAJOR_VERSION;
+			const args: string[] = [binary];
+			if (major === 1) {
+				args.push("--pure");
+			}
+			args.push("run", "--format", "json");
+			if (major === 2) {
+				args.push("--standalone");
+			}
 
 			if (spawnOptions.autoApprove !== false) {
 				args.push("--auto");
 			}
 
 			if (spawnOptions.model?.modelId) {
-				args.push("--model", buildOpencodeModelId(spawnOptions.model));
+				const modelId = buildOpencodeModelId(spawnOptions.model);
 				const variant = spawnOptions.model.defaultReasoningEffort ?? spawnOptions.model.reasoningEffort;
-				if (variant) {
-					args.push("--variant", variant);
+				if (major === 2) {
+					args.push("--model", variant ? `${modelId}#${variant}` : modelId);
+				} else {
+					args.push("--model", modelId);
+					if (variant) {
+						args.push("--variant", variant);
+					}
 				}
 			}
 
-			args.push("--dir", spawnOptions.workingDir);
+			if (major === 1) {
+				args.push("--dir", spawnOptions.workingDir);
+			}
 
 			return args;
 		},
@@ -188,10 +309,11 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 			options?: AgentMaterializeOptions,
 		): Promise<AgentMaterializeResult> {
 			await mkdir(workingDir, { recursive: true });
+			const major = await resolveMajorVersion();
 
 			warnUnsupportedWebSearchFields("opencode", options?.webSearch, OPENCODE_WEB_SEARCH_FIELD_SUPPORT);
 
-			const providerConfig = buildOpencodeProviderConfig(model);
+			const providerConfig = buildOpencodeProviderConfig(model, major);
 			const configJson: Record<string, unknown> = {
 				$schema: OPENCODE_CONFIG_SCHEMA,
 				provider: {
@@ -199,23 +321,37 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 				},
 			};
 
-			const compactionSection = buildOpencodeCompaction(options ?? {});
+			const compactionSection = buildOpencodeCompaction(options ?? {}, major);
 			if (compactionSection) {
 				configJson.compaction = compactionSection;
 			}
 
 			// Explicit permission rule: `--auto` only auto-approves prompts, while a
 			// config deny reliably keeps the hosted-backend websearch tool unreachable.
-			if (options?.webSearch) {
+			// v2 offers the tool unless it is denied, so the rule is written even when
+			// no web search is configured.
+			const webSearch = options?.webSearch;
+			const webSearchEnabled = webSearch?.enabled === true;
+			const backend = resolveOpencodeSearchBackend(webSearch);
+			if (webSearch || major === 2) {
 				configJson.permission = {
 					...((configJson.permission as Readonly<Record<string, unknown>> | undefined) ?? {}),
-					websearch: options.webSearch.enabled ? "allow" : "deny",
+					websearch: webSearchEnabled ? "allow" : "deny",
 				};
+			}
+			if (major === 2) {
+				// v2-native switches: web search is otherwise available without any
+				// activation env, and automations (v2.4) let the agent schedule prompts
+				// and shell commands, which a headless review must never do.
+				configJson.websearch = webSearchEnabled ? { provider: backend } : false;
+				configJson.automations = false;
 			}
 
 			// The documented project config location is `opencode.json` in the working
 			// directory root (opencode.ai/docs/config, 2026-08); `.opencode/` holds
-			// agents/skills/commands but is not a config file location.
+			// agents/skills/commands but is not a config file location. v1-shaped
+			// `provider`/`permission`/`mcp`/`compaction` blocks stay as they are on v2:
+			// its config loader normalizes them (`ConfigNormalize.normalize`).
 			const configContent = JSON.stringify(configJson, null, 2);
 			const configPath = join(workingDir, OPENCODE_CONFIG_FILE);
 			await writeFile(configPath, configContent, "utf8");
@@ -227,21 +363,24 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 			// `--dir` and the sandbox cwd both point at workingDir, so the project-level
 			// opencode.json is discovered natively. Do not set OPENCODE_CONFIG to this host
 			// path: it is not valid inside docker/podman sandboxes and would load the same
-			// project file twice even on native runs.
+			// project file twice even on native runs. (v2 disables project discovery for
+			// isolation reasons and receives the file through `resolveRunIsolation`.)
 			envVars.OPENCODE_DISABLE_AUTOUPDATE = "true";
-			envVars.OPENCODE_DISABLE_TERMINAL_TITLE = "true";
-			envVars.OPENCODE_DISABLE_LSP_DOWNLOAD = "true";
-			// Custom-provider sessions only register the websearch tool when one of
-			// these activation envs is set; keep it absent for disabled/hermetic runs.
-			if (options?.webSearch?.enabled) {
-				const backend = resolveOpencodeSearchBackend(options.webSearch);
-				envVars[backend === "parallel" ? "OPENCODE_ENABLE_PARALLEL" : "OPENCODE_ENABLE_EXA"] = "1";
-				// Current OpenCode uses this explicit override when both hosted
-				// backends are available; older versions ignore it and still honor the
-				// single activation flag above.
-				envVars.OPENCODE_WEBSEARCH_PROVIDER = backend;
+			if (major === 1) {
+				envVars.OPENCODE_DISABLE_TERMINAL_TITLE = "true";
+				envVars.OPENCODE_DISABLE_LSP_DOWNLOAD = "true";
+			}
+			if (webSearchEnabled) {
+				// Custom-provider sessions only register the v1 websearch tool when one of
+				// these activation envs is set; keep it absent for disabled/hermetic runs.
+				if (major === 1) {
+					envVars[backend === "parallel" ? "OPENCODE_ENABLE_PARALLEL" : "OPENCODE_ENABLE_EXA"] = "1";
+					// v1 uses this explicit override when both hosted backends are available;
+					// older versions ignore it and still honor the activation flag above.
+					envVars.OPENCODE_WEBSEARCH_PROVIDER = backend;
+				}
 				Object.assign(envVars, buildWebSearchCredentialEnvVars(
-					options.webSearch,
+					webSearch,
 					{ [backend]: OPENCODE_WEB_SEARCH_CREDENTIAL_ENV_NAMES[backend]! },
 				));
 			}
@@ -252,6 +391,40 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 				]),
 				envVars,
 				workingDir,
+				cliMajorVersion: major,
+			};
+		},
+
+		/**
+		 * v2 `run` changes into `$PWD` before trusting its working directory
+		 * (`const root = process.env.PWD ?? process.cwd()`), and a native sandbox
+		 * inherits the server's environment, so a stale `PWD` would relocate the
+		 * review away from the bundle.
+		 *
+		 * v2 also discovers config, skills, agents and plugins from `.opencode`,
+		 * `.claude`, `.agents` and `opencode.json*` in every ancestor of the working
+		 * directory up to the filesystem root (`ConfigDiscovery.discover`), unlike
+		 * v1's worktree-bound lookup. Disabling project discovery restores the
+		 * bundle boundary; the bundle is then delivered explicitly, and because the
+		 * same switch also turns off project `AGENTS.md` lookup
+		 * (`InstructionDiscovery`), the instructions are mirrored into the isolated
+		 * global config directory v2 still reads.
+		 */
+		async resolveRunIsolation(agentDir: string): Promise<AgentRunIsolation> {
+			const major = await resolveMajorVersion();
+			const envVars: Record<string, string> = { PWD: agentDir };
+			if (major === 1) {
+				return { envVars };
+			}
+			return {
+				envVars: {
+					...envVars,
+					OPENCODE_CONFIG: joinSandboxPath(agentDir, OPENCODE_CONFIG_FILE),
+					OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+				},
+				globalConfigCopies: [
+					{ file: AGENTS_MD_FILE, as: `${OPENCODE_GLOBAL_CONFIG_SUBDIR}/${AGENTS_MD_FILE}` },
+				],
 			};
 		},
 	};

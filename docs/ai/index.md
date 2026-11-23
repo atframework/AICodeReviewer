@@ -87,7 +87,15 @@ IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
   内的索引命中和连续 revision 评审。用 `tgrep --stats` 确认查询使用索引。
 - 记录大仓库冷启动索引耗时、并发快照数量和磁盘峰值，再评估跨 revision 复用。
   缓存行为见[架构 §3.17](architecture.md#317-tgrep-代码搜索缓存)。
-- 单独评估 TypeScript 7 的编译与 ESLint 生态迁移，覆盖运行时包和文档站。
+- 用真实 provider 验收 OpenCode v2（`@opencode/cli`）：命令行、运行隔离与 MCP 直调已用
+  本地 mock 端点和真实 MCP server 实测，见 [M42](milestones/M42.md)；真实模型的评审质量、
+  Anthropic 协议预设、容器沙箱镜像内的安装与 Linux 行为仍未验收。
+- 单独评估 TypeScript 7 的编译与 ESLint 生态迁移，覆盖运行时包和文档站；
+  typescript-eslint 与 `@astrojs/check` 的 peer 范围目前仍不含 7.x。
+- 镜像工具 jaq v3.2.0、tgrep v1.2.8 已发布，当前仍钉 v3.1.2 / v1.2.7。升级 tgrep 前需在
+  真实索引与 `--stats` 下验证，并同步 `tgrep-index` 相关测试与来源记录。
+- `packageManager` 仍钉 pnpm 10.20.0（10.x 线最新为 10.34.9）；升级前按本机 store
+  约定单独验证，避免 `ERR_PNPM_UNEXPECTED_STORE`。
 
 ## 前瞻扩展（未纳入当前交付）
 
@@ -149,6 +157,7 @@ IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 | [M39](milestones/M39.md) | Slack、Discord、Telegram 本地接入 |
 | [M40](milestones/M40.md) | 社交 IM 复审与依赖、模型快照维护 |
 | [M41](milestones/M41.md) | 提示词与工具链现代化、依赖升级、tgrep 索引 |
+| [M42](milestones/M42.md) | OpenCode v2 适配、依赖与模型快照维护 |
 | [P0–P15](milestones/local-priority-queue.md) | 本地优先执行队列 |
 
 归档规则见根 [AGENTS.md](../../AGENTS.md)；详细过程由 Git 历史追溯。

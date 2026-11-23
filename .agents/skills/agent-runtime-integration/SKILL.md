@@ -17,6 +17,12 @@ user-invocable: false
    For platform presets, verify both protocol choices through the enriched model
    and actual bundle: catalog SDK metadata can describe a different protocol,
    and SDKs differ in whether they append /messages or /v1/messages.
+   An adapter that serves several CLI majors (OpenCode) branches on the major
+   read from `<binary> --version` once per run; pin it with `cliMajorVersion`
+   in tests. Exercise the real release binary against a local mock endpoint
+   before trusting a flag, config or stream shape. Keep what the CLI must
+   receive as sandbox-visible paths (cwd pin, explicit config, instruction
+   mirrors) in the adapter's `resolveRunIsolation`, not in host-side adapter env.
 3. Treat model config, MCP, instructions, skills, env/mounts and manifest as one
    per-run materialization. Write into the isolated bundle; env references keep
    secrets out of the bundle, while registered literal credentials (literal

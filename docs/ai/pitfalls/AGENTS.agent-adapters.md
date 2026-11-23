@@ -30,11 +30,30 @@ snapshots, not a current CLI specification.
   `KILO_CONFIG` to the sandbox-visible generated bundle file in the orchestrator;
   never trust a repository-owned file this way. Check actual CLI discovery as
   well as JSON shape (`server/test/review-orchestrator.test.ts`).
-- OpenCode: provider map keyed by ID, models nested beneath it, transport/auth
-  under provider `options`, request parameters under model `options`, and
-  `provider/model` CLI IDs. Discover root `opencode.json` via sandbox cwd/`--dir`;
-  do not set a host-only `OPENCODE_CONFIG` in containers. Known providers can
-  delegate catalog metadata; custom compatible providers need valid model entries.
+- OpenCode: the adapter reads the CLI major from `<binary> --version` once per
+  run (`cliMajorVersion` pins it; a never-probed adapter assumes v1). Both
+  majors emit the kilo-compatible JSON stream and differ everywhere else.
+  - v1: root `--pure` before `run`, then `--dir` and `--variant`.
+  - v2: `run --format json --standalone [--auto] --model provider/model#variant`;
+    `--pure`, `--dir` and `--variant` are rejected. An effort outside the
+    built-in variant names fails the run. A failure is only a stdout `error`
+    event, so the orchestrator falls back to the stream's last error when
+    stderr is empty.
+  - v2 `run` trusts `$PWD` over the working directory and walks every ancestor
+    directory for config, skills and plugins. `resolveRunIsolation` pins `PWD`
+    and delivers the bundle through `OPENCODE_CONFIG` with project discovery
+    disabled; the orchestrator then mirrors the bundle `AGENTS.md` into the
+    run's isolated XDG config directory, and the config `skills` entry restores
+    `.agents/skills`.
+  - A v2 bundle denies `websearch` (offered without any activation env) and
+    sets `codemode: false` on MCP servers, whose tools would otherwise be
+    reachable only through Code Mode's `execute` tool.
+  - Shared: provider map keyed by ID, models nested beneath it, transport/auth
+    under provider `options`, request parameters under model `options`, and
+    `provider/model` CLI IDs. Discover root `opencode.json` via sandbox
+    cwd/`--dir`; never set a host-only `OPENCODE_CONFIG` in containers. Known
+    providers can delegate catalog metadata; custom compatible providers need
+    valid model entries. v2 normalizes these v1-shaped blocks on load.
 - OpenCode/Kilo custom Anthropic providers need explicit `@ai-sdk/anthropic`
   and model entries. AI SDK appends `/messages`, while Anthropic SDK clients
   append `/v1/messages`: add `/v1` only in the generated AI SDK configuration.

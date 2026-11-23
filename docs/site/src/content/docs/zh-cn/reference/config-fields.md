@@ -148,7 +148,7 @@ provider 专属字段（`webhook_secret_env`、`token_env`、`port`、`user_env`
 | `workspaces.defaults.agent.context_compaction.auto` | boolean | — | 启用自动压缩 |
 | `workspaces.defaults.agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
 | `workspaces.defaults.agent.context_compaction.prune` | boolean | — | 修剪压缩后的历史 |
-| `workspaces.defaults.agent.web_search.enabled` | boolean | — | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo/opencode permission + 激活 env；claude-code/copilot-cli CLI 开关） |
+| `workspaces.defaults.agent.web_search.enabled` | boolean | — | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo permission + 激活 env；opencode permission 加 v1 激活 env 或 v2 配置开关；claude-code/copilot-cli CLI 开关） |
 | `workspaces.defaults.agent.web_search.providers` | string[] | — | 有序 provider：omp 使用完整链；kilo 仅接受 `exa`；opencode 选择首个 `exa`/`parallel` |
 | `workspaces.defaults.agent.web_search.exclude` | string[] | — | 从搜索链路剔除的 provider id → `providers.webSearchExclude` |
 | `workspaces.defaults.agent.web_search.timeout_seconds` | int 1–300 | — | 单 provider 传输超时 → `providers.webSearchTimeoutSeconds` |
@@ -202,7 +202,7 @@ provider 专属字段（`webhook_secret_env`、`token_env`、`port`、`user_env`
 | `workspaces.instances.<id>.agent.context_compaction.auto` | boolean | — | 启用自动压缩 |
 | `workspaces.instances.<id>.agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
 | `workspaces.instances.<id>.agent.context_compaction.prune` | boolean | — | 修剪压缩后的历史 |
-| `workspaces.instances.<id>.agent.web_search.enabled` | boolean | — | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo/opencode permission + 激活 env；claude-code/copilot-cli CLI 开关） |
+| `workspaces.instances.<id>.agent.web_search.enabled` | boolean | — | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo permission + 激活 env；opencode permission 加 v1 激活 env 或 v2 配置开关；claude-code/copilot-cli CLI 开关） |
 | `workspaces.instances.<id>.agent.web_search.providers` | string[] | — | 有序 provider：omp 使用完整链；kilo 仅接受 `exa`；opencode 选择首个 `exa`/`parallel` |
 | `workspaces.instances.<id>.agent.web_search.exclude` | string[] | — | 从搜索链路剔除的 provider id → `providers.webSearchExclude` |
 | `workspaces.instances.<id>.agent.web_search.timeout_seconds` | int 1–300 | — | 单 provider 传输超时 → `providers.webSearchTimeoutSeconds` |
@@ -487,7 +487,7 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
 | `agent.context_compaction.prune` | boolean | `true` | 修剪压缩后的历史 |
 | `agent.web_search` | object | `{ enabled: false }` | 各 agent 内置搜索工具的控制（omp/kilo/opencode 配置级，claude-code/copilot-cli 仅开关，zoo/pi 无）；AICR 始终物化显式开关 |
-| `agent.web_search.enabled` | boolean | `false` | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo/opencode permission + 激活 env；claude-code/copilot-cli CLI 开关） |
+| `agent.web_search.enabled` | boolean | `false` | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo permission + 激活 env；opencode permission 加 v1 激活 env 或 v2 配置开关；claude-code/copilot-cli CLI 开关） |
 | `agent.web_search.providers` | string[] | `[]` | 有序 provider：omp 使用完整链；kilo 仅接受 `exa`；opencode 选择首个 `exa`/`parallel` |
 | `agent.web_search.exclude` | string[] | `[]` | 从搜索链路剔除的 provider id → `providers.webSearchExclude` |
 | `agent.web_search.timeout_seconds` | int 1–300 | — | 单 provider 传输超时 → `providers.webSearchTimeoutSeconds` |

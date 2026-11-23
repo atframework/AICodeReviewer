@@ -163,7 +163,7 @@ Narrative: [Configuration overview](/en/configuration/overview/).
 | `workspaces.defaults.agent.context_compaction.auto` | boolean | — | Enable auto-compaction |
 | `workspaces.defaults.agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
 | `workspaces.defaults.agent.context_compaction.prune` | boolean | — | Prune compacted history |
-| `workspaces.defaults.agent.web_search.enabled` | boolean | — | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo/opencode permission + activation env; claude-code/copilot-cli CLI switch) |
+| `workspaces.defaults.agent.web_search.enabled` | boolean | — | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo permission + activation env; opencode permission plus activation env on v1 or a config switch on v2; claude-code/copilot-cli CLI switch) |
 | `workspaces.defaults.agent.web_search.providers` | string[] | — | Ordered providers: full omp chain; kilo accepts `exa`; opencode selects the first `exa`/`parallel` |
 | `workspaces.defaults.agent.web_search.exclude` | string[] | — | Provider ids removed from the search chain → `providers.webSearchExclude` |
 | `workspaces.defaults.agent.web_search.timeout_seconds` | int 1–300 | — | Per-provider transport timeout → `providers.webSearchTimeoutSeconds` |
@@ -217,7 +217,7 @@ Narrative: [Configuration overview](/en/configuration/overview/).
 | `workspaces.instances.<id>.agent.context_compaction.auto` | boolean | — | Enable auto-compaction |
 | `workspaces.instances.<id>.agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
 | `workspaces.instances.<id>.agent.context_compaction.prune` | boolean | — | Prune compacted history |
-| `workspaces.instances.<id>.agent.web_search.enabled` | boolean | — | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo/opencode permission + activation env; claude-code/copilot-cli CLI switch) |
+| `workspaces.instances.<id>.agent.web_search.enabled` | boolean | — | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo permission + activation env; opencode permission plus activation env on v1 or a config switch on v2; claude-code/copilot-cli CLI switch) |
 | `workspaces.instances.<id>.agent.web_search.providers` | string[] | — | Ordered providers: full omp chain; kilo accepts `exa`; opencode selects the first `exa`/`parallel` |
 | `workspaces.instances.<id>.agent.web_search.exclude` | string[] | — | Provider ids removed from the search chain → `providers.webSearchExclude` |
 | `workspaces.instances.<id>.agent.web_search.timeout_seconds` | int 1–300 | — | Per-provider transport timeout → `providers.webSearchTimeoutSeconds` |
@@ -524,7 +524,7 @@ Narrative: [Agent and sandbox](/en/configuration/agent/).
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
 | `agent.context_compaction.prune` | boolean | `true` | Prune compacted history |
 | `agent.web_search` | object | `{ enabled: false }` | Built-in search tool control per agent (omp/kilo/opencode config-level, claude-code/copilot-cli switch-only, zoo/pi none); AICR always materializes the explicit switch |
-| `agent.web_search.enabled` | boolean | `false` | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo/opencode permission + activation env; claude-code/copilot-cli CLI switch) |
+| `agent.web_search.enabled` | boolean | `false` | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo permission + activation env; opencode permission plus activation env on v1 or a config switch on v2; claude-code/copilot-cli CLI switch) |
 | `agent.web_search.providers` | string[] | `[]` | Ordered providers: full omp chain; kilo accepts `exa`; opencode selects the first `exa`/`parallel` |
 | `agent.web_search.exclude` | string[] | `[]` | Provider ids removed from the search chain → `providers.webSearchExclude` |
 | `agent.web_search.timeout_seconds` | int 1–300 | — | Per-provider transport timeout → `providers.webSearchTimeoutSeconds` |

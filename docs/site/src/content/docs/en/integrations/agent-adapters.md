@@ -114,18 +114,34 @@ schema-valid `limit`/`cost` pairs plus supported model capabilities. Injection
 is skipped when the provider hits a models.dev known provider, avoiding
 double-write conflicts.
 
-The agent runs as `opencode --pure run --format json --auto --dir <agent-dir>` with
-`--model provider/model` and emits part-wrapped `text` / `tool_use` events plus
-`step_finish` usage events. Configuration is written to `opencode.json` in the
-working-directory root and discovered through the sandbox cwd/`--dir` (avoiding
-a host-only config path inside containers); provider transport and auth live
-under provider `options`, model request parameters live under model
+AICR supports both OpenCode lines: v1 (npm `opencode-ai`) and v2 (npm
+`@opencode/cli`). On every run it reads the major version from
+`opencode --version` and builds the command line for that version; v2 is the
+line to install for new deployments.
+
+- v1 runs `opencode --pure run --format json --auto --dir <agent-dir>` with
+  `--model provider/model` and `--variant`.
+- v2 runs `opencode run --format json --standalone --auto --model provider/model#variant`.
+  `--standalone` gives the run a private server that inherits the bundle's
+  environment instead of a shared background service.
+
+Both emit part-wrapped `text` / `tool_use` events plus `step_finish` usage
+events, which AICR parses the same way. Configuration is written to
+`opencode.json` in the working-directory root: provider transport and auth
+live under provider `options`, model request parameters live under model
 `options`, and API keys use `{env:NAME}` references. The file also carries
-`compaction.{auto,prune}`, the `mcp` section for `aicr-output`, and a
+`compaction.auto`, the `mcp` section for `aicr-output`, and a
 `permission.skill` allow rule. Per-source instruction files remain audit
 artifacts; the combined `AGENTS.md` is the single active instruction surface.
-`--pure` disables external plugins, and update/title/LSP-download side effects
-are disabled for this one-shot run.
+
+v1 discovers `opencode.json` through the sandbox cwd/`--dir`. v2 additionally
+takes its working directory from `PWD` and scans every ancestor directory for
+config, skills and plugins, so AICR pins `PWD` to the bundle, passes the bundle
+config through `OPENCODE_CONFIG` with project discovery disabled, and mirrors
+`AGENTS.md` into the run's isolated config directory. A v2 bundle also keeps
+`aicr-output` tools directly callable (Code Mode opted out), disables web
+search and automations, and no longer sets `compaction.prune`, which v2
+ignores. Update checks are disabled for this one-shot run on both versions.
 
 ### `zoo` (Zoo Code)
 

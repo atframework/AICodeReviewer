@@ -7,12 +7,13 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
 ## Completed-turn usage for the Live dashboard
 
 - Sources:
-  - <https://github.com/anomalyco/opencode/blob/dev/packages/opencode/src/cli/cmd/run.ts>
+  - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/cli/src/run/noninteractive.ts>
+  - <https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/cli/cmd/run.ts>
   - <https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/json.md>
   - <https://github.com/can1357/oh-my-pi/blob/main/packages/coding-agent/src/modes/print-mode.ts>
-- Evidence: Completed CLI steps/messages are authoritative for usage; ignore cumulative deltas and replace the live preview on final accounting. Kilo upstream was not refreshed in that pass.
-- `last_checked`: 2026-09-12
-- `next_review`: 2026-12-12
+- Evidence: Completed CLI steps/messages are authoritative for usage; ignore cumulative deltas and replace the live preview on final accounting. OpenCode v2.4.0 still emits one `step_finish` per model turn with `part.tokens` (`input`, `output`, `reasoning`, `cache.{read,write}`) and `part.cost` (exercised 2026-11-23); Kilo upstream and pi-family sources were not refreshed in that pass.
+- `last_checked`: 2026-11-23
+- `next_review`: 2027-02-23
 - `update_trigger`: Agent CLI output-mode changes or live usage parser changes.
 
 ## LLM quota exhaustion and transient throttling
@@ -44,9 +45,9 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://opencode.ai/docs/providers/>
   - <https://github.com/Zoo-Code-Org/Zoo-Code/blob/8d4ed32f0606a4c7f45aac959540508aeac0b0e2/packages/types/src/provider-settings.ts>
 - Evidence: models.dev supplies provider/model metadata. Verify schema and provider IDs on refresh; do not infer stable search capabilities or current endpoint availability from a catalog row. Adapter injection must honor complete native model shapes and explicit user overrides.
-  The 2026-10-24 snapshot contains 230 providers and 8888 models. Kimi Coding metadata is split into `kimi-code-plan-cn` and `kimi-code-plan-global`; the `https://api.kimi.com/coding/v1` preset uses the CN provider ID while preserving existing model IDs.
-- `last_checked`: 2026-10-24
-- `next_review`: 2027-01-24
+  The 2026-11-23 snapshot contains 326 providers and 10207 models. Kimi Coding metadata is split into `kimi-code-plan-cn` and `kimi-code-plan-global`; the `https://api.kimi.com/coding/v1` preset uses the CN provider ID while preserving existing model IDs. GLM-5.4 is listed under `zhipuai-coding-plan` and `zai-coding-plan` only (1M context, 131072 output), not under the pay-as-you-go `zhipuai`/`zai` providers.
+- `last_checked`: 2026-11-23
+- `next_review`: 2027-02-23
 - `update_trigger`: Re-check before changing the model-catalog fetch URL, the api.json field mapping into `ModelSpec`, the per-tool config-injection strategy, or the build-time fallback snapshot source.
 
 ## China platform endpoints (config UI provider presets)
@@ -69,6 +70,21 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
 - `last_checked`: 2026-09-17
 - `next_review`: 2026-10-09
 - `update_trigger`: Endpoint, region, account restrictions, model retirement, catalog changes or SDK URL/auth behavior changes.
+
+## GLM Coding Plan and Kimi Code model lists
+
+- `last_checked`: 2026-11-23
+- Sources: [Z.AI GLM Coding Plan overview](https://docs.z.ai/devpack/overview),
+  [BigModel GLM Coding Plan overview](https://docs.bigmodel.cn/cn/coding-plan/overview),
+  [Kimi Code docs](https://www.kimi.com/code/docs/).
+- Evidence: Both plan overviews list GLM-5.4, GLM-5.3 and GLM-5.3-Flash for every
+  tier and state a 1M context for GLM-5.4; models.dev lists `glm-5.4` under the
+  Coding Plan providers only, so the pay-as-you-go presets do not suggest it.
+  Kimi Code documents six IDs (`k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `k3-256k`,
+  `kimi-for-coding`, `kimi-for-coding-highspeed`) and the preset suggests them in
+  that order. Endpoints were not re-verified and no live request was made.
+- `update_trigger`: Model additions or retirements on either plan, or a change to
+  `suggestedModels`.
 
 ## Opt-in coding endpoint acceptance
 

@@ -1144,7 +1144,14 @@ function adaptMcpServersForSandbox(
  *   bundle-local paths so headless reviews stay hermetic and never touch the
  *   developer's global kilo state (verified kilo v7.2.40 `config/config.ts` +
  *   `global/index.ts`).
+ *
+ * OpenCode v2 runs additionally receive their bundle config explicitly and read
+ * the mirrored instructions from this run's config directory, because their
+ * adapter disables project discovery (which otherwise walks every ancestor
+ * directory) through `resolveRunIsolation`.
  */
+const AGENT_XDG_CONFIG_SUBDIR = ".aicr-xdg-config";
+
 function agentConfigDirEnvVars(
   kind: string,
   sandboxAgentDir: string,
@@ -1159,7 +1166,7 @@ function agentConfigDirEnvVars(
     USERPROFILE: joinPath(".aicr-home"),
     APPDATA: joinPath(".aicr-appdata"),
     LOCALAPPDATA: joinPath(".aicr-localappdata"),
-    XDG_CONFIG_HOME: joinPath(".aicr-xdg-config"),
+    XDG_CONFIG_HOME: joinPath(AGENT_XDG_CONFIG_SUBDIR),
     XDG_DATA_HOME: joinPath(".aicr-xdg-data"),
     XDG_CACHE_HOME: joinPath(".aicr-xdg-cache"),
     XDG_STATE_HOME: joinPath(".aicr-xdg-state"),
@@ -1382,6 +1389,37 @@ function accumulateKiloStepFinishUsage(
   return true;
 }
 
+/** Message of a kilo/opencode `error` stream event. */
+function readKiloStreamError(event: Record<string, unknown>): string {
+  const errorData = event.error as Record<string, unknown> | undefined;
+  return typeof errorData?.message === "string"
+    ? errorData.message
+    : JSON.stringify(event.error);
+}
+
+/**
+ * The last `error` event of a kilo/opencode JSON stream. OpenCode v2 reports a
+ * failed `run --format json` only this way and drops its server's stderr unless
+ * `--print-logs` is set (anomalyco/opencode v2.4.0 `run/{run,noninteractive}.ts`,
+ * `services/standalone.ts`), so the stream is the only failure text.
+ */
+function lastKiloStreamError(stdout: string): string | undefined {
+  let last: string | undefined;
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const event = JSON.parse(trimmed) as Record<string, unknown>;
+      if (event.type === "error") {
+        last = readKiloStreamError(event);
+      }
+    } catch {
+      // Output that is not an event line carries no error event.
+    }
+  }
+  return last;
+}
+
 function extractKiloJsonStreamContent(
   stdout: string,
 ): KiloStreamExtractionResult {
@@ -1425,12 +1463,7 @@ function extractKiloJsonStreamContent(
       ) {
         textParts.push(event.content);
       } else if (event.type === "error") {
-        const errorData = event.error as Record<string, unknown> | undefined;
-        const message =
-          typeof errorData?.message === "string"
-            ? errorData.message
-            : JSON.stringify(event.error);
-        throw new Error(`Agent stream error: ${message}`);
+        throw new Error(`Agent stream error: ${readKiloStreamError(event)}`);
       } else if (
         event.type === "step-finish" ||
         event.type === "step_finish" ||
@@ -2150,6 +2183,13 @@ async function runAgentReviewInDirs(
           ? join(sandboxAgentDir, ".kilo/kilo.json")
           : `${sandboxAgentDir}/.kilo/kilo.json`;
     }
+    // Adapters whose CLI contract needs bundle paths as the sandbox sees them
+    // (OpenCode) resolve that here, so it joins the bundle env and the manifest's
+    // env keys like the HOME/XDG overrides above.
+    const runIsolation = await agentAdapter.resolveRunIsolation?.(sandboxAgentDir);
+    if (runIsolation) {
+      Object.assign(configDirEnvVars, runIsolation.envVars);
+    }
     const sandboxTmpDir =
       sandbox.kind === "native" ? materializedFs.tmpDir : "/workspace/tmp";
     Object.assign(configDirEnvVars, {
@@ -2201,6 +2241,19 @@ async function runAgentReviewInDirs(
         : {}),
       ...(bundleContext?.runId ? { runId: bundleContext.runId } : {}),
     });
+    if (runIsolation?.globalConfigCopies?.length) {
+      // Files the CLI reads only from its isolated global config directory, such as
+      // instructions when project discovery is off; copied below the bundle root the
+      // sandbox already sees, never from repository-owned input.
+      const isolatedConfigDir = join(materializedFs.agentDir, AGENT_XDG_CONFIG_SUBDIR);
+      for (const copy of runIsolation.globalConfigCopies) {
+        const content = bundle.configFiles.get(copy.file);
+        if (content === undefined) continue;
+        const target = join(isolatedConfigDir, copy.as);
+        await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+        await writeFile(target, content, { encoding: "utf8", mode: 0o600 });
+      }
+    }
     const taskFilePath = join(materializedFs.agentDir, TASK_HANDOFF_FILE_NAME);
     await rm(taskFilePath, { force: true });
     if (useTaskFile && sandboxTaskPath) {
@@ -2276,15 +2329,21 @@ async function runAgentReviewInDirs(
   }
 
   if (!agentResult.timedOut && agentResult.exitCode !== 0) {
-    if (isContextOverflowMessage(agentResult.stderr)) {
+    // OpenCode v2 reports a failed `run --format json` only as an `error` event on
+    // stdout and drops its server's stderr unless `--print-logs` is set, so a silent
+    // stderr falls back to the stream's last error.
+    const failure = isNdjsonStreamAgent && !agentResult.stderr.trim()
+      ? (lastKiloStreamError(agentResult.stdout) ?? agentResult.stderr)
+      : agentResult.stderr;
+    if (isContextOverflowMessage(failure)) {
       throw new AgentContextOverflowError(
         agentAdapter.kind,
-        agentResult.stderr,
-        detectContextOverflowDetails(agentResult.stderr),
+        failure,
+        detectContextOverflowDetails(failure),
       );
     }
     throw new Error(
-      `Agent ${agentAdapter.kind} exited with code ${agentResult.exitCode ?? "unknown"}: ${agentResult.stderr}`,
+      `Agent ${agentAdapter.kind} exited with code ${agentResult.exitCode ?? "unknown"}: ${failure}`,
     );
   }
 

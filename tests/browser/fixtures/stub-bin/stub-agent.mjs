@@ -1,9 +1,10 @@
 /**
  * Shared stub-agent runtime for the browser gate (P7 run isolation leg).
  * Stands in for the real kilo/opencode CLIs on the native-sandbox agent path:
- * the orchestrator spawns `<binary> run --auto --format json --model … --dir …`
- * (see packages/agents/src/kilo.ts buildCommand) and parses the NDJSON event
- * stream on stdout (extractKiloJsonStreamContent in review-orchestrator.ts).
+ * the orchestrator spawns `<binary> run --auto --format json --model …` (plus
+ * `--dir` for kilo; see packages/agents/src/{kilo,opencode}.ts buildCommand)
+ * and parses the NDJSON event stream on stdout (extractKiloJsonStreamContent
+ * in review-orchestrator.ts).
  *
  * Protocol emitted (exact envelope the orchestrator accepts):
  *   {"type":"text","part":{"type":"text","text":"<review payload JSON>"}}
@@ -26,9 +27,12 @@ export function runStubAgent(options) {
   const { binary, sentinel } = options;
   const argv = process.argv.slice(2);
 
-  // detectBinary (`<binary> --version`) must succeed without touching the log.
+  // `<binary> --version` must succeed without touching the log. OpenCode v1 prints
+  // the bare version and v2 `<name> v<version>`; the opencode stub reports a v2 CLI
+  // so this gate exercises the v2 contract: no `--pure`/`--dir`, the bundle config
+  // delivered through OPENCODE_CONFIG with project discovery disabled.
   if (argv.includes("--version")) {
-    process.stdout.write(`${binary}-stub 7.0.0\n`);
+    process.stdout.write(binary === "opencode" ? "opencode-stub v2.4.0\n" : `${binary}-stub 7.0.0\n`);
     return;
   }
 

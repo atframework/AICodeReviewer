@@ -111,6 +111,9 @@ AICR 直连调用（diff 压缩、结构化修复兜底）目前只实现了
 - 智谱/Z.AI 余额账户使用通用 OpenAI 端点。Anthropic 余额调用要求账户从未购买
   套餐且获得白名单；已订阅账户的套餐耗尽或过期后不会回退到余额。选择器只为
   Coding Plan 提供 Anthropic 预设，见[官方账户说明](https://zcode.z.ai/en/docs/configuration)。
+- GLM-5.4 只在智谱与 Z.AI 的 Coding Plan 预设中建议：两家套餐的所有档位都包含它，
+  按量付费目录里没有该模型。见 [Z.AI](https://docs.z.ai/devpack/overview)与
+  [BigModel](https://docs.bigmodel.cn/cn/coding-plan/overview)说明。
 - 协议预设不代表个人套餐允许自动化后端审查。需核对套餐适用场景与账户权限；
   服务端任务应选择允许该用途的按量 API。
 - `catalog_provider` 独立于协议解析元数据；端点和可用性以平台官方文档为准。
@@ -124,7 +127,7 @@ provider 条目还接受一组透传字段，用来控制推理模型的思考�
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
-| `reasoning_effort` | `minimal`、`low`、`medium`、`high`、`max` | 直连 LLM 调用时作为 `reasoning_effort` 发送；Kilo / opencode 适配器会物化为 `--variant`，Claude Code / Copilot CLI 映射为 `--effort`（`minimal` 档映射为 `low`）。 |
+| `reasoning_effort` | `minimal`、`low`、`medium`、`high`、`max` | 直连 LLM 调用时作为 `reasoning_effort` 发送；Kilo 适配器与 opencode v1 物化为 `--variant`，opencode v2 使用 `provider/model#variant` 模型后缀。Claude Code / Copilot CLI 映射为 `--effort`（`minimal` 档映射为 `low`）。 |
 | `thinking_level` | `off`、`minimal`、`low`、`medium`、`high`、`max` | 较高的抽象档位；未设 `reasoning_effort` 时按映射换算成 effort。 |
 | `thinking_budget_tokens` | int | 显式思考预算（token）。 |
 | `thinking.enabled` / `thinking.budget_tokens` | bool / int | Anthropic 风格的原生 thinking 配置。 |

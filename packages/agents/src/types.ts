@@ -6,12 +6,40 @@ export interface AgentDetectResult {
   readonly available: boolean;
   readonly binary: string;
   readonly version?: string;
+  /**
+   * CLI major version parsed from `version` by adapters that support more than one
+   * CLI contract (OpenCode). Absent when no semantic version could be read.
+   */
+  readonly majorVersion?: number;
 }
 
 export interface AgentMaterializeResult {
   readonly configFiles: ReadonlyMap<string, string>;
   readonly envVars: Readonly<Record<string, string>>;
   readonly workingDir: string;
+  /**
+   * CLI contract the config was generated for, when the adapter supports several.
+   * The runtime bundle branches on it for adapter-native wiring.
+   */
+  readonly cliMajorVersion?: number;
+}
+
+/**
+ * Run-scoped isolation for CLIs whose headless contract needs bundle paths as the
+ * sandbox sees them. Adapters only know host paths, so the orchestrator resolves
+ * this with the sandbox-visible agent directory before the bundle is built.
+ */
+export interface AgentRunIsolation {
+  /** Extra process environment; every value must be valid inside the sandbox. */
+  readonly envVars: Readonly<Record<string, string>>;
+  /**
+   * Bundle-root files the CLI only reads from its isolated global config
+   * directory (`XDG_CONFIG_HOME/<as>`), copied there once the bundle exists.
+   */
+  readonly globalConfigCopies?: readonly {
+    readonly file: string;
+    readonly as: string;
+  }[];
 }
 
 export interface AgentSpawnResult {
@@ -76,6 +104,12 @@ export interface AgentAdapter {
     workingDir: string,
     options?: AgentMaterializeOptions,
   ): Promise<AgentMaterializeResult>;
+  /**
+   * Resolves the isolation this run needs from paths the sandbox sees. `agentDir`
+   * is the sandbox-visible bundle root (the host path on a native sandbox).
+   * Absent for adapters whose CLI contract needs nothing beyond the bundle itself.
+   */
+  resolveRunIsolation?(agentDir: string): Promise<AgentRunIsolation | undefined>;
 }
 
 export interface AgentSpawnMcpServer {

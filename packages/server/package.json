@@ -23,16 +23,16 @@
     "@aicr/sandbox": "workspace:*",
     "@aicr/store": "workspace:*",
     "@aicr/vcs": "workspace:*",
-    "@larksuiteoapi/node-sdk": "^1.76.0",
-    "@slack/socket-mode": "3.1.1",
-    "fast-xml-parser": "^5.12.0",
-    "hono": "^4.13.17",
-    "undici": "8.12.4",
-    "ws": "^8.22.2",
+    "@larksuiteoapi/node-sdk": "^1.77.0",
+    "@slack/socket-mode": "3.2.0",
+    "fast-xml-parser": "^5.12.1",
+    "hono": "^4.13.21",
+    "undici": "8.13.1",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
-    "ioredis": "^6.0.0"
+    "ioredis": "^6.1.0"
   },
   "devDependencies": {
     "@types/ws": "^8.18.2"

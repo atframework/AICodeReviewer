@@ -113,7 +113,7 @@ top-level `compression` diff-summarization, which runs earlier in the pipeline.
 | --- | --- | --- | --- |
 | `auto` | bool | `true` | Enable auto-compaction in supported agent runtimes. |
 | `threshold_percent` | int (1–100) | – | Compact at this percent of the model context window (Kilo). |
-| `prune` | bool | `true` | Prune old tool outputs between turns (Kilo / opencode). |
+| `prune` | bool | `true` | Prune old tool outputs between turns (Kilo; opencode v1 only — v2 ignores it). |
 
 ```yaml
 agent:
@@ -130,7 +130,7 @@ Each agent CLI receives compaction config in its own format:
 | Agent | Where it lands |
 | --- | --- |
 | Kilo | `compaction.{auto,threshold_percent,prune}` in `kilo.json`. |
-| opencode | `compaction.{auto,prune}` in `opencode.json` (working-directory root, discovered through sandbox cwd/`--dir`). |
+| opencode | `compaction.{auto,prune}` in `opencode.json` (working-directory root). `prune` is written for v1 only; v2 drops it. |
 | Zoo | `autoCondenseContext` / `condenseContextPercentThreshold` in `.roo/settings.json`. |
 | Claude Code | Auto-compacts by default (delegated; no config injected). |
 | Copilot CLI | Not applicable (no context-management surface). |
@@ -209,7 +209,7 @@ and ignore the rest with a startup warning plus a manifest audit entry:
 | --- | --- | --- | --- |
 | oh-my-pi | `web_search.enabled` in `config.yml` | Full provider chain, 16 credential env names, SearXNG | `injected` |
 | kilo | `permission.websearch: allow/deny` in `kilo.json` + `KILO_ENABLE_EXA` activation env | Exa only (`credentials.exa` → `EXA_API_KEY`) | `injected` |
-| opencode | `permission.websearch` in `opencode.json` + activation and `OPENCODE_WEBSEARCH_PROVIDER` env | First listed Exa or Parallel provider; only its credential is injected | `injected` |
+| opencode | v1: `permission.websearch` in `opencode.json` + activation and `OPENCODE_WEBSEARCH_PROVIDER` env. v2: `permission.websearch` plus the config `websearch` switch (`false`, or `{ provider }`), because v2 offers the tool without any activation env | First listed Exa or Parallel provider; only its credential is injected | `injected` |
 | claude-code | `--disallowedTools WebSearch` when disabled | None (Anthropic-owned backend) | `delegated` |
 | copilot-cli | `--excluded-tools=web_search,web_fetch` when disabled | None (Copilot subscription backend) | `delegated` |
 | zoo / pi | — | No built-in search tool | `not_applicable` |
