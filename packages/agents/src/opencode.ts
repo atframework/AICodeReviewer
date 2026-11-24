@@ -155,7 +155,7 @@ function omitOpencodeV2UnsupportedModelFields(entry: Record<string, unknown>): R
 }
 
 function resolveOpencodeVariant(model: ModelSpec): string | undefined {
-	return model.defaultReasoningEffort ?? model.reasoningEffort;
+	return model.reasoningEffort ?? model.defaultReasoningEffort;
 }
 
 /**
@@ -316,7 +316,7 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 
 	/**
 	 * The contract for this run: the pinned option, else an execution-environment
-	 * probe when provided (for container sandboxes, without touching the host cache),
+	 * probe when provided (without touching the host cache),
 	 * else a fresh host `<binary> --version` reading.
 	 */
 	const resolveMajorVersion = async (customProbe?: AgentVersionProbe): Promise<1 | 2> => {

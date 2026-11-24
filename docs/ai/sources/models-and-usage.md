@@ -45,8 +45,8 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://opencode.ai/docs/providers/>
   - <https://github.com/Zoo-Code-Org/Zoo-Code/blob/8d4ed32f0606a4c7f45aac959540508aeac0b0e2/packages/types/src/provider-settings.ts>
 - Evidence: models.dev supplies provider/model metadata. Verify schema and provider IDs on refresh; do not infer stable search capabilities or current endpoint availability from a catalog row. Adapter injection must honor complete native model shapes and explicit user overrides.
-  The 2026-11-23 snapshot contains 326 providers and 10207 models. Kimi Coding metadata is split into `kimi-code-plan-cn` and `kimi-code-plan-global`; the `https://api.kimi.com/coding/v1` preset uses the CN provider ID while preserving existing model IDs. GLM-5.4 is listed under `zhipuai-coding-plan` and `zai-coding-plan` only (1M context, 131072 output), not under the pay-as-you-go `zhipuai`/`zai` providers.
-- `last_checked`: 2026-11-23
+  The 2026-11-24 snapshot contains 326 providers and 10182 models. Kimi Coding metadata is split into `kimi-code-plan-cn` and `kimi-code-plan-global`. The `https://api.kimi.com/coding/v1` preset uses the CN provider ID and preserves existing model IDs. GLM-5.4 is listed under `zhipuai-coding-plan` and `zai-coding-plan` (1M context, 131072 output). The [GLM-5.4 model guide](https://docs.z.ai/guides/llm/glm-5.4) confirms Coding Plan availability and lists the Model API as pending.
+- `last_checked`: 2026-11-24
 - `next_review`: 2027-02-23
 - `update_trigger`: Re-check before changing the model-catalog fetch URL, the api.json field mapping into `ModelSpec`, the per-tool config-injection strategy, or the build-time fallback snapshot source.
 

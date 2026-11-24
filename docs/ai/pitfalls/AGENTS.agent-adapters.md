@@ -32,11 +32,13 @@ snapshots, not a current CLI specification.
   well as JSON shape (`server/test/review-orchestrator.test.ts`).
 - OpenCode: the adapter reads the CLI major from `<binary> --version` in the
   target execution environment (`cliMajorVersion` pins it; a never-probed
-  adapter assumes v1). Container sandboxes probe inside the container via
-  `resolveRunIsolation(..., { probeVersion })` and thread `cliMajorVersion`
-  through isolation → runtime bundle → `buildCommand` without touching host
-  probe state, avoiding host-missing fallbacks and cross-image races. Both
-  majors emit the kilo-compatible JSON stream and differ everywhere else.
+  adapter assumes v1). The orchestrator supplies `probeVersion` to
+  `resolveRunIsolation` for native and container runs. Use the run's HOME/XDG
+  paths for the probe because OpenCode v2 opens its log before printing
+  `--version`. Thread `cliMajorVersion` through isolation → runtime bundle →
+  `buildCommand` so concurrent runs can target different versions. Both majors
+  emit the kilo-compatible JSON stream. Explicit reasoning effort takes
+  precedence over the model default.
   - v1: root `--pure` before `run`, then `--dir` and `--variant`.
   - v2: `run --format json --standalone [--auto] --model provider/model#variant`;
     `--pure`, `--dir` and `--variant` are rejected. `Variant.resolve` emits

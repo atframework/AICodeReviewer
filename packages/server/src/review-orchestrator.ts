@@ -1407,15 +1407,14 @@ const sandboxInstanceCliProbeCache = new WeakMap<
 >();
 
 /**
- * Probes an agent CLI version inside a non-native sandbox (docker/podman/etc.)
- * instead of inspecting the AICR host binary. Successful readings are cached
- * per container image (TTL-bounded) or per sandbox instance when no image name
- * is exposed, preventing cross-image contamination while avoiding redundant
- * probe containers on consecutive runs.
+ * Probes the CLI in the target sandbox. OpenCode v2 initializes its log even
+ * for --version, so use the run's isolated paths before generating its config.
+ * Cache container probes per image or sandbox instance to avoid extra launches.
  */
 function createSandboxVersionProbe(
   sandbox: SandboxBackend,
   cwd: string,
+  env: Readonly<Record<string, string>>,
   signal?: AbortSignal,
 ): AgentVersionProbe {
   return async (binary, args): Promise<AgentVersionProbeResult> => {
@@ -1429,7 +1428,7 @@ function createSandboxVersionProbe(
       if (cached && Date.now() - cached.at < CONTAINER_CLI_PROBE_TTL_MS) {
         return cached.result;
       }
-    } else {
+    } else if (sandbox.kind !== "native") {
       const cached = sandboxInstanceCliProbeCache.get(sandbox)?.get(commandKey);
       if (cached) return cached;
     }
@@ -1438,6 +1437,7 @@ function createSandboxVersionProbe(
       ...(signal ? { signal } : {}),
       command: [binary, ...args],
       cwd,
+      env,
       timeoutMs: CONTAINER_CLI_PROBE_TIMEOUT_MS,
     });
     if (result.timedOut || result.exitCode !== 0) {
@@ -1459,7 +1459,7 @@ function createSandboxVersionProbe(
         at: Date.now(),
         result: probeResult,
       });
-    } else {
+    } else if (sandbox.kind !== "native") {
       let instanceCache = sandboxInstanceCliProbeCache.get(sandbox);
       if (!instanceCache) {
         instanceCache = new Map();
@@ -2338,27 +2338,6 @@ async function runAgentReviewInDirs(
           ? join(sandboxAgentDir, ".kilo/kilo.json")
           : `${sandboxAgentDir}/.kilo/kilo.json`;
     }
-    // Adapters whose CLI contract needs bundle paths as the sandbox sees them
-    // (OpenCode) resolve that here, so it joins the bundle env and the manifest's
-    // env keys like the HOME/XDG overrides above. Container sandboxes probe the
-    // CLI version inside the sandbox rather than on the AICR host.
-    const sandboxVersionProbe =
-      sandbox.kind !== "native"
-        ? createSandboxVersionProbe(
-            sandbox,
-            materializedFs.agentDir,
-            options.signal,
-          )
-        : undefined;
-    const runIsolation = await agentAdapter.resolveRunIsolation?.(
-      sandboxAgentDir,
-      sandboxVersionProbe ? { probeVersion: sandboxVersionProbe } : undefined,
-    );
-    options.signal?.throwIfAborted();
-    if (runIsolation) {
-      Object.assign(configDirEnvVars, runIsolation.envVars);
-    }
-    const resolvedCliMajorVersion = runIsolation?.cliMajorVersion;
     const sandboxTmpDir =
       sandbox.kind === "native" ? materializedFs.tmpDir : "/workspace/tmp";
     Object.assign(configDirEnvVars, {
@@ -2366,6 +2345,22 @@ async function runAgentReviewInDirs(
       TMP: sandboxTmpDir,
       TEMP: sandboxTmpDir,
     });
+    const runIsolation = await agentAdapter.resolveRunIsolation?.(
+      sandboxAgentDir,
+      {
+        probeVersion: createSandboxVersionProbe(
+          sandbox,
+          materializedFs.agentDir,
+          { ...configDirEnvVars, PWD: sandboxAgentDir },
+          options.signal,
+        ),
+      },
+    );
+    options.signal?.throwIfAborted();
+    if (runIsolation) {
+      Object.assign(configDirEnvVars, runIsolation.envVars);
+    }
+    const resolvedCliMajorVersion = runIsolation?.cliMajorVersion;
     const mcpServers = adaptMcpServersForSandbox(
       bundleContext?.mcpServers,
       sandbox,

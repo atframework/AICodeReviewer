@@ -37,8 +37,8 @@ Sources: root/package manifests, `pnpm-workspace.yaml`, `tsconfig.json`,
 - Check TypeScript/ESLint/Astro peers together. When the newest releases have
   incompatible peer ranges, record and validate a compatible exception rather
   than forcing an unsupported pair. TypeScript 7 is outside the peer ranges of
-  typescript-eslint (`>=4.8.4 <6.1.0` at 8.73.0) and `@astrojs/check` (`^5 || ^6`
-  at 0.9.12), checked 2026-11-23: keep `~6.0.3` until both accept it.
+  typescript-eslint (`>=4.8.4 <6.1.0` at 8.74.0) and `@astrojs/check` (`^5 || ^6`
+  at 0.9.12), checked 2026-11-24. Keep `~6.0.3` until both accept it.
   TypeScript 6 runtime projects should declare
   `types: ["node"]` explicitly instead of relying on implicit `@types` inclusion.
   A major Zod bump is a schema migration: default/refinement ordering, errors,

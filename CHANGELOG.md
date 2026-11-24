@@ -7,18 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0]
+
 ### Added
 
-- OpenCode v2 support (`@opencode/cli`). The adapter reads the CLI major version from `opencode --version` in the target execution environment (probing inside container sandboxes rather than on the AICR host) and threads the resolved contract through isolation, bundle materialization, and command generation. v2 runs `opencode run --format json --standalone --auto --model provider/model#variant`, declares protocol-appropriate model `variants` so configured reasoning efforts avoid `VariantUnavailableError`, keeps `aicr-output` MCP tools directly callable, disables web search and automations, omits unsupported legacy fields (including boolean `interleaved`), and disables background `models.dev` refreshes and file watching on one-shot runs. v2 runs are also isolated from the host: `PWD` is pinned to the bundle, the bundle config is passed explicitly with project discovery disabled, and the combined `AGENTS.md` is mirrored into the run's isolated config directory, so OpenCode v2 no longer pulls config, skills or plugins from ancestor directories of the agent directory.
-- The offline models.dev snapshot now contains 326 providers and 10207 models and includes GLM-5.4, suggested by the Zhipu and Z.AI GLM Coding Plan presets. Provider presets also update recommended models for Kimi Code, Kimi Open Platform (`kimi-k3.1-pro*`), Alibaba Cloud Model Studio / Token Plan (`qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`, `kimi-k2.7-code`, `glm-5.3`, `deepseek-v4-pro`, `deepseek-v4.1-flash`), Tencent Token Plan / TokenHub (`hy4`), and DeepSeek (`deepseek-flash`).
+- OpenCode v2 support (`@opencode/cli`). The adapter reads the CLI major version from `opencode --version` in the target sandbox with run-local HOME and XDG directories and threads the resolved contract through isolation, bundle materialization, and command generation. v2 runs `opencode run --format json --standalone --auto --model provider/model#variant`, declares protocol-appropriate model `variants` so configured reasoning efforts avoid `VariantUnavailableError`, keeps `aicr-output` MCP tools directly callable, disables web search and automations, omits unsupported legacy fields (including boolean `interleaved`), and disables background `models.dev` refreshes and file watching on one-shot runs. v2 runs are also isolated from the host: `PWD` is pinned to the bundle, the bundle config is passed explicitly with project discovery disabled, and the combined `AGENTS.md` is mirrored into the run's isolated config directory, so OpenCode v2 no longer pulls config, skills or plugins from ancestor directories of the agent directory.
+- Persistent per-workspace `tgrep` code search index cache (`<instanceRoot>/.tgrep-cache/`, read-only mounted into container sandboxes) and the `aicr.search_code` tool across native MCP and direct-LLM follow-up paths, with automatic fallback to `rg` when indexing is unavailable.
+- The offline models.dev snapshot now contains 326 providers and 10182 models and includes GLM-5.4, suggested by the Zhipu and Z.AI GLM Coding Plan presets. Provider presets also update recommended models for Kimi Code, Kimi Open Platform (`kimi-k3.1-pro*`), Alibaba Cloud Model Studio / Token Plan (`qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`, `kimi-k2.7-code`, `glm-5.3`, `deepseek-v4-pro`, `deepseek-v4.1-flash`), Tencent Token Plan / TokenHub (`hy4`), and DeepSeek (`deepseek-flash`).
 
 ### Changed
 
-- Updated workspace dependencies to the latest compatible releases, including Playwright 1.65.1, Vitest 5.1.1, ESLint 10.15, Astro 7.4.13, Starlight 0.43.1, better-sqlite3 13.2, undici 8.13.1 and `@slack/socket-mode` 3.2. TypeScript remains at 6.0.3 because the typescript-eslint and `@astrojs/check` peer ranges exclude 7.x. Run `pnpm exec playwright install chromium` once after pulling this change; the upgraded Playwright pins a new browser revision.
+- Updated workspace dependencies to the latest compatible releases, including Playwright 1.65.1, Vitest 5.1.1, ESLint 10.15, typescript-eslint 8.74, Astro 7.4.13, Starlight 0.43.1, better-sqlite3 13.2, undici 8.13.1 and `@slack/socket-mode` 3.2, and refreshed pinned runtime-image CLI tools (`kubectl` v1.37 source, `yq` v4.54.3, `dust`, `xh`, `doggo`, `jaq`, `difftastic`, `ouch`, `watchexec`, and `tgrep` v1.2.7). TypeScript remains at 6.0.3 because the typescript-eslint and `@astrojs/check` peer ranges exclude 7.x. Run `pnpm exec playwright install chromium` once after pulling this change; the upgraded Playwright pins a new browser revision.
 
 ### Fixed
 
+- OpenCode probes now use each run's writable sandbox directories. Docker and
+  Podman attach stdin when sending a review prompt, and explicit OpenCode
+  reasoning effort takes precedence over the model default.
 - OpenCode / Kilo non-zero exits now always extract the JSON stream's last `error` event (retaining OpenCode v2 `error.type` and bounded `error.response.body`) even when `stderr` carries warnings, fall back to bounded plain-text `stdout` when both are empty, preserve context-overflow detection, and trigger model-chain fallback on durable OpenCode v2 quota/budget error types (`provider.quota`, `provider.budget-limit`, `provider.free-limit`, `provider.go-limit`, etc.).
+- Review orchestration now continues context verification across model fallback, fixes managed-issue source verification and WeCom recovery, and avoids `Premature close` and MSYS/BSD `tar -C` path-parsing failures during `tgrep` cache archive extraction.
 
 ## [0.4.0]
 
@@ -136,8 +143,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v0.5.0...HEAD
 [0.1.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.1.0
 [0.2.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.2.0
 [0.3.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.3.0
 [0.4.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.4.0
+[0.5.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.5.0

@@ -3739,8 +3739,8 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
     }
   });
 
-  it("probes an unpinned OpenCode binary inside a container sandbox instead of the host", async () => {
-    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-docker-probe-"));
+  it.each(["native", "docker"] as const)("probes an unpinned OpenCode binary with the isolated %s runtime paths", async kind => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-version-probe-"));
 
     try {
       await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
@@ -3753,12 +3753,14 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
       });
       const spawnCalls: SandboxSpawnOptions[] = [];
       let hostAgentDir = "";
+      let hostTmpDir = "";
       let configJsonText = "";
       let bundleManifest: { cliMajorVersion?: number } | undefined;
       const sandbox: SandboxBackend = {
-        kind: "docker",
+        kind,
         async materializeFs(layout) {
           hostAgentDir = layout.agentDir;
+          hostTmpDir = layout.tmpDir;
           await mkdir(layout.agentDir, { recursive: true });
           await mkdir(layout.tmpDir, { recursive: true });
           return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
@@ -3766,7 +3768,11 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
         async spawn(spawnOptions) {
           spawnCalls.push(spawnOptions);
           if (spawnOptions.command[1] === "--version") {
-            return { exitCode: 0, stdout: "opencode v2.4.0\n", stderr: "", timedOut: false, durationMs: 5 };
+            // OpenCode v2 opens its log under XDG_DATA_HOME before printing a version.
+            if (!spawnOptions.env?.XDG_DATA_HOME) {
+              return { exitCode: 1, stdout: "", stderr: "Log directory is read-only", timedOut: false, durationMs: 5 };
+            }
+            return { exitCode: 0, stdout: "opencode v2.4.1\n", stderr: "", timedOut: false, durationMs: 5 };
           }
           bundleManifest = JSON.parse(await readFile(join(hostAgentDir, "manifest.json"), "utf8"));
           configJsonText = await readFile(join(hostAgentDir, "opencode.json"), "utf8");
@@ -3774,10 +3780,7 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
         },
         async teardown() {},
       };
-      // Unpinned adapter whose binary name does not exist on the host PATH:
-      // host probing would fail and fall back to v1 unless the orchestrator
-      // probes inside the container sandbox.
-      const agentAdapter = createOpencodeAdapter({ binary: "opencode-container-only" });
+      const agentAdapter = createOpencodeAdapter({ binary: "opencode-probe-fixture" });
       const glmModel: ModelSpec = {
         providerKind: "openai_compatible",
         providerId: "zhipuai-coding-plan",
@@ -3787,6 +3790,7 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
         contextWindow: 1_000_000,
         maxOutputTokens: 131_072,
         supportedReasoningEfforts: ["low", "high", "max"],
+        defaultReasoningEffort: "high",
         reasoningEffort: "max",
       };
 
@@ -3809,9 +3813,23 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
       );
 
       expect(spawnCalls).toHaveLength(2);
-      expect(spawnCalls[0]?.command).toEqual(["opencode-container-only", "--version"]);
+      const agentDir = kind === "native" ? hostAgentDir : "/workspace/agent";
+      const sandboxPath = (suffix: string) => kind === "native" ? join(agentDir, suffix) : `${agentDir}/${suffix}`;
+      expect(spawnCalls[0]).toMatchObject({
+        command: ["opencode-probe-fixture", "--version"],
+        cwd: hostAgentDir,
+        env: {
+          HOME: sandboxPath(".aicr-home"),
+          PWD: agentDir,
+          XDG_CONFIG_HOME: sandboxPath(".aicr-xdg-config"),
+          XDG_DATA_HOME: sandboxPath(".aicr-xdg-data"),
+          TMPDIR: kind === "native" ? hostTmpDir : "/workspace/tmp",
+        },
+      });
+      expect(spawnCalls[0]?.env?.ZHIPU_API_KEY).toBeUndefined();
+      expect(spawnCalls[0]?.stdin).toBeUndefined();
       expect(spawnCalls[1]?.command).toEqual([
-        "opencode-container-only",
+        "opencode-probe-fixture",
         "run",
         "--format",
         "json",
@@ -3820,7 +3838,7 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
         "--model",
         "zhipuai-coding-plan/glm-5.4#max",
       ]);
-      expect(spawnCalls[1]?.env?.OPENCODE_CONFIG).toBe("/workspace/agent/opencode.json");
+      expect(spawnCalls[1]?.env?.OPENCODE_CONFIG).toBe(sandboxPath("opencode.json"));
       expect(spawnCalls[1]?.env?.OPENCODE_CONFIG_PROJECT_DISABLE).toBe("1");
       expect(spawnCalls[1]?.env?.OPENCODE_DISABLE_MODELS_FETCH).toBe("1");
       expect(spawnCalls[1]?.env?.OPENCODE_FILEWATCHER_DISABLE).toBe("1");

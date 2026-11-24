@@ -56,6 +56,10 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://opencode.ai/docs/models/>
   - <https://opencode.ai/config.json>
   - <https://github.com/anomalyco/opencode/releases/tag/v2.4.0>
+  - <https://github.com/anomalyco/opencode/releases/tag/v2.4.1>
+  - <https://github.com/anomalyco/opencode/blob/v2.4.1/packages/cli/src/run/run.ts>
+  - <https://docs.docker.com/reference/cli/docker/container/run/>
+  - <https://docs.podman.io/en/latest/markdown/podman-run.1.html>
   - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/cli/src/commands/commands.ts>
   - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/cli/src/run/run.ts>
   - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/cli/src/run/noninteractive.ts>
@@ -74,6 +78,12 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   `opencode.json`, a provider-keyed model map, env references, native MCP and
   canonical skill discovery. Root `--pure` disables external plugins; `run`
   takes `--dir`, `--variant` and `--auto`.
+- Evidence (v2.4.1, 2026-11-24): The released Windows binary opens its log
+  under the data directory during `--version` and fails if the directory is
+  read-only. It detects correctly with run-local HOME/XDG paths. The verified
+  flags still accept a prompt on stdin and emit a JSON error with exit failure
+  when no message arrives. Docker and Podman require `--interactive` to pass
+  that stdin through to the container.
 - Evidence (v2.4.0, 2026-11-23; read from source and exercised with the release
   binary on Windows against a local mock endpoint and mock/real MCP servers):
   - v2 ships as npm `@opencode/cli` (bins `opencode`, `opencode2`); `opencode-ai`
@@ -127,10 +137,11 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
     `OPENCODE_DISABLE_LSP_DOWNLOAD` are not read.
 - Local checks: `packages/agents/test/index.test.ts` (both contracts, v2
   variants, container `probeVersion` hook), `packages/agents/test/provider-presets.test.ts`
-  (v1/v2 pinned), `packages/server/test/review-orchestrator.test.ts` (container
-  sandbox probing, run isolation, stream error fallback with warning stderr /
+  (v1/v2 pinned), `packages/sandbox/test/docker.test.ts` (stdin attachment and
+  early pipe closure), `packages/server/test/review-orchestrator.test.ts` (native
+  and container probing, run isolation, stream error fallback with warning stderr /
   plain stdout / quota fallback). No real provider request was made.
-- `last_checked`: 2026-11-23
+- `last_checked`: 2026-11-24
 - `next_review`: 2027-02-23
 - `update_trigger`: Re-check before changing the opencode command line, run
   isolation or config materialization; when a new OpenCode major or a `run` or

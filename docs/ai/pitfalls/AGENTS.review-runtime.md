@@ -83,7 +83,10 @@ Sources: `packages/sandbox/src/types.ts`, `native.ts`, `docker.ts`,
   `ws.sourceDir` in fake VCS adapters like the real ones do
   (`packages/server/test/review-orchestrator.test.ts` L09/L12 cases).
 - For stdin use spawn-based runners; `execFile` has no synchronous-style `input`
-  option. Preserve optional-property semantics when constructing adapter options.
+  option. Docker and Podman need `run --interactive` to forward a piped prompt.
+  Keep this flag conditional on input and leave TTY allocation off to preserve
+  separate stdout/stderr streams. A startup failure can close stdin early, so
+  retain the runner's exit status and diagnostics (`sandbox/test/docker.test.ts`).
 - Timeout kills the entire descendant tree: Linux `/proc` PPID traversal catches
   `setsid` escapees that process-group signals miss; Windows uses tree termination.
   Keep TERM→KILL escalation and the stdio-destroy/force-resolve backstop. Validate

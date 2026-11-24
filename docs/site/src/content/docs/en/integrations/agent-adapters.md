@@ -115,10 +115,10 @@ is skipped when the provider hits a models.dev known provider, avoiding
 double-write conflicts.
 
 AICR supports both OpenCode lines: v1 (npm `opencode-ai`) and v2 (npm
-`@opencode/cli`). On every run it reads the major version from
-`opencode --version` in the target execution environment (probing inside
-container sandboxes rather than on the AICR host) and builds the command line
-and bundle for that version; v2 is the line to install for new deployments.
+`@opencode/cli`). Install the executable on PATH in the environment that runs
+the review. AICR probes `opencode --version` with the run's isolated HOME and XDG
+paths in the native or container sandbox, then builds the command and bundle for
+the detected major. New deployments can use v2.
 
 - v1 runs `opencode --pure run --format json --auto --dir <agent-dir>` with
   `--model provider/model` and `--variant`.
@@ -126,8 +126,10 @@ and bundle for that version; v2 is the line to install for new deployments.
   `--standalone` gives the run a private server that inherits the bundle's
   environment instead of a shared background service.
 
-Both emit part-wrapped `text` / `tool_use` events plus `step_finish` usage
-events, which AICR parses the same way. Configuration is written to
+Both receive the review prompt on standard input, including in Docker and
+Podman, and emit part-wrapped `text` / `tool_use` events plus `step_finish`
+usage events. The configured reasoning effort takes precedence over the model
+default. Configuration is written to
 `opencode.json` in the working-directory root: provider transport and auth
 live under provider `options`, model request parameters live under model
 `options`, and API keys use `{env:NAME}` references. The file also carries

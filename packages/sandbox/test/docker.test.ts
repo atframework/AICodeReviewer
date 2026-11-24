@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { preflightSandbox, createDockerSandboxBackend } from "../src/docker.js";
+import { preflightSandbox, createDockerSandboxBackend, execContainerCommand } from "../src/docker.js";
 
 describe("createDockerSandboxBackend", () => {
   it("forwards cancellation and forcibly removes the running container", async () => {
@@ -40,6 +40,42 @@ describe("createDockerSandboxBackend", () => {
     expect(chunks).toEqual(["turn complete\n"]);
     expect(result.stdout).toBe(chunks.join(""));
   });
+
+  it.each(["docker", "podman", "docker_socket"] as const)(
+    "attaches stdin without a TTY for %s prompts and leaves it detached for version probes",
+    async (kind) => {
+      const calls: Array<{ args: readonly string[]; stdin: string | undefined }> = [];
+      const image = "aicr-test:latest";
+      const backend = createDockerSandboxBackend({
+        kind, image,
+        commandRunner: async (_engine, args, options) => {
+          calls.push({ args, stdin: options?.stdin });
+          return { stdout: "", stderr: "", exitCode: 0 };
+        },
+      });
+      const stdin = "Review this patch.\nSecond line.";
+      await backend.spawn({ command: ["opencode", "run"], cwd: process.cwd(), stdin });
+      await backend.spawn({ command: ["opencode", "--version"], cwd: process.cwd() });
+
+      const run = calls[0]!;
+      const runOptions = run.args.slice(1, run.args.indexOf(image));
+      expect(runOptions).toContain("--interactive");
+      expect(runOptions).not.toContain("--tty");
+      expect(run.stdin).toBe(stdin);
+      expect(calls[1]?.args).not.toContain("--interactive");
+      expect(calls[1]?.stdin).toBeUndefined();
+    },
+  );
+
+  it("preserves the runner exit status when it closes stdin before reading the prompt", async () => {
+    const result = await execContainerCommand(
+      process.execPath,
+      ["-e", "process.stderr.write('startup failed'); process.exitCode = 7"],
+      { stdin: "x".repeat(4 * 1024 * 1024), timeoutMs: 5000 },
+    );
+    expect(result).toEqual({ stdout: "", stderr: "startup failed", exitCode: 7 });
+  });
+
   it("creates a backend with kind 'docker'", () => {
     const backend = createDockerSandboxBackend();
     expect(backend.kind).toBe("docker");

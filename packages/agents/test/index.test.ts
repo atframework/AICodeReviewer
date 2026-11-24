@@ -1664,6 +1664,18 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
     ]);
   });
 
+  it.each([1, 2] as const)("prefers the configured reasoning effort over the default on v%s", (cliMajorVersion) => {
+    const adapter = createOpencodeAdapter({ cliMajorVersion });
+    const command = adapter.buildCommand("t", {
+      workingDir: "/workspace",
+      model: { ...probeModel, defaultReasoningEffort: "medium", reasoningEffort: "high" },
+      task: "t",
+    });
+    expect(command).toEqual(expect.arrayContaining(
+      cliMajorVersion === 1 ? ["--variant", "high"] : ["--model", "probe/probe-model#high"],
+    ));
+  });
+
   describe("buildCommand", () => {
     it("uses --standalone and the bundle cwd instead of --pure and --dir", () => {
       const command = createOpencodeAdapter({ cliMajorVersion: 2 }).buildCommand("review this", {

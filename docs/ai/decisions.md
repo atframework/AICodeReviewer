@@ -208,9 +208,9 @@ manual Retry。规则见[输出渠道](../output-channels.md#automatic-commit-ba
 ### D52：CLI 多主版本契约与运行隔离（M42）
 
 适配器在同一 `AgentKind` 下支持多个 CLI 主版本时（OpenCode v1/v2），按目标执行环境探测
-`<binary> --version` 判定主版本：原生沙箱探测宿主，容器沙箱通过 `resolveRunIsolation` 的
-`probeVersion` 回调在容器内探测并按镜像/沙箱实例缓存（`cliMajorVersion` 可固定；从未探测
-时按最低已知版本）。本次解析出的 `cliMajorVersion` 贯穿 `resolveRunIsolation` →
+`<binary> --version` 判定主版本。原生和容器沙箱均经 `resolveRunIsolation` 的
+`probeVersion` 回调使用本次运行隔离的目录探测，容器结果按镜像或沙箱实例缓存。
+`cliMajorVersion` 可固定，从未探测时按最低已知版本。本次解析出的 `cliMajorVersion` 贯穿 `resolveRunIsolation` →
 `materializeRuntimeBundle` → `buildCommand`，避免共享 adapter 状态在并发多镜像下串扰；
 manifest 记录 `cliMajorVersion`。
 

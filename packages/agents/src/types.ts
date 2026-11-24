@@ -30,8 +30,7 @@ export interface AgentVersionProbeResult {
 }
 
 /**
- * Runs `<binary> <args...>` inside the target execution environment (for example
- * a container sandbox) when host-side version probing would inspect the wrong CLI.
+ * Runs `<binary> <args...>` in the target sandbox with isolated runtime paths.
  */
 export type AgentVersionProbe = (
   binary: string,
@@ -40,9 +39,7 @@ export type AgentVersionProbe = (
 
 export interface AgentRunIsolationOptions {
   /**
-   * Optional execution-environment version probe. Container sandboxes supply this
-   * so multi-version adapters inspect the CLI inside the container rather than on
-   * the AICR host.
+   * Optional execution-environment version probe for multi-version adapters.
    */
   readonly probeVersion?: AgentVersionProbe;
 }

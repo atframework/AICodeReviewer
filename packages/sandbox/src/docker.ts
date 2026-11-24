@@ -101,12 +101,10 @@ export const execContainerCommand: ContainerCommandRunner = async function execC
       finish(code);
     });
 
-    if (options?.stdin) {
-      proc.stdin.write(options.stdin);
-      proc.stdin.end();
-    } else {
-      proc.stdin.end();
-    }
+    // A container that fails during startup can close the pipe before the
+    // prompt is written. Its exit code and diagnostics report the failure.
+    proc.stdin.on("error", () => {});
+    proc.stdin.end(options?.stdin);
 
     if (options?.timeoutMs) {
       timer = setTimeout(() => {
@@ -200,6 +198,7 @@ export function createDockerSandboxBackend(options: DockerSandboxOptions = {}): 
         "--name", containerName,
         "--rm",
         "--init",
+        ...(spawnOptions.stdin ? ["--interactive"] : []),
         "--network", "none",
         "--workdir", AGENT_CONTAINER_WORKDIR,
         ...envArgs,
