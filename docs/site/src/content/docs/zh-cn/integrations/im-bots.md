@@ -110,14 +110,14 @@ AICR 使用 **JSON 2.0 schema**（`card.schema = "2.0"`，markdown 放在
 `gitlab_problem_issue`、`gitea_issue`、`github_issue`、`gitea_pr_review`、
 `github_pr_review` 或 `gitlab_mr_review`）确认落盘本次评审的完整报告时，飞书
 （`feishu_bot`/`feishu_app`）与企业微信（`wecom_bot`/`wecom_app`）默认改为发送简要通知，
-保留仓库与评审目标信息、逐条问题标题及已确认的 issue/PR URL，而不在群聊里重复每条问题的完整正文；
-若未配置 issue/PR 渠道（如 P4/SVN）或 issue/PR 写入失败，则保留完整报告。
+保留仓库与评审目标信息、问题计数及已确认的 issue/PR URL。
+缺少覆盖本次评审的链接时保留完整报告，例如远端写入失败或 `per_problem` 模式下有多条问题。
 频道上的 `issue_link_card`（适用于 `feishu_bot`、`feishu_app`、`wecom_bot`、`wecom_app`）
 选择链接模式下的输出内容：
 
-- `titles`（默认）：标题行、评审目标信息（含仓库）、问题计数、逐条问题标题和完整报告链接
-- `brief`：仅标题行、评审目标信息、问题计数和链接
-- `full`：标题行、完整问题区块和链接
+- `brief`（默认）包含标题行、评审目标信息、问题计数和链接。
+- `titles` 追加逐条问题标题。
+- `full` 包含完整问题区块和链接。
 
 ```yaml
 outputs:
@@ -125,7 +125,7 @@ outputs:
     - name: feishu-code-review
       kind: feishu_bot
       webhook_url_env: AICR_FEISHU_WEBHOOK
-      issue_link_card: full   # brief | titles（默认）| full
+      issue_link_card: full   # brief（默认）| titles | full
 ```
 
 ### 8. 报告效果
@@ -338,7 +338,7 @@ outputs:
       mention_author: false                    # @ 提交作者
       mention_fallback: skip                   # 作者无法解析时的策略："all" | "skip"
       no_problems: { action: suppress }
-      # issue_link_card: titles                # 同路由存在 issue/PR 渠道时的内容：brief | titles（默认）| full
+      # issue_link_card: brief                 # 同路由存在 issue/PR 渠道时的内容：brief（默认）| titles | full
       # mentioned_mobile_list: ["+86-13800138000"]  # 可选：额外发送一条有界 text 提醒；
       #   手机号提醒只存在于 text 消息类型
 ```
@@ -367,8 +367,8 @@ outputs:
 
 内置企业微信模板在 `Review target` 下展示仓库名或仓库 URL。当同路由在 issue 或 PR/MR
 渠道（`*_problem_issue`、`*_issue`、`*_pr_review` 或 `gitlab_mr_review`）确认落盘完整报告时，
-`wecom_bot` 与 `wecom_app` 默认输出简要信息（`issue_link_card: titles`），包含仓库与目标信息、
-逐条问题标题以及已确认的 issue/PR URL；可设为 `brief`（仅计数与链接）或 `full`（保留完整正文）。
+`wecom_bot` 与 `wecom_app` 默认输出简要信息（`issue_link_card: brief`），包含仓库与目标信息、
+问题计数以及已确认的 issue/PR URL。设为 `titles` 可追加逐条问题标题，设为 `full` 可保留完整正文。
 未配置 issue/PR 渠道（如 P4/SVN）或远端写入失败时，报告保留每条问题的完整正文、建议和代码引用。
 企业微信 webhook Markdown 的上限是
 **4096 个 UTF-8 字节**，仅超限时裁剪正文并注明，完整报告链接与原生提醒保留。飞书 webhook 请求上限
@@ -461,7 +461,7 @@ outputs:
 
 - 报告共享内置 `wecom-summary.hbs`（工作区模板按渠道名、`wecom_app.*`、`wecom_bot.*`、
   通用模板顺序查找），支持在同路由存在 issue/PR 渠道时使用 `issue_link_card`
-  （`brief` | 默认 `titles` | `full`），并按 UTF-8 安全分片为企业微信 Markdown，每片至多 2048 字节；
+  （默认 `brief` | `titles` | `full`），并按 UTF-8 安全分片为企业微信 Markdown，每片至多 2048 字节；
   每片有独立送达回执，已送达的分片不会重发。业务拒绝
   （`errcode != 0`）会让渠道失败，而不是报告成功。
 - 只有明确的 token 错误码 `40014`/`42001` 会刷新一次 token 并重试一次；

@@ -58,6 +58,8 @@ Discord Server Members Intent 和目标可见性、Telegram 用户 ID 与隐私�
 
 IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 [IM 实施规范](../design/im-implementation-spec.md)，外部协议见[来源记录](sources/im-integrations.md)。
+飞书与企业微信待补真实客户端验收，核对仓库链接、工单与 PR/MR 简报、无有效链接时的全文回退，
+以及发布恢复后的 GitLab 评论锚点。默认模式见[输出规范](../output-channels.md)。
 主要未完成项：
 
 - IM-11、IM-17：补原平台动作/范围目录在真实重启组合中的授权证据；命令持久 readiness 和当前授权复查已有实现。

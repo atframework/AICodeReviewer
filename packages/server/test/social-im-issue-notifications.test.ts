@@ -61,6 +61,7 @@ for (const issueKind of [
         channel: "issue",
         status: "published" as const,
         raw: {
+          action: "created_consolidated",
           issue:
             issueKind === "gitlab_problem_issue"
               ? { web_url: url }

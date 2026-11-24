@@ -407,11 +407,15 @@ describe("createGitlabProblemIssueDispatcher", () => {
     expect(issueBody.labels).toBe("aicr:problem:critical");
   });
 
-  it("sends Feishu notification after creating an issue", async () => {
+  it.each([
+    { projectId: "group/example", label: "group/example" },
+    { projectId: 303, label: "https://gitlab.example/group/example" },
+  ])("includes the repository in the Feishu notification for GitLab project $projectId", async ({ projectId, label }) => {
     const calls: { url: string; init: Parameters<FetchLike>[1] }[] = [];
+    const project = `https://gitlab.example/api/v4/projects/${encodeURIComponent(projectId)}`;
     const dispatcher = createGitlabProblemIssueDispatcher({
       baseUrl: "https://gitlab.example",
-      projectId: "group/example",
+      projectId,
       issueMode: "per_problem",
       notifyFeishu: {
         webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/test",
@@ -422,7 +426,7 @@ describe("createGitlabProblemIssueDispatcher", () => {
         if (url.includes("/issues?state=opened")) {
           return response([]);
         }
-        if (url === `${PROJECT}/issues` && init?.method === "POST") {
+        if (url === `${project}/issues` && init?.method === "POST") {
           return response({ id: 300, iid: 30, web_url: "https://gitlab.example/group/example/-/issues/30" });
         }
         return response({ code: 0 });
@@ -436,7 +440,7 @@ describe("createGitlabProblemIssueDispatcher", () => {
     const body = JSON.parse(feishuCall?.init?.body ?? "{}");
     expect(body.msg_type).toBe("interactive");
     const content = (body.card.body.elements as Array<{ content: string }>)[0]?.content ?? "";
-    expect(content).toContain("**Repository:** [group/example](https://gitlab.example/group/example)");
+    expect(content).toContain(`**Repository:** [${label}](https://gitlab.example/group/example)`);
     expect(content).toContain("[CRITICAL]");
     expect(content).toContain("https://gitlab.example/group/example/-/issues/30");
     expect(body.sign).toBeDefined();

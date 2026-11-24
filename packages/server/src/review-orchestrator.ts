@@ -102,6 +102,7 @@ import {
   buildAtMentions,
   buildTemplateRepoContext,
   buildTemplateTargetContext,
+  isSafeHttpUrl,
   computeProblemFingerprint,
   createTemplateResolver,
   toTemplateProblem,
@@ -150,6 +151,10 @@ export interface DiffCapableVcsAdapter extends VcsAdapter {
 export type ReviewDispatchResult = DispatchResult | readonly DispatchResult[];
 
 export interface ReviewOutputPublisher {
+  /** Browser target of this publisher's actual PR/MR or issue comment write. */
+  readonly reportTargetUrl?: string;
+  /** One managed issue holds only one finding in this mode. */
+  readonly perProblemIssues?: boolean;
   readonly publishesProblems?: boolean;
   readonly handlesRendering?: boolean;
   readonly publishEmptySummary?: boolean;
@@ -5433,7 +5438,7 @@ async function finalizeReviewRun(
     if (context.reviewEvent.title !== undefined) {
       eventCtx.title = context.reviewEvent.title;
     }
-    if (context.reviewEvent.url !== undefined) {
+    if (isSafeHttpUrl(context.reviewEvent.url)) {
       eventCtx.url = context.reviewEvent.url;
     }
     const vcsCtx = buildOrchestratorVcsContext(context.reviewEvent);

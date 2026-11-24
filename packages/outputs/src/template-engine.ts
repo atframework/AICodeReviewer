@@ -118,14 +118,14 @@ function shortRevision(value: string | undefined): string | undefined {
 	return value && value.length > 12 ? value.slice(0, 12) : value;
 }
 
-function isHttpUrl(value: string | undefined): value is string {
-	if (!value) {
+export function isSafeHttpUrl(value: unknown): value is string {
+	if (typeof value !== "string" || !/^https?:\/\//iu.test(value) || /[<>|\\\s\p{Cc}]/u.test(value)) {
 		return false;
 	}
 
 	try {
 		const parsed = new URL(value);
-		return parsed.protocol === "http:" || parsed.protocol === "https:";
+		return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
 	} catch {
 		return false;
 	}
@@ -136,7 +136,7 @@ function escapeMarkdownLinkLabel(value: string): string {
 }
 
 function markdownLink(displayText: string, url: string | undefined): string | undefined {
-	return isHttpUrl(url) ? `[${escapeMarkdownLinkLabel(displayText)}](${url})` : undefined;
+	return isSafeHttpUrl(url) ? `[${escapeMarkdownLinkLabel(displayText)}](${url})` : undefined;
 }
 
 function encodeRepoRef(repoRef: string): string {
@@ -188,7 +188,7 @@ function renderUrlTemplate(
 		return encodeURIComponent(value);
 	});
 
-	return unknownVariable || /\{\{/u.test(rendered) || !isHttpUrl(rendered) ? undefined : rendered;
+	return unknownVariable || /\{\{/u.test(rendered) || !isSafeHttpUrl(rendered) ? undefined : rendered;
 }
 
 function deriveCommitUrl(options: BuildTemplateTargetOptions, revision: string | undefined): string | undefined {
@@ -196,19 +196,18 @@ function deriveCommitUrl(options: BuildTemplateTargetOptions, revision: string |
 		return undefined;
 	}
 
-	const baseUrl = options.baseUrl.replace(/\/+$/u, "");
-	const repoRef = encodeRepoRef(options.repoRef);
-	if (!baseUrl || !repoRef) {
+	const repoUrl = buildTemplateRepoContext(options)?.url?.replace(/\/+$/u, "");
+	if (!repoUrl) {
 		return undefined;
 	}
 
 	const encodedRevision = encodeURIComponent(revision);
 	if (options.provider === "gitlab") {
-		return `${baseUrl}/${repoRef}/-/commit/${encodedRevision}`;
+		return `${repoUrl}/-/commit/${encodedRevision}`;
 	}
 
 	if (options.provider === "gitea" || options.provider === "forgejo" || options.provider === "github") {
-		return `${baseUrl}/${repoRef}/commit/${encodedRevision}`;
+		return `${repoUrl}/commit/${encodedRevision}`;
 	}
 
 	return undefined;
@@ -272,7 +271,7 @@ export function buildTemplateTargetContext(options: BuildTemplateTargetOptions):
 		renderUrlTemplate(options.revisionUrlTemplate, variables) ??
 		renderUrlTemplate(options.commitUrlTemplate, variables);
 	const derivedUrl = kind === "commit" || kind === "push" ? deriveCommitUrl(options, revision) : undefined;
-	const url = templatedUrl ?? (isHttpUrl(options.url) ? options.url : undefined) ?? derivedUrl;
+	const url = templatedUrl ?? (isSafeHttpUrl(options.url) ? options.url : undefined) ?? derivedUrl;
 	const targetMarkdownLink = markdownLink(displayText, url);
 
 	return {
@@ -287,22 +286,15 @@ export function buildTemplateTargetContext(options: BuildTemplateTargetOptions):
 	};
 }
 
-function isSafeHttpUrl(value: string | undefined): value is string {
-	if (!value) {
-		return false;
+function repositoryWebBase(baseUrl: string | undefined, provider: string | undefined): string | undefined {
+	const parsed = baseUrl && /^https?:\/\//iu.test(baseUrl) ? URL.parse(baseUrl) : null;
+	if (!parsed) return undefined;
+	const { origin, hostname, pathname } = parsed;
+	const path = pathname.replace(/\/+$/u, "");
+	if (provider === "github") {
+		return hostname === "api.github.com" ? "https://github.com" : `${origin}${path.replace(/\/api\/v3$/iu, "")}`;
 	}
-
-	try {
-		const parsed = new URL(value);
-		return (
-			(parsed.protocol === "http:" || parsed.protocol === "https:") &&
-			!parsed.username &&
-			!parsed.password &&
-			!/[<>|\s]/u.test(value)
-		);
-	} catch {
-		return false;
-	}
+	return `${origin}${path}`;
 }
 
 function deriveRepoUrlFromEventUrl(eventUrl: string | undefined, repoRef: string): string | undefined {
@@ -336,17 +328,22 @@ function deriveRepoUrlFromEventUrl(eventUrl: string | undefined, repoRef: string
 }
 
 export function buildTemplateRepoContext(options: BuildTemplateRepoOptions): TemplateRepo | undefined {
-	const fullName = options.repoRef?.trim();
+	let fullName = options.repoRef?.trim();
 	if (!fullName) {
 		return undefined;
 	}
 
-	const trimmedForName = fullName.replace(/\/+$/u, "");
-	const name = trimmedForName.split("/").filter((part) => part.length > 0).at(-1);
 	let url: string | undefined;
-
-	if (isSafeHttpUrl(fullName)) {
-		url = fullName;
+	const urlLike = /^[a-z][a-z\d+.-]*:\/\//iu.test(fullName);
+	const explicitUrl = urlLike ? URL.parse(fullName) : null;
+	if (urlLike && !explicitUrl) return undefined;
+	if (explicitUrl) {
+		explicitUrl.username = "";
+		explicitUrl.password = "";
+		explicitUrl.search = "";
+		explicitUrl.hash = "";
+		fullName = explicitUrl.href;
+		if (isSafeHttpUrl(fullName)) url = fullName;
 	} else if (
 		options.provider === "github" ||
 		options.provider === "gitea" ||
@@ -355,8 +352,9 @@ export function buildTemplateRepoContext(options: BuildTemplateRepoOptions): Tem
 	) {
 		const encodedRef = encodeRepoRef(fullName);
 		if (encodedRef) {
-			if (isSafeHttpUrl(options.baseUrl)) {
-				url = `${options.baseUrl.replace(/\/+$/u, "")}/${encodedRef}`;
+			const webBase = repositoryWebBase(options.baseUrl, options.provider);
+			if (webBase) {
+				url = `${webBase}/${encodedRef}`;
 			} else {
 				url = deriveRepoUrlFromEventUrl(options.eventUrl, fullName) ??
 					(options.provider === "github"
@@ -368,6 +366,7 @@ export function buildTemplateRepoContext(options: BuildTemplateRepoOptions): Tem
 		}
 	}
 
+	const name = (explicitUrl?.pathname ?? fullName).split("/").filter(Boolean).at(-1) ?? explicitUrl?.hostname;
 	const repoMarkdownLink = markdownLink(fullName, url);
 	return {
 		fullName,

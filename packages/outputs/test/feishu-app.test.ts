@@ -236,7 +236,7 @@ describe("Feishu application API", () => {
     const mention = card.body.elements.at(-1)?.content ?? "";
     expect(mention).toBe('<at id="ou_alice"></at>');
   });
-  it("lists per-problem titles with the issue link by default", async () => {
+  it("lists the count and issue link by default", async () => {
     let webhookBody: Record<string, unknown> = {};
     const problems: ReviewProblem[] = [
       { file: "a.ts", line: 1, endLine: 3, severity: "high", category: "bug", message: "full-message-one", suggestion: "fix-one" },
@@ -248,11 +248,10 @@ describe("Feishu application API", () => {
       { detailLink: { url: "https://github.com/o/r/issues/42", label: "View full report" } });
     const card = webhookBody.card as { body: { elements: { content?: string }[] } };
     const markdown = card.body.elements[0]?.content ?? "";
-    // titles (default): headline + count + one title line per problem + link, no full bodies
     expect(markdown).toContain("Review Complete");
     expect(markdown).toContain("Problems (2)");
-    expect(markdown).toContain("1. [HIGH] bug — a.ts:1-3");
-    expect(markdown).toContain("2. [LOW] style — b.ts:2");
+    expect(markdown).not.toContain("a.ts:1-3");
+    expect(markdown).not.toContain("b.ts:2");
     expect(markdown).toContain("Full details: [View full report](https://github.com/o/r/issues/42)");
     expect(markdown).not.toContain("full-message-one");
     expect(markdown).not.toContain("full-message-two");
@@ -286,7 +285,7 @@ describe("Feishu application API", () => {
     };
     const dispatcher = createFeishuBotDispatcher({ webhookUrl: "https://unused", fetch: fetchImpl });
     await dispatcher.publishAggregatedProblems(problems, "# Review Complete", undefined,
-      { detailLink: { url: "https://github.com/o/r/issues/42", label: "View full report" } });
+      { detailLink: { url: "https://github.com/o/r/issues/42", label: "View full report" }, issueLinkCard: "titles" });
     const card = webhookBody.card as { body: { elements: { content?: string }[] } };
     const markdown = card.body.elements[0]?.content ?? "";
     expect(markdown).toContain("**Problems (12)**");
@@ -345,7 +344,7 @@ describe("Feishu application API", () => {
     const sections = buildImIssueLinkSections(problems, renderedSummary, {
       url: "https://github.com/org/repo/pull/9#issuecomment-1",
       label: "View full report",
-    });
+    }, "titles");
     const text = sections.join("\n");
     expect(text).toContain("## Fix parser");
     expect(text).toContain("- Repository: [org/repo](https://github.com/org/repo)");
@@ -368,7 +367,7 @@ describe("Feishu application API", () => {
     expect(customFallback).not.toContain("Custom prose");
   });
 
-  it("renders brief, titles (default), and full issue-linked reports on WeCom bot and WeCom app", async () => {
+  it("renders brief by default and honors titles and full on WeCom bot and WeCom app", async () => {
     const problems: ReviewProblem[] = [
       { file: "src/a.ts", line: 7, severity: "high", category: "security", message: "Detailed vulnerability explanation", suggestion: "Patch it" },
     ];
@@ -394,11 +393,12 @@ describe("Feishu application API", () => {
       },
     });
     await bot.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink });
-    await bot.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink, issueLinkCard: "brief" });
+    await bot.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink, issueLinkCard: "titles" });
     await bot.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink, issueLinkCard: "full" });
 
     expect(botPayloads[0]).toContain("- Repository: [org/repo](https://github.com/org/repo)");
-    expect(botPayloads[0]).toContain("1. [HIGH] security — src/a.ts:7");
+    expect(botPayloads[0]).toContain("**Problems (1)**");
+    expect(botPayloads[0]).not.toContain("src/a.ts:7");
     expect(botPayloads[0]).toContain("Full details: [View full report](https://github.com/org/repo/issues/55)");
     expect(botPayloads[0]).toContain("<@alice>");
     expect(botPayloads[0]).not.toContain("Detailed vulnerability explanation");
@@ -406,7 +406,7 @@ describe("Feishu application API", () => {
 
     expect(botPayloads[1]).toContain("- Repository: [org/repo](https://github.com/org/repo)");
     expect(botPayloads[1]).toContain("**Problems (1)**");
-    expect(botPayloads[1]).not.toContain("[HIGH] security — src/a.ts:7");
+    expect(botPayloads[1]).toContain("1. [HIGH] security — src/a.ts:7");
     expect(botPayloads[1]).not.toContain("Detailed vulnerability explanation");
 
     expect(botPayloads[2]).toContain("Detailed vulnerability explanation");
@@ -433,7 +433,8 @@ describe("Feishu application API", () => {
     await app.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink });
     expect(appPayloads).toHaveLength(1);
     expect(appPayloads[0]).toContain("- Repository: [org/repo](https://github.com/org/repo)");
-    expect(appPayloads[0]).toContain("1. [HIGH] security — src/a.ts:7");
+    expect(appPayloads[0]).toContain("**Problems (1)**");
+    expect(appPayloads[0]).not.toContain("src/a.ts:7");
     expect(appPayloads[0]).toContain("Full details: [View full report](https://github.com/org/repo/issues/55)");
     expect(appPayloads[0]).not.toContain("Detailed vulnerability explanation");
   });

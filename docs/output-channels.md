@@ -331,15 +331,17 @@ When the summary route also confirms publication on an issue or PR/MR channel
 channels run after the issue/PR channel, retain the headline and concise
 `Review target` metadata (repository, target, author, branch), and link the
 confirmed issue or PR/MR comment/URL instead of duplicating every problem body.
-If no issue/PR channel is routed or its write fails, the IM channel retains the
-full report. `outputs.channels[].issue_link_card` (`feishu_bot`, `feishu_app`,
+The IM channel retains the full report whenever no link covers the current
+report. This includes failed or empty writes, lifecycle-only issue updates, and
+`per_problem` routing with multiple findings and no consolidated report link.
+GitLab note receipts retain their `#note_<id>` anchor during publication recovery.
+`outputs.channels[].issue_link_card` (`feishu_bot`, `feishu_app`,
 `wecom_bot`, `wecom_app`) selects the linked report content:
 
-- `titles` (default): headline, review-target metadata (including repository),
-  problem count, one title line per problem (`[SEVERITY] category — file:line`,
-  bounded only by the platform byte limit), and the `Full details` link.
-- `brief`: headline, review-target metadata, problem count, and the link.
-- `full`: headline, full summary/problem sections, and the link.
+- `brief` (default) includes the headline, review-target metadata, problem count,
+  and the `Full details` link.
+- `titles` adds one title line per problem (`[SEVERITY] category — file:line`).
+- `full` includes the complete problem sections and the link.
 
 With zero problems the linked message renders the headline, review-target
 metadata, and the link. Platform-native @mentions remain preserved in every

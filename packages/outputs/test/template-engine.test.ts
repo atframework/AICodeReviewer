@@ -707,14 +707,14 @@ describe("markdownlint compliance of rendered templates", () => {
 });
 
 describe("buildTemplateRepoContext and IM repository templates", () => {
-	it("derives safe repository URLs for GitHub, GHE, Gitea, GitLab, SVN, and keeps P4/credentialed URLs plain", () => {
+	it("derives web repository URLs for Git hosts and SVN and preserves the P4 depot name", () => {
 		expect(buildTemplateRepoContext({ provider: "github", repoRef: "org/app" })).toEqual({
 			name: "app",
 			fullName: "org/app",
 			url: "https://github.com/org/app",
 			markdownLink: "[org/app](https://github.com/org/app)",
 		});
-		expect(buildTemplateRepoContext({ provider: "github", repoRef: "org/app", baseUrl: "https://ghe.example.com/" })).toEqual({
+		expect(buildTemplateRepoContext({ provider: "github", repoRef: "org/app", baseUrl: "https://reader:secret@ghe.example.com/api/v3/?token=secret" })).toEqual({
 			name: "app",
 			fullName: "org/app",
 			url: "https://ghe.example.com/org/app",
@@ -754,14 +754,27 @@ describe("buildTemplateRepoContext and IM repository templates", () => {
 			url: "https://svn.example.com/repos/app",
 			markdownLink: "[https://svn.example.com/repos/app](https://svn.example.com/repos/app)",
 		});
-		expect(buildTemplateRepoContext({ provider: "svn", repoRef: "https://user:secret@svn.example.com/repos/app" })).toEqual({
+		expect(buildTemplateRepoContext({ provider: "svn", repoRef: "https://user:secret@svn.example.com/repos/app?token=secret#private" })).toEqual({
 			name: "app",
-			fullName: "https://user:secret@svn.example.com/repos/app",
+			fullName: "https://svn.example.com/repos/app",
+			url: "https://svn.example.com/repos/app",
+			markdownLink: "[https://svn.example.com/repos/app](https://svn.example.com/repos/app)",
 		});
 		expect(buildTemplateRepoContext({ provider: "p4", repoRef: "//depot/main" })).toEqual({
 			name: "main",
 			fullName: "//depot/main",
 		});
+		expect(buildTemplateRepoContext({ provider: "svn", repoRef: "svn+ssh://user:secret@svn.example.com/repos/app" })).toEqual({
+			name: "app",
+			fullName: "svn+ssh://svn.example.com/repos/app",
+		});
+	});
+
+	it("uses the web repository for derived commit links and omits credentialed event links", () => {
+		expect(buildTemplateTargetContext({
+			kind: "commit", provider: "github", repoRef: "org/app", headRevision: "abcdef",
+			baseUrl: "https://api.github.com/", url: "https://reader:secret@example.test/org/app/commit/abcdef",
+		}).markdownLink).toBe("[Commit abcdef](https://github.com/org/app/commit/abcdef)");
 	});
 
 	it.each(["feishu_bot", "feishu_app", "wecom_bot", "wecom_app", "slack_app", "discord_bot", "telegram_bot"])(

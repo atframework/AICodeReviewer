@@ -230,9 +230,10 @@ describe("createCompositeOutputPublisher publication recovery", () => {
       { name: "issue", kind: field === "web_url" ? "gitlab_problem_issue" : "gitea_problem_issue", publisher: { publishSummary: issue } },
       { name: "im", kind, publisher: { publishSummary: im } },
     ], { remote, skipChannels: new Set(["issue"]) })!;
-    await composite.publishSummary!("summary", []);
+    const problems = [{ file: "a.ts", line: 1, severity: "high" as const, category: "bug", message: "detail" }];
+    await composite.publishSummary!("summary", problems);
     expect(issue).not.toHaveBeenCalled();
-    expect(im).toHaveBeenCalledWith("summary", [], expect.objectContaining({ summaryIssueUrl: "https://git.test/o/r/issues/1" }));
+    expect(im).toHaveBeenCalledWith("summary", problems, expect.objectContaining({ summaryIssueUrl: "https://git.test/o/r/issues/1" }));
     await composite.publishSummary!("second summary", []);
     expect(im).toHaveBeenLastCalledWith("second summary", [], undefined);
   });
@@ -2002,16 +2003,17 @@ describe("createOutputPublisherFromConfig", () => {
         return card.body?.elements[0]?.content ?? "";
       };
 
-      // default: per-problem titles without full bodies
+      // default: count and link without per-problem titles or bodies
       await makePublisher({})?.publishSummary?.("Review summary", problems, publishOptions);
-      expect(markdownAt(0)).toContain("[HIGH] bug — a.ts:1");
+      expect(markdownAt(0)).toContain("Problems (1)");
+      expect(markdownAt(0)).not.toContain("a.ts:1");
       expect(markdownAt(0)).toContain("Full details: [View full report](https://github.com/o/r/issues/42)");
       expect(markdownAt(0)).not.toContain("full-message-one");
 
-      // brief: legacy headline + count + link only
-      await makePublisher({ issue_link_card: "brief" })?.publishSummary?.("Review summary", problems, publishOptions);
-      expect(markdownAt(1)).toContain("Problems (1)");
-      expect(markdownAt(1)).not.toContain("[HIGH] bug");
+      // titles: per-problem titles without full bodies
+      await makePublisher({ issue_link_card: "titles" })?.publishSummary?.("Review summary", problems, publishOptions);
+      expect(markdownAt(1)).toContain("[HIGH] bug — a.ts:1");
+      expect(markdownAt(1)).not.toContain("full-message-one");
 
       // full: complete problem sections plus the link
       await makePublisher({ issue_link_card: "full" })?.publishSummary?.("Review summary", problems, publishOptions);

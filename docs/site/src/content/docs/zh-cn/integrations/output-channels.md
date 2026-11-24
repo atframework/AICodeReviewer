@@ -82,10 +82,10 @@ Channel 的 `kind` 是由输出实现注册表约束的自由字符串（Zod 校
 | `gitlab_mr_review` | 当 `baseSha`/`headSha` 可用时发 MR discussion | MR note / 配置的 summary 发布器 | 行锚点不可用时退化为通用 MR note |
 | `gitea_problem_issue` / `github_problem_issue` / `gitlab_problem_issue` | 收集后对账 | 创建 / 更新 / 解决托管 problem issue | 这里 fingerprint 稳定性最重要；`github_problem_issue` 用字符串标签名，`resolved_action` 支持 `none`、`close` 和 `mark_resolved`（GitHub 无 issue 删除 API）；GitLab 上 assignee 必须是项目成员，CE 实际只支持单个 assignee |
 | `gitea_issue` / `github_issue` | 收集后渲染为 issue 评论 | 聚合 issue 评论 | 适用于 push 事件或基于 issue 的分诊 |
-| `feishu_bot` | 收集后聚合 | 交互卡片（JSON 2.0 schema） | 与 issue/PR 渠道同路由时默认输出简要信息与链接（`issue_link_card: titles`）；见 [IM 机器人](/zh-cn/integrations/im-bots/) |
+| `feishu_bot` | 收集后聚合 | 交互卡片（JSON 2.0 schema） | 与 issue/PR 渠道同路由时默认输出简要信息与链接（`issue_link_card: brief`）；见 [IM 机器人](/zh-cn/integrations/im-bots/) |
 | `feishu_app` | 收集后聚合 | 通过应用消息 API 发送共享飞书卡片 | 与 issue/PR 渠道同路由时默认输出简要信息与链接；可选来源群目录匹配作者并 @；见 [IM 机器人](/zh-cn/integrations/im-bots/#飞书自建应用) |
-| `wecom_bot` | 收集后聚合 | Markdown 消息 | 与 issue/PR 渠道同路由时默认输出简要信息与链接（`issue_link_card: titles`）；见 [IM 机器人](/zh-cn/integrations/im-bots/) |
-| `wecom_app` | 收集后聚合 | 企业微信应用 Markdown 分片（`message/send` / `appchat/send`） | 共享 `wecom-summary.hbs`，与 issue/PR 渠道同路由时默认输出简要信息与链接（`issue_link_card: titles`）；见 [IM 机器人](/zh-cn/integrations/im-bots/#企业微信自建应用) |
+| `wecom_bot` | 收集后聚合 | Markdown 消息 | 与 issue/PR 渠道同路由时默认输出简要信息与链接（`issue_link_card: brief`）；见 [IM 机器人](/zh-cn/integrations/im-bots/) |
+| `wecom_app` | 收集后聚合 | 企业微信应用 Markdown 分片（`message/send` / `appchat/send`） | 共享 `wecom-summary.hbs`，与 issue/PR 渠道同路由时默认输出简要信息与链接（`issue_link_card: brief`）；见 [IM 机器人](/zh-cn/integrations/im-bots/#企业微信自建应用) |
 
 :::note[飞书卡片使用 schema 2.0]
 飞书卡片 payload 设置 `card.schema = "2.0"`，markdown 放在

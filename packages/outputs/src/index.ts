@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { fixAndValidateMarkdown, isTransientIoError, isTransientIoHttpStatus, normalizePath, withTransientIoRetry } from "@aicr/core";
 
-import { buildTemplateRepoContext, renderMarkdownCodeFence, type TemplateRepo } from "./template-engine.js";
+import { buildTemplateRepoContext, isSafeHttpUrl, renderMarkdownCodeFence, type TemplateRepo } from "./template-engine.js";
 import { toFeishuMarkdown, toWeComMarkdown } from "./im-markdown.js";
 import { chunkMarkdownSections } from "./wecom-app-dispatcher.js";
 import type { FeishuAppClient } from "./feishu-app.js";
@@ -30,6 +30,7 @@ export {
 	renderBuiltinTemplate,
 	renderTemplate,
 	renderMarkdownCodeFence,
+	isSafeHttpUrl,
 	buildTemplateRepoContext,
 	buildTemplateTargetContext,
 	toTemplateProblem,
@@ -2155,13 +2156,10 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 
 		try {
 			const repoFullName = `${options.owner}/${options.repo}`;
-			const webBaseUrl = baseUrl === "https://api.github.com"
-				? "https://github.com"
-				: baseUrl.replace(/\/api\/v3$/iu, "");
 			const repoContext = buildTemplateRepoContext({
 				provider: "github",
 				repoRef: repoFullName,
-				baseUrl: webBaseUrl,
+				baseUrl,
 				...(issueUrl ? { eventUrl: issueUrl } : {}),
 			});
 			const sections = [
@@ -2170,7 +2168,7 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 				`**Severity:** [${severity.toUpperCase()}]`,
 				`**File:** ${problemFile}`,
 			];
-			if (issueUrl) {
+			if (isSafeHttpUrl(issueUrl)) {
 				sections.push(`**Link:** [${issueTitle}](${issueUrl})`);
 			} else {
 				sections.push(`**Title:** ${issueTitle}`);
@@ -3216,21 +3214,24 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 
 		try {
 			const repoRef = String(options.projectId);
-			const repoContext = typeof options.projectId === "string"
+			const issuePage = isSafeHttpUrl(issueUrl) ? new URL(issueUrl) : undefined;
+			const issueRepoPath = issuePage && /^(.+)\/-\/issues\/\d+\/?$/u.exec(issuePage.pathname)?.[1];
+			const issueRepoUrl = issuePage && issueRepoPath && `${issuePage.origin}${issueRepoPath}`;
+			const repoContext = typeof options.projectId === "string" && !/^\d+$/u.test(options.projectId)
 				? buildTemplateRepoContext({
 					provider: "gitlab",
 					repoRef: options.projectId,
 					baseUrl,
 					...(issueUrl ? { eventUrl: issueUrl } : {}),
 				})
-				: undefined;
+				: issueRepoUrl ? buildTemplateRepoContext({ repoRef: issueRepoUrl }) : undefined;
 			const sections = [
 				`**New AICR Issue Created**`,
 				`**Repository:** ${repoContext?.markdownLink ?? `\`${repoRef}\``}`,
 				`**Severity:** [${severity.toUpperCase()}]`,
 				`**File:** ${problemFile}`,
 			];
-			if (issueUrl) {
+			if (isSafeHttpUrl(issueUrl)) {
 				sections.push(`**Link:** [${issueTitle}](${issueUrl})`);
 			} else {
 				sections.push(`**Title:** ${issueTitle}`);
@@ -5248,7 +5249,7 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 				`**Severity:** [${severity.toUpperCase()}]`,
 				`**File:** ${problemFile}`,
 			];
-			if (issueUrl) {
+			if (isSafeHttpUrl(issueUrl)) {
 				sections.push(`**Link:** [${issueTitle}](${issueUrl})`);
 			} else {
 				sections.push(`**Title:** ${issueTitle}`);
@@ -5821,8 +5822,8 @@ export interface FeishuBotOptions {
 /**
  * Message verbosity when the summary route also records the full report on an
  * issue or PR/MR platform and links to it (`detailLink`):
- * - `brief`: headline + repository/target metadata + problem count + link.
- * - `titles` (default): adds one title line per problem.
+ * - `brief` (default): headline + repository/target metadata + problem count + link.
+ * - `titles`: adds one title line per problem.
  * - `full`: full problem sections + link, subject to the platform message limit.
  */
 export type FeishuIssueLinkCardMode = "brief" | "titles" | "full";
@@ -5830,7 +5831,7 @@ export type FeishuIssueLinkCardMode = "brief" | "titles" | "full";
 export interface FeishuBotAggregatedOptions {
 	/** Link to the full report on the issue-recording or PR/MR platform. */
 	readonly detailLink?: { readonly url: string; readonly label: string } | undefined;
-	/** Content level when `detailLink` is present; defaults to `titles`. */
+	/** Content level when `detailLink` is present; defaults to `brief`. */
 	readonly issueLinkCard?: FeishuIssueLinkCardMode | undefined;
 	/** Optional repository metadata fallback when a custom summary omits `- Repository:`. */
 	readonly repository?: TemplateRepo | undefined;
@@ -5950,7 +5951,7 @@ function buildFeishuReportBody(
 			problems,
 			summary,
 			detailLink,
-			aggregatedOptions?.issueLinkCard ?? "titles",
+			aggregatedOptions?.issueLinkCard,
 			aggregatedOptions?.repository,
 		)
 		: [...(summary ? [summary.trim()] : []), ...buildImProblemSections(problems)];
@@ -6025,14 +6026,14 @@ function extractImReviewTargetLines(summary: string | undefined): string[] {
 /**
  * Sections shared by issue/PR-linked IM notifications. Keep the headline,
  * concise review-target metadata (repository, target, author, branch), and
- * issue/PR link, with per-problem content selected by mode (titles by default).
+ * issue/PR link, with per-problem content selected by mode.
  * Callers append platform-native author mentions separately.
  */
 export function buildImIssueLinkSections(
 	problems: readonly ReviewProblem[],
 	summary: string | undefined,
 	detailLink: { readonly url: string; readonly label: string },
-	mode: FeishuIssueLinkCardMode = "titles",
+	mode: FeishuIssueLinkCardMode = "brief",
 	repository?: TemplateRepo,
 ): string[] {
 	const headline = summary?.trim().split(/\r?\n/u).find((line) => line.trim().length > 0)?.trim();
@@ -6057,7 +6058,7 @@ export function buildImIssueLinkSections(
 		return sections;
 	}
 	if (mode === "brief") {
-		sections.push(`**Problems (${problems.length})** — full details: [${detailLink.label}](${detailLink.url})`);
+		sections.push(`**Problems (${problems.length})**`, "", linkLine);
 		return sections;
 	}
 	if (mode === "full") {
@@ -6199,7 +6200,7 @@ export function createWeComBotDispatcher(options: WeComBotOptions): WeComBotDisp
 					problems,
 					summary,
 					detailLink,
-					aggregatedOptions?.issueLinkCard ?? "titles",
+					aggregatedOptions?.issueLinkCard,
 					aggregatedOptions?.repository,
 				)
 				: [...(summary ? [summary.trim()] : []), ...buildImProblemSections(problems)];
@@ -6276,7 +6277,7 @@ export function createWeComAppDispatcher(options: WeComAppDispatcherOptions): We
 							problems,
 							summary,
 							detailLink,
-							aggregatedOptions?.issueLinkCard ?? "titles",
+							aggregatedOptions?.issueLinkCard,
 							aggregatedOptions?.repository,
 						).join("\n"),
 					),

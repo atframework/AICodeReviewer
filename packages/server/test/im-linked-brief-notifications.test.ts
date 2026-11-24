@@ -77,8 +77,60 @@ afterEach(() => {
 });
 
 describe("WeCom and Feishu repository identity and issue/PR linked brief notifications", () => {
+  it("publishes a consolidated GitHub report before sending brief webhook notifications", async () => {
+    const calls: CapturedCall[] = [];
+    const issueUrl = "https://github.com/team/service/issues/77";
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      const method = init?.method ?? "GET";
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      calls.push({ method, url: href, body });
+      if (href.startsWith("https://api.github.com/repos/team/service/issues")) {
+        return method === "POST"
+          ? jsonResponse({ id: 77, number: 77, html_url: issueUrl, state: "open" }, 201)
+          : jsonResponse([]);
+      }
+      return jsonResponse({ code: 0, errcode: 0 });
+    });
+    const config = appConfigSchema.parse({
+      triggers: [{ name: "git-src", kind: "github" }],
+      outputs: {
+        channels: [
+          { name: "wecom", kind: "wecom_bot", webhook_url: "https://qyapi.example/hook" },
+          { name: "feishu", kind: "feishu_bot", webhook_url: "https://feishu.example/hook" },
+          { name: "issues", kind: "github_problem_issue", assign_committer: false },
+        ],
+        routes: { default: { summary: ["wecom", "feishu", "issues"] } },
+      },
+      workspaces: { instances: { ws: {} } },
+    });
+    const publisher = await createOutputPublisherResolverFromConfig(config)({
+      provider: "github",
+      eventName: "push",
+      payload: {},
+      reviewEvent: createReviewEvent({
+        triggerName: "git-src", provider: "github", workspaceId: "ws", targetKind: "push",
+        repoRef: "team/service", headSha: "abcdef123456", reason: "test", author: {},
+      }),
+    });
+    await publisher!.publishSummary!(summary, [problem]);
+
+    const posts = calls.filter((call) => call.method === "POST");
+    expect(posts.map((call) => call.url)).toEqual([
+      "https://api.github.com/repos/team/service/issues", "https://qyapi.example/hook", "https://feishu.example/hook",
+    ]);
+    expect(posts[0]!.body.body).toContain(problem.message);
+    for (const content of [extractWeComContent(calls), extractFeishuContent(calls)]) {
+      expect(content).toContain("- Repository: [team/service](https://github.com/team/service)");
+      expect(content).toContain("Problems (1)");
+      expect(content).toContain(`Full details: [View full report](${issueUrl})`);
+      expect(content).not.toContain(problem.message);
+      expect(content).not.toContain(problem.file);
+    }
+  });
+
   it.each(["wecom_bot", "wecom_app"] as const)(
-    "sends brief titles with repository and confirmed issue URL on %s even when listed before the issue channel",
+    "sends the count, repository and confirmed issue URL on %s even when listed before the issue channel",
     async (wecomKind) => {
       for (const issueKind of [
         "github_problem_issue",
@@ -201,6 +253,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
                     channel: "issues",
                     status: "published",
                     raw: {
+                      action: "created_consolidated",
                       issue:
                         provider === "gitlab"
                           ? { web_url: issueUrl }
@@ -216,7 +269,8 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
         await composite.publishSummary!(summary, [problem]);
         const text = extractWeComContent(calls);
         expect(text).toContain(`- Repository: [team/service](${expectedRepoUrl})`);
-        expect(text).toContain("1. [HIGH] security — src/auth.ts:18");
+        expect(text).toContain("Problems (1)");
+        expect(text).not.toContain("src/auth.ts:18");
         expect(text).toContain(`Full details: [View full report](${issueUrl})`);
         expect(text).not.toContain("Full vulnerability details");
         expect(text).not.toContain("Verbose summary prose");
@@ -283,7 +337,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
               return {
                 channel: "gh-issue",
                 status: "published",
-                raw: { issue: { html_url: "https://github.com/org/app/issues/9" } },
+                raw: { action: "created_consolidated", issue: { html_url: "https://github.com/org/app/issues/9" } },
               };
             },
           },
@@ -314,7 +368,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
               return {
                 channel: "gh-issue",
                 status: "published",
-                raw: { issue: { html_url: "https://github.com/org/app/issues/9" } },
+                raw: { action: "created_consolidated", issue: { html_url: "https://github.com/org/app/issues/9" } },
               };
             },
           },
@@ -435,13 +489,14 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
     const wecomText = extractWeComContent(calls);
     for (const text of [feishuText, wecomText]) {
       expect(text).toContain("- Repository: [team/repo](https://gitea.example/team/repo)");
-      expect(text).toContain("1. [HIGH] security — src/auth.ts:18");
+      expect(text).toContain("Problems (1)");
+      expect(text).not.toContain("src/auth.ts:18");
       expect(text).toContain(`Full details: [View full report](${commentUrl})`);
       expect(text).not.toContain("Full vulnerability details");
     }
   });
 
-  it("links confirmed GitLab MR notes via #note_<id> fallback and falls back to full report if the MR write fails", async () => {
+  it("links to the destination GitLab MR note and falls back to a full report on failure", async () => {
     let failMrNote = false;
     const calls: CapturedCall[] = [];
     vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
@@ -451,7 +506,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
           ? (JSON.parse(init.body) as Record<string, unknown>)
           : {};
       calls.push({ method: init?.method ?? "GET", url: href, body });
-      if (href.includes("/merge_requests/11/notes")) {
+      if (href.includes("/merge_requests/24/notes")) {
         if (failMrNote) {
           return jsonResponse({ message: "Forbidden" }, 403);
         }
@@ -482,7 +537,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
             kind: "feishu_bot",
             webhook_url: "https://feishu.example/hook",
           },
-          { name: "gl-mr", kind: "gitlab_mr_review", trigger: "gl" },
+          { name: "gl-mr", kind: "gitlab_mr_review", trigger: "gl", project_id: "reporting/archive", merge_request_iid: 24 },
         ],
         routes: {
           default: {
@@ -515,7 +570,8 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
     await publisher!.publishSummary!(summary, [problem]);
 
     const expectedUrl =
-      "https://gitlab.example/group/sub/app/-/merge_requests/11#note_901";
+      "https://gitlab.example/reporting/archive/-/merge_requests/24#note_901";
+    expect(calls[0]?.url).toBe("https://gitlab.example/api/v4/projects/reporting%2Farchive/merge_requests/24/notes");
     for (const text of [extractWeComContent(calls), extractFeishuContent(calls)]) {
       expect(text).toContain(
         "- Repository: [group/sub/app](https://gitlab.example/group/sub/app)",
@@ -738,10 +794,6 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
       {
         remote: issueJournal,
         skipChannels: new Set(["issues"]),
-        fallbackTargetUrl: {
-          kind: "pull_request",
-          url: "https://gitlab.example/group/app/-/merge_requests/5",
-        },
       },
     )!;
     await issueRetryComposite.publishSummary!(summary, [problem]);
@@ -750,7 +802,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
     );
     expect(extractWeComContent(calls)).not.toContain("Full vulnerability details");
 
-    // 2) Journal has confirmed MR note (no externalUrl) -> recovers fallbackTargetUrl.
+    // An MR note receipt can recover the exact anchor from the note ID.
     calls.length = 0;
     const mrJournal = new PublicationJournal({
       batchId: "b-mr",
@@ -786,22 +838,76 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
         {
           name: "gl-mr",
           kind: "gitlab_mr_review",
-          publisher: { async publishSummary() { throw new Error("should be skipped"); } },
+          publisher: {
+            reportTargetUrl: "https://gitlab.example/group/app/-/merge_requests/5",
+            async publishSummary() { throw new Error("should be skipped"); },
+          },
         },
       ],
       {
         remote: mrJournal,
         skipChannels: new Set(["gl-mr"]),
-        fallbackTargetUrl: {
-          kind: "pull_request",
-          url: "https://gitlab.example/group/app/-/merge_requests/5",
-        },
       },
     )!;
     await mrRetryComposite.publishSummary!(summary, [problem]);
     expect(extractWeComContent(calls)).toContain(
-      "Full details: [View full report](https://gitlab.example/group/app/-/merge_requests/5)",
+      "Full details: [View full report](https://gitlab.example/group/app/-/merge_requests/5#note_902)",
     );
     expect(extractWeComContent(calls)).not.toContain("Full vulnerability details");
+  });
+
+  it.each([
+    { name: "PR no-op", kind: "github_pr_review", raw: {} },
+    { name: "locally collected output", kind: "github_pr_review", raw: { collected: true, id: 9 } },
+    { name: "unsafe URL", kind: "github_problem_issue", raw: { action: "created_consolidated", issue: { html_url: "https://user:secret@github.com/team/service/issues/77" } } },
+    { name: "resolved issue", kind: "github_problem_issue", raw: { action: "closed", issue: { html_url: "https://github.com/team/service/issues/77" } } },
+    { name: "one of several per-problem issues", kind: "github_problem_issue", raw: { action: "created", issue: { html_url: "https://github.com/team/service/issues/77" } }, perProblemIssues: true },
+  ])("keeps full content for $name", async ({ kind, raw, perProblemIssues }) => {
+    const publishIm = vi.fn(async () => ({ channel: "wecom", status: "published" as const }));
+    const problems = perProblemIssues ? [problem, { ...problem, line: 31 }] : [problem];
+    const composite = createCompositeOutputPublisher([], [
+      { name: "wecom", kind: "wecom_bot", publisher: { publishSummary: publishIm } },
+      {
+        name: "issues", kind,
+        publisher: {
+          ...(perProblemIssues ? { perProblemIssues } : {}),
+          ...(kind === "github_pr_review" ? { reportTargetUrl: "https://github.com/team/service/pull/9" } : {}),
+          async publishSummary() { return { channel: "issues", status: "published", raw }; },
+        },
+      },
+    ])!;
+    await composite.publishSummary!(summary, problems);
+    expect(publishIm).toHaveBeenCalledWith(summary, problems, undefined);
+  });
+
+  it("ignores lifecycle-only issue receipts on recovery", async () => {
+    const scope = "https://api.github.com/repos/team/service";
+    const issueUrl = "https://github.com/team/service/issues/77";
+    const journal = new PublicationJournal({
+      batchId: "review", save: async () => {}, operations: [
+        {
+          id: "a".repeat(64), channel: "issues", call: "summary:0", strategy: "marker", status: "confirmed",
+          scope, target: `${scope}/issues/77/comments`, collection: true,
+          attempts: 1, reconciliations: 0, firstAttemptAt: 1, updatedAt: 1,
+          response: { status: 201, data: { id: 5, html_url: `${issueUrl}#issuecomment-5` } },
+        },
+        {
+          id: "b".repeat(64), channel: "issues", call: "summary:0", strategy: "marker", status: "confirmed",
+          scope, target: `${scope}/issues/77`, collection: false,
+          attempts: 1, reconciliations: 0, firstAttemptAt: 1, updatedAt: 1,
+          response: { status: 200, data: { id: 77, html_url: issueUrl, state: "closed" } },
+        },
+      ],
+    });
+    const publishIm = vi.fn(async () => ({ channel: "feishu", status: "published" as const }));
+    const publishIssue = vi.fn();
+    const composite = createCompositeOutputPublisher([], [
+      { name: "feishu", kind: "feishu_bot", publisher: { publishSummary: publishIm } },
+      { name: "issues", kind: "github_problem_issue", publisher: { publishSummary: publishIssue } },
+    ], { remote: journal, skipChannels: new Set(["issues"]) })!;
+
+    await composite.publishSummary!(summary, [problem]);
+    expect(publishIssue).not.toHaveBeenCalled();
+    expect(publishIm).toHaveBeenCalledWith(summary, [problem], undefined);
   });
 });

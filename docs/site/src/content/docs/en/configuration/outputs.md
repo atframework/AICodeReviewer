@@ -121,7 +121,7 @@ fields are listed under each kind.
 | `labels` | string[] | Labels to attach. |
 | `label_ids` | int[] | Numeric label ids (some VCS APIs). |
 | `issue_mode` | enum | `per_problem`, `consolidated` (default), or `per_commit`. |
-| `issue_link_card` | enum | `brief`, `titles` (default), or `full`. Controls linked-report content on `feishu_bot`, `feishu_app`, `wecom_bot`, and `wecom_app` when co-routed with an issue or PR/MR channel. |
+| `issue_link_card` | enum | `brief` (default), `titles`, or `full`. Controls linked-report content on `feishu_bot`, `feishu_app`, `wecom_bot`, and `wecom_app` when co-routed with an issue or PR/MR channel. |
 | `resolved_action` | enum | `none`, `close`, `mark_resolved`, or `delete`. Action when a problem is fixed. |
 | `assign_committer` | bool | Add the resolved review author to newly created managed issues (default `true`); see assignment rules below. |
 | `owners_file` | string | Path to OWNERS file (default `OWNERS`). |

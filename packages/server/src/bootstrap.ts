@@ -49,6 +49,7 @@ import {
   buildAtMentions,
   buildTemplateRepoContext,
   buildTemplateTargetContext,
+  isSafeHttpUrl,
   createTemplateResolver,
   createGiteaPullRequestReviewDispatcher,
   createGithubPullRequestReviewDispatcher,
@@ -1791,7 +1792,7 @@ function buildBaseTemplateContext(
   if (reviewEvent?.title !== undefined) {
     eventCtx.title = reviewEvent.title;
   }
-  if (reviewEvent?.url !== undefined) {
+  if (isSafeHttpUrl(reviewEvent?.url)) {
     eventCtx.url = reviewEvent.url;
   }
 
@@ -2094,103 +2095,44 @@ function uniqueOutputPublisherEntries(
   return result;
 }
 
-/**
- * Pull the canonical issue/PR URL out of an issue-channel dispatch result. GitHub
- * issue/PR creations expose `raw.html_url` (GitLab: `web_url`); managed problem-issue
- * reconciliations nest that record under `raw.issue`, and updated PR review comments
- * nest it under `raw.comment`.
- */
-function extractIssueUrlFromResults(
+const MANAGED_ISSUE_CHANNELS = new Set([
+  "github_problem_issue", "gitea_problem_issue", "gitlab_problem_issue",
+]);
+
+function reportUrl(
+  entry: OutputPublisherEntry,
+  raw: Record<string, unknown>,
+  externalId?: string,
+): string | undefined {
+  for (const record of [raw, raw.issue, raw.comment]) {
+    if (!isPlainObject(record)) continue;
+    for (const url of [record.html_url, record.web_url]) {
+      if (isSafeHttpUrl(url)) return url;
+    }
+  }
+  const targetUrl = entry.publisher.reportTargetUrl;
+  const id = externalId ?? raw.id;
+  if (!isSafeHttpUrl(targetUrl) || (typeof id !== "string" && typeof id !== "number") || !String(id).trim()) {
+    return undefined;
+  }
+  return entry.kind === "gitlab_mr_review" && /^\d+$/u.test(String(id))
+    ? `${targetUrl}#note_${id}`
+    : targetUrl;
+}
+
+function publishedReportUrl(
+  entry: OutputPublisherEntry,
   results: readonly DispatchResult[],
+  managedIssue: boolean,
 ): string | undefined {
   for (const result of results) {
-    if (result.status !== "published" || !isPlainObject(result.raw)) {
-      continue;
-    }
-    const raw = result.raw as Record<string, unknown>;
-    for (const record of [raw, raw.issue, raw.comment]) {
-      if (!isPlainObject(record)) continue;
-      for (const key of ["html_url", "web_url"]) {
-        if (typeof record[key] === "string" && record[key]) return record[key];
-      }
-    }
+    const raw = result.raw;
+    if (result.status !== "published" || !isPlainObject(raw) || raw.noOutput || raw.buffered || raw.collected) continue;
+    if (managedIssue && raw.action !== "created" && raw.action !== "created_consolidated" && raw.action !== "updated_consolidated") continue;
+    const url = reportUrl(entry, raw, result.externalId);
+    if (url) return url;
   }
   return undefined;
-}
-
-const PR_REVIEW_CHANNEL_KINDS: Readonly<Record<string, true>> = {
-  github_pr_review: true,
-  gitea_pr_review: true,
-  gitlab_mr_review: true,
-};
-
-const EXISTING_ISSUE_COMMENT_CHANNEL_KINDS: Readonly<Record<string, true>> = {
-  github_issue: true,
-  gitea_issue: true,
-};
-
-interface CompositeFallbackTargetUrl {
-  readonly kind: "pull_request" | "issue";
-  readonly url: string;
-}
-
-function matchesFallbackTargetChannel(
-  kind: string | undefined,
-  fallbackTargetUrl: CompositeFallbackTargetUrl | undefined,
-): boolean {
-  if (!kind || !fallbackTargetUrl) {
-    return false;
-  }
-  return (
-    (PR_REVIEW_CHANNEL_KINDS[kind] === true &&
-      fallbackTargetUrl.kind === "pull_request") ||
-    (EXISTING_ISSUE_COMMENT_CHANNEL_KINDS[kind] === true &&
-      fallbackTargetUrl.kind === "issue")
-  );
-}
-
-/**
- * Fallback to the verified PR/MR or existing-issue URL when a PR/MR review or
- * issue-comment channel confirms publication without returning `html_url` or
- * `web_url` (for example GitLab MR notes API). Never synthesizes URLs for
- * managed problem-issue channels and never triggers on failed/empty dispatches.
- */
-function extractConfirmedTargetUrlFallback(
-  kind: string | undefined,
-  results: readonly DispatchResult[],
-  fallbackTargetUrl: CompositeFallbackTargetUrl | undefined,
-): string | undefined {
-  if (!matchesFallbackTargetChannel(kind, fallbackTargetUrl) || !fallbackTargetUrl) {
-    return undefined;
-  }
-  const confirmed = results.find((result) => {
-    if (result.status !== "published") {
-      return false;
-    }
-    if (isPlainObject(result.raw)) {
-      const raw = result.raw as Record<string, unknown>;
-      if (
-        raw.noOutput === true ||
-        raw.buffered === true ||
-        raw.collected === true
-      ) {
-        return false;
-      }
-    }
-    return true;
-  });
-  if (!confirmed) {
-    return undefined;
-  }
-  if (
-    kind === "gitlab_mr_review" &&
-    confirmed.externalId &&
-    /^\d+$/u.test(confirmed.externalId) &&
-    !fallbackTargetUrl.url.includes("#")
-  ) {
-    return `${fallbackTargetUrl.url}#note_${confirmed.externalId}`;
-  }
-  return fallbackTargetUrl.url;
 }
 
 export function createCompositeOutputPublisher(
@@ -2200,7 +2142,6 @@ export function createCompositeOutputPublisher(
     readonly remote?: PublicationJournal;
     readonly skipChannels?: ReadonlySet<string>;
     readonly signal?: AbortSignal;
-    readonly fallbackTargetUrl?: CompositeFallbackTargetUrl;
     readonly onChannelStart?: (channel: string) => void | Promise<void>;
     readonly onChannelResult?: (
       result: DispatchResult,
@@ -2338,39 +2279,19 @@ export function createCompositeOutputPublisher(
                 ),
             );
             let issueLinkUrl = options?.summaryIssueUrl;
-            if (!issueLinkUrl && recovery?.remote) {
-              for (const entry of entries) {
-                if (
-                  entry.kind &&
-                  ISSUE_CHANNEL_KINDS[entry.kind] &&
-                  recovery.skipChannels?.has(entry.name)
-                ) {
-                  issueLinkUrl = recovery.remote.publishedUrl(
-                    entry.name,
-                    `summary:${summaryOrdinal}`,
-                  );
-                  if (
-                    !issueLinkUrl &&
-                    matchesFallbackTargetChannel(
-                      entry.kind,
-                      recovery.fallbackTargetUrl,
-                    ) &&
-                    recovery.remote.hasConfirmedOperation(
-                      entry.name,
-                      `summary:${summaryOrdinal}`,
-                    )
-                  ) {
-                    issueLinkUrl = recovery.fallbackTargetUrl!.url;
-                  }
-                  if (issueLinkUrl) break;
-                }
-              }
-            }
             for (const entry of entries) {
+              const publisher = entry.publisher;
+              const kind = entry.kind;
+              const managedIssue = kind !== undefined && MANAGED_ISSUE_CHANNELS.has(kind);
+              const canLinkReport = kind !== undefined && ISSUE_CHANNEL_KINDS[kind] === true &&
+                (!managedIssue || (!noProblems && (!publisher.perProblemIssues || problems?.length === 1)));
               if (recovery?.skipChannels?.has(entry.name)) {
+                if (canLinkReport && !issueLinkUrl) {
+                  const receipt = recovery.remote?.confirmedReport(entry.name, `summary:${summaryOrdinal}`, managedIssue);
+                  if (receipt) issueLinkUrl = reportUrl(entry, receipt);
+                }
                 continue;
               }
-              const publisher = entry.publisher;
               if (!summaryChannelNames.has(entry.name) && noProblems) {
                 continue;
               }
@@ -2393,9 +2314,6 @@ export function createCompositeOutputPublisher(
                 recovery?.signal?.throwIfAborted();
                 await recovery?.onChannelStart?.(entry.name);
                 const firstResult = results.length;
-                const kind = entry.kind;
-                const isIssueChannel =
-                  kind !== undefined && ISSUE_CHANNEL_KINDS[kind] === true;
                 const isLinkedImChannel =
                   kind !== undefined && LINKED_IM_CHANNEL_KINDS[kind] === true;
                 const effectiveOptions =
@@ -2424,14 +2342,8 @@ export function createCompositeOutputPublisher(
                   );
                 }
                 const produced = results.slice(firstResult);
-                if (isIssueChannel && !issueLinkUrl) {
-                  issueLinkUrl =
-                    extractIssueUrlFromResults(produced) ??
-                    extractConfirmedTargetUrlFallback(
-                      kind,
-                      produced,
-                      recovery?.fallbackTargetUrl,
-                    );
+                if (canLinkReport && !issueLinkUrl) {
+                  issueLinkUrl = publishedReportUrl(entry, produced, managedIssue);
                 }
                 for (const result of produced.length > 0
                   ? produced
@@ -2858,6 +2770,21 @@ export function createOutputPublisherFromConfig(
           channel.kind === "gitlab_problem_issue"
         ? (explicitRepo ?? workspaceRepoRef ?? reviewEvent?.repoRef)
         : workspaceRepoRef;
+  const buildReportTarget = (
+    targetKind: "pull_request" | "issue",
+    provider: string,
+    repository: string,
+    path: string,
+    number: number,
+  ): Pick<ReviewOutputPublisher, "reportTargetUrl"> => {
+    if (reviewEvent?.targetKind !== targetKind || !Number.isSafeInteger(number) || number <= 0) return {};
+    const repoUrl = buildTemplateRepoContext({
+      provider,
+      repoRef: repository,
+      ...(baseUrl ? { baseUrl } : {}),
+    })?.url;
+    return repoUrl ? { reportTargetUrl: `${repoUrl.replace(/\/+$/u, "")}/${path}/${number}` } : {};
+  };
   const rendering = createChannelRendering(
     config,
     channel,
@@ -3078,6 +3005,7 @@ export function createOutputPublisherFromConfig(
     });
 
     return {
+      ...buildReportTarget("pull_request", "gitea", `${owner}/${repo}`, "pulls", pullNumber),
       handlesRendering: true,
       noProblemsAction,
       publishEmptySummary,
@@ -3141,6 +3069,7 @@ export function createOutputPublisherFromConfig(
     });
 
     return {
+      ...buildReportTarget("pull_request", "github", `${owner}/${repo}`, "pull", pullNumber),
       handlesRendering: true,
       noProblemsAction,
       publishEmptySummary,
@@ -3192,6 +3121,7 @@ export function createOutputPublisherFromConfig(
 
     const problems: ReviewProblem[] = [];
     return {
+      ...buildReportTarget("issue", "github", `${owner}/${repo}`, "issues", pullNumber),
       handlesRendering: true,
       noProblemsAction,
       publishEmptySummary,
@@ -3338,6 +3268,7 @@ export function createOutputPublisherFromConfig(
       handlesRendering: true,
       publishesProblems: false,
       reconcilesManagedIssues: true,
+      perProblemIssues: resolvedIssueMode === "per_problem",
       noProblemsAction,
       publishEmptySummary,
       async publishProblem(): Promise<DispatchResult> {
@@ -3406,6 +3337,9 @@ export function createOutputPublisherFromConfig(
     });
 
     return {
+      ...(typeof projectId === "string" && !/^\d+$/u.test(projectId)
+        ? buildReportTarget("pull_request", "gitlab", projectId, "-/merge_requests", mergeRequestIid)
+        : {}),
       handlesRendering: true,
       noProblemsAction,
       publishEmptySummary,
@@ -3560,6 +3494,7 @@ export function createOutputPublisherFromConfig(
       handlesRendering: true,
       publishesProblems: false,
       reconcilesManagedIssues: true,
+      perProblemIssues: resolvedIssueMode === "per_problem",
       noProblemsAction,
       publishEmptySummary,
       async publishProblem(): Promise<DispatchResult> {
@@ -3613,6 +3548,7 @@ export function createOutputPublisherFromConfig(
 
     const problems: ReviewProblem[] = [];
     return {
+      ...buildReportTarget("issue", "gitea", `${owner}/${repo}`, "issues", pullNumber),
       handlesRendering: true,
       noProblemsAction,
       publishEmptySummary,
@@ -3760,6 +3696,7 @@ export function createOutputPublisherFromConfig(
       handlesRendering: true,
       publishesProblems: false,
       reconcilesManagedIssues: true,
+      perProblemIssues: resolvedIssueMode === "per_problem",
       noProblemsAction,
       publishEmptySummary,
       async publishProblem(): Promise<DispatchResult> {
@@ -4733,13 +4670,8 @@ export function createOutputPublisherResolverFromConfig(
     ).filter((entry): entry is OutputPublisherEntry => Boolean(entry));
 
     const publicationRecovery = context.publicationRecovery;
-    const fallbackTargetUrl = resolveCompositeFallbackTargetUrl(
-      config,
-      context.reviewEvent,
-      pullNumber,
-    );
     const compositeOptions =
-      publicationRecovery || fallbackTargetUrl
+      publicationRecovery
         ? {
             ...(publicationRecovery?.remote
               ? { remote: publicationRecovery.remote }
@@ -4750,7 +4682,6 @@ export function createOutputPublisherResolverFromConfig(
             ...(publicationRecovery && context.signal
               ? { signal: context.signal }
               : {}),
-            ...(fallbackTargetUrl ? { fallbackTargetUrl } : {}),
             ...(publicationRecovery?.onChannelStart
               ? { onChannelStart: publicationRecovery.onChannelStart }
               : {}),
@@ -4765,81 +4696,6 @@ export function createOutputPublisherResolverFromConfig(
       compositeOptions,
     );
   };
-}
-
-function isSafeHttpTargetUrl(value: string): boolean {
-  try {
-    const parsed = new URL(value);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      !parsed.username &&
-      !parsed.password
-    );
-  } catch {
-    return false;
-  }
-}
-
-function resolveCompositeFallbackTargetUrl(
-  config: AppConfig,
-  reviewEvent: ReviewEvent,
-  pullNumber: number | undefined,
-): CompositeFallbackTargetUrl | undefined {
-  if (
-    reviewEvent.targetKind !== "pull_request" &&
-    reviewEvent.targetKind !== "issue"
-  ) {
-    return undefined;
-  }
-  const eventUrl = reviewEvent.url?.trim();
-  if (eventUrl && isSafeHttpTargetUrl(eventUrl)) {
-    return {
-      kind: reviewEvent.targetKind,
-      url: eventUrl,
-    };
-  }
-  if (
-    reviewEvent.targetKind === "pull_request" &&
-    pullNumber !== undefined &&
-    reviewEvent.repoRef
-  ) {
-    const sourceTrigger = reviewEvent.triggerName
-      ? config.triggers.find((t) => t.name === reviewEvent.triggerName)
-      : undefined;
-    const sourceTriggerBaseUrl =
-      sourceTrigger && isGitRemoteTriggerKind(sourceTrigger.kind)
-        ? ((sourceTrigger as Record<string, unknown>).base_url as
-            | string
-            | undefined)
-        : undefined;
-    const repo = buildTemplateRepoContext({
-      provider: reviewEvent.provider,
-      repoRef: reviewEvent.repoRef,
-      ...(sourceTriggerBaseUrl ? { baseUrl: sourceTriggerBaseUrl } : {}),
-    });
-    if (repo?.url) {
-      const normalized = repo.url.replace(/\/+$/u, "");
-      if (reviewEvent.provider === "github") {
-        return { kind: "pull_request", url: `${normalized}/pull/${pullNumber}` };
-      }
-      if (
-        reviewEvent.provider === "gitea" ||
-        reviewEvent.provider === "forgejo"
-      ) {
-        return {
-          kind: "pull_request",
-          url: `${normalized}/pulls/${pullNumber}`,
-        };
-      }
-      if (reviewEvent.provider === "gitlab") {
-        return {
-          kind: "pull_request",
-          url: `${normalized}/-/merge_requests/${pullNumber}`,
-        };
-      }
-    }
-  }
-  return undefined;
 }
 
 function resolveWorkspaceRepoRef(

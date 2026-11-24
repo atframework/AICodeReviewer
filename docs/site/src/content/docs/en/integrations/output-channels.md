@@ -98,10 +98,10 @@ registry (Zod validates the shape; the dispatcher resolves the kind).
 | `gitlab_mr_review` | MR discussion when `baseSha`/`headSha` available | MR note / configured summary publisher | Falls back to a general MR note when line anchoring is unavailable |
 | `gitea_problem_issue` / `github_problem_issue` / `gitlab_problem_issue` | Collected for reconciliation | Creates / updates / resolves managed problem issues | Fingerprint stability matters most here; `github_problem_issue` uses string label names and `resolved_action` supports `none`, `close`, and `mark_resolved` (GitHub has no issue delete API); on GitLab assignees must be project members and CE effectively supports one assignee |
 | `gitea_issue` / `github_issue` | Collected, rendered into an issue comment | Aggregated issue comment | Useful for push events or issue-based triage |
-| `feishu_bot` | Collected for aggregation | Interactive card (JSON 2.0 schema) | Defaults to brief linked output (`issue_link_card: titles`) when co-routed with an issue/PR channel; see [IM bots](/en/integrations/im-bots/) |
+| `feishu_bot` | Collected for aggregation | Interactive card (JSON 2.0 schema) | Defaults to brief linked output (`issue_link_card: brief`) when co-routed with an issue/PR channel; see [IM bots](/en/integrations/im-bots/) |
 | `feishu_app` | Collected for aggregation | Shared Feishu card via application message API | Defaults to brief linked output when co-routed with an issue/PR channel; optional source-group directory for author mentions; see [IM bots](/en/integrations/im-bots/#feishu-custom-application) |
-| `wecom_bot` | Collected for aggregation | Markdown message | Defaults to brief linked output (`issue_link_card: titles`) when co-routed with an issue/PR channel; see [IM bots](/en/integrations/im-bots/) |
-| `wecom_app` | Collected for aggregation | WeCom application Markdown parts (`message/send` / `appchat/send`) | Shares `wecom-summary.hbs`, defaults to brief linked output (`issue_link_card: titles`) when co-routed with an issue/PR channel; see [IM bots](/en/integrations/im-bots/#wecom-custom-application) |
+| `wecom_bot` | Collected for aggregation | Markdown message | Defaults to brief linked output (`issue_link_card: brief`) when co-routed with an issue/PR channel; see [IM bots](/en/integrations/im-bots/) |
+| `wecom_app` | Collected for aggregation | WeCom application Markdown parts (`message/send` / `appchat/send`) | Shares `wecom-summary.hbs`, defaults to brief linked output (`issue_link_card: brief`) when co-routed with an issue/PR channel; see [IM bots](/en/integrations/im-bots/#wecom-custom-application) |
 
 :::note[Feishu cards use schema 2.0]
 Feishu card payloads set `card.schema = "2.0"` and place markdown under

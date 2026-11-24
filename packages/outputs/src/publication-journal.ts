@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 
 import type { RemotePublicationOperation } from "@aicr/core";
 import type { FetchLike, ResponseLike } from "./index.js";
+import { isSafeHttpUrl } from "./template-engine.js";
 
 type Provider = "github" | "gitea" | "gitlab" | "feishu" | "wecom_app" | "wecom_bot" | "webhook" | "slack_app" | "discord_bot" | "telegram_bot";
 type Operation = RemotePublicationOperation;
@@ -150,13 +151,18 @@ export class PublicationJournal {
     return undefined;
   }
 
-  hasConfirmedOperation(channel: string, call: string): boolean {
+  confirmedReport(channel: string, call: string, managedIssue: boolean): Readonly<Record<string, string | number>> | undefined {
     for (const op of this.operations.values()) {
-      if (op.channel === channel && op.call === call && op.status === "confirmed") {
-        return true;
-      }
+      if (op.channel !== channel || op.call !== call || op.status !== "confirmed") continue;
+      const data = op.response?.data;
+      if (!data) continue;
+      if (managedIssue && (
+        data.state === "closed" || op.expectedState === "closed" || op.strategy === "delete" ||
+        (op.target && !/\/issues(?:\/\d+)?$/u.test(new URL(op.target).pathname))
+      )) continue;
+      if (isSafeHttpUrl(data.html_url) || isSafeHttpUrl(data.web_url) || (!managedIssue && data.id !== undefined)) return data;
     }
-    return false;
+    return undefined;
   }
   private guard(): void {
     this.options.signal?.throwIfAborted();

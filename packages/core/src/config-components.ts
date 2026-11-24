@@ -3250,7 +3250,7 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     t: "ZodEnum",
     own: "entity",
     ent: "channel",
-    cap: "feishu_bot/feishu_app/wecom_bot/wecom_app only; message content level when an issue or PR/MR detail link exists; runtime default titles",
+    cap: "feishu_bot/feishu_app/wecom_bot/wecom_app only; message content level when an issue or PR/MR detail link exists; runtime default brief",
     con: "packages/server/src/bootstrap.ts feishu and wecom dispatchers",
     wir: true,
     ui: "select",

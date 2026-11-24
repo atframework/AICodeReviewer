@@ -438,9 +438,9 @@ export const outputChannelSchema = z
       .optional(),
     /**
      * Feishu/WeCom message verbosity when the summary route also records the full
-     * report on an issue or PR/MR platform and links to it: `brief` keeps
-     * headline + repository/target metadata + count + link, `titles` (runtime
-     * default) adds per-problem title lines, `full` renders complete problem
+     * report on an issue or PR/MR platform and links to it: `brief` (runtime
+     * default) keeps headline + repository/target metadata + count + link,
+     * `titles` adds per-problem title lines, `full` renders complete problem
      * sections. Consumed by feishu_bot/feishu_app/wecom_bot/wecom_app.
      */
     issue_link_card: z.enum(["brief", "titles", "full"]).optional(),

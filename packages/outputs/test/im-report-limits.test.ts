@@ -109,6 +109,7 @@ describe("IM reports use actual platform byte limits", () => {
     await createWeComBotDispatcher({ webhookUrl: "https://example.invalid/hook", fetch })
       .publishAggregatedProblems(manyProblems, "## Review", "<@native_author>", {
         detailLink: { url: "https://github.com/org/repo/issues/88", label: "View full report" },
+        issueLinkCard: "titles",
       });
     expect(bodies).toHaveLength(1);
     const content = JSON.parse(bodies[0]!).markdown.content;

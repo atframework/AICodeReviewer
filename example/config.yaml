@@ -604,9 +604,9 @@ outputs:
     #   mention_author: true                     # native ID from an explicit email mapping or member directory
     #   mention_fallback: skip                  # "all" = mention everyone, "skip" = no mention if author not found
     #   no_problems: { action: suppress }        # keep quiet when no actionable problems are found
-    #   # issue_link_card: titles                # card content when the summary route also records a
-    #                                            # managed issue or PR/MR review: brief (count + link) |
-    #                                            # titles (default, + per-problem titles) | full (+ complete sections)
+    #   # issue_link_card: brief                # card content when the summary route also records a
+    #                                            # managed issue or PR/MR review: brief (default, count + link) |
+    #                                            # titles (+ per-problem titles) | full (+ complete sections)
     #   revision_url_template: "https://swarm.example.com/changes/{{revision}}"  # optional P4/SVN link override
 
     # Feishu custom application bot: merge example/feishu-app.yaml for app_id,
@@ -727,8 +727,8 @@ outputs:
     #   mention_author: false                       # enable only with platform identity mappings/directory
     #   mention_fallback: skip                      # "all" = mention everyone, "skip" = no mention if author not found
     #   no_problems: { action: suppress }
-    #   # issue_link_card: titles                   # report content when the summary route also records a
-    #                                               # managed issue or PR/MR review: brief | titles (default) | full
+    #   # issue_link_card: brief                   # report content when the summary route also records a
+    #                                               # managed issue or PR/MR review: brief (default) | titles | full
     #   # mentioned_mobile_list: ["+86-13800138000"] # optional: bounded text reminder with its own publication receipt
     #   # member_directory:                         # file contents: example/wecom-members.yaml
     #   #   source: file
