@@ -49,6 +49,8 @@ import type {
   AgentAdapter,
   AgentCompactionOptions,
   AgentSpawnOptions,
+  AgentVersionProbe,
+  AgentVersionProbeResult,
   AgentWebSearchOptions,
 } from "@aicr/agents";
 import {
@@ -1389,12 +1391,165 @@ function accumulateKiloStepFinishUsage(
   return true;
 }
 
-/** Message of a kilo/opencode `error` stream event. */
+const MAX_STREAM_ERROR_BODY_CHARS = 1024;
+const MAX_FALLBACK_STDOUT_CHARS = 2000;
+const CONTAINER_CLI_PROBE_TTL_MS = 60_000;
+const CONTAINER_CLI_PROBE_TIMEOUT_MS = 10_000;
+const MAX_CONTAINER_CLI_PROBE_CACHE_ENTRIES = 64;
+
+const containerImageCliProbeCache = new Map<
+  string,
+  { readonly at: number; readonly result: AgentVersionProbeResult }
+>();
+const sandboxInstanceCliProbeCache = new WeakMap<
+  SandboxBackend,
+  Map<string, AgentVersionProbeResult>
+>();
+
+/**
+ * Probes an agent CLI version inside a non-native sandbox (docker/podman/etc.)
+ * instead of inspecting the AICR host binary. Successful readings are cached
+ * per container image (TTL-bounded) or per sandbox instance when no image name
+ * is exposed, preventing cross-image contamination while avoiding redundant
+ * probe containers on consecutive runs.
+ */
+function createSandboxVersionProbe(
+  sandbox: SandboxBackend,
+  cwd: string,
+  signal?: AbortSignal,
+): AgentVersionProbe {
+  return async (binary, args): Promise<AgentVersionProbeResult> => {
+    const commandKey = `${binary}\0${args.join("\0")}`;
+    const imageKey = sandbox.image
+      ? `${sandbox.kind}:${sandbox.engine ?? "auto"}:${sandbox.image}:${commandKey}`
+      : undefined;
+
+    if (imageKey) {
+      const cached = containerImageCliProbeCache.get(imageKey);
+      if (cached && Date.now() - cached.at < CONTAINER_CLI_PROBE_TTL_MS) {
+        return cached.result;
+      }
+    } else {
+      const cached = sandboxInstanceCliProbeCache.get(sandbox)?.get(commandKey);
+      if (cached) return cached;
+    }
+
+    const result = await sandbox.spawn({
+      ...(signal ? { signal } : {}),
+      command: [binary, ...args],
+      cwd,
+      timeoutMs: CONTAINER_CLI_PROBE_TIMEOUT_MS,
+    });
+    if (result.timedOut || result.exitCode !== 0) {
+      return { ok: false };
+    }
+
+    const probeResult: AgentVersionProbeResult = {
+      ok: true,
+      output: result.stdout.trim(),
+    };
+    if (imageKey) {
+      if (containerImageCliProbeCache.size >= MAX_CONTAINER_CLI_PROBE_CACHE_ENTRIES) {
+        const oldestKey = containerImageCliProbeCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          containerImageCliProbeCache.delete(oldestKey);
+        }
+      }
+      containerImageCliProbeCache.set(imageKey, {
+        at: Date.now(),
+        result: probeResult,
+      });
+    } else {
+      let instanceCache = sandboxInstanceCliProbeCache.get(sandbox);
+      if (!instanceCache) {
+        instanceCache = new Map();
+        sandboxInstanceCliProbeCache.set(sandbox, instanceCache);
+      }
+      instanceCache.set(commandKey, probeResult);
+    }
+    return probeResult;
+  };
+}
+
+/**
+ * Message of a kilo/opencode `error` stream event, retaining OpenCode v2
+ * `error.type` (e.g. `provider.quota`, `provider.no-route`) and bounded
+ * `error.response.body` (plus legacy `error.data.responseBody`) so quota-fallback
+ * and context-overflow classifiers see provider codes and raw bodies.
+ */
 function readKiloStreamError(event: Record<string, unknown>): string {
   const errorData = event.error as Record<string, unknown> | undefined;
-  return typeof errorData?.message === "string"
-    ? errorData.message
-    : JSON.stringify(event.error);
+  const nestedData =
+    errorData && typeof errorData.data === "object" && errorData.data !== null
+      ? (errorData.data as Record<string, unknown>)
+      : undefined;
+  const response =
+    errorData && typeof errorData.response === "object" && errorData.response !== null
+      ? (errorData.response as Record<string, unknown>)
+      : undefined;
+
+  const message =
+    typeof errorData?.message === "string" && errorData.message.trim().length > 0
+      ? errorData.message.trim()
+      : typeof nestedData?.message === "string" && nestedData.message.trim().length > 0
+        ? nestedData.message.trim()
+        : undefined;
+  if (!message) {
+    return JSON.stringify(event.error);
+  }
+
+  const parts = [message];
+  const errorType =
+    typeof errorData?.type === "string" && errorData.type.trim().length > 0
+      ? errorData.type.trim()
+      : undefined;
+  if (errorType && !message.includes(errorType)) {
+    parts.push(`[${errorType}]`);
+  }
+
+  const rawBody =
+    typeof response?.body === "string" && response.body.trim().length > 0
+      ? response.body.trim()
+      : typeof nestedData?.responseBody === "string" && nestedData.responseBody.trim().length > 0
+        ? nestedData.responseBody.trim()
+        : undefined;
+  if (rawBody && !message.includes(rawBody)) {
+    const boundedBody =
+      rawBody.length > MAX_STREAM_ERROR_BODY_CHARS
+        ? `${rawBody.slice(0, MAX_STREAM_ERROR_BODY_CHARS)}...`
+        : rawBody;
+    parts.push(`(${boundedBody})`);
+  }
+
+  return parts.join(" ");
+}
+
+/**
+ * Assembles the failure text for a non-zero kilo/opencode exit:
+ * - Always extracts the JSON stream's last `error` event even when `stderr`
+ *   carries warnings or logs, combining both so no error context is lost.
+ * - Falls back to bounded plain-text `stdout` when both `stderr` and JSON
+ *   `error` events are absent (e.g. OpenCode v2 `Unrecognized flag` CLI help).
+ */
+function resolveNdjsonAgentFailure(stdout: string, stderr: string): string {
+  const trimmedStderr = stderr.trim();
+  const streamError = lastKiloStreamError(stdout);
+  if (streamError) {
+    if (!trimmedStderr || trimmedStderr.includes(streamError)) {
+      return streamError;
+    }
+    return `${streamError}\n${trimmedStderr}`;
+  }
+  if (trimmedStderr) {
+    return stderr;
+  }
+  const trimmedStdout = stdout.trim();
+  if (!trimmedStdout) {
+    return stderr;
+  }
+  return trimmedStdout.length > MAX_FALLBACK_STDOUT_CHARS
+    ? `${trimmedStdout.slice(0, MAX_FALLBACK_STDOUT_CHARS)}...`
+    : trimmedStdout;
 }
 
 /**
@@ -2185,11 +2340,25 @@ async function runAgentReviewInDirs(
     }
     // Adapters whose CLI contract needs bundle paths as the sandbox sees them
     // (OpenCode) resolve that here, so it joins the bundle env and the manifest's
-    // env keys like the HOME/XDG overrides above.
-    const runIsolation = await agentAdapter.resolveRunIsolation?.(sandboxAgentDir);
+    // env keys like the HOME/XDG overrides above. Container sandboxes probe the
+    // CLI version inside the sandbox rather than on the AICR host.
+    const sandboxVersionProbe =
+      sandbox.kind !== "native"
+        ? createSandboxVersionProbe(
+            sandbox,
+            materializedFs.agentDir,
+            options.signal,
+          )
+        : undefined;
+    const runIsolation = await agentAdapter.resolveRunIsolation?.(
+      sandboxAgentDir,
+      sandboxVersionProbe ? { probeVersion: sandboxVersionProbe } : undefined,
+    );
+    options.signal?.throwIfAborted();
     if (runIsolation) {
       Object.assign(configDirEnvVars, runIsolation.envVars);
     }
+    const resolvedCliMajorVersion = runIsolation?.cliMajorVersion;
     const sandboxTmpDir =
       sandbox.kind === "native" ? materializedFs.tmpDir : "/workspace/tmp";
     Object.assign(configDirEnvVars, {
@@ -2240,6 +2409,9 @@ async function runAgentReviewInDirs(
         ? { webSearch: bundleContext.webSearch }
         : {}),
       ...(bundleContext?.runId ? { runId: bundleContext.runId } : {}),
+      ...(resolvedCliMajorVersion !== undefined
+        ? { cliMajorVersion: resolvedCliMajorVersion }
+        : {}),
     });
     if (runIsolation?.globalConfigCopies?.length) {
       // Files the CLI reads only from its isolated global config directory, such as
@@ -2268,6 +2440,8 @@ async function runAgentReviewInDirs(
         }),
       );
     }
+    const effectiveCliMajorVersion =
+      bundle.cliMajorVersion ?? resolvedCliMajorVersion;
     const agentSpawnOptions: AgentSpawnOptions = {
       workingDir: agentWorkingDirForSandbox(sandbox, bundle.workingDir),
       ...(options.agentTimeoutMs !== undefined
@@ -2279,6 +2453,9 @@ async function runAgentReviewInDirs(
       ...(mcpServers ? { mcpServers } : {}),
       ...(bundleContext?.webSearch
         ? { webSearch: bundleContext.webSearch }
+        : {}),
+      ...(effectiveCliMajorVersion !== undefined
+        ? { cliMajorVersion: effectiveCliMajorVersion }
         : {}),
     };
     const command = agentAdapter.buildCommand(effectiveTask, agentSpawnOptions);
@@ -2329,11 +2506,12 @@ async function runAgentReviewInDirs(
   }
 
   if (!agentResult.timedOut && agentResult.exitCode !== 0) {
-    // OpenCode v2 reports a failed `run --format json` only as an `error` event on
-    // stdout and drops its server's stderr unless `--print-logs` is set, so a silent
-    // stderr falls back to the stream's last error.
-    const failure = isNdjsonStreamAgent && !agentResult.stderr.trim()
-      ? (lastKiloStreamError(agentResult.stdout) ?? agentResult.stderr)
+    // OpenCode v2 reports a failed `run --format json` as an `error` event on
+    // stdout (and drops server stderr unless `--print-logs` is set), and prints
+    // CLI flag errors to stdout. Always inspect the JSON stream even if stderr
+    // has warnings, falling back to plain-text stdout when both are absent.
+    const failure = isNdjsonStreamAgent
+      ? resolveNdjsonAgentFailure(agentResult.stdout, agentResult.stderr)
       : agentResult.stderr;
     if (isContextOverflowMessage(failure)) {
       throw new AgentContextOverflowError(

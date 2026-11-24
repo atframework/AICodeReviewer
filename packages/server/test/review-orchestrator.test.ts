@@ -2056,6 +2056,222 @@ describe("runReviewOrchestration", () => {
     }
   });
 
+  it("extracts an OpenCode v2 JSON stream error even when stderr carries warnings", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-agent-stream-warn-stderr-"));
+
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      const errorStream = JSON.stringify({
+        type: "error",
+        timestamp: 1,
+        sessionID: "ses_1",
+        error: {
+          type: "provider.invalid-request",
+          message: "Request failed",
+          response: { body: JSON.stringify({ error: { code: "context_length_exceeded", message: "maximum context length exceeded" } }) },
+        },
+      });
+      const sandbox: SandboxBackend = {
+        kind: "native",
+        async materializeFs(layout) {
+          await mkdir(layout.agentDir, { recursive: true });
+          await mkdir(layout.tmpDir, { recursive: true });
+          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
+        },
+        async spawn() {
+          return {
+            exitCode: 1,
+            stdout: errorStream,
+            stderr: "(node:1234) ExperimentalWarning: SQLite is an experimental feature\n",
+            timedOut: false,
+            durationMs: 10,
+          };
+        },
+        async teardown() {},
+      };
+      const agentAdapter: AgentAdapter = {
+        kind: "opencode",
+        async detect() { return { available: true, binary: "opencode" }; },
+        buildCommand() { return ["opencode", "run"]; },
+        async materializeConfig(_model, workingDir) {
+          return { configFiles: new Map(), envVars: {}, workingDir };
+        },
+      };
+      const llm: ChatCompletionClient = { async complete() { throw new Error("unused"); } };
+
+      await expect(
+        runReviewOrchestration(
+          {
+            reviewEvent: createReviewEventFixture(),
+            payload: {},
+            provider: "gitea",
+            eventName: "pull_request",
+          },
+          {
+            baseSystemPrompt: "{{TASK_CONTEXT}}",
+            sourceRootResolver: () => tempDir,
+            vcs: createVcs(tempDir),
+            llm,
+            model,
+            sandbox,
+            agentAdapter,
+          },
+        ),
+      ).rejects.toThrow(/context window overflow/iu);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to plain-text stdout when an OpenCode v2 CLI error leaves stderr empty", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-agent-plain-stdout-error-"));
+
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      const sandbox: SandboxBackend = {
+        kind: "native",
+        async materializeFs(layout) {
+          await mkdir(layout.agentDir, { recursive: true });
+          await mkdir(layout.tmpDir, { recursive: true });
+          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
+        },
+        async spawn() {
+          return {
+            exitCode: 1,
+            stdout: "Unrecognized flag: --pure\nUsage: opencode run [options]\n",
+            stderr: "",
+            timedOut: false,
+            durationMs: 10,
+          };
+        },
+        async teardown() {},
+      };
+      const agentAdapter: AgentAdapter = {
+        kind: "opencode",
+        async detect() { return { available: true, binary: "opencode" }; },
+        buildCommand() { return ["opencode", "run"]; },
+        async materializeConfig(_model, workingDir) {
+          return { configFiles: new Map(), envVars: {}, workingDir };
+        },
+      };
+      const llm: ChatCompletionClient = { async complete() { throw new Error("unused"); } };
+
+      await expect(
+        runReviewOrchestration(
+          {
+            reviewEvent: createReviewEventFixture(),
+            payload: {},
+            provider: "gitea",
+            eventName: "pull_request",
+          },
+          {
+            baseSystemPrompt: "{{TASK_CONTEXT}}",
+            sourceRootResolver: () => tempDir,
+            vcs: createVcs(tempDir),
+            llm,
+            model,
+            sandbox,
+            agentAdapter,
+          },
+        ),
+      ).rejects.toThrow(/exited with code 1: Unrecognized flag: --pure/u);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("switches to the fallback model when OpenCode v2 reports quota exhaustion via error.type or response.body", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-v2-quota-fallback-"));
+
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      const fallbackModel: ModelSpec = {
+        ...model,
+        providerId: "backup-provider",
+        modelId: "backup-model",
+      };
+      const commands: Array<readonly string[]> = [];
+      let attempts = 0;
+      const sandbox: SandboxBackend = {
+        kind: "native",
+        async materializeFs(layout) {
+          await mkdir(layout.agentDir, { recursive: true });
+          await mkdir(layout.tmpDir, { recursive: true });
+          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
+        },
+        async spawn(spawnOptions) {
+          commands.push(spawnOptions.command);
+          attempts += 1;
+          if (attempts === 1) {
+            // Provider returned a generic summary message while the durable quota
+            // signal is carried in OpenCode v2's `error.type` and `error.response.body`.
+            return {
+              exitCode: 1,
+              stdout: JSON.stringify({
+                type: "error",
+                timestamp: 1,
+                sessionID: "ses_1",
+                error: {
+                  type: "provider.quota",
+                  message: "Provider request rejected",
+                  status: 429,
+                  response: { body: JSON.stringify({ error: { code: "1308", message: "Quota exhausted" } }) },
+                },
+              }),
+              stderr: "(node:1234) ExperimentalWarning: noise on stderr\n",
+              timedOut: false,
+              durationMs: 10,
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              type: "text",
+              timestamp: 2,
+              sessionID: "ses_2",
+              part: { type: "text", text: JSON.stringify({ skipReason: "lgtm" }) },
+            }),
+            stderr: "",
+            timedOut: false,
+            durationMs: 12,
+          };
+        },
+        async teardown() {},
+      };
+      const agentAdapter: AgentAdapter = {
+        ...createOpencodeAdapter({ cliMajorVersion: 2 }),
+        async detect() { return { available: true, binary: "opencode" }; },
+      };
+      const llm: ChatCompletionClient = { async complete() { throw new Error("unused"); } };
+
+      const result = await runReviewOrchestration(
+        {
+          reviewEvent: createReviewEventFixture(),
+          payload: {},
+          provider: "gitea",
+          eventName: "pull_request",
+        },
+        {
+          baseSystemPrompt: "{{TASK_CONTEXT}}",
+          sourceRootResolver: () => tempDir,
+          vcs: createVcs(tempDir),
+          llm,
+          model,
+          agentModelChain: [model, fallbackModel],
+          sandbox,
+          agentAdapter,
+        },
+      );
+
+      expect(attempts).toBe(2);
+      expect(commands[0]).toContain(`${model.providerId}/${model.modelId}`);
+      expect(commands[1]).toContain("backup-provider/backup-model");
+      expect(result.fallbackCount).toBe(1);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("repairs free-form agent stdout before publishing summary-channel results", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-agent-freeform-repair-"));
 
@@ -3518,6 +3734,105 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
       expect(command).not.toContain("--pure");
       expect(command).not.toContain("--dir");
       expect(command).not.toContain("--variant");
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("probes an unpinned OpenCode binary inside a container sandbox instead of the host", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-docker-probe-"));
+
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      await writeWorkspaceFile(tempDir, "AGENTS.md", "# Root\nKeep problems focused.\n");
+      const stream = JSON.stringify({
+        type: "text",
+        timestamp: 1,
+        sessionID: "ses_1",
+        part: { type: "text", text: JSON.stringify({ skipReason: "lgtm" }) },
+      });
+      const spawnCalls: SandboxSpawnOptions[] = [];
+      let hostAgentDir = "";
+      let configJsonText = "";
+      let bundleManifest: { cliMajorVersion?: number } | undefined;
+      const sandbox: SandboxBackend = {
+        kind: "docker",
+        async materializeFs(layout) {
+          hostAgentDir = layout.agentDir;
+          await mkdir(layout.agentDir, { recursive: true });
+          await mkdir(layout.tmpDir, { recursive: true });
+          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
+        },
+        async spawn(spawnOptions) {
+          spawnCalls.push(spawnOptions);
+          if (spawnOptions.command[1] === "--version") {
+            return { exitCode: 0, stdout: "opencode v2.4.0\n", stderr: "", timedOut: false, durationMs: 5 };
+          }
+          bundleManifest = JSON.parse(await readFile(join(hostAgentDir, "manifest.json"), "utf8"));
+          configJsonText = await readFile(join(hostAgentDir, "opencode.json"), "utf8");
+          return { exitCode: 0, stdout: stream, stderr: "", timedOut: false, durationMs: 9 };
+        },
+        async teardown() {},
+      };
+      // Unpinned adapter whose binary name does not exist on the host PATH:
+      // host probing would fail and fall back to v1 unless the orchestrator
+      // probes inside the container sandbox.
+      const agentAdapter = createOpencodeAdapter({ binary: "opencode-container-only" });
+      const glmModel: ModelSpec = {
+        providerKind: "openai_compatible",
+        providerId: "zhipuai-coding-plan",
+        modelId: "glm-5.4",
+        baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
+        apiKeyEnv: "ZHIPU_API_KEY",
+        contextWindow: 1_000_000,
+        maxOutputTokens: 131_072,
+        supportedReasoningEfforts: ["low", "high", "max"],
+        reasoningEffort: "max",
+      };
+
+      await runReviewOrchestration(
+        {
+          reviewEvent: createReviewEventFixture(),
+          payload: {},
+          provider: "gitea",
+          eventName: "pull_request",
+        },
+        {
+          baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
+          sourceRootResolver: () => tempDir,
+          vcs: createVcs(tempDir),
+          llm: { async complete() { throw new Error("direct llm must not be called"); } },
+          model: glmModel,
+          sandbox,
+          agentAdapter,
+        },
+      );
+
+      expect(spawnCalls).toHaveLength(2);
+      expect(spawnCalls[0]?.command).toEqual(["opencode-container-only", "--version"]);
+      expect(spawnCalls[1]?.command).toEqual([
+        "opencode-container-only",
+        "run",
+        "--format",
+        "json",
+        "--standalone",
+        "--auto",
+        "--model",
+        "zhipuai-coding-plan/glm-5.4#max",
+      ]);
+      expect(spawnCalls[1]?.env?.OPENCODE_CONFIG).toBe("/workspace/agent/opencode.json");
+      expect(spawnCalls[1]?.env?.OPENCODE_CONFIG_PROJECT_DISABLE).toBe("1");
+      expect(spawnCalls[1]?.env?.OPENCODE_DISABLE_MODELS_FETCH).toBe("1");
+      expect(spawnCalls[1]?.env?.OPENCODE_FILEWATCHER_DISABLE).toBe("1");
+      expect(bundleManifest?.cliMajorVersion).toBe(2);
+      const parsedConfig = JSON.parse(configJsonText);
+      expect(parsedConfig.websearch).toBe(false);
+      expect(parsedConfig.automations).toBe(false);
+      expect(parsedConfig.provider["zhipuai-coding-plan"].models["glm-5.4"].variants).toEqual({
+        low: { reasoningEffort: "low" },
+        high: { reasoningEffort: "high" },
+        max: { reasoningEffort: "max" },
+      });
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

@@ -24,6 +24,29 @@ export interface AgentMaterializeResult {
   readonly cliMajorVersion?: number;
 }
 
+export interface AgentVersionProbeResult {
+  readonly ok: boolean;
+  readonly output?: string;
+}
+
+/**
+ * Runs `<binary> <args...>` inside the target execution environment (for example
+ * a container sandbox) when host-side version probing would inspect the wrong CLI.
+ */
+export type AgentVersionProbe = (
+  binary: string,
+  args: readonly string[],
+) => Promise<AgentVersionProbeResult>;
+
+export interface AgentRunIsolationOptions {
+  /**
+   * Optional execution-environment version probe. Container sandboxes supply this
+   * so multi-version adapters inspect the CLI inside the container rather than on
+   * the AICR host.
+   */
+  readonly probeVersion?: AgentVersionProbe;
+}
+
 /**
  * Run-scoped isolation for CLIs whose headless contract needs bundle paths as the
  * sandbox sees them. Adapters only know host paths, so the orchestrator resolves
@@ -40,6 +63,13 @@ export interface AgentRunIsolation {
     readonly file: string;
     readonly as: string;
   }[];
+  /**
+   * CLI major version resolved for this run (when the adapter supports several
+   * contracts, such as OpenCode v1/v2). Forwarded to config materialization and
+   * command generation so every phase of the run stays consistent even when
+   * concurrent runs target different sandbox images.
+   */
+  readonly cliMajorVersion?: number;
 }
 
 export interface AgentSpawnResult {
@@ -85,6 +115,8 @@ export interface AgentWebSearchOptions {
 export interface AgentMaterializeOptions {
   readonly compaction?: AgentCompactionOptions;
   readonly webSearch?: AgentWebSearchOptions;
+  /** Pre-resolved CLI major version for this run (avoids re-probing or cross-run drift). */
+  readonly cliMajorVersion?: number;
 }
 
 export interface AgentAdapter {
@@ -109,7 +141,10 @@ export interface AgentAdapter {
    * is the sandbox-visible bundle root (the host path on a native sandbox).
    * Absent for adapters whose CLI contract needs nothing beyond the bundle itself.
    */
-  resolveRunIsolation?(agentDir: string): Promise<AgentRunIsolation | undefined>;
+  resolveRunIsolation?(
+    agentDir: string,
+    options?: AgentRunIsolationOptions,
+  ): Promise<AgentRunIsolation | undefined>;
 }
 
 export interface AgentSpawnMcpServer {
@@ -135,6 +170,8 @@ export interface AgentSpawnOptions {
    * (claude-code `--disallowedTools`, copilot-cli `--excluded-tools`).
    */
   readonly webSearch?: AgentWebSearchOptions;
+  /** Pre-resolved CLI major version for this run (when the adapter supports several). */
+  readonly cliMajorVersion?: number;
 }
 
 export interface AgentProfileConfig {

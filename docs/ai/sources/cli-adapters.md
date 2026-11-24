@@ -64,6 +64,11 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/core/src/config/normalize.ts>
   - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/core/src/tool/plugin/websearch.ts>
   - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/core/src/model-resolver.ts>
+  - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/core/src/variant.ts>
+  - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/core/src/config/plugin/provider.ts>
+  - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/core/src/models-dev.ts>
+  - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/core/src/session/to-session-error.ts>
+  - <https://github.com/anomalyco/opencode/blob/v2.4.0/packages/ai/src/provider-error.ts>
   - <https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/cli/cmd/run.ts>
 - Evidence (v1, 2026-08-27; flags re-read at v1.19.6): project
   `opencode.json`, a provider-keyed model map, env references, native MCP and
@@ -78,12 +83,22 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - `run` keeps `--format json` and `--auto` and adds `--standalone`. `--pure`,
     `--variant` and `--dir` are rejected with "Unrecognized flag" (exit 1, help
     on stdout). The reasoning effort is `provider/model#variant`;
-    `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` are built-in
-    variants, any other name fails with "Variant unavailable".
+    `ModelResolver.withVariant` rejects any variant absent from `model.variants`
+    with `VariantUnavailableError`, and `Variant.resolve` emits protocol- and
+    model-specific subsets (for example `@ai-sdk/openai-compatible` emits only
+    `low`, `medium`, `high`, dropping `minimal` and `max` even for GLM-5.4).
+    Declaring `models.<id>.variants` on custom models replaces `Variant.resolve`
+    with protocol-specific settings (`reasoningEffort` for OpenAI-compatible,
+    `effort` / `thinking` for Anthropic), while on known providers `ConfigProviderPlugin`
+    overlays configured variants via `Provider.mergeOverlay`.
   - `run` is a client of a private server (`opencode serve --stdio --port 0`) or
     of a registered background service. The private server inherits the run's
     environment; its stderr is dropped without `--print-logs`, so a JSON-mode
-    failure is only a stdout `{"type":"error","error":{…}}` event with exit 1.
+    failure is a stdout `{"type":"error","error":{type,message,status,response:{body}}}`
+    event with exit 1. `toSessionError` distinguishes durable quota/budget types
+    (`provider.quota`, `provider.free-limit`, `provider.budget-limit`,
+    `provider.model-budget-limit`, `provider.go-limit`, `provider.chatgpt-limit`,
+    `provider.chatgpt-workspace-limit`) from transient `provider.rate-limit`.
   - `run` changes into `$PWD` before trusting its working directory
     (`process.env.PWD ?? process.cwd()`).
   - Config discovery walks `.opencode`, `.claude`, `.agents` and `opencode.json*`
@@ -96,7 +111,8 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
     `part.{tokens,cost}`, plus `retry` and `background_wait`.
   - v1-shaped `provider`, `permission`, `mcp`, `compaction` and `skills` blocks
     are normalized on load; `compaction.prune` and model
-    `attachment`/`reasoning`/`temperature` are dropped as unsupported.
+    `attachment`/`reasoning`/`temperature` and boolean `interleaved` are dropped
+    as unsupported (string/`{ field }` `interleaved` stays supported).
   - `websearch` and its providers register unconditionally. Only config
     `websearch: false` hides the tool; a `websearch` deny rule blocks it.
     `OPENCODE_ENABLE_*` and `OPENCODE_WEBSEARCH_PROVIDER` are not read.
@@ -104,11 +120,16 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
     `{code}`) unless the server sets `codemode: false`. The client probes
     `server/discover` before the legacy `initialize` handshake.
   - `automations` (v2.4) defaults on. `OPENCODE_DISABLE_AUTOUPDATE` is still
-    read; `OPENCODE_DISABLE_TERMINAL_TITLE` and
-    `OPENCODE_DISABLE_LSP_DOWNLOAD` are not.
-- Local checks: `packages/agents/test/index.test.ts` (both contracts),
-  `packages/server/test/review-orchestrator.test.ts` (run isolation, stream
-  error fallback). No real provider request was made.
+    read; `OPENCODE_DISABLE_MODELS_FETCH=1` skips background `models.dev` HTTP
+    refreshes while retaining v2's bundled snapshot, and
+    `OPENCODE_FILEWATCHER_DISABLE=1` disables the server filewatcher for
+    one-shot runs. `OPENCODE_DISABLE_TERMINAL_TITLE` and
+    `OPENCODE_DISABLE_LSP_DOWNLOAD` are not read.
+- Local checks: `packages/agents/test/index.test.ts` (both contracts, v2
+  variants, container `probeVersion` hook), `packages/agents/test/provider-presets.test.ts`
+  (v1/v2 pinned), `packages/server/test/review-orchestrator.test.ts` (container
+  sandbox probing, run isolation, stream error fallback with warning stderr /
+  plain stdout / quota fallback). No real provider request was made.
 - `last_checked`: 2026-11-23
 - `next_review`: 2027-02-23
 - `update_trigger`: Re-check before changing the opencode command line, run

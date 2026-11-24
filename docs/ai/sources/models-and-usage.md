@@ -67,23 +67,36 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://api-docs.deepseek.com/guides/anthropic_api/> (Anthropic root and supported headers)
 - Evidence: Official platform docs determine preset endpoints and account eligibility. models.dev validates catalog IDs and metadata, not current availability or billing. BigModel/Z.AI general prepaid accounts use OpenAI; Anthropic balance use needs a never-subscribed allowlisted account. Alibaba Coding Plan is omitted from new presets. Tencent Coding Plan omits retired models and GLM-5 scheduled to retire on 2026-10-09. Alibaba/Tencent Token Plan and TokenHub have Anthropic variants. Subscription compatibility does not authorize automated backend use; check the account's workload terms.
 - Local contract: AICR Anthropic roots omit /v1. Direct/Claude/pi-family use that root; OpenCode/Kilo add /v1 for AI SDK. Protocol choice wins over catalog npm. Tests in llm/agents provider-presets and the browser suite exercise these paths without contacting providers. No live credential/billing acceptance is implied.
-- `last_checked`: 2026-09-17
-- `next_review`: 2026-10-09
+- `last_checked`: 2026-11-23
+- `next_review`: 2027-02-23
 - `update_trigger`: Endpoint, region, account restrictions, model retirement, catalog changes or SDK URL/auth behavior changes.
 
-## GLM Coding Plan and Kimi Code model lists
+## China platform suggested model lists (2026-11-23)
 
 - `last_checked`: 2026-11-23
 - Sources: [Z.AI GLM Coding Plan overview](https://docs.z.ai/devpack/overview),
   [BigModel GLM Coding Plan overview](https://docs.bigmodel.cn/cn/coding-plan/overview),
-  [Kimi Code docs](https://www.kimi.com/code/docs/).
-- Evidence: Both plan overviews list GLM-5.4, GLM-5.3 and GLM-5.3-Flash for every
-  tier and state a 1M context for GLM-5.4; models.dev lists `glm-5.4` under the
-  Coding Plan providers only, so the pay-as-you-go presets do not suggest it.
-  Kimi Code documents six IDs (`k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `k3-256k`,
-  `kimi-for-coding`, `kimi-for-coding-highspeed`) and the preset suggests them in
-  that order. Endpoints were not re-verified and no live request was made.
-- `update_trigger`: Model additions or retirements on either plan, or a change to
+  [Kimi Code docs](https://www.kimi.com/code/docs/),
+  [Kimi Open Platform](https://platform.kimi.com/docs/api/overview),
+  [Alibaba Cloud Model Studio](https://help.aliyun.com/zh/model-studio/base-url),
+  [Alibaba Token Plan](https://help.aliyun.com/zh/model-studio/token-plan-personal-quick-start),
+  [Tencent TokenHub / Token Plan](https://cloud.tencent.com/document/product/1823/130079),
+  [DeepSeek API docs](https://api-docs.deepseek.com/guides/anthropic_api/).
+- Evidence:
+  - GLM Coding Plan overviews list `glm-5.4`, `glm-5.3` and `glm-5.3-flash` for every
+    tier (1M context for GLM-5.4); models.dev lists `glm-5.4` under the Coding Plan
+    providers only, so pay-as-you-go `zhipuai`/`zai` presets stay on `glm-5.3`/`glm-5.3-flash`.
+  - Kimi Code lists six IDs (`k3.1-pro`, `k3.1-pro-highspeed`, `k3`, `k3-256k`,
+    `kimi-for-coding`, `kimi-for-coding-highspeed`); Kimi Open Platform (`moonshotai*`)
+    adds `kimi-k3.1-pro` and `kimi-k3.1-pro-highspeed`.
+  - Alibaba Model Studio (`alibaba*`) leads with `qwen3.8-max`, `qwen3.8-flash`,
+    `qwen3.7-plus` and `qwen3-coder-plus`; Alibaba Token Plan (`alibaba-token-plan*`)
+    adds `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`, `kimi-k2.7-code`, `glm-5.3`,
+    `deepseek-v4-pro` and `deepseek-v4.1-flash`.
+  - Tencent Token Plan & TokenHub promote GA `hy4` ahead of `hy3` (dropping `hy4-preview`).
+  - DeepSeek primary IDs are `deepseek-v4-pro` and `deepseek-flash` (V4.1-Flash).
+  - Endpoints were not re-verified and no live request was made.
+- `update_trigger`: Model additions or retirements on these platforms, or a change to
   `suggestedModels`.
 
 ## Opt-in coding endpoint acceptance

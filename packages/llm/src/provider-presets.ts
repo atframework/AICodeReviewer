@@ -100,7 +100,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "MOONSHOT_API_KEY",
 		catalogProvider: "moonshotai-cn",
 		docsUrl: "https://platform.kimi.com/docs/api/overview",
-		suggestedModels: ["kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2.6"],
+		suggestedModels: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
 	},
 	{
 		id: "moonshotai",
@@ -110,7 +110,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "MOONSHOT_API_KEY",
 		catalogProvider: "moonshotai",
 		docsUrl: "https://platform.kimi.ai/docs/api/overview",
-		suggestedModels: ["kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k2.6"],
+		suggestedModels: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"],
 	},
 	{
 		id: "zhipuai",
@@ -162,7 +162,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "DASHSCOPE_API_KEY",
 		catalogProvider: "alibaba-cn",
 		docsUrl: "https://help.aliyun.com/zh/model-studio/base-url",
-		suggestedModels: ["qwen3.7-max", "qwen3-coder-plus", "qwen3.6-plus"],
+		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3-coder-plus"],
 		note: "Beijing region. For production, replace the shared URL with your workspace-specific endpoint from the console; API keys are region-specific.",
 	},
 	{
@@ -173,7 +173,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "DASHSCOPE_API_KEY",
 		catalogProvider: "alibaba",
 		docsUrl: "https://help.aliyun.com/zh/model-studio/base-url",
-		suggestedModels: ["qwen3.7-max", "qwen3-coder-plus", "qwen3.6-plus"],
+		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3-coder-plus"],
 		note: "Singapore region. For production, replace the shared URL with your workspace-specific endpoint from the console; API keys are region-specific.",
 	},
 	{
@@ -184,7 +184,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "ALIBABA_TOKEN_PLAN_API_KEY",
 		catalogProvider: "alibaba-token-plan-cn",
 		docsUrl: "https://help.aliyun.com/zh/model-studio/token-plan-personal-quick-start",
-		suggestedModels: ["qwen3.7-max", "qwen3.6-plus", "kimi-k2.6", "glm-5.2", "deepseek-v4-pro-0813"],
+		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "kimi-k2.7-code", "glm-5.3", "deepseek-v4-pro", "deepseek-v4.1-flash"],
 		note: "Beijing Token Plan key (sk-sp-...). Use matching region and plan endpoints. Check plan eligibility for automated reviews; use pay-as-you-go for backend workloads.",
 	},
 	{
@@ -195,7 +195,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "ALIBABA_TOKEN_PLAN_API_KEY",
 		catalogProvider: "alibaba-token-plan",
 		docsUrl: "https://www.alibabacloud.com/help/en/model-studio/token-plan-personal-quick-start",
-		suggestedModels: ["qwen3.7-max", "qwen3.6-plus", "kimi-k2.6", "glm-5.2", "deepseek-v4-pro-0813"],
+		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "kimi-k2.7-code", "glm-5.3", "deepseek-v4-pro", "deepseek-v4.1-flash"],
 		note: "Singapore Token Plan key (sk-sp-...). Use matching region and plan endpoints. Check plan eligibility for automated reviews; use pay-as-you-go for backend workloads.",
 	},
 	{
@@ -217,7 +217,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "TENCENT_TOKEN_PLAN_API_KEY",
 		catalogProvider: "tencent-token-plan",
 		docsUrl: "https://cloud.tencent.com/document/product/1823/130060",
-		suggestedModels: ["hy3", "hy4-preview"],
+		suggestedModels: ["hy4", "hy3"],
 	},
 	{
 		id: "tencent-tokenhub",
@@ -227,7 +227,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
 		catalogProvider: "tencent-tokenhub",
 		docsUrl: "https://cloud.tencent.com/document/product/1823/130079",
-		suggestedModels: ["hy3", "hy4-preview"],
+		suggestedModels: ["hy4", "hy3"],
 	},
 	{
 		id: "deepseek",
@@ -237,7 +237,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "DEEPSEEK_API_KEY",
 		catalogProvider: "deepseek",
 		docsUrl: "https://api-docs.deepseek.com/guides/anthropic_api/",
-		suggestedModels: ["deepseek-v4-pro", "deepseek-v4-flash"],
+		suggestedModels: ["deepseek-v4-pro", "deepseek-flash"],
 	},
 ];
 

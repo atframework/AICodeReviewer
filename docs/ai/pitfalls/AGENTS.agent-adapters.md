@@ -30,20 +30,34 @@ snapshots, not a current CLI specification.
   `KILO_CONFIG` to the sandbox-visible generated bundle file in the orchestrator;
   never trust a repository-owned file this way. Check actual CLI discovery as
   well as JSON shape (`server/test/review-orchestrator.test.ts`).
-- OpenCode: the adapter reads the CLI major from `<binary> --version` once per
-  run (`cliMajorVersion` pins it; a never-probed adapter assumes v1). Both
+- OpenCode: the adapter reads the CLI major from `<binary> --version` in the
+  target execution environment (`cliMajorVersion` pins it; a never-probed
+  adapter assumes v1). Container sandboxes probe inside the container via
+  `resolveRunIsolation(..., { probeVersion })` and thread `cliMajorVersion`
+  through isolation → runtime bundle → `buildCommand` without touching host
+  probe state, avoiding host-missing fallbacks and cross-image races. Both
   majors emit the kilo-compatible JSON stream and differ everywhere else.
   - v1: root `--pure` before `run`, then `--dir` and `--variant`.
   - v2: `run --format json --standalone [--auto] --model provider/model#variant`;
-    `--pure`, `--dir` and `--variant` are rejected. An effort outside the
-    built-in variant names fails the run. A failure is only a stdout `error`
-    event, so the orchestrator falls back to the stream's last error when
-    stderr is empty.
+    `--pure`, `--dir` and `--variant` are rejected. `Variant.resolve` emits
+    protocol/model subsets (for example `@ai-sdk/openai-compatible` exposes
+    only `low|medium|high`, dropping `minimal` and `max` even for GLM-5.4), so
+    v2 materializes `models.<id>.variants` to avoid `VariantUnavailableError`.
+    v2 also drops boolean `interleaved` (preserving string field names) and
+    sets `OPENCODE_DISABLE_MODELS_FETCH=1` and `OPENCODE_FILEWATCHER_DISABLE=1`
+    for one-shot runs.
+  - v2 stream errors carry `error.type` (durable `provider.quota`/`budget-limit`
+    /`free-limit`/`go-limit` distinct from transient `provider.rate-limit`) and
+    `error.response.body`. The orchestrator always extracts the stream's last
+    `error` event even when `stderr` has warnings, preserves `type` and bounded
+    `response.body` for quota fallback and overflow classification, and falls
+    back to bounded plain-text `stdout` when both are empty.
   - v2 `run` trusts `$PWD` over the working directory and walks every ancestor
     directory for config, skills and plugins. `resolveRunIsolation` pins `PWD`
     and delivers the bundle through `OPENCODE_CONFIG` with project discovery
     disabled; the orchestrator then mirrors the bundle `AGENTS.md` into the
-    run's isolated XDG config directory, and the config `skills` entry restores
+    run's isolated XDG config directory (recorded in manifest
+    `nativeSurfaces.instructions`), and the config `skills` entry restores
     `.agents/skills`.
   - A v2 bundle denies `websearch` (offered without any activation env) and
     sets `codemode: false` on MCP servers, whose tools would otherwise be

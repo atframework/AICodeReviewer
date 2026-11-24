@@ -120,6 +120,19 @@ describe("MODEL_PROVIDER_PRESETS", () => {
 			const models = snapshot[id]!.models;
 			expect(Object.hasOwn(models as Record<string, unknown>, "glm-5.4"), id).toBe(false);
 		}
+		expect(findModelProviderPreset("moonshotai-cn")?.suggestedModels.slice(0, 2)).toEqual([
+			"kimi-k3.1-pro",
+			"kimi-k3.1-pro-highspeed",
+		]);
+		expect(findModelProviderPreset("alibaba-cn")?.suggestedModels.slice(0, 3)).toEqual([
+			"qwen3.8-max",
+			"qwen3.8-flash",
+			"qwen3.7-plus",
+		]);
+		expect(findModelProviderPreset("alibaba-token-plan-cn")?.suggestedModels).toContain("qwen3.8-max");
+		expect(findModelProviderPreset("tencent-token-plan")?.suggestedModels).toEqual(["hy4", "hy3"]);
+		expect(findModelProviderPreset("tencent-tokenhub")?.suggestedModels).toEqual(["hy4", "hy3"]);
+		expect(findModelProviderPreset("deepseek")?.suggestedModels).toEqual(["deepseek-v4-pro", "deepseek-flash"]);
 	});
 
 	it("findModelProviderPreset resolves by id", () => {

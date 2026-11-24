@@ -47,8 +47,8 @@ agent's native discovery surfaces; the run manifest records the wiring under
 
 | Surface | kilo | opencode | claude-code | copilot-cli | zoo | pi | oh-my-pi |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Instructions | `AGENTS.md` (auto-loaded) | `AGENTS.md` (auto-loaded) | `AGENTS.md` via `CLAUDE.md` `@AGENTS.md` import | `AGENTS.md` (auto-loaded) | `AGENTS.md` | `AGENTS.md` (auto-loaded) | `AGENTS.md` (auto-loaded) |
-| Skills | `kilo.json` `skills.paths` → `.agents/skills` | `.agents/skills/<name>/SKILL.md` + `permission.skill` allow | `.claude/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md` (resource) | `.agents/skills/<name>/SKILL.md` (requires `--approve`) | `.agents/skills/<name>/SKILL.md` |
+| Instructions | `AGENTS.md` (auto-loaded) | `AGENTS.md` (v2 also mirrored to `XDG_CONFIG_HOME/opencode/AGENTS.md`) | `AGENTS.md` via `CLAUDE.md` `@AGENTS.md` import | `AGENTS.md` (auto-loaded) | `AGENTS.md` | `AGENTS.md` (auto-loaded) | `AGENTS.md` (auto-loaded) |
+| Skills | `kilo.json` `skills.paths` → `.agents/skills` | `.agents/skills/<name>/SKILL.md` + `permission.skill` allow (v2 adds `opencode.json` `skills`) | `.claude/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md` (resource) | `.agents/skills/<name>/SKILL.md` (requires `--approve`) | `.agents/skills/<name>/SKILL.md` |
 | `aicr-output` MCP | `kilo.json` `mcp` | `opencode.json` `mcp` | `--mcp-config` + `--strict-mcp-config` CLI flags | `--additional-mcp-config` CLI flag | none (prompt-only) | generated extension `.pi-agent/extensions/aicr-output.ts` (pi has no built-in MCP) | `$PI_CODING_AGENT_DIR/mcp.json` |
 
 The MCP output-state file path is pinned via `AICR_OUTPUT_STATE_PATH` in the
@@ -116,8 +116,9 @@ double-write conflicts.
 
 AICR supports both OpenCode lines: v1 (npm `opencode-ai`) and v2 (npm
 `@opencode/cli`). On every run it reads the major version from
-`opencode --version` and builds the command line for that version; v2 is the
-line to install for new deployments.
+`opencode --version` in the target execution environment (probing inside
+container sandboxes rather than on the AICR host) and builds the command line
+and bundle for that version; v2 is the line to install for new deployments.
 
 - v1 runs `opencode --pure run --format json --auto --dir <agent-dir>` with
   `--model provider/model` and `--variant`.
@@ -138,10 +139,12 @@ v1 discovers `opencode.json` through the sandbox cwd/`--dir`. v2 additionally
 takes its working directory from `PWD` and scans every ancestor directory for
 config, skills and plugins, so AICR pins `PWD` to the bundle, passes the bundle
 config through `OPENCODE_CONFIG` with project discovery disabled, and mirrors
-`AGENTS.md` into the run's isolated config directory. A v2 bundle also keeps
+`AGENTS.md` into the run's isolated config directory. A v2 bundle also declares
+protocol-appropriate model `variants` for configured reasoning efforts, keeps
 `aicr-output` tools directly callable (Code Mode opted out), disables web
-search and automations, and no longer sets `compaction.prune`, which v2
-ignores. Update checks are disabled for this one-shot run on both versions.
+search and automations, and omits `compaction.prune` and legacy model fields
+that v2 ignores. One-shot runs disable update checks on both versions and also
+disable background `models.dev` refreshes and file watching on v2.
 
 ### `zoo` (Zoo Code)
 

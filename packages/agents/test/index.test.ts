@@ -1712,6 +1712,8 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
         expect(parsed.websearch).toBe(false);
         expect(parsed.automations).toBe(false);
         expect(result.envVars.OPENCODE_DISABLE_AUTOUPDATE).toBe("true");
+        expect(result.envVars.OPENCODE_DISABLE_MODELS_FETCH).toBe("1");
+        expect(result.envVars.OPENCODE_FILEWATCHER_DISABLE).toBe("1");
         // v2 reads neither variable; its LSP servers are plain config entries.
         expect(result.envVars.OPENCODE_DISABLE_TERMINAL_TITLE).toBeUndefined();
         expect(result.envVars.OPENCODE_DISABLE_LSP_DOWNLOAD).toBeUndefined();
@@ -1746,7 +1748,10 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
     it("drops compaction.prune and the model fields v2 discards", async () => {
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-v2-model-"));
       try {
-        const result = await createOpencodeAdapter({ cliMajorVersion: 2 }).materializeConfig(probeModel, tempDir, {
+        const result = await createOpencodeAdapter({ cliMajorVersion: 2 }).materializeConfig(
+          { ...probeModel, supportsInterleavedReasoning: true },
+          tempDir,
+          {
           compaction: { auto: true, prune: true },
         });
         const parsed = JSON.parse(result.configFiles.get("opencode.json") ?? "{}");
@@ -1759,6 +1764,89 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
         expect(parsed.provider.probe.models["probe-model"]).not.toHaveProperty("attachment");
         expect(parsed.provider.probe.models["probe-model"]).not.toHaveProperty("reasoning");
         expect(parsed.provider.probe.models["probe-model"]).not.toHaveProperty("temperature");
+        expect(parsed.provider.probe.models["probe-model"]).not.toHaveProperty("interleaved");
+        const withFieldDir = await mkdtemp(join(tmpdir(), "aicr-opencode-v2-interleaved-"));
+        try {
+          const withField = await createOpencodeAdapter({ cliMajorVersion: 2 }).materializeConfig(
+            {
+              ...probeModel,
+              supportsInterleavedReasoning: true,
+              interleavedReasoningField: "reasoning_content",
+            },
+            withFieldDir,
+          );
+          const withFieldParsed = JSON.parse(withField.configFiles.get("opencode.json") ?? "{}");
+          expect(withFieldParsed.provider.probe.models["probe-model"].interleaved).toBe("reasoning_content");
+        } finally {
+          await rm(withFieldDir, { recursive: true, force: true });
+        }
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    it("materializes protocol-appropriate v2 variants so AICR reasoning efforts avoid VariantUnavailableError", async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), "aicr-opencode-v2-variants-"));
+      try {
+        const adapter = createAgentAdapter({ kind: "opencode", cliMajorVersion: 2 });
+
+        const openAiResult = await adapter.materializeConfig(
+          {
+            ...probeModel,
+            supportedReasoningEfforts: ["default", "low", "high", "max"],
+            defaultReasoningEffort: undefined,
+            reasoningEffort: "minimal",
+          },
+          join(tempDir, "openai"),
+        );
+        const openAiConfig = JSON.parse(openAiResult.configFiles.get("opencode.json") ?? "{}");
+        expect(openAiConfig.provider.probe.models["probe-model"].variants).toEqual({
+          low: { reasoningEffort: "low" },
+          high: { reasoningEffort: "high" },
+          max: { reasoningEffort: "max" },
+          minimal: { reasoningEffort: "minimal" },
+        });
+
+        const anthropicResult = await adapter.materializeConfig(
+          {
+            ...probeModel,
+            providerKind: "anthropic",
+            providerId: "custom-anthropic",
+            baseUrl: "https://open.bigmodel.cn/api/anthropic",
+            supportedReasoningEfforts: ["none", "low", "high", "max"],
+            defaultReasoningEffort: undefined,
+            reasoningEffort: "minimal",
+          },
+          join(tempDir, "anthropic-custom"),
+        );
+        const anthropicConfig = JSON.parse(anthropicResult.configFiles.get("opencode.json") ?? "{}");
+        expect(anthropicConfig.provider["custom-anthropic"].models["probe-model"].variants).toEqual({
+          none: { thinking: { type: "disabled" } },
+          low: { effort: "low" },
+          high: { effort: "high" },
+          max: { effort: "max" },
+          minimal: { effort: "low" },
+        });
+
+        const knownNoEffort = await adapter.materializeConfig(
+          { providerKind: "anthropic", providerId: "anthropic", modelId: "claude-opus-4-6" },
+          join(tempDir, "anthropic-known-none"),
+        );
+        expect(JSON.parse(knownNoEffort.configFiles.get("opencode.json") ?? "{}").provider.anthropic.models).toBeUndefined();
+
+        const knownHigh = await adapter.materializeConfig(
+          { providerKind: "anthropic", providerId: "anthropic", modelId: "claude-opus-4-6", reasoningEffort: "high" },
+          join(tempDir, "anthropic-known-high"),
+        );
+        expect(JSON.parse(knownHigh.configFiles.get("opencode.json") ?? "{}").provider.anthropic.models["claude-opus-4-6"].variants)
+          .toEqual({ high: {} });
+
+        const knownMinimal = await adapter.materializeConfig(
+          { providerKind: "anthropic", providerId: "anthropic", modelId: "claude-opus-4-6", reasoningEffort: "minimal" },
+          join(tempDir, "anthropic-known-minimal"),
+        );
+        expect(JSON.parse(knownMinimal.configFiles.get("opencode.json") ?? "{}").provider.anthropic.models["claude-opus-4-6"].variants)
+          .toEqual({ minimal: { effort: "low" } });
       } finally {
         await rm(tempDir, { recursive: true, force: true });
       }
@@ -1773,6 +1861,7 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
           adapter: createOpencodeAdapter({ cliMajorVersion: 2 }),
           model: probeModel,
           workingDir: tempDir,
+          instructions: [{ kind: "repo", label: "AGENTS.md", content: "Keep focused." }],
           skills: [planAuditSkill],
           mcpServers: [
             { name: "aicr-output", config: { type: "local", command: ["node", "/app/packages/mcp-output/dist/server.js"] } },
@@ -1790,6 +1879,7 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
         expect(parsed.permission).toEqual({ websearch: "deny", skill: { "*": "allow" } });
         expect(result.manifest.cliMajorVersion).toBe(2);
         expect(result.cliMajorVersion).toBe(2);
+        expect(result.manifest.nativeSurfaces?.instructions).toEqual(["AGENTS.md", "XDG_CONFIG_HOME/opencode/AGENTS.md"]);
         expect(result.manifest.nativeSurfaces?.skills).toEqual([".agents/skills", "opencode.json:permission.skill", "opencode.json:skills"]);
       } finally {
         await rm(tempDir, { recursive: true, force: true });
@@ -1803,6 +1893,7 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
           adapter: createOpencodeAdapter({ cliMajorVersion: 1 }),
           model: probeModel,
           workingDir: tempDir,
+          instructions: [{ kind: "repo", label: "AGENTS.md", content: "Keep focused." }],
           skills: [planAuditSkill],
           mcpServers: [{ name: "aicr-output", config: { type: "local", command: ["node", "server.js"] } }],
         });
@@ -1810,6 +1901,7 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
         expect(parsed.mcp["aicr-output"]).toEqual({ enabled: true, type: "local", command: ["node", "server.js"] });
         expect(parsed.skills).toBeUndefined();
         expect(result.manifest.cliMajorVersion).toBe(1);
+        expect(result.manifest.nativeSurfaces?.instructions).toEqual(["AGENTS.md"]);
       } finally {
         await rm(tempDir, { recursive: true, force: true });
       }
@@ -1819,7 +1911,7 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
   describe("resolveRunIsolation", () => {
     it("only pins PWD to the bundle on v1", async () => {
       const isolation = await createOpencodeAdapter({ cliMajorVersion: 1 }).resolveRunIsolation?.("/workspace/agent");
-      expect(isolation).toEqual({ envVars: { PWD: "/workspace/agent" } });
+      expect(isolation).toEqual({ envVars: { PWD: "/workspace/agent" }, cliMajorVersion: 1 });
     });
 
     it("delivers the bundle explicitly with project discovery off on v2", async () => {
@@ -1831,6 +1923,7 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
           OPENCODE_CONFIG_PROJECT_DISABLE: "1",
         },
         globalConfigCopies: [{ file: "AGENTS.md", as: "opencode/AGENTS.md" }],
+        cliMajorVersion: 2,
       });
     });
 
@@ -1839,6 +1932,26 @@ describe("createOpencodeAdapter (v2 CLI contract)", () => {
       const nativeDir = join(tmpdir(), "aicr-native-agent");
       const native = await adapter.resolveRunIsolation?.(nativeDir);
       expect(native?.envVars.OPENCODE_CONFIG).toBe(join(nativeDir, "opencode.json"));
+    });
+
+    it("uses an execution-environment probeVersion hook without contaminating the host cache", async () => {
+      const adapter = createOpencodeAdapter({ binary: "opencode-definitely-missing" });
+      const probeVersion = vi.fn().mockResolvedValue({ ok: true, output: "opencode v2.4.0" });
+      const isolation = await adapter.resolveRunIsolation?.("/workspace/agent", { probeVersion });
+      expect(probeVersion).toHaveBeenCalledWith("opencode-definitely-missing", ["--version"]);
+      expect(isolation).toEqual({
+        envVars: {
+          PWD: "/workspace/agent",
+          OPENCODE_CONFIG: "/workspace/agent/opencode.json",
+          OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+        },
+        globalConfigCopies: [{ file: "AGENTS.md", as: "opencode/AGENTS.md" }],
+        cliMajorVersion: 2,
+      });
+      expect(adapter.buildCommand("t", { workingDir: "/workspace/agent", model: probeModel, task: "t", cliMajorVersion: 2 }))
+        .toContain("--standalone");
+      expect(adapter.buildCommand("t", { workingDir: "/workspace/agent", model: probeModel, task: "t" }))
+        .toContain("--pure");
     });
   });
 });

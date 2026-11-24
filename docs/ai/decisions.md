@@ -53,7 +53,6 @@
 | D37 | 运行时配置 generation 与执行固定（P4） | `config_sources.database` 开关（bootstrap 边界，默认 file-only 单 generation）决定运行时配置来源；启用后每次 webhook 在鉴权和选路前重读持久 head，并在异步请求上下文中固定 generation（admission barrier，失败 503 不回退旧文件视图），任务在接收时钉住 configSnapshotId 并全程使用该 generation（receipt/batch 持久化该 pin，assembly 以 config_boundary 切批，空库先持久化 revision 0 快照；历史 null pin 统一解析到首次 CAS 建立的 legacy_import，跨发布/重启不漂移；缺失非空 pin 直接失败）。模型路由、trigger 注册表、App token 服务、VCS adapter、publisher、auto-commit policy 全部按 generation 解析；`optionsResolver` 是每 run 唯一的 execution plan 覆盖入口。模型链 entry `overrides` 接线（map 按 key 合并、数组替换、身份不可覆盖）。 | `docs/ai/architecture.md` §3.16、`packages/server/src/runtime-config.ts`、`packages/server/src/bootstrap.ts`、`packages/core/src/auto-commit-assembly.ts` |
 | D38 | review 路径过滤与沙箱默认约定（P4） | `review.include/exclude/max_files` 复用仓库路径 glob 语义接入 changedPaths 过滤（`*` 只匹配当前目录，`**` 匹配零个或多个目录；默认 `**/*` 包含顶层文件，`**/vendor/**` 只排除 vendor 目录）；`agent.sandbox.kind` 取消默认值：未设置=自动探测并允许 native 回退，显式容器类型 preflight 失败即拒绝运行，绝不静默降级 native。 | `packages/core/src/review-policy.ts`、`packages/sandbox/src/factory.ts`、`docs/site/.../configuration/agent.md`（双语） |
 | D39 | 配置管理 API 与统计解耦（P5） | `/api/admin/config`（read/schema/validate/preview-route/changesets/operations/revisions/restore/status）复用 admin Bearer session（ConfigStore 约定）与 P3 发布服务，install 钩子激活本机 generation；与统计 store 完全解耦——observability 的 store 可选，统计端点无 store 显式 503，login/live/配置管理不依赖统计库。请求体流式 UTF-8 字节上限 1MiB、严格 DTO（原型键与缺少 value 拒绝）、fileDigest 不一致 409、跨源写入拒绝、operationId 幂等、409 冲突、202 committed_activating、响应深度脱敏（env 只回名称与存在性）。 | `packages/server/src/config-api.ts`、`packages/server/src/observability-api.ts`、`docs/ai/architecture.md` §3.16 |
-| D40 | CLI 多主版本契约与运行隔离（M42） | 适配器在同一 `AgentKind` 下支持多个 CLI 主版本时（OpenCode v1/v2），每次运行从 `<binary> --version` 读取主版本（`cliMajorVersion` 可固定；从未探测时按最低已知版本），命令行、配置与 env 全部按该版本分支，manifest 记录 `cliMajorVersion`。适配器不把宿主路径写进自己的 env：CLI 必须以沙箱可见路径收到的内容（与 cwd 对应的 `PWD`、显式配置文件、需镜像到隔离配置目录的文件）经可选的 `resolveRunIsolation(agentDir)` 交给 orchestrator 注入。上游自带归一化层的旧版配置块直接复用，不在 AICR 重复实现迁移；上游标记为不支持的旧字段不再输出。JSON 流 agent 非零退出且 stderr 为空时，失败原因取流内最后一个 `error` 事件。 | `docs/ai/architecture.md` §3.6–3.8、`docs/ai/sources/cli-adapters.md`、`packages/agents/src/{opencode,runtime-bundle,types}.ts`、`packages/server/src/review-orchestrator.ts` |
 
 ### D40：运行时账本与 secret 用途授权
 
@@ -205,6 +204,29 @@ update_existing PR review 与指纹 reconcile 降低重复，但不构成远端�
 发布。实现：`packages/outputs/src/publication-journal.ts`、server executor/composite 与三后端
 manual Retry。规则见[输出渠道](../output-channels.md#automatic-commit-batch-publication)，
 证据见 [M33](milestones/M33.md)。
+
+### D52：CLI 多主版本契约与运行隔离（M42）
+
+适配器在同一 `AgentKind` 下支持多个 CLI 主版本时（OpenCode v1/v2），按目标执行环境探测
+`<binary> --version` 判定主版本：原生沙箱探测宿主，容器沙箱通过 `resolveRunIsolation` 的
+`probeVersion` 回调在容器内探测并按镜像/沙箱实例缓存（`cliMajorVersion` 可固定；从未探测
+时按最低已知版本）。本次解析出的 `cliMajorVersion` 贯穿 `resolveRunIsolation` →
+`materializeRuntimeBundle` → `buildCommand`，避免共享 adapter 状态在并发多镜像下串扰；
+manifest 记录 `cliMajorVersion`。
+
+适配器不把宿主路径写进自己的 env：CLI 必须以沙箱可见路径收到的内容（与 cwd 对应的
+`PWD`、显式配置文件、需镜像到隔离配置目录的文件）经可选的 `resolveRunIsolation` 交给
+orchestrator 注入。上游自带归一化层的旧版配置块直接复用，不在 AICR 重复实现迁移；上游标记
+为不支持的旧字段（含布尔型 `interleaved`）不再输出；OpenCode v2 显式声明模型 `variants`
+（避免 `Variant.resolve` 子集触发 `VariantUnavailableError`），并在一次性运行中关闭
+`models.dev` 后台拉取与文件监听。
+
+JSON 流 agent 非零退出时总是提取流内最后一个 `error` 事件（保留 `error.type` 与有界
+`error.response.body`，即使 `stderr` 有告警也不丢失），两者均空时回退到有界纯文本
+`stdout`；OpenCode v2 的持久配额/预算错误类型（与瞬时 `provider.rate-limit` 区分）
+进入模型链配额回退。实现见 `docs/ai/architecture.md` §3.6–3.8、
+`docs/ai/sources/cli-adapters.md`、`packages/agents/src/{opencode,runtime-bundle,types,factory}.ts`、
+`packages/server/src/review-orchestrator.ts` 与 `packages/llm/src/gateway.ts`。
 
 ## 维护规则
 

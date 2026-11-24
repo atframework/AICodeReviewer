@@ -52,6 +52,8 @@ export interface RuntimeBundleInput {
   readonly compaction?: AgentCompactionOptions;
   readonly webSearch?: AgentWebSearchOptions;
   readonly runId?: string;
+  /** Pre-resolved CLI major version for this run (avoids re-probing multi-version adapters). */
+  readonly cliMajorVersion?: number;
 }
 
 export interface RuntimeBundleManifest {
@@ -248,6 +250,7 @@ export async function materializeRuntimeBundle(
   const materialized = await adapter.materializeConfig(model, workingDir, {
     ...(input.compaction ? { compaction: input.compaction } : {}),
     ...(input.webSearch ? { webSearch: input.webSearch } : {}),
+    ...(input.cliMajorVersion !== undefined ? { cliMajorVersion: input.cliMajorVersion } : {}),
   });
 
   const allConfigFiles = new Map(materialized.configFiles);
@@ -455,6 +458,9 @@ export async function materializeRuntimeBundle(
   if (instructions.length > 0) {
     instructionSurfaces.push(AGENTS_MD_FILE);
     if (adapter.kind === "claude-code") instructionSurfaces.push(CLAUDE_MD_FILE);
+    if (adapter.kind === "opencode" && cliMajorVersion === 2) {
+      instructionSurfaces.push("XDG_CONFIG_HOME/opencode/AGENTS.md");
+    }
   }
   if (skills.length > 0) {
     skillSurfaces.push(AGENTS_SKILLS_DIR);

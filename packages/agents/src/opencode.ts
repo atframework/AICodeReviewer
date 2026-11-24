@@ -12,7 +12,9 @@ import type {
 	AgentMaterializeOptions,
 	AgentMaterializeResult,
 	AgentRunIsolation,
+	AgentRunIsolationOptions,
 	AgentSpawnOptions,
+	AgentVersionProbe,
 } from "./types.js";
 import { buildWebSearchCredentialEnvVars, warnUnsupportedWebSearchFields } from "./web-search.js";
 
@@ -135,16 +137,102 @@ function buildOpencodeModelOptions(model: ModelSpec): Record<string, unknown> {
 
 /**
  * v2 drops these v1 model fields as unsupported while normalizing a v1 config
- * (`unsupportedModel` in anomalyco/opencode v2.4.0 `core/src/config/normalize.ts`),
- * so the v2 bundle stops carrying them rather than emitting keys that only log a
- * diagnostic.
+ * (`unsupportedModel` and boolean `interleaved` in anomalyco/opencode v2.4.0
+ * `core/src/config/normalize.ts`), so the v2 bundle stops carrying them rather
+ * than emitting keys that only log a diagnostic. String/`{ field }` `interleaved`
+ * remains supported and is preserved.
  */
 const OPENCODE_V2_UNSUPPORTED_MODEL_FIELDS: readonly string[] = ["attachment", "reasoning", "temperature"];
 
 function omitOpencodeV2UnsupportedModelFields(entry: Record<string, unknown>): Record<string, unknown> {
 	return Object.fromEntries(
-		Object.entries(entry).filter(([key]) => !OPENCODE_V2_UNSUPPORTED_MODEL_FIELDS.includes(key)),
+		Object.entries(entry).filter(
+			([key, value]) =>
+				!OPENCODE_V2_UNSUPPORTED_MODEL_FIELDS.includes(key) &&
+				!(key === "interleaved" && typeof value === "boolean"),
+		),
 	);
+}
+
+function resolveOpencodeVariant(model: ModelSpec): string | undefined {
+	return model.defaultReasoningEffort ?? model.reasoningEffort;
+}
+
+/**
+ * Builds OpenCode v2 `models.<id>.variants` entries so `--model provider/model#<variant>`
+ * does not fail with `VariantUnavailableError` (anomalyco/opencode v2.4.0
+ * `core/src/model-resolver.ts`, `core/src/variant.ts`, `core/src/config/plugin/provider.ts`).
+ *
+ * v2's `Variant.resolve` emits protocol- and model-specific subsets rather than all
+ * AICR effort names (for example `@ai-sdk/openai-compatible` only generates
+ * `low|medium|high`, dropping `minimal` and `max` even for GLM-5.4). Declaring
+ * `variants` on a custom model skips `Variant.resolve`, so custom providers receive
+ * protocol-accurate settings for every catalog-advertised and configured effort;
+ * known providers only overlay an explicitly requested effort so v2's catalog
+ * variants remain intact via `Provider.mergeOverlay`.
+ */
+function buildOpencodeV2VariantSettings(
+	model: ModelSpec,
+	effort: string,
+	customProvider: boolean,
+): Record<string, unknown> {
+	if (model.providerKind === "anthropic") {
+		if (effort === "none") return { thinking: { type: "disabled" } };
+		if (!customProvider && effort !== "minimal") {
+			// Known Anthropic models inherit v2's native adaptive/budget variants; an empty
+			// overlay keeps them intact and registers any missing effort without sending
+			// `output_config.effort` to legacy budget-only Claude models.
+			return {};
+		}
+		// Anthropic Messages `output_config.effort` starts at `low` (matching claude-code).
+		return { effort: effort === "minimal" ? "low" : effort };
+	}
+	if (customProvider || model.providerKind === "azure_openai") {
+		return { reasoningEffort: effort };
+	}
+	if (model.providerKind === "google_ai_studio") {
+		if (effort === "minimal" || effort === "max") {
+			return {
+				thinkingConfig: {
+					includeThoughts: true,
+					thinkingLevel: effort === "max" ? "high" : effort,
+				},
+			};
+		}
+		return {};
+	}
+	return {};
+}
+
+function buildOpencodeV2ModelVariants(model: ModelSpec): Record<string, Record<string, unknown>> | undefined {
+	const customProvider = isOpenCodeCustomProvider(model);
+	const activeVariant = resolveOpencodeVariant(model);
+	const efforts: string[] = [];
+	const push = (effort: string | undefined): void => {
+		if (effort && effort !== "default" && !efforts.includes(effort)) {
+			efforts.push(effort);
+		}
+	};
+
+	if (customProvider) {
+		for (const effort of model.supportedReasoningEfforts ?? []) {
+			push(effort);
+		}
+		push(model.defaultReasoningEffort);
+		push(model.reasoningEffort);
+	} else {
+		push(activeVariant);
+	}
+
+	if (efforts.length === 0) return undefined;
+	return Object.fromEntries(
+		efforts.map((effort) => [effort, buildOpencodeV2VariantSettings(model, effort, customProvider)]),
+	);
+}
+
+function normalizeOpencodeMajorVersion(value: number | undefined): 1 | 2 | undefined {
+	if (value === 1 || value === 2) return value;
+	return undefined;
 }
 
 function buildOpencodeProviderConfig(model: ModelSpec, major: number): Record<string, unknown> {
@@ -175,6 +263,12 @@ function buildOpencodeProviderConfig(model: ModelSpec, major: number): Record<st
 	const modelOptions = buildOpencodeModelOptions(model);
 	if (Object.keys(modelOptions).length > 0) {
 		modelEntry.options = modelOptions;
+	}
+	if (major === 2) {
+		const variants = buildOpencodeV2ModelVariants(model);
+		if (variants) {
+			modelEntry.variants = variants;
+		}
 	}
 	if (isOpenCodeCustomProvider(model) || Object.keys(modelEntry).length > 0) {
 		provider.models = { [model.modelId]: modelEntry };
@@ -220,9 +314,24 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 		return { ...probe, ...(major ? { major } : {}) };
 	};
 
-	/** The contract for this run: the pinned option, else a fresh `<binary> --version` reading. */
-	const resolveMajorVersion = async (): Promise<1 | 2> => {
+	/**
+	 * The contract for this run: the pinned option, else an execution-environment
+	 * probe when provided (for container sandboxes, without touching the host cache),
+	 * else a fresh host `<binary> --version` reading.
+	 */
+	const resolveMajorVersion = async (customProbe?: AgentVersionProbe): Promise<1 | 2> => {
 		if (options.cliMajorVersion) return options.cliMajorVersion;
+		if (customProbe) {
+			try {
+				const probe = await customProbe(binary, OPENCODE_VERSION_ARGS);
+				if (probe.ok && probe.output) {
+					return parseOpencodeMajorVersion(probe.output) ?? DEFAULT_CLI_MAJOR_VERSION;
+				}
+			} catch {
+				// Fall through to the default contract if probing fails.
+			}
+			return DEFAULT_CLI_MAJOR_VERSION;
+		}
 		if (probed && Date.now() - probed.at < VERSION_PROBE_TTL_MS) return probed.major;
 		if (!inFlight) {
 			const flight = readProbe().then((probe) =>
@@ -261,15 +370,21 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 		 * not `run` flags.
 		 *
 		 * v2 (anomalyco/opencode v2.4.0 `packages/cli/src/commands/commands.ts`,
-		 * `run/run.ts`): neither flag exists. `--pure` has no equivalent, the bundle
-		 * declares no `plugins` so none load; `run` takes the directory from `PWD`
-		 * (see `resolveRunIsolation`); the effort is a `provider/model#variant` suffix
-		 * whose standard names (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
-		 * `max`) need no declaration; `--standalone` keeps a private server so the run
-		 * inherits this bundle's environment instead of a shared background service.
+		 * `run/run.ts`, `core/src/model-resolver.ts`, `core/src/variant.ts`): neither
+		 * flag exists. `--pure` has no equivalent, the bundle declares no `plugins` so
+		 * none load; `run` takes the directory from `PWD` (see `resolveRunIsolation`);
+		 * the effort is a `provider/model#variant` suffix that must exist in the model's
+		 * `variants` (materialized in `opencode.json` because v2's `Variant.resolve`
+		 * generates protocol-specific subsets); `--standalone` keeps a private server
+		 * so the run inherits this bundle's environment instead of a shared background
+		 * service.
 		 */
 		buildCommand(task: string, spawnOptions: AgentSpawnOptions): readonly string[] {
-			const major = options.cliMajorVersion ?? probed?.major ?? DEFAULT_CLI_MAJOR_VERSION;
+			const major =
+				options.cliMajorVersion ??
+				normalizeOpencodeMajorVersion(spawnOptions.cliMajorVersion) ??
+				probed?.major ??
+				DEFAULT_CLI_MAJOR_VERSION;
 			const args: string[] = [binary];
 			if (major === 1) {
 				args.push("--pure");
@@ -285,7 +400,7 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 
 			if (spawnOptions.model?.modelId) {
 				const modelId = buildOpencodeModelId(spawnOptions.model);
-				const variant = spawnOptions.model.defaultReasoningEffort ?? spawnOptions.model.reasoningEffort;
+				const variant = resolveOpencodeVariant(spawnOptions.model);
 				if (major === 2) {
 					args.push("--model", variant ? `${modelId}#${variant}` : modelId);
 				} else {
@@ -306,12 +421,15 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 		async materializeConfig(
 			model: ModelSpec,
 			workingDir: string,
-			options?: AgentMaterializeOptions,
+			materializeOptions?: AgentMaterializeOptions,
 		): Promise<AgentMaterializeResult> {
 			await mkdir(workingDir, { recursive: true });
-			const major = await resolveMajorVersion();
+			const major =
+				options.cliMajorVersion ??
+				normalizeOpencodeMajorVersion(materializeOptions?.cliMajorVersion) ??
+				(await resolveMajorVersion());
 
-			warnUnsupportedWebSearchFields("opencode", options?.webSearch, OPENCODE_WEB_SEARCH_FIELD_SUPPORT);
+			warnUnsupportedWebSearchFields("opencode", materializeOptions?.webSearch, OPENCODE_WEB_SEARCH_FIELD_SUPPORT);
 
 			const providerConfig = buildOpencodeProviderConfig(model, major);
 			const configJson: Record<string, unknown> = {
@@ -321,7 +439,7 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 				},
 			};
 
-			const compactionSection = buildOpencodeCompaction(options ?? {}, major);
+			const compactionSection = buildOpencodeCompaction(materializeOptions ?? {}, major);
 			if (compactionSection) {
 				configJson.compaction = compactionSection;
 			}
@@ -330,7 +448,7 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 			// config deny reliably keeps the hosted-backend websearch tool unreachable.
 			// v2 offers the tool unless it is denied, so the rule is written even when
 			// no web search is configured.
-			const webSearch = options?.webSearch;
+			const webSearch = materializeOptions?.webSearch;
 			const webSearchEnabled = webSearch?.enabled === true;
 			const backend = resolveOpencodeSearchBackend(webSearch);
 			if (webSearch || major === 2) {
@@ -369,6 +487,13 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 			if (major === 1) {
 				envVars.OPENCODE_DISABLE_TERMINAL_TITLE = "true";
 				envVars.OPENCODE_DISABLE_LSP_DOWNLOAD = "true";
+			} else {
+				// One-shot v2 runs use an ephemeral XDG_DATA_HOME and may run with
+				// `--network none`; keep v2 on its bundled models.dev snapshot and skip
+				// background models.dev fetches and filesystem watchers
+				// (anomalyco/opencode v2.4.0 `cli/src/server-process.ts`, `core/src/models-dev.ts`).
+				envVars.OPENCODE_DISABLE_MODELS_FETCH = "1";
+				envVars.OPENCODE_FILEWATCHER_DISABLE = "1";
 			}
 			if (webSearchEnabled) {
 				// Custom-provider sessions only register the v1 websearch tool when one of
@@ -410,11 +535,14 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 		 * (`InstructionDiscovery`), the instructions are mirrored into the isolated
 		 * global config directory v2 still reads.
 		 */
-		async resolveRunIsolation(agentDir: string): Promise<AgentRunIsolation> {
-			const major = await resolveMajorVersion();
+		async resolveRunIsolation(
+			agentDir: string,
+			isolationOptions?: AgentRunIsolationOptions,
+		): Promise<AgentRunIsolation> {
+			const major = await resolveMajorVersion(isolationOptions?.probeVersion);
 			const envVars: Record<string, string> = { PWD: agentDir };
 			if (major === 1) {
-				return { envVars };
+				return { envVars, cliMajorVersion: major };
 			}
 			return {
 				envVars: {
@@ -425,6 +553,7 @@ export function createOpencodeAdapter(options: OpencodeAdapterOptions = {}): Age
 				globalConfigCopies: [
 					{ file: AGENTS_MD_FILE, as: `${OPENCODE_GLOBAL_CONFIG_SUBDIR}/${AGENTS_MD_FILE}` },
 				],
+				cliMajorVersion: major,
 			};
 		},
 	};

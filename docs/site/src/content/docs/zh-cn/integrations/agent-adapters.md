@@ -26,8 +26,8 @@ instructions、技能和 `aicr-output` MCP server 会接线到各 agent 的原�
 
 | 接入面 | kilo | opencode | claude-code | copilot-cli | zoo | pi | oh-my-pi |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Instructions | `AGENTS.md`（自动加载） | `AGENTS.md`（自动加载） | 经 `CLAUDE.md` `@AGENTS.md` 导入 | `AGENTS.md`（自动加载） | `AGENTS.md` | `AGENTS.md`（自动加载） | `AGENTS.md`（自动加载） |
-| 技能 | `kilo.json` `skills.paths` → `.agents/skills` | `.agents/skills/<name>/SKILL.md` + `permission.skill` 放行 | `.claude/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md`（资源） | `.agents/skills/<name>/SKILL.md`（需 `--approve`） | `.agents/skills/<name>/SKILL.md` |
+| Instructions | `AGENTS.md`（自动加载） | `AGENTS.md`（v2 同步镜像至 `XDG_CONFIG_HOME/opencode/AGENTS.md`） | 经 `CLAUDE.md` `@AGENTS.md` 导入 | `AGENTS.md`（自动加载） | `AGENTS.md` | `AGENTS.md`（自动加载） | `AGENTS.md`（自动加载） |
+| 技能 | `kilo.json` `skills.paths` → `.agents/skills` | `.agents/skills/<name>/SKILL.md` + `permission.skill` 放行（v2 另写 `opencode.json` `skills`） | `.claude/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md` | `.agents/skills/<name>/SKILL.md`（资源） | `.agents/skills/<name>/SKILL.md`（需 `--approve`） | `.agents/skills/<name>/SKILL.md` |
 | `aicr-output` MCP | `kilo.json` `mcp` | `opencode.json` `mcp` | `--mcp-config` + `--strict-mcp-config` CLI flag | `--additional-mcp-config` CLI flag | 无（仅 prompt 注入） | 生成的扩展 `.pi-agent/extensions/aicr-output.ts`（pi 无内置 MCP） | `$PI_CODING_AGENT_DIR/mcp.json` |
 
 MCP 输出状态文件路径通过 server 环境里的 `AICR_OUTPUT_STATE_PATH` 钉死，因此无论宿主 CLI 以哪个工作目录拉起 MCP server，orchestrator 都能可靠收集上报的问题与摘要。对 pi 与 oh-my-pi，orchestrator 同样以沙箱可见路径注入 `PI_CODING_AGENT_DIR`（run `agent/` 目录下的 `.pi-agent` / `.omp-agent`）。
@@ -64,14 +64,14 @@ Kilo 只为声明了 `contextWindow` 的 model 自动压缩。如果禁用了 mo
 
 opencode 对已知 provider 原生走 models.dev 解析。对于 opencode 无法解析的自定义 `@ai-sdk/openai-compatible` provider，AICR 按 `provider.<provider-id>.models.<model-id>` 组织配置，并注入 schema 要求字段完整的 `limit` / `cost` 以及已知能力。当 provider 命中 models.dev 已知 provider 时跳过重复 catalog metadata，避免双写冲突。
 
-AICR 同时支持 OpenCode 的两条版本线：v1（npm 包 `opencode-ai`）与 v2（npm 包 `@opencode/cli`）。每次运行都会从 `opencode --version` 读取主版本并按该版本生成命令行；新部署建议安装 v2。
+AICR 同时支持 OpenCode 的两条版本线：v1（npm 包 `opencode-ai`）与 v2（npm 包 `@opencode/cli`）。每次运行都会在目标执行环境中从 `opencode --version` 读取主版本（容器沙箱直接在容器内探测，而非探测 AICR 宿主机），并按该版本生成命令行与 bundle；新部署建议安装 v2。
 
 - v1 以 `opencode --pure run --format json --auto --dir <agent-dir>` 运行，带 `--model provider/model` 和 `--variant`。
 - v2 以 `opencode run --format json --standalone --auto --model provider/model#variant` 运行。`--standalone` 让本次运行使用继承 bundle 环境的私有 server，而不是共享的后台 service。
 
 两条版本线都输出 `part` 包裹的 `text` / `tool_use` 与 `step_finish` usage 事件，AICR 用同一套方式解析。配置写入工作目录根部的 `opencode.json`：provider transport/auth 放在 provider `options`，模型请求参数放在 model `options`，API key 使用 `{env:NAME}` 引用。文件同时携带 `compaction.auto`、`aicr-output` 的 `mcp` 段和 `permission.skill` 放行规则。逐来源 instruction 文件仅供审计，合并后的 `AGENTS.md` 是唯一生效的 instruction 面。
 
-v1 由 sandbox cwd/`--dir` 发现 `opencode.json`。v2 还会以 `PWD` 作为工作目录，并逐级向上扫描所有祖先目录里的配置、技能和插件，因此 AICR 把 `PWD` 固定到 bundle、通过 `OPENCODE_CONFIG` 显式传入 bundle 配置并关闭项目发现，同时把 `AGENTS.md` 镜像到本次运行隔离的配置目录。v2 bundle 另让 `aicr-output` 的工具保持可直接调用（不进 Code Mode），并关闭 web search 与 automations；`compaction.prune` 在 v2 上被忽略，不再写入。两条版本线的一次性 run 都会关闭更新检查。
+v1 由 sandbox cwd/`--dir` 发现 `opencode.json`。v2 还会以 `PWD` 作为工作目录，并逐级向上扫描所有祖先目录里的配置、技能和插件，因此 AICR 把 `PWD` 固定到 bundle、通过 `OPENCODE_CONFIG` 显式传入 bundle 配置并关闭项目发现，同时把 `AGENTS.md` 镜像到本次运行隔离的配置目录。v2 bundle 另为已配置的推理档位声明协议对应的模型 `variants`、让 `aicr-output` 的工具保持可直接调用（不进 Code Mode）、关闭 web search 与 automations，并省略 v2 忽略的 `compaction.prune` 与旧模型字段。两条版本线的一次性 run 都会关闭更新检查，v2 另关闭后台 `models.dev` 刷新与文件监听。
 
 ### `zoo`（Zoo Code）
 

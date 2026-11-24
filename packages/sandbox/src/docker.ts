@@ -166,6 +166,7 @@ export function createDockerSandboxBackend(options: DockerSandboxOptions = {}): 
   return {
     kind,
     engine,
+    image,
 
     async spawn(spawnOptions: SandboxSpawnOptions): Promise<SandboxSpawnResult> {
       spawnOptions.signal?.throwIfAborted();

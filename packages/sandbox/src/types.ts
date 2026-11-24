@@ -49,6 +49,8 @@ export interface SandboxMaterializeResult {
 export interface SandboxBackend {
   readonly kind: SandboxKind;
   readonly engine?: SandboxEngine;
+  /** Container image name for container-backed sandboxes (used to scope CLI capability probes). */
+  readonly image?: string;
   spawn(options: SandboxSpawnOptions): Promise<SandboxSpawnResult>;
   materializeFs(layout: SandboxWorkspaceLayout): Promise<SandboxMaterializeResult>;
   teardown(): Promise<void>;

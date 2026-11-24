@@ -14,6 +14,9 @@ export type {
   AgentSpawnMcpServer,
   AgentProfileConfig,
   AgentRunIsolation,
+  AgentRunIsolationOptions,
+  AgentVersionProbe,
+  AgentVersionProbeResult,
   ModelConfigTranslation,
   ModelTranslator,
 } from "./types.js";

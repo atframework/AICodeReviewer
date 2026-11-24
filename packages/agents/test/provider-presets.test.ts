@@ -25,23 +25,42 @@ describe.each(MODEL_PROVIDER_PRESETS)("$id runtime configuration", preset => {
     baseUrl: preset.baseUrl, apiKeyEnv: preset.apiKeyEnv,
     extraHeaders: { "X-Review-Tenant": "fixture" },
   };
-  it.each(["kilo", "opencode"] as const)("%s chooses the configured protocol despite catalog npm and preserves native model limits", async kind => {
-    const adapter = createAgentAdapter({ kind });
-    const workingDir = join(root, preset.id, kind);
-    const result = await materializeRuntimeBundle({ adapter, model, workingDir });
+  it.each([
+    { label: "kilo", kind: "kilo" as const, cliMajorVersion: undefined },
+    { label: "opencode-v1", kind: "opencode" as const, cliMajorVersion: 1 as const },
+    { label: "opencode-v2", kind: "opencode" as const, cliMajorVersion: 2 as const },
+  ])("$label chooses the configured protocol despite catalog npm and preserves native model limits", async ({ label, kind, cliMajorVersion }) => {
+    const adapter = createAgentAdapter({ kind, ...(cliMajorVersion ? { cliMajorVersion } : {}) });
+    const workingDir = join(root, preset.id, label);
+    const modelWithEffort: ModelSpec = cliMajorVersion === 2
+      ? { ...model, reasoningEffort: "max" }
+      : model;
+    const result = await materializeRuntimeBundle({ adapter, model: modelWithEffort, workingDir });
     const configPath = kind === "kilo" ? ".kilo/kilo.json" : "opencode.json";
     const config = JSON.parse(await readFile(join(workingDir, configPath), "utf8"));
-    const provider = config.provider[model.providerId];
+    const provider = config.provider[modelWithEffort.providerId];
     expect(provider.npm).toBe(preset.kind === "anthropic" ? "@ai-sdk/anthropic" : "@ai-sdk/openai-compatible");
     expect(provider.options).toMatchObject({
       baseURL: `${preset.baseUrl}${preset.kind === "anthropic" ? "/v1" : ""}`,
       apiKey: `{env:${preset.apiKeyEnv}}`, headers: { "X-Review-Tenant": "fixture" },
     });
-    expect(provider.models[modelId].limit).toMatchObject({ context: model.contextWindow, output: model.maxOutputTokens });
+    expect(provider.models[modelId].limit).toMatchObject({ context: modelWithEffort.contextWindow, output: modelWithEffort.maxOutputTokens });
     expect(result.envVars[preset.apiKeyEnv]).toBe(`\${${preset.apiKeyEnv}}`);
     expect(result.manifest.model.metadataInjection).toBe("injected");
     expect(result.manifest.envKeys).toContain(preset.apiKeyEnv);
-    expect(adapter.buildCommand("review", { workingDir, model }).join(" ")).toContain(`${model.providerId}/${modelId}`);
+    const command = adapter.buildCommand("review", { workingDir, model: modelWithEffort, task: "review" });
+    if (cliMajorVersion === 2) {
+      expect(command).toContain("--standalone");
+      expect(command).toContain(`${modelWithEffort.providerId}/${modelId}#max`);
+      expect(provider.models[modelId].variants?.max).toEqual(
+        preset.kind === "anthropic" ? { effort: "max" } : { reasoningEffort: "max" },
+      );
+      expect(typeof provider.models[modelId].interleaved).not.toBe("boolean");
+      expect(result.envVars.OPENCODE_DISABLE_MODELS_FETCH).toBe("1");
+      expect(result.envVars.OPENCODE_FILEWATCHER_DISABLE).toBe("1");
+    } else {
+      expect(command.join(" ")).toContain(`${modelWithEffort.providerId}/${modelId}`);
+    }
   });
 
   it.each(["pi", "oh-my-pi"] as const)("%s keeps the Anthropic SDK root and the correct wire protocol", async kind => {

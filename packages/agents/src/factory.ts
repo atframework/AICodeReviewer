@@ -10,6 +10,8 @@ import { createZooAdapter } from "./zoo.js";
 export interface CreateAgentOptions {
   readonly kind: AgentKind;
   readonly binary?: string;
+  /** Optional CLI major version pin for multi-version adapters (OpenCode v1/v2). */
+  readonly cliMajorVersion?: 1 | 2;
 }
 
 export function createAgentAdapter(options: CreateAgentOptions): AgentAdapter {
@@ -20,7 +22,10 @@ export function createAgentAdapter(options: CreateAgentOptions): AgentAdapter {
     }
 
     case "opencode": {
-      const opencodeOpts = options.binary ? { binary: options.binary } : {};
+      const opencodeOpts = {
+        ...(options.binary ? { binary: options.binary } : {}),
+        ...(options.cliMajorVersion ? { cliMajorVersion: options.cliMajorVersion } : {}),
+      };
       return createOpencodeAdapter(opencodeOpts);
     }
 

@@ -320,6 +320,9 @@ export function isLlmQuotaExhaustedError(error: unknown): boolean {
     /\b(?:organization_spend_limit_exceeded|project_spend_limit_exceeded|organization_usage_limit_exceeded)\b/iu,
     /\b(?:enforced_spend_limit_reached|quota_exceeded|quota_exhausted|insufficient_balance)\b/iu,
     /\b(?:servicequotaexceededexception|throttling\.allocationquota|(?:free_)?resource_pack_exhausted)\b/iu,
+    // OpenCode v2 session error types for durable quota/budget/plan exhaustion
+    // (explicitly distinct from transient `provider.rate-limit`).
+    /\bprovider\.(?:quota|free-limit|budget-limit|model-budget-limit|go-limit|chatgpt-limit|chatgpt-workspace-limit)\b/iu,
   ];
   if (durableQuotaCodePatterns.some((pattern) => pattern.test(text))) {
     return true;

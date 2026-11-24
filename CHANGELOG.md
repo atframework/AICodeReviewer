@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- OpenCode v2 support (`@opencode/cli`). The adapter reads the CLI major version from `opencode --version` on every run and builds the command line and config for it. v2 runs `opencode run --format json --standalone --auto --model provider/model#variant`, keeps the `aicr-output` MCP tools directly callable, and disables web search and automations, which v2 offers by default. v2 runs are also isolated from the host: `PWD` is pinned to the bundle, the bundle config is passed explicitly with project discovery disabled, and the combined `AGENTS.md` is mirrored into the run's isolated config directory, so OpenCode v2 no longer pulls config, skills or plugins from ancestor directories of the agent directory.
-- The offline models.dev snapshot now contains 326 providers and 10207 models and includes GLM-5.4, suggested by the Zhipu and Z.AI GLM Coding Plan presets. The Kimi Code preset suggests the six model IDs from the current Kimi Code documentation.
+- OpenCode v2 support (`@opencode/cli`). The adapter reads the CLI major version from `opencode --version` in the target execution environment (probing inside container sandboxes rather than on the AICR host) and threads the resolved contract through isolation, bundle materialization, and command generation. v2 runs `opencode run --format json --standalone --auto --model provider/model#variant`, declares protocol-appropriate model `variants` so configured reasoning efforts avoid `VariantUnavailableError`, keeps `aicr-output` MCP tools directly callable, disables web search and automations, omits unsupported legacy fields (including boolean `interleaved`), and disables background `models.dev` refreshes and file watching on one-shot runs. v2 runs are also isolated from the host: `PWD` is pinned to the bundle, the bundle config is passed explicitly with project discovery disabled, and the combined `AGENTS.md` is mirrored into the run's isolated config directory, so OpenCode v2 no longer pulls config, skills or plugins from ancestor directories of the agent directory.
+- The offline models.dev snapshot now contains 326 providers and 10207 models and includes GLM-5.4, suggested by the Zhipu and Z.AI GLM Coding Plan presets. Provider presets also update recommended models for Kimi Code, Kimi Open Platform (`kimi-k3.1-pro*`), Alibaba Cloud Model Studio / Token Plan (`qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-plus`, `kimi-k2.7-code`, `glm-5.3`, `deepseek-v4-pro`, `deepseek-v4.1-flash`), Tencent Token Plan / TokenHub (`hy4`), and DeepSeek (`deepseek-flash`).
 
 ### Changed
 
@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- An OpenCode failure with empty stderr now reports the JSON stream's last `error` event and still recognizes context overflow from it. OpenCode v2 reports failures only on stdout.
+- OpenCode / Kilo non-zero exits now always extract the JSON stream's last `error` event (retaining OpenCode v2 `error.type` and bounded `error.response.body`) even when `stderr` carries warnings, fall back to bounded plain-text `stdout` when both are empty, preserve context-overflow detection, and trigger model-chain fallback on durable OpenCode v2 quota/budget error types (`provider.quota`, `provider.budget-limit`, `provider.free-limit`, `provider.go-limit`, etc.).
 
 ## [0.4.0]
 

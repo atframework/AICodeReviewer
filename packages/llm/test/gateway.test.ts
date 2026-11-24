@@ -55,6 +55,18 @@ describe("isLlmQuotaExhaustedError", () => {
 			new LlmProviderError("Allocated quota exceeded: Month allocated quota exceeded", { status: 429 }),
 		],
 		[
+			"OpenCode v2 durable provider.quota session error",
+			new Error("Agent opencode exited with code 1: Request rejected [provider.quota]"),
+		],
+		[
+			"OpenCode v2 workspace budget limit session error",
+			new Error("Agent opencode exited with code 1: Model use is paused [provider.budget-limit]"),
+		],
+		[
+			"OpenCode v2 Go usage limit session error",
+			new Error("Agent opencode exited with code 1: Limit reached [provider.go-limit]"),
+		],
+		[
 			"Zhipu coding-plan limit from production",
 			new Error(
 				"Agent stream error: 429 您已达到每周/每月使用上限，您的限额将在 2026-09-04 11:18:14 重置。 (type=1310)",
@@ -69,6 +81,7 @@ describe("isLlmQuotaExhaustedError", () => {
 		["Google capacity exhaustion", new Error("429 RESOURCE_EXHAUSTED: model capacity is temporarily unavailable")],
 		["Azure token rate", new Error("Requests to the ChatCompletions operation have exceeded token rate limit")],
 		["Zhipu concurrency limit", new Error("429 请求数超过了限制 (type=1302)")],
+		["OpenCode v2 transient rate limit", new Error("Agent opencode exited with code 1: Too many requests [provider.rate-limit]")],
 		["context overflow", new Error("maximum context length exceeded")],
 	])("does not classify %s as exhausted account quota", (_name, error) => {
 		expect(isLlmQuotaExhaustedError(error)).toBe(false);
