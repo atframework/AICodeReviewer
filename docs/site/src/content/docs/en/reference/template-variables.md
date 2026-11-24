@@ -34,7 +34,9 @@ AICR resolves the candidate file name in this order, using the first match:
 
 `<channel_name>` is the `name` you set on the channel in `outputs.channels[]`;
 `<channel_kind>` is the channel `kind` (such as `feishu_bot` or
-`gitea_pr_review`). A more specific channel-name override always wins over a
+`gitea_pr_review`). For custom-app channels, `feishu_app` also checks
+`feishu_bot.*` and `wecom_app` also checks `wecom_bot.*` before generic
+kind-only fallbacks. A more specific channel-name override always wins over a
 channel-kind fallback, which in turn wins over a generic kind-only fallback.
 
 If no override is found, the built-in template for that channel kind and kind
@@ -60,6 +62,8 @@ revision, scheduled, manual).
 | `{{target.url}}` | Target URL, when available |
 | `{{repo.name}}` | Short repository name |
 | `{{repo.fullName}}` | Full repository reference (`owner/repo`, depot path, or repository URL) |
+| `{{repo.url}}` | Credential-free HTTP(S) repository URL, when available or derivable from the Git host/event URL |
+| `{{{repo.markdownLink}}}` | Safe Markdown link for the repository, when `repo.url` is available (use triple braces) |
 | `{{vcs.branch}}` | Git branch name, when available |
 | `{{vcs.sourcePath}}` | Provider-specific source namespace/path (depot or repository subpath), when available |
 | `{{vcs.workspace}}` | Submitter client/workspace name captured from the event (P4 `%client%`/payload `client`), when available; this is the submitter's workspace, not AICR's analysis client |

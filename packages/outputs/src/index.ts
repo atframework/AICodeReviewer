@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { fixAndValidateMarkdown, isTransientIoError, isTransientIoHttpStatus, normalizePath, withTransientIoRetry } from "@aicr/core";
 
-import { renderMarkdownCodeFence } from "./template-engine.js";
+import { buildTemplateRepoContext, renderMarkdownCodeFence, type TemplateRepo } from "./template-engine.js";
 import { toFeishuMarkdown, toWeComMarkdown } from "./im-markdown.js";
 import { chunkMarkdownSections } from "./wecom-app-dispatcher.js";
 import type { FeishuAppClient } from "./feishu-app.js";
@@ -30,13 +30,16 @@ export {
 	renderBuiltinTemplate,
 	renderTemplate,
 	renderMarkdownCodeFence,
+	buildTemplateRepoContext,
 	buildTemplateTargetContext,
 	toTemplateProblem,
+	type BuildTemplateRepoOptions,
 	type BuildTemplateTargetOptions,
 	type BuiltinTemplateAsset,
 	type TemplateContext,
 	type TemplateProblem,
 	type TemplateKind,
+	type TemplateRepo,
 	type TemplateTarget,
 	type TemplateTargetKind,
 	type TemplateResolver,
@@ -2151,8 +2154,19 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 		}
 
 		try {
+			const repoFullName = `${options.owner}/${options.repo}`;
+			const webBaseUrl = baseUrl === "https://api.github.com"
+				? "https://github.com"
+				: baseUrl.replace(/\/api\/v3$/iu, "");
+			const repoContext = buildTemplateRepoContext({
+				provider: "github",
+				repoRef: repoFullName,
+				baseUrl: webBaseUrl,
+				...(issueUrl ? { eventUrl: issueUrl } : {}),
+			});
 			const sections = [
 				`**New AICR Issue Created**`,
+				`**Repository:** ${repoContext?.markdownLink ?? `\`${repoFullName}\``}`,
 				`**Severity:** [${severity.toUpperCase()}]`,
 				`**File:** ${problemFile}`,
 			];
@@ -3201,8 +3215,18 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 		}
 
 		try {
+			const repoRef = String(options.projectId);
+			const repoContext = typeof options.projectId === "string"
+				? buildTemplateRepoContext({
+					provider: "gitlab",
+					repoRef: options.projectId,
+					baseUrl,
+					...(issueUrl ? { eventUrl: issueUrl } : {}),
+				})
+				: undefined;
 			const sections = [
 				`**New AICR Issue Created**`,
+				`**Repository:** ${repoContext?.markdownLink ?? `\`${repoRef}\``}`,
 				`**Severity:** [${severity.toUpperCase()}]`,
 				`**File:** ${problemFile}`,
 			];
@@ -5211,8 +5235,16 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 		}
 
 		try {
+			const repoFullName = `${options.owner}/${options.repo}`;
+			const repoContext = buildTemplateRepoContext({
+				provider: "gitea",
+				repoRef: repoFullName,
+				baseUrl,
+				...(issueUrl ? { eventUrl: issueUrl } : {}),
+			});
 			const sections = [
 				`**New AICR Issue Created**`,
+				`**Repository:** ${repoContext?.markdownLink ?? `\`${repoFullName}\``}`,
 				`**Severity:** [${severity.toUpperCase()}]`,
 				`**File:** ${problemFile}`,
 			];
@@ -5787,20 +5819,24 @@ export interface FeishuBotOptions {
 }
 
 /**
- * Card verbosity when the summary route also records the full report on an
- * issue platform and the card links to it (`detailLink`):
- * - `brief`: headline + problem count + link (legacy behavior).
+ * Message verbosity when the summary route also records the full report on an
+ * issue or PR/MR platform and links to it (`detailLink`):
+ * - `brief`: headline + repository/target metadata + problem count + link.
  * - `titles` (default): adds one title line per problem.
  * - `full`: full problem sections + link, subject to the platform message limit.
  */
 export type FeishuIssueLinkCardMode = "brief" | "titles" | "full";
 
 export interface FeishuBotAggregatedOptions {
-	/** Link to the full report on the issue-recording platform. */
+	/** Link to the full report on the issue-recording or PR/MR platform. */
 	readonly detailLink?: { readonly url: string; readonly label: string } | undefined;
-	/** Content level of the card when `detailLink` is present; defaults to `titles`. */
+	/** Content level when `detailLink` is present; defaults to `titles`. */
 	readonly issueLinkCard?: FeishuIssueLinkCardMode | undefined;
+	/** Optional repository metadata fallback when a custom summary omits `- Repository:`. */
+	readonly repository?: TemplateRepo | undefined;
 }
+
+export type WeComAggregatedOptions = FeishuBotAggregatedOptions;
 
 export interface FeishuBotDispatcher {
 	publishAggregatedProblems(
@@ -5910,7 +5946,13 @@ function buildFeishuReportBody(
 ): Record<string, unknown> {
 	const detailLink = aggregatedOptions?.detailLink;
 	const sections = detailLink
-		? buildImIssueLinkSections(problems, summary, detailLink, aggregatedOptions?.issueLinkCard ?? "titles")
+		? buildImIssueLinkSections(
+			problems,
+			summary,
+			detailLink,
+			aggregatedOptions?.issueLinkCard ?? "titles",
+			aggregatedOptions?.repository,
+		)
 		: [...(summary ? [summary.trim()] : []), ...buildImProblemSections(problems)];
 	const extraElements: Record<string, unknown>[] = mentionText ? [{ tag: "markdown", content: mentionText }] : [];
 	// IM-15 card action button: the value carries only the opaque action id —
@@ -5930,21 +5972,84 @@ function buildFeishuReportBody(
 	return buildFeishuCardBody(toFeishuMarkdown(sections.join("\n")), extraElements);
 }
 
+function formatImRepositoryMetadataLine(repository: TemplateRepo | undefined): string | undefined {
+	if (!repository) {
+		return undefined;
+	}
+	if (repository.markdownLink) {
+		return `- Repository: ${repository.markdownLink}`;
+	}
+	if (repository.url) {
+		const label = repository.fullName ?? repository.name ?? repository.url;
+		return `- Repository: [${label}](${repository.url})`;
+	}
+	if (repository.fullName) {
+		return `- Repository: \`${repository.fullName}\``;
+	}
+	if (repository.name) {
+		return `- Repository: \`${repository.name}\``;
+	}
+	return undefined;
+}
+
+function extractImReviewTargetLines(summary: string | undefined): string[] {
+	if (!summary) {
+		return [];
+	}
+	const lines = summary.split(/\r?\n/u);
+	const headingIndex = lines.findIndex((line) => /^##\s+Review target\s*$/iu.test(line.trim()));
+	if (headingIndex < 0) {
+		return [];
+	}
+	const metadata: string[] = [];
+	for (let i = headingIndex + 1; i < lines.length; i += 1) {
+		const trimmed = lines[i]!.trim();
+		if (trimmed.length === 0) {
+			if (metadata.length > 0) {
+				break;
+			}
+			continue;
+		}
+		if (/^#{1,6}\s/u.test(trimmed) || /^---/u.test(trimmed)) {
+			break;
+		}
+		if (trimmed.startsWith("- ")) {
+			metadata.push(trimmed);
+		} else {
+			break;
+		}
+	}
+	return metadata;
+}
+
 /**
- * Sections shared by issue-linked IM notifications. Keep the headline and issue
- * link, with per-problem content selected by mode (titles by default). Callers
- * append platform-native author mentions separately.
+ * Sections shared by issue/PR-linked IM notifications. Keep the headline,
+ * concise review-target metadata (repository, target, author, branch), and
+ * issue/PR link, with per-problem content selected by mode (titles by default).
+ * Callers append platform-native author mentions separately.
  */
 export function buildImIssueLinkSections(
 	problems: readonly ReviewProblem[],
 	summary: string | undefined,
 	detailLink: { readonly url: string; readonly label: string },
 	mode: FeishuIssueLinkCardMode = "titles",
+	repository?: TemplateRepo,
 ): string[] {
-	const headline = summary?.trim().split("\n").find((line) => line.trim().length > 0)?.trim();
+	const headline = summary?.trim().split(/\r?\n/u).find((line) => line.trim().length > 0)?.trim();
 	const sections: string[] = [];
 	if (headline) {
 		sections.push(headline, "");
+	}
+	const metadataLines = extractImReviewTargetLines(summary);
+	const hasRepositoryLine = metadataLines.some((line) => /^-\s+Repository:/iu.test(line));
+	if (!hasRepositoryLine) {
+		const repoLine = formatImRepositoryMetadataLine(repository);
+		if (repoLine) {
+			metadataLines.unshift(repoLine);
+		}
+	}
+	if (metadataLines.length > 0) {
+		sections.push(...metadataLines, "");
 	}
 	const linkLine = `Full details: [${detailLink.label}](${detailLink.url})`;
 	if (problems.length === 0) {
@@ -6008,7 +6113,12 @@ export interface WeComAppDispatcherOptions {
 }
 
 export interface WeComAppDispatcher {
-	publishAggregatedProblems(problems: readonly ReviewProblem[], summary?: string, mentionText?: string): Promise<DispatchResult>;
+	publishAggregatedProblems(
+		problems: readonly ReviewProblem[],
+		summary?: string,
+		mentionText?: string,
+		aggregatedOptions?: WeComAggregatedOptions,
+	): Promise<DispatchResult>;
 	/** One bounded text message; text is the only surface accepting mobile mentions (member-directory design §3). */
 	publishTextReminder(content: string, options?: {
 		readonly mentionedMobileList?: readonly string[] | undefined;
@@ -6029,7 +6139,12 @@ export interface WeComAppDispatcher {
 }
 
 export interface WeComBotDispatcher {
-	publishAggregatedProblems(problems: readonly ReviewProblem[], summary?: string, mentionText?: string): Promise<DispatchResult>;
+	publishAggregatedProblems(
+		problems: readonly ReviewProblem[],
+		summary?: string,
+		mentionText?: string,
+		aggregatedOptions?: WeComAggregatedOptions,
+	): Promise<DispatchResult>;
 	/** One bounded text message with dynamic mobile mentions (directory-driven, D14). */
 	publishTextReminder(content: string, options?: {
 		readonly mentionedMobileList?: readonly string[] | undefined;
@@ -6076,15 +6191,27 @@ export function createWeComBotDispatcher(options: WeComBotOptions): WeComBotDisp
 			problems: readonly ReviewProblem[],
 			summary?: string,
 			mentionText?: string,
+			aggregatedOptions?: WeComAggregatedOptions,
 		): Promise<DispatchResult> {
-			const sections: string[] = [];
-			if (summary) {
-				sections.push(summary.trim());
-			}
-			sections.push(...buildImProblemSections(problems));
+			const detailLink = aggregatedOptions?.detailLink;
+			const sections = detailLink
+				? buildImIssueLinkSections(
+					problems,
+					summary,
+					detailLink,
+					aggregatedOptions?.issueLinkCard ?? "titles",
+					aggregatedOptions?.repository,
+				)
+				: [...(summary ? [summary.trim()] : []), ...buildImProblemSections(problems)];
 			const mention = mentionText ? `\n\n${mentionText}` : "";
-			const content = fitImReportText(toWeComMarkdown(sections.join("\n")), text =>
-				Buffer.byteLength(text + mention, "utf8") <= 4096) + mention;
+			const retainedDetailLink = detailLink
+				? `Full details: [${detailLink.label}](${detailLink.url})`
+				: undefined;
+			const content = fitImReportText(
+				toWeComMarkdown(sections.join("\n")),
+				text => Buffer.byteLength(text + mention, "utf8") <= 4096,
+				retainedDetailLink,
+			) + mention;
 
 			const raw = await postWebhook({
 				msgtype: "markdown",
@@ -6140,12 +6267,26 @@ export function createWeComAppDispatcher(options: WeComAppDispatcherOptions): We
 	};
 
 	return {
-		async publishAggregatedProblems(problems, summary, mentionText) {
-			const sections: string[] = [];
-			if (summary?.trim()) sections.push(summary.trim());
-			if (mentionText?.trim()) sections.push(mentionText.trim());
-			sections.push(...buildImProblemSections(problems));
-			const parts = chunkMarkdownSections(sections.map(section => toWeComMarkdown(section)));
+		async publishAggregatedProblems(problems, summary, mentionText, aggregatedOptions) {
+			const detailLink = aggregatedOptions?.detailLink;
+			const parts = detailLink
+				? chunkMarkdownSections([
+					toWeComMarkdown(
+						buildImIssueLinkSections(
+							problems,
+							summary,
+							detailLink,
+							aggregatedOptions?.issueLinkCard ?? "titles",
+							aggregatedOptions?.repository,
+						).join("\n"),
+					),
+					...(mentionText?.trim() ? [toWeComMarkdown(mentionText.trim())] : []),
+				])
+				: chunkMarkdownSections([
+					...(summary?.trim() ? [summary.trim()] : []),
+					...(mentionText?.trim() ? [mentionText.trim()] : []),
+					...buildImProblemSections(problems),
+				].map(section => toWeComMarkdown(section)));
 			if (parts.length === 0) {
 				return { channel, status: "published", raw: { parts: 0 } };
 			}

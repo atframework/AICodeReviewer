@@ -436,6 +436,7 @@ describe("createGitlabProblemIssueDispatcher", () => {
     const body = JSON.parse(feishuCall?.init?.body ?? "{}");
     expect(body.msg_type).toBe("interactive");
     const content = (body.card.body.elements as Array<{ content: string }>)[0]?.content ?? "";
+    expect(content).toContain("**Repository:** [group/example](https://gitlab.example/group/example)");
     expect(content).toContain("[CRITICAL]");
     expect(content).toContain("https://gitlab.example/group/example/-/issues/30");
     expect(body.sign).toBeDefined();

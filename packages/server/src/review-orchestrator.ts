@@ -100,6 +100,7 @@ import {
 } from "./tgrep-index.js";
 import {
   buildAtMentions,
+  buildTemplateRepoContext,
   buildTemplateTargetContext,
   computeProblemFingerprint,
   createTemplateResolver,
@@ -177,9 +178,9 @@ export interface ReviewSummaryPublishOptions {
   readonly title?: string;
   readonly reviewedFiles?: readonly string[];
   /**
-   * URL of the full report already published to an issue-recording platform in
-   * the same run. Feishu, Slack, Discord and Telegram use it to send brief notifications
-   * instead of duplicating the full analysis.
+   * URL of the full report already published to an issue-recording or PR/MR
+   * platform in the same run. Feishu, WeCom, Slack, Discord and Telegram use
+   * it to send brief notifications instead of duplicating the full analysis.
    */
   readonly summaryIssueUrl?: string;
 }
@@ -5436,6 +5437,13 @@ async function finalizeReviewRun(
       eventCtx.url = context.reviewEvent.url;
     }
     const vcsCtx = buildOrchestratorVcsContext(context.reviewEvent);
+    const repoCtx = buildTemplateRepoContext({
+      provider: context.reviewEvent.provider,
+      repoRef: context.reviewEvent.repoRef,
+      ...(context.reviewEvent.url !== undefined
+        ? { eventUrl: context.reviewEvent.url }
+        : {}),
+    });
     const baseTemplateContext: Omit<TemplateContext, "problem" | "problems"> = {
       ...(Object.keys(eventCtx).length > 0 ? { event: eventCtx } : {}),
       target: buildTemplateTargetContext({
@@ -5457,9 +5465,7 @@ async function finalizeReviewRun(
         triggerName: context.reviewEvent.triggerName,
         workspaceId: context.reviewEvent.workspaceId,
       }),
-      repo: {
-        fullName: context.reviewEvent.repoRef,
-      },
+      ...(repoCtx ? { repo: repoCtx } : {}),
       ...(mentionChannelKind && options.mentionAuthor !== false
         ? {
             atMentions: buildAtMentions(

@@ -149,6 +149,15 @@ export class PublicationJournal {
     }
     return undefined;
   }
+
+  hasConfirmedOperation(channel: string, call: string): boolean {
+    for (const op of this.operations.values()) {
+      if (op.channel === channel && op.call === call && op.status === "confirmed") {
+        return true;
+      }
+    }
+    return false;
+  }
   private guard(): void {
     this.options.signal?.throwIfAborted();
     if (this.failure) throw this.failure;

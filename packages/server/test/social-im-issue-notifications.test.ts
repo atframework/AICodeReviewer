@@ -90,6 +90,7 @@ for (const issueKind of [
       expect(writes).toHaveLength(1);
       const body = writes[0]!.body,
         text = String(body.text ?? body.content);
+      expect(text).toContain("org/demo");
       expect(text).toContain("Problems (1)");
       expect(text).toContain("correctness");
       expect(text).toContain("src/a.ts:3");

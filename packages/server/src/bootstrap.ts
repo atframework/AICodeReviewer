@@ -47,6 +47,7 @@ import {
 } from "@aicr/llm";
 import {
   buildAtMentions,
+  buildTemplateRepoContext,
   buildTemplateTargetContext,
   createTemplateResolver,
   createGiteaPullRequestReviewDispatcher,
@@ -71,6 +72,7 @@ import {
   type SocialImClient,
   createWeComBotDispatcher,
   createWeComAppDispatcher,
+  type WeComAggregatedOptions,
   memberDirectoryChannelUsers,
   renderMemberDirectoryMention,
   type ProblemResolutionAnalyzer,
@@ -87,6 +89,7 @@ import {
   type AuthorResolutionOptions,
   type MentionChannelKind,
   type TemplateContext,
+  type TemplateRepo,
 } from "@aicr/outputs";
 import {
   createSandboxBackend,
@@ -1793,13 +1796,14 @@ function buildBaseTemplateContext(
   }
 
   const resolvedRepoRef = reviewEvent?.repoRef ?? repoRef;
-  const repoName = resolvedRepoRef?.split("/").at(-1);
-  const repo = resolvedRepoRef
-    ? {
-        fullName: resolvedRepoRef,
-        ...(repoName ? { name: repoName } : {}),
-      }
-    : undefined;
+  const repo = buildTemplateRepoContext({
+    ...(reviewEvent?.provider ? { provider: reviewEvent.provider } : {}),
+    ...(resolvedRepoRef ? { repoRef: resolvedRepoRef } : {}),
+    ...(targetUrlTemplates.baseUrl
+      ? { baseUrl: targetUrlTemplates.baseUrl }
+      : {}),
+    ...(reviewEvent?.url !== undefined ? { eventUrl: reviewEvent.url } : {}),
+  });
   const atMentions =
     mentionAuthor && reviewEvent && mentionChannelKind
       ? buildAtMentions(
@@ -1884,6 +1888,7 @@ function createChannelRendering(
   resolvedMention?: string,
 ): {
   readonly mentionText: string;
+  readonly repository?: TemplateRepo | undefined;
   readonly renderProblem: (problem: ReviewProblem) => ReviewProblem;
   readonly renderSummary: (
     summary: string,
@@ -1940,6 +1945,9 @@ function createChannelRendering(
 
   return {
     mentionText: resolvedMention ?? baseTemplateContext.atMentions ?? "",
+    ...(baseTemplateContext.repo
+      ? { repository: baseTemplateContext.repo }
+      : {}),
     renderProblem(problem: ReviewProblem): ReviewProblem {
       if (problem.renderedMarkdown) {
         return problem;
@@ -2089,7 +2097,8 @@ function uniqueOutputPublisherEntries(
 /**
  * Pull the canonical issue/PR URL out of an issue-channel dispatch result. GitHub
  * issue/PR creations expose `raw.html_url` (GitLab: `web_url`); managed problem-issue
- * reconciliations nest that record under `raw.issue`.
+ * reconciliations nest that record under `raw.issue`, and updated PR review comments
+ * nest it under `raw.comment`.
  */
 function extractIssueUrlFromResults(
   results: readonly DispatchResult[],
@@ -2099,7 +2108,7 @@ function extractIssueUrlFromResults(
       continue;
     }
     const raw = result.raw as Record<string, unknown>;
-    for (const record of [raw, raw.issue]) {
+    for (const record of [raw, raw.issue, raw.comment]) {
       if (!isPlainObject(record)) continue;
       for (const key of ["html_url", "web_url"]) {
         if (typeof record[key] === "string" && record[key]) return record[key];
@@ -2108,6 +2117,82 @@ function extractIssueUrlFromResults(
   }
   return undefined;
 }
+
+const PR_REVIEW_CHANNEL_KINDS: Readonly<Record<string, true>> = {
+  github_pr_review: true,
+  gitea_pr_review: true,
+  gitlab_mr_review: true,
+};
+
+const EXISTING_ISSUE_COMMENT_CHANNEL_KINDS: Readonly<Record<string, true>> = {
+  github_issue: true,
+  gitea_issue: true,
+};
+
+interface CompositeFallbackTargetUrl {
+  readonly kind: "pull_request" | "issue";
+  readonly url: string;
+}
+
+function matchesFallbackTargetChannel(
+  kind: string | undefined,
+  fallbackTargetUrl: CompositeFallbackTargetUrl | undefined,
+): boolean {
+  if (!kind || !fallbackTargetUrl) {
+    return false;
+  }
+  return (
+    (PR_REVIEW_CHANNEL_KINDS[kind] === true &&
+      fallbackTargetUrl.kind === "pull_request") ||
+    (EXISTING_ISSUE_COMMENT_CHANNEL_KINDS[kind] === true &&
+      fallbackTargetUrl.kind === "issue")
+  );
+}
+
+/**
+ * Fallback to the verified PR/MR or existing-issue URL when a PR/MR review or
+ * issue-comment channel confirms publication without returning `html_url` or
+ * `web_url` (for example GitLab MR notes API). Never synthesizes URLs for
+ * managed problem-issue channels and never triggers on failed/empty dispatches.
+ */
+function extractConfirmedTargetUrlFallback(
+  kind: string | undefined,
+  results: readonly DispatchResult[],
+  fallbackTargetUrl: CompositeFallbackTargetUrl | undefined,
+): string | undefined {
+  if (!matchesFallbackTargetChannel(kind, fallbackTargetUrl) || !fallbackTargetUrl) {
+    return undefined;
+  }
+  const confirmed = results.find((result) => {
+    if (result.status !== "published") {
+      return false;
+    }
+    if (isPlainObject(result.raw)) {
+      const raw = result.raw as Record<string, unknown>;
+      if (
+        raw.noOutput === true ||
+        raw.buffered === true ||
+        raw.collected === true
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+  if (!confirmed) {
+    return undefined;
+  }
+  if (
+    kind === "gitlab_mr_review" &&
+    confirmed.externalId &&
+    /^\d+$/u.test(confirmed.externalId) &&
+    !fallbackTargetUrl.url.includes("#")
+  ) {
+    return `${fallbackTargetUrl.url}#note_${confirmed.externalId}`;
+  }
+  return fallbackTargetUrl.url;
+}
+
 export function createCompositeOutputPublisher(
   linePublishers: readonly OutputPublisherEntry[],
   summaryPublishers: readonly OutputPublisherEntry[],
@@ -2115,6 +2200,7 @@ export function createCompositeOutputPublisher(
     readonly remote?: PublicationJournal;
     readonly skipChannels?: ReadonlySet<string>;
     readonly signal?: AbortSignal;
+    readonly fallbackTargetUrl?: CompositeFallbackTargetUrl;
     readonly onChannelStart?: (channel: string) => void | Promise<void>;
     readonly onChannelResult?: (
       result: DispatchResult,
@@ -2150,6 +2236,8 @@ export function createCompositeOutputPublisher(
   const LINKED_IM_CHANNEL_KINDS: Record<string, true> = {
     feishu_bot: true,
     feishu_app: true,
+    wecom_bot: true,
+    wecom_app: true,
     slack_app: true,
     discord_bot: true,
     telegram_bot: true,
@@ -2261,6 +2349,19 @@ export function createCompositeOutputPublisher(
                     entry.name,
                     `summary:${summaryOrdinal}`,
                   );
+                  if (
+                    !issueLinkUrl &&
+                    matchesFallbackTargetChannel(
+                      entry.kind,
+                      recovery.fallbackTargetUrl,
+                    ) &&
+                    recovery.remote.hasConfirmedOperation(
+                      entry.name,
+                      `summary:${summaryOrdinal}`,
+                    )
+                  ) {
+                    issueLinkUrl = recovery.fallbackTargetUrl!.url;
+                  }
                   if (issueLinkUrl) break;
                 }
               }
@@ -2324,7 +2425,13 @@ export function createCompositeOutputPublisher(
                 }
                 const produced = results.slice(firstResult);
                 if (isIssueChannel && !issueLinkUrl) {
-                  issueLinkUrl = extractIssueUrlFromResults(produced);
+                  issueLinkUrl =
+                    extractIssueUrlFromResults(produced) ??
+                    extractConfirmedTargetUrlFallback(
+                      kind,
+                      produced,
+                      recovery?.fallbackTargetUrl,
+                    );
                 }
                 for (const result of produced.length > 0
                   ? produced
@@ -2664,9 +2771,21 @@ export function createOutputPublisherFromConfig(
           config.triggers.find((t) => supportedTriggerKinds.includes(t.kind)))
       : undefined;
   const triggerConfig = (trigger ?? {}) as Record<string, unknown>;
+  const sourceTrigger =
+    trigger ??
+    (reviewEvent?.triggerName !== undefined
+      ? config.triggers.find((t) => t.name === reviewEvent.triggerName)
+      : undefined);
+  const sourceTriggerConfig = (sourceTrigger ?? {}) as Record<string, unknown>;
   const baseUrl =
     (channelConfig.base_url as string | undefined) ??
     (triggerConfig.base_url as string | undefined);
+  const linkBaseUrl =
+    supportedTriggerKinds.length > 0
+      ? baseUrl
+      : sourceTrigger && isGitRemoteTriggerKind(sourceTrigger.kind)
+        ? (sourceTriggerConfig.base_url as string | undefined)
+        : undefined;
   // GitHub triggers carry `base_url` as the host (github.com / GHE host) for App
   // JWT and git clone, but GitHub REST dispatchers need the API base. Derive it
   // for GitHub channels only; leave `baseUrl` (host) for URL-template links and
@@ -2676,18 +2795,22 @@ export function createOutputPublisherFromConfig(
     : undefined;
   const commitUrlTemplate =
     readString(channelConfig, "commit_url_template", "commitUrlTemplate") ??
-    readString(triggerConfig, "commit_url_template", "commitUrlTemplate");
+    readString(sourceTriggerConfig, "commit_url_template", "commitUrlTemplate");
   const revisionUrlTemplate =
     readString(channelConfig, "revision_url_template", "revisionUrlTemplate") ??
-    readString(triggerConfig, "revision_url_template", "revisionUrlTemplate");
+    readString(
+      sourceTriggerConfig,
+      "revision_url_template",
+      "revisionUrlTemplate",
+    );
   const changeUrlTemplate =
     readString(channelConfig, "change_url_template", "changeUrlTemplate") ??
-    readString(triggerConfig, "change_url_template", "changeUrlTemplate");
+    readString(sourceTriggerConfig, "change_url_template", "changeUrlTemplate");
   const targetUrlTemplates: TargetUrlTemplateOptions = {
     ...(commitUrlTemplate ? { commitUrlTemplate } : {}),
     ...(revisionUrlTemplate ? { revisionUrlTemplate } : {}),
     ...(changeUrlTemplate ? { changeUrlTemplate } : {}),
-    ...(baseUrl && channel.kind !== "feishu_app" ? { baseUrl } : {}),
+    ...(linkBaseUrl ? { baseUrl: linkBaseUrl } : {}),
   };
   const noProblemsAction = resolveNoProblemsAction(
     config,
@@ -2858,10 +2981,16 @@ export function createOutputPublisherFromConfig(
             options?.title,
           );
           const content = options?.summaryIssueUrl
-            ? buildImIssueLinkSections(rendered, renderedSummary, {
-                url: options.summaryIssueUrl,
-                label: "View full report",
-              }).join("\n")
+            ? buildImIssueLinkSections(
+                rendered,
+                renderedSummary,
+                {
+                  url: options.summaryIssueUrl,
+                  label: "View full report",
+                },
+                "titles",
+                rendering.repository,
+              ).join("\n")
             : [
                 renderedSummary,
                 ...(rendered.length
@@ -3799,6 +3928,9 @@ export function createOutputPublisherFromConfig(
                 ...(channel.issue_link_card
                   ? { issueLinkCard: channel.issue_link_card }
                   : {}),
+                ...(appRendering.repository
+                  ? { repository: appRendering.repository }
+                  : {}),
               }
             : undefined;
         // IM-15: issue the opaque card action pre-send (only when the im
@@ -3922,18 +4054,6 @@ export function createOutputPublisherFromConfig(
         summaryProblems?: readonly ReviewProblem[],
         options?: ReviewSummaryPublishOptions,
       ): Promise<DispatchResult> {
-        const aggregated: FeishuBotAggregatedOptions | undefined =
-          options?.summaryIssueUrl
-            ? {
-                detailLink: {
-                  url: options.summaryIssueUrl,
-                  label: "View full report",
-                },
-                ...(channel.issue_link_card
-                  ? { issueLinkCard: channel.issue_link_card }
-                  : {}),
-              }
-            : undefined;
         // File member directory (IM-08): typed feishu mention, one snapshot per report.
         let mention = rendering.mentionText;
         const fileDirectory = readFileDirectoryConfig(channelConfig);
@@ -3965,6 +4085,21 @@ export function createOutputPublisherFromConfig(
           targetUrlTemplates,
           mention,
         );
+        const aggregated: FeishuBotAggregatedOptions | undefined =
+          options?.summaryIssueUrl
+            ? {
+                detailLink: {
+                  url: options.summaryIssueUrl,
+                  label: "View full report",
+                },
+                ...(channel.issue_link_card
+                  ? { issueLinkCard: channel.issue_link_card }
+                  : {}),
+                ...(reportRendering.repository
+                  ? { repository: reportRendering.repository }
+                  : {}),
+              }
+            : undefined;
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           reportRendering.renderProblem(problem),
         );
@@ -4058,6 +4193,21 @@ export function createOutputPublisherFromConfig(
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           reportRendering.renderProblem(problem),
         );
+        const aggregated: WeComAggregatedOptions | undefined =
+          options?.summaryIssueUrl
+            ? {
+                detailLink: {
+                  url: options.summaryIssueUrl,
+                  label: "View full report",
+                },
+                ...(channel.issue_link_card
+                  ? { issueLinkCard: channel.issue_link_card }
+                  : {}),
+                ...(reportRendering.repository
+                  ? { repository: reportRendering.repository }
+                  : {}),
+              }
+            : undefined;
         const result = await dispatcher.publishAggregatedProblems(
           renderedProblems,
           reportRendering.renderSummary(
@@ -4066,6 +4216,7 @@ export function createOutputPublisherFromConfig(
             options?.title,
           ),
           mention || undefined,
+          aggregated,
         );
         if (mobileReminder !== undefined && result.status === "published") {
           await dispatcher.publishTextReminder(
@@ -4173,6 +4324,21 @@ export function createOutputPublisherFromConfig(
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           reportRendering.renderProblem(problem),
         );
+        const aggregated: WeComAggregatedOptions | undefined =
+          options?.summaryIssueUrl
+            ? {
+                detailLink: {
+                  url: options.summaryIssueUrl,
+                  label: "View full report",
+                },
+                ...(channel.issue_link_card
+                  ? { issueLinkCard: channel.issue_link_card }
+                  : {}),
+                ...(reportRendering.repository
+                  ? { repository: reportRendering.repository }
+                  : {}),
+              }
+            : undefined;
         const result = await dispatcher.publishAggregatedProblems(
           renderedProblems,
           reportRendering.renderSummary(
@@ -4181,6 +4347,7 @@ export function createOutputPublisherFromConfig(
             options?.title,
           ),
           mention || undefined,
+          aggregated,
         );
         if (mobileReminder !== undefined && result.status === "published") {
           await dispatcher.publishTextReminder(
@@ -4566,28 +4733,113 @@ export function createOutputPublisherResolverFromConfig(
     ).filter((entry): entry is OutputPublisherEntry => Boolean(entry));
 
     const publicationRecovery = context.publicationRecovery;
-    return createCompositeOutputPublisher(
-      linePublishers,
-      summaryPublishers,
-      publicationRecovery
+    const fallbackTargetUrl = resolveCompositeFallbackTargetUrl(
+      config,
+      context.reviewEvent,
+      pullNumber,
+    );
+    const compositeOptions =
+      publicationRecovery || fallbackTargetUrl
         ? {
-            ...(publicationRecovery.remote
+            ...(publicationRecovery?.remote
               ? { remote: publicationRecovery.remote }
               : {}),
-            ...(publicationRecovery.skipChannels
+            ...(publicationRecovery?.skipChannels
               ? { skipChannels: new Set(publicationRecovery.skipChannels) }
               : {}),
-            ...(context.signal ? { signal: context.signal } : {}),
-            ...(publicationRecovery.onChannelStart
+            ...(publicationRecovery && context.signal
+              ? { signal: context.signal }
+              : {}),
+            ...(fallbackTargetUrl ? { fallbackTargetUrl } : {}),
+            ...(publicationRecovery?.onChannelStart
               ? { onChannelStart: publicationRecovery.onChannelStart }
               : {}),
-            ...(publicationRecovery.onChannelResult
+            ...(publicationRecovery?.onChannelResult
               ? { onChannelResult: publicationRecovery.onChannelResult }
               : {}),
           }
-        : undefined,
+        : undefined;
+    return createCompositeOutputPublisher(
+      linePublishers,
+      summaryPublishers,
+      compositeOptions,
     );
   };
+}
+
+function isSafeHttpTargetUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+function resolveCompositeFallbackTargetUrl(
+  config: AppConfig,
+  reviewEvent: ReviewEvent,
+  pullNumber: number | undefined,
+): CompositeFallbackTargetUrl | undefined {
+  if (
+    reviewEvent.targetKind !== "pull_request" &&
+    reviewEvent.targetKind !== "issue"
+  ) {
+    return undefined;
+  }
+  const eventUrl = reviewEvent.url?.trim();
+  if (eventUrl && isSafeHttpTargetUrl(eventUrl)) {
+    return {
+      kind: reviewEvent.targetKind,
+      url: eventUrl,
+    };
+  }
+  if (
+    reviewEvent.targetKind === "pull_request" &&
+    pullNumber !== undefined &&
+    reviewEvent.repoRef
+  ) {
+    const sourceTrigger = reviewEvent.triggerName
+      ? config.triggers.find((t) => t.name === reviewEvent.triggerName)
+      : undefined;
+    const sourceTriggerBaseUrl =
+      sourceTrigger && isGitRemoteTriggerKind(sourceTrigger.kind)
+        ? ((sourceTrigger as Record<string, unknown>).base_url as
+            | string
+            | undefined)
+        : undefined;
+    const repo = buildTemplateRepoContext({
+      provider: reviewEvent.provider,
+      repoRef: reviewEvent.repoRef,
+      ...(sourceTriggerBaseUrl ? { baseUrl: sourceTriggerBaseUrl } : {}),
+    });
+    if (repo?.url) {
+      const normalized = repo.url.replace(/\/+$/u, "");
+      if (reviewEvent.provider === "github") {
+        return { kind: "pull_request", url: `${normalized}/pull/${pullNumber}` };
+      }
+      if (
+        reviewEvent.provider === "gitea" ||
+        reviewEvent.provider === "forgejo"
+      ) {
+        return {
+          kind: "pull_request",
+          url: `${normalized}/pulls/${pullNumber}`,
+        };
+      }
+      if (reviewEvent.provider === "gitlab") {
+        return {
+          kind: "pull_request",
+          url: `${normalized}/-/merge_requests/${pullNumber}`,
+        };
+      }
+    }
+  }
+  return undefined;
 }
 
 function resolveWorkspaceRepoRef(

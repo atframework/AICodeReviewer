@@ -28,7 +28,8 @@ workspaces/<workspace_id>/templates/
 6. `<kind>.hbs`
 
 `<channel_name>` 是你在 `outputs.channels[]` 中为 channel 设置的 `name`；`<channel_kind>` 是 channel 的
-`kind`（如 `feishu_bot` 或 `gitea_pr_review`）。更具体的 channel-name 覆盖总是优先于 channel-kind 回退，
+`kind`（如 `feishu_bot` 或 `gitea_pr_review`）。自建应用渠道在通用回退前还会检查对应 webhook 模板
+（`feishu_app` 回退查 `feishu_bot.*`，`wecom_app` 回退查 `wecom_bot.*`）。更具体的 channel-name 覆盖总是优先于 channel-kind 回退，
 后者又优先于仅按 kind 的通用回退。
 
 如果找不到任何覆盖，则使用该 channel kind 和 kind 对应的内置模板。
@@ -50,6 +51,8 @@ workspaces/<workspace_id>/templates/
 | `{{target.url}}` | 目标 URL（视情况可用） |
 | `{{repo.name}}` | 短仓库名 |
 | `{{repo.fullName}}` | 完整仓库引用（`owner/repo`、depot path 或仓库 URL） |
+| `{{repo.url}}` | 无凭据的 HTTP(S) 仓库 URL（由触发器/事件 URL 推导，视情况可用） |
+| `{{{repo.markdownLink}}}` | 安全的仓库 Markdown 链接（`repo.url` 可用时提供，请使用三花括号） |
 | `{{vcs.branch}}` | Git 分支名（视情况可用） |
 | `{{vcs.sourcePath}}` | provider 专属源 namespace/path（depot 或仓库子路径，视情况可用） |
 | `{{vcs.workspace}}` | 从事件捕获的提交者 client/workspace 名（P4 的 `%client%`/payload `client`，视情况可用）；这是提交者的 workspace，不是 AICR 的分析 client |

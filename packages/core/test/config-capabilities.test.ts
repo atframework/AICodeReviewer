@@ -159,7 +159,8 @@ describe("channel kind capability", () => {
     validateEntityCapabilities("channel", { name: "c", kind: "github_problem_issue", labels: ["bug"], issue_mode: "per_problem", resolved_action: "mark_resolved", assign_committer: true, owners_file: "OWNERS", notify_feishu: { webhook_url_env: "FEISHU_URL" } });
     validateEntityCapabilities("channel", { name: "c", kind: "gitea_problem_issue", label_ids: [1, 2], resolved_action: "delete" });
     validateEntityCapabilities("channel", { name: "c", kind: "gitlab_mr_review", project_id: 42, merge_request_iid: 7, severity_label_prefix: "sev" });
-    validateEntityCapabilities("channel", { name: "c", kind: "wecom_bot", webhook_url_env: "WECOM_URL", mentioned_mobile_list: ["13800000000"] });
+    validateEntityCapabilities("channel", { name: "c", kind: "wecom_bot", webhook_url_env: "WECOM_URL", mentioned_mobile_list: ["13800000000"], issue_link_card: "titles" });
+    validateEntityCapabilities("channel", { name: "c", kind: "wecom_app", connection: "corp", target: { kind: "appchat", chat_id: "chat-1" }, issue_link_card: "brief" });
     validateEntityCapabilities("channel", { name: "c", kind: "feishu_bot", webhook_url_env: "FEISHU_URL", issue_link_card: "titles" });
     validateEntityCapabilities("channel", { name: "c", kind: "feishu_app", app_id: "cli_a", app_secret_env: "FEISHU_SECRET", receive_id: "oc_x", issue_link_card: "full" });
   });
@@ -173,6 +174,7 @@ describe("channel kind capability", () => {
     ["wecom_bot", "secret_env", "WESECRET"],
     ["feishu_bot", "issue_mode", "per_problem"],
     ["github_problem_issue", "issue_link_card", "titles"],
+    ["slack_app", "issue_link_card", "titles"],
   ])("rejects %s with %s (no consumer)", (kind, field, value) => {
     const error = expectConfigError(
       () => validateEntityCapabilities("channel", { name: "c", kind, [field]: value }),

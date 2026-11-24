@@ -99,4 +99,22 @@ describe("IM reports use actual platform byte limits", () => {
       .rejects.toThrow("metadata exceeds the platform size limit");
     expect(bodies).toHaveLength(0);
   });
+
+  it("retains both the detail link and mention when a linked WeCom report is truncated", async () => {
+    const { bodies, fetch } = capture();
+    const manyProblems = Array.from({ length: 120 }, (_, i) => ({
+      ...problem,
+      file: `src/${"very-long-segment/".repeat(4)}file-${i}.ts`,
+    }));
+    await createWeComBotDispatcher({ webhookUrl: "https://example.invalid/hook", fetch })
+      .publishAggregatedProblems(manyProblems, "## Review", "<@native_author>", {
+        detailLink: { url: "https://github.com/org/repo/issues/88", label: "View full report" },
+      });
+    expect(bodies).toHaveLength(1);
+    const content = JSON.parse(bodies[0]!).markdown.content;
+    expect(Buffer.byteLength(content)).toBeLessThanOrEqual(4096);
+    expect(content).toContain("Report truncated");
+    expect(content).toContain("Full details: [View full report](https://github.com/org/repo/issues/88)");
+    expect(content).toContain("<@native_author>");
+  });
 });

@@ -492,6 +492,7 @@ describe("createGiteaProblemIssueDispatcher", () => {
     const body = JSON.parse(feishuCall?.init?.body ?? "{}");
     expect(body.msg_type).toBe("interactive");
     const content = (body.card.body.elements as Array<{ content: string }>)[0]?.content ?? "";
+    expect(content).toContain("**Repository:** [owent/example](https://gitea.example/owent/example)");
     expect(content).toContain("[CRITICAL]");
     expect(content).toContain("https://gitea.example/owent/example/issues/30");
     expect(body.sign).toBeDefined();

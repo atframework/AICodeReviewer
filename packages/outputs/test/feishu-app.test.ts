@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { FeishuAppClient, createFeishuAppDispatcher, createFeishuBotDispatcher, resolveFeishuMention,
-  type FeishuMember, type FetchLike, type ReviewProblem } from "../src/index.js";
+import {
+  FeishuAppClient,
+  WeComAppClient,
+  buildImIssueLinkSections,
+  createFeishuAppDispatcher,
+  createFeishuBotDispatcher,
+  createWeComAppDispatcher,
+  createWeComBotDispatcher,
+  resolveFeishuMention,
+  type FeishuMember,
+  type FetchLike,
+  type ReviewProblem,
+} from "../src/index.js";
 
 const response = (data: unknown, status = 200) => ({ ok: status === 200, status, statusText: "test",
   json: async () => data, text: async () => JSON.stringify(data) });
@@ -312,5 +323,118 @@ describe("Feishu application API", () => {
     await expect(client.sendCard("oc_a", "chat_id", {})).rejects.toThrow("Feishu send message failed (HTTP 0).");
     await expect(client.sendCard("oc_a", "chat_id", {})).rejects.toMatchObject({ status: undefined });
     expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves repository and target metadata in linked IM sections without leaking summary prose", () => {
+    const renderedSummary = [
+      "## Fix parser",
+      "",
+      "## Review target",
+      "- Repository: [org/repo](https://github.com/org/repo)",
+      "- Target: [Fix parser](https://github.com/org/repo/pull/9)",
+      "- Author: @alice",
+      "- Branch: `main`",
+      "",
+      "## Summary",
+      "",
+      "Verbose summary prose that must stay in the issue/PR.",
+    ].join("\n");
+    const problems: ReviewProblem[] = [
+      { file: "src/a.ts", line: 4, severity: "high", category: "bug", message: "Detailed body", suggestion: "Detailed fix" },
+    ];
+    const sections = buildImIssueLinkSections(problems, renderedSummary, {
+      url: "https://github.com/org/repo/pull/9#issuecomment-1",
+      label: "View full report",
+    });
+    const text = sections.join("\n");
+    expect(text).toContain("## Fix parser");
+    expect(text).toContain("- Repository: [org/repo](https://github.com/org/repo)");
+    expect(text).toContain("- Target: [Fix parser](https://github.com/org/repo/pull/9)");
+    expect(text).toContain("- Author: @alice");
+    expect(text).toContain("- Branch: `main`");
+    expect(text).toContain("1. [HIGH] bug — src/a.ts:4");
+    expect(text).toContain("Full details: [View full report](https://github.com/org/repo/pull/9#issuecomment-1)");
+    expect(text).not.toContain("Verbose summary prose");
+    expect(text).not.toContain("Detailed body");
+
+    const customFallback = buildImIssueLinkSections(
+      problems,
+      "# Custom headline\n\nCustom prose",
+      { url: "https://github.com/org/repo/issues/1", label: "View full report" },
+      "brief",
+      { name: "repo", fullName: "org/repo", url: "https://github.com/org/repo", markdownLink: "[org/repo](https://github.com/org/repo)" },
+    ).join("\n");
+    expect(customFallback).toContain("- Repository: [org/repo](https://github.com/org/repo)");
+    expect(customFallback).not.toContain("Custom prose");
+  });
+
+  it("renders brief, titles (default), and full issue-linked reports on WeCom bot and WeCom app", async () => {
+    const problems: ReviewProblem[] = [
+      { file: "src/a.ts", line: 7, severity: "high", category: "security", message: "Detailed vulnerability explanation", suggestion: "Patch it" },
+    ];
+    const renderedSummary = [
+      "## PR #12",
+      "",
+      "## Review target",
+      "- Repository: [org/repo](https://github.com/org/repo)",
+      "- Target: [PR #12](https://github.com/org/repo/pull/12)",
+      "",
+      "## Summary",
+      "Verbose narrative.",
+    ].join("\n");
+    const detailLink = { url: "https://github.com/org/repo/issues/55", label: "View full report" };
+
+    const botPayloads: string[] = [];
+    const bot = createWeComBotDispatcher({
+      webhookUrl: "https://qyapi.example/hook",
+      fetch: async (_url, init) => {
+        const parsed = JSON.parse(init?.body ?? "{}") as { markdown?: { content?: string } };
+        botPayloads.push(parsed.markdown?.content ?? "");
+        return response({ errcode: 0 });
+      },
+    });
+    await bot.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink });
+    await bot.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink, issueLinkCard: "brief" });
+    await bot.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink, issueLinkCard: "full" });
+
+    expect(botPayloads[0]).toContain("- Repository: [org/repo](https://github.com/org/repo)");
+    expect(botPayloads[0]).toContain("1. [HIGH] security — src/a.ts:7");
+    expect(botPayloads[0]).toContain("Full details: [View full report](https://github.com/org/repo/issues/55)");
+    expect(botPayloads[0]).toContain("<@alice>");
+    expect(botPayloads[0]).not.toContain("Detailed vulnerability explanation");
+    expect(botPayloads[0]).not.toContain("Verbose narrative.");
+
+    expect(botPayloads[1]).toContain("- Repository: [org/repo](https://github.com/org/repo)");
+    expect(botPayloads[1]).toContain("**Problems (1)**");
+    expect(botPayloads[1]).not.toContain("[HIGH] security — src/a.ts:7");
+    expect(botPayloads[1]).not.toContain("Detailed vulnerability explanation");
+
+    expect(botPayloads[2]).toContain("Detailed vulnerability explanation");
+    expect(botPayloads[2]).toContain("Full details: [View full report](https://github.com/org/repo/issues/55)");
+
+    const appPayloads: string[] = [];
+    const wecomClient = new WeComAppClient({
+      corpId: "ww_test",
+      agentId: 1000002,
+      appSecret: "secret",
+      fetch: async (url, init) => {
+        if (url.includes("gettoken")) {
+          return response({ errcode: 0, access_token: "tok", expires_in: 7200 });
+        }
+        const parsed = JSON.parse(init?.body ?? "{}") as { markdown?: { content?: string } };
+        appPayloads.push(parsed.markdown?.content ?? "");
+        return response({ errcode: 0, msgid: "msg-1" });
+      },
+    });
+    const app = createWeComAppDispatcher({
+      client: wecomClient,
+      target: { kind: "recipients", users: ["alice"] },
+    });
+    await app.publishAggregatedProblems(problems, renderedSummary, "<@alice>", { detailLink });
+    expect(appPayloads).toHaveLength(1);
+    expect(appPayloads[0]).toContain("- Repository: [org/repo](https://github.com/org/repo)");
+    expect(appPayloads[0]).toContain("1. [HIGH] security — src/a.ts:7");
+    expect(appPayloads[0]).toContain("Full details: [View full report](https://github.com/org/repo/issues/55)");
+    expect(appPayloads[0]).not.toContain("Detailed vulnerability explanation");
   });
 });

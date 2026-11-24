@@ -317,27 +317,33 @@ this matching contract; glob and regex matching belong to v2 `routing.rules`.
 | `github_issue` | Collected, then rendered into an issue comment | Aggregated issue comment | Same as `gitea_issue` but for GitHub repositories |
 | `github_problem_issue` | Collected for reconciliation | Creates or resolves managed GitHub issues | Like `gitea_problem_issue` but uses string label names; `resolved_action` supports `close`, `mark_resolved`, and `none` (GitHub has no issue delete API) |
 | `gitlab_problem_issue` | Collected for reconciliation | Creates, updates, or resolves managed GitLab issues | Like `gitea_problem_issue` but uses comma-separated label names and numeric assignee IDs resolved through the users API |
-| `feishu_bot` | Collected for aggregation | Interactive card Markdown (JSON 2.0 schema) | Renders sectioned `Review target` / `Summary` / `Problems` blocks. Cards are sent with `card.schema = "2.0"` so headings, tables, inline code (`code`), and fenced code blocks with language-based syntax highlighting render natively; each problem includes severity, category, `Location: file:line`, and truncated message/suggestion; built-in summaries render `@username (Display Name)` when both are available |
-| `wecom_bot` | Collected for aggregation | Markdown message | Complete sectioned content up to 4096 UTF-8 bytes; excess text receives a truncation notice while native mentions remain; built-in summaries render `@username (Display Name)` when both are available; `mentioned_mobile_list` sends one bounded text reminder (mobile mentions exist only on the text message type) and business `errcode != 0` fails the dispatch |
-| `wecom_app` | Collected for aggregation | WeCom application `message/send` / `appchat/send` Markdown parts | Connection references `im.connections` (literal/env secrets); recipients or one appchat target per channel; reports split into UTF-8-safe 2048-byte parts with per-part publication receipts; only `40014`/`42001` refresh the token once and business rejections never resend |
+| `feishu_bot` | Collected for aggregation | Interactive card Markdown (JSON 2.0 schema) | Renders sectioned `Review target` (including repository link/name) / `Summary` / `Problems` blocks. Cards are sent with `card.schema = "2.0"` so headings, tables, inline code (`code`), and fenced code blocks with language-based syntax highlighting render natively; each problem includes severity, category, `Location: file:line`, and full message/suggestion within platform limits; built-in summaries render `@username (Display Name)` when both are available |
+| `wecom_bot` | Collected for aggregation | Markdown message | Renders repository link/name in `Review target`; complete sectioned content up to 4096 UTF-8 bytes; excess text receives a truncation notice while native mentions and detail links remain; built-in summaries render `@username (Display Name)` when both are available; `mentioned_mobile_list` sends one bounded text reminder (mobile mentions exist only on the text message type) and business `errcode != 0` fails the dispatch |
+| `wecom_app` | Collected for aggregation | WeCom application `message/send` / `appchat/send` Markdown parts | Connection references `im.connections` (literal/env secrets); shares built-in `wecom-summary.hbs` (with repository link/name) and workspace `wecom_bot.*` template fallback; recipients or one appchat target per channel; reports split into UTF-8-safe 2048-byte parts with per-part publication receipts; only `40014`/`42001` refresh the token once and business rejections never resend |
 
-## Feishu card content when a managed issue carries the full report
+## IM brief notifications when an issue or PR/MR channel carries the full report
 
-When the summary route also records the run on an issue-recording channel
-(`gitea_problem_issue`, `github_problem_issue`, or `gitlab_problem_issue`), the
-Feishu card keeps the summary headline and links the detailed issue instead of
-duplicating every problem. `outputs.channels[].issue_link_card` (only
-`feishu_bot`/`feishu_app`) selects what the card includes:
+When the summary route also confirms publication on an issue or PR/MR channel
+(`gitea_problem_issue`, `github_problem_issue`, `gitlab_problem_issue`,
+`gitea_issue`, `github_issue`, `gitea_pr_review`, `github_pr_review`, or
+`gitlab_mr_review`), Feishu (`feishu_bot`/`feishu_app`), WeCom
+(`wecom_bot`/`wecom_app`), and social IM (`slack_app`/`discord_bot`/`telegram_bot`)
+channels run after the issue/PR channel, retain the headline and concise
+`Review target` metadata (repository, target, author, branch), and link the
+confirmed issue or PR/MR comment/URL instead of duplicating every problem body.
+If no issue/PR channel is routed or its write fails, the IM channel retains the
+full report. `outputs.channels[].issue_link_card` (`feishu_bot`, `feishu_app`,
+`wecom_bot`, `wecom_app`) selects the linked report content:
 
-- `titles` (default): headline, problem count, one title line per problem
-  (`[SEVERITY] category — file:line`, capped at ten entries with an overflow
-  note), and the `Full details` link.
-- `brief`: headline, problem count, and the link (the pre-option behavior).
-- `full`: headline, complete problem sections (location plus truncated
-  message/suggestion), and the link.
+- `titles` (default): headline, review-target metadata (including repository),
+  problem count, one title line per problem (`[SEVERITY] category — file:line`,
+  bounded only by the platform byte limit), and the `Full details` link.
+- `brief`: headline, review-target metadata, problem count, and the link.
+- `full`: headline, full summary/problem sections, and the link.
 
-With zero problems the card always renders the headline plus the link. The
-@mention element is unaffected by this option.
+With zero problems the linked message renders the headline, review-target
+metadata, and the link. Platform-native @mentions remain preserved in every
+mode (including across truncation).
 
 ## PR/MR review summary update mode
 

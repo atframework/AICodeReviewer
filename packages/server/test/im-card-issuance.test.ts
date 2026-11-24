@@ -225,12 +225,15 @@ describe("IM-15: report card action issuance", () => {
     expect(actions).toHaveLength(1);
     const actionId = actions[0]!.action_id;
     // The button carries ONLY the opaque id — no command, URL or target data.
+    const elements = (cardBodies[0]!.body as { elements: unknown[] }).elements;
+    const actionElement = elements[1];
     expect(cardBodies[0]).toMatchObject({ body: { elements: [expect.anything(), {
       tag: "action",
       actions: [expect.objectContaining({ value: { aicr_action_id: actionId } })],
     }] } });
     expect(JSON.stringify(cardBodies[0])).not.toContain("aicr review");
-    expect(JSON.stringify(cardBodies[0])).not.toContain("org/s");
+    expect(JSON.stringify(actionElement)).not.toContain("org/s");
+    expect(JSON.stringify(actionElement)).not.toContain("http");
     // Returning from publication includes durable send-side binding.
     const bound = await getImAction(store, actionId);
     expect(bound).toMatchObject({ status: "issued", sourceMessageId: "om_ack_1", namespace: "ns-x", bindingId: "reviewers",

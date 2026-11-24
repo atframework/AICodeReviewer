@@ -110,17 +110,24 @@ headings to bold or tables to plain text (those 1.0-era transforms break 2.0
 rendering). If inline code or code highlighting ever appears as literal
 backticks, confirm the channel dispatcher is on the 2.0 schema path.
 
-### 7. Linked-issue card content
+### 7. Linked issue / PR brief card content
 
-When the summary route also records the run on an issue-recording channel
-(`gitea_problem_issue`, `github_problem_issue`, or `gitlab_problem_issue`),
-the Feishu card links the created issue instead of duplicating every problem.
-`issue_link_card` on the `feishu_bot`/`feishu_app` channel selects the card
-content:
+Built-in IM summary templates include the repository name/link under
+`Review target` so readers can tell which repository produced the report.
+When the summary route also confirms publication on an issue or PR/MR channel
+(`gitea_problem_issue`, `github_problem_issue`, `gitlab_problem_issue`,
+`gitea_issue`, `github_issue`, `gitea_pr_review`, `github_pr_review`, or
+`gitlab_mr_review`), Feishu (`feishu_bot`/`feishu_app`) and WeCom
+(`wecom_bot`/`wecom_app`) default to a brief notification carrying the
+repository, review-target metadata, problem list, and the confirmed issue or
+PR/MR URL instead of duplicating every problem body. When no issue/PR channel
+is routed (such as P4/SVN) or the issue/PR write fails, the full IM report is
+retained. `issue_link_card` on `feishu_bot`, `feishu_app`, `wecom_bot`, and
+`wecom_app` selects the linked report content:
 
-- `titles` (default): headline, problem count, one title line per problem,
-  and the full-report link
-- `brief`: headline, problem count, and the link only
+- `titles` (default): headline, review-target metadata (including repository),
+  problem count, one title line per problem, and the full-report link
+- `brief`: headline, review-target metadata, problem count, and the link only
 - `full`: headline, complete problem sections, and the link
 
 ```yaml
@@ -390,6 +397,7 @@ outputs:
       mention_author: false                    # @-mention the commit author
       mention_fallback: skip                   # "all" | "skip" when author can't be resolved
       no_problems: { action: suppress }
+      # issue_link_card: titles                # brief | titles (default) | full when co-routed with an issue/PR channel
       # mentioned_mobile_list: ["+86-13800138000"]  # optional: sends one bounded text
       #   reminder; mobile mentions only exist on the text message type
 ```
@@ -417,9 +425,17 @@ inline code, and blockquotes render natively. **Tables are flattened to
 plain-text rows.** Code fences are preserved. AICR applies
 `toWeComMarkdown()` automatically before dispatch.
 
-Reports keep every problem's complete message, suggestion and code reference.
+Built-in WeCom templates include the repository name/link under `Review target`.
+When a route also confirms publication on an issue or PR/MR channel
+(`*_problem_issue`, `*_issue`, `*_pr_review`, or `gitlab_mr_review`),
+`wecom_bot` and `wecom_app` default to brief output (`issue_link_card: titles`)
+carrying repository/target metadata, per-problem titles, and the confirmed
+issue or PR/MR URL; set `issue_link_card: brief` for count + link only or
+`issue_link_card: full` to keep every problem body. Without a confirmed
+issue/PR report (for example P4/SVN or a failed issue write), WeCom retains
+every problem's complete message, suggestion and code reference.
 WeCom webhook Markdown has a **4096-byte UTF-8 limit**. Only excess text is
-truncated, with a notice; the native mention remains. Feishu webhook requests
+truncated, with a notice; the detail link and native mention remain. Feishu webhook requests
 are bounded at **20 KiB** and application card requests at **30 KiB**, including
 JSON escaping and request fields. Report links, mentions and card buttons remain.
 WeCom application reports split into 2048-byte parts.
@@ -517,7 +533,11 @@ outputs:
 
 Behavior notes:
 
-- The report is WeCom Markdown, split into UTF-8-safe parts of at most
+- The report shares built-in `wecom-summary.hbs` (workspace lookup checks
+  the channel name, then `wecom_app.*`, then `wecom_bot.*`, then generic
+  templates), supports `issue_link_card` (`brief` | `titles` default | `full`)
+  when co-routed with an issue or PR/MR channel, and splits WeCom Markdown
+  into UTF-8-safe parts of at most
   2048 bytes; every part carries its own delivery receipt, and a delivered
   part is never resent. Business rejections (`errcode != 0`) fail the channel
   instead of reporting success.

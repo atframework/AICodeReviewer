@@ -111,6 +111,7 @@ problem issue 通道仍会在每次真正的零问题评审后对账已有指纹
 | `labels` | string[] | 要附加的 label。 |
 | `label_ids` | int[] | 数字 label id（部分 VCS API）。 |
 | `issue_mode` | enum | `per_problem`、`consolidated`（默认）或 `per_commit`。 |
+| `issue_link_card` | enum | `brief`、`titles`（默认）或 `full`。控制 `feishu_bot`、`feishu_app`、`wecom_bot`、`wecom_app` 在与 issue 或 PR/MR 渠道同路由时的链接消息内容。 |
 | `resolved_action` | enum | `none`、`close`、`mark_resolved` 或 `delete`。问题被修复时执行的动作。 |
 | `assign_committer` | bool | 创建托管 issue 时添加解析后的评审作者（默认 `true`）；规则见下文。 |
 | `owners_file` | string | OWNERS 文件路径（默认 `OWNERS`）。 |

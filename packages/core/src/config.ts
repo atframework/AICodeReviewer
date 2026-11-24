@@ -437,11 +437,11 @@ export const outputChannelSchema = z
       .enum(["per_problem", "consolidated", "per_commit"])
       .optional(),
     /**
-     * Feishu card verbosity when the summary route also records the full
-     * report as a managed issue and the card links to it: `brief` keeps
-     * headline + count + link, `titles` (runtime default) adds per-problem
-     * title lines, `full` renders complete problem sections. Consumed only by
-     * feishu_bot/feishu_app.
+     * Feishu/WeCom message verbosity when the summary route also records the full
+     * report on an issue or PR/MR platform and links to it: `brief` keeps
+     * headline + repository/target metadata + count + link, `titles` (runtime
+     * default) adds per-problem title lines, `full` renders complete problem
+     * sections. Consumed by feishu_bot/feishu_app/wecom_bot/wecom_app.
      */
     issue_link_card: z.enum(["brief", "titles", "full"]).optional(),
     resolved_action: z

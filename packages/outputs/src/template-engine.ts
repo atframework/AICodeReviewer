@@ -44,6 +44,20 @@ export interface TemplateVcsContext {
 	readonly repositoryPath?: string;
 }
 
+export interface TemplateRepo {
+	readonly name?: string;
+	readonly fullName?: string;
+	readonly url?: string;
+	readonly markdownLink?: string;
+}
+
+export interface BuildTemplateRepoOptions {
+	readonly provider?: string;
+	readonly repoRef?: string;
+	readonly baseUrl?: string;
+	readonly eventUrl?: string;
+}
+
 export interface TemplateContext {
 	readonly event?: {
 		readonly author?: string;
@@ -53,10 +67,7 @@ export interface TemplateContext {
 		readonly title?: string;
 	};
 	readonly target?: TemplateTarget;
-	readonly repo?: {
-		readonly name?: string;
-		readonly fullName?: string;
-	};
+	readonly repo?: TemplateRepo;
 	readonly run?: {
 		readonly id?: string;
 	};
@@ -276,6 +287,96 @@ export function buildTemplateTargetContext(options: BuildTemplateTargetOptions):
 	};
 }
 
+function isSafeHttpUrl(value: string | undefined): value is string {
+	if (!value) {
+		return false;
+	}
+
+	try {
+		const parsed = new URL(value);
+		return (
+			(parsed.protocol === "http:" || parsed.protocol === "https:") &&
+			!parsed.username &&
+			!parsed.password &&
+			!/[<>|\s]/u.test(value)
+		);
+	} catch {
+		return false;
+	}
+}
+
+function deriveRepoUrlFromEventUrl(eventUrl: string | undefined, repoRef: string): string | undefined {
+	if (!isSafeHttpUrl(eventUrl)) {
+		return undefined;
+	}
+
+	try {
+		const parsed = new URL(eventUrl);
+		const normalizedRef = repoRef.replace(/^\/+|\/+$/gu, "");
+		const encodedRef = encodeRepoRef(normalizedRef);
+		for (const candidate of new Set([encodedRef, normalizedRef])) {
+			if (!candidate) continue;
+			const needle = `/${candidate}`;
+			let searchFrom = 0;
+			while (searchFrom < parsed.pathname.length) {
+				const idx = parsed.pathname.indexOf(needle, searchFrom);
+				if (idx < 0) break;
+				const end = idx + needle.length;
+				if (end === parsed.pathname.length || parsed.pathname[end] === "/") {
+					return `${parsed.origin}${parsed.pathname.slice(0, end)}`;
+				}
+				searchFrom = idx + 1;
+			}
+		}
+	} catch {
+		return undefined;
+	}
+
+	return undefined;
+}
+
+export function buildTemplateRepoContext(options: BuildTemplateRepoOptions): TemplateRepo | undefined {
+	const fullName = options.repoRef?.trim();
+	if (!fullName) {
+		return undefined;
+	}
+
+	const trimmedForName = fullName.replace(/\/+$/u, "");
+	const name = trimmedForName.split("/").filter((part) => part.length > 0).at(-1);
+	let url: string | undefined;
+
+	if (isSafeHttpUrl(fullName)) {
+		url = fullName;
+	} else if (
+		options.provider === "github" ||
+		options.provider === "gitea" ||
+		options.provider === "forgejo" ||
+		options.provider === "gitlab"
+	) {
+		const encodedRef = encodeRepoRef(fullName);
+		if (encodedRef) {
+			if (isSafeHttpUrl(options.baseUrl)) {
+				url = `${options.baseUrl.replace(/\/+$/u, "")}/${encodedRef}`;
+			} else {
+				url = deriveRepoUrlFromEventUrl(options.eventUrl, fullName) ??
+					(options.provider === "github"
+						? `https://github.com/${encodedRef}`
+						: options.provider === "gitlab"
+							? `https://gitlab.com/${encodedRef}`
+							: undefined);
+			}
+		}
+	}
+
+	const repoMarkdownLink = markdownLink(fullName, url);
+	return {
+		fullName,
+		...(name ? { name } : {}),
+		...(url ? { url } : {}),
+		...(repoMarkdownLink ? { markdownLink: repoMarkdownLink } : {}),
+	};
+}
+
 // ---- Built-in template strings (fallback when .hbs files are not found) ----
 
 const BUILTIN_SUMMARY_TEMPLATE = `## AI Code Review Summary
@@ -438,6 +539,21 @@ No summary provided.
 const BUILTIN_FEISHU_SUMMARY_TEMPLATE = `{{#if summaryTitle}}## {{summaryTitle}}{{else}}{{#if target.displayText}}## {{target.displayText}}{{else}}{{#if event.title}}## {{event.title}}{{else}}## AI Code Review{{/if}}{{/if}}{{/if}}
 
 ## Review target
+{{#if repo.markdownLink}}
+- Repository: {{{repo.markdownLink}}}
+{{else}}
+{{#if repo.url}}
+- Repository: [{{#if repo.fullName}}{{repo.fullName}}{{else}}{{repo.url}}{{/if}}]({{repo.url}})
+{{else}}
+{{#if repo.fullName}}
+- Repository: \`{{repo.fullName}}\`
+{{else}}
+{{#if repo.name}}
+- Repository: \`{{repo.name}}\`
+{{/if}}
+{{/if}}
+{{/if}}
+{{/if}}
 {{#if target.markdownLink}}
 - Target: {{{target.markdownLink}}}
 {{else}}
@@ -481,6 +597,21 @@ No summary provided.
 const BUILTIN_WECOM_SUMMARY_TEMPLATE = `{{#if summaryTitle}}## {{summaryTitle}}{{else}}{{#if target.displayText}}## {{target.displayText}}{{else}}{{#if event.title}}## {{event.title}}{{else}}## AI Code Review{{/if}}{{/if}}{{/if}}
 
 ## Review target
+{{#if repo.markdownLink}}
+- Repository: {{{repo.markdownLink}}}
+{{else}}
+{{#if repo.url}}
+- Repository: [{{#if repo.fullName}}{{repo.fullName}}{{else}}{{repo.url}}{{/if}}]({{repo.url}})
+{{else}}
+{{#if repo.fullName}}
+- Repository: \`{{repo.fullName}}\`
+{{else}}
+{{#if repo.name}}
+- Repository: \`{{repo.name}}\`
+{{/if}}
+{{/if}}
+{{/if}}
+{{/if}}
 {{#if target.url}}
 - Target: [{{target.displayText}}]({{target.url}})
 {{else}}
@@ -557,6 +688,10 @@ const builtinTemplates: Readonly<Record<string, Record<TemplateKind, string>>> =
 		summary: BUILTIN_WECOM_SUMMARY_TEMPLATE,
 		problem: BUILTIN_PROBLEM_TEMPLATE,
 	},
+	wecom_app: {
+		summary: BUILTIN_WECOM_SUMMARY_TEMPLATE,
+		problem: BUILTIN_PROBLEM_TEMPLATE,
+	},
 };
 
 // ---- File-based builtin template name mapping ----
@@ -573,6 +708,7 @@ const BUILTIN_TEMPLATE_FILE_NAMES: Readonly<Record<string, Record<TemplateKind, 
 	feishu_bot: { summary: "feishu-summary.hbs", problem: "problem.hbs" },
 	feishu_app: { summary: "feishu-summary.hbs", problem: "problem.hbs" },
 	wecom_bot: { summary: "wecom-summary.hbs", problem: "problem.hbs" },
+	wecom_app: { summary: "wecom-summary.hbs", problem: "problem.hbs" },
 };
 
 const compiledCache = new Map<string, Handlebars.TemplateDelegate<TemplateContext>>();
@@ -714,6 +850,7 @@ function workspaceTemplateCandidates(options: TemplateResolverOptions, kind: Tem
 		`${options.channelKind}.${kind}.md.hbs`,
 		`${options.channelKind}.${kind}.hbs`,
 		...(options.channelKind === "feishu_app" ? [`feishu_bot.${kind}.md.hbs`, `feishu_bot.${kind}.hbs`] : []),
+		...(options.channelKind === "wecom_app" ? [`wecom_bot.${kind}.md.hbs`, `wecom_bot.${kind}.hbs`] : []),
 		`${kind}.md.hbs`,
 		`${kind}.hbs`,
 	);

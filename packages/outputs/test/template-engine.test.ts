@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+	buildTemplateRepoContext,
 	buildTemplateTargetContext,
 	clearTemplateCache,
 	createTemplateResolver,
@@ -702,5 +703,112 @@ describe("markdownlint compliance of rendered templates", () => {
 		expect(raw).toContain("Bug found.");
 		expect(raw).toContain("Suggested fix:");
 		expect(raw).toContain("```ts");
+	});
+});
+
+describe("buildTemplateRepoContext and IM repository templates", () => {
+	it("derives safe repository URLs for GitHub, GHE, Gitea, GitLab, SVN, and keeps P4/credentialed URLs plain", () => {
+		expect(buildTemplateRepoContext({ provider: "github", repoRef: "org/app" })).toEqual({
+			name: "app",
+			fullName: "org/app",
+			url: "https://github.com/org/app",
+			markdownLink: "[org/app](https://github.com/org/app)",
+		});
+		expect(buildTemplateRepoContext({ provider: "github", repoRef: "org/app", baseUrl: "https://ghe.example.com/" })).toEqual({
+			name: "app",
+			fullName: "org/app",
+			url: "https://ghe.example.com/org/app",
+			markdownLink: "[org/app](https://ghe.example.com/org/app)",
+		});
+		expect(buildTemplateRepoContext({ provider: "gitea", repoRef: "team/svc", baseUrl: "https://gitea.example.com/sub/" })).toEqual({
+			name: "svc",
+			fullName: "team/svc",
+			url: "https://gitea.example.com/sub/team/svc",
+			markdownLink: "[team/svc](https://gitea.example.com/sub/team/svc)",
+		});
+		expect(
+			buildTemplateRepoContext({
+				provider: "gitea",
+				repoRef: "team/svc",
+				eventUrl: "https://git.internal/team/svc/pulls/12",
+			}),
+		).toEqual({
+			name: "svc",
+			fullName: "team/svc",
+			url: "https://git.internal/team/svc",
+			markdownLink: "[team/svc](https://git.internal/team/svc)",
+		});
+		expect(buildTemplateRepoContext({ provider: "gitea", repoRef: "team/svc" })).toEqual({
+			name: "svc",
+			fullName: "team/svc",
+		});
+		expect(buildTemplateRepoContext({ provider: "gitlab", repoRef: "group/sub/project" })).toEqual({
+			name: "project",
+			fullName: "group/sub/project",
+			url: "https://gitlab.com/group/sub/project",
+			markdownLink: "[group/sub/project](https://gitlab.com/group/sub/project)",
+		});
+		expect(buildTemplateRepoContext({ provider: "svn", repoRef: "https://svn.example.com/repos/app" })).toEqual({
+			name: "app",
+			fullName: "https://svn.example.com/repos/app",
+			url: "https://svn.example.com/repos/app",
+			markdownLink: "[https://svn.example.com/repos/app](https://svn.example.com/repos/app)",
+		});
+		expect(buildTemplateRepoContext({ provider: "svn", repoRef: "https://user:secret@svn.example.com/repos/app" })).toEqual({
+			name: "app",
+			fullName: "https://user:secret@svn.example.com/repos/app",
+		});
+		expect(buildTemplateRepoContext({ provider: "p4", repoRef: "//depot/main" })).toEqual({
+			name: "main",
+			fullName: "//depot/main",
+		});
+	});
+
+	it.each(["feishu_bot", "feishu_app", "wecom_bot", "wecom_app", "slack_app", "discord_bot", "telegram_bot"])(
+		"renders repository links and plain depot names in both file and inline summary templates for %s",
+		(channelKind) => {
+			const builtinTemplatesBaseDir = fileURLToPath(new URL("../../../templates/builtin", import.meta.url));
+			const resolver = createTemplateResolver({ channelKind, builtinTemplatesBaseDir });
+			const gitContext: TemplateContext = {
+				...sampleContext,
+				repo: buildTemplateRepoContext({
+					provider: "github",
+					repoRef: "atframework/AICodeReviewer",
+				}),
+			};
+			const fileRendered = resolver.render("summary", gitContext);
+			const inlineRendered = renderBuiltinTemplate(channelKind, "summary", gitContext);
+			expect(fileRendered).toContain("- Repository: [atframework/AICodeReviewer](https://github.com/atframework/AICodeReviewer)");
+			expect(inlineRendered).toContain("- Repository: [atframework/AICodeReviewer](https://github.com/atframework/AICodeReviewer)");
+
+			const p4Context: TemplateContext = {
+				...sampleContext,
+				repo: buildTemplateRepoContext({ provider: "p4", repoRef: "//depot/main" }),
+			};
+			expect(resolver.render("summary", p4Context)).toContain("- Repository: `//depot/main`");
+			expect(renderBuiltinTemplate(channelKind, "summary", p4Context)).toContain("- Repository: `//depot/main`");
+		},
+	);
+
+	it("resolves wecom_app built-in summary templates and falls back to workspace wecom_bot templates", async () => {
+		const builtinTemplatesBaseDir = fileURLToPath(new URL("../../../templates/builtin", import.meta.url));
+		const builtinResolver = createTemplateResolver({ channelKind: "wecom_app", builtinTemplatesBaseDir });
+		expect(builtinResolver.render("summary", sampleContext)).toContain("## Review target");
+		expect(builtinResolver.render("summary", sampleContext)).not.toContain("| Field | Value |");
+
+		const dir = await mkdtemp(join(tmpdir(), "aicr-wecom-app-tpl-"));
+		try {
+			await writeFile(join(dir, "wecom_bot.summary.hbs"), "SHARED WECOM {{repo.fullName}} {{summary}}", "utf8");
+			const wsResolver = createTemplateResolver({
+				channelKind: "wecom_app",
+				workspaceTemplatesDir: dir,
+				builtinTemplatesBaseDir,
+			});
+			expect(wsResolver.render("summary", sampleContext)).toBe(
+				"SHARED WECOM owent/example Overall the PR looks good with one problem.",
+			);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });
