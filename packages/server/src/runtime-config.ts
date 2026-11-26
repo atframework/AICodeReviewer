@@ -87,7 +87,7 @@ export interface RuntimeConfigManagerOptions {
    * mode: the merge contract forbids feeding defaults-filled documents.
    */
   readonly fileDocument?: AppConfigInput | undefined;
-  /** SHA-256 of the exact file bytes; enables file_config_mismatch checks. */
+  /** SHA-256 of the loaded file, used to identify the merged snapshot. */
   readonly fileDigest?: string | undefined;
   /** Config store handle; absent selects file-only mode. The manager never closes it. */
   readonly store?: ConfigStore | undefined;
@@ -488,7 +488,7 @@ export class RuntimeConfigManager {
   }
 
   /** Adopt the durable head; a delayed install can never reinstall an older revision. */
-  async install(input: {
+  async install(_input: {
     readonly effective: EffectiveConfigV2;
     readonly revision: number;
     readonly revisionContentHash: string;
@@ -496,9 +496,6 @@ export class RuntimeConfigManager {
     readonly formatVersion: number;
   }): Promise<RuntimeConfigGeneration> {
     this.assertOpen();
-    if (input.fileDigest !== this.fileDigest) {
-      throw new ConfigError("file_config_mismatch", "The published file digest differs from this replica.");
-    }
     if (!this.store) throw new ConfigError("store_unavailable", "Publication requires a durable configuration store.");
     return this.admission();
   }
@@ -637,12 +634,10 @@ export class RuntimeConfigManager {
     if (revision === null) {
       throw new ConfigError("entity_not_found", "The active configuration revision is unreadable.");
     }
-    // Validate identity BEFORE any recovery write. A mismatched replica must
-    // never poison the shared snapshot using its own file contents.
-    if (revision.fileDigest !== this.fileDigest) {
-      throw new ConfigError("file_config_mismatch", "The active revision file digest differs from this replica.");
-    }
-    const expectedSnapshotId = computeSnapshotId(revision);
+    // The revision is the database layer, not a lock on the file layer. Key
+    // the merged snapshot by this process's file so file edits never overwrite
+    // an older snapshot still pinned by queued work or another replica.
+    const expectedSnapshotId = computeSnapshotId({ ...revision, fileDigest: this.fileDigest });
     const database = validateDatabaseDocument(revision.document, revision.formatVersion);
     const merged = mergeConfigSources({ file: this.fileDocument, database, formatVersion: revision.formatVersion });
     const effective = parseEffectiveConfig(merged.document, revision.formatVersion);
@@ -651,12 +646,12 @@ export class RuntimeConfigManager {
     if (snapshot === null) {
       const stored = this.sealForStore(effective);
       snapshot = await writeSealedConfigSnapshot(this.store, {
-        id: expectedSnapshotId, namespace: this.namespace, fileDigest: revision.fileDigest,
+        id: expectedSnapshotId, namespace: this.namespace, fileDigest: this.fileDigest,
         databaseRevision: revision.revision, resolverVersion: CONFIG_RESOLVER_VERSION,
         sanitizedEffectiveConfig: stored, contentHash: contentHashOf(stored), now: Date.now(),
       }, this.secretSealing);
     }
-    return this.validateSnapshot(snapshot, expectedSnapshotId, activeRevision, revision.fileDigest);
+    return this.validateSnapshot(snapshot, expectedSnapshotId, activeRevision, this.fileDigest);
   }
 
   private validateSnapshot(snapshot: ConfigRuntimeSnapshotRecord, id: string,
@@ -706,12 +701,12 @@ export class RuntimeConfigManager {
     if (snapshot.databaseRevision !== 0 && revision === null) {
       throw new ConfigError("snapshot_invalid", "Pinned snapshot revision is missing.");
     }
-    const expectedId = computeSnapshotId(revision ?? {
+    const expectedId = computeSnapshotId(revision ? { ...revision, fileDigest: snapshot.fileDigest } : {
       namespace: this.namespace, revision: 0, contentHash: snapshot.contentHash,
       fileDigest: snapshot.fileDigest, formatVersion: 2,
     });
     if (snapshotId !== expectedId) throw new ConfigError("snapshot_invalid", "Pinned snapshot identity mismatch.");
-    return this.validateSnapshot(snapshot, expectedId, snapshot.databaseRevision, revision?.fileDigest ?? snapshot.fileDigest);
+    return this.validateSnapshot(snapshot, expectedId, snapshot.databaseRevision, snapshot.fileDigest);
   }
 
   /** Stops serving generations; in-flight leases still release cleanly. */

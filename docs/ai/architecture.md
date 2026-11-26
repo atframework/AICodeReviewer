@@ -1488,8 +1488,7 @@ models.dev 的 key 是 `<providerId>/<modelId>`（AI SDK 标识）。自定义 p
   workspace 绑定、完整最终目录、模型组与输出 channel;v2 规则已命中但请求未给
   repoRef 时返回命中结果并附 note(实例绑定与布局变量在准入时解析),不再误报
   unbound;`diagnoseConfigReadiness`
-  报告 disabled/store_unavailable/empty/file_config_mismatch/snapshot_missing/
-  ready 六态。
+  报告 disabled/store_unavailable/empty/snapshot_missing/ready 五态。
 
 ### 3.16 运行时配置 generation 与管理 API(runtime-config / config-api)
 
@@ -1501,7 +1500,7 @@ namespace 与 API 采用同一规则：1–64 个字母、数字、点、下划�
 `RuntimeConfigManager` 将 effective config 深度冻结，并构建执行图和 workspace
 runtime。每次 webhook 在 profile 查找及鉴权前重读持久 head，通过异步请求作用域
 固定 generation；跨 await 的凭据解析、路径选择和接收 pin 不混用版本。head 消失、
-倒退、文件 digest 不一致或读取失败时暂停新接收，HTTP 返回 503 `config_unavailable`。
+倒退、读取失败或合并配置校验失败时暂停新接收，HTTP 返回 503 `config_unavailable`。
 `/readyz` 也验证 admission。后台刷新只加速切换，不能替代屏障；关闭配置 store
 会停止刷新和 session sweep。统计初始化失败时，若配置库可用且 catalog/reflection
 不依赖统计库，管理员配置 API 保持可用，统计端点返回 `stats_unavailable`。
@@ -1509,8 +1508,11 @@ runtime。每次 webhook 在 profile 查找及鉴权前重读持久 head，通�
 执行时再进入其 snapshot 作用域。
 
 admission 串行采用 head，延迟的 publish install 重新读取 head，不能装回旧版本。
-缺失 snapshot 只在 revision 的 fileDigest 与本机一致后重建；已有行的身份、namespace、
-resolver 或内容校验失败时拒绝激活，不覆盖不可变行。空命名空间先持久化 revision 0
+每个进程用启动时加载的文件与数据库 head 合并。文件 digest 只参与快照标识，不要求
+与发布该 revision 时的 digest 一致。手改文件后重启可采用同一 head，并生成或重用
+对应的合并快照。已接收任务按原快照的标识解析，不使用本机文件重建历史内容。
+已有行的身份、namespace、resolver 或内容校验失败时拒绝激活，不覆盖不可变行。
+空命名空间先持久化 revision 0
 快照，保证第一次发布之前接收的任务也可在重启后恢复。首次启动以 CAS 建立唯一
  legacy_import，历史 null 引用统一解析到此版本；新任务省略版本时固定当前代。该迁移
  保留旧业务行，跨发布和重启不漂移。已有非空 pin 缺失时失败，不自动改用最新配置。
@@ -1563,8 +1565,8 @@ metadata adapter 使用覆盖 receipt 的快照；组批在快照边界切分。
 | GET /globals?prefix= | 全局视图先按完整路径脱敏再截取子树，集合区段不外泄 |
 | GET /builtin-assets?kind=templates\|prompts、/provider-presets | 按页面加载内置模板、基底 prompt 或供应商预设 |
 | GET /schema、/options/:source | 字段清单、capability、ConfigUiSpec 与协议版本；动态选项包括实体、已授权 env 名和路径模板补全 |
-| POST /validate、/preview-route | 零写库预览；路由预览支持 providerFields，可选 draft 携带 baseRevision/fileDigest/operations，经发布前校验后解析，过期基线拒绝 |
-| POST /changesets | prepare → publish → install；fileDigest 不一致或版本/operation 冲突 409；持久提交但激活失败 202 committed_activating |
+| POST /validate、/preview-route | 零写库预览；路由预览支持 providerFields，可选 draft 携带 baseRevision/operations，经发布前校验后解析，过期数据库基线拒绝 |
+| POST /changesets | prepare → publish → install；数据库版本/operation 冲突时返回 409；持久提交但激活失败时返回 202 committed_activating |
 | GET /operations/:id、/revisions、/revisions/:revision | 持久操作状态与脱敏历史、审计 |
 | POST /revisions/:revision/restore | 以当前 head 为父创建新版本，重跑文件锁、引用与凭据检查 |
 | GET /status | manager 状态与实际 admission 诊断；无法激活时 available=false、HTTP 503 |
@@ -1575,8 +1577,8 @@ JSON 按实际流式 UTF-8 字节限制为 1 MiB，提前拒绝原型键、过�
 或恢复；读取历史值时覆盖短凭据、URL userinfo、凭据命名的查询参数
 （token/api_key/secret/password/sig/signature/key 等，与写入策略同一键集）、注册明文
 字段名及 headers——非凭据查询值（如 `?tenant=`/`?api-version=`）保持可见，脱敏视图可原样
-回写编辑；未知驱动错误不回传原文。changesets 与 restore 必须携带 fileDigest；
-缺失的 baseRevision/目标 revision 与 GET 缺失 revision 同为 404；webhook 准入
+回写编辑；未知驱动错误不回传原文。请求可带旧版 `fileDigest` 字段，服务端忽略它并使用
+自己加载的文件。引用不存在的 baseRevision/目标 revision 与 GET 缺失 revision 同为 404；webhook 准入
 中间件仅将 ConfigError 映射为 503 `config_unavailable`，下游 handler 的其他错误
 按 500 处理，不邀请 provider 重试。状态查询尝试再次激活已提交
 版本，实例列表按持久心跳报告当前版本和可用性。

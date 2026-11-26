@@ -129,7 +129,11 @@ consumers in `packages/server/src/bootstrap.ts`.
   hide irrelevant fields too. Reset conflicts must retry the selected `unset`
   operations, not encode the unchanged editor draft (`config-ui-runtime.test.ts`,
   `tests/browser/config-ui.spec.ts`).
-- Freeze each editor's revision/digest and the complete submitted payload.
+- Keep the publishing file's digest as snapshot provenance, not as a startup
+  requirement. A restart with an edited file combines it with the same database
+  head and may create a distinct snapshot. Resolve existing work by its pinned
+  snapshot, never against the restarted replica's file (`runtime-config.test.ts`).
+- Freeze each editor's baseline and the complete submitted payload.
   Refreshing another page must not advance a dirty draft's CAS base. After a lost
   response, query the operation and reuse the exact payload for an explicit retry;
   404 can still mean an in-flight write. Apply this to restore too, and keep 202

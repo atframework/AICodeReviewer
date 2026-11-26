@@ -244,8 +244,8 @@ llm:
 # pinned generation. The management API and the dashboard Config tab require
 # admin auth env vars. `backend: redis` reuses the storage.cache.redis
 # connection declaration (and then requires storage.cache.kind: redis plus a
-# resolvable storage.cache.redis.url_env). Changesets/restore require the
-# current fileDigest. New DB credential uses need an exact file-owned grant
+# resolvable storage.cache.redis.url_env). Edit config.yaml and restart to merge
+# it with the current database revision. New DB credential uses need an exact file-owned grant
 # (env + stable target path + destinations). Existing file references
 # authorize their existing purpose implicitly. Credentials may also be
 # published literally (e.g. `api_key` instead of `api_key_env`): literals are

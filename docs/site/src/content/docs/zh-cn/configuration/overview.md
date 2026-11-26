@@ -204,8 +204,13 @@ P4/SVN profile 先持久化路由回执，再由后台对照验证过的变更�
 始终使用同一 generation。receipt 和新持久化延期任务保留接收时快照；空命名空间
 在接收任务前先写入 revision 0 快照。
 
+可以手动修改 `config.yaml` 后重启。启动时会校验并合并修改后的文件与现有数据库
+版本，无需重新发布数据库配置。已接收的任务仍使用原快照。需要副本执行相同规则时，
+应同步它们的文件配置。
+
 管理员 API 要求 Bearer session，JSON 请求按 UTF-8 字节限制为 1 MiB，拒绝跨源
-写入和不一致的 `fileDigest`，读取历史凭据时脱敏。凭据既可配环境变量引用，也可
+写入，读取历史凭据时脱敏。写入仍校验数据库基线版本，可选的请求字段 `fileDigest`
+不参与校验。凭据既可配环境变量引用，也可
 直接配明文：已注册的凭据支持对应字段（如 `api_key` 对应 `api_key_env`、
 `token` 对应 `token_env`、`webhook_url` 对应 `webhook_url_env`），二者互斥。
 存储连接 URL 等部署字段保持原有环境变量配置。发布到数据库的明文在落库前以
@@ -222,7 +227,7 @@ AES-256-GCM 封存——revision 与运行时快照只存
 有效值和 `limit`/`offset` 实体分页。无法激活配置时，`/readyz` 和管理员
 `/status` 返回 503。
 
-changesets 和 restore 请求必须携带当前 SHA-256 `fileDigest`。operation 端点区分
+operation 端点区分
 持久提交与本机激活，status 列出实例心跳及版本。已排队任务和历史无 pin 任务在发布、
 重启后保持原版本；历史 null 记录统一解析到持久化的 `legacy_import` 基线。
 

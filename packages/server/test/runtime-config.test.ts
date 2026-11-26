@@ -452,7 +452,7 @@ describe("RuntimeConfigManager", () => {
     await expect(manager.resolveGeneration("cfg-does-not-exist")).rejects.toThrow(/missing/);
   });
 
-  it("admission stops on file digest mismatch instead of serving a stale merge (H18)", async () => {
+  it("merges a manually edited file with the same head without disturbing pinned snapshots", async () => {
     const manager = new RuntimeConfigManager({
       fileConfig: FILE_CONFIG,
       fileDocument: FILE_DOCUMENT,
@@ -461,21 +461,33 @@ describe("RuntimeConfigManager", () => {
       namespace: NAMESPACE,
       baseDir: dir,
     });
-    await publishProviderRevision(manager, "db-main", null, "op-digest-1");
-    await manager.admission();
+    const first = await publishProviderRevision(manager, "db-main", null, "op-digest-1");
+    const edited = { llm: { ...FILE_DOCUMENT.llm,
+      model_chain: { default: [{ provider: "file-main", model: "edited-model", role: "any" }] } } };
 
-    // A different process boots with a different file but the same store…
     const drifted = new RuntimeConfigManager({
-      fileConfig: FILE_CONFIG,
-      fileDocument: FILE_DOCUMENT,
+      fileConfig: edited as never,
+      fileDocument: edited,
       fileDigest: "b".repeat(64),
       store,
       namespace: NAMESPACE,
       baseDir: dir,
     });
-    await expect(drifted.admission()).rejects.toThrow(/file digest/);
-    // The already-installed manager keeps admitting: its file is unchanged.
-    await expect(manager.admission()).resolves.toBeDefined();
+    try {
+      const generation = await drifted.admission();
+      expect(generation.databaseRevision).toBe(first.revision);
+      expect(generation.snapshotId).not.toBe(first.snapshotId);
+      expect(generation.config.llm.model_chain.default?.[0]?.model).toBe("edited-model");
+      expect(generation.config.llm.providers.map(provider => provider.id)).toContain("db-main");
+      const pinned = await drifted.resolveGeneration(first.snapshotId);
+      expect(pinned.config.llm.model_chain.default?.[0]?.model).toBe("file-model");
+      expect((await manager.admission()).snapshotId).toBe(first.snapshotId);
+      expect((await manager.resolveGeneration(generation.snapshotId)).config.llm.model_chain.default?.[0]?.model).toBe("edited-model");
+      expect((await store.readHead(NAMESPACE))?.activeRevision).toBe(first.revision);
+    } finally {
+      drifted.close();
+      manager.close();
+    }
   });
 
   it("leases dispose retired generations only after the last release (H16)", async () => {
@@ -780,14 +792,18 @@ describe("generation regression boundaries", () => {
     expect(manager.current().databaseRevision).toBe(1);
   });
 
-  it("checks file identity before attempting missing-snapshot recovery", async () => {
+  it("recovers only the local snapshot when the publishing file's snapshot is missing", async () => {
     const manager = create();
-    await publishProviderRevision(manager, "db", null, "op-mismatch");
-    const read = vi.spyOn(store, "readSnapshot").mockResolvedValue(null);
+    const published = await publishProviderRevision(manager, "db", null, "op-mismatch");
+    await store.deleteSnapshot(published.snapshotId);
     const write = vi.spyOn(store, "writeSnapshot");
-    await expect(create({ fileDigest: "b".repeat(64) }).admission()).rejects.toThrow(/file digest/);
-    expect(read).not.toHaveBeenCalled();
-    expect(write).not.toHaveBeenCalled();
+    const fileDigest = "b".repeat(64);
+    const edited = create({ fileDigest });
+    const next = await edited.admission();
+    expect(next.snapshotId).not.toBe(published.snapshotId);
+    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: next.snapshotId, fileDigest }));
+    expect(await store.readSnapshot(published.snapshotId)).toBeNull();
+    await expect(edited.resolveGeneration(published.snapshotId)).rejects.toMatchObject({ code: "snapshot_invalid" });
   });
 
   it("does not activate corrupt immutable snapshots", async () => {

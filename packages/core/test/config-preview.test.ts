@@ -324,8 +324,8 @@ describe("diagnoseConfigReadiness", () => {
     expect(status).toMatchObject({ status: "ready", headRevision: 1, fileDigest: DIGEST });
   });
 
-  it("file_config_mismatch when the process file digest differs from head", async () => {
-    await publishConfig(
+  it("checks the loaded file's snapshot without rejecting a newer file", async () => {
+    const result = await publishConfig(
       store,
       prepareConfigPublication({
         namespace: NAMESPACE,
@@ -338,8 +338,17 @@ describe("diagnoseConfigReadiness", () => {
         operations: [],
       }),
     );
-    const status = await diagnoseConfigReadiness({ store, namespace: NAMESPACE, fileDigest: "e".repeat(64) });
-    expect(status).toMatchObject({ status: "file_config_mismatch", headFileDigest: DIGEST });
+    if (result.status !== "committed") throw new Error("expected commit");
+    const newDigest = "e".repeat(64);
+    const input = { store, namespace: NAMESPACE, fileDigest: newDigest };
+    const status = await diagnoseConfigReadiness(input);
+    expect(status).toMatchObject({ status: "snapshot_missing", headRevision: 1 });
+    if (status.status !== "snapshot_missing") throw new Error("expected the local snapshot ID");
+    expect(status.snapshotId).not.toBe(result.snapshotId);
+    const original = await store.readSnapshot(result.snapshotId);
+    if (!original) throw new Error("expected original snapshot");
+    await store.writeSnapshot({ ...original, id: status.snapshotId, fileDigest: newDigest, now: Date.now() });
+    await expect(diagnoseConfigReadiness(input)).resolves.toMatchObject({ status: "ready", headRevision: 1, fileDigest: newDigest });
   });
 
   it("snapshot_missing after the head snapshot is swept", async () => {

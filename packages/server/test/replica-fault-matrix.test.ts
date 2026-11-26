@@ -90,8 +90,7 @@ async function makeReplica(fileDigest: string = DIGEST): Promise<Replica> {
     namespace: NAMESPACE,
     baseDir: dir,
   });
-  // No admission here: healthy replicas admit in beforeEach, while a drifted
-  // replica must reach the HTTP surface with its admission still failing.
+  // Let tests decide whether to adopt the head directly or via HTTP admission.
   const receiptStore = await createSqliteAutoCommitStore({ path: join(dir, "receipts.sqlite") });
   const runtime = new AutoCommitRuntime({ store: receiptStore, getPolicyLayers: () => ({}) });
   const app = createServerApp({
@@ -320,7 +319,7 @@ describe("replica fault matrix (E09)", () => {
     }
   });
 
-  it("file digest drift: the drifted replica reports file_config_mismatch instead of serving", async () => {
+  it("serves a replica with a new file against the same database head", async () => {
     const published = await replicaA.app.request("/aicr/api/admin/config/changesets", {
       method: "POST",
       headers: adminHeaders(),
@@ -331,23 +330,21 @@ describe("replica fault matrix (E09)", () => {
     // A third replica boots with a different file digest over the same database.
     const drifted = await makeReplica(DRIFTED_DIGEST);
     try {
-      expect((await drifted.app.request("/aicr/readyz")).status).toBe(503);
+      expect((await drifted.app.request("/aicr/readyz")).status).toBe(200);
 
       const payload = giteaPushPayload();
-      const denied = await drifted.app.request("/aicr/webhooks/gitea", {
+      const accepted = await drifted.app.request("/aicr/webhooks/gitea", {
         method: "POST",
         headers: giteaHeaders(payload, "push"),
         body: payload,
       });
-      expect(denied.status).toBe(503);
-      const deniedBody = (await denied.json()) as { reason?: string; message?: string };
-      expect(deniedBody.reason).toBe("config_unavailable");
-      expect(deniedBody.message).toContain("file_config_mismatch");
+      expect(accepted.status).toBe(202);
 
       const status = await drifted.app.request("/aicr/api/admin/config/status", { headers: adminHeaders() });
-      expect(status.status).toBe(503);
-      const statusBody = (await status.json()) as { admission?: { available: boolean; reason: string } };
-      expect(statusBody.admission).toMatchObject({ available: false, reason: "file_config_mismatch" });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({ admission: { available: true, databaseRevision: 1 } });
+      expect((await drifted.app.request("/aicr/api/admin/config", { headers: adminHeaders() })).status).toBe(200);
+      expect(drifted.manager.current().snapshotId).not.toBe(replicaA.manager.current().snapshotId);
 
       // The matching replicas keep serving.
       expect((await replicaA.app.request("/aicr/readyz")).status).toBe(200);

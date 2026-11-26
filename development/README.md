@@ -329,12 +329,11 @@ ssh -p "$SSH_PORT" -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no \
 - **SSH 远程终止构建任务**：直接 `pkill -f 'bash deploy.sh'` 会匹配到本地 ssh 命令自身导致会话被杀。用方括号正则规避自匹配，如 `pkill -f 'bash deploy[.]sh'`。
 - **外层容器必须保留 `--init`**：`deploy/deploy.sh` 用 `podman run -d --init` 启动服务。`--init` 让 `tini`/`catatonit` 作为 PID 1 回收被沙箱超时 kill 后 reparent 的 `.kilo` worker 僵尸（Kilo 会把 worker `setsid` 进独立 session，进程组信号杀不到，必须靠 `/proc` PPID 遍历 + PID 1 回收兜底）。删掉 `--init` 会让僵尸在 PID 1 下堆积（公网实测 31 个 `Z` 状态进程），并在退出窗口内拖慢重试形成死亡螺旋。若出现 `Agent kilo timed out after <N>ms` 且 N 远超 `agent.timeout_seconds`，先用 `podman exec aicr ps -eo pid,ppid,etime,comm | grep kilo` 确认是否有大量 PPID=1 的残留进程，再 `podman restart aicr` 清理并重新部署带修复的镜像。
 - **Admin session TTL**：`adminAuthSchema` 使用 `session_ttl_seconds`（默认 28800 = 8 小时），不是 `session_ttl_minutes`。设置 `minutes` 字段会被静默忽略。
-- **动态配置启用后不要直接改 `config.yaml` 重启**：首次数据库发布后，head revision 会钉住文件 SHA-256 摘要；文件摘要不一致时**启动直接 fatal**（`aicr serve failed: The active revision file digest differs from this replica`，systemd 反复重启均失败），不是 503 降级。2026-11-09 公网实测确认，file-owned 实体（含 workspaces.instances）也不能用数据库 changeset 覆盖（`file_owned`），v2 routing rule 与 legacy `outputs.routes` 控制同一 trigger 会被 R12 拒绝——所以修改 file-owned workspace 的唯一途径是改文件 + 离线采纳新摘要。**正确流程（2026-11-09 公网验证通过）**：
-  1. 备份并定点修改 `config.yaml`（保持 anchors/env 引用）。
-  2. 在运行中的容器内执行一次性采纳脚本（走官方 `prepareConfigRestore` + `publishConfig`，非手工 SQL）：`core.loadConfigDocumentFile('/app/config.yaml')` 取新文件与摘要 → `createConfigStoreFromDatabaseConfig(config.storage.database, env)` 连库 → `prepareConfigRestore(store, { namespace, revision: head, baseRevision: head, fileDigest: 新摘要, operationId, actor: 'offline-adopt', file: document, formatVersion: 2 })` → `publishConfig(store, prepared, { secretSealing })`（不传 install）。产生带新摘要的新 revision。
-  3. `systemctl --user restart aicr.service`，验证 `/healthz`、`/readyz`、status 的 activeRevision 递增。
-  4. 失败回滚：恢复备份文件并用同一脚本把 head 恢复为旧摘要 revision，再重启。
-  不要用 v2 routing rule 规避文件修改（R12 冲突），不要手工改数据库，也不要在旧进程上调带新摘要的 API（`fileDigestOf` 强制请求摘要等于进程启动时的文件摘要）。
+- **动态配置启用后可手改 `config.yaml` 并重启**。保留 anchors/env 引用，校验配置后
+  用 `systemctl --user restart aicr.service` 应用修改，再检查 `/healthz` 和 `/readyz`。
+  启动会用当前文件和数据库 head 重新合并，不检查配置文件是否与数据库发布时的摘要一致，
+  不须采纳摘要或发布新版本。旧任务仍使用原快照。若修改造成合并错误，修正文件或恢复
+  配置备份再重启，无需回滚数据库。file-owned 实体仍由文件维护，不通过数据库覆盖。
 - **升级备份目录必须唯一命名**：跨版本升级的备份目录带秒级时间戳，删除被替代的临时目录前确认它与本轮备份路径不同；2026-09-16 动态配置升级中同分钟的同名目录曾把新备份误删。
 - **队列停滞排查**：Events 的 `queued` 是接收时记录的决定，执行后也不会变更（超时清扫会翻转为 `timeout`）。若 Recent Runs 长期没有新记录，而 `/healthz` 仍返回 200，按对应存储后端核对 receipt、batch、stream head 和运行日志：
   1. 检查 `auto_commit_batches.status='dead'` 是否仍占用 stream 的 `active_batch_id`（仅升级前遗留的行；当前处理规则下终态失败走单次自动恢复，二次失败 terminally skip 并释放流）。人工恢复用看板 Queue 页或 `POST /api/admin/auto-commit/batches/:id/retry`（带鉴权与审计日志）；重排前先核对失败尝试是否已发布输出——重放可能重复发布。dead 成员不可直接重放。

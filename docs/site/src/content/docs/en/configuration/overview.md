@@ -237,8 +237,14 @@ loads the durable head before credential lookup and keeps one generation through
 its asynchronous processing. Receipts and new persisted deferrals retain that snapshot.
 An empty namespace gets a durable revision 0 snapshot before accepting work.
 
+You can edit `config.yaml` by hand and restart the service. Startup validates and
+merges the edited file with the existing database revision without requiring a new
+publication. Previously accepted work keeps its original snapshot. Keep the same
+file configuration across replicas when they should apply the same rules.
+
 The admin API requires a Bearer session, limits JSON bodies to 1 MiB of UTF-8 bytes,
-rejects cross-origin writes and mismatched `fileDigest`, and redacts historical credentials.
+rejects cross-origin writes, and redacts historical credentials. Mutations still
+check the database base revision. The optional request `fileDigest` is ignored.
 Registered credentials may be configured literally or as environment references.
 Supported literal siblings include `api_key` next to
 `api_key_env`, `token` next to `token_env`, and `webhook_url` next to `webhook_url_env`;
@@ -262,7 +268,6 @@ immutable record IDs, effective values and
 `limit`/`offset` entity pagination. `/readyz` and admin `/status` return 503 when
 the configuration cannot be activated.
 
-Changesets and restore requests must include the current SHA-256 `fileDigest`.
 The operation endpoint distinguishes durable commit from local activation; status lists
 instance heartbeats and versions. Queued tasks and historical unpinned tasks keep their
 original version across publication and restart. Unpinned legacy records resolve to a

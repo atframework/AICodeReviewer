@@ -310,7 +310,7 @@ export async function runCli(
         : resolve(cwd, "config.yaml");
       // Full-document load (P4): the runtime config manager needs the raw
       // (legacy-converted) file document and its digest for dynamic-config
-      // source merging and file_config_mismatch checks.
+      // source merging and immutable snapshot identity.
       const loaded = await loadConfigDocumentFile(configPath);
       const config = loaded.config;
       const basePromptPath = resolve(cwd, values["base-prompt"] ?? "prompts/system/code-reviewer.system.md");

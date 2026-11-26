@@ -156,12 +156,9 @@ describe("config api auth (A01/A02)", () => {
     } finally { replicaManager.close(); await replicaStore.close(); }
   });
 
-  it("A06/A13: direct API writes require file identity and an approved credential purpose", async () => {
+  it("A13: direct API writes require an approved credential purpose", async () => {
     const envLookup = vi.fn(() => "private-process-value");
     const app = makeApp({ ...apiOptions, envLookup });
-    const missingDigest = await request(app, "/changesets", { method: "POST", body: { fileDigest: undefined,
-      baseRevision: null, operationId: "missing-digest", operations: [providerCreate("db")] } });
-    expect(missingDigest.status).toBe(400);
     const forbidden = await request(app, "/changesets", { method: "POST", body: { baseRevision: null, operationId: "forbidden-env",
       operations: [{ op: "create", collection: "providers", record: { id: "db-openai", name: "db-openai", enabled: true,
         value: { id: "db-openai", kind: "openai_compatible", api_key_env: "PRIVATE_PROCESS_ENV" } } }] } });
@@ -367,7 +364,7 @@ describe("config api validate + preview-route (A09)", () => {
     const app = makeApp({ ...apiOptions, fileConfig: { ...apiOptions.fileConfig, triggers: [{ name: "t", kind: "github", token_env: "GH_TOKEN" }] } });
     const response = await request(app, "/preview-route", { method: "POST", body: {
       event: { triggerName: "t", targetKind: "push", repoRef: "acme/x" },
-      draft: { baseRevision: null, fileDigest: DIGEST, operations: draftOperations },
+      draft: { baseRevision: null, fileDigest: "0".repeat(64), operations: draftOperations },
     } });
     const preview = await response.json() as { workspaceInstanceId: string; layout: Record<string, unknown> };
     expect(preview).toMatchObject({ status: "matched", workspace: "draft-workspace", routeRuleId: "draft-route" });
@@ -383,15 +380,12 @@ describe("config api validate + preview-route (A09)", () => {
     expect(await store.readAudit(NAMESPACE)).toEqual([]);
   });
 
-  it.each([
-    [{ baseRevision: 1, fileDigest: DIGEST }, 409, "revision_conflict"],
-    [{ baseRevision: null, fileDigest: "0".repeat(64) }, 409, "file_config_mismatch"],
-  ])("rejects stale preview baselines: %j", async (baseline, status, code) => {
+  it("rejects a stale database revision for a route preview", async () => {
     const response = await request(makeApp(), "/preview-route", { method: "POST", body: {
-      event: { triggerName: "t", targetKind: "push" }, draft: { ...baseline, operations: draftOperations },
+      event: { triggerName: "t", targetKind: "push" }, draft: { baseRevision: 1, operations: draftOperations },
     } });
-    expect(response.status).toBe(status);
-    expect(JSON.stringify(await response.json())).toContain(code);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "revision_conflict" });
     expect(await store.readHead(NAMESPACE)).toBeNull();
   });
 
@@ -795,13 +789,20 @@ describe("config API regression boundaries", () => {
     expect(response.status).toBe(400);
     expect(await store.readHead(NAMESPACE)).toBeNull();
   });
-  it.each(["/changesets", "/validate"])("rejects a foreign fileDigest on %s without writing", async path => {
-    const response = await request(makeApp(), path, { method: "POST", body: {
-      ...(path === "/changesets" ? { baseRevision: null, operationId: "op-digest" } : {}),
-      fileDigest: "f".repeat(64), operations: [providerCreate("db")] } });
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: "file_config_mismatch" });
+  it("uses the server's loaded file for preview, publication and restore regardless of the client digest", async () => {
+    const app = makeApp();
+    const operations = [providerCreate("db")];
+    const validate = await request(app, "/validate", { method: "POST", body: { fileDigest: "old-client-digest", operations } });
+    expect(validate.status).toBe(200);
     expect(await store.readHead(NAMESPACE)).toBeNull();
+    const publish = await request(app, "/changesets", { method: "POST", body: {
+      baseRevision: null, operationId: "op-digest", fileDigest: undefined, operations } });
+    expect(publish.status).toBe(200);
+    expect(await store.readRevision(NAMESPACE, 1)).toMatchObject({ fileDigest: DIGEST });
+    const restore = await request(app, "/revisions/1/restore", { method: "POST", body: {
+      baseRevision: 1, operationId: "op-digest-restore", fileDigest: "old-client-digest" } });
+    expect(restore.status).toBe(200);
+    expect(await store.readRevision(NAMESPACE, 2)).toMatchObject({ fileDigest: DIGEST });
   });
 
   it("applies the actual UTF-8 byte limit even with an understated Content-Length", async () => {

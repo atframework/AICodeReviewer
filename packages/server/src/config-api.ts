@@ -161,22 +161,25 @@ const changesetOperationSchema = z.discriminatedUnion("op", [
 ]);
 
 const operationIdSchema = z.string().min(8).max(128);
+// Legacy clients may still send this metadata. The server always uses the
+// file it loaded, not the digest supplied by the client or the database head.
+const legacyFileDigestSchema = z.string().optional();
 
 const changesetRequestSchema = z.object({
   baseRevision: z.number().int().safe().positive().nullable(),
-  fileDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  fileDigest: legacyFileDigestSchema,
   operationId: operationIdSchema,
   operations: z.array(changesetOperationSchema).min(1).max(200),
 }).strict();
 
 const validateRequestSchema = z.object({
-  fileDigest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  fileDigest: legacyFileDigestSchema,
   operations: z.array(changesetOperationSchema).min(1).max(200),
 }).strict();
 
 const restoreRequestSchema = z.object({
   baseRevision: z.number().int().safe().positive().nullable(),
-  fileDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  fileDigest: legacyFileDigestSchema,
   operationId: operationIdSchema,
 }).strict();
 
@@ -313,7 +316,7 @@ function configErrorResponse(c: Context, error: unknown): Response {
       message: error.code === "store_unavailable" ? "Configuration store is unavailable." : scrubMessage(error.message),
       ...(error.path !== undefined ? { path: error.path } : {}),
       ...(error.entity !== undefined ? { entity: error.entity } : {}),
-    }, error.code === "store_unavailable" ? 503 : error.code === "file_config_mismatch" ? 409 : error.code === "entity_not_found" ? 404 : 400);
+    }, error.code === "store_unavailable" ? 503 : error.code === "entity_not_found" ? 404 : 400);
   }
   return c.json({ error: "internal_error", message: "Configuration operation failed." }, 500);
 }
@@ -493,7 +496,6 @@ type ViewLoader = () => Promise<LoadedConfigView>;
 async function loadConfigView(options: ConfigApiOptions, head: ConfigHead | null): Promise<LoadedConfigView> {
   const record = head === null ? null : await options.store.readRevision(options.namespace, head.activeRevision);
   if (head !== null && record === null) throw new ConfigError("entity_not_found", "The active configuration revision is unreadable.");
-  if (record && record.fileDigest !== options.fileDigest) throw new ConfigError("file_config_mismatch", "The active revision uses a different file configuration.");
   const database = record ? validateDatabaseDocument(record.document, record.formatVersion) : {};
   const merged = mergeConfigSources({ file: options.fileConfig, database, formatVersion: record?.formatVersion ?? 2 });
   const effective = parseEffectiveConfig(merged.document, options.formatVersion ?? 2);
@@ -735,13 +737,6 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
     await next();
   });
 
-  const fileDigestOf = (requestDigest: string | undefined): string => {
-    if (!/^[0-9a-f]{64}$/.test(options.fileDigest) || (requestDigest !== undefined && requestDigest !== options.fileDigest)) {
-      throw new ConfigError("file_config_mismatch", "The request file digest differs from this server's file configuration.");
-    }
-    return options.fileDigest;
-  };
-
   const loadView = createViewLoader(options);
 
   // ------------------------------------------------------------------ GET /
@@ -939,7 +934,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         store: options.store,
         namespace: options.namespace,
         file: options.fileConfig,
-        fileDigest: fileDigestOf(body.value.fileDigest),
+        fileDigest: options.fileDigest,
         operations: body.value.operations as readonly ConfigChangesetOperation[],
         formatVersion: options.formatVersion ?? 2,
         secretSealing: options.secretSealing,
@@ -961,13 +956,13 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
       let effective = loaded.effective;
       const draft = body.value.draft;
       if (draft !== undefined) {
-        if (draft.fileDigest !== options.fileDigest) throw new ConfigError("file_config_mismatch", "The draft uses a different file configuration.");
         if (draft.baseRevision !== (loaded.head?.activeRevision ?? null)) {
           return c.json({ error: "revision_conflict", headRevision: loaded.head?.activeRevision ?? null, message: "The staged draft is based on an older revision." }, 409);
         }
         assertNoInlineCredentials(draft.operations);
         effective = prepareConfigPublication({
-          ...draft, operations: draft.operations as readonly ConfigChangesetOperation[],
+          baseRevision: draft.baseRevision, fileDigest: options.fileDigest,
+          operations: draft.operations as readonly ConfigChangesetOperation[],
           namespace: options.namespace, file: options.fileConfig, current: loaded.database,
           formatVersion: options.formatVersion ?? 2, operationId: "route-preview", actor: "preview",
         }).effective;
@@ -999,7 +994,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         operationId: body.value.operationId,
         actor: "admin-api",
         file: options.fileConfig,
-        fileDigest: fileDigestOf(body.value.fileDigest),
+        fileDigest: options.fileDigest,
         current: currentDocument,
         operations: body.value.operations as readonly ConfigChangesetOperation[],
         formatVersion: options.formatVersion ?? 2,
@@ -1126,7 +1121,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         operationId: body.value.operationId,
         actor: "admin-api",
         file: options.fileConfig,
-        fileDigest: fileDigestOf(body.value.fileDigest),
+        fileDigest: options.fileDigest,
         baseRevision: body.value.baseRevision,
         formatVersion: options.formatVersion ?? 2,
       });

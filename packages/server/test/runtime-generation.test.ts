@@ -773,22 +773,21 @@ describe("runtime config generation integration (bootstrap)", () => {
     await options.closeAutoCommit?.();
   });
 
-  it("admission fails closed when the active revision mismatches the file digest (H18)", async () => {
+  it("adopts the same active database revision with a new file generation", async () => {
     const { options } = await bootstrap(makeConfig());
     await publishOperations([
       { op: "create", collection: "providers", record: { id: "db-x", name: "db-x", enabled: true, value: { id: "db-x", kind: "ollama" } } },
     ]);
-    // A second process with a DIFFERENT file digest cannot adopt the head…
-    // simulate by constructing a manager view over the same store with a
-    // different digest through the exported manager contract.
     const driftedDigest = "e".repeat(64);
     const head = await store.readHead(NAMESPACE);
     expect(head?.activeRevision).toBe(1);
-    // The running manager's own file is unchanged: still admitting.
-    await expect(options.runtimeConfig!.admission()).resolves.toBeDefined();
+    const original = await options.runtimeConfig!.admission();
     const drifted = new RuntimeConfigManager({ fileConfig: makeConfig(), fileDocument: FILE_DOCUMENT,
       fileDigest: driftedDigest, store, namespace: NAMESPACE, baseDir: dir });
-    await expect(drifted.admission()).rejects.toMatchObject({ code: "file_config_mismatch" });
+    const next = await drifted.admission();
+    expect(next).toMatchObject({ databaseRevision: 1, fileDigest: driftedDigest });
+    expect(next.snapshotId).not.toBe(original.snapshotId);
+    expect(next.config.llm.providers.some(provider => provider.id === "db-x")).toBe(true);
     drifted.close();
     await options.closeAutoCommit?.();
   });

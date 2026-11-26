@@ -11,7 +11,7 @@
  *   resolution functions as runtime admission, so preview and execution
  *   cannot drift (R13).
  * - `diagnoseConfigReadiness` reports config_sources off / store
- *   unreachable / empty namespace / file digest mismatch / missing runtime
+ *   unreachable / empty namespace / missing runtime
  *   snapshot states with a stable status vocabulary.
  */
 
@@ -392,12 +392,6 @@ export type ConfigReadinessStatus =
   | { readonly status: "disabled"; readonly detail: string }
   | { readonly status: "store_unavailable"; readonly detail: string }
   | { readonly status: "empty"; readonly namespace: string }
-  | {
-      readonly status: "file_config_mismatch";
-      readonly namespace: string;
-      readonly headFileDigest: string | null;
-      readonly fileDigest: string;
-    }
   | { readonly status: "snapshot_missing"; readonly namespace: string; readonly headRevision: number; readonly snapshotId: string }
   | {
       readonly status: "ready";
@@ -411,7 +405,7 @@ export interface ConfigReadinessInput {
   /** Undefined store means config_sources is off for this deployment. */
   readonly store?: ConfigStore | undefined;
   readonly namespace: string;
-  /** Digest of the file this process actually loaded; compared with head. */
+  /** Digest of the loaded file; selects its snapshot for the active revision. */
   readonly fileDigest?: string | undefined;
   /** Snapshot id derivation shared with the publish service. */
   readonly snapshotIdFor?: ((revision: { contentHash: string; revision: number }) => string) | undefined;
@@ -427,19 +421,17 @@ export async function diagnoseConfigReadiness(input: ConfigReadinessInput): Prom
     if (head === null) return { status: "empty", namespace: input.namespace };
     const revision = await input.store.readRevision(input.namespace, head.activeRevision);
     if (revision === null) return { status: "store_unavailable", detail: "Config head references a missing revision." };
-    if (input.fileDigest !== undefined && revision.fileDigest !== null && revision.fileDigest !== input.fileDigest) {
-      return { status: "file_config_mismatch", namespace: input.namespace, headFileDigest: revision.fileDigest, fileDigest: input.fileDigest };
-    }
+    const fileDigest = input.fileDigest ?? revision.fileDigest;
     const snapshotIdFor = input.snapshotIdFor ?? configSnapshotId;
-    const snapshotId = snapshotIdFor(revision);
+    const snapshotId = snapshotIdFor({ ...revision, fileDigest });
     const snapshot = await input.store.readSnapshot(snapshotId);
     if (snapshot === null) {
       return { status: "snapshot_missing", namespace: input.namespace, headRevision: head.activeRevision, snapshotId };
     }
-    if (snapshot.namespace !== input.namespace || snapshot.databaseRevision !== head.activeRevision || snapshot.fileDigest !== revision.fileDigest || snapshot.resolverVersion !== CONFIG_RESOLVER_VERSION) {
+    if (snapshot.namespace !== input.namespace || snapshot.databaseRevision !== head.activeRevision || snapshot.fileDigest !== fileDigest || snapshot.resolverVersion !== CONFIG_RESOLVER_VERSION) {
       return { status: "store_unavailable", detail: "Runtime snapshot does not match the active revision." };
     }
-    return { status: "ready", namespace: input.namespace, headRevision: head.activeRevision, generation: head.generation, fileDigest: revision.fileDigest };
+    return { status: "ready", namespace: input.namespace, headRevision: head.activeRevision, generation: head.generation, fileDigest };
   } catch {
     // Driver messages may contain connection strings; diagnostics expose state.
     return { status: "store_unavailable", detail: "Config store could not read the active revision and snapshot." };
