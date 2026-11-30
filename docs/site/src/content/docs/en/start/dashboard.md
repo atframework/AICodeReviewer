@@ -177,7 +177,7 @@ Switching pages ignores late responses from the previous page. New revisions cle
 clean form sessions while unsaved drafts retain their original conflict baseline.
 
 In **Config**, edit providers, model groups, triggers, channels, routes, workspaces
-and global settings. File-owned values are read-only; **Copy as new database
+and global settings. File-owned records have a **View** action. **Copy as new database
 config** requires a distinct name. Database values supplement explicit file
 configuration. A shadowed database record can be deleted; edit its file owner to
 change the effective value. The `agent`, `review` and
@@ -185,6 +185,21 @@ change the effective value. The `agent`, `review` and
 values win over file values, the Agent/Review/Queue pages stay editable, and
 **Reset database overrides** clears the database overrides and falls back to the
 file or default values.
+
+For a file-defined workspace, open **Workspaces → View → Workspace compaction
+overrides**. Save `auto`, `threshold_percent` (1–100) or `prune` for that
+workspace. The panel shows the effective value and the file value. **Clear
+override** restores the file value or the inherited default. Repository binding,
+working paths and sandbox settings still come from the file.
+
+In **Workspaces → View → Workspace web search overrides**, set whether search
+is enabled, the provider order, the excluded providers, or the timeout. For a
+listed credential provider, choose **Use environment variable** for a
+deployment-authorized reference or **Set new key** to enter a secret. The panel
+masks saved secrets.
+**Clear search key override** restores that provider's file or inherited key.
+Configure custom SearXNG endpoints and their credentials in the deployment YAML.
+
 Reserved Queue settings (`workers.lock_ttl_seconds` and `dead_letter.*`) remain
 read-only because they have no runtime consumer. A reset also discards unsaved
 page edits; a revision conflict shows the current database values before retry.

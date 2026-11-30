@@ -103,11 +103,23 @@ Config 编辑器的 JavaScript 在首次打开时加载，各配置页分别请�
 新修订清理未修改的表单会话，未保存草稿保留原始冲突基线。
 
 在 **Config** 中编辑 provider、模型组、trigger、channel、路由、workspace 和全局设置。
-文件值只读，**Copy as new database config** 需要填写不同的名称。数据库配置补充文件的
+文件定义的记录通过 **View** 查看，**Copy as new database config** 需要填写不同的名称。数据库配置补充文件的
 显式配置。同名 shadowed 数据库记录可以删除；要改变有效值需修改其文件来源。
 `agent`、`review`、`queue.workers|rate_limit|retry|dead_letter` 前缀例外：数据库值
 优先于文件值，对应页面（Agent、Review、Queue）保持可编辑，并可用
 **Reset database overrides** 清除数据库覆盖、回落到文件或默认值。
+
+对于文件定义的 workspace，打开 **Workspaces → View → Workspace compaction
+overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100）或
+`prune`。面板显示生效值和文件值。**Clear override** 恢复文件值或继承值。
+仓库绑定、工作路径和沙箱设置继续由文件配置。
+
+打开 **Workspaces → View → Workspace web search overrides**，可设置搜索开关、
+provider 顺序、排除列表或超时。为列表中的 provider 配置凭据时，选择
+**Use environment variable** 可使用部署已授权的环境变量，选择 **Set new key** 可写入
+新密钥。面板对保存的密钥显示掩码。**Clear search key override** 恢复该 provider
+在文件中设置或从上层继承的凭据。SearXNG 自定义地址和相应凭据在部署 YAML 中配置。
+
 Queue 的预留字段（`workers.lock_ttl_seconds`、`dead_letter.*`）没有运行时消费者，
 仍保持只读。重置也会丢弃当前页未保存的编辑；revision 冲突时展示最新数据库值再重试。
 Queue 的预留字段（`workers.lock_ttl_seconds`、`dead_letter.*`）没有运行时消费者，

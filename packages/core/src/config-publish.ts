@@ -137,6 +137,13 @@ export function prepareConfigPublication(input: ConfigPublishInput): PreparedCon
   const { fileLocks } = mergeConfigSources({ file: input.file ?? {}, database: base, formatVersion });
 
   const document = applyConfigChangeset(base, input.operations, { fileEntityIds, fileLocks, formatVersion });
+  for (const id of Object.keys(document.workspaceOverrides ?? {})) {
+    if (!fileEntityIds.workspace.has(id)) {
+      throw new ConfigError("invalid_reference", `Remove the database overrides for workspace "${id}" before publishing. Its definition is missing from the config file.`, {
+        entity: { kind: "workspace", id },
+      });
+    }
+  }
   const merged = mergeConfigSources({ file: input.file ?? {}, database: document, formatVersion });
   const effective = parseEffectiveConfig(merged.document, formatVersion);
 

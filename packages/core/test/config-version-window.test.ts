@@ -5,7 +5,7 @@ import { validateDatabaseDocument } from "../src/config-source.js";
 import { prepareConfigPublication } from "../src/config-publish.js";
 
 describe("configuration reader/writer window", () => {
-  it.each([0, -1, 1.5, 3, Number.NaN, Number.POSITIVE_INFINITY])("rejects unsupported format %s before reading or preparing a write", (formatVersion) => {
+  it.each([0, -1, 1.5, 4, Number.NaN, Number.POSITIVE_INFINITY])("rejects unsupported format %s before reading or preparing a write", (formatVersion) => {
     for (const run of [
       () => validateDatabaseDocument({}, formatVersion),
       () => parseEffectiveConfig({}, formatVersion),
@@ -16,7 +16,7 @@ describe("configuration reader/writer window", () => {
     }
   });
 
-  it.each([1, 2])("preserves supported document format %s", (version) => {
+  it.each([1, 2, 3])("preserves supported document format %s", (version) => {
     expect(validateDatabaseDocument({}, version)).toEqual({});
   });
 });

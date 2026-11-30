@@ -374,7 +374,7 @@
 | A01.2 | 用 SDK 建会话；录制端发一次工具请求和终态响应。逐一载入原生扩展及四个真包，监听启动、工具和关闭事件。单独试子任务的前台及后台路径。 | 工具结果回到同一会话；能定位哪个包启动了哪个进程。把依赖外部 CLI、依赖 TUI 或需要运行期安装的具体路径登记到 A03/A05。需保留的能力有待补项时保持迁移入口。 |
 | A01.3 | 对同一模型、prompt、revision 截取无插件、默认插件、复杂按需插件的首个请求。用相同 tokenizer 计工具和说明开销；记录估算方法及端点实报。 | 分类阶段插件增量为 0；试点默认增量目标 ≤1,024 tokens。保存受保护提示和工具名列表。多出的常驻 schema 按包定位并缩小暴露面。 |
 
-定向入口 `node node_modules/vitest/vitest.mjs run packages/agents/test/index.test.ts`。产出真包兼容矩阵，逐列注明探针结果和最终归属。包加载成功只关闭探针子步，完整 P1–P5 在 A03/A05/A07 复验。
+定向入口 `node node_modules/vitest/vitest.mjs run packages/agents/test/index.test.ts`。按[探针说明](../../packages/agents/probes/pi/README.md)进行独立锁版安装与真实 SDK 验证，将结果补入[A01 实测](sources/builtin-agent.md#a01-探针实测)。完整 P1–P5 在 A03/A05/A07 复验。
 
 ### A02
 

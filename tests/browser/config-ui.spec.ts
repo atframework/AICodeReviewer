@@ -764,6 +764,64 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(drawer).toBeHidden();
   });
 
+  test("publishes and clears compaction overrides on a file-owned workspace", async ({ page }) => {
+    await login(page);
+    await openConfigTab(page, "Workspaces");
+    const drawer = page.locator("#config-editor");
+    const openWorkspace = () => page.locator("#config-main tbody tr", { hasText: "default-project" })
+      .getByRole("button", { name: "View", exact: true }).click();
+    await openWorkspace();
+    const threshold = drawer.getByLabel("Context threshold (%)", { exact: true });
+    await threshold.fill("67");
+    await drawer.getByRole("button", { name: "Save Context threshold (%)", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await expect(threshold).toHaveValue("67");
+    await expect(drawer.getByRole("heading", { name: "Workspace compaction overrides" })).toBeVisible();
+    const sourceRepo = drawer.locator('[data-field-id="workspace:source_repo.repo"] input');
+    await expect(sourceRepo).toBeDisabled();
+    await drawer.getByRole("button", { name: "Clear override for Context threshold (%)", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await expect(drawer.getByRole("button", { name: "Clear override for Context threshold (%)", exact: true })).toHaveCount(0);
+  });
+
+  test("saves, masks, and clears a file workspace search key", async ({ page, request }) => {
+    await login(page);
+    await openConfigTab(page, "Workspaces");
+    const drawer = page.locator("#config-editor");
+    const openWorkspace = () => page.locator("#config-main tbody tr", { hasText: "default-project" })
+      .getByRole("button", { name: "View", exact: true }).click();
+    await openWorkspace();
+    const providers = drawer.getByLabel("Search providers (comma separated)", { exact: true });
+    await providers.fill("brave, tavily");
+    await drawer.getByRole("button", { name: "Save Search providers (comma separated)", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await expect(providers).toHaveValue("brave, tavily");
+    await drawer.getByLabel("Search key provider", { exact: true }).selectOption("exa");
+    await drawer.getByLabel("Search key mode", { exact: true }).selectOption("literal");
+    const key = drawer.getByLabel("Search key or environment variable", { exact: true });
+    await expect(key).toHaveAttribute("type", "password");
+    await key.fill("workspace-browser-search-fixture");
+    await drawer.getByRole("button", { name: "Save search key override", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await drawer.getByLabel("Search key provider", { exact: true }).selectOption("exa");
+    await expect(key).toHaveValue("");
+    await expect(key).toHaveAttribute("type", "password");
+    await expect(drawer.getByText("Database override · Key set", { exact: true })).toBeVisible();
+    const records = await apiCollection(request, await bearerToken(page), "workspace");
+    expect(JSON.stringify(records)).not.toContain("workspace-browser-search-fixture");
+    await drawer.getByRole("button", { name: "Clear search key override", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await drawer.getByLabel("Search key provider", { exact: true }).selectOption("exa");
+    await expect(drawer.getByRole("button", { name: "Clear search key override", exact: true })).toBeHidden();
+    await drawer.getByRole("button", { name: "Clear override for Search providers (comma separated)", exact: true }).click();
+    await expect(drawer).toBeHidden();
+  });
+
   test("E03: copy-as-new of a file-owned provider saves as a database record", async ({ page, request }) => {
     await login(page);
     await openConfigTab(page);

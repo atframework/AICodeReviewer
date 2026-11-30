@@ -16,6 +16,22 @@
 | v1.7.0 的 `shouldCompact` 由 enabled 和 `contextTokens > contextWindow - reserveTokens` 决定。Pi 区分对话压缩和分支摘要。 [固定版源码](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/compaction/compaction.ts) · [压缩参考](https://docs.pi.dev/latest/compaction) | AICR 分别计算绝对值（默认 256K 且不超过窗口）与百分比（默认 75%），达到较小值即触发；输出预留独立校验。这些默认值由本项目指定。 |
 | Pi 提供多 provider、virtual models、codemode；原生工具或扩展可触发额外模型调用。 [Provider 列表](https://docs.pi.dev/latest/providers) · [Virtual models](https://docs.pi.dev/latest/virtual-models) · [Codemode](https://docs.pi.dev/latest/codemode) | 按实际网络请求对账，不能从 tool 次数推导。支持表只证明上游有该能力，AICR 的凭据、代理、流式工具调用及预算另验。 |
 
+## A01 探针实测
+
+2026-11-30 在 AICR 计划修订 `1641978` 上建立[可复跑探针](../../../packages/agents/probes/pi/README.md)。Windows Node 26.13.1、npm 12.0.2 从 npm 官方 registry 的 lock 独立安装，关闭生命周期脚本并启用严格 peer 检查。逐 profile 的模块路径、进程及日志存于 `build/logs/review-refactor-a01/`。
+
+| 条目 | Windows 实测 | 后续验收 |
+| --- | --- | --- |
+| P1：工具与流 | 本地端点先返回工具调用，再收到固定文件内容或上游 hello 扩展的结果。普通插件、组合、上游示例及空基线均发两次请求，事件包含 tool execution、message_end、agent_settled。 | A03 验并行工具、取消、真实隔离入口、媒体与切链。 |
+| P2：会话 | 使用 SDK 内存会话跑普通 profile，子任务 profile 有临时持久会话。foreground 在原 Node 进程内运行，background 启动一个 Node 后代。两种模式的子请求及结果都回到父会话。 | A03 验固定检查点、分支、进程换手和恢复。 |
+| P3：原生包 | `pi-mcp-adapter/index.ts`、`pi-web-access/dist/index.js`、`pi-subagents/bundle/index.js`、`pi-lens/dist/index.js` 各通过原生包机制装载。内联扩展收到 session_start、tool_call、tool_result、session_shutdown。 | A05 验实际 AICR MCP 的发现、调用、续审及原生资源/冲突。 |
+| P4：执行模式 | 外层 Node 以 print 绑定。录制工具只读固定文件，检查结束时 Git checkout 干净。Windows 的 pi-lens 加载时观察到 Git、cmd、PowerShell 和 where 子进程。 | A03/A05 验其他宿主及硬隔离，pi-lens 明确约束工具与进程权限。 |
+| P5：后台 | 后台有自己的 Node 进程。父会话等 bg_wait，再按运行 ID 请求一次 transcript，取得子任务唯一标记。 | A05 验后台执行授权、取消后的进程树、固定制品与统一模型预算。 |
+
+同一 Git revision、系统提示、请求任务和录制模型下，首轮输入估算分别为：空 123，MCP 默认 1,002（+879），Web 单独 1,253，子任务单独 1,527，pi-lens 单独 2,894，MCP 加 pi-lens 3,773（+3,650）。估算按序列化消息和工具字符数除以四，usage 同样来自录制端。控制分类 profile 的零插件增量与真实供应商 token 实报留 A06/A07 验收。
+
+Windows 及 Linux Node 26.13.0 的 Podman 原生卷各通过 10 个 profile。Linux 探针容器以 `--network none` 运行，仅录制端点的 loopback 通信生效。首次将 Linux 依赖放在 Windows 挂载盘上，加载示例时触发 45 秒超时。原生卷复跑保留同一超时和依赖锁。Linux 首轮默认增量仍为 879，按需组合增量仍为 3,650。日志分别见 `probe-windows.jsonl`、`upstream-windows.jsonl` 和 `probe-linux-native.jsonl`。
+
 ## 官方插件商店与更新
 
 官方页面使用 `GET /packages?name=...` 搜索并链接 npm 包详情。2026-11-30 复核了普通搜索、无匹配提示、`pi-mcp-adapter` 的官方详情，以及 npm 实际返回的同名 manifest、完整性与受信 tarball 主机。商店和 npm 搜索采用不同分页及排名；npm 的 `keywords:pi-package` 适合标记来源的降级结果。[官方搜索](https://pi.dev/packages?name=pi-mcp-adapter) · [包详情](https://pi.dev/packages/pi-mcp-adapter) · [npm Registry API](https://github.com/npm/registry/blob/main/docs/REGISTRY-API.md)

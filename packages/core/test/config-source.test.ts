@@ -34,6 +34,22 @@ async function loadFixture(name: string): Promise<string> {
   return readFile(new URL(`./fixtures/config/${name}`, import.meta.url), "utf8");
 }
 
+it("admits only format 3 compaction leaves and ignores an orphaned file override during source merge", () => {
+  const path = ["workspaces", "instances", "payments", "agent", "context_compaction", "threshold_percent"];
+  const file = { workspaces: { instances: { payments: { agent: { context_compaction: { threshold_percent: 60 } } } } } };
+  const fileEntityIds = collectFileEntityIds(file);
+  const set = { op: "set", path, value: 42 } as const;
+  expectConfigError(() => applyConfigChangeset({}, [set], { fileEntityIds, formatVersion: 2 }), "unsupported_config_version");
+  const database = applyConfigChangeset({}, [set], { fileEntityIds, formatVersion: 3 });
+  const merged = mergeConfigSources({ file, database, formatVersion: 3 });
+  const field = buildEffectiveConfigView(merged, parseEffectiveConfig(merged.document, 3))
+    .find(entry => entry.path === path.join("."));
+  expect(field).toMatchObject({ source: "database", editable: true, effectiveValue: 42,
+    overriddenValues: [{ source: "file", value: 60 }] });
+  expect(mergeConfigSources({ database, formatVersion: 3 }).document).toEqual({});
+  expect(applyConfigChangeset(database, [{ op: "unset", path }], { formatVersion: 3 })).toEqual({});
+});
+
 function expectConfigError(fn: () => unknown, code: string): ConfigError {
   try {
     fn();

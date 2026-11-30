@@ -13,6 +13,7 @@ import {
   reasoningEffortSchema,
 } from "./config-format.js";
 import { validateWorkspaceDefinitions } from "./config-workspace.js";
+import { agentWebSearchShape } from "./config-web-search.js";
 import {
   autoCommitConfigSchema,
   type AutoCommitConfig,
@@ -42,6 +43,7 @@ import {
   assertNoSecretEnvIssues,
   convertLegacyConfigDocument,
   parseRawConfigSource,
+  workspaceCompactionFields,
   type ConfigConversionChange,
   type ConfigSourceMap,
   type ParseRawConfigOptions,
@@ -821,11 +823,7 @@ export const agentKindSchema = z.enum([
   "native-llm",
 ]);
 
-const contextCompactionShape = {
-  auto: z.boolean(),
-  threshold_percent: z.number().int().min(1).max(100),
-  prune: z.boolean(),
-};
+const contextCompactionShape = workspaceCompactionFields;
 
 export const contextCompactionSchema = z
   .object({
@@ -835,63 +833,11 @@ export const contextCompactionSchema = z
   })
   .strict();
 
-/**
- * Credential providers whose omp-native env var name is verified for AICR
- * env-name indirection (omp 18.0.6, `docs/tools/web_search.md` + binary strings;
- * `packages/agents/src/oh-my-pi.ts` holds the env-name mapping and must stay in
- * sync). OAuth-stored providers (perplexity/gemini/codex OAuth) are excluded:
- * the per-run `PI_CODING_AGENT_DIR` bundle has no auth store.
- */
-export const agentWebSearchCredentialProviderSchema = z.enum([
-  "tavily",
-  "brave",
-  "exa",
-  "jina",
-  "kagi",
-  "parallel",
-  "kimi",
-  "perplexity",
-  "zai",
-  "xai",
-  "anthropic",
-  "tinyfish",
-  "firecrawl",
-  "searxng_token",
-  "searxng_basic_username",
-  "searxng_basic_password",
-]);
-
-export const agentWebSearchSearxngSchema = z
-  .object({
-    endpoint: z.string().min(1).optional(),
-    categories: z.string().min(1).optional(),
-    engines: z.string().min(1).optional(),
-    language: z.string().min(1).optional(),
-    safesearch: z.number().int().min(0).max(2).optional(),
-  })
-  .strict();
-
-/**
- * A web_search credential: either the name of an env var on the AICR host
- * (legacy string form) or a literal value object. Literals are sealed at
- * persistence boundaries and resolved before the agent bundle is built.
- */
-export const agentWebSearchCredentialSchema = z.union([
-  z.string().min(1),
-  z.object({ value: z.string().min(1) }).strict(),
-]);
-
-const agentWebSearchShape = {
-  enabled: z.boolean(),
-  providers: z.array(z.string().min(1)),
-  exclude: z.array(z.string().min(1)),
-  timeout_seconds: z.number().int().min(1).max(300),
-  credentials: z.partialRecord(
-    agentWebSearchCredentialProviderSchema,
-    agentWebSearchCredentialSchema,
-  ),
-  searxng: agentWebSearchSearxngSchema,
-};
+export {
+  agentWebSearchCredentialProviderSchema,
+  agentWebSearchCredentialSchema,
+  agentWebSearchSearxngSchema,
+} from "./config-web-search.js";
 
 export const agentWebSearchSchema = z
   .object({

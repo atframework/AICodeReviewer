@@ -163,7 +163,7 @@ import {
   type StreamKeyInput,
   resolveAutoCommitPolicy,
 } from "@aicr/core";
-import { createAutoCommitStoreFromConfig } from "@aicr/core";
+import { CONFIG_WORKSPACE_OVERRIDE_FORMAT, createAutoCommitStoreFromConfig } from "@aicr/core";
 import {
   resolvePullRequestSchedule,
   resolvePullRequestTargetBranches,
@@ -7259,7 +7259,7 @@ async function bootstrapServerAppCore(
             fileConfig: (options.configDocument?.document ??
               {}) as AppConfigInput,
             fileDigest: options.configDocument?.digest ?? "",
-            formatVersion: 2,
+            formatVersion: CONFIG_WORKSPACE_OVERRIDE_FORMAT,
             manager: runtimeConfig,
             envLookup: resolveEnv,
             builtinPrompts: [

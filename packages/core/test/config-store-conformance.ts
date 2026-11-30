@@ -11,6 +11,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ConfigError, isConfigError } from "../src/config-format.js";
+import { createConfigSecretSealing, isSealedSecretValue, openConfigSecretLiterals } from "../src/config-secret-sealing.js";
 import type { DatabaseConfigDocument } from "../src/config-source.js";
 import type {
   AdminSessionRecord,
@@ -19,6 +20,7 @@ import type {
   WriteSnapshotInput,
 } from "../src/config-store.js";
 import { contentHashOf } from "../src/config-store.js";
+import { prepareConfigPublication, publishConfig } from "../src/config-publish.js";
 
 const NS_A = "test-ns-a";
 const NS_B = "test-ns-b";
@@ -85,6 +87,58 @@ function session(tokenHash: string, expiresAt: number): AdminSessionRecord {
 
 export function runConfigStoreConformance(factory: ConfigStoreFactory): void {
   describe(`ConfigStore conformance [${factory.backendKind}]`, () => {
+    it("round-trips and clears a version 3 file workspace override", async () => {
+      const store = await factory.makeStore();
+      const file = { workspaces: { instances: { alpha: { agent: { context_compaction: { threshold_percent: 83 } } } } } };
+      const path = ["workspaces", "instances", "alpha", "agent", "context_compaction", "threshold_percent"];
+      const setup = { namespace: NS_A, file, fileDigest: "f".repeat(64), actor: "test" };
+      const set = prepareConfigPublication({ ...setup, formatVersion: 3, baseRevision: null, operationId: "workspace-set",
+        current: {}, operations: [{ op: "set", path, value: 65 }] });
+      expect((await publishConfig(store, set)).status).toBe("committed");
+      const read = await store.readRevision(NS_A, 1);
+      expect(read).toMatchObject({ formatVersion: 3, document: { workspaceOverrides: { alpha: { threshold_percent: 65 } } } });
+      const unset = prepareConfigPublication({ ...setup, formatVersion: 3, baseRevision: 1, operationId: "workspace-unset",
+        current: read!.document, operations: [{ op: "unset", path }] });
+      expect(unset.effective.workspaces.instances.alpha?.agent?.context_compaction?.threshold_percent).toBe(83);
+      expect((await publishConfig(store, unset)).status).toBe("committed");
+      expect((await store.readRevision(NS_A, 2))?.document.workspaceOverrides).toBeUndefined();
+    });
+
+    it("seals file workspace search keys and preserves empty provider overrides", async () => {
+      const store = await factory.makeStore();
+      const file = { workspaces: { instances: { alpha: { agent: { web_search: { providers: ["brave"] } } } } } };
+      const path = ["workspaces", "instances", "alpha", "agent", "web_search"];
+      const literal = "fixture-scoped-search-key";
+      const sealing = createConfigSecretSealing(Buffer.alloc(32, 6));
+      const setup = { namespace: NS_A, file, fileDigest: "f".repeat(64), actor: "test", formatVersion: 3 };
+      const set = prepareConfigPublication({ ...setup, baseRevision: null, operationId: "workspace-search-set",
+        current: {}, operations: [{ op: "set", path: [...path, "providers"], value: [] },
+          { op: "set", path: [...path, "credentials", "tavily"], value: { value: literal } }] });
+      const result = await publishConfig(store, set, { secretSealing: sealing });
+      expect(result.status).toBe("committed");
+      if (result.status !== "committed") throw new Error(result.status);
+      const revision = await store.readRevision(NS_A, 1);
+      const search = revision!.document.workspaceOverrides?.alpha?.web_search;
+      expect(search?.providers).toEqual([]);
+      expect(search?.credentials?.tavily).toEqual({ value: expect.any(String) });
+      const credential = search?.credentials?.tavily;
+      const sealed = typeof credential === "object" ? credential.value : undefined;
+      expect(isSealedSecretValue(sealed)).toBe(true);
+      expect(openConfigSecretLiterals(revision!.document, sealing)).toMatchObject({
+        workspaceOverrides: { alpha: { web_search: { credentials: { tavily: { value: literal } } } } },
+      });
+      const snapshot = await store.readSnapshot(result.snapshotId);
+      expect(snapshot).not.toBeNull();
+      expect(JSON.stringify(snapshot)).not.toContain(literal);
+      expect(JSON.stringify(revision)).not.toContain(literal);
+      const unset = prepareConfigPublication({ ...setup, baseRevision: 1, operationId: "workspace-search-unset",
+        current: revision!.document, operations: [{ op: "unset", path: [...path, "providers"] },
+          { op: "unset", path: [...path, "credentials", "tavily"] }] });
+      expect(unset.effective.workspaces.instances.alpha?.agent?.web_search?.providers).toEqual(["brave"]);
+      expect((await publishConfig(store, unset, { secretSealing: sealing })).status).toBe("committed");
+      expect((await store.readRevision(NS_A, 2))?.document.workspaceOverrides).toBeUndefined();
+    });
+
     it("CAS runtime references protect snapshots and release exactly once", async () => {
       const store = await factory.makeStore();
       await store.writeSnapshot(snapshot());

@@ -31,6 +31,7 @@ import {
   CHANNEL_KINDS,
   CONFIG_ENTITY_COLLECTIONS,
   CONFIG_FIELD_INVENTORY,
+  CONFIG_WORKSPACE_OVERRIDE_FORMAT,
   DATABASE_ENTITY_COLLECTION_KEYS,
   DATABASE_KIND_COLLECTION,
   DATABASE_PRIORITY_PREFIXES,
@@ -41,6 +42,7 @@ import {
   buildEffectiveConfigView,
   collectConfigSecretReferences,
   fieldViewEntryInScope,
+  getPathValue,
   getConfigOperation,
   isConfigError,
   isMarkdownConfigMap,
@@ -54,10 +56,15 @@ import {
   previewConfigChangeset,
   previewConfigRoute,
   publishConfig,
+  resolveAnalysisSelection,
   scrubText,
   SEALED_LITERAL_SECRET_FIELDS,
   validateDatabaseDocument,
   validateConfigNamespace,
+  workspaceCompactionFields,
+  workspaceOverridePath,
+  workspaceWebSearchCredentialProviderSchema,
+  workspaceWebSearchFields,
   type AppConfigInput,
   type ConfigChangesetOperation,
   type ConfigEntityCollection,
@@ -497,7 +504,8 @@ async function loadConfigView(options: ConfigApiOptions, head: ConfigHead | null
   const record = head === null ? null : await options.store.readRevision(options.namespace, head.activeRevision);
   if (head !== null && record === null) throw new ConfigError("entity_not_found", "The active configuration revision is unreadable.");
   const database = record ? validateDatabaseDocument(record.document, record.formatVersion) : {};
-  const merged = mergeConfigSources({ file: options.fileConfig, database, formatVersion: record?.formatVersion ?? 2 });
+  const formatVersion = record?.formatVersion ?? options.formatVersion ?? 2;
+  const merged = mergeConfigSources({ file: options.fileConfig, database, formatVersion });
   const effective = parseEffectiveConfig(merged.document, options.formatVersion ?? 2);
   return { head, database, merged, effective, recordsByKind: new Map() };
 }
@@ -533,9 +541,46 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
       : value !== null && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined;
   };
   const fileNames = entityIdsAtPath(options.fileConfig, collection.path, collection.idField);
+  const searchOverrides = (name: string) => {
+    const selected = resolveAnalysisSelection(view.effective, name).agent?.web_search;
+    const stored = view.database.workspaceOverrides?.[name]?.web_search;
+    const filePath = ["workspaces", "instances", name, "agent", "web_search"];
+    return {
+      settings: Object.keys(workspaceWebSearchFields).map((nameKey) => {
+        const key = nameKey as keyof typeof workspaceWebSearchFields;
+        return { key, value: selected?.[key], fileValue: getPathValue(options.fileConfig, [...filePath, key]),
+          overridden: stored?.[key] !== undefined };
+      }),
+      keys: workspaceWebSearchCredentialProviderSchema.options.map((provider) => {
+        const value = selected?.credentials[provider];
+        const localFile = getPathValue(options.fileConfig, [...filePath, "credentials", provider]);
+        return {
+          provider,
+          mode: value === undefined ? "unset" : typeof value === "string" ? "env" : "literal",
+          ...(typeof value === "string" ? { envName: value } : {}),
+          file: localFile !== undefined,
+          overridden: stored?.credentials?.[provider] !== undefined,
+        };
+      }),
+    };
+  };
   const records = [
     ...fileNames.map((name) => ({ id: name, name, source: "file", readonly: true, enabled: true,
-      value: valueAt(options.fileConfig, name), effectiveValue: valueAt(view.effective, name), shadowedByFile: false })),
+      value: valueAt(options.fileConfig, name), effectiveValue: valueAt(view.effective, name), shadowedByFile: false,
+      ...(collection.kind === "workspace" && (options.formatVersion ?? 2) >= CONFIG_WORKSPACE_OVERRIDE_FORMAT ? {
+        searchOverrides: searchOverrides(name),
+        compactionOverrides: Object.keys(workspaceCompactionFields).map((nameKey) => {
+          const key = nameKey as keyof typeof workspaceCompactionFields;
+          const local = view.effective.workspaces.instances[name]?.agent?.context_compaction?.[key];
+          const inherited = view.effective.workspaces.defaults.agent?.context_compaction?.[key]
+            ?? view.effective.agent.context_compaction[key];
+          const override = view.database.workspaceOverrides?.[name]?.[key];
+          return { key, value: local ?? inherited,
+            fileValue: getPathValue(options.fileConfig, ["workspaces", "instances", name, "agent", "context_compaction", key]),
+            overridden: override !== undefined };
+        }),
+      } : {}),
+    })),
     ...Object.values(view.database.entities?.[DATABASE_KIND_COLLECTION[collection.kind]] ?? {}).map((record) => ({
       ...record, source: "database", readonly: false, shadowedByFile: fileNames.includes(record.name),
       effectiveValue: valueAt(view.effective, record.name),
@@ -987,7 +1032,9 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
     if (!body.ok) return body.response;
     try {
       assertNoInlineCredentials(body.value.operations);
-      const currentDocument = await currentDatabaseDocument(options, body.value.baseRevision);
+      const current = await currentDatabaseRevision(options, body.value.baseRevision);
+      const writeFormat = options.formatVersion ?? 2;
+      const operations = body.value.operations as readonly ConfigChangesetOperation[];
       const prepared = prepareConfigPublication({
         namespace: options.namespace,
         baseRevision: body.value.baseRevision,
@@ -995,9 +1042,12 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         actor: "admin-api",
         file: options.fileConfig,
         fileDigest: options.fileDigest,
-        current: currentDocument,
-        operations: body.value.operations as readonly ConfigChangesetOperation[],
-        formatVersion: options.formatVersion ?? 2,
+        current: current.document,
+        operations,
+        formatVersion: writeFormat === CONFIG_WORKSPACE_OVERRIDE_FORMAT &&
+          current.formatVersion < CONFIG_WORKSPACE_OVERRIDE_FORMAT &&
+          !operations.some((operation) => ("path" in operation) && workspaceOverridePath(operation.path) !== undefined)
+          ? 2 : writeFormat,
       });
       const result = await publishConfig(options.store, prepared, {
         secretSealing: options.secretSealing,
@@ -1123,7 +1173,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         file: options.fileConfig,
         fileDigest: options.fileDigest,
         baseRevision: body.value.baseRevision,
-        formatVersion: options.formatVersion ?? 2,
+        ...(options.formatVersion === CONFIG_WORKSPACE_OVERRIDE_FORMAT ? {} : { formatVersion: options.formatVersion ?? 2 }),
       });
       assertNoInlineCredentials(prepared.document);
       const result = await publishConfig(options.store, prepared, {
@@ -1190,11 +1240,11 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
   return app;
 }
 
-async function currentDatabaseDocument(options: ConfigApiOptions, baseRevision: number | null): Promise<DatabaseConfigDocument> {
-  if (baseRevision === null) return {};
+async function currentDatabaseRevision(options: ConfigApiOptions, baseRevision: number | null): Promise<{ document: DatabaseConfigDocument; formatVersion: number }> {
+  if (baseRevision === null) return { document: {}, formatVersion: 1 };
   const revision = await options.store.readRevision(options.namespace, baseRevision);
   if (revision === null) {
     throw new ConfigError("entity_not_found", `Base revision ${baseRevision} not found in namespace "${options.namespace}".`);
   }
-  return validateDatabaseDocument(revision.document, revision.formatVersion);
+  return { document: validateDatabaseDocument(revision.document, revision.formatVersion), formatVersion: revision.formatVersion };
 }

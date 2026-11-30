@@ -4,6 +4,24 @@
 
 ## 文件、控制台与数据库
 
+A02 首批已把 v3 的 `workspaceOverrides` 接入三个已有会话压缩字段。`set/unset`
+使用完整字段路径，只在配置文件内的 workspace 生效。Admin 的 **Workspaces →
+View** 面板逐项保存或清除覆盖。旧版快照保持原有 resolver/hash。后续字段按各自
+消费者补齐，进度见[执行记录](../../Plan.md#执行进度)。
+
+A02 的搜索配置接入 `agent.web_search.{enabled,providers,exclude,timeout_seconds}`
+及固定目的地的 `credentials.<provider>`。面板逐键保存和清除，支持受部署授权的
+env 引用及新写入的封存密钥。清除一项后，工作区恢复使用该字段的文件或继承值。
+SearXNG 自定义地址及其凭据目前由部署 YAML 管理，控制台编辑需补齐地址与凭据绑定。
+锁定版 pi-web-access 通过 `searxngBaseUrl` 和 `searxngHeaders` 接入反向代理鉴权，
+并在跨源重定向时移除额外请求头。0.48.0 的 `searxng.ts` 直接使用 JSON 中的请求头值，
+`SEARXNG_BASE_URL` 优先于 JSON 地址。A05 翻译器需要将既有 token 或 basic auth 绑定到
+获授权的地址，剔除未经过审核的地址环境变量，再由 worker 解析凭据和构造授权头。用两个
+本地端点验证不同 workspace 的请求和跨源重定向，确认第二个源收不到第一个源的授权头。
+[Pi 商店中的 0.48.0 说明](https://pi.dev/packages/pi-web-access)
+本批运行时验证覆盖现有 oh-my-pi adapter 的运行包物化。Pi worker 实际发起的搜索
+仍按 A05 的 W1–W3 验收。
+
 当前真源是 `packages/core/src/config.ts` 的 schema，`config-source.ts` 管理文件与数据库合并和所有权，`config-components.ts`、`config-ui-spec.ts` 决定字段能力和表单。服务通过 `config-api.ts` preview/publish 与 `runtime-config.ts` 安装 generation。ConfigStore 的持久实现支持 `storage`（SQLite 或 PostgreSQL）与 `redis`（`createRedisConfigStore`）三后端等价；业务关系表（插件制品/作业、触发请求、观测指标）落 `StoreDb`（SQLite 或 PostgreSQL）。现行全局 `agent`、`review` 前缀允许 DB 优先；文件拥有的实体目前会整体锁住同名记录（`file_owned`），`server` 整段属于 bootstrap。只在 schema 上新增字段会出现“文件可用、控制台保存被拒绝”的情况。
 
 | 同一配置对象 | 管理页和生效位置 |

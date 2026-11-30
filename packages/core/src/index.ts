@@ -27,6 +27,7 @@ export * from "./sqlite-migration-store.js";
 export * from "./config-workspace.js";
 export * from "./config-resolution.js";
 export * from "./config-source.js";
+export { workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
 export * from "./config-compiler.js";
 export * from "./config-preview.js";
 export * from "./config-publish.js";

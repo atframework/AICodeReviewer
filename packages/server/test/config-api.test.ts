@@ -112,6 +112,155 @@ async function seedLegacyCredentials(operations: readonly ConfigChangesetOperati
     audit: { action: "legacy-import", entityRefs: [], redactedDiff: {} } });
 }
 
+it("publishes, reopens and clears file workspace compaction overrides with old snapshots intact", async () => {
+  const file = {
+    ...FILE_CONFIG,
+    agent: { context_compaction: { threshold_percent: 75 } },
+    workspaces: { defaults: { agent: { context_compaction: { threshold_percent: 70 } } },
+      instances: { payments: { agent: { context_compaction: { threshold_percent: 60 } } }, other: {} } },
+  };
+  const runtime = (document: typeof file, fileDigest: string) => new RuntimeConfigManager({
+    fileConfig: appConfigSchema.parse(document), fileDocument: document, fileDigest,
+    store, namespace: NAMESPACE, baseDir: dir, secretSealing: SEALING,
+  });
+  manager = runtime(file, DIGEST);
+  const previous = await manager.admission();
+  const app = makeApp({ ...apiOptions, fileConfig: file, formatVersion: 3, manager });
+  const prefix = ["workspaces", "instances", "payments", "agent", "context_compaction"];
+  const threshold = [...prefix, "threshold_percent"];
+  const operations = [
+    { op: "set", path: threshold, value: 45 },
+    { op: "set", path: [...prefix, "auto"], value: false },
+  ];
+  const preview = await request(app, "/validate", { method: "POST", body: { operations } });
+  expect(await preview.json()).toMatchObject({ valid: true, baseRevision: null, affected: [
+    { id: "payments", kind: "workspaces", value: { agent: { context_compaction: { threshold_percent: 45, auto: false } } } },
+  ] });
+  expect(await store.readHead(NAMESPACE)).toBeNull();
+  const post = (target: ReturnType<typeof makeApp>, operationId: string, ops: unknown[], baseRevision: number | null) =>
+    request(target, "/changesets", { method: "POST", body: { operationId, operations: ops, baseRevision } });
+  const saved = await post(app, "workspace-compaction", operations, null);
+  expect(saved.status).toBe(200);
+  expect((await store.readRevision(NAMESPACE, 1))).toMatchObject({ formatVersion: 3, document: {
+    workspaceOverrides: { payments: { threshold_percent: 45, auto: false } },
+  } });
+  const published = await manager.admission();
+  expect(published.config.workspaces.instances.payments?.agent?.context_compaction).toEqual({ threshold_percent: 45, auto: false });
+  expect((await post(app, "stale-workspace", operations, null)).status).toBe(409);
+  expect(await (await request(app, "/collections/workspace")).json()).toMatchObject({
+    collections: { workspace: { records: [
+      { id: "payments", readonly: true, compactionOverrides: expect.arrayContaining([
+        { key: "threshold_percent", value: 45, fileValue: 60, overridden: true },
+        { key: "auto", value: false, overridden: true },
+      ]) },
+      { id: "other", compactionOverrides: expect.arrayContaining([{ key: "threshold_percent", value: 70, overridden: false }]) },
+    ] } },
+  });
+  await store.close();
+  store = await createSqliteConfigStore({ path: join(dir, "config.sqlite") });
+  const edited = structuredClone(file);
+  edited.workspaces.instances.payments.agent.context_compaction.threshold_percent = 65;
+  manager = runtime(edited, "d".repeat(64));
+  expect((await manager.admission()).config.workspaces.instances.payments?.agent?.context_compaction?.threshold_percent).toBe(45);
+  expect((await manager.resolveGeneration(previous.snapshotId)).config.workspaces.instances.payments?.agent?.context_compaction?.threshold_percent).toBe(60);
+  const reopened = makeApp({ ...apiOptions, store, fileConfig: edited, fileDigest: "d".repeat(64), formatVersion: 3, manager });
+  const cleared = await request(reopened, "/changesets", { method: "POST", body: {
+    operationId: "workspace-clear", baseRevision: 1, fileDigest: "d".repeat(64),
+    operations: [{ op: "unset", path: threshold }],
+  } });
+  expect(cleared.status).toBe(200);
+  expect((await manager.admission()).config.workspaces.instances.payments?.agent?.context_compaction).toEqual({ threshold_percent: 65, auto: false });
+  expect((await manager.resolveGeneration(published.snapshotId)).config.workspaces.instances.payments?.agent?.context_compaction?.threshold_percent).toBe(45);
+});
+
+it("rejects out-of-range and unauthorized workspace paths before publication", async () => {
+  const app = makeApp({ ...apiOptions, formatVersion: 3, fileConfig: { ...FILE_CONFIG, workspaces: { instances: { payments: {} } } } });
+  for (const [suffix, value, code] of [
+    [["agent", "context_compaction", "threshold_percent"], 101, "invalid_field_type"],
+    [["source_repo", "repo"], "another/repo", "entity_collection_misplaced"],
+    [["sandbox", "kind"], "native", "entity_collection_misplaced"],
+  ] as const) {
+    const response = await request(app, "/validate", { method: "POST", body: {
+      operations: [{ op: "set", path: ["workspaces", "instances", "payments", ...suffix], value }],
+    } });
+    expect(await response.json()).toMatchObject({ valid: false, issue: { code } });
+  }
+  expect(await store.readHead(NAMESPACE)).toBeNull();
+});
+
+it("keeps format 2 for a legacy write on a v3-capable server", async () => {
+  const app = makeApp({ ...apiOptions, formatVersion: 3 });
+  const response = await request(app, "/changesets", { method: "POST", body: {
+    operationId: "legacy-edit", baseRevision: null, operations: [providerCreate("compat")],
+  } });
+  expect(response.status).toBe(200);
+  expect((await store.readRevision(NAMESPACE, 1))?.formatVersion).toBe(2);
+});
+
+it("publishes a scoped search key, seals storage, and preserves fixed old generations", async () => {
+  const target = ["workspaces", "instances", "payments", "agent", "web_search", "credentials", "tavily"];
+  const providers = ["workspaces", "instances", "payments", "agent", "web_search", "providers"];
+  const file = {
+    ...FILE_CONFIG,
+    config_sources: { secret_refs: [{ env: "PAYMENTS_TAVILY", target, destinations: {} }] },
+    agent: { web_search: { enabled: true, providers: ["brave", "tavily"], credentials: { tavily: { value: "fixture-global-search" } } } },
+    workspaces: { instances: { payments: {}, docs: {} } },
+  };
+  const runtime = () => new RuntimeConfigManager({
+    fileConfig: appConfigSchema.parse(file), fileDocument: file, fileDigest: DIGEST,
+    store, namespace: NAMESPACE, baseDir: dir, secretSealing: SEALING,
+  });
+  manager = runtime();
+  const initial = await manager.admission();
+  const make = () => makeApp({ ...apiOptions, store, fileConfig: file, formatVersion: 3, manager, secretSealing: SEALING });
+  let app = make();
+  const submit = (baseRevision: number | null, operationId: string, operations: unknown[]) =>
+    request(app, "/changesets", { method: "POST", body: { baseRevision, operationId, operations } });
+  const localLiteral = "fixture-payments-search";
+  const operations = [{ op: "set", path: providers, value: [] }, { op: "set", path: target, value: { value: localLiteral } }];
+  const preview = await request(app, "/validate", { method: "POST", body: { operations } });
+  const previewBody = await preview.text();
+  expect(JSON.parse(previewBody)).toMatchObject({ valid: true, sealableSecrets: true });
+  expect(previewBody).not.toContain(localLiteral);
+  expect((await submit(null, "publish-search-local", operations)).status).toBe(200);
+  const rev = await store.readRevision(NAMESPACE, 1);
+  expect(rev?.document.workspaceOverrides?.payments?.web_search).toMatchObject({ providers: [], credentials: { tavily: { value: expect.any(String) } } });
+  expect(JSON.stringify(rev)).not.toContain(localLiteral);
+  const pinned = await manager.admission();
+  const snapshot = await store.readSnapshot(pinned.snapshotId!);
+  expect(JSON.stringify(snapshot)).not.toContain(localLiteral);
+  expect(pinned.config.workspaces.instances.payments?.agent?.web_search?.credentials?.tavily).toEqual({ value: localLiteral });
+  expect(pinned.config.workspaces.instances.docs?.agent?.web_search).toBeUndefined();
+  for (const endpoint of ["/collections/workspace", "/revisions/1", `/fields?prefix=${target.join(".")}`]) {
+    const response = await request(app, endpoint);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).toContain("<redacted>");
+    expect(text).not.toContain(localLiteral);
+  }
+  const unauthorizedTarget = target.map(segment => segment === "payments" ? "docs" : segment);
+  const rejected = await submit(1, "search-wrong-scope", [{ op: "set", path: unauthorizedTarget, value: "PAYMENTS_TAVILY" }]);
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toMatchObject({ error: "invalid_secret_env", path: unauthorizedTarget });
+  const changedEndpoint = await submit(1, "search-wrong-destination", [
+    { op: "set", path: target, value: "PAYMENTS_TAVILY" },
+    { op: "set", path: ["agent", "web_search", "searxng", "endpoint"], value: "https://search.example.invalid" },
+  ]);
+  expect(changedEndpoint.status).toBe(400);
+  expect(await changedEndpoint.json()).toMatchObject({ error: "invalid_secret_env", path: target });
+  expect((await submit(1, "rotate-search-local", [{ op: "set", path: target, value: "PAYMENTS_TAVILY" }])).status).toBe(200);
+  await store.close();
+  store = await createSqliteConfigStore({ path: join(dir, "config.sqlite") });
+  manager = runtime();
+  app = make();
+  expect((await manager.admission()).config.workspaces.instances.payments?.agent?.web_search?.credentials?.tavily).toBe("PAYMENTS_TAVILY");
+  expect((await manager.resolveGeneration(pinned.snapshotId)).config.workspaces.instances.payments?.agent?.web_search?.credentials?.tavily)
+    .toEqual({ value: localLiteral });
+  expect((await manager.resolveGeneration(initial.snapshotId)).config.agent.web_search.credentials.tavily).toEqual({ value: "fixture-global-search" });
+  expect((await submit(2, "inherit-search", [{ op: "unset", path: target }, { op: "unset", path: providers }])).status).toBe(200);
+  expect((await manager.admission()).config.workspaces.instances.payments?.agent?.web_search).toBeUndefined();
+});
+
 describe("config api auth (A01/A02)", () => {
   it("P6 offers approved unused secret names without enumerating the environment", async () => {
     const envLookup = vi.fn(() => "private-value");

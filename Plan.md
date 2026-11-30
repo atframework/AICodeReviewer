@@ -2,7 +2,7 @@
 
 ## 本轮需求与实施范围
 
-2026-11-30 设计基线为 `c2b4a7d`。以下各项待实施。本轮交付的是契约、依赖顺序与验收样例。后续实施者每次领取一行，将本行编号、实际修改、测试命令、发现的用例数及遗留项记入交接记录。先读本行的专题，遇到共享接口再读相邻专题。
+2026-11-30 设计基线为 `c2b4a7d`。实施状态见下方执行进度。每次领取一行，将本行编号、实际修改、测试命令、发现的用例数及遗留项记入交接记录。先读本行的专题，遇到共享接口再读相邻专题。
 
 本轮覆盖内置评审、外部 API 与 VCS、模型和网络搜索、tgrep、分层评估、管理控制台、观测导出及发行迁移。既有入口、准入/排队、取源、用量统计、报告发布、运行控制和历史兼容随受影响的功能回归。IM 集成和 IM 专项验收归文末独立待办；执行本轮仓库通用基线即可，无需安排 IM 平台联调。
 
@@ -18,6 +18,32 @@
 | 运行时、插件与网络搜索 | 10 | [实施](docs/ai/review-refactor-implementation.md#运行时插件与网络搜索) · [验收](docs/ai/review-refactor-acceptance.md#运行时插件与网络搜索) |
 | 模型、评审策略与统计 | 9 | [实施](docs/ai/review-refactor-implementation.md#模型评审策略与统计) · [验收](docs/ai/review-refactor-acceptance.md#模型评审策略与统计) |
 | 既有链路与发行 | 7 | [实施](docs/ai/review-refactor-implementation.md#既有链路与发行) · [验收](docs/ai/review-refactor-acceptance.md#既有链路与发行) |
+
+### 执行进度
+
+| 批次 | 当前状态 | 本批证据与剩余工作 |
+| --- | --- | --- |
+| A01 | 探针通过 | Windows 与断网 Linux 各 10 个 profile。生产 worker 的 P1–P5 组合验收归 A03/A05/A07。[实测](docs/ai/sources/builtin-agent.md#a01-探针实测) |
+| A02.1–A02.2 | 首批已接通，综合门禁未全过 | 文件 workspace 的 `agent.context_compaction.{auto,threshold_percent,prune}` 可从 Admin 发布、清除覆盖。v3 按 workspace 存差异。SQLite 验证重开数据库、手改 YAML、旧快照和冲突。三种 ConfigStore 定向测试 293 项通过、1 项跳过。旧进程矩阵通过 v1/v2 兼容、v3 写入及 v4 拒绝。 |
+| A02.3–A02.4 | 固定目的地的搜索覆盖已验证 | 文件 workspace 的搜索开关、provider 顺序、排除项、超时和固定目的地凭据可在 Admin 保存、轮换和清除。SearXNG 自定义地址的凭据绑定、模型组、提示词、插件、路由、触发、观测和无头 `needsStore` 分批接入，完整 D1–D3 待验。 |
+
+2026-11-30 A02 搜索覆盖。配置与运行定向测试 6 个文件、298 项通过；独立 Redis
+OOM 实例未配置，跳过 1 项。SQLite、PostgreSQL 和 Redis 均验证封存后的 revision
+可解封、显式空 provider 数组可读回，清除后恢复文件值。SQLite API 验证凭据作用域、
+目的地授权、脱敏、重开与旧 snapshot。oh-my-pi 验证实际配置包的 provider 顺序、
+超时及环境变量引用。真实 pi-web-access 搜索与两工作区接收端对账见 A05 W1–W3。
+Chromium 46 项通过，lint、typecheck、Markdown、构建、6 个 eval 夹具及双语文档站
+检查和构建均通过。并行全量出现 1 次 PostgreSQL 初始化的共享迁移锁超时，单独复跑
+PostgreSQL ConfigStore 的 33 项均通过。使用全新的临时 PostgreSQL 和 Redis 实例以
+单 worker 运行完整覆盖率门禁，收集到 248 个文件，5,502 项通过、34 项跳过、0 项失败。日志见
+`build/logs/review-refactor-a02-search/` 的 `recheck/`、`lock-controls/` 和 `serial-coverage/`。
+
+2026-11-30 A02 验证。lint、typecheck、Markdown、构建、6 个 eval 夹具、文档站
+检查及构建通过。串行复跑的浏览器门禁 45 项通过。启用临时 PostgreSQL 和 Redis 的
+全量覆盖率复跑为 5,494 项通过、34 项跳过、2 项失败。未修改的 `1641978` 对照复现
+PostgreSQL IM admission 的 1 秒断言失败。M06 并发迁移锁超时在该次全量出现，
+对照单跑通过，留待稳定环境验证。日志在 `build/logs/review-refactor-a02/` 的
+`final/`、`serialized/` 和 `head-control/`。
 
 ### 批次依赖
 
@@ -43,7 +69,7 @@
 
 | 编号与依赖 | 实施步骤与主要落点 | 完成证据 |
 | --- | --- | --- |
-| A01 起点 | 在 `packages/agents` 建立锁版本的 SDK 嵌入探针。用打包后的 AICR Node worker 加载上游示例扩展与四个候选固定包，记录 peer/Node/平台约束；用只读假仓库和本地模型服务走一次工具往返、一次子任务。 | 运行时文档 P1–P5 矩阵有逐项结果；记录实际模块路径、子进程树、首轮模型请求、缺口及修复路径。 |
+| A01 起点 | [SDK 探针](packages/agents/probes/pi/README.md)锁定四个候选插件，以独立 Node 进程加载包、上游示例和内联扩展，在固定 Git fixture 与录制模型端点做工具往返及前后台子任务。 | [A01 实测与交接](docs/ai/sources/builtin-agent.md#a01-探针实测)记录实际模块路径、子进程、首轮请求和 P1–P5 后续验证。 |
 | A02 依赖 A01 | 按双来源契约在 core schema、source/ownership、components、secret policy、UI spec、server config API、bootstrap（含无头 `needsStore`）与 runtime generation 接通每项配置。以新 `formatVersion` 为文件定义的 workspace 及受选实体增加限定叶字段覆盖，保持既有快照哈希兼容。 | D1–D3；同一配置分别经 YAML、管理页保存至 ConfigStore（SQLite/PostgreSQL/Redis）、重启、unset、手改文件、旧任务恢复和消费者实测。 |
 | A03 依赖 A01、A02 | 在 `packages/agents` 接 SDK；在 `packages/sandbox` 的既有执行边界与双向帧化通道启动随包 worker；server orchestrator 接 session、同轮宿主取证与 pending 续审、取消、输出收集与故障恢复。先用本地 mock provider。 | P1、P2、P5；从 CLI 和普通 webhook 均能完成真实 SDK 工具循环；显式容器故障和 native 模式分别测。 |
 | A04 依赖 A03 | `packages/llm` 承载受控模型传输、调用计量与配额；接 store、run.json、live 与统计面板。为所有入口共用单一重试所有者。 | 运行时文档 U1–U4；覆盖八个 kind、平台双协议、流中断与切链；保存脱敏协议记录及实账差异。 |

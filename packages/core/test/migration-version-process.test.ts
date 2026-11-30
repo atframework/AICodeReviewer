@@ -116,7 +116,7 @@ for (const kind of ["sqlite", "postgres", "redis"] as const) {
         expect(await current.request({ op: "read", revision: 1 })).toMatchObject({ operationId: "old-first", formatVersion: 1 });
         const second = await current.request<{ revision: { revision: number } }>({ op: "write", baseRevision: 1, operationId: "new-second", formatVersion: 2 });
         expect(second.revision.revision).toBe(2);
-        await expect(current.request({ op: "write", baseRevision: 2, operationId: "unknown", formatVersion: 3 }))
+        await expect(current.request({ op: "write", baseRevision: 2, operationId: "unknown", formatVersion: 4 }))
           .rejects.toMatchObject({ code: "unsupported_config_version" });
         expect(await current.request({ op: "head" })).toMatchObject({ activeRevision: 2 });
         const restarted = start(dir, { ...config, module: oldModule });
@@ -133,6 +133,10 @@ for (const kind of ["sqlite", "postgres", "redis"] as const) {
           await expect(restarted.ready).rejects.toThrow(/newer program|schema_version_unsupported/);
           expect(await restarted.exited).not.toBe(0);
         }
+        const head = kind === "redis" ? 3 : 2;
+        const upgraded = await current.request({ op: "write", baseRevision: head, operationId: "new-v3", formatVersion: 3 });
+        expect(upgraded).toMatchObject({ status: "committed", revision: { revision: head + 1, formatVersion: 3 } });
+        expect(await current.request({ op: "read", revision: 1 })).toMatchObject({ operationId: "old-first", formatVersion: 1 });
         await current.request({ op: "stop" }); expect(await current.exited).toBe(0);
     }, 30_000);
 

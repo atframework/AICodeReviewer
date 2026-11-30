@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import {
   CONFIG_ENTITY_COLLECTIONS,
+  CONFIG_WORKSPACE_OVERRIDE_FORMAT,
   assertConfigDatabaseFormat,
   ConfigError,
   entityCollectionsForVersion,
@@ -20,6 +21,7 @@ import { validateEntityCapabilities } from "./config-capabilities.js";
 import { carryOverSecretLiterals, LITERAL_SECRET_FIELDS } from "./config-secret-sealing.js";
 import { isPlainObject } from "./utils.js";
 import { isMarkdownConfigMap } from "./markdown-document.js";
+import { agentWebSearchCredentialSchema, workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
 import type { AppConfigInput } from "./config.js";
 
 /**
@@ -469,6 +471,7 @@ export const databaseEntityRecordSchema = z
 
 export interface DatabaseConfigDocument {
   readonly globals?: Record<string, unknown> | undefined;
+  readonly workspaceOverrides?: Record<string, WorkspaceOverride> | undefined;
   readonly entities?:
     | {
         readonly [K in DatabaseEntityCollectionKey]?: Record<string, DatabaseEntityRecord> | undefined;
@@ -476,9 +479,47 @@ export interface DatabaseConfigDocument {
     | undefined;
 }
 
+export const workspaceCompactionFields = {
+  auto: z.boolean(),
+  threshold_percent: z.number().int().min(1).max(100),
+  prune: z.boolean(),
+};
+const workspaceOverrideSchema = z.strictObject({
+  ...workspaceCompactionFields,
+  web_search: z.strictObject({
+    ...workspaceWebSearchFields,
+    credentials: z.partialRecord(workspaceWebSearchCredentialProviderSchema, agentWebSearchCredentialSchema),
+  }).partial(),
+}).partial();
+type WorkspaceOverride = z.infer<typeof workspaceOverrideSchema>;
+
+/** Translate an allowed effective-config path to its path in the workspace diff. */
+export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined {
+  const [root, collection, id, section, group, field, provider] = path;
+  if (root !== "workspaces" || collection !== "instances" || !id || section !== "agent" || !field) return undefined;
+  if (group === "context_compaction" && path.length === 6 && Object.hasOwn(workspaceCompactionFields, field)) {
+    return [field];
+  }
+  if (group === "web_search" && path.length === 6 && Object.hasOwn(workspaceWebSearchFields, field)) {
+    return [group, field];
+  }
+  if (group === "web_search" && field === "credentials" && path.length === 7 &&
+    workspaceWebSearchCredentialProviderSchema.safeParse(provider).success) return [group, field, provider!];
+  return undefined;
+}
+
+function* workspaceOverrideEntries(override: WorkspaceOverride): Iterable<[ConfigPath, unknown]> {
+  const { web_search, ...compaction } = override;
+  for (const [field, value] of Object.entries(compaction)) yield [["agent", "context_compaction", field], value];
+  const { credentials, ...search } = web_search ?? {};
+  for (const [field, value] of Object.entries(search)) yield [["agent", "web_search", field], value];
+  for (const [provider, value] of Object.entries(credentials ?? {})) yield [["agent", "web_search", "credentials", provider], value];
+}
+
 export const databaseConfigDocumentSchema: z.ZodType<DatabaseConfigDocument> = z
   .object({
     globals: z.record(z.string(), z.unknown()).optional(),
+    workspaceOverrides: z.record(z.string().min(1), workspaceOverrideSchema).optional(),
     entities: z
       .object({
         providers: z.record(z.string().min(1), databaseEntityRecordSchema).optional(),
@@ -637,6 +678,11 @@ export function validateDatabaseDocument(
   assertConfigDatabaseFormat(formatVersion);
   assertNoPrototypeKeys(raw, []);
   const document = databaseConfigDocumentSchema.parse(raw);
+  if (document.workspaceOverrides !== undefined && formatVersion < CONFIG_WORKSPACE_OVERRIDE_FORMAT) {
+    throw new ConfigError("unsupported_config_version", "Workspace field overrides require database config format 3.", {
+      path: ["workspaceOverrides"],
+    });
+  }
   if (document.entities?.routes !== undefined && formatVersion < 2) {
     throw new ConfigError(
       "unsupported_config_version",
@@ -822,6 +868,15 @@ function setPathValue(root: Record<string, unknown>, path: ConfigPath, value: un
   current[path[path.length - 1]!] = value;
 }
 
+function unsetPathValue(root: Record<string, unknown>, path: ConfigPath): void {
+  for (let index = path.length - 1; index >= 0; index--) {
+    const parent = getPathValue(root, path.slice(0, index));
+    if (!isPlainObject(parent)) return;
+    delete parent[path[index]!];
+    if (Object.keys(parent).length > 0) return;
+  }
+}
+
 const EMPTY_ENTITY_IDS: FileEntityIds = {
   provider: new Set(),
   model_group: new Set(),
@@ -908,8 +963,23 @@ export function mergeConfigSources(input: {
           if (entrySource === "database" && fileEntityIds[collection.kind].has(id)) {
             continue;
           }
-          ordered.push([id, cloneConfigValue(entry)]);
-          recordSource([...path, id], entrySource);
+          const entryPath = [...path, id];
+          const value = cloneConfigValue(entry);
+          recordSource(entryPath, entrySource);
+          if (collection.kind === "workspace" && entrySource === "file" && isPlainObject(value)) {
+            const override = validDatabase?.workspaceOverrides?.[id];
+            for (const [suffix, setting] of workspaceOverrideEntries(override ?? {})) {
+              // Preserve malformed file data for effective-schema validation.
+              if (suffix.slice(1).every((_, index) => {
+                const parent = getPathValue(value, suffix.slice(0, index + 1));
+                return parent === undefined || isPlainObject(parent);
+              })) {
+                setPathValue(value, suffix, cloneConfigValue(setting));
+                recordSource([...entryPath, ...suffix], "database");
+              }
+            }
+          }
+          ordered.push([id, value]);
         }
       }
       return collection.shape === "array" ? ordered.map(([, value]) => value) : Object.fromEntries(ordered);
@@ -1034,7 +1104,9 @@ export function buildEffectiveConfigView(merged: MergedConfig, parsed: unknown):
         overridden.push({ source: "database", value: dbValue });
       }
     }
-    if (source === "database" && isDatabasePriorityPath(path)) {
+    const scopedEditable = merged.formatVersion >= CONFIG_WORKSPACE_OVERRIDE_FORMAT &&
+      workspaceOverridePath(path) !== undefined;
+    if (source === "database" && (isDatabasePriorityPath(path) || scopedEditable)) {
       // Database-priority prefixes win over the file; surface the file value
       // the same way file-owned fields surface shadowed database values.
       const fileValue = fileValueAt(path);
@@ -1047,7 +1119,7 @@ export function buildEffectiveConfigView(merged: MergedConfig, parsed: unknown):
       source,
       // Database-priority leaves stay writable even when the file supplies
       // the current fallback value (§3.15 exception).
-      editable: (source !== "file" || isDatabasePriorityPath(path)) && !isBootstrapLeaf(path),
+      editable: (source !== "file" || isDatabasePriorityPath(path) || scopedEditable) && !isBootstrapLeaf(path),
       effectiveValue: value,
       overriddenValues: overridden,
     });
@@ -1315,6 +1387,7 @@ export function applyConfigChangeset(
     [K in DatabaseEntityCollectionKey]?: Record<string, DatabaseEntityRecord> | undefined;
   } = { ...validatedBase.entities };
   let globals = validatedBase.globals;
+  const workspaceOverrides = { ...validatedBase.workspaceOverrides };
 
   const recordsOf = (collection: DatabaseEntityCollectionKey): Record<string, DatabaseEntityRecord> =>
     entities[collection] ?? {};
@@ -1367,6 +1440,38 @@ export function applyConfigChangeset(
   };
 
   for (const operation of operations) {
+    const overridePath = operation.op === "set" || operation.op === "unset" ? workspaceOverridePath(operation.path) : undefined;
+    if (overridePath !== undefined && (operation.op === "set" || operation.op === "unset")) {
+      const path = operation.path;
+      const id = path[2]!;
+      if (formatVersion < CONFIG_WORKSPACE_OVERRIDE_FORMAT) {
+        throw new ConfigError("unsupported_config_version", "Workspace field overrides require database config format 3.", { path });
+      }
+      if (operation.op === "set" && (!fileEntityIds.workspace.has(id) || isPrototypeKey(id))) {
+        throw new ConfigError("invalid_reference", `Workspace "${id}" must be defined in the current config file.`, { path });
+      }
+      const fields: Record<string, unknown> = cloneConfigValue(
+        Object.hasOwn(workspaceOverrides, id) ? workspaceOverrides[id]! : {},
+      );
+      if (operation.op === "unset") {
+        if (getPathValue(fields, overridePath) === undefined) {
+          throw new ConfigError("path_not_overridden", `${formatConfigPath(path)} has no database override to remove.`, { path });
+        }
+        unsetPathValue(fields, overridePath);
+      } else {
+        setPathValue(fields, overridePath, operation.value);
+      }
+      if (Object.keys(fields).length > 0) {
+        const checked = workspaceOverrideSchema.safeParse(fields);
+        if (!checked.success || (operation.op === "set" && operation.value === undefined)) {
+          throw new ConfigError("invalid_field_type", `Invalid value for ${formatConfigPath(path)}.`, { path });
+        }
+        workspaceOverrides[id] = checked.data;
+      } else {
+        delete workspaceOverrides[id];
+      }
+      continue;
+    }
     switch (operation.op) {
       case "create": {
         if (operation.collection === "routes" && formatVersion < 2) {
@@ -1459,22 +1564,7 @@ export function applyConfigChangeset(
           );
         }
         const next = cloneConfigValue(globals);
-        const parent = getPathValue(next, operation.path.slice(0, -1));
-        if (isPlainObject(parent)) {
-          delete parent[operation.path[operation.path.length - 1]!];
-        }
-        // Prune emptied intermediate objects so the removal leaves no `{}`
-        // residue that would re-materialize in the merged document.
-        for (let depth = operation.path.length - 1; depth >= 1; depth -= 1) {
-          const node = getPathValue(next, operation.path.slice(0, depth));
-          if (!isPlainObject(node) || Object.keys(node).length > 0) {
-            break;
-          }
-          const ancestor = getPathValue(next, operation.path.slice(0, depth - 1));
-          if (isPlainObject(ancestor)) {
-            delete ancestor[operation.path[depth - 1]!];
-          }
-        }
+        unsetPathValue(next, operation.path);
         globals = next;
         break;
       }
@@ -1486,6 +1576,7 @@ export function applyConfigChangeset(
   const result: DatabaseConfigDocument = {
     ...(globals !== undefined ? { globals } : {}),
     ...(Object.keys(entities).length > 0 ? { entities } : {}),
+    ...(Object.keys(workspaceOverrides).length > 0 ? { workspaceOverrides } : {}),
   };
   // Structural validation of the outcome; callers still re-validate the
   // merged effective config (references, schema) before publishing.

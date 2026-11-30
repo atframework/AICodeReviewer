@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createReviewEvent, prepareConfigPublication, publishConfig, previewConfigRoute, type ConfigStore } from "@aicr/core";
 import { createSqliteConfigStore } from "@aicr/core";
-import type { AppConfig } from "@aicr/core";
+import type { AppConfig, AppConfigInput } from "@aicr/core";
 import { closeStoreDb, createStoreDb } from "@aicr/store";
 import { computeScopeFingerprint } from "@aicr/outputs";
 import { bootstrapServerApp } from "../src/bootstrap.js";
@@ -132,7 +132,7 @@ interface Harness {
   readonly options: ServerAppOptions;
 }
 
-async function bootstrap(config: AppConfig, fileDocument = FILE_DOCUMENT): Promise<Harness> {
+async function bootstrap(config: AppConfig, fileDocument: AppConfigInput = FILE_DOCUMENT): Promise<Harness> {
   const options = await bootstrapServerApp({
     config,
     baseSystemPrompt: "test",
@@ -146,7 +146,7 @@ async function bootstrap(config: AppConfig, fileDocument = FILE_DOCUMENT): Promi
   return { options };
 }
 
-async function publishOperations(operations: Parameters<typeof prepareConfigPublication>[0]["operations"], fileDocument = FILE_DOCUMENT): Promise<void> {
+async function publishOperations(operations: Parameters<typeof prepareConfigPublication>[0]["operations"], fileDocument: AppConfigInput = FILE_DOCUMENT, formatVersion = 2): Promise<void> {
   const head = await store.readHead(NAMESPACE);
   const prepared = prepareConfigPublication({
     namespace: NAMESPACE,
@@ -157,7 +157,7 @@ async function publishOperations(operations: Parameters<typeof prepareConfigPubl
     fileDigest: "d".repeat(64),
     current: head === null ? {} : ((await store.readRevision(NAMESPACE, head.activeRevision))?.document ?? {}),
     operations,
-    formatVersion: 2,
+    formatVersion,
   });
   const result = await publishConfig(store, prepared, {});
   if (result.status !== "committed") throw new Error(`publish failed: ${result.status}`);
@@ -547,6 +547,51 @@ describe("runtime config generation integration (bootstrap)", () => {
       model: current.model!, autoApprove: current.agentAutoApprove, webSearch: current.webSearch });
     expect(command.length).toBeGreaterThan(0);
     expect((await resolve(context)).webSearch?.enabled).toBe(false);
+  });
+
+  it("materializes the published file workspace search policy and preserves the old bundle", async () => {
+    const searchPath = ["workspaces", "instances", "ws", "agent", "web_search"];
+    const workspace = {
+      source_repo: { trigger: "gitea-internal", repo: "acme/repo" },
+      agent: { default: "oh-my-pi" as const, web_search: { enabled: true, providers: ["brave"] } },
+    };
+    const file = {
+      ...FILE_DOCUMENT,
+      workspaces: { instances: { ws: workspace } },
+      config_sources: { ...FILE_DOCUMENT.config_sources, secret_refs: [
+        { env: "PAYMENTS_TAVILY", target: [...searchPath, "credentials", "tavily"], destinations: {} },
+      ] },
+    };
+    const config = makeConfig();
+    const harness = await bootstrap({ ...config, workspaces: { ...config.workspaces, instances: { ws: workspace } } }, file);
+    await publishOperations([
+      { op: "set", path: ["llm", "model_catalog"], value: { enabled: true, offline: true, cache: { backend: "memory" },
+        overrides: { "openai-prod/gpt-4o": { context_window: 16000, max_output_tokens: 512 } } } },
+    ], file);
+    const manager = harness.options.runtimeConfig!;
+    const before = await manager.admission();
+    const context = {
+      reviewEvent: createReviewEvent({ triggerName: "gitea-internal", provider: "gitea", workspaceId: "ws", repoRef: "acme/repo",
+        targetKind: "pull_request", author: {}, reason: "test" }),
+      provider: "gitea" as const, eventName: "pull_request", payload: {},
+    };
+    await publishOperations([
+      { op: "set", path: [...searchPath, "providers"], value: ["tavily"] },
+      { op: "set", path: [...searchPath, "timeout_seconds"], value: 29 },
+      { op: "set", path: [...searchPath, "credentials", "tavily"], value: "PAYMENTS_TAVILY" },
+    ], file, 3);
+    const after = await manager.admission();
+    const resolve = harness.options.reviewOrchestration!.optionsResolver!;
+    const current = await resolve({ ...context, configSnapshotId: after.snapshotId });
+    expect(current.webSearch).toMatchObject({ providers: ["tavily"], timeoutSeconds: 29 });
+    const bundle = await materializeRuntimeBundle({ adapter: current.agentAdapter!, model: current.model!,
+      workingDir: join(dir, "workspace-search-new"), webSearch: current.webSearch });
+    expect(bundle.envVars.TAVILY_API_KEY).toBe("${PAYMENTS_TAVILY}");
+    const old = await resolve({ ...context, configSnapshotId: before.snapshotId });
+    expect(old.webSearch?.providers).toEqual(["brave"]);
+    const oldBundle = await materializeRuntimeBundle({ adapter: old.agentAdapter!, model: old.model!,
+      workingDir: join(dir, "workspace-search-old"), webSearch: old.webSearch });
+    expect(oldBundle.envVars.TAVILY_API_KEY).toBeUndefined();
   });
 
   it("H02/H17: catalog overrides and daily budget change without resetting billed spend", async () => {

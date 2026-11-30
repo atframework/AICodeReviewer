@@ -1414,6 +1414,8 @@ models.dev 的 key 是 `<providerId>/<modelId>`（AI SDK 标识）。自定义 p
   先排空停止旧进程后升级，旧程序重启会拒绝 schema 2；Redis 保留原有键/JSON 格式，
   两版本的 v1/v2 文档读写和 stale CAS 由独立进程矩阵验证。更早版本或未来不兼容
   格式不在滚动升级窗口内，须另行验证。证据见 `migration-version-process.test.ts`。
+  首次发布 workspace 叶覆盖前应先更新所有读写副本，使其能读取 v3。现有 v1/v2
+  修订和会话快照继续可读，未引入覆盖的常规发布沿用 v2。
   PG 会话迁移锁等待上限 5 秒，事务内 lock/statement timeout 为 5/30 秒；锁失败
   保留旧状态并报告失败，不能当作已排空。
 - 业务 StoreDb 双后端:`packages/store` 的 sqlite 分支保留 legacy `_migrations`
@@ -1442,11 +1444,20 @@ models.dev 的 key 是 `<providerId>/<modelId>`（AI SDK 标识）。自定义 p
   对这些前缀豁免,UI 保持可编辑并提供按前缀 unset 的"重置数据库配置";
   `queue.kind`/`queue.sqlite`、storage 连接字段和 `deleted_project_grace_days`
   仍属 bootstrap 信任边界不可写。
+- 数据库配置文档 v3 允许 Admin 对文件 workspace 的
+  `agent.context_compaction.{auto,threshold_percent,prune}` 和
+  `agent.web_search.{enabled,providers,exclude,timeout_seconds}` 逐字段 `set/unset`。
+  固定目的地的 `agent.web_search.credentials.<provider>` 也可逐键覆盖。该路径复用
+  部署 env 授权和字面密钥封存，读取只返回掩码或 env 名。SearXNG 自定义目的地及其
+  凭据由配置文件提供。
+  `workspaceOverrides` 按 workspace ID 存差异，有效配置使用原有 workspace
+  schema。撤销覆盖后恢复最新文件或继承值。如果文件删除源 workspace，启动
+  忽略该差异，发布时需清除悬挂覆盖。工作区身份和沙箱配置仍由文件定义。
 - changeset 词汇:`create/update/delete/rename/set-enabled` 操作实体集合
   (providers/model_groups/triggers/channels/workspaces/routes/templates/prompts;
   template/prompt 的记录值是 markdown 文档字符串,frontmatter 仅作界面元数据,
   运行时只消费正文,模板/prompt 路径不当作凭据封存、读取不脱敏),`set/unset`
-  操作全局叶路径;实体值经 capability 校验(§P0 字段矩阵),文件拥有的实体
+  操作全局叶路径和上述受控 workspace 叶路径;实体值经 capability 校验(§P0 字段矩阵),文件拥有的实体
   与锁定的叶路径返回 `file_owned`;引用修改与被引用实体必须同一 changeset
   提交,发布后逐项解析 provider/model_group/trigger/channel/workspace 引用,
   缺失即 `invalid_reference`,整批不提交。channel `templates.{problem,summary}`

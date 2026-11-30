@@ -41,7 +41,7 @@ import {
   type WorkspaceResolutionEventContext,
   type WorkspaceSourceValues,
 } from "./config-resolution.js";
-import { DATABASE_ENTITY_COLLECTION_KEYS, type DatabaseConfigDocument } from "./config-source.js";
+import { DATABASE_ENTITY_COLLECTION_KEYS, workspaceOverridePath, type DatabaseConfigDocument } from "./config-source.js";
 import type { ConfigStore } from "./config-store.js";
 import {
   compileWorkspaceMatchDefinitions,
@@ -115,6 +115,9 @@ export async function previewConfigChangeset(input: ConfigChangesetPreviewInput)
         .map((operation) => ("collection" in operation ? `${operation.collection}` : null))
         .filter((value): value is string => value !== null),
     );
+    const scopedWorkspaces = new Set(input.operations.flatMap((operation) =>
+      "path" in operation && workspaceOverridePath(operation.path) !== undefined ? [operation.path[2]!] : [],
+    ));
     const affected: { kind: string; id: string; value: unknown }[] = [];
     const effective = prepared.effective;
     const entities = {
@@ -130,11 +133,13 @@ export async function previewConfigChangeset(input: ConfigChangesetPreviewInput)
       im_command_bindings: Object.entries(effective.im?.command_bindings ?? {}).map(([id, value]) => ({ id, value })),
     };
     for (const collection of DATABASE_ENTITY_COLLECTION_KEYS) {
-      if (!touched.has(collection)) {
+      if (!touched.has(collection) && collection !== "workspaces") {
         continue;
       }
       for (const record of entities[collection]) {
-        affected.push({ kind: collection, id: record.id, value: record.value });
+        if (touched.has(collection) || scopedWorkspaces.has(record.id)) {
+          affected.push({ kind: collection, id: record.id, value: record.value });
+        }
       }
     }
     return {

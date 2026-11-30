@@ -880,6 +880,8 @@ agent:
   timeout_seconds: 1800
   auto_approve: true
   context_compaction:
+    # A file-defined workspace can override these fields under its agent
+    # block, or in Admin → Workspaces → View → Workspace compaction overrides.
     auto: true # enable auto-compaction in supported agent runtimes
     # threshold_percent: 80 # compact at 80% of the model context window (Kilo)
     prune: true # prune old tool outputs between turns (Kilo / opencode v1; ignored on opencode v2)
@@ -895,6 +897,9 @@ agent:
   # switch only (Anthropic backend), copilot-cli = --excluded-tools=
   # web_search,web_fetch switch only (Copilot backend), zoo/pi = none.
   web_search:
+    # Set workspace policy in workspaces.instances.<id>.agent.web_search or
+    # Admin → Workspaces → View → Workspace web search overrides. Define
+    # custom SearXNG endpoints and their credentials in the deployment YAML.
     enabled: false
     # providers: ["tavily", "duckduckgo"]  # -> omp providers.webSearchOrder;
     #   kilo accepts only exa; opencode selects the first exa/parallel entry.

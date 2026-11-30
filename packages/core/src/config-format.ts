@@ -24,11 +24,12 @@ export const CONFIG_FORMAT_VERSION_CURRENT = 1;
 export const CONFIG_FORMAT_VERSION_PLANNED = 2;
 
 /** Database documents/effective configs have a separate reader/writer window. */
-export const CONFIG_DATABASE_FORMAT_WINDOW = Object.freeze({ min: 1, max: 2 });
+export const CONFIG_WORKSPACE_OVERRIDE_FORMAT = 3;
+export const CONFIG_DATABASE_FORMAT_WINDOW = Object.freeze({ min: 1, max: CONFIG_WORKSPACE_OVERRIDE_FORMAT });
 
 export function assertConfigDatabaseFormat(version: number): void {
   if (!Number.isSafeInteger(version) || version < CONFIG_DATABASE_FORMAT_WINDOW.min || version > CONFIG_DATABASE_FORMAT_WINDOW.max) {
-    throw new ConfigError("unsupported_config_version", `Database config format ${String(version)} is unsupported; reader/writer range is 1–2.`);
+    throw new ConfigError("unsupported_config_version", `Database config format ${String(version)} is unsupported; reader/writer range is ${CONFIG_DATABASE_FORMAT_WINDOW.min}–${CONFIG_DATABASE_FORMAT_WINDOW.max}.`);
   }
 }
 

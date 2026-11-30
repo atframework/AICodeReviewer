@@ -1111,6 +1111,145 @@ function createApp({ root, api, runtime, formState, schedule }) {
     for (const details of host.querySelectorAll("details.cfg-section")) syncOneSectionVisibility(details);
   }
 
+  function publishWorkspaceOverride(drawer, suffix, value) {
+    const path = ["workspaces", "instances", drawer.record.id, "agent", ...suffix];
+    void submitChangeset({
+      operations: [value === undefined ? { op: "unset", path } : { op: "set", path, value }],
+      operationId: newOperationId(),
+      context: { kind: "action", page: drawer.page, baseInput: drawer.baseInput, closeOnCommit: true },
+    });
+  }
+
+  function renderCompactionOverrides(drawer) {
+    const fields = drawer.record?.compactionOverrides;
+    if (!Array.isArray(fields)) return null;
+    const section = el("section", "cfg-panel");
+    section.append(el("h3", "cfg-subtitle", "Workspace compaction overrides"));
+    const labels = { auto: "Automatic compaction", threshold_percent: "Context threshold (%)", prune: "Prune tool output" };
+    for (const field of fields) {
+      if (!Object.hasOwn(labels, field.key)) continue;
+      const row = el("div", "cfg-field");
+      const label = el("label", "cfg-field-label", labels[field.key]);
+      const numeric = field.key === "threshold_percent";
+      const input = el(numeric ? "input" : "select", "cfg-input");
+      input.id = `cfg-workspace-compaction-${field.key}`;
+      label.htmlFor = input.id;
+      if (numeric) {
+        input.type = "number";
+        input.min = "1";
+        input.max = "100";
+        input.required = true;
+      } else {
+        for (const value of ["true", "false"]) {
+          const option = el("option", undefined, value === "true" ? "Enabled" : "Disabled");
+          option.value = value;
+          input.append(option);
+        }
+      }
+      input.value = field.value === undefined ? "" : String(field.value);
+      const origin = field.overridden ? "Database override" : field.fileValue !== undefined ? "Configuration file" : "Inherited";
+      row.append(label, input, el("div", "cfg-field-note", `${origin} · File value: ${field.fileValue ?? "Inherited"}`),
+        button("cfg-btn cfg-btn-primary", `Save ${labels[field.key]}`, () => {
+          if (input.reportValidity()) publishWorkspaceOverride(drawer, ["context_compaction", field.key], numeric ? input.valueAsNumber : input.value === "true");
+        }));
+      if (field.overridden) {
+        row.append(button("cfg-btn cfg-btn-ghost", `Clear override for ${labels[field.key]}`,
+          () => publishWorkspaceOverride(drawer, ["context_compaction", field.key])));
+      }
+      section.append(row);
+    }
+    return section;
+  }
+
+  function renderSearchOverrides(drawer) {
+    const search = drawer.record?.searchOverrides;
+    if (!Array.isArray(search?.settings) || !Array.isArray(search.keys)) return null;
+    const section = el("section", "cfg-panel");
+    section.append(el("h3", "cfg-subtitle", "Workspace web search overrides"));
+    const labels = { enabled: "Web search", providers: "Search providers (comma separated)", exclude: "Excluded providers (comma separated)", timeout_seconds: "Search timeout (seconds)" };
+    const option = (label, value) => {
+      const node = el("option", undefined, label);
+      node.value = value;
+      return node;
+    };
+    const labeled = (name, input, id) => {
+      const label = el("label", "cfg-field-label", name);
+      input.id = id;
+      label.htmlFor = id;
+      return label;
+    };
+    const display = (value) => Array.isArray(value) ? value.join(", ") || "[]" : String(value ?? "Inherited");
+    for (const field of search.settings) {
+      if (!Object.hasOwn(labels, field.key)) continue;
+      const row = el("div", "cfg-field");
+      const toggle = field.key === "enabled";
+      const numeric = field.key === "timeout_seconds";
+      const input = el(toggle ? "select" : "input", "cfg-input");
+      if (toggle) input.append(option("Enabled", "true"), option("Disabled", "false"));
+      if (numeric) {
+        input.type = "number";
+        input.min = "1";
+        input.max = "300";
+        input.required = true;
+      }
+      input.value = Array.isArray(field.value) ? field.value.join(", ") : String(field.value ?? "");
+      const label = labeled(labels[field.key], input, `cfg-workspace-search-${field.key}`);
+      const suffix = ["web_search", field.key];
+      const source = field.overridden ? "Database override" : field.fileValue !== undefined ? "Configuration file" : "Inherited";
+      row.append(label, input, el("div", "cfg-field-note", `${source} · File value: ${display(field.fileValue)}`),
+        button("cfg-btn cfg-btn-primary", `Save ${labels[field.key]}`, () => {
+          if (!input.reportValidity()) return;
+          const value = toggle ? input.value === "true" : numeric ? input.valueAsNumber
+            : input.value.split(",").map(value => value.trim()).filter(Boolean);
+          publishWorkspaceOverride(drawer, suffix, value);
+        }));
+      if (field.overridden) row.append(button("cfg-btn cfg-btn-ghost", `Clear override for ${labels[field.key]}`,
+        () => publishWorkspaceOverride(drawer, suffix)));
+      section.append(row);
+    }
+
+    const row = el("div", "cfg-field");
+    const provider = el("select", "cfg-input");
+    provider.append(...search.keys.map(key => option(key.provider, key.provider)));
+    const mode = el("select", "cfg-input");
+    mode.append(option("Use environment variable", "env"), option("Set new key", "literal"));
+    const input = el("input", "cfg-input");
+    input.required = true;
+    input.autocomplete = "off";
+    const status = el("div", "cfg-field-note");
+    const current = () => search.keys.find(key => key.provider === provider.value);
+    const suffix = () => ["web_search", "credentials", provider.value];
+    const clear = button("cfg-btn cfg-btn-ghost", "Clear search key override",
+      () => publishWorkspaceOverride(drawer, suffix()));
+    const save = button("cfg-btn cfg-btn-primary", "Save search key override", () => {
+      if (!input.reportValidity()) return;
+      publishWorkspaceOverride(drawer, suffix(), mode.value === "literal" ? { value: input.value } : input.value.trim());
+    });
+    const updateInput = () => {
+      const key = current();
+      input.type = mode.value === "literal" ? "password" : "text";
+      input.placeholder = mode.value === "literal" && key?.mode === "literal" ? "(set — never displayed)" : "";
+      input.value = mode.value === "env" && key?.mode === "env" ? key.envName : "";
+    };
+    const updateProvider = () => {
+      const key = current();
+      clear.hidden = key?.overridden !== true;
+      mode.value = key?.mode === "literal" ? "literal" : "env";
+      const source = key?.overridden ? "Database override" : key?.file ? "Configuration file" : "Inherited";
+      status.textContent = key?.mode === "unset" ? "No key configured" : `${source} · ${key?.mode === "env" ? key.envName : "Key set"}`;
+      updateInput();
+    };
+    provider.addEventListener("change", updateProvider);
+    mode.addEventListener("change", updateInput);
+    row.append(labeled("Search key provider", provider, "cfg-workspace-search-key-provider"), provider,
+      labeled("Search key mode", mode, "cfg-workspace-search-key-mode"), mode,
+      labeled("Search key or environment variable", input, "cfg-workspace-search-key-value"),
+      input, status, save, clear);
+    updateProvider();
+    section.append(row);
+    return section;
+  }
+
   function renderDrawer() {
     const drawer = state.drawer;
     if (drawer === null) return;
@@ -1134,6 +1273,10 @@ function createApp({ root, api, runtime, formState, schedule }) {
       title.textContent = `New ${drawer.page.entity.kind.replace(/_/g, " ")}`;
     }
     box.append(title);
+    const overrides = renderCompactionOverrides(drawer);
+    if (overrides !== null) box.append(overrides);
+    const searchOverrides = renderSearchOverrides(drawer);
+    if (searchOverrides !== null) box.append(searchOverrides);
 
     if (drawer.copiedRefs.length > 0) {
       const hint = el("div", "cfg-field-note");
@@ -1765,7 +1908,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
     updateDrawerSaveState();
     if (context.kind === "globals") updateGlobalsSaveState(context.entry);
     renderStatusBar();
-    const base = context.kind === "drawer" ? context.drawer.baseInput : context.kind === "globals" ? context.entry.baseInput : null;
+    const base = context.kind === "drawer" ? context.drawer.baseInput : context.kind === "globals" ? context.entry.baseInput : context.baseInput ?? null;
     const payload = retryPayload ?? {
       baseRevision: base ? base.baseRevision : headRevision(),
       fileDigest: base ? base.fileDigest : state.view.fileDigest,
@@ -1810,6 +1953,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (context.kind === "globals") {
       state.pageSessions.delete(context.page.id);
     }
+    if (context.closeOnCommit) closeDrawer();
     renderPage();
   }
 
@@ -2019,6 +2163,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (context.kind === "globals") {
       state.pageSessions.delete(context.page.id);
     }
+    if (context.closeOnCommit) closeDrawer();
     state.fieldErrors = [];
     await ensurePageData(currentPage());
     renderPage();
@@ -2209,6 +2354,7 @@ const CONFIG_APP_STYLES = `
 .cfg-page-title{font-size:1rem;font-weight:600}
 .cfg-subtitle{font-size:0.9375rem;font-weight:600;margin:0.75rem 0 0.5rem}
 .cfg-btn{display:inline-flex;align-items:center;justify-content:center;padding:0.5rem 1rem;border:none;border-radius:6px;font-size:0.875rem;cursor:pointer;background:var(--border);color:var(--text)}
+.cfg-btn[hidden]{display:none}
 .cfg-btn:disabled{opacity:0.55;cursor:not-allowed}
 .cfg-btn:hover:not(:disabled){opacity:0.85}
 .cfg-btn-sm{padding:0.25rem 0.625rem;font-size:0.75rem}
