@@ -1,8 +1,8 @@
 # Instruction and Skill Authoring Sources
 
 Read only the record for the external contract being changed. Dates describe the
-last evidence check, not guaranteed current behavior. Retained records were not
-revalidated by the 2026-09-12 layout change unless explicitly marked below.
+last evidence check. Record the version or rolling page, the portion read and
+whether a client was exercised.
 
 ## AGENTS.md standard
 
@@ -16,21 +16,23 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
 
 ## Agent Skills open standard
 
-- Sources:
-  - <https://agentskills.io/>
-  - <https://agentskills.io/specification>
-  - <https://agentskills.io/skill-creation/quickstart>
-  - <https://agentskills.io/skill-creation/best-practices>
-  - <https://agentskills.io/skill-creation/optimizing-descriptions>
-  - <https://agentskills.io/skill-creation/evaluating-skills>
-  - <https://agentskills.io/skill-creation/using-scripts>
-  - <https://agentskills.io/llms.txt>
-  - <https://learn.chatgpt.com/docs/build-skills>
-  - <https://code.claude.com/docs/en/skills>
-- Evidence: Use matching skill directory/name and concrete descriptions. Metadata, body, and supporting references load progressively. Keep required name/description portable; state when each reference is needed and validate realistic tasks.
-- `last_checked`: 2026-09-12
-- `next_review`: 2026-12-12
-- `update_trigger`: Re-check before changing `SKILL.md` frontmatter shape, skill directory layout, script expectations, or skill activation descriptions.
+- The [specification](https://agentskills.io/specification) defines required
+  metadata and directory naming. [Authoring practices](https://agentskills.io/skill-creation/best-practices)
+  recommend keeping common steps in the body and loading details on demand.
+- The [description guide](https://agentskills.io/skill-creation/optimizing-descriptions)
+  tests selection with positive requests and close non-matches in a client.
+  The [output evaluation guide](https://agentskills.io/skill-creation/evaluating-skills)
+  compares artifacts on the same input. These checks answer different questions.
+- [Claude Code invocation settings](https://code.claude.com/docs/en/skills)
+  include `user-invocable`. Existing skills use this client extension to hide
+  them from the user's slash menu while allowing automatic invocation. Parsers
+  restricted to the portable fields can flag this key.
+- `last_checked`: 2026-11-30, rolling specification and authoring guides.
+  Also checked the rolling Claude Code frontmatter reference. Client discovery
+  depends on the installed client.
+- `next_review`: 2027-02-28
+- `update_trigger`: Changes to skill format, description, supporting resources
+  or how the project evaluates routing and results.
 
 ## Code review agent design (Augment, Claude Code, OpenAI Codex, Qodo)
 
@@ -60,22 +62,28 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
 
 ## Context routing and current authoring checks
 
-- Sources:
-  - <https://agentskills.io/skill-creation/best-practices>
-  - <https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents>
-  - <https://learn.chatgpt.com/docs/build-skills>
-  - <https://code.claude.com/docs/en/memory>
-- Evidence: Keep a small stable entrypoint, concrete skill descriptions and conditional references. Retain project-specific gotchas; omit generic tutorials. Claude imports support the thin @AGENTS.md bridge. Static byte reductions require separate behavioral validation before claiming model-quality gains.
-- `last_checked`: 2026-09-12
-- `next_review`: 2026-12-12
-- `update_trigger`: Instruction loading, skill metadata, reference routing or prompt-authoring changes.
+- [Claude Code memory](https://code.claude.com/docs/en/memory#import-additional-files)
+  documents relative `@` imports and their expansion into context. The tracked
+  `CLAUDE.md` imports the root guide. A Markdown navigation link can direct a
+  later read. Measure loaded files separately from repository size.
+- `last_checked`: 2026-11-30, rolling Claude Code import documentation.
+  Runtime loading was not exercised.
+- `next_review`: 2027-02-28
+- `update_trigger`: Changes to shared entrypoints, Claude imports or client discovery.
 
 ## Editorial guidance
 
-- Local input: the user-supplied *AI 写作规范：准确、自然，保留作者声音*,
-  with source checks dated 2026-10-06. Reviewed its short rules, heading and
-  entry-label guidance, technical safeguards, visual examples and update method.
-  The portable repository rules do not require access to the user's notebook.
+- Local inputs checked on 2026-11-30 were the November 28 copies of
+  *AI Agent 与 Skills 初始化提示词* and *AI 写作规范：准确、自然，保留作者声音*.
+  The former supplies the requirement-by-requirement full-audit workflow.
+  The latter supplies semantic comparison, author voice, bilingual example
+  handling and representative counterexamples. Both are portable here without
+  access to a personal notebook.
+- [Google Technical Writing: Self-editing](https://developers.google.com/tech-writing/two/editing)
+  uses the reader's background and a separate editing pass to check a draft.
+  Google's [global audience guide](https://developers.google.com/style/translation)
+  recommends consistent terminology and clear references across languages.
+  Both rolling guides were read on 2026-11-30. Neither evaluates this project.
 - Sources checked on 2026-11-13:
   - [Google: Voice and tone](https://developers.google.com/style/tone), page
     updated 2026-05-27: direct, useful technical prose; repeated openings,
@@ -108,7 +116,7 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
 - Validation limits: local source, link, metadata, rendering and repository
   checks do not establish a model-quality improvement. No controlled multi-model
   writing comparison, reader blind evaluation or detector benchmark was run.
-- `last_checked`: 2026-11-13
-- `next_review`: 2027-02-13
+- `last_checked`: 2026-11-30 for the local inputs and two Google guides above.
+- `next_review`: 2027-02-28
 - `update_trigger`: Repeated loss of meaning or author voice, new language or
   genre, changed official editorial guidance, or materially different research.

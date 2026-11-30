@@ -1,60 +1,50 @@
 ---
 name: ai-agent-maintenance
-description: "Audit and maintain repository prompts, skills, bridges, and AI reference routing; skip feature edits that leave AI assets unchanged."
+description: "Maintain repository agent instructions, skills and client bridges. Use for rule ownership, missing guidance or skill selection. For bundle generation use agent-runtime-integration."
 user-invocable: false
 ---
 
-# AI Agent Maintenance
+# AI agent maintenance
 
 ## Instruction ownership
 
-1. Inventory current instructions, skills, references, runtime prompt builders,
-   and their callers. Start with `git status`/`git diff`; preserve unrelated edits.
-   Measure bytes as well as lines, and trace which files a typical task loads.
-2. Verify changed authoring/compatibility claims through the matching record in
-   [the source map](../../../docs/ai/source-index.md) and current primary sources.
-   Preserve older verification dates for records not refreshed.
-3. State the evidence-backed plan before editing. For each rule choose one owner:
-   global invariant → `AGENTS.md`; workflow → matching skill; conditional specification
-   → topic reference; external evidence → source record; history → milestone.
-4. Merge duplicates and remove generic advice, stale snapshots, and incident
-   narratives. Retain non-obvious invariants, failure boundaries, and source/test
-   pointers. Do not copy complete schemas, CLI manuals, or deployment runbooks.
+1. Trace an affected task from discovery to the instructions it actually reads.
+   Inspect the existing entrypoint, relevant skills, references and callers.
+   For a client or format claim, check the matching [source record](../../../docs/ai/source-index.md)
+   against the upstream specification and the version in use. Date only the
+   claims checked and distinguish documented support from an observed load.
+2. Keep one owner for each rule. Put shared invariants in `AGENTS.md`, procedures
+   in the matching skill and conditional details in a directly linked reference.
+   Use functional `AGENTS.*.md` names for AI topic guides linked from the root.
+   Merge overlapping rules at their owner. Keep the conditions, exceptions and
+   regression checks that affect a decision.
+3. Match the skill directory and frontmatter `name`. Describe the user's task
+   and its nearest ambiguous case. Preserve invocation settings. A common task
+   should be possible from the body alone. When a reference is needed, name the
+   condition and check the path from the consuming client. Before adopting an
+   external skill, inspect the pinned bundle's scripts, hooks, dependencies and
+   outbound access against the task's permissions.
+4. For an initialization or full instruction audit, read the supplied brief
+   through its end, including tables and conditional items. Map each requirement
+   or supplied ID to its owner and section, status and evidence in one working
+   record. Give reasons for inapplicable items and identify blocked checks.
+   Re-read the mapped content before closing each item. Keep open IDs with the
+   existing plan for handoff. A focused edit needs only its affected requirements.
 
-## Context routing
+## Verification
 
-- Descriptions name the task and a useful exclusion; directory and frontmatter
-  `name` match. Preserve existing invocation metadata. Do not add proprietary
-  fields for correctness or generate tool-private copies in Git.
-- Keep the skill body sufficient for its common workflow. Link each substantial
-  reference with a concrete trigger; do not instruct agents to read all references.
-  Keep short skills self-contained instead of adding unnecessary routing layers.
-- The root guide, skill index, pitfall map, and source map are navigation, not
-  duplicate manuals. Update inbound links when moving content; preserve stable
-  architecture anchors and ongoing task documents.
-- Runtime prompts cannot assume repository-maintenance references are available
-  in a review sandbox. Keep required output/security rules self-contained.
-  The current bundle copies skill bodies only; linked references remain source
-  files and require source-checkout access or an explicit context fetch.
-  For model/MCP/layering changes use
-  [runtime integration](../agent-runtime-integration/SKILL.md).
-- Add retry-derived lessons only when they change future decisions; merge with
-  the closest existing rule. Launcher access-denied is already covered by the
-  [Windows reference](../modern-cli-toolkit/references/powershell-for-agents.md).
-- Prose in prompts, skills, bridges, and docs follows
-  [writing guidance](references/writing-guidance.md): current-version-only
-  statements, heading conventions, semantic checks and editorial rules live there.
-
-## Validation
-
-- Run the real repository Markdown gate after the final edit; verify it discovers
-  new references. Check YAML metadata, local links, moved anchors, and duplicate
-  active instruction surfaces.
-- Walk representative tasks through the revised routing and compare required
-  reads and bytes. Check both positive and negative skill-selection cases.
-  Structural checks do not prove model quality or runtime token savings.
-- For runtime prompt edits, preserve placeholders and tool interfaces and run
-  assembly/runtime tests plus the applicable baseline gates. Preserve independent
-  triage, repair, and resolution prompts unless their own specification needs editing.
-- Sync affected docs, examples and roadmap navigation; keep research reports and
-  measurements under `build/`. Report which surfaces were retained and why.
+- Check frontmatter, relative links, anchors, bridge targets and Markdown
+  discovery. Trace an ordinary task and a close non-match through the edited
+  routes. Compare required reads and bytes when reducing context.
+- For a changed trigger, test realistic requests in the target client and inspect
+  actual skill calls. To evaluate the result, compare artifacts on identical
+  inputs with the old skill or without it. Include a fresh case. Report static
+  checks, observed calls and output comparisons separately.
+- For runtime prompt edits, follow [runtime integration](../agent-runtime-integration/SKILL.md).
+  Preserve placeholders, tool interfaces and independent triage, repair and
+  resolution contracts. Keep required output and security rules in the delivered
+  prompt. The review bundle copies skill bodies only.
+- For editorial changes to prompts or bridges, use the relevant section of the
+  [writing guide](references/writing-guidance.md). For a milestone, use its
+  [milestone rules](references/writing-guidance.md#milestones). Retire a completed
+  plan after validating the result and preserving durable decisions.

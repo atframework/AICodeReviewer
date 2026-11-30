@@ -22,10 +22,13 @@ user-invocable: false
 - Keep commands non-interactive, output bounded, and formats machine-readable.
   Search filenames/headings before reading large files. `rg` exit 1 means no
   match; inspect other nonzero exits before changing approach.
+- A wait interval can expire while a command is still running. Check the
+  original process and its output before relaunching. After a write times out,
+  inspect the target state before retrying.
 - On Windows use PowerShell 7+ with no profile. Pass path globs through tool
   flags such as `rg -g`, since PowerShell does not expand native-command globs.
   Read [PowerShell rules](references/powershell-for-agents.md) for scripts,
   quoting, encoding, launcher failures, or SSH commands.
-- Read [the tool catalog](references/tool-catalog.md) only for less common tools
-  or runtime-image installation work. Check `deploy/Dockerfile` before changing
+- Read [the tool catalog](references/tool-catalog.md) for less common tools,
+  cross-environment Git transfers or runtime-image installation work. Check `deploy/Dockerfile` before changing
   any promised tool availability; do not install tools merely to follow a list.
