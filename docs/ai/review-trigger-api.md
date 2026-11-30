@@ -18,7 +18,8 @@
 | 方法与路由 | 语义 |
 | --- | --- |
 | `POST /api/v1/workspaces/{workspace}/reviews` | `Authorization: Bearer <token>`、`Content-Type: application/json`、`Idempotency-Key` 必填。鉴权→绑定仓库→固定目标→持久接受。成功 202，含 `Location` 和轮询建议 `Retry-After`。 |
-| `GET /api/v1/workspaces/{workspace}/reviews/{request_id}` | 同一服务身份、当前仍有效的 scope 才能查询，返回 200。终态提供 run_id、结果摘要/统计与已授权的报告链接；不公开原 diff、工具 transcript、配置和凭据。响应带 `Cache-Control: no-store`。 |
+| `GET /api/v1/workspaces/{workspace}/reviews/{request_id}` | 同一服务身份、当前仍有效的 scope（`review:read`）才能查询，返回 200。未终态可带轮询建议 `Retry-After`；终态提供 run_id、结果摘要/问题计数与已授权的报告链接，不公开原 diff、工具 transcript、配置和凭据。响应带 `Cache-Control: no-store`。 |
+| `POST /api/v1/workspaces/{workspace}/reviews/{request_id}/cancel` | 同一主体持有 `review:create`（或管理端取消接口）可取消未终态请求：原子递增 fence 并将未发布请求置为 `cancelled`，已进入远端发送的阶段保留收据核对边界，返回 200 及当前资源状态。 |
 
 示例请求（占位符，不含真实凭据）：
 
@@ -41,7 +42,7 @@ Content-Type: application/json
 {"request_id":"req_485","state":"queued","workspace":"payments","resolved_target":{"vcs":"git","head":"0123456789abcdef0123456789abcdef01234567","base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"run_id":null}
 ```
 
-URL 中 workspace 为已配置定义 ID。单仓库 `source_repo` 自动取得绑定；多项目 `match` 模式请求另传 `source: {trigger, repo_ref}` 两个标识，交给同一 resolver 验证并物化具体 WorkspaceBinding。已配置单源若传 source，须完全相符。绑定须启用、授权且有独一匹配；不接受 URL、连接参数、凭据、凭空构造的 instance_id 或“第一个匹配”。对同一动态定义的不同仓库，持久身份和授权均保留实际 project key。需要仅授权其中一库时在 token 记录给出 `repo_refs` 白名单；缺省授权该定义中当前可匹配的库。仅接收 `target` 和可选 `source`；固定类型、UTF-8 JSON、body 上限建议 16 KiB、标识长度受限，未知字段报错。调用者不能覆盖模型、输出地址、shell、授权或回调 URL。
+URL 中 workspace 为已配置定义 ID。单仓库 `source_repo` 自动取得绑定；多项目 `match` 模式请求另传 `source: {trigger, repo_ref}` 两个标识，交给同一 resolver 验证并物化具体 WorkspaceBinding。已配置单源若传 source，须完全相符。绑定须启用、授权且有独一匹配；不接受 URL、连接参数、凭据、凭空构造的 instance_id 或“第一个匹配”。对同一动态定义的不同仓库，持久身份和授权均保留实际 project key。需要仅授权其中一库时在 token 记录给出 `repo_refs` 白名单；缺省授权该定义中当前可匹配的库。仅接收 `target`、可选 `source` 与可选布尔值 `dry_run`（默认 `false`；`true` 时完整执行取证与评审并在 `GET` 返回结构化摘要及统计，跳过全部外部输出通道写入，供 CI 门禁预检使用）；固定类型、UTF-8 JSON、body 上限建议 16 KiB、标识长度受限，未知字段报错。调用者不能覆盖模型、输出地址、shell、授权或回调 URL。
 
 ## 身份、轮换与成本
 
@@ -63,7 +64,7 @@ workspaces:
 ```
 
 - 默认关闭；开启时无任一有效机器凭据或引用的 secret 缺失，配置加载给出字段错误，路由保持拒绝。全局 token 的 `workspaces` 必填，允许显式 `["*"]`；workspace token 的 scope 固定为本定义与可选 repo_refs，拒绝跨域字段。凭据只能由部署/受信管理配置声明，拒绝仓库提供的 `workspace.yaml`、trigger payload、技能或插件增加授权。已有 `api_key(_env)` 继续用于原用途，不静默授予新 API 权限。
-- 配置加载时校验全局唯一 key ID、格式、secret 强度、重复 secret、scope/目标及可选 `expires_at`，编译只读 Map。键值为 ID，记录 secret 的 SHA-256 定长摘要、有效期、所属 scope 和稳定 principal。高熵随机值允许快速摘要；每次只做一次查表、一次哈希和 Node `crypto.timingSafeEqual`。未知 ID 也用固定长度 dummy digest 走同样比较。只支持 TLS（或受信 TLS 终止代理）；拒绝重复/冲突 Authorization、URL/body token；日志与指标禁止输出 header、摘要或 secret。
+- 配置加载时校验全局唯一 key ID、格式、secret 强度、重复 secret、scope/目标及可选 `expires_at`，编译只读 Map。键值为 ID，记录 secret 的 SHA-256 定长摘要、有效期、所属 scope 和稳定 principal。高熵随机值允许快速摘要；每次只做一次查表、一次哈希和 Node `crypto.timingSafeEqual`。未知 ID 也用固定长度 dummy digest 走同样比较。只支持直接 TLS 或匹配 `server.trust_proxy` 的反向代理 `X-Forwarded-Proto: https`（绝不信任未授信对端的转发头；本地回环明文仅在显式本地测试开关下放行）；拒绝重复/冲突 Authorization、URL/body token；日志与指标禁止输出 header、摘要或 secret。
 - 身份命名空间含部署/租户和授予者（全局或 workspace 定义）及 principal。轮换允许多个 key 指向同一主体和目标，新旧 key 可重放其自己的幂等请求；同名的其他 workspace principal 不能冒领。记录接受时 key ID 用于审计；排队执行和读状态时按当前有效授权复查主体/目标。只撤旧 key 且有替代授权时可续跑；撤全部授权/缩小范围后禁止新的取源和发布。处于发送中的远端动作使用既有收据/未知状态核对。
 - 密钥轮换发布带 generation 的不可变索引，原子替换所有副本，未同步的副本在有效 generation 校验前拒绝新 API；滚动重启和手动改配置均需实测。排队任务固定业务配置，鉴权复查取最新凭据策略。限流分为入口/IP（只信任受信代理）、主体和 workspace；多副本共享限额，并沿用 workspace 队列并发、预算及执行窗口。未知 key 不建无限基数桶。不为每个鉴权调用查询 VCS、扫描所有 workspace 或执行慢密码散列。
 
@@ -95,10 +96,10 @@ API 请求使用独立 request 表，接现有 store 的 migration runner、通�
 | 领取/进度 | request_id、owner、fence、lease_until、next_attempt_at、phase、attempts_by_phase、checkpoint、收据引用。获取租约原子递增 fence；更新须同时匹配 request_id、fence、预期阶段；零行更新立即停止。 |
 | 运行关联 | 请求第一次派发即分配稳定 run_id；重试或切 worker 复用。API 重审沿用原目标的输出路由，按同一收据键恢复；IM 通知 outbox 只属于 IM 请求。 |
 
-1. 在 VCS I/O 前限流和鉴权，解析/校验有界输入。按 `(namespace, principal, workspace definition, Idempotency-Key)` 唯一，摘要包含协议版本、规范化 source 与请求 target（原始分支名参与）。不同 body/target 使用同一键返回 409。同主体相同输入先检查已固定记录，可以直接返回之前的 ID 和固定版本。
+1. 在 VCS I/O 前限流和鉴权，解析/校验有界输入。按 `(namespace, principal, workspace definition, Idempotency-Key)` 唯一，摘要包含协议版本、规范化 source、请求 target（原始分支名参与）与 `dry_run` 标志。不同 body/target 使用同一键返回 409。同主体相同输入先检查已固定记录，可以直接返回之前的 ID 和固定版本。
 2. 并发首请求以数据库唯一约束预占 key，带租约和 fence，有界解析 VCS；同键竞争等待短时间或返回 503 + Retry-After。首个持有者把固定目标、实际绑定、snapshot、origin、acceptedAt、queued 状态和可恢复执行标记在一个事务中提交后才返回 202。VCS 解析前崩溃时尚未接受，由接手者解析；提交后即使首次响应丢失也返回同一固定结果。输入导致的确定拒绝保存短期响应，瞬时错误允许同键退避重试。
-3. SQLite/PostgreSQL 持久存储是请求真源。有队列时以事务 outbox 通知，或由可恢复扫描器领取 queued 行。API worker 按 request_id 实现 lease/renew/fence，接通既有并发与调度。扩展 `review-event.ts` 的 requestOrigin，加 api_request、request_id、principal_id、key_id；沿用 source trigger/profile、workspace binding、输出路由与 run_id 关联。
-4. 状态为 queued → running → publishing → succeeded/skipped/failed/rejected，窗口内待执行保留 queued + next_attempt_at；远端是否发送无法核实用 publication_unknown。GET 返回 request_id、state、accepted_at、updated_at、resolved_target、可空 run_id 和稳定 error_code；重放相同 POST 在未终态返回 202，终态返回 200 和原资源。已知收据只恢复未完成阶段；lease 过期的旧 worker 不能更新状态或再次发布。同键幂等与不同键的主动重审分开；不同键重审同目标沿用活跃目标执行互斥，保留各自 request_id。
+3. SQLite/PostgreSQL 持久存储（`StoreDb`）是请求真源；`review_api.enabled: true` 时即使未配置 Web Admin 也须在 `bootstrap.ts` 的 `needsStore` 初始化存储。队列通知兼容 `queue.kind` 的 `memory`/`sqlite`/`redis`，由事务 outbox 或可恢复扫描器领取 queued 行。API worker 按 request_id 实现 lease/renew/fence，接通既有 `ExecutionConcurrency` 与执行窗口，并在 `review-cancellation.ts` 注册 `cancelApiReviewRequest` 以支持用户与管理端取消。扩展 `packages/core/src/review-event.ts` 的 `requestOrigin` 联合分支（新增 `kind: "api_request"`，含 `requestId`、`principalId`、`keyId`、`dryRun`）及 `live-runs.ts` 的 `LiveRunSource`（新增 `"review_api"`）；由于 v1 目标不含 PR/MR 编号，构造 `ReviewEvent` 时固定 `targetKind: "commit"` 与 `projectEventResolution` 快照：依赖 PR 上下文的通道（`github_pr`、`gitlab_mr`、`gitea_pr`）按既有非 PR 规则静默跳过，提交评论、受管问题工单与 IM 汇总通道按 workspace 路由正常发布（`dry_run: true` 时全部跳过外发）。
+4. 状态为 queued → running → publishing → succeeded/skipped/failed/rejected/cancelled，窗口内待执行保留 queued + next_attempt_at；远端是否发送无法核实用 publication_unknown。GET 返回 request_id、state、accepted_at、updated_at、resolved_target、dry_run、可空 run_id 和稳定 error_code；重放相同 POST 在未终态返回 202，终态返回 200 和原资源。已知收据只恢复未完成阶段；lease 过期的旧 worker 不能更新状态或再次发布。同键幂等与不同键的主动重审分开；不同键重审同目标沿用活跃目标执行互斥，保留各自 request_id。
 5. 记录 requestId、主体、keyId、workspace、绑定、固定版本、错误类别、耗时；敏感路径按现行脱敏策略。建议终态与幂等键保留 30 天，从终态开始计，活跃请求保留；过期查询返回 404，再使用过期 key 视作新请求。数据库、鉴权索引、限流后端不可用均返回可重试错误，避免已承诺的接受任务消失。
 
 | HTTP | 客户端处理 |

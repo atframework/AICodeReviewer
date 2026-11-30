@@ -383,7 +383,7 @@
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
 | A02.1 | 从 `packages/core/src/config.ts` 加入类型、默认值、数值边界和模型组引用。沿 config-source、config-components、config-ui-spec 注册同一字段的所有权、表单与 preview。逐字段写明消费者及对应 A/B/O 编号。 | 文件和 API 同值有相同有效配置；负预算、未知组和超范围阈值均在加载或预览指出字段。已有配置继续可读。 |
-| A02.2 | 在全局、workspace defaults、文件拥有的 instance 各设不同值，再通过 config-api 发布一项数据库覆盖。逐叶合并，保留 false、空数组和 unset 的语义。 | SQLite 与 PostgreSQL 各做一次发布、冷重启、清除覆盖和手改 YAML；读回来源及有效值，未覆盖叶立即按现行重载周期取文件值。并发提交旧 revision 可见冲突。 |
+| A02.2 | 在全局、workspace defaults、文件拥有的 instance 各设不同值，以新 `formatVersion` 通过 config-api 发布限定字段的数据库覆盖并保持既有快照哈希兼容；接入 `bootstrap.ts` 无头 `needsStore`。逐叶合并，保留 false、空数组和 unset 的语义。 | SQLite、PostgreSQL 与 Redis ConfigStore 各做发布、冷重启、清除覆盖和手改 YAML（不阻断启动）；读回来源及有效值，未覆盖叶取新文件值。并发提交旧 revision 可见冲突。 |
 | A02.3 | 接入凭据封存、目标域检查和管理页掩码。保留 generation 到运行期；给两个 workspace 配不同测试 key，并让一个旧任务跨越配置发布。 | 从 admin API、审计、日志、worker env 白名单及本地接收端核对。轮换后只有获授权目标得到对应 key；明确撤权按当前授权复查。记录 key 的测试 ID 即可。 |
 | A02.4 | 扩展到模型链、prompt/skills、插件、网络搜索、压缩、路由评估、触发 token/分支别名、tgrep 和导出配置。每项先验保存与恢复，再在其主责批次补实际消费。 | 每项有 file-only、DB-only、二者并存、unset、重启和消费证据。控制台显示与实际请求不符时沿 generation → bootstrap → 最终消费者定位。 |
 
@@ -395,7 +395,7 @@
 
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
-| A03.1 | 迁移期加显式 builtin 选择，宿主在所选 sandbox 中启动随包 worker。先打通一条 start → event → settled 往返，控制帧和 stdout 日志分流。 | CLI 和 webhook 各完成一个工具往返。坏协议版本在模型调用前失败；强制容器启动失败时记录该错误。 |
+| A03.1 | 迁移期加显式 builtin 选择，登记 `ALLOWED_COMMANDS`，宿主在所选 sandbox 中通过非 TTY 双向帧化 stdio 或受管 socket 启动随包 worker（保留 WASM 资产、隔离 `JITI_CACHE`、`k8s_pod`/`firecracker` 通道 preflight fail-closed）。先打通一条 start → event → settled 往返，控制帧和日志分流。 | CLI 和 webhook 各完成一个工具往返（覆盖同轮宿主直返取证与 pending 续审）。坏协议版本在模型调用前失败；强制容器启动失败时记录该错误且不降级。 |
 | A03.2 | 将 SDK 流事件映射成有序帧；订阅后再 prompt。接 steer、follow-up、切模型、abort 和多模态能力。接原生交互/print/JSON/RPC 入口，共用会话控制及权限。 | 验两工具并发、事件顺序、需要 UI 的插件在有/无 UI 两种模式、文本及图片能力差异。单轮结束、日志中的 summary 均不会直接发布。 |
 | A03.3 | 将 active leaf、固定源、pending、输出收据、fence 和最后序号持久化；恢复时先领新 fence，重绑会话及 collector。实现分支、fork、导入及子进程清理。 | 在 pending 后、终态提交前分别停 worker，换进程恢复。只读请求可补取，已提交结果只出现一次；取消后无存活子进程或悬挂快照租约。旧 fence 写入失败。 |
 
@@ -421,7 +421,7 @@
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
 | A05.1 | 预装包在镜像构建时准备，新增包由独立管理进程准备并验证完整性及资源，运行期按 manifest、阶段和 workspace 授权激活。用 pi-mcp-adapter 连接现有 AICR registry，保持 run 私有 collector；禁用重复工具注册。 | 真包完成发现 → search/fetch → pending → follow-up → report + summary 或 skip。禁用/版本冲突/旧 lock 恢复均有结果，调用 ID 重放无重复发现。 |
-| A05.2 | 给 pi-web-access 投影有效 provider、顺序、allowlist 与 run 专属凭据；在两 workspace 的本地接收端验证。对 pi-subagents 接受管 runner、权限及预算；显式复杂任务才启用 pi-lens。 | 关闭搜索时收到 0 次；轮换后新旧 run 的实际请求可区分。子任务取消后退出且仅父任务发布；pi-lens 在固定 revision 返回符号位置。重新测首请求开销。 |
+| A05.2 | 给 pi-web-access 投影有效 provider、顺序、allowlist、安全开关（关闭 `useCurrentModel`/cookies/自动开浏览器/克隆/音视频/非受管远程摘要）与 run 专属凭据；在两 workspace 的本地接收端验证。对 pi-subagents 接受管 runner、权限及预算；显式复杂任务才启用 pi-lens 并关闭 `ast_grep_replace`。 | 关闭搜索时收到 0 次；轮换后新旧 run 的实际请求可区分。子任务取消后退出且仅父任务发布；pi-lens 在固定 revision 返回符号位置且写工具被拒。重新测首请求开销。 |
 | A05.3 | 做纯函数算阈值，再接到每次模型发送前，以完整输入与预留量计算，单会话同时最多一次压缩；切模型重算当前窗口。 | 默认 W=131072/262144/1048576 时 T=98304/196608/262144。用可控 token 数在 T−1/T/T+1 验证，另测 I+R 提前保护、取整、无窗口与 auto=false。 |
 | A05.4 | 摘要保存带行号的证据、pending 工具/回执、固定源和剩余任务，压缩失败按 C3 有界恢复。恢复旧 generation，再从两个 workspace 各发一次。 | 429、巨型工具结果、链内缩窗均不会丢掉缺陷或重复发布；比较压缩前后相同 fixture 的结构化结果。摘要模型调用能在 U3 单独对账。 |
 | A05.5 | 参照[商店与安装来源](pi-plugin-store.md#商店与安装来源)接 server catalog、Admin 包选择及隔离的制品准备器；持久化期望与活动版本。 | G1；官方目录和本地 registry 分别录取，模拟详情改版、无网、错误摘要，既有活动集仍可用。 |
@@ -476,8 +476,8 @@
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
 | B03.1 | 两库建立唯一幂等索引、预占/有界租约、固定目标、状态与扫描索引。先鉴权再比较规范化请求摘要；同一事务保存已接受记录及可恢复执行标记。 | 双连接并发同键；相同请求归同一资源，不同 body 得 409。分别在预占后、接受提交后、回复前终止进程；收到 202 的请求均能在新进程查回。 |
-| B03.2 | 以 request_id 领取，续租并递增 fence；接同一审查入口、执行窗口、发布收据、权限复查和预算。在每个阶段模拟旧 worker 迟到。 | 旧 fence 更新 0 行，执行停止；同一活跃目标被互斥调度。发布未知进入 publication_unknown；已知收据复用。SQLite 与 PostgreSQL 各跑一次。 |
-| B03.3 | 完成 GET、Location、状态错误、终态保留与清理；在隔离环境用指定发布接收器记录所有副作用。 | 从真实 HTTP 提交至终态，重发同键并 GET。命中同一 request_id、固定目标和 run；正式收据、模型总账均不增加。断库/限流有 Retry-After，过期记录按契约返回。补齐 B01/B02 的端到端断言。 |
+| B03.2 | 以 request_id 领取，续租并递增 fence；接 `needsStore`、三类队列后端、同一审查入口、执行窗口、`cancelApiReviewRequest`、`dry_run`、非 PR 通道静默跳过、发布收据、权限复查和预算。在每个阶段模拟旧 worker 迟到。 | 旧 fence 更新 0 行，执行停止；同一活跃目标被互斥调度。`dry_run` 外发为 0，发布未知进入 publication_unknown；已知收据复用。SQLite 与 PostgreSQL 各跑一次。 |
+| B03.3 | 完成 GET、取消路由、Location、状态错误、终态保留与清理；在隔离环境用指定发布接收器记录所有副作用。 | 从真实 HTTP 提交至终态，重发同键并 GET，另验取消与 `dry_run`。命中同一 request_id、固定目标和 run；正式收据、模型总账均不增加。断库/限流有 Retry-After，过期记录按契约返回。补齐 B01/B02 的端到端断言。 |
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/store/test/schema.test.ts packages/store/test/pg-store.test.ts packages/store/test/store-migration-fixture.test.ts packages/server/test/review-orchestrator.test.ts`。将双进程故障注入及 v1 HTTP 流程写进永久回归并记录实际命令。
 
@@ -490,7 +490,7 @@
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
 | O01.1 | 在真正查索引处记录 hit/miss/error/bypass，另记构建及等待。使用固定 revision、可控时钟和真实 tgrep，依次冷建、热查、过期重建、关闭。 | H=1、M=2、bypass=1，命中率 1/3；补构建失败和并发冷建，失败保留 miss，两次 prepare 只构建一次。 |
-| O01.2 | 在查询唯一终结点记录结果、耗时、截断、可选计划；MCP 帧带稳定 query_id。按现有输出限额剥离采样诊断，原查询只运行一次。 | 同一查询开关采样返回相同文本。索引上零匹配仍可 hit；缺诊断记 unknown；模拟超时/取消和重复事件。 |
+| O01.2 | 在查询唯一终结点记录结果、耗时、截断、可选计划；采样开启时以有界 `stderr` 缓冲区读取 `--stats`，MCP 帧带稳定 query_id。按现有输出限额剥离采样诊断，原查询只运行一次。 | 同一查询开关采样返回相同文本。索引上零匹配仍可 hit；`SIGKILL` 截断与无索引路径记 `plan=unknown`；模拟超时/取消和重复事件。 |
 | O01.3 | 盘点 snapshot/checkout/索引/残留，按卷和文件身份去重。持久事件有唯一键，盘点有时间戳，页面读取最近有效采样。 | 真目录造硬链接、复制、持租约的旧代和权限失败；清理前后与磁盘独立计数比，报告物理或逻辑单位；两副本共享根总容量只计一份。 |
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/server/test/tgrep-index.test.ts packages/mcp-output/test/search-code.test.ts`。记录镜像内 tgrep 版本、实际命令和采样覆盖，供 O03 对照。
@@ -517,7 +517,7 @@
 | --- | --- | --- |
 | O03.1 | 在 SQLite、PostgreSQL 写入 O01/O02 的相同固定事件。查询 API 提供窗口、scope、分子分母、缺失和水位；明细复用管理身份。 | SQL 已知计数与 API 全局/两个 workspace 相符。覆盖无权限、空窗口、迟到修订及 store 不可用。 |
 | O03.2 | 建代码搜索、选路质量两个页面，接 API 可下钻、可切时间与 workspace；在配置页保存采样、预算、导出目标和密钥。 | 浏览器读 S1 的 1/3、Q1 的 6%；选单 workspace 值随筛选变化。保存、冷重启、unset、再次查询，核对 generation 和实际接收地址。 |
-| O03.3 | 将同一统计快照接到 Prometheus scrape 与 OTLP Metrics reader，设置 metric 类型、单位、有限维度和每逻辑发布者租约。 | 从真实 scrape 和本地 Collector 接收数据，核对四格、水位、耗时桶和容量。轮换凭据、切主、模拟 401/429、超时或断连，正式评审继续；外发明细无 prompt、查询串或 secret。 |
+| O03.3 | 将同一统计快照接到 Prometheus scrape 与 OTLP Metrics reader（新增 OTel metrics 依赖时核对 `protobufjs` override 与 `pnpm-workspace.yaml` 的 `allowBuilds`），设置 metric 类型、单位、有限维度和每逻辑发布者租约。 | 从真实 scrape 和本地 Collector 接收数据，核对四格、水位、耗时桶和容量。轮换凭据、切主、模拟 401/429、超时或断连，正式评审继续；外发明细无 prompt、查询串或 secret。 |
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/server/test/metrics.test.ts packages/server/test/observability-api.test.ts packages/server/test/observability-integration.test.ts`。构建后运行浏览器门禁。交接中附同一 UTC 窗口的 SQL、HTTP、页面及两种接收端对账结果。
 
@@ -546,7 +546,7 @@
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
 | A08.1 | 枚举 factory、配置、CLI、Dockerfile、browser stub、部署探针及文档的旧选择。逐字段将七个 CLI kind 与 native-llm 映射到 builtin 的模型组、权限及 sandbox；为无等价项记录路径。 | 历史配置 dry-run 两次给相同结果，转换可重入；旧报告可查询，旧队列先排空或通过受验映射固定恢复。保留上版镜像和可读数据以便回滚演练。 |
-| A08.2 | 删除已无运行调用者的 adapter、启动/探测、stdout 解析、旧 bridge、镜像全局安装与直连后备。保留共享传输/凭据/历史读取，公开配置仅呈现新入口。同步双语站点、示例、skills、镜像及测试 fixtures。 | 查旧引用按“仍负责读历史”或“可执行旧路径”逐条归类。干净镜像、空 HOME、PATH 中无外部 Agent，CLI/webhook/API 各完成一次评审并核对进程树。旧格式历史数据仍可读。 |
+| A08.2 | 删除已无运行调用者的 CLI adapter、启动/探测、stdout 解析、旧 bridge、镜像全局安装与评审 agent→direct 后备。保留 `packages/llm` 单轮直连入口供非 Agent 宿主流程（triage、已解决判定、作者/目录解析、送评前 diff 压缩、输出修复、任务分类）使用并统一入账，保留共享传输/凭据/历史读取，公开配置仅呈现新入口。同步双语站点、示例、skills、镜像及测试 fixtures。 | 查旧引用按“仍负责读历史”“非 Agent 单轮直连流程”或“可执行旧路径”逐条归类。干净镜像、空 HOME、PATH 中无外部 Agent，CLI/webhook/API 各完成一次评审并核对进程树。旧格式历史数据仍可读。 |
 | A08.3 | 在临时部署内演练回到上版镜像并恢复服务，再重新运行新版。对仍被旧版读取的字段维持兼容，涉及不可逆数据迁移先单独设计恢复。 | 两次版本切换后无丢请求、重发已知收据或重复账单。将可复现的镜像标识、数据版本和复测日志交 A09。 |
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/core/test/config-migration-fixture.test.ts packages/store/test/store-migration-fixture.test.ts packages/cli/test/app.test.ts`。从 repo 根检查 `deploy/Dockerfile` 和 `tests/browser/fixtures/`；对可疑残留沿引用检查实际启动路径。

@@ -30,7 +30,7 @@ user-invocable: false
    exactly-once publication. See [scheduling](../../../docs/ai/pitfalls/AGENTS.scheduling.md).
 5. Map the actual diff to docs/examples and update affected specifications in the same
    change. For runtime or output work select the corresponding specialized skill;
-   do not copy its checklist here. Run the applicable final baseline gates.
+   do not copy its checklist here. Execute any plan-defined machine-checked acceptance or parity script (e.g. [review-refactor-acceptance](../../../docs/ai/review-refactor-acceptance.md)) alongside the applicable final baseline gates.
 6. Retire a completed task-artifact file (temporary design, execution plan, or
    test plan) only when implementation, validation, and durable decisions are
    accounted for. Search inbound links and update them first. Unchecked template

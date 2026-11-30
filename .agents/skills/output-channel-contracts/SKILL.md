@@ -180,3 +180,11 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   accounting only; publication-only recovery retains the original model usage.
   Exercise lost remote responses and local receipts with fresh journal/store
   instances; an unknown result cannot authorize a new non-idempotent write.
+- Planned HTTP v1 external trigger (`review_api`) and routing evaluation runs:
+  non-PR API targets (`targetKind: "commit"`, `requestOrigin.kind: "api_request"`)
+  cleanly skip PR-only channels (`github_pr`, `gitlab_mr`, `gitea_pr`) while
+  preserving configured commit/managed-issue/IM channels; `dry_run: true` and
+  `routing_shadow` / `routing_reverse_shadow` / `routing_audit` runs suppress all
+  outbound channel writes at the orchestrator boundary. See
+  [trigger API](../../../docs/ai/review-trigger-api.md) and
+  [observability](../../../docs/ai/review-observability.md).

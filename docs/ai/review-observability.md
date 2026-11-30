@@ -18,13 +18,13 @@
 | --- | --- |
 | `aicr_tgrep_snapshot_lookups_total{outcome}` | 每次符合条件且执行查找的 prepare 一次。已有有效快照为 hit；查完需构建为 miss，即便构建随后失败也只计一次 miss；查找本身异常为 error。命中率 H/(H+M)，miss 率 M/(H+M)。关闭、不支持的 VCS、dry run、查前取消另计 bypass。并发等待后复用成品算 hit，另记等待时长。 |
 | `aicr_tgrep_queries_total{outcome}` | 每次受管工具查询一个终结事件，outcome 为 matched/empty/timeout/error/cancelled，另记 truncated 标志。实际交付至少一条匹配的截断查询计 matched；只有截断字节且无法判定时计 unknown。结果匹配率 = matched/(matched+empty)，显示错误与截断数；空结果可来自已命中的索引。 |
-| `aicr_tgrep_query_plans_total{plan}` | 仅采样受管查询，已证实的实际索引执行映射 indexed、全文件扫描映射 scan、混合单列 mixed、缺证据 unknown。纯索引占比 = indexed/(indexed+scan+mixed)，同时展示已知计划覆盖率和采样率。候选文件比例按同批有效诊断的 Σcandidates/Σtotal 计算。shell 任意运行的 rg/tgrep 只在有受管调用证据时计数。 |
+| `aicr_tgrep_query_plans_total{plan}` | 仅采样受管查询，按 v1.2.7 `stderr` 的 `Query plan:` 行精确映射：`MatchAll (full scan)` 映射 `scan`；含 `MatchAll` 子支的 `OR(...)` 映射 `mixed`；其余 `AND(...)`/`OR(...)` 映射 `indexed`（若 `raw == total` 出现 `(no index narrowing)` 则同时单列零缩窄计数，不谎报为无索引扫描）；无索引路径、提前 `SIGKILL` 截断或字段缺失记 `unknown`。纯索引占比 = indexed/(indexed+scan+mixed)，同时展示已知计划覆盖率、零缩窄比例和采样率。候选文件比例按同批有效诊断的 Σcandidates/Σtotal 计算。shell 任意运行的 rg/tgrep 只在有受管调用证据时计数。 |
 | `aicr_tgrep_query_duration_seconds`、`aicr_tgrep_build_duration_seconds` | 直方图给出 p50/p95，按查询结果或构建成功/失败分组。单列 build、降级、实际 fallback 调用、eviction、等待和截断次数。收到“建议用 rg”的提示仅计降级；确实调用回退工具才记 fallback。 |
 | `aicr_tgrep_cache_bytes`、`aicr_tgrep_snapshots`、`aicr_tgrep_active_leases` | gauge 显示 checkout、索引数据与元数据、构建中/残留空间；同时显示 ready 快照数、当前租约数、最近成功盘点时刻。容量曲线取当前值/窗口峰值；计数才用时间窗口增量。 |
 
 容量盘点用文件系统实际分配块（支持时）与唯一文件身份去重，hard link 的 host/sandbox postings 只占一次；真实复制计两份。按确定顺序把共享文件归属一个类别。无可靠块数或稳定 file ID 的平台报告 logical bytes/估算标记，物理占用显示不可用。盘点只走 AICR 管理的缓存根，不跟随符号链接，限制并发和耗时，按周期及构建/清理后更新。上报扫描中、权限错误、已释放、最后成功时间，缺数据不能显示为零。每个独立存储卷/根一个采集者；多个副本共享同一卷按稳定 volume/root 身份选主，同一数据只汇总一次。不同节点本地副本的磁盘用量分别计入集群。
 
-埋点在查找分支、构建完成、lease/release、sweep 和 query 的唯一 finish 处。为查询增加内部结构化观测回调，保持给模型的工具文本原样；只在实际执行宿主或 MCP 子进程之一产生 query_id。MCP 用受管事件帧交回宿主，不写进工具响应。采样时验证 v1.2.7 的 stdout/stderr、计划字段和退出语义，隔离统计行并保留结果/字节上限；提前截断或字段缺失记 unknown，不二次执行用户查询。生产采样前比较开关两种模式的输出、计时开销和候选数。记录 collector 自身的丢弃数和队列积压。
+埋点在查找分支、构建完成、lease/release、sweep 和 query 的唯一 finish 处。为查询增加内部结构化观测回调，保持给模型的工具文本原样；只在实际执行宿主或 MCP 子进程之一产生 query_id。MCP 用受管事件帧交回宿主，不写进工具响应。采样开启时才把 `search-code.ts` 的 `stderr` 设为有字节上限（如 8 KiB）的管道并传 `--stats`；由于 `tgrep` 仅在 `flush_before_stats` 后写出 `Query plan:`，达到 `maxResults` 或 `MAX_OUTPUT_BYTES` 触发 `SIGKILL` 的截断查询必然缺少尾部统计行，统一记 `plan=unknown`，禁止为补采计划二次执行用户查询。镜像升级 `TGREP_VERSION`（如 v1.2.8+）前必须复跑 stderr 解析回归夹具。生产采样前比较开关两种模式的输出、计时开销和候选数。记录 collector 自身的丢弃数和队列积压。
 
 ## 选路质量
 
@@ -57,11 +57,11 @@
 | 有证据的质量差异 | 分开报告自动夹具的关键缺陷召回/误报，以及生产配对样本中“复杂链新增且机器验证成功的缺陷数/可比较任务数”。也记录简单链独有缺陷、双方均漏、双方均达标和无法验证。未穷举缺陷的线上任务只报可验证的差异，不推算绝对召回。 |
 | 成本收益 | 在同一留出集对照全简单、全复杂和实际路由的每任务总价、强模型调用占比、p50/p95 与质量差距恢复比例；令 Q 为固定夹具的缺陷召回，报告 (Qroute−Qsimple)/(Qcomplex−Qsimple)，基线差 ≤0 时省略。 |
 
-在窗口内的每个有代表性层 h，记录总任务数 N_h、抽中数 n_h 和概率 p_h。层内等概率且抽中任务均有明确回判时，用 N_h ×（该格样本数/n_h）估计各格；p=1 直接用观测值。概率改变时拆层，跨 workspace 先加估计四格再求比率。区间按各层的抽样设计计算，例如按已知 N_h 与 n_h 对层内二项类别反演超几何区间，做联合覆盖修正后传播到加权比率；全取层无抽样方差。区间仅描述抽样不确定性，模型偏差单独用校准数据展示。分母为零显示 null。
+在窗口内的每个有代表性层 $h$，记录总任务数 $N_h$、哈希伯努利抽中数 $n_h$（入样概率 $p_h$）、明确回判数 $m_h$、目标格命中数 $c_h$ 及未知数 $u_h = n_h - m_h$。在给定已实现样本量 $n_h > 0$ 且 $u_h = 0$ 的条件下，抽中子集在有限总体 $N_h$ 个大小为 $n_h$ 的子集中等概分布，用 $\hat{K}_h = N_h \cdot c_h / n_h$ 估计层内该格总数（$p_h = 1$ 直接取观测值，方差为 0）；概率改变时拆层，跨 workspace 先加估计四格再求比率。单层区间在给定 $(N_h, n_h)$ 下对超几何分布精确反演（大样本合并多层的方差传播带有限总体修正因子 $(1 - n_h / N_h)$，多层联合区间使用 Bonferroni/Šidák 覆盖修正）。区间仅描述抽样不确定性，模型偏差单独用校准数据展示。分母为零显示 null。
 
-每个初派档另算有效样本量 `(Σw)² / Σ(w²)`，其中每个明确回判的样本权重 w 为本层 N_h/n_h。只在覆盖完整、两档有流量的有效样本量分别达到 `min_effective_samples_per_tier` 时公布总体点估计；某档无流量时仅对有流量的档检查。稀疏 workspace 显示分子、分母与区间，仍可参与满足条件的全局汇总。
+每个初派档另算 Kish 有效样本量 $(\sum w)^2 / \sum (w^2)$，其中明确回判样本权重 $w = N_h / n_h$。只在无漏采层、各抽中层 $u_h = 0$ 且有流量的初派档有效样本量分别达到 `min_effective_samples_per_tier` 时公布总体点估计；某档无流量时仅对有流量的档检查。稀疏 workspace 显示分子、分母与区间，仍可参与满足条件的全局汇总。
 
-若 p=0、抽中数为零、预算使后半天系统性漏评、或回判不明确，不用已完成样本冒充整层。面板保留已判样本分歧率、缺失率和可识别区间：对已抽样层分别把抽中的未知全算对/全算错形成两端，再加抽样区间；完全未覆盖层对全局总误判率的贡献区间为 [0, N_h/N]。带有选择偏差的告警样本只在诊断页显示。全局与 workspace 均展示这项限制。
+若 $p_h = 0$、$n_h = 0$、预算使后半天系统性漏评、或 $u_h > 0$，不用已完成样本冒充整层。面板保留已判样本分歧率、缺失率和 Manski 部分识别区间：对 $n_h > 0$ 的层分别对 $c_h$ 取超几何下界、对 $c_h + u_h$ 取超几何上界形成层贡献上下界；对 $n_h = 0$ 的未覆盖层贡献区间为 $[0, N_h]$（对全局总误判率的贡献宽度为 $N_h / N$）。带有选择偏差的告警样本只在诊断页显示。全局与 workspace 均展示这项限制。
 
 **自动校准。** 用跨仓库/时间留出的已知机制样例校验回判器，包括纯注释、单值权限变更、跨模块状态、浅层可见/执行后才能发现的风险、无缺陷但需深入检查。构造机制与可重复断言生成预期，另外按现有 eval 的 expectedProblems 评估交付质量。版本升级重跑相同留出集，分别报告参考回判的过派/漏派偏差。可选地从两档**一致与不一致**样本中随机抽极少量，在独立会话用另一模型链只看固定证据给第二意见；分歧继续单列。该检查需要独立预算，不能把双模型一致换算成绝对准确率。业务规则或模型版本变化后按版本分开观测。
 
@@ -114,7 +114,7 @@ observability:
       workspace_allowlist: [payments]
 ```
 
-复用 `/metrics`，开关仅控制新增指标族；已有评审序列继续按原契约。默认外部输出仅含 namespace、指标族和有限枚举；workspace 标签显式开启时只导出允许清单内的定义级维度，设最大基数，其他归组或省略，并显示被省略数。绑定级明细留在有权限的管理页。scrape 若启用敏感细分，实施抓取认证或限制在受信监听/反代，管理 Bearer 不作外部接收端凭据。推送使用独立 MetricReader/exporter 与 metrics endpoint，trace 的 env/管线保持独立。配置 header 支持部署授权 env 引用或 console 写入的封存值，端点和授权目的地成对验证。
+复用 `packages/server/src/metrics.ts` 的无外部依赖文本导出器与 `/metrics` 路由，开关仅控制新增指标族；已有评审序列继续按原契约。默认外部输出仅含 namespace、指标族和有限枚举；workspace 标签显式开启时只导出允许清单内的定义级维度，设最大基数，其他归组或省略，并显示被省略数。绑定级明细留在有权限的管理页。scrape 若启用敏感细分，实施抓取认证或限制在受信监听/反代，管理 Bearer 不作外部接收端凭据。当前 `packages/core` 仅安装 trace 导出包；新增 `@opentelemetry/sdk-metrics` 与 `@opentelemetry/exporter-metrics-otlp-http` 时须同步核对根 manifest 的 `protobufjs` override 与 `pnpm-workspace.yaml` 的 `allowBuilds` 列表（防止 `ERR_PNPM_IGNORED_BUILDS`），推送使用独立 `PeriodicExportingMetricReader`/exporter 与 metrics endpoint，trace 的 env/管线保持独立。配置 header 支持部署授权 env 引用或 console 写入的封存值，端点和授权目的地成对验证。`bootstrap.ts` 的 `needsStore` 在启用搜索/选路指标持久化时同样初始化 `StoreDb`。
 
 两个出口均支持 `families` 和 `workspace_allowlist`；Prometheus 还需显式开启 `workspace_labels`。全局与 workspace 用不同 scope。固定回看窗口（默认 24 小时，由 `routing_window_hours` 控制）分别导出原始 `aicr_routing_assessed_decisions{reference,assigned,source}`、加权 `aicr_routing_estimated_decisions{reference,assigned}`、各层 eligible/selected/decisive/unknown、机器验证的差异和费用。估计不足时省略全局点估计，单列 coverage 与可识别上下界；区分抽样区间和模型校准结果。source 为有界枚举，模型原文/决策 ID 留在受权明细。OTLP 使用相同语义与单位。
 

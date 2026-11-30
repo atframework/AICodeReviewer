@@ -54,7 +54,7 @@ Repository references must be read from the source checkout (or fetched by a
 concrete repository-relative context request); do not assume bundle-local links
 work or move required runtime safety/output rules behind them.
 
-For the planned migration to the embedded Pi SDK, select the current work item in [Plan.md](../../../Plan.md) and use its linked contract and acceptance cases. Follow the adapter workflow below for the shipping CLI integrations.
+For the planned migration to the embedded Pi SDK, select the current work item in [Plan.md](../../../Plan.md) and use its linked specifications ([runtime](../../../docs/ai/builtin-agent-runtime.md), [plugin store](../../../docs/ai/pi-plugin-store.md), [routing & prompts](../../../docs/ai/builtin-agent-routing.md), [upstream sources](../../../docs/ai/sources/builtin-agent.md)) and [acceptance cases](../../../docs/ai/review-refactor-acceptance.md). Preserve the four base-prompt placeholders (`{{REPO_INSTRUCTION_SUMMARIES}}`, `{{ACTIVE_SKILL_SUMMARIES}}`, `{{MEMORY_HINTS}}`, `{{TASK_CONTEXT}}`) and retain `packages/llm` direct gateway support for bounded host tasks (triage, lifecycle resolution, author resolution, diff compression, output repair, task classification). Follow the adapter workflow below for the shipping CLI integrations.
 
 ## Load by changed interface
 
@@ -62,6 +62,7 @@ For the planned migration to the embedded Pi SDK, select the current work item i
 | --- | --- |
 | Prompt discovery, instruction precedence, MCP replay/repair, sandbox processes | [Review runtime](../../../docs/ai/pitfalls/AGENTS.review-runtime.md); prompt-manager, runtime-bundle, mcp-output tests |
 | Adapter config, native skills, MCP, compaction, web search, argv, usage parser | [Agent adapters](../../../docs/ai/pitfalls/AGENTS.agent-adapters.md); target adapter and sandbox tests |
+| Embedded Pi worker, plugin store/locks, tiered routing, dual-threshold compaction | [Pi runtime](../../../docs/ai/builtin-agent-runtime.md), [plugin store](../../../docs/ai/pi-plugin-store.md), [routing](../../../docs/ai/builtin-agent-routing.md); [upstream sources](../../../docs/ai/sources/builtin-agent.md) |
 | Model catalog, workspace groups, quota fallback, live/final usage | [Config and state](../../../docs/ai/pitfalls/AGENTS.config-and-state.md); model-metadata, catalog-service, orchestration tests |
 
 For MCP schema changes, update server/client tests and prompt guidance together;

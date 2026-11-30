@@ -12,7 +12,7 @@ Pi 官方目录展示 npm 发布的扩展、skills、提示模板和主题。包
 
 ## 配置模型与来源
 
-沿用 `agent.packages` 表达包来源、期望版本和更新策略，`agent.plugins` 表达启用状态、阶段与资源选择。键优先采用规范包全名，两个表可在 `agent`、`workspaces.defaults.agent`、`workspaces.instances.<id>.agent` 配置。Admin 切换作用域时编辑相同叶路径，通过 config changeset 预览、保存至 SQLite/PostgreSQL、发布和重置。示例包名用于合成 registry 验收。
+新增可选配置 `agent.packages`（表达包来源、期望版本和更新策略）、`agent.plugins`（表达启用状态、阶段与资源选择）及全局 `agent.package_store`；顶层缺省时保持既有 canonical 文档与快照哈希不变。键优先采用规范包全名，`packages` 与 `plugins` 可在 `agent`、`workspaces.defaults.agent`、`workspaces.instances.<id>.agent` 配置。Admin 切换作用域时编辑相同叶路径，通过 config changeset 预览、保存至 ConfigStore（SQLite、PostgreSQL、Redis 三后端等价，注意 Redis Lua/cjson 空数组与空对象归一化）、发布和重置。示例包名用于合成 registry 验收。
 
 ```yaml
 agent:
@@ -45,7 +45,7 @@ workspaces:
           "@example/pi-review": { enabled: false }
 ```
 
-初次从商店添加时默认选定展示的精确版本、关闭自动更新；若开启，表单提供 patch 或 minor 更新范围并展示实际 semver 表达式。版本选择和开关分开存。精确版本即使继承 `auto_update: true` 也保持固定，预览标明原因。普通范围在首次成功后冻结，只有策略启用或管理员显式更新才向前解析。稳定版本范围默认排除 prerelease；显式降级走有审计的版本修改或回滚。旧 `source: npm:<name>@<version>` 解析为相同声明，内外两个版本约束相异时提示具体字段。商店自动跟踪 npm 版本；Git commit/tag 和部署本地包支持固定登记，首版对这些来源选择自动更新返回有路径的配置错误。
+初次从商店添加时默认选定展示的精确版本、关闭自动更新；若开启，表单提供 patch 或 minor 更新范围并展示实际 semver 表达式。版本选择和开关分开存。精确版本即使继承 `auto_update: true` 也保持固定，预览标明原因。普通范围在首次成功后冻结，只有策略启用或管理员显式更新才向前解析。稳定版本范围默认排除 prerelease；显式降级走有审计的版本修改或回滚。若手工配置使用 Pi 原生简写 `source: npm:<name>@<version>`，解析为相同声明，内外两个版本约束相异时提示具体字段。商店自动跟踪 npm 版本；Git commit/tag 和部署本地包支持固定登记，首版对这些来源选择自动更新返回有路径的配置错误。
 
 `package_store` 调度参数为全局业务配置，适用 YAML/DB 两种来源。每个包的 `auto_update` 可按作用域独立开关。未定义的额外包首次声明须有合法 source；缺 version 的 npm 短写在首次准备时固定稳定版本并显示解析结果。额外包初始只在 complex_review 激活，可显式选阶段。分类/摘要的空插件 profile、网络搜索授权和子任务预算仍由宿主实施。发布时列出默认启用的首轮 token 增量。
 

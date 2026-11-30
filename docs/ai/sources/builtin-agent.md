@@ -10,8 +10,8 @@
 
 | 一手证据 | 对本项目的影响 |
 | --- | --- |
-| Pi 2026-11-27 发布 v1.7.0。该 tag 的 SDK 包为 `@earendil-works/pi-coding-agent`，要求 Node ≥22.19.0。AICR 根 manifest 的下限为 22.23.4。 [发布](https://github.com/earendil-works/pi/releases/tag/v1.7.0) · [固定版 manifest](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/package.json) | 优先在 AICR 自有 Node worker 嵌入官方包；还需核验插件与传递依赖对系统和 Node 的要求。 |
-| SDK 的 `createAgentSession` 能接收宿主提供的资源、模型及会话组件。会话 API 区分流中事件、完成消息与自动恢复后的 settled。 [固定版工厂](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/sdk.ts) · [官方 SDK](https://docs.pi.dev/latest/sdk) | 复用原生会话循环和扩展加载；用宿主资源发现防止加载用户 HOME 或待评仓库的可执行扩展。 |
+| Pi 2026-11-27 发布 v1.7.0。该 tag 的 SDK 包为 `@earendil-works/pi-coding-agent`，要求 Node ≥22.19.0（AICR 根 manifest 下限为 22.23.4），直接依赖含 `@earendil-works/pi-mcp@1.7.0`、`@silvia-odwyer/photon-node@0.3.4`（含 WASM 资产）、`quickjs-wasi@3.6.2` 与 `jiti@2.7.0`。 [发布](https://github.com/earendil-works/pi/releases/tag/v1.7.0) · [固定版 manifest](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/package.json) | 优先在 AICR 自有 Node worker 嵌入官方包；打包与镜像拷贝须保留 WASM 资产，只读容器须重定向或禁用 `jiti` 编译缓存，并核验插件 peer 与系统要求。 |
+| SDK 的 `createAgentSession` 能接收宿主提供的资源、模型及会话组件。`AgentSessionEvent` 区分流中事件、`message_end`、`{ type: "agent_end", willRetry }` 与自动恢复后的 `{ type: "agent_settled", aborted }`；环境文档说明 `PI_OFFLINE=1` 关闭对 `pi.dev` 的启动检查，`exposeSessionEnvironment: false` 可关闭子进程会话变量暴露。 [固定版工厂](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/sdk.ts) · [环境变量](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/environment-variables.md) · [官方 SDK](https://docs.pi.dev/latest/sdk) | 复用原生会话循环和扩展加载；worker 固定 `PI_OFFLINE=1`、`PI_TELEMETRY=0` 并收窄 shell 环境变量，用宿主资源发现防止加载用户 HOME 或待评仓库的可执行扩展。 |
 | Pi 使用会话树和 active branch，包可声明 extensions、skills、prompts、themes。扩展在进程内执行，按运行模式提供 UI。 [工作原理](https://docs.pi.dev/latest/how-pi-works) · [包](https://docs.pi.dev/latest/packages) · [扩展](https://docs.pi.dev/latest/extensions) | 把包兼容、TUI/RPC 和服务场景的授权分开验证。宿主须保留目录和事件生命周期，单独仿写同名工具不足以加载现有插件。 |
 | v1.7.0 的 `shouldCompact` 由 enabled 和 `contextTokens > contextWindow - reserveTokens` 决定。Pi 区分对话压缩和分支摘要。 [固定版源码](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/compaction/compaction.ts) · [压缩参考](https://docs.pi.dev/latest/compaction) | AICR 分别计算绝对值（默认 256K 且不超过窗口）与百分比（默认 75%），达到较小值即触发；输出预留独立校验。这些默认值由本项目指定。 |
 | Pi 提供多 provider、virtual models、codemode；原生工具或扩展可触发额外模型调用。 [Provider 列表](https://docs.pi.dev/latest/providers) · [Virtual models](https://docs.pi.dev/latest/virtual-models) · [Codemode](https://docs.pi.dev/latest/codemode) | 按实际网络请求对账，不能从 tool 次数推导。支持表只证明上游有该能力，AICR 的凭据、代理、流式工具调用及预算另验。 |
@@ -28,10 +28,10 @@ Pi 对 npm 按包名识别，对 Git 按去掉 ref 的仓库识别，对本地�
 
 | 包和版本 | 近月下载 | 选取理由与约束 |
 | --- | ---: | --- |
-| pi-mcp-adapter 7.0.1 | 230 万 | 有惰性连接、工具发现、stdio/HTTP 等传输；同时提供安装、导入等能力。显式配置现有 AICR 服务，限制模型可用操作，测试首次发现与跨轮保持连接。 [包与作者说明](https://pi.dev/packages/pi-mcp-adapter) |
-| pi-web-access 0.48.0 | 120 万 | 支持免 key 搜索、多个 provider、URL fetch 与额外摘要。要在配置关闭时禁用插件及出口；仅不注入 key 仍可能联网。 [包与作者说明](https://pi.dev/packages/pi-web-access) |
-| pi-subagents 0.90.0 | 约 90 万 | 支持前台、后台及多步委派；作者说明后台路径使用宿主 SDK，最低 Pi 1.2.0。AICR 仍须用自己的 worker 验证父子权限、模型链、后台恢复、计量与进程清理。 [包与作者说明](https://pi.dev/packages/pi-subagents) · [作者仓库](https://github.com/nicobailon/pi-subagents) |
-| pi-lens 4.5.3 | 约 11.9 万 | 选为第四个包。符号/引用导航可帮助验证跨文件变更。作者也提供编辑后检查、格式化和后台扫描，仅在已物化的受控环境开启只读能力，按需加载。 [包与作者说明](https://pi.dev/packages/pi-lens) · [该版工具说明](https://cdn.jsdelivr.net/npm/pi-lens@4.5.3/docs/agent-tools.md) |
+| pi-mcp-adapter 7.0.1 | 230 万 | 有惰性连接、工具发现、stdio/HTTP 等传输；manifest 以 `./index.ts`（`jiti` 加载）暴露扩展，默认使用系统 keychain 存令牌并支持 `Jev`/`Clef` 语义排工具与动态安装/导入。须关闭与 SDK 内置 `@earendil-works/pi-mcp` 的重复注册、keychain、语义分类器调用及动态安装，显式连接现有 AICR 服务。 [包与作者说明](https://pi.dev/packages/pi-mcp-adapter) · [锁版 README](https://cdn.jsdelivr.net/npm/pi-mcp-adapter@7.0.1/README.md) |
+| pi-web-access 0.48.0 | 120 万 | 支持免 key 搜索、多个 provider、URL fetch、仓库克隆、音视频及 `answer` 模式摘要。配置关闭时须禁用插件及出口；开启时还须在 `web-search.json` 关闭 `useCurrentModel`、`allowBrowserCookies`、`autoOpenBrowser`、`githubClone`、`githubPrIssue`、`youtube`、`video` 与非受管远程摘要。 [包与作者说明](https://pi.dev/packages/pi-web-access) |
+| pi-subagents 0.90.0 | 约 90 万 | 支持前台、后台及多步委派；作者说明后台路径使用宿主 SDK，最低 Pi 1.2.0（`peerDependencies` 要求 `@earendil-works/pi-ai >=1.2.0`）。AICR 仍须用自己的 worker 验证父子权限、模型链、后台恢复、计量与进程清理。 [包与作者说明](https://pi.dev/packages/pi-subagents) · [作者仓库](https://github.com/nicobailon/pi-subagents) |
+| pi-lens 4.5.3 | 约 11.9 万 | 选为第四个包。符号/引用导航可帮助验证跨文件变更；默认激活 7 个工具及 `pi_lens_activate_tools`，惰性工具含可改写源码的 `ast_grep_replace`。仅在已物化的受控环境开启只读能力，显式禁用 `ast_grep_replace`、格式化、自修与后台扫描。 [包与作者说明](https://pi.dev/packages/pi-lens) · [该版工具说明](https://cdn.jsdelivr.net/npm/pi-lens@4.5.3/docs/agent-tools.md) |
 
 还比较了 pi-review-mode。它面向人工在冻结 Git diff 窗口批注，再把内容交回编辑器；自动评审已有结构化 MCP 和发布协议，首版不引入这个交互流程。Pi 自带的压缩/分支摘要已满足本设计的基础，首版也不叠加另一套记忆或压缩扩展。四包的默认启用条件与首请求预算见[运行时设计](../builtin-agent-runtime.md)。[pi-review-mode](https://pi.dev/packages/pi-review-mode)
 
@@ -46,14 +46,14 @@ Pi 对 npm 按包名识别，对 Git 按去掉 ref 的仓库识别，对本地�
 机器凭据和 workspace 绑定的设计见[触发 API](../review-trigger-api.md)。
 
 - Bearer 是持有即能使用的凭据。新 API 使用 TLS 上的 Authorization header、显式 scope 与撤销，202 在持久化接受后返回资源地址。幂等键命名空间、权限和保留期是本项目协议。[RFC 6750](https://www.rfc-editor.org/rfc/rfc6750) · [RFC 9110 §15.3.3](https://www.rfc-editor.org/rfc/rfc9110#section-15.3.3)
-- Git 允许丰富的 revision 表达式，ref 名与表达式有不同语法；合并基线可能不唯一。HTTP 将 OID、具名 branch/tag 和 compare 分开，采用授权可达的不可变对象。[Git revisions](https://git-scm.com/docs/gitrevisions) · [ref 名规范](https://git-scm.com/docs/git-check-ref-format) · [merge-base](https://git-scm.com/docs/git-merge-base)
+- Git 支持多样的 revision 表达式，ref 名与表达式有不同语法；合并基线可能不唯一。HTTP 将 OID、具名 branch/tag 和 compare 分开，采用授权可达的不可变对象。[Git revisions](https://git-scm.com/docs/gitrevisions) · [ref 名规范](https://git-scm.com/docs/git-check-ref-format) · [merge-base](https://git-scm.com/docs/git-merge-base)
 - SVN revision 以仓库为单位；目录可以作为分支，路径历经 copy/rename，peg 与 operative revision 可不同。P4 的 depot 文件 revision、changelist、label 和 view 各有语义；按授权路径筛选已提交变更。对外的 branch 别名、单次变更范围与错误语义由 AICR 明确定义。[Subversion 项目指南](https://subversion.apache.org/quick-start) · [SVN 路径与 peg](https://svnbook.red-bean.com/en/1.8/svn.advanced.pegrevs.html) · [P4 filespec](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/filespecs.html) · [p4 changes](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_changes.html)
 
 ## 指标与评估研究
 
 | 核查对象 | 可用于实现的结论 |
 | --- | --- |
-| tgrep v1.2.7 | 固定版 README 解释查询计划、过滤前后的候选数，CLI 的 `print_index_stats` 用 stderr 输出 Query plan。宿主查询目前忽略 stderr。实施时用固定版二进制验证选定模式的全部输出与提前终止行为。[CLI 实现](https://github.com/microsoft/tgrep/blob/v1.2.7/tgrep-cli/src/search.rs) · [固定版 README](https://github.com/microsoft/tgrep/blob/v1.2.7/README.md) |
+| tgrep v1.2.7 | `--stats` 在 `flush_before_stats`（全部匹配写出）之后向 stderr 打印 `Query plan: <plan> (candidates: c/t; raw candidates: r/t)`，`plan_summary` 输出 `AND(k trigrams)`、`OR(...)` 或 `MatchAll (full scan)`，`r == t` 时附加 `(no index narrowing)`；无索引路径不打印该行。`search-code.ts` 当前忽略 stderr 并在达到 `maxResults` 时 `SIGKILL` 子进程，截断查询不会产出尾部统计。上游已发布 v1.2.8，升级镜像前须复验解析夹具。[CLI 实现](https://github.com/microsoft/tgrep/blob/v1.2.7/tgrep-cli/src/search.rs) · [固定版 README](https://github.com/microsoft/tgrep/blob/v1.2.7/README.md) |
 | Prometheus 与 OpenTelemetry | Prometheus 建议缓存监视请求、命中、延迟及其上游的错误/延迟。OTLP 有独立 metrics 端点、编码、header、超时与重试语义。本项目据此提供原始分子分母、耗时桶、容量 gauge 和独立 metrics 推送。[缓存埋点](https://prometheus.io/docs/practices/instrumentation/#caches) · [OTLP exporter](https://opentelemetry.io/docs/specs/otel/protocol/exporter/) · [OTel Metrics 数据模型](https://opentelemetry.io/docs/specs/otel/metrics/data-model/) |
 | RouteLLM | PGR 衡量相对强弱模型质量差距的恢复比例；APGR 汇总不同强模型调用占比下的表现，CPT 指达到给定质量恢复水平所需的强模型调用占比。实施时保留强弱基线、模型调用占比和总成本，并用固定 eval 预期或可执行回归断言衡量缺陷识别质量。[RouteLLM 论文 §3](https://arxiv.org/html/2406.18665v1) |
 | LLMRouterBench、Amazon Bedrock Intelligent Prompt Routing | 前者比较性能、成本与延迟，讨论与事后最优选择的差距；后者用相对于 fallback 的预测回答质量差选择模型。这些量支持比较方案，不能单独证明某次评审分错档。计划把参考标签、影子结果和实际派发分开保存。[LLMRouterBench](https://aclanthology.org/2026.findings-acl.1881/) · [Bedrock 路由标准](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-routing.html) |

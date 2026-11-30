@@ -34,9 +34,9 @@ Get-Command node,pnpm,git,rg
 
 功能 `config-layers` · 主验收 `D1` · 必验组合 `yaml sqlite postgresql` · [实施步骤](review-refactor-implementation.md#文件数据库与-workspace-覆盖)
 
-- **执行**　用两个文件定义的 workspace，分别经 YAML、控制台保存 SQLite/PostgreSQL，手改未覆盖字段，再清除覆盖。
-- **通过条件**　同层 DB 覆盖按契约生效。false、空数组和继承可区分。重启后 UI、worker/API/exporter 取值相符，手改 YAML 可载入。
-- **保存证据**　逐字段来源、配置版本和消费结果。
+- **执行**　用两个文件定义的 workspace，分别经 YAML、控制台保存 SQLite/PostgreSQL（启用 Redis 配置库时同测 Redis ConfigStore 三后端一致性），手改未覆盖字段，再清除覆盖。
+- **通过条件**　同层 DB 覆盖按契约生效。false、空数组和继承可区分。重启后 UI、worker/API/exporter 取值相符，手改 YAML 直接载入且不因文件摘要变化阻断启动，已有快照哈希保持兼容。
+- **保存证据**　逐字段来源、配置版本、快照兼容记录和消费结果。
 
 #### 管理控制台发布、冲突与回滚
 
@@ -60,9 +60,9 @@ Get-Command node,pnpm,git,rg
 
 功能 `http-reviews` · 主验收 `T8` · [实施步骤](review-refactor-implementation.md#外部创建状态查询与错误契约)
 
-- **执行**　用合法单源请求获取 202 和 Location。重复 POST、轮询至终态，再试缺键、媒体类型错误和断库。
-- **通过条件**　有效请求可查到同一固定目标与 run。终态重放 200。非法输入 400/415，断库 503，无凭空的成功接受。
-- **保存证据**　脱敏 HTTP、request_id、run 和收据。
+- **执行**　用合法单源请求获取 202 和 Location。重复 POST、轮询至终态，验证可选 `dry_run` 与取消接口，再试无 Web Admin 时启用 API、缺键、媒体类型错误和断库。
+- **通过条件**　有效请求可查到同一固定目标与 run，无 PR 通道静默跳过、`dry_run` 外发为 0、取消递增 fence 并停止执行。终态重放 200。非法输入 400/415，断库 503，无凭空的成功接受。
+- **保存证据**　脱敏 HTTP、request_id、run、取消状态和收据。
 
 #### 机器鉴权、多 token 与授权范围
 
@@ -435,14 +435,17 @@ $again = Invoke-RestMethod @postArgs -StatusCodeVariable replayStatus
 if ($replayStatus -notin 200,202 -or $again.request_id -ne $first.request_id -or $again.resolved_target.head -ne $first.resolved_target.head) { throw '幂等重放改变了原请求' }
 $pollPath = "/api/v1/workspaces/payments/reviews/$($first.request_id)"
 $pollUri = [uri]::new([uri]$reviewBase, [string](@($firstHeaders.Location)[0]))
-if ($pollUri.AbsoluteUri -cne "$reviewBase$pollPath") { throw 'Location 与已接受资源不匹配' }
+$expectedPollUri = ([uri]"$reviewBase$pollPath").AbsoluteUri
+if ($pollUri.AbsoluteUri -cne $expectedPollUri) { throw 'Location 与已接受资源不匹配' }
 $pollHeaders = @{ Authorization = $reviewHeaders.Authorization }
 $deadline = [DateTimeOffset]::UtcNow.AddMinutes(5)
 $replyHeaders = $firstHeaders
 do {
-  $delay = if ($replyHeaders['Retry-After']) { [int](@($replyHeaders['Retry-After'])[0]) } else { 1 }
+  $parsedDelay = 1
+  if ($replyHeaders['Retry-After']) { [void][int]::TryParse([string](@($replyHeaders['Retry-After'])[0]), [ref]$parsedDelay) }
+  $delay = [Math]::Max(1, $parsedDelay)
   if ([DateTimeOffset]::UtcNow.AddSeconds($delay) -ge $deadline) { throw '轮询超时' }
-  Start-Sleep -Seconds ([Math]::Max(1,$delay))
+  Start-Sleep -Seconds $delay
   $status = Invoke-RestMethod -Uri "$reviewBase$pollPath" -Headers $pollHeaders -TimeoutSec 10 -ResponseHeadersVariable replyHeaders
   if ($status.request_id -ne $first.request_id) { throw '查询返回其他请求' }
 } while ($status.state -in 'queued','running','publishing')
@@ -520,20 +523,25 @@ foreach ($spec in $featureSpecs) {
     if ($result.status -cne 'passed' -or [string]::IsNullOrWhiteSpace($result.observed)) { $problems.Add("$featureId/$variant 待验证") }
   }
 }
-foreach ($row in $report.cases) {
-  foreach ($child in $row.features) {
+foreach ($row in @($report.cases)) {
+  if ($null -eq $row['features']) { continue }
+  if ($row['features'] -isnot [Collections.IList]) {
+    $problems.Add("$($row.id) 的 features 须为 JSON 数组"); continue
+  }
+  foreach ($child in $row['features']) {
     if (!$child.id -or !$byFeature.ContainsKey($child.id) -or $byFeature[$child.id].Groups['gate'].Value -cne $row.id) {
       $problems.Add("$($row.id) 包含未知或放错位置的功能 $($child.id)")
     }
   }
+}
+$implementationPath = Join-Path (Split-Path -Parent $guidePath) 'review-refactor-implementation.md'
+$implementation = Get-Content -Raw -LiteralPath $implementationPath -ErrorAction Stop
+$workItems = @([regex]::Matches($implementation, '(?m)^实施批次 .+对应签收 \[(?<id>[a-z][a-z0-9-]*)\]') | ForEach-Object { $_.Groups['id'].Value })
+if (!$workItems.Count -or (Compare-Object ($workItems | Sort-Object) ($byFeature.Keys | Sort-Object) -CaseSensitive)) {
+  $problems.Add('实施手册与验收手册的功能清单不一致')
 }
 if ($problems.Count) { throw ($problems -join [Environment]::NewLine) }
 "$($report.candidate) 已收齐 $($required.Count) 项验收记录及 $($byFeature.Count) 项功能签收"
 ```
 
 最终记录同时附上[基线门禁](AGENTS.repository-baseline.md#applicable-gates)实测结果。运行时代码按 lint、typecheck、带覆盖率测试、Markdown、构建、eval fixture 验证的顺序，另运行适用的浏览器、站点及服务门禁。若门禁失败或某项尚待真实服务验证，列出已通过的范围、具体差项和重跑命令；对应验收编号继续开放。
-$implementation = Get-Content -Raw -LiteralPath 'docs/ai/review-refactor-implementation.md' -ErrorAction Stop
-$workItems = @([regex]::Matches($implementation, '(?m)^实施批次 .+对应签收 \[(?<id>[a-z][a-z0-9-]*)\]') | ForEach-Object { $_.Groups['id'].Value })
-if (!$workItems.Count -or (Compare-Object ($workItems | Sort-Object) ($byFeature.Keys | Sort-Object) -CaseSensitive)) {
-  throw '实施手册与验收手册的功能清单不一致'
-}

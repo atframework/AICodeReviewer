@@ -4,7 +4,7 @@
 
 ## 文件、控制台与数据库
 
-当前真源是 `packages/core/src/config.ts` 的 schema，`config-source.ts` 管理文件与数据库合并和所有权，`config-components.ts`、`config-ui-spec.ts` 决定字段能力和表单。服务通过 `config-api.ts` preview/publish 与 `runtime-config.ts` 安装 generation。ConfigStore 的持久实现使用 SQLite 或 PostgreSQL。现行全局 `agent`、`review` 前缀允许 DB 优先；文件拥有的实体一般会锁住同名 workspace，`server` 整段属于 bootstrap。只在 schema 上新增字段会出现“文件可用、控制台保存被拒绝”的情况。
+当前真源是 `packages/core/src/config.ts` 的 schema，`config-source.ts` 管理文件与数据库合并和所有权，`config-components.ts`、`config-ui-spec.ts` 决定字段能力和表单。服务通过 `config-api.ts` preview/publish 与 `runtime-config.ts` 安装 generation。ConfigStore 的持久实现支持 `storage`（SQLite 或 PostgreSQL）与 `redis`（`createRedisConfigStore`）三后端等价；业务关系表（插件制品/作业、触发请求、观测指标）落 `StoreDb`（SQLite 或 PostgreSQL）。现行全局 `agent`、`review` 前缀允许 DB 优先；文件拥有的实体目前会整体锁住同名记录（`file_owned`），`server` 整段属于 bootstrap。只在 schema 上新增字段会出现“文件可用、控制台保存被拒绝”的情况。
 
 | 同一配置对象 | 管理页和生效位置 |
 | --- | --- |
@@ -17,8 +17,8 @@
 **实现顺序。**
 
 1. 评估比例限 [0,1]，负预算、未知校准链、非正整数样本门槛或并发上限在 preview 报具体字段。为两 workspace 设置不同抽查率和日预算，分别验证文件、面板落库与 unset 后的实际调度。给每个字段定义类型、默认值、可编辑层、热更新作用范围、secret 类型、消费点及测试。文件加载和数据库发布使用同一 schema、默认值与引用检查。覆盖按同一层次的 DB > 显式文件 > 内置默认，再沿 global → workspace defaults → instance 应用；现有 route.analysis 的显式字段仍按现有路由优先级生效。数组整体替换，map 按键，显式 false/空数组可见，unset 恢复下层。预览分别展示原始来源、实际生效值和 pinned generation。
-2. 全局业务叶路径接入 `DATABASE_PRIORITY_PREFIXES` 与编译/预览。对 workspace 实体增加**限定字段的 DB 覆盖**，以 definition ID + 字段路径定位；文件拥有的 workspace 也可编辑本次业务字段，数据库只存差异。沿用实体操作处理 model group/provider/命名 prompt，并为文件已有的这些实体提供明确的 DB 修改与重置语义，使所选模型链和命名模板也能直接编辑。不要以解锁整个 workspace 或 `server` 前缀实现。源 workspace/entity 删除或改名时检查引用和悬挂覆盖，拒绝有歧义的发布。文件直接修改后，未覆盖字段按现有载入周期生效，已有覆盖在 UI 显示其文件底值；不要求手改文件同时产生 DB 修订。
-3. 管理页面通过现有 changeset → 预览 → 带版本条件发布 → 安装路径保存。旧任务继续使用固定的业务配置；新任务、管理员授权、导出器等按各自契约采用有效 generation。并发编辑冲突返回最新 revision，拒绝静默覆盖。配置回滚走同一发布路径。配置存储库与指标业务库各自报告可用性。
+2. 全局业务叶路径（含 `review_api`、`search.tgrep`、`observability.review_metrics`）接入 `DATABASE_GLOBAL_PREFIXES`、`DATABASE_PRIORITY_PREFIXES` 与编译/预览。现有 `applyConfigChangeset` 仅支持 `create/update/delete/rename/set-enabled/set/unset`，整项 `update` 会被文件锁拒绝且替换整个对象；因此须通过显式新 `formatVersion` 与受控字段覆盖操作（或独立 scoped override 表，支持 SQLite/PostgreSQL/Redis 三后端及 Lua/cjson 空数组归一化），对文件拥有的 workspace 及 `providers`/`model_groups`/`prompts` 提供限定字段的 DB 差异覆盖与清除语义，禁止解锁整个 workspace（如 `source_repo`/`match`/`work_path`/`sandbox`）或 `server` 前缀。新增顶层段（如 `review_api`、`observability`）须像 `im`、`search` 一样保持 schema 顶层无默认可选节点并在消费侧补默认值，或同步递增 `CONFIG_RESOLVER_VERSION` 并迁移等价快照，防止既有固定快照报 `snapshot_invalid: Config snapshot content hash mismatch`。源 workspace/entity 删除或改名时检查引用和悬挂覆盖，拒绝有歧义的发布。手工修改 `config.yaml` 后启动不验证文件摘要与发布时一致（`fileDigest` 仅作快照溯源），未覆盖字段直接按新文件合并生效，已有覆盖在 UI 显示其文件底值。
+3. 管理页面通过现有 changeset → 预览 → 带版本条件发布 → 安装路径保存。`bootstrap.ts` 的 `needsStore` 须同时纳入 `review_api.enabled`、`review.routing`（含评估）、`observability.review_metrics`、持久 `search.tgrep` 指标与插件管理，使未开启 Web Admin 或 DB ConfigStore 的无头部署也会初始化 `StoreDb`。旧任务继续使用固定的业务配置；新任务、管理员授权、导出器等按各自契约采用有效 generation。并发编辑冲突返回最新 revision，拒绝静默覆盖。配置回滚走同一发布路径。配置存储库与指标业务库各自报告可用性。
 4. 搜索 key、OTLP 认证 header、触发凭据均提供引用与写入新 secret 两种入口。env 引用校验部署 grant 和目的地；literal 用现有 `config-secret-sealing.ts` 的封存机制覆盖草稿、修订与快照，增加对应路径的识别、掩码和目的地校验。GET/预览/审计/导出仅见掩码或 env 名，未编辑的掩码保留原值，轮换和清空为独立操作。禁止仓库层提升权限或把继承 key 改送新地址。
 
 **D1–D3 验收。** D1 为上表每项建立 file-only、DB-only（两种持久库）、两者并存、unset、手改 YAML 和冷重启矩阵，检查真实消费者。D2 在文件自带的 workspace 中通过浏览器改搜索凭据、压缩比例、模型组引用及导出目标，发布、重启、清除覆盖；旧任务与新任务的实际请求分别对账。D3 检查跨副本、并发编辑、错误引用、回滚、literal 脱敏及目的地改变被拒绝。执行 `config-api.test.ts`、`runtime-generation.test.ts` 与 `tests/browser/config-ui.spec.ts` 的扩展用例。
@@ -49,7 +49,7 @@ workspaces:
 
 维护一张受锁版约束的 capability 表，键为 AICR provider ID，列为插件 provider 名、允许的认证方式、实际插件配置键/env 名、默认目的地、自定义 endpoint 能力及付费/匿名回退策略。设为 schema、UI 与翻译器的共同来源。例如 Brave/Tavily 对应 `braveApiKey`/`tavilyApiKey`；现有凭据枚举并未列全插件后端，部分后端授权语义也不同（如插件 kimi 依赖 Pi 订阅登录）。逐个核查现有 provider 并扩展经过验证的映射；未知组合、必需密钥缺失或当前 worker 无法提供的认证方式在发布预览中报具体 provider 和字段。显示支持的 key 类型，避免保存后悄悄改用匿名后端。
 
-worker 生成 run 专属 `PI_CODING_AGENT_DIR/web-search.json`，把有效顺序和排除规则翻译为 `searchRouting.providers` 与非空 `webSearch.allowedProviders`。只交付有效 provider 的凭据，优先投影为受管进程 env 引用，禁止插件读取开发机 HOME、浏览器 cookies、继承的其他 provider key 或执行 key 获取命令。禁用时不启动插件；启用但有效集合为空时关闭其工具并说明原因，禁止以省略 allowlist 的方式启用所有 provider。旧配置 `enabled: true, providers: []` 迁移时预览需要显式选择的 provider。allowlist 仅约束搜索；另外约束 fetch、摘要、克隆和零 key 回退的出口及付费调用。实际调用串（含 fallback）在专用后端留可对账的次数和目标，记录不含查询内容。[0.48.0 包说明](https://cdn.jsdelivr.net/npm/pi-web-access@0.48.0/README.md)
+worker 生成 run 专属 `PI_CODING_AGENT_DIR/web-search.json`，把有效顺序和排除规则翻译为 `searchRouting.providers` 与非空 `webSearch.allowedProviders`，并固定写入安全边界：`searchRouting.useCurrentModel: false`、`allowBrowserCookies: false`、`autoOpenBrowser: false`、`workflow: "none"`、`githubClone.enabled: false`、`githubPrIssue.enabled: false`、`youtube.enabled: false`、`video.enabled: false`、`fetchRouting.allowRemoteHostedProviders: false`、`fetch.allowedModes: ["readable", "raw"]`（除非 `answer` 模式显式接入宿主受控模型出口与账本），`ssrf.trustEnvProxy` 仅在部署显式配置受管出站代理时开启。只交付有效 provider 的凭据，优先投影为受管进程 env 引用，禁止插件读取开发机 HOME、浏览器 cookies、继承的其他 provider key 或执行 key 获取命令。禁用时不启动插件；启用但有效集合为空时关闭其工具并说明原因，禁止以省略 allowlist 的方式启用所有 provider。旧配置 `enabled: true, providers: []` 迁移时预览需要显式选择的 provider。实际调用串（含 fallback）在专用后端留可对账的次数和目标，记录不含查询内容。[0.48.0 包说明](https://cdn.jsdelivr.net/npm/pi-web-access@0.48.0/README.md)
 
 | 编号 | 验收 |
 | --- | --- |
