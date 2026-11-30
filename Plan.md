@@ -1,4 +1,72 @@
-# IM 与 Slack、Discord、Telegram 接入计划
+# Code Review 重构全功能执行计划
+
+## 本轮需求与实施范围
+
+2026-11-30 设计基线为 `c2b4a7d`。以下各项待实施。本轮交付的是契约、依赖顺序与验收样例。后续实施者每次领取一行，将本行编号、实际修改、测试命令、发现的用例数及遗留项记入交接记录。先读本行的专题，遇到共享接口再读相邻专题。
+
+本轮覆盖内置评审、外部 API 与 VCS、模型和网络搜索、tgrep、分层评估、管理控制台、观测导出及发行迁移。既有入口、准入/排队、取源、用量统计、报告发布、运行控制和历史兼容随受影响的功能回归。IM 集成和 IM 专项验收归文末独立待办；执行本轮仓库通用基线即可，无需安排 IM 平台联调。
+
+### 全功能手册
+
+[分步实施手册](docs/ai/review-refactor-implementation.md)按功能列出三步操作、源码所在批次与定向测试。[最终验收手册](docs/ai/review-refactor-acceptance.md)使用同一功能名称，列出操作、通过条件、证据和主验收编号。以下 43 项覆盖本轮全部需求及受影响的既有功能。
+
+| 功能域 | 功能数 | 两本手册 |
+| --- | --- | --- |
+| 配置与凭据 | 3 | [实施](docs/ai/review-refactor-implementation.md#配置与凭据) · [验收](docs/ai/review-refactor-acceptance.md#配置与凭据) |
+| 外部 API 与版本目标 | 7 | [实施](docs/ai/review-refactor-implementation.md#外部-api-与版本目标) · [验收](docs/ai/review-refactor-acceptance.md#外部-api-与版本目标) |
+| 代码搜索、管理报表与指标导出 | 7 | [实施](docs/ai/review-refactor-implementation.md#代码搜索管理报表与指标导出) · [验收](docs/ai/review-refactor-acceptance.md#代码搜索管理报表与指标导出) |
+| 运行时、插件与网络搜索 | 10 | [实施](docs/ai/review-refactor-implementation.md#运行时插件与网络搜索) · [验收](docs/ai/review-refactor-acceptance.md#运行时插件与网络搜索) |
+| 模型、评审策略与统计 | 9 | [实施](docs/ai/review-refactor-implementation.md#模型评审策略与统计) · [验收](docs/ai/review-refactor-acceptance.md#模型评审策略与统计) |
+| 既有链路与发行 | 7 | [实施](docs/ai/review-refactor-implementation.md#既有链路与发行) · [验收](docs/ai/review-refactor-acceptance.md#既有链路与发行) |
+
+### 批次依赖
+
+每次领取下表的一个编号，再按[分步实施手册](docs/ai/review-refactor-implementation.md)中的子步执行。先看对应子步的输入、源码、操作、预期和定向测试；交接时使用[任务提示词与验收清单](docs/ai/review-refactor-acceptance.md)。没有接到真实消费者的项转给下游编号，在最终候选制品上关闭。
+
+| 开工顺序 | 对应任务卡 |
+| --- | --- |
+| 建立 SDK 探针并接入配置、worker、模型账本 | [A01](docs/ai/review-refactor-implementation.md#a01) → [A02](docs/ai/review-refactor-implementation.md#a02) → [A03](docs/ai/review-refactor-implementation.md#a03) → [A04](docs/ai/review-refactor-implementation.md#a04) |
+| 验证插件、搜索与压缩，接分层选路及长任务 | [A05](docs/ai/review-refactor-implementation.md#a05) → [A06](docs/ai/review-refactor-implementation.md#a06) |
+| 构建 HTTP 入口，B01 可与 A01 同期起步 | [B01](docs/ai/review-refactor-implementation.md#b01) → [B02](docs/ai/review-refactor-implementation.md#b02) → [B03](docs/ai/review-refactor-implementation.md#b03) |
+| 接入 tgrep 与自动回判，两路齐备后对接管理面板 | A02 后做 [O01](docs/ai/review-refactor-implementation.md#o01)，A06 后做 [O02](docs/ai/review-refactor-implementation.md#o02)，两者完成后做 [O03](docs/ai/review-refactor-implementation.md#o03) |
+| 验证候选运行时，切换唯一入口，最后刷新离线目录 | [A07](docs/ai/review-refactor-implementation.md#a07) → [A08](docs/ai/review-refactor-implementation.md#a08) → [A09](docs/ai/review-refactor-implementation.md#a09) → [最终贯通与证据检查](docs/ai/review-refactor-acceptance.md#最终贯通场景) |
+
+### 专题契约
+
+- [Pi 官方插件商店与更新](docs/ai/pi-plugin-store.md)规定目录接入、文件/Admin 添加全局或 workspace 包、合并算法、版本固定与持久冷却重试。
+- [运行时与模型](docs/ai/builtin-agent-runtime.md)规定 Pi 能力、插件、provider、统计和压缩。
+- [分层选路与提示词](docs/ai/builtin-agent-routing.md)规定分类输入、升级、长任务恢复、模板和质量实验。
+- [外部触发 API](docs/ai/review-trigger-api.md)规定身份、VCS 目标、幂等、持久状态和错误响应。
+- [搜索、选路与观测导出](docs/ai/review-observability.md)规定命中率、磁盘占用、误判率、数据流、管理页及导出配置。
+- [文件与数据库配置](docs/ai/review-managed-config.md)规定所有新增配置的控制台编辑、覆盖与重置，含 pi-web-access 凭据和最终模型离线缓存刷新。
+- [研究依据](docs/ai/sources/builtin-agent.md)记录上游源码版本、插件清单、候选取舍和待实测边界。
+
+| 编号与依赖 | 实施步骤与主要落点 | 完成证据 |
+| --- | --- | --- |
+| A01 起点 | 在 `packages/agents` 建立锁版本的 SDK 嵌入探针。用打包后的 AICR Node worker 加载上游示例扩展与四个候选固定包，记录 peer/Node/平台约束；用只读假仓库和本地模型服务走一次工具往返、一次子任务。 | 运行时文档 P1–P5 矩阵有逐项结果；记录实际模块路径、子进程树、首轮模型请求、缺口及修复路径。 |
+| A02 依赖 A01 | 按双来源契约在 core schema、source/ownership、components、secret policy、UI spec、server config API、bootstrap 与 runtime generation 接通每项配置。为文件定义的 workspace 增加可编辑的叶字段覆盖。 | D1–D3；同一配置分别经 YAML、管理页保存至 SQLite/PostgreSQL、重启、unset、手改文件、旧任务恢复和消费者实测。 |
+| A03 依赖 A01、A02 | 在 `packages/agents` 接 SDK；在 `packages/sandbox` 的既有执行边界启动随包 worker；server orchestrator 接 session、取消、输出收集与故障恢复。先用本地 mock provider。 | P1、P2、P5；从 CLI 和普通 webhook 均能完成真实 SDK 工具循环；显式容器故障和 native 模式分别测。 |
+| A04 依赖 A03 | `packages/llm` 承载受控模型传输、调用计量与配额；接 store、run.json、live 与统计面板。为所有入口共用单一重试所有者。 | 运行时文档 U1–U4；覆盖八个 kind、平台双协议、流中断与切链；保存脱敏协议记录及实账差异。 |
+| A05 依赖 A03、A04 | 装载预装插件，从 Pi 官方商店按作用域增配包，接入持久版本选择、制品验证及有上限的自动更新重试。接通全局/workspace 搜索 provider 与 key 到 pi-web-access。实现会话压缩双阈值，默认取 256K、模型窗口及窗口 75% 三者的最小值。 | P3–P5、G1–G3、C1–C4、W1–W3；实测首轮上下文、两 workspace 不同凭据、断网、pending、子任务清理与压缩后恢复。 |
+| A06 依赖 A02–A05 | 在 review preparation 后分类，绑定选定链；长程步骤复用同一分类服务。落地模板与阶段工具集合，接已有 prompt-manager、输出修复、去重和固定 generation。 | 路由文档 R1–R6；统计按阶段对账，廉价误选复杂样本可追溯，降级和重试不会启动两次发布。 |
+| B01 可与 A01 开始 | 在 core/server 增加独立的外部触发 schema、身份索引和 workspace 绑定。实现 POST/GET 路由外壳与鉴权测试，默认关闭，尚未接入时不宣告接受。 | API 文档 T1–T2；跨 workspace、动态实例、停用和多 key 轮换均测试。 |
+| B02 依赖 B01 | 在 `packages/vcs/src/contracts.ts` 与 git/p4/svn、宿主 adapter 接入固定目标，复用现有 VCS 版本元数据。 | T3–T5；从 HTTP 提交，使用真实 Git/SVN/P4 验证范围和分支移动。 |
+| B03 依赖 B01、B02 | 加 SQLite/PostgreSQL 请求表和迁移；在 API worker 接入既有调度与发布收据，落实租约、重试、执行窗口和恢复。 | T6–T8；同键并发、接受后崩溃、换副本、授权撤销、未知发布、限流和断库均从 HTTP 入口验证。 |
+| O01 依赖 A02 | 在 TgrepIndexManager、executeTgrepSearch 及 worker/MCP 边界记录快照、查询、容量事件；建设幂等采集及聚合。 | S1–S3；真实 tgrep 冷热查、扫描、空结果、截断、失败、硬链接、清理及多副本对账。 |
+| O02 依赖 A06 | 复杂档在正式输出附带结构化回判；简单档执行前随机抽取，用复杂链做只读影子评审。可选在复杂档小比例抽取简单链对照。保存入样概率、证据和费用，用固定夹具自动校准。 | Q1–Q3；核对全局及 workspace 的加权疑似误判率、两档方向、未知覆盖和机器验证差异，隔离影子发布。 |
+| O03 依赖 O01、O02 | 为两组指标实现管理页、查询 API、Prometheus 抓取与 OTLP Metrics 推送；配置经管理页落库。 | E1–E3；浏览器、实际 scrape 和本地 Collector 核对同一批数据，验证过滤、凭据轮换、重启和导出失败。 |
+| A07 依赖 A06、B03、O03 | 自动回放留出夹具、影子评估与小规模显式切换。CLI、VCS trigger、既有排程、新 HTTP 入口共用 worker；对照可验证缺陷、实际请求、账单、延迟和内存。 | 按 R6 放行：分别记录回判器校准、线上估计与覆盖、预算和恢复证据。 |
+| A08 依赖 A07 | 将内置 worker 设为唯一执行路径，按运行时文档退役清单删除外部 Agent 集成。更新部署镜像、配置迁移、双语使用文档、示例、eval、AI skills、来源和路线图。 | 干净镜像在无外部 Agent CLI 的环境完成自然评审；旧队列与历史报告可读，转入 A09 的最终发行验收。 |
+| A09 最后，依赖 A08 | 运行仓库 refresh-model-catalog 脚本刷新随包的 models.dev 离线快照，核对分层模型窗口与定价，在最终包和镜像上断网验收。 | M1–M2；记录前后摘要、provider/model 数、关键差异和离线解析来源；更新后的最终产物通过适用基线，再归档本计划。 |
+
+### 每批验证
+
+1. 先按专题中的 ID 写预期和最小复现。优先扩展 `packages/server/test/model-chain-overrides.test.ts`、`runtime-generation.test.ts`、`review-orchestrator.test.ts`、`tgrep-index.test.ts`、`observability-api.test.ts`、`packages/llm/test/gateway.test.ts` 和 `packages/store/test/rollups.test.ts`。新增专项用例放在对应包的 `test/`。使用根目录 `node node_modules/vitest/vitest.mjs run <实际测试文件路径>`，确认收集数大于零。
+2. 配置样例经真实 loader → bootstrap → worker 或 HTTP 入口。编译通过只能证明类型；插件用真实包，provider 使用受控端点和有限额的真实账户分别取证。支付测试只用专用账户和预算，发布用专用收件目标。
+3. 每次行为变更同批更新 `example/`、`docs/site/src/content/docs/{en,zh-cn}/`、受影响的设计和 AI 指引。每批最后执行[仓库基线](docs/ai/AGENTS.repository-baseline.md)的对应完整序列；UI 改动跑浏览器门禁，schema 和站点改动跑站点门禁，迁移覆盖双数据库。报告通过、失败、跳过、未验收四种状态。
+4. 文档阶段可直接验收维护 Markdown、AI 导航与相对引用。现行产品说明和运行 prompt 随实现批次切换；把下文既有 IM 任务分别保留至其自身验收完成。
+
+## 独立待办：IM 与 Slack、Discord、Telegram
 
 本计划仅保留未完成项与验收出口；完成记录见 [M38](docs/ai/milestones/M38.md)、[M39](docs/ai/milestones/M39.md)。
 

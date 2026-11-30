@@ -1,0 +1,87 @@
+# 内置评审 Agent 运行时设计
+
+本文约定 [A01–A08](../../Plan.md) 的实现与验收。设计基线为 Pi 1.7.0 和 AICR `c2b4a7d`。Pi 的版本及候选插件见[来源记录](sources/builtin-agent.md)。以下新增的字段、worker 与测试编号均为待实施契约。
+
+## 现有代码与接入边界
+
+| 当前入口 | 已有行为 | 实施落点 |
+| --- | --- | --- |
+| `packages/core/src/config.ts`、`packages/agents/src/factory.ts` | 全局默认 kilo，7 种 CLI adapter；另有 `native-llm` 直连选择。现有 pi adapter 走外部进程、生成配置和 MCP bridge。 | 迁移期间引入显式 `agent.default: builtin`；沿用 workspace 选项与 generation，最终只构造一种 worker。 |
+| `packages/server/src/bootstrap.ts`、`review-orchestrator.ts` | 从命名组得到 enriched ModelSpec；负责准备评审、补取上下文、故障切换、终态与输出。 | 保留宿主引擎和事件入口，将单次 Agent 执行替换为 SDK session；分类和压缩与主评审用同一调用计量。 |
+| `packages/agents/src/runtime-bundle.ts`、`packages/sandbox` | 按 run 物化指令、skill、MCP、目录和模型配置，提供执行环境、超时及进程清理。 | 缩成 run manifest 与资源装配，保留快照租约、独立 HOME、sandbox 路径映射和凭据授权。 |
+| `packages/mcp-output/src/server.ts`、`packages/server/src/tgrep-index.ts` | AICR 已有结构化发现、总结、跳过、搜索、补取及归因；部分请求需宿主 follow-up。 | 使用插件连接原服务，宿主保持唯一收集和发布权。真实工具名从注册表投影并验证映射。 |
+| `packages/llm/src/index.ts`、`gateway.ts`、store 与 live-runs | 直连五个 kind；其余三个在 direct factory 抛错。现有聚合有 agent step、direct completion 和 live preview 多条入口。 | provider 统一接 Pi 传输和 AICR 策略；显式区分请求尝试、有效 completion、token 及账单。 |
+
+## 进程与持久状态
+
+1. 宿主接受已绑定 workspace、source、base/head 的任务，固定 config snapshot、插件集版本、system prompt 版本及模型组；根据现有文件过滤、patch 预算产生评审输入。宿主保有 VCS、store、发布凭据和执行租约。将插件视为在 worker 中执行的代码。
+2. 在已选 sandbox 中运行随 AICR 打包的 Node 入口，由它 import `@earendil-works/pi-coding-agent` 并调用 `createAgentSession`。参数显式传 `cwd`、受控 resource loader、settings、session manager、model runtime 和工具集合。网络入口、HTTP 服务进程、可写目录和敏感 env 与 worker 隔离。native 模式仅装载部署信任的软件，需 OS 级限制的 profile 必须匹配隔离后端；显式容器不可用时返回可诊断失败。
+3. 服务到 worker 的控制协议带版本、runId、sessionId、attemptId、序号及租约代次。最小消息为 start、steer、follow-up、abort、resume、event、checkpoint、settled、error。控制通道与日志分开，限制单帧和积压，未知版本拒绝启动。事件映射订阅在 prompt 之前，session 替换时重绑；`message_end` 提供完成消息，`agent_settled` 后还须宿主 collector 校验和提交。tool call、单轮 `agent_end`、stdout 文本均不能提交终态。
+4. JSONL 会话树保存在 run 私有持久目录。记录 active leaf、父子 session、最后已提交事件、pending 工具、固定源版本、输出收据和版本。提交检查点采用临时文件原子替换或存储事务，再允许 worker 发下一次有副作用的请求。跨节点恢复须能访问持久记录，或显式调度回持有卷的节点。新 worker 取得 fence，重放只读工具；有发布收据的结果复用，未知外发转人工可见的未知终态。超时、取消和丢租均 abort，清理子进程、MCP、句柄和索引租约；历史留存与脱敏沿用 run 策略。
+
+### Pi 能力矩阵
+
+| 编号 | 需承载的上游能力 | 从宿主验证 |
+| --- | --- | --- |
+| P1 | 流式 assistant、thinking、文本和支持模型的图片输入、工具调用/结果/错误、并行调用、steer、follow-up、abort、切模型和推理级别 | 模型替身流式发出两工具，返回后继续回答；验证顺序、取消、切链后上下文及清理。按模型声明处理多模态和 thinking。 |
+| P2 | 会话创建/继续、树、分支、fork、导入、恢复、压缩和 branch summary | 从固定叶节点切分支，进程重启后继续，原分支可追溯；两个 workspace 同名文件互不可见。 |
+| P3 | 原生 Pi extension 工厂、事件、工具、命令、标志、provider、扩展状态；packages 中的 extensions、skills、prompt templates、themes、依赖和引用文件 | 用已发布的未改包加载，再用最小扩展注册命令和工具、阻止一次 tool call、收取 session 事件。测试版本冲突、同名工具、包路径逃逸和资源过滤。保留 skill 相邻资源的相对目录。 |
+| P4 | 基础文件/命令工具及工具发现、codemode、MCP、扩展 UI/快捷键、自定义 renderer；SDK、交互、print/JSON、RPC 对同一 session 的控制语义 | 评审 profile 提供受管只读集合；受权任务在临时目录实测 edit/write 与 shell。为人工 CLI 接同一引擎的交互宿主和 RPC UI 桥，覆盖对话框/取消、命令、主题、文本与 JSON 事件输出。无人值守模式按 `ctx.mode`/`ctx.hasUI` 返回明确不可用或取消；需要人机交互的扩展不得挂住队列。 |
+| P5 | 包发现/版本更新/禁用、模型/provider 注册、工具权限、子任务和后台工作 | 镜像构建和受管包管理进程可准备制品。验证官方商店包、固定 Git commit、本地受信包和 Pi manifest，生成 lock/完整性清单。worker 离线装载；两代并存，旧 run 恢复原包。对照锁定版 Pi 官方 CLI/SDK 的能力与事件，记录完整清单及差异；差异未处理前保留迁移入口。 |
+
+P4 将交互界面置于人工调用端。自动评审只能用该任务获得授权的能力。codemode、插件注册的 provider、虚拟模型、后台子任务均经过相同的工具授权、网络出口与模型计量。测试从扩展、codemode 和子进程分别尝试越过工具清单；仅隐藏 schema 无法约束扩展自己的 Node 代码。
+
+## 内置插件
+
+安装与激活分离。镜像内锁定下表四个包；每个 run 的清单记录安装版本、启用条件、有效工具及资源。第三方包升级由独立包管理进程运行兼容探针并激活已验证制品，线上评审不运行安装脚本、远程安装或任意仓库的 `.pi/extensions`。平台管理员可从 Pi 商店在全局或指定 workspace 新增包，按 Pi manifest 校验并准备；仓库内文本只能收紧部署授予的能力。开发机 Pi 配置、浏览器 cookies、自动发现的 MCP 和账号均不进入 worker。
+
+| 包 | 初始状态与用途 | 真包验收 |
+| --- | --- | --- |
+| pi-mcp-adapter | 启用受控 AICR server；只暴露小型发现/调用面或必要的直接工具。关闭重复的 SDK MCP 注册、动态安装、外部 sampling 和配置导入；有状态 collector 在 run 内保持。 | 实际 list → 调用 search/fetch → pending → 宿主取源 → follow-up → report/summary 或 skip；手工断开连接并继续，重复 call ID 无重复 findings。 |
+| pi-web-access | 随包安装，按现行 `agent.web_search.enabled` 及凭据/域名授权激活。关闭时同时禁止匿名搜索、自动回退、克隆和外部摘要；启用时限制主机、重定向、字节和时间，不向搜索发送私有 diff。 | 关闭时网络计数为零；开启后模拟指定后端结果、429 和超时，核对回退范围、脱敏和任何内部模型调用的归属。 |
+| pi-subagents | 简单评审不加载工具；复杂评审/长程步骤按需委派定界的只读任务。初始建议最大深度 1、同 run 并发 2、累计 4 个子任务，计入共同时间和预算。 | 验证前台及后台实际启动方式、固定包和身份继承、重启/取消及回执。若某条路径需要外部 pi 可执行文件，改用插件支持的 SDK runner/宿主注入或提交兼容补丁后实测。禁止以全局安装 CLI 达成验收。 |
+| pi-lens | 发行版唯一预装的补充包。在物化源码、显式启用的复杂任务中按需查符号、引用或模块报告。默认不加载其四项 skill、格式化、自修、后台扫描和项目内工具安装。 | 只读快照完成一次代码导航并核对 revision；检查未写文件、无运行期下载、未引入新的常驻 prompt。P4/SVN 缺语言服务时回到现有 VCS 取源。 |
+
+A01 保存同模型、同 revision、同 prompt 的无插件/默认/按需三个首请求，分别计算 system、工具 schema、skill 描述和总输入 token；无法取得原生 tokenizer 时固定估算器并记录方法，再用 provider 输入 usage 对照。拟定默认插件增量上限 1,024 tokens，分类器增量为 0。超限优先缩减直接注册工具、按需装载资源；不能删掉受保护规则凑数。插件内部调用模型必须经过受控模型出口；不能接管的付费路径关闭并记录，直到完成适配。
+
+### 安装清单与激活接口
+
+四个内置包随镜像提供。受信的文件配置或 Admin 可以从官方商店在全局、workspace defaults、具体 workspace 新增包、固定版本、自动更新或停用。目录、示例 YAML、两个配置表的合并顺序、版本冻结和失败重试见[Pi 插件商店设计](pi-plugin-store.md)。
+
+管理进程在评审外准备并探测制品。run 从固定的配置 generation 和 plugin-set lock 构造 Pi resource loader，保留原包相邻资源。资源冲突、必需包缺失、可选包降级、shutdown 和后台清理均使用实际 SDK 验证。worker 只读装载，不运行 Pi 启动自动安装。镜像内置版是初始可用版本，更新成功后新旧 run 分别持有自己的 lock。
+
+## Provider 与用量
+
+以 enriched ModelSpec 为模型身份与参数真源。宿主复用现有链顺序、重试分类、定价、预算和请求参数合并；为 Pi ModelRuntime 提供受控 provider stream。优先使用锁定 SDK 的流式协议实现，AICR 补差异映射。模型请求由独立宿主 transport/broker 代表 worker 发出并记账，worker 只持短期 run 授权。工具流与 reasoning 块保持类型、序号和调用 ID，禁止先拼纯文本再解析工具。直接复用旧非流式 completion client 前须证明完整的多轮 tool/stream 语义。
+
+| 现有 kind | 协议或身份的必测差异 |
+| --- | --- |
+| `openai_compatible`、`ollama` | 自定义 base URL、Chat Completions、流式 tool call 增量、模型参数增删、本地无 key；Responses 协议另设明确映射，不能凭厂商名切换。 |
+| `azure_openai` | deployment 与模型名分别传递，校验 API 版本、查询串、鉴权 header 和流终态。 |
+| `anthropic` | Messages 路径、工具 ID、thinking、普通输入及 cache read/write 分别映射；自定义 base URL 只拼一次版本路径。 |
+| `google_ai_studio` | Gemini 凭据、模型路径、parts、function call/result 和 usageMetadata；用多轮工具回放检查签名等 provider 元数据。 |
+| `vertex_ai`、`bedrock`、`copilot` | 分别测项目/地区及云身份、区域及 AWS 凭据链、Copilot 授权与刷新。为部署配置明确可用的服务身份/授权存储、过期处理、目的域名和最小权限。核验受支持模型/订阅；不读取开发机登录态。三种均是当前 direct factory 的缺口。 |
+| 国内平台预设 | 枚举 `packages/llm/src/provider-presets.ts` 的实际表，逐行检查 endpoint、catalog id、协议和 credential destination；有两种协议的分别回放，订阅与按量端点分别测。沿用 live 套件覆盖的实际账户，缺少凭据标记待验收。 |
+
+**U1 请求账本。** 定义每次实际模型发送唯一的 `callId`，带 run、parent/child session、phase、链名、实际 provider/model、attempt、时间、状态及 provider request ID。发送前预算预留，发送、响应、终结分别持久化。401/429/超时等已发送尝试计入 `attemptCount`；`requestCount` 保持有效模型完成/已确认计费请求口径（同一实际调用取并集），附按状态计数。取消前未发送为零；结果未知单列。禁用 SDK、transport 或插件内不可观察的自动重试；每次真实重发用新 ID。
+
+**U2 token 与费用。** provider 实报 input/output、cached read/write、reasoning 和 total，记录字段是否包含缓存或推理，归一化成既有 `ChatCompletionUsage` 及必要的细分；缺值保留 unknown。Pi 的非缓存 input 与部分协议的含缓存 prompt 不同；用协议 fixture 校验分量只计一次。费用按当次模型的价格快照计算，已知/估算/未知可区分。预算不足在网络调用前终止；并发父子预留共享上限、超时的未知费用待对账。
+
+**U3 归集。** 分类、评审、续审、压缩、修复、复核、子任务均记录独立 phase。预览覆盖写，最终记录按 callId 幂等提交；宿主合并去重后派生 `run.json`、live-runs、store、daily rollup 和 dashboard。在线评估的复杂影子、简单链反向对照、独立复判用 `routing_shadow`、`routing_reverse_shadow`、`routing_audit` 区分。正式复杂响应内附的回判沿用正式 callId；可单列回判字段长度估算，整次请求与供应商用量仅计一次。父任务的 inclusive 合计禁止与子行再次相加。按实际发生时刻及实际 provider 分桶，历史 run 使用原有聚合字段读取。MCP、Web 搜索请求、排队和纯工具调用另计操作数。
+
+**U4 对账用例。** 本地录制端点见到分类 1 次、主评审先 429 后完成 1 次、完成摘要 1 次和子任务完成 2 次。预期发送 6、完成 5、未计费的 429 一次；流式 delta 重放、双重终态和重启后合计相同。再测单次成功但缺 usage、含缓存的 Anthropic/OpenAI 数值、预算竞争、接受后断流、跨日切 provider。真实账户逐 kind 保存脱敏调用及工具往返，明确可对账的 token 和账单来源。
+
+## 会话压缩
+
+沿用全局 `agent.context_compaction`、`workspaces.defaults.agent.context_compaction`、`workspaces.instances.<id>.agent.context_compaction` 逐字段覆盖，以固定 generation 的有效策略为准。保留 `auto`、`prune`。绝对值 `trigger_tokens` 为正整数，默认 262144（256 × 1024），生效时以模型窗口封顶；`threshold_percent` 为 1–100 的整数，默认 75。两项各自可配，只填一项时另一项继承或取默认。控制台预览分别显示两项来源、窗口、计算结果及先生效的一项。送评前的 diff 压缩仍用 `compression`。
+
+- **C1 计算。** W 是下一次调用的模型上下文长度，A 为配置的绝对值，P 为配置的百分比。T = min(min(A, W), floor(W × P / 100))。计算完整输入 I，包括系统、工具、skill、历史、新消息与工具回执；I ≥ T 即开始压缩。独立检查本轮输出预留 R，若 I + R > W 则提前做容量保护。默认 128K 模型在 98304、256K 在 196608、1M 在 262144 触发；均以 1024 为 K。切模型、子任务及恢复在下次发送前重算。W 从显式模型设置或目录取得，缺失再查锁版 provider metadata，仍未知则选择同链已知窗口的模型或要求配置 W。
+- **C2 执行。** 在每轮实际发送前运行预测。调用 session 的压缩机制并等待完成，保持单 session 单次压缩在途；Pi 原生条件是严格大于 W 减 reserve，不能只改 enabled 或用它代替 AICR 的等号边界。输出和摘要请求也要装得下。保存 scope/base/head、路由、证据路径/行、待取上下文、工具 ID/回执、未验证项和最后的输出状态；工具调用与结果成对保留。将大结果移至有边界的按需读取资源。
+- **C3 不可缩。** `auto: false` 关闭主动摘要，发不下的请求返回容量错误或走允许的同链候选。默认策略下先限制单个巨型工具返回、分块摘要，遇到 provider 溢出仅允许一次有进展的恢复；无进展或不可分的受保护前缀过大即结束并报告。切换小窗口须重新预算，摘要失败不可清空历史后继续发布。
+- **C4 验收。** 固定 tokenizer 测 T−1/T/T+1、百分比向下取整、两个阈值相等、I+R 的提前保护、CJK 和未知窗口。以 W=131072 测单填 A=65536 得 65536，单填 P=50 得 65536，同填 A=100000、P=50 得 65536。用两个 workspace、文件与数据库分别验证继承、unset、旧百分比、切链与旧任务固定配置。覆盖摘要 429、超大工具返回，比较压缩前后固定缺陷、pending fetch、报告和 usage。
+
+## 退役与回滚
+
+先记录旧配置到新策略的逐字段转换，覆盖全部七个 CLI kind、`native-llm`、binary/CLI 专属参数、token 限制、sandbox、搜索、命名 prompt、权限与历史 manifests。支持幂等 dry-run 和差异预览；未能等价映射的字段给出具体路径和人工选择。手工文件编辑继续由配置解析器接收，同步保留已接受任务的快照。旧版任务先排空，或使用已验证的映射固定恢复；上线前用历史 schema 和队列 fixture 实走恢复。回滚窗口保留上一版镜像及可读取的数据版本，新增持久格式采用向后兼容的 expand/contract 迁移。
+
+A08 清点 factory/CLI 参数与 stdout parser、旧 Pi bridge、bundle 方言、bootstrap 选择与 agent→direct 后备调用、镜像全局安装、部署探针、UI 枚举、环境变量、示例、教程、skill、eval。保留历史记录解码器和仍有调用者的通用 LLM/沙箱模块。用干净镜像从 CLI、webhook、外部评审 API 完成子任务、续审和故障恢复，检查进程树。A09 随后[刷新并验证离线模型目录](review-managed-config.md)。运行[完整基线](AGENTS.repository-baseline.md)，缺真实 provider 或运行环境证据的项在交接中保持待验收。

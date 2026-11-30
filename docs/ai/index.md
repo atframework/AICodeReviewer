@@ -6,7 +6,10 @@
 
 | 任务 | 首选实现与参考 |
 | --- | --- |
-| 当前待办与验收边界 | [Plan.md](../../Plan.md)：既有 IM 待办与 Slack/Discord/Telegram 接入；[路线图](#路线图)；Workspace 动态配置规则见架构 §3.10、§3.14–3.16 |
+| 当前待办与验收边界 | [执行计划](../../Plan.md)、[路线图](#路线图)；Workspace 动态配置规则见架构 §3.10、§3.14–3.16 |
+| 内置 Agent 与外部调用设计 | [Pi 运行时](builtin-agent-runtime.md)、[官方插件商店、作用域与更新](pi-plugin-store.md)、[模型选路与提示词](builtin-agent-routing.md)、[触发 API](review-trigger-api.md)、[调研来源](sources/builtin-agent.md) |
+| 本轮全部功能的实施与最终验收 | [按功能查实施顺序、源码与测试](review-refactor-implementation.md)、[按同一功能查通过条件、证据与放行检查](review-refactor-acceptance.md)、[功能域与批次入口](../../Plan.md#全功能手册) |
+| 本轮重构的管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
 | Config / workspace / model groups | `packages/core/src/config.ts`、server bootstrap；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
 | Webhook / 调度 / 去重 / PR 延期 | server runtime/scheduler/deferral-manager；[架构 §3.1](architecture.md#31-触发器与-reviewevent-归一化)、[调度坑点](pitfalls/AGENTS.scheduling.md) |
 | VCS / 多源上下文 / GitHub App | `packages/vcs/src/`、server credential wiring；[架构 §3.2](architecture.md#32-vcs-adapter-与-scoped-fetch)、[VCS 坑点](pitfalls/AGENTS.vcs.md) |
@@ -21,6 +24,8 @@
 | 部署 / 用户示例 | [部署 skill](../../.agents/skills/remote-deployment/SKILL.md)、[Podman](../podman.md)、[示例](../../example/README.md) |
 
 ## 路线图
+
+按[执行计划](../../Plan.md)实现 Pi SDK 内置评审、Admin 插件商店、按作用域合并与后台更新、压缩双阈值、分层选路、用量对账和多凭据 HTTP 触发。管理页支持全局及 workspace 的 tgrep/误判统计、指标导出和业务配置持久编辑。外部 Agent 在 provider、沙箱、历史配置和恢复验收通过后退役，最后刷新发行物的离线模型目录。
 
 动态配置后续需在多副本滚动重启时验收文件同步、接收快照分离及旧队列续跑。手动改文件
 不需要发布数据库修订，稳定约定见[架构 §3.16](architecture.md#316-运行时配置-generation-与管理-apiruntime-config--config-api)。

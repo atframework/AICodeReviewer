@@ -54,6 +54,8 @@ Repository references must be read from the source checkout (or fetched by a
 concrete repository-relative context request); do not assume bundle-local links
 work or move required runtime safety/output rules behind them.
 
+For the planned migration to the embedded Pi SDK, select the current work item in [Plan.md](../../../Plan.md) and use its linked contract and acceptance cases. Follow the adapter workflow below for the shipping CLI integrations.
+
 ## Load by changed interface
 
 | Change | Reference / source |

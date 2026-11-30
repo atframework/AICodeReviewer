@@ -12,6 +12,7 @@ records from primary sources and mark unavailable claims unverified.
 | Claude/Copilot editor instructions, optional client bridges | [Clients](sources/clients.md) |
 | Kilo/Zoo, OpenCode or Copilot CLI flags/config/skills | [CLI adapters](sources/cli-adapters.md) |
 | pi/omp models, MCP, trust, events or search | [pi family](sources/pi-family.md) |
+| Embedded Pi SDK, plugin search policy, review routing evaluation, tgrep metrics, OTLP or machine trigger design | [Embedded agent research](sources/builtin-agent.md) |
 | Model catalog, quota classification, completed/live usage | [Models and usage](sources/models-and-usage.md) |
 | LLM provider presets (China platforms, Anthropic-compatible endpoints) | [Models and usage](sources/models-and-usage.md) § China platform endpoints |
 | MCP schemas, transport or authorization | [MCP](sources/mcp.md) |

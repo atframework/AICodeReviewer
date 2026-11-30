@@ -68,8 +68,8 @@ LLM_TOKEN="$(yq -r '.llm.provider.xiaomimimo_token_plan.token' development/secre
 
 | 顺序 | baseURL selector                                 | token selector                                 | 模型              |
 | ---- | ------------------------------------------------ | ---------------------------------------------- | ----------------- |
-| 1    | `.llm.provider.zhipu.baseURL`                    | `.llm.provider.zhipu.token`                    | `glm-5.3`         |
-| 2    | `.llm.provider.kimi_coding.baseURL`              | `.llm.provider.kimi_coding.token`              | `k3-256k`         |
+| 1    | `.llm.provider.zhipu.baseURL`                    | `.llm.provider.zhipu.token`                    | `glm-5.4`         |
+| 2    | `.llm.provider.kimi_coding.baseURL`              | `.llm.provider.kimi_coding.token`              | `k3.1-pro`        |
 | 3    | `.llm.provider.kimi_coding.baseURL`              | `.llm.provider.kimi_coding.token`              | `kimi-for-coding` |
 
 ### 关闭/标记已解决分析模型优先级
@@ -77,8 +77,8 @@ LLM_TOKEN="$(yq -r '.llm.provider.xiaomimimo_token_plan.token' development/secre
 | 顺序 | baseURL selector                                 | token selector                                 | 模型              |
 | ---- | ------------------------------------------------ | ---------------------------------------------- | ----------------- |
 | 1    | `.llm.provider.zhipu.baseURL`                    | `.llm.provider.zhipu.token`                    | `glm-5.3-flash`   |
-| 2    | `.llm.provider.zhipu.baseURL`                    | `.llm.provider.zhipu.token`                    | `glm-5.3`         |
-| 3    | `.llm.provider.kimi_coding.baseURL`              | `.llm.provider.kimi_coding.token`              | `k3-256k`         |
+| 2    | `.llm.provider.zhipu.baseURL`                    | `.llm.provider.zhipu.token`                    | `glm-5.4`         |
+| 3    | `.llm.provider.kimi_coding.baseURL`              | `.llm.provider.kimi_coding.token`              | `k3.1-pro`        |
 | 4    | `.llm.provider.kimi_coding.baseURL`              | `.llm.provider.kimi_coding.token`              | `kimi-for-coding` |
 
 - 部署时将该优先级写入 `llm.model_chain.lifecycle`：首条目 `zhipu` / `glm-5.3-flash` 为默认模型，其后按上表顺序追加代码分析的整条链作为 fallback，再设置 `llm.triage_model_chain: lifecycle`。workspace defaults / instances 可用同名字段覆盖分组选择；各层均未配置时继承该 workspace 的主链组。旧数组配置需要先迁移，不能直接用于新版本。
