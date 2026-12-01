@@ -12,6 +12,18 @@ Read the section matching a config, model-selection, persistence, or usage chang
   override or workspace/route search endpoint can reuse a file token without
   adding an env field. Require the effective purpose grant and never query an
   unauthorized env (config-secret-policy tests A06).
+- Treat SearXNG destination and authentication changes as credential lifecycle
+  operations. Changing or unsetting a workspace endpoint override removes stale
+  credentials stored at that layer, except fields explicitly touched in the same
+  changeset; setting Bearer or Basic removes the other scheme at that layer.
+  Merge file and database search settings as separate layers so file credentials
+  neither follow a database endpoint override nor override its new auth scheme.
+  Preserve each declaration's endpoint and origin layer: restoring an endpoint
+  restores its matching credential and original grant, without an anonymous
+  fallback or a duplicate route grant. Clearing the database override may restore
+  the file/inherited credential.
+  Cover operation order, both scheme directions, old snapshots and endpoint-only
+  changes in `config-api.test.ts`.
 - Literal credentials (the `api_key`/`token`/… siblings of `*_env`) must cross
   every persistence boundary sealed: the revision document AND the runtime
   snapshot's `sanitizedEffectiveConfig`, including plaintext literals merged in

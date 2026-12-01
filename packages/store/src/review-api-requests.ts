@@ -108,8 +108,9 @@ export function createReviewApiRequestStore(store: StoreDb) {
   const clock = store.kind === "sqlite" ? "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
     : "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
   const keyPredicate = "namespace = ? AND principal_id = ? AND definition_id = ? AND idempotency_key = ?";
-  const byKey = async (input: ReviewApiRequestKey) => (await query(store, `SELECT * FROM review_api_requests WHERE ${keyPredicate}`,
-    [input.namespace, input.principalId, input.definitionId, input.idempotencyKey]))[0];
+  const byKey = async (input: ReviewApiRequestKey, unexpired = false) => (await query(store, `SELECT * FROM review_api_requests
+    WHERE ${keyPredicate}${unexpired ? ` AND (expires_at IS NULL OR expires_at > ${clock})` : ""}`,
+  [input.namespace, input.principalId, input.definitionId, input.idempotencyKey]))[0];
   const reserved = (row: DbRow): ReviewApiRequestReservation => {
     const request = fromRow(row);
     if (!request.lease) throw new Error("Reserved API review request has no lease.");
@@ -131,12 +132,15 @@ export function createReviewApiRequestStore(store: StoreDb) {
         if (created) return reserved(created);
         const row = await byKey(input);
         if (!row) continue;
-        const existing = fromRow(row);
+        let existing = fromRow(row);
         if (existing.expiresAt !== null) {
           const [removed] = await query(store, `DELETE FROM review_api_requests
             WHERE namespace = ? AND request_id = ? AND expires_at <= ${clock} RETURNING request_id`,
-            [input.namespace, existing.requestId]);
+          [input.namespace, existing.requestId]);
           if (removed) continue;
+          const current = await byKey(input, true);
+          if (!current) continue;
+          existing = fromRow(current);
         }
         if (existing.digest !== input.digest) return { kind: "conflict" };
         if (existing.state !== "resolving") return { kind: "existing", request: existing };

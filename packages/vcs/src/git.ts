@@ -1107,7 +1107,7 @@ export class GitVcsAdapter implements VcsAdapter {
       }
       const diff = root
         ? await git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", head, "--")
-        : await git("diff", "--name-only", "-z", base, head, "--");
+        : await git("diff", "--no-renames", "--name-only", "-z", base, head, "--");
       return { vcs: "git", head, base, root, files: diff.stdout.split("\0").filter(Boolean),
         ...(requestedBase === undefined ? {} : { requestedBase }) };
     } catch (error) {

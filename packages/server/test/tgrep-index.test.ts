@@ -148,14 +148,52 @@ describe("TgrepIndexManager", () => {
     await mkdir(unready);
     await writeFile(join(unready, "partial"), "four");
     expect(await measureTgrepCacheRoots([cacheRoot, cacheRoot], "aicr-tgrep-", "ready.json")).toEqual({
-      bytes: { checkout: 3n, index: 7n, residual: 4n }, readySnapshots: 1,
+      bytes: { checkout: 3n, index: 7n, residual: 4n }, readySnapshots: 1, incomplete: false,
     });
-    await expect(measureTgrepCacheRoots([cacheRoot], "aicr-tgrep-", "ready.json", AbortSignal.abort())).rejects.toThrow(/abort/iu);
+    for (const reason of [new Error("cancelled"), new DOMException("deadline", "TimeoutError")]) {
+      expect(await measureTgrepCacheRoots([cacheRoot], "aicr-tgrep-", "ready.json", AbortSignal.abort(reason))).toEqual({
+        bytes: { checkout: 0n, index: 0n, residual: 0n }, readySnapshots: 0, incomplete: true,
+      });
+    }
     const manager = new TgrepIndexManager({ config: resolveSearchTgrepConfig(undefined), now: () => now });
     await manager.sweepAndMeasure(root);
     expect(manager.prometheus()).toContain('aicr_tgrep_cache_bytes{component="index",accounting="logical_unique"} 7');
     expect(manager.prometheus()).toContain("aicr_tgrep_snapshots 1");
     expect(manager.prometheus()).toContain(`aicr_tgrep_cache_sample_timestamp_seconds ${now / 1000}`);
+  });
+
+  it("retains a partial inventory at the entry limit and separates sweep failures", async () => {
+    const cacheRoot = join(root, "limited-cache");
+    await mkdir(cacheRoot);
+    await writeFile(join(cacheRoot, "a"), "a");
+    await writeFile(join(cacheRoot, "b"), "b");
+    expect(await measureTgrepCacheRoots([cacheRoot], "aicr-tgrep-", "ready.json", undefined, 2)).toEqual({
+      bytes: { checkout: 0n, index: 0n, residual: 1n }, readySnapshots: 0, incomplete: true,
+    });
+
+    const empty = join(root, "empty");
+    await mkdir(empty);
+    const logs: string[] = [];
+    const measureFailure = vi.fn(async () => { throw new Error("measurement failed"); });
+    const manager = new TgrepIndexManager({ config: resolveSearchTgrepConfig(undefined), measureCacheRoots: measureFailure,
+      logger: record => { logs.push(record.msg); } });
+    await expect(manager.sweepAndMeasure(empty)).resolves.toBeUndefined();
+    expect(logs).toEqual(["tgrep cache inventory failed"]);
+    expect(manager.prometheus()).toContain("aicr_tgrep_cache_inventory_errors_total 1");
+    const notDirectory = join(root, "not-directory");
+    await writeFile(notDirectory, "x");
+    await expect(manager.sweepAndMeasure(notDirectory)).rejects.toThrow();
+    expect(measureFailure).toHaveBeenCalledOnce();
+    expect(manager.prometheus()).toContain("aicr_tgrep_cache_inventory_errors_total 1");
+
+    const partialLogs: string[] = [];
+    const partial = new TgrepIndexManager({ config: resolveSearchTgrepConfig(undefined), now: () => now,
+      measureCacheRoots: async () => ({ bytes: { checkout: 0n, index: 0n, residual: 1n }, readySnapshots: 0, incomplete: true }),
+      logger: record => { partialLogs.push(record.msg); } });
+    await expect(partial.sweepAndMeasure(empty)).resolves.toBeUndefined();
+    expect(partialLogs).toEqual(["tgrep cache inventory incomplete"]);
+    expect(partial.prometheus()).toContain("aicr_tgrep_cache_inventory_errors_total 1");
+    expect(partial.prometheus()).toContain("aicr_tgrep_cache_inventory_complete 0");
   });
 
   it.each([0, 2])(

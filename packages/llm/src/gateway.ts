@@ -628,8 +628,16 @@ function withoutRequestOverrides(model: ModelSpec): ModelSpec {
   const {
     extraBody: _body,
     extraParams: _params,
+    responseFormat: _responseFormat,
+    reasoningEffort: _reasoningEffort,
+    defaultReasoningEffort: _defaultReasoningEffort,
+    thinking: _thinking,
+    thinkingBudgetTokens: _thinkingBudgetTokens,
+    thinkingLevel: _thinkingLevel,
     toolChoice: _toolChoice,
     parallelToolCalls: _parallelTools,
+    seed: _seed,
+    logitBias: _logitBias,
     dropParams: _dropParams,
     allowedOpenaiParams: _allowedParams,
     ...transport

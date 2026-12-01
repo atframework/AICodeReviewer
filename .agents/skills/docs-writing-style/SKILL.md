@@ -1,6 +1,7 @@
 ---
 name: docs-writing-style
-description: "Draft or revise repository Markdown, bilingual guides and milestone records. Use for documentation accuracy, wording and translation. Excludes code comments and commit messages."
+description: "Draft or revise repository Markdown, bilingual guides and milestone records. Use for documentation accuracy, wording and translation. Excludes code comments/commit messages."
+user-invocable: false
 ---
 
 # Repository writing

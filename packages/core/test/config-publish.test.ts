@@ -334,6 +334,36 @@ describe("restore (C12/S07)", () => {
     expect(effective.review.output_language).toBe("zh-CN"); // revision 1 content restored
   });
 
+  it("cleans orphaned workspace overrides during unrelated publication and restore", async () => {
+    const baseFile = publishInput().file;
+    const file = { ...baseFile, workspaces: { instances: { kept: {}, orphan: {} } } };
+    const initial = prepareConfigPublication(publishInput({ file, formatVersion: 3, operations: [
+      { op: "set", path: ["workspaces", "instances", "kept", "agent", "context_compaction", "auto"], value: true },
+      { op: "set", path: ["workspaces", "instances", "orphan", "agent", "context_compaction", "auto"], value: false },
+    ] }));
+    await publish(initial);
+    const historical = (await currentDoc(NAMESPACE))!;
+    expect(Object.keys(historical.workspaceOverrides ?? {}).sort()).toEqual(["kept", "orphan"]);
+
+    const currentFile = { ...baseFile, workspaces: { instances: { kept: {} } } };
+    const cleanup = prepareConfigPublication(publishInput({ file: currentFile, formatVersion: 3,
+      current: historical, baseRevision: 1, operationId: "clean-orphan", operations: [
+        { op: "set", path: ["review", "output_language"], value: "en" },
+      ] }));
+    expect(Object.keys(cleanup.document.workspaceOverrides ?? {})).toEqual(["kept"]);
+    expect(Object.keys(historical.workspaceOverrides ?? {}).sort()).toEqual(["kept", "orphan"]);
+    const allOrphan = prepareConfigPublication(publishInput({ file: baseFile, formatVersion: 3,
+      current: historical, operationId: "all-orphan", operations: [] }));
+    expect(allOrphan.document.workspaceOverrides).toBeUndefined();
+    await publish(cleanup);
+
+    const restore = await prepareConfigRestore(store, { namespace: NAMESPACE, revision: 1, baseRevision: 2,
+      operationId: "restore-clean-orphan", actor: "tester", file: currentFile, fileDigest: DIGEST, formatVersion: 3 });
+    expect(Object.keys(restore.document.workspaceOverrides ?? {})).toEqual(["kept"]);
+    await publish(restore);
+    expect(Object.keys((await currentDoc(NAMESPACE))!.workspaceOverrides ?? {})).toEqual(["kept"]);
+  });
+
   it("restore conflicting with a CURRENT file lock is rejected (C12)", async () => {
     // Revision 1 sets a DB global; the file later locks the same leaf.
     await publish(

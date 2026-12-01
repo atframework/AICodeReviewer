@@ -70,6 +70,7 @@ export function createTgrepIndexMetrics() {
     },
     inventoryError(): void { inventoryErrors++; },
     prometheus(activeLeases = 0): string {
+      const partial = inventory?.footprint.incomplete === true;
       return [
         "# HELP aicr_tgrep_snapshot_lookups_total Search snapshot preparation outcomes.",
         "# TYPE aicr_tgrep_snapshot_lookups_total counter",
@@ -105,9 +106,13 @@ export function createTgrepIndexMetrics() {
         ...(inventory ? [
           "# HELP aicr_tgrep_cache_bytes Logical file bytes, counting hard-linked data once within this process's sampled roots.",
           "# TYPE aicr_tgrep_cache_bytes gauge",
-          ...Object.entries(inventory.footprint.bytes).map(([component, amount]) => `aicr_tgrep_cache_bytes{component="${component}",accounting="logical_unique"} ${amount}`),
+          ...Object.entries(inventory.footprint.bytes).map(([component, amount]) => `aicr_tgrep_cache_bytes{component="${component}",accounting="${partial ? "logical_unique_partial" : "logical_unique"}"} ${amount}`),
+          "# TYPE aicr_tgrep_cache_inventory_complete gauge",
+          `aicr_tgrep_cache_inventory_complete ${partial ? 0 : 1}`,
           "# TYPE aicr_tgrep_snapshots gauge",
-          `aicr_tgrep_snapshots ${inventory.footprint.readySnapshots}`,
+          partial
+            ? `aicr_tgrep_snapshots{accounting="partial"} ${inventory.footprint.readySnapshots}`
+            : `aicr_tgrep_snapshots ${inventory.footprint.readySnapshots}`,
           "# TYPE aicr_tgrep_cache_sample_timestamp_seconds gauge",
           `aicr_tgrep_cache_sample_timestamp_seconds ${inventory.sampledAtMs / 1000}`,
         ] : []),

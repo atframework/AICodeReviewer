@@ -490,7 +490,7 @@ export async function runCli(
             return 1;
           }
 
-          const { runtimeDirsResolver, ...runtimeOrchestration } = orchestration;
+          const { runtimeDirsResolver, postRunCallback: _postRunCallback, onExecutionStart: _onExecutionStart, liveRuns: _liveRuns, ...runtimeOrchestration } = orchestration;
           const result = await runReviewOrchestration(
             {
               reviewEvent,

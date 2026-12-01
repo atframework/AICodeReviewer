@@ -200,8 +200,10 @@ masks saved secrets.
 **Clear search key override** restores that provider's file or inherited key.
 Select `searxng` in the provider list to show its endpoint and filter settings.
 With database config format 4, you can set the endpoint and its key here or in
-the deployment YAML. A workspace that changes the endpoint needs its own key
-when that endpoint requires authentication.
+the deployment YAML. Changing or clearing an endpoint override removes SearXNG
+keys stored at that override layer. Set the key required by the new endpoint;
+after a clear, a file or inherited key may apply again. Switching between bearer
+and Basic removes the other scheme at that layer.
 
 Use **Advanced → Machine review API** to manage global machine credentials,
 or **Workspaces → View → Workspace review API credentials** for a single

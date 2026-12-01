@@ -70,7 +70,7 @@ your existing Prometheus/Grafana stack alongside `/healthz` for liveness.
 
 `aicr_tgrep_snapshot_lookups_total` separates snapshot reuse (`hit`), rebuilds (`miss`), lookup errors, and bypasses. Calculate the cache hit rate as hits divided by hits plus misses over the same window. The `aicr_tgrep_build_duration_seconds` and `aicr_tgrep_snapshot_wait_duration_seconds` histograms report build and wait times. Tool calls executed in the server process also report `aicr_tgrep_queries_total`, `aicr_tgrep_query_duration_seconds`, and `aicr_tgrep_queries_truncated_total`. These metrics accumulate per process.
 
-After a successful inventory, `aicr_tgrep_cache_bytes` reports logical bytes for checkout, index, and residual data. It counts each hard-linked file once across the roots sampled by the server. `aicr_tgrep_cache_sample_timestamp_seconds` identifies the recorded sample.
+After a successful inventory, `aicr_tgrep_cache_bytes` reports logical bytes for checkout, index, and residual data. It counts each hard-linked file once across the roots sampled by the server. `aicr_tgrep_cache_sample_timestamp_seconds` identifies the recorded sample. A cap/timeout can instead produce a partial sample: `aicr_tgrep_cache_inventory_complete` is `0`, bytes use `accounting="logical_unique_partial"`, and snapshots use `accounting="partial"`. Inventory errors are logged separately from cache sweep failures.
 
 ## Store (SQLite / PostgreSQL)
 

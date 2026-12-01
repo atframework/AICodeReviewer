@@ -15,6 +15,7 @@ import {
   type RoutingEventContext,
 } from "../src/config-compiler.js";
 import { isConfigError } from "../src/config-format.js";
+import { mergeConfigSources } from "../src/config-source.js";
 import { parseEffectiveConfig, type EffectiveConfigV2 } from "../src/config.js";
 
 function configWith(overrides: Record<string, unknown>): EffectiveConfigV2 {
@@ -275,6 +276,61 @@ describe("analysis layering (R04)", () => {
     expect(routed?.searxng).toEqual({ endpoint: "https://route.invalid", language: "en" });
     expect(routed?.credentials).toEqual({ brave: { value: "brave-fixture" } });
     expect(config.agent.web_search.credentials.searxng_token).toEqual({ value: "global-fixture" });
+  });
+
+  it.each([
+    { label: "without an intermediate credential", credentials: undefined },
+    { label: "with intermediate Basic credentials", credentials: {
+      searxng_basic_username: { value: "default-user" }, searxng_basic_password: { value: "default-password" },
+    } },
+  ])("restores a matching global credential after $label", async ({ credentials }) => {
+    const config = configWith({
+      agent: { web_search: { searxng: { endpoint: "https://global.invalid" },
+        credentials: { searxng_token: { value: "global-fixture" } } } },
+      workspaces: { defaults: { agent: { web_search: { searxng: { endpoint: "https://defaults.invalid" },
+        ...(credentials ? { credentials } : {}) } } }, instances: { "product-services": {} } },
+      routing: { rules: [rule({ analysis: { agent: { web_search: { searxng: { endpoint: "https://global.invalid" } } } } })] },
+    });
+    const intermediate = resolveAnalysisSelection(config, "product-services").agent?.web_search;
+    expect(intermediate?.searxng.endpoint).toBe("https://defaults.invalid");
+    expect(intermediate?.credentials.searxng_token).toBeUndefined();
+    const hit = resolveRouteForEvent(compileExecutionGraph(config), PR_EVENT);
+    if (hit.status !== "matched") throw new Error("expected a match");
+    const restored = resolveAnalysisSelection(config, hit.rule.workspace, hit.rule).agent?.web_search;
+    expect(restored?.searxng.endpoint).toBe("https://global.invalid");
+    expect(restored?.credentials).toEqual({ searxng_token: { value: "global-fixture" } });
+  });
+
+  it("drops an old Basic password when a layer adds token plus partial Basic credentials", () => {
+    const config = configWith({
+      agent: { web_search: { searxng: { endpoint: "https://search.invalid" }, credentials: {
+        searxng_basic_username: { value: "old-user" }, searxng_basic_password: { value: "old-password" },
+      } } },
+      workspaces: { instances: { "product-services": {} } },
+      routing: { rules: [rule({ analysis: { agent: { web_search: { credentials: {
+        searxng_token: { value: "new-token" }, searxng_basic_username: { value: "new-user" },
+      } } } } })] },
+    });
+    const hit = resolveRouteForEvent(compileExecutionGraph(config), PR_EVENT);
+    if (hit.status !== "matched") throw new Error("expected a match");
+    expect(resolveAnalysisSelection(config, hit.rule.workspace, hit.rule).agent?.web_search.credentials).toEqual({
+      searxng_token: { value: "new-token" }, searxng_basic_username: { value: "new-user" },
+    });
+  });
+
+  it("keeps a file credential when the database restates its inherited endpoint", () => {
+    const endpoint = "https://search.invalid";
+    const file = {
+      agent: { web_search: { searxng: { endpoint } } },
+      workspaces: { instances: { ws: { agent: { web_search: {
+        credentials: { searxng_token: { value: "file-token" } },
+      } } } } },
+    };
+    const database = { workspaceOverrides: { ws: { web_search: { searxng: { endpoint } } } } };
+    const merged = mergeConfigSources({ file, database, formatVersion: 4 });
+    const effective = parseEffectiveConfig(merged.document, 4);
+    expect(resolveAnalysisSelection(effective, "ws").agent?.web_search.credentials)
+      .toEqual({ searxng_token: { value: "file-token" } });
   });
 });
 

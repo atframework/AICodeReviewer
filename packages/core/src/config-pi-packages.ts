@@ -98,6 +98,9 @@ export function mergePiPackagePolicies(layers: readonly { readonly owner: string
       const prior = entries.get(name);
       const pkg = policy?.packages?.[name];
       const runtime = policy?.plugins?.[name];
+      if (Object.hasOwn(PI_RELEASE_PACKAGES, name) && pkg !== undefined) {
+        throw new Error(`Pi package ${name} is pinned by this AICR release; remove its packages override in ${owner}. Use plugins only for activation.`);
+      }
       if (!prior && pkg?.source === undefined) throw new Error(`Pi package ${name} requires a source in ${owner}.`);
       const ownsVersion = pkg?.source !== undefined || pkg?.version !== undefined || pkg?.auto_update !== undefined;
       const version = pkg?.version ?? piPackageSourceVersion(pkg?.source) ?? prior?.version;

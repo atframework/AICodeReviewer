@@ -39,10 +39,16 @@ describe("review dry-run runtime options", () => {
     const budgetHook = vi.fn(async () => {});
     const optionsResolver = vi.fn(async () => ({ beforeAgentCall: budgetHook }));
     const executionScope = vi.fn(async (_context: unknown, run: () => Promise<unknown>) => run());
+    const liveRuns = { start: vi.fn() };
+    const onExecutionStart = vi.fn();
+    const postRunCallback = vi.fn();
     const orchestration = {
       baseSystemPrompt: "Review.",
       sourceRootResolver: () => "/not-the-cli-source",
       runtimeDirsResolver: () => undefined,
+      liveRuns,
+      onExecutionStart,
+      postRunCallback,
       vcs: { kind: "git" },
       llm: { complete: vi.fn() },
       model: { providerKind: "openai_compatible", providerId: "p", modelId: "m" },
@@ -54,6 +60,9 @@ describe("review dry-run runtime options", () => {
     server.close.mockResolvedValue(undefined);
     server.review.mockImplementation(async (context, options) => {
       expect(options.dryRun).toBe(true);
+      expect(options).not.toHaveProperty("liveRuns");
+      expect(options).not.toHaveProperty("onExecutionStart");
+      expect(options).not.toHaveProperty("postRunCallback");
       expect(options.sourceRootResolver(context.reviewEvent)).toBe(root);
       expect(options.optionsResolver).toBe(optionsResolver);
       expect(options.executionScope).toBe(executionScope);

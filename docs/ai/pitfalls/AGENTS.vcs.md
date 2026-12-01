@@ -32,6 +32,16 @@ cannot change only the reported revision. Keep the network regression in
   Git for Windows' `credential-helper-selector` can otherwise stall after a
   successful HTTP advertisement and prevent agent startup. Verify the real fetch
   and old/new-run isolation in `git.test.ts` and `ui-run-isolation.spec.ts`.
+- Fixed-target Git enumeration uses `--no-renames` so both old and new paths reach
+  the later diff pathspec. The final diff still performs rename detection; a pure
+  or edited rename must not degrade to an add with the old side missing
+  (`git-review-target.test.ts`).
+- Fixed P4 resolution preserves the `describe -Mj` file type. Binary add/delete
+  entries stay hunkless without `print`: the default UTF-8 runner cannot use a
+  NUL probe to detect non-UTF8 binary bytes reliably. Match canonical, legacy,
+  temporary-object and Apple resource types in the shared diff2 predicate. Accept
+  configured depot roots ending in `/...`, normalize them before exact scope checks,
+  and test both descendant and sibling scopes (`p4-review-target.test.ts`).
 - Validate command parsers against real Git/SVN/P4 output. Git blame porcelain
   uses both four-field group-start and three-field coalesced headers; accept the
   optional fourth field. Synthetic three-field-only fixtures missed that defect.
@@ -74,6 +84,11 @@ cannot change only the reported revision. Keep the network regression in
   default instead of failing fast. Use a loopback discard port
   (`127.0.0.1:1`) — instant ECONNREFUSED with the binary present, ENOENT
   without it. See `auto-commit-webhook.test.ts` P4 cases.
+- Windows live fixtures must set `P4CHARSET=none` for a non-Unicode server even
+  after deleting that process env key. A machine value from `p4 set` otherwise
+  remains active through the registry and rejects client creation with
+  `Unicode clients require a unicode enabled server`; never change the machine
+  registration to run the fixture.
 - p4d versions differ on unauthenticated writes: 2025.1 accepts passwordless
   `client -i`/`admin stop` on a fresh server, 2026.2 demands auth (reads like
   `p4 info` still pass, so probes mislead). Live tests assume the 2025.1

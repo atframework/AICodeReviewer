@@ -24,6 +24,7 @@ describe.skipIf(!p4d)("P4 local server metadata and endpoint diff", () => {
     const port = "127.0.0.1:18669";
     const env: NodeJS.ProcessEnv = { ...process.env, P4TICKETS: join(root, "tickets"), P4ENVIRO: join(root, "p4env"), P4CONFIG: "aicr-fixture-no-config" };
     delete env.P4PASSWD;
+    env.P4CHARSET = "none";
     const server = spawn(resolve(p4d!), ["-r", serverRoot, "-p", port, "-L", join(root, "server.log")], {
       cwd: serverRoot, env, windowsHide: true, stdio: "ignore",
     });

@@ -17,7 +17,7 @@ const MAX_OUTPUT_TOKENS = 256;
 const CLASSIFICATION_TIMEOUT_MS = 15_000;
 const documents = /\.(?:md|mdx|rst|adoc)$/iu;
 const riskyPath = /(?:^|[/.\-_])(?:auth|authorization|security|migrations?|pricing|billing|schemas?|permissions?|transactions?)(?:[/.\-_]|$)/iu;
-const riskyChange = /\b(?:authoriz\w*|permissions?|password|rate[-_ ]?limit\w*|retr(?:y|ies)\w*|concurrency|lease|transaction|migration|billing|currency)\b/iu;
+const riskyChange = /\b(?:authoriz\w*|permissions?|password|rate[-_ ]?limit\w*|concurrency|lease|transaction|migration|billing|currency)\b|retr(?:y|ies)\w*\b/iu;
 const operationalChange = /(?:\b(?:kubectl|terraform)\s+(?:apply|delete)|\bchmod\s+0?777|\b(?:GRANT|REVOKE)\s+\w|\bDROP\s+(?:TABLE|DATABASE))/iu;
 
 const simpleSignals = ["comments_only", "docs_only", "literal_only"] as const;
@@ -173,7 +173,8 @@ function parseLabel(content: string): ClassifierLabel | undefined {
   const simple = simpleSignals.some((signal) => tags.includes(signal));
   const complex = complexSignals.some((signal) => tags.includes(signal));
   if ((simple && complex) || (tier === "simple" && (!simple || tags.includes("insufficient_context"))) ||
-      (tier === "complex" && simple)) return undefined;
+      (tier === "complex" && (simple || tags.includes("insufficient_context"))) ||
+      (tier === "uncertain" && (tags.length !== 1 || tags[0] !== "insufficient_context"))) return undefined;
   return { tier, signals: tags as Signal[] };
 }
 
@@ -189,9 +190,10 @@ export async function classifyReviewTask(options: {
   const timeout = AbortSignal.timeout(options.timeoutMs ?? CLASSIFICATION_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let completion: LlmGatewayCallResult;
+  let onAbort: (() => void) | undefined;
   try {
     signal.throwIfAborted();
-    completion = await options.client.complete({
+    const pending = options.client.complete({
       model: options.model,
       messages: [
         { role: "system", content: options.systemPrompt },
@@ -201,10 +203,20 @@ export async function classifyReviewTask(options: {
       useModelRequestOverrides: false,
       signal,
     });
+    const aborted = new Promise<never>((_, reject) => {
+      const rejectOnAbort = () => reject(signal.reason);
+      onAbort = rejectOnAbort;
+      signal.addEventListener("abort", rejectOnAbort, { once: true });
+      if (signal.aborted) rejectOnAbort();
+    });
+    // The gateway's admission queue and custom clients need not observe abort themselves.
+    completion = await Promise.race([pending, aborted]);
   } catch (error) {
     options.signal?.throwIfAborted();
     if (error instanceof LlmBudgetExceededError) throw error;
     return { tier: "complex", reason: timeout.aborted ? "timeout" : "classifier_unavailable" };
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
   options.signal?.throwIfAborted();
   const label = parseLabel(completion.content);

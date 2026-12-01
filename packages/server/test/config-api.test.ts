@@ -376,8 +376,78 @@ it("publishes file-workspace SearXNG overrides and preserves pinned credentials"
   const panel = await (await request(app, "/collections/workspace")).text();
   expect(panel).toContain(custom);
   expect(panel).not.toContain(second);
-  expect((await submit(3, "searxng-inherit", [{ op: "unset", path: token }, { op: "unset", path: endpoint }])).status).toBe(200);
-  expect(resolveSearch((await manager.admission()).config, "payments")?.credentials.searxng_token).toEqual({ value: "file-search-fixture" });
+  const moved = "https://payments-search.invalid/moved";
+  expect((await submit(3, "searxng-endpoint-only", [{ op: "set", path: endpoint, value: moved }])).status).toBe(200);
+  expect(resolveSearch((await manager.admission()).config, "payments")?.credentials.searxng_token).toBeUndefined();
+  const replacement = "payments-private-replacement";
+  expect((await submit(4, "searxng-endpoint-and-new-token", [
+    { op: "set", path: token, value: { value: replacement } }, { op: "set", path: endpoint, value: custom },
+  ])).status).toBe(200);
+  expect(resolveSearch((await manager.admission()).config, "payments")?.credentials)
+    .toEqual({ searxng_token: { value: replacement } });
+  const username = [...root, "credentials", "searxng_basic_username"];
+  const password = [...root, "credentials", "searxng_basic_password"];
+  expect((await submit(5, "searxng-basic-rotation", [
+    { op: "set", path: username, value: { value: "reviewer" } },
+    { op: "set", path: password, value: { value: "basic-private-fixture" } },
+  ])).status).toBe(200);
+  expect(resolveSearch((await manager.admission()).config, "payments")?.credentials).toEqual({
+    searxng_basic_username: { value: "reviewer" }, searxng_basic_password: { value: "basic-private-fixture" },
+  });
+  const latest = "payments-private-latest";
+  expect((await submit(6, "searxng-token-rotation", [{ op: "set", path: token, value: { value: latest } }])).status).toBe(200);
+  expect(resolveSearch((await manager.admission()).config, "payments")?.credentials)
+    .toEqual({ searxng_token: { value: latest } });
+  expect((await submit(7, "searxng-inherit", [{ op: "unset", path: endpoint }])).status).toBe(200);
+  expect(resolveSearch((await manager.admission()).config, "payments")?.credentials)
+    .toEqual({ searxng_token: { value: "file-search-fixture" } });
+});
+
+it("rotates SearXNG auth schemes without reviving stale same-layer credentials", async () => {
+  const file = {
+    ...FILE_CONFIG,
+    agent: { web_search: { enabled: true, providers: ["searxng"], searxng: { endpoint: "https://global-search.invalid" } } },
+    workspaces: { instances: {
+      tokenFile: { agent: { web_search: { credentials: { searxng_token: { value: "file-token-fixture" } } } } },
+      basicFile: { agent: { web_search: { credentials: {
+        searxng_basic_username: { value: "file-user" }, searxng_basic_password: { value: "file-password" },
+      } } } },
+    } },
+  };
+  manager = new RuntimeConfigManager({ fileConfig: appConfigSchema.parse(file), fileDocument: file, fileDigest: DIGEST,
+    store, namespace: NAMESPACE, baseDir: dir, secretSealing: SEALING });
+  const app = makeApp({ ...apiOptions, store, fileConfig: file, formatVersion: 4, manager, secretSealing: SEALING });
+  const submit = (baseRevision: number | null, operationId: string, operations: unknown[]) =>
+    request(app, "/changesets", { method: "POST", body: { baseRevision, operationId, operations } });
+  const path = (workspace: string, name: string) => ["workspaces", "instances", workspace, "agent", "web_search", "credentials", name];
+  const credentials = async (workspace: string) =>
+    resolveAnalysisSelection((await manager.admission()).config, workspace).agent?.web_search.credentials;
+  expect((await submit(null, "file-token-to-basic", [
+    { op: "set", path: path("tokenFile", "searxng_basic_username"), value: { value: "database-user" } },
+    { op: "set", path: path("tokenFile", "searxng_basic_password"), value: { value: "database-password" } },
+  ])).status).toBe(200);
+  expect(await credentials("tokenFile")).toEqual({
+    searxng_basic_username: { value: "database-user" }, searxng_basic_password: { value: "database-password" },
+  });
+  expect((await submit(1, "database-basic-to-token", [
+    { op: "set", path: path("tokenFile", "searxng_token"), value: { value: "database-token" } },
+  ])).status).toBe(200);
+  expect(await credentials("tokenFile")).toEqual({ searxng_token: { value: "database-token" } });
+  expect((await submit(2, "restore-file-token", [
+    { op: "unset", path: path("tokenFile", "searxng_token") },
+  ])).status).toBe(200);
+  expect(await credentials("tokenFile")).toEqual({ searxng_token: { value: "file-token-fixture" } });
+
+  expect((await submit(3, "file-basic-to-token", [
+    { op: "set", path: path("basicFile", "searxng_token"), value: { value: "database-token" } },
+  ])).status).toBe(200);
+  expect(await credentials("basicFile")).toEqual({ searxng_token: { value: "database-token" } });
+  expect((await submit(4, "restore-file-basic", [
+    { op: "unset", path: path("basicFile", "searxng_token") },
+  ])).status).toBe(200);
+  expect(await credentials("basicFile")).toEqual({
+    searxng_basic_username: { value: "file-user" }, searxng_basic_password: { value: "file-password" },
+  });
 });
 
 it("seals machine API credentials and preserves masked entries by ID across a revision", async () => {

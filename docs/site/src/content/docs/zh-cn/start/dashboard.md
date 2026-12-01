@@ -119,8 +119,9 @@ provider 顺序、排除列表或超时。为列表中的 provider 配置凭据�
 **Use environment variable** 可使用部署已授权的环境变量，选择 **Set new key** 可写入
 新密钥。面板对保存的密钥显示掩码。**Clear search key override** 恢复该 provider
 在文件中设置或从上层继承的凭据。选择 `searxng` 后可编辑端点和过滤项。数据库配置使用
-格式 4 时，可在此面板或部署 YAML 设置 SearXNG 端点和凭据。工作区改用需要鉴权的新端点时，
-请配置该端点自己的凭据。
+格式 4 时，可在此面板或部署 YAML 设置 SearXNG 端点和凭据。修改或清除端点覆盖会删除该覆盖层保存的
+SearXNG 凭据；新端点需要鉴权时，请设置它自己的凭据。清除后可能恢复文件或上层继承的凭据。
+在 Bearer 和 Basic 之间切换时，会移除该层的另一种认证凭据。
 
 在 **Advanced → Machine review API** 管理全局机器凭据，在 **Workspaces → View → Workspace review API credentials**
 管理单个工作区的凭据。保留 token ID 即可保留已遮罩的密钥。工作区记录需要 `id`、`principal`、

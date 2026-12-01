@@ -64,7 +64,9 @@ prepare in the background for the embedded Agent. The panel displays the
 prepared version, last failure and next check or retry. Exact versions stay
 pinned. Movable versions can check every 24 hours. By default, a failed
 candidate gets at most two retries, after at least 24 and then 72 hours.
-Additional packages load only in compatible isolated Docker or Podman workers.
+Built-in packages keep their release-pinned versions; version and auto-update
+controls for them are read-only. Version and update policies apply to additional
+packages. Additional packages load only in compatible isolated Docker or Podman workers.
 Keep `data/pi-packages` persistent alongside the service's other data.
 
 The embedded worker uses the bundled `pi-mcp-adapter` to reach the same AICR

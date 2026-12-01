@@ -138,6 +138,23 @@ describe("deployment-owned secret purposes (A06)", () => {
     expect(() => assertConfigSecretPolicy({ triggers: [trigger] }, {}, { triggers: [trigger], outputs: { channels: [channel] } })).not.toThrow();
   });
 
+  it("reuses the original grant when a route restores its SearXNG endpoint", () => {
+    const endpoint = "https://search.example";
+    const deployment = {
+      agent: { web_search: { credentials: { searxng_token: "SEARCH_KEY" }, searxng: { endpoint } } },
+      workspaces: { defaults: { agent: { web_search: { searxng: { endpoint: "https://defaults.example" } } } }, instances: { ws: {} } },
+      routing: { rules: [{ id: "restore", workspace: "ws", analysis: { agent: { web_search: { searxng: { endpoint } } } } }] },
+    };
+    const references = collectConfigSecretReferences(deployment);
+    expect(references).toContainEqual({ env: "SEARCH_KEY", target: ["agent", "web_search", "credentials", "searxng_token"],
+      destinations: { searxng: { endpoint } } });
+    expect(references.some(reference => reference.target[0] === "routing")).toBe(false);
+    expect(() => assertConfigSecretPolicy(deployment, {}, deployment)).not.toThrow();
+    const literal = { ...deployment, agent: { web_search: { ...deployment.agent.web_search,
+      credentials: { searxng_token: { value: "file-search-key" } } } } };
+    expect(() => assertConfigSecretPolicy(literal, {}, literal)).not.toThrow();
+  });
+
   it("protects inherited file literals from a new model or search destination", () => {
     const provider = { id: "llm", kind: "openai_compatible", api_key: "file-api-key", base_url: "https://llm.example" };
     const file = { llm: { providers: [provider] }, agent: { web_search: { credentials: { searxng: { value: "file-search-key" } }, searxng: { endpoint: "https://search.example" } } } };

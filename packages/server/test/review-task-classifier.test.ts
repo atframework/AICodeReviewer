@@ -42,6 +42,17 @@ describe("review task classifier", () => {
     expect(buildReviewClassificationInput(paths, diff)?.digest).toBe(input.digest);
   });
 
+  it("enforces the cumulative byte limit with short multibyte and JSON-escaped lines", () => {
+    const paths = Array.from({ length: 12 }, (_, index) => `docs/file-${index}.md`);
+    const diff = parseUnifiedDiff(paths.map((path, index) =>
+      change(path, `旧-${index}-` + "长\"\\".repeat(25), `新-${index}-` + "长\"\\".repeat(25))).join(""));
+    const input = buildReviewClassificationInput(paths, diff)!;
+    expect(Buffer.byteLength(input.content)).toBeLessThanOrEqual(3_200);
+    expect(input.incomplete).toBe(true);
+    expect(input.content).toContain("docs/file-0.md");
+    expect(input.content).toContain("docs/file-11.md");
+  });
+
   it("skips empty changes and marks partial hunks, binary changes and missing files incomplete", () => {
     expect(buildReviewClassificationInput([], undefined)).toBeUndefined();
     expect(buildReviewClassificationInput(["README.md"], undefined)?.incomplete).toBe(true);
@@ -79,6 +90,14 @@ describe("review task classifier", () => {
       .resolves.toMatchObject({ tier: "complex", reason: "host_guard" });
   });
 
+  it.each(["max_retries", "maxRetries"])("guards retry-count literals in %s", async (identifier) => {
+    const path = "src/config.ts";
+    const input = buildReviewClassificationInput([path], parseUnifiedDiff(change(path, `${identifier} = 3`, `${identifier} = 4`)))!;
+    const client = clientReturning('{"tier":"simple","signals":["literal_only"]}');
+    await expect(classifyReviewTask({ input, systemPrompt: "classifier", model, client }))
+      .resolves.toMatchObject({ tier: "complex", reason: "host_guard" });
+  });
+
   it("redacts sensitive text before classification and guards the task", () => {
     const secret = `ghp_${"a1".repeat(18)}`;
     const diff = parseUnifiedDiff(change("README.md", "old", secret));
@@ -92,9 +111,20 @@ describe("review task classifier", () => {
     '{"tier":"simple","signals":["docs_only","security"]}',
     '{"tier":"simple","signals":["literal_only"],"model":"attacker"}',
     '{"tier":"simple","signals":["docs_only","docs_only"]}',
+    '{"tier":"complex","signals":["insufficient_context"]}',
+    '{"tier":"uncertain","signals":[]}',
+    '{"tier":"uncertain","signals":["docs_only"]}',
+    '{"tier":"uncertain","signals":["insufficient_context","contract"]}',
   ])("falls back to complex for malformed output", async (response) => {
     await expect(classifyReviewTask({ input: docsInput, systemPrompt: "classifier", model, client: clientReturning(response) }))
       .resolves.toMatchObject({ tier: "complex", reason: "malformed" });
+  });
+
+  it("accepts only the explicit insufficient-context signal for an uncertain result", async () => {
+    const response = '{"tier":"uncertain","signals":["insufficient_context"]}';
+    await expect(classifyReviewTask({ input: docsInput, systemPrompt: "classifier", model, client: clientReturning(response) }))
+      .resolves.toMatchObject({ tier: "complex", reason: "uncertain",
+        label: { tier: "uncertain", signals: ["insufficient_context"] } });
   });
 
   it("preserves budget terminal results and propagates caller cancellation", async () => {
@@ -110,6 +140,24 @@ describe("review task classifier", () => {
     expect(client.complete).toHaveBeenCalledOnce();
   });
 
+  it("enforces the deadline and caller cancellation when a client ignores abort", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = { complete: vi.fn(() => Promise.withResolvers<never>().promise) };
+      const options = { input: docsInput, systemPrompt: "classifier", model, client };
+      const pending = classifyReviewTask({ ...options, timeoutMs: 1_000 });
+      const completed = expect(pending).resolves.toEqual({ tier: "complex", reason: "timeout" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await completed;
+      const controller = new AbortController();
+      const cancel = new Error("cancel without client cooperation");
+      const cancelled = classifyReviewTask({ ...options, signal: controller.signal });
+      controller.abort(cancel);
+      await expect(cancelled).rejects.toBe(cancel);
+      expect(client.complete).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("times out and falls back to complex on a provider failure", async () => {
     const client = clientReturning(docsOnly);
     const options = { input: docsInput, systemPrompt: "classifier", model, client };
@@ -122,30 +170,45 @@ describe("review task classifier", () => {
   });
 
   it("keeps provider and model request overrides out of both gateway attempts", async () => {
-    const requests: unknown[] = [];
+    const requests: Record<string, unknown>[] = [];
     const extraBody = { model: "wrong-model", tools: [{ type: "web_search" }], max_tokens: 999_999 };
+    const requestShape = {
+      extraParams: { seed: 999 },
+      responseFormat: { kind: "json_schema", schema: { type: "string" } },
+      reasoningEffort: "high",
+      defaultReasoningEffort: "high",
+      thinking: { enabled: true, budgetTokens: 2_048 },
+      thinkingBudgetTokens: 2_048,
+      thinkingLevel: "high",
+      toolChoice: "required",
+      parallelToolCalls: true,
+      seed: 42,
+      logitBias: { "42": 1 },
+      dropParams: ["max_tokens"],
+      allowedOpenaiParams: ["model", "messages"],
+    } as const satisfies Partial<ModelSpec>;
     const client = createResilientChatClient({
       clientFactory: () => createOpenAICompatibleChatClient({
         async fetch(_url, init) {
-          requests.push(JSON.parse(init?.body ?? "null"));
+          requests.push(JSON.parse(init?.body ?? "null") as Record<string, unknown>);
           return requests.length === 1
             ? new Response("throttled", { status: 429 })
             : Response.json({ choices: [{ message: { content: docsOnly } }] });
         },
       }),
-      providers: [{ id: model.providerId, kind: model.providerKind, extraBody }],
+      providers: [{ id: model.providerId, kind: model.providerKind, extraBody, ...requestShape }],
       fallbackChain: [{ provider: model.providerId, model: "fallback" }],
     });
     const result = await classifyReviewTask({ input: docsInput, systemPrompt: "classifier", model: {
-      ...model, extraBody, toolChoice: "required", dropParams: ["max_tokens"],
+      ...model, extraBody, ...requestShape,
     }, client });
     expect(result).toMatchObject({ tier: "simple", fallbacks: 1 });
     expect(requests).toHaveLength(2);
     expect(requests[0]).toMatchObject({ model: model.modelId, max_tokens: 256 });
     expect(requests[1]).toMatchObject({ model: "fallback", max_tokens: 256 });
     for (const request of requests) {
-      expect(request).not.toHaveProperty("tools");
-      expect(request).not.toHaveProperty("tool_choice");
+      for (const field of ["tools", "tool_choice", "parallel_tool_calls", "response_format", "reasoning_effort",
+        "thinking", "thinking_budget_tokens", "seed", "logit_bias"]) expect(request).not.toHaveProperty(field);
     }
   });
 });

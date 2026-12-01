@@ -260,26 +260,56 @@ export function deepMergeAnalysis(base: unknown, override: unknown): unknown {
 
 type WorkspaceAgentSelection = AppConfig["agent"];
 
-/** Do not carry a SearXNG credential to a different destination or auth scheme. */
-export function mergeAnalysisSearchLayer(base: Record<string, unknown>, overlay: Record<string, unknown>): Record<string, unknown> {
-  const merged = deepMergeAnalysis(base, overlay) as Record<string, unknown>;
-  const baseEndpoint = isPlainObject(base.searxng) ? base.searxng.endpoint : undefined;
-  const endpoint = isPlainObject(overlay.searxng) ? overlay.searxng.endpoint : undefined;
-  const local = isPlainObject(overlay.credentials) ? overlay.credentials : {};
-  if (!isPlainObject(merged.credentials)) return merged;
-  const credentials = { ...merged.credentials };
-  if (endpoint !== undefined && endpoint !== baseEndpoint) {
+type SearxngCredentialName = (typeof searxngCredentialNames)[number];
+interface SearchCredentialDeclaration {
+  readonly layer: number;
+  readonly endpoint: unknown;
+  readonly value: unknown;
+}
+
+/** Resolve each SearXNG credential against its declaration-time destination. */
+export function resolveAnalysisSearchLayers(layers: readonly Record<string, unknown>[], inheritedEndpoint?: unknown): {
+  readonly search: Record<string, unknown>;
+  readonly credentialLayers: Partial<Record<SearxngCredentialName, number>>;
+} {
+  let search: Record<string, unknown> = {};
+  let endpoint = inheritedEndpoint;
+  const declarations = new Map<SearxngCredentialName, SearchCredentialDeclaration[]>();
+  for (const [layer, overlay] of layers.entries()) {
+    search = deepMergeAnalysis(search, overlay) as Record<string, unknown>;
+    const overlayEndpoint = isPlainObject(overlay.searxng) ? overlay.searxng.endpoint : undefined;
+    if (overlayEndpoint !== undefined) endpoint = overlayEndpoint;
+    const local = isPlainObject(overlay.credentials) ? overlay.credentials : {};
+    const hasToken = local.searxng_token !== undefined;
+    const hasBasic = local.searxng_basic_username !== undefined || local.searxng_basic_password !== undefined;
+    const obsolete: readonly SearxngCredentialName[] = hasToken
+      ? ["searxng_basic_username", "searxng_basic_password"] : hasBasic ? ["searxng_token"] : [];
+    for (const name of obsolete) {
+      const existing = declarations.get(name);
+      if (existing) declarations.set(name, existing.filter(declaration => declaration.endpoint !== endpoint));
+    }
     for (const name of searxngCredentialNames) {
-      if (local[name] === undefined) delete credentials[name];
+      const value = local[name];
+      if (value === undefined) continue;
+      const entries = declarations.get(name) ?? [];
+      entries.push({ layer, endpoint, value });
+      declarations.set(name, entries);
     }
   }
-  if (local.searxng_token !== undefined) {
-    if (local.searxng_basic_username === undefined) delete credentials.searxng_basic_username;
-    if (local.searxng_basic_password === undefined) delete credentials.searxng_basic_password;
-  } else if (local.searxng_basic_username !== undefined || local.searxng_basic_password !== undefined) {
-    delete credentials.searxng_token;
+  const credentials = isPlainObject(search.credentials) ? { ...search.credentials } : {};
+  const credentialLayers: Partial<Record<SearxngCredentialName, number>> = {};
+  for (const name of searxngCredentialNames) {
+    delete credentials[name];
+    const entries = declarations.get(name) ?? [];
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const selected = entries[index]!;
+      if (selected.endpoint !== endpoint) continue;
+      credentials[name] = selected.value;
+      credentialLayers[name] = selected.layer;
+      break;
+    }
   }
-  return { ...merged, credentials };
+  return { search: { ...search, credentials }, credentialLayers };
 }
 
 export interface ResolvedAnalysisSelection {
@@ -311,10 +341,12 @@ export function resolveAnalysisSelection(
     modelChain;
 
   const agent = deepMergeAnalysis(deepMergeAnalysis(deepMergeAnalysis(config.agent, defaults.agent), instance?.agent), analysis?.agent) as WorkspaceAgentSelection;
-  const search = [defaults.agent, instance?.agent, analysis?.agent].reduce<Record<string, unknown>>(
-    (current, layer) => layer?.web_search === undefined ? current : mergeAnalysisSearchLayer(current, layer.web_search),
+  const search = resolveAnalysisSearchLayers([
     config.agent.web_search,
-  );
+    defaults.agent?.web_search ?? {},
+    instance?.agent?.web_search ?? {},
+    analysis?.agent?.web_search ?? {},
+  ]).search;
 
   return {
     modelChain,

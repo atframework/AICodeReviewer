@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { ConfigError, stableSerialize } from "./config-format.js";
-import { mergeAnalysisSearchLayer } from "./config-compiler.js";
+import { resolveAnalysisSearchLayers } from "./config-compiler.js";
 import { LITERAL_SECRET_FIELDS, SEALED_LITERAL_SECRET_FIELDS } from "./config-secret-sealing.js";
 import { isPlainObject } from "./utils.js";
+import { searxngCredentialNames } from "./config-web-search.js";
 import { isMarkdownConfigMap, isMarkdownDatabaseCollection } from "./markdown-document.js";
 
 export interface ConfigSecretGrant {
@@ -122,9 +123,10 @@ export function collectConfigSecretReferences(config: unknown): readonly ConfigS
   // changing the destination requires a grant at that layer's stable path.
   const search = (layer: unknown): Record<string, unknown> => isPlainObject(layer) && isPlainObject(layer.agent)
     && isPlainObject(layer.agent.web_search) ? layer.agent.web_search : {};
-  const layerSearch = (base: Record<string, unknown>, layer: unknown, path: string[]): Record<string, unknown> => {
-    const override = search(layer);
-    const effective = mergeAnalysisSearchLayer(base, override);
+  const layerSearch = (base: Record<string, unknown>, layers: readonly Record<string, unknown>[], path: string[]): Record<string, unknown> => {
+    const override = layers.at(-1) ?? {};
+    const resolvedSearch = resolveAnalysisSearchLayers(layers);
+    const effective = resolvedSearch.search;
     const prefix = [...path, "agent", "web_search"];
     for (let index = references.length - 1; index >= 0; index--) {
       if (prefix.every((token, at) => references[index]?.target[at] === token)) references.splice(index, 1);
@@ -135,22 +137,34 @@ export function collectConfigSecretReferences(config: unknown): readonly ConfigS
     const destinations = destinationContext(effective, []);
     const changedDestination = stableSerialize(destinations) !== stableSerialize(destinationContext(base, []));
     for (const [key, env] of Object.entries(credentials)) {
-      if (typeof env === "string" && (explicitCredentials[key] !== undefined || inheritedCredentials[key] !== env || changedDestination)) {
+      const credentialName = searxngCredentialNames.find(name => name === key);
+      const inheritedAtDestination = credentialName !== undefined &&
+        (resolvedSearch.credentialLayers[credentialName] ?? layers.length) < layers.length - 1;
+      if (typeof env === "string" && (explicitCredentials[key] !== undefined ||
+        (!inheritedAtDestination && (inheritedCredentials[key] !== env || changedDestination)))) {
         references.push({ env, target: [...prefix, "credentials", key], destinations });
       }
     }
     return effective;
   };
   const workspaces = isPlainObject(config.workspaces) ? config.workspaces : {};
-  const defaults = layerSearch(search(config), workspaces.defaults, ["workspaces", "defaults"]);
+  const globalSearch = search(config);
+  const defaultLayers = [globalSearch, search(workspaces.defaults)];
+  const defaults = layerSearch(globalSearch, defaultLayers, ["workspaces", "defaults"]);
   const instances = isPlainObject(workspaces.instances) ? workspaces.instances : {};
   const resolved = new Map<string, Record<string, unknown>>();
   for (const [name, instance] of Object.entries(instances)) {
-    resolved.set(name, layerSearch(defaults, instance, ["workspaces", "instances", name]));
+    const layers = [...defaultLayers, search(instance)];
+    resolved.set(name, layerSearch(defaults, layers, ["workspaces", "instances", name]));
   }
   const routing = isPlainObject(config.routing) ? config.routing : {};
   if (Array.isArray(routing.rules)) for (const [index, rule] of routing.rules.entries()) {
-    if (isPlainObject(rule)) layerSearch(resolved.get(String(rule.workspace)) ?? defaults, rule.analysis,
+    if (!isPlainObject(rule)) continue;
+    const workspace = String(rule.workspace);
+    const layers = [...defaultLayers];
+    if (Object.hasOwn(instances, workspace)) layers.push(search(instances[workspace]));
+    layers.push(search(rule.analysis));
+    layerSearch(resolved.get(workspace) ?? defaults, layers,
       ["routing", "rules", String(rule.id ?? rule.name ?? index), "analysis"]);
   }
   return references;

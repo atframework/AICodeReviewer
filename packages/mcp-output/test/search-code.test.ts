@@ -167,6 +167,30 @@ describe("executeTgrepSearch", () => {
       plan: { kind: "indexed", candidates: 0, rawCandidates: 0, total: 3, noNarrowing: false } });
   });
 
+  it.each([
+    ["Query plan: MatchAll (full scan) (candidates: 4/4; raw candidates: 4/4)",
+      { kind: "scan", candidates: 4, rawCandidates: 4, total: 4, noNarrowing: false }],
+    ["Query plan: OR(MatchAll, token) (candidates: 2/5; raw candidates: 2/5)",
+      { kind: "mixed", candidates: 2, rawCandidates: 2, total: 5, noNarrowing: false }],
+    ["Query plan: AND(2 trigrams) (candidates: 3/3; raw candidates: 3/3) (no index narrowing)",
+      { kind: "indexed", candidates: 3, rawCandidates: 3, total: 3, noNarrowing: true }],
+    ["Query plan: AND(2 trigrams) (candidates: 2/3; raw candidates: 1/3)", { kind: "unknown" }],
+    ["Query plan: AND(2 trigrams) (candidates: 1/3; raw candidates: 1/4)", { kind: "unknown" }],
+  ])("validates sampled query diagnostics: %s", async (diagnostic, plan) => {
+    const observe = vi.fn<(event: TgrepQueryObservation) => void>();
+    const script = `process.stderr.write(${JSON.stringify(`${diagnostic}\n`)});process.stdout.write("a:1:x\\n")`;
+    await runSearch(script, 50, undefined, { samplePlan: true, observe });
+    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: "matched", truncated: false, plan }));
+  });
+
+  it("marks query plans unknown when bounded stderr overflows", async () => {
+    const observe = vi.fn<(event: TgrepQueryObservation) => void>();
+    const diagnostic = "Query plan: AND(2 trigrams) (candidates: 1/3; raw candidates: 1/3)\n";
+    const script = `process.stderr.write(${JSON.stringify(diagnostic)} + "x".repeat(9000));process.stdout.write("a:1:x\\n")`;
+    await runSearch(script, 50, undefined, { samplePlan: true, observe });
+    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: "matched", plan: { kind: "unknown" } }));
+  });
+
   it("keeps truncated diagnostics unknown and emits cancellation and timeout once", async () => {
     const observe = vi.fn<(event: TgrepQueryObservation) => void>();
     const opts = { samplePlan: true, observe };

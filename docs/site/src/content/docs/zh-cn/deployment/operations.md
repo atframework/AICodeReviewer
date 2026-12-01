@@ -61,7 +61,7 @@ node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(p
 
 `aicr_tgrep_snapshot_lookups_total` 分别统计快照复用（`hit`）、需要重建（`miss`）、查找异常和跳过。命中率用同一时间窗口内的 hit 除以 hit 与 miss 之和。`aicr_tgrep_build_duration_seconds` 和 `aicr_tgrep_snapshot_wait_duration_seconds` 汇总构建和等待耗时。服务端进程内执行的工具查询还提供 `aicr_tgrep_queries_total`、`aicr_tgrep_query_duration_seconds` 和 `aicr_tgrep_queries_truncated_total`。这些指标按进程累计。
 
-盘点成功后，`aicr_tgrep_cache_bytes` 显示 checkout、索引和残留数据的逻辑字节数，同一次采样覆盖的目录内对硬链接去重。`aicr_tgrep_cache_sample_timestamp_seconds` 标记当前采样时间。
+盘点成功后，`aicr_tgrep_cache_bytes` 显示 checkout、索引和残留数据的逻辑字节数，同一次采样覆盖的目录内对硬链接去重。`aicr_tgrep_cache_sample_timestamp_seconds` 标记当前采样时间。达到条目上限或超时会改为部分样本：`aicr_tgrep_cache_inventory_complete` 为 `0`，字节指标带 `accounting="logical_unique_partial"`，快照指标带 `accounting="partial"`。盘点错误与缓存清理错误分别记录。
 
 ## 存储（SQLite / PostgreSQL）
 

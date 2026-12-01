@@ -23,6 +23,12 @@ Sources: `packages/core/src/prompt-manager.ts`,
 
 ## Structured output and context follow-up
 
+- CLI `review --dry-run` must strip `liveRuns`, `onExecutionStart` and
+  `postRunCallback` before invoking orchestration. The publisher's own dry-run
+  gate does not prevent durable `analyzing` markers or reflection-memory writes.
+  Keep `optionsResolver`, `executionScope` and the conditional runtime directory
+  resolver intact (`review-runtime-options.test.ts`).
+
 Sources: `packages/server/src/review-orchestrator.ts`,
 `packages/mcp-output/src/index.ts`, `server.ts`, and their tests.
 

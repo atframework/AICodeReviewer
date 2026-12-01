@@ -288,7 +288,8 @@ describe("P4VcsAdapter batch net diff (diff2)", () => {
   });
   it("skips the -u pass when the range has no text content pairs", async () => {
     const { p4, callLog } = createRunner({
-      diff2: () => ({ stdout: diff2Range5to7, stderr: "" }),
+      // Temporary objects use the binary base type even without "binary" in the legacy keyword.
+      diff2: () => ({ stdout: diff2Range5to7.replaceAll("(binary)", "(xtempobj)"), stderr: "" }),
       print: () => ({ stdout: "bob docs\n", stderr: "" }),
     });
     const adapter = makeAdapter(p4);

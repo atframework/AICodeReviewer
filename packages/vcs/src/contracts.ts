@@ -68,6 +68,7 @@ export interface FixedP4ReviewFile {
   readonly action: string;
   readonly headRevision: string;
   readonly baseRevision: string | null;
+  readonly binary: boolean;
 }
 
 export interface FixedP4ReviewTarget {

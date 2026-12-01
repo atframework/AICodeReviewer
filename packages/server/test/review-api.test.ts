@@ -150,6 +150,28 @@ describe("v1 review machine admission", () => {
     expect(submit).toHaveBeenCalledTimes(2);
   });
 
+  it("accepts explicit SVN repository URLs only within the configured source boundary", async () => {
+    const repository = "https://svn.invalid/repository";
+    const raw = {
+      triggers: [{ kind: "svn", name: "svn-host", repository_url: repository }],
+      workspaces: { instances: { multi: { match: [{ triggers: ["svn-host"], source: { repo_ref: { glob: `${repository}*` } } }] } } },
+      review_api: { enabled: true, tokens: [{ id: "api-svn-multi", principal: "ci", scopes: ["review:create"], workspaces: ["multi"],
+        secret: { value: secret("api-svn-multi") } }] },
+    };
+    const current = generation(raw);
+    const submit = vi.fn<NonNullable<ReviewApiOptions["submit"]>>(async (_access, _input, source) => Response.json(source.repoRef));
+    const base = await start({ namespace: "fixture", allowLoopbackHttp: true, admission: async () => current, submit });
+    const path = `${root}/multi/reviews`;
+    const target = (repo_ref: string) => ({ target: { kind: "revision", number: "42" }, source: { trigger: "svn-host", repo_ref } });
+    expect(await (await post(base, token("api-svn-multi"), target(repository), path)).json()).toBe(repository);
+    const branch = `${repository}/branches/stable`;
+    expect(await (await post(base, token("api-svn-multi"), target(branch), path)).json()).toBe(branch);
+    for (const repoRef of ["https://other.invalid/repository", "https://user@svn.invalid/repository", `${repository}/../private`]) {
+      expect((await post(base, token("api-svn-multi"), target(repoRef), path)).status).toBe(404);
+    }
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps disabled and unlinked production paths closed", async () => {
     const inactive = generation({ ...fixtures, review_api: { enabled: false } });
     const disabled = await start({ namespace: "fixture", allowLoopbackHttp: true, admission: async () => inactive });

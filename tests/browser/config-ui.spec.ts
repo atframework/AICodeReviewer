@@ -328,6 +328,10 @@ test("Agent page browses Pi packages on demand and shows scoped package details"
   });
   await login(page);
   await openConfigTab(page, "Agent");
+  const pinned = page.getByLabel("Version for pi-web-access", { exact: true });
+  await expect(pinned).toHaveValue("0.48.0");
+  await expect(pinned).toHaveAttribute("readonly", "");
+  await expect(pinned.locator("xpath=..").getByLabel("Automatically update movable versions", { exact: false })).toBeDisabled();
   const catalog = page.locator("section", { has: page.getByRole("heading", { name: "Pi package catalog", exact: true }) });
   await expect(catalog).toBeVisible();
   expect(requests).toHaveLength(0);

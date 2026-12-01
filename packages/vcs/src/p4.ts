@@ -224,6 +224,12 @@ function selectLineRange(content: string, startLine: number | undefined, endLine
   return lines.slice(start - 1, end).join("\n");
 }
 
+const P4_NON_TEXT_TYPE = /^(?:binary|xbinary|ubinary|uxbinary|tempobj|ctempobj|xtempobj|apple|resource)(?:\+|$)/iu;
+
+function isP4NonTextType(fileType: string): boolean {
+  return P4_NON_TEXT_TYPE.test(fileType);
+}
+
 function isP4AddAction(action: string | undefined): boolean {
   return action === "add" || action === "branch" || action === "move/add";
 }
@@ -509,7 +515,7 @@ function parseP4Diff2Pairs(stdout: string, baseRevision: string, headRevision: s
     // Binary pairs keep a hunkless entry even when the summary says
     // `content` (real payload: `(... files differ ...)`); the -u pass
     // cannot represent them.
-    const binary = [oldType, newType].some((type) => type?.includes("binary"));
+    const binary = [oldType, newType].some(type => type !== undefined && isP4NonTextType(type));
     if (!oldNone && !newNone && !binary && summary === "content") {
       blocks.push({ depotPath, kind: "content", action: undefined });
       continue;
@@ -681,7 +687,7 @@ export class P4VcsAdapter implements VcsAdapter {
 
   /** Resolve a submitted CL inside the configured depot or its trusted descendant. */
   async resolveFixedReviewTarget(target: P4ReviewTarget, expectedServerId?: string): Promise<FixedP4ReviewTarget> {
-    const bound = this.depot?.replace(/\/+$/u, "");
+    const bound = this.depot?.replace(/\/\.\.\.$/u, "").replace(/\/+$/u, "");
     if (!this.port || !exactP4DepotPath(bound)) {
       throw new P4ReviewTargetError("source_unavailable", "P4 review requires a configured server and depot path.");
     }
@@ -714,12 +720,14 @@ export class P4VcsAdapter implements VcsAdapter {
         if (index === undefined || !exactP4DepotPath(depotPath) || !depotPath.startsWith(`${depot}/`)) continue;
         const action = description[`action${index}`];
         const headRevision = description[`rev${index}`];
-        if (typeof action !== "string" || !/^[a-z]+(?:\/[a-z]+)?$/u.test(action) || !p4FixedNumber(headRevision) || paths.has(depotPath)) {
+        const fileType = description[`type${index}`];
+        if (typeof action !== "string" || !/^[a-z]+(?:\/[a-z]+)?$/u.test(action) || !p4FixedNumber(headRevision) ||
+            typeof fileType !== "string" || fileType.length === 0 || paths.has(depotPath)) {
           throw new Error("P4 returned inconsistent file revisions.");
         }
         const path = normalizeChangedPath(this.repositoryDir, depotPath.slice(bound.length + 1));
         paths.add(depotPath);
-        files.push({ path, depotPath, action, headRevision,
+        files.push({ path, depotPath, action, headRevision, binary: isP4NonTextType(fileType),
           baseRevision: isP4AddAction(action) || headRevision === "1" ? null : String(Number(headRevision) - 1) });
       }
       if (files.length === 0) {
@@ -739,7 +747,7 @@ export class P4VcsAdapter implements VcsAdapter {
 
   /** Read only the exact file revisions captured by the admitted changelist. */
   async diffFixedReviewTarget(target: FixedP4ReviewTarget): Promise<ParsedDiff> {
-    const bound = this.depot?.replace(/\/+$/u, "");
+    const bound = this.depot?.replace(/\/\.\.\.$/u, "").replace(/\/+$/u, "");
     const depot = target.depotScope.replace(/\/\.\.\.$/u, "");
     if (!this.port || target.server !== this.port || !exactP4DepotPath(bound) || !exactP4DepotPath(depot) ||
         (depot !== bound && !depot.startsWith(`${bound}/`)) || !p4FixedNumber(target.head)) {
@@ -755,7 +763,7 @@ export class P4VcsAdapter implements VcsAdapter {
       for (const file of target.files) {
         if (!exactP4DepotPath(file.depotPath) || !file.depotPath.startsWith(`${depot}/`) ||
             normalizeChangedPath(this.repositoryDir, file.depotPath.slice(bound.length + 1)) !== file.path ||
-            !p4FixedNumber(file.headRevision) || (file.baseRevision !== null &&
+            !p4FixedNumber(file.headRevision) || typeof file.binary !== "boolean" || (file.baseRevision !== null &&
               (!p4FixedNumber(file.baseRevision) || Number(file.baseRevision) !== Number(file.headRevision) - 1))) {
           throw new P4ReviewTargetError("invalid_target", "A fixed P4 file is outside its captured scope or revision range.");
         }
@@ -763,8 +771,12 @@ export class P4VcsAdapter implements VcsAdapter {
         if (deleted || file.baseRevision === null) {
           const revision = deleted ? file.baseRevision : file.headRevision;
           if (revision === null) throw new P4ReviewTargetError("invalid_target", "A deleted P4 file lacks its previous revision.");
-          const printed = await this.runP4(["print", "-q", `${file.depotPath}#${revision}`]);
-          appendEndpointContentEntry(patch, file.path, deleted ? "delete" : "add", printed.stdout);
+          if (file.binary) {
+            appendSyntheticUnifiedHeaders(patch, file.path, file.action);
+          } else {
+            const printed = await this.runP4(["print", "-q", `${file.depotPath}#${revision}`]);
+            appendEndpointContentEntry(patch, file.path, deleted ? "delete" : "add", printed.stdout);
+          }
           continue;
         }
         const base = `${file.depotPath}#${file.baseRevision}`;

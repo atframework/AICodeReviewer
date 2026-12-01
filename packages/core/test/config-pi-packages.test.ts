@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyConfigChangeset, collectFileEntityIds, mergeConfigSources, mergePiPackagePolicies, minimumDatabaseFormatForChangeset,
-  parseConfigDocumentText, parseEffectiveConfig, validateDatabaseDocument, workspaceConfigFileSchema,
+  parseConfigDocumentText, parseEffectiveConfig, PI_RELEASE_PACKAGES, validateDatabaseDocument, workspaceConfigFileSchema,
 } from "../src/index.js";
 
 const file = parseConfigDocumentText(`
@@ -73,6 +73,25 @@ agent:
 agent:
   package_store: { retry_delays_hours: [24, 6] }`)).toThrow(/non-decreasing/u);
     expect(workspaceConfigFileSchema.safeParse({ agent: { packages: { "pi-lens": { version: "4.5.3" } } } }).success).toBe(false);
+  });
+
+  it.each(Object.keys(PI_RELEASE_PACKAGES))("pins release package %s while allowing plugin-only activation", (name) => {
+    const declarations = [
+      { version: "1.2.3" },
+      { source: `npm:${name}` },
+      { source: `npm:${name}@^1.2.3` },
+      { auto_update: true },
+    ];
+    for (const owner of ["global", "workspace-defaults", "workspace:ws"]) {
+      for (const declaration of declarations) {
+        expect(() => mergePiPackagePolicies([{ owner, policy: { packages: { [name]: declaration } } }]))
+          .toThrow(new RegExp(`${name}.*pinned.*${owner}`, "u"));
+      }
+    }
+    const selected = mergePiPackagePolicies([
+      { owner: "workspace:ws", policy: { plugins: { [name]: { enabled: true } } } },
+    ]).find(entry => entry.name === name);
+    expect(selected).toMatchObject({ name, owner: "release", version: PI_RELEASE_PACKAGES[name as keyof typeof PI_RELEASE_PACKAGES], enabled: true });
   });
 
   it("rejects a leading zero in a numeric prerelease but accepts other prerelease identifiers", () => {

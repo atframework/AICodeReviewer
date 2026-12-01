@@ -309,7 +309,8 @@ describe("runReviewOrchestration", () => {
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      await rm(root, { recursive: true, force: true });
+      // Windows can briefly retain the exited worker's cwd handles, especially with pi-lens.
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }, 20_000);
 

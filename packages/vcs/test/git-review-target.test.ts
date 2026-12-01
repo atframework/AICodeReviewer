@@ -75,4 +75,36 @@ describe("fixed external Git review targets", () => {
       expect(oldDiff.files.map(file => file.newPath)).toEqual(["release.ts"]);
     } finally { await repo.cleanup(); }
   }, 60_000);
+
+  it("keeps old and new paths for pure and edited renames", async () => {
+    const repo = await repository("sha1");
+    try {
+      const original = "first\nsecond\n" + "unchanged common line with enough bytes\n".repeat(6);
+      await repo.commit("old space.txt", original);
+      await repo.git("mv", "old space.txt", "new space.txt");
+      await repo.git("commit", "-m", "pure rename");
+      const vcs = createGitVcsAdapter({ repositoryDir: repo.remote });
+      const pureHead = await repo.git("rev-parse", "HEAD");
+      const pure = await vcs.resolveFixedReviewTarget({ kind: "commit", oid: pureHead }, allowed);
+      expect([...pure.files].sort()).toEqual(["new space.txt", "old space.txt"]);
+      const pureDiff = await vcs.diff({ baseRevision: pure.base, headRevision: pure.head, files: pure.files });
+      expect(pureDiff.files).toHaveLength(1);
+      expect(pureDiff.files[0]).toMatchObject({ oldPath: "old space.txt", newPath: "new space.txt", status: "renamed" });
+
+      await repo.git("mv", "new space.txt", "edited space.txt");
+      await writeFile(join(repo.remote, "edited space.txt"), original.replace("second", "second edited"));
+      await repo.git("add", "--", "edited space.txt");
+      await repo.git("commit", "-m", "rename and edit");
+      const editedHead = await repo.git("rev-parse", "HEAD");
+      const edited = await vcs.resolveFixedReviewTarget({ kind: "commit", oid: editedHead }, allowed);
+      expect([...edited.files].sort()).toEqual(["edited space.txt", "new space.txt"]);
+      const editedDiff = await vcs.diff({ baseRevision: edited.base, headRevision: edited.head, files: edited.files });
+      expect(editedDiff.files).toHaveLength(1);
+      expect(editedDiff.files[0]).toMatchObject({ oldPath: "new space.txt", newPath: "edited space.txt", status: "renamed" });
+      expect(editedDiff.files[0]!.hunks.flatMap(hunk => hunk.lines)
+        .filter(line => line.kind === "add" || line.kind === "delete")
+        .map(line => ({ kind: line.kind, content: line.content })))
+        .toEqual([{ kind: "delete", content: "second" }, { kind: "add", content: "second edited" }]);
+    } finally { await repo.cleanup(); }
+  }, 20_000);
 });

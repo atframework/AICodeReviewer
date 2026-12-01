@@ -14,5 +14,7 @@ effects, dependencies, security, data or state. Use `business_rule`, `contract`,
 `concurrency`, `security`, `state`, `cross_module`, or `external_effect`.
 A small patch can require that analysis.
 
-Choose `uncertain` with `insufficient_context` if a consumer, contract, or other
-evidence needed to judge the effect is missing. Do not guess from the file type.
+Choose `uncertain` with exactly `signals: ["insufficient_context"]` if a consumer,
+contract, or other evidence needed to judge the effect is missing. Never combine
+`insufficient_context` with other signals or use it for `simple` or `complex`.
+Do not guess from the file type.

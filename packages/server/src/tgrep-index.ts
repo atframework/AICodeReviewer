@@ -61,6 +61,7 @@ export interface TgrepIndexManagerOptions {
   readonly config: ResolvedSearchTgrepConfig;
   readonly spawnProcess?: typeof spawn;
   readonly now?: () => number;
+  readonly measureCacheRoots?: typeof measureTgrepCacheRoots;
   readonly logger?: (record: {
     level: "warn";
     msg: string;
@@ -116,6 +117,7 @@ export class TgrepIndexManager {
   private readonly config: ResolvedSearchTgrepConfig;
   private readonly spawnProcess: typeof spawn;
   private readonly now: () => number;
+  private readonly measureCacheRoots: typeof measureTgrepCacheRoots;
   private readonly log: NonNullable<TgrepIndexManagerOptions["logger"]>;
   private readonly leases = new Map<string, number>();
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -124,6 +126,7 @@ export class TgrepIndexManager {
     this.config = options.config;
     this.spawnProcess = options.spawnProcess ?? spawn;
     this.now = options.now ?? Date.now;
+    this.measureCacheRoots = options.measureCacheRoots ?? measureTgrepCacheRoots;
     this.log =
       options.logger ?? ((record) => console.warn(JSON.stringify(record)));
   }
@@ -400,14 +403,18 @@ export class TgrepIndexManager {
 
   async sweepAndMeasure(workspacesRoot: string): Promise<void> {
     const roots = new Set<string>();
+    await this.sweep(roots);
+    await this.sweepWorkspacesRoot(workspacesRoot, roots);
     try {
-      await this.sweep(roots);
-      await this.sweepWorkspacesRoot(workspacesRoot, roots);
-      const footprint = await measureTgrepCacheRoots(roots, SNAPSHOT_PREFIX, READY_FILE);
+      const footprint = await this.measureCacheRoots(roots, SNAPSHOT_PREFIX, READY_FILE);
       this.metrics.inventory(footprint, this.now());
+      if (footprint.incomplete) {
+        this.metrics.inventoryError();
+        this.log({ level: "warn", msg: "tgrep cache inventory incomplete", readySnapshots: footprint.readySnapshots });
+      }
     } catch (error) {
       this.metrics.inventoryError();
-      throw error;
+      this.log({ level: "warn", msg: "tgrep cache inventory failed", error: error instanceof Error ? error.message : String(error) });
     }
   }
 

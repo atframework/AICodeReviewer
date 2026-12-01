@@ -1,6 +1,6 @@
 # Pi 插件商店、作用域合并与自动更新
 
-本设计供 [A02、A05](../../Plan.md) 实施。Admin 可以浏览 Pi 官方商店，把包加入全局、workspace 默认配置或某个 workspace 实例，并选择版本和更新策略。YAML 与 Admin 使用同一个配置编译器。每次评审只加载宿主已解析、验证并固定的插件集。
+本设计供 [A02、A05](../../Plan.md) 实施。Admin 可以浏览 Pi 官方商店，把额外包加入全局、workspace 默认配置或某个 workspace 实例，并选择版本和更新策略。内置发行包的版本与自动更新控件保持只读。YAML 与 Admin 使用同一个配置编译器。每次评审只加载宿主已解析、验证并固定的插件集。
 
 ## 商店与安装来源
 
@@ -14,7 +14,8 @@
 Agent 消费的额外包，通过回环 npm broker 筛除非 registry 依赖并逐份核对 SHA-512。npm 子进程
 不继承评审凭据，禁用生命周期脚本。制品收据位置为 `data/pi-packages/artifacts/<id>/verified.json`。
 目前用 ConfigStore CAS 记录候选租约、失败水位和已准备版本；只从匹配平台、读到收据的隔离
-worker 装载。内置包仍由发行锁固定。Git、本地来源、正式换版加载探针、多副本制品分发、
+worker 装载。内置包仍由发行锁固定；其 `packages` 中的 `version`、`source`、`auto_update` 覆盖会在配置校验时拒绝，
+`plugins` 只控制启停、阶段和资源。已有无效覆盖需先通过 YAML 或显式 unset changeset 清除。Git、本地来源、正式换版加载探针、多副本制品分发、
 持久 run lock 及手动重试与回滚界面仍未完成。
 
 Pi 官方目录展示 npm 发布的扩展、skills、提示模板和主题。包作者通过 `pi-package` 关键词参与发现。官方目录有按名称筛选的页面、包详情及 npm 来源；Pi 原生包还支持 Git 和本地受信目录。实测 `pi-mcp-adapter` 的官方详情和 npm manifest 可以按包全名关联，npm 提供版本、tarball 和完整性字段。[官方商店](https://pi.dev/packages) · [Pi 包文档](https://docs.pi.dev/latest/packages) · [npm manifest](https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md)

@@ -19,6 +19,7 @@ import {
   type ConfigPath,
 } from "./config-format.js";
 import { validateEntityCapabilities } from "./config-capabilities.js";
+import { resolveAnalysisSearchLayers } from "./config-compiler.js";
 import { carryOverSecretLiterals, LITERAL_SECRET_FIELDS } from "./config-secret-sealing.js";
 import { isPlainObject } from "./utils.js";
 import { isMarkdownConfigMap } from "./markdown-document.js";
@@ -1061,6 +1062,17 @@ export function mergeConfigSources(input: {
           recordSource(entryPath, entrySource);
           if (collection.kind === "workspace" && entrySource === "file" && isPlainObject(value)) {
             const override = validDatabase?.workspaceOverrides?.[id];
+            const fileSearch = getPathValue(value, ["agent", "web_search"]);
+            if (isPlainObject(fileSearch) && isPlainObject(override?.web_search)) {
+              const globalSearch = getPathValue(input.file, ["agent", "web_search"]);
+              const defaultSearch = getPathValue(input.file, ["workspaces", "defaults", "agent", "web_search"]);
+              const inherited = resolveAnalysisSearchLayers([
+                isPlainObject(globalSearch) ? globalSearch : {}, isPlainObject(defaultSearch) ? defaultSearch : {},
+              ]).search;
+              const inheritedEndpoint = isPlainObject(inherited.searxng) ? inherited.searxng.endpoint : undefined;
+              setPathValue(value, ["agent", "web_search"],
+                resolveAnalysisSearchLayers([fileSearch, override.web_search], inheritedEndpoint).search);
+            }
             for (const [suffix, setting] of workspaceOverrideEntries(override ?? {})) {
               // Preserve malformed file data for effective-schema validation.
               if (suffix.slice(1).every((_, index) => {
@@ -1533,6 +1545,16 @@ export function applyConfigChangeset(
     }
   };
 
+  const touchedSearxngCredentials = new Set<string>();
+  for (const operation of operations) {
+    if (operation.op !== "set" && operation.op !== "unset") continue;
+    const overridePath = workspaceOverridePath(operation.path);
+    if (overridePath?.[0] === "web_search" && overridePath[1] === "credentials" &&
+      searxngCredentialNames.some(name => name === overridePath[2])) {
+      touchedSearxngCredentials.add(JSON.stringify([operation.path[2], overridePath[2]]));
+    }
+  }
+
   for (const operation of operations) {
     const overridePath = operation.op === "set" || operation.op === "unset" ? workspaceOverridePath(operation.path) : undefined;
     if (overridePath !== undefined && (operation.op === "set" || operation.op === "unset")) {
@@ -1573,14 +1595,30 @@ export function applyConfigChangeset(
       const fields: Record<string, unknown> = cloneConfigValue(
         Object.hasOwn(workspaceOverrides, id) ? workspaceOverrides[id]! : {},
       );
+      const storedValue = getPathValue(fields, overridePath);
+      const changesSearxngEndpoint = overridePath[0] === "web_search" && overridePath[1] === "searxng" && overridePath[2] === "endpoint";
+      const previousEndpoint = changesSearxngEndpoint ? storedValue ?? getPathValue(context.file, path) : undefined;
       if (operation.op === "unset") {
-        if (getPathValue(fields, overridePath) === undefined) {
+        if (storedValue === undefined) {
           throw new ConfigError("path_not_overridden", `${formatConfigPath(path)} has no database override to remove.`, { path });
         }
         unsetPathValue(fields, overridePath);
       } else {
-        const previous = getPathValue(fields, overridePath) ?? (updatesCredentials ? getPathValue(context.file, path) : undefined);
+        const previous = storedValue ?? (updatesCredentials ? getPathValue(context.file, path) : undefined);
         setPathValue(fields, overridePath, updatesCredentials ? carryOverSecretLiterals(previous, operation.value, path) : operation.value);
+      }
+      if (operation.op === "set" && overridePath[0] === "web_search" && overridePath[1] === "credentials" &&
+        searxngCredentialNames.some(name => name === overridePath[2])) {
+        const obsolete = overridePath[2] === "searxng_token"
+          ? ["searxng_basic_username", "searxng_basic_password"] : ["searxng_token"];
+        for (const name of obsolete) unsetPathValue(fields, ["web_search", "credentials", name]);
+      }
+      if (changesSearxngEndpoint && (operation.op === "unset" || operation.value !== previousEndpoint)) {
+        for (const name of searxngCredentialNames) {
+          if (!touchedSearxngCredentials.has(JSON.stringify([id, name]))) {
+            unsetPathValue(fields, ["web_search", "credentials", name]);
+          }
+        }
       }
       if (Object.keys(fields).length > 0) {
         const checked = workspaceOverrideSchema.safeParse(fields);

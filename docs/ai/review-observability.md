@@ -22,7 +22,7 @@
 | `aicr_tgrep_queries_total{outcome}` | 每次受管工具查询一个终结事件，outcome 为 matched/empty/timeout/error/cancelled，另记 truncated 标志。实际交付至少一条匹配的截断查询计 matched；只有截断字节且无法判定时计 unknown。结果匹配率 = matched/(matched+empty)，显示错误与截断数；空结果可来自已命中的索引。 |
 | `aicr_tgrep_query_plans_total{plan}` | 仅采样受管查询，按 v1.2.7 `stderr` 的 `Query plan:` 行精确映射：`MatchAll (full scan)` 映射 `scan`；含 `MatchAll` 子支的 `OR(...)` 映射 `mixed`；其余 `AND(...)`/`OR(...)` 映射 `indexed`（若 `raw == total` 出现 `(no index narrowing)` 则同时单列零缩窄计数，不谎报为无索引扫描）；无索引路径、提前 `SIGKILL` 截断或字段缺失记 `unknown`。纯索引占比 = indexed/(indexed+scan+mixed)，同时展示已知计划覆盖率、零缩窄比例和采样率。候选文件比例按同批有效诊断的 Σcandidates/Σtotal 计算。shell 任意运行的 rg/tgrep 只在有受管调用证据时计数。 |
 | `aicr_tgrep_query_duration_seconds`、`aicr_tgrep_build_duration_seconds` | 直方图给出 p50/p95，按查询结果或构建成功/失败分组。单列 build、降级、实际 fallback 调用、eviction、等待和截断次数。收到“建议用 rg”的提示仅计降级；确实调用回退工具才记 fallback。 |
-| `aicr_tgrep_cache_bytes`、`aicr_tgrep_snapshots`、`aicr_tgrep_active_leases` | gauge 显示 checkout、索引数据与元数据、构建中/残留空间；同时显示 ready 快照数、当前租约数、最近成功盘点时刻。容量曲线取当前值/窗口峰值；计数才用时间窗口增量。 |
+| `aicr_tgrep_cache_bytes`、`aicr_tgrep_snapshots`、`aicr_tgrep_active_leases` | gauge 显示 checkout、索引数据与元数据、构建中/残留空间；同时显示 ready 快照数、当前租约数、最近采样时刻。完整样本为 `aicr_tgrep_cache_inventory_complete=1`；达到条目上限或超时的部分样本为 `0`，字节使用 `accounting="logical_unique_partial"`，快照使用 `accounting="partial"`，不得冒充完整容量。容量曲线取当前值/窗口峰值；计数才用时间窗口增量。 |
 
 容量盘点用文件系统实际分配块（支持时）与唯一文件身份去重，hard link 的 host/sandbox postings 只占一次；真实复制计两份。按确定顺序把共享文件归属一个类别。无可靠块数或稳定 file ID 的平台报告 logical bytes/估算标记，物理占用显示不可用。盘点只走 AICR 管理的缓存根，不跟随符号链接，限制并发和耗时，按周期及构建/清理后更新。上报扫描中、权限错误、已释放、最后成功时间，缺数据不能显示为零。每个独立存储卷/根一个采集者；多个副本共享同一卷按稳定 volume/root 身份选主，同一数据只汇总一次。不同节点本地副本的磁盘用量分别计入集群。
 

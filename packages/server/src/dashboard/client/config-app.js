@@ -617,14 +617,18 @@ function createApp({ root, api, runtime, formState, schedule }) {
           if (attempt?.lastError) row.append(el("p", "cfg-field-note",
             `Last candidate attempt ${attempt.count}: ${attempt.lastError}${attempt.exhausted ? " (paused)" : ""}.`));
         }
+        const releasePinned = entry.owner === "release";
+        if (releasePinned) row.append(el("p", "cfg-field-note", "Version and updates are pinned by this AICR release."));
         const version = el("input", "cfg-input");
         version.setAttribute("aria-label", `Version for ${entry.name}`);
         version.value = entry.version ?? "";
         version.placeholder = "Initial stable version";
         version.maxLength = 128;
+        version.readOnly = releasePinned;
         const update = el("input");
         update.type = "checkbox";
         update.checked = entry.autoUpdate;
+        update.disabled = releasePinned;
         const updateLabel = el("label", undefined, "Automatically update movable versions ");
         updateLabel.append(update);
         const enabled = el("input");
@@ -637,11 +641,11 @@ function createApp({ root, api, runtime, formState, schedule }) {
           row.append(version, updateLabel, activation, button("cfg-btn cfg-btn-ghost", `Save policy for ${entry.name}`, () => {
             const operations = [];
             const target = version.value.trim();
-            if (target !== (entry.version ?? "")) {
+            if (!releasePinned && target !== (entry.version ?? "")) {
               if (!target) { version.setCustomValidity("Enter a version or use Reset database override."); version.reportValidity(); version.setCustomValidity(""); return; }
               operations.push(set(view, ["packages", entry.name, "version"], target));
             }
-            if (update.checked !== entry.autoUpdate) operations.push(set(view, ["packages", entry.name, "auto_update"], update.checked));
+            if (!releasePinned && update.checked !== entry.autoUpdate) operations.push(set(view, ["packages", entry.name, "auto_update"], update.checked));
             if (enabled.checked !== entry.enabled) operations.push(set(view, ["plugins", entry.name, "enabled"], enabled.checked));
             if (operations.length > 0) void publishPi(view, operations);
           }));

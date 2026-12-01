@@ -25,7 +25,7 @@ const target = z.discriminatedUnion("kind", [commit, branch, tag,
 ]);
 const createRequest = z.strictObject({
   target,
-  source: z.strictObject({ trigger: cleanText(128), repo_ref: cleanText(512).refine(value => !value.includes("://")) }).optional(),
+  source: z.strictObject({ trigger: cleanText(128), repo_ref: cleanText(512) }).optional(),
   dry_run: z.boolean().default(false),
 });
 

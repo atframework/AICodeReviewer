@@ -9,6 +9,34 @@ import { createReviewApiRequestStore } from "../src/review-api-requests.js";
 
 const pgUrl = process.env.AICR_PG_TEST_URL;
 
+function pauseFirstKeyRead(store: StoreDb) {
+  if (store.kind !== "sqlite") throw new Error("The read barrier requires SQLite.");
+  const { promise: read, resolve: markRead } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: releaseRead } = Promise.withResolvers<void>();
+  let pending = true;
+  const sqlite = new Proxy(store.sqlite, {
+    get(target, property, receiver) {
+      if (property !== "prepare") return Reflect.get(target, property, receiver);
+      return (sql: string) => {
+        const statement = target.prepare(sql);
+        if (!pending || !sql.startsWith("SELECT * FROM review_api_requests")) return statement;
+        pending = false;
+        return new Proxy(statement, {
+          get(inner, innerProperty, innerReceiver) {
+            if (innerProperty !== "all") return Reflect.get(inner, innerProperty, innerReceiver);
+            return (...values: unknown[]) => {
+              const rows = statement.all(...values);
+              markRead();
+              return gate.then(() => rows);
+            };
+          },
+        });
+      };
+    },
+  });
+  return { store: { ...store, sqlite }, read, release: releaseRead };
+}
+
 describe.each(["sqlite", "postgres"] as const)("review API request storage (%s)", (kind) => {
   it.skipIf(kind === "postgres" && !pgUrl)("holds one reservation, fences stale writers, and reopens the accepted request", async () => {
     const fixture = resolve("build/tmp/review-api-request-store-tests");
@@ -104,6 +132,59 @@ describe.each(["sqlite", "postgres"] as const)("review API request storage (%s)"
       expect(await a.startPublishing(input.namespace, beforePublish.requestId, beforePublish.lease)).toBeNull();
     } finally {
       if (reopened) await closeStoreDb(reopened);
+      if (secondary) await closeStoreDb(secondary);
+      await closeStoreDb(primary);
+    }
+  });
+});
+
+describe("review API request expired replacement races", () => {
+  it.each([
+    { label: "matching old and new digests", expiredDigest: "replacement-digest" },
+    { label: "a different expired digest", expiredDigest: "expired-digest" },
+  ])("re-reads the accepted replacement after a zero-row delete with $label", async ({ expiredDigest }) => {
+    const fixture = resolve("build/tmp/review-api-request-race-tests");
+    await mkdir(fixture, { recursive: true });
+    const directory = await mkdtemp(join(fixture, "database-"));
+    const primary = createStoreDb(join(directory, "review.sqlite"));
+    let secondary: StoreDb | undefined;
+    let releaseRead: (() => void) | undefined;
+    let pendingA: Promise<unknown> | undefined;
+    try {
+      const input = { namespace: "fixture", definitionId: "payments", principalId: "payments-ci", idempotencyKey: "build-race",
+        digest: "replacement-digest", keyId: "key", input: { target: { kind: "branch", name: "main" } }, leaseMs: 60_000 };
+      const seed = createReviewApiRequestStore(primary);
+      const expired = await seed.reserve({ ...input, owner: "expired", digest: expiredDigest });
+      if (expired.kind !== "reserved") throw new Error("Expected the expired request seed.");
+      const rejected = await seed.finishResolution(input.namespace, expired.request.requestId, expired.lease,
+        { kind: "rejected", status: 422, errorCode: "seed_rejected", retainMs: 60_000 });
+      expect(rejected).toMatchObject({ requestId: expired.request.requestId, state: "rejected" });
+      primary.sqlite.prepare("UPDATE review_api_requests SET expires_at = 0 WHERE request_id = ?").run(expired.request.requestId);
+
+      secondary = createStoreDb(join(directory, "review.sqlite"));
+      const barrier = pauseFirstKeyRead(primary);
+      releaseRead = barrier.release;
+      const a = createReviewApiRequestStore(barrier.store);
+      const b = createReviewApiRequestStore(secondary);
+      pendingA = a.reserve({ ...input, owner: "A" });
+      await barrier.read;
+
+      const replacement = await b.reserve({ ...input, owner: "B" });
+      if (replacement.kind !== "reserved") throw new Error("Expected B to replace the expired request.");
+      expect(replacement.request.requestId).not.toBe(expired.request.requestId);
+      const resolution = { vcs: "git", head: "a".repeat(40), base: "b".repeat(40), files: ["a.ts"] };
+      const accepted = await b.finishResolution(input.namespace, replacement.request.requestId, replacement.lease,
+        { kind: "accepted", resolution, snapshotId: "cfg-pinned" });
+      expect(accepted).toMatchObject({ requestId: replacement.request.requestId, state: "queued" });
+
+      barrier.release();
+      releaseRead = undefined;
+      const result = await pendingA;
+      pendingA = undefined;
+      expect(result).toEqual({ kind: "existing", request: accepted });
+    } finally {
+      releaseRead?.();
+      await pendingA?.catch(() => undefined);
       if (secondary) await closeStoreDb(secondary);
       await closeStoreDb(primary);
     }

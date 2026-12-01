@@ -11,10 +11,13 @@ View** 面板逐项保存或清除覆盖。旧版快照保持原有 resolver/has
 
 A02 的搜索配置接入 `agent.web_search.{enabled,providers,exclude,timeout_seconds}`
 及固定目的地的 `credentials.<provider>`。面板逐键保存和清除，支持受部署授权的
-env 引用及新写入的封存密钥。清除一项后，工作区恢复使用该字段的文件或继承值。
+env 引用及新写入的封存密钥。清除一项后，工作区恢复使用该字段的文件或继承值。若 YAML 删除 workspace，
+下一次 preview、publish 或 restore 会清理其孤儿覆盖，保留仍有效的覆盖，不阻断无关修改。
 数据库格式 4 增加文件 workspace 的 SearXNG 端点、过滤项和凭据覆盖。`resolveAnalysisSelection`
-在较窄作用域变更端点时切断旧 SearXNG 凭据的继承，发布预览与运行时使用同一规则。宿主根据
-固定 generation 绑定端点和鉴权。锁定版 `pi-web-access` 0.48.0 读取 `SEARXNG_BASE_URL`
+在较窄作用域变更端点时切断旧 SearXNG 凭据的继承，发布预览与运行时使用同一规则。Admin 修改或清除
+endpoint 覆盖时也会清除同层保存的凭据，同一 changeset 显式写入的新凭据除外；token 与 Basic 轮换会移除
+同层旧 scheme。后续层恢复相同 endpoint 时，可恢复该 endpoint 原有的凭据及其授权来源；不匹配最终 endpoint
+的凭据不会发送。清除覆盖后仍可恢复该层的文件值或继承值。宿主根据固定 generation 绑定端点和鉴权。锁定版 `pi-web-access` 0.48.0 读取 `SEARXNG_BASE_URL`
 的优先级高于 JSON，因此 worker 将它固定为内部占位地址，由宿主代理真正的 `/search` 查询。
 宿主禁止重定向，真实地址及 Bearer 或 Basic 凭据不进入 worker。 [Pi 商店](https://pi.dev/packages/pi-web-access)
 

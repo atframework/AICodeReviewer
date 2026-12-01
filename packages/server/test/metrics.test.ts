@@ -9,7 +9,7 @@ describe("metrics", () => {
     search.lookup("miss", 0);
     search.lookup("hit", 75);
     search.build("ready", 1_250);
-    search.inventory({ bytes: { checkout: 100n, index: 50n, residual: 0n }, readySnapshots: 1 }, 2000);
+    search.inventory({ bytes: { checkout: 100n, index: 50n, residual: 0n }, readySnapshots: 1, incomplete: false }, 2000);
     search.inventoryError();
     const app = createServerApp({ searchMetrics: search.prometheus });
     const body = await (await app.request("/metrics")).text();
@@ -21,7 +21,41 @@ describe("metrics", () => {
     expect(body).toContain('aicr_tgrep_build_duration_seconds_sum{outcome="ready"} 1.25');
     expect(body).toContain("aicr_tgrep_cache_inventory_errors_total 1");
     expect(body).toContain("aicr_tgrep_cache_sample_timestamp_seconds 2");
+    expect(body).toContain("aicr_tgrep_cache_inventory_complete 1");
   });
+  it("labels partial cache samples with explicit accounting and completeness", () => {
+    const search = createTgrepIndexMetrics();
+    search.inventory({ bytes: { checkout: 100n, index: 50n, residual: 2n }, readySnapshots: 2, incomplete: true }, 3000);
+    const body = search.prometheus();
+    expect(body).toContain("aicr_tgrep_cache_inventory_complete 0");
+    expect(body).toContain('aicr_tgrep_cache_bytes{component="residual",accounting="logical_unique_partial"} 2');
+    expect(body).toContain('aicr_tgrep_snapshots{accounting="partial"} 2');
+    expect(body).not.toContain("aicr_tgrep_snapshots 2");
+    expect(body).toContain("aicr_tgrep_cache_sample_timestamp_seconds 3");
+  });
+  it("aggregates every query outcome and sampled plan exactly once", () => {
+    const search = createTgrepIndexMetrics();
+    search.query({ queryId: "matched", outcome: "matched", durationMs: 10, truncated: true,
+      plan: { kind: "indexed", candidates: 2, rawCandidates: 2, total: 5, noNarrowing: true } });
+    search.query({ queryId: "empty", outcome: "empty", durationMs: 20, truncated: false,
+      plan: { kind: "scan", candidates: 0, rawCandidates: 0, total: 5, noNarrowing: false } });
+    search.query({ queryId: "timeout", outcome: "timeout", durationMs: 30, truncated: false });
+    search.query({ queryId: "error", outcome: "error", durationMs: 40, truncated: false });
+    search.query({ queryId: "cancelled", outcome: "cancelled", durationMs: 50, truncated: false });
+    search.query({ queryId: "unknown", outcome: "unknown", durationMs: 60, truncated: false });
+    const body = search.prometheus();
+    for (const outcome of ["matched", "empty", "timeout", "error", "cancelled", "unknown"]) {
+      expect(body).toContain(`aicr_tgrep_queries_total{outcome="${outcome}"} 1`);
+      expect(body).toContain(`aicr_tgrep_query_duration_seconds_count{outcome="${outcome}"} 1`);
+    }
+    expect(body).toContain('aicr_tgrep_query_plans_total{plan="indexed"} 1');
+    expect(body).toContain('aicr_tgrep_query_plans_total{plan="scan"} 1');
+    expect(body).toContain("aicr_tgrep_queries_truncated_total 1");
+    expect(body).toContain("aicr_tgrep_query_plans_no_narrowing_total 1");
+    expect(body).toContain("aicr_tgrep_query_candidate_files_total 2");
+    expect(body).toContain("aicr_tgrep_query_eligible_files_total 10");
+  });
+
   it("creates metrics with zero values", () => {
     const m = createAicrMetrics();
     expect(m.reviewsTotal).toBe(0);
