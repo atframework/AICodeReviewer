@@ -1,7 +1,8 @@
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { builtinCompactionReserve, builtinRequestExceedsContext, builtinSettlementSucceeded } from "./builtin.js";
 import {
   BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_MODEL_PROTOCOLS, BUILTIN_SEARCH_TRANSPORTS, createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinSessionCheckpoint,
   type BuiltinFrame, type BuiltinStartFrame,
@@ -25,6 +26,35 @@ function request(type: "model-request" | "tool-request" | "search-request", inpu
     try { send({ ...input, type, id }); }
     catch (error) { pending.delete(id); reject(error); }
   });
+}
+
+async function readOptionalFile(path: string): Promise<string | undefined> {
+  try { return await readFile(path, "utf8"); }
+  catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function loadBundledResources(cwd: string) {
+  const agentsContent = await readOptionalFile(join(cwd, "AGENTS.md"));
+  const manifestContent = await readOptionalFile(join(cwd, "manifest.json"));
+  const skills: Array<{ path: string; content: string }> = [];
+  if (manifestContent !== undefined) {
+    const manifest = JSON.parse(manifestContent) as { skills?: unknown };
+    if (Array.isArray(manifest.skills)) for (const skill of manifest.skills) {
+      if (!skill || typeof skill !== "object" || !("path" in skill) || typeof skill.path !== "string" ||
+        !/^\.agents\/skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/SKILL\.md$/u.test(skill.path)) {
+        throw new Error("Invalid built-in runtime skill manifest.");
+      }
+      const content = await readFile(join(cwd, skill.path), "utf8");
+      skills.push({ path: skill.path, content });
+    }
+  }
+  return {
+    agentsFiles: agentsContent === undefined ? [] : [{ path: join(cwd, "AGENTS.md"), content: agentsContent }],
+    skillPrompt: skills.map(skill => `<authorized_skill path="${skill.path}">\n${skill.content}\n</authorized_skill>`).join("\n\n"),
+  };
 }
 
 async function run(frame: BuiltinStartFrame): Promise<void> {
@@ -57,7 +87,11 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
       throw new Error("Unexpected model transport destination.");
     }
     outbound.signal.throwIfAborted();
-    const reply = await request("model-request", { body: await outbound.text() });
+    const serialized = await outbound.text();
+    if (builtinRequestExceedsContext(serialized, frame.contextWindow, frame.maxTokens)) {
+      throw new Error("Built-in model request exceeds the pinned context window after reserving output tokens.");
+    }
+    const reply = await request("model-request", { body: serialized });
     outbound.signal.throwIfAborted();
     if (typeof reply.status !== "number" || !(reply.body instanceof ReadableStream) || typeof reply.contentType !== "string") {
       throw new Error("Invalid built-in model response.");
@@ -79,7 +113,7 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
     // without exposing the actual key or enabling generic fetch/hosted tools.
     await mkdir(agentDir, { recursive: true });
     await writeFile(join(agentDir, "web-search.json"), JSON.stringify({
-      searchProvider: providers[0], toolActivation: "eager", toolExposure: "direct",
+      toolActivation: "eager", toolExposure: "direct",
       searchRouting: { providers, useCurrentModel: false, fallbackOn: ["quota", "transient", "network", "invalid-response", "empty"] },
       webSearch: { enabled: true, allowedProviders: providers },
       fetchRouting: { providers: ["http"], allowRemoteHostedProviders: false },
@@ -92,16 +126,20 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
   const settingsManager = SettingsManager.inMemory({
     retry: { enabled: false },
     compaction: { enabled: frame.compaction?.auto ?? false,
-      // Pi tests tokens > contextWindow - reserveTokens. Start at equality.
-      reserveTokens: frame.contextWindow - triggerTokens + 1,
+      // Pi compacts when input > contextWindow - reserveTokens. Reserve both
+      // the configured threshold boundary (trigger at T) and the full output.
+      reserveTokens: builtinCompactionReserve(frame.contextWindow, triggerTokens, frame.maxTokens),
       // Pi's default retention (20K) may exceed a small configured threshold.
       keepRecentTokens: Math.max(1, Math.min(20_000, Math.floor(triggerTokens / 2))) },
   });
+  const bundled = await loadBundledResources(cwd);
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir, settingsManager, noContextFiles: true, noExtensions: true,
     noPromptTemplates: true, noSkills: true, noThemes: true, disabledBuiltinExtensions: ["mcp"],
+    agentsFilesOverride: () => ({ agentsFiles: bundled.agentsFiles }),
+    appendSystemPrompt: bundled.skillPrompt ? [bundled.skillPrompt] : [],
     additionalExtensionPaths: [...pluginPaths, ...(pinned?.extensions ?? [])],
-    additionalSkillPaths: pinned?.skills ?? [],
+    additionalSkillPaths: [join(cwd, ".agents", "skills"), ...(pinned?.skills ?? [])],
     additionalPromptTemplatePaths: pinned?.prompts ?? [],
     additionalThemePaths: pinned?.themes ?? [],
     extensionFactories: [
@@ -145,9 +183,11 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
   const { session, extensionsResult } = await createAgentSession({
     cwd, agentDir, model, modelRuntime, resourceLoader, settingsManager,
     sessionManager, noTools: "builtin",
+    ...(frame.thinkingLevel !== undefined ? { thinkingLevel: frame.thinkingLevel } : {}),
   });
   activeSession = session;
   let settled = false;
+  let aborted = false;
   let terminalStopReason: string | undefined;
   const unsubscribe = session.subscribe(event => {
     if (event.type === "message_end" && event.message.role === "assistant") {
@@ -156,7 +196,10 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
       send({ type: "event", event: { type: "message_end", message: { role: "assistant", stopReason,
         ...(usage.totalTokens > 0 ? { usage } : {}) } } });
     }
-    if (event.type === "agent_settled") settled = true;
+    if (event.type === "agent_settled") {
+      aborted = event.aborted;
+      settled = !event.aborted;
+    }
     if (event.type === "compaction_start") send({ type: "event", event: { type: event.type, reason: event.reason } });
     if (event.type === "compaction_end") send({ type: "event", event: { type: event.type, aborted: event.aborted } });
   });
@@ -183,7 +226,7 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
     }
     session.setActiveToolsByName(permitted);
     await session.prompt(frame.task);
-    if (!settled || terminalStopReason === "aborted" || terminalStopReason === "error") {
+    if (!builtinSettlementSucceeded(settled, aborted, terminalStopReason)) {
       throw new Error(`Built-in model did not settle successfully (${terminalStopReason ?? "unknown"}).`);
     }
     const sessionFile = sessionManager.getSessionFile();

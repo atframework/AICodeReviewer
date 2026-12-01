@@ -95,9 +95,13 @@ export function extractGoogleUsage(raw: unknown): ChatCompletionUsage | undefine
 	}
 
 	const usage = raw.usageMetadata;
+	const candidates = typeof usage.candidatesTokenCount === "number" && Number.isFinite(usage.candidatesTokenCount) && usage.candidatesTokenCount >= 0
+		? usage.candidatesTokenCount : undefined;
+	const thoughts = typeof usage.thoughtsTokenCount === "number" && Number.isFinite(usage.thoughtsTokenCount) && usage.thoughtsTokenCount >= 0
+		? usage.thoughtsTokenCount : undefined;
 	return {
 		...(typeof usage.promptTokenCount === "number" ? { promptTokens: usage.promptTokenCount } : {}),
-		...(typeof usage.candidatesTokenCount === "number" ? { completionTokens: usage.candidatesTokenCount } : {}),
+		...(candidates !== undefined || thoughts !== undefined ? { completionTokens: (candidates ?? 0) + (thoughts ?? 0) } : {}),
 		...(typeof usage.totalTokenCount === "number" ? { totalTokens: usage.totalTokenCount } : {}),
 		...(typeof usage.cachedContentTokenCount === "number" ? { cachedPromptTokens: usage.cachedContentTokenCount } : {}),
 	};

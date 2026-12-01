@@ -537,6 +537,7 @@ describe("runtime config generation integration (bootstrap)", () => {
     expect(newBundle.manifest.agentKind).toBe(kind);
     expect(oldBundle.manifest.webSearch?.enabled).toBe(false);
     expect(newBundle.manifest.webSearch?.mode).toBe(["zoo", "pi"].includes(kind) ? "not_applicable" : ["claude-code", "copilot-cli"].includes(kind) ? "delegated" : "injected");
+    if (kind === "oh-my-pi") expect(current.webSearch?.providers).toBeUndefined();
     expect(current.agentTimeoutMs).toBe(91_000);
     expect(current.agentAutoApprove).toBe(false);
     if (kind === "kilo") {
@@ -547,6 +548,27 @@ describe("runtime config generation integration (bootstrap)", () => {
       model: current.model!, autoApprove: current.agentAutoApprove, webSearch: current.webSearch });
     expect(command.length).toBeGreaterThan(0);
     expect((await resolve(context)).webSearch?.enabled).toBe(false);
+  });
+
+  it("preserves builtin explicit empty providers through format-v4 generation", async () => {
+    const { options } = await bootstrap(makeConfig());
+    const workspace = { source_repo: { trigger: "gitea-internal", repo: "acme/repo" },
+      agent: { default: "builtin", web_search: { enabled: true, providers: [] } } };
+    await publishOperations([
+      { op: "create", collection: "workspaces", record: { id: "ws", name: "ws", enabled: true, value: workspace } },
+      { op: "set", path: ["llm", "model_catalog"], value: { enabled: true, offline: true, cache: { backend: "memory" },
+        overrides: { "openai-prod/gpt-4o": { context_window: 16000, max_output_tokens: 512 } } } },
+    ], FILE_DOCUMENT, 4);
+    const generation = await options.runtimeConfig!.admission();
+    const current = await options.reviewOrchestration!.optionsResolver!({
+      reviewEvent: createReviewEvent({ triggerName: "gitea-internal", provider: "gitea", workspaceId: "ws", repoRef: "acme/repo",
+        targetKind: "pull_request", author: {}, reason: "test" }),
+      provider: "gitea", eventName: "pull_request", payload: {}, configSnapshotId: generation.snapshotId,
+    });
+    expect(current.webSearch).toMatchObject({ enabled: true, providers: [] });
+    const bundle = await materializeRuntimeBundle({ adapter: current.agentAdapter!, model: current.model!,
+      workingDir: join(dir, "workspace-builtin-empty-search"), webSearch: current.webSearch });
+    expect(bundle.manifest.webSearch).toEqual({ enabled: true, mode: "injected" });
   });
 
   it("materializes the published file workspace search policy and preserves the old bundle", async () => {

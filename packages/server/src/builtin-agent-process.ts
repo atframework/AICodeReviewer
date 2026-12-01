@@ -16,6 +16,7 @@ import { DEFAULT_TIMEOUT_MS } from "@aicr/sandbox";
 import { createBuiltinSearchBroker } from "./builtin-search.js";
 
 const MAX_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_MODEL_ERROR_BYTES = 64 * 1024;
 export class BuiltinPackageStartupError extends Error {}
 
 async function streamModelResponse(body: ReadableStream<Uint8Array>, write: (chunk: Uint8Array) => Promise<void>): Promise<void> {
@@ -33,6 +34,28 @@ async function streamModelResponse(body: ReadableStream<Uint8Array>, write: (chu
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+async function readModelErrorBody(body: ReadableStream<Uint8Array> | null): Promise<string | undefined> {
+  if (!body) return undefined;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (bytes < MAX_MODEL_ERROR_BYTES) {
+      const part = await reader.read();
+      if (part.done) break;
+      const chunk = part.value.subarray(0, MAX_MODEL_ERROR_BYTES - bytes);
+      chunks.push(chunk);
+      bytes += chunk.byteLength;
+    }
+  } catch {
+    // Preserve the status and any partial body; diagnostics must not hide the provider failure.
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, bytes).toString("utf8");
 }
 
 export async function runBuiltinAgentProcess(input: {
@@ -53,7 +76,7 @@ export async function runBuiltinAgentProcess(input: {
   if (sandbox.kind === "k8s_pod" || sandbox.kind === "firecracker") {
     throw new TypeError(`Built-in agent requires a managed duplex worker channel for ${sandbox.kind}.`);
   }
-  if (input.packages?.length && sandbox.kind !== "docker" && sandbox.kind !== "podman") {
+  if (input.packages?.length && sandbox.kind !== "docker" && sandbox.kind !== "podman" && sandbox.kind !== "docker_socket") {
     throw new TypeError("Catalog packages require an isolated Docker or Podman worker.");
   }
   if (!(model.providerKind === "openai_compatible" || model.providerKind === "ollama" ||
@@ -68,6 +91,8 @@ export async function runBuiltinAgentProcess(input: {
   const deadline = AbortSignal.timeout(spawn.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const signal = AbortSignal.any([abort.signal, deadline, ...(spawn.signal ? [spawn.signal] : [])]);
   const search = createBuiltinSearchBroker(input.webSearch, signal);
+  const thinkingLevel = model.thinking?.enabled === false || model.thinkingLevel === "off" ? "off"
+    : model.reasoningEffort ?? model.defaultReasoningEffort ?? model.thinkingLevel;
   const stdin = new PassThrough();
   const events: string[] = [];
   const handlers = new Map<string, AicrOutputToolDefinition>(tools.map(tool => [tool.name, tool]));
@@ -77,6 +102,7 @@ export async function runBuiltinAgentProcess(input: {
     api: model.providerKind === "anthropic" ? "anthropic-messages"
       : model.providerKind === "google_ai_studio" ? "google-generative-ai" : "openai-completions",
     maxTokens: model.maxOutputTokens, reasoning: model.supportsReasoning === true,
+    ...(thinkingLevel ? { thinkingLevel } : {}),
     supportsVision: model.supportsVision === true,
     compaction: { auto: input.compaction?.auto ?? true, triggerTokens: builtinCompactionThreshold(model.contextWindow, input.compaction) },
     tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
@@ -142,8 +168,12 @@ export async function runBuiltinAgentProcess(input: {
       requestCount++;
       const response = await forwardBuiltinChatRequest(model, frame.body, signal);
       if (!response.ok) {
-        await response.body?.cancel();
-        modelFailure = new LlmProviderError(`Built-in agent provider returned ${response.status}.`, { status: response.status });
+        const responseBody = await readModelErrorBody(response.body);
+        modelFailure = new LlmProviderError(`Built-in agent provider returned ${response.status}.`, {
+          status: response.status,
+          ...(responseBody !== undefined ? { responseBody } : {}),
+          ...(response.headers.get("retry-after") ? { retryAfter: response.headers.get("retry-after")! } : {}),
+        });
         throw modelFailure;
       }
       if (!response.body) throw new Error("Model response has no body.");
@@ -174,7 +204,9 @@ export async function runBuiltinAgentProcess(input: {
       send({ type: "model-end", id });
     };
     const onRequestError = (error: unknown) => {
-      if (error instanceof LlmBudgetExceededError) modelFailure = error;
+      if (frame.type === "model-request" && (error instanceof LlmBudgetExceededError || error instanceof LlmProviderError)) {
+        modelFailure = error;
+      }
       send({ type: "reply-error", id,
         message: frame.type === "tool-request" ? "The requested AICR tool could not complete."
           : frame.type === "search-request" ? "The configured search request failed." : "The configured model request failed." });

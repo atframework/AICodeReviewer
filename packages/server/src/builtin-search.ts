@@ -73,7 +73,8 @@ export function createBuiltinSearchBroker(options: AgentWebSearchOptions | undef
         reader.releaseLock();
       }
       const encodedKey = JSON.stringify(key).slice(1, -1);
-      return { status: 200, body: Buffer.concat(chunks, bytes).toString("utf8").replaceAll(encodedKey, "[redacted]") };
+      const text = Buffer.concat(chunks, bytes).toString("utf8");
+      return { status: 200, body: text.replaceAll(encodedKey, "[redacted]").replaceAll(key, "[redacted]") };
     },
   };
 }

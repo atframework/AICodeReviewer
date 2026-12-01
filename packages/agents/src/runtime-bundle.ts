@@ -232,6 +232,7 @@ function computeWebSearchManifest(
   webSearch: AgentWebSearchOptions | undefined,
 ): { readonly enabled: boolean; readonly mode: "injected" | "delegated" | "not_applicable" } {
   switch (kind) {
+    case "builtin":
     case "oh-my-pi":
     case "kilo":
     case "opencode":
@@ -479,8 +480,10 @@ export async function materializeRuntimeBundle(
   // pi/omp surfaces reflect actual materialization, not just intent: a pi bundle
   // with only remote MCP servers gets no bridge, and an omp bundle whose servers
   // all fail conversion gets no mcp.json — both must report "none".
-  const mcpSurface: "config_file" | "cli_flag" | "extension" | "none" = adapter.kind === "pi"
-    ? (piBridgeWritten ? "extension" : "none")
+  const mcpSurface: "config_file" | "cli_flag" | "extension" | "none" = adapter.kind === "builtin"
+    ? (mcpToolNames.length > 0 ? "extension" : "none")
+    : adapter.kind === "pi"
+      ? (piBridgeWritten ? "extension" : "none")
     : adapter.kind === "oh-my-pi"
       ? (ompMcpWritten ? "config_file" : "none")
       : !hasMcpServers

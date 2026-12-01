@@ -520,10 +520,14 @@ export function minimumDatabaseFormatForChangeset(operations: readonly ConfigCha
           key === "context_compaction.trigger_tokens" ||
           path[1] === "packages" || path[1] === "plugins" || path[1] === "package_store") return CONFIG_BUILTIN_AGENT_FORMAT;
       }
-      if (path[0] === "workspaces" && path[1] === "defaults" && path[2] === "agent" &&
-        (path[3] === "packages" || path[3] === "plugins" ||
-          (path.length === 3 && operation.op === "set" && usesBuiltinAgentFields(operation.value)))) {
-        return CONFIG_BUILTIN_AGENT_FORMAT;
+      if (path[0] === "workspaces" && path[1] === "defaults" && path[2] === "agent") {
+        const key = path.slice(3).join(".");
+        if (path[3] === "packages" || path[3] === "plugins" || (operation.op === "set" && (
+          (key === "" && usesBuiltinAgentFields(operation.value)) ||
+          (key === "default" && operation.value === "builtin") ||
+          (key === "context_compaction" && getPathValue(operation.value, ["trigger_tokens"]) !== undefined) ||
+          key === "context_compaction.trigger_tokens"
+        ))) return CONFIG_BUILTIN_AGENT_FORMAT;
       }
     } else if (operation.op === "create" || operation.op === "update") {
       const value = operation.op === "create" ? operation.record.value : operation.value;
@@ -1517,7 +1521,9 @@ export function applyConfigChangeset(
       if (formatVersion < CONFIG_WORKSPACE_OVERRIDE_FORMAT) {
         throw new ConfigError("unsupported_config_version", "Workspace field overrides require database config format 3.", { path });
       }
-      if (isPiPackage && !fileEntityIds.workspace.has(id)) {
+      const hasWorkspaceOverride = operation.op === "unset" && Object.hasOwn(workspaceOverrides, id) &&
+        getPathValue(workspaceOverrides[id], overridePath) !== undefined;
+      if (isPiPackage && !fileEntityIds.workspace.has(id) && !hasWorkspaceOverride) {
         const record = Object.values(recordsOf("workspaces")).find(entry => entry.name === id && entry.enabled);
         if (record === undefined || !isPlainObject(record.value)) {
           throw new ConfigError("invalid_reference", `Workspace "${id}" is not configured.`, { path });

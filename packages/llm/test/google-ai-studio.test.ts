@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  createBuiltinModelUsageReader,
   createGoogleAiStudioChatClient,
+  estimateCost,
   LlmProviderError,
   type FetchLike,
   type ModelSpec,
@@ -109,6 +111,16 @@ describe("createGoogleAiStudioChatClient", () => {
       totalTokens: 6050,
       cachedPromptTokens: 5000,
     });
+  });
+
+  it("includes Gemini thoughts in built-in output usage and cost", () => {
+    const reader = createBuiltinModelUsageReader("google_ai_studio");
+    reader.push(new TextEncoder().encode(`data: ${JSON.stringify({ usageMetadata: {
+      promptTokenCount: 10, candidatesTokenCount: 7, thoughtsTokenCount: 5, totalTokenCount: 22,
+    } })}\n\n`));
+    const usage = reader.finish();
+    expect(usage).toEqual({ promptTokens: 10, completionTokens: 12, totalTokens: 22 });
+    expect(estimateCost(usage, { costOutputPerMTok: 2 })).toBeCloseTo(24 / 1_000_000);
   });
 
   it("passes JSON schema response configuration", async () => {

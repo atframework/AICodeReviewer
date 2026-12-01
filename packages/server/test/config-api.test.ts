@@ -197,6 +197,22 @@ it("keeps format 2 for a legacy write on a v3-capable server", async () => {
   expect((await store.readRevision(NAMESPACE, 1))?.formatVersion).toBe(2);
 });
 
+it.each([
+  { path: ["workspaces", "defaults", "agent", "default"], value: "builtin" },
+  { path: ["workspaces", "defaults", "agent", "context_compaction", "trigger_tokens"], value: 120_000 },
+])("publishes default agent v4 field $path at format 4", async ({ path, value }) => {
+  const app = makeApp({ ...apiOptions, formatVersion: 4 });
+  const operations = [{ op: "set", path, value }];
+  const preview = await request(app, "/validate", { method: "POST", body: { operations } });
+  expect(preview.status).toBe(200);
+  expect(await preview.json()).toMatchObject({ valid: true });
+  const publish = await request(app, "/changesets", { method: "POST", body: {
+    baseRevision: null, operationId: "default-agent-v4", operations,
+  } });
+  expect(publish.status, await publish.clone().text()).toBe(200);
+  expect((await store.readRevision(NAMESPACE, 1))?.formatVersion).toBe(4);
+});
+
 it("publishes a built-in mode and per-workspace token threshold in v4", async () => {
   const file = { ...FILE_CONFIG, agent: { context_compaction: { trigger_tokens: 200_000 } }, workspaces: { instances: { payments: {} } } };
   const app = makeApp({ ...apiOptions, fileConfig: file, formatVersion: 4 });

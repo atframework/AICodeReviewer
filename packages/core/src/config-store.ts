@@ -198,6 +198,8 @@ export interface ConfigStore {
   writeRuntimeState(input: WriteConfigRuntimeState): Promise<ConfigRuntimeState | null>;
   deleteRuntimeState(namespace: string, key: string, expectedVersion: number): Promise<boolean>;
   readonly backendKind: "memory" | "sqlite" | "postgres" | "redis";
+  /** Backend-consistent wall time for cross-replica leases and cooldowns. */
+  currentTime?(): Promise<number>;
 
   /** Current head; `null` when the namespace has no revision yet (S01). */
   readHead(namespace: string): Promise<ConfigHeadState | null>;
@@ -350,6 +352,10 @@ export function createMemoryConfigStore(): ConfigStore {
 
   return {
     backendKind: "memory",
+    async currentTime() {
+      open();
+      return Date.now();
+    },
     async readRuntimeState(namespace, key) {
       open(); assertNamespace(namespace);
       return copyConfigValue(runtimeStates.get(JSON.stringify([namespace, key])) ?? null);

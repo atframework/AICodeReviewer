@@ -27,6 +27,7 @@ import {
   toOhMyPiMcpServersJson,
 } from "../src/index.js";
 import type { RuntimeBundleInstruction, RuntimeBundleSkill, RuntimeBundleMcpTool, RuntimeBundleMcpServer } from "../src/index.js";
+import { builtinCompactionReserve, builtinRequestExceedsContext, builtinSettlementSucceeded } from "../src/builtin.js";
 
 describe("@aicr/agents", () => {
   it("uses the lowest of the model window, token setting and percentage for built-in compaction", () => {
@@ -34,6 +35,27 @@ describe("@aicr/agents", () => {
     expect(builtinCompactionThreshold(1_048_576)).toBe(262_144);
     expect(builtinCompactionThreshold(131_072, { auto: true, thresholdTokens: 60_000, thresholdPercent: 82 })).toBe(60_000);
     expect(builtinCompactionThreshold(16_000, { auto: true, thresholdTokens: 50_000, thresholdPercent: 100 })).toBe(16_000);
+  });
+  it("does not let a normal assistant stop overwrite aborted settlement", () => {
+    expect(builtinSettlementSucceeded(true, true, "stop")).toBe(false);
+    expect(builtinSettlementSucceeded(true, false, "stop")).toBe(true);
+    expect(builtinSettlementSucceeded(false, false, "stop")).toBe(false);
+  });
+  it("covers output reserve and preserves trigger equality when threshold reserve dominates", () => {
+    const outputReserve = builtinCompactionReserve(1_000, 700, 400);
+    expect(outputReserve).toBe(400);
+    expect(600 > 1_000 - outputReserve).toBe(false);
+    expect(601 > 1_000 - outputReserve).toBe(true);
+    const thresholdReserve = builtinCompactionReserve(1_000, 700, 100);
+    expect(thresholdReserve).toBe(301);
+    expect(699 > 1_000 - thresholdReserve).toBe(false);
+    expect(700 > 1_000 - thresholdReserve).toBe(true);
+    expect(701 > 1_000 - thresholdReserve).toBe(true);
+  });
+  it("allows the exact context budget and rejects one estimated token over it", () => {
+    expect(builtinRequestExceedsContext("a".repeat(39 * 4), 50, 11)).toBe(false);
+    expect(builtinRequestExceedsContext("a".repeat(40 * 4), 50, 10)).toBe(false);
+    expect(builtinRequestExceedsContext("a".repeat(41 * 4), 50, 10)).toBe(true);
   });
   it("exports the package name", () => {
     expect(agentPackageName).toBe("@aicr/agents");
@@ -2520,6 +2542,27 @@ describe("materializeRuntimeBundle", () => {
 
       expect(result.manifest.contextCompaction).toEqual({ enabled: false, mode: "delegated" });
       expect(result.envVars.DISABLE_AUTO_COMPACT).toBe("1");
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("records builtin web search and only its actual host-tool MCP extension", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-bundle-builtin-manifest-"));
+    try {
+      const adapter = createAgentAdapter({ kind: "builtin" });
+      const withoutTools = await materializeRuntimeBundle({
+        adapter, model: baseModel, workingDir: join(tempDir, "without-tools"),
+        webSearch: { enabled: true, providers: [] },
+        mcpServers: [{ name: "unused", config: { type: "local", command: ["unused"] } }],
+      });
+      expect(withoutTools.manifest.webSearch).toEqual({ enabled: true, mode: "injected" });
+      expect(withoutTools.manifest.nativeSurfaces?.mcp).toBe("none");
+      const withTools = await materializeRuntimeBundle({
+        adapter, model: baseModel, workingDir: join(tempDir, "with-tools"),
+        mcpTools: [{ name: "aicr.get_review_context", description: "host tool" }],
+      });
+      expect(withTools.manifest.nativeSurfaces?.mcp).toBe("extension");
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

@@ -5829,10 +5829,10 @@ async function bootstrapServerAppCore(
       selected.version === PI_RELEASE_PACKAGES[name] && selected.resources.extensions === undefined;
   };
 
-  const webSearchFromConfig = (source: AppConfig, searchAllowed = true) => ({
+  const webSearchFromConfig = (source: AppConfig, searchAllowed = true, preserveEmptyProviders = false) => ({
     enabled: searchAllowed && (source.agent.web_search?.enabled ?? false),
     ...(source.agent.web_search !== undefined &&
-    source.agent.web_search.providers.length > 0
+    (preserveEmptyProviders || source.agent.web_search.providers.length > 0)
       ? { providers: source.agent.web_search.providers }
       : {}),
     ...(source.agent.web_search !== undefined &&
@@ -6111,7 +6111,7 @@ async function bootstrapServerAppCore(
       agentTimeoutMs: agentConfig.agent.timeout_seconds * 1000,
       agentAutoApprove: agentConfig.agent.auto_approve,
       contextCompaction: contextCompactionFromConfig(agentConfig),
-      webSearch: webSearchFromConfig(agentConfig, selectedAgentAdapter?.kind !== "builtin" || builtinPackageAllowed(generationConfig, "pi-web-access", workspaceId)),
+      webSearch: webSearchFromConfig(agentConfig, selectedAgentAdapter?.kind !== "builtin" || builtinPackageAllowed(generationConfig, "pi-web-access", workspaceId), selectedAgentAdapter?.kind === "builtin"),
       builtinDelegateEvidence: selectedAgentAdapter?.kind === "builtin" && builtinPackageAllowed(generationConfig, "pi-subagents", workspaceId),
       ...(selectedAgentAdapter?.kind === "builtin" && piPackages ? { builtinPackages: await piPackages.select(generationConfig, workspaceId) } : {}),
       tgrepSearch: (input) => tgrepIndexManager.prepare(input),
@@ -6263,7 +6263,7 @@ async function bootstrapServerAppCore(
     agentAdapter,
     agentTimeoutMs: config.agent.timeout_seconds * 1000,
     contextCompaction: contextCompactionFromConfig(config),
-    webSearch: webSearchFromConfig(config, agentAdapter?.kind !== "builtin" || builtinPackageAllowed(config, "pi-web-access")),
+    webSearch: webSearchFromConfig(config, agentAdapter?.kind !== "builtin" || builtinPackageAllowed(config, "pi-web-access"), agentAdapter?.kind === "builtin"),
     builtinDelegateEvidence: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-subagents"),
     tgrepSearch: (input) => tgrepIndexManager.prepare(input),
     ignoreLabelsResolver: (workspaceId) => {

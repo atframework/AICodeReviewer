@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -92,6 +92,14 @@ function safeManifest(value: unknown, name: string, version: string): { manifest
   return { manifest, archive };
 }
 
+function isRuntimeCompatible(manifest: Json, sdkVersion: string): boolean {
+  const peers = isPlainObject(manifest.peerDependencies) ? manifest.peerDependencies : {};
+  if (!["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"].every(peer =>
+    peers[peer] === undefined || (typeof peers[peer] === "string" && satisfies(sdkVersion, peers[peer])))) return false;
+  const engines = isPlainObject(manifest.engines) ? manifest.engines : {};
+  return engines.node === undefined || (typeof engines.node === "string" && satisfies(process.versions.node, engines.node));
+}
+
 async function npmCli(): Promise<string> {
   const nodeDir = dirname(process.execPath);
   for (const path of [join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js"),
@@ -152,8 +160,24 @@ export function createPiPackagePreparer(input: {
     }
     return archive;
   };
+  const recover = async (name: string, version: string): Promise<PiPreparedArtifact | undefined> => {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const receipt: unknown = await readFile(join(root, entry.name, "verified.json"), "utf8")
+        .then(raw => JSON.parse(raw) as unknown).catch(() => undefined);
+      if (!isPlainObject(receipt) || receipt.name !== name || receipt.version !== version || receipt.platform !== platform ||
+        receipt.sdkVersion !== input.sdkVersion || !Array.isArray(receipt.closure)) continue;
+      const id = stableConfigHash({ name, version, platform, sdkVersion: input.sdkVersion, closure: receipt.closure });
+      if (receipt.id !== id || entry.name !== id) continue;
+      return { id, name, version, platform, path: join(root, id, "node_modules", ...name.split("/")) };
+    }
+    return undefined;
+  };
   return {
     platform,
+    sdkVersion: input.sdkVersion,
+    recover,
     async resolveVersion(name: string, selector: string | undefined, signal = AbortSignal.timeout(30_000)): Promise<string> {
       piPackageNameSchema.parse(name);
       const data = await metadata(name, signal);
@@ -161,7 +185,7 @@ export function createPiPackagePreparer(input: {
       const candidates = Object.keys(versions).filter(version => {
         const manifest = versions[version];
         return isPlainObject(manifest) && (isPlainObject(manifest.pi) || (Array.isArray(manifest.keywords) && manifest.keywords.includes("pi-package"))) &&
-          safeManifest(manifest, name, version) !== undefined;
+          safeManifest(manifest, name, version) !== undefined && isRuntimeCompatible(manifest, input.sdkVersion);
       });
       const version = maxSatisfying(candidates, selector ?? "*");
       if (!version) throw new PiArtifactError("not_compatible", "No compatible Pi package version matched the selector.");
@@ -170,6 +194,8 @@ export function createPiPackagePreparer(input: {
     async prepare(name: string, version: string, outerSignal?: AbortSignal): Promise<PiPreparedArtifact> {
       piPackageNameSchema.parse(name);
       if (valid(version) !== version) throw new PiArtifactError("not_compatible", "Preparation requires a fixed npm version.");
+      const recovered = await recover(name, version);
+      if (recovered) return recovered;
       const signal = AbortSignal.any([AbortSignal.timeout(180_000), ...(outerSignal ? [outerSignal] : [])]);
       const main = await metadata(name, signal);
       const source = (main.versions as Json)[version];
@@ -178,12 +204,7 @@ export function createPiPackagePreparer(input: {
         !(Array.isArray(source.keywords) && source.keywords.includes("pi-package")))) {
         throw new PiArtifactError("not_compatible", "The pinned release does not have a supported Pi npm manifest.");
       }
-      const isPeerCompatible = (manifest: Json) => {
-        const peers = isPlainObject(manifest.peerDependencies) ? manifest.peerDependencies : {};
-        return ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"].every(peer =>
-          peers[peer] === undefined || (typeof peers[peer] === "string" && satisfies(input.sdkVersion, peers[peer])));
-      };
-      if (!isPeerCompatible(pinned.manifest)) throw new PiArtifactError("not_compatible", "The package requires a different Pi SDK version.");
+      if (!isRuntimeCompatible(pinned.manifest, input.sdkVersion)) throw new PiArtifactError("not_compatible", "The package requires a different Pi SDK or Node.js version.");
       const topArchive = await verifiedArchive(pinned.archive, signal);
       const cli = input.npmCliPath ?? await npmCli();
       await mkdir(root, { recursive: true });
@@ -220,7 +241,7 @@ export function createPiPackagePreparer(input: {
           const versions: Json = {};
           for (const [candidate, value] of Object.entries(upstream.versions as Json)) {
             const safe = safeManifest(value, key, candidate);
-            if (!safe || !isPeerCompatible(safe.manifest)) continue;
+            if (!safe || !isRuntimeCompatible(safe.manifest, input.sdkVersion)) continue;
             const route = `artifact/${stableConfigHash([safe.archive.url.href, safe.archive.integrity])}`;
             archiveRoutes.set(route, safe.archive);
             versions[candidate] = { ...safe.manifest, dist: { integrity: safe.archive.integrity, tarball: `${registry}${route}` } };
@@ -259,7 +280,11 @@ export function createPiPackagePreparer(input: {
               ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
             } });
           } catch (error) {
-            throw brokerError ?? new PiArtifactError("installer_failed", "The npm install failed without running lifecycle scripts.", undefined, error);
+            const stderr = typeof error === "object" && error !== null && "stderr" in error ? error.stderr : undefined;
+            const output = error instanceof Error ? `${error.message}\n${String(stderr ?? "")}` : String(error);
+            throw brokerError ?? (/\bETARGET\b/u.test(output)
+              ? new PiArtifactError("not_compatible", "No compatible npm dependency version is available.", undefined, error)
+              : new PiArtifactError("installer_failed", "The npm install failed without running lifecycle scripts.", undefined, error));
           }
           if (brokerError) throw brokerError;
         };
@@ -268,6 +293,16 @@ export function createPiPackagePreparer(input: {
         if (!isPlainObject(lock) || !isPlainObject(lock.packages) || Object.keys(lock.packages).length > MAX_DEPENDENCIES + 1) {
           throw new PiArtifactError("not_compatible", "The npm dependency lock exceeds the supported package closure.");
         }
+        // npm's lock-only resolution omits an unavailable optional package. Keep
+        // ci in sync without turning that supported optional case into ETARGET.
+        const lockedPaths = Object.keys(lock.packages);
+        for (const entry of Object.values(lock.packages)) {
+          if (!isPlainObject(entry) || !isPlainObject(entry.optionalDependencies)) continue;
+          for (const optional of Object.keys(entry.optionalDependencies)) {
+            if (!lockedPaths.some(path => path.endsWith(`node_modules/${optional}`))) delete entry.optionalDependencies[optional];
+          }
+        }
+        await writeFile(join(staging, "package-lock.json"), JSON.stringify(lock));
         const closure: Array<[string, unknown, string, string]> = [];
         for (const [key, entry] of Object.entries(lock.packages)) {
           if (!key) continue;
@@ -289,7 +324,7 @@ export function createPiPackagePreparer(input: {
         const id = stableConfigHash({ name, version, platform, sdkVersion: input.sdkVersion, closure });
         const destination = join(root, id);
         await rm(join(staging, "npm-cache"), { recursive: true, force: true });
-        await publishVerifiedArtifact(staging, destination, JSON.stringify({ id, name, version, platform, closure }), signal);
+        await publishVerifiedArtifact(staging, destination, JSON.stringify({ id, name, version, platform, sdkVersion: input.sdkVersion, closure }), signal);
         return { id, name, version, platform, path: join(destination, "node_modules", ...name.split("/")) };
       } finally {
         server.close();

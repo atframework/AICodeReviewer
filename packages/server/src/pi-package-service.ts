@@ -1,11 +1,11 @@
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { isPlainObject, mergePiPackagePolicies, PI_RELEASE_PACKAGES, type AppConfig, type ConfigStore, type PiPackageSelection } from "@aicr/core";
+import { isPlainObject, mergePiPackagePolicies, PI_RELEASE_PACKAGES, type EffectiveConfigV2, type ConfigStore, type PiPackageSelection } from "@aicr/core";
 import type { BuiltinPiPackage } from "@aicr/agents";
 import { createPiPackagePreparer } from "./pi-package-artifact.js";
 import { createPiPackageUpdater, type PiUpdateJob } from "./pi-package-updates.js";
 
-function scopedPolicies(config: AppConfig, workspaceId?: string) {
+function scopedPolicies(config: EffectiveConfigV2, workspaceId?: string) {
   const layers = [
     { owner: "global", policy: config.agent },
     { owner: "workspace-defaults", policy: config.workspaces.defaults.agent },
@@ -24,28 +24,37 @@ export interface RuntimePiPackage extends BuiltinPiPackage {
   readonly root: string;
 }
 
+function allowed(selection: PiPackageSelection): boolean {
+  return selection.enabled && selection.phases.length > 0 && selection.owner !== "release" && !Object.hasOwn(PI_RELEASE_PACKAGES, selection.name);
+}
+
+export function piPackageJobs(config: EffectiveConfigV2): PiUpdateJob[] {
+  const configured: PiUpdateJob[] = [];
+  if ((config.workspaces.defaults.agent?.default ?? config.agent.default) === "builtin") configured.push(...scopedPolicies(config));
+  for (const [id, { agent }] of Object.entries(config.workspaces.instances)) {
+    if ((agent?.default ?? config.workspaces.defaults.agent?.default ?? config.agent.default) === "builtin") configured.push(...scopedPolicies(config, id));
+  }
+  for (const rule of config.routing?.rules ?? []) {
+    if (rule.enabled && rule.analysis?.agent?.default === "builtin" && Object.hasOwn(config.workspaces.instances, rule.workspace)) {
+      configured.push(...scopedPolicies(config, rule.workspace));
+    }
+  }
+  return configured.filter(job => allowed(job.selection));
+}
+
 export function createPiPackageService(options: {
   readonly root: string;
   readonly store: ConfigStore;
   readonly namespace: string;
-  readonly readConfig: () => Promise<AppConfig>;
+  readonly readConfig: () => Promise<EffectiveConfigV2>;
   readonly fetcher?: typeof fetch;
 }) {
   const { root, store, namespace, readConfig } = options;
-  const allowed = (selection: PiPackageSelection) => selection.enabled && selection.phases.length > 0 &&
-    selection.owner !== "release" && !Object.hasOwn(PI_RELEASE_PACKAGES, selection.name);
-  const jobs = (config: AppConfig): PiUpdateJob[] => {
-    const configured: PiUpdateJob[] = [];
-    if ((config.workspaces.defaults.agent?.default ?? config.agent.default) === "builtin") configured.push(...scopedPolicies(config));
-    for (const [id, { agent }] of Object.entries(config.workspaces.instances)) {
-      if ((agent?.default ?? config.workspaces.defaults.agent?.default ?? config.agent.default) === "builtin") configured.push(...scopedPolicies(config, id));
-    }
-    return configured.filter(job => allowed(job.selection));
-  };
+  const jobs = piPackageJobs;
   const preparer = createPiPackagePreparer({ root, sdkVersion: "1.7.0", ...(options.fetcher ? { fetcher: options.fetcher } : {}) });
   const updater = createPiPackageUpdater({ store, namespace, preparer, async isDesired(selection) {
     const key = updater.keyOf(selection);
-    return jobs(await readConfig()).some(job => updater.keyOf(job.selection) === key);
+    return jobs(await readConfig()).some(job => updater.keyOf(job.selection) === key && job.selection.autoUpdate === selection.autoUpdate);
   } });
   const abort = new AbortController();
   let work: Promise<void> | undefined;
@@ -85,7 +94,7 @@ export function createPiPackageService(options: {
         target: state.target, discovery: state.discovery,
       };
     },
-    async select(config: AppConfig, workspaceId?: string): Promise<RuntimePiPackage[]> {
+    async select(config: EffectiveConfigV2, workspaceId?: string): Promise<RuntimePiPackage[]> {
       if (process.platform !== "linux") return [];
       const selected: RuntimePiPackage[] = [];
       for (const { selection } of scopedPolicies(config, workspaceId)) {

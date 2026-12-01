@@ -23,6 +23,7 @@ import {
   parseConfigDocumentText,
   parseEffectiveConfig,
   parseRawConfigSource,
+  prepareConfigPublication,
   stableSerialize,
   validateDatabaseDocument,
   type AppConfigInput,
@@ -48,6 +49,37 @@ it("admits only format 3 compaction leaves and ignores an orphaned file override
     overriddenValues: [{ source: "file", value: 60 }] });
   expect(mergeConfigSources({ database, formatVersion: 3 }).document).toEqual({});
   expect(applyConfigChangeset(database, [{ op: "unset", path }], { formatVersion: 3 })).toEqual({});
+});
+
+it.each(["packages", "plugins"] as const)("atomically unsets an orphaned file workspace %s override before publication", (group) => {
+  const name = "pi-review-fixture";
+  const path = ["workspaces", "instances", "payments", "agent", group, name, group === "packages" ? "source" : "enabled"];
+  const current: DatabaseConfigDocument = { workspaceOverrides: { payments: {
+    [group]: { [name]: group === "packages" ? { source: `npm:${name}` } : { enabled: true } },
+  } } };
+  const before = stableSerialize(current);
+  const prepared = prepareConfigPublication({
+    namespace: "test", baseRevision: 1, operationId: `orphan-${group}`, actor: "test", file: {},
+    fileDigest: "a".repeat(64), current, operations: [{ op: "unset", path }], formatVersion: 4,
+  });
+  expect(prepared.document).toEqual({});
+  expect(stableSerialize(current)).toBe(before);
+});
+
+it("keeps Pi package unset routed to a database workspace record", () => {
+  const current: DatabaseConfigDocument = { entities: { workspaces: { database: {
+    id: "database", name: "payments", enabled: true,
+    value: { agent: { packages: { "pi-review-fixture": { source: "npm:pi-review-fixture", version: "1.2.3" } } } },
+  } } } };
+  const next = applyConfigChangeset(current, [{ op: "unset", path: [
+    "workspaces", "instances", "payments", "agent", "packages", "pi-review-fixture", "source",
+  ] }], { formatVersion: 4 });
+  expect(next.entities?.workspaces?.database?.value).toEqual({
+    agent: { packages: { "pi-review-fixture": { version: "1.2.3" } } },
+  });
+  expect(current.entities?.workspaces?.database?.value).toEqual({
+    agent: { packages: { "pi-review-fixture": { source: "npm:pi-review-fixture", version: "1.2.3" } } },
+  });
 });
 
 function expectConfigError(fn: () => unknown, code: string): ConfigError {

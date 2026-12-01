@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { createSqliteConfigStore, type PiPackageSelection } from "@aicr/core";
+import { createMemoryConfigStore, createSqliteConfigStore, type PiPackageSelection } from "@aicr/core";
 import { describe, expect, it, vi } from "vitest";
 import { PiArtifactError } from "../src/pi-package-artifact.js";
 import { createPiPackageUpdater } from "../src/pi-package-updates.js";
@@ -120,4 +120,84 @@ describe("Pi package updates", () => {
       expect((await updater.read(selection))?.active).toBeUndefined();
     } finally { await store.close(); }
   }));
+
+  it("recovers a verified artifact after the final attempt was renamed before activation", async () => withDatabase(async path => {
+    const store = await createSqliteConfigStore({ path });
+    const pinned = { ...selection, version: "1.1.0", autoUpdate: false };
+    const recover = vi.fn(async () => undefined);
+    const prepare = vi.fn(async () => { throw new PiArtifactError("not_compatible", "fixture incompatible"); });
+    const updater = createPiPackageUpdater({ namespace: "recover", store, now: () => 0, jitterMs: () => 0,
+      isDesired: async () => true, preparer: { platform, resolveVersion: async () => "1.1.0", prepare, recover } });
+    try {
+      await updater.tick([{ selection: pinned }]);
+      expect((await updater.read(pinned))?.target?.attempt.exhausted).toBe(true);
+      recover.mockResolvedValue(artifact(pinned.name, "1.1.0"));
+      await updater.tick([{ selection: pinned }]);
+      expect(await updater.read(pinned)).toMatchObject({ active: { version: "1.1.0" } });
+      expect((await updater.read(pinned))?.target).toBeUndefined();
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(recover).toHaveBeenCalledTimes(1);
+    } finally { await store.close(); }
+  }));
+
+  it("suspends an absent frozen scope and refreshes it only when it reenters", async () => withDatabase(async path => {
+    const store = await createSqliteConfigStore({ path });
+    let clock = 0;
+    let version = "1.1.0";
+    const child = { ...selection, owner: "workspace:payment", autoUpdate: false, freezesParent: true };
+    const updater = createPiPackageUpdater({ namespace: "suspend", store, now: () => clock, jitterMs: () => 0,
+      isDesired: async () => true, preparer: { platform, resolveVersion: async () => version, prepare: async (name, candidate) => artifact(name, candidate) } });
+    try {
+      await updater.tick([{ selection }, { selection: child, parent: selection }]);
+      version = "1.2.0";
+      clock = 24 * HOUR;
+      await updater.tick([{ selection }]);
+      expect(await updater.read(child)).toMatchObject({ suspended: true, active: { version: "1.1.0" } });
+      await updater.tick([{ selection }, { selection: child, parent: selection }]);
+      expect(await updater.read(child)).toMatchObject({ active: { version: "1.2.0" } });
+      expect((await updater.read(child))?.suspended).toBeUndefined();
+      version = "1.3.0";
+      clock = 48 * HOUR;
+      await updater.tick([{ selection }, { selection: child, parent: selection }]);
+      expect(await updater.read(child)).toMatchObject({ active: { version: "1.2.0" } });
+    } finally { await store.close(); }
+  }));
+
+  it("keeps autoUpdate out of the state key and clears only an unstarted automatic target", async () => withDatabase(async path => {
+    const store = await createSqliteConfigStore({ path });
+    const off = { ...selection, autoUpdate: false };
+    const preparer = { platform, sdkVersion: "sdk-one", resolveVersion: async () => "1.1.0",
+      prepare: async (name: string, version: string) => artifact(name, version) };
+    const updater = createPiPackageUpdater({ namespace: "automatic", store, now: () => 0, jitterMs: () => 0,
+      isDesired: async () => true, preparer });
+    const otherSdk = createPiPackageUpdater({ namespace: "automatic", store, isDesired: async () => true,
+      preparer: { ...preparer, sdkVersion: "sdk-two" } });
+    try {
+      expect(updater.keyOf(selection)).toBe(updater.keyOf(off));
+      expect(updater.keyOf(selection)).not.toBe(otherSdk.keyOf(selection));
+      const pendingState = { name: off.name, owner: off.owner, policy: updater.keyOf(off), active: artifact(off.name, "1.0.0"),
+        target: { version: "1.1.0", attempt: { count: 0, nextAt: 0, exhausted: false } }, nextCheck: 100 * HOUR };
+      await store.writeRuntimeState({ namespace: "automatic", key: updater.keyOf(off), expectedVersion: null, snapshotId: null, now: 0,
+        value: pendingState });
+      await updater.tick([{ selection: off }]);
+      expect(await updater.read(off)).toMatchObject({ active: { version: "1.0.0" } });
+      expect((await updater.read(off))?.target).toBeUndefined();
+      const record = await store.readRuntimeState("automatic", updater.keyOf(off));
+      await store.writeRuntimeState({ namespace: "automatic", key: updater.keyOf(off), expectedVersion: record!.version, snapshotId: null, now: 0,
+        value: { ...pendingState, target: { version: "1.1.0", attempt: { count: 2, nextAt: 0, exhausted: true, lastError: "not_compatible" } } } });
+      await updater.tick([{ selection: off }]);
+      expect((await updater.read(selection))?.target).toMatchObject({ attempt: { count: 2, exhausted: true, lastError: "not_compatible" } });
+    } finally { await store.close(); }
+  }));
+
+  it("uses the store clock when no test clock is injected", async () => {
+    const memory = createMemoryConfigStore();
+    const currentTime = vi.fn(async () => 1234);
+    const store = { ...memory, currentTime };
+    const updater = createPiPackageUpdater({ namespace: "clock", store, jitterMs: () => 0, isDesired: async () => true,
+      preparer: { platform, resolveVersion: async () => "1.1.0", prepare: async (name, version) => artifact(name, version) } });
+    await updater.tick([{ selection }]);
+    expect(currentTime).toHaveBeenCalled();
+    expect((await updater.read(selection))?.nextCheck).toBe(1234 + 24 * HOUR);
+  });
 });

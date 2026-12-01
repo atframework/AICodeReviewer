@@ -2284,7 +2284,8 @@ async function runAgentReviewInDirs(
   let hostAgentDir: string | undefined;
   let builtinRun: Awaited<ReturnType<typeof runBuiltinAgentProcess>> | undefined;
   const builtinCollector = agentAdapter.kind === "builtin" ? new AicrOutputCollector() : undefined;
-  const builtinPackages = builtinCollector && (sandbox.kind === "docker" || sandbox.kind === "podman") ? bundleContext?.builtinPackages ?? [] : [];
+  const builtinPackages = builtinCollector && ["docker", "podman", "docker_socket"].includes(sandbox.kind)
+    ? bundleContext?.builtinPackages ?? [] : [];
 
   try {
     const extraMounts: SandboxMountSpec[] = (contextRepoMounts ?? []).map(
@@ -2932,6 +2933,11 @@ async function runAgentReviewWithQuotaFallback(
       if (!nextModel) {
         if (candidates.length === 1) throw error;
         throw new LlmFallbackExhaustedError(error, attemptedModels);
+      }
+      // A failed process may already have consumed the optional child. Disabling
+      // it on later candidates preserves the per-review at-most-once boundary.
+      if (options.agentAdapter?.kind === "builtin" && bundleContext) {
+        bundleContext.builtinDelegateEvidence = false;
       }
 
       console.warn(

@@ -82,6 +82,7 @@ export interface BuiltinStartFrame extends BuiltinFrame {
   readonly contextWindow: number;
   readonly maxTokens: number;
   readonly reasoning: boolean;
+  readonly thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "max";
   readonly supportsVision: boolean;
   readonly compaction?: { readonly auto: boolean; readonly triggerTokens: number };
   readonly tools: readonly BuiltinToolDescriptor[];

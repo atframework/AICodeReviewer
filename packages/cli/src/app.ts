@@ -490,6 +490,7 @@ export async function runCli(
             return 1;
           }
 
+          const { runtimeDirsResolver, ...runtimeOrchestration } = orchestration;
           const result = await runReviewOrchestration(
             {
               reviewEvent,
@@ -498,27 +499,10 @@ export async function runCli(
               eventName: "manual",
             },
             {
-              baseSystemPrompt: orchestration.baseSystemPrompt,
+              ...runtimeOrchestration,
               sourceRootResolver: () => sourceRoot,
-              ...(reviewEvent.resolution?.kind === "match" && orchestration.runtimeDirsResolver ? { runtimeDirsResolver: orchestration.runtimeDirsResolver } : {}),
-              vcs: orchestration.vcs,
-              ...(orchestration.vcsFactory ? { vcsFactory: orchestration.vcsFactory } : {}),
-              llm: orchestration.llm,
-              model: orchestration.model,
+              ...(reviewEvent.resolution?.kind === "match" && runtimeDirsResolver ? { runtimeDirsResolver } : {}),
               dryRun: true,
-              ...(orchestration.outputPublisher ? { outputPublisher: orchestration.outputPublisher } : {}),
-              ...(orchestration.outputPublisherResolver ? { outputPublisherResolver: orchestration.outputPublisherResolver } : {}),
-              ...(orchestration.sandbox ? { sandbox: orchestration.sandbox } : {}),
-              ...(orchestration.sandboxFactory ? { sandboxFactory: orchestration.sandboxFactory } : {}),
-              ...(orchestration.agentAdapter ? { agentAdapter: orchestration.agentAdapter } : {}),
-              ...(orchestration.agentTimeoutMs !== undefined ? { agentTimeoutMs: orchestration.agentTimeoutMs } : {}),
-              ...(orchestration.contextCompaction ? { contextCompaction: orchestration.contextCompaction } : {}),
-              ...(orchestration.webSearch ? { webSearch: orchestration.webSearch } : {}),
-              ...(orchestration.compression ? { compression: orchestration.compression } : {}),
-              ...(orchestration.summarizeModel ? { summarizeModel: orchestration.summarizeModel } : {}),
-              ...(orchestration.summarizeClient ? { summarizeClient: orchestration.summarizeClient } : {}),
-              ...(orchestration.templateResolver ? { templateResolver: orchestration.templateResolver } : {}),
-              ...(orchestration.channelKind ? { channelKind: orchestration.channelKind } : {}),
               ...(maxPromptTokens !== undefined ? { maxPromptTokens } : {}),
               ...(values["operator-override"]?.length
                 ? { operatorOverrides: values["operator-override"] }

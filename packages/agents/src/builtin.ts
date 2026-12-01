@@ -9,6 +9,22 @@ export function builtinCompactionThreshold(contextWindow: number, policy?: Agent
     Math.floor(contextWindow * (policy?.thresholdPercent ?? 75) / 100)));
 }
 
+export function builtinSettlementSucceeded(settled: boolean, aborted: boolean, stopReason: string | undefined): boolean {
+  return settled && !aborted && stopReason !== "aborted" && stopReason !== "error";
+}
+
+export function builtinCompactionReserve(contextWindow: number, triggerTokens: number, maxOutputTokens: number): number {
+  return Math.max(1, contextWindow - triggerTokens + 1, maxOutputTokens);
+}
+
+export function builtinRequestExceedsContext(serialized: string, contextWindow: number, maxOutputTokens: number): boolean {
+  // The worker already bounds frames to 16 MiB. Counting the exact UTF-8 payload
+  // gives a deterministic, conservative pre-transport estimate without another
+  // provider-specific tokenizer or an unbounded message traversal.
+  const inputTokens = Math.ceil(Buffer.byteLength(serialized, "utf8") / 4);
+  return inputTokens + maxOutputTokens > contextWindow;
+}
+
 export function createBuiltinAgentAdapter(): AgentAdapter {
   const worker = fileURLToPath(new URL("../dist/builtin-worker.js", import.meta.url));
   return {

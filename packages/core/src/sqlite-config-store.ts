@@ -456,6 +456,11 @@ export async function createSqliteConfigStore(options: SqliteConfigStoreOptions)
 
   return {
     backendKind: "sqlite",
+    async currentTime() {
+      open();
+      const row = db.prepare("SELECT (julianday('now') - 2440587.5) * 86400000 AS milliseconds").get() as { milliseconds: number };
+      return row.milliseconds;
+    },
     async readRuntimeState(namespace, key) {
       open(); assertNamespace(namespace);
       const row = db.prepare("SELECT record FROM config_runtime_state WHERE namespace = ? AND key = ?").get(namespace, key) as { record: string } | undefined;

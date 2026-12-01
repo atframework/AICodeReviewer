@@ -6,9 +6,10 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { PassThrough } from "node:stream";
 
 import type { AgentAdapter } from "@aicr/agents";
-import { createAgentAdapter, createKiloAdapter, createOpencodeAdapter } from "@aicr/agents";
+import { createAgentAdapter, createKiloAdapter, createOpencodeAdapter, createBuiltinFrameReader, encodeBuiltinFrame, materializeRuntimeBundle } from "@aicr/agents";
 import { computeWorkspaceLayout, createReviewEvent } from "@aicr/core";
 import type { ChatCompletionClient, ModelSpec } from "@aicr/llm";
 import { LlmBudgetExceededError } from "@aicr/llm";
@@ -118,6 +119,47 @@ describe("runReviewOrchestration", () => {
     expect(JSON.parse(result.stdout.trim())).toEqual({ type: "failed", message: expect.stringContaining("protocol version") });
   });
 
+  it("rejects an aborted agent_settled instead of returning content", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const cwd = await mkdtemp(join(process.cwd(), "build/tmp/builtin-abort-"));
+    const adapter = createAgentAdapter({ kind: "builtin" });
+    const stdin = new PassThrough();
+    try {
+      let answered = false;
+      const reader = createBuiltinFrameReader(frame => {
+        if (frame.type !== "model-request" || answered) return;
+        answered = true;
+        const id = frame.id;
+        const chunks = [
+          { choices: [{ index: 0, delta: { role: "assistant", content: "Normal stop before abort." }, finish_reason: null }] },
+          { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+          { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+        ];
+        const body = chunks.map(payload => `data: ${JSON.stringify({ id: "abort-fixture", object: "chat.completion.chunk", model: "gpt-test", ...payload })}\n\n`).join("") + "data: [DONE]\n\n";
+        stdin.write(encodeBuiltinFrame({ type: "model-head", id, status: 200, contentType: "text/event-stream" }));
+        stdin.write(encodeBuiltinFrame({ type: "model-data", id, data: Buffer.from(body).toString("base64") }));
+        stdin.write(encodeBuiltinFrame({ type: "abort" }));
+        stdin.write(encodeBuiltinFrame({ type: "model-end", id }));
+      });
+      const running = createNativeSandboxBackend().spawn({
+        command: adapter.buildCommand("", { task: "", workingDir: cwd }), cwd, stdinStream: stdin, timeoutMs: 10_000,
+        env: { PI_OFFLINE: "1", PI_CODING_AGENT_DIR: join(cwd, "pi") },
+        onStdout: chunk => reader.push(chunk),
+      });
+      stdin.write(encodeBuiltinFrame({ type: "start", version: 1, task: "Finish normally.", providerId: "openai-prod", modelId: "gpt-test",
+        api: "openai-completions", contextWindow: 32_768, maxTokens: 512, reasoning: false, supportsVision: false,
+        compaction: { auto: false, triggerTokens: 32_768 }, tools: [] }));
+      const result = await running;
+      expect(answered).toBe(true);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('"type":"failed"');
+      expect(result.stdout).not.toContain('"type":"settled"');
+    } finally {
+      stdin.destroy();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 15_000);
+
   it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget"] as const)(
     "runs the bundled Pi SDK with pinned model, VCS and report tools (%s)", async (provider) => {
     await mkdir("build/tmp", { recursive: true });
@@ -185,7 +227,9 @@ describe("runReviewOrchestration", () => {
           agentAdapter: createAgentAdapter({ kind: "builtin" }), sandbox: createNativeSandboxBackend(), agentTimeoutMs: 12_000,
           model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" ? "openai_compatible" : provider,
             baseUrl: `http://127.0.0.1:${address.port}${provider === "anthropic" ? "" : provider === "google_ai_studio" ? "/v1beta" : "/v1"}`,
-            apiKey: "fixture-host-key", contextWindow: 32_768, maxOutputTokens: 512, costInputPerMTok: 1_000_000 },
+            apiKey: "fixture-host-key", contextWindow: 32_768, maxOutputTokens: 512, costInputPerMTok: 1_000_000,
+            ...(provider === "anthropic" || resumes ? { supportsReasoning: true, thinkingLevel: "high" as const }
+              : provider === "google_ai_studio" ? { supportsReasoning: true, thinkingLevel: "off" as const } : {}) },
           outputPublisher: { publishSummary }, beforeAgentCall, onAgentCost: cost => { charged += cost; }, logThinking: false },
       );
       if (provider === "budget") {
@@ -213,6 +257,19 @@ describe("runReviewOrchestration", () => {
         : provider === "google_ai_studio" ? "x-goog-api-key" : "authorization";
       const authValue = authHeader === "authorization" ? "Bearer fixture-host-key" : "fixture-host-key";
       expect(requests.every(req => req.endpoint === expectedPath && req.headers[authHeader] === authValue)).toBe(true);
+      if (provider === "anthropic") {
+        expect(requests.every(req => req.body.thinking && typeof req.body.thinking === "object" &&
+          "type" in req.body.thinking && req.body.thinking.type === "enabled")).toBe(true);
+      }
+      if (provider === "google_ai_studio") {
+        expect(requests.every(req => req.body.generationConfig && typeof req.body.generationConfig === "object" &&
+          "thinkingConfig" in req.body.generationConfig && req.body.generationConfig.thinkingConfig &&
+          typeof req.body.generationConfig.thinkingConfig === "object" &&
+          "thinkingBudget" in req.body.generationConfig.thinkingConfig && req.body.generationConfig.thinkingConfig.thinkingBudget === 0)).toBe(true);
+      }
+      if (resumes) {
+        expect(requests.slice(1).every(req => req.body.reasoning_effort === "high")).toBe(true);
+      }
       expect(JSON.stringify(requests[0]?.body.tools)).toContain("aicr_get_review_context");
       const conversations = requests.slice(1).map(entry => entry.body[provider === "google_ai_studio" ? "contents" : "messages"]);
       expect(JSON.stringify(conversations)).toContain("head_revision");
@@ -270,6 +327,91 @@ describe("runReviewOrchestration", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   }, 25_000);
+
+  it("rejects an over-budget request with compaction disabled before any upstream call", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const cwd = await mkdtemp(join(process.cwd(), "build/tmp/builtin-budget-"));
+    let upstreamCalls = 0;
+    const server = createServer((_req, res) => {
+      upstreamCalls += 1;
+      res.writeHead(500).end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+      const task = "bounded-context-marker ".repeat(500);
+      await expect(runBuiltinAgentProcess({
+        sandbox: createNativeSandboxBackend(), task, tools: [], compaction: { auto: false },
+        model: { ...model, baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 256, maxOutputTokens: 64 },
+        spawn: { command: createAgentAdapter({ kind: "builtin" }).buildCommand(task, { task, workingDir: cwd }), cwd, timeoutMs: 10_000,
+          env: { PI_OFFLINE: "1", PI_CODING_AGENT_DIR: join(cwd, "pi") } },
+      })).rejects.toThrow("Built-in Pi SDK run failed before successful settlement");
+      expect(upstreamCalls).toBe(0);
+    } finally {
+      server.closeAllConnections();
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it("loads only bundled AGENTS and full authorized skill bodies without enabling empty search", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const root = await mkdtemp(join(process.cwd(), "build/tmp/builtin-resources-"));
+    const cwd = join(root, "bundle");
+    const requests: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      requests.push(raw);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const payload of [
+        { choices: [{ index: 0, delta: { role: "assistant", content: "Resource review complete." }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { choices: [], usage: { prompt_tokens: 37, completion_tokens: 8, total_tokens: 45 } },
+      ]) res.write(`data: ${JSON.stringify({ id: "resource-fixture", object: "chat.completion.chunk", model: model.modelId, ...payload })}\n\n`);
+      res.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      await writeWorkspaceFile(root, "AGENTS.md", "forbidden-ancestor-marker");
+      const bundle = await materializeRuntimeBundle({
+        adapter: createAgentAdapter({ kind: "builtin" }),
+        model: { ...model, contextWindow: 32_768, maxOutputTokens: 512 }, workingDir: cwd,
+        instructions: [{ kind: "root_agents", label: "Bundled repository rules", content: "bundled-agents-body-marker" }],
+        skills: [{ name: "authorized-skill", description: "Authorized fixture", path: ".agents/skills/authorized-skill/SKILL.md",
+          content: "---\nname: authorized-skill\ndescription: Authorized fixture\n---\nfull-authorized-skill-body-marker" }],
+        webSearch: { enabled: true, providers: [], credentials: { brave: { value: "unused-empty-provider-key" } } },
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+      const task = "Review with the bundled resources.";
+      const piDir = join(cwd, "pi");
+      await runBuiltinAgentProcess({
+        sandbox: createNativeSandboxBackend(), task, tools: [],
+        model: { ...model, baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32_768, maxOutputTokens: 512 },
+        webSearch: { enabled: true, providers: [], credentials: { brave: { value: "unused-empty-provider-key" } } },
+        spawn: { command: createAgentAdapter({ kind: "builtin" }).buildCommand(task, { task, workingDir: cwd }), cwd, timeoutMs: 12_000,
+          env: { ...bundle.envVars, PI_CODING_AGENT_DIR: piDir } },
+      });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toContain("bundled-agents-body-marker");
+      expect(requests[0]).toContain("full-authorized-skill-body-marker");
+      expect(requests[0]).not.toContain("forbidden-ancestor-marker");
+      expect(requests[0]).not.toContain('"name":"web_search"');
+      expect(existsSync(join(piDir, "web-search.json"))).toBe(false);
+    } finally {
+      server.closeAllConnections();
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it.each([
     { provider: "brave", header: "x-subscription-token", url: "https://api.search.brave.com/res/v1/web/search",
@@ -337,6 +479,77 @@ describe("runReviewOrchestration", () => {
       intercepted.mockRestore();
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("falls back from Brave quota failure to Tavily with distinct broker keys", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const cwd = await mkdtemp(join(process.cwd(), "build/tmp/builtin-search-fallback-"));
+    const endpointCalls: { provider: string; credential: string | null }[] = [];
+    const modelCalls: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      modelCalls.push(raw);
+      const first = modelCalls.length === 1;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const delta = first ? { role: "assistant", tool_calls: [{ index: 0, id: "search-fallback", type: "function",
+        function: { name: "web_search", arguments: JSON.stringify({ query: "fixed public dependency release" }) } }] }
+        : { role: "assistant", content: "Used the fallback source." };
+      const envelope = { id: "search-fallback", object: "chat.completion.chunk", model: model.modelId };
+      const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      send({ ...envelope, choices: [{ index: 0, delta, finish_reason: null }] });
+      send({ ...envelope, choices: [{ index: 0, delta: {}, finish_reason: first ? "tool_calls" : "stop" }] });
+      send({ ...envelope, choices: [], usage: { prompt_tokens: 37, completion_tokens: 8, total_tokens: 45 } });
+      res.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const nativeFetch = globalThis.fetch;
+    const intercepted = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const requested = new URL(String(input));
+      if (requested.origin + requested.pathname === "https://api.search.brave.com/res/v1/web/search") {
+        endpointCalls.push({ provider: "brave", credential: new Headers(init?.headers).get("x-subscription-token") });
+        return Response.json({ error: "quota" }, { status: 429 });
+      }
+      if (requested.origin + requested.pathname === "https://api.tavily.com/search") {
+        endpointCalls.push({ provider: "tavily", credential: new Headers(init?.headers).get("authorization") });
+        return Response.json({ results: [{ title: "fallback-search-marker", url: "https://example.com/doc", content: "Verified fallback" }] });
+      }
+      return nativeFetch(input, init);
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+      const adapter = createAgentAdapter({ kind: "builtin" });
+      const task = "Check the fixed public dependency.";
+      const piDir = join(cwd, "pi");
+      const result = await runBuiltinAgentProcess({
+        sandbox: createNativeSandboxBackend(), task, tools: [],
+        model: { ...model, baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32_768, maxOutputTokens: 512 },
+        webSearch: { enabled: true, providers: ["brave", "tavily"],
+          credentials: { brave: { value: "brave-fallback-key" }, tavily: { value: "tavily-fallback-key" } } },
+        spawn: { command: adapter.buildCommand(task, { task, workingDir: cwd }), cwd, timeoutMs: 15_000,
+          env: { PI_OFFLINE: "1", PI_CODING_AGENT_DIR: piDir } },
+      });
+      expect(endpointCalls).toEqual([
+        { provider: "brave", credential: "brave-fallback-key" },
+        { provider: "tavily", credential: "Bearer tavily-fallback-key" },
+      ]);
+      expect(modelCalls[1]).toContain("fallback-search-marker");
+      const config = JSON.parse(await readFile(join(piDir, "web-search.json"), "utf8")) as Record<string, unknown>;
+      expect(config).not.toHaveProperty("searchProvider");
+      expect(config).not.toHaveProperty("provider");
+      expect(config.searchRouting).toMatchObject({ providers: ["brave", "tavily"] });
+      expect(config.webSearch).toMatchObject({ allowedProviders: ["brave", "tavily"] });
+      expect(result.requestCount).toBe(2);
+    } finally {
+      intercepted.mockRestore();
+      server.closeAllConnections();
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
       await rm(cwd, { recursive: true, force: true });
     }
   }, 20_000);

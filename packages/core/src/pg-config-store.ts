@@ -615,6 +615,11 @@ export async function createPgConfigStore(options: PgConfigStoreOptions): Promis
 
   return {
     backendKind: "postgres",
+    async currentTime() {
+      open();
+      const result = await queryRows<{ milliseconds: string }>("currentTime", "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::text AS milliseconds");
+      return Number(result.rows[0]!.milliseconds);
+    },
     async readRuntimeState(namespace, key) {
       open(); assertNamespace(namespace);
       const result = await queryRows<{ record: string }>("readRuntimeState", "SELECT record FROM config_runtime_state WHERE namespace=$1 AND key=$2", [namespace, key]);

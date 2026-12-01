@@ -429,6 +429,13 @@ export async function createRedisConfigStore(
 
   return {
     backendKind: "redis",
+    async currentTime() {
+      open();
+      return guarded("currentTime", async () => {
+        const [seconds, microseconds] = await redis.time() as [string, string];
+        return Number(seconds) * 1000 + Math.floor(Number(microseconds) / 1000);
+      });
+    },
     async readRuntimeState(namespace, key) {
       open(); assertNamespace(namespace);
       return guarded("readRuntimeState", async () => {

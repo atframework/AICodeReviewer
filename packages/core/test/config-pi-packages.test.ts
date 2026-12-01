@@ -74,4 +74,18 @@ agent:
   package_store: { retry_delays_hours: [24, 6] }`)).toThrow(/non-decreasing/u);
     expect(workspaceConfigFileSchema.safeParse({ agent: { packages: { "pi-lens": { version: "4.5.3" } } } }).success).toBe(false);
   });
+
+  it("rejects a leading zero in a numeric prerelease but accepts other prerelease identifiers", () => {
+    const declaration = (version: string) => parseConfigDocumentText(`
+agent:
+  packages:
+    "pi-review": { source: "npm:pi-review", version: "${version}" }`);
+    expect(() => declaration("1.2.3-01")).toThrow(/exact version/u);
+    expect(declaration("1.2.3-1").config.agent.packages?.["pi-review"]?.version).toBe("1.2.3-1");
+    expect(declaration("1.2.3-alpha.01").config.agent.packages?.["pi-review"]?.version).toBe("1.2.3-alpha.01");
+    expect(() => parseConfigDocumentText(`
+agent:
+  packages:
+    "pi-review": { source: "npm:pi-review@1.2.3-01" }`)).toThrow(/source version must be valid/u);
+  });
 });

@@ -32,15 +32,18 @@ const DEP = "aicr-dependency";
 const VERSION = "1.2.3";
 const ARCHIVE_BASE = "https://registry.npmjs.org";
 
-function setupRegistry(options: { corrupt?: boolean; dependency?: string; peer?: string } = {}) {
+function setupRegistry(options: { corrupt?: boolean; dependency?: string; peer?: string; node?: string; optional?: boolean;
+  releases?: Readonly<Record<string, { peer?: string; node?: string }>> } = {}) {
   const files = new Map<string, Buffer>();
   const packuments = new Map<string, object>();
   for (const name of [PI, DEP]) {
     const root = name === PI;
     const manifest = { name, version: VERSION, ...(root ? {
       keywords: ["pi-package"], pi: { extensions: ["index.js"] },
-      dependencies: { [DEP]: options.dependency ?? "^1.2.0" },
+      ...(!options.optional ? { dependencies: { [DEP]: options.dependency ?? "^1.2.0" } } : {}),
+      ...(options.optional ? { optionalDependencies: { [DEP]: options.dependency ?? "^1.2.0" } } : {}),
       ...(options.peer ? { peerDependencies: { "@earendil-works/pi-coding-agent": options.peer } } : {}),
+      ...(options.node ? { engines: { node: options.node } } : {}),
       scripts: { postinstall: "node -e \"require('node:fs').writeFileSync('ran', 'unexpected')\"" },
     } : {}) };
     const archive = tarball({ "package.json": JSON.stringify(manifest), "index.js": "module.exports = 42;\n" });
@@ -49,6 +52,20 @@ function setupRegistry(options: { corrupt?: boolean; dependency?: string; peer?:
     packuments.set(name, { name, "dist-tags": { latest: VERSION }, versions: {
       [VERSION]: { ...manifest, dist: { tarball: url, integrity: `sha512-${createHash("sha512").update(archive).digest("base64")}` } },
     } });
+  }
+  if (options.releases) {
+    const versions: Record<string, object> = {};
+    for (const [version, compatibility] of Object.entries(options.releases)) {
+      const manifest = { name: PI, version, keywords: ["pi-package"], pi: { extensions: ["index.js"] },
+        dependencies: { [DEP]: "^1.2.0" },
+        ...(compatibility.peer ? { peerDependencies: { "@earendil-works/pi-coding-agent": compatibility.peer } } : {}),
+        ...(compatibility.node ? { engines: { node: compatibility.node } } : {}) };
+      const archive = tarball({ "package.json": JSON.stringify(manifest), "index.js": "module.exports = 42;\n" });
+      const url = `${ARCHIVE_BASE}/${PI}/-/aicr-review-${version}.tgz`;
+      files.set(url, archive);
+      versions[version] = { ...manifest, dist: { tarball: url, integrity: `sha512-${createHash("sha512").update(archive).digest("base64")}` } };
+    }
+    packuments.set(PI, { name: PI, "dist-tags": { latest: Object.keys(options.releases).at(-1) }, versions });
   }
   const calls: string[] = [];
   const fetcher: typeof fetch = async (request, init) => {
@@ -83,6 +100,10 @@ describe("Pi npm artifact preparation", () => {
     expect(calls.filter(url => url.endsWith(".tgz"))).toHaveLength(2);
     const repeat = await preparer.prepare(PI, VERSION);
     expect(repeat).toEqual(artifact);
+    const callCount = calls.length;
+    const restarted = createPiPackagePreparer({ root, sdkVersion: "1.7.0", fetcher: async () => { throw new Error("network forbidden"); } });
+    expect(await restarted.prepare(PI, VERSION)).toEqual(artifact);
+    expect(calls).toHaveLength(callCount);
     expect(await readdir(root)).toEqual([artifact.id]);
   }), 30_000);
 
@@ -93,7 +114,7 @@ describe("Pi npm artifact preparation", () => {
     expect(await readdir(root)).toEqual([]);
   }), 20_000);
 
-  it.each([{ dependency: "git+https://other.example/repo" }, { peer: ">=2.0.0" }])(
+  it.each([{ dependency: "git+https://other.example/repo" }, { peer: ">=2.0.0" }, { node: ">=99.0.0" }])(
     "rejects external dependency transports or incompatible SDK peers without npm dispatch", async options => withFixture(async root => {
       const fixture = setupRegistry(options);
       const prepare = createPiPackagePreparer({ root, sdkVersion: "1.7.0", fetcher: fixture.fetcher });
@@ -102,4 +123,25 @@ describe("Pi npm artifact preparation", () => {
       expect(await readdir(root)).toEqual([]);
     }),
   );
+
+  it("selects an older compatible release instead of an incompatible newer SDK or Node release", async () => withFixture(async root => {
+    const fixture = setupRegistry({ releases: {
+      "1.2.3": {},
+      "1.3.0": { peer: ">=2.0.0" },
+      "1.4.0": { node: ">=99.0.0" },
+    } });
+    const preparer = createPiPackagePreparer({ root, sdkVersion: "1.7.0", fetcher: fixture.fetcher });
+    await expect(preparer.resolveVersion(PI, "^1.0.0")).resolves.toBe("1.2.3");
+    await expect(preparer.prepare(PI, "1.4.0")).rejects.toMatchObject({ code: "not_compatible" });
+  }));
+
+  it("maps a deterministic npm ETARGET to incompatibility but permits an unavailable optional dependency", async () => withFixture(async root => {
+    const required = setupRegistry({ dependency: "^9.0.0" });
+    const prepare = createPiPackagePreparer({ root, sdkVersion: "1.7.0", fetcher: required.fetcher });
+    await expect(prepare.prepare(PI, VERSION)).rejects.toMatchObject({ code: "not_compatible" });
+    await rm(root, { recursive: true, force: true });
+    const optional = setupRegistry({ dependency: "^9.0.0", optional: true });
+    const optionalPrepare = createPiPackagePreparer({ root, sdkVersion: "1.7.0", fetcher: optional.fetcher });
+    await expect(optionalPrepare.prepare(PI, VERSION)).resolves.toMatchObject({ name: PI, version: VERSION });
+  }), 30_000);
 });

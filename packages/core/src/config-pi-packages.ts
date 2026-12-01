@@ -13,7 +13,7 @@ export const piPackageNameSchema = z.string().max(214)
 const sourcePattern = /^(?:npm:)((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@([^@]+))?$/u;
 const numberPart = "(?:0|[1-9][0-9]*)";
 const versionPattern = new RegExp(`^([~^]?)${numberPart}\\.${numberPart}\\.${numberPart}$`, "u");
-const exactVersionPattern = new RegExp(`^${numberPart}\\.${numberPart}\\.${numberPart}(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`, "u");
+const exactVersionPattern = new RegExp(`^${numberPart}\\.${numberPart}\\.${numberPart}(?:-(?!0[0-9]+(?:\\.|\\+|$))[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`, "u");
 const isSelector = (selector: string): boolean => versionPattern.test(selector) || exactVersionPattern.test(selector);
 
 export const piPackageDeclarationFields = {
