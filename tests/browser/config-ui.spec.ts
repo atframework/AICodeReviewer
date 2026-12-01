@@ -902,6 +902,91 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(drawer).toBeHidden();
   });
 
+  test("configures a file workspace SearXNG endpoint and token from Admin", async ({ page, request }) => {
+    await login(page);
+    await openConfigTab(page, "Workspaces");
+    const drawer = page.locator("#config-editor");
+    const openWorkspace = () => page.locator("#config-main tbody tr", { hasText: "default-project" })
+      .getByRole("button", { name: "View", exact: true }).click();
+    const save = async (label: string) => {
+      await drawer.getByRole("button", { name: label, exact: true }).click();
+      await expect(drawer).toBeHidden();
+      await openWorkspace();
+    };
+    await openWorkspace();
+    const providers = drawer.getByLabel("Search providers (comma separated)", { exact: true });
+    await providers.fill("searxng");
+    await save("Save Search providers (comma separated)");
+    const endpoint = drawer.getByLabel("SearXNG endpoint", { exact: true });
+    await endpoint.fill("https://workspace-search.invalid/aicr");
+    await save("Save SearXNG endpoint");
+    await expect(endpoint).toHaveValue("https://workspace-search.invalid/aicr");
+    const keyProvider = drawer.getByLabel("Search key provider", { exact: true });
+    await keyProvider.selectOption("searxng_token");
+    await drawer.getByLabel("Search key mode", { exact: true }).selectOption("literal");
+    const key = drawer.getByLabel("Search key or environment variable", { exact: true });
+    const secret = "browser-searxng-token-fixture";
+    await key.fill(secret);
+    await save("Save search key override");
+    await keyProvider.selectOption("searxng_token");
+    await expect(key).toHaveValue("");
+    await expect(drawer.getByText("Database override · Key set", { exact: true })).toBeVisible();
+    const records = await apiCollection(request, await bearerToken(page), "workspace");
+    expect(JSON.stringify(records)).not.toContain(secret);
+    await save("Clear search key override");
+    await save("Clear override for SearXNG endpoint");
+    await expect(endpoint).toHaveValue("");
+    await save("Clear override for Search providers (comma separated)");
+  });
+
+  test("manages machine review API credentials globally and in a file workspace", async ({ page, request }) => {
+    await login(page);
+    await openConfigTab(page, "Advanced");
+    const globalPanel = page.locator("#config-main").getByRole("heading", { name: "Machine review API" });
+    await expect(globalPanel).toBeVisible();
+    const globalTokens = page.locator("#cfg-global-review-api-tokens");
+    const globalSecret = Buffer.alloc(32, 17).toString("base64url");
+    await globalTokens.fill(JSON.stringify([{ id: "browser-ops", principal: "ops", scopes: ["review:read"],
+      workspaces: ["default-project"], secret: { value: globalSecret } }]));
+    await page.getByRole("button", { name: "Save review API settings", exact: true }).click();
+    await expect(globalTokens).toHaveValue(/<redacted>/u);
+    await expect(globalTokens).not.toHaveValue(new RegExp(globalSecret, "u"));
+    await openConfigTab(page, "Workspaces");
+    const drawer = page.locator("#config-editor");
+    const openWorkspace = () => page.locator("#config-main tbody tr", { hasText: "default-project" })
+      .getByRole("button", { name: "View", exact: true }).click();
+    await openWorkspace();
+    const workspaceSecret = Buffer.alloc(32, 19).toString("base64url");
+    const workspaceTokens = drawer.getByLabel("Review API tokens (JSON)", { exact: true });
+    await workspaceTokens.fill(JSON.stringify([{ id: "browser-workspace", principal: "ci", scopes: ["review:create"],
+      secret: { value: workspaceSecret } }]));
+    await drawer.getByRole("button", { name: "Save review API settings", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await expect(workspaceTokens).toHaveValue(/<redacted>/u);
+    expect(JSON.stringify(await apiCollection(request, await bearerToken(page), "workspace"))).not.toContain(workspaceSecret);
+    await drawer.getByRole("button", { name: "Clear review API token override", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    const aliases = drawer.getByLabel("SVN and Perforce branch aliases (JSON)");
+    await aliases.fill(JSON.stringify({ stable: { svn_path: "branches/stable" }, main: { p4_depot: "//depot/main/..." } }));
+    await drawer.getByRole("button", { name: "Save branch aliases", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await expect(aliases).toHaveValue(/branches\/stable/u);
+    await expect(aliases).toHaveValue(/\/\/depot\/main\/\.\.\./u);
+    await drawer.getByRole("button", { name: "Clear branch alias override", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openConfigTab(page, "Advanced");
+    await globalTokens.fill("[]");
+    const [saved] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/config/changesets") && response.request().method() === "POST"),
+      page.getByRole("button", { name: "Save review API settings", exact: true }).click(),
+    ]);
+    expect(saved.ok()).toBe(true);
+    await expect(globalTokens).toHaveValue("[]");
+  });
+
   test("E03: copy-as-new of a file-owned provider saves as a database record", async ({ page, request }) => {
     await login(page);
     await openConfigTab(page);

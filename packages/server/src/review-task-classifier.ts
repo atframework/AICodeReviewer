@@ -1,0 +1,229 @@
+import { createHash } from "node:crypto";
+
+import { scrubText } from "@aicr/core";
+import {
+  LlmBudgetExceededError,
+  type ChatCompletionUsage,
+  type LlmGatewayCallResult,
+  type LlmGatewayChatClient,
+  type ModelSpec,
+} from "@aicr/llm";
+import type { ParsedDiff, ParsedDiffFile, ParsedDiffLine } from "@aicr/vcs";
+
+const INPUT_BYTES = 3_200;
+const MAX_FILES = 64;
+const MAX_LINE_BYTES = 800;
+const MAX_OUTPUT_TOKENS = 256;
+const CLASSIFICATION_TIMEOUT_MS = 15_000;
+const documents = /\.(?:md|mdx|rst|adoc)$/iu;
+const riskyPath = /(?:^|[/.\-_])(?:auth|authorization|security|migrations?|pricing|billing|schemas?|permissions?|transactions?)(?:[/.\-_]|$)/iu;
+const riskyChange = /\b(?:authoriz\w*|permissions?|password|rate[-_ ]?limit\w*|retr(?:y|ies)\w*|concurrency|lease|transaction|migration|billing|currency)\b/iu;
+const operationalChange = /(?:\b(?:kubectl|terraform)\s+(?:apply|delete)|\bchmod\s+0?777|\b(?:GRANT|REVOKE)\s+\w|\bDROP\s+(?:TABLE|DATABASE))/iu;
+
+const simpleSignals = ["comments_only", "docs_only", "literal_only"] as const;
+const complexSignals = [
+  "business_rule", "contract", "concurrency", "security", "state", "cross_module", "external_effect",
+] as const;
+type Signal = typeof simpleSignals[number] | typeof complexSignals[number] | "insufficient_context";
+const signals = new Set<string>([...simpleSignals, ...complexSignals, "insufficient_context"]);
+
+interface ClassifierLabel {
+  readonly tier: "simple" | "complex" | "uncertain";
+  readonly signals: readonly Signal[];
+}
+
+interface ReviewClassificationInput {
+  readonly content: string;
+  readonly digest: string;
+  readonly incomplete: boolean;
+  readonly highRisk: boolean;
+  readonly onlyDocuments: boolean;
+}
+
+interface ReviewClassification {
+  readonly tier: "simple" | "complex";
+  readonly label?: ClassifierLabel;
+  readonly reason: "classified" | "uncertain" | "incomplete" | "host_guard" | "malformed" | "timeout" | "classifier_unavailable" | "budget_exceeded";
+  readonly usage?: ChatCompletionUsage;
+  readonly model?: { readonly providerId: string; readonly modelId: string };
+  readonly costUsd?: number;
+  readonly retries?: number;
+  readonly fallbacks?: number;
+}
+
+interface FileEvidence {
+  readonly oldPath?: string;
+  readonly newPath?: string;
+  readonly status: ParsedDiffFile["status"];
+  readonly lines: (readonly ["add" | "delete", number | null, string])[];
+}
+
+function* changedLines(file: ParsedDiffFile): Generator<ParsedDiffLine, boolean> {
+  for (const hunk of file.hunks) {
+    let oldLines = 0;
+    let newLines = 0;
+    for (const line of hunk.lines) {
+      if (line.kind === "context" || line.kind === "delete") oldLines++;
+      if (line.kind === "context" || line.kind === "add") newLines++;
+      if (line.kind === "add" || line.kind === "delete") yield line;
+    }
+    if (oldLines !== hunk.oldLines || newLines !== hunk.newLines) return false;
+  }
+  return true;
+}
+
+/** Build evidence from the fixed, policy-filtered diff. Omission can only raise the tier. */
+export function buildReviewClassificationInput(
+  changedPaths: readonly string[],
+  diff: ParsedDiff | undefined,
+): ReviewClassificationInput | undefined {
+  if (changedPaths.length === 0) return undefined;
+
+  const pendingPaths = new Set(changedPaths.slice(0, MAX_FILES));
+  const files = diff?.files ?? [];
+  const evidence: FileEvidence[] = [];
+  const readers: { readonly path: string; readonly lines: Generator<ParsedDiffLine, boolean>; readonly sample: FileEvidence }[] = [];
+  let incomplete = changedPaths.length > MAX_FILES || files.length > MAX_FILES;
+  let highRisk = false;
+  let onlyDocuments = true;
+  // Reserve room for the envelope and both omission flags. Count the exact JSON encoding of each row.
+  let usedBytes = 160;
+  for (const file of files.slice(0, MAX_FILES)) {
+    const { oldPath, newPath } = file;
+    const path = newPath ?? oldPath;
+    const selected = newPath !== undefined && pendingPaths.delete(newPath);
+    const oldSelected = oldPath !== undefined && pendingPaths.delete(oldPath);
+    if (!path || (!selected && !oldSelected)) {
+      incomplete = true;
+      continue;
+    }
+    if ([oldPath, newPath].some((value) => value !== undefined && Buffer.byteLength(value) > MAX_LINE_BYTES)) {
+      incomplete = true;
+      continue;
+    }
+    onlyDocuments &&= documents.test(path);
+    const sample: FileEvidence = {
+      ...(oldPath ? { oldPath: scrubText(oldPath).text } : {}),
+      ...(newPath ? { newPath: scrubText(newPath).text } : {}),
+      status: file.status,
+      lines: [],
+    };
+    const rowBytes = Buffer.byteLength(JSON.stringify(sample)) + 1;
+    if (usedBytes + rowBytes > INPUT_BYTES) {
+      incomplete = true;
+      continue;
+    }
+    usedBytes += rowBytes;
+    evidence.push(sample);
+    readers.push({ path, lines: changedLines(file), sample });
+    if (file.status === "renamed" || file.status === "deleted" || file.status === "copied" || riskyPath.test(path)) highRisk = true;
+    if (file.hunks.length === 0 || file.rawHeaders.some((header) => /^(?:Binary files|GIT binary patch|old mode|new mode|Property changes)/u.test(header))) {
+      incomplete = true;
+    }
+  }
+
+  // Round-robin across files so a long first file cannot crowd out shorter peers.
+  let activeReaders = readers;
+  while (activeReaders.length && usedBytes < INPUT_BYTES) {
+    activeReaders = activeReaders.filter(({ path, lines, sample }) => {
+      const next = lines.next();
+      if (next.done) {
+        if (!next.value) incomplete = true;
+        return false;
+      }
+      const { kind, content, oldLine, newLine } = next.value;
+      if (Buffer.byteLength(content) > MAX_LINE_BYTES) {
+        incomplete = true;
+        return false;
+      }
+      const scrubbed = scrubText(content);
+      if (scrubbed.matches.length > 0 || operationalChange.test(content) ||
+          (!documents.test(path) && riskyChange.test(content))) highRisk = true;
+      const side = kind === "add" ? "add" : "delete";
+      const row = [side, (side === "add" ? newLine : oldLine) ?? null, scrubbed.text] as const;
+      const rowBytes = Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (usedBytes + rowBytes > INPUT_BYTES) {
+        incomplete = true;
+        return false;
+      }
+      usedBytes += rowBytes;
+      sample.lines.push(row);
+      return true;
+    });
+  }
+  incomplete ||= pendingPaths.size > 0 || activeReaders.length > 0 || evidence.some((file) => file.lines.length === 0);
+  const content = JSON.stringify({ version: 1, fileCount: changedPaths.length, incomplete, highRisk, files: evidence });
+  return { content, digest: createHash("sha256").update(content).digest("hex"), incomplete, highRisk, onlyDocuments };
+}
+
+function parseLabel(content: string): ClassifierLabel | undefined {
+  if (Buffer.byteLength(content) > 4_096) return undefined;
+  let response: unknown;
+  try {
+    response = JSON.parse(content);
+  } catch {
+    return undefined;
+  }
+  if (response === null || typeof response !== "object" || Array.isArray(response) ||
+      Object.keys(response).length !== 2 || !("tier" in response) || !("signals" in response)) return undefined;
+  const { tier, signals: tags } = response;
+  if (tier !== "simple" && tier !== "complex" && tier !== "uncertain") return undefined;
+  if (!Array.isArray(tags) || tags.length > 4 || new Set(tags).size !== tags.length ||
+      tags.some((tag: unknown) => typeof tag !== "string" || !signals.has(tag))) return undefined;
+  const simple = simpleSignals.some((signal) => tags.includes(signal));
+  const complex = complexSignals.some((signal) => tags.includes(signal));
+  if ((simple && complex) || (tier === "simple" && (!simple || tags.includes("insufficient_context"))) ||
+      (tier === "complex" && simple)) return undefined;
+  return { tier, signals: tags as Signal[] };
+}
+
+/** Use the host gateway so classifier usage, retry and fallback can be attributed to this stage. */
+export async function classifyReviewTask(options: {
+  readonly input: ReviewClassificationInput;
+  readonly systemPrompt: string;
+  readonly client: LlmGatewayChatClient;
+  readonly model: ModelSpec;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+}): Promise<ReviewClassification> {
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? CLASSIFICATION_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  let completion: LlmGatewayCallResult;
+  try {
+    signal.throwIfAborted();
+    completion = await options.client.complete({
+      model: options.model,
+      messages: [
+        { role: "system", content: options.systemPrompt },
+        { role: "user", content: options.input.content },
+      ],
+      maxTokens: MAX_OUTPUT_TOKENS,
+      useModelRequestOverrides: false,
+      signal,
+    });
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (error instanceof LlmBudgetExceededError) throw error;
+    return { tier: "complex", reason: timeout.aborted ? "timeout" : "classifier_unavailable" };
+  }
+  options.signal?.throwIfAborted();
+  const label = parseLabel(completion.content);
+  const reason = completion.budgetExceeded ? "budget_exceeded"
+    : timeout.aborted ? "timeout"
+    : options.input.highRisk ? "host_guard"
+    : options.input.incomplete ? "incomplete"
+    : !label ? "malformed"
+    : label.tier === "uncertain" ? "uncertain"
+    : label.tier === "simple" && label.signals.includes("docs_only") && !options.input.onlyDocuments ? "host_guard"
+    : "classified";
+  return {
+    tier: reason === "classified" && label?.tier === "simple" ? "simple" : "complex",
+    reason,
+    ...(label ? { label } : {}),
+    model: { providerId: completion.providerId, modelId: completion.modelId },
+    costUsd: completion.estimatedCostUsd,
+    retries: completion.retryCount,
+    fallbacks: completion.fallbackCount,
+    ...(completion.usage ? { usage: completion.usage } : {}),
+  };
+}

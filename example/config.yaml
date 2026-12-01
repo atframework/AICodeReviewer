@@ -890,6 +890,7 @@ agent:
   # plugins:
   #   "@example/pi-review": {enabled: true, phases: [complex_review]}
   #   pi-subagents: {enabled: true} # optional foreground evidence check
+  #   pi-lens: {enabled: true} # optional pinned Git source navigation
   # package_store:
   #   check_interval_hours: 24
   #   retry_delays_hours: [24, 72]
@@ -913,11 +914,11 @@ agent:
   # web_search,web_fetch switch only (Copilot backend), zoo/pi = none.
   web_search:
     # Set workspace policy in workspaces.instances.<id>.agent.web_search or
-    # Admin → Workspaces → View → Workspace web search overrides. Define
-    # custom SearXNG endpoints and their credentials in the deployment YAML.
+    # Admin → Workspaces → View → Workspace web search overrides (format 4
+    # for file-workspace SearXNG endpoints and credentials).
     enabled: false
-    # builtin: select from brave, exa, tavily and set the corresponding key,
-    # for example providers: ["brave"] and credentials: {brave: "AICR_BRAVE_KEY"}.
+    # builtin: select brave, exa, tavily, or searxng. For example
+    # providers: ["brave"] and credentials: {brave: "AICR_BRAVE_KEY"}.
     # providers: ["tavily", "duckduckgo"]  # -> omp providers.webSearchOrder;
     #   kilo accepts only exa; opencode selects the first exa/parallel entry.
     #   known omp ids: perplexity, gemini, anthropic, codex, xai, zai, exa,
@@ -943,7 +944,7 @@ agent:
     #   exa: AICR_SEARCH_EXA_KEY
     #   searxng_basic_username: AICR_SEARCH_SEARXNG_USERNAME
     #   searxng_basic_password: AICR_SEARCH_SEARXNG_PASSWORD
-    # searxng:  # self-hosted SearXNG keeps queries inside your network
+    # searxng:  # enable JSON output; builtin requires HTTPS or loopback HTTP
     #   endpoint: https://searxng.internal:8080
     #   categories: it
     #   language: zh-CN
@@ -975,6 +976,17 @@ agent:
 # ---------------------------------------------------------------------------
 # Review defaults
 # ---------------------------------------------------------------------------
+# Machine review credentials and workspace scope for /api/v1/workspaces/<id>/reviews.
+# Keep disabled until the persistent review dispatch is available on this deployment.
+# review_api:
+#   enabled: false
+#   tokens:
+#     - id: release-ci
+#       principal: release-ci
+#       secret_env: AICR_REVIEW_RELEASE_CI  # 32 random bytes, unpadded base64url
+#       scopes: [review:create, review:read]
+#       workspaces: [payments]
+
 review:
   languages_auto_detect: true
   # Path globs: * stays within one directory; ** spans zero or more directories.

@@ -160,12 +160,14 @@ describe("runReviewOrchestration", () => {
     }
   }, 15_000);
 
-  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget"] as const)(
+  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens"] as const)(
     "runs the bundled Pi SDK with pinned model, VCS and report tools (%s)", async (provider) => {
     await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join(process.cwd(), "build/tmp/builtin-review-"));
     const requests: Array<{ endpoint: string | undefined; headers: IncomingHttpHeaders; body: Record<string, unknown> }> = [];
     const resumes = provider === "resume";
+    const lens = provider === "lens";
+    const lensHead = "a".repeat(40);
     const server = createServer(async (req, res) => {
       let raw = "";
       for await (const chunk of req) raw += String(chunk);
@@ -176,7 +178,16 @@ describe("runReviewOrchestration", () => {
         res.end("private-upstream-error-fixture");
         return;
       }
-      const calls = [["aicr_get_review_context", {}], ["aicr_publish_summary", { markdown: "Verified by the embedded worker." }]] as const;
+      const calls = [
+        ["aicr_get_review_context", {}],
+        ...(lens ? [
+          ["aicr_read_structure", { path: "src/app.ts", line: 2 }],
+          ["aicr_read_structure", { path: "src/app.ts", symbol: "verifiedFixture" }],
+          ["aicr_read_structure", { path: "../private.ts", line: 1 }],
+          ["ast_grep_replace", { path: "src/app.ts" }],
+        ] as const : []),
+        ["aicr_publish_summary", { markdown: "Verified by the embedded worker." }],
+      ] as const;
       const call = calls[requests.length - (resumes ? 2 : 1)];
       res.writeHead(200, { "content-type": "text/event-stream" });
       if (provider === "google_ai_studio") {
@@ -215,7 +226,10 @@ describe("runReviewOrchestration", () => {
     try {
       const address = server.address();
       if (!address || typeof address === "string") throw new Error("Missing fixture listener");
-      await writeWorkspaceFile(root, "src/app.ts", "const value = oldValue();\ncommitBeforeReturn();\n");
+      const sourceText = lens ? "function verifiedFixture() {\n  return 'pinned-lens-body-marker';\n}\n" : "const value = oldValue();\ncommitBeforeReturn();\n";
+      await writeWorkspaceFile(root, "src/app.ts", sourceText);
+      const vcs = createVcs(root);
+      if (lens) vcs.listChanges = async () => ({ baseRevision: "b".repeat(40), headRevision: lensHead, files: ["src/app.ts"] });
       const publishSummary = vi.fn(async () => ({ channel: "test", status: "published" as const, raw: {} }));
       let charged = 0;
       const beforeAgentCall = vi.fn(async () => {
@@ -223,9 +237,10 @@ describe("runReviewOrchestration", () => {
       });
       const run = runReviewOrchestration(
         { reviewEvent: createReviewEventFixture(), provider: "gitea", eventName: "pull_request", payload: {} },
-        { baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, vcs: createVcs(root),
+        { baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, vcs,
+          ...(lens ? { builtinLensEnabled: true } : {}),
           agentAdapter: createAgentAdapter({ kind: "builtin" }), sandbox: createNativeSandboxBackend(), agentTimeoutMs: 12_000,
-          model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" ? "openai_compatible" : provider,
+          model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" || lens ? "openai_compatible" : provider,
             baseUrl: `http://127.0.0.1:${address.port}${provider === "anthropic" ? "" : provider === "google_ai_studio" ? "/v1beta" : "/v1"}`,
             apiKey: "fixture-host-key", contextWindow: 32_768, maxOutputTokens: 512, costInputPerMTok: 1_000_000,
             ...(provider === "anthropic" || resumes ? { supportsReasoning: true, thinkingLevel: "high" as const }
@@ -246,7 +261,7 @@ describe("runReviewOrchestration", () => {
         return;
       }
       const result = await run;
-      const turns = resumes ? 4 : 3;
+      const turns = lens ? 7 : resumes ? 4 : 3;
       expect(requests).toHaveLength(turns);
       expect(beforeAgentCall).toHaveBeenCalledTimes(turns);
       expect(charged).toBe(37 * turns);
@@ -271,6 +286,19 @@ describe("runReviewOrchestration", () => {
         expect(requests.slice(1).every(req => req.body.reasoning_effort === "high")).toBe(true);
       }
       expect(JSON.stringify(requests[0]?.body.tools)).toContain("aicr_get_review_context");
+      const toolSchema = JSON.stringify(requests[0]?.body.tools);
+      expect(toolSchema.includes("aicr_read_structure")).toBe(lens);
+      if (lens) {
+        expect(toolSchema).not.toMatch(/"name":"(?:ast_grep_replace|read_symbol|read_enclosing|pi_lens_activate_tools)"/u);
+        const lastTool = (index: number) => (requests[index]?.body.messages as { role: string; content: string }[])
+          .filter(message => message.role === "tool").at(-1)?.content;
+        expect(lastTool(2)).toContain("pinned-lens-body-marker");
+        expect(lastTool(2)).toContain(lensHead);
+        expect(lastTool(3)).toContain("pinned-lens-body-marker");
+        expect(lastTool(4)).toContain("outside the pinned source projection");
+        expect(lastTool(5)).toMatch(/tool|read-only/iu);
+        expect(await readFile(join(root, "src/app.ts"), "utf8")).toBe(sourceText);
+      }
       const conversations = requests.slice(1).map(entry => entry.body[provider === "google_ai_studio" ? "contents" : "messages"]);
       expect(JSON.stringify(conversations)).toContain("head_revision");
       expect(JSON.stringify(conversations)).toContain("owent/example");
@@ -420,6 +448,8 @@ describe("runReviewOrchestration", () => {
       response: { results: [{ title: "scoped-search-marker", url: "https://example.com/doc", content: "Verified release" }] } },
     { provider: "exa", header: "x-api-key", url: "https://api.exa.ai/search",
       response: { results: [{ title: "Verified release", url: "https://example.com/doc", text: "scoped-search-marker" }] } },
+    { provider: "searxng", header: "authorization", url: "https://fixture-searxng.invalid/public/search",
+      response: { results: [{ title: "scoped-search-marker", url: "https://example.com/doc", content: "Verified release" }] } },
   ])("uses the released Pi web extension through the host-only $provider broker", async ({ provider, header, url, response }) => {
     await mkdir("build/tmp", { recursive: true });
     const cwd = await mkdtemp(join(process.cwd(), "build/tmp/builtin-search-"));
@@ -462,12 +492,19 @@ describe("runReviewOrchestration", () => {
       const result = await runBuiltinAgentProcess({
         sandbox: createNativeSandboxBackend(), task, tools: [],
         model: { ...model, baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32_768, maxOutputTokens: 512 },
-        webSearch: { enabled: true, providers: [provider], credentials: { [provider]: { value: key } } },
+        webSearch: { enabled: true, providers: [provider],
+          credentials: { [provider === "searxng" ? "searxng_token" : provider]: { value: key } },
+          ...(provider === "searxng" ? { searxng: { endpoint: "https://fixture-searxng.invalid/public", language: "en", safesearch: 2 } } : {}) },
         spawn: { command: adapter.buildCommand(task, { task, workingDir: cwd }), cwd, timeoutMs: 15_000,
           env: { PI_OFFLINE: "1", PI_CODING_AGENT_DIR: piDir } },
       });
       expect(endpointCalls).toHaveLength(1);
-      expect(endpointCalls[0]?.credential).toBe(provider === "tavily" ? `Bearer ${key}` : key);
+      expect(endpointCalls[0]?.credential).toBe(provider === "tavily" || provider === "searxng" ? `Bearer ${key}` : key);
+      if (provider === "searxng") {
+        const query = new URL(endpointCalls[0]!.url).searchParams;
+        expect(Object.fromEntries(query)).toEqual({ q: "fixed public dependency release", format: "json", language: "en", safesearch: "2" });
+        expect(await readFile(join(piDir, "web-search.json"), "utf8")).not.toContain(url);
+      }
       expect(modelCalls[0]).toContain('"name":"web_search"');
       expect(modelCalls[0]).not.toContain('"name":"fetch_content"');
       expect(modelCalls[1]).toContain("scoped-search-marker");

@@ -14,6 +14,7 @@ import {
 } from "./config-format.js";
 import { validateWorkspaceDefinitions } from "./config-workspace.js";
 import { agentWebSearchShape } from "./config-web-search.js";
+import { reviewApiConfigSchema, validateReviewApiConfig, workspaceReviewApiConfigSchema } from "./config-review-api.js";
 import { mergePiPackagePolicies, piPackageMapSchema, piPackageStoreSchema, piPluginMapSchema } from "./config-pi-packages.js";
 import {
   autoCommitConfigSchema,
@@ -1195,6 +1196,7 @@ export const workspaceInstanceSchema = z
     work_path: z.string().min(1).optional(),
     agent: workspaceAgentSelectionSchema.optional(),
     review: reviewSchema.optional(),
+    review_api: workspaceReviewApiConfigSchema.optional(),
     outputs: workspaceOutputsSchema.optional(),
     sandbox: sandboxSchema.optional(),
     triage: triageSchema.unwrap().optional(),
@@ -1216,7 +1218,7 @@ export const workspaceInstanceSchema = z
   .strict();
 
 const workspaceConfigFileSchema = workspaceInstanceSchema
-  .omit({ sandbox: true })
+  .omit({ sandbox: true, review_api: true })
   .extend({
     // Repository-owned files may select an adapter, but cannot grant approval,
     // change process limits or forward deployment credentials.
@@ -1769,6 +1771,7 @@ const appConfigObjectSchema = z
      */
     im: imConfigSchema.optional(),
     search: searchConfigSchema.optional(),
+    review_api: reviewApiConfigSchema.optional(),
   })
   .strict();
 
@@ -1778,6 +1781,7 @@ const appConfigRefinement = (
   config: AppConfigRefinementTarget,
   ctx: z.RefinementCtx,
 ): void => {
+  validateReviewApiConfig(config.review_api, config.workspaces.instances, ctx);
   const piLayers = [
     { owner: "global", policy: config.agent },
     { owner: "workspace-defaults", policy: config.workspaces.defaults.agent },

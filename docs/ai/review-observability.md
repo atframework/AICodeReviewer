@@ -6,11 +6,13 @@
 
 | 所有者 | 代码已经掌握的信息 | 当前缺口 |
 | --- | --- | --- |
-| `packages/server/src/tgrep-index.ts` | `prepare` 在缓存根内串行检查 `findSnapshot`，按 source identity、revision、TTL 及磁盘文件选择复用或 `buildSnapshot`；ready 才发租约。清理器知道过期、最近使用和租约。 | 对外 handle 只有 ready/degraded；复用和刚建成均为 ready。没有可查的命中次数、磁盘用量时序。 |
+| `packages/server/src/tgrep-index.ts` | `prepare` 在缓存根内串行检查 `findSnapshot`，按 source identity、revision、TTL 及磁盘文件选择复用或 `buildSnapshot`。查找结果、构建和等待耗时，以及清理任务的合并容量采样，均已作为进程级指标暴露。 | 容量时序、跨副本持有者和按工作区的持久统计仍待接入。 |
 | `packages/mcp-output/src/search-code.ts` | `executeTgrepSearch` 同时服务宿主和 MCP；能识别有/无结果、超时、启动失败、退出、截断，默认最多 50 条，全局最多 200 条或 64 KiB。 | 返回值是展示文本；常规 argv 无 `--stats`，stderr 被忽略。快照 ready 不能证明这一次查询用了磁盘索引，也无法由旧数据准确回填。 |
 | `packages/server/src/metrics.ts`、`observability-api.ts`、`packages/core/src/observability.ts` | 已有 Prometheus `/metrics` 的评审计数/耗时、受 admin 认证的业务统计 API 和 OTLP trace exporter。 | 需要搜索和路由指标 instrument、可按 workspace 查询的持久聚合，以及可从控制台配置的 metrics exporter。 |
 
 取证基线为镜像钉住的 tgrep v1.2.7。上游 CLI 可给出 query plan、raw candidates、筛选后 candidates 和 total；性能统计可能随输出模式而变。只在有已验证诊断的查询上计算索引使用率和候选比例，记录采集覆盖。选取指标的上游依据见[研究记录](sources/builtin-agent.md#指标与评估研究)。
+
+进程内 `aicr.search_code` 已在进程终结点记录一次结果和耗时，并支持测试选择收集最多 8 KiB 的 `--stats` 诊断。工具文本沿用原输出。管理端的采样配置、独立 MCP 进程的事件回传和持久统计仍归 O01–O03。
 
 ## 搜索指标
 

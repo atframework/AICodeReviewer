@@ -21,10 +21,14 @@ import type {
   CommitMetadataPage,
   ExtraContextRequest,
   ExtraContextResult,
+  FixedGitReviewTarget,
+  GitReviewEndpoint,
+  GitReviewTarget,
   ScopedTree,
   VcsAdapter,
   WorkspaceRef,
 } from "./contracts.js";
+import { GitReviewTargetError } from "./contracts.js";
 import { parseUnifiedDiff, type ParsedDiff } from "./diff.js";
 export interface GitCommandResult {
   readonly stdout: string;
@@ -1011,6 +1015,107 @@ export class GitVcsAdapter implements VcsAdapter {
     const sha = result.stdout.trim();
     if (!/^[0-9a-f]{40,64}$/iu.test(sha)) throw new Error("Invalid resolved Git commit.");
     return sha;
+  }
+
+  /** Resolve an external reference using only full OIDs and exact, authorized refs. */
+  async resolveFixedReviewTarget(target: GitReviewTarget, permitsRef: (ref: string) => boolean): Promise<FixedGitReviewTarget> {
+    const git = (...args: string[]) => this.runGit(["-C", this.repositoryDir, ...args]);
+    const externalRoots = this.remoteUrl ? ["refs/aicr/api/heads/", "refs/aicr/api/tags/"] : ["refs/heads/", "refs/tags/"];
+    const logicalRef = (local: string): string => this.remoteUrl ? local.replace(/^refs\/aicr\/api\//u, "refs/") : local;
+    const requireName = async (endpoint: GitReviewEndpoint) => {
+      if (endpoint.kind === "commit") {
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(endpoint.oid)) {
+          throw new GitReviewTargetError("invalid_target", "Expected a full Git commit ID.");
+        }
+        return;
+      }
+      if (endpoint.name.startsWith("-") || endpoint.name.startsWith("refs/") || endpoint.name.length > 256) {
+        throw new GitReviewTargetError("invalid_target", "Expected a short Git ref name.");
+      }
+      try { await this.runGit(["check-ref-format", `refs/${endpoint.kind === "branch" ? "heads" : "tags"}/${endpoint.name}`]); }
+      catch { throw new GitReviewTargetError("invalid_target", "Invalid Git ref name."); }
+    };
+    // check-ref-format has no repository dependency. Run it before cloning so an
+    // invalid ref cannot initiate a fetch or require an existing checkout.
+    const endpoints = target.kind === "compare" ? [target.base, target.head] : [target];
+    try {
+      for (const endpoint of endpoints) await requireName(endpoint);
+      if (this.remoteUrl) {
+        if (!await this.isGitRepository()) await this.syncRepository();
+        const url = this.authenticatedRemoteUrl(await this.resolveSyncToken()) ?? this.remoteUrl;
+        await git("fetch", "--atomic", "--prune", "--no-tags", "--", url,
+          "+refs/heads/*:refs/aicr/api/heads/*", "+refs/tags/*:refs/aicr/api/tags/*");
+      }
+      const { stdout: formatText } = await git("rev-parse", "--show-object-format");
+      const format = formatText.trim();
+      if (format !== "sha1" && format !== "sha256") throw new GitReviewTargetError("source_unavailable", "Unsupported Git object format.");
+      const oidPattern = format === "sha1" ? /^[a-f0-9]{40}$/u : /^[a-f0-9]{64}$/u;
+      const refFormat = "--format=%(refname)%00%(objectname)";
+      const names = await git("for-each-ref", refFormat, ...externalRoots);
+      const permitted = new Map<string, string>();
+      for (const line of names.stdout.split(/\r?\n/u)) {
+        const [ref, oid] = line.split("\0");
+        if (ref && oid && oidPattern.test(oid) && permitsRef(logicalRef(ref))) permitted.set(ref, oid);
+      }
+      const notFound = () => new GitReviewTargetError("target_not_found", "Git target is outside the permitted refs or unavailable.");
+      const resolveEndpoint = async (endpoint: GitReviewEndpoint): Promise<string> => {
+        if (endpoint.kind === "commit") {
+          const oid = endpoint.oid.toLowerCase();
+          if (!oidPattern.test(oid)) throw new GitReviewTargetError("invalid_target", "Git commit ID does not match the repository format.");
+          try {
+            const { stdout } = await git("rev-parse", "--verify", "--end-of-options", `${oid}^{commit}`);
+            if (stdout.trim() !== oid) throw notFound();
+          } catch { throw notFound(); }
+          const containing = await git("for-each-ref", refFormat, `--contains=${oid}`, ...externalRoots);
+          if (!containing.stdout.split(/\r?\n/u).some(line => {
+            const [ref, tip] = line.split("\0");
+            return ref !== undefined && tip !== undefined && permitted.get(ref) === tip;
+          })) throw notFound();
+          return oid;
+        }
+        const index = endpoint.kind === "branch" ? 0 : 1;
+        const local = `${externalRoots[index]}${endpoint.name}`;
+        const raw = permitted.get(local);
+        if (!raw) throw notFound();
+        try {
+          const { stdout } = await git("rev-parse", "--verify", "--end-of-options", `${raw}^{commit}`);
+          const oid = stdout.trim();
+          if (oidPattern.test(oid)) return oid;
+        } catch { throw notFound(); }
+        throw notFound();
+      };
+      const head = await resolveEndpoint(target.kind === "compare" ? target.head : target);
+      let requestedBase: string | undefined;
+      let base: string;
+      let root = false;
+      if (target.kind === "compare") {
+        requestedBase = await resolveEndpoint(target.base);
+        base = requestedBase;
+        if (target.mode === "merge_base") {
+          const result = await git("merge-base", "--all", requestedBase, head).catch(() => undefined);
+          const candidate = result?.stdout.trim();
+          if (!candidate || !oidPattern.test(candidate)) {
+            throw new GitReviewTargetError("invalid_target", "Git comparison requires a unique merge base.");
+          }
+          base = candidate;
+        }
+      } else {
+        const { stdout } = await git("show", "-s", "--format=%P", head, "--");
+        const parent = stdout.trim().split(" ", 1)[0];
+        root = !parent;
+        base = parent || createHash(format).update("tree 0\0").digest("hex");
+      }
+      const diff = root
+        ? await git("diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", head, "--")
+        : await git("diff", "--name-only", "-z", base, head, "--");
+      return { vcs: "git", head, base, root, files: diff.stdout.split("\0").filter(Boolean),
+        ...(requestedBase === undefined ? {} : { requestedBase }) };
+    } catch (error) {
+      if (error instanceof GitReviewTargetError) throw error;
+      throw new GitReviewTargetError("source_unavailable", "The configured Git source could not resolve this revision.", {
+        cause: redactGitError(error),
+      });
+    }
   }
 
   /** All-parent review membership; scheduler enumeration below stays first-parent. */

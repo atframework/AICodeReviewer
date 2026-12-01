@@ -70,17 +70,25 @@ Keep `data/pi-packages` persistent alongside the service's other data.
 The embedded worker uses the bundled `pi-mcp-adapter` to reach the same AICR
 review tools, with only the run's authorized tools visible. Enable
 `agent.web_search` to add `pi-web-access` for public-source lookup. The pilot
-supports keyed Brave, Exa, and Tavily search in the configured order, after
+supports Brave, Exa, Tavily, and self-hosted SearXNG in the configured order, after
 excluding any provider in `exclude`. Credentials stay on the AICR host.
 Arbitrary page fetch and hosted summaries are not available in this mode.
 Use a host environment variable or a managed credential for each selected
-provider. See the workspace overrides below for applying different keys.
+keyed provider. SearXNG can use a bearer token, a Basic credential pair, or an
+anonymous endpoint. See the workspace overrides below for applying different keys.
 
 Set `agent.plugins.pi-subagents.enabled: true` globally or in a workspace to
 offer one bounded foreground evidence check. The child uses the same pinned
 model without its own tools. It cannot publish, call background agents, or
 inherit other extensions. The parent and this foreground call share the same
 request accounting and budget.
+
+Set `agent.plugins.pi-lens.enabled: true` globally or in a workspace to offer
+`aicr_read_structure` on explicitly enabled reviews of a fixed Git commit. It
+reads a named symbol or the structure around a line in eligible changed files.
+The worker gets a bounded source copy and caps each excerpt. It runs without
+language-server installation, background indexing, or source edits. Use the
+AICR context tools for other files and VCS providers.
 
 `native-llm` uses the same model route, review prompt, diff compression, and
 structured-output parsing as the direct-LLM fallback. It does not launch a
@@ -245,6 +253,7 @@ and ignore the rest with a startup warning plus a manifest audit entry:
 
 | Agent | Switch | Providers / credentials | Manifest mode |
 | --- | --- | --- | --- |
+| builtin | `agent.web_search.enabled` | Brave, Exa, Tavily, SearXNG. Requests and credentials stay on the host. | `injected` |
 | oh-my-pi | `web_search.enabled` in `config.yml` | Full provider chain, 16 credential env names, SearXNG | `injected` |
 | kilo | `permission.websearch: allow/deny` in `kilo.json` + `KILO_ENABLE_EXA` activation env | Exa only (`credentials.exa` → `EXA_API_KEY`) | `injected` |
 | opencode | v1: `permission.websearch` in `opencode.json` + activation and `OPENCODE_WEBSEARCH_PROVIDER` env. v2: `permission.websearch` plus the config `websearch` switch (`false`, or `{ provider }`), because v2 offers the tool without any activation env | First listed Exa or Parallel provider; only its credential is injected | `injected` |
@@ -258,6 +267,15 @@ what keeps reviews hermetic. A single global `agent.web_search` block can serve
 mixed workspaces — unsupported provider ids and fields are skipped with a
 warning instead of failing the run. Disabled runs receive no search credential
 env vars.
+
+For the embedded agent, set `searxng.endpoint` to an HTTPS base URL or a
+loopback HTTP URL, and enable JSON output on the server. A base path is
+supported. The host sends requests to its `/search` API and rejects redirects.
+Use `credentials.searxng_token` or both Basic credential fields when the
+reverse proxy requires authentication. Selecting a new endpoint in a narrower
+scope clears inherited SearXNG credentials. Enter that endpoint and its key in
+YAML or in **Admin → Workspaces → View → Workspace web search overrides**.
+File-owned workspace SearXNG overrides require database config format 4.
 
 Independent of web search, kilo reviews never read the developer's global kilo
 state: AICR redirects `XDG_CONFIG_HOME`/`XDG_DATA_HOME` into the per-run bundle,

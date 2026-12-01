@@ -39,6 +39,8 @@ workspaces:
 
 ## 一次路由的生命周期
 
+当前 `packages/server/src/review-task-classifier.ts` 已实现评审分类输入和网关调用边界。输入最多 3,200 个 UTF-8 字节，轮询抽取各文件的变更行。缺文件、截断 hunk、二进制或超出上限收拢到复杂档。网关在主分类模型和备用模型的请求中均抑制请求体覆盖，保留 256 tokens 输出预算和无工具约束。分类输出仅保留结构化标签、实际模型与用量字段。配置启用、固定 generation、决策持久化和生产派发按 A06.1–A06.2 接通。[执行进度](../../Plan.md#执行进度)
+
 1. 先完成既有准入、固定 revision、过滤及 diff 准备。空集合走既有 skip，拒绝/预算超限走既有终态。普通及 sealed batch 以实际送评的净变更为单位。构造版本化 `RoutingInput`，包含任务类型、scope、文件类型/改删/重命名、数量、关键 hunk、配置键及明显相关的调用面、截断/二进制/取源失败标志。长任务另含目标、受影响模块、外部副作用、阶段依赖、检查点和验收条件。输入均视为数据。
 2. 首发一次短分类。初始建议输入 4,096、输出 256 tokens；按风险与文件轮询采样，保留超限说明，避免只取 diff 开头。不能容纳关键证据时即列为不确定；分类器无需 shell、联网、发布、MCP 和子任务。单次逻辑分类受 classifier 组的有限故障切换和全局预算约束。失败/超时/格式错统一转复杂链并记录原因；预算不足以执行评审时按预算终态结束。
 3. 只接受严格对象 `{tier, signals}`，tier 为 simple/complex/uncertain，signals 为最多 4 个枚举值。在服务端验证 schema，接受的信号为 `comments_only`、`docs_only`、`literal_only`、`business_rule`、`contract`、`concurrency`、`security`、`state`、`cross_module`、`external_effect`、`insufficient_context`。未知字段/值或矛盾组合视作 uncertain；不让模型写模型 ID、命令或工具参数。记录输入摘要哈希、策略/模板版本、信号、模型组和解析后的候选，不存隐藏推理。

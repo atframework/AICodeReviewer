@@ -11,11 +11,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createMemoryConfigStore, applyConfigChangeset, appConfigSchema, createConfigSecretSealing, parseConfigSecretsKeyMaterial, type ConfigStore, type ConfigChangesetOperation } from "@aicr/core";
-import { createSqliteConfigStore } from "@aicr/core";
+import { createSqliteConfigStore, resolveAnalysisSelection } from "@aicr/core";
 import { createAdminSession, type AdminAuthConfig } from "../src/admin-auth.js";
 import { createConfigApi, type ConfigApiOptions } from "../src/config-api.js";
 import { RuntimeConfigManager } from "../src/runtime-config.js";
 import { createServerApp } from "../src/index.js";
+import { compileReviewApiTokenIndex } from "../src/review-api-auth.js";
 
 const NAMESPACE = "api-test";
 const DIGEST = "c".repeat(64);
@@ -334,6 +335,95 @@ it("publishes a scoped search key, seals storage, and preserves fixed old genera
   expect((await manager.resolveGeneration(initial.snapshotId)).config.agent.web_search.credentials.tavily).toEqual({ value: "fixture-global-search" });
   expect((await submit(2, "inherit-search", [{ op: "unset", path: target }, { op: "unset", path: providers }])).status).toBe(200);
   expect((await manager.admission()).config.workspaces.instances.payments?.agent?.web_search).toBeUndefined();
+});
+
+it("publishes file-workspace SearXNG overrides and preserves pinned credentials", async () => {
+  const file = {
+    ...FILE_CONFIG,
+    agent: { web_search: { enabled: true, providers: ["searxng"],
+      searxng: { endpoint: "https://global-search.invalid" }, credentials: { searxng_token: { value: "file-search-fixture" } } } },
+    workspaces: { instances: { payments: {}, docs: {} } },
+  };
+  manager = new RuntimeConfigManager({ fileConfig: appConfigSchema.parse(file), fileDocument: file, fileDigest: DIGEST,
+    store, namespace: NAMESPACE, baseDir: dir, secretSealing: SEALING });
+  const app = makeApp({ ...apiOptions, store, fileConfig: file, formatVersion: 4, manager, secretSealing: SEALING });
+  const submit = (baseRevision: number | null, operationId: string, operations: unknown[]) =>
+    request(app, "/changesets", { method: "POST", body: { baseRevision, operationId, operations } });
+  const root = ["workspaces", "instances", "payments", "agent", "web_search"];
+  const endpoint = [...root, "searxng", "endpoint"];
+  const token = [...root, "credentials", "searxng_token"];
+  const resolveSearch = (config: Parameters<typeof resolveAnalysisSelection>[0], workspace: string) =>
+    resolveAnalysisSelection(config, workspace).agent?.web_search;
+  const initial = await manager.admission();
+  const custom = "https://payments-search.invalid/api";
+  const changed = await submit(null, "searxng-endpoint", [{ op: "set", path: endpoint, value: custom }]);
+  expect(changed.status, await changed.text()).toBe(200);
+  const point = await manager.admission();
+  expect(resolveSearch(point.config, "payments")?.credentials.searxng_token).toBeUndefined();
+  expect(resolveSearch(point.config, "docs")?.credentials.searxng_token).toEqual({ value: "file-search-fixture" });
+  const first = "payments-private-first";
+  expect((await submit(1, "searxng-new-token", [{ op: "set", path: token, value: { value: first } }])).status).toBe(200);
+  const pinned = await manager.admission();
+  const second = "payments-private-rotated";
+  expect((await submit(2, "searxng-rotate-token", [{ op: "set", path: token, value: { value: second } }])).status).toBe(200);
+  expect(resolveSearch((await manager.admission()).config, "payments")).toMatchObject({ searxng: { endpoint: custom },
+    credentials: { searxng_token: { value: second } } });
+  expect(resolveSearch((await manager.resolveGeneration(pinned.snapshotId)).config, "payments")?.credentials.searxng_token)
+    .toEqual({ value: first });
+  expect(resolveSearch((await manager.resolveGeneration(initial.snapshotId)).config, "payments")?.credentials.searxng_token)
+    .toEqual({ value: "file-search-fixture" });
+  expect(JSON.stringify(await store.readRevision(NAMESPACE, 3))).not.toContain(second);
+  const panel = await (await request(app, "/collections/workspace")).text();
+  expect(panel).toContain(custom);
+  expect(panel).not.toContain(second);
+  expect((await submit(3, "searxng-inherit", [{ op: "unset", path: token }, { op: "unset", path: endpoint }])).status).toBe(200);
+  expect(resolveSearch((await manager.admission()).config, "payments")?.credentials.searxng_token).toEqual({ value: "file-search-fixture" });
+});
+
+it("seals machine API credentials and preserves masked entries by ID across a revision", async () => {
+  const file = { ...FILE_CONFIG, workspaces: { instances: { payments: { review_api: { branches: { stable: { svn_path: "branches/stable" } } } } } } };
+  manager = new RuntimeConfigManager({ fileConfig: appConfigSchema.parse(file), fileDocument: file, fileDigest: DIGEST,
+    store, namespace: NAMESPACE, baseDir: dir, secretSealing: SEALING });
+  const app = makeApp({ ...apiOptions, store, fileConfig: file, formatVersion: 4, manager, secretSealing: SEALING });
+  const put = (baseRevision: number | null, operationId: string, operations: unknown[]) =>
+    request(app, "/changesets", { method: "POST", body: { baseRevision, operationId, operations } });
+  const workspace = ["workspaces", "instances", "payments", "review_api", "tokens"];
+  const branches = ["workspaces", "instances", "payments", "review_api", "branches"];
+  const alice = Buffer.alloc(32, 7).toString("base64url");
+  const bob = Buffer.alloc(32, 11).toString("base64url");
+  const global = { id: "global-ci", principal: "ci", workspaces: ["payments"], scopes: ["review:read"], secret: { value: alice } };
+  const scoped = { id: "private-ci", principal: "ci", scopes: ["review:create"], secret: { value: bob } };
+  const first = await put(null, "machine-api-initial", [
+    { op: "set", path: ["review_api"], value: { enabled: true, tokens: [global] } },
+    { op: "set", path: workspace, value: [scoped] },
+    { op: "set", path: branches, value: { secret: { p4_depot: "//depot/main/..." } } },
+  ]);
+  expect(first.status, await first.text()).toBe(200);
+  const before = await manager.admission();
+  const globalView = await (await request(app, "/globals?prefix=review_api")).text();
+  const workspaceView = await (await request(app, "/collections/workspace")).text();
+  const fieldView = await (await request(app, "/fields?prefix=review_api")).text();
+  for (const view of [globalView, workspaceView, fieldView, JSON.stringify(await store.readRevision(NAMESPACE, 1)),
+    JSON.stringify(await store.readSnapshot(before.snapshotId!))]) {
+    expect(view).not.toContain(alice);
+    expect(view).not.toContain(bob);
+  }
+  expect(globalView).toContain("<redacted>");
+  expect(workspaceView).toContain("<redacted>");
+  expect(workspaceView).toContain('"branches":[["secret",{"p4_depot":"//depot/main/..."}]]');
+  const second = await put(1, "machine-api-rotation", [{ op: "set", path: workspace, value: [
+    { id: scoped.id, principal: scoped.principal, scopes: scoped.scopes },
+    { ...scoped, id: "private-next", secret: { value: Buffer.alloc(32, 13).toString("base64url") } },
+  ] }]);
+  expect(second.status, await second.text()).toBe(200);
+  const after = await manager.admission();
+  expect(compileReviewApiTokenIndex(after.config, NAMESPACE)?.authenticate(`Bearer aicr_v1.private-ci.${bob}`, Date.now())?.keyId)
+    .toBe("private-ci");
+  expect((await manager.resolveGeneration(before.snapshotId)).config.workspaces.instances.payments?.review_api?.tokens).toHaveLength(1);
+  expect(after.config.workspaces.instances.payments?.review_api?.branches).toEqual({ secret: { p4_depot: "//depot/main/..." } });
+  const restored = await put(2, "machine-api-restore-file-branches", [{ op: "unset", path: branches }]);
+  expect(restored.status, await restored.text()).toBe(200);
+  expect((await manager.admission()).config.workspaces.instances.payments?.review_api?.branches).toEqual({ stable: { svn_path: "branches/stable" } });
 });
 
 describe("config api auth (A01/A02)", () => {

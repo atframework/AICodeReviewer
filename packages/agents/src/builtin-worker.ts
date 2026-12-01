@@ -4,7 +4,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { builtinCompactionReserve, builtinRequestExceedsContext, builtinSettlementSucceeded } from "./builtin.js";
 import {
-  BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_MODEL_PROTOCOLS, BUILTIN_SEARCH_TRANSPORTS, createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinSessionCheckpoint,
+  BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_MODEL_PROTOCOLS, BUILTIN_SEARCH_TRANSPORTS, BUILTIN_SEARXNG_ORIGIN,
+  createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinSessionCheckpoint,
   type BuiltinFrame, type BuiltinStartFrame,
 } from "./builtin-protocol.js";
 
@@ -107,8 +108,13 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
   const delegate = frame.delegateEvidence ? await import("./builtin-subagents.js") : undefined;
   const delegateFactory = await delegate?.prepareBuiltinDelegation(agentDir);
   if (delegate) pluginPaths.push(fileURLToPath(new URL("../node_modules/pi-subagents/bundle/index.js", import.meta.url)));
+  const lens = frame.lens ? await import("./builtin-lens.js") : undefined;
+  const lensFactory = lens && frame.lens ? await lens.prepareBuiltinLens(frame.lens, agentDir) : undefined;
+  const lensPath = lens ? fileURLToPath(new URL("../node_modules/pi-lens/dist/index.js", import.meta.url)) : undefined;
+  if (lensPath) pluginPaths.push(lensPath);
   if (search.length !== 0) {
     const providers = search.map(entry => entry.provider);
+    if (providers.includes("searxng")) process.env.SEARXNG_BASE_URL = BUILTIN_SEARXNG_ORIGIN;
     // Give the extension enough information to select its provider protocol,
     // without exposing the actual key or enabling generic fetch/hosted tools.
     await mkdir(agentDir, { recursive: true });
@@ -118,7 +124,7 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
       webSearch: { enabled: true, allowedProviders: providers },
       fetchRouting: { providers: ["http"], allowRemoteHostedProviders: false },
       tools: { sourceCheck: { enabled: false }, fetchContent: { enabled: false }, getSearchContent: { enabled: false } },
-      ...Object.fromEntries(search.map(entry => [entry.keyField, "aicr-search-broker"])),
+      ...Object.fromEntries(search.flatMap(entry => "keyField" in entry ? [[entry.keyField, "aicr-search-broker"]] : [])),
     }));
     pluginPaths.push(fileURLToPath(new URL("../node_modules/pi-web-access/dist/index.js", import.meta.url)));
   }
@@ -142,9 +148,11 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
     additionalSkillPaths: [join(cwd, ".agents", "skills"), ...(pinned?.skills ?? [])],
     additionalPromptTemplatePaths: pinned?.prompts ?? [],
     additionalThemePaths: pinned?.themes ?? [],
+    ...(lens && lensPath ? { extensionsOverride: result => lens.restrictBuiltinLens(result, lensPath) } : {}),
     extensionFactories: [
       ...(mcp ? [mcp.factory] : []),
       ...(delegateFactory ? [delegateFactory] : []),
+      ...(lensFactory ? [lensFactory] : []),
       pi => {
         pi.on("tool_call", event => {
           if (event.toolName !== "web_search") return;
@@ -218,6 +226,7 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
       ...frame.tools.map(tool => tool.name.replace(".", "_")),
       ...(search.length > 0 ? ["web_search"] : []),
       ...(delegate ? [delegate.BUILTIN_DELEGATE_TOOL] : []),
+      ...(lens ? [lens.BUILTIN_LENS_TOOL] : []),
       ...packageTools,
     ];
     const registered = new Set(session.getAllTools().map(tool => tool.name));

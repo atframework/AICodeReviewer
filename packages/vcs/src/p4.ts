@@ -22,10 +22,14 @@ import type {
   CommitMetadataRecord,
   ExtraContextRequest,
   ExtraContextResult,
+  FixedP4ReviewFile,
+  FixedP4ReviewTarget,
+  P4ReviewTarget,
   ScopedTree,
   VcsAdapter,
   WorkspaceRef,
 } from "./contracts.js";
+import { P4ReviewTargetError } from "./contracts.js";
 import { parseUnifiedDiff, type ParsedDiff } from "./diff.js";
 import { filterFilesByPatterns, filterFilesByWatchPath } from "./path-filters.js";
 
@@ -579,6 +583,30 @@ function parseP4Diff2Unified(
   return byPath;
 }
 
+function p4FixedNumber(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9][0-9]{0,9}$/u.test(value) && Number(value) <= 2_147_483_647;
+}
+
+function exactP4DepotPath(path: unknown): path is string {
+  return typeof path === "string" && path.startsWith("//") && !/[\\#@*\p{Cc}\uFFFD]/u.test(path) &&
+    !path.includes("...") && path.slice(2).split("/").every(part => part !== "" && part !== "." && part !== "..");
+}
+
+function readP4ReviewRecord(stdout: string): Readonly<Record<string, unknown>> | null {
+  if (Buffer.byteLength(stdout) > 2 * 1024 * 1024) throw new Error("P4 target metadata exceeds its size limit.");
+  if (!stdout.trim()) return null;
+  const value: unknown = JSON.parse(stdout.trim());
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("P4 returned an invalid record.");
+  const record = value as Readonly<Record<string, unknown>>;
+  if (record.severity !== undefined) {
+    if (record.generic === 17 || (typeof record.data === "string" && /\bno such changelist\b|\bchange \d+ unknown\b/iu.test(record.data))) {
+      return null;
+    }
+    throw new Error("P4 refused the requested operation.");
+  }
+  return record;
+}
+
 export class P4VcsAdapter implements VcsAdapter {
   readonly kind = "p4" as const;
 
@@ -649,6 +677,113 @@ export class P4VcsAdapter implements VcsAdapter {
     // submitter's current client may have switched streams or been deleted.
     return { change: revision, user: fields.get("user") ?? null, client: fields.get("client") ?? null,
       stream: fields.get("stream") ?? null, server: this.port ?? null, service_client: this.clientWorkspace ?? null };
+  }
+
+  /** Resolve a submitted CL inside the configured depot or its trusted descendant. */
+  async resolveFixedReviewTarget(target: P4ReviewTarget, expectedServerId?: string): Promise<FixedP4ReviewTarget> {
+    const bound = this.depot?.replace(/\/+$/u, "");
+    if (!this.port || !exactP4DepotPath(bound)) {
+      throw new P4ReviewTargetError("source_unavailable", "P4 review requires a configured server and depot path.");
+    }
+    const depot = target.kind === "branch" ? target.depotScope.replace(/\/\.\.\.$/u, "") : bound;
+    if (!exactP4DepotPath(depot) || (depot !== bound && !depot.startsWith(`${bound}/`)) ||
+        (target.kind === "changelist" && !p4FixedNumber(target.number))) {
+      throw new P4ReviewTargetError("invalid_target", "The P4 target is outside the configured depot or revision range.");
+    }
+    try {
+      const inspect = async (...command: string[]): Promise<Readonly<Record<string, unknown>> | null> =>
+        readP4ReviewRecord((await this.runP4(["-ztag", "-Mj", ...command])).stdout);
+      const info = await inspect("info", "-s");
+      const serverId = typeof info?.serverID === "string" && info.serverID !== "" ? info.serverID : null;
+      if (typeof info?.serverAddress !== "string" || (expectedServerId !== undefined && serverId !== expectedServerId)) {
+        throw new P4ReviewTargetError("source_unavailable", "P4 server identity did not match the configured source.");
+      }
+      const head = target.kind === "changelist" ? target.number :
+        (await inspect("changes", "-m", "1", "-s", "submitted", `${depot}/...`))?.change;
+      if (!p4FixedNumber(head)) {
+        throw new P4ReviewTargetError("target_not_found", "No visible submitted changelist was found.");
+      }
+      const description = await inspect("describe", "-s", head);
+      if (description?.change !== head || description.status !== "submitted") {
+        throw new P4ReviewTargetError("target_not_found", "The requested changelist is not a visible submitted change.");
+      }
+      const files: FixedP4ReviewFile[] = [];
+      const paths = new Set<string>();
+      for (const [tag, depotPath] of Object.entries(description)) {
+        const index = /^depotFile(\d+)$/u.exec(tag)?.[1];
+        if (index === undefined || !exactP4DepotPath(depotPath) || !depotPath.startsWith(`${depot}/`)) continue;
+        const action = description[`action${index}`];
+        const headRevision = description[`rev${index}`];
+        if (typeof action !== "string" || !/^[a-z]+(?:\/[a-z]+)?$/u.test(action) || !p4FixedNumber(headRevision) || paths.has(depotPath)) {
+          throw new Error("P4 returned inconsistent file revisions.");
+        }
+        const path = normalizeChangedPath(this.repositoryDir, depotPath.slice(bound.length + 1));
+        paths.add(depotPath);
+        files.push({ path, depotPath, action, headRevision,
+          baseRevision: isP4AddAction(action) || headRevision === "1" ? null : String(Number(headRevision) - 1) });
+      }
+      if (files.length === 0) {
+        throw new P4ReviewTargetError("target_not_found", "This changelist has no visible files in the configured depot.");
+      }
+      const included = new Set(this.applyFilters(files.map(file => file.path)));
+      return { vcs: "p4", server: this.port, serverId, depotScope: `${depot}/...`, head,
+        files: files.filter(file => included.has(file.path)) };
+    } catch (error) {
+      if (error instanceof P4ReviewTargetError) throw error;
+      if (/\bno such changelist\b|\bchange \d+ unknown\b/iu.test(getErrorDiagnosticText(error))) {
+        throw new P4ReviewTargetError("target_not_found", "The requested changelist was not found.");
+      }
+      throw new P4ReviewTargetError("source_unavailable", "The configured P4 source could not resolve this revision.");
+    }
+  }
+
+  /** Read only the exact file revisions captured by the admitted changelist. */
+  async diffFixedReviewTarget(target: FixedP4ReviewTarget): Promise<ParsedDiff> {
+    const bound = this.depot?.replace(/\/+$/u, "");
+    const depot = target.depotScope.replace(/\/\.\.\.$/u, "");
+    if (!this.port || target.server !== this.port || !exactP4DepotPath(bound) || !exactP4DepotPath(depot) ||
+        (depot !== bound && !depot.startsWith(`${bound}/`)) || !p4FixedNumber(target.head)) {
+      throw new P4ReviewTargetError("invalid_target", "The fixed P4 target does not match this adapter.");
+    }
+    try {
+      const info = readP4ReviewRecord((await this.runP4(["-ztag", "-Mj", "info", "-s"])).stdout);
+      const serverId = typeof info?.serverID === "string" && info.serverID !== "" ? info.serverID : null;
+      if (typeof info?.serverAddress !== "string" || serverId !== target.serverId) {
+        throw new P4ReviewTargetError("source_unavailable", "The fixed P4 source identity has changed.");
+      }
+      const patch: string[] = [];
+      for (const file of target.files) {
+        if (!exactP4DepotPath(file.depotPath) || !file.depotPath.startsWith(`${depot}/`) ||
+            normalizeChangedPath(this.repositoryDir, file.depotPath.slice(bound.length + 1)) !== file.path ||
+            !p4FixedNumber(file.headRevision) || (file.baseRevision !== null &&
+              (!p4FixedNumber(file.baseRevision) || Number(file.baseRevision) !== Number(file.headRevision) - 1))) {
+          throw new P4ReviewTargetError("invalid_target", "A fixed P4 file is outside its captured scope or revision range.");
+        }
+        const deleted = isP4DeleteAction(file.action);
+        if (deleted || file.baseRevision === null) {
+          const revision = deleted ? file.baseRevision : file.headRevision;
+          if (revision === null) throw new P4ReviewTargetError("invalid_target", "A deleted P4 file lacks its previous revision.");
+          const printed = await this.runP4(["print", "-q", `${file.depotPath}#${revision}`]);
+          appendEndpointContentEntry(patch, file.path, deleted ? "delete" : "add", printed.stdout);
+          continue;
+        }
+        const base = `${file.depotPath}#${file.baseRevision}`;
+        const head = `${file.depotPath}#${file.headRevision}`;
+        const description = await this.runP4(["diff2", "-Od", "-q", base, head]);
+        const blocks = parseP4Diff2Pairs(description.stdout, file.baseRevision, file.headRevision);
+        appendSyntheticUnifiedHeaders(patch, file.path, file.action);
+        if (blocks.some(block => block.kind === "content")) {
+          const unified = await this.runP4(["diff2", "-u", base, head]);
+          const hunks = parseP4Diff2Unified(unified.stdout, file.baseRevision, file.headRevision).get(file.depotPath);
+          if (!hunks) throw new Error("P4 did not return the captured revision pair.");
+          patch.push(...hunks);
+        }
+      }
+      return parseUnifiedDiff(patch.join("\n"));
+    } catch (error) {
+      if (error instanceof P4ReviewTargetError) throw error;
+      throw new P4ReviewTargetError("source_unavailable", "The configured P4 source could not read the fixed file revisions.");
+    }
   }
 
   private buildEnv(): Readonly<Record<string, string>> | undefined {

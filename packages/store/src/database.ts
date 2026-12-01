@@ -12,6 +12,7 @@ import { ConfigError, MigrationRunner } from "@aicr/core";
 import * as schema from "./schema.js";
 import * as pgSchema from "./schema.pg.js";
 import { createPgMigrationStore, STORE_MIGRATION_LOCK_KEY, STORE_MIGRATION_PLAN } from "./pg-migrations.js";
+import { REVIEW_API_REQUEST_SQL } from "./review-api-request-schema.js";
 
 export interface SqliteStoreDb {
   readonly kind: "sqlite";
@@ -610,4 +611,5 @@ export const STORE_SQLITE_MIGRATIONS = [
     sql: "ALTER TABLE review_runs ADD COLUMN review_event_json TEXT;",
   },
   { name: "013_im_reply_payload", sql: "ALTER TABLE im_reply_outbox ADD COLUMN payload_json TEXT;" },
+  { name: "014_review_api_requests", sql: REVIEW_API_REQUEST_SQL },
 ];

@@ -587,6 +587,33 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `review.pull_request.schedule.rules[]` | object[] | — | PR/MR 评审的周计划规则组（`days` 星期集合 + `windows` `HH:mm` 时间段，组间取并集）；`rules: []` 解除全部周限制；各层均未设置时回退到 `review.auto_commit.schedule` |
 | `review.pull_request.include_target_branches` | string[] | — | PR/MR 目标（base）分支的完整名称，区分大小写，不展开 glob/regex；未列目标在接收时忽略，目标未知时放行，不影响 push/issue/手动流程；最近层整体胜出，`[]` 接受全部目标分支 |
 
+## `review_api`
+
+机器凭据用于带版本号的工作区评审接口，可以通过受信部署配置或管理面板的凭据编辑器设置。每个 token 选择一种密钥来源。内联密钥写入数据库时加密保存。
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `review_api.enabled` | boolean | `false` | 启用机器 API 鉴权。评审请求的持久接收依赖请求调度接入。 |
+| `review_api.tokens[].id` | string | — | 部署内唯一的密钥 ID。 |
+| `review_api.tokens[].principal` | string | — | 稳定的调用主体。轮换同一调用方的密钥时保留该值。 |
+| `review_api.tokens[].scopes` | string[] | — | 从 `review:create` 和 `review:read` 中选择一项或两项。 |
+| `review_api.tokens[].secret_env` | string | — | 环境变量名，变量值为 32 个随机字节的无填充 base64url 编码。 |
+| `review_api.tokens[].secret.value` | string | — | 采用相同编码的内联密钥。 |
+| `review_api.tokens[].expires_at` | string | — | 可选到期时间，使用带 UTC 偏移的 ISO 8601 格式。 |
+| `review_api.tokens[].repo_refs` | string[] | — | 可选的仓库引用白名单，精确匹配已配置的引用。 |
+| `review_api.tokens[].workspaces` | string[] | — | 工作区定义 ID 列表，`['*']` 授予跨工作区权限。 |
+| `workspaces.instances.<id>.review_api.tokens[].id` | string | — | 固定绑定当前工作区定义的部署内唯一密钥 ID。 |
+| `workspaces.instances.<id>.review_api.tokens[].principal` | string | — | 当前工作区定义内稳定的调用主体。 |
+| `workspaces.instances.<id>.review_api.tokens[].scopes` | string[] | — | 从 `review:create` 和 `review:read` 中选择一项或两项。 |
+| `workspaces.instances.<id>.review_api.tokens[].secret_env` | string | — | 保存工作区密钥的环境变量名。 |
+| `workspaces.instances.<id>.review_api.tokens[].secret.value` | string | — | 工作区内联密钥。 |
+| `workspaces.instances.<id>.review_api.tokens[].expires_at` | string | — | 可选到期时间，使用带 UTC 偏移的 ISO 8601 格式。 |
+| `workspaces.instances.<id>.review_api.tokens[].repo_refs` | string[] | — | 可选的工作区内仓库引用白名单，按精确值匹配。 |
+| `workspaces.instances.<id>.review_api.branches.<id>` | object | — | 受信分支别名。在 `svn_path`、`p4_depot` 与 `p4_stream` 中设置一项。管理面板发布时整体覆盖别名表，清除覆盖后恢复文件配置。 |
+| `workspaces.instances.<id>.review_api.branches.<id>.svn_path` | string | — | 工作区绑定 SVN 源内的相对目录。 |
+| `workspaces.instances.<id>.review_api.branches.<id>.p4_depot` | string | — | 已配置的 P4 depot 子树，以 `/...` 结尾。 |
+| `workspaces.instances.<id>.review_api.branches.<id>.p4_stream` | string | — | 精确的 P4 stream 名称，解析其视图依赖相应的评审适配器。 |
+
 ## `queue`
 
 叙述：[队列与重试](/zh-cn/configuration/queue/)。

@@ -22,7 +22,8 @@ import { validateEntityCapabilities } from "./config-capabilities.js";
 import { carryOverSecretLiterals, LITERAL_SECRET_FIELDS } from "./config-secret-sealing.js";
 import { isPlainObject } from "./utils.js";
 import { isMarkdownConfigMap } from "./markdown-document.js";
-import { agentWebSearchCredentialSchema, workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
+import { agentWebSearchCredentialSchema, agentWebSearchSearxngSchema, searxngCredentialNames, workspaceSearxngFields, workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
+import { workspaceReviewApiConfigSchema } from "./config-review-api.js";
 import { piPackageDeclarationFields, piPackageMapSchema, piPackageNameSchema, piPluginMapSchema, piPluginResourceFields } from "./config-pi-packages.js";
 import type { AppConfigInput } from "./config.js";
 
@@ -489,14 +490,21 @@ export const workspaceCompactionFields = {
 };
 const workspaceOverrideSchema = z.strictObject({
   ...workspaceCompactionFields,
+  review_api: workspaceReviewApiConfigSchema,
   web_search: z.strictObject({
     ...workspaceWebSearchFields,
+    searxng: agentWebSearchSearxngSchema,
     credentials: z.partialRecord(workspaceWebSearchCredentialProviderSchema, agentWebSearchCredentialSchema),
   }).partial(),
   packages: piPackageMapSchema,
   plugins: piPluginMapSchema,
 }).partial();
 type WorkspaceOverride = z.infer<typeof workspaceOverrideSchema>;
+
+function isWorkspaceSearxngOverride(path: ConfigPath): boolean {
+  return path[0] === "web_search" && (path[1] === "searxng" ||
+    (path[1] === "credentials" && searxngCredentialNames.some(name => path[2] === name)));
+}
 
 function usesBuiltinAgentFields(value: unknown): boolean {
   return getPathValue(value, ["default"]) === "builtin" ||
@@ -510,7 +518,9 @@ export function minimumDatabaseFormatForChangeset(operations: readonly ConfigCha
     if (operation.op === "set" || operation.op === "unset") {
       const path = operation.path;
       const location = workspaceOverridePath(path);
+      if (path[0] === "review_api" || location?.[0] === "review_api") return CONFIG_BUILTIN_AGENT_FORMAT;
       if (location?.[0] === "trigger_tokens" || location?.[0] === "packages" || location?.[0] === "plugins") return CONFIG_BUILTIN_AGENT_FORMAT;
+      if (location && isWorkspaceSearxngOverride(location)) return CONFIG_BUILTIN_AGENT_FORMAT;
       if (location !== undefined) version = CONFIG_WORKSPACE_OVERRIDE_FORMAT;
       if (operation.op === "set" && path[0] === "agent") {
         const key = path.slice(1).join(".");
@@ -531,6 +541,7 @@ export function minimumDatabaseFormatForChangeset(operations: readonly ConfigCha
       }
     } else if (operation.op === "create" || operation.op === "update") {
       const value = operation.op === "create" ? operation.record.value : operation.value;
+      if (operation.collection === "workspaces" && getPathValue(value, ["review_api"]) !== undefined) return CONFIG_BUILTIN_AGENT_FORMAT;
       const agentPath = operation.collection === "workspaces" ? ["agent"] : operation.collection === "routes" ? ["analysis", "agent"] : undefined;
       if (agentPath && usesBuiltinAgentFields(getPathValue(value, agentPath))) return CONFIG_BUILTIN_AGENT_FORMAT;
     }
@@ -541,7 +552,9 @@ export function minimumDatabaseFormatForChangeset(operations: readonly ConfigCha
 /** Translate an allowed effective-config path to its path in the workspace diff. */
 export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined {
   const [root, collection, id, section, group, field, provider] = path;
-  if (root !== "workspaces" || collection !== "instances" || !id || section !== "agent" || !field) return undefined;
+  if (root !== "workspaces" || collection !== "instances" || !id) return undefined;
+  if (section === "review_api" && (group === "tokens" || group === "branches") && path.length === 5) return [section, group];
+  if (section !== "agent" || !field) return undefined;
   if (group === "context_compaction" && path.length === 6 && Object.hasOwn(workspaceCompactionFields, field)) {
     return [field];
   }
@@ -550,6 +563,8 @@ export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined 
   }
   if (group === "web_search" && field === "credentials" && path.length === 7 &&
     workspaceWebSearchCredentialProviderSchema.safeParse(provider).success) return [group, field, provider!];
+  if (group === "web_search" && field === "searxng" && provider && path.length === 7 &&
+    Object.hasOwn(workspaceSearxngFields, provider)) return [group, field, provider];
   if (piPackageNameSchema.safeParse(field).success && provider !== undefined) {
     if (group === "packages" && path.length === 7 && Object.hasOwn(piPackageDeclarationFields, provider)) return [group, field, provider];
     if (group === "plugins" && path.length === 7 && (provider === "enabled" || provider === "phases")) return [group, field, provider];
@@ -560,11 +575,14 @@ export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined 
 }
 
 function* workspaceOverrideEntries(override: WorkspaceOverride): Iterable<[ConfigPath, unknown]> {
-  const { web_search, packages, plugins, ...compaction } = override;
+  const { web_search, packages, plugins, review_api, ...compaction } = override;
+  if (review_api?.tokens !== undefined) yield [["review_api", "tokens"], review_api.tokens];
+  if (review_api?.branches !== undefined) yield [["review_api", "branches"], review_api.branches];
   for (const [field, value] of Object.entries(compaction)) yield [["agent", "context_compaction", field], value];
-  const { credentials, ...search } = web_search ?? {};
+  const { credentials, searxng, ...search } = web_search ?? {};
   for (const [field, value] of Object.entries(search)) yield [["agent", "web_search", field], value];
   for (const [provider, value] of Object.entries(credentials ?? {})) yield [["agent", "web_search", "credentials", provider], value];
+  for (const [field, value] of Object.entries(searxng ?? {})) yield [["agent", "web_search", "searxng", field], value];
   for (const [name, declaration] of Object.entries(packages ?? {})) {
     for (const [field, value] of Object.entries(declaration)) yield [["agent", "packages", name, field], value];
   }
@@ -606,6 +624,7 @@ export const DATABASE_GLOBAL_PREFIXES: readonly ConfigPath[] = [
   ["llm", "budget"],
   ["llm", "model_catalog"],
   ["review"],
+  ["review_api"],
   ["compression"],
   ["agent"],
   ["outputs", "template_engine"],
@@ -638,6 +657,7 @@ export const DATABASE_PRIORITY_PREFIXES: readonly ConfigPath[] = [
   ["workspaces", "defaults", "agent", "packages"],
   ["workspaces", "defaults", "agent", "plugins"],
   ["review"],
+  ["review_api"],
   ["queue", "workers"],
   ["queue", "rate_limit"],
   ["queue", "retry"],
@@ -744,14 +764,17 @@ export function validateDatabaseDocument(
     });
   }
   if (formatVersion < CONFIG_BUILTIN_AGENT_FORMAT && (
+    getPathValue(document.globals, ["review_api"]) !== undefined ||
     usesBuiltinAgentFields(getPathValue(document.globals, ["agent"])) ||
     usesBuiltinAgentFields(getPathValue(document.globals, ["workspaces", "defaults", "agent"])) ||
     Object.values(document.workspaceOverrides ?? {}).some(override => override.trigger_tokens !== undefined ||
-      override.packages !== undefined || override.plugins !== undefined) ||
-    Object.values(document.entities?.workspaces ?? {}).some(record => usesBuiltinAgentFields(getPathValue(record.value, ["agent"]))) ||
+      override.review_api !== undefined || override.packages !== undefined || override.plugins !== undefined || override.web_search?.searxng !== undefined ||
+      searxngCredentialNames.some(name => override.web_search?.credentials?.[name] !== undefined)) ||
+    Object.values(document.entities?.workspaces ?? {}).some(record => usesBuiltinAgentFields(getPathValue(record.value, ["agent"])) ||
+      getPathValue(record.value, ["review_api"]) !== undefined) ||
     Object.values(document.entities?.routes ?? {}).some(record => usesBuiltinAgentFields(getPathValue(record.value, ["analysis", "agent"])))
   )) {
-    throw new ConfigError("unsupported_config_version", "Built-in Agent configuration requires database config format 4.");
+    throw new ConfigError("unsupported_config_version", "This configuration requires database config format 4.");
   }
   if (document.entities?.routes !== undefined && formatVersion < 2) {
     throw new ConfigError(
@@ -1430,6 +1453,7 @@ export type ConfigChangesetOperation =
   | { readonly op: "unset"; readonly path: ConfigPath };
 
 export interface ApplyChangesetContext {
+  readonly file?: AppConfigInput | undefined;
   /** File-owned entity ids; creating/updating/shadowed records is rejected. */
   readonly fileEntityIds?: FileEntityIds | undefined;
   /** File-locked global leaves (from mergeConfigSources.fileLocks). */
@@ -1515,28 +1539,30 @@ export function applyConfigChangeset(
       const path = operation.path;
       const id = path[2]!;
       const isPiPackage = overridePath[0] === "packages" || overridePath[0] === "plugins";
-      if (isPiPackage && formatVersion < CONFIG_BUILTIN_AGENT_FORMAT) {
-        throw new ConfigError("unsupported_config_version", "Pi package overrides require database config format 4.", { path });
+      const isReviewApi = overridePath[0] === "review_api";
+      const updatesCredentials = isReviewApi && overridePath[1] === "tokens";
+      if ((isPiPackage || isReviewApi) && formatVersion < CONFIG_BUILTIN_AGENT_FORMAT) {
+        throw new ConfigError("unsupported_config_version", "This workspace override requires database config format 4.", { path });
       }
       if (formatVersion < CONFIG_WORKSPACE_OVERRIDE_FORMAT) {
         throw new ConfigError("unsupported_config_version", "Workspace field overrides require database config format 3.", { path });
       }
       const hasWorkspaceOverride = operation.op === "unset" && Object.hasOwn(workspaceOverrides, id) &&
         getPathValue(workspaceOverrides[id], overridePath) !== undefined;
-      if (isPiPackage && !fileEntityIds.workspace.has(id) && !hasWorkspaceOverride) {
+      if ((isPiPackage || isReviewApi) && !fileEntityIds.workspace.has(id) && !hasWorkspaceOverride) {
         const record = Object.values(recordsOf("workspaces")).find(entry => entry.name === id && entry.enabled);
         if (record === undefined || !isPlainObject(record.value)) {
           throw new ConfigError("invalid_reference", `Workspace "${id}" is not configured.`, { path });
         }
         const value = cloneConfigValue(record.value);
-        const suffix = ["agent", ...overridePath];
+        const suffix = isReviewApi ? overridePath : ["agent", ...overridePath];
         if (operation.op === "unset") {
           if (getPathValue(value, suffix) === undefined) {
             throw new ConfigError("path_not_overridden", `${formatConfigPath(path)} has no database override to remove.`, { path });
           }
           unsetPathValue(value, suffix);
         } else {
-          setPathValue(value, suffix, operation.value);
+          setPathValue(value, suffix, updatesCredentials ? carryOverSecretLiterals(getPathValue(value, suffix), operation.value, path) : operation.value);
         }
         writeRecord("workspaces", { ...record, value });
         continue;
@@ -1553,7 +1579,8 @@ export function applyConfigChangeset(
         }
         unsetPathValue(fields, overridePath);
       } else {
-        setPathValue(fields, overridePath, operation.value);
+        const previous = getPathValue(fields, overridePath) ?? (updatesCredentials ? getPathValue(context.file, path) : undefined);
+        setPathValue(fields, overridePath, updatesCredentials ? carryOverSecretLiterals(previous, operation.value, path) : operation.value);
       }
       if (Object.keys(fields).length > 0) {
         const checked = workspaceOverrideSchema.safeParse(fields);
@@ -1643,7 +1670,8 @@ export function applyConfigChangeset(
           const parent = getPathValue(next, operation.path.slice(0, -1));
           if (isPlainObject(parent)) delete parent[operation.path.at(-1)!];
         } else {
-          setPathValue(next, operation.path, carryOverSecretLiterals(getPathValue(next, operation.path), operation.value, operation.path));
+          const previous = getPathValue(next, operation.path) ?? (operation.path[0] === "review_api" ? getPathValue(context.file, operation.path) : undefined);
+          setPathValue(next, operation.path, carryOverSecretLiterals(previous, operation.value, operation.path));
         }
         globals = next;
         break;

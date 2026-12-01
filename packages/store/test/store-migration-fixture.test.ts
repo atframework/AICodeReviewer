@@ -187,9 +187,9 @@ describe("store migration from a real 001–006 ledger (M02)", () => {
 
   it("upgrades a real 012 compact-receipt row without changing its recovery state", async () => {
     const dbPath = join(tmpDir, "pre-payload.db");
-    const historical = STORE_SQLITE_MIGRATIONS.slice(0, -1);
+    const historical = STORE_SQLITE_MIGRATIONS.slice(0, 12);
     expect(historical.at(-1)?.name).toBe("012_review_event");
-    expect(STORE_SQLITE_MIGRATIONS.at(-1)?.name).toBe("013_im_reply_payload");
+    expect(STORE_SQLITE_MIGRATIONS[12]?.name).toBe("013_im_reply_payload");
     const sqlite = new Database(dbPath);
     sqlite.exec("CREATE TABLE _migrations (name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL DEFAULT (unixepoch()));");
     const mark = sqlite.prepare("INSERT INTO _migrations (name) VALUES (?)");

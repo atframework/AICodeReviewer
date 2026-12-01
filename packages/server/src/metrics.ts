@@ -1,3 +1,6 @@
+import type { TgrepQueryObservation, TgrepQueryOutcome, TgrepQueryPlan } from "@aicr/mcp-output";
+import type { TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
+
 export interface AicrMetrics {
   reviewsTotal: number;
   reviewsSkipped: number;
@@ -7,6 +10,110 @@ export interface AicrMetrics {
   reviewDurationBuckets: Record<DurationBucketLabel, number>;
   reviewDurationCount: number;
   reviewDurationSumMs: number;
+}
+
+const searchSeconds = ["0.01", "0.05", "0.1", "0.5", "1", "2.5", "5", "10", "30", "60", "120", "300", "+Inf"] as const;
+export type TgrepSnapshotOutcome = "hit" | "miss" | "error" | "bypass";
+type TgrepBuildOutcome = "ready" | "failed";
+
+function searchHistogram() {
+  return { sumMs: 0, buckets: searchSeconds.map(() => 0) };
+}
+
+export function createTgrepIndexMetrics() {
+  const lookups: Record<TgrepSnapshotOutcome, number> = { hit: 0, miss: 0, error: 0, bypass: 0 };
+  const builds = { ready: searchHistogram(), failed: searchHistogram() };
+  const waits = searchHistogram();
+  const queries: Record<TgrepQueryOutcome, ReturnType<typeof searchHistogram>> = {
+    matched: searchHistogram(), empty: searchHistogram(), timeout: searchHistogram(),
+    error: searchHistogram(), cancelled: searchHistogram(), unknown: searchHistogram(),
+  };
+  const plans: Record<TgrepQueryPlan["kind"], number> = { indexed: 0, scan: 0, mixed: 0, unknown: 0 };
+  let truncated = 0;
+  let noNarrowing = 0;
+  let candidateFiles = 0;
+  let eligibleFiles = 0;
+  let inventory: { readonly footprint: TgrepCacheFootprint; readonly sampledAtMs: number } | undefined;
+  let inventoryErrors = 0;
+  const observe = (histogram: ReturnType<typeof searchHistogram>, milliseconds: number) => {
+    histogram.sumMs += milliseconds;
+    const seconds = milliseconds / 1000;
+    for (const [index, boundary] of searchSeconds.entries()) {
+      if (boundary === "+Inf" || seconds <= Number(boundary)) histogram.buckets[index] = (histogram.buckets[index] ?? 0) + 1;
+    }
+  };
+  const formatHistogram = (name: string, histogram: ReturnType<typeof searchHistogram>, extra: string) => [
+    ...searchSeconds.map((label, index) => `${name}_bucket{${extra ? `${extra},` : ""}le="${label}"} ${histogram.buckets[index] ?? 0}`),
+    `${name}_sum${extra ? `{${extra}}` : ""} ${histogram.sumMs / 1000}`,
+    `${name}_count${extra ? `{${extra}}` : ""} ${histogram.buckets.at(-1) ?? 0}`,
+  ];
+  return {
+    lookup(outcome: TgrepSnapshotOutcome, waitedMs?: number): void {
+      lookups[outcome]++;
+      if (waitedMs !== undefined) observe(waits, waitedMs);
+    },
+    build(outcome: TgrepBuildOutcome, elapsedMs: number): void {
+      observe(builds[outcome], elapsedMs);
+    },
+    query(observation: TgrepQueryObservation): void {
+      observe(queries[observation.outcome], observation.durationMs);
+      if (observation.truncated) truncated++;
+      if (!observation.plan) return;
+      plans[observation.plan.kind]++;
+      if (observation.plan.kind === "unknown") return;
+      if (observation.plan.noNarrowing) noNarrowing++;
+      candidateFiles += observation.plan.candidates;
+      eligibleFiles += observation.plan.total;
+    },
+    inventory(footprint: TgrepCacheFootprint, sampledAtMs: number): void {
+      inventory = { footprint, sampledAtMs };
+    },
+    inventoryError(): void { inventoryErrors++; },
+    prometheus(activeLeases = 0): string {
+      return [
+        "# HELP aicr_tgrep_snapshot_lookups_total Search snapshot preparation outcomes.",
+        "# TYPE aicr_tgrep_snapshot_lookups_total counter",
+        ...Object.entries(lookups).map(([outcome, count]) => `aicr_tgrep_snapshot_lookups_total{outcome="${outcome}"} ${count}`),
+        "# HELP aicr_tgrep_build_duration_seconds Time spent building a search snapshot.",
+        "# TYPE aicr_tgrep_build_duration_seconds histogram",
+        ...formatHistogram("aicr_tgrep_build_duration_seconds", builds.ready, 'outcome="ready"'),
+        ...formatHistogram("aicr_tgrep_build_duration_seconds", builds.failed, 'outcome="failed"'),
+        "# HELP aicr_tgrep_snapshot_wait_duration_seconds Time waiting to prepare a snapshot.",
+        "# TYPE aicr_tgrep_snapshot_wait_duration_seconds histogram",
+        ...formatHistogram("aicr_tgrep_snapshot_wait_duration_seconds", waits, ""),
+        "# HELP aicr_tgrep_queries_total Managed tgrep query outcomes.",
+        "# TYPE aicr_tgrep_queries_total counter",
+        ...Object.entries(queries).map(([outcome, histogram]) => `aicr_tgrep_queries_total{outcome="${outcome}"} ${histogram.buckets.at(-1) ?? 0}`),
+        "# HELP aicr_tgrep_query_duration_seconds Managed tgrep query latency.",
+        "# TYPE aicr_tgrep_query_duration_seconds histogram",
+        ...Object.entries(queries).flatMap(([outcome, histogram]) => formatHistogram("aicr_tgrep_query_duration_seconds", histogram, `outcome="${outcome}"`)),
+        "# HELP aicr_tgrep_query_plans_total Sampled and validated tgrep query plans.",
+        "# TYPE aicr_tgrep_query_plans_total counter",
+        ...Object.entries(plans).map(([plan, count]) => `aicr_tgrep_query_plans_total{plan="${plan}"} ${count}`),
+        "# TYPE aicr_tgrep_queries_truncated_total counter",
+        `aicr_tgrep_queries_truncated_total ${truncated}`,
+        "# TYPE aicr_tgrep_query_plans_no_narrowing_total counter",
+        `aicr_tgrep_query_plans_no_narrowing_total ${noNarrowing}`,
+        "# TYPE aicr_tgrep_query_candidate_files_total counter",
+        `aicr_tgrep_query_candidate_files_total ${candidateFiles}`,
+        "# TYPE aicr_tgrep_query_eligible_files_total counter",
+        `aicr_tgrep_query_eligible_files_total ${eligibleFiles}`,
+        "# TYPE aicr_tgrep_cache_inventory_errors_total counter",
+        `aicr_tgrep_cache_inventory_errors_total ${inventoryErrors}`,
+        "# TYPE aicr_tgrep_active_leases gauge",
+        `aicr_tgrep_active_leases ${activeLeases}`,
+        ...(inventory ? [
+          "# HELP aicr_tgrep_cache_bytes Logical file bytes, counting hard-linked data once within this process's sampled roots.",
+          "# TYPE aicr_tgrep_cache_bytes gauge",
+          ...Object.entries(inventory.footprint.bytes).map(([component, amount]) => `aicr_tgrep_cache_bytes{component="${component}",accounting="logical_unique"} ${amount}`),
+          "# TYPE aicr_tgrep_snapshots gauge",
+          `aicr_tgrep_snapshots ${inventory.footprint.readySnapshots}`,
+          "# TYPE aicr_tgrep_cache_sample_timestamp_seconds gauge",
+          `aicr_tgrep_cache_sample_timestamp_seconds ${inventory.sampledAtMs / 1000}`,
+        ] : []),
+      ].join("\n");
+    },
+  };
 }
 
 const DURATION_BUCKET_LABELS = [

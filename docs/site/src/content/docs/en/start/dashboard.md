@@ -198,7 +198,19 @@ listed credential provider, choose **Use environment variable** for a
 deployment-authorized reference or **Set new key** to enter a secret. The panel
 masks saved secrets.
 **Clear search key override** restores that provider's file or inherited key.
-Configure custom SearXNG endpoints and their credentials in the deployment YAML.
+Select `searxng` in the provider list to show its endpoint and filter settings.
+With database config format 4, you can set the endpoint and its key here or in
+the deployment YAML. A workspace that changes the endpoint needs its own key
+when that endpoint requires authentication.
+
+Use **Advanced → Machine review API** to manage global machine credentials,
+or **Workspaces → View → Workspace review API credentials** for a single
+workspace. The editor preserves saved, masked secrets by token ID. Workspace
+records use `id`, `principal`, `scopes`, and either `secret_env` or `secret`.
+Global records additionally require `workspaces`. New literals use
+`{"secret":{"value":"…"}}` and are sealed in the configuration database.
+Keep the API disabled until persistent request dispatch is available on the
+deployment. The admission-only path returns 503 after successful authorization.
 
 Reserved Queue settings (`workers.lock_ttl_seconds` and `dead_letter.*`) remain
 read-only because they have no runtime consumer. A reset also discards unsaved

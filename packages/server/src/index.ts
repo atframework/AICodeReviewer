@@ -37,6 +37,7 @@ import {
 import { admissionUnavailableReason, type RuntimeConfigManager } from "./runtime-config.js";
 import { createConfigApi, type ConfigApiOptions } from "./config-api.js";
 import { createPiCatalogApi } from "./pi-catalog.js";
+import { createReviewApi, type ReviewApiOptions } from "./review-api.js";
 import type { ReviewDeduplicator } from "./review-deduplicator.js";
 import type { LiveRunRegistry } from "./live-runs.js";
 import { ReviewCancelledError } from "./live-runs.js";
@@ -192,11 +193,13 @@ export interface ServerAppOptions {
   readonly worker?: QueueWorker;
   readonly pathPrefix?: string;
   readonly auth?: AuthConfig;
+  readonly reviewApi?: ReviewApiOptions;
   readonly asyncTriggers?: boolean;
   readonly deduplicator?: ReviewDeduplicator;
   readonly triggerRetry?: TriggerRetryConfig;
   readonly runsDir?: string;
   readonly metrics?: AicrMetrics;
+  readonly searchMetrics?: () => string;
   readonly observability?: ObservabilityApiOptions;
   /**
    * Automatic-commit receive path. When present, push/change-commit/
@@ -2447,8 +2450,13 @@ function mountRoutes(app: Hono, options: ServerAppOptions): void {
       return c.text("configuration unavailable", 503);
     }
   });
-  app.get("/metrics", (c) => c.text(formatPrometheusMetrics(metrics)));
+  app.get("/metrics", (c) => {
+    const search = options.searchMetrics?.();
+    const metricsText = formatPrometheusMetrics(metrics);
+    return c.text(search ? `${metricsText}\n\n${search}\n` : metricsText);
+  });
   registerDashboardRoutes(app, options);
+  if (options.reviewApi) app.route("/", createReviewApi(options.reviewApi));
   if (options.observability) {
     const observabilityApi = createObservabilityApi({
       ...options.observability,

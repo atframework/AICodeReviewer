@@ -25,16 +25,18 @@ worker。预装的 `pi-mcp-adapter` 通过其 host-managed SDK 入口装载。�
 262144 和 75%，再受固定模型窗口上限约束。Pi 1.7.0 使用严格大于的 `reserveTokens`
 比较，worker 调整该值以便在达到阈值时开始压缩。[Pi SDK 1.7.0](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/sdk.md)
 
-显式开启搜索时，随包的 `pi-web-access` 只注册公开搜索入口。试用路径支持携带鉴权的
-Brave、Exa、Tavily，依据生效 workspace 策略选序。worker 只拿到 provider 和占位标记，
+显式开启搜索时，随包的 `pi-web-access` 只注册公开搜索入口。试用路径支持
+Brave、Exa、Tavily 和自托管 SearXNG，依据生效 workspace 策略选序。worker 只拿到 provider 和占位标记，
 宿主决定固定协议、地址、凭据、限额和超时；拒绝重定向，禁用任意页面抓取、proxy 和托管摘要。
-SearXNG 自定义目的地、其他 provider 及真实供应商对账仍归 W1–W3。
+SearXNG 的受控占位地址只用于 worker 内部转发。宿主在固定端点启用 JSON 查询，支持匿名、Bearer
+或 Basic 鉴权。按层更改端点时切断旧端点的凭据继承。文件 workspace 的端点、过滤项和凭据可由
+Admin 或配置文件编辑，数据库覆盖要求格式 4。其他 provider 及真实供应商对账仍归 W1–W3。[SearXNG Search API](https://docs.searxng.org/dev/search_api.html) · [pi-web-access 上游](https://github.com/nicobailon/pi-web-access)
 
 前台复核通过 `pi-subagents/delegation` 委派一个固定叶节点。同一轮评审最多在首次进程中
 启动一次，子任务只收到一段指定的证据，不加载工具、MCP 或其他扩展。原始子任务工具及后台
 路径不会发送给模型，父子请求共用宿主的模型传输和配额。后台恢复和隔离验收仍待完成。
 
-数据库格式 4 标记 `builtin` 选择、绝对压缩阈值和新增的包策略。旧字段写入继续选所需的较低格式，
+数据库格式 4 标记 `builtin` 选择、绝对压缩阈值、新增的包策略和文件工作区的 SearXNG 覆盖。旧字段写入继续选所需的较低格式，
 已经采用 v4 的配置后续使用 v4。完整阶段进度与验收记录见 [Plan.md](../../Plan.md#执行进度)。
 
 ## 现有代码与接入边界
@@ -75,7 +77,7 @@ P4 将交互界面置于人工调用端。自动评审只能用该任务获得�
 | pi-mcp-adapter | 启用受控 AICR server；只暴露小型发现/调用面或必要的直接工具。关闭 SDK 内置 `@earendil-works/pi-mcp` 的重复注册、系统 keychain、语义工具排序模型（`Jev`/`Clef`）、动态安装、外部 sampling 和配置导入；有状态 collector 在 run 内保持。 | 实际 list → 调用 search/fetch（覆盖同轮宿主直返与 pending follow-up 两条路径）→ report/summary 或 skip；手工断开连接并继续，重复 call ID 无重复 findings。 |
 | pi-web-access | 随包安装，按现行 `agent.web_search.enabled` 及凭据/域名授权激活。关闭时同时禁止匿名搜索、自动回退、克隆和外部摘要；启用时关闭 `useCurrentModel`、浏览器 cookies、自动开浏览器、仓库克隆、音视频及非受管远程摘要，限制主机、重定向、字节和时间，不向搜索发送私有 diff。 | 关闭时网络计数为零；开启后模拟指定后端结果、429 和超时，核对回退范围、脱敏和任何内部模型调用的归属。 |
 | pi-subagents | 简单评审不加载工具；复杂评审/长程步骤按需委派定界的只读任务。初始建议最大深度 1、同 run 并发 2、累计 4 个子任务，计入共同时间和预算。 | 验证前台及后台实际启动方式、固定包和身份继承、重启/取消及回执。若某条路径需要外部 pi 可执行文件，改用插件支持的 SDK runner/宿主注入或提交兼容补丁后实测。禁止以全局安装 CLI 达成验收。 |
-| pi-lens | 发行版唯一预装的补充包。在物化源码、显式启用的复杂任务中按需查符号、引用或模块报告。显式设置 `tools.ast_grep_replace.enabled: false`，默认不加载其四项 skill、格式化、自修、后台扫描和项目内工具安装。 | 只读快照完成一次代码导航并核对 revision；检查 `ast_grep_replace` 被拒绝、未写文件、无运行期下载、未引入新的常驻 prompt。P4/SVN 缺语言服务时回到现有 VCS 取源。 |
+| pi-lens | 发行版预装的可选导航包。现阶段需按全局或 workspace 显式启用，且存在固定 Git 提交的物化源码。每次评审最多复制 48 个变更文件、每个 128 KiB、合计 2 MiB。`aicr_read_structure` 只返回指定符号或包围块的有限长度片段。容器只读挂载，原生进程使用独立副本。 | 核对固定 revision、符号和包围块。原始工具只允许通过受限包装调用，强制拒绝写工具和越界路径。无项目配置、skill、格式化、自修、后台扫描及运行期安装。分层选路完成后限定复杂档。 |
 
 A01 保存同模型、同 revision、同 prompt 的无插件/默认/按需三个首请求，分别计算 system、工具 schema、skill 描述和总输入 token；无法取得原生 tokenizer 时固定估算器并记录方法，再用 provider 输入 usage 对照。拟定默认插件增量上限 1,024 tokens，分类器增量为 0。超限优先缩减直接注册工具、按需装载资源；不能删掉受保护规则凑数。插件内部调用模型必须经过受控模型出口；不能接管的付费路径关闭并记录，直到完成适配。
 

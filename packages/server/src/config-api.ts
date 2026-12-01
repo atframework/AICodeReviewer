@@ -51,6 +51,7 @@ import {
   isMarkdownDatabaseCollection,
   mergeConfigSources,
   mergePiPackagePolicies,
+  openConfigSecretLiterals,
   pageGlobalsFieldPaths,
   parseConfigPath,
   parseEffectiveConfig,
@@ -61,13 +62,16 @@ import {
   previewConfigRoute,
   publishConfig,
   resolveAnalysisSelection,
+  searxngCredentialNames,
   scrubText,
   SEALED_LITERAL_SECRET_FIELDS,
   validateDatabaseDocument,
   validateConfigNamespace,
   workspaceCompactionFields,
+  workspaceSearxngFields,
   workspaceWebSearchCredentialProviderSchema,
   workspaceWebSearchFields,
+  type AppConfig,
   type AppConfigInput,
   type ConfigChangesetOperation,
   type ConfigEntityCollection,
@@ -87,6 +91,7 @@ import { createAdminAuthMiddleware, type AdminAuthConfig, type AdminSessionStore
 import { MODEL_PROVIDER_PRESETS } from "@aicr/llm";
 import { listBuiltinTemplates } from "@aicr/outputs";
 import type { RuntimeConfigManager } from "./runtime-config.js";
+import { compileReviewApiTokenIndex } from "./review-api-auth.js";
 
 /** Mirrors the config source cap: one MiB JSON bodies are already generous. */
 const CONFIG_API_MAX_BODY_BYTES = 1024 * 1024;
@@ -560,13 +565,23 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
     const selected = resolveAnalysisSelection(view.effective, name).agent?.web_search;
     const stored = view.database.workspaceOverrides?.[name]?.web_search;
     const filePath = ["workspaces", "instances", name, "agent", "web_search"];
+    const supportsSearxng = (options.formatVersion ?? 2) >= CONFIG_BUILTIN_AGENT_FORMAT;
     return {
-      settings: Object.keys(workspaceWebSearchFields).map((nameKey) => {
-        const key = nameKey as keyof typeof workspaceWebSearchFields;
-        return { key, value: selected?.[key], fileValue: getPathValue(options.fileConfig, [...filePath, key]),
-          overridden: stored?.[key] !== undefined };
-      }),
-      keys: workspaceWebSearchCredentialProviderSchema.options.map((provider) => {
+      settings: [
+        ...Object.keys(workspaceWebSearchFields).map((nameKey) => {
+          const key = nameKey as keyof typeof workspaceWebSearchFields;
+          return { key, value: selected?.[key], fileValue: getPathValue(options.fileConfig, [...filePath, key]),
+            overridden: stored?.[key] !== undefined };
+        }),
+        ...(supportsSearxng ? Object.keys(workspaceSearxngFields).map(nameKey => {
+          const key = nameKey as keyof typeof workspaceSearxngFields;
+          return { key, section: "searxng", value: selected?.searxng?.[key],
+            fileValue: getPathValue(options.fileConfig, [...filePath, "searxng", key]),
+            overridden: stored?.searxng?.[key] !== undefined };
+        }) : []),
+      ],
+      keys: workspaceWebSearchCredentialProviderSchema.options.filter(provider =>
+        supportsSearxng || !searxngCredentialNames.some(name => name === provider)).map(provider => {
         const value = selected?.credentials[provider];
         const localFile = getPathValue(options.fileConfig, [...filePath, "credentials", provider]);
         return {
@@ -597,10 +612,26 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
             overridden: override !== undefined };
         }),
       } : {}),
+      ...(collection.kind === "workspace" && (options.formatVersion ?? 2) >= CONFIG_BUILTIN_AGENT_FORMAT ? {
+        reviewApiOverride: {
+          tokens: view.effective.workspaces.instances[name]?.review_api?.tokens ?? [],
+          overridden: view.database.workspaceOverrides?.[name]?.review_api?.tokens !== undefined,
+          branches: Object.entries(view.effective.workspaces.instances[name]?.review_api?.branches ?? {}),
+          branchesOverridden: view.database.workspaceOverrides?.[name]?.review_api?.branches !== undefined,
+        },
+      } : {}),
     })),
     ...Object.values(view.database.entities?.[DATABASE_KIND_COLLECTION[collection.kind]] ?? {}).map((record) => ({
       ...record, source: "database", readonly: false, shadowedByFile: fileNames.includes(record.name),
       effectiveValue: valueAt(view.effective, record.name),
+      ...(collection.kind === "workspace" && (options.formatVersion ?? 2) >= CONFIG_BUILTIN_AGENT_FORMAT ? {
+        reviewApiOverride: {
+          tokens: view.effective.workspaces.instances[record.name]?.review_api?.tokens ?? [],
+          overridden: getPathValue(record.value, ["review_api", "tokens"]) !== undefined,
+          branches: Object.entries(view.effective.workspaces.instances[record.name]?.review_api?.branches ?? {}),
+          branchesOverridden: getPathValue(record.value, ["review_api", "branches"]) !== undefined,
+        },
+      } : {}),
     })),
   ];
   view.recordsByKind.set(collection.kind, records);
@@ -755,6 +786,11 @@ const CONFIG_OPTIONS_SOURCES: Readonly<Record<string, (options: ConfigApiOptions
 // ---------------------------------------------------------------------------
 
 export function createConfigApi(options: ConfigApiOptions): Hono {
+  const validateReviewApi = (candidate: AppConfig) => {
+    if (candidate.review_api?.enabled !== true) return;
+    const opened = options.secretSealing ? openConfigSecretLiterals(candidate, options.secretSealing) : candidate;
+    compileReviewApiTokenIndex(opened, options.namespace, options.envLookup);
+  };
   validateConfigNamespace(options.namespace);
   const maxBodyBytes = options.maxBodyBytes ?? CONFIG_API_MAX_BODY_BYTES;
   const authMiddleware = createAdminAuthMiddleware({
@@ -1037,6 +1073,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         operations: body.value.operations as readonly ConfigChangesetOperation[],
         formatVersion: options.formatVersion ?? 2,
         secretSealing: options.secretSealing,
+        validateEffective: validateReviewApi,
       });
       // A09: preview is side-effect free by contract; the preview service
       // itself never writes. Report shape only — no env values exist here.
@@ -1100,6 +1137,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         operations,
         formatVersion: Math.min(writeFormat, Math.max(current.formatVersion, minimumDatabaseFormatForChangeset(operations))),
       });
+      validateReviewApi(prepared.effective);
       const result = await publishConfig(options.store, prepared, {
         secretSealing: options.secretSealing,
         ...(options.manager
@@ -1227,6 +1265,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         ...((options.formatVersion ?? 2) >= CONFIG_WORKSPACE_OVERRIDE_FORMAT ? {} : { formatVersion: options.formatVersion ?? 2 }),
       });
       assertNoInlineCredentials(prepared.document);
+      validateReviewApi(prepared.effective);
       const result = await publishConfig(options.store, prepared, {
         secretSealing: options.secretSealing,
         ...(options.manager

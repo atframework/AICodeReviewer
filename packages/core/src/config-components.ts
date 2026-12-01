@@ -969,6 +969,25 @@ const REVIEW_TREE_EXPANDED: readonly (readonly [
   ),
 ];
 
+function reviewApiRows(): ConfigFieldSpec[] {
+  const owner = { own: "business", wir: true, con: "packages/server/src/review-api-auth.ts", tid: "B01" } as const;
+  const tokenFields = [
+    ["id", "ZodString", "text"], ["principal", "ZodString", "text"],
+    ["scopes", "ZodEnum[]", "multiselect"], ["secret_env", "ZodString", "secret-ref"],
+    ["secret.value", "ZodString", "secret-value"], ["expires_at", "ZodString", "text"],
+    ["repo_refs", "ZodString[]", "ordered-list"],
+  ] as const;
+  return [
+    g("review_api.enabled", { ...owner, t: "ZodBoolean", ui: "toggle" }),
+    g("review_api.tokens[].workspaces[]", { ...owner, t: "union", ui: "matcher" }),
+    row("workspaces.instances.*.review_api.branches.*", WORKSPACE_ONLY, undefined, { ...owner, t: "union", ui: "matcher" }),
+    ...tokenFields.flatMap(([name, t, ui]) => [
+      g(`review_api.tokens[].${name}`, { ...owner, t, ui }),
+      row(`workspaces.instances.*.review_api.tokens[].${name}`, WORKSPACE_ONLY, undefined, { ...owner, t, ui }),
+    ]),
+  ];
+}
+
 function reviewTreeRows(): ConfigFieldSpec[] {
   const rows: ConfigFieldSpec[] = [];
   for (const [suffix, type, meta] of REVIEW_TREE_EXPANDED) {
@@ -1486,6 +1505,7 @@ function modelChainOverrideRows(): ConfigFieldSpec[] {
 // ---------------------------------------------------------------------------
 
 export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
+  ...reviewApiRows(),
   // ------------------------------------------------------- server (bootstrap)
   g("server.port", {
     t: "ZodNumber",

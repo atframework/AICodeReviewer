@@ -59,13 +59,18 @@ Docker 或 Podman worker 中装载。请将 `data/pi-packages` 和服务的其�
 
 内置 worker 通过预装的 `pi-mcp-adapter` 调用同一套 AICR 评审工具，只向模型展示该次评审获准的工具。
 开启 `agent.web_search` 时，可通过预装的 `pi-web-access` 查询公开资料。试用模式支持携带鉴权的
-Brave、Exa 和 Tavily，按配置顺序尝试，先排除 `exclude` 中的 provider。凭据只留在 AICR 宿主。
+Brave、Exa、Tavily 和自托管 SearXNG，按配置顺序尝试，先排除 `exclude` 中的 provider。凭据只留在 AICR 宿主。
 试用模式不支持通用页面抓取或托管摘要。为使用的每个 provider 配置宿主环境变量或托管凭据，
-不同工作区可以按下文的覆盖规则设置不同凭据。
+SearXNG 可以使用 Bearer token、Basic 用户名和密码，或匿名端点。不同工作区可以按下文的覆盖规则分别配置。
 
 在全局或工作区设置 `agent.plugins.pi-subagents.enabled: true`，可启用一次有边界的前台证据复核。
 子任务使用同一个固定模型，没有独立工具，不能发布、启动后台任务或继承其他扩展。
 父子请求使用同一个用量账本和预算。
+
+在全局或工作区设置 `agent.plugins.pi-lens.enabled: true`，可为固定 Git 提交的评审启用
+`aicr_read_structure`。工具可以读取符合条件的变更文件里的指定符号或指定行的包围块。
+worker 使用大小受限的源码副本，每次返回有限长度的片段。运行时关闭语言服务安装和后台扫描，
+不提供源码编辑。其他文件和 VCS 仍可使用 AICR 上下文工具。
 
 `native-llm` 使用与直连 LLM 回退相同的模型路由、评审 prompt、diff 压缩和结构化输出
 解析。它不会启动沙箱或生成 CLI runtime bundle。模型只能使用准备好的 prompt，无法
@@ -214,6 +219,7 @@ oh-my-pi 的接口面最完整；其余 agent 各取其 CLI 暴露的能力，�
 
 | Agent | 开关 | Provider / 凭据 | manifest mode |
 | --- | --- | --- | --- |
+| builtin | `agent.web_search.enabled` | Brave、Exa、Tavily、SearXNG。请求由宿主发出，凭据保留在宿主。 | `injected` |
 | oh-my-pi | `config.yml` 的 `web_search.enabled` | 完整 provider 链、16 个凭据 env 名、SearXNG | `injected` |
 | kilo | `kilo.json` 的 `permission.websearch: allow/deny` + `KILO_ENABLE_EXA` 激活 env | 仅 Exa（`credentials.exa` → `EXA_API_KEY`） | `injected` |
 | opencode | v1：`opencode.json` 的 `permission.websearch` + 激活 env 与 `OPENCODE_WEBSEARCH_PROVIDER`。v2：`permission.websearch` 加配置开关 `websearch`（`false` 或 `{ provider }`），因为 v2 无需激活 env 就会提供该工具 | 首个列出的 Exa 或 Parallel；只注入所选后端凭据 | `injected` |
@@ -225,6 +231,12 @@ kilo、claude-code、copilot-cli 以自动批准方式运行，其内置搜索�
 开关时默认可达；正是这个显式 deny 开关保证了评审的封闭性。一份全局
 `agent.web_search` 配置可以同时服务混合 workspace——某个 agent 不支持的 provider id
 与字段会被跳过并告警，而不是让整个运行失败。禁用搜索时不会注入任何搜索凭据 env。
+
+内置 Agent 的 `searxng.endpoint` 支持 HTTPS 或回环 HTTP，可带部署路径。请在
+SearXNG 服务启用 JSON 输出。宿主访问其 `/search` 并拒绝重定向。反向代理需要鉴权时，
+配置 `credentials.searxng_token`，或同时配置 Basic 用户名和密码。较窄作用域改用另一端点时，
+不会继承上层端点的 SearXNG 凭据。可通过 YAML 或 **Admin → Workspaces → View → Workspace web search overrides**
+配置该端点和对应凭据。文件工作区的 SearXNG 覆盖要求数据库配置格式 4。
 
 除 web search 之外，kilo 评审也不会读取开发者的全局 kilo 状态：AICR 会把
 `XDG_CONFIG_HOME`/`XDG_DATA_HOME` 重定向到每次运行的 bundle 内目录，因此宿主

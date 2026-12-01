@@ -195,6 +195,10 @@ function isWebSearchCredentialsMap(ancestors: readonly string[]): boolean {
   return ancestors.at(-1) === "credentials" && ancestors.includes("web_search");
 }
 
+function isReviewApiTokenList(ancestors: readonly string[]): boolean {
+  return ancestors.at(-1) === "tokens" && ancestors.at(-2) === "review_api";
+}
+
 /**
  * Template/prompt document maps (`outputs.templates`, `prompts.system`) hold
  * display text keyed by user-chosen names; the subtree is exempt from
@@ -237,6 +241,10 @@ export function mapConfigSecretLiterals<T>(root: T, transform: LiteralTransform)
       ]));
     }
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
+      if (key === "secret" && isReviewApiTokenList(ancestors) &&
+        isPlainObject(entry) && typeof entry.value === "string") {
+        return [key, { ...entry, value: transform(entry.value, "review_api.secret") }];
+      }
       if (SEALED_LITERAL_SECRET_FIELDS.has(key) && typeof entry === "string") {
         return [key, transform(entry, key)];
       }
@@ -330,10 +338,12 @@ function detectSecretLiteral(root: unknown, predicate: (value: string) => boolea
  */
 export function carryOverSecretLiterals(stored: unknown, next: unknown, baseAncestors: readonly string[] = []): unknown {
   const visit = (oldValue: unknown, newValue: unknown, ancestors: readonly string[]): unknown => {
+    const reviewToken = isReviewApiTokenList(ancestors);
     if (Array.isArray(newValue)) {
       if (!Array.isArray(oldValue)) return newValue.map((entry) => visit(undefined, entry, ancestors));
+      const identity = reviewToken ? "id" : "alias";
       const aliasOf = (entry: unknown): string | undefined =>
-        isPlainObject(entry) && typeof entry.alias === "string" ? entry.alias : undefined;
+        isPlainObject(entry) && typeof entry[identity] === "string" ? entry[identity] : undefined;
       const pairable = oldValue.every((entry) => aliasOf(entry) !== undefined)
         && newValue.every((entry) => aliasOf(entry) !== undefined);
       if (!pairable) return newValue.map((entry) => visit(undefined, entry, ancestors));
@@ -355,6 +365,7 @@ export function carryOverSecretLiterals(stored: unknown, next: unknown, baseAnce
     }
     for (const [key, child] of Object.entries(oldObject)) {
       if (Object.hasOwn(result, key) || cleared.has(key) || child === undefined) continue;
+      if (reviewToken && key === "secret" && result.secret_env !== undefined) continue;
       const credentialValue = key === "value" && isWebSearchCredentialsMap(ancestors.slice(0, -1));
       if (SEALED_LITERAL_SECRET_FIELDS.has(key) || key === "password_hash" || credentialValue) {
         result[key] = child;

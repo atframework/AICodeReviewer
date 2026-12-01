@@ -26,15 +26,14 @@ export const agentWebSearchCredentialProviderSchema = z.enum([
   "searxng_basic_password",
 ]);
 
-export const agentWebSearchSearxngSchema = z
-  .object({
-    endpoint: z.string().min(1).optional(),
-    categories: z.string().min(1).optional(),
-    engines: z.string().min(1).optional(),
-    language: z.string().min(1).optional(),
-    safesearch: z.number().int().min(0).max(2).optional(),
-  })
-  .strict();
+export const workspaceSearxngFields = {
+  endpoint: z.string().min(1),
+  categories: z.string().min(1),
+  engines: z.string().min(1),
+  language: z.string().min(1),
+  safesearch: z.number().int().min(0).max(2),
+};
+export const agentWebSearchSearxngSchema = z.strictObject(workspaceSearxngFields).partial();
 
 /**
  * A web_search credential: either the name of an env var on the AICR host
@@ -58,10 +57,8 @@ export const agentWebSearchShape = {
   searxng: agentWebSearchSearxngSchema,
 };
 
-/** Workspace Admin may replace credentials whose service destination is fixed by the adapter. */
-export const workspaceWebSearchCredentialProviderSchema = agentWebSearchCredentialProviderSchema.exclude([
-  "searxng_token", "searxng_basic_username", "searxng_basic_password",
-]);
+export const searxngCredentialNames = ["searxng_token", "searxng_basic_username", "searxng_basic_password"] as const;
+export const workspaceWebSearchCredentialProviderSchema = agentWebSearchCredentialProviderSchema;
 
 export const workspaceWebSearchFields = {
   enabled: agentWebSearchShape.enabled,

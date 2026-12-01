@@ -18,6 +18,10 @@ import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import type { ResolvedSearchTgrepConfig, WorkspaceLayout } from "@aicr/core";
+import type { TgrepQueryObservation } from "@aicr/mcp-output";
+
+import { createTgrepIndexMetrics, type TgrepSnapshotOutcome } from "./metrics.js";
+import { measureTgrepCacheRoots } from "./tgrep-cache-footprint.js";
 
 export const TGREP_CACHE_DIR_NAME = ".tgrep-cache";
 export const TGREP_SANDBOX_MOUNT_PATH = "/workspace/tgrep-cache";
@@ -35,6 +39,7 @@ export interface TgrepSearchHandle {
   readonly sandboxIndexDir?: string;
   readonly detail?: string;
   readonly release?: () => void;
+  readonly observeQuery?: (observation: TgrepQueryObservation) => void;
 }
 
 export interface TgrepPrepareInput {
@@ -107,6 +112,7 @@ function waitForCommand(child: ChildProcess, command: string): Promise<void> {
  * storage is local to the server, like the Git clone and run directories.
  */
 export class TgrepIndexManager {
+  readonly metrics = createTgrepIndexMetrics();
   private readonly config: ResolvedSearchTgrepConfig;
   private readonly spawnProcess: typeof spawn;
   private readonly now: () => number;
@@ -143,22 +149,44 @@ export class TgrepIndexManager {
       enabled: this.config.enabled,
       state: "degraded" as const,
     };
-    if (!this.config.enabled) return { ...degraded, detail: "disabled" };
+    if (!this.config.enabled) {
+      this.metrics.lookup("bypass");
+      return { ...degraded, detail: "disabled" };
+    }
 
+    const scheduledAt = performance.now();
     return this.serialize(cacheRoot, async () => {
+      const waitedMs = performance.now() - scheduledAt;
+      if (input.signal?.aborted) {
+        this.metrics.lookup("bypass", waitedMs);
+        return { ...degraded, detail: "cancelled" };
+      }
+      let outcome: TgrepSnapshotOutcome = "error";
       try {
         input.signal?.throwIfAborted();
         await mkdir(cacheRoot, { recursive: true });
         if (!(await lstat(cacheRoot)).isDirectory())
           throw new Error("tgrep cache must be a directory, without symlinks");
         const identity = await realpath(input.sourceRoot);
+        if (input.signal?.aborted) {
+          outcome = "bypass";
+          return { ...degraded, detail: "cancelled" };
+        }
         let snapshot = await this.findSnapshot(
           cacheRoot,
           identity,
           input.revision,
         );
+        outcome = snapshot === undefined ? "miss" : "hit";
         if (snapshot === undefined) {
-          snapshot = await this.buildSnapshot(cacheRoot, identity, input);
+          const startedAt = performance.now();
+          try {
+            snapshot = await this.buildSnapshot(cacheRoot, identity, input);
+            this.metrics.build("ready", performance.now() - startedAt);
+          } catch (error) {
+            this.metrics.build("failed", performance.now() - startedAt);
+            throw error;
+          }
         }
         const now = new Date(this.now());
         await utimes(join(snapshot, READY_FILE), now, now);
@@ -167,6 +195,7 @@ export class TgrepIndexManager {
           enabled: true,
           state: "ready",
           release: this.lease(snapshot),
+          observeQuery: this.metrics.query,
         };
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -177,6 +206,8 @@ export class TgrepIndexManager {
           error: detail,
         });
         return { ...degraded, detail };
+      } finally {
+        this.metrics.lookup(outcome, waitedMs);
       }
     });
   }
@@ -363,17 +394,39 @@ export class TgrepIndexManager {
     };
   }
 
-  async sweep(): Promise<void> {
-    if (this.config.dataDir === undefined) return;
-    for (const name of await directories(this.config.dataDir)) {
-      await this.sweepCacheRoot(join(this.config.dataDir, name));
+  prometheus(): string {
+    return this.metrics.prometheus([...this.leases.values()].reduce((sum, count) => sum + count, 0));
+  }
+
+  async sweepAndMeasure(workspacesRoot: string): Promise<void> {
+    const roots = new Set<string>();
+    try {
+      await this.sweep(roots);
+      await this.sweepWorkspacesRoot(workspacesRoot, roots);
+      const footprint = await measureTgrepCacheRoots(roots, SNAPSHOT_PREFIX, READY_FILE);
+      this.metrics.inventory(footprint, this.now());
+    } catch (error) {
+      this.metrics.inventoryError();
+      throw error;
     }
   }
 
-  async sweepWorkspacesRoot(workspacesRoot: string): Promise<void> {
+  async sweep(roots?: Set<string>): Promise<void> {
+    if (this.config.dataDir === undefined) return;
+    for (const name of await directories(this.config.dataDir)) {
+      const path = join(this.config.dataDir, name);
+      roots?.add(path);
+      await this.sweepCacheRoot(path);
+    }
+  }
+
+  async sweepWorkspacesRoot(workspacesRoot: string, roots?: Set<string>): Promise<void> {
     for (const name of await directories(workspacesRoot)) {
       const path = join(workspacesRoot, name);
-      if (name === TGREP_CACHE_DIR_NAME) await this.sweepCacheRoot(path);
+      if (name === TGREP_CACHE_DIR_NAME) {
+        roots?.add(path);
+        await this.sweepCacheRoot(path);
+      }
       else if (
         ![
           "source",
@@ -385,7 +438,7 @@ export class TgrepIndexManager {
           ".metadata",
         ].includes(name)
       )
-        await this.sweepWorkspacesRoot(path);
+        await this.sweepWorkspacesRoot(path, roots);
     }
   }
 

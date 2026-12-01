@@ -22,6 +22,7 @@ import {
   type CompiledConfigMatcher,
 } from "./config-matcher.js";
 import { ConfigError, stableSerialize } from "./config-format.js";
+import { searxngCredentialNames } from "./config-web-search.js";
 import type {
   AppConfig,
   EffectiveConfigV2,
@@ -259,6 +260,28 @@ export function deepMergeAnalysis(base: unknown, override: unknown): unknown {
 
 type WorkspaceAgentSelection = AppConfig["agent"];
 
+/** Do not carry a SearXNG credential to a different destination or auth scheme. */
+export function mergeAnalysisSearchLayer(base: Record<string, unknown>, overlay: Record<string, unknown>): Record<string, unknown> {
+  const merged = deepMergeAnalysis(base, overlay) as Record<string, unknown>;
+  const baseEndpoint = isPlainObject(base.searxng) ? base.searxng.endpoint : undefined;
+  const endpoint = isPlainObject(overlay.searxng) ? overlay.searxng.endpoint : undefined;
+  const local = isPlainObject(overlay.credentials) ? overlay.credentials : {};
+  if (!isPlainObject(merged.credentials)) return merged;
+  const credentials = { ...merged.credentials };
+  if (endpoint !== undefined && endpoint !== baseEndpoint) {
+    for (const name of searxngCredentialNames) {
+      if (local[name] === undefined) delete credentials[name];
+    }
+  }
+  if (local.searxng_token !== undefined) {
+    if (local.searxng_basic_username === undefined) delete credentials.searxng_basic_username;
+    if (local.searxng_basic_password === undefined) delete credentials.searxng_basic_password;
+  } else if (local.searxng_basic_username !== undefined || local.searxng_basic_password !== undefined) {
+    delete credentials.searxng_token;
+  }
+  return { ...merged, credentials };
+}
+
 export interface ResolvedAnalysisSelection {
   readonly modelChain: string;
   readonly triageModelChain: string;
@@ -287,10 +310,16 @@ export function resolveAnalysisSelection(
     config.llm.triage_model_chain ??
     modelChain;
 
+  const agent = deepMergeAnalysis(deepMergeAnalysis(deepMergeAnalysis(config.agent, defaults.agent), instance?.agent), analysis?.agent) as WorkspaceAgentSelection;
+  const search = [defaults.agent, instance?.agent, analysis?.agent].reduce<Record<string, unknown>>(
+    (current, layer) => layer?.web_search === undefined ? current : mergeAnalysisSearchLayer(current, layer.web_search),
+    config.agent.web_search,
+  );
+
   return {
     modelChain,
     triageModelChain,
-    agent: deepMergeAnalysis(deepMergeAnalysis(deepMergeAnalysis(config.agent, defaults.agent), instance?.agent), analysis?.agent) as WorkspaceAgentSelection,
+    agent: { ...agent, web_search: search as WorkspaceAgentSelection["web_search"] },
     sandbox: deepMergeAnalysis(deepMergeAnalysis(deepMergeAnalysis(config.agent.sandbox, defaults.sandbox), instance?.sandbox), analysis?.sandbox) as ResolvedAnalysisSelection["sandbox"],
     review: deepMergeAnalysis(
       deepMergeAnalysis(deepMergeAnalysis(config.review, defaults.review), instance?.review),

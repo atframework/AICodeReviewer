@@ -118,7 +118,15 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 provider 顺序、排除列表或超时。为列表中的 provider 配置凭据时，选择
 **Use environment variable** 可使用部署已授权的环境变量，选择 **Set new key** 可写入
 新密钥。面板对保存的密钥显示掩码。**Clear search key override** 恢复该 provider
-在文件中设置或从上层继承的凭据。SearXNG 自定义地址和相应凭据在部署 YAML 中配置。
+在文件中设置或从上层继承的凭据。选择 `searxng` 后可编辑端点和过滤项。数据库配置使用
+格式 4 时，可在此面板或部署 YAML 设置 SearXNG 端点和凭据。工作区改用需要鉴权的新端点时，
+请配置该端点自己的凭据。
+
+在 **Advanced → Machine review API** 管理全局机器凭据，在 **Workspaces → View → Workspace review API credentials**
+管理单个工作区的凭据。保留 token ID 即可保留已遮罩的密钥。工作区记录需要 `id`、`principal`、
+`scopes`，以及 `secret_env` 或 `secret`。全局记录还需要 `workspaces`。新录入的字面值使用
+`{"secret":{"value":"…"}}`，配置数据库会封存。部署接通持久派发后再启用，当前仅有准入时，
+鉴权通过后仍返回 503。
 
 Queue 的预留字段（`workers.lock_ttl_seconds`、`dead_letter.*`）没有运行时消费者，
 仍保持只读。重置也会丢弃当前页未保存的编辑；revision 冲突时展示最新数据库值再重试。

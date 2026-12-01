@@ -1,8 +1,10 @@
 export const BUILTIN_AGENT_PROTOCOL_VERSION = 1;
+export const BUILTIN_SEARXNG_ORIGIN = "http://127.0.0.1:1";
 export const BUILTIN_SEARCH_TRANSPORTS = {
   brave: { url: "https://api.search.brave.com/res/v1/web/search", method: "GET", header: "x-subscription-token", keyField: "braveApiKey" },
   exa: { url: "https://api.exa.ai/search", method: "POST", header: "x-api-key", keyField: "exaApiKey" },
   tavily: { url: "https://api.tavily.com/search", method: "POST", header: "authorization", keyField: "tavilyApiKey" },
+  searxng: { url: `${BUILTIN_SEARXNG_ORIGIN}/search`, method: "GET" },
 } as const;
 export type BuiltinSearchProvider = keyof typeof BUILTIN_SEARCH_TRANSPORTS;
 const BUILTIN_MODEL_ORIGIN = "http://aicr-builtin.invalid";
@@ -66,6 +68,14 @@ export interface BuiltinPiPackage {
   readonly resources: Readonly<Partial<Record<"extensions" | "skills" | "prompts" | "themes", readonly string[] | undefined>>>;
 }
 
+export const BUILTIN_LENS_MOUNT = "/workspace/pi-lens-source";
+
+export interface BuiltinLensInput {
+  readonly root: string;
+  readonly paths: readonly string[];
+  readonly revision: string;
+}
+
 export function isBuiltinSessionCheckpoint(value: unknown): value is BuiltinSessionCheckpoint {
   return typeof value === "object" && value !== null && "file" in value && "leafId" in value &&
     typeof value.file === "string" && /^[\dTZ-]+_[\da-f-]+\.jsonl$/iu.test(value.file) &&
@@ -88,6 +98,7 @@ export interface BuiltinStartFrame extends BuiltinFrame {
   readonly tools: readonly BuiltinToolDescriptor[];
   readonly search?: { readonly providers: readonly BuiltinSearchProvider[] };
   readonly delegateEvidence?: boolean;
+  readonly lens?: BuiltinLensInput;
   readonly packages?: readonly BuiltinPiPackage[];
   readonly checkpoint?: BuiltinSessionCheckpoint;
 }

@@ -12,15 +12,11 @@ View** 面板逐项保存或清除覆盖。旧版快照保持原有 resolver/has
 A02 的搜索配置接入 `agent.web_search.{enabled,providers,exclude,timeout_seconds}`
 及固定目的地的 `credentials.<provider>`。面板逐键保存和清除，支持受部署授权的
 env 引用及新写入的封存密钥。清除一项后，工作区恢复使用该字段的文件或继承值。
-SearXNG 自定义地址及其凭据目前由部署 YAML 管理，控制台编辑需补齐地址与凭据绑定。
-锁定版 pi-web-access 通过 `searxngBaseUrl` 和 `searxngHeaders` 接入反向代理鉴权，
-并在跨源重定向时移除额外请求头。0.48.0 的 `searxng.ts` 直接使用 JSON 中的请求头值，
-`SEARXNG_BASE_URL` 优先于 JSON 地址。A05 翻译器需要将既有 token 或 basic auth 绑定到
-获授权的地址，剔除未经过审核的地址环境变量，再由 worker 解析凭据和构造授权头。用两个
-本地端点验证不同 workspace 的请求和跨源重定向，确认第二个源收不到第一个源的授权头。
-[Pi 商店中的 0.48.0 说明](https://pi.dev/packages/pi-web-access)
-本批运行时验证覆盖现有 oh-my-pi adapter 的运行包物化。Pi worker 实际发起的搜索
-仍按 A05 的 W1–W3 验收。
+数据库格式 4 增加文件 workspace 的 SearXNG 端点、过滤项和凭据覆盖。`resolveAnalysisSelection`
+在较窄作用域变更端点时切断旧 SearXNG 凭据的继承，发布预览与运行时使用同一规则。宿主根据
+固定 generation 绑定端点和鉴权。锁定版 `pi-web-access` 0.48.0 读取 `SEARXNG_BASE_URL`
+的优先级高于 JSON，因此 worker 将它固定为内部占位地址，由宿主代理真正的 `/search` 查询。
+宿主禁止重定向，真实地址及 Bearer 或 Basic 凭据不进入 worker。 [Pi 商店](https://pi.dev/packages/pi-web-access)
 
 当前真源是 `packages/core/src/config.ts` 的 schema，`config-source.ts` 管理文件与数据库合并和所有权，`config-components.ts`、`config-ui-spec.ts` 决定字段能力和表单。服务通过 `config-api.ts` preview/publish 与 `runtime-config.ts` 安装 generation。ConfigStore 的持久实现支持 `storage`（SQLite 或 PostgreSQL）与 `redis`（`createRedisConfigStore`）三后端等价；业务关系表（插件制品/作业、触发请求、观测指标）落 `StoreDb`（SQLite 或 PostgreSQL）。现行全局 `agent`、`review` 前缀允许 DB 优先；文件拥有的实体目前会整体锁住同名记录（`file_owned`），`server` 整段属于 bootstrap。只在 schema 上新增字段会出现“文件可用、控制台保存被拒绝”的情况。
 
@@ -45,7 +41,7 @@ SearXNG 自定义地址及其凭据目前由部署 YAML 管理，控制台编辑
 
 ## pi-web-access 的 provider 与 key
 
-当前 `agent.web_search` 已有 `enabled`（默认 false）、`providers`、`exclude`、`timeout_seconds`、`credentials` 和 `searxng`。workspace defaults 与 instance 都接受逐项覆盖。`resolveAnalysisSelection` 合并全局、defaults、instance、匹配到的 route analysis，bootstrap 将合并后结果传给 adapter。provider 顺序数组整体替换，凭据 map 按 provider 合并；credential 字符串为 env 名，`{value: ...}` 为明文输入、持久化时封存。当前 runtime bundle 把 pi 搜索记为 not_applicable，oh-my-pi 有自己的 provider/env 翻译。仓库已有配置入口，内置 worker 仍需为 pi-web-access 做专门的翻译和真实包验收。
+`agent.web_search` 有 `enabled`（默认 false）、`providers`、`exclude`、`timeout_seconds`、`credentials` 和 `searxng`。全局、workspace defaults、instance 和匹配路由依次覆盖。provider 顺序数组整体替换，凭据按键继承并受目的地授权约束。credential 字符串为 env 名，`{value: ...}` 为写入时提供的值并在持久化时封存。内置 worker 走 `pi-web-access` 和宿主代理，已用真实扩展验收 Brave、Exa、Tavily 和 SearXNG。
 
 ```yaml
 agent:
@@ -67,7 +63,11 @@ workspaces:
 
 维护一张受锁版约束的 capability 表，键为 AICR provider ID，列为插件 provider 名、允许的认证方式、实际插件配置键/env 名、默认目的地、自定义 endpoint 能力及付费/匿名回退策略。设为 schema、UI 与翻译器的共同来源。例如 Brave/Tavily 对应 `braveApiKey`/`tavilyApiKey`；现有凭据枚举并未列全插件后端，部分后端授权语义也不同（如插件 kimi 依赖 Pi 订阅登录）。逐个核查现有 provider 并扩展经过验证的映射；未知组合、必需密钥缺失或当前 worker 无法提供的认证方式在发布预览中报具体 provider 和字段。显示支持的 key 类型，避免保存后悄悄改用匿名后端。
 
-worker 生成 run 专属 `PI_CODING_AGENT_DIR/web-search.json`，把有效顺序和排除规则翻译为 `searchRouting.providers` 与非空 `webSearch.allowedProviders`，并固定写入安全边界：`searchRouting.useCurrentModel: false`、`allowBrowserCookies: false`、`autoOpenBrowser: false`、`workflow: "none"`、`githubClone.enabled: false`、`githubPrIssue.enabled: false`、`youtube.enabled: false`、`video.enabled: false`、`fetchRouting.allowRemoteHostedProviders: false`、`fetch.allowedModes: ["readable", "raw"]`（除非 `answer` 模式显式接入宿主受控模型出口与账本），`ssrf.trustEnvProxy` 仅在部署显式配置受管出站代理时开启。只交付有效 provider 的凭据，优先投影为受管进程 env 引用，禁止插件读取开发机 HOME、浏览器 cookies、继承的其他 provider key 或执行 key 获取命令。禁用时不启动插件；启用但有效集合为空时关闭其工具并说明原因，禁止以省略 allowlist 的方式启用所有 provider。旧配置 `enabled: true, providers: []` 迁移时预览需要显式选择的 provider。实际调用串（含 fallback）在专用后端留可对账的次数和目标，记录不含查询内容。[0.48.0 包说明](https://cdn.jsdelivr.net/npm/pi-web-access@0.48.0/README.md)
+worker 生成 run 专属 `PI_CODING_AGENT_DIR/web-search.json`，将有效顺序翻译为
+`searchRouting.providers` 与 `webSearch.allowedProviders`。宿主保留真实凭据及目标，内部
+只传递占位值和有限的搜索参数。当前只向模型提供 `web_search`，禁止 proxy、任意页面抓取和
+托管摘要。关闭或显式空集合时不加载工具。迁移预览、供应商能力清单及按后端记录的调用对账仍归
+W1–W3。 [0.48.0 包说明](https://cdn.jsdelivr.net/npm/pi-web-access@0.48.0/README.md)
 
 | 编号 | 验收 |
 | --- | --- |

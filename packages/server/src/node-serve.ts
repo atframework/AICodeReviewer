@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { isIP, isIPv4 } from "node:net";
 
 import type { Hono } from "hono";
 
@@ -14,12 +15,51 @@ export interface ServeOptions {
   readonly proxy?: TrustProxyConfig;
 }
 
-function collectBody(req: IncomingMessage): Promise<Buffer> {
+export const REVIEW_API_BODY_LIMIT = 16 * 1024;
+
+interface ReviewApiTransport {
+  readonly secure: boolean;
+  readonly loopback: boolean;
+  readonly duplicateAuthorization: boolean;
+  readonly clientAddress?: string;
+}
+
+const reviewApiTransports = new WeakMap<Request, ReviewApiTransport>();
+
+export function getReviewApiTransport(request: Request): ReviewApiTransport {
+  return reviewApiTransports.get(request) ?? {
+    secure: new URL(request.url).protocol === "https:", loopback: false, duplicateAuthorization: false,
+  };
+}
+
+class ReviewApiBodyTooLarge extends Error {}
+
+function isReviewApiPath(url: string): boolean {
+  const path = new URL(url).pathname;
+  try {
+    return /\/api\/v1\/workspaces\/[^/]+\/reviews(?:\/.*)?$/u.test(decodeURI(path));
+  } catch {
+    return false;
+  }
+}
+
+function collectBody(req: IncomingMessage, limit?: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
+    let bytes = 0;
+    const onData = (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (limit !== undefined && bytes > limit) {
+        chunks.length = 0;
+        req.off("data", onData);
+        reject(new ReviewApiBodyTooLarge());
+      } else {
+        chunks.push(chunk);
+      }
+    };
+    req.on("data", onData);
+    req.once("end", () => resolve(Buffer.concat(chunks)));
+    req.once("error", reject);
   });
 }
 
@@ -61,6 +101,7 @@ function ipMatchesCidr(ip: string, cidr: string): boolean {
   const network = cidr.slice(0, slashIndex);
   const bitsStr = cidr.slice(slashIndex + 1);
   const bits = Number(bitsStr);
+  if (!isIPv4(normalizedIp) || !isIPv4(network) || !/^\d{1,2}$/u.test(bitsStr) || bits > 32) return false;
   const ipParts = normalizedIp.split(".").map(Number);
   const netParts = network.split(".").map(Number);
   if (ipParts.length !== 4 || netParts.length !== 4) return false;
@@ -79,6 +120,21 @@ function isTrustedProxy(remoteAddress: string | undefined, trustProxy: TrustProx
   if (trustProxy === "uniquelocal") return isUniqueLocalIp(remoteAddress) || isLoopbackIp(remoteAddress);
   if (Array.isArray(trustProxy)) return trustProxy.some((cidr) => ipMatchesCidr(remoteAddress, cidr));
   return false;
+}
+
+function reviewClientAddress(peer: string | undefined, forwarded: string[] | undefined, proxy: TrustProxyConfig | undefined): string | undefined {
+  const chain = forwarded?.length === 1 ? forwarded[0]?.split(",").map(address => address.trim()) : undefined;
+  let client = peer;
+  if (peer && proxy && chain && chain.length <= 16 && chain.every(address => isIP(address) !== 0) &&
+      isTrustedProxy(peer, proxy.trustProxy)) {
+    // With an unrestricted proxy setting accept only the adjacent proxy hop.
+    client = proxy.trustProxy === true ? chain.at(-1) :
+      [...chain].reverse().find(address => !isTrustedProxy(address, proxy.trustProxy)) ?? chain[0];
+  }
+  if (!client) return undefined;
+  const address = client.split("%", 1)[0]!.toLowerCase();
+  if (address.startsWith("::ffff:") && isIPv4(address.slice(7))) return address.slice(7);
+  return isIP(address) === 6 ? new URL(`http://[${address}]/`).hostname.slice(1, -1) : address;
 }
 
 function firstHeaderValue(value: string | string[] | undefined): string | undefined {
@@ -152,53 +208,17 @@ function resolveEffectiveBaseUrl(
   }
 }
 
-function toWebRequest(
+async function toWebRequest(
   req: IncomingMessage,
   hostname: string,
   proxyConfig: TrustProxyConfig | undefined,
 ): Promise<Request> {
   const remoteAddress = req.socket.remoteAddress;
-
-  if (proxyConfig && proxyConfig.trustProxy !== false && isTrustedProxy(remoteAddress, proxyConfig.trustProxy)) {
-    const effectiveBaseUrl = resolveEffectiveBaseUrl(proxyConfig, req.headers);
-    let url: string;
-    if (effectiveBaseUrl) {
-      const path = req.url ?? "/";
-      url = `${effectiveBaseUrl.origin}${path}`;
-    } else {
-      const protocol = (req.socket as unknown as Record<string, boolean>).encrypted ? "https" : "http";
-      url = `${protocol}://${hostname}${req.url ?? "/"}`;
-    }
-
-    const headers = new Headers();
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (value !== undefined) {
-        headers.set(key, Array.isArray(value) ? value.join(", ") : String(value));
-      }
-    }
-
-    const hasBody = req.method !== "GET" && req.method !== "HEAD";
-    if (!hasBody) {
-      return Promise.resolve(
-        new Request(url, {
-          method: req.method ?? "GET",
-          headers,
-        }),
-      );
-    }
-
-    return collectBody(req).then(
-      (body) =>
-        new Request(url, {
-          method: req.method ?? "GET",
-          headers,
-          body,
-        }),
-    );
-  }
-
-  const protocol = (req.socket as unknown as Record<string, boolean>).encrypted ? "https" : "http";
-  const url = `${protocol}://${hostname}${req.url ?? "/"}`;
+  const encrypted = (req.socket as { encrypted?: boolean }).encrypted === true;
+  const trustedProxy = proxyConfig && isTrustedProxy(remoteAddress, proxyConfig.trustProxy);
+  const effectiveBaseUrl = trustedProxy ? resolveEffectiveBaseUrl(proxyConfig, req.headers) : undefined;
+  const origin = effectiveBaseUrl?.origin ?? `${encrypted ? "https" : "http"}://${hostname}`;
+  const url = `${origin}${req.url ?? "/"}`;
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (value !== undefined) {
@@ -206,24 +226,22 @@ function toWebRequest(
     }
   }
 
+  const reviewApi = isReviewApiPath(url);
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
-  if (!hasBody) {
-    return Promise.resolve(
-      new Request(url, {
-        method: req.method ?? "GET",
-        headers,
-      }),
-    );
+  if (hasBody && reviewApi && Number(req.headers["content-length"]) > REVIEW_API_BODY_LIMIT) {
+    throw new ReviewApiBodyTooLarge();
   }
-
-  return collectBody(req).then(
-    (body) =>
-      new Request(url, {
-        method: req.method ?? "GET",
-        headers,
-        body,
-      }),
-  );
+  const body = hasBody ? await collectBody(req, reviewApi ? REVIEW_API_BODY_LIMIT : undefined) : undefined;
+  const request = new Request(url, { method: req.method ?? "GET", headers, ...(body ? { body } : {}) });
+  const forwarded = req.headersDistinct["x-forwarded-proto"];
+  const clientAddress = reviewApi ? reviewClientAddress(remoteAddress, req.headersDistinct["x-forwarded-for"], proxyConfig) : undefined;
+  reviewApiTransports.set(request, {
+    secure: encrypted || (trustedProxy === true && forwarded?.length === 1 && forwarded[0] === "https"),
+    loopback: remoteAddress !== undefined && isLoopbackIp(remoteAddress),
+    duplicateAuthorization: (req.headersDistinct.authorization?.length ?? 0) > 1,
+    ...(clientAddress === undefined ? {} : { clientAddress }),
+  });
+  return request;
 }
 
 async function sendResponse(res: ServerResponse, webResponse: Response): Promise<void> {
@@ -262,6 +280,11 @@ export function serve(app: Hono, options: ServeOptions = {}): Server {
       const response = await app.fetch(request);
       await sendResponse(res, response);
     } catch (error) {
+      if (error instanceof ReviewApiBodyTooLarge) {
+        res.writeHead(413, { "content-type": "application/json", "cache-control": "no-store", connection: "close" });
+        res.end(JSON.stringify({ error: { code: "request_too_large" } }));
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       res.statusCode = 500;
       res.setHeader("content-type", "application/json");

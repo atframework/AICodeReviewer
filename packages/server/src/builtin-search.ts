@@ -4,17 +4,69 @@ const MAX_REQUESTS = 12;
 const MAX_QUERY_CHARS = 8_192;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 
+interface SearchEndpoint {
+  readonly url: URL;
+  readonly method: "GET" | "POST";
+  readonly headers: Headers;
+  readonly secrets: readonly string[];
+}
+
+function credential(options: AgentWebSearchOptions, name: string): string | undefined {
+  const value = options.credentials?.[name];
+  const secret = (typeof value === "string" ? process.env[value] : value?.value)?.trim();
+  return secret && /^[\x21-\x7e]{1,512}$/u.test(secret) ? secret : undefined;
+}
+
+function searxngEndpoint(options: AgentWebSearchOptions): SearchEndpoint | undefined {
+  const config = options.searxng;
+  if (!config?.endpoint) return undefined;
+  let url: URL;
+  try { url = new URL(config.endpoint); } catch { return undefined; }
+  const loopback = url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
+    url.username || url.password || url.search || url.hash) return undefined;
+  const path = url.pathname.replace(/\/+$/u, "");
+  url.pathname = path.endsWith("/search") ? path : `${path}/search`;
+  const token = credential(options, "searxng_token");
+  const user = credential(options, "searxng_basic_username");
+  const password = credential(options, "searxng_basic_password");
+  const wantsToken = options.credentials?.searxng_token !== undefined;
+  const wantsBasic = options.credentials?.searxng_basic_username !== undefined || options.credentials?.searxng_basic_password !== undefined;
+  if (wantsToken && (!token || wantsBasic)) return undefined;
+  if (wantsBasic && (!user || user.includes(":") || !password)) return undefined;
+  const headers = new Headers({ accept: "application/json" });
+  const secrets: string[] = [];
+  if (token) {
+    headers.set("authorization", `Bearer ${token}`);
+    secrets.push(token);
+  } else if (user && password) {
+    const encoded = Buffer.from(`${user}:${password}`).toString("base64");
+    headers.set("authorization", `Basic ${encoded}`);
+    secrets.push(encoded, password);
+  }
+  return { url, method: "GET", headers, secrets };
+}
+
 export function createBuiltinSearchBroker(options: AgentWebSearchOptions | undefined, runSignal: AbortSignal) {
   if (!options?.enabled) return undefined;
   const supported = Object.keys(BUILTIN_SEARCH_TRANSPORTS) as BuiltinSearchProvider[];
   const excluded = new Set(options.exclude ?? []);
   const providerOrder = options.providers ?? supported;
-  const selected = new Map<BuiltinSearchProvider, string>();
+  const selected = new Map<BuiltinSearchProvider, SearchEndpoint>();
   for (const provider of providerOrder) {
     if (excluded.has(provider) || !supported.includes(provider as BuiltinSearchProvider)) continue;
-    const value = options.credentials?.[provider];
-    const key = (typeof value === "string" ? process.env[value] : value?.value)?.trim();
-    if (key && /^[\x21-\x7e]{1,512}$/u.test(key)) selected.set(provider as BuiltinSearchProvider, key);
+    const id = provider as BuiltinSearchProvider;
+    if (id === "searxng") {
+      const endpoint = searxngEndpoint(options);
+      if (endpoint) selected.set(id, endpoint);
+      continue;
+    }
+    const transport = BUILTIN_SEARCH_TRANSPORTS[id];
+    const key = credential(options, id);
+    if (key) selected.set(id, {
+      url: new URL(transport.url), method: transport.method, secrets: [key],
+      headers: new Headers({ accept: "application/json", [transport.header]: id === "tavily" ? `Bearer ${key}` : key }),
+    });
   }
   if (selected.size === 0) return undefined;
   let remaining = MAX_REQUESTS;
@@ -25,16 +77,25 @@ export function createBuiltinSearchBroker(options: AgentWebSearchOptions | undef
         throw new Error("Search provider is not permitted for this review.");
       }
       const provider = frame.provider as BuiltinSearchProvider;
-      const key = selected.get(provider)!;
-      const endpoint = BUILTIN_SEARCH_TRANSPORTS[provider];
+      const endpoint = selected.get(provider)!;
       const url = new URL(endpoint.url);
-      const headers = new Headers({ accept: "application/json", [endpoint.header]: provider === "tavily" ? `Bearer ${key}` : key });
+      const headers = new Headers(endpoint.headers);
       let body: string | undefined;
       if (endpoint.method === "GET") {
         if (typeof frame.query !== "string" || frame.query.length > MAX_QUERY_CHARS) throw new Error("Invalid search query.");
         const params = new URLSearchParams(frame.query);
-        if ([...params.keys()].some(name => !["q", "count", "freshness"].includes(name)) || !params.get("q")) {
+        const allowed = provider === "searxng" ? ["q", "format", "time_range"] : ["q", "count", "freshness"];
+        if ([...params.keys()].some(name => !allowed.includes(name)) || params.getAll("q").length !== 1 || !params.get("q")?.trim()) {
           throw new Error("Invalid web search parameters.");
+        }
+        if (provider === "searxng") {
+          const timeRange = params.get("time_range");
+          if (timeRange !== null && !["day", "week", "month", "year"].includes(timeRange)) throw new Error("Invalid web search time range.");
+          params.set("format", "json");
+          for (const name of ["categories", "engines", "language", "safesearch"] as const) {
+            const value = options.searxng?.[name];
+            if (value !== undefined) params.set(name, String(value));
+          }
         }
         url.search = params.toString();
       } else {
@@ -72,9 +133,12 @@ export function createBuiltinSearchBroker(options: AgentWebSearchOptions | undef
         await reader.cancel().catch(() => {});
         reader.releaseLock();
       }
-      const encodedKey = JSON.stringify(key).slice(1, -1);
-      const text = Buffer.concat(chunks, bytes).toString("utf8");
-      return { status: 200, body: text.replaceAll(encodedKey, "[redacted]").replaceAll(key, "[redacted]") };
+      let text = Buffer.concat(chunks, bytes).toString("utf8");
+      for (const secret of endpoint.secrets) {
+        const escaped = JSON.stringify(secret).slice(1, -1);
+        text = text.replaceAll(escaped, "[redacted]").replaceAll(secret, "[redacted]");
+      }
+      return { status: 200, body: text };
     },
   };
 }

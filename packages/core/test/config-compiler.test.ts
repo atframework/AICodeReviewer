@@ -252,6 +252,30 @@ describe("analysis layering (R04)", () => {
     expect(selection.modelChain).toBe("thorough");
     expect(selection.triageModelChain).toBe("thorough");
   });
+
+  it("keeps SearXNG credentials with their endpoint across the four analysis layers", () => {
+    const config = configWith({
+      agent: { web_search: { providers: ["searxng", "brave"], searxng: { endpoint: "https://global.invalid" },
+        credentials: { searxng_token: { value: "global-fixture" }, brave: { value: "brave-fixture" } } } },
+      workspaces: { defaults: { agent: { web_search: { searxng: { language: "en" } } } }, instances: {
+        "product-services": { agent: { web_search: { searxng: { endpoint: "https://workspace.invalid" },
+          credentials: { searxng_basic_username: { value: "reviewer" }, searxng_basic_password: { value: "workspace-fixture" } } } } },
+        "docs-only": {},
+      } },
+      routing: { rules: [rule({ analysis: { agent: { web_search: { searxng: { endpoint: "https://route.invalid" } } } } })] },
+    });
+    const inherited = resolveAnalysisSelection(config, "docs-only").agent?.web_search;
+    expect(inherited?.credentials.searxng_token).toEqual({ value: "global-fixture" });
+    const scoped = resolveAnalysisSelection(config, "product-services").agent?.web_search;
+    expect(scoped?.credentials).toEqual({ brave: { value: "brave-fixture" },
+      searxng_basic_username: { value: "reviewer" }, searxng_basic_password: { value: "workspace-fixture" } });
+    const hit = resolveRouteForEvent(compileExecutionGraph(config), PR_EVENT);
+    if (hit.status !== "matched") throw new Error("expected a match");
+    const routed = resolveAnalysisSelection(config, hit.rule.workspace, hit.rule).agent?.web_search;
+    expect(routed?.searxng).toEqual({ endpoint: "https://route.invalid", language: "en" });
+    expect(routed?.credentials).toEqual({ brave: { value: "brave-fixture" } });
+    expect(config.agent.web_search.credentials.searxng_token).toEqual({ value: "global-fixture" });
+  });
 });
 
 describe("output channel selection", () => {

@@ -533,10 +533,13 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
         while (attempt < maxAttempts) {
           try {
             input.signal?.throwIfAborted();
-            const client = clientFactory(currentModel);
+            const requestModel = input.useModelRequestOverrides === false
+              ? withoutRequestOverrides(currentModel)
+              : currentModel;
+            const client = clientFactory(requestModel);
             await options.beforeRequest?.(currentModel);
             input.signal?.throwIfAborted();
-            const result = await client.complete({ ...input, model: currentModel });
+            const result = await client.complete({ ...input, model: requestModel });
             const callCost = estimateCost(result.usage, extractModelPricing(currentModel));
             accumulatedCost += callCost;
 
@@ -619,4 +622,17 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
       }
     },
   };
+}
+
+function withoutRequestOverrides(model: ModelSpec): ModelSpec {
+  const {
+    extraBody: _body,
+    extraParams: _params,
+    toolChoice: _toolChoice,
+    parallelToolCalls: _parallelTools,
+    dropParams: _dropParams,
+    allowedOpenaiParams: _allowedParams,
+    ...transport
+  } = model;
+  return transport;
 }

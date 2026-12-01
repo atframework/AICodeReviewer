@@ -101,6 +101,7 @@ const AUDIT_PAGE_ASSIGNMENT: readonly (readonly [string, string])[] = [
   ["admin.", "advanced"],
   ["config_sources.", "advanced"],
   ["storage.", "advanced"],
+  ["review_api.", "advanced"],
 ];
 
 const AUDIT_ENTITY_PREFIX: Readonly<Record<string, string>> = {

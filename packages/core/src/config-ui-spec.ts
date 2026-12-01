@@ -1203,6 +1203,9 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
       { id: "prompt", label: "Prompt", scope: "entity", match: ["prompt"] },
       { id: "auth", label: "Authentication", scope: "entity", match: ["auth"] },
       {
+        id: "review-api", label: "Machine review API", scope: "entity", match: ["review_api."],
+      },
+      {
         id: "review",
         label: "Review overrides",
         scope: "entity",
@@ -1374,6 +1377,9 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         match: ["config_sources"],
       },
       { id: "storage", label: "Storage", scope: "globals", match: ["storage"] },
+      {
+        id: "review-api", label: "Machine review API", scope: "globals", match: ["review_api."],
+      },
     ],
   },
   { id: "versions", label: "Versions", globals: false, sections: [] },
@@ -1403,6 +1409,7 @@ const PAGE_ASSIGNMENT: readonly (readonly [string, string])[] = [
   ["admin.", "advanced"],
   ["config_sources.", "advanced"],
   ["storage.", "advanced"],
+  ["review_api.", "advanced"],
 ];
 
 function pageIdForRow(row: ConfigFieldSpec): string | undefined {

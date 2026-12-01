@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ConfigError, stableSerialize } from "./config-format.js";
-import { deepMergeAnalysis } from "./config-compiler.js";
+import { mergeAnalysisSearchLayer } from "./config-compiler.js";
 import { LITERAL_SECRET_FIELDS, SEALED_LITERAL_SECRET_FIELDS } from "./config-secret-sealing.js";
 import { isPlainObject } from "./utils.js";
 import { isMarkdownConfigMap, isMarkdownDatabaseCollection } from "./markdown-document.js";
@@ -38,6 +38,12 @@ function destinationContext(owner: Record<string, unknown>, triggers: readonly u
     if (isPlainObject(trigger)) result.trigger_destination = destinationContext(trigger, []);
   }
   return result;
+}
+
+function reviewTokenDestination(path: readonly string[], owner: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (path.at(-2) !== "tokens" || path.at(-3) !== "review_api") return undefined;
+  return Object.fromEntries(["principal", "scopes", "workspaces", "repo_refs", "expires_at"]
+    .filter(key => owner[key] !== undefined).map(key => [key, owner[key]]));
 }
 
 /** Includes inherited outbound credentials, which must not follow a changed URL. */
@@ -91,7 +97,7 @@ export function collectConfigSecretReferences(config: unknown): readonly ConfigS
       if (path.length === 0 && ["config_sources", "admin", "server", "storage"].includes(key)) continue;
       if ((key.endsWith("_env") || credentialMap) && typeof child === "string") {
         if (!ENV_NAME.test(child)) throw new ConfigError("invalid_secret_env", "Invalid environment reference.", { path: [...path, key] });
-        references.push({ env: child, target: [...path, key], destinations: destinationContext(owner, triggers) });
+        references.push({ env: child, target: [...path, key], destinations: reviewTokenDestination(path, owner) ?? destinationContext(owner, triggers) });
       }
       const newOwner = key === "web_search" || key === "source_repo" || key === "notify_feishu";
       // Each im connection is its own credential destination: its env refs and
@@ -118,7 +124,7 @@ export function collectConfigSecretReferences(config: unknown): readonly ConfigS
     && isPlainObject(layer.agent.web_search) ? layer.agent.web_search : {};
   const layerSearch = (base: Record<string, unknown>, layer: unknown, path: string[]): Record<string, unknown> => {
     const override = search(layer);
-    const effective = deepMergeAnalysis(base, override) as Record<string, unknown>;
+    const effective = mergeAnalysisSearchLayer(base, override);
     const prefix = [...path, "agent", "web_search"];
     for (let index = references.length - 1; index >= 0; index--) {
       if (prefix.every((token, at) => references[index]?.target[at] === token)) references.splice(index, 1);
@@ -230,6 +236,8 @@ function projectLiteralReferences(root: unknown, path: readonly string[] = []): 
   if (!isPlainObject(root)) return root;
   const fingerprint = (value: string): string => `AICR_LITERAL_${createHash("sha256").update(value).digest("hex")}`;
   return Object.fromEntries(Object.entries(root).map(([key, value]) => {
+    if (key === "secret" && path.at(-1) === "tokens" && path.at(-2) === "review_api" &&
+      isPlainObject(value) && typeof value.value === "string") return ["secret_env", fingerprint(value.value)];
     if (path.at(-1) === "credentials" && path.includes("web_search") && isPlainObject(value) && typeof value.value === "string") {
       return [key, fingerprint(value.value)];
     }

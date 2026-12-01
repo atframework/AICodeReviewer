@@ -1,11 +1,13 @@
 import { spawn, type SpawnOptions } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   createAicrOutputToolRegistry,
   executeTgrepSearch,
   parseSearchCodeInput,
   searchCodeHandlerFromEnv,
+  type SearchCodeOptions,
+  type TgrepQueryObservation,
 } from "../src/index.js";
 
 describe("aicr.search_code input validation", () => {
@@ -90,7 +92,8 @@ describe("searchCodeHandlerFromEnv", () => {
 });
 
 describe("executeTgrepSearch", () => {
-  function runSearch(script: string, maxResults = 50, timeoutMs?: number) {
+  function runSearch(script: string, maxResults = 50, timeoutMs?: number,
+    observation: Pick<SearchCodeOptions, "observe" | "signal" | "samplePlan"> = {}) {
     return executeTgrepSearch(
       {
         pattern: "--flag.*",
@@ -101,6 +104,7 @@ describe("executeTgrepSearch", () => {
       {
         indexDir: "fixture-index",
         sourceDir: process.cwd(),
+        ...observation,
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         spawnProcess: ((
           _command: string,
@@ -111,6 +115,7 @@ describe("executeTgrepSearch", () => {
           expect(args).toContain("--fixed-strings");
           expect(args).toContain("--line-number");
           expect(args).toContain("*.ts");
+          expect(args.includes("--stats")).toBe(observation.samplePlan === true);
           return spawn(process.execPath, ["-e", script], options);
         }) as typeof spawn,
       },
@@ -150,6 +155,32 @@ describe("executeTgrepSearch", () => {
     expect(await runSearch("setInterval(() => {}, 1000)", 50, 10)).toContain(
       "timed out",
     );
+  });
+
+  it("records one sampled indexed query even with zero matches", async () => {
+    const observe = vi.fn<(event: TgrepQueryObservation) => void>();
+    const script = 'process.stderr.write("Query plan: AND(2 trigrams) (candidates: 0/3; raw candidates: 0/3)\\n");process.exitCode = 1';
+    const sampled = await runSearch(script, 50, undefined, { samplePlan: true, observe });
+    expect(sampled).toBe(await runSearch(script));
+    expect(observe).toHaveBeenCalledOnce();
+    expect(observe).toHaveBeenCalledWith({ outcome: "empty", truncated: false, queryId: expect.any(String), durationMs: expect.any(Number),
+      plan: { kind: "indexed", candidates: 0, rawCandidates: 0, total: 3, noNarrowing: false } });
+  });
+
+  it("keeps truncated diagnostics unknown and emits cancellation and timeout once", async () => {
+    const observe = vi.fn<(event: TgrepQueryObservation) => void>();
+    const opts = { samplePlan: true, observe };
+    const script = 'process.stderr.write("Query plan: MatchAll (full scan) (candidates: 2/2; raw candidates: 2/2)\\n");process.stdout.write("a:1:x\\nb:1:x\\n")';
+    expect(await runSearch(script, 1, undefined, opts)).toContain("truncated");
+    expect(await runSearch("", 1, undefined, { ...opts, signal: AbortSignal.abort() })).toContain("cancelled");
+    expect(await runSearch("setTimeout(() => {}, 5000)", 1, 10, opts)).toContain("timed out");
+    const observations = observe.mock.calls.map(([event]) => event);
+    expect(observations.map(({ outcome, truncated, plan }) => ({ outcome, truncated, plan }))).toEqual([
+      { outcome: "matched", truncated: true, plan: { kind: "unknown" } },
+      { outcome: "cancelled", truncated: false, plan: { kind: "unknown" } },
+      { outcome: "timeout", truncated: false, plan: { kind: "unknown" } },
+    ]);
+    expect(new Set(observations.map(event => event.queryId)).size).toBe(3);
   });
 
   it("degrades gracefully when the binary is missing", async () => {

@@ -538,6 +538,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (page.id === "routing") renderLegacyRoutesSection();
     if (page.globals === true || page.entity === undefined) renderGlobalsSection(page);
     if (page.id === "agent") renderPiPackageCatalog();
+    if (page.id === "advanced") renderGlobalReviewApi(page);
   }
 
   function renderPiPackageCatalog() {
@@ -1384,7 +1385,11 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (!Array.isArray(search?.settings) || !Array.isArray(search.keys)) return null;
     const section = el("section", "cfg-panel");
     section.append(el("h3", "cfg-subtitle", "Workspace web search overrides"));
-    const labels = { enabled: "Web search", providers: "Search providers (comma separated)", exclude: "Excluded providers (comma separated)", timeout_seconds: "Search timeout (seconds)" };
+    const labels = {
+      enabled: "Web search", providers: "Search providers (comma separated)", exclude: "Excluded providers (comma separated)",
+      timeout_seconds: "Search timeout (seconds)", endpoint: "SearXNG endpoint", categories: "SearXNG categories",
+      engines: "SearXNG engines", language: "SearXNG language", safesearch: "SearXNG safe search (0–2)",
+    };
     const option = (label, value) => {
       const node = el("option", undefined, label);
       node.value = value;
@@ -1397,28 +1402,32 @@ function createApp({ root, api, runtime, formState, schedule }) {
       return label;
     };
     const display = (value) => Array.isArray(value) ? value.join(", ") || "[]" : String(value ?? "Inherited");
+    const showSearxng = search.settings.some(field => (field.key === "providers" && field.value?.includes("searxng")) ||
+      (field.section === "searxng" && (field.overridden || field.fileValue !== undefined)));
     for (const field of search.settings) {
       if (!Object.hasOwn(labels, field.key)) continue;
+      if (field.section === "searxng" && !showSearxng) continue;
       const row = el("div", "cfg-field");
       const toggle = field.key === "enabled";
-      const numeric = field.key === "timeout_seconds";
+      const numeric = field.key === "timeout_seconds" || field.key === "safesearch";
+      const list = field.key === "providers" || field.key === "exclude";
       const input = el(toggle ? "select" : "input", "cfg-input");
       if (toggle) input.append(option("Enabled", "true"), option("Disabled", "false"));
       if (numeric) {
         input.type = "number";
-        input.min = "1";
-        input.max = "300";
-        input.required = true;
+        input.min = field.key === "safesearch" ? "0" : "1";
+        input.max = field.key === "safesearch" ? "2" : "300";
       }
+      input.required = numeric || field.section === "searxng";
       input.value = Array.isArray(field.value) ? field.value.join(", ") : String(field.value ?? "");
       const label = labeled(labels[field.key], input, `cfg-workspace-search-${field.key}`);
-      const suffix = ["web_search", field.key];
+      const suffix = field.section === "searxng" ? ["web_search", "searxng", field.key] : ["web_search", field.key];
       const source = field.overridden ? "Database override" : field.fileValue !== undefined ? "Configuration file" : "Inherited";
       row.append(label, input, el("div", "cfg-field-note", `${source} · File value: ${display(field.fileValue)}`),
         button("cfg-btn cfg-btn-primary", `Save ${labels[field.key]}`, () => {
           if (!input.reportValidity()) return;
-          const value = toggle ? input.value === "true" : numeric ? input.valueAsNumber
-            : input.value.split(",").map(value => value.trim()).filter(Boolean);
+          const value = toggle ? input.value === "true" : numeric ? input.valueAsNumber : list
+            ? input.value.split(",").map(value => value.trim()).filter(Boolean) : input.value.trim();
           publishWorkspaceOverride(drawer, suffix, value);
         }));
       if (field.overridden) row.append(button("cfg-btn cfg-btn-ghost", `Clear override for ${labels[field.key]}`,
@@ -1468,6 +1477,94 @@ function createApp({ root, api, runtime, formState, schedule }) {
     return section;
   }
 
+  function renderReviewApiEditor(data, save, clear, global = false) {
+    const section = el("section", "cfg-panel");
+    section.append(el("h3", "cfg-subtitle", global ? "Machine review API" : "Workspace review API credentials"));
+    const id = global ? "cfg-global-review-api-tokens" : "cfg-workspace-review-api-tokens";
+    const label = el("label", "cfg-field-label", "Review API tokens (JSON)");
+    label.htmlFor = id;
+    const input = el("textarea", "cfg-input cfg-textarea");
+    input.id = id;
+    input.rows = 6;
+    input.value = JSON.stringify(data.tokens ?? [], null, 2);
+    input.spellcheck = false;
+    const enabled = el("input");
+    enabled.type = "checkbox";
+    enabled.checked = data.enabled === true;
+    if (global) {
+      const toggle = el("label", "cfg-field-label", "Enable machine review API");
+      toggle.prepend(enabled);
+      section.append(toggle);
+    }
+    const validation = el("div", "cfg-field-note");
+    validation.setAttribute("role", "status");
+    section.append(label, input, validation,
+      el("div", "cfg-field-note", "Keep a token’s ID to retain its masked secret. Enter a new secret as a value object or use an authorized secret_env."),
+      button("cfg-btn cfg-btn-primary", "Save review API settings", () => {
+        let tokens;
+        try {
+          tokens = JSON.parse(input.value);
+          if (!Array.isArray(tokens)) throw new Error();
+        } catch {
+          validation.textContent = "Enter a JSON array of token records.";
+          return;
+        }
+        validation.textContent = "";
+        const changes = tokens.map(token => {
+          if (token?.secret !== "<redacted>") return token;
+          const updated = { ...token };
+          delete updated.secret;
+          return updated;
+        });
+        void save({ tokens: changes, ...(global ? { enabled: enabled.checked } : {}) });
+      }));
+    if (clear) section.append(button("cfg-btn cfg-btn-ghost", "Clear review API token override", () => void clear()));
+    return section;
+  }
+
+  function renderGlobalReviewApi(page) {
+    const host = el("div");
+    els.main.append(host);
+    void api.getGlobals("review_api").then(result => {
+      if (!host.isConnected || currentPage()?.id !== page.id) return;
+      const baseInput = { baseRevision: result.head?.activeRevision ?? null, fileDigest: result.fileDigest };
+      host.append(renderReviewApiEditor(result.value ?? {}, value => submitChangeset({
+        operations: [{ op: "set", path: ["review_api"], value }], operationId: newOperationId(),
+        context: { kind: "action", page, baseInput },
+      }), undefined, true));
+    }).catch(error => {
+      if (host.isConnected) host.textContent = `Review API settings unavailable. ${error.message}`;
+    });
+  }
+
+  function renderReviewApiBranches(data, save, clear) {
+    const section = el("section", "cfg-panel");
+    section.append(el("h3", "cfg-subtitle", "Review API branch aliases"));
+    const label = el("label", "cfg-field-label", "SVN and Perforce branch aliases (JSON)");
+    label.htmlFor = "cfg-review-api-branches";
+    const input = el("textarea", "cfg-input cfg-textarea");
+    input.id = label.htmlFor;
+    input.rows = 5;
+    input.spellcheck = false;
+    input.value = JSON.stringify(Object.fromEntries(data.branches ?? []), null, 2);
+    const status = el("div", "cfg-field-note");
+    status.setAttribute("role", "status");
+    section.append(label, input, status, button("cfg-btn cfg-btn-primary", "Save branch aliases", () => {
+      let aliases;
+      try {
+        aliases = JSON.parse(input.value);
+        if (aliases === null || typeof aliases !== "object" || Array.isArray(aliases)) throw new Error();
+      } catch {
+        status.textContent = "Enter a JSON object of aliases.";
+        return;
+      }
+      status.textContent = "";
+      void save(aliases);
+    }));
+    if (clear) section.append(button("cfg-btn cfg-btn-ghost", "Clear branch alias override", () => void clear()));
+    return section;
+  }
+
   function renderDrawer() {
     const drawer = state.drawer;
     if (drawer === null) return;
@@ -1495,6 +1592,24 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (overrides !== null) box.append(overrides);
     const searchOverrides = renderSearchOverrides(drawer);
     if (searchOverrides !== null) box.append(searchOverrides);
+    if (drawer.record?.reviewApiOverride && !drawer.record.shadowedByFile) {
+      const path = ["workspaces", "instances", drawer.record.name, "review_api", "tokens"];
+      box.append(renderReviewApiEditor(drawer.record.reviewApiOverride, ({ tokens }) => submitChangeset({
+        operations: [{ op: "set", path, value: tokens }], operationId: newOperationId(),
+        context: { kind: "action", page: drawer.page, baseInput: drawer.baseInput, closeOnCommit: true },
+      }), drawer.record.reviewApiOverride.overridden ? () => submitChangeset({
+        operations: [{ op: "unset", path }], operationId: newOperationId(),
+        context: { kind: "action", page: drawer.page, baseInput: drawer.baseInput, closeOnCommit: true },
+      }) : undefined));
+      const branchPath = ["workspaces", "instances", drawer.record.name, "review_api", "branches"];
+      box.append(renderReviewApiBranches(drawer.record.reviewApiOverride, value => submitChangeset({
+        operations: [{ op: "set", path: branchPath, value }], operationId: newOperationId(),
+        context: { kind: "action", page: drawer.page, baseInput: drawer.baseInput, closeOnCommit: true },
+      }), drawer.record.reviewApiOverride.branchesOverridden ? () => submitChangeset({
+        operations: [{ op: "unset", path: branchPath }], operationId: newOperationId(),
+        context: { kind: "action", page: drawer.page, baseInput: drawer.baseInput, closeOnCommit: true },
+      }) : undefined));
+    }
 
     if (drawer.copiedRefs.length > 0) {
       const hint = el("div", "cfg-field-note");
@@ -1549,6 +1664,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
 
     const editor = drawerEditor();
     for (const section of drawer.page.sections) {
+      if (section.id === "review-api") continue; // The credential panel saves the token list atomically.
       const fieldEls = section.fields.map((field) => renderEditorField(editor, field));
       box.append(renderer.renderSection(section, fieldEls));
     }
@@ -1750,6 +1866,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
     clearChildren(entry.fieldsHost);
     entry.fieldNodes.clear();
     for (const section of page.sections) {
+      if (section.id === "review-api") continue;
       const fieldEls = section.fields.map((field) => renderEditorField(entry.editor, field));
       entry.fieldsHost.append(renderer.renderSection(section, fieldEls));
     }

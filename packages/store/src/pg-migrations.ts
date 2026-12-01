@@ -22,6 +22,7 @@ import type {
   MigrationStore,
   NamespaceMigrationPlan,
 } from "@aicr/core";
+import { REVIEW_API_REQUEST_SQL } from "./review-api-request-schema.js";
 
 /**
  * Transaction-scoped advisory lock key serializing store migrations across
@@ -527,10 +528,11 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("011_im_tables", 10, 11, MIGRATION_011_IM_TABLES),
   pgSqlStep("012_review_event", 11, 12, "ALTER TABLE review_runs ADD COLUMN review_event_json TEXT;"),
   pgSqlStep("013_im_reply_payload", 12, 13, "ALTER TABLE im_reply_outbox ADD COLUMN payload_json TEXT;"),
+  pgSqlStep("014_review_api_requests", 13, 14, REVIEW_API_REQUEST_SQL),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 13,
+  targetVersion: 14,
   steps: STORE_MIGRATION_STEPS,
 };

@@ -176,6 +176,8 @@ import {
 } from "./auto-commit-runtime.js";
 import { AutoCommitScheduler } from "./auto-commit-scheduler.js";
 import { type AuthConfig } from "./auth.js";
+import { compileReviewApiTokenIndex } from "./review-api-auth.js";
+import { createReviewApiRateLimiter } from "./review-api-rate-limit.js";
 import { createReviewDeduplicator } from "./review-deduplicator.js";
 import { ReviewDeferralManager } from "./deferral-manager.js";
 import { createRuntimeQueue } from "./runtime-queue.js";
@@ -5150,6 +5152,7 @@ interface BootstrapOpenedResources {
   store: StoreDb | undefined;
   sessionStore: ConfigStore | undefined;
   configStore: ConfigStore | undefined;
+  reviewApiRateStore: ConfigStore | undefined;
   catalogBackend: ModelCatalogBackend | undefined;
   closeAutoCommit: (() => Promise<void>) | undefined;
 }
@@ -5180,6 +5183,7 @@ export async function bootstrapServerApp(
     store: undefined,
     sessionStore: undefined,
     configStore: undefined,
+    reviewApiRateStore: undefined,
     catalogBackend: undefined,
     closeAutoCommit: undefined,
   };
@@ -5206,6 +5210,10 @@ export async function bootstrapServerApp(
         .catch((closeError: unknown) =>
           logBootstrapCloseFailure("configStore", closeError),
         );
+    }
+    if (opened.reviewApiRateStore !== undefined) {
+      await opened.reviewApiRateStore.close().catch((closeError: unknown) =>
+        logBootstrapCloseFailure("reviewApiRateStore", closeError));
     }
     if (opened.catalogBackend?.close !== undefined) {
       await opened.catalogBackend
@@ -5316,6 +5324,11 @@ async function bootstrapServerAppCore(
     };
   }
   const currentConfig = (): AppConfig => runtimeConfig.current().config;
+  // File-owned configuration still needs shared rate counters when enabled.
+  const reviewApiFileRateStore = !runtimeConfigStore && config.review_api?.enabled === true
+    ? await createConfigStoreFromDatabaseConfig(config.storage.database, resolveEnv) : undefined;
+  opened.reviewApiRateStore = reviewApiFileRateStore;
+  const reviewApiRateStore = runtimeConfigStore ?? reviewApiFileRateStore;
   const piPackageRoot = resolve(baseDir, "data", "pi-packages");
   const fileOnlyPackages = [config.agent, config.workspaces.defaults.agent, ...Object.values(config.workspaces.instances).map(workspace => workspace.agent)]
     .some(agent => Object.keys(agent?.packages ?? {}).some(name => !Object.hasOwn(PI_RELEASE_PACKAGES, name)));
@@ -5440,7 +5453,9 @@ async function bootstrapServerAppCore(
     !!adminAuthConfig ||
     catalogNeedsStore ||
     reflectionNeedsStore ||
+    runtimeConfig.current().config.review_api?.enabled === true ||
     runtimeConfig.mode === "database";
+  compileReviewApiTokenIndex(runtimeConfig.current().config, configSources.database.namespace, resolveEnv);
 
   let store: StoreDb | undefined;
   let sessionStore: ConfigStore | undefined;
@@ -6113,8 +6128,10 @@ async function bootstrapServerAppCore(
       contextCompaction: contextCompactionFromConfig(agentConfig),
       webSearch: webSearchFromConfig(agentConfig, selectedAgentAdapter?.kind !== "builtin" || builtinPackageAllowed(generationConfig, "pi-web-access", workspaceId), selectedAgentAdapter?.kind === "builtin"),
       builtinDelegateEvidence: selectedAgentAdapter?.kind === "builtin" && builtinPackageAllowed(generationConfig, "pi-subagents", workspaceId),
+      builtinLensEnabled: selectedAgentAdapter?.kind === "builtin" && builtinPackageAllowed(generationConfig, "pi-lens", workspaceId),
       ...(selectedAgentAdapter?.kind === "builtin" && piPackages ? { builtinPackages: await piPackages.select(generationConfig, workspaceId) } : {}),
       tgrepSearch: (input) => tgrepIndexManager.prepare(input),
+      onTgrepBypass: () => tgrepIndexManager.metrics.lookup("bypass"),
       ignoreLabelsResolver: (id: string) => {
         if (id === workspaceId)
           return reviewPolicy.labels?.ignore ?? ["aicr:ignore", "aicr-ignore"];
@@ -6265,7 +6282,9 @@ async function bootstrapServerAppCore(
     contextCompaction: contextCompactionFromConfig(config),
     webSearch: webSearchFromConfig(config, agentAdapter?.kind !== "builtin" || builtinPackageAllowed(config, "pi-web-access"), agentAdapter?.kind === "builtin"),
     builtinDelegateEvidence: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-subagents"),
+    builtinLensEnabled: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-lens"),
     tgrepSearch: (input) => tgrepIndexManager.prepare(input),
+    onTgrepBypass: () => tgrepIndexManager.metrics.lookup("bypass"),
     ignoreLabelsResolver: (workspaceId) => {
       try {
         const workspace = resolveWorkspaceConfig(config, workspaceId);
@@ -6791,8 +6810,7 @@ async function bootstrapServerAppCore(
   });
   const tgrepSweep = async (): Promise<void> => {
     try {
-      await tgrepIndexManager.sweep();
-      await tgrepIndexManager.sweepWorkspacesRoot(
+      await tgrepIndexManager.sweepAndMeasure(
         resolve(baseDir, currentConfig().workspaces.root ?? "workspaces"),
       );
     } catch (error) {
@@ -7271,11 +7289,15 @@ async function bootstrapServerAppCore(
       await deferralManager.drain();
       await autoCommitPipeline.close();
       await runtimeConfigStore?.close();
+      await reviewApiFileRateStore?.close();
       await queue.close?.();
       await catalogBackendToClose?.close?.();
     },
     // Runtime config manager (P4): admission barrier + generation pinning.
     runtimeConfig,
+    searchMetrics: () => tgrepIndexManager.prometheus(),
+    reviewApi: { namespace: configSources.database.namespace, admission: () => runtimeConfig.admission(), resolveEnv,
+      rateLimit: reviewApiRateStore ? createReviewApiRateLimiter(reviewApiRateStore, configSources.database.namespace) : null },
     // Config admin API surface (P5) �?mounted only with admin auth plus the
     // config store; independent of the stats store.
     ...(adminAuthConfig && runtimeConfigStore

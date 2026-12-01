@@ -233,7 +233,8 @@ Get-Command node,pnpm,git,rg
 功能 `web-search` · 主验收 `W1` · 必验组合 `global workspace disabled` · [实施步骤](review-refactor-implementation.md#pi-web-access-的-provider密钥与回退)
 
 - **执行**　A 继承 Brave/Tavily，B 仅用自己的 Tavily，另关掉搜索。两 workspace 同时搜，轮换后重试。
-- **通过条件**　正确后端收到所属 key，fallback 在有效集合内，关闭时出站搜索为 0。W2/W3 补非法配置和凭据生命周期。
+- **执行**　用两个不同的 SearXNG 端点回放 Bearer 和 Basic；在文件 workspace 的 Admin 配置端点、录入和清除 token，另用返回 302 的本地端点复测。
+- **通过条件**　正确后端收到所属 key，fallback 在有效集合内，关闭时出站搜索为 0。SearXNG 端点改变时父层凭据不随迁，旧快照继续持有原版本，响应重定向未跟随。
 - **保存证据**　真包版本、脱敏身份及调用序列。
 
 #### pi-subagents 的委派、预算与清理
@@ -248,9 +249,9 @@ Get-Command node,pnpm,git,rg
 
 功能 `pi-lens` · 主验收 `P5` · [实施步骤](review-refactor-implementation.md#按需代码导航插件-pi-lens)
 
-- **执行**　启用时查一个已知符号，再关插件运行相同简单任务。记录文件写入和安装网络计数。
-- **通过条件**　引用指向固定提交。简单任务首轮无需其工具说明，无运行期下载或修改快照。
-- **保存证据**　符号位置、工具 schema、文件差异。
+- **执行**　启用时按符号及指定行读取已知片段，提交越界路径和原始写工具调用。禁用后复跑；分层接通后对简单档复跑。另在断网容器验证。
+- **通过条件**　返回带固定 Git revision 的片段。写调用、越界读取均被拒绝，快照未被改写。禁用及简单档的首轮没有导航 schema。
+- **保存证据**　返回的符号位置和 revision、工具清单、文件比对、断网容器结果。
 
 ### 模型、评审策略与统计
 

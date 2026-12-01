@@ -211,8 +211,8 @@
 实施批次 [A02](#a02)、[A05](#a05)。对应签收 [web-search](review-refactor-acceptance.md#pi-web-access-的-provider密钥与回退)。
 
 1. 按锁版维护插件后端与 AICR provider/凭据映射。全局及 workspace 选择顺序和排除项。
-2. 为每个 run 下发独立配置和必要凭据，关闭时禁止匿名回退。
-3. 用两个本地接收器验证 429 回退、空 allowlist、轮换、冷启、unset。
+2. 每个 run 绑定宿主端点和凭据，worker 仅接收顺序和内部占位。SearXNG 更换端点时中止旧凭据继承，文件 workspace 通过格式 4 编辑端点及凭据。
+3. 用两个录制接收器验证 429 回退、空 allowlist、轮换和跨 scope 路由。执行 `builtin-search.test.ts`、`config-compiler.test.ts` 和浏览器的 SearXNG 用例。
 
 #### pi-subagents 的委派、预算与清理
 
@@ -226,9 +226,9 @@
 
 实施批次 [A01](#a01)、[A05](#a05)。对应签收 [pi-lens](review-refactor-acceptance.md#按需代码导航插件-pi-lens)。
 
-1. 按调研选择将 pi-lens 锁入发行包。
-2. 仅向显式启用并物化只读源码的复杂任务授予导航能力。
-3. 比较简单任务与启用任务的工具清单，并用固定源码查一次引用。
+1. 使用 `@aicr/agents` 锁定的 `pi-lens`，在全局或 workspace 显式启用。分层接通后再将作用域限定为复杂档。
+2. 由 `builtin-lens-snapshot.ts` 从固定 Git 提交的已物化变更文件生成只读副本。只投影 `aicr_read_structure`，工具通过 SDK 调用上游符号及包围块读取。
+3. 运行 `review-orchestrator.test.ts` 中的 `pinned model, VCS and report tools (lens)`。断网 Podman 用固定源码复测，核对工具清单、固定 revision、两个读取模式、写调用和越界拒绝。
 
 ### 模型、评审策略与统计
 
@@ -463,7 +463,7 @@
 | B01.2 | 加 `review_api` 的全局及 workspace 多 key。加载时编译有界 ID → 固定摘要索引，每次请求固定长度比较，输出 principal、scopes、允许目标。与 A02 接好封存及 generation 切换。 | 两个全局 key、两个 workspace key、跨域同名主体及无效 key 分别跑 POST/GET。轮换可续查自己的请求，撤权在两副本生效。记录 lookup 次数、脱敏日志和拒绝状态。 |
 | B01.3 | 根据 URL 定义、配置及可选 source 解析实际 binding，收紧 repo 范围；校验未知字段与重复授权头。在取源前应用共享限流。 | 单源与一个定义匹配两库各测；无授权目标无法读取，超限返回可重试状态且取源次数不随重放增长。索引或限流后端不可用按契约拒绝。 |
 
-定向入口 `node node_modules/vitest/vitest.mjs run packages/server/test/auth.test.ts packages/server/test/admin-auth.test.ts packages/server/test/routing-admission.test.ts packages/server/test/config-api.test.ts`。补从实际 HTTP listener 发起的 T1/T2，保持既有 trigger auth 用例。
+定向入口 `node node_modules/vitest/vitest.mjs run packages/server/test/review-api.test.ts packages/server/test/node-serve.test.ts packages/server/test/auth.test.ts packages/server/test/admin-auth.test.ts packages/server/test/routing-admission.test.ts packages/server/test/config-api.test.ts`。`review-api.test.ts` 从实际 listener 验证 TLS 转发、重复 Authorization、分块超限、跨域拒绝及轮换。浏览器用例在 Advanced 和文件工作区验证凭据覆盖。继续补共享限流、双副本撤权和实际派发后的 T1/T2。
 
 ### B02
 
@@ -475,7 +475,7 @@
 | B02.2 | SVN 按绑定的 UUID 及授权目录解析规范 revision 或已配置别名，保存 peg/operative revision。为 r1、另一目录提交、copy/rename、删除各造一例。 | 用同一仓库的 log/diff 独立核对数值与作用域。其他路径有 rN、本路径未变化的输入拒绝；移动分支不改变已固定请求。 |
 | B02.3 | P4 以已提交 CL 和授权 view 相交，记录受影响文件的实际前后版本。创建非连续 CL、跨 depot、stream 映射及 pending/shelved 样本。 | 与真实服务的 describe/文件历史比对；只评授权子集。取不到既有固定目标报告 source_unavailable。非法类型/别名不进入模型。 |
 
-定向入口 `node node_modules/vitest/vitest.mjs run packages/vcs/test/contracts.test.ts packages/vcs/test/git.test.ts packages/vcs/test/svn-live-repo.test.ts packages/vcs/test/p4-live-batch-diff.test.ts`。准备真实服务见[服务指南](../testing-services.md)和[基线环境变量](AGENTS.repository-baseline.md#real-service-test-endpoints)。B03 后对同一组版本再走一次 POST → 排队 → 移动分支 → GET。
+定向入口 `node node_modules/vitest/vitest.mjs run packages/vcs/test/contracts.test.ts packages/vcs/test/git-review-target.test.ts packages/vcs/test/git.test.ts packages/vcs/test/svn-live-repo.test.ts packages/vcs/test/p4-live-batch-diff.test.ts`。`git-review-target.test.ts` 使用真实 Git 仓库及独立克隆验证固定目标。准备真实服务见[服务指南](../testing-services.md)和[基线环境变量](AGENTS.repository-baseline.md#real-service-test-endpoints)。B03 后对同一组版本再走一次 POST → 排队 → 移动分支 → GET。
 
 ### B03
 

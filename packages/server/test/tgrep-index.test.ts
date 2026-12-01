@@ -1,5 +1,6 @@
 import { execFile, spawn, type SpawnOptions } from "node:child_process";
 import {
+  link,
   mkdir,
   mkdtemp,
   readFile,
@@ -14,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveSearchTgrepConfig, type WorkspaceLayout } from "@aicr/core";
 import { executeTgrepSearch } from "@aicr/mcp-output";
 import { buildTgrepGuidance, TgrepIndexManager } from "../src/tgrep-index.js";
+import { measureTgrepCacheRoots } from "../src/tgrep-cache-footprint.js";
 
 const exec = promisify(execFile);
 const testTgrep = process.env.AICR_TGREP_TEST_EXECUTABLE;
@@ -131,6 +133,31 @@ describe("TgrepIndexManager", () => {
     ).toBe("fixture");
   });
 
+  it("measures ready and residual data without counting hard links twice", async () => {
+    const cacheRoot = join(root, ".tgrep-cache");
+    const snapshot = join(cacheRoot, "aicr-tgrep-ready");
+    await mkdir(join(snapshot, "checkout"), { recursive: true });
+    await mkdir(join(snapshot, "index"));
+    await mkdir(join(snapshot, "sandbox-index"));
+    await writeFile(join(snapshot, "ready.json"), "{}");
+    await writeFile(join(snapshot, "checkout", "file.txt"), "abc");
+    const index = join(snapshot, "index", "files.bin");
+    await writeFile(index, "index");
+    await link(index, join(snapshot, "sandbox-index", "files.bin"));
+    const unready = join(cacheRoot, "aicr-tgrep-incomplete");
+    await mkdir(unready);
+    await writeFile(join(unready, "partial"), "four");
+    expect(await measureTgrepCacheRoots([cacheRoot, cacheRoot], "aicr-tgrep-", "ready.json")).toEqual({
+      bytes: { checkout: 3n, index: 7n, residual: 4n }, readySnapshots: 1,
+    });
+    await expect(measureTgrepCacheRoots([cacheRoot], "aicr-tgrep-", "ready.json", AbortSignal.abort())).rejects.toThrow(/abort/iu);
+    const manager = new TgrepIndexManager({ config: resolveSearchTgrepConfig(undefined), now: () => now });
+    await manager.sweepAndMeasure(root);
+    expect(manager.prometheus()).toContain('aicr_tgrep_cache_bytes{component="index",accounting="logical_unique"} 7');
+    expect(manager.prometheus()).toContain("aicr_tgrep_snapshots 1");
+    expect(manager.prometheus()).toContain(`aicr_tgrep_cache_sample_timestamp_seconds ${now / 1000}`);
+  });
+
   it.each([0, 2])(
     "drains delayed Git archive padding before handling exit %i",
     async (exitCode) => {
@@ -210,6 +237,11 @@ describe("TgrepIndexManager", () => {
     now += dayMs;
     const renewed = await manager.prepare(prepareInput());
     expect(renewed.indexDir).not.toBe(first.indexDir);
+    const metrics = manager.metrics.prometheus();
+    expect(metrics).toContain('aicr_tgrep_snapshot_lookups_total{outcome="hit"} 1');
+    expect(metrics).toContain('aicr_tgrep_snapshot_lookups_total{outcome="miss"} 3');
+    expect(metrics).toContain('aicr_tgrep_build_duration_seconds_count{outcome="ready"} 3');
+    expect(metrics).toContain('aicr_tgrep_snapshot_wait_duration_seconds_count 4');
     expect(await readFile(join(first.checkoutDir, "app.ts"), "utf8")).toBe(
       "first.revision\n",
     );
@@ -291,6 +323,10 @@ describe("TgrepIndexManager", () => {
     expect(await readdir(manager.cacheRootFor(input))).toEqual([]);
     fail = false;
     expect((await manager.prepare(input)).state).toBe("ready");
+    const metrics = manager.metrics.prometheus();
+    expect(metrics).toContain('aicr_tgrep_snapshot_lookups_total{outcome="miss"} 2');
+    expect(metrics).toContain('aicr_tgrep_snapshot_lookups_total{outcome="error"} 0');
+    expect(metrics).toContain('aicr_tgrep_build_duration_seconds_count{outcome="failed"} 1');
   });
 
   it("degrades without spawning for disabled and cancelled reviews", async () => {
@@ -312,6 +348,10 @@ describe("TgrepIndexManager", () => {
       await enabled.prepare({ ...prepareInput(), signal: AbortSignal.abort() }),
     ).toMatchObject({ state: "degraded" });
     expect(spawnProcess).not.toHaveBeenCalled();
+    expect(disabled.metrics.prometheus()).toContain('aicr_tgrep_snapshot_lookups_total{outcome="bypass"} 1');
+    expect(enabled.metrics.prometheus()).toContain('aicr_tgrep_snapshot_lookups_total{outcome="bypass"} 1');
+    expect(await enabled.prepare({ ...prepareInput(), sourceRoot: join(root, "missing") })).toMatchObject({ state: "degraded" });
+    expect(enabled.metrics.prometheus()).toContain('aicr_tgrep_snapshot_lookups_total{outcome="error"} 1');
   });
 
   it("aborts an in-flight index build without publishing a snapshot", async () => {
@@ -361,17 +401,27 @@ describe("TgrepIndexManager", () => {
       const manager = new TgrepIndexManager({
         config: resolveSearchTgrepConfig(undefined),
         spawnProcess,
+        now: () => now,
       });
       const handle = await manager.prepare(prepareInput());
       expect(handle.state).toBe("ready");
+      const reused = await manager.prepare(prepareInput());
+      expect(reused.cacheRoot).toBe(handle.cacheRoot);
+      now += dayMs;
+      const rebuilt = await manager.prepare(prepareInput());
+      expect(rebuilt.state).toBe("ready");
+      expect(rebuilt.cacheRoot).not.toBe(handle.cacheRoot);
+      expect(manager.metrics.prometheus()).toContain('aicr_tgrep_snapshot_lookups_total{outcome="hit"} 1');
+      expect(manager.metrics.prometheus()).toContain('aicr_tgrep_snapshot_lookups_total{outcome="miss"} 2');
       const query = { pattern: "first.revision", literal: true };
-      expect(
-        await executeTgrepSearch(query, {
-          indexDir: handle.indexDir,
-          sourceDir: handle.checkoutDir,
-          spawnProcess,
-        }),
-      ).toMatch(/app\.ts:1:first\.revision/u);
+      const searchOptions = { indexDir: handle.indexDir, sourceDir: handle.checkoutDir, spawnProcess };
+      const plain = await executeTgrepSearch(query, searchOptions);
+      const observed = vi.fn();
+      const sampled = await executeTgrepSearch(query, { ...searchOptions, samplePlan: true, observe: observed });
+      expect(plain).toMatch(/app\.ts:1:first\.revision/u);
+      expect(sampled).toBe(plain);
+      expect(observed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: "matched", truncated: false,
+        plan: expect.objectContaining({ kind: "indexed", candidates: 1, total: 1 }) }));
 
       // Reproduce a container's different mount destination on the test host.
       const mountedCheckout = join(root, "mounted-checkout");

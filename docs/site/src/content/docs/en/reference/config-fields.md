@@ -624,6 +624,33 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.pull_request.schedule.rules[]` | object[] | — | Weekly rule groups for PR/MR review (`days` weekday set + `windows` `HH:mm` ranges, union across groups); `rules: []` lifts all weekly limits; unset everywhere falls back to `review.auto_commit.schedule` |
 | `review.pull_request.include_target_branches` | string[] | — | Exact, case-sensitive PR/MR target (base) branch names (no glob/regex); unlisted targets are ignored at reception, unknown targets are allowed, and push/issue/manual flows are unaffected; nearest layer wins, `[]` accepts all target branches |
 
+## `review_api`
+
+Machine credentials apply only to the versioned workspace review endpoints. Define them in trusted deployment configuration or in the dashboard's machine credential editor. Choose one credential source per token. Database values supplied inline are sealed at rest.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `review_api.enabled` | boolean | `false` | Enable machine API authentication. Durable review submission requires the request scheduler. |
+| `review_api.tokens[].id` | string | — | Key ID, unique across the deployment. |
+| `review_api.tokens[].principal` | string | — | Stable caller identity. Keep it when rotating keys for the same caller. |
+| `review_api.tokens[].scopes` | string[] | — | One or both of `review:create` and `review:read`. |
+| `review_api.tokens[].secret_env` | string | — | Environment variable holding the unpadded base64url encoding of 32 random bytes. |
+| `review_api.tokens[].secret.value` | string | — | Inline credential value in the same encoding. |
+| `review_api.tokens[].expires_at` | string | — | Optional expiration time with a UTC offset, in ISO 8601 format. |
+| `review_api.tokens[].repo_refs` | string[] | — | Optional allowlist of exact configured repository references. |
+| `review_api.tokens[].workspaces` | string[] | — | Workspace definition IDs, or `['*']` to grant across workspaces. |
+| `workspaces.instances.<id>.review_api.tokens[].id` | string | — | Deployment-unique key ID bound to this workspace definition. |
+| `workspaces.instances.<id>.review_api.tokens[].principal` | string | — | Stable caller identity within this workspace definition. |
+| `workspaces.instances.<id>.review_api.tokens[].scopes` | string[] | — | One or both of `review:create` and `review:read`. |
+| `workspaces.instances.<id>.review_api.tokens[].secret_env` | string | — | Environment variable holding the scoped credential. |
+| `workspaces.instances.<id>.review_api.tokens[].secret.value` | string | — | Inline scoped credential value. |
+| `workspaces.instances.<id>.review_api.tokens[].expires_at` | string | — | Optional expiration time with a UTC offset, in ISO 8601 format. |
+| `workspaces.instances.<id>.review_api.tokens[].repo_refs` | string[] | — | Optional allowlist of exact repository references within this workspace. |
+| `workspaces.instances.<id>.review_api.branches.<id>` | object | — | Trusted branch alias. Set exactly one of `svn_path`, `p4_depot`, and `p4_stream`. An Admin override replaces the alias map, and clearing the override restores the file configuration. |
+| `workspaces.instances.<id>.review_api.branches.<id>.svn_path` | string | — | Relative directory inside the workspace's bound SVN source. |
+| `workspaces.instances.<id>.review_api.branches.<id>.p4_depot` | string | — | Configured P4 depot subtree, with a final `/...` wildcard. |
+| `workspaces.instances.<id>.review_api.branches.<id>.p4_stream` | string | — | Exact P4 stream name. Stream view resolution requires the corresponding review adapter. |
+
 ## `queue`
 
 Narrative: [Queue and retry](/en/configuration/queue/).

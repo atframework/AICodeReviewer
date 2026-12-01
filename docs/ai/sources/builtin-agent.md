@@ -57,6 +57,16 @@ Pi 对 npm 按包名识别，对 Git 按去掉 ref 的仓库识别，对本地�
 - Anthropic 的 context engineering 文章讨论按需检索、精简有效上下文和压缩。其长期任务文章使用跨 session 的结构化进度记录；Managed Agents 的工程说明将会话持久状态与执行环境分离。对应 AICR 采用小型分类输入、取证工具按需发现、可恢复的宿主检查点和执行租约。[上下文工程](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) · [长程任务](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents) · [Managed Agents](https://www.anthropic.com/research/managed-agents)
 - AICR 原有 review rubric 已要求定位到变更行、验证调用者、允许无发现、等待 pending。新模板复用这些已明确的输出边界，再按 classifier、reviewer、子任务与摘要控制上下文。[仓库提示词依据](../../prompt-research.md) · [生产模板](../../../prompts/system/code-reviewer.system.md)
 
+### A04 模型协议补充核对
+
+2026-12-01 对照 Pi 1.7.0 安装产物与 provider 官方资料。当前 AICR 宿主须补齐以下三种传输和计量链路，真实账户回执归 A04.4。
+
+| 协议 | 对 AICR 剩余实施的约束 |
+| --- | --- |
+| Vertex AI | 使用配置的 project、location 和 publisher model 路径。宿主按部署身份获取并刷新访问令牌，记录实际流式 usage。ADC 会依次查环境指定文件、标准用户凭据文件和平台元数据，因此必须明确生产允许的身份来源并核查凭据隔离。[流式 REST](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/projects.locations.publishers.models/streamGenerateContent) · [ADC 查找顺序](https://docs.cloud.google.com/docs/authentication/application-default-credentials) |
+| Bedrock | `ConverseStream` 需要 `bedrock:InvokeModelWithResponseStream`，流包含 usage 元数据和终态错误。宿主对照同一调用的事件、取消与账单，SDK 内部和 AICR 重试需纳入同一请求口径。[ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html) |
+| Copilot | 官方 Copilot SDK 的后端模式仍使用 Copilot CLI runtime。Pi 1.7.0 安装产物含独立 GitHub Copilot OAuth 与请求头实现。A04 需在宿主验证允许的账户、令牌换发、目的端及实际调用与计量。[官方 SDK 后端部署](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/backend-services) · [Pi 锁版 OAuth](https://raw.githubusercontent.com/earendil-works/pi/v1.7.0/packages/ai/src/auth/oauth/github-copilot.ts) |
+
 ## HTTP 与版本控制
 
 机器凭据和 workspace 绑定的设计见[触发 API](../review-trigger-api.md)。

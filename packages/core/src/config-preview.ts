@@ -63,6 +63,7 @@ export interface ConfigChangesetPreviewInput {
   readonly fileDigest: string;
   readonly operations: ConfigPublishInput["operations"];
   readonly formatVersion?: number | undefined;
+  readonly validateEffective?: (config: EffectiveConfigV2) => void;
 }
 
 export type ConfigChangesetPreview =
@@ -110,6 +111,7 @@ export async function previewConfigChangeset(input: ConfigChangesetPreviewInput)
     });
     validateConfigSecretLiterals(prepared.document, input.secretSealing);
     validateConfigSecretLiterals(prepared.effective, input.secretSealing);
+    input.validateEffective?.(prepared.effective);
     const touched = new Set(
       input.operations
         .map((operation) => ("collection" in operation ? `${operation.collection}` : null))

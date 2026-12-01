@@ -53,14 +53,17 @@ import type {
   AgentVersionProbeResult,
   AgentWebSearchOptions,
   BuiltinSessionCheckpoint,
+  BuiltinLensInput,
 } from "@aicr/agents";
 import {
+  BUILTIN_LENS_MOUNT,
   materializeRuntimeBundle,
   OMP_AGENT_DIR_NAME,
   PI_AGENT_DIR_NAME,
 } from "@aicr/agents";
 import { createReviewDataHandler } from "./review-data.js";
 import { BuiltinPackageStartupError, runBuiltinAgentProcess } from "./builtin-agent-process.js";
+import { createBuiltinLensSnapshot } from "./builtin-lens-snapshot.js";
 import type { RuntimePiPackage } from "./pi-package-service.js";
 import type {
   RuntimeBundleInstruction,
@@ -275,6 +278,7 @@ export interface ServerReviewOrchestrationOptions {
   readonly tgrepSearch?: (
     input: TgrepPrepareInput,
   ) => Promise<TgrepSearchHandle | undefined>;
+  readonly onTgrepBypass?: () => void;
   /**
    * Explicit workspace layout resolver (P1b). When present, its layout wins
    * over the source-dir-name inference (deriveWorkspaceRoot) so isolated_v2
@@ -374,6 +378,7 @@ export interface ServerReviewOrchestrationOptions {
    */
   readonly webSearch?: AgentWebSearchOptions;
   readonly builtinDelegateEvidence?: boolean;
+  readonly builtinLensEnabled?: boolean;
   readonly builtinPackages?: readonly RuntimePiPackage[];
   /**
    * Workspace-level auxiliary context repositories (`context_repositories`),
@@ -1211,6 +1216,7 @@ interface AgentBundleContext {
   compaction?: AgentCompactionOptions;
   webSearch?: AgentWebSearchOptions;
   builtinDelegateEvidence?: boolean;
+  builtinLens?: BuiltinLensInput;
   builtinPackages?: readonly RuntimePiPackage[];
   runId?: string;
   progress?: ReviewProgress;
@@ -2298,6 +2304,10 @@ async function runAgentReviewInDirs(
     for (const item of builtinPackages) {
       extraMounts.push({ hostPath: item.root, containerPath: `/workspace/pi-packages/${item.id}`, readOnly: true });
     }
+    const lens = builtinCollector ? bundleContext?.builtinLens : undefined;
+    if (lens && sandbox.kind !== "native") {
+      extraMounts.push({ hostPath: lens.root, containerPath: BUILTIN_LENS_MOUNT, readOnly: true });
+    }
     if (
       tgrepHandle?.state === "ready" &&
       tgrepHandle.sandboxIndexDir !== undefined &&
@@ -2511,6 +2521,7 @@ async function runAgentReviewInDirs(
         ...(bundleContext?.builtinCheckpoint ? { checkpoint: bundleContext.builtinCheckpoint } : {}),
         ...(bundleContext?.webSearch ? { webSearch: bundleContext.webSearch } : {}),
         ...(bundleContext?.builtinDelegateEvidence ? { delegateEvidence: true } : {}),
+        ...(lens ? { lens: { ...lens, root: sandbox.kind === "native" ? lens.root : BUILTIN_LENS_MOUNT } } : {}),
         ...(bundleContext?.compaction ? { compaction: bundleContext.compaction } : {}) };
       try {
         builtinRun = await runBuiltinAgentProcess({ ...commonBuiltinOptions,
@@ -4504,6 +4515,8 @@ async function executeReviewInRunDirs(
         }),
       );
     }
+  } else {
+    options.onTgrepBypass?.();
   }
   const tgrepGuidance = buildTgrepGuidance(
     tgrepHandle,
@@ -4889,10 +4902,17 @@ async function executeReviewInRunDirs(
           executeTgrepSearch(input, {
             indexDir: tgrepHandle.indexDir,
             sourceDir: tgrepHandle.checkoutDir,
+            signal: context.signal,
+            ...(tgrepHandle.observeQuery ? { observe: tgrepHandle.observeQuery } : {}),
           })
       : undefined,
   );
   const runMetricsAccumulator = createReviewRunMetricsAccumulator();
+  const lens = options.agentAdapter?.kind === "builtin" && options.builtinLensEnabled &&
+    vcsKind === "git" && range.headRevision && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(range.headRevision) &&
+    scopedTree.fetchedFiles.length > 0
+    ? await createBuiltinLensSnapshot(scopedTree, changedPaths, range.headRevision, join(runDirs.root, "lens"), context.signal)
+    : undefined;
   const bundleContext: AgentBundleContext = {
     ...(liveRun
       ? {
@@ -4954,6 +4974,7 @@ async function executeReviewInRunDirs(
       : {}),
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),
     ...(options.builtinDelegateEvidence ? { builtinDelegateEvidence: true } : {}),
+    ...(lens ? { builtinLens: lens } : {}),
     ...(options.builtinPackages ? { builtinPackages: options.builtinPackages } : {}),
   };
   // Final completion replaces the preview with the authoritative invocation total.

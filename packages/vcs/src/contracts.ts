@@ -6,6 +6,86 @@ export interface ChangeRange {
   readonly files: readonly string[];
 }
 
+export type GitReviewEndpoint =
+  | { readonly kind: "commit"; readonly oid: string }
+  | { readonly kind: "branch" | "tag"; readonly name: string };
+
+export type GitReviewTarget = GitReviewEndpoint | {
+  readonly kind: "compare";
+  readonly base: GitReviewEndpoint;
+  readonly head: GitReviewEndpoint;
+  readonly mode: "direct" | "merge_base";
+};
+
+export interface FixedGitReviewTarget {
+  readonly vcs: "git";
+  readonly head: string;
+  readonly base: string;
+  /** Root commits use diff-tree --root even if the empty tree has no loose object. */
+  readonly root: boolean;
+  readonly files: readonly string[];
+  readonly requestedBase?: string;
+}
+
+export class GitReviewTargetError extends Error {
+  constructor(readonly code: "invalid_target" | "target_not_found" | "source_unavailable", message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "GitReviewTargetError";
+  }
+}
+
+export type SvnReviewTarget =
+  | { readonly kind: "revision"; readonly number: string }
+  // The server resolves the configured alias before invoking the adapter.
+  | { readonly kind: "branch"; readonly relativePath: string };
+
+export interface FixedSvnReviewTarget {
+  readonly vcs: "svn";
+  readonly repositoryUuid: string;
+  readonly repositoryRoot: string;
+  readonly scopeUrl: string;
+  readonly pegRevision: string;
+  readonly head: string;
+  readonly base: string;
+  /** Paths are relative to the adapter's configured workspace scope. */
+  readonly files: readonly string[];
+}
+
+export class SvnReviewTargetError extends Error {
+  constructor(readonly code: "invalid_target" | "target_not_found" | "source_unavailable", message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SvnReviewTargetError";
+  }
+}
+
+export type P4ReviewTarget =
+  | { readonly kind: "changelist"; readonly number: string }
+  | { readonly kind: "branch"; readonly depotScope: string };
+
+export interface FixedP4ReviewFile {
+  readonly path: string;
+  readonly depotPath: string;
+  readonly action: string;
+  readonly headRevision: string;
+  readonly baseRevision: string | null;
+}
+
+export interface FixedP4ReviewTarget {
+  readonly vcs: "p4";
+  readonly server: string;
+  readonly serverId: string | null;
+  readonly depotScope: string;
+  readonly head: string;
+  readonly files: readonly FixedP4ReviewFile[];
+}
+
+export class P4ReviewTargetError extends Error {
+  constructor(readonly code: "invalid_target" | "target_not_found" | "source_unavailable", message: string) {
+    super(message);
+    this.name = "P4ReviewTargetError";
+  }
+}
+
 export interface WorkspaceRef {
   readonly id: string;
   readonly sourceDir: string;

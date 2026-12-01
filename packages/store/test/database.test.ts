@@ -46,6 +46,7 @@ describe("store database", () => {
     (await insertReviewRun(store, { id: "old-run", eventId: "evt", workspaceId: "ws", status: "succeeded",
       branch: "main", headSha: "old-sha" }));
     store.sqlite.exec(`
+      DROP TABLE review_api_requests;
       DROP INDEX idx_review_runs_history;
       DROP INDEX idx_webhook_events_history;
       DROP INDEX idx_llm_usage_run;

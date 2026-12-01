@@ -18,6 +18,58 @@ const svn = process.env.AICR_SVN_TEST_EXECUTABLE;
 const svnadmin = svn && join(svn, "..", process.platform === "win32" ? "svnadmin.exe" : "svnadmin");
 
 describe.skipIf(!svn)("SVN local repository metadata and batch diff", () => {
+  it("pins SVN branch history and explicit revisions to the authorized repository path", async () => {
+    const base = resolve("build/tmp/svn-live-acceptance");
+    await mkdir(base, { recursive: true });
+    const root = await mkdtemp(join(base, "targets-"));
+    const repo = join(root, "repo");
+    const wc = join(root, "wc");
+    const url = pathToFileURL(repo).href;
+    const run = (bin: string, ...args: string[]): string =>
+      execFileSync(bin, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+    const sv = (...args: string[]): string => run(svn!, ...args);
+    const trunk = `${url}/trunk`;
+    const branch = `${url}/branches/stable`;
+    run(svnadmin!, "create", repo);
+    sv("checkout", "-q", url, wc);
+    await mkdir(join(wc, "trunk"));
+    await mkdir(join(wc, "branches"));
+    await writeFile(join(wc, "trunk", "a file.txt"), "base text\n");
+    sv("add", "-q", join(wc, "trunk"), join(wc, "branches"));
+    sv("commit", "-q", "-m", "initial", wc);
+    sv("copy", "-q", trunk, branch, "-m", "branch copy");
+    await writeFile(join(wc, "trunk", "a file.txt"), "unrelated text\n");
+    sv("commit", "-q", "-m", "trunk edit", wc);
+
+    const repository = new SvnVcsAdapter({ repositoryDir: wc, repositoryUrl: url });
+    const scoped = new SvnVcsAdapter({ repositoryDir: wc, repositoryUrl: branch });
+    const target = await repository.resolveFixedReviewTarget({ kind: "branch", relativePath: "branches/stable" });
+    expect(target).toEqual({ vcs: "svn", repositoryUuid: sv("info", "--show-item", "repos-uuid", branch).trim(),
+      repositoryRoot: url, scopeUrl: branch, head: "2", base: "1", pegRevision: "3", files: ["branches/stable/a file.txt"] });
+    expect(await repository.diffFixedReviewTarget(target))
+      .toMatchObject({ files: [{ newPath: "branches/stable/a file.txt", status: "added" }] });
+    const initial = await repository.resolveFixedReviewTarget({ kind: "revision", number: "1" }, target.repositoryUuid);
+    expect(initial).toMatchObject({ base: "0", head: "1", files: ["trunk/a file.txt"] });
+    await expect(scoped.resolveFixedReviewTarget({ kind: "revision", number: "3" })).rejects.toMatchObject({ code: "target_not_found" });
+    await expect(scoped.resolveFixedReviewTarget({ kind: "revision", number: "1" })).rejects.toMatchObject({ code: "target_not_found" });
+    await expect(repository.resolveFixedReviewTarget({ kind: "revision", number: "2147483648" })).rejects.toMatchObject({ code: "invalid_target" });
+    await expect(repository.resolveFixedReviewTarget({ kind: "revision", number: "2" }, "other")).rejects.toMatchObject({ code: "source_unavailable" });
+    await expect(repository.resolveFixedReviewTarget({ kind: "branch", relativePath: "trunk/../branches/stable" }))
+      .rejects.toMatchObject({ code: "invalid_target" });
+
+    sv("move", "-q", branch, `${url}/branches/renamed`, "-m", "rename branch");
+    const rename = await repository.resolveFixedReviewTarget({ kind: "branch", relativePath: "branches/renamed" });
+    expect(rename).toMatchObject({ head: "4", pegRevision: "4", files: ["branches/renamed/a file.txt"] });
+    await expect(repository.resolveFixedReviewTarget({ kind: "branch", relativePath: "branches/stable" }))
+      .rejects.toMatchObject({ code: "target_not_found" });
+    const removal = await scoped.resolveFixedReviewTarget({ kind: "revision", number: "4" }, target.repositoryUuid);
+    expect(removal).toMatchObject({ base: "3", head: "4", pegRevision: "3", files: ["a file.txt"] });
+    expect(await scoped.diffFixedReviewTarget(removal))
+      .toMatchObject({ files: [{ oldPath: "a file.txt", status: "deleted" }] });
+    expect(await repository.diffFixedReviewTarget(target))
+      .toMatchObject({ files: [{ newPath: "branches/stable/a file.txt", status: "added" }] });
+  }, 60_000);
+
   it("reads real XML metadata, tolerates a missing author, and diffs a batch", async () => {
     const base = resolve("build/tmp/svn-live-acceptance");
     await mkdir(base, { recursive: true });

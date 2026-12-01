@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 /**
  * `aicr.search_code` — indexed repository search backed by tgrep.
@@ -34,6 +35,28 @@ export interface SearchCodeOptions {
   readonly sourceDir: string;
   readonly timeoutMs?: number;
   readonly spawnProcess?: typeof spawn;
+  readonly signal?: AbortSignal | undefined;
+  readonly samplePlan?: boolean;
+  readonly observe?: (observation: TgrepQueryObservation) => void;
+}
+
+export type TgrepQueryOutcome = "matched" | "empty" | "timeout" | "error" | "cancelled" | "unknown";
+
+export type TgrepQueryPlan = { readonly kind: "unknown" } | {
+  readonly kind: "indexed" | "scan" | "mixed";
+  readonly candidates: number;
+  readonly rawCandidates: number;
+  readonly total: number;
+  readonly noNarrowing: boolean;
+};
+
+export interface TgrepQueryObservation {
+  readonly queryId: string;
+  readonly durationMs: number;
+  readonly outcome: TgrepQueryOutcome;
+  readonly truncated: boolean;
+  /** Absent when query-plan collection was not sampled. */
+  readonly plan?: TgrepQueryPlan;
 }
 
 export type SearchCodeHandler = (input: SearchCodeInput) => Promise<string>;
@@ -108,10 +131,26 @@ export function parseSearchCodeInput(input: unknown): SearchCodeInput {
 
 /** Hard output bound: matches are line-oriented; keep the prompt budget safe. */
 const MAX_OUTPUT_BYTES = 64 * 1024;
+const MAX_PLAN_BYTES = 8 * 1024;
 const DEFAULT_TIMEOUT_MS = 20_000;
 
 const TRUNCATION_HINT =
   "\n… Search output truncated. Narrow the pattern or path_glob.";
+
+function parseTgrepQueryPlan(stderr: string): TgrepQueryPlan {
+  const diagnostics = stderr.split(/\r?\n/u).filter(line => line.startsWith("Query plan: "));
+  if (diagnostics.length !== 1) return { kind: "unknown" };
+  const match = /^Query plan: (.+) \(candidates: (\d+)\/(\d+); raw candidates: (\d+)\/(\d+)\)(?: \(no index narrowing\))?$/u.exec(diagnostics[0]!);
+  if (!match) return { kind: "unknown" };
+  const expression = match[1]!;
+  const kind = expression === "MatchAll (full scan)" ? "scan" : expression.startsWith("OR(") && expression.includes("MatchAll") ? "mixed" :
+    expression.startsWith("AND(") || expression.startsWith("OR(") ? "indexed" : undefined;
+  const [candidates, total, rawCandidates, rawTotal] = match.slice(2, 6).map(Number) as [number, number, number, number];
+  if (!kind || ![candidates, total, rawCandidates, rawTotal].every(Number.isSafeInteger) ||
+      rawTotal !== total || candidates > rawCandidates || rawCandidates > total) return { kind: "unknown" };
+  return { kind, candidates, rawCandidates, total, noNarrowing: kind !== "scan" && rawCandidates === total &&
+    diagnostics[0]!.endsWith("(no index narrowing)") };
+}
 
 /**
  * Execute one bounded tgrep query. Returns the raw matches, a "(no matches)"
@@ -123,6 +162,8 @@ export async function executeTgrepSearch(
   options: SearchCodeOptions,
 ): Promise<string> {
   const maxResults = input.max_results ?? 50;
+  const queryId = options.observe ? randomUUID() : undefined;
+  const startedAt = performance.now();
   const args = [
     "--index-path",
     options.indexDir,
@@ -132,6 +173,7 @@ export async function executeTgrepSearch(
     "--path-separator",
     "/",
     "--hidden",
+    ...(options.samplePlan ? ["--stats"] : []),
     "--max-count",
     String(maxResults + 1),
     ...(input.literal ? ["--fixed-strings"] : []),
@@ -147,30 +189,53 @@ export async function executeTgrepSearch(
     let lines = 0;
     let truncated = false;
     let settled = false;
-    const finish = (text: string): void => {
+    const diagnostics: Buffer[] = [];
+    let planBytes = 0;
+    let planOverflow = false;
+    const finish = (outcome: TgrepQueryOutcome, text: string): void => {
       if (!settled) {
         settled = true;
+        clearTimeout(timer);
+        options.signal?.removeEventListener("abort", cancel);
+        if (queryId && options.observe) {
+          const plan = options.samplePlan ?
+            (truncated || planOverflow || (outcome !== "matched" && outcome !== "empty") ? { kind: "unknown" } as const :
+              parseTgrepQueryPlan(Buffer.concat(diagnostics).toString("utf8"))) : undefined;
+          try { options.observe({ queryId, outcome, durationMs: performance.now() - startedAt, truncated,
+            ...(plan ? { plan } : {}) }); } catch { /* Observation failures cannot change a tool result. */ }
+        }
         resolve(text);
       }
     };
-    let child;
+    let child: ReturnType<typeof spawn> | undefined;
+    const cancel = () => {
+      finish("cancelled", "tgrep search cancelled.");
+      child?.kill("SIGKILL");
+    };
+    const timer = setTimeout(() => {
+      finish("timeout",
+        "tgrep search timed out; narrow the pattern or use `rg` on the materialized files.",
+      );
+      child?.kill("SIGKILL");
+    }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (options.signal?.aborted) { cancel(); return; }
     try {
       child = (options.spawnProcess ?? spawn)("tgrep", args, {
         cwd: options.sourceDir,
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: ["ignore", "pipe", options.samplePlan ? "pipe" : "ignore"],
       });
     } catch {
-      finish(
+      finish("error",
         "tgrep is unavailable in this environment; use `rg` on the materialized files instead.",
       );
       return;
     }
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(
-        "tgrep search timed out; narrow the pattern or use `rg` on the materialized files.",
-      );
-    }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (settled || planOverflow || !options.samplePlan) return;
+      if (planBytes + chunk.length > MAX_PLAN_BYTES) { planOverflow = true; return; }
+      planBytes += chunk.length;
+      diagnostics.push(chunk);
+    });
     child.stdout?.on("data", (chunk: Buffer) => {
       if (settled || truncated) return;
       let end = Math.min(
@@ -191,36 +256,36 @@ export async function executeTgrepSearch(
       bytes += end;
       if (end < chunk.length) {
         truncated = true;
-        child.kill("SIGKILL");
+        child?.kill("SIGKILL");
       }
     });
     child.on("error", () => {
-      clearTimeout(timer);
-      finish(
+      finish("error",
         "tgrep is unavailable in this environment; use `rg` on the materialized files instead.",
       );
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
       const stdout = new TextDecoder()
         .decode(Buffer.concat(chunks), { stream: truncated })
         .trimEnd();
       if (truncated) {
-        finish(stdout + TRUNCATION_HINT);
+        finish(lines > 0 ? "matched" : "unknown", stdout + TRUNCATION_HINT);
         return;
       }
       if (code === 0) {
-        finish(stdout || "(no matches)");
+        finish(stdout ? "matched" : "empty", stdout || "(no matches)");
         return;
       }
       if (code === 1 && stdout.trim().length === 0) {
-        finish("(no matches)");
+        finish("empty", "(no matches)");
         return;
       }
-      finish(
+      finish("error",
         `tgrep search failed (exit ${code}). Use read-only shell search or aicr.fetch_more_context.`,
       );
     });
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    if (options.signal?.aborted) cancel();
   });
 }
 

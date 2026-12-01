@@ -150,6 +150,8 @@ export interface ChatCompletionInput {
 	readonly maxTokens?: number;
 	readonly temperature?: number;
 	readonly signal?: AbortSignal;
+	/** A bounded host task owns the request shape across all gateway fallback models. */
+	readonly useModelRequestOverrides?: false;
 }
 
 export interface ChatCompletionUsage {

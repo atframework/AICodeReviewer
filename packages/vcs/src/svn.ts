@@ -20,10 +20,13 @@ import type {
   CommitMetadataRecord,
   ExtraContextRequest,
   ExtraContextResult,
+  FixedSvnReviewTarget,
   ScopedTree,
+  SvnReviewTarget,
   VcsAdapter,
   WorkspaceRef,
 } from "./contracts.js";
+import { SvnReviewTargetError } from "./contracts.js";
 import { parseUnifiedDiff, type ParsedDiff } from "./diff.js";
 import { filterFilesByPatterns, filterFilesByWatchPath } from "./path-filters.js";
 
@@ -321,6 +324,24 @@ function redactSvnSecret(text: string, secret: string | undefined): string {
   return secret ? text.replaceAll(secret, "***") : text;
 }
 
+function isFixedRevision(value: string): boolean {
+  // Keep the accepted range portable across SVN clients with 32-bit revnums.
+  return /^[1-9][0-9]{0,9}$/u.test(value) && Number(value) <= 2_147_483_647;
+}
+
+function fixedSvnBranchUrl(boundUrl: string, relativePath: string): string {
+  const parts = relativePath.split("/");
+  if (relativePath.length > 1024 || /[\\\p{Cc}]/u.test(relativePath) ||
+      parts.some(part => part === "" || part === "." || part === "..")) {
+    throw new SvnReviewTargetError("invalid_target", "Invalid configured SVN branch path.");
+  }
+  return `${boundUrl}/${parts.map(part => encodeURIComponent(part)).join("/")}`;
+}
+
+function isSvnPathAbsent(error: unknown): boolean {
+  return /\b(?:W170000|E160006|E160013)\b/u.test(getSvnErrorText(error));
+}
+
 export class SvnVcsAdapter implements VcsAdapter {
   readonly kind = "svn" as const;
 
@@ -400,6 +421,115 @@ export class SvnVcsAdapter implements VcsAdapter {
       throw new Error("SVN info URL conflicts with configured source");
     }
     return fields;
+  }
+
+  /** Resolve only a bound URL or its configured subdirectory against fixed SVN revisions. */
+  async resolveFixedReviewTarget(target: SvnReviewTarget, expectedUuid?: string): Promise<FixedSvnReviewTarget> {
+    if (!this.repositoryUrl) {
+      throw new SvnReviewTargetError("source_unavailable", "SVN review requires a configured repository URL.");
+    }
+    if (target.kind === "revision" && !isFixedRevision(target.number)) {
+      throw new SvnReviewTargetError("invalid_target", "SVN revision is outside the supported positive integer range.");
+    }
+    try {
+      const boundUrl = sanitizeSourceUrl(this.repositoryUrl);
+      const scopeUrl = target.kind === "branch" ? fixedSvnBranchUrl(boundUrl, target.relativePath) : boundUrl;
+      let peg = target.kind === "branch" ? "HEAD" : target.number;
+      const infoAt = async (revision: string): Promise<string> =>
+        (await this.runSvn(["info", "--xml", "-r", revision, "--", `${scopeUrl}@${revision}`])).stdout;
+      let info: string;
+      try {
+        info = await infoAt(peg);
+      } catch (error) {
+        if (!isSvnPathAbsent(error)) throw error;
+        if (target.kind === "branch") {
+          throw new SvnReviewTargetError("target_not_found", "The configured SVN branch is unavailable at HEAD.");
+        }
+        // The revision may itself delete the authorized scope. Its previous peg
+        // establishes the repository identity without following the old name.
+        peg = String(Number(target.number) - 1);
+        try {
+          info = await infoAt(peg);
+        } catch (previousError) {
+          if (!isSvnPathAbsent(previousError)) throw previousError;
+          throw new SvnReviewTargetError("target_not_found", "SVN revision or configured path was not found.");
+        }
+      }
+      const location = parseSvnSourceInfo(info);
+      const repositoryRoot = location.repository_root;
+      const repositoryUuid = location.repository_uuid;
+      const scopePath = stripRepositoryUrl(repositoryRoot ?? undefined, scopeUrl);
+      const pegRevision = /<entry\b[^>]*\brevision="(\d+)"/u.exec(info)?.[1];
+      if (!repositoryRoot || !repositoryUuid || (expectedUuid !== undefined && expectedUuid !== repositoryUuid) ||
+          location.repository_url !== scopeUrl || scopePath === undefined ||
+          !pegRevision || (pegRevision !== "0" && !isFixedRevision(pegRevision)) || (peg !== "HEAD" && peg !== pegRevision)) {
+        throw new SvnReviewTargetError("source_unavailable", "SVN source identity did not match the configured scope.");
+      }
+      let head: string | undefined;
+      if (target.kind === "branch") {
+        if (pegRevision !== "0") {
+          const history = await this.runSvn([
+            "log", "--xml", "--stop-on-copy", "--limit", "1", "-r", `${pegRevision}:1`, "--", `${scopeUrl}@${pegRevision}`,
+          ]);
+          head = parseSvnLogMetadata(history.stdout)[0]?.revision;
+        }
+      } else {
+        head = target.number;
+      }
+      if (!head || !isFixedRevision(head)) {
+        throw new SvnReviewTargetError("target_not_found", "The configured SVN path has no visible revision.");
+      }
+      const base = String(Number(head) - 1);
+      const diff = await this.runSvn([
+        "diff", "--summarize", "--xml", `--old=${scopeUrl}@${base}`, `--new=${scopeUrl}@${head}`, "--",
+      ]);
+      const files: string[] = [];
+      let visiblePaths = 0;
+      for (const match of diff.stdout.matchAll(/<path\s+([^>]*)>([^<]*)<\/path>/gu)) {
+        const url = decodeXmlEntities(match[2]!);
+        const relative = stripRepositoryUrl(boundUrl, url);
+        if (relative === undefined || stripRepositoryUrl(scopeUrl, url) === undefined) continue;
+        visiblePaths++;
+        if (/\bkind="file"/u.test(match[1]!) && relative !== "") {
+          files.push(normalizeChangedPath(this.repositoryDir, decodeURIComponent(relative)));
+        }
+      }
+      if (visiblePaths === 0) {
+        throw new SvnReviewTargetError("target_not_found", "This SVN revision has no visible changes in the configured path.");
+      }
+      return { vcs: "svn", repositoryUuid, repositoryRoot, scopeUrl, pegRevision, head, base, files: this.applyFilters(files) };
+    } catch (error) {
+      if (error instanceof SvnReviewTargetError) throw error;
+      if (isSvnPathAbsent(error)) {
+        throw new SvnReviewTargetError("target_not_found", "SVN revision or configured path was not found.");
+      }
+      throw new SvnReviewTargetError("source_unavailable", "The configured SVN source could not resolve this revision.", { cause: error });
+    }
+  }
+
+  /** Read the fixed two-tree diff, even when its scoped directory was removed. */
+  async diffFixedReviewTarget(target: FixedSvnReviewTarget): Promise<ParsedDiff> {
+    const boundUrl = this.repositoryUrl && sanitizeSourceUrl(this.repositoryUrl);
+    const boundPath = boundUrl && stripRepositoryUrl(target.repositoryRoot, boundUrl);
+    const scope = boundUrl && stripRepositoryUrl(boundUrl, target.scopeUrl);
+    if (!boundUrl || boundPath === undefined || scope === undefined || sanitizeSourceUrl(target.scopeUrl) !== target.scopeUrl || !isFixedRevision(target.head) ||
+        !isFixedRevision(target.pegRevision) || target.base !== String(Number(target.head) - 1)) {
+      throw new SvnReviewTargetError("invalid_target", "The fixed SVN target does not match this adapter.");
+    }
+    const info = await this.runSvn(["info", "--xml", "-r", target.pegRevision, "--", `${target.scopeUrl}@${target.pegRevision}`]);
+    const source = parseSvnSourceInfo(info.stdout);
+    if (source.repository_uuid !== target.repositoryUuid || source.repository_root !== target.repositoryRoot || source.repository_url !== target.scopeUrl) {
+      throw new SvnReviewTargetError("source_unavailable", "The fixed SVN source identity has changed.");
+    }
+    const prefix = scope === "" ? "" : `${decodeURIComponent(scope)}/`;
+    const files = this.applyFilters(target.files.map(file => normalizeChangedPath(this.repositoryDir, file)))
+      .filter(file => file.startsWith(prefix) && file.length > prefix.length)
+      .map(file => file.slice(prefix.length));
+    if (files.length === 0) return { files: [] };
+    const patch = await this.runSvn([
+      "diff", "--git", `--old=${target.scopeUrl}@${target.base}`, `--new=${target.scopeUrl}@${target.head}`, "--", ...files,
+    ]);
+    return parseSvnDiff(patch.stdout, decodeURIComponent(boundPath), this.repositoryDir);
   }
 
   private targetForPath(path = ""): string {

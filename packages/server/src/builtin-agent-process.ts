@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import {
   BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_WORKER_CONTAINER_PATH, builtinCompactionThreshold, createBuiltinFrameReader, encodeBuiltinFrame,
   isBuiltinSessionCheckpoint, type BuiltinFrame, type BuiltinStartFrame, type AgentCompactionOptions, type BuiltinSessionCheckpoint, type AgentWebSearchOptions,
-  type BuiltinPiPackage,
+  type BuiltinPiPackage, type BuiltinLensInput,
 } from "@aicr/agents";
 import {
   createBuiltinModelUsageReader, estimateCost, extractModelPricing, forwardBuiltinChatRequest,
@@ -67,6 +67,7 @@ export async function runBuiltinAgentProcess(input: {
   readonly checkpoint?: BuiltinSessionCheckpoint;
   readonly webSearch?: AgentWebSearchOptions;
   readonly delegateEvidence?: boolean;
+  readonly lens?: BuiltinLensInput;
   readonly packages?: readonly BuiltinPiPackage[];
   readonly beforeRequest?: (model: ModelSpec) => Promise<void>;
   readonly onRequestCost?: (cost: number) => void;
@@ -108,6 +109,7 @@ export async function runBuiltinAgentProcess(input: {
     tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
     ...(search ? { search: { providers: search.providers } } : {}),
     ...(input.delegateEvidence && !input.checkpoint ? { delegateEvidence: true } : {}),
+    ...(input.lens ? { lens: input.lens } : {}),
     ...(input.packages?.length ? { packages: input.packages } : {}),
     ...(input.checkpoint ? { checkpoint: input.checkpoint } : {}),
   };

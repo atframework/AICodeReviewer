@@ -2,8 +2,9 @@ export const agentPackageName = "@aicr/agents";
 
 export { BUILTIN_WORKER_CONTAINER_PATH, builtinCompactionThreshold } from "./builtin.js";
 export {
-  BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_SEARCH_TRANSPORTS, createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinSessionCheckpoint,
+  BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_LENS_MOUNT, BUILTIN_SEARCH_TRANSPORTS, createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinSessionCheckpoint,
   type BuiltinFrame, type BuiltinStartFrame, type BuiltinSessionCheckpoint, type BuiltinSearchProvider, type BuiltinPiPackage,
+  type BuiltinLensInput,
 } from "./builtin-protocol.js";
 
 export type {

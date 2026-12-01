@@ -290,6 +290,10 @@ Sources: `packages/store/src/schema.ts`, `database.ts`, store tests, architectur
   handle (`sqlite-auto-commit-store.test.ts`). Reproduce WAL locking failures
   on a native local filesystem before changing concurrency logic; a WSL v9fs
   Windows-drive mount is not equivalent to Linux local storage.
+- SQLite `ConfigStore.currentTime()` can return fractional epoch milliseconds.
+  Normalize them before comparing or persisting integer time windows. The
+  machine review API's shared limiter rounds down and retains its failure
+  path for a missing or invalid clock (`review-api.test.ts`).
 - Old-schema tests must reproduce the actual prior DDL, removing all later
   columns before stamping its version. Migration DDL and the version write must
   be atomic. Verify preserved receipts and reopening, and update derived state

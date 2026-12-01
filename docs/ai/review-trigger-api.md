@@ -1,6 +1,6 @@
 # 外部评审触发 API 设计
 
-供 CI、构建系统和仓库外部服务提交某个已配置 workspace 的评审。以下 v1 路由与配置为 [B01–B03](../../Plan.md) 的待实现契约。
+供 CI、构建系统和仓库外部服务提交某个已配置 workspace 的评审。[B01–B03](../../Plan.md) 依次接入机器准入、固定目标和持久派发。B01 的试用入口已支持鉴权、工作区绑定与有界 DTO。B03 接通前，准入通过的请求返回 `503 review_api_unavailable`。
 
 ## 已有入口
 
@@ -11,7 +11,7 @@
 | `packages/cli/src/app.ts` 的 `aicr review`、server 的 IM command/manual-review-service | 已有本地手动评审及平台身份发起的异步请求。IM resolver 接受完整 Git OID 或数字 revision/CL；分支不是 IM 的合法输入。可复用固定版本、租约、执行窗口、检查点和发布恢复。 |
 | `packages/server/src/observability-api.ts`、`config-api.ts` | 管理会话可查记录、管理配置、重试已有自动批次，也可通过 `POST /api/admin/runs/:id/rereview` 对已有 run 发起重审。通用机器调用需要从已授权的新目标创建请求。 |
 
-当前源码未注册一个接受跨 VCS 目标、按 workspace 授权多组 token、以请求 ID 跟踪的通用评审路由。新增调用走同一 review pipeline；避免让调用者仿造 webhook、使用管理员会话或冒充 IM 用户。
+独立入口位于 `packages/server/src/review-api.ts`，隔离 Webhook、管理员会话和平台命令身份。后续版本解析和持久派发继续使用同一 review pipeline。
 
 ## HTTP v1
 
@@ -42,7 +42,9 @@ Content-Type: application/json
 {"request_id":"req_485","state":"queued","workspace":"payments","resolved_target":{"vcs":"git","head":"0123456789abcdef0123456789abcdef01234567","base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"run_id":null}
 ```
 
-URL 中 workspace 为已配置定义 ID。单仓库 `source_repo` 自动取得绑定；多项目 `match` 模式请求另传 `source: {trigger, repo_ref}` 两个标识，交给同一 resolver 验证并物化具体 WorkspaceBinding。已配置单源若传 source，须完全相符。绑定须启用、授权且有独一匹配；不接受 URL、连接参数、凭据、凭空构造的 instance_id 或“第一个匹配”。对同一动态定义的不同仓库，持久身份和授权均保留实际 project key。需要仅授权其中一库时在 token 记录给出 `repo_refs` 白名单；缺省授权该定义中当前可匹配的库。仅接收 `target`、可选 `source` 与可选布尔值 `dry_run`（默认 `false`；`true` 时完整执行取证与评审并在 `GET` 返回结构化摘要及统计，跳过全部外部输出通道写入，供 CI 门禁预检使用）；固定类型、UTF-8 JSON、body 上限建议 16 KiB、标识长度受限，未知字段报错。调用者不能覆盖模型、输出地址、shell、授权或回调 URL。
+URL 中 workspace 为已配置定义 ID。单仓库 `source_repo` 自动取得绑定；多项目 `match` 模式请求另传 `source: {trigger, repo_ref}` 两个标识，交给同一 resolver 验证并物化具体 WorkspaceBinding。已配置单源若传 source，须完全相符。绑定须启用、授权且有独一匹配。请求只选择已配置的触发器与仓库，连接参数、凭据和工作区实例 ID 由部署决定。对同一动态定义的不同仓库，持久身份和授权均保留实际 project key。需要仅授权其中一库时在 token 记录给出 `repo_refs` 白名单；缺省授权该定义中当前可匹配的库。仅接收 `target`、可选 `source` 与可选布尔值 `dry_run`（默认 `false`；`true` 时完整执行取证与评审并在 `GET` 返回结构化摘要及统计，跳过全部外部输出通道写入，供 CI 门禁预检使用）；固定类型、UTF-8 JSON、body 上限建议 16 KiB、标识长度受限，未知字段报错。模型、输出地址、shell、授权和回调地址来自受信配置。
+
+机器入口在工作区规则之外检查触发器的连接和源范围。Git 使用规范的仓库标识，允许 GitLab 嵌套命名空间。SVN 的 `repo_ref` 可以是触发器已配置 URL 的原值或同端点下的规范子路径。P4 的 `repo_ref` 必须位于触发器配置的 depot 或 stream 根内。路径穿越、混淆路径分隔符与越界来源在调用适配器前拒绝。
 
 ## 身份、轮换与成本
 
@@ -64,9 +66,10 @@ workspaces:
 ```
 
 - 默认关闭；开启时无任一有效机器凭据或引用的 secret 缺失，配置加载给出字段错误，路由保持拒绝。全局 token 的 `workspaces` 必填，允许显式 `["*"]`；workspace token 的 scope 固定为本定义与可选 repo_refs，拒绝跨域字段。凭据只能由部署/受信管理配置声明，拒绝仓库提供的 `workspace.yaml`、trigger payload、技能或插件增加授权。已有 `api_key(_env)` 继续用于原用途，不静默授予新 API 权限。
-- 配置加载时校验全局唯一 key ID、格式、secret 强度、重复 secret、scope/目标及可选 `expires_at`，编译只读 Map。键值为 ID，记录 secret 的 SHA-256 定长摘要、有效期、所属 scope 和稳定 principal。高熵随机值允许快速摘要；每次只做一次查表、一次哈希和 Node `crypto.timingSafeEqual`。未知 ID 也用固定长度 dummy digest 走同样比较。只支持直接 TLS 或匹配 `server.trust_proxy` 的反向代理 `X-Forwarded-Proto: https`（绝不信任未授信对端的转发头；本地回环明文仅在显式本地测试开关下放行）；拒绝重复/冲突 Authorization、URL/body token；日志与指标禁止输出 header、摘要或 secret。
+- 配置加载时校验全局唯一 key ID、格式、secret 强度、重复 secret、scope/目标及可选 `expires_at`，编译只读 Map。键值为 ID，记录 secret 的 SHA-256 定长摘要、有效期、所属 scope 和稳定 principal。高熵随机值允许快速摘要；每次只做一次查表、一次哈希和 Node `crypto.timingSafeEqual`。未知 ID 也用固定长度 dummy digest 走同样比较。直接 TLS 或匹配 `server.trust_proxy` 的反向代理须提供实际的 HTTPS 传输证据。应用公布的 `base_url` 与 `Host` 不能作为依据。本地回环明文仅供 listener 测试。拒绝重复/冲突 Authorization、URL/body token。日志与指标禁止输出 header、摘要或 secret。[Node 定长比较](https://nodejs.org/api/crypto.html#cryptotimingsafeequala-b)
 - 身份命名空间含部署/租户和授予者（全局或 workspace 定义）及 principal。轮换允许多个 key 指向同一主体和目标，新旧 key 可重放其自己的幂等请求；同名的其他 workspace principal 不能冒领。记录接受时 key ID 用于审计；排队执行和读状态时按当前有效授权复查主体/目标。只撤旧 key 且有替代授权时可续跑；撤全部授权/缩小范围后禁止新的取源和发布。处于发送中的远端动作使用既有收据/未知状态核对。
-- 密钥轮换发布带 generation 的不可变索引，原子替换所有副本，未同步的副本在有效 generation 校验前拒绝新 API；滚动重启和手动改配置均需实测。排队任务固定业务配置，鉴权复查取最新凭据策略。限流分为入口/IP（只信任受信代理）、主体和 workspace；多副本共享限额，并沿用 workspace 队列并发、预算及执行窗口。未知 key 不建无限基数桶。不为每个鉴权调用查询 VCS、扫描所有 workspace 或执行慢密码散列。
+- 密钥轮换发布带 generation 的不可变索引，原子替换所有副本，未同步的副本在有效 generation 校验前拒绝新 API。排队任务固定业务配置，鉴权复查取最新凭据策略。滚动重启和手动改配置均需实测。
+- 入口地址、稳定主体和 workspace 各自采用共享的 60 秒固定窗口，默认每分钟分别为 240、60 和 180 次。限制由部署共用的 ConfigStore 原子更新，使用库端时间。YAML 独立模式复用配置的 SQLite 或 PostgreSQL 数据库。验证凭据前只计入口地址，主体额度跨工作区及同主体 key 轮换共享。代理链从服务端已信任的一端向外解析，陌生来源或无效链回退到 socket 地址。地址计数分片固定，每片最多跟踪 64 个地址，窗口到期后可复用。达到配额返回 `429` 和 `Retry-After`，计数后端故障返回 `503`。两种响应都在 VCS 调用前发出。B03 还需沿用 workspace 队列并发、预算及执行窗口。
 
 ## VCS 目标契约
 
@@ -84,11 +87,21 @@ source 决定 VCS，由目标的 `kind` 区分含义。对 Git 系宿主（GitHu
 
 SVN/P4 的别名表由 workspace 管理配置维护。如 `branches: {stable: {svn_path: branches/2.1}}` 或 `branches: {main: {p4_depot: "//project/main/..."}}`；stream 用互斥的 `p4_stream`，解析后的 view 必须与部署许可求交。客户端只传别名。数值范围须在 adapter 可精确表示的区间内，超界返回 422。路径/引用只用 argv 数组传入 VCS，禁 shell 展开；禁止前导选项、NUL、路径穿越、任意 refspec、reflog 和用户拼写的操作符。后续 fetch、diff、blame、重试、排队、报告一律用持久化的固定目标；分支移动不会改写已接受请求。固定目标若已被清理且无法按 OID 取回，报告 source_unavailable，不能重解分支。
 
-现有 Git `resolveReviewRevision` 能解析内部 revision 表达式，须在 HTTP 前新增严格的 family-specific resolver。IM 的 `validateRevisionFormat` 和 `describeSource` 可复用在固定提交阶段，单验正则或对象存在不能证明授权可达。每种 VCS 必须通过真实 adapter 验证 base/head、文件清单及 diff，分支无合法映射或目标与 family 不符返回 422。[Git ref 格式](https://git-scm.com/docs/git-check-ref-format) · [SVN peg revision](https://svnbook.red-bean.com/en/1.8/svn.advanced.pegrevs.html) · [P4 filespec](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/filespecs.html)
+Git 适配器的 `resolveFixedReviewTarget` 已实现完整 OID、精确分支和标签以及比较基线。它只使用调用方已授权的 ref，远端通过独立 ref 命名空间原子刷新，再用固定 OID 读取净变更。SVN 适配器已支持固定授权目录、UUID、peg 和 operative revision，支持区间为 `1` 至 `2147483647`。发生目录删除时用上一个 peg 校验身份，用两棵版本树读取实际差异。P4 适配器已支持 submitted changelist 及授权 depot 子树内的最新提交，用固定文件版本读取变更；管理命令读取结构化 JSON。SVN/P4 别名已接入 YAML 和管理面板，持久覆盖以整张映射替换，清除后恢复 YAML。HTTP 准入只把已配置且匹配 VCS 类型的别名交给下游。P4 stream view 解析、实际取源和 HTTP 调度仍归 B02–B03。[Git ref 格式](https://git-scm.com/docs/git-check-ref-format) · [Git 合并基线](https://git-scm.com/docs/git-merge-base) · [SVN peg revision](https://svnbook.red-bean.com/en/1.8/svn.advanced.pegrevs.html) · [SVN 两树差异](https://subversion.apache.org/docs/api/latest/group__Diff.html) · [P4 filespec](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/filespecs.html) · [P4 JSON 输出](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/global.options.html)
+
+### P4 stream 取源验证
+
+P4 Server 2026.1 实测 `p4 -ztag -Mj client -o -S <configured-stream> -c <submitted-CL> <probe-client>` 可读取历史生成视图。修改 stream 的排除目录后，只读账户得到原排除项和导入的 `ChangeView`。命令没有创建客户端，越界文件无内容返回。解析应保留服务器给定的行顺序和导入修订上界，先与当前授权范围相交，再保存准确文件版本。历史视图不得扩大 workspace 准入范围。证据见 `build/logs/review-refactor-b02/p4-stream-read-only-probe.log`。[P4 client](https://help.perforce.com/helix-core/server-apps/cmdref/2026.1/Content/CmdRef/p4_client.html)
 
 ## 幂等与持久执行
 
 API 请求使用独立 request 表，接现有 store 的 migration runner、通用调度和 publication receipt。全局业务配置使用可管理的顶层 `review_api`，避免 `server` bootstrap 锁；token 允许互斥的 `secret_env` 或可在控制台写入的 `secret: {value: ...}`，后者落库封存、读回掩码。见[配置覆盖与凭据生命周期](review-managed-config.md)。
+
+SQLite 和 PostgreSQL 的 `014_review_api_requests` 提供幂等唯一键、解析期租约和排队扫描。完成解析以同一 SQL 写入固定目标、快照和 queued 状态，更新同时检查数据库时间、owner 和 fence。该存储层已接入应用迁移。
+
+执行台账在领取时固定 run ID，接管累加执行次数并更换 fence。开始发布前，取消会进入终态并使旧租约失效。发布期间，取消只写入意图并保留发布状态，由收据恢复流程核对已经开始的远端调用。远端无法确认时可以记录 `publication_unknown`。这组状态变更已在存储层实现，运行执行器与发布通道接线仍归 B03.2。
+
+持久 HTTP 处理器已在真实本地 listener、SQLite 与 Git 测试中验证 202、分支移动后不重解、同键冲突、请求归属及取消。处理器要求调用方提供固定目标解析、快照保留与当前授权校验。Bootstrap 将在执行器、快照留存及发布恢复接通后注册这组处理器。
 
 | 记录 | 字段、键和并发条件 |
 | --- | --- |

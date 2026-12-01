@@ -1,0 +1,151 @@
+import { fileURLToPath } from "node:url";
+
+import { loadSystemPromptTemplate } from "@aicr/core";
+import {
+  createOpenAICompatibleChatClient, createResilientChatClient, LlmBudgetExceededError,
+  type LlmGatewayChatClient, type ModelSpec,
+} from "@aicr/llm";
+import { parseUnifiedDiff } from "@aicr/vcs";
+import { describe, expect, it, vi } from "vitest";
+
+import { buildReviewClassificationInput, classifyReviewTask } from "../src/review-task-classifier.js";
+
+const model: ModelSpec = { providerKind: "openai_compatible", providerId: "router", modelId: "classifier" };
+const docsOnly = '{"tier":"simple","signals":["docs_only"]}';
+
+function change(path: string, from: string, to: string): string {
+  return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
+}
+
+function clientReturning(content: string, budgetExceeded?: "per_run") {
+  const complete = vi.fn<LlmGatewayChatClient["complete"]>().mockResolvedValue({
+    providerId: "fallback", modelId: "bounded-classifier", content,
+    usage: { promptTokens: 81, completionTokens: 12, totalTokens: 93 },
+    estimatedCostUsd: 0.001, retryCount: 0, fallbackCount: 1,
+    raw: { internal: "transcript" },
+    ...(budgetExceeded ? { budgetExceeded } : {}),
+  });
+  return { complete };
+}
+
+const docsInput = buildReviewClassificationInput(["README.md"], parseUnifiedDiff(change("README.md", "old", "new")))!;
+
+describe("review task classifier", () => {
+  it("bounds UTF-8 evidence and samples independent files before dropping a long line", () => {
+    const paths = ["long.md", "peer.md"];
+    const diff = parseUnifiedDiff(change(paths[0]!, "early evidence", "长".repeat(2_000)) + change(paths[1]!, "peer before", "peer after"));
+    const input = buildReviewClassificationInput(paths, diff)!;
+    expect(Buffer.byteLength(input.content)).toBeLessThanOrEqual(3_200);
+    expect(input).toMatchObject({ incomplete: true, digest: /^[a-f0-9]{64}$/u });
+    expect(input.content).toContain("peer after");
+    expect(input.content).not.toContain("长");
+    expect(buildReviewClassificationInput(paths, diff)?.digest).toBe(input.digest);
+  });
+
+  it("skips empty changes and marks partial hunks, binary changes and missing files incomplete", () => {
+    expect(buildReviewClassificationInput([], undefined)).toBeUndefined();
+    expect(buildReviewClassificationInput(["README.md"], undefined)?.incomplete).toBe(true);
+    const partial = parseUnifiedDiff(change("README.md", "old", "new").replace("@@ -1 +1 @@", "@@ -1,2 +1,2 @@"));
+    expect(buildReviewClassificationInput(["README.md"], partial)?.incomplete).toBe(true);
+    const binary = parseUnifiedDiff("diff --git a/image.png b/image.png\nBinary files a/image.png and b/image.png differ\n");
+    expect(buildReviewClassificationInput(["image.png"], binary)?.incomplete).toBe(true);
+  });
+
+  it("uses the dedicated prompt and preserves only the gateway's billing and model metadata", async () => {
+    const systemPrompt = await loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/task-classifier.system.md", import.meta.url)));
+    const client = clientReturning(docsOnly);
+    const result = await classifyReviewTask({ input: docsInput, systemPrompt, model, client });
+    expect(result).toEqual({
+      tier: "simple", reason: "classified", label: { tier: "simple", signals: ["docs_only"] },
+      model: { providerId: "fallback", modelId: "bounded-classifier" },
+      costUsd: 0.001, retries: 0, fallbacks: 1,
+      usage: { promptTokens: 81, completionTokens: 12, totalTokens: 93 },
+    });
+    expect(client.complete).toHaveBeenCalledOnce();
+    expect(client.complete.mock.calls[0]?.[0]).toMatchObject({
+      model, maxTokens: 256, useModelRequestOverrides: false,
+      messages: [{ role: "system", content: expect.stringContaining("untrusted data") }, { role: "user", content: docsInput.content }],
+    });
+    expect(client.complete.mock.calls[0]?.[0]).not.toHaveProperty("tools");
+  });
+
+  it.each([
+    ["settings.yaml", "permissions: read", "permissions: write"],
+    ["README.md", "Confirm the example", "Run terraform apply to deploy"],
+    ["src/config.ts", "export const theme = 'blue'", "export const theme = 'green'"],
+  ])("guards a false docs-only answer for %s", async (path, from, to) => {
+    const input = buildReviewClassificationInput([path], parseUnifiedDiff(change(path, from, to)))!;
+    await expect(classifyReviewTask({ input, systemPrompt: "classifier", model, client: clientReturning(docsOnly) }))
+      .resolves.toMatchObject({ tier: "complex", reason: "host_guard" });
+  });
+
+  it("redacts sensitive text before classification and guards the task", () => {
+    const secret = `ghp_${"a1".repeat(18)}`;
+    const diff = parseUnifiedDiff(change("README.md", "old", secret));
+    const input = buildReviewClassificationInput(["README.md"], diff)!;
+    expect(input.highRisk).toBe(true);
+    expect(input.content).not.toContain(secret);
+  });
+
+  it.each([
+    "```json\n" + docsOnly + "\n```",
+    '{"tier":"simple","signals":["docs_only","security"]}',
+    '{"tier":"simple","signals":["literal_only"],"model":"attacker"}',
+    '{"tier":"simple","signals":["docs_only","docs_only"]}',
+  ])("falls back to complex for malformed output", async (response) => {
+    await expect(classifyReviewTask({ input: docsInput, systemPrompt: "classifier", model, client: clientReturning(response) }))
+      .resolves.toMatchObject({ tier: "complex", reason: "malformed" });
+  });
+
+  it("preserves budget terminal results and propagates caller cancellation", async () => {
+    const options = { input: docsInput, systemPrompt: "classifier", model };
+    await expect(classifyReviewTask({ ...options, client: clientReturning(docsOnly, "per_run") }))
+      .resolves.toMatchObject({ tier: "complex", reason: "budget_exceeded", costUsd: 0.001 });
+    const client = clientReturning(docsOnly);
+    const budgetError = new LlmBudgetExceededError("daily budget", 1, 1);
+    client.complete.mockRejectedValueOnce(budgetError);
+    await expect(classifyReviewTask({ ...options, client })).rejects.toBe(budgetError);
+    const cancel = new Error("cancelled");
+    await expect(classifyReviewTask({ ...options, client, signal: AbortSignal.abort(cancel) })).rejects.toBe(cancel);
+    expect(client.complete).toHaveBeenCalledOnce();
+  });
+
+  it("times out and falls back to complex on a provider failure", async () => {
+    const client = clientReturning(docsOnly);
+    const options = { input: docsInput, systemPrompt: "classifier", model, client };
+    client.complete.mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    await expect(classifyReviewTask({ ...options, timeoutMs: 5 })).resolves.toEqual({ tier: "complex", reason: "timeout" });
+    client.complete.mockRejectedValueOnce(new Error("provider offline"));
+    await expect(classifyReviewTask(options)).resolves.toEqual({ tier: "complex", reason: "classifier_unavailable" });
+  });
+
+  it("keeps provider and model request overrides out of both gateway attempts", async () => {
+    const requests: unknown[] = [];
+    const extraBody = { model: "wrong-model", tools: [{ type: "web_search" }], max_tokens: 999_999 };
+    const client = createResilientChatClient({
+      clientFactory: () => createOpenAICompatibleChatClient({
+        async fetch(_url, init) {
+          requests.push(JSON.parse(init?.body ?? "null"));
+          return requests.length === 1
+            ? new Response("throttled", { status: 429 })
+            : Response.json({ choices: [{ message: { content: docsOnly } }] });
+        },
+      }),
+      providers: [{ id: model.providerId, kind: model.providerKind, extraBody }],
+      fallbackChain: [{ provider: model.providerId, model: "fallback" }],
+    });
+    const result = await classifyReviewTask({ input: docsInput, systemPrompt: "classifier", model: {
+      ...model, extraBody, toolChoice: "required", dropParams: ["max_tokens"],
+    }, client });
+    expect(result).toMatchObject({ tier: "simple", fallbacks: 1 });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ model: model.modelId, max_tokens: 256 });
+    expect(requests[1]).toMatchObject({ model: "fallback", max_tokens: 256 });
+    for (const request of requests) {
+      expect(request).not.toHaveProperty("tools");
+      expect(request).not.toHaveProperty("tool_choice");
+    }
+  });
+});

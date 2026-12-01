@@ -1,8 +1,27 @@
 import { describe, expect, it } from "vitest";
 
-import { createAicrMetrics, formatPrometheusMetrics, recordReviewResult } from "../src/metrics.js";
+import { createAicrMetrics, createTgrepIndexMetrics, formatPrometheusMetrics, recordReviewResult } from "../src/metrics.js";
+import { createServerApp } from "../src/index.js";
 
 describe("metrics", () => {
+  it("serves search preparation counters and latency buckets on the existing scrape endpoint", async () => {
+    const search = createTgrepIndexMetrics();
+    search.lookup("miss", 0);
+    search.lookup("hit", 75);
+    search.build("ready", 1_250);
+    search.inventory({ bytes: { checkout: 100n, index: 50n, residual: 0n }, readySnapshots: 1 }, 2000);
+    search.inventoryError();
+    const app = createServerApp({ searchMetrics: search.prometheus });
+    const body = await (await app.request("/metrics")).text();
+    expect(body).toContain("aicr_reviews_total");
+    expect(body).toContain('aicr_tgrep_snapshot_lookups_total{outcome="hit"} 1');
+    expect(body).toContain('aicr_tgrep_snapshot_lookups_total{outcome="miss"} 1');
+    expect(body).toContain('aicr_tgrep_snapshot_wait_duration_seconds_bucket{le="0.05"} 1');
+    expect(body).toContain('aicr_tgrep_snapshot_wait_duration_seconds_bucket{le="0.1"} 2');
+    expect(body).toContain('aicr_tgrep_build_duration_seconds_sum{outcome="ready"} 1.25');
+    expect(body).toContain("aicr_tgrep_cache_inventory_errors_total 1");
+    expect(body).toContain("aicr_tgrep_cache_sample_timestamp_seconds 2");
+  });
   it("creates metrics with zero values", () => {
     const m = createAicrMetrics();
     expect(m.reviewsTotal).toBe(0);
