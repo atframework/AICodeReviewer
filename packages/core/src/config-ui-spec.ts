@@ -1031,6 +1031,13 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         match: ["agent.web_search"],
       },
       {
+        id: "package-policy",
+        label: "Pi package configuration",
+        scope: "globals",
+        match: ["agent.packages", "agent.plugins", "agent.package_store"],
+        collapsed: true,
+      },
+      {
         id: "compression",
         label: "Compression",
         scope: "globals",

@@ -1,16 +1,20 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { once } from "node:events";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import type { AgentAdapter } from "@aicr/agents";
-import { createKiloAdapter, createOpencodeAdapter } from "@aicr/agents";
+import { createAgentAdapter, createKiloAdapter, createOpencodeAdapter } from "@aicr/agents";
 import { computeWorkspaceLayout, createReviewEvent } from "@aicr/core";
 import type { ChatCompletionClient, ModelSpec } from "@aicr/llm";
+import { LlmBudgetExceededError } from "@aicr/llm";
 import type { ReviewProblem } from "@aicr/outputs";
 import type { SandboxBackend, SandboxSpawnOptions } from "@aicr/sandbox";
+import { createNativeSandboxBackend } from "@aicr/sandbox";
 import { createGitVcsAdapter, parseUnifiedDiff, type ChangeRange } from "@aicr/vcs";
 import { describe, expect, it, vi } from "vitest";
 
@@ -27,6 +31,7 @@ import {
 } from "../src/review-orchestrator.js";
 import { createLiveRunRegistry } from "../src/live-runs.js";
 import { createProblemResolutionAnalyzer } from "../src/problem-resolution.js";
+import { runBuiltinAgentProcess } from "../src/builtin-agent-process.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -102,6 +107,292 @@ function createVcs(sourceRoot: string): DiffCapableVcsAdapter {
 }
 
 describe("runReviewOrchestration", () => {
+  it("rejects a built-in worker protocol mismatch before initializing the SDK", async () => {
+    const adapter = createAgentAdapter({ kind: "builtin" });
+    const cwd = process.cwd();
+    const result = await createNativeSandboxBackend().spawn({
+      command: adapter.buildCommand("", { task: "", workingDir: cwd }), cwd,
+      stdin: '{"type":"start","version":0,"task":"ignored"}\n', timeoutMs: 5_000,
+    });
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout.trim())).toEqual({ type: "failed", message: expect.stringContaining("protocol version") });
+  });
+
+  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget"] as const)(
+    "runs the bundled Pi SDK with pinned model, VCS and report tools (%s)", async (provider) => {
+    await mkdir("build/tmp", { recursive: true });
+    const root = await mkdtemp(join(process.cwd(), "build/tmp/builtin-review-"));
+    const requests: Array<{ endpoint: string | undefined; headers: IncomingHttpHeaders; body: Record<string, unknown> }> = [];
+    const resumes = provider === "resume";
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      requests.push({ endpoint: req.url, headers: req.headers, body });
+      if (provider === "interrupted" && requests.length === 3) {
+        res.writeHead(503);
+        res.end("private-upstream-error-fixture");
+        return;
+      }
+      const calls = [["aicr_get_review_context", {}], ["aicr_publish_summary", { markdown: "Verified by the embedded worker." }]] as const;
+      const call = calls[requests.length - (resumes ? 2 : 1)];
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (provider === "google_ai_studio") {
+        const parts = call ? [{ functionCall: { name: call[0], args: call[1] } }] : [{ text: "Review completed." }];
+        res.end(`data: ${JSON.stringify({ candidates: [{ index: 0, content: { role: "model", parts }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 37, candidatesTokenCount: 8, totalTokenCount: 45 } })}\n\n`);
+        return;
+      }
+      if (provider === "anthropic") {
+        const emit = (type: string, event: object = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...event })}\n\n`);
+        emit("message_start", { message: { id: "fixture", type: "message", model: body.model, role: "assistant", content: [],
+          stop_reason: null, stop_sequence: null, usage: { input_tokens: 37, output_tokens: 0 } } });
+        emit("content_block_start", { index: 0, content_block: call ? { type: "tool_use", id: `call-${requests.length}`, name: call[0], input: {} }
+          : { type: "text", text: "" } });
+        emit("content_block_delta", { index: 0, delta: call ? { type: "input_json_delta", partial_json: JSON.stringify(call[1]) }
+          : { type: "text_delta", text: "Review completed." } });
+        emit("content_block_stop", { index: 0 });
+        emit("message_delta", { delta: { stop_reason: call ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 8 } });
+        emit("message_stop");
+        res.end();
+        return;
+      }
+      const chunk = (delta: unknown, finish: string | null, usage?: object) => {
+        res.write(`data: ${JSON.stringify({ id: "fixture", model: body.model, object: "chat.completion.chunk",
+          choices: usage ? [] : [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}) })}\n\n`);
+      };
+      chunk(call ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${requests.length}`, type: "function",
+        function: { name: call[0], arguments: JSON.stringify(call[1]) } }] } : { role: "assistant",
+          content: resumes && requests.length === 1 ? "Incomplete text from previous worker." : "Review completed." }, null);
+      chunk({}, call ? "tool_calls" : "stop");
+      chunk({}, null, { prompt_tokens: 37, completion_tokens: 8, total_tokens: 45 });
+      res.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+      await writeWorkspaceFile(root, "src/app.ts", "const value = oldValue();\ncommitBeforeReturn();\n");
+      const publishSummary = vi.fn(async () => ({ channel: "test", status: "published" as const, raw: {} }));
+      let charged = 0;
+      const beforeAgentCall = vi.fn(async () => {
+        if (provider === "budget" && charged >= 70) throw new LlmBudgetExceededError("per_run", 70, charged);
+      });
+      const run = runReviewOrchestration(
+        { reviewEvent: createReviewEventFixture(), provider: "gitea", eventName: "pull_request", payload: {} },
+        { baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, vcs: createVcs(root),
+          agentAdapter: createAgentAdapter({ kind: "builtin" }), sandbox: createNativeSandboxBackend(), agentTimeoutMs: 12_000,
+          model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" ? "openai_compatible" : provider,
+            baseUrl: `http://127.0.0.1:${address.port}${provider === "anthropic" ? "" : provider === "google_ai_studio" ? "/v1beta" : "/v1"}`,
+            apiKey: "fixture-host-key", contextWindow: 32_768, maxOutputTokens: 512, costInputPerMTok: 1_000_000 },
+          outputPublisher: { publishSummary }, beforeAgentCall, onAgentCost: cost => { charged += cost; }, logThinking: false },
+      );
+      if (provider === "budget") {
+        await expect(run).rejects.toBeInstanceOf(LlmBudgetExceededError);
+        expect(requests).toHaveLength(2);
+        expect(charged).toBe(74);
+        expect(publishSummary).not.toHaveBeenCalled();
+        return;
+      }
+      if (provider === "interrupted") {
+        await expect(run).rejects.toThrow(/provider returned 503/u);
+        expect(requests).toHaveLength(3);
+        expect(publishSummary).not.toHaveBeenCalled();
+        return;
+      }
+      const result = await run;
+      const turns = resumes ? 4 : 3;
+      expect(requests).toHaveLength(turns);
+      expect(beforeAgentCall).toHaveBeenCalledTimes(turns);
+      expect(charged).toBe(37 * turns);
+      if (provider === "resume") expect(JSON.stringify(requests[1]?.body.messages)).toContain("Incomplete text from previous worker.");
+      const expectedPath = provider === "anthropic" ? "/v1/messages?beta=true" : provider === "azure_openai" ? "/v1/chat/completions?api-version=2024-06-01"
+        : provider === "google_ai_studio" ? "/v1beta/models/gpt-test:streamGenerateContent?alt=sse" : "/v1/chat/completions";
+      const authHeader = provider === "anthropic" ? "x-api-key" : provider === "azure_openai" ? "api-key"
+        : provider === "google_ai_studio" ? "x-goog-api-key" : "authorization";
+      const authValue = authHeader === "authorization" ? "Bearer fixture-host-key" : "fixture-host-key";
+      expect(requests.every(req => req.endpoint === expectedPath && req.headers[authHeader] === authValue)).toBe(true);
+      expect(JSON.stringify(requests[0]?.body.tools)).toContain("aicr_get_review_context");
+      const conversations = requests.slice(1).map(entry => entry.body[provider === "google_ai_studio" ? "contents" : "messages"]);
+      expect(JSON.stringify(conversations)).toContain("head_revision");
+      expect(JSON.stringify(conversations)).toContain("owent/example");
+      expect(result).toMatchObject({ requestCount: turns, llmResult: { usage: { promptTokens: 37 * turns, completionTokens: 8 * turns, totalTokens: 45 * turns } } });
+      expect(result.outputState.summaries).toEqual([expect.objectContaining({ markdown: "Verified by the embedded worker." })]);
+      expect(publishSummary).toHaveBeenCalledTimes(1);
+      expect(result.agentResult?.stdout).not.toContain("fixture-host-key");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("charges Pi compaction and resumes the compacted branch at the exact configured limit", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const cwd = await mkdtemp(join(process.cwd(), "build/tmp/builtin-compact-"));
+    const requests: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      requests.push(raw);
+      const text = raw.includes("The messages above are a conversation to summarize.")
+        ? "Compacted fixed review context." : "A verified observation about the pinned revision. ".repeat(30);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const payload of [
+        { choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { choices: [], usage: { prompt_tokens: 37, completion_tokens: 8, total_tokens: 45 } },
+      ]) res.write(`data: ${JSON.stringify({ id: "compact-fixture", object: "chat.completion.chunk", model: model.modelId, ...payload })}\n\n`);
+      res.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+      const sandbox = createNativeSandboxBackend();
+      const adapter = createAgentAdapter({ kind: "builtin" });
+      const task = "Record the supplied scoped observation. ".repeat(20);
+      const args = { sandbox, task, model: { ...model, baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32_768,
+        maxOutputTokens: 512 }, tools: [], spawn: { command: adapter.buildCommand(task, { task, workingDir: cwd }), cwd, timeoutMs: 10_000,
+        env: { PI_OFFLINE: "1", PI_CODING_AGENT_DIR: join(cwd, "pi") } } };
+      const first = await runBuiltinAgentProcess({ ...args, compaction: { auto: false } });
+      const second = await runBuiltinAgentProcess({ ...args, checkpoint: first.checkpoint, compaction: { auto: false } });
+      const resumed = await runBuiltinAgentProcess({ ...args, checkpoint: second.checkpoint, compaction: { auto: true, thresholdTokens: 45 } });
+      expect(resumed.result.stdout).toContain('"type":"compaction_start","reason":"threshold"');
+      expect(requests.slice(2).some(raw => raw.includes("The messages above are a conversation to summarize."))).toBe(true);
+      expect(resumed.requestCount).toBe(requests.length - 2);
+      expect(resumed.usage?.totalTokens).toBe(45 * resumed.requestCount);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 25_000);
+
+  it.each([
+    { provider: "brave", header: "x-subscription-token", url: "https://api.search.brave.com/res/v1/web/search",
+      response: { web: { results: [{ title: "Verified release", url: "https://example.com/doc", description: "scoped-search-marker" }] } } },
+    { provider: "tavily", header: "authorization", url: "https://api.tavily.com/search",
+      response: { results: [{ title: "scoped-search-marker", url: "https://example.com/doc", content: "Verified release" }] } },
+    { provider: "exa", header: "x-api-key", url: "https://api.exa.ai/search",
+      response: { results: [{ title: "Verified release", url: "https://example.com/doc", text: "scoped-search-marker" }] } },
+  ])("uses the released Pi web extension through the host-only $provider broker", async ({ provider, header, url, response }) => {
+    await mkdir("build/tmp", { recursive: true });
+    const cwd = await mkdtemp(join(process.cwd(), "build/tmp/builtin-search-"));
+    const key = `distinct-${provider}-fixture-key`;
+    const endpointCalls: { url: string; credential: string | null; body?: BodyInit | null }[] = [];
+    const modelCalls: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      modelCalls.push(raw);
+      const first = modelCalls.length === 1;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const delta = first ? { role: "assistant", tool_calls: [{ index: 0, id: "search-real-tool", type: "function",
+        function: { name: "web_search", arguments: JSON.stringify({ query: "fixed public dependency release" }) } }] }
+        : { role: "assistant", content: "Used the public source." };
+      const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      const envelope = { id: "search-fixture", object: "chat.completion.chunk", model: model.modelId };
+      send({ ...envelope, choices: [{ index: 0, delta, finish_reason: null }] });
+      send({ ...envelope, choices: [{ index: 0, delta: {}, finish_reason: first ? "tool_calls" : "stop" }] });
+      send({ ...envelope, choices: [], usage: { prompt_tokens: 37, completion_tokens: 8, total_tokens: 45 } });
+      res.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const nativeFetch = globalThis.fetch;
+    const intercepted = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const requested = new URL(String(input));
+      if (requested.origin + requested.pathname !== url) return nativeFetch(input, init);
+      endpointCalls.push({ url: requested.href, credential: new Headers(init?.headers).get(header),
+        ...(init?.body === undefined ? {} : { body: init.body }) });
+      expect(init?.redirect).toBe("error");
+      return Response.json(response);
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+      const adapter = createAgentAdapter({ kind: "builtin" });
+      const task = "Check the fixed public dependency.";
+      const piDir = join(cwd, "pi");
+      const result = await runBuiltinAgentProcess({
+        sandbox: createNativeSandboxBackend(), task, tools: [],
+        model: { ...model, baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32_768, maxOutputTokens: 512 },
+        webSearch: { enabled: true, providers: [provider], credentials: { [provider]: { value: key } } },
+        spawn: { command: adapter.buildCommand(task, { task, workingDir: cwd }), cwd, timeoutMs: 15_000,
+          env: { PI_OFFLINE: "1", PI_CODING_AGENT_DIR: piDir } },
+      });
+      expect(endpointCalls).toHaveLength(1);
+      expect(endpointCalls[0]?.credential).toBe(provider === "tavily" ? `Bearer ${key}` : key);
+      expect(modelCalls[0]).toContain('"name":"web_search"');
+      expect(modelCalls[0]).not.toContain('"name":"fetch_content"');
+      expect(modelCalls[1]).toContain("scoped-search-marker");
+      expect(modelCalls.join()).not.toContain(key);
+      expect(await readFile(join(piDir, "web-search.json"), "utf8")).not.toContain(key);
+      expect(result.requestCount).toBe(2);
+      expect(result.usage?.totalTokens).toBe(90);
+    } finally {
+      intercepted.mockRestore();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("counts real foreground Pi delegation once and exposes no child's tools", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const cwd = await mkdtemp(join(process.cwd(), "build/tmp/builtin-delegate-"));
+    const requests: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      requests.push(raw);
+      const body = JSON.parse(raw) as { messages: { role: string }[] };
+      const child = !raw.includes("Primary review fixture") && raw.includes("Delegated evidence fixture");
+      const tool = !child && body.messages.filter(message => message.role === "tool").length < 2;
+      const turn = requests.length;
+      const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `delegate-tool-${turn}`, type: "function",
+        function: { name: "aicr_delegate_evidence", arguments: JSON.stringify({ evidence: "Delegated evidence fixture." }) } }] }
+        : { role: "assistant", content: child ? "Independent outcome fixture." : "Parent final fixture." };
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      const envelope = { id: `delegation-fixture-${turn}`, object: "chat.completion.chunk", model: model.modelId };
+      send({ ...envelope, choices: [{ index: 0, delta, finish_reason: null }] });
+      send({ ...envelope, choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] });
+      send({ ...envelope, choices: [], usage: { prompt_tokens: 37, completion_tokens: 8, total_tokens: 45 } });
+      res.end("data: [DONE]\n\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture listener");
+      const task = "Primary review fixture.";
+      const adapter = createAgentAdapter({ kind: "builtin" });
+      const result = await runBuiltinAgentProcess({
+        sandbox: createNativeSandboxBackend(), task, tools: [], delegateEvidence: true,
+        model: { ...model, baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32_768, maxOutputTokens: 512 },
+        spawn: { command: adapter.buildCommand(task, { task, workingDir: cwd }), cwd, timeoutMs: 28_000,
+          env: { PI_OFFLINE: "1", PI_CODING_AGENT_DIR: join(cwd, "pi") } },
+      });
+      const child = requests.filter(raw => !raw.includes("Primary review fixture") && raw.includes("Delegated evidence fixture"));
+      expect(child, requests.join("\n")).toHaveLength(1);
+      expect(JSON.parse(child[0]!).tools ?? []).toEqual([]);
+      const declared = JSON.parse(requests[0]!).tools.map((tool: { function: { name: string } }) => tool.function.name);
+      expect(declared).toEqual(["aicr_delegate_evidence"]);
+      expect(requests[2]).toContain("Independent outcome fixture.");
+      expect(result.content).toBe("Parent final fixture.");
+      expect(result.requestCount).toBe(4);
+      expect(result.usage?.totalTokens).toBe(180);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it.each(["json", "mcp"])("continues %s context requests through the last agent pass and direct fallback", async (transport) => {
     await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join(process.cwd(), "build/tmp/review-final-context-"));

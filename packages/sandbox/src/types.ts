@@ -1,3 +1,5 @@
+import type { Readable } from "node:stream";
+
 export type SandboxKind =
   | "native"
   | "docker"
@@ -15,6 +17,11 @@ export interface SandboxSpawnOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs?: number;
   readonly stdin?: string;
+  readonly stdinStream?: Readable;
+  /** Start the process with an explicit environment (native backend). */
+  readonly replaceEnv?: boolean;
+  /** Deliver stdout to the observer without retaining a second buffered copy. */
+  readonly captureStdout?: boolean;
   /** Advisory decoded stdout chunks; observers must not affect process execution. */
   readonly onStdout?: (chunk: string) => void;
 }

@@ -867,6 +867,8 @@ queue:
 #   - oh-my-pi:    compaction.enabled / thresholdPercent in config.yml
 agent:
   default: kilo
+  # Embedded Pi SDK pilot with a known model window and output limit:
+  # default: builtin # openai_compatible, ollama, azure_openai, anthropic, google_ai_studio
   # To use AICR's direct LLM path instead, replace the line above with:
   # default: native-llm
   # Hard cap on a SINGLE agent run. On timeout the sandbox kills the WHOLE
@@ -879,11 +881,24 @@ agent:
   # is the built-in default).
   timeout_seconds: 1800
   auto_approve: true
+  # Desired Pi package policy. The catalog writes the same leaves to the
+  # database; a workspace may override version and activation independently.
+  # Extra npm packages prepare in the background when builtin is selected.
+  # Runtime loading requires a compatible isolated Linux container worker.
+  # packages:
+  #   "@example/pi-review": {source: "npm:@example/pi-review", version: "~1.2.3", auto_update: false}
+  # plugins:
+  #   "@example/pi-review": {enabled: true, phases: [complex_review]}
+  #   pi-subagents: {enabled: true} # optional foreground evidence check
+  # package_store:
+  #   check_interval_hours: 24
+  #   retry_delays_hours: [24, 72]
   context_compaction:
     # A file-defined workspace can override these fields under its agent
     # block, or in Admin → Workspaces → View → Workspace compaction overrides.
     auto: true # enable auto-compaction in supported agent runtimes
-    # threshold_percent: 80 # compact at 80% of the model context window (Kilo)
+    # threshold_percent: 75 # built-in default, also configurable for Kilo
+    # trigger_tokens: 262144 # built-in absolute limit, combined with the percentage
     prune: true # prune old tool outputs between turns (Kilo / opencode v1; ignored on opencode v2)
   # Agent built-in web search control. omp enables web_search by default, and
   # kilo/opencode/claude-code/copilot-cli ship search tools that auto-approval
@@ -901,6 +916,8 @@ agent:
     # Admin → Workspaces → View → Workspace web search overrides. Define
     # custom SearXNG endpoints and their credentials in the deployment YAML.
     enabled: false
+    # builtin: select from brave, exa, tavily and set the corresponding key,
+    # for example providers: ["brave"] and credentials: {brave: "AICR_BRAVE_KEY"}.
     # providers: ["tavily", "duckduckgo"]  # -> omp providers.webSearchOrder;
     #   kilo accepts only exa; opencode selects the first exa/parallel entry.
     #   known omp ids: perplexity, gemini, anthropic, codex, xai, zai, exa,

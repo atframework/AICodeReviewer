@@ -85,6 +85,19 @@ snapshots, not a current CLI specification.
 
 ## pi and oh-my-pi
 
+- Embedded pi-mcp-adapter 7.0.1 ships the host-managed entry as TypeScript.
+  Load the explicit entry with Jiti and test the actual package instead of
+  importing its source into the TypeScript project. Its ordinary extension
+  can defer MCP discovery past session binding. The host-managed `ready()`
+  freezes the scoped catalog before the first model request, and each call
+  needs the exact AICR allowlist approval. The production regression lives in
+  `packages/server/test/review-orchestrator.test.ts`.
+- Windows can return `EPERM` when renaming a newly unpacked Pi artifact or
+  racing a prior identical artifact. Verify the winning receipt and retry
+  only the local atomic move for a bounded interval. Do not re-download or
+  reset the persistent attempt counter. The package preparation regression
+  lives in `packages/server/test/pi-package-artifact.test.ts`.
+
 - Task is positional after `--`; `buildStdin()` returns empty to avoid feeding
   it twice. The orchestrator injects sandbox-visible `PI_CODING_AGENT_DIR` and
   includes it in manifest env keys, never a host path in container config.

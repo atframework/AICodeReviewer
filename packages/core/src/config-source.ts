@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import {
   CONFIG_ENTITY_COLLECTIONS,
+  CONFIG_BUILTIN_AGENT_FORMAT,
   CONFIG_WORKSPACE_OVERRIDE_FORMAT,
   assertConfigDatabaseFormat,
   ConfigError,
@@ -22,6 +23,7 @@ import { carryOverSecretLiterals, LITERAL_SECRET_FIELDS } from "./config-secret-
 import { isPlainObject } from "./utils.js";
 import { isMarkdownConfigMap } from "./markdown-document.js";
 import { agentWebSearchCredentialSchema, workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
+import { piPackageDeclarationFields, piPackageMapSchema, piPackageNameSchema, piPluginMapSchema, piPluginResourceFields } from "./config-pi-packages.js";
 import type { AppConfigInput } from "./config.js";
 
 /**
@@ -481,6 +483,7 @@ export interface DatabaseConfigDocument {
 
 export const workspaceCompactionFields = {
   auto: z.boolean(),
+  trigger_tokens: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   threshold_percent: z.number().int().min(1).max(100),
   prune: z.boolean(),
 };
@@ -490,8 +493,46 @@ const workspaceOverrideSchema = z.strictObject({
     ...workspaceWebSearchFields,
     credentials: z.partialRecord(workspaceWebSearchCredentialProviderSchema, agentWebSearchCredentialSchema),
   }).partial(),
+  packages: piPackageMapSchema,
+  plugins: piPluginMapSchema,
 }).partial();
 type WorkspaceOverride = z.infer<typeof workspaceOverrideSchema>;
+
+function usesBuiltinAgentFields(value: unknown): boolean {
+  return getPathValue(value, ["default"]) === "builtin" ||
+    getPathValue(value, ["context_compaction", "trigger_tokens"]) !== undefined ||
+    ["packages", "plugins", "package_store"].some(key => getPathValue(value, [key]) !== undefined);
+}
+
+export function minimumDatabaseFormatForChangeset(operations: readonly ConfigChangesetOperation[]): number {
+  let version = 2;
+  for (const operation of operations) {
+    if (operation.op === "set" || operation.op === "unset") {
+      const path = operation.path;
+      const location = workspaceOverridePath(path);
+      if (location?.[0] === "trigger_tokens" || location?.[0] === "packages" || location?.[0] === "plugins") return CONFIG_BUILTIN_AGENT_FORMAT;
+      if (location !== undefined) version = CONFIG_WORKSPACE_OVERRIDE_FORMAT;
+      if (operation.op === "set" && path[0] === "agent") {
+        const key = path.slice(1).join(".");
+        if ((key === "" && usesBuiltinAgentFields(operation.value)) ||
+          (key === "default" && operation.value === "builtin") ||
+          (key === "context_compaction" && getPathValue(operation.value, ["trigger_tokens"]) !== undefined) ||
+          key === "context_compaction.trigger_tokens" ||
+          path[1] === "packages" || path[1] === "plugins" || path[1] === "package_store") return CONFIG_BUILTIN_AGENT_FORMAT;
+      }
+      if (path[0] === "workspaces" && path[1] === "defaults" && path[2] === "agent" &&
+        (path[3] === "packages" || path[3] === "plugins" ||
+          (path.length === 3 && operation.op === "set" && usesBuiltinAgentFields(operation.value)))) {
+        return CONFIG_BUILTIN_AGENT_FORMAT;
+      }
+    } else if (operation.op === "create" || operation.op === "update") {
+      const value = operation.op === "create" ? operation.record.value : operation.value;
+      const agentPath = operation.collection === "workspaces" ? ["agent"] : operation.collection === "routes" ? ["analysis", "agent"] : undefined;
+      if (agentPath && usesBuiltinAgentFields(getPathValue(value, agentPath))) return CONFIG_BUILTIN_AGENT_FORMAT;
+    }
+  }
+  return version;
+}
 
 /** Translate an allowed effective-config path to its path in the workspace diff. */
 export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined {
@@ -505,15 +546,28 @@ export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined 
   }
   if (group === "web_search" && field === "credentials" && path.length === 7 &&
     workspaceWebSearchCredentialProviderSchema.safeParse(provider).success) return [group, field, provider!];
+  if (piPackageNameSchema.safeParse(field).success && provider !== undefined) {
+    if (group === "packages" && path.length === 7 && Object.hasOwn(piPackageDeclarationFields, provider)) return [group, field, provider];
+    if (group === "plugins" && path.length === 7 && (provider === "enabled" || provider === "phases")) return [group, field, provider];
+    if (group === "plugins" && path.length === 8 && provider === "resources" &&
+      Object.hasOwn(piPluginResourceFields, path[7]!)) return [group, field, provider, path[7]!];
+  }
   return undefined;
 }
 
 function* workspaceOverrideEntries(override: WorkspaceOverride): Iterable<[ConfigPath, unknown]> {
-  const { web_search, ...compaction } = override;
+  const { web_search, packages, plugins, ...compaction } = override;
   for (const [field, value] of Object.entries(compaction)) yield [["agent", "context_compaction", field], value];
   const { credentials, ...search } = web_search ?? {};
   for (const [field, value] of Object.entries(search)) yield [["agent", "web_search", field], value];
   for (const [provider, value] of Object.entries(credentials ?? {})) yield [["agent", "web_search", "credentials", provider], value];
+  for (const [name, declaration] of Object.entries(packages ?? {})) {
+    for (const [field, value] of Object.entries(declaration)) yield [["agent", "packages", name, field], value];
+  }
+  for (const [name, { resources, ...policy }] of Object.entries(plugins ?? {})) {
+    for (const [field, value] of Object.entries(policy)) yield [["agent", "plugins", name, field], value];
+    for (const [field, value] of Object.entries(resources ?? {})) yield [["agent", "plugins", name, "resources", field], value];
+  }
 }
 
 export const databaseConfigDocumentSchema: z.ZodType<DatabaseConfigDocument> = z
@@ -577,6 +631,8 @@ export const DATABASE_PRIORITY_PREFIXES: readonly ConfigPath[] = [
   ["storage", "retention", "events"],
   ["storage", "retention", "queue"],
   ["agent"],
+  ["workspaces", "defaults", "agent", "packages"],
+  ["workspaces", "defaults", "agent", "plugins"],
   ["review"],
   ["queue", "workers"],
   ["queue", "rate_limit"],
@@ -682,6 +738,16 @@ export function validateDatabaseDocument(
     throw new ConfigError("unsupported_config_version", "Workspace field overrides require database config format 3.", {
       path: ["workspaceOverrides"],
     });
+  }
+  if (formatVersion < CONFIG_BUILTIN_AGENT_FORMAT && (
+    usesBuiltinAgentFields(getPathValue(document.globals, ["agent"])) ||
+    usesBuiltinAgentFields(getPathValue(document.globals, ["workspaces", "defaults", "agent"])) ||
+    Object.values(document.workspaceOverrides ?? {}).some(override => override.trigger_tokens !== undefined ||
+      override.packages !== undefined || override.plugins !== undefined) ||
+    Object.values(document.entities?.workspaces ?? {}).some(record => usesBuiltinAgentFields(getPathValue(record.value, ["agent"]))) ||
+    Object.values(document.entities?.routes ?? {}).some(record => usesBuiltinAgentFields(getPathValue(record.value, ["analysis", "agent"])))
+  )) {
+    throw new ConfigError("unsupported_config_version", "Built-in Agent configuration requires database config format 4.");
   }
   if (document.entities?.routes !== undefined && formatVersion < 2) {
     throw new ConfigError(
@@ -1444,8 +1510,30 @@ export function applyConfigChangeset(
     if (overridePath !== undefined && (operation.op === "set" || operation.op === "unset")) {
       const path = operation.path;
       const id = path[2]!;
+      const isPiPackage = overridePath[0] === "packages" || overridePath[0] === "plugins";
+      if (isPiPackage && formatVersion < CONFIG_BUILTIN_AGENT_FORMAT) {
+        throw new ConfigError("unsupported_config_version", "Pi package overrides require database config format 4.", { path });
+      }
       if (formatVersion < CONFIG_WORKSPACE_OVERRIDE_FORMAT) {
         throw new ConfigError("unsupported_config_version", "Workspace field overrides require database config format 3.", { path });
+      }
+      if (isPiPackage && !fileEntityIds.workspace.has(id)) {
+        const record = Object.values(recordsOf("workspaces")).find(entry => entry.name === id && entry.enabled);
+        if (record === undefined || !isPlainObject(record.value)) {
+          throw new ConfigError("invalid_reference", `Workspace "${id}" is not configured.`, { path });
+        }
+        const value = cloneConfigValue(record.value);
+        const suffix = ["agent", ...overridePath];
+        if (operation.op === "unset") {
+          if (getPathValue(value, suffix) === undefined) {
+            throw new ConfigError("path_not_overridden", `${formatConfigPath(path)} has no database override to remove.`, { path });
+          }
+          unsetPathValue(value, suffix);
+        } else {
+          setPathValue(value, suffix, operation.value);
+        }
+        writeRecord("workspaces", { ...record, value });
+        continue;
       }
       if (operation.op === "set" && (!fileEntityIds.workspace.has(id) || isPrototypeKey(id))) {
         throw new ConfigError("invalid_reference", `Workspace "${id}" must be defined in the current config file.`, { path });

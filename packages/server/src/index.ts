@@ -36,6 +36,7 @@ import {
 } from "@aicr/core";
 import { admissionUnavailableReason, type RuntimeConfigManager } from "./runtime-config.js";
 import { createConfigApi, type ConfigApiOptions } from "./config-api.js";
+import { createPiCatalogApi } from "./pi-catalog.js";
 import type { ReviewDeduplicator } from "./review-deduplicator.js";
 import type { LiveRunRegistry } from "./live-runs.js";
 import { ReviewCancelledError } from "./live-runs.js";
@@ -2461,6 +2462,7 @@ function mountRoutes(app: Hono, options: ServerAppOptions): void {
     // P5: config management rides the admin Bearer surface but never the
     // stats store — admin auth + config backend are the only prerequisites.
     app.route("/api/admin/config", createConfigApi(options.configApi));
+    app.route("/api/admin/pi", createPiCatalogApi({ config: options.configApi.adminAuth, sessions: options.configApi.sessionStore }));
   }
 
   if (options.auth) {

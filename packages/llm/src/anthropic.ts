@@ -64,7 +64,7 @@ function extractAnthropicReasoningContent(raw: unknown): string | undefined {
 	return reasoning.length > 0 ? reasoning.join("\n") : undefined;
 }
 
-function extractAnthropicUsage(raw: unknown): ChatCompletionUsage | undefined {
+export function extractAnthropicUsage(raw: unknown): ChatCompletionUsage | undefined {
 	if (!raw || typeof raw !== "object" || !("usage" in raw)) {
 		return undefined;
 	}
@@ -89,7 +89,7 @@ function extractAnthropicUsage(raw: unknown): ChatCompletionUsage | undefined {
 	};
 }
 
-function buildAnthropicHeaders(model: ModelSpec, apiKeyResolver: (envName: string) => string | undefined): Record<string, string> {
+export function buildAnthropicHeaders(model: ModelSpec, apiKeyResolver: (envName: string) => string | undefined): Record<string, string> {
 	const headers: Record<string, string> = {
 		"content-type": "application/json",
 		...(model.extraHeaders ?? {}),

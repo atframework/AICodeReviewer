@@ -313,6 +313,78 @@ test("Agent page offers the built-in direct LLM mode", async ({ page }) => {
   await expect(select).toHaveValue("native-llm");
 });
 
+test("Agent page browses Pi packages on demand and shows scoped package details", async ({ page }) => {
+  const requests: URL[] = [];
+  await page.route("**/api/admin/pi/**", async route => {
+    const url = new URL(route.request().url());
+    requests.push(url);
+    if (url.pathname.endsWith("/package")) {
+      await route.fulfill({ json: { stale: false, value: { latest: "1.2.3", description: "Fixture review extension" } } });
+      return;
+    }
+    await route.fulfill({ json: { stale: url.searchParams.get("page") === "2", value: {
+      packages: [{ name: "@scope/review" }], hasNextPage: url.searchParams.get("page") === "1",
+    } } });
+  });
+  await login(page);
+  await openConfigTab(page, "Agent");
+  const catalog = page.locator("section", { has: page.getByRole("heading", { name: "Pi package catalog", exact: true }) });
+  await expect(catalog).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await catalog.getByLabel("Package name", { exact: true }).fill("review");
+  await catalog.getByRole("button", { name: "Search Pi packages" }).click();
+  await expect(catalog.getByRole("link", { name: "@scope/review" })).toBeVisible();
+  await catalog.getByRole("button", { name: "Details for @scope/review" }).click();
+  await expect(catalog.getByRole("heading", { name: "@scope/review 1.2.3" })).toBeVisible();
+  await expect(catalog.getByText("Fixture review extension")).toBeVisible();
+  await catalog.getByRole("button", { name: "Next page" }).click();
+  await expect(catalog.getByRole("status")).toContainText("last successful results");
+  expect(requests.map(url => [url.pathname, url.searchParams.get("name"), url.searchParams.get("page")])).toEqual([
+    ["/api/admin/pi/catalog", "review", "1"], ["/api/admin/pi/catalog/package", "@scope/review", null], ["/api/admin/pi/catalog", "review", "2"],
+  ]);
+});
+
+test("Pi catalog adds and resets a workspace-only package policy", async ({ page }) => {
+  await page.route("**/api/admin/pi/**", async route => {
+    const url = new URL(route.request().url());
+    await route.fulfill({ json: url.pathname.endsWith("/package")
+      ? { stale: false, value: { latest: "1.2.3", description: "Scoped fixture" } }
+      : { stale: false, value: { packages: [{ name: "@fixture/pi-code-review" }], hasNextPage: false } } });
+  });
+  await login(page);
+  await openConfigTab(page, "Agent");
+  const catalog = page.locator("section", { has: page.getByRole("heading", { name: "Pi package catalog", exact: true }) });
+  const scope = catalog.getByLabel("Pi package scope");
+  await expect(scope.locator('option[value="workspace:default-project"]')).toHaveCount(1);
+  await scope.selectOption("workspace:default-project");
+  await expect(catalog.getByRole("heading", { name: "Desired package policies" })).toBeVisible();
+  await catalog.getByRole("button", { name: "Search Pi packages" }).click();
+  await catalog.getByRole("button", { name: "Details for @fixture/pi-code-review" }).click();
+  await catalog.getByRole("button", { name: "Add @fixture/pi-code-review to selected scope" }).click();
+  const version = catalog.getByRole("textbox", { name: "Version for @fixture/pi-code-review" });
+  await expect(version).toHaveValue("1.2.3");
+  const row = catalog.locator(".cfg-field", { has: page.getByRole("textbox", { name: "Version for @fixture/pi-code-review" }) });
+  await version.fill("~1.2.3");
+  await row.getByRole("checkbox", { name: "Automatically update movable versions" }).check();
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/admin/config/changesets") && response.ok()),
+    row.getByRole("button", { name: "Save policy for @fixture/pi-code-review" }).click(),
+  ]);
+  await expect(catalog.getByRole("heading", { name: "Desired package policies" })).toBeVisible();
+  await expect(version).toHaveValue("~1.2.3");
+  await scope.selectOption("global");
+  await expect(catalog.getByRole("heading", { name: "Desired package policies" })).toBeVisible();
+  await expect(version).toHaveCount(0);
+  await scope.selectOption("workspace:default-project");
+  await expect(row.getByRole("checkbox", { name: "Automatically update movable versions" })).toBeChecked();
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/admin/config/changesets") && response.ok()),
+    row.getByRole("button", { name: "Reset database override for @fixture/pi-code-review" }).click(),
+  ]);
+  await expect(catalog.getByRole("heading", { name: "Desired package policies" })).toBeVisible();
+  await expect(version).toHaveCount(0);
+});
+
 test("search credentials can be edited as masked literals and removed", async ({ page, request }) => {
   const token = await apiLogin(request);
   const before = await apiView(request, token);
@@ -784,6 +856,14 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(drawer).toBeHidden();
     await openWorkspace();
     await expect(drawer.getByRole("button", { name: "Clear override for Context threshold (%)", exact: true })).toHaveCount(0);
+    const tokenLimit = drawer.getByLabel("Context threshold (tokens)", { exact: true });
+    await tokenLimit.fill("90000");
+    await drawer.getByRole("button", { name: "Save Context threshold (tokens)", exact: true }).click();
+    await expect(drawer).toBeHidden();
+    await openWorkspace();
+    await expect(tokenLimit).toHaveValue("90000");
+    await drawer.getByRole("button", { name: "Clear override for Context threshold (tokens)", exact: true }).click();
+    await expect(drawer).toBeHidden();
   });
 
   test("saves, masks, and clears a file workspace search key", async ({ page, request }) => {

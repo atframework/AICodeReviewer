@@ -123,6 +123,8 @@ function createApp({ root, api, runtime, formState, schedule }) {
     providerPresets: null,
     references: {},
     pageId: null,
+    piPackageWorkspace: "",
+    piPackageScope: "global",
     /** @type {Map<string, {session: object, baseInput: object, operationId: string, fieldNodes: Map<string, HTMLElement>, previewNodes: Map<string, HTMLElement>}>} */
     pageSessions: new Map(),
     /** @type {Map<string, Map<string, boolean>>} section open state per editor context, survives full page rebuilds. */
@@ -535,6 +537,222 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (page.id === "routing") renderRoutePreviewSection();
     if (page.id === "routing") renderLegacyRoutesSection();
     if (page.globals === true || page.entity === undefined) renderGlobalsSection(page);
+    if (page.id === "agent") renderPiPackageCatalog();
+  }
+
+  function renderPiPackageCatalog() {
+    const section = el("section", "cfg-panel");
+    const page = currentPage();
+    const scopePicker = el("select", "cfg-input");
+    scopePicker.setAttribute("aria-label", "Pi package scope");
+    const policies = el("div");
+    let policyView;
+    let policyRequest = 0;
+    const loadPolicies = async () => {
+      const request = ++policyRequest;
+      policyView = undefined;
+      policies.textContent = "Loading Pi package policies…";
+      try {
+        const scope = state.piPackageScope;
+        const workspace = scope === "workspace" ? state.piPackageWorkspace : undefined;
+        const baseInput = { baseRevision: headRevision(), fileDigest: state.view.fileDigest };
+        const view = await api.getPiPackagePolicies(scope, workspace);
+        if (request !== policyRequest || !section.isConnected) return;
+        if (view.revision !== baseInput.baseRevision) throw new Error("Configuration changed. Reload the page before editing.");
+        policyView = {
+          ...view, baseInput,
+          path: scope === "global" ? ["agent"] : scope === "defaults" ? ["workspaces", "defaults", "agent"]
+            : ["workspaces", "instances", workspace, "agent"],
+        };
+        clearChildren(scopePicker);
+        for (const [value, label] of [["global", "Global"], ["defaults", "Workspace defaults"],
+          ...view.workspaces.map(id => [`workspace:${id}`, id])]) {
+          const option = el("option", undefined, label);
+          option.value = value;
+          option.selected = value === (workspace === undefined ? scope : `workspace:${workspace}`);
+          scopePicker.append(option);
+        }
+        renderPolicies();
+      } catch (error) {
+        if (request !== policyRequest || !section.isConnected) return;
+        policies.textContent = error?.message ?? "Pi package policies are unavailable.";
+      }
+    };
+    scopePicker.addEventListener("change", () => {
+      const scope = scopePicker.value;
+      state.piPackageScope = scope.startsWith("workspace:") ? "workspace" : scope;
+      state.piPackageWorkspace = scope.startsWith("workspace:") ? scope.slice("workspace:".length) : "";
+      detailRequest++;
+      clearChildren(details);
+      void loadPolicies();
+    });
+    function publishPi(view, operations) {
+      return submitChangeset({
+        operations, operationId: newOperationId(),
+        context: { kind: "action", page, baseInput: view.baseInput, piPackagePolicy: true },
+      });
+    }
+    const set = (view, tail, value) => ({ op: "set", path: [...view.path, ...tail], value });
+    const unset = (view, tail) => ({ op: "unset", path: [...view.path, ...tail] });
+    function renderPolicies() {
+      const view = policyView;
+      if (view === undefined) return;
+      clearChildren(policies);
+      policies.append(el("h4", "cfg-subtitle", "Desired package policies"));
+      policies.append(el("p", "cfg-field-note", "Catalog packages prepare asynchronously for the embedded Agent. Prepared additions run only in compatible isolated workers."),
+        button("cfg-btn cfg-btn-ghost", "Refresh package status", () => void loadPolicies()));
+      if (!view.editable) policies.append(el("p", "cfg-field-note", "This server cannot write format 4 configuration."));
+      for (const entry of view.policies) {
+        const row = el("div", "cfg-field");
+        row.append(el("strong", "cfg-field-label", entry.name),
+          el("p", "cfg-field-note", `Version policy owner — ${entry.owner}${entry.freezesParent ? " (freeze)" : ""}.`));
+        if (entry.preparation) {
+          const prepared = entry.preparation;
+          const attempt = prepared.target?.attempt ?? prepared.discovery;
+          const next = attempt?.nextAt ?? prepared.nextCheck;
+          const time = Number.isFinite(next) && next > 0 && !attempt?.exhausted ? ` Next check or retry after ${new Date(next).toLocaleString()}.` : "";
+          row.append(el("p", "cfg-field-note", prepared.preparedVersion
+            ? `Prepared version ${prepared.preparedVersion}.${time}` : `Preparation — ${prepared.status}.${time}`));
+          if (attempt?.lastError) row.append(el("p", "cfg-field-note",
+            `Last candidate attempt ${attempt.count}: ${attempt.lastError}${attempt.exhausted ? " (paused)" : ""}.`));
+        }
+        const version = el("input", "cfg-input");
+        version.setAttribute("aria-label", `Version for ${entry.name}`);
+        version.value = entry.version ?? "";
+        version.placeholder = "Initial stable version";
+        version.maxLength = 128;
+        const update = el("input");
+        update.type = "checkbox";
+        update.checked = entry.autoUpdate;
+        const updateLabel = el("label", undefined, "Automatically update movable versions ");
+        updateLabel.append(update);
+        const enabled = el("input");
+        enabled.type = "checkbox";
+        enabled.checked = entry.enabled;
+        enabled.disabled = entry.name === "pi-mcp-adapter";
+        const activation = el("label", undefined, "Enable plugin ");
+        activation.append(enabled);
+        if (view.editable) {
+          row.append(version, updateLabel, activation, button("cfg-btn cfg-btn-ghost", `Save policy for ${entry.name}`, () => {
+            const operations = [];
+            const target = version.value.trim();
+            if (target !== (entry.version ?? "")) {
+              if (!target) { version.setCustomValidity("Enter a version or use Reset database override."); version.reportValidity(); version.setCustomValidity(""); return; }
+              operations.push(set(view, ["packages", entry.name, "version"], target));
+            }
+            if (update.checked !== entry.autoUpdate) operations.push(set(view, ["packages", entry.name, "auto_update"], update.checked));
+            if (enabled.checked !== entry.enabled) operations.push(set(view, ["plugins", entry.name, "enabled"], enabled.checked));
+            if (operations.length > 0) void publishPi(view, operations);
+          }));
+          const pkg = view.overrides.packages?.[entry.name] ?? {};
+          const plugin = view.overrides.plugins?.[entry.name] ?? {};
+          const resets = [
+            ...Object.keys(pkg).map(key => unset(view, ["packages", entry.name, key])),
+            ...Object.keys(plugin).filter(key => key !== "resources").map(key => unset(view, ["plugins", entry.name, key])),
+            ...Object.keys(plugin.resources ?? {}).map(key => unset(view, ["plugins", entry.name, "resources", key])),
+          ];
+          if (resets.length > 0) row.append(button("cfg-btn cfg-btn-ghost", `Reset database override for ${entry.name}`,
+            () => void publishPi(view, resets)));
+        } else row.append(el("p", undefined, `${entry.version ?? "Initial stable version"} — ${entry.enabled ? "enabled" : "disabled"}`));
+        policies.append(row);
+      }
+      if (view.path.length === 1 && view.editable) {
+        const store = el("div", "cfg-field");
+        const interval = el("input", "cfg-input");
+        interval.type = "number"; interval.min = "6"; interval.max = "168";
+        interval.value = String(view.store.check_interval_hours ?? 24);
+        interval.setAttribute("aria-label", "Pi package check interval in hours");
+        const retry = el("input", "cfg-input");
+        retry.value = (view.store.retry_delays_hours ?? [24, 72]).join(", ");
+        retry.setAttribute("aria-label", "Pi package retry delays in hours");
+        store.append(el("strong", "cfg-field-label", "Update schedule"), interval, retry,
+          button("cfg-btn cfg-btn-ghost", "Save update schedule", () => {
+            if (!interval.reportValidity() || interval.value === "") return;
+            const delays = retry.value.split(",").map(value => Number(value.trim()));
+            if (delays.some(value => !Number.isInteger(value) || value < 6 || value > 168)) {
+              retry.setCustomValidity("Enter comma-separated whole hours between 6 and 168.");
+              retry.reportValidity(); retry.setCustomValidity(""); return;
+            }
+            void publishPi(view, [set(view, ["package_store", "check_interval_hours"], interval.valueAsNumber),
+              set(view, ["package_store", "retry_delays_hours"], delays)]);
+          }));
+        const resets = Object.keys(view.storeOverrides).map(key => unset(view, ["package_store", key]));
+        if (resets.length > 0) store.append(button("cfg-btn cfg-btn-ghost", "Reset database update schedule",
+          () => void publishPi(view, resets)));
+        policies.append(store);
+      }
+    }
+    const form = el("form", "cfg-field");
+    const label = el("label", "cfg-field-label", "Package name");
+    label.htmlFor = "cfg-pi-package-name";
+    const input = el("input", "cfg-input");
+    input.id = label.htmlFor;
+    input.type = "search";
+    input.maxLength = 128;
+    const search = el("button", "cfg-btn cfg-btn-primary", "Search Pi packages");
+    search.type = "submit";
+    const status = el("p", "cfg-field-note");
+    status.setAttribute("role", "status");
+    const results = el("div");
+    const details = el("div");
+    let detailRequest = 0;
+    const load = async (name, page) => {
+      detailRequest++;
+      search.disabled = true;
+      clearChildren(results);
+      clearChildren(details);
+      status.textContent = "Loading Pi packages…";
+      try {
+        const response = await api.listPiPackages(name, page);
+        const packages = response.value?.packages;
+        if (!Array.isArray(packages)) throw new Error("Invalid package response.");
+        const checkedAt = Number.isFinite(response.fetchedAt) ? ` ${new Date(response.fetchedAt).toLocaleString()}` : "";
+        status.textContent = response.stale ? `The catalog is unavailable. Showing the last successful results.${checkedAt}` :
+          packages.length === 0 ? "No packages found." : `Pi catalog page ${page}.${checkedAt}`;
+        for (const entry of packages) {
+          const row = el("div", "cfg-field");
+          const name = String(entry.name);
+          const link = el("a", "cfg-field-label", name);
+          link.href = `https://pi.dev/packages/${name.split("/").map(encodeURIComponent).join("/")}`;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          row.append(link, button("cfg-btn cfg-btn-ghost", `Details for ${name}`, async () => {
+            const request = ++detailRequest;
+            details.textContent = "Loading package details…";
+            try {
+              const detail = await api.getPiPackage(name);
+              if (request !== detailRequest) return;
+              clearChildren(details);
+              details.append(el("h4", "cfg-subtitle", `${name} ${detail.value.latest}`),
+                el("p", "cfg-field-note", detail.value.description || ""));
+              if (detail.stale) details.append(el("p", "cfg-field-note", "Showing the last successful package details."));
+              const view = policyView;
+              if (!detail.stale && view?.editable && !view.policies.some(entry => entry.name === name)) {
+                details.append(button("cfg-btn cfg-btn-primary", `Add ${name} to selected scope`, () => void publishPi(view, [
+                  set(view, ["packages", name, "source"], `npm:${name}`),
+                  set(view, ["packages", name, "version"], detail.value.latest),
+                  set(view, ["packages", name, "auto_update"], false),
+                ])));
+              }
+            } catch {
+              if (request === detailRequest) details.textContent = "Package details are unavailable.";
+            }
+          }));
+          results.append(row);
+        }
+        if (page > 1) results.append(button("cfg-btn cfg-btn-ghost", "Previous page", () => void load(name, page - 1)));
+        if (response.value.hasNextPage && page < 99) results.append(button("cfg-btn cfg-btn-ghost", "Next page", () => void load(name, page + 1)));
+      } catch {
+        status.textContent = "The Pi package catalog is unavailable.";
+      } finally {
+        search.disabled = false;
+      }
+    };
+    form.addEventListener("submit", event => { event.preventDefault(); void load(input.value.trim(), 1); });
+    form.append(label, input, search);
+    section.append(el("h3", "cfg-subtitle", "Pi package catalog"), scopePicker, form, status, results, details, policies);
+    els.main.append(section);
+    void loadPolicies();
   }
 
   // -------------------------------------------------------------------------
@@ -1125,19 +1343,19 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (!Array.isArray(fields)) return null;
     const section = el("section", "cfg-panel");
     section.append(el("h3", "cfg-subtitle", "Workspace compaction overrides"));
-    const labels = { auto: "Automatic compaction", threshold_percent: "Context threshold (%)", prune: "Prune tool output" };
+    const labels = { auto: "Automatic compaction", threshold_percent: "Context threshold (%)", trigger_tokens: "Context threshold (tokens)", prune: "Prune tool output" };
     for (const field of fields) {
       if (!Object.hasOwn(labels, field.key)) continue;
       const row = el("div", "cfg-field");
       const label = el("label", "cfg-field-label", labels[field.key]);
-      const numeric = field.key === "threshold_percent";
+      const numeric = field.key === "threshold_percent" || field.key === "trigger_tokens";
       const input = el(numeric ? "input" : "select", "cfg-input");
       input.id = `cfg-workspace-compaction-${field.key}`;
       label.htmlFor = input.id;
       if (numeric) {
         input.type = "number";
         input.min = "1";
-        input.max = "100";
+        if (field.key === "threshold_percent") input.max = "100";
         input.required = true;
       } else {
         for (const value of ["true", "false"]) {
@@ -1937,7 +2155,8 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (context.kind === "staged") { state.staged.clear(); state.stagedOperationId = null; }
     const number = revision !== null && typeof revision === "object" ? revision.revision : revision;
     state.fieldErrors = [];
-    setStatusMessage(`Saved as revision ${number ?? "?"} — new tasks use it now`, "ok");
+    setStatusMessage(context.piPackagePolicy ? `Pi package policy saved as revision ${number ?? "?"}.`
+      : `Saved as revision ${number ?? "?"} — new tasks use it now`, "ok");
     try { await refreshView(); }
     catch { setStatusMessage(`Saved as revision ${number} — refreshing the view failed. Reload before editing again.`, "warn"); }
     if (context.kind === "drawer") {

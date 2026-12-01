@@ -25,7 +25,8 @@ export const CONFIG_FORMAT_VERSION_PLANNED = 2;
 
 /** Database documents/effective configs have a separate reader/writer window. */
 export const CONFIG_WORKSPACE_OVERRIDE_FORMAT = 3;
-export const CONFIG_DATABASE_FORMAT_WINDOW = Object.freeze({ min: 1, max: CONFIG_WORKSPACE_OVERRIDE_FORMAT });
+export const CONFIG_BUILTIN_AGENT_FORMAT = 4;
+export const CONFIG_DATABASE_FORMAT_WINDOW = Object.freeze({ min: 1, max: CONFIG_BUILTIN_AGENT_FORMAT });
 
 export function assertConfigDatabaseFormat(version: number): void {
   if (!Number.isSafeInteger(version) || version < CONFIG_DATABASE_FORMAT_WINDOW.min || version > CONFIG_DATABASE_FORMAT_WINDOW.max) {

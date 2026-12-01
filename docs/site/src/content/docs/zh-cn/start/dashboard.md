@@ -110,7 +110,7 @@ Config 编辑器的 JavaScript 在首次打开时加载，各配置页分别请�
 **Reset database overrides** 清除数据库覆盖、回落到文件或默认值。
 
 对于文件定义的 workspace，打开 **Workspaces → View → Workspace compaction
-overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100）或
+overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100）、内置 Agent 的 `trigger_tokens` 或
 `prune`。面板显示生效值和文件值。**Clear override** 恢复文件值或继承值。
 仓库绑定、工作路径和沙箱设置继续由文件配置。
 

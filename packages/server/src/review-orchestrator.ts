@@ -52,6 +52,7 @@ import type {
   AgentVersionProbe,
   AgentVersionProbeResult,
   AgentWebSearchOptions,
+  BuiltinSessionCheckpoint,
 } from "@aicr/agents";
 import {
   materializeRuntimeBundle,
@@ -59,6 +60,8 @@ import {
   PI_AGENT_DIR_NAME,
 } from "@aicr/agents";
 import { createReviewDataHandler } from "./review-data.js";
+import { BuiltinPackageStartupError, runBuiltinAgentProcess } from "./builtin-agent-process.js";
+import type { RuntimePiPackage } from "./pi-package-service.js";
 import type {
   RuntimeBundleInstruction,
   RuntimeBundleMcpServer,
@@ -370,6 +373,8 @@ export interface ServerReviewOrchestrationOptions {
    * CLI flags (`delegated`); zoo/pi have no built-in search tool (`not_applicable`).
    */
   readonly webSearch?: AgentWebSearchOptions;
+  readonly builtinDelegateEvidence?: boolean;
+  readonly builtinPackages?: readonly RuntimePiPackage[];
   /**
    * Workspace-level auxiliary context repositories (`context_repositories`),
    * resolved per run because the workspace is only known from the review event.
@@ -1180,11 +1185,11 @@ function agentConfigDirEnvVars(
     XDG_STATE_HOME: joinPath(".aicr-xdg-state"),
     XDG_RUNTIME_DIR: joinPath(".aicr-xdg-runtime"),
   };
-  if (kind === "pi" || kind === "oh-my-pi") {
+  if (kind === "builtin" || kind === "pi" || kind === "oh-my-pi") {
     return {
       ...isolated,
       PI_CODING_AGENT_DIR: joinPath(
-        kind === "pi" ? PI_AGENT_DIR_NAME : OMP_AGENT_DIR_NAME,
+        kind === "oh-my-pi" ? OMP_AGENT_DIR_NAME : PI_AGENT_DIR_NAME,
       ),
     };
   }
@@ -1200,9 +1205,13 @@ interface AgentBundleContext {
   instructions?: readonly RuntimeBundleInstruction[];
   skills?: readonly RuntimeBundleSkill[];
   mcpTools?: readonly RuntimeBundleMcpTool[];
+  hostTools?: readonly AicrOutputToolDefinition[];
+  builtinCheckpoint?: BuiltinSessionCheckpoint;
   mcpServers?: readonly RuntimeBundleMcpServer[];
   compaction?: AgentCompactionOptions;
   webSearch?: AgentWebSearchOptions;
+  builtinDelegateEvidence?: boolean;
+  builtinPackages?: readonly RuntimePiPackage[];
   runId?: string;
   progress?: ReviewProgress;
 }
@@ -2259,7 +2268,7 @@ async function runAgentReviewInDirs(
   }
 
   bundleContext?.progress?.modelStarted(options.model, agentAdapter.kind);
-  const streamsUsage = ["kilo", "opencode", "pi", "oh-my-pi"].includes(
+  const streamsUsage = ["builtin", "kilo", "opencode", "pi", "oh-my-pi"].includes(
     agentAdapter.kind,
   );
   const onStdout =
@@ -2273,6 +2282,9 @@ async function runAgentReviewInDirs(
 
   let agentResult: SandboxSpawnResult | undefined;
   let hostAgentDir: string | undefined;
+  let builtinRun: Awaited<ReturnType<typeof runBuiltinAgentProcess>> | undefined;
+  const builtinCollector = agentAdapter.kind === "builtin" ? new AicrOutputCollector() : undefined;
+  const builtinPackages = builtinCollector && (sandbox.kind === "docker" || sandbox.kind === "podman") ? bundleContext?.builtinPackages ?? [] : [];
 
   try {
     const extraMounts: SandboxMountSpec[] = (contextRepoMounts ?? []).map(
@@ -2282,6 +2294,9 @@ async function runAgentReviewInDirs(
         readOnly: true,
       }),
     );
+    for (const item of builtinPackages) {
+      extraMounts.push({ hostPath: item.root, containerPath: `/workspace/pi-packages/${item.id}`, readOnly: true });
+    }
     if (
       tgrepHandle?.state === "ready" &&
       tgrepHandle.sandboxIndexDir !== undefined &&
@@ -2469,7 +2484,7 @@ async function runAgentReviewInDirs(
       force: true,
     });
 
-    agentResult = await sandbox.spawn({
+    const spawnOptions = {
       ...(options.signal ? { signal: options.signal } : {}),
       command,
       cwd: materializedFs.agentDir,
@@ -2477,9 +2492,42 @@ async function runAgentReviewInDirs(
       ...(options.agentTimeoutMs !== undefined
         ? { timeoutMs: options.agentTimeoutMs }
         : {}),
-      stdin,
       ...(onStdout ? { onStdout } : {}),
-    });
+    };
+    if (builtinCollector) {
+      const staged = new Map(createAicrOutputToolRegistry(builtinCollector).map(tool => [tool.name, tool]));
+      const hostTools = (bundleContext?.hostTools ?? []).map(tool => {
+        switch (tool.name) {
+          case "aicr.report_problem":
+          case "aicr.publish_summary":
+          case "aicr.skip": return staged.get(tool.name)!;
+          default: return tool;
+        }
+      });
+      const commonBuiltinOptions = { sandbox, spawn: spawnOptions, task, model: options.model, tools: hostTools,
+        ...(options.beforeAgentCall ? { beforeRequest: options.beforeAgentCall } : {}),
+        ...(options.onAgentCost ? { onRequestCost: options.onAgentCost } : {}),
+        ...(bundleContext?.builtinCheckpoint ? { checkpoint: bundleContext.builtinCheckpoint } : {}),
+        ...(bundleContext?.webSearch ? { webSearch: bundleContext.webSearch } : {}),
+        ...(bundleContext?.builtinDelegateEvidence ? { delegateEvidence: true } : {}),
+        ...(bundleContext?.compaction ? { compaction: bundleContext.compaction } : {}) };
+      try {
+        builtinRun = await runBuiltinAgentProcess({ ...commonBuiltinOptions,
+          ...(builtinPackages.length > 0 ? { packages: builtinPackages.map(({ id, name, version, platform, resources }) => ({
+            id, name, version, platform, resources,
+          })) } : {}),
+        });
+      } catch (error) {
+        if (!(error instanceof BuiltinPackageStartupError) || bundleContext?.builtinCheckpoint) throw error;
+        if (bundleContext) bundleContext.builtinPackages = [];
+        console.warn(JSON.stringify({ level: "warn", msg: "Optional Pi package set failed before any AICR request; retrying once with bundled tools." }));
+        builtinRun = await runBuiltinAgentProcess(commonBuiltinOptions);
+      }
+      if (bundleContext) bundleContext.builtinCheckpoint = builtinRun.checkpoint;
+      agentResult = builtinRun.result;
+    } else {
+      agentResult = await sandbox.spawn({ ...spawnOptions, stdin });
+    }
   } finally {
     if (!options.sandboxFactory) await sandbox.teardown();
   }
@@ -2491,7 +2539,7 @@ async function runAgentReviewInDirs(
   const isNdjsonStreamAgent =
     agentAdapter.kind === "kilo" || agentAdapter.kind === "opencode";
   const isPiStreamAgent =
-    agentAdapter.kind === "pi" || agentAdapter.kind === "oh-my-pi";
+    builtinRun !== undefined || agentAdapter.kind === "pi" || agentAdapter.kind === "oh-my-pi";
   const isClaudeEnvelopeAgent = agentAdapter.kind === "claude-code";
 
   // A timeout is only fatal when the agent never finished its output stream.
@@ -2595,11 +2643,11 @@ async function runAgentReviewInDirs(
       }
       throw error;
     }
-    content = extraction.content;
+    content = builtinRun?.content ?? extraction.content;
     kiloToolCalls = extraction.toolCallEvents;
-    agentUsage = extraction.usage;
-    agentCostUsd = extraction.costUsd;
-    agentStepCount = extraction.stepCount;
+    agentUsage = builtinRun ? builtinRun.usage : extraction.usage;
+    agentCostUsd = builtinRun ? undefined : extraction.costUsd;
+    agentStepCount = builtinRun?.requestCount ?? extraction.stepCount;
     if (agentResult.timedOut) {
       const agentEndSeen = (extraction.eventCounts["agent_end"] ?? 0) > 0;
       if (!agentEndSeen) {
@@ -2695,8 +2743,8 @@ async function runAgentReviewInDirs(
     content = rawStdout;
   }
 
-  let mcpState: AicrOutputState | undefined;
-  if (hostAgentDir) {
+  let mcpState: AicrOutputState | undefined = builtinCollector?.snapshot();
+  if (hostAgentDir && !builtinCollector) {
     const statePath = join(hostAgentDir, ".aicr-output-state.json");
     try {
       const stateContent = await readFile(statePath, "utf8");
@@ -2790,7 +2838,7 @@ async function requestReviewCompletion(
 ): Promise<ReviewCompletionResult> {
   if (options.sandbox && options.agentAdapter) {
     const task = followUp
-      ? [
+      ? options.agentAdapter.kind === "builtin" && bundleContext?.builtinCheckpoint ? followUp.prompt : [
           systemPrompt,
           "",
           "Previous model output:",
@@ -2863,7 +2911,7 @@ async function runAgentReviewWithQuotaFallback(
     const currentModel = candidates[index]!;
     attemptedModels.push(currentModel);
     try {
-      await options.beforeAgentCall?.(currentModel);
+      if (options.agentAdapter?.kind !== "builtin") await options.beforeAgentCall?.(currentModel);
       const completion = await runAgentReview(
         sourceRoot,
         task,
@@ -2874,7 +2922,7 @@ async function runAgentReviewWithQuotaFallback(
         containmentRoot,
         tgrepHandle,
       );
-      if (completion.estimatedCostUsd !== undefined)
+      if (options.agentAdapter?.kind !== "builtin" && completion.estimatedCostUsd !== undefined)
         options.onAgentCost?.(completion.estimatedCostUsd);
       return index > 0 ? { ...completion, fallbackCount: index } : completion;
     } catch (error) {
@@ -4884,6 +4932,7 @@ async function executeReviewInRunDirs(
       description: tool.description,
       inputSchema: tool.inputSchema,
     })),
+    hostTools: tools,
     mcpServers: [
       {
         name: "aicr-output",
@@ -4898,6 +4947,8 @@ async function executeReviewInRunDirs(
       ? { compaction: options.contextCompaction }
       : {}),
     ...(options.webSearch ? { webSearch: options.webSearch } : {}),
+    ...(options.builtinDelegateEvidence ? { builtinDelegateEvidence: true } : {}),
+    ...(options.builtinPackages ? { builtinPackages: options.builtinPackages } : {}),
   };
   // Final completion replaces the preview with the authoritative invocation total.
   const accumulateCompletion = (finished: ReviewCompletionResult): void => {
@@ -4993,8 +5044,7 @@ async function executeReviewInRunDirs(
     fetchedContext.push(...execution.contextResponses);
     const followUp: ReviewCompletionFollowUp = {
       previousOutput: completion.llmResult.content,
-      // Each attempt starts a fresh conversation. Keep earlier fetched context
-      // across later requests and the agent -> direct-LLM transition.
+      // Carry fetched context across SDK restores and fresh CLI/direct attempts.
       prompt: buildContextFollowUpPrompt(
         changedPaths,
         {

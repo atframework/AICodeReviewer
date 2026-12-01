@@ -197,6 +197,65 @@ it("keeps format 2 for a legacy write on a v3-capable server", async () => {
   expect((await store.readRevision(NAMESPACE, 1))?.formatVersion).toBe(2);
 });
 
+it("publishes a built-in mode and per-workspace token threshold in v4", async () => {
+  const file = { ...FILE_CONFIG, agent: { context_compaction: { trigger_tokens: 200_000 } }, workspaces: { instances: { payments: {} } } };
+  const app = makeApp({ ...apiOptions, fileConfig: file, formatVersion: 4 });
+  const path = ["workspaces", "instances", "payments", "agent", "context_compaction", "trigger_tokens"];
+  const publish = await request(app, "/changesets", { method: "POST", body: {
+    baseRevision: null, operationId: "builtin-policy", operations: [
+      { op: "set", path: ["agent", "default"], value: "builtin" }, { op: "set", path, value: 90_000 },
+    ],
+  } });
+  expect(publish.status).toBe(200);
+  expect((await store.readRevision(NAMESPACE, 1))?.formatVersion).toBe(4);
+  expect((await manager.admission()).config.workspaces.instances.payments?.agent?.context_compaction).toMatchObject({ trigger_tokens: 90_000 });
+  const unset = await request(app, "/changesets", { method: "POST", body: {
+    baseRevision: 1, operationId: "unset-builtin-limit", operations: [{ op: "unset", path }],
+  } });
+  expect(unset.status).toBe(200);
+  expect((await store.readRevision(NAMESPACE, 2))?.document.workspaceOverrides).toBeUndefined();
+  expect((await manager.admission()).config.agent).toMatchObject({ default: "builtin", context_compaction: { trigger_tokens: 200_000 } });
+});
+
+it("publishes private Pi package policy via SQLite and edits both file and database workspaces", async () => {
+  const app = makeApp({ ...apiOptions, formatVersion: 4, fileConfig: {
+    ...FILE_CONFIG, workspaces: { instances: { docs: {}, payments: {} } },
+  } });
+  const query = (id: string) => `/pi-package-policies?scope=workspace&workspace=${id}`;
+  expect((await request(app, query("payments"), { token: null })).status).toBe(401);
+  expect((await request(app, query("unknown"))).status).toBe(404);
+  const path = (scope: string[], ...suffix: string[]) => [...scope, "agent", ...suffix];
+  const add = (scope: string[], name: string) => [{ op: "set", path: path(scope, "packages", name, "source"), value: `npm:${name}` },
+    { op: "set", path: path(scope, "packages", name, "version"), value: "~1.2.3" }];
+  const save = (baseRevision: number | null, operationId: string, operations: unknown[]) =>
+    request(app, "/changesets", { method: "POST", body: { baseRevision, operationId, operations } });
+  const payments = ["workspaces", "instances", "payments"];
+  const database = ["workspaces", "instances", "database"];
+  const first = await save(null, "pi-private-scope", [
+    ...add(payments, "@scope/review"), ...add(["workspaces", "defaults"], "pi-common-fixture"),
+    { op: "create", collection: "workspaces", record: { name: "database", id: "db-id", enabled: true, value: {} } },
+  ]);
+  expect(first.status, await first.clone().text()).toBe(200);
+  const second = await save(1, "pi-database-scope", [...add(database, "pi-db-fixture"),
+    { op: "set", path: path(payments, "packages", "@scope/review", "auto_update"), value: true }]);
+  expect(second.status, await second.clone().text()).toBe(200);
+  const desired = await (await request(app, query("payments"))).json();
+  expect(desired.policies).toEqual(expect.arrayContaining([
+    expect.objectContaining({ name: "@scope/review", owner: "workspace:payments", autoUpdate: true }),
+    expect.objectContaining({ name: "pi-common-fixture", owner: "workspace-defaults" }),
+  ]));
+  expect(desired.overrides.packages["@scope/review"]).toMatchObject({ source: "npm:@scope/review" });
+  expect((await (await request(app, query("docs"))).json()).policies.map(({ name }: { name: string }) => name)).not.toContain("@scope/review");
+  expect((await (await request(app, query("database"))).json()).policies).toContainEqual(expect.objectContaining({
+    name: "pi-db-fixture", owner: "workspace:database",
+  }));
+  const reset = await save(2, "pi-reset-scope", [{ op: "unset", path: path(payments, "packages", "@scope/review", "auto_update") }]);
+  expect(reset.status).toBe(200);
+  expect((await (await request(app, query("payments"))).json()).policies).toContainEqual(expect.objectContaining({
+    name: "@scope/review", autoUpdate: false,
+  }));
+});
+
 it("publishes a scoped search key, seals storage, and preserves fixed old generations", async () => {
   const target = ["workspaces", "instances", "payments", "agent", "web_search", "credentials", "tavily"];
   const providers = ["workspaces", "instances", "payments", "agent", "web_search", "providers"];

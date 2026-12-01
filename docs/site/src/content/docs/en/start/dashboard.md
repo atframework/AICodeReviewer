@@ -187,7 +187,7 @@ values win over file values, the Agent/Review/Queue pages stay editable, and
 file or default values.
 
 For a file-defined workspace, open **Workspaces → View → Workspace compaction
-overrides**. Save `auto`, `threshold_percent` (1–100) or `prune` for that
+overrides**. Save `auto`, `threshold_percent` (1–100), `trigger_tokens` (built-in Agent), or `prune` for that
 workspace. The panel shows the effective value and the file value. **Clear
 override** restores the file value or the inherited default. Repository binding,
 working paths and sandbox settings still come from the file.

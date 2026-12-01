@@ -15,6 +15,13 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@aicr/llm": "workspace:*"
+    "@aicr/llm": "workspace:*",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "jiti": "2.7.0",
+    "pi-lens": "4.5.3",
+    "pi-mcp-adapter": "7.0.1",
+    "pi-subagents": "0.90.0",
+    "pi-web-access": "0.48.0",
+    "typebox": "1.4.7"
   }
 }

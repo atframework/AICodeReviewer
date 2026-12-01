@@ -29,6 +29,8 @@ interface ContainerCommandOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
   readonly stdin?: string;
+  readonly stdinStream?: SandboxSpawnOptions["stdinStream"];
+  readonly captureStdout?: boolean;
   readonly onStdout?: (chunk: string) => void;
 }
 
@@ -76,12 +78,13 @@ export const execContainerCommand: ContainerCommandRunner = async function execC
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       options?.signal?.removeEventListener("abort", abort);
+      options?.stdinStream?.unpipe(proc.stdin);
       resolvePromise({ stdout, stderr, exitCode });
     };
 
     proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (chunk: string) => {
-      stdout += chunk;
+      if (options?.captureStdout !== false) stdout += chunk;
       try {
         options?.onStdout?.(chunk);
       } catch {
@@ -104,7 +107,8 @@ export const execContainerCommand: ContainerCommandRunner = async function execC
     // A container that fails during startup can close the pipe before the
     // prompt is written. Its exit code and diagnostics report the failure.
     proc.stdin.on("error", () => {});
-    proc.stdin.end(options?.stdin);
+    if (options?.stdinStream) options.stdinStream.pipe(proc.stdin);
+    else proc.stdin.end(options?.stdin);
 
     if (options?.timeoutMs) {
       timer = setTimeout(() => {
@@ -198,7 +202,7 @@ export function createDockerSandboxBackend(options: DockerSandboxOptions = {}): 
         "--name", containerName,
         "--rm",
         "--init",
-        ...(spawnOptions.stdin ? ["--interactive"] : []),
+        ...(spawnOptions.stdin || spawnOptions.stdinStream ? ["--interactive"] : []),
         "--network", "none",
         "--workdir", AGENT_CONTAINER_WORKDIR,
         ...envArgs,
@@ -213,6 +217,8 @@ export function createDockerSandboxBackend(options: DockerSandboxOptions = {}): 
         result = await commandRunner(containerCli, dockerArgs, {
           timeoutMs: effectiveTimeout,
           ...(spawnOptions.stdin ? { stdin: spawnOptions.stdin } : {}),
+          ...(spawnOptions.stdinStream ? { stdinStream: spawnOptions.stdinStream } : {}),
+          ...(spawnOptions.captureStdout === false ? { captureStdout: false } : {}),
           ...(spawnOptions.onStdout ? { onStdout: spawnOptions.onStdout } : {}),
           ...(spawnOptions.signal ? { signal: spawnOptions.signal } : {}),
         });

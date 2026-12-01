@@ -26,6 +26,42 @@
 | A01 | 探针通过 | Windows 与断网 Linux 各 10 个 profile。生产 worker 的 P1–P5 组合验收归 A03/A05/A07。[实测](docs/ai/sources/builtin-agent.md#a01-探针实测) |
 | A02.1–A02.2 | 首批已接通，综合门禁未全过 | 文件 workspace 的 `agent.context_compaction.{auto,threshold_percent,prune}` 可从 Admin 发布、清除覆盖。v3 按 workspace 存差异。SQLite 验证重开数据库、手改 YAML、旧快照和冲突。三种 ConfigStore 定向测试 293 项通过、1 项跳过。旧进程矩阵通过 v1/v2 兼容、v3 写入及 v4 拒绝。 |
 | A02.3–A02.4 | 固定目的地的搜索覆盖已验证 | 文件 workspace 的搜索开关、provider 顺序、排除项、超时和固定目的地凭据可在 Admin 保存、轮换和清除。SearXNG 自定义地址的凭据绑定、模型组、提示词、插件、路由、触发、观测和无头 `needsStore` 分批接入，完整 D1–D3 待验。 |
+| A03.1 | CLI、Webhook 和无网络 Podman 已验证 | `builtin` 通过非 TTY stdio 启动随包 SDK worker，拒绝不匹配的协议版本。两次真实本地 Git 提交验证了 CLI dry-run 和签名 Gitea Webhook，各两轮工具调用和三次模型请求。Webhook 仅发布一次。Linux/Podman 容器退出后已清理。最终发行镜像留待 A07–A09。 |
+| A03.3 | 同一评审内续审已验证 | 新进程重开本轮 Pi JSONL，会话从上个成功退出的叶节点继续。端点实测续轮包含前一进程的助手消息。跨宿主重启及新 fence 接管仍待实现。 |
+| A04.1 | 五种 provider 的回环协议通过 | OpenAI-compatible、Ollama、Azure OpenAI、Anthropic、Google AI Studio 逐项走真实 SDK 工具往返。宿主核对请求数和鉴权路径，模型凭据未进入 worker。其他 provider、真实账户和持久账本待验。 |
+| A05 压缩 | 双阈值及同一评审内压缩已验证 | `trigger_tokens` 支持全局、文件 workspace 控制台覆盖和 YAML。默认以 262144、窗口的 75% 和窗口上限取最小值。真实 SDK 在配置的阈值压缩并继续，压缩调用计入用量。插件、跨宿主恢复及真实搜索继续按 A05 验收。 |
+| A05 G1 商店目录 | 官方来源、鉴权及浏览器通过 | Admin 可查询 Pi 官方目录及 npm 包详情，支持 scope、翻页和缓存回退。实际挂载的接口验证匿名拒绝，真实来源读到 `pi-mcp-adapter` 7.0.1 和空结果。制品准备、安装状态、作用域策略和自动更新分别归 G1 余项、G2、G3。 |
+| A05 G2 插件策略 | 核心、三种配置库与 Chromium 通过 | Admin 在全局、workspace defaults、实例添加或重置期望版本；YAML/DB 同层按叶覆盖，在继承后区分版本所有者、停用和冻结。Chromium 在 file workspace 增加 scoped 包、修改范围及更新偏好、切回全局确认不可见，再恢复继承。PostgreSQL 和 Redis 管理 API 也核对了隔离，Redis 保留显式空资源列表。 |
+| A05 G1 额外制品 | npm 和断网 Podman 定向通过 | 回环 broker 只转 npm registry，逐包核验 SHA-512，禁用生命周期脚本，完整锁与平台共同生成制品 ID。纯 YAML 启动的后台调度准备了真实 `pi-review-mode` 0.3.1 和 126 个锁条目，未把它加入预装清单。两次 Podman worker 各 2 次模型请求，私有 fixture 扩展仅在获准一侧出现；另一侧真实 MCP 仍可用。 |
+| A05 G3 更新策略 | 持久调度已接入，SQLite、PostgreSQL、Redis 验证 | 同版本跨重启及双副本的实际尝试次数为 1、1、2、3、3；后续新版本可准备，坏摘要不替换既有版本，冻结工作区保持父级当时版本。Admin 展示已准备版本、失败及下次检查，手动重试与回滚、多副本制品分发和长期 run lock 待验。 |
+| A05 P3 / W1–W2 | 真包与录制端点通过 | 发行锁钉住四个包。内置 worker 使用 `pi-mcp-adapter` host-managed 接口，在内存中发现并回调宿主 MCP，不开端口或重复收集。 `pi-web-access` 已走真实扩展的 Brave、Exa、Tavily 工具调用。签名 Webhook 分别选择全局 Brave 和 workspace Tavily，录制接收端拿到各自的凭据，每条仅发 3 次模型请求并发布一份报告。真实账户和其他 provider 待验。 |
+| A05 P5 前台委派 | 真包定向通过 | 显式启用时只暴露短 schema 的证据核验工具。真实 `pi-subagents` 子任务无工具或发布权，同活跃会话第二次委派不派发子模型。夹具记录 4 个父子请求，共 180 tokens。后台受管路径及只读 pi-lens 仍未启用。 |
+
+2026-11-30 内置 worker。启用临时 SQLite、PostgreSQL 和 Redis 的定向矩阵通过
+688 项，独立 Redis OOM 跳过 1 项。五种 provider 的回环协议及原生 worker 中断、
+版本检查、同轮取证和新进程续审另有定向日志。逐请求读取上游 SSE 并结算用量的用例通过，
+验证两次请求入账后超预算即禁止第三次发送，暂存报告未发布。Linux/Podman 在
+`--network none` 下验证宿主模型和工具往返，需要在 worker 发出终帧后关闭宿主写端以收口。
+日志见 `build/logs/review-refactor-a03/`。
+
+执行 `aicr review --dry-run` 的回归发现评审结束后进程仍持有启动资源，已在 CLI 收尾释放。
+修复后命令退出码为 0，报告用量为 135 tokens。签名 Webhook 回环测试验证固定提交、
+135 tokens 及一个输出请求。证据在 `cli-smoke-final.log` 和 `webhook-route.log`。
+native 取消用例确认上游流式连接关闭。Pi 商店实测及缓存、鉴权、字段清单用例见
+`catalog-live.log`、`catalog-tests.log`。
+
+A03 串行覆盖率基线使用独立临时 PostgreSQL 和 Redis，收集 249 个测试文件，
+5,519 项通过、34 项跳过、0 项失败。Chromium 47 项通过，含 Pi 商店搜索、scope 包详情、
+翻页、缓存展示及绝对压缩阈值的保存与清除。lint、typecheck、Markdown、构建、6 个 eval
+夹具、双语文档站检查和 60 页构建均通过。证据见 `build/logs/review-refactor-a03/catalog-final/`。
+
+2026-11-30 A05 插件、搜索及更新。最终串行基线发现 253 个测试文件，5,535 项通过、
+34 项跳过、0 项失败。Chromium 48 项、Markdown 181 个文件、6 个 eval 夹具，
+以及 lint、typecheck、构建、双语文档站检查和 60 页构建均通过。并行复跑的一次
+PostgreSQL 反思记忆测试在开库时锁超时；未改动该测试，保留并行日志。
+制品准备中的 Windows `EPERM` 已限制为本地原子移动的短重试，不会重装或重置候选次数。
+最终门禁及 CLI、签名 Webhook、真实 npm 包、断网 Podman、数据库作用域与重试证据
+见 `build/logs/review-refactor-a05/`，最终门禁在其 `final-serial/` 子目录。
 
 2026-11-30 A02 搜索覆盖。配置与运行定向测试 6 个文件、298 项通过；独立 Redis
 OOM 实例未配置，跳过 1 项。SQLite、PostgreSQL 和 Redis 均验证封存后的 revision

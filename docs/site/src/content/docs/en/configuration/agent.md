@@ -33,6 +33,7 @@ agent:
 | `pi` | pi (`@earendil-works/pi-coding-agent`) adapter. Requires catalog-supplied `context_window` / `max_output_tokens`. |
 | `oh-my-pi` | oh-my-pi (`omp`, pi fork) adapter. Same model-metadata requirements as `pi`. |
 | `native-llm` | AICR calls the configured LLM through its gateway without launching an agent CLI. |
+| `builtin` | Embedded Pi SDK pilot. Uses the AICR worker and host-mediated review tools. Requires a known context window and output limit. |
 
 :::note[Stick with the default]
 `kilo` is the validated default. Switch to another CLI kind when validating
@@ -45,6 +46,41 @@ which covers the native sandbox inside that image; any other sandbox image needs
 the matching CLI preinstalled (the binaries are on the sandbox command allowlist
 by default).
 :::
+
+The `builtin` pilot accepts streaming chat endpoints for `openai_compatible`,
+`ollama`, and `azure_openai`, plus Anthropic Messages and Google AI Studio. The
+host sends the authenticated request and forwards model responses
+to the worker over stdio. Use `agent.sandbox.kind: native` for the verified local
+path. Set `llm.model_catalog.overrides` if your local model lacks window metadata.
+
+With database configuration enabled, open **Config → Agent → Pi package
+catalog** to search the official catalog, browse pages and inspect package details.
+The panel marks cached results when a source is unavailable. Choose Global,
+Workspace defaults, or a specific workspace to save a desired version, an
+automatic-update preference, and activation policy. A catalog addition starts
+at the displayed exact version with automatic updates off. Resetting a database
+override restores the same-scope YAML value or inheritance. Catalog packages
+prepare in the background for the embedded Agent. The panel displays the
+prepared version, last failure and next check or retry. Exact versions stay
+pinned. Movable versions can check every 24 hours. By default, a failed
+candidate gets at most two retries, after at least 24 and then 72 hours.
+Additional packages load only in compatible isolated Docker or Podman workers.
+Keep `data/pi-packages` persistent alongside the service's other data.
+
+The embedded worker uses the bundled `pi-mcp-adapter` to reach the same AICR
+review tools, with only the run's authorized tools visible. Enable
+`agent.web_search` to add `pi-web-access` for public-source lookup. The pilot
+supports keyed Brave, Exa, and Tavily search in the configured order, after
+excluding any provider in `exclude`. Credentials stay on the AICR host.
+Arbitrary page fetch and hosted summaries are not available in this mode.
+Use a host environment variable or a managed credential for each selected
+provider. See the workspace overrides below for applying different keys.
+
+Set `agent.plugins.pi-subagents.enabled: true` globally or in a workspace to
+offer one bounded foreground evidence check. The child uses the same pinned
+model without its own tools. It cannot publish, call background agents, or
+inherit other extensions. The parent and this foreground call share the same
+request accounting and budget.
 
 `native-llm` uses the same model route, review prompt, diff compression, and
 structured-output parsing as the direct-LLM fallback. It does not launch a
@@ -112,7 +148,8 @@ top-level `compression` diff-summarization, which runs earlier in the pipeline.
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `auto` | bool | `true` | Enable auto-compaction in supported agent runtimes. |
-| `threshold_percent` | int (1–100) | – | Compact at this percent of the model context window (Kilo). |
+| `threshold_percent` | int (1–100) | `75` for `builtin` | Context-window percentage for supported agents. |
+| `trigger_tokens` | positive int | `262144` for `builtin` | Absolute cap. The embedded worker starts compaction at the lowest of this cap, the percentage limit and the model window. |
 | `prune` | bool | `true` | Prune old tool outputs between turns (Kilo; opencode v1 only — v2 ignores it). |
 
 ```yaml
@@ -129,6 +166,7 @@ Each agent CLI receives compaction config in its own format:
 
 | Agent | Where it lands |
 | --- | --- |
+| Built-in | Pi SDK in-memory settings, derived from the effective workspace policy and the pinned model window. |
 | Kilo | `compaction.{auto,threshold_percent,prune}` in `kilo.json`. |
 | opencode | `compaction.{auto,prune}` in `opencode.json` (working-directory root). `prune` is written for v1 only; v2 drops it. |
 | Zoo | `autoCondenseContext` / `condenseContextPercentThreshold` in `.roo/settings.json`. |

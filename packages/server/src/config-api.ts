@@ -29,6 +29,7 @@ import { z } from "zod";
 
 import {
   CHANNEL_KINDS,
+  CONFIG_BUILTIN_AGENT_FORMAT,
   CONFIG_ENTITY_COLLECTIONS,
   CONFIG_FIELD_INVENTORY,
   CONFIG_WORKSPACE_OVERRIDE_FORMAT,
@@ -46,11 +47,14 @@ import {
   getConfigOperation,
   isConfigError,
   isMarkdownConfigMap,
+  minimumDatabaseFormatForChangeset,
   isMarkdownDatabaseCollection,
   mergeConfigSources,
+  mergePiPackagePolicies,
   pageGlobalsFieldPaths,
   parseConfigPath,
   parseEffectiveConfig,
+  piPackageNameSchema,
   prepareConfigPublication,
   prepareConfigRestore,
   previewConfigChangeset,
@@ -62,7 +66,6 @@ import {
   validateDatabaseDocument,
   validateConfigNamespace,
   workspaceCompactionFields,
-  workspaceOverridePath,
   workspaceWebSearchCredentialProviderSchema,
   workspaceWebSearchFields,
   type AppConfigInput,
@@ -78,6 +81,7 @@ import {
   type ConfigUiSpec,
   type DatabaseConfigDocument,
   type MergedConfig,
+  type PiPackageSelection,
 } from "@aicr/core";
 import { createAdminAuthMiddleware, type AdminAuthConfig, type AdminSessionStore } from "./admin-auth.js";
 import { MODEL_PROVIDER_PRESETS } from "@aicr/llm";
@@ -99,6 +103,7 @@ export interface ConfigApiOptions {
   /** SHA-256 of the exact file bytes; empty when unknown. */
   readonly fileDigest: string;
   readonly formatVersion?: number | undefined;
+  readonly piPackageStatus?: (selection: PiPackageSelection) => Promise<unknown>;
   /** Runtime generation installer; when absent, publishes skip local install. */
   readonly manager?: RuntimeConfigManager | undefined;
   readonly envLookup?: ((name: string) => string | undefined) | undefined;
@@ -130,6 +135,16 @@ const pathTokenSchema = z.string().min(1).max(128).refine(
   (token) => PATH_TOKEN_PATTERN.test(token) && !PROTOTYPE_TOKENS.has(token.toLowerCase()),
   { message: "path token must match [A-Za-z0-9][A-Za-z0-9._-]* and must not be a prototype key" },
 );
+const changesetPathSchema = z.array(z.string().min(1).max(214)).min(1).max(16).superRefine((path, context) => {
+  const agentAt = path[0] === "agent" ? 0 : path[0] === "workspaces" && path[1] === "defaults" && path[2] === "agent"
+    ? 2 : path[0] === "workspaces" && path[1] === "instances" && path[3] === "agent" ? 3 : -1;
+  const packageAt = agentAt >= 0 && (path[agentAt + 1] === "packages" || path[agentAt + 1] === "plugins") ? agentAt + 2 : -1;
+  for (const [index, token] of path.entries()) {
+    if (!(index === packageAt ? piPackageNameSchema : pathTokenSchema).safeParse(token).success) {
+      context.addIssue({ code: "custom", path: [index], message: "Invalid config path segment." });
+    }
+  }
+});
 
 const collectionSchema = z.enum(DATABASE_ENTITY_COLLECTION_KEYS);
 
@@ -163,8 +178,8 @@ const changesetOperationSchema = z.discriminatedUnion("op", [
     recordId: z.string().min(1).max(128),
     enabled: z.boolean(),
   }).strict(),
-  z.object({ op: z.literal("set"), path: z.array(pathTokenSchema).min(1).max(16), value: z.unknown().refine(value => value !== undefined, "A value is required.") }).strict(),
-  z.object({ op: z.literal("unset"), path: z.array(pathTokenSchema).min(1).max(16) }).strict(),
+  z.object({ op: z.literal("set"), path: changesetPathSchema, value: z.unknown().refine(value => value !== undefined, "A value is required.") }).strict(),
+  z.object({ op: z.literal("unset"), path: changesetPathSchema }).strict(),
 ]);
 
 const operationIdSchema = z.string().min(8).max(128);
@@ -569,7 +584,9 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
       value: valueAt(options.fileConfig, name), effectiveValue: valueAt(view.effective, name), shadowedByFile: false,
       ...(collection.kind === "workspace" && (options.formatVersion ?? 2) >= CONFIG_WORKSPACE_OVERRIDE_FORMAT ? {
         searchOverrides: searchOverrides(name),
-        compactionOverrides: Object.keys(workspaceCompactionFields).map((nameKey) => {
+        compactionOverrides: Object.keys(workspaceCompactionFields).filter(nameKey =>
+          nameKey !== "trigger_tokens" || (options.formatVersion ?? 2) > CONFIG_WORKSPACE_OVERRIDE_FORMAT,
+        ).map((nameKey) => {
           const key = nameKey as keyof typeof workspaceCompactionFields;
           const local = view.effective.workspaces.instances[name]?.agent?.context_compaction?.[key];
           const inherited = view.effective.workspaces.defaults.agent?.context_compaction?.[key]
@@ -927,6 +944,43 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
 
   app.get("/provider-presets", (c) => c.json({ providerPresets: MODEL_PROVIDER_PRESETS }));
 
+  app.get("/pi-package-policies", async (c) => {
+    const workspaceId = c.req.query("workspace");
+    const scope = c.req.query("scope") ?? "global";
+    if (!(scope === "global" || scope === "defaults" || scope === "workspace") ||
+      (scope === "workspace" ? !workspaceId : workspaceId !== undefined)) {
+      return c.json({ error: "invalid_request", message: "Choose global, defaults, or a named workspace." }, 400);
+    }
+    try {
+      const { effective, database, head } = await loadView();
+      const workspace = workspaceId === undefined || !Object.hasOwn(effective.workspaces.instances, workspaceId)
+        ? undefined : effective.workspaces.instances[workspaceId];
+      if (scope === "workspace" && workspace === undefined) return c.json({ error: "not_found", message: "Workspace not found." }, 404);
+      const layers = [{ owner: "global", policy: effective.agent }] as Parameters<typeof mergePiPackagePolicies>[0][number][];
+      const databasePath = scope === "global" ? ["agent"] : ["workspaces", "defaults", "agent"];
+      let local: unknown = getPathValue(database.globals, databasePath);
+      if (scope !== "global") layers.push({ owner: "workspace-defaults", policy: effective.workspaces.defaults.agent });
+      if (scope === "workspace") {
+        layers.push({ owner: `workspace:${workspaceId}`, policy: workspace?.agent });
+        local = database.workspaceOverrides?.[workspaceId!] ??
+          getPathValue(Object.values(database.entities?.workspaces ?? {}).find(record => record.name === workspaceId && record.enabled)?.value, ["agent"]);
+      }
+      const policies = mergePiPackagePolicies(layers);
+      return c.json({
+        revision: head?.activeRevision ?? null, editable: (options.formatVersion ?? 2) >= CONFIG_BUILTIN_AGENT_FORMAT,
+        workspaces: Object.keys(effective.workspaces.instances).sort(),
+        policies: await Promise.all(policies.map(async entry => ({
+          ...entry, preparation: options.piPackageStatus ? await options.piPackageStatus(entry) : undefined,
+        }))),
+        overrides: { packages: getPathValue(local, ["packages"]), plugins: getPathValue(local, ["plugins"]) },
+        store: effective.agent.package_store ?? {},
+        storeOverrides: getPathValue(database.globals, ["agent", "package_store"]) ?? {},
+      });
+    } catch (error) {
+      return configErrorResponse(c, error);
+    }
+  });
+
   // ----------------------------------------------------------- GET /schema
   app.get("/schema", (c) => {
     return c.json({
@@ -1044,10 +1098,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         fileDigest: options.fileDigest,
         current: current.document,
         operations,
-        formatVersion: writeFormat === CONFIG_WORKSPACE_OVERRIDE_FORMAT &&
-          current.formatVersion < CONFIG_WORKSPACE_OVERRIDE_FORMAT &&
-          !operations.some((operation) => ("path" in operation) && workspaceOverridePath(operation.path) !== undefined)
-          ? 2 : writeFormat,
+        formatVersion: Math.min(writeFormat, Math.max(current.formatVersion, minimumDatabaseFormatForChangeset(operations))),
       });
       const result = await publishConfig(options.store, prepared, {
         secretSealing: options.secretSealing,
@@ -1173,7 +1224,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         file: options.fileConfig,
         fileDigest: options.fileDigest,
         baseRevision: body.value.baseRevision,
-        ...(options.formatVersion === CONFIG_WORKSPACE_OVERRIDE_FORMAT ? {} : { formatVersion: options.formatVersion ?? 2 }),
+        ...((options.formatVersion ?? 2) >= CONFIG_WORKSPACE_OVERRIDE_FORMAT ? {} : { formatVersion: options.formatVersion ?? 2 }),
       });
       assertNoInlineCredentials(prepared.document);
       const result = await publishConfig(options.store, prepared, {

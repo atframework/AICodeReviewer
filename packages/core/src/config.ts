@@ -14,6 +14,7 @@ import {
 } from "./config-format.js";
 import { validateWorkspaceDefinitions } from "./config-workspace.js";
 import { agentWebSearchShape } from "./config-web-search.js";
+import { mergePiPackagePolicies, piPackageMapSchema, piPackageStoreSchema, piPluginMapSchema } from "./config-pi-packages.js";
 import {
   autoCommitConfigSchema,
   type AutoCommitConfig,
@@ -821,6 +822,7 @@ export const agentKindSchema = z.enum([
   "pi",
   "oh-my-pi",
   "native-llm",
+  "builtin",
 ]);
 
 const contextCompactionShape = workspaceCompactionFields;
@@ -829,6 +831,7 @@ export const contextCompactionSchema = z
   .object({
     auto: contextCompactionShape.auto.default(true),
     threshold_percent: contextCompactionShape.threshold_percent.optional(),
+    trigger_tokens: contextCompactionShape.trigger_tokens.optional(),
     prune: contextCompactionShape.prune.default(true),
   })
   .strict();
@@ -1144,6 +1147,8 @@ export const workspaceAgentSelectionSchema = z
     // Layered overrides must not materialize defaults from the global schemas.
     context_compaction: z.object(contextCompactionShape).partial().optional(),
     web_search: z.object(agentWebSearchShape).partial().optional(),
+    packages: piPackageMapSchema.optional(),
+    plugins: piPluginMapSchema.optional(),
   })
   .strict();
 
@@ -1552,6 +1557,9 @@ export const agentConfigSchema = z
       prune: true,
     }),
     web_search: agentWebSearchSchema,
+    packages: piPackageMapSchema.optional(),
+    plugins: piPluginMapSchema.optional(),
+    package_store: piPackageStoreSchema.optional(),
   })
   .strict();
 
@@ -1607,7 +1615,7 @@ export const routingRuleAnalysisSchema = z
   .object({
     model_chain: modelChainReferenceSchema.optional(),
     triage_model_chain: modelChainReferenceSchema.optional(),
-    agent: workspaceAgentSelectionSchema.optional(),
+    agent: workspaceAgentSelectionSchema.omit({ packages: true, plugins: true }).optional(),
     sandbox: sandboxSchema.optional(),
     review: reviewSchema.optional(),
     compression: compressionSchema.optional(),
@@ -1770,6 +1778,26 @@ const appConfigRefinement = (
   config: AppConfigRefinementTarget,
   ctx: z.RefinementCtx,
 ): void => {
+  const piLayers = [
+    { owner: "global", policy: config.agent },
+    { owner: "workspace-defaults", policy: config.workspaces.defaults.agent },
+  ];
+  const validatePiPolicy = (layers: Parameters<typeof mergePiPackagePolicies>[0], path: string[]): void => {
+    try {
+      mergePiPackagePolicies(layers);
+    } catch (error) {
+      ctx.addIssue({ code: "custom", path, message: error instanceof Error ? error.message : "Invalid Pi package policy." });
+    }
+  };
+  if (config.agent.packages || config.agent.plugins) validatePiPolicy(piLayers.slice(0, 1), ["agent"]);
+  if (config.workspaces.defaults.agent?.packages || config.workspaces.defaults.agent?.plugins) {
+    validatePiPolicy(piLayers, ["workspaces", "defaults", "agent"]);
+  }
+  for (const [id, workspace] of Object.entries(config.workspaces.instances)) {
+    if (workspace.agent?.packages || workspace.agent?.plugins) {
+      validatePiPolicy([...piLayers, { owner: `workspace:${id}`, policy: workspace.agent }], ["workspaces", "instances", id, "agent"]);
+    }
+  }
   const llmRaw = config.llm as Record<string, unknown>;
   for (const legacyKey of [
     "fallback_chain",

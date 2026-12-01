@@ -33,7 +33,7 @@ export function createNativeSandboxBackend(
       return new Promise<SandboxSpawnResult>((resolvePromise) => {
         const proc = spawn(command, args, {
           cwd: spawnOptions.cwd,
-          env: { ...process.env, ...spawnOptions.env },
+          env: spawnOptions.replaceEnv ? spawnOptions.env ?? {} : { ...process.env, ...spawnOptions.env },
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           // Run the agent in its own process group so a timeout can kill the
@@ -59,6 +59,7 @@ export function createNativeSandboxBackend(
           if (timers.kill !== undefined) clearTimeout(timers.kill);
           if (timers.force !== undefined) clearTimeout(timers.force);
           spawnOptions.signal?.removeEventListener("abort", abort);
+          spawnOptions.stdinStream?.unpipe(proc.stdin);
           resolvePromise({
             exitCode,
             stdout,
@@ -70,7 +71,7 @@ export function createNativeSandboxBackend(
 
         proc.stdout.setEncoding("utf8");
         proc.stdout.on("data", (chunk: string) => {
-          stdout += chunk;
+          if (spawnOptions.captureStdout !== false) stdout += chunk;
           try {
             spawnOptions.onStdout?.(chunk);
           } catch {
@@ -91,10 +92,9 @@ export function createNativeSandboxBackend(
           finish(code);
         });
 
-        if (spawnOptions.stdin !== undefined) {
-          proc.stdin.write(spawnOptions.stdin);
-        }
-        proc.stdin.end();
+        proc.stdin.on("error", () => {});
+        if (spawnOptions.stdinStream) spawnOptions.stdinStream.pipe(proc.stdin);
+        else proc.stdin.end(spawnOptions.stdin);
 
         let terminating = false;
         const terminate = () => {

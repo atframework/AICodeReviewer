@@ -32,6 +32,7 @@ agent:
 | `pi` | pi（`@earendil-works/pi-coding-agent`）适配器。要求 catalog 提供 `context_window` / `max_output_tokens`。 |
 | `oh-my-pi` | oh-my-pi（`omp`，pi 的 fork）适配器。模型元数据要求与 `pi` 相同。 |
 | `native-llm` | AICR 通过 LLM gateway 直接调用已配置模型，不启动 agent CLI。 |
+| `builtin` | 内置 Pi SDK 试用模式。使用随 AICR 打包的 worker 和宿主评审工具，需要已知的上下文窗口和输出上限。 |
 
 :::note[沿用默认值]
 `kilo` 是经过验证的默认值。验证其他 CLI 适配器时可切换到对应 kind。
@@ -42,6 +43,29 @@ overrides）。由 `deploy/Dockerfile` 构建的运行时镜像内置固定版�
 `omp` CLI，覆盖该镜像内的 native 沙箱路径；其他沙箱镜像需要预装对应 CLI
 （这两个二进制默认已在沙箱命令白名单中）。
 :::
+
+`builtin` 试用模式支持 `openai_compatible`、`ollama`、`azure_openai` 的流式 Chat
+Completions 端点及 Anthropic Messages、Google AI Studio。
+宿主发送带鉴权的请求，并经 stdio 将模型响应交给 worker。已验证的本地用法为
+`agent.sandbox.kind: native`。本地模型缺少窗口元数据时可在 `llm.model_catalog.overrides` 补齐。
+
+启用数据库配置后，可在 **Config → Agent → Pi package catalog** 搜索官方商店、翻页和查看包详情。
+上游不可用时，面板会标明上次成功取得的缓存结果。选择全局、工作区默认或指定工作区，可以
+编辑期望版本、自动更新偏好和启用状态。商店新增默认固定为所显示的精确版本，并关闭自动更新。
+重置数据库覆盖会恢复同一作用域的 YAML 值，或回到继承值。内置 Agent 的商店包在后台准备，
+面板显示已准备版本、最近失败和下次检查或重试时间。精确版本保持固定，可移动版本默认每
+24 小时检查。候选失败默认最多重试两次，分别至少间隔 24、72 小时。额外包只在兼容的隔离
+Docker 或 Podman worker 中装载。请将 `data/pi-packages` 和服务的其他数据一并持久化。
+
+内置 worker 通过预装的 `pi-mcp-adapter` 调用同一套 AICR 评审工具，只向模型展示该次评审获准的工具。
+开启 `agent.web_search` 时，可通过预装的 `pi-web-access` 查询公开资料。试用模式支持携带鉴权的
+Brave、Exa 和 Tavily，按配置顺序尝试，先排除 `exclude` 中的 provider。凭据只留在 AICR 宿主。
+试用模式不支持通用页面抓取或托管摘要。为使用的每个 provider 配置宿主环境变量或托管凭据，
+不同工作区可以按下文的覆盖规则设置不同凭据。
+
+在全局或工作区设置 `agent.plugins.pi-subagents.enabled: true`，可启用一次有边界的前台证据复核。
+子任务使用同一个固定模型，没有独立工具，不能发布、启动后台任务或继承其他扩展。
+父子请求使用同一个用量账本和预算。
 
 `native-llm` 使用与直连 LLM 回退相同的模型路由、评审 prompt、diff 压缩和结构化输出
 解析。它不会启动沙箱或生成 CLI runtime bundle。模型只能使用准备好的 prompt，无法
@@ -98,7 +122,8 @@ AICodeReviewer 会注入各 agent CLI 的**原生**压缩设置，让 agent 在�
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `auto` | bool | `true` | 在受支持的 agent 运行时中启用自动压缩。 |
-| `threshold_percent` | int (1–100) | – | 达到模型上下文窗口的该百分比时压缩（Kilo）。 |
+| `threshold_percent` | int (1–100) | `builtin` 为 `75` | 受支持 agent 的上下文窗口百分比阈值。 |
+| `trigger_tokens` | 正整数 | `builtin` 为 `262144` | 内置 worker 取该值、窗口百分比上限、模型窗口三者中的最小值。 |
 | `prune` | bool | `true` | 在多轮之间修剪旧的工具输出（Kilo；opencode 仅 v1 生效，v2 会忽略）。 |
 
 ```yaml
@@ -115,6 +140,7 @@ agent:
 
 | Agent | 落点 |
 | --- | --- |
+| 内置 Agent | 根据生效的 workspace 策略和固定模型窗口设置 Pi SDK 的会话压缩。 |
 | Kilo | `kilo.json` 中的 `compaction.{auto,threshold_percent,prune}`。 |
 | opencode | `opencode.json`（工作目录根部）中的 `compaction.{auto,prune}`。`prune` 只在 v1 写入，v2 会丢弃。 |
 | Zoo | `.roo/settings.json` 中的 `autoCondenseContext` / `condenseContextPercentThreshold`。 |

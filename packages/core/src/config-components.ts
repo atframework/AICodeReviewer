@@ -1149,6 +1149,10 @@ function workspaceAgentRows(): ConfigFieldSpec[] {
       { t: "ZodNumber", own: "business", wir: true, ui: "number" },
     ],
     [
+      "context_compaction.trigger_tokens",
+      { t: "ZodNumber", own: "business", wir: true, ui: "number" },
+    ],
+    [
       "context_compaction.prune",
       { t: "ZodBoolean", own: "business", wir: true, ui: "toggle" },
     ],
@@ -1204,6 +1208,38 @@ function workspaceAgentRows(): ConfigFieldSpec[] {
       ),
     ),
   );
+}
+
+/** Dynamic package IDs are edited in the Agent package panel, not generic leaf forms. */
+function piPackageRows(): ConfigFieldSpec[] {
+  const fields: readonly (readonly [string, string, ConfigUiControlKind, string])[] = [
+    ["packages.*.source", "ZodString", "text", "pi-package-artifact.ts"],
+    ["packages.*.version", "ZodString", "text", "pi-package-updates.ts"],
+    ["packages.*.auto_update", "ZodBoolean", "toggle", "pi-package-updates.ts"],
+    ["plugins.*.enabled", "ZodBoolean", "toggle", "pi-package-service.ts"],
+    ["plugins.*.phases", "ZodEnum[]", "multiselect", "pi-package-service.ts"],
+    ...["extensions", "skills", "prompts", "themes"].map(kind =>
+      [`plugins.*.resources.${kind}`, "ZodString[]", "multiselect", "builtin-pi-packages.ts"] as const),
+  ];
+  const scopes = [["agent", GLOBAL_ONLY], ["workspaces.defaults.agent", DEFAULTS_ONLY],
+    ["workspaces.instances.*.agent", WORKSPACE_ONLY]] as const;
+  return [
+    ...scopes.flatMap(([scope, layer]) => fields.map(([suffix, t, ui, file]) => row(
+      `${scope}.${suffix}`, layer, scope === "agent" ? undefined : `agent.${suffix}`,
+      {
+        t, ui, own: "business", wir: true, tid: "G2",
+        res: "packages/core/src/config-pi-packages.ts:mergePiPackagePolicies",
+        cap: "Built-in Pi SDK, managed npm artifacts",
+        con: `packages/${file === "builtin-pi-packages.ts" ? "agents" : "server"}/src/${file}`,
+      },
+    ))),
+    g("agent.package_store.check_interval_hours", {
+      t: "ZodNumber", ui: "number", own: "business", wir: true, tid: "G3", con: "packages/server/src/pi-package-updates.ts",
+    }),
+    g("agent.package_store.retry_delays_hours", {
+      t: "ZodNumber[]", ui: "ordered-list", own: "business", wir: true, tid: "G3", con: "packages/server/src/pi-package-updates.ts",
+    }),
+  ];
 }
 
 function contextRepositoryRows(): ConfigFieldSpec[] {
@@ -3679,6 +3715,14 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     wir: true,
     ui: "number",
   }),
+  g("agent.context_compaction.trigger_tokens", {
+    t: "ZodNumber",
+    own: "business",
+    cap: "built-in Pi SDK worker only",
+    con: "packages/server/src/builtin-agent-process.ts",
+    wir: true,
+    ui: "number",
+  }),
   g("agent.context_compaction.prune", {
     t: "ZodBoolean",
     d: true,
@@ -4215,6 +4259,7 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
   ...workspaceSandboxRows(),
   ...contextRepositoryRows(),
   ...workspaceAgentRows(),
+  ...piPackageRows(),
 
   // -------------------------------------------------- im (IM plan)
   // Map entities registered since IM-02. `wired` reflects audited runtime

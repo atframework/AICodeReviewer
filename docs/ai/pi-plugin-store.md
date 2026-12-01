@@ -4,6 +4,19 @@
 
 ## 商店与安装来源
 
+当前 Admin 的 **Config → Agent → Pi package catalog** 已接入目录和包详情。
+`GET /api/admin/pi/catalog` 读取官方列表，`GET /api/admin/pi/catalog/package` 按完整包名读取 npm 元数据。
+两者复用管理会话鉴权，使用限长、限并发的内存缓存。上游超时或目录布局变化时，有缓存则返回
+上次成功的结果和取得时间。包配置、安装与自动更新的进展见 [Plan.md](../../Plan.md#执行进度)。
+
+当前的 `GET /api/admin/config/pi-package-policies` 和配置变更接口支持读取、添加、更新和重置
+三层期望策略。首批只接受 npm 规范包名、精确版本、`~` 或 `^` 选择器。后台作业仅准备内置
+Agent 消费的额外包，通过回环 npm broker 筛除非 registry 依赖并逐份核对 SHA-512。npm 子进程
+不继承评审凭据，禁用生命周期脚本。制品收据位置为 `data/pi-packages/artifacts/<id>/verified.json`。
+目前用 ConfigStore CAS 记录候选租约、失败水位和已准备版本；只从匹配平台、读到收据的隔离
+worker 装载。内置包仍由发行锁固定。Git、本地来源、正式换版加载探针、多副本制品分发、
+持久 run lock 及手动重试与回滚界面仍未完成。
+
 Pi 官方目录展示 npm 发布的扩展、skills、提示模板和主题。包作者通过 `pi-package` 关键词参与发现。官方目录有按名称筛选的页面、包详情及 npm 来源；Pi 原生包还支持 Git 和本地受信目录。实测 `pi-mcp-adapter` 的官方详情和 npm manifest 可以按包全名关联，npm 提供版本、tarball 和完整性字段。[官方商店](https://pi.dev/packages) · [Pi 包文档](https://docs.pi.dev/latest/packages) · [npm manifest](https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md)
 
 1. 在 server 实现只读 catalog provider。初版以官方列表的结果区和分页链接读取目录，以 `/packages?name=...` 搜索；排除页首推荐卡。只解析同源包详情链接和展示文本，校验 scoped 名称、去重、限定页数/字节/超时。原网站脚本及 README 不进入 Admin 页面或模型上下文。保留“在 Pi 商店查看”链接。

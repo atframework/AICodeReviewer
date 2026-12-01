@@ -430,6 +430,14 @@
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/agents/test/literal-credentials.test.ts packages/mcp-output/test/server-stdio.test.ts packages/server/test/runtime-generation.test.ts packages/llm/test/compression.test.ts`。现有 diff 压缩测试继续运行，另需对 SDK **会话**压缩的真实调用与恢复加断言。
 
+当前补充回归入口为 `config-pi-packages.test.ts`、`pi-package-artifact.test.ts`、
+`pi-package-updates.test.ts`、`builtin-pi-packages.test.ts` 与
+`review-orchestrator.test.ts` 中的 Pi 真包夹具。先核对三层版本策略，然后用真实 npm
+检查传递依赖、坏摘要和禁用脚本，再用 SQLite 两个独立连接和假时钟核对尝试时间。
+最后分别启动有、无私有插件的断网 worker，核对首轮工具集合和回传的 tool result。
+目录、管理页或制品准备成功都不能替代最后一步。浏览器的安装状态指制品已准备，
+实际装载还取决于运行时及该次任务的包锁。
+
 ### A06
 
 **选路、提示词与长任务。** 从 `packages/core/src/review-preparation.ts`、`packages/core/src/prompt-manager.ts`、`packages/server/src/bootstrap.ts` 和 orchestrator 开始。[选路 R1–R6](builtin-agent-routing.md#验收与放行)

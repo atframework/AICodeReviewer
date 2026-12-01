@@ -35,7 +35,7 @@ function normalizeModelPath(modelId: string): string {
 	return normalized.startsWith("models/") ? normalized : `models/${normalized}`;
 }
 
-function buildHeaders(model: ModelSpec, apiKeyResolver: (envName: string) => string | undefined): Record<string, string> {
+export function buildGoogleAiStudioHeaders(model: ModelSpec, apiKeyResolver: (envName: string) => string | undefined): Record<string, string> {
 	const headers: Record<string, string> = {
 		"content-type": "application/json",
 		...(model.extraHeaders ?? {}),
@@ -89,7 +89,7 @@ function extractGoogleContent(raw: unknown): { readonly content: string; readonl
 	};
 }
 
-function extractGoogleUsage(raw: unknown): ChatCompletionUsage | undefined {
+export function extractGoogleUsage(raw: unknown): ChatCompletionUsage | undefined {
 	if (!isRecord(raw) || !isRecord(raw.usageMetadata)) {
 		return undefined;
 	}
@@ -160,7 +160,7 @@ export function createGoogleAiStudioChatClient(options: GoogleAiStudioClientOpti
 			const modelPath = normalizeModelPath(input.model.modelId);
 			const response = await fetchImpl(`${baseUrl}/${modelPath}:generateContent`, {
 				method: "POST",
-				headers: buildHeaders(input.model, apiKeyResolver),
+				headers: buildGoogleAiStudioHeaders(input.model, apiKeyResolver),
 				body: JSON.stringify(buildGoogleBody(input)),
 				...(input.signal ? { signal: input.signal } : {}),
 			});

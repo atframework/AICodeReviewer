@@ -67,6 +67,7 @@ does not authorize migration while the process is still alive. Forced terminatio
 
 Run a single review without the long-running server. With `--dry-run` it
 prepares and runs the review but skips all output channels.
+After a dry run, the command closes its local server resources before exiting.
 
 ```bash
 node packages/cli/dist/index.js review \

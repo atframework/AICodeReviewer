@@ -180,6 +180,8 @@ function renderAgentsMd(instructions: readonly RuntimeBundleInstruction[]): stri
 
 function computeMetadataInjection(kind: AgentKind, model: ModelSpec): "injected" | "delegated" | "not_applicable" {
   switch (kind) {
+    case "builtin":
+      return "injected";
     case "kilo":
       return buildKiloModelInfo(model) ? "injected" : "delegated";
     case "zoo":
@@ -205,6 +207,8 @@ function computeContextCompactionManifest(
   compaction: AgentCompactionOptions | undefined,
 ): { readonly enabled: boolean; readonly mode: "injected" | "delegated" | "not_applicable" } {
   switch (kind) {
+    case "builtin":
+      return { enabled: compaction?.auto ?? true, mode: "injected" };
     case "kilo":
     case "zoo":
     case "opencode":

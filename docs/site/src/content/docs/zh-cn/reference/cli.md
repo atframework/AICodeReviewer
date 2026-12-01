@@ -61,6 +61,7 @@ node packages/cli/dist/index.js serve \
 ## review
 
 不启动常驻服务，运行单次评审。加 `--dry-run` 会准备并运行评审，但跳过所有输出通道。
+dry-run 结束后，命令会在退出前关闭本次启动的本地服务资源。
 
 ```bash
 node packages/cli/dist/index.js review \

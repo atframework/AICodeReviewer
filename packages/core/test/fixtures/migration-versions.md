@@ -49,7 +49,7 @@ baseline requires a new named fixture and compatibility assessment.
 - Redis: old/current readers consume document formats 1–2; an old writer's stale
   CAS fails and a refreshed CAS succeeds without overwriting another revision.
 - After the historical process stops, the current process can publish format 3
-  and still read the original format 1 revision. A format 4 write leaves the
+  and still read the original format 1 revision. A format 5 write leaves the
   head unchanged.
 
 PostgreSQL and Redis legs require the dedicated test endpoints documented in the

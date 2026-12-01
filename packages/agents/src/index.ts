@@ -1,5 +1,11 @@
 export const agentPackageName = "@aicr/agents";
 
+export { BUILTIN_WORKER_CONTAINER_PATH, builtinCompactionThreshold } from "./builtin.js";
+export {
+  BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_SEARCH_TRANSPORTS, createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinSessionCheckpoint,
+  type BuiltinFrame, type BuiltinStartFrame, type BuiltinSessionCheckpoint, type BuiltinSearchProvider, type BuiltinPiPackage,
+} from "./builtin-protocol.js";
+
 export type {
   AgentKind,
   AgentDetectResult,

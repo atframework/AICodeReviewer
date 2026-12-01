@@ -547,6 +547,50 @@ function buildOpenAICompatibleBody(input: ChatCompletionInput): Record<string, u
 	return applyOpenAIParamFilters(body, input.model);
 }
 
+/** Forward a Pi-serialized tool conversation through the pinned AICR model. */
+export async function forwardBuiltinChatRequest(model: ModelSpec, serialized: string, signal: AbortSignal): Promise<Response> {
+	const body: unknown = JSON.parse(serialized);
+	const google = model.providerKind === "google_ai_studio";
+	if (!isRecord(body) || (google ? !Array.isArray(body.contents) :
+		body.model !== model.modelId || body.stream !== true || !Array.isArray(body.messages))) {
+		throw new TypeError("Invalid built-in agent model request.");
+	}
+	const anthropic = model.providerKind === "anthropic";
+	const baseUrl = new URL(google ? model.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta"
+		: anthropic ? model.baseUrl ?? "https://api.anthropic.com" : normalizeBaseUrl(model));
+	if (!["http:", "https:"].includes(baseUrl.protocol) || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash) {
+		throw new TypeError("Invalid built-in agent model endpoint.");
+	}
+	const configured = google || anthropic ? model.extraBody : buildOpenAICompatibleBody({ model, messages: [] });
+	const payload = google || anthropic ? { ...body, ...configured } : applyOpenAIParamFilters({ ...body, ...configured }, model);
+	if (google) payload.contents = body.contents;
+	else {
+		payload.model = model.modelId;
+		payload.messages = body.messages;
+		payload.stream = true;
+	}
+	payload.tools = body.tools;
+	const timeout = model.timeoutMs === undefined ? signal : AbortSignal.any([signal, AbortSignal.timeout(model.timeoutMs)]);
+	const googleModel = model.modelId.replace(/^models\//u, "");
+	const path = google ? `/models/${encodeURIComponent(googleModel)}:streamGenerateContent`
+		: anthropic ? "/v1/messages" : "/chat/completions";
+	const url = new URL(`${baseUrl.toString().replace(/\/+$/u, "")}${path}`);
+	if (anthropic) url.searchParams.set("beta", "true");
+	if (google) url.searchParams.set("alt", "sse");
+	const resolveKey = (name: string) => process.env[name];
+	const headers = google ? buildGoogleAiStudioHeaders(model, resolveKey)
+		: anthropic ? buildAnthropicHeaders(model, resolveKey) : buildHeaders(model, resolveKey);
+	if (model.providerKind === "azure_openai") {
+		url.searchParams.set("api-version", model.apiVersion ?? "2024-06-01");
+		const key = model.apiKey ?? (model.apiKeyEnv ? resolveKey(model.apiKeyEnv) : undefined);
+		if (key) { delete headers.authorization; headers["api-key"] = key; }
+	}
+	return fetch(url, {
+		method: "POST", headers,
+		body: JSON.stringify(payload), redirect: "error", signal: timeout,
+	});
+}
+
 function extractUsage(raw: unknown): ChatCompletionUsage | undefined {
 	if (!raw || typeof raw !== "object" || !("usage" in raw)) {
 		return undefined;
@@ -569,6 +613,52 @@ function extractUsage(raw: unknown): ChatCompletionUsage | undefined {
 		...(typeof usage.completion_tokens === "number" ? { completionTokens: usage.completion_tokens } : {}),
 		...(typeof usage.total_tokens === "number" ? { totalTokens: usage.total_tokens } : {}),
 		...(cachedTokens !== undefined ? { cachedPromptTokens: cachedTokens } : {}),
+	};
+}
+
+/** Read billable counters from a single upstream SSE response. */
+export function createBuiltinModelUsageReader(kind: ModelProviderKind) {
+	const decoder = new TextDecoder();
+	let line = "";
+	let data: string[] = [];
+	let usage: ChatCompletionUsage | undefined;
+	let anthropicUsage: Record<string, unknown> = {};
+	const consume = () => {
+		const encoded = data.join("\n");
+		data = [];
+		if (!encoded || encoded === "[DONE]") return;
+		let event: unknown;
+		try { event = JSON.parse(encoded); }
+		catch { return; }
+		if (!isRecord(event)) return;
+		if (kind === "anthropic") {
+			const counters = event.type === "message_start" && isRecord(event.message) ? event.message.usage : event.usage;
+			if (isRecord(counters)) anthropicUsage = { ...anthropicUsage, ...counters };
+		} else if (kind === "google_ai_studio") {
+			usage = extractGoogleUsage(event) ?? usage;
+		} else {
+			usage = extractUsage(event) ?? usage;
+		}
+	};
+	const push = (text: string) => {
+		const lines = (line + text).split("\n");
+		line = lines.pop() ?? "";
+		for (const segment of lines) {
+			const normalized = segment.endsWith("\r") ? segment.slice(0, -1) : segment;
+			if (normalized === "") consume();
+			else if (normalized.startsWith("data:")) data.push(normalized.slice(5).replace(/^ /u, ""));
+		}
+	};
+	return {
+		push(chunk: Uint8Array) { push(decoder.decode(chunk, { stream: true })); },
+		finish(): ChatCompletionUsage | undefined {
+			push(decoder.decode() + "\n\n");
+			if (kind !== "anthropic") return usage;
+			const found = extractAnthropicUsage({ usage: anthropicUsage });
+			if (!found || Object.keys(found).length === 0) return undefined;
+			return { ...found, ...(found.totalTokens === undefined && found.promptTokens !== undefined && found.completionTokens !== undefined
+				? { totalTokens: found.promptTokens + found.completionTokens } : {}) };
+		},
 	};
 }
 
@@ -606,10 +696,10 @@ export {
 	type ScoredHunk,
 } from "./compression.js";
 
-import { createAnthropicChatClient } from "./anthropic.js";
+import { buildAnthropicHeaders, createAnthropicChatClient, extractAnthropicUsage } from "./anthropic.js";
 export { createAnthropicChatClient } from "./anthropic.js";
 export type { AnthropicClientOptions } from "./anthropic.js";
-import { createGoogleAiStudioChatClient } from "./google-ai-studio.js";
+import { buildGoogleAiStudioHeaders, createGoogleAiStudioChatClient, extractGoogleUsage } from "./google-ai-studio.js";
 export { createGoogleAiStudioChatClient } from "./google-ai-studio.js";
 export type { GoogleAiStudioClientOptions } from "./google-ai-studio.js";
 

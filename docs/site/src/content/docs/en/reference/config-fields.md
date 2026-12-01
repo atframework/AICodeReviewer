@@ -37,7 +37,7 @@ quick lookup.
 | Concept | Enum values |
 | --- | --- |
 | Trigger `kind` | `gitea`, `forgejo`, `github`, `gitlab`, `p4`, `svn`, `scheduled`, `manual` |
-| Agent execution mode | `kilo`, `opencode`, `zoo`, `copilot-cli`, `claude-code`, `pi`, `oh-my-pi`, `native-llm` |
+| Agent execution mode | `kilo`, `opencode`, `zoo`, `copilot-cli`, `claude-code`, `pi`, `oh-my-pi`, `native-llm`, `builtin` |
 | Sandbox `kind` | `native`, `docker`, `podman`, `docker_socket`, `k8s_pod`, `firecracker` |
 | Sandbox `engine` | `auto`, `docker`, `podman` |
 | Queue `kind` | `memory`, `sqlite`, `redis`, `rabbitmq` (reserved) |
@@ -161,7 +161,19 @@ Narrative: [Configuration overview](/en/configuration/overview/).
 | `workspaces.defaults.agent.timeout_seconds` | int > 0 | — | Hard per-run timeout; on timeout the whole process tree is killed |
 | `workspaces.defaults.agent.auto_approve` | boolean | — | Passed to the selected adapter; false removes automatic approval where supported |
 | `workspaces.defaults.agent.context_compaction.auto` | boolean | — | Enable auto-compaction |
+| `workspaces.defaults.agent.packages` | map | — | Inherited desired Pi package versions and update preferences |
+| `workspaces.defaults.agent.plugins` | map | — | Inherited Pi package activation and resource policy |
+| `workspaces.defaults.agent.packages.<id>.source` | string | — | npm source or source plus exact version or range |
+| `workspaces.defaults.agent.packages.<id>.version` | string | — | Exact version, patch range with `~`, or compatible range with `^` |
+| `workspaces.defaults.agent.packages.<id>.auto_update` | boolean | — | Allow the version owner to track allowed updates |
+| `workspaces.defaults.agent.plugins.<id>.enabled` | boolean | — | Whether the package is eligible for activation |
+| `workspaces.defaults.agent.plugins.<id>.phases` | enum[] | — | Allowed review phases. An empty list disables activation. |
+| `workspaces.defaults.agent.plugins.<id>.resources.extensions` | string[] | — | Pi extension filters. An empty list disables extensions. |
+| `workspaces.defaults.agent.plugins.<id>.resources.skills` | string[] | — | Pi skill filters |
+| `workspaces.defaults.agent.plugins.<id>.resources.prompts` | string[] | — | Pi prompt-template filters |
+| `workspaces.defaults.agent.plugins.<id>.resources.themes` | string[] | — | Pi theme filters |
 | `workspaces.defaults.agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
+| `workspaces.defaults.agent.context_compaction.trigger_tokens` | int > 0 | — | Inherited absolute token threshold for the built-in Agent |
 | `workspaces.defaults.agent.context_compaction.prune` | boolean | — | Prune compacted history |
 | `workspaces.defaults.agent.web_search.enabled` | boolean | — | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo permission + activation env; opencode permission plus activation env on v1 or a config switch on v2; claude-code/copilot-cli CLI switch) |
 | `workspaces.defaults.agent.web_search.providers` | string[] | — | Ordered providers: full omp chain; kilo accepts `exa`; opencode selects the first `exa`/`parallel` |
@@ -215,7 +227,19 @@ Narrative: [Configuration overview](/en/configuration/overview/).
 | `workspaces.instances.<id>.agent.timeout_seconds` | int > 0 | — | Hard per-run timeout; on timeout the whole process tree is killed |
 | `workspaces.instances.<id>.agent.auto_approve` | boolean | — | Passed to the selected adapter; false removes automatic approval where supported |
 | `workspaces.instances.<id>.agent.context_compaction.auto` | boolean | — | Enable auto-compaction |
+| `workspaces.instances.<id>.agent.packages` | map | — | Package policy overrides scoped to this workspace definition |
+| `workspaces.instances.<id>.agent.plugins` | map | — | Plugin activation overrides scoped to this workspace definition |
+| `workspaces.instances.<id>.agent.packages.<id>.source` | string | — | npm source or source plus exact version or range |
+| `workspaces.instances.<id>.agent.packages.<id>.version` | string | — | Exact version, patch range with `~`, or compatible range with `^` |
+| `workspaces.instances.<id>.agent.packages.<id>.auto_update` | boolean | — | Allow the version owner to track allowed updates |
+| `workspaces.instances.<id>.agent.plugins.<id>.enabled` | boolean | — | Whether the package is eligible for activation |
+| `workspaces.instances.<id>.agent.plugins.<id>.phases` | enum[] | — | Allowed review phases. An empty list disables activation. |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.extensions` | string[] | — | Pi extension filters. An empty list disables extensions. |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.skills` | string[] | — | Pi skill filters |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.prompts` | string[] | — | Pi prompt-template filters |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.themes` | string[] | — | Pi theme filters |
 | `workspaces.instances.<id>.agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
+| `workspaces.instances.<id>.agent.context_compaction.trigger_tokens` | int > 0 | — | Workspace absolute token threshold for the built-in Agent |
 | `workspaces.instances.<id>.agent.context_compaction.prune` | boolean | — | Prune compacted history |
 | `workspaces.instances.<id>.agent.web_search.enabled` | boolean | — | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo permission + activation env; opencode permission plus activation env on v1 or a config switch on v2; claude-code/copilot-cli CLI switch) |
 | `workspaces.instances.<id>.agent.web_search.providers` | string[] | — | Ordered providers: full omp chain; kilo accepts `exa`; opencode selects the first `exa`/`parallel` |
@@ -512,7 +536,7 @@ Narrative: [Agent and sandbox](/en/configuration/agent/).
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `agent.default` | enum | `kilo` | Execution mode: `kilo`, `opencode`, `zoo`, `copilot-cli`, `claude-code`, `pi`, `oh-my-pi`, or `native-llm` (direct gateway call) |
+| `agent.default` | enum | `kilo` | Execution mode. `builtin` selects the embedded Pi SDK pilot and `native-llm` selects the direct gateway. |
 | `agent.timeout_seconds` | int > 0 | `1800` | Hard timeout for a CLI agent pass; on timeout the whole process tree is killed; unused by `native-llm` |
 | `agent.auto_approve` | boolean | `true` | Passed to the selected CLI adapter; false removes automatic approval where supported; unused by `native-llm` |
 | `agent.sandbox` | object | `{}` | CLI sandbox backend; unused by `native-llm` |
@@ -520,8 +544,23 @@ Narrative: [Agent and sandbox](/en/configuration/agent/).
 | `agent.sandbox.engine` | enum | — | Container engine selection |
 | `agent.sandbox.image` | string | — | Container image to use |
 | `agent.context_compaction` | object | `{ auto: true, prune: true }` | Conversation-level auto-compaction injected into each agent |
+| `agent.packages` | map | — | Desired versions keyed by canonical npm package name, with optional `source`, `version`, and `auto_update` |
+| `agent.plugins` | map | — | Activation policy keyed by package name, with optional `enabled`, `phases`, and resource filters |
+| `agent.packages.<id>.source` | string | — | npm source or source plus exact version or range |
+| `agent.packages.<id>.version` | string | — | Exact version, patch range with `~`, or compatible range with `^` |
+| `agent.packages.<id>.auto_update` | boolean | — | Allow the version owner to track allowed updates |
+| `agent.plugins.<id>.enabled` | boolean | — | Whether the package is eligible for activation |
+| `agent.plugins.<id>.phases` | enum[] | — | Allowed review phases. An empty list disables activation. |
+| `agent.plugins.<id>.resources.extensions` | string[] | — | Pi extension filters. An empty list disables extensions. |
+| `agent.plugins.<id>.resources.skills` | string[] | — | Pi skill filters |
+| `agent.plugins.<id>.resources.prompts` | string[] | — | Pi prompt-template filters |
+| `agent.plugins.<id>.resources.themes` | string[] | — | Pi theme filters |
+| `agent.package_store` | object | — | Package check interval and non-decreasing retry delays in hours. |
+| `agent.package_store.check_interval_hours` | int 6–168 | `24` | Check interval for movable packages. |
+| `agent.package_store.retry_delays_hours` | int[] | `[24, 72]` | Long retry delays. The defaults allow three total attempts. |
 | `agent.context_compaction.auto` | boolean | `true` | Enable auto-compaction |
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
+| `agent.context_compaction.trigger_tokens` | int > 0 | — | Absolute token threshold. The built-in Agent uses 262144 when omitted and also applies the percentage and model-window limits. |
 | `agent.context_compaction.prune` | boolean | `true` | Prune compacted history |
 | `agent.web_search` | object | `{ enabled: false }` | Built-in search tool control per agent (omp/kilo/opencode config-level, claude-code/copilot-cli switch-only, zoo/pi none); AICR always materializes the explicit switch |
 | `agent.web_search.enabled` | boolean | `false` | Enable the agent's built-in web search tool for reviews (omp `web_search.enabled`; kilo permission + activation env; opencode permission plus activation env on v1 or a config switch on v2; claude-code/copilot-cli CLI switch) |

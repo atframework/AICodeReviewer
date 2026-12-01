@@ -163,7 +163,8 @@ import {
   type StreamKeyInput,
   resolveAutoCommitPolicy,
 } from "@aicr/core";
-import { CONFIG_WORKSPACE_OVERRIDE_FORMAT, createAutoCommitStoreFromConfig } from "@aicr/core";
+import { CONFIG_BUILTIN_AGENT_FORMAT, PI_RELEASE_PACKAGES, createAutoCommitStoreFromConfig, createSqliteConfigStore, mergePiPackagePolicies } from "@aicr/core";
+import { createPiPackageService } from "./pi-package-service.js";
 import {
   resolvePullRequestSchedule,
   resolvePullRequestTargetBranches,
@@ -5315,6 +5316,15 @@ async function bootstrapServerAppCore(
     };
   }
   const currentConfig = (): AppConfig => runtimeConfig.current().config;
+  const piPackageRoot = resolve(baseDir, "data", "pi-packages");
+  const fileOnlyPackages = [config.agent, config.workspaces.defaults.agent, ...Object.values(config.workspaces.instances).map(workspace => workspace.agent)]
+    .some(agent => Object.keys(agent?.packages ?? {}).some(name => !Object.hasOwn(PI_RELEASE_PACKAGES, name)));
+  const piFileStore = !runtimeConfigStore && fileOnlyPackages
+    ? await createSqliteConfigStore({ path: resolve(piPackageRoot, "state.sqlite") }) : undefined;
+  if (piFileStore) opened.configStore = piFileStore;
+  const piStore = runtimeConfigStore ?? piFileStore;
+  const piPackages = piStore ? createPiPackageService({ root: resolve(piPackageRoot, "artifacts"), store: piStore,
+    namespace: configSources.database.namespace, readConfig: async () => (await runtimeConfig.admission()).config }) : undefined;
 
   // Generation-scoped caches (H01/H02/H06): model routes and GitHub App token
   // services are rebuilt per generation, so a published revision swaps the
@@ -5809,8 +5819,18 @@ async function bootstrapServerAppCore(
 
   const reflectionEnabled = !!store;
 
-  const webSearchFromConfig = (source: AppConfig) => ({
-    enabled: source.agent.web_search?.enabled ?? false,
+  const builtinPackageAllowed = (source: AppConfig, name: keyof typeof PI_RELEASE_PACKAGES, workspaceId?: string): boolean => {
+    const selected = mergePiPackagePolicies([
+      { owner: "global", policy: source.agent },
+      { owner: "workspace-defaults", policy: source.workspaces.defaults.agent },
+      ...(workspaceId ? [{ owner: `workspace:${workspaceId}`, policy: source.workspaces.instances[workspaceId]?.agent }] : []),
+    ]).find(entry => entry.name === name);
+    return selected?.enabled === true && selected.phases.includes("complex_review") &&
+      selected.version === PI_RELEASE_PACKAGES[name] && selected.resources.extensions === undefined;
+  };
+
+  const webSearchFromConfig = (source: AppConfig, searchAllowed = true) => ({
+    enabled: searchAllowed && (source.agent.web_search?.enabled ?? false),
     ...(source.agent.web_search !== undefined &&
     source.agent.web_search.providers.length > 0
       ? { providers: source.agent.web_search.providers }
@@ -5853,6 +5873,9 @@ async function bootstrapServerAppCore(
     auto: source.agent.context_compaction?.auto ?? true,
     ...(source.agent.context_compaction?.threshold_percent !== undefined
       ? { thresholdPercent: source.agent.context_compaction.threshold_percent }
+      : {}),
+    ...(source.agent.context_compaction?.trigger_tokens !== undefined
+      ? { thresholdTokens: source.agent.context_compaction.trigger_tokens }
       : {}),
     ...(source.agent.context_compaction?.prune !== undefined
       ? { prune: source.agent.context_compaction.prune }
@@ -6088,7 +6111,9 @@ async function bootstrapServerAppCore(
       agentTimeoutMs: agentConfig.agent.timeout_seconds * 1000,
       agentAutoApprove: agentConfig.agent.auto_approve,
       contextCompaction: contextCompactionFromConfig(agentConfig),
-      webSearch: webSearchFromConfig(agentConfig),
+      webSearch: webSearchFromConfig(agentConfig, selectedAgentAdapter?.kind !== "builtin" || builtinPackageAllowed(generationConfig, "pi-web-access", workspaceId)),
+      builtinDelegateEvidence: selectedAgentAdapter?.kind === "builtin" && builtinPackageAllowed(generationConfig, "pi-subagents", workspaceId),
+      ...(selectedAgentAdapter?.kind === "builtin" && piPackages ? { builtinPackages: await piPackages.select(generationConfig, workspaceId) } : {}),
       tgrepSearch: (input) => tgrepIndexManager.prepare(input),
       ignoreLabelsResolver: (id: string) => {
         if (id === workspaceId)
@@ -6238,7 +6263,8 @@ async function bootstrapServerAppCore(
     agentAdapter,
     agentTimeoutMs: config.agent.timeout_seconds * 1000,
     contextCompaction: contextCompactionFromConfig(config),
-    webSearch: webSearchFromConfig(config),
+    webSearch: webSearchFromConfig(config, agentAdapter?.kind !== "builtin" || builtinPackageAllowed(config, "pi-web-access")),
+    builtinDelegateEvidence: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-subagents"),
     tgrepSearch: (input) => tgrepIndexManager.prepare(input),
     ignoreLabelsResolver: (workspaceId) => {
       try {
@@ -7181,6 +7207,7 @@ async function bootstrapServerAppCore(
     slackSockets.start();
   }
 
+  piPackages?.start();
   return {
     // Fixed dispatcher sources (P4/H06): index.ts resolves these per request
     // against the current generation; trigger changes apply to the next
@@ -7238,6 +7265,8 @@ async function bootstrapServerAppCore(
     beginDrain,
     closeAutoCommit: async () => {
       await beginDrain();
+      await piPackages?.close();
+      await piFileStore?.close();
       await runtimeConfig.drain();
       await deferralManager.drain();
       await autoCommitPipeline.close();
@@ -7259,8 +7288,9 @@ async function bootstrapServerAppCore(
             fileConfig: (options.configDocument?.document ??
               {}) as AppConfigInput,
             fileDigest: options.configDocument?.digest ?? "",
-            formatVersion: CONFIG_WORKSPACE_OVERRIDE_FORMAT,
+            formatVersion: CONFIG_BUILTIN_AGENT_FORMAT,
             manager: runtimeConfig,
+            ...(piPackages ? { piPackageStatus: piPackages.status } : {}),
             envLookup: resolveEnv,
             builtinPrompts: [
               {

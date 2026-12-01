@@ -29,7 +29,7 @@ web_search `credentials` 条目接受环境变量名字符串或 `{ value: "..."
 | 概念 | 枚举值 |
 | --- | --- |
 | Trigger `kind` | `gitea`、`forgejo`、`github`、`gitlab`、`p4`、`svn`、`scheduled`、`manual` |
-| Agent 执行模式 | `kilo`、`opencode`、`zoo`、`copilot-cli`、`claude-code`、`pi`、`oh-my-pi`、`native-llm` |
+| Agent 执行模式 | `kilo`、`opencode`、`zoo`、`copilot-cli`、`claude-code`、`pi`、`oh-my-pi`、`native-llm`、`builtin` |
 | Sandbox `kind` | `native`、`docker`、`podman`、`docker_socket`、`k8s_pod`、`firecracker` |
 | Sandbox `engine` | `auto`、`docker`、`podman` |
 | Queue `kind` | `memory`、`sqlite`、`redis`、`rabbitmq`（预留） |
@@ -146,7 +146,19 @@ provider 专属字段（`webhook_secret_env`、`token_env`、`port`、`user_env`
 | `workspaces.defaults.agent.timeout_seconds` | int > 0 | — | 单次 run 硬超时；超时时杀整棵进程树 |
 | `workspaces.defaults.agent.auto_approve` | boolean | — | 传给所选 adapter；CLI 支持时 false 取消自动批准 |
 | `workspaces.defaults.agent.context_compaction.auto` | boolean | — | 启用自动压缩 |
+| `workspaces.defaults.agent.packages` | map | — | 工作区继承的 Pi 包期望版本和更新偏好 |
+| `workspaces.defaults.agent.plugins` | map | — | 工作区继承的 Pi 包启用和资源策略 |
+| `workspaces.defaults.agent.packages.<id>.source` | string | — | npm 来源，可附精确版本或版本范围 |
+| `workspaces.defaults.agent.packages.<id>.version` | string | — | 精确版本、`~` 补丁版本范围或 `^` 兼容范围 |
+| `workspaces.defaults.agent.packages.<id>.auto_update` | boolean | — | 允许版本策略所有者跟踪范围内的更新 |
+| `workspaces.defaults.agent.plugins.<id>.enabled` | boolean | — | 是否允许启用该包 |
+| `workspaces.defaults.agent.plugins.<id>.phases` | enum[] | — | 生效的评审阶段。空列表停用。 |
+| `workspaces.defaults.agent.plugins.<id>.resources.extensions` | string[] | — | Pi 扩展过滤规则。空列表禁用扩展。 |
+| `workspaces.defaults.agent.plugins.<id>.resources.skills` | string[] | — | Pi 技能过滤规则 |
+| `workspaces.defaults.agent.plugins.<id>.resources.prompts` | string[] | — | Pi 提示模板过滤规则 |
+| `workspaces.defaults.agent.plugins.<id>.resources.themes` | string[] | — | Pi 主题过滤规则 |
 | `workspaces.defaults.agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
+| `workspaces.defaults.agent.context_compaction.trigger_tokens` | int > 0 | — | workspace 继承的内置 Agent 绝对 token 阈值 |
 | `workspaces.defaults.agent.context_compaction.prune` | boolean | — | 修剪压缩后的历史 |
 | `workspaces.defaults.agent.web_search.enabled` | boolean | — | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo permission + 激活 env；opencode permission 加 v1 激活 env 或 v2 配置开关；claude-code/copilot-cli CLI 开关） |
 | `workspaces.defaults.agent.web_search.providers` | string[] | — | 有序 provider：omp 使用完整链；kilo 仅接受 `exa`；opencode 选择首个 `exa`/`parallel` |
@@ -200,7 +212,19 @@ provider 专属字段（`webhook_secret_env`、`token_env`、`port`、`user_env`
 | `workspaces.instances.<id>.agent.timeout_seconds` | int > 0 | — | 单次 run 硬超时；超时时杀整棵进程树 |
 | `workspaces.instances.<id>.agent.auto_approve` | boolean | — | 传给所选 adapter；CLI 支持时 false 取消自动批准 |
 | `workspaces.instances.<id>.agent.context_compaction.auto` | boolean | — | 启用自动压缩 |
+| `workspaces.instances.<id>.agent.packages` | map | — | 仅覆盖当前工作区定义的包策略 |
+| `workspaces.instances.<id>.agent.plugins` | map | — | 仅覆盖当前工作区定义的启用策略 |
+| `workspaces.instances.<id>.agent.packages.<id>.source` | string | — | npm 来源，可附精确版本或版本范围 |
+| `workspaces.instances.<id>.agent.packages.<id>.version` | string | — | 精确版本、`~` 补丁版本范围或 `^` 兼容范围 |
+| `workspaces.instances.<id>.agent.packages.<id>.auto_update` | boolean | — | 允许版本策略所有者跟踪范围内的更新 |
+| `workspaces.instances.<id>.agent.plugins.<id>.enabled` | boolean | — | 是否允许启用该包 |
+| `workspaces.instances.<id>.agent.plugins.<id>.phases` | enum[] | — | 生效的评审阶段。空列表停用。 |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.extensions` | string[] | — | Pi 扩展过滤规则。空列表禁用扩展。 |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.skills` | string[] | — | Pi 技能过滤规则 |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.prompts` | string[] | — | Pi 提示模板过滤规则 |
+| `workspaces.instances.<id>.agent.plugins.<id>.resources.themes` | string[] | — | Pi 主题过滤规则 |
 | `workspaces.instances.<id>.agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
+| `workspaces.instances.<id>.agent.context_compaction.trigger_tokens` | int > 0 | — | 当前 workspace 的内置 Agent 绝对 token 阈值 |
 | `workspaces.instances.<id>.agent.context_compaction.prune` | boolean | — | 修剪压缩后的历史 |
 | `workspaces.instances.<id>.agent.web_search.enabled` | boolean | — | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo permission + 激活 env；opencode permission 加 v1 激活 env 或 v2 配置开关；claude-code/copilot-cli CLI 开关） |
 | `workspaces.instances.<id>.agent.web_search.providers` | string[] | — | 有序 provider：omp 使用完整链；kilo 仅接受 `exa`；opencode 选择首个 `exa`/`parallel` |
@@ -475,7 +499,7 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 
 | 字段 | 类型 | 默认值 | 描述 |
 | --- | --- | --- | --- |
-| `agent.default` | enum | `kilo` | 执行模式：`kilo`、`opencode`、`zoo`、`copilot-cli`、`claude-code`、`pi`、`oh-my-pi` 或 `native-llm`（直连 gateway） |
+| `agent.default` | enum | `kilo` | 执行模式。`builtin` 选择内置 Pi SDK 试用路径，`native-llm` 选择直连 gateway。 |
 | `agent.timeout_seconds` | int > 0 | `1800` | CLI agent 单次运行硬超时；超时时杀整棵进程树；`native-llm` 不使用 |
 | `agent.auto_approve` | boolean | `true` | 传给所选 CLI adapter；CLI 支持时 false 取消自动批准；`native-llm` 不使用 |
 | `agent.sandbox` | object | `{}` | CLI 沙箱后端；`native-llm` 不使用 |
@@ -483,8 +507,23 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `agent.sandbox.engine` | enum | — | 容器引擎选择 |
 | `agent.sandbox.image` | string | — | 使用的容器镜像 |
 | `agent.context_compaction` | object | `{ auto: true, prune: true }` | 注入各 agent 的对话级自动压缩 |
+| `agent.packages` | map | — | 以规范 npm 包名为键，设置期望的 `source`、`version`、`auto_update` |
+| `agent.plugins` | map | — | 以包名为键设置可选的 `enabled`、`phases` 和资源过滤规则 |
+| `agent.packages.<id>.source` | string | — | npm 来源，可附精确版本或版本范围 |
+| `agent.packages.<id>.version` | string | — | 精确版本、`~` 补丁版本范围或 `^` 兼容范围 |
+| `agent.packages.<id>.auto_update` | boolean | — | 允许版本策略所有者跟踪范围内的更新 |
+| `agent.plugins.<id>.enabled` | boolean | — | 是否允许启用该包 |
+| `agent.plugins.<id>.phases` | enum[] | — | 生效的评审阶段。空列表停用。 |
+| `agent.plugins.<id>.resources.extensions` | string[] | — | Pi 扩展过滤规则。空列表禁用扩展。 |
+| `agent.plugins.<id>.resources.skills` | string[] | — | Pi 技能过滤规则 |
+| `agent.plugins.<id>.resources.prompts` | string[] | — | Pi 提示模板过滤规则 |
+| `agent.plugins.<id>.resources.themes` | string[] | — | Pi 主题过滤规则 |
+| `agent.package_store` | object | — | 包的检查间隔与非递减重试延迟，单位为小时。 |
+| `agent.package_store.check_interval_hours` | int 6–168 | `24` | 可移动版本的检查间隔。 |
+| `agent.package_store.retry_delays_hours` | int[] | `[24, 72]` | 长间隔重试。默认最多执行三次尝试。 |
 | `agent.context_compaction.auto` | boolean | `true` | 启用自动压缩 |
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
+| `agent.context_compaction.trigger_tokens` | int > 0 | — | 绝对 token 阈值。内置 Agent 默认为 262144，并同时应用百分比和模型窗口上限。 |
 | `agent.context_compaction.prune` | boolean | `true` | 修剪压缩后的历史 |
 | `agent.web_search` | object | `{ enabled: false }` | 各 agent 内置搜索工具的控制（omp/kilo/opencode 配置级，claude-code/copilot-cli 仅开关，zoo/pi 无）；AICR 始终物化显式开关 |
 | `agent.web_search.enabled` | boolean | `false` | 为评审启用 agent 内置搜索工具（omp `web_search.enabled`；kilo permission + 激活 env；opencode permission 加 v1 激活 env 或 v2 配置开关；claude-code/copilot-cli CLI 开关） |

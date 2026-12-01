@@ -1,4 +1,5 @@
 import type { AgentAdapter, AgentKind } from "./types.js";
+import { createBuiltinAgentAdapter } from "./builtin.js";
 import { createClaudeCodeAdapter } from "./claude-code.js";
 import { createCopilotCliAdapter } from "./copilot-cli.js";
 import { createKiloAdapter } from "./kilo.js";
@@ -16,6 +17,7 @@ export interface CreateAgentOptions {
 
 export function createAgentAdapter(options: CreateAgentOptions): AgentAdapter {
   switch (options.kind) {
+    case "builtin": return createBuiltinAgentAdapter();
     case "kilo": {
       const kiloOpts = options.binary ? { binary: options.binary } : {};
       return createKiloAdapter(kiloOpts);

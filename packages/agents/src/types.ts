@@ -1,6 +1,6 @@
 import type { ModelSpec } from "@aicr/llm";
 
-export type AgentKind = "kilo" | "opencode" | "zoo" | "copilot-cli" | "claude-code" | "pi" | "oh-my-pi";
+export type AgentKind = "builtin" | "kilo" | "opencode" | "zoo" | "copilot-cli" | "claude-code" | "pi" | "oh-my-pi";
 
 export interface AgentDetectResult {
   readonly available: boolean;
@@ -79,6 +79,7 @@ export interface AgentSpawnResult {
 
 export interface AgentCompactionOptions {
   readonly auto: boolean;
+  readonly thresholdTokens?: number;
   readonly thresholdPercent?: number;
   readonly prune?: boolean;
 }

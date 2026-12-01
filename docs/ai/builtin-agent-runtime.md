@@ -1,6 +1,41 @@
 # 内置评审 Agent 运行时设计
 
-本文约定 [A01–A08](../../Plan.md) 的实现与验收。设计基线为 Pi 1.7.0 和 AICR `c2b4a7d`。Pi 的版本及候选插件见[来源记录](sources/builtin-agent.md)。以下新增的字段、worker 与测试编号均为待实施契约。
+本文约定 [A01–A08](../../Plan.md) 的实现与验收。设计基线为 Pi 1.7.0 和 AICR `c2b4a7d`。Pi 的版本及候选插件见[来源记录](sources/builtin-agent.md)。
+
+## 当前试用路径
+
+`agent.default: builtin` 启动 `packages/agents/src/builtin-worker.ts` 的编译产物。
+`packages/server/src/builtin-agent-process.ts` 通过非 TTY stdio 交换版本化 JSON 帧，
+把工作进程的模型请求转给宿主上的固定 `ModelSpec`。Chat Completions 路径覆盖
+`openai_compatible`、`ollama`、`azure_openai`。Anthropic 使用 Messages SSE，Google AI Studio
+使用 `streamGenerateContent`。宿主负责鉴权、固定地址、超时和流中断，密钥不进入
+worker。预装的 `pi-mcp-adapter` 通过其 host-managed SDK 入口装载。从宿主注册表冻结
+当次评审的工具表，MCP 调用用内存 transport 转为已有的 stdio 请求，不开端口，
+不读仓库 MCP 配置，不启用 OAuth、工具安装、采样或自动重放。报告先暂存，收到 SDK
+`agent_settled` 并确认 worker 成功退出后才交给原有收集和发布链。
+同一轮评审内需要补取或修复输出时，下一进程打开本轮目录内的 Pi JSONL，
+回到上次成功结束的叶节点并继续。进程退出前提交的临时分支无法替换该起点。
+此检查点随本轮目录清理，跨宿主重启恢复仍归 A03.3 的持久状态验收。
+
+宿主在每次模型发送前调用现有预算和限流检查，并从上游 SSE 读取用量，结算后才发送
+下一次请求。SDK 产生的用量事件用于 Live 预览，最终运行记录使用宿主的实际用量。
+跨进程账本、失败/重试归因及 provider 真实账户验收仍归 A04。
+
+自动压缩使用生效的 `trigger_tokens` 和 `threshold_percent`。默认值分别为
+262144 和 75%，再受固定模型窗口上限约束。Pi 1.7.0 使用严格大于的 `reserveTokens`
+比较，worker 调整该值以便在达到阈值时开始压缩。[Pi SDK 1.7.0](https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/docs/sdk.md)
+
+显式开启搜索时，随包的 `pi-web-access` 只注册公开搜索入口。试用路径支持携带鉴权的
+Brave、Exa、Tavily，依据生效 workspace 策略选序。worker 只拿到 provider 和占位标记，
+宿主决定固定协议、地址、凭据、限额和超时；拒绝重定向，禁用任意页面抓取、proxy 和托管摘要。
+SearXNG 自定义目的地、其他 provider 及真实供应商对账仍归 W1–W3。
+
+前台复核通过 `pi-subagents/delegation` 委派一个固定叶节点。同一轮评审最多在首次进程中
+启动一次，子任务只收到一段指定的证据，不加载工具、MCP 或其他扩展。原始子任务工具及后台
+路径不会发送给模型，父子请求共用宿主的模型传输和配额。后台恢复和隔离验收仍待完成。
+
+数据库格式 4 标记 `builtin` 选择、绝对压缩阈值和新增的包策略。旧字段写入继续选所需的较低格式，
+已经采用 v4 的配置后续使用 v4。完整阶段进度与验收记录见 [Plan.md](../../Plan.md#执行进度)。
 
 ## 现有代码与接入边界
 

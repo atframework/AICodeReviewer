@@ -483,67 +483,71 @@ export async function runCli(
           baseDir: cwd,
           workspaceId: reviewEvent.workspaceId,
         });
-        const orchestration = serverOptions.reviewOrchestration;
-        if (!orchestration) {
-          stderr.write("aicr review --dry-run: failed to initialize review orchestration.\n");
-          return 1;
-        }
+        try {
+          const orchestration = serverOptions.reviewOrchestration;
+          if (!orchestration) {
+            stderr.write("aicr review --dry-run: failed to initialize review orchestration.\n");
+            return 1;
+          }
 
-        const result = await runReviewOrchestration(
-          {
-            reviewEvent,
-            payload: null,
-            provider: reviewProvider,
-            eventName: "manual",
-          },
-          {
-            baseSystemPrompt: orchestration.baseSystemPrompt,
-            sourceRootResolver: () => sourceRoot,
-            ...(reviewEvent.resolution?.kind === "match" && orchestration.runtimeDirsResolver ? { runtimeDirsResolver: orchestration.runtimeDirsResolver } : {}),
-            vcs: orchestration.vcs,
-            ...(orchestration.vcsFactory ? { vcsFactory: orchestration.vcsFactory } : {}),
-            llm: orchestration.llm,
-            model: orchestration.model,
-            dryRun: true,
-            ...(orchestration.outputPublisher ? { outputPublisher: orchestration.outputPublisher } : {}),
-            ...(orchestration.outputPublisherResolver ? { outputPublisherResolver: orchestration.outputPublisherResolver } : {}),
-            ...(orchestration.sandbox ? { sandbox: orchestration.sandbox } : {}),
-            ...(orchestration.sandboxFactory ? { sandboxFactory: orchestration.sandboxFactory } : {}),
-            ...(orchestration.agentAdapter ? { agentAdapter: orchestration.agentAdapter } : {}),
-            ...(orchestration.agentTimeoutMs !== undefined ? { agentTimeoutMs: orchestration.agentTimeoutMs } : {}),
-            ...(orchestration.contextCompaction ? { contextCompaction: orchestration.contextCompaction } : {}),
-            ...(orchestration.webSearch ? { webSearch: orchestration.webSearch } : {}),
-            ...(orchestration.compression ? { compression: orchestration.compression } : {}),
-            ...(orchestration.summarizeModel ? { summarizeModel: orchestration.summarizeModel } : {}),
-            ...(orchestration.summarizeClient ? { summarizeClient: orchestration.summarizeClient } : {}),
-            ...(orchestration.templateResolver ? { templateResolver: orchestration.templateResolver } : {}),
-            ...(orchestration.channelKind ? { channelKind: orchestration.channelKind } : {}),
-            ...(maxPromptTokens !== undefined ? { maxPromptTokens } : {}),
-            ...(values["operator-override"]?.length
-              ? { operatorOverrides: values["operator-override"] }
-              : {}),
-            ...(values["memory-hint"]?.length
-              ? { memoryHints: values["memory-hint"] }
-              : {}),
-          },
-        );
-
-        stdout.write(
-          `${JSON.stringify(
+          const result = await runReviewOrchestration(
             {
               reviewEvent,
-              reviewRun: summarizeReviewOrchestrationForWebhook(result),
-              problems: result.outputState.problems,
-              summaries: result.outputState.summaries,
-              ...(result.outputState.skipReason
-                ? { skipReason: result.outputState.skipReason }
+              payload: null,
+              provider: reviewProvider,
+              eventName: "manual",
+            },
+            {
+              baseSystemPrompt: orchestration.baseSystemPrompt,
+              sourceRootResolver: () => sourceRoot,
+              ...(reviewEvent.resolution?.kind === "match" && orchestration.runtimeDirsResolver ? { runtimeDirsResolver: orchestration.runtimeDirsResolver } : {}),
+              vcs: orchestration.vcs,
+              ...(orchestration.vcsFactory ? { vcsFactory: orchestration.vcsFactory } : {}),
+              llm: orchestration.llm,
+              model: orchestration.model,
+              dryRun: true,
+              ...(orchestration.outputPublisher ? { outputPublisher: orchestration.outputPublisher } : {}),
+              ...(orchestration.outputPublisherResolver ? { outputPublisherResolver: orchestration.outputPublisherResolver } : {}),
+              ...(orchestration.sandbox ? { sandbox: orchestration.sandbox } : {}),
+              ...(orchestration.sandboxFactory ? { sandboxFactory: orchestration.sandboxFactory } : {}),
+              ...(orchestration.agentAdapter ? { agentAdapter: orchestration.agentAdapter } : {}),
+              ...(orchestration.agentTimeoutMs !== undefined ? { agentTimeoutMs: orchestration.agentTimeoutMs } : {}),
+              ...(orchestration.contextCompaction ? { contextCompaction: orchestration.contextCompaction } : {}),
+              ...(orchestration.webSearch ? { webSearch: orchestration.webSearch } : {}),
+              ...(orchestration.compression ? { compression: orchestration.compression } : {}),
+              ...(orchestration.summarizeModel ? { summarizeModel: orchestration.summarizeModel } : {}),
+              ...(orchestration.summarizeClient ? { summarizeClient: orchestration.summarizeClient } : {}),
+              ...(orchestration.templateResolver ? { templateResolver: orchestration.templateResolver } : {}),
+              ...(orchestration.channelKind ? { channelKind: orchestration.channelKind } : {}),
+              ...(maxPromptTokens !== undefined ? { maxPromptTokens } : {}),
+              ...(values["operator-override"]?.length
+                ? { operatorOverrides: values["operator-override"] }
+                : {}),
+              ...(values["memory-hint"]?.length
+                ? { memoryHints: values["memory-hint"] }
                 : {}),
             },
-            null,
-            2,
-          )}\n`,
-        );
-        return 0;
+          );
+
+          stdout.write(
+            `${JSON.stringify(
+              {
+                reviewEvent,
+                reviewRun: summarizeReviewOrchestrationForWebhook(result),
+                problems: result.outputState.problems,
+                summaries: result.outputState.summaries,
+                ...(result.outputState.skipReason
+                  ? { skipReason: result.outputState.skipReason }
+                  : {}),
+              },
+              null,
+              2,
+            )}\n`,
+          );
+          return 0;
+        } finally {
+          await closeServerApp(serverOptions);
+        }
       }
 
       const prepared = await prepareReviewPrompt({

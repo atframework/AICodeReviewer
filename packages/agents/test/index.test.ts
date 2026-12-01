@@ -9,6 +9,7 @@ import type { ModelSpec } from "@aicr/llm";
 
 import {
   agentPackageName,
+  builtinCompactionThreshold,
   createKiloAdapter,
   createClaudeCodeAdapter,
   createCopilotCliAdapter,
@@ -28,6 +29,12 @@ import {
 import type { RuntimeBundleInstruction, RuntimeBundleSkill, RuntimeBundleMcpTool, RuntimeBundleMcpServer } from "../src/index.js";
 
 describe("@aicr/agents", () => {
+  it("uses the lowest of the model window, token setting and percentage for built-in compaction", () => {
+    expect(builtinCompactionThreshold(131_072)).toBe(98_304);
+    expect(builtinCompactionThreshold(1_048_576)).toBe(262_144);
+    expect(builtinCompactionThreshold(131_072, { auto: true, thresholdTokens: 60_000, thresholdPercent: 82 })).toBe(60_000);
+    expect(builtinCompactionThreshold(16_000, { auto: true, thresholdTokens: 50_000, thresholdPercent: 100 })).toBe(16_000);
+  });
   it("exports the package name", () => {
     expect(agentPackageName).toBe("@aicr/agents");
   });

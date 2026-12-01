@@ -57,6 +57,9 @@ const API_BASE = "api/admin/config";
  *   getGlobals: (prefix: string) => Promise<object>,
  *   getBuiltinAssets: (kind: string) => Promise<object>,
  *   getProviderPresets: () => Promise<object>,
+ *   listPiPackages: (name: string, page: number) => Promise<object>,
+ *   getPiPackage: (name: string) => Promise<object>,
+ *   getPiPackagePolicies: (scope: string, workspace?: string) => Promise<object>,
  *   getSchema: () => Promise<object>,
  *   getOptions: (source: string) => Promise<{source: string, options: object[]}>,
  *   validate: (payload: {baseRevision?: number|null, fileDigest?: string, operations: readonly object[]}) => Promise<object>,
@@ -76,12 +79,12 @@ export function createConfigApiClient({ getToken, onUnauthorized }) {
    * @param {unknown} [body] JSON body; undefined for GET.
    * @returns {Promise<any>} Parsed response body.
    */
-  async function request(method, path, body) {
+  async function request(method, path, body, base = API_BASE) {
     const headers = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const token = typeof getToken === "function" ? getToken() : null;
     if (token) headers.Authorization = `Bearer ${token}`;
-    const url = path === "" || path.startsWith("?") ? API_BASE + path : `${API_BASE}/${path}`;
+    const url = path === "" || path.startsWith("?") ? base + path : `${base}/${path}`;
     /** @type {Response} */
     let response;
     try {
@@ -161,6 +164,15 @@ export function createConfigApiClient({ getToken, onUnauthorized }) {
   }
 
   return {
+    listPiPackages(name, page) {
+      return request("GET", `catalog?${new URLSearchParams({ name, page: String(page) })}`, undefined, "api/admin/pi");
+    },
+    getPiPackage(name) {
+      return request("GET", `catalog/package?${new URLSearchParams({ name })}`, undefined, "api/admin/pi");
+    },
+    getPiPackagePolicies(scope, workspace) {
+      return request("GET", `pi-package-policies?${new URLSearchParams({ scope, ...(workspace ? { workspace } : {}) })}`);
+    },
     /** GET / — shell: head, fileDigest, namespace, per-collection counts. */
     getShell() {
       return request("GET", "");

@@ -28,6 +28,7 @@ export * from "./config-workspace.js";
 export * from "./config-resolution.js";
 export * from "./config-source.js";
 export { workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
+export { mergePiPackagePolicies, PI_RELEASE_PACKAGES, piPackageNameSchema, type PiPackageSelection, type PiPluginPhase } from "./config-pi-packages.js";
 export * from "./config-compiler.js";
 export * from "./config-preview.js";
 export * from "./config-publish.js";
