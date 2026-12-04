@@ -31,6 +31,7 @@
 | --- | --- |
 | [架构](ai/architecture.md) | 当前模块边界与稳定约定；Workspace 见 §3.10，存储迁移见 §3.14，来源合并与发布见 §3.15，运行时版本与管理 API 见 §3.16 |
 | [设计决策](ai/decisions.md) | 方案取舍；Workspace 与动态配置相关规则见 D37–D47 |
+| [内置 Agent 技术白皮书](ai/builtin-agent-whitepaper.md) | DAG 与闭环、逐节点模型选路、工作区记忆、插件、token 和成本计量及试点验收 |
 | [输出渠道规范](output-channels.md) | 输出渠道、模板、目标选择及发布语义 |
 | [IM 开发计划](../Plan.md) / [集成设计](design/im-integrations.md) / [文件成员目录](design/member-directory.md) | 企业微信应用、通讯录热加载与回调重新评审；进度见计划，接口见[实施规范](design/im-implementation-spec.md)，断言见[验收矩阵](design/im-acceptance.md) |
 | [Slack、Discord、Telegram 接入](design/slack-discord-telegram.md) / [执行步骤](design/slack-discord-telegram-execution.md) / [验收矩阵](design/slack-discord-telegram-acceptance.md) | Bot API 结果推送与 HTTP 命令；本地及真实平台验收分别记录 |

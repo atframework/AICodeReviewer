@@ -2,6 +2,10 @@
 
 This directory contains a ready-to-edit deployment configuration.
 
+The [built-in Agent routing proposal](builtin-agent-orchestration.md) shows
+the proposed light, complex and hardest tiers and a worked dispatch example.
+The deployable routing settings are documented in [config.yaml](config.yaml).
+
 Managed issue verification fetches missing candidate files at the reviewed VCS
 revision. WeCom bot reports and mobile reminders retain separate publication
 receipts during recovery. These behaviors require no additional configuration.

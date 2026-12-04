@@ -276,6 +276,8 @@
 
 #### 内置提示词、skills 与工具权限
 
+扩展上一节的顺序长任务时，从[编排实现顺序](builtin-agent-whitepaper.md#分批实现与回滚)选择批次。v2 使用独立准入格式与根表；迁移 029 的旧 worker 可继续消费原有任务。现行分类器、步骤模板与新规划器的消息层级见[阶段装配](builtin-agent-whitepaper.md#规划器系统提示词与-mcp)。
+
 实施批次 [A05](#a05)、[A06](#a06)。对应签收 [prompts](review-refactor-acceptance.md#内置提示词skills-与工具权限)。
 
 1. 按角色拆 classifier、reviewer、子任务及摘要模板，保留受保护层。

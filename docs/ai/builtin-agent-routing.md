@@ -4,6 +4,8 @@
 
 ## 模型与决策成本
 
+现行分类器消费下文的 `tier` 和 `signals`。面向逐节点打分的新规划器、计划提交工具、DAG 及阶段模型链的提案见[内置 Agent 技术白皮书](builtin-agent-whitepaper.md)。
+
 建议先用**低成本、低延迟、能稳定输出短 JSON 的模型**分类，简单项交简单链，不确定项交复杂链。分类只需识别风险信号；复杂项误判为简单的代价可能是漏报。昂贵分类器会给每次改注释都增加一次高价请求。RouteLLM 的成本/质量结果取决于工作负载，LLMRouterBench 也观察到复杂路由未必优于简单基线。因此把低成本分类作为待测默认建议，把高能力分类组作为可配置对照，按自动回判、固定回归夹具与实际费用决定是否采用。[研究来源](sources/builtin-agent.md)
 
 评审选路使用以下配置。示例中的 provider 和模型名须替换为部署已注册的值。各组可以声明多个候选。简单档和复杂档由引用的组决定。
@@ -55,11 +57,13 @@ workspaces:
 
 初版管理入口接收同一 workspace 与配置 generation 下已接受的机器评审作为固定源码凭据。提交、查询和取消使用 Admin 会话。接管时重新检查原机器授权、固定版本及当前 workspace 的长任务开关，模型链继续使用任务最初固定的 generation。文件配置模式绑定文件 generation，数据库模式保留活跃任务的快照引用。已提交的步骤和分类决定直接恢复，因失联无法确认的预算按预留扣除。分类中断后进入固定复杂链。已过期和已完成任务释放快照引用，终态按运行历史保留策略清理。
 
-步骤仅调用受限的固定版本读取工具，每次从空目录取源，返回已读范围。宿主核对引用路径和行号后才提交步骤。实际请求记到同一运行账本，分类为 `classifier`，步骤为 `long_task_step`。管理查询区分已发请求、发送状态未知的收据、上游报告的用量和成本。步骤、任务和全局模型配额同时生效。HTTP v1 的提交评审保留独立入口。
+步骤从空目录启动，通过受限工具读取固定版本的源码。宿主核对引用是否落在已读行段，顺序提交最后一步即可进入 `succeeded`。结论中写出的证据缺口目前仍是文本。实际请求记入同一运行账本，阶段为 `classifier` 或 `long_task_step`。长任务查询把缺回执的请求计入 `unknown_requests`，已回执请求的 token 和估价仅累加已有数值。步骤、任务和全局模型配额同时生效。HTTP v1 的提交评审保留独立入口。逐项验收、旧收据兼容与取回较早步骤证据的建议见[验收设计](builtin-agent-whitepaper.md#顺序长任务的验收缺口)和[前驱取证设计](builtin-agent-whitepaper.md#前驱证据的按需读取)。
 
 持久字段至少包括 taskId、runId、snapshot、固定目标、目标/验收摘要、routeDecisionId、stage、已完成步骤、下一步、证据引用、费用与剩余配额、deadline、fence。步骤经历 queued → classified → running → checkpoint → 下一步或 terminal。每一步完成后以 fence 提交检查点并释放可释放的占用；取消传播到 SDK 和所有子任务，恢复只重做无收据的只读工作。新发现改变范围或风险才触发升级；同一步重试直接使用已存决策。每次 fork 固定父 scope 与授权，子任务只回证据，父任务校验并发布。涵盖序列、并行、取消、worker 崩溃和预算耗尽的验收。
 
 ## 提示词与 MCP 契约
+
+现行顺序长任务沿用整任务分类和逐步证据收据。DAG 规划会话使用独立角色、版本化工具和收据，接线时核对 system 消息、工作单、实际可见工具名及提交后的数据库版本。[v2 调用样例与阶段权限](builtin-agent-whitepaper.md#规划器系统提示词与-mcp)
 
 在现有 `packages/core/src/prompt-manager.ts` 的装配流程区分四个角色。表中内容是实施起稿，生产模板与新运行时在 A06 同批发布。受保护的权限与输出规则由宿主始终置于最高优先级；reviewer 主模板须保留现有 XML 分段（`<mission>`、`<hard_rules>`、`<problem_policy>`、`<context_strategy>`、`<tool_protocol>`、`<output_discipline>`、`<severity_calibration>`、`<output_contract>`、`<repo_local_loading_expectation>`）及四个必需占位符（`{{REPO_INSTRUCTION_SUMMARIES}}`、`{{ACTIVE_SKILL_SUMMARIES}}`、`{{MEMORY_HINTS}}`、`{{TASK_CONTEXT}}`），兼容现有命名 base/extra、仓库指令冲突消解与已授权 skill，按固定 generation 选取。长篇范例和插件手册只在需要的阶段加载。
 

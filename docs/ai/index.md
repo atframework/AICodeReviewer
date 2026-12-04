@@ -8,6 +8,7 @@
 | --- | --- |
 | 当前待办与验收边界 | [执行计划](../../Plan.md)、[路线图](#路线图)；Workspace 动态配置规则见架构 §3.10、§3.14–3.16 |
 | 内置 Agent 与外部调用设计 | [Pi 运行时](builtin-agent-runtime.md)、[官方插件商店、作用域与更新](pi-plugin-store.md)、[模型选路与提示词](builtin-agent-routing.md)、[触发 API](review-trigger-api.md)、[调研来源](sources/builtin-agent.md) |
+| 内置 Agent 任务规划与计量提案 | [技术白皮书](builtin-agent-whitepaper.md)、[三档选链示例](../../example/builtin-agent-orchestration.md) |
 | 本轮全部功能的实施与最终验收 | [按功能查实施顺序、源码与测试](review-refactor-implementation.md)、[按同一功能查通过条件、证据与放行检查](review-refactor-acceptance.md)、[功能域与批次入口](../../Plan.md#全功能手册) |
 | 本轮重构的管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
 | Config / workspace / model groups | `packages/core/src/config.ts`、server bootstrap；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
@@ -24,6 +25,8 @@
 | 部署 / 用户示例 | [部署 skill](../../.agents/skills/remote-deployment/SKILL.md)、[Podman](../podman.md)、[示例](../../example/README.md) |
 
 ## 路线图
+
+内置 Agent 拟优先补上顺序长任务的逐项验收、用量覆盖和前驱证据读取，再以影子规划校准分数，验证 DAG 的预算等待与局部恢复。是否增加独立 Review 用同一留出集成对评估。实施顺序和验收条件见[技术白皮书](builtin-agent-whitepaper.md#分批实现与回滚)，报表可先按[三组离线样例](../../example/builtin-agent-orchestration.md#三组离线对照样例)复算。
 
 按[执行计划](../../Plan.md)推进 Pi SDK 内置评审、插件更新、分层选路和用量对账。多凭据 HTTP 入口已接 Git、SVN 与 P4 持久评审，待补跨主机 Git 对象留存和联合恢复矩阵。管理页可查询选路和搜索活动的工作区窗口。Prometheus 抓取与 OTLP 推送已接文件和管理配置，继续补影子评估细分指标和联合故障验收。外部 Agent 在 provider、沙箱、历史配置与恢复验收通过后退役，最后刷新发行物的离线模型目录。[机器触发接口](review-trigger-api.md)
 

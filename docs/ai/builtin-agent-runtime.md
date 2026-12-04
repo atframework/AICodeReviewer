@@ -79,6 +79,8 @@ Admin 或配置文件编辑，数据库覆盖要求格式 4。其他 provider �
 
 ## 进程与持久状态
 
+内置长任务从顺序执行扩展到 DAG 时，宿主负责按节点预留预算、发放租约、校验产物及提交唯一终态。worker 的 start 帧需要承载阶段系统指令和工具能力。双版本调度的进程边界、数据库记录和滚动升级顺序见[宿主与 worker 架构](builtin-agent-whitepaper.md#宿主与-worker-架构)。
+
 1. 宿主接受已绑定 workspace、source、base/head 的任务，固定 config snapshot、插件集版本、system prompt 版本及模型组；根据现有文件过滤、patch 预算产生评审输入。宿主保有 VCS、store、发布凭据和执行租约。将插件视为在 worker 中执行的代码。
 2. 在已选 sandbox 中运行随 AICR 打包的 Node 入口（登记入 `packages/sandbox` 的 `ALLOWED_COMMANDS`），由它 import `@earendil-works/pi-coding-agent` 并调用 `createAgentSession`，固定 `PI_OFFLINE=1`、`PI_TELEMETRY=0`、隔离 `JITI_CACHE` 及只读包目录，打包时保留 `@silvia-odwyer/photon-node` 等 WASM 资产；自定义 shell 工具设 `exposeSessionEnvironment: false` 防止泄漏会话标记。参数显式传 `cwd`、受控 resource loader、settings、session manager、model runtime 和工具集合。网络入口、HTTP 服务进程、可写目录和敏感 env 与 worker 隔离。`native` 与 `docker`/`podman`/`docker_socket` 通过非 TTY 的双向帧化 stdio（容器加 `--interactive` 且禁用 `-t`）或 Linux 受管挂载 Unix domain socket 承载控制帧、MCP 取证与宿主模型 broker，避免依赖容器访问宿主机网络端口；`k8s_pod`、`firecracker` 在启动前做显式通道 preflight，未配置受管双向通道时 fail-closed 返回可诊断错误。native 模式仅装载部署信任的软件，显式容器不可用时禁止静默降级。
 3. 服务到 worker 的控制协议带版本、runId、sessionId、attemptId、序号及租约代次。最小消息为 start、steer、follow-up、abort、resume、event、checkpoint、settled、error。控制通道与日志分开，限制单帧和积压，未知版本拒绝启动。事件映射订阅在 prompt 之前，session 替换时重绑；`message_end` 提供完成消息，`agent_settled`（`aborted: false`）后还须宿主 collector 校验和提交。tool call、单轮 `agent_end`（含 `willRetry: true`）、stdout 文本均不能提交终态。宿主可通过同一控制通道在同一 SDK 回合内同步响应有界 `fetch_more_context`、`try_blame`、`get_review_commits` 请求，仅在源暂不可达或需跨轮恢复时回退为 `pending` follow-up，避免每次取源重发整段会话上下文。
