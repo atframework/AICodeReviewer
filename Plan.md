@@ -405,3 +405,78 @@ PostgreSQL IM admission 的 1 秒断言失败。M06 并发迁移锁超时在该�
 | IM-14 | 已实现 queued 交接 ID 复用、忙 workspace 排除、执行窗口、实际阶段计数和暂时 IO 退避；保留原队列多进程交接/共享并发许可的组合验收 | R10–R13；本地 worker/store 断言与真实跨进程证据分列 |
 | IM-13、IM-19 | 核验家族 provider、P4 depot 范围、SVN 作者及真实重启/多连接竞争 | V03–V05、R05、R16、X01–X10；用实际 adapter、fresh runtime 或独立连接证明边界 |
 | IM-20、IM-22 | 逐行建立其余验收断言的代码、测试与执行证据映射，完成适用门禁 | 缺失断言保持未完成；全部验收完成后再退役本计划 |
+
+## 仓库 Agent 指引维护
+
+本表单独跟踪仓库开发指引的维护验收。前述代码评审重构仍按其原批次推进。
+下表中的 skill 名称对应[本地技能索引](.agents/skills/README.md)，
+`initialization` 指[全面维护流程](.agents/skills/ai-agent-maintenance/references/initialization.md)，
+环境与格式检查见[仓库基线](docs/ai/AGENTS.repository-baseline.md)。
+客户端运行证据位于本机 `build/logs/agent-guidance-merge/`。覆盖状态按独立编号计数。
+
+| ID / 要求 | 适用性与依据 | 实际落点（文件或章节） | 状态 | 验证证据或阻塞 |
+| --- | --- | --- | --- | --- |
+| A01 完整输入 | 指定的维护材料 | 本节 | 已覆盖 | 已读至 AI-INIT-PROMPT-END，核对正文表格、条件、来源及六份附件 |
+| A02 保护工作区与授权 | 维护现有项目 | AGENTS.md · Working rules | 已覆盖 | 核对 Git 状态、原有计划、客户端文件及工具边界；保留并发编辑 |
+| A03 覆盖、计数与交接 | 全面维护 | ai-agent-maintenance · initialization / Coverage and ownership | 已覆盖 | 本表逐项列出适用性、实际落点、状态及证据；规则、运行和质量各有编号 |
+| A04 证据、范围与设计取舍 | 项目规则 | AGENTS.md · Working rules；agent-behavior-guardrails | 已覆盖 | 从调用方、源码和测试判定行为；只读设计交付场景与待决问题 |
+| A05 单一入口与按需读取 | 跨客户端共享 | AGENTS.md · Task references；skills/README.md | 已覆盖 | 根规则指向本地 owner，流程与按需资源可独立于外部笔记读取 |
+| A06 授权、能力发现与不可信输入 | 工具和外部数据可能进入上下文 | AGENTS.md · Working rules；sources/mcp.md · Changes to MCP connections | 已覆盖 | 区分数据来源和执行授权；保留项目的沙箱、CI 与访问控制边界 |
+| A07 外部事实维护 | 替换适用指引中的定期复核要求 | docs/ai/source-index.md；sources/ 下的 authoring、clients、mcp 和 shell-and-tooling | 已覆盖 | 保留当前合同、适用版本或条件、来源及变更触发条件 |
+| A08 根规则的内容与门禁导航 | 现有 TypeScript/pnpm 项目 | AGENTS.md · Working rules / Task references / CodeGraph | 已覆盖 | 项目边界、工作路径、文档入口、索引回退和最终门禁可从根定位 |
+| A09 客户端和文件选择 | 仓库开发指引 | CLAUDE.md；AGENTS.md；sources/clients.md | 已覆盖 | 检查跟踪文件、忽略的本地覆盖和技能目录；独立区分产品生成的 adapter bundle |
+| A10 Claude 兼容层 | 已有共享导入 | CLAUDE.md；sources/clients.md · Claude Code | 已覆盖 | 静态解析 @AGENTS.md，保留混合版本/设置的回退与 skill 索引 |
+| A11 Claude 客户端实际加载与调用 | 项目已有 Claude 入口 | sources/clients.md · Claude Code | 阻塞 | 本机未发现 claude 可执行文件。需在目标会话从根和子目录检查 /context、skill 路径、调用与权限 |
+| A12 其他客户端、专属桥和路径规则 | 本次无这些维护客户端的交付目标 | sources/clients.md；agent-runtime-integration | 不适用 | VS Code Copilot、OpenCode、Kilo、Pi、OMP、Command Code、Zoo、OpenClaw、Hermes、Devin、Antigravity 未新增专属入口；产品适配器另有归属 |
+| A13 标准字段、命名、资源 | 项目已有及新增 skills | ai-agent-maintenance · Verification；initialization · Skill and client checks | 已覆盖 | 逐个解析 YAML、检查名称/目录、描述及支持的扩展；核对本地资源 |
+| A14 渐进加载与已有调用入口 | 仓库 skills | ai-agent-maintenance · Instruction ownership / Skill routing | 已覆盖 | 旧技能原名保留，新工作流独立验收；四个新入口仅使用 name、description |
+| A15 调用方式与执行权限 | 项目 skills 跨客户端使用 | sources/authoring.md · Agent Skills open standard；initialization · Skill and client checks | 已覆盖 | 保留已有 user-invocable 客户端扩展；区分发现、显式调用、模型选择及操作授权 |
+| A16 外来资源、供应链与脚本合同 | 吸收本地附件 | ai-agent-maintenance · Instruction ownership；initialization · Skill and client checks | 已覆盖 | 检查六个源目录，仅有 Markdown；保留审查正文、脚本、出站访问及非交互退出的维护规则 |
+| A17 新增可执行资源验收 | 附件及交付均为指引 | initialization · Skill and client checks | 不适用 | 本次未引入 skill 脚本、hooks 或依赖；验证夹具位于忽略的 build 目录 |
+| A18 澄清行为合同 | 术语歧义、状态及写入者影响调用方 | agent-behavior-guardrails · When two interpretations change the outcome | 已覆盖 | 同提交不同 delivery ID 示例、能区分解释的观测、待定与兼容影响 |
+| A19 沿调用方验收实现 | 确定的跨层功能 | implement-verified-slice | 已覆盖 | 原入口、独立读者、空字段与分隔符、首个偏差及外部未验边界 |
+| A20 反复失败诊断 | 两次修复共享前提与首个失败点 | diagnose-repeated-failures | 已覆盖 | 用生效/固定 generation 区分原因，回到原判据并复验相邻成功输入 |
+| A21 性能对比 | 有可比基线与交付结果 | compare-performance | 已覆盖 | 核对实际消费量、错误、冷热缓存、交替采样、统计单位和波动 |
+| A22 经授权的独立分工 | 需分工时的项目流程 | coordinate-independent-work | 已覆盖 | 检查依赖、文件/服务隔离、模型预算、交接失败与主 agent 的生产者到消费者验收 |
+| A23 维护 skill 触发及路由 | 同产出合并、近似任务或发现缺失 | ai-agent-maintenance · Skill routing | 已覆盖 | 按产出判断改正文、改描述、新建 skill 或先检查遮挡；保留原调用方 |
+| A24 各类任务分流 | 简单文案、缺陷、功能、设计、性能与部署 | skills/README.md；AGENTS.md · Task references | 已覆盖 | 简单任务走最小路径，专门工作流可从同一个本地索引导航 |
+| A25 自定义角色、交接、继承与隔离 | 维护已有开发流程 | coordinate-independent-work；initialization · Coverage and ownership | 已覆盖 | 记录创建条件、只读工具要求、上下文和资源隔离、模型选择及失败返回 |
+| A26 创建永久角色、hooks 或初始化 OpenSpec/Superpowers | 本次目标是已有指引 | AGENTS.md · Task references；Plan.md | 不适用 | 未请求配置新角色或此类工具。已有设计、路线图和执行计划承载合同 |
+| A27 MCP 版本与权限 | 改连接时按实际协议核对 | sources/mcp.md · Model Context Protocol / Changes to MCP connections | 已覆盖 | 记录来源、版本、传输、授权、句柄、路径与目标校验、脱敏日志和限制 |
+| A28 实际接入或迁移 MCP | 未要求变更连接 | sources/mcp.md | 不适用 | 仅维护连接指导，未更改 SDK、server、配置或协商版本 |
+| A29 临时目录、秘密与清理 | 本地、CI、部署 | AGENTS.md · Working rules；repository baseline · Discovery and boundaries；PowerShell reference | 已覆盖 | 任务产物分目录；受控凭据输入、日志脱敏、解析路径与清理归属 |
+| A30 CI 与部署准备 | 维护相关规则 | repository baseline · Discovery and boundaries；remote-deployment · Prepare the authorized change | 已覆盖 | 短期/最小凭据、第三方 action SHA、隔离发布；核对目标制品、健康与回滚 |
+| A31 部署、改工作流或发布 | 本次仅改仓库维护资产 | repository baseline · Applicable gates | 不适用 | 没有运行时代码或工作流变更，也没有外部部署请求 |
+| A32 风险匹配的测试与完成证据 | 验证仓库指引 | repository baseline · Applicable gates / Discovery and boundaries；implement-verified-slice | 已覆盖 | 从现有入口确认发现数、独立结果与失败边界；分列本地、mock 与目标环境 |
+| A33 超时、重试与副作用 | 自动化调用 | modern-cli-toolkit；PowerShell reference · Exit status and failure boundaries | 已覆盖 | 区分等待、进程和总预算，确认原进程/写入结果，限次退避并尊重 Retry-After |
+| A34 现代 CLI 清单、回退与安装 | 开发机和运行镜像不同 | AGENTS.md · Working rules；tool-catalog · Selection / Installation changes | 已覆盖 | 核对原表 30 项；本机 rg 16.0.0、jq 1.8.2、Mike Farah yq 4.54.3；fd、sd、bat 未在 PATH 发现 |
+| A35 非交互、退出码和结构化输出 | 终端任务 | modern-cli-toolkit；tool-catalog · Selection | 已覆盖 | 保留 rg、jq -e 的状态、工具语义、采样范围、分页和参数边界 |
+| A36 Windows 与跨环境 Git | 仓库支持 Windows/WSL | powershell-for-agents · Commands and text；tool-catalog · Cross-environment Git transfers | 已覆盖 | 参数数组、字面路径、BOM/换行、PID、临时 Git 服务与提交范围 |
+| A37 文档、计划、术语与交接 | 项目已有 roadmap/spec/Plan | docs/ai/index.md；agent-behavior-guardrails；initialization · Coverage and ownership | 已覆盖 | 在原计划独立登记；术语回写所属设计；保留既有业务任务及开放项 |
+| A38 自我改进与归因 | 重复故障、错误路由或过时事实 | AGENTS.md · Task references；initialization · Skill and client checks | 已覆盖 | 先查原因，确定性回归优先验证，仅沉淀有证据的局部规则 |
+| A39 ClawHub 检索或安装 | 已提供本地 skill 全文 | initialization · Coverage and ownership | 不适用 | 无需注册表候选或安装，直接审阅和适配六个本地来源 |
+| A40 Codex 从根及子目录实际加载 | 当前开发客户端 | AGENTS.md；skills/README.md | 已覆盖 | codex debug prompt-input 在根与 packages/core 均含根规则和 14 个描述；未提前展开性能 skill 正文 |
+| A41 同名与禁用 | 客户端加载条件 | initialization · Skill and client checks | 已覆盖 | app-server skills/list 在夹具列出两个同名路径；按路径禁用后根及子目录均返回 enabled=false |
+| A42 显式调用 | 本次六个流程归属的项目入口 | A18–A23 对应的六个 skill | 已覆盖 | 逐项通过 app-server 的结构化 skill 输入，6/6 完整正文进入本机回环请求；端点仅捕获请求，未运行模型 |
+| A43 自然选择、误触发及留出查询 | 新增四类触发意图 | ai-agent-maintenance · Verification；initialization · Skill and client checks | 阻塞 | 真实 Codex 调用未进入模型；自动审批拒绝向外部服务传送私有 skill。需获准的模型环境复测正负例及近似、隐式、留出请求 |
+| A44 同条件新旧产物质量 | 实质性 workflow 变更 | initialization · Skill and client checks | 阻塞 | 缺少获准的模型对照运行；保留相同输入、工具、预算和版本，分别验收产物并记录样本、耗时与用量 |
+| A45 仓库格式、链接、模板与差异 | 所有本次落点 | repository baseline · Applicable gates；本节验收记录 | 已覆盖 | Markdown 全仓发现与隐藏目录覆盖、元数据、本地引用及 git diff --check 通过 |
+| A46 图表、站点或双语产品示例 | 未改 UI、用户配置或产品行为 | docs/ai/index.md；repository baseline · Applicable gates | 不适用 | 没有变更图示、公开站点、运行时提示词或示例。使用维护 Markdown 门禁 |
+
+### 指引验收记录
+
+覆盖表共 46 项。已覆盖 36 项，不适用 7 项，待处理 0 项，阻塞 3 项。
+Windows 仓库根目录运行 `node node_modules/markdownlint-cli2/markdownlint-cli2-bin.mjs`
+及 `git diff --check`。本机 `structure.json` 记录解析的 skill、引用、清单及发现数。
+Codex CLI 0.173.0-alpha.4.1 的 `prompt-input.json`、`discovery.json` 和六份 `explicit-<skill>.json`
+分别记录有效上下文、启用路径和显式调用结果，文件均在上文日志目录。
+
+A43、A44 可从下列对照场景续验。用相同模型、工具、权限和输入分别运行现版与基线，
+记录实际读取的 skill 路径和产物。将未参与调优的近似请求留给最后一轮。
+
+| 自然语言请求 | 相邻请求 | 可独立检查的结果 |
+| --- | --- | --- |
+| 同样 100 次搜索，候选更快但两轮各少了约 20 条结果，能宣布提速吗？ | 只定位一条慢查询的耗时 | 比较完整输出、错误数、运行顺序和波动，区分单次追踪与版本比较 |
+| 两次改默认队列，原任务仍在旧队列运行，怎么区分配置覆盖和固定版本？ | 首次遇到队列选错 | 对照任务固定的 generation、当前生效值和新旧任务的结果 |
+| 导出报告应保留空字段和带分隔符的值，请实现并证明消费端能读 | 只改导出按钮的措辞 | 从实际入口导出，用独立读者复核记录数、字段及两种边界值 |
+| 已授权分工，生产者和消费者共用临时数据库，怎样安排并验收？ | 要求单人只读审查一个函数 | 隔离写入或按依赖顺序执行，最后让真实消费端读取生产端样例 |

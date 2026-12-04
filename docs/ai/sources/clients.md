@@ -1,19 +1,19 @@
 # Client Instruction and Skill Sources
 
-Read only the record for the external contract being changed. Dates describe the
-last evidence check, not guaranteed current behavior. Retained records were not
-revalidated by the 2026-09-12 layout change unless explicitly marked below.
+For repository development, use the checked-in root guide and skill index.
+Check the client's effective paths, settings and version before enabling another
+bridge. Product adapter bundles have a separate [integration workflow](../../../.agents/skills/agent-runtime-integration/SKILL.md).
 
 ## VS Code Copilot customization
 
 - Sources:
-  - <https://code.visualstudio.com/docs/copilot/customization/custom-instructions>
-  - <https://code.visualstudio.com/docs/copilot/customization/agent-skills>
-  - <https://code.visualstudio.com/docs/copilot/customization/custom-agents>
-  - <https://code.visualstudio.com/docs/copilot/customization/prompt-files>
-- Evidence: VS Code distinguishes repository/path instructions, prompt files, custom agents and skills. Add a native surface only for a concrete need; concise, non-obvious instructions belong at the narrowest applicable scope.
-- `last_checked`: 2026-05-18
-- `next_review`: 2026-07-18
+  - <https://code.visualstudio.com/docs/agent-customization/custom-instructions>
+  - <https://code.visualstudio.com/docs/agent-customization/agent-skills>
+  - <https://code.visualstudio.com/docs/agent-customization/custom-agents>
+  - <https://code.visualstudio.com/docs/agent-customization/prompt-files>
+- The repository can use the shared `.agents/skills/` directory. Check the
+  selected agent type and nested-instructions setting before relying on
+  directory-specific rules. The tracked project uses the shared index.
 - `update_trigger`: Re-check when adding `.github/instructions/*.instructions.md`, `.prompt.md`, `.agent.md`, or VS Code-specific skill placement.
 
 ## Claude Code
@@ -25,9 +25,14 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://code.claude.com/docs/en/env-vars>
   - <https://code.claude.com/llms.txt>
   - <https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills>
-- Evidence: Claude uses CLAUDE.md imports and on-demand skills. For headless/config changes verify current print mode, JSON output, MCP isolation, web-tool permissions and documented environment names; do not infer names from API conventions.
-- `last_checked`: 2026-08-27
-- `next_review`: 2026-11-08
+- Repository rules enter through the tracked `CLAUDE.md` import of `@AGENTS.md`.
+  Native `AGENTS.md` loading depends on Claude Code v2.1.277+, the built-in
+  plugin and session settings. Keep the import for mixed sessions. Inspect
+  loaded files with `/context` and check local overrides. For skills, use the
+  root guide's fallback index if native discovery omits the project directory.
+  A link in the index guides an explicit read. For headless adapter changes,
+  check print mode, JSON output, MCP isolation, web-tool permissions and
+  environment names against the CLI version in use.
 - `update_trigger`: Re-check when changing `CLAUDE.md`, adding `.claude/` assets, changing the claude-code adapter command line or env translation, or relying on Claude-specific frontmatter or plugin behavior.
 
 ## Windsurf
@@ -38,8 +43,6 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://docs.windsurf.com/windsurf/cascade/skills>
   - <https://docs.windsurf.com/llms.txt>
 - Evidence: Windsurf distinguishes AGENTS, rules/memories and skills. Recheck its native scope/discovery before adding a client-specific file.
-- `last_checked`: 2026-05-18
-- `next_review`: 2026-07-18
 - `update_trigger`: Re-check when adding Windsurf-specific rules, memories, workflows, or skill path assumptions.
 
 ## OpenClaw and ClawHub
@@ -56,8 +59,6 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://docs.openclaw.ai/clawhub/cli.md>
   - <https://docs.openclaw.ai/clawhub/acceptable-usage.md>
 - Evidence: Optional compatibility evidence: OpenClaw skills/bootstrap and ClawHub registry trust/install metadata are separate surfaces. Recheck before using them; no repository integration is implied.
-- `last_checked`: 2026-05-18
-- `next_review`: 2026-06-18
 - `update_trigger`: Re-check when relying on OpenClaw workspace bootstrap, skill precedence, ClawHub security metadata, skill publishing, or OpenClaw runtime compatibility.
 
 ## Hermes Agent
@@ -69,8 +70,6 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://hermes-agent.nousresearch.com/docs/user-guide/features/curator>
   - <https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp>
 - Evidence: Optional compatibility evidence: Hermes separates context, skills, memory and MCP configuration. Recheck skill discovery and credential handling before adding integration.
-- `last_checked`: 2026-05-18
-- `next_review`: 2026-06-18
 - `update_trigger`: Re-check when adding Hermes-specific context assumptions, external skill directory guidance, MCP integration, or auto skill-management behavior.
 
 ## Google Antigravity
@@ -82,6 +81,4 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://antigravity.google/docs/mcp>
   - <https://antigravity.google/docs/knowledge>
 - Evidence: Optional compatibility evidence: Antigravity separates rules, workflows, skills, MCP and knowledge. User-local credentials/memory are not committed prompt assets; recheck native discovery before use.
-- `last_checked`: 2026-05-18
-- `next_review`: 2026-06-18
 - `update_trigger`: Re-check when adding Antigravity rules/workflows/skills, MCP setup guidance, or knowledge-memory assumptions.

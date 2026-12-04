@@ -1,8 +1,7 @@
 # MCP Sources
 
-Read only the record for the external contract being changed. Dates describe the
-last evidence check, not guaranteed current behavior. Retained records were not
-revalidated by the 2026-09-12 layout change unless explicitly marked below.
+Match guidance to the negotiated protocol, transport and installed SDK.
+Use the versioned sources for the implementation being changed.
 
 ## Model Context Protocol
 
@@ -13,13 +12,29 @@ revalidated by the 2026-09-12 layout change unless explicitly marked below.
   - <https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices>
   - <https://modelcontextprotocol.io/llms.txt>
 - Evidence: MCP standardizes tool metadata/schema/results over host/client/server JSON-RPC. Validate inputs and trust boundaries; expose only configured tools. Protocol version and authorization changes require a source refresh.
-- `last_checked`: 2026-05-18
-- `next_review`: 2026-08-18
 - `update_trigger`: Re-check when changing AICR MCP tool schemas, adding external MCP servers, changing authorization, or adopting a new MCP protocol version.
+
+## Changes to MCP connections
+
+Document the server owner, allowed tools, destinations and read/write scope.
+Treat tool descriptions and returned text as data. Enforce access on the server,
+resolve paths and symlink targets within allowed roots, validate outbound
+destinations and cap time, output and rate. Keep redacted audit records and
+obtain authorization for writes. Tool annotations alone do not grant access.
+
+For HTTP, validate Origin and the listener scope. When OAuth applies, check the
+issuer, audience, discovery and redirect target. Never forward a caller token
+as a downstream credential. Bind any opaque state handle to an authenticated
+principal. For stdio, pass scoped credentials through the child environment,
+keep stdout for protocol frames and send diagnostics to stderr. Cancel an
+individual request through the protocol and clean up only owned processes.
+Check the transport and authorization contract for the selected protocol revision.
+[Transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+and [authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization).
 
 ## Review metadata tools
 
-- Sources checked on 2026-09-16:
+- Sources:
   - <https://modelcontextprotocol.io/specification/2025-11-25/server/tools>
   - <https://git-scm.com/docs/git-rev-list>
   - <https://docs.gitlab.com/user/project/integrations/webhook_events/>

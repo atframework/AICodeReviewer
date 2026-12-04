@@ -2,7 +2,7 @@
 
 Read for less common tool selection or image installation changes. Exact packages,
 versions, binaries, architectures and mirrors are defined by `deploy/Dockerfile`;
-external verification records live in [shell sources](../../../../docs/ai/sources/shell-and-tooling.md).
+primary references are in [shell sources](../../../../docs/ai/sources/shell-and-tooling.md).
 
 ## Selection
 
@@ -27,6 +27,13 @@ For host-only tasks, use `tokei` for language line counts with explicit exclusio
 `plocate` for Linux filename lookups when a current index exists. Otherwise use
 `mlr` for tabular transformations or `rg --files` for repository paths.
 
+For automated reads disable paging on `bat`. Narrow `rg` with globs and
+account for hidden/ignored files. Its `--max-count` is per file. With `jq -e`,
+false/null yields 1 and no valid result yields 4. Check `jaq` on the actual
+filter and verify which `yq` is installed. Use `hyperfine --shell pwsh` for
+PowerShell syntax on Windows. Pass arguments as data and keep false/no-match
+statuses distinguishable from execution failures.
+
 ## Cross-environment Git transfers
 
 For a checkout in WSL, a VM or a container, use a temporary Git service on the
@@ -42,11 +49,11 @@ for local edits and untracked inputs separately before validating a build.
 - Prefer the distro package when it supplies the required version; otherwise
   verify official release assets for every supported architecture before changing
   a Dockerfile ARG. Check tag prefixes, archive layout, binary name and glibc/musl
-  compatibility. Do not guess a URL from another tool's release pattern.
+  compatibility. When compilation is excluded, restrict installers to verified
+  binary artifacts to prevent a source-build fallback.
 - Keep Debian command aliases (`fdfind`→`fd`, `batcat`→`bat`) consistent with prompts.
   Debian's Python `yq` and Mike Farah `yq` have different CLIs; this image uses the latter.
 - Large optional binaries, absent upstream builds and tools needing a host index
   require an explicit benefit before inclusion. Check current binary size, dependency and index requirements before extending the image.
 - Update relevant runtime prompt, user/deployment docs and shell guidance if tool
-  guarantees change. Keep freshness and release evidence in the source record,
-  not duplicated package-manager tutorials or platform matrices here.
+  guarantees change. Keep version-specific constraints and primary sources in the source record.

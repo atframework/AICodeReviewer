@@ -17,7 +17,7 @@ Use PowerShell 7+ (`pwsh.exe -NoLogo -NoProfile`), not Windows PowerShell 5.1.
   expansion of remote `$()`/variables; transfer a script when necessary.
 - Pipelines carry objects. `Select-String` exposes `.Line`; wrap statement blocks
   as `& { ... } | ...`. Pass an explicit depth to `ConvertTo-Json`.
-- Write UTF-8 without BOM (`Set-Content -Encoding utf8` in 7+). Do not round-trip
+- Use UTF-8 for new shared text. Preserve existing BOM and line endings on edits. Do not round-trip
   source or remote env files through 5.1's ANSI reads/UTF-16 redirects.
 - Node helpers: resolve transitive packages from the owning package's real path
   under pnpm. Pass filesystem paths to dynamic `import()` through `pathToFileURL`;
@@ -27,7 +27,7 @@ Use PowerShell 7+ (`pwsh.exe -NoLogo -NoProfile`), not Windows PowerShell 5.1.
 
 - Check `$LASTEXITCODE` after native tools; append `exit $LASTEXITCODE` when a
   wrapper must preserve it. `$ErrorActionPreference` alone does not turn all
-  native failures into exceptions. Capture bounded output under `build/logs/`.
+  native failures into exceptions. Use `-ErrorAction Stop` for critical cmdlets. Capture bounded output under `build/logs/`.
 - Inspect command, resolved path, quoting and error code before retrying. A
   `CreateProcessAsUserW` access-denied error can occur before PowerShell starts,
   particularly through a WindowsApps alias. Keep PowerShell 7 and use the
@@ -40,6 +40,10 @@ Use PowerShell 7+ (`pwsh.exe -NoLogo -NoProfile`), not Windows PowerShell 5.1.
   [the baseline](../../../../docs/ai/AGENTS.repository-baseline.md). Build's explicit
   `cmd /c` wrapper is a documented exception. Do not claim a diagnostic direct
   equivalent passed the package-script gate unless the whole gate executed.
+
+For unattended helpers use `-NonInteractive`, track the owned PID and close it
+on exit. Resolve absolute paths and link targets before recursively cleaning an
+owned temporary directory.
 
 For changes to these rules, refresh the Microsoft references in
 [shell sources](../../../../docs/ai/sources/shell-and-tooling.md).

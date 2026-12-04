@@ -107,6 +107,15 @@ EACCES（`netsh interface ipv4 show excludedportrange protocol=tcp` 查看）；
 
 ## Discovery and boundaries
 
+- For repository skills, resolve each project entry and its resources from the
+  target client. The [full audit procedure](../../.agents/skills/ai-agent-maintenance/references/initialization.md)
+  distinguishes metadata checks, loaded rules, observed calls and output comparisons.
+- On CI changes, check each job's minimum token permissions, separate untrusted
+  PR execution from jobs holding deployment credentials, and pin third-party
+  actions to verified full commit SHAs. Use scoped, short-lived credentials
+  where supported. Keep examples free of real values and inject secrets via
+  the approved store or process environment. Check ignore rules and redact
+  argv, command traces and logs. [GitHub Actions secure use](https://docs.github.com/en/actions/reference/security/secure-use)
 - Tests: `packages/*/test/**/*.test.ts`; coverage: runtime package sources, with
   exclusions defined by `vitest.config.ts`.
 - Markdown: `.markdownlint-cli2.yaml` includes hidden prompt/skill references and

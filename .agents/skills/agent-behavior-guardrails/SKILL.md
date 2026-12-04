@@ -20,3 +20,19 @@ Turn a broad request into a verifiable outcome before implementation:
 5. Re-read the diff and run the applicable final gates from
    [the baseline](../../../docs/ai/AGENTS.repository-baseline.md). Report evidence
    and remaining limits; prose or an empty test run is not verification.
+
+## When two interpretations change the outcome
+
+Name the caller, action and observable result. Choose an input that distinguishes
+the meanings. For example, two webhooks for one commit with different delivery IDs
+can mean one review or two. Trace an existing caller and its tests before deciding
+what defines a duplicate. For stateful behavior, identify the writer, allowed
+transitions and what a repeated request returns.
+
+For technical alternatives, state which observation would change the decision.
+Run the same input against both options using the smallest existing entrypoint.
+If the results agree, try the distinguishing boundary or narrow the claim.
+Ask about the first unresolved product choice that changes later scenarios.
+Continue independent work under existing authorization. Record the agreed term
+in the owning spec, its compatibility effect and any remaining decision.
+A design-only request ends with this contract.

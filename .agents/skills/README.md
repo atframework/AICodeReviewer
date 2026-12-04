@@ -6,6 +6,10 @@ unclear. Read the matching skill; its links are conditional references.
 | Task | Skill |
 | --- | --- |
 | Ambiguous scope, assumptions, or acceptance criteria | [agent-behavior-guardrails](agent-behavior-guardrails/SKILL.md) |
+| Agreed feature crossing interfaces or consumed as an artifact | [implement-verified-slice](implement-verified-slice/SKILL.md) |
+| Two fixes share a premise and the same earliest failure | [diagnose-repeated-failures](diagnose-repeated-failures/SKILL.md) |
+| Comparable performance measurements or a suspected regression | [compare-performance](compare-performance/SKILL.md) |
+| Already-authorized delegation, isolation and integrated acceptance | [coordinate-independent-work](coordinate-independent-work/SKILL.md) |
 | Agent CLI, model/MCP translation, instructions or skills materialization | [agent-runtime-integration](agent-runtime-integration/SKILL.md) |
 | Prompt, skill, bridge, or AI documentation maintenance | [ai-agent-maintenance](ai-agent-maintenance/SKILL.md) |
 | Repository Markdown, bilingual prose, and concise milestones | [docs-writing-style](docs-writing-style/SKILL.md) |

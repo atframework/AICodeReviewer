@@ -1,7 +1,7 @@
 # Writing guidance
 
 Use the sections relevant to the passage. The [authoring record](../../../../docs/ai/sources/authoring.md#editorial-guidance)
-documents sources and the scope of past checks.
+links the sources for these editorial choices.
 
 ## Revision workflow
 

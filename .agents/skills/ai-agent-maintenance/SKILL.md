@@ -11,8 +11,8 @@ user-invocable: false
 1. Trace an affected task from discovery to the instructions it actually reads.
    Inspect the existing entrypoint, relevant skills, references and callers.
    For a client or format claim, check the matching [source record](../../../docs/ai/source-index.md)
-   against the upstream specification and the version in use. Date only the
-   claims checked and distinguish documented support from an observed load.
+   against the upstream specification and the version in use. Keep the current contract, version conditions and primary source. Replace
+   superseded conclusions in place. Distinguish documented support from observed loading.
 2. Keep one owner for each rule. Put shared invariants in `AGENTS.md`, procedures
    in the matching skill and conditional details in a directly linked reference.
    Use functional `AGENTS.*.md` names for AI topic guides linked from the root.
@@ -24,12 +24,19 @@ user-invocable: false
    condition and check the path from the consuming client. Before adopting an
    external skill, inspect the pinned bundle's scripts, hooks, dependencies and
    outbound access against the task's permissions.
-4. For an initialization or full instruction audit, read the supplied brief
-   through its end, including tables and conditional items. Map each requirement
-   or supplied ID to its owner and section, status and evidence in one working
-   record. Give reasons for inapplicable items and identify blocked checks.
-   Re-read the mapped content before closing each item. Keep open IDs with the
-   existing plan for handoff. A focused edit needs only its affected requirements.
+4. For initialization or a full audit, use the [coverage and acceptance procedure](references/initialization.md).
+   For a focused edit, verify its affected requirements at their existing owners.
+
+## Skill routing
+
+Start with the result of a real request and a similar request that expects a
+different result. When the existing skill delivers the same artifact, extend
+its steps and preserve callers. When requests reach the wrong owner, change
+the description and test both intents. If the client never lists the skill,
+check discovery, shadowing and the resolved path first. Create a separate
+skill only for a distinct workflow and exit condition. Update the fallback
+index and verify old links when moving an entry. Use the project's own inputs,
+failure cases and acceptance examples when adopting an external workflow.
 
 ## Verification
 

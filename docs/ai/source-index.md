@@ -1,10 +1,10 @@
 # AI Source Map
 
 Use the matching record before changing an external compatibility contract.
-Do not read all source files as startup context. Each record retains its own
-`last_checked`, `next_review`, and `update_trigger`; a past check is evidence
-for that date/version, not proof of current behavior. Refresh only affected
-records from primary sources and mark unavailable claims unverified.
+Keep the current conclusion, applicable versions or settings, and primary
+source beside each claim. Recheck the affected contract when its version,
+behavior or security guidance changes. Replace superseded advice in place.
+Record open runtime acceptance in the execution plan. Git retains edit history.
 
 | Change | Source records |
 | --- | --- |
@@ -22,8 +22,3 @@ records from primary sources and mark unavailable claims unverified.
 | Automatic batch publisher queries, remote receipts or idempotency | [Publication reconciliation](sources/publication-reconciliation.md) |
 | PowerShell or runtime image tools/releases | [Shell and tooling](sources/shell-and-tooling.md) |
 | Node runtime HTTP proxy and bypass settings | [Shell and tooling](sources/shell-and-tooling.md#node-runtime-http-proxy) |
-
-The 2026-09-12 authoring refresh covers concise instructions, conditional
-reference loading, skill metadata, the Claude import bridge, and PowerShell 7
-pipeline chains. Other dated records were condensed with their evidence scope
-preserved; adapter implementations were not changed by this layout pass.

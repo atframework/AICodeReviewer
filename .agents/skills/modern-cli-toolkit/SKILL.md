@@ -8,7 +8,7 @@ user-invocable: false
 
 - Prefer `rg` for text, `fd` for files, `bat --paging=never --style=plain` for
   reading, `sd` for simple replacements, `jq` for JSON, Mike Farah `yq` for YAML,
-  and `mlr` for CSV. Use native PowerShell when it fits; portable tools are
+  and `mlr` for CSV. Follow harness read/patch requirements. Native PowerShell and portable tools are
   fallbacks when the preferred tool is absent or exact portability is required.
 - Inside the review image, `tgrep` provides trigram-indexed search for repeated
   or repository-wide queries (`tgrep -- "pattern" <root>`; put `--` before the
@@ -24,7 +24,10 @@ user-invocable: false
   match; inspect other nonzero exits before changing approach.
 - A wait interval can expire while a command is still running. Check the
   original process and its output before relaunching. After a write times out,
-  inspect the target state before retrying.
+  inspect the target state and use its deduplication key when available.
+  Budget the child timeout and overall deadline separately. Retry recoverable
+  errors with bounded backoff and jitter, honoring `Retry-After`. Fix invalid
+  arguments or permission failures at their source.
 - On Windows use PowerShell 7+ with no profile. Pass path globs through tool
   flags such as `rg -g`, since PowerShell does not expand native-command globs.
   Read [PowerShell rules](references/powershell-for-agents.md) for scripts,
