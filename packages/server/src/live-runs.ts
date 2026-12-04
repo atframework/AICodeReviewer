@@ -1,5 +1,7 @@
 import type { ReviewProvider, ReviewVcsKind } from "@aicr/core";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import type { BuiltinControlAction, BuiltinControlDisposition } from "@aicr/agents";
+import type { BuiltinSessionControl } from "./builtin-agent-process.js";
 
 /**
  * In-memory registry of review analyses currently executing in this process.
@@ -17,7 +19,7 @@ export class ReviewCancelledError extends Error {
   constructor() { super("cancelled_by_user"); }
 }
 
-export type LiveRunSource = "webhook" | "auto_commit" | "im_command" | "admin_rereview";
+export type LiveRunSource = "webhook" | "auto_commit" | "im_command" | "admin_rereview" | "review_api";
 
 export interface LiveRunMetrics {
   readonly promptTokens?: number;
@@ -69,6 +71,7 @@ export interface LiveRunEntry extends LiveRunStart {
   readonly metrics: LiveRunMetrics;
   readonly lastUpdatedAt: string;
   readonly metricsUpdatedAt?: string;
+  readonly sessionInputAvailable?: true;
 }
 
 export interface LiveRunUpdate {
@@ -92,6 +95,9 @@ export interface LiveRunRegistry {
   start(entry: LiveRunStart, cancel?: () => void): string;
   cancel(runId: string): boolean;
   update(executionId: string, patch: LiveRunUpdate): void;
+  attachSessionControl?(executionId: string, control: BuiltinSessionControl): () => void;
+  submitSessionInput?(executionId: string, command: { readonly operationId: string; readonly action: BuiltinControlAction;
+    readonly text: string }): Promise<BuiltinControlDisposition>;
   finish(executionId: string): void;
   /** Detached snapshot ordered by worker slot; safe to serialize directly. */
   list(): LiveRunEntry[];
@@ -101,6 +107,8 @@ export interface LiveRunRegistry {
 export function createLiveRunRegistry(now: () => Date = () => new Date()): LiveRunRegistry {
   const entries = new Map<string, LiveRunEntry>();
   const cancellations = new Map<string, () => void>();
+  const controls = new Map<string, { control: BuiltinSessionControl }>();
+  const commands = new Map<string, Map<string, { digest: string; response: Promise<BuiltinControlDisposition> }>>();
 
   return {
     start(entry, cancel) {
@@ -152,11 +160,38 @@ export function createLiveRunRegistry(now: () => Date = () => new Date()): LiveR
     finish(executionId) {
       entries.delete(executionId);
       cancellations.delete(executionId);
+      controls.delete(executionId);
+      commands.delete(executionId);
+    },
+    attachSessionControl(executionId, control) {
+      const entry = entries.get(executionId);
+      if (!entry || entry.source === "im_command" || entry.agentKind !== "builtin") return () => {};
+      const attachment = { control };
+      controls.set(executionId, attachment);
+      if (!commands.has(executionId)) commands.set(executionId, new Map());
+      return () => {
+        if (controls.get(executionId) === attachment) controls.delete(executionId);
+      };
+    },
+    async submitSessionInput(executionId, command) {
+      const entry = entries.get(executionId);
+      const recorded = commands.get(executionId);
+      if (!recorded || entry?.phase !== "analyzing") return "closed";
+      const digest = createHash("sha256").update(command.action).update("\0").update(command.text).digest("hex");
+      const existing = recorded.get(command.operationId);
+      if (existing) return existing.digest === digest ? existing.response : "rejected";
+      const attachment = controls.get(executionId);
+      if (!attachment) return "closed";
+      if (recorded.size >= 32) return "busy";
+      const response = attachment.control(command.action, command.text);
+      recorded.set(command.operationId, { digest, response });
+      return response;
     },
     list() {
       return [...entries.values()]
         .sort((a, b) => a.workerId - b.workerId)
-        .map((entry) => ({ ...entry, metrics: { ...entry.metrics } }));
+        .map((entry) => ({ ...entry, metrics: { ...entry.metrics },
+          ...(entry.phase === "analyzing" && controls.has(entry.executionId) ? { sessionInputAvailable: true } : {}) }));
     },
     get size() {
       return entries.size;

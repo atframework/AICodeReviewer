@@ -3,8 +3,9 @@ import { assertReflectionLimits } from "./reflection-limit-contract.js";
 import { mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import Database from "better-sqlite3";
 
-import { createStoreDb, closeStoreDb, type SqliteStoreDb } from "../src/database.js";
+import { createStoreDb, closeStoreDb, STORE_SQLITE_MIGRATIONS, type SqliteStoreDb } from "../src/database.js";
 import {
   insertReviewRun,
   insertReviewRunOnce,
@@ -43,38 +44,36 @@ afterEach(async () => {
 
 describe("store database", () => {
   it("upgrades existing runs with nullable VCS metadata and reopens idempotently", async () => {
-    (await insertReviewRun(store, { id: "old-run", eventId: "evt", workspaceId: "ws", status: "succeeded",
-      branch: "main", headSha: "old-sha" }));
-    store.sqlite.exec(`
-      DROP TABLE review_api_requests;
-      DROP INDEX idx_review_runs_history;
-      DROP INDEX idx_webhook_events_history;
-      DROP INDEX idx_llm_usage_run;
-      ALTER TABLE review_runs DROP COLUMN history_pruned;
-      DELETE FROM _migrations WHERE name = '010_admin_history';
-      ALTER TABLE review_runs DROP COLUMN vcs_kind;
-      ALTER TABLE review_runs DROP COLUMN head_committed_at;
-      DELETE FROM _migrations WHERE name = '009_review_run_vcs_stamp';
-      DROP TABLE IF EXISTS im_rate_limits;
-      DROP TABLE IF EXISTS im_reply_outbox;
-      DROP TABLE IF EXISTS im_conversations;
-      DROP TABLE IF EXISTS im_actions;
-      DROP TABLE IF EXISTS im_active_targets;
-      DROP TABLE IF EXISTS im_review_requests;
-      DROP INDEX IF EXISTS idx_im_inbox_received;
-      DROP INDEX IF EXISTS idx_im_inbox_delivery;
-      DROP TABLE IF EXISTS im_inbox;
-      ALTER TABLE review_runs DROP COLUMN review_event_json;
-      DELETE FROM _migrations WHERE name >= '011_im_tables';
-    `);
-    (await closeStoreDb(store));
-    store = createStoreDb(join(tmpDir, "test.db"));
+    const path = join(tmpDir, "legacy.db");
+    const legacy = new Database(path);
+    try {
+      legacy.exec(`CREATE TABLE _migrations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+        applied_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
+      )`);
+      const mark = legacy.prepare("INSERT INTO _migrations (name) VALUES (?)");
+      for (const step of STORE_SQLITE_MIGRATIONS) {
+        if (step.name === "009_review_run_vcs_stamp") break;
+        legacy.exec(step.sql);
+        mark.run(step.name);
+      }
+      legacy.exec(`
+        INSERT INTO projects (id, workspace_id, trigger_name, repo_ref, created_at) VALUES (1, 'ws', 'gitea', 'owner/repo', 1);
+        INSERT INTO review_runs (id, event_id, workspace_id, project_id, trigger_name, status, branch, head_sha)
+          VALUES ('old-run', 'evt', 'ws', 1, 'gitea', 'succeeded', 'main', 'old-sha');
+      `);
+    } finally {
+      legacy.close();
+    }
+    const upgraded = createStoreDb(path);
+    await closeStoreDb(store);
+    store = upgraded;
     expect((await getRecentRuns(store, 1))[0]).toMatchObject({ id: "old-run", branch: "main", headSha: "old-sha",
       vcsKind: null, headCommittedAt: null });
-    (await closeStoreDb(store));
-    store = createStoreDb(join(tmpDir, "test.db"));
-    expect(store.sqlite.prepare("SELECT COUNT(*) AS n FROM _migrations WHERE name = ?")
-      .get("009_review_run_vcs_stamp")).toEqual({ n: 1 });
+    await closeStoreDb(store);
+    store = createStoreDb(path);
+    expect(store.sqlite.prepare("SELECT name FROM _migrations ORDER BY name").pluck().all())
+      .toEqual(STORE_SQLITE_MIGRATIONS.map(step => step.name));
     expect((await getRecentRuns(store, 1))).toHaveLength(1);
     expect(store.sqlite.prepare("SELECT history_pruned FROM review_runs WHERE id = 'old-run'").get()).toEqual({ history_pruned: 0 });
   });

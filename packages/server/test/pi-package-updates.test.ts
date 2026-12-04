@@ -140,6 +140,122 @@ describe("Pi package updates", () => {
     } finally { await store.close(); }
   }));
 
+  it("cools down exhausted artifact scans and still discovers a genuinely newer version", async () => withDatabase(async path => {
+    const store = await createSqliteConfigStore({ path });
+    const replica = await createSqliteConfigStore({ path });
+    let clock = 0;
+    let version = "1.1.0";
+    const recover = vi.fn(async () => undefined);
+    const resolveVersion = vi.fn(async () => version);
+    const prepare = vi.fn(async (name: string, candidate: string) => {
+      if (candidate === "1.1.0") throw new PiArtifactError("integrity_failed", "fixture artifact rejected");
+      return artifact(name, candidate);
+    });
+    const openUpdater = (source: typeof store) => createPiPackageUpdater({
+      namespace: "recovery-cooldown", store: source, now: () => clock, jitterMs: () => 0,
+      isDesired: async () => true, preparer: { platform, resolveVersion, prepare, recover },
+    });
+    const updater = openUpdater(store);
+    const restarted = openUpdater(replica);
+    try {
+      await updater.tick([{ selection }]);
+      await Promise.all([updater.tick([{ selection }]), restarted.tick([{ selection }])]);
+      for (const hour of [1, 6, 12, 23]) {
+        clock = hour * HOUR;
+        await restarted.tick([{ selection }]);
+      }
+      expect(recover).toHaveBeenCalledTimes(1);
+      expect(resolveVersion).toHaveBeenCalledTimes(1);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      version = "1.2.0";
+      clock = 24 * HOUR;
+      await restarted.tick([{ selection }]);
+      expect(recover).toHaveBeenCalledTimes(2);
+      expect(resolveVersion).toHaveBeenCalledTimes(2);
+      expect(prepare.mock.calls.map(([, candidate]) => candidate)).toEqual(["1.1.0", "1.2.0"]);
+      expect(await restarted.read(selection)).toMatchObject({ active: { version: "1.2.0" } });
+    } finally {
+      await replica.close();
+      await store.close();
+    }
+  }));
+
+  it("accepts one explicit retry of an exhausted pinned installation across two workers", async () => withDatabase(async path => {
+    const store = await createSqliteConfigStore({ path });
+    const replica = await createSqliteConfigStore({ path });
+    const pinned = { ...selection, version: "1.1.0", autoUpdate: false };
+    let registryFixed = false;
+    const prepare = vi.fn(async (name: string, version: string) => {
+      if (!registryFixed) throw new PiArtifactError("not_compatible", "first archive was incompatible");
+      return artifact(name, version);
+    });
+    const openUpdater = (source: typeof store) => createPiPackageUpdater({
+      namespace: "manual-retry", store: source, now: () => 0, jitterMs: () => 0, isDesired: async () => true,
+      preparer: { platform, resolveVersion: async () => "1.1.0", prepare },
+    });
+    try {
+      const first = openUpdater(store);
+      const second = openUpdater(replica);
+      await first.tick([{ selection: pinned }]);
+      const status = await first.readWithVersion(pinned);
+      expect(status?.state.target?.attempt.exhausted).toBe(true);
+      expect(await first.retry(pinned, status!.version + 1, "stale")).toBe("changed");
+      expect(await Promise.all([first.retry(pinned, status!.version, "operation"), second.retry(pinned, status!.version, "operation")]))
+        .toEqual(["accepted", "accepted"]);
+      expect(await second.retry(pinned, status!.version, "second-operation")).toBe("changed");
+      expect(prepare).toHaveBeenCalledTimes(1);
+      registryFixed = true;
+      await second.tick([{ selection: pinned }]);
+      expect(await first.read(pinned)).toMatchObject({ active: { version: "1.1.0" } });
+      expect(await first.retry(pinned, status!.version, "operation")).toBe("accepted");
+      await first.tick([{ selection: pinned }]);
+      expect(prepare).toHaveBeenCalledTimes(2);
+    } finally {
+      await replica.close();
+      await store.close();
+    }
+  }));
+
+  it("rolls back to the verified previous artifact and pauses updates until explicitly resumed", async () => withDatabase(async path => {
+    const store = await createSqliteConfigStore({ path });
+    let clock = 0;
+    let version = "1.1.0";
+    let wrongArtifact = true;
+    const prepare = vi.fn(async (name: string, candidate: string) => artifact(name, candidate));
+    const recover = vi.fn(async (name: string, candidate: string) => ({
+      ...artifact(name, candidate), ...(wrongArtifact ? { id: "different-archive" } : {}),
+    }));
+    const updater = createPiPackageUpdater({
+      namespace: "manual-rollback", store, now: () => clock, jitterMs: () => 0, isDesired: async () => true,
+      preparer: { platform, resolveVersion: async () => version, prepare, recover },
+    });
+    try {
+      await updater.tick([{ selection }]);
+      clock = 24 * HOUR;
+      version = "1.2.0";
+      await updater.tick([{ selection }]);
+      const before = (await updater.readWithVersion(selection))!;
+      expect(before.state).toMatchObject({ active: { version: "1.2.0" }, previous: { version: "1.1.0" } });
+      expect(await updater.changeVersion(selection, before.version, "wrong-archive", "rollback")).toBe("unavailable");
+      expect(await updater.read(selection)).toMatchObject({ active: { version: "1.2.0" } });
+      wrongArtifact = false;
+      const ready = (await updater.readWithVersion(selection))!;
+      expect(await updater.changeVersion(selection, ready.version, "fixed-archive", "rollback")).toBe("accepted");
+      expect(await updater.changeVersion(selection, ready.version, "fixed-archive", "rollback")).toBe("accepted");
+      expect(await updater.read(selection)).toMatchObject({ active: { version: "1.1.0" }, rollbackPin: true });
+      clock = 96 * HOUR;
+      version = "1.3.0";
+      await updater.tick([{ selection }]);
+      expect(prepare.mock.calls.map(([, candidate]) => candidate)).toEqual(["1.1.0", "1.2.0"]);
+      const pinned = (await updater.readWithVersion(selection))!;
+      expect(await updater.changeVersion(selection, pinned.version, "resume-update", "resume")).toBe("accepted");
+      await updater.tick([{ selection }]);
+      expect(prepare.mock.calls.map(([, candidate]) => candidate)).toEqual(["1.1.0", "1.2.0", "1.3.0"]);
+      expect(await updater.read(selection)).toMatchObject({ active: { version: "1.3.0" } });
+      expect((await updater.read(selection))?.rollbackPin).toBeUndefined();
+    } finally { await store.close(); }
+  }));
+
   it("suspends an absent frozen scope and refreshes it only when it reenters", async () => withDatabase(async path => {
     const store = await createSqliteConfigStore({ path });
     let clock = 0;

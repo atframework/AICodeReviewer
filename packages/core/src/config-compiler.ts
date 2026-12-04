@@ -23,6 +23,7 @@ import {
 } from "./config-matcher.js";
 import { ConfigError, stableSerialize } from "./config-format.js";
 import { searxngCredentialNames } from "./config-web-search.js";
+import { mergeReviewRouting, reviewRoutingIssues, type ReviewRoutingConfig } from "./config-review-routing.js";
 import type {
   AppConfig,
   EffectiveConfigV2,
@@ -107,6 +108,13 @@ export function validateRoutingConfig(config: EffectiveConfigV2): void {
           { path: [...path, "analysis", field] },
         );
       }
+    }
+    const workspace = config.workspaces.instances[rule.workspace]!
+    const resolved = resolveLayeredReviewRouting(config, workspace, rule.analysis);
+    const fallback = rule.analysis?.model_chain ?? workspace.model_chain ?? config.workspaces.defaults.model_chain ?? config.llm.default_model_chain;
+    const [routingIssue] = reviewRoutingIssues(rule.analysis?.review?.routing, resolved, fallback, config.llm.model_chain);
+    if (routingIssue) {
+      throw new ConfigError("invalid_reference", routingIssue.message, { path: [...path, "analysis", "review", "routing", ...routingIssue.path] });
     }
     for (const key of ["line_comments", "summary"] as const) {
       for (const name of rule.outputs?.[key] ?? []) {
@@ -318,7 +326,17 @@ export interface ResolvedAnalysisSelection {
   readonly agent?: WorkspaceAgentSelection | undefined;
   readonly sandbox?: AppConfig["agent"]["sandbox"] | undefined;
   readonly review: unknown;
+  readonly reviewRouting: ReviewRoutingConfig;
   readonly compression: unknown;
+}
+
+function resolveLayeredReviewRouting(config: AppConfig, workspace: AppConfig["workspaces"]["instances"][string] | undefined,
+  analysis: RoutingRule["analysis"]): ReviewRoutingConfig {
+  const ruleRouting = analysis?.review?.routing;
+  const ruleLayer = analysis?.model_chain !== undefined && ruleRouting === undefined
+    ? { complex_model_chain: analysis.model_chain }
+    : ruleRouting;
+  return mergeReviewRouting([config.review.routing, config.workspaces.defaults.review?.routing, workspace?.review?.routing, ruleLayer]);
 }
 
 /** Layered analysis selection for one event (R04). */
@@ -351,6 +369,7 @@ export function resolveAnalysisSelection(
   return {
     modelChain,
     triageModelChain,
+    reviewRouting: resolveLayeredReviewRouting(config, instance, analysis),
     agent: { ...agent, web_search: search as WorkspaceAgentSelection["web_search"] },
     sandbox: deepMergeAnalysis(deepMergeAnalysis(deepMergeAnalysis(config.agent.sandbox, defaults.sandbox), instance?.sandbox), analysis?.sandbox) as ResolvedAnalysisSelection["sandbox"],
     review: deepMergeAnalysis(

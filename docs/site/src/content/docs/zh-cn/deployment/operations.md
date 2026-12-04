@@ -63,6 +63,8 @@ node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(p
 
 盘点成功后，`aicr_tgrep_cache_bytes` 显示 checkout、索引和残留数据的逻辑字节数，同一次采样覆盖的目录内对硬链接去重。`aicr_tgrep_cache_sample_timestamp_seconds` 标记当前采样时间。达到条目上限或超时会改为部分样本：`aicr_tgrep_cache_inventory_complete` 为 `0`，字节指标带 `accounting="logical_unique_partial"`，快照指标带 `accounting="partial"`。盘点错误与缓存清理错误分别记录。
 
+临时文件锁阻止共享缓存标记发布时，服务最多尝试四次原子重命名。已有副本为同一工作区发布标记时，服务复用该标记。发布持续失败时，评审回退到普通搜索，并记录缓存错误。
+
 ## 存储（SQLite / PostgreSQL）
 
 内置存储支持两种后端，由 `storage.database.kind` 选择。默认是 SQLite + Drizzle，路径由

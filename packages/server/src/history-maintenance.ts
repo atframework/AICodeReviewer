@@ -5,6 +5,8 @@ import { configureHistoryRetention, pruneRecentRunHistory, pruneWebhookEvents, t
 export function createHistoryMaintenance(options: {
   store?: StoreDb | undefined;
   batches: AutoCommitStore;
+  purgeModelRequests?: (cutoff: number) => Promise<void>;
+  purgeCompletedLongTasks?: (cutoff: number) => Promise<void>;
   policy: () => HistoryRetention;
 }): { sweep: () => Promise<void>; stop: () => Promise<void> } {
   if (options.store) configureHistoryRetention(options.store, options.policy);
@@ -20,6 +22,9 @@ export function createHistoryMaintenance(options: {
         await pruneRecentRunHistory(options.store, policy.recent_runs, now);
         await pruneWebhookEvents(options.store, undefined, now);
       }
+      const runCutoff = historyCutoff(policy.recent_runs, now);
+      await options.purgeModelRequests?.(runCutoff);
+      await options.purgeCompletedLongTasks?.(runCutoff);
       await options.batches.pruneBatchHistory(policy.queue.max_count, historyCutoff(policy.queue, now));
     })().finally(() => { pending = undefined; });
     return pending;

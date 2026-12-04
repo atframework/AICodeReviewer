@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
+import { reviewMetricsConfigSchema } from "./config-review-observability.js";
 import { reviewTargetKindSchema } from "./review-event.js";
 import { markdownDocumentString } from "./markdown-document.js";
 import {
@@ -15,6 +16,7 @@ import {
 import { validateWorkspaceDefinitions } from "./config-workspace.js";
 import { agentWebSearchShape } from "./config-web-search.js";
 import { reviewApiConfigSchema, validateReviewApiConfig, workspaceReviewApiConfigSchema } from "./config-review-api.js";
+import { mergeReviewRouting, modelChainReferenceSchema, reviewRoutingIssues, reviewRoutingSchema, type ReviewRoutingConfig } from "./config-review-routing.js";
 import { mergePiPackagePolicies, piPackageMapSchema, piPackageStoreSchema, piPluginMapSchema } from "./config-pi-packages.js";
 import {
   autoCommitConfigSchema,
@@ -86,6 +88,7 @@ export const llmProviderObjectSchema = z
     /** Literal API key; mutually exclusive with api_key_env (literal wins). */
     api_key: z.string().min(1).optional(),
     api_version: z.string().min(1).optional(),
+    copilot_auth_file: z.string().min(1).optional(),
     catalog_provider: z.string().min(1).optional(),
     catalog_id: z.string().min(1).optional(),
   })
@@ -147,18 +150,7 @@ export const llmModelChainEntrySchema = z
   })
   .passthrough();
 
-export const modelChainReferenceSchema = z
-  .string({
-    error: (issue) =>
-      issue.code === "invalid_type" && issue.input !== undefined
-        ? "Model chain references must be group names; move the model list into llm.model_chain.<group> and reference that group"
-        : undefined,
-  })
-  .min(1)
-  .refine((name) => name.trim() === name, {
-    message:
-      "Model chain group names must not have leading or trailing whitespace",
-  });
+export { modelChainReferenceSchema, type ReviewRoutingConfig } from "./config-review-routing.js";
 
 export const llmRetrySchema = z
   .object({
@@ -896,6 +888,7 @@ export interface ReviewConfig {
   exclude?: string[] | undefined;
   max_files?: number | undefined;
   max_patch_bytes?: number | undefined;
+  routing?: ReviewRoutingConfig | undefined;
   incremental?: boolean | undefined;
   skip_lgtm?: boolean | undefined;
   output_language?: string | undefined;
@@ -942,6 +935,7 @@ const reviewSchema: z.ZodType<ReviewConfig> = z
     exclude: z.array(z.string()).optional(),
     max_files: z.number().int().positive().optional(),
     max_patch_bytes: z.number().int().positive().optional(),
+    routing: reviewRoutingSchema.optional(),
     incremental: z.boolean().optional(),
     skip_lgtm: z.boolean().optional(),
     output_language: z.string().min(1).optional(),
@@ -1771,6 +1765,9 @@ const appConfigObjectSchema = z
      */
     im: imConfigSchema.optional(),
     search: searchConfigSchema.optional(),
+    observability: z.strictObject({
+      review_metrics: reviewMetricsConfigSchema.optional(),
+    }).optional(),
     review_api: reviewApiConfigSchema.optional(),
   })
   .strict();
@@ -1886,6 +1883,22 @@ const appConfigRefinement = (
       });
     }
   };
+  const validateReviewRouting = (path: string[], configured: ReviewRoutingConfig | undefined,
+    inherited: ReviewRoutingConfig | undefined, defaultChain: string): ReviewRoutingConfig => {
+    const routing = mergeReviewRouting([inherited, configured]);
+    for (const issue of reviewRoutingIssues(configured, routing, defaultChain, config.llm.model_chain)) {
+      ctx.addIssue({ code: "custom", path: [...path, ...issue.path], message: issue.message });
+    }
+    return routing;
+  };
+  const globalRouting = validateReviewRouting(["review", "routing"], config.review.routing, undefined, config.llm.default_model_chain);
+  const defaults = config.workspaces.defaults;
+  const defaultRouting = validateReviewRouting(["workspaces", "defaults", "review", "routing"], defaults.review?.routing,
+    globalRouting, defaults.model_chain ?? config.llm.default_model_chain);
+  for (const [id, workspace] of Object.entries(config.workspaces.instances)) {
+    validateReviewRouting(["workspaces", "instances", id, "review", "routing"], workspace.review?.routing,
+      defaultRouting, workspace.model_chain ?? defaults.model_chain ?? config.llm.default_model_chain);
+  }
   // Preserve provider-only configurations, but never infer a group from map order.
   if (
     Object.keys(config.llm.model_chain).length > 0 ||

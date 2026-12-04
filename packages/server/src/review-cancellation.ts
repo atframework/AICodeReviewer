@@ -3,15 +3,15 @@
  * scheduler and IM worker cancel paths for operator-driven cancellation
  * (IM `aicr cancel`, admin force-terminate/close).
  *
- * Cancellation covers the two durable execution systems — auto-commit
- * batches and IM review requests — plus the in-flight `review_runs` marker
+ * Cancellation covers durable auto-commit batches, IM and machine review
+ * requests, as well as the in-flight `review_runs` marker
  * rows. Live webhook and admin executions abort through the shared run
  * registry; terminal cancellation remains authoritative over late results.
  */
 
 import type { AutoCommitStore, CommitBatchRecord, ReviewEvent } from "@aicr/core";
 import { readAllAutoCommitBatches } from "@aicr/core";
-import type { StoreDb } from "@aicr/store";
+import type { ReviewApiStoredRequest, StoreDb, createReviewApiRequestStore } from "@aicr/store";
 import {
   ACTIVE_RUN_STATUSES,
   cancelActiveReviewRun,
@@ -65,12 +65,18 @@ export interface CancelImRequestOutcome {
   readonly detail: string;
 }
 
+interface CancelApiRequestOutcome {
+  readonly status: CancelImRequestOutcome["status"] | "cancel_pending";
+  readonly detail: string;
+}
+
 export interface ReviewCancellationService {
-  cancelRun(runId: string): Promise<CancelImRequestOutcome>;
+  cancelRun(runId: string): Promise<CancelApiRequestOutcome>;
   cancelByFilter(filter: ReviewCancelFilter): Promise<ReviewCancelSummary>;
   cancelBatch(batchId: string): Promise<CancelBatchOutcome>;
   requeueBatch(batchId: string): Promise<{ status: "requeued" | "not_found" | "not_queued"; detail: string }>;
   cancelImRequest(requestId: string): Promise<CancelImRequestOutcome>;
+  cancelApiReviewRequest?(requestId: string): Promise<CancelApiRequestOutcome>;
 }
 
 export interface ReviewCancellationDeps {
@@ -84,6 +90,7 @@ export interface ReviewCancellationDeps {
   readonly cancelDeferred?: (matches: (event: ReviewEvent, admittedAt: Date) => boolean) => Promise<number>;
   /** IM store namespace (im_review_requests lookup). */
   readonly imNamespace: string;
+  readonly reviewApi?: { readonly namespace: string; readonly store: ReturnType<typeof createReviewApiRequestStore> };
   readonly now?: () => Date;
 }
 
@@ -134,7 +141,27 @@ export function createImCancelCommandHandler(service: ReviewCancellationService)
 export function createReviewCancellationService(deps: ReviewCancellationDeps): ReviewCancellationService {
   const now = deps.now ?? (() => new Date());
   const requests = () => deps.store ? readPages((offset) => listImReviewRequestsForAdmin(deps.store!, 200, offset)) : Promise.resolve([]);
+  const api = deps.reviewApi;
+  const cancelApi = api && (async (request: ReviewApiStoredRequest): Promise<CancelApiRequestOutcome> => {
+    const updated = await api.store.cancelExecution(api.namespace, request.requestId, request.definitionId, request.principalId);
+    if (!updated) return { status: "already_settled", detail: `request ${request.requestId} is no longer active` };
+    if (updated.state === "publishing") {
+      return { status: "cancel_pending", detail: `request ${request.requestId} is settling in-flight publication` };
+    }
+    if (updated.runId !== null) {
+      deps.cancelRunningRun?.(updated.runId);
+      if (deps.store) await cancelActiveReviewRun(deps.store, updated.runId, "cancelled_by_user");
+    }
+    return { status: "cancelled", detail: `request ${request.requestId} cancelled` };
+  });
   return {
+    ...(api && cancelApi ? {
+      async cancelApiReviewRequest(requestId: string): Promise<CancelApiRequestOutcome> {
+        const request = await api.store.read(api.namespace, requestId);
+        if (request?.acceptedAt == null) return { status: "not_found", detail: `request ${requestId} not found` };
+        return cancelApi(request);
+      },
+    } : {}),
     async cancelByFilter(filter): Promise<ReviewCancelSummary> {
       const summary = { batches: 0, imRequests: 0, runRows: 0, deferrals: 0 };
       const lines: string[] = [];
@@ -283,6 +310,10 @@ export function createReviewCancellationService(deps: ReviewCancellationDeps): R
     },
 
     async cancelRun(runId) {
+      if (api && cancelApi) {
+        const request = await api.store.findActiveByRunId(api.namespace, runId);
+        if (request) return cancelApi(request);
+      }
       if (deps.autoCommitStore) {
         const batch = (await readAllAutoCommitBatches(deps.autoCommitStore, ["dispatch_pending", "queued", "retry_wait", "running"]))
           .find(row => row.runId === runId);

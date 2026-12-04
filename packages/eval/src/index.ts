@@ -1,3 +1,6 @@
+import { isRoutingHoldoutExpectation, type RoutingHoldoutExpectation } from "./routing-holdout-calibration.js";
+export { compareRoutingHoldout, parseRoutingHoldoutCaptures, routingHoldoutFingerprint } from "./routing-holdout-calibration.js";
+
 export const evalPackageName = "@aicr/eval";
 
 const EVAL_SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;
@@ -10,6 +13,7 @@ const evalExampleKeys = new Set([
   "diff",
   "expectedProblems",
   "expectedSkip",
+  "routing",
   "tags",
 ]);
 const evalExpectedProblemKeys = new Set([
@@ -27,6 +31,7 @@ export interface EvalExample {
   readonly diff: string;
   readonly expectedProblems?: readonly EvalExpectedProblem[];
   readonly expectedSkip?: boolean;
+  readonly routing?: RoutingHoldoutExpectation;
   readonly tags?: readonly string[];
 }
 
@@ -216,6 +221,10 @@ export function validateEvalExample(
     addIssue(issues, "$.expectedSkip", "must be a boolean", sourceName);
   }
 
+  if (value.routing !== undefined && !isRoutingHoldoutExpectation(value.routing)) {
+    addIssue(issues, "$.routing", "must specify workspace, requiredTier, and replayable", sourceName);
+  }
+
   if (value.tags !== undefined) {
     validateStringArray(value.tags, "$.tags", issues, sourceName, { allowEmpty: true });
   }
@@ -233,7 +242,7 @@ function matchesMessagePattern(message: string, pattern: RegExp | string | undef
   return pattern.test(message);
 }
 
-function problemMatchesExpected(
+export function problemMatchesExpected(
   prob: EvalUnexpectedProblem,
   exp: EvalExpectedProblem,
 ): boolean {

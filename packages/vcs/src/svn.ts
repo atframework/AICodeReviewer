@@ -484,6 +484,7 @@ export class SvnVcsAdapter implements VcsAdapter {
         "diff", "--summarize", "--xml", `--old=${scopeUrl}@${base}`, `--new=${scopeUrl}@${head}`, "--",
       ]);
       const files: string[] = [];
+      const deletedFiles = new Set<string>();
       let visiblePaths = 0;
       for (const match of diff.stdout.matchAll(/<path\s+([^>]*)>([^<]*)<\/path>/gu)) {
         const url = decodeXmlEntities(match[2]!);
@@ -491,13 +492,18 @@ export class SvnVcsAdapter implements VcsAdapter {
         if (relative === undefined || stripRepositoryUrl(scopeUrl, url) === undefined) continue;
         visiblePaths++;
         if (/\bkind="file"/u.test(match[1]!) && relative !== "") {
-          files.push(normalizeChangedPath(this.repositoryDir, decodeURIComponent(relative)));
+          const path = normalizeChangedPath(this.repositoryDir, decodeURIComponent(relative));
+          files.push(path);
+          if (/\bitem="deleted"/u.test(match[1]!)) deletedFiles.add(path);
         }
       }
       if (visiblePaths === 0) {
         throw new SvnReviewTargetError("target_not_found", "This SVN revision has no visible changes in the configured path.");
       }
-      return { vcs: "svn", repositoryUuid, repositoryRoot, scopeUrl, pegRevision, head, base, files: this.applyFilters(files) };
+      const included = this.applyFilters(files);
+      const deleted = included.filter(file => deletedFiles.has(file));
+      return { vcs: "svn", repositoryUuid, repositoryRoot, scopeUrl, pegRevision, head, base, files: included,
+        ...(deleted.length > 0 ? { deletedFiles: deleted } : {}) };
     } catch (error) {
       if (error instanceof SvnReviewTargetError) throw error;
       if (isSvnPathAbsent(error)) {
@@ -507,8 +513,7 @@ export class SvnVcsAdapter implements VcsAdapter {
     }
   }
 
-  /** Read the fixed two-tree diff, even when its scoped directory was removed. */
-  async diffFixedReviewTarget(target: FixedSvnReviewTarget): Promise<ParsedDiff> {
+  private async verifyFixedReviewTarget(target: FixedSvnReviewTarget): Promise<{ boundPath: string; prefix: string }> {
     const boundUrl = this.repositoryUrl && sanitizeSourceUrl(this.repositoryUrl);
     const boundPath = boundUrl && stripRepositoryUrl(target.repositoryRoot, boundUrl);
     const scope = boundUrl && stripRepositoryUrl(boundUrl, target.scopeUrl);
@@ -521,7 +526,12 @@ export class SvnVcsAdapter implements VcsAdapter {
     if (source.repository_uuid !== target.repositoryUuid || source.repository_root !== target.repositoryRoot || source.repository_url !== target.scopeUrl) {
       throw new SvnReviewTargetError("source_unavailable", "The fixed SVN source identity has changed.");
     }
-    const prefix = scope === "" ? "" : `${decodeURIComponent(scope)}/`;
+    return { boundPath: decodeURIComponent(boundPath), prefix: scope === "" ? "" : `${decodeURIComponent(scope)}/` };
+  }
+
+  /** Read the fixed two-tree diff, even when its scoped directory was removed. */
+  async diffFixedReviewTarget(target: FixedSvnReviewTarget): Promise<ParsedDiff> {
+    const { boundPath, prefix } = await this.verifyFixedReviewTarget(target);
     const files = this.applyFilters(target.files.map(file => normalizeChangedPath(this.repositoryDir, file)))
       .filter(file => file.startsWith(prefix) && file.length > prefix.length)
       .map(file => file.slice(prefix.length));
@@ -529,7 +539,73 @@ export class SvnVcsAdapter implements VcsAdapter {
     const patch = await this.runSvn([
       "diff", "--git", `--old=${target.scopeUrl}@${target.base}`, `--new=${target.scopeUrl}@${target.head}`, "--", ...files,
     ]);
-    return parseSvnDiff(patch.stdout, decodeURIComponent(boundPath), this.repositoryDir);
+    return parseSvnDiff(patch.stdout, boundPath, this.repositoryDir);
+  }
+
+  /** Materialize API reviews from the admitted tree even if HEAD now has a different path. */
+  forFixedReviewTarget(target: FixedSvnReviewTarget, beforeRead?: () => Promise<void>): VcsAdapter & Pick<SvnVcsAdapter, "diff"> {
+    let prefix: string;
+    const files = target.files.map(file => normalizeChangedPath(this.repositoryDir, file));
+    const deleted = new Set(target.deletedFiles);
+    const range = { baseRevision: target.base, headRevision: target.head, files };
+    const selectedFiles = (selected: ChangeRange) => {
+      const requested = new Set(selected.files);
+      return files.filter(file => requested.has(file));
+    };
+    const read = async <T>(operation: () => Promise<T>): Promise<T> => {
+      await beforeRead?.();
+      prefix ??= (await this.verifyFixedReviewTarget(target)).prefix;
+      return operation();
+    };
+    const specFor = (path: string) => {
+      if (!path.startsWith(prefix) || path.length <= prefix.length || !this.applyFilters([path]).length) {
+        throw new SvnReviewTargetError("invalid_target", "SVN context is outside the fixed review scope.");
+      }
+      // Address the operative tree directly to avoid following a later replacement.
+      return `${fixedSvnBranchUrl(target.scopeUrl, path.slice(prefix.length))}@${target.head}`;
+    };
+    const materialize = async (path: string, root: string) => {
+      const spec = specFor(path);
+      const content = (await this.runSvn(["cat", "-r", target.head, "--", spec])).stdout;
+      const destination = join(root, normalizeChangedPath(root, path));
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, content, "utf8");
+      return content;
+    };
+    return {
+      kind: "svn",
+      listChanges: () => read(async () => range),
+      diff: selected => read(() => this.diffFixedReviewTarget({ ...target, files: selectedFiles(selected) })),
+      fetchScoped: (selected, workspace) => read(async () => {
+        const rootDir = resolve(workspace.sourceDir);
+        const fetchedFiles: string[] = [];
+        for (const file of selectedFiles(selected)) {
+          if (deleted.has(file)) continue;
+          await materialize(file, rootDir);
+          fetchedFiles.push(file);
+        }
+        return { workspaceId: workspace.id, rootDir, fetchedFiles };
+      }),
+      fetchExtraContext: (request, workspace) => read(async () => {
+        const root = resolve(workspace.sourceDir);
+        const path = normalizeChangedPath(root, request.path);
+        const content = await materialize(path, root);
+        return { path, content: selectLineRange(content, request.startLine, request.endLine) };
+      }),
+      fetchAttribution: (request, workspace) => read(() => {
+        const path = normalizeChangedPath(resolve(workspace.sourceDir), request.path);
+        return this.attributePath(request, path, ["blame", "-r", `1:${target.head}`, "--", specFor(path)]);
+      }),
+      fetchRevisionCommittedAt: () => read(async () => {
+        const log = await this.runSvn(["log", "--xml", "-r", `${target.head}:${target.head}`, "--", `${target.scopeUrl}@${target.pegRevision}`]);
+        return parseSvnLogMetadata(log.stdout)[0]?.date;
+      }),
+      listReviewCommitMetadataPage: query => read(async () => {
+        const page = await this.readCommitMetadataPage({ ...query, scopeRef: target.scopeUrl,
+          headRevision: target.head, baseRevision: target.base }, target.pegRevision);
+        return { ...page, records: page.records.map(record => ({ ...record, changedPaths: files })) };
+      }),
+    };
   }
 
   private targetForPath(path = ""): string {
@@ -707,9 +783,13 @@ export class SvnVcsAdapter implements VcsAdapter {
       this.targetForPath(normalizedPath),
     ];
 
+    return this.attributePath(req, normalizedPath, ["blame", ...blameArgs]);
+  }
+
+  private async attributePath(req: AttributionRequest, normalizedPath: string, args: readonly string[]): Promise<AttributionResult> {
     let stdout: string;
     try {
-      const result = await this.runSvn(["blame", ...blameArgs]);
+      const result = await this.runSvn(args);
       stdout = result.stdout;
     } catch (error) {
       if (isSvnBlameMissingError(error)) {
@@ -797,6 +877,10 @@ export class SvnVcsAdapter implements VcsAdapter {
   }
 
   async listCommitMetadataPage(query: CommitMetadataQuery): Promise<CommitMetadataPage> {
+    return this.readCommitMetadataPage(query, query.headRevision);
+  }
+
+  private async readCommitMetadataPage(query: CommitMetadataQuery, pegRevision: string): Promise<CommitMetadataPage> {
     if (!/^\d+$/u.test(query.headRevision)) {
       throw new RangeError(`Invalid SVN metadata head revision "${query.headRevision}".`);
     }
@@ -829,7 +913,7 @@ export class SvnVcsAdapter implements VcsAdapter {
         String(query.maxRecords + 1),
         "-r",
         `${low}:${head}`,
-        `${query.scopeRef}@${query.headRevision}`,
+        `${query.scopeRef}@${pegRevision}`,
       ]);
       if (!/<log[\s>]/u.test(result.stdout)) {
         return {

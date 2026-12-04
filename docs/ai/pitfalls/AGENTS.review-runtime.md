@@ -68,6 +68,14 @@ Sources: `packages/server/src/review-orchestrator.ts`,
   finishes writing padding. For the tgrep checkout, use `--ignore-zeros` to
   drain the single Git-generated stream to EOF and require both child exits
   to succeed. The delayed-padding regression is in `tgrep-index.test.ts`.
+- Git can apply `core.autocrlf` when creating an archive even when the blob
+  contains LF. Set `core.autocrlf=false` in the temporary repository when the
+  tgrep fixture compares archive bytes. The fast-import fixture uses the same
+  LF assertion as the ordinary Git commit path in `tgrep-index.test.ts`.
+- A Windows sharing violation can return `EPERM` while promoting a staged
+  `.aicr-inventory` directory. Keep the atomic rename and adopt a replica's
+  published identity when present. Retry short-lived locks up to four attempts
+  and remove staging on exit. See `tgrep-cache-identity.test.ts`.
 
 Sources: `packages/sandbox/src/types.ts`, `native.ts`, `docker.ts`,
 `process-tree.ts`, and sandbox tests.

@@ -54,13 +54,35 @@ config.
 | `catalog_provider` | string | – | Map a custom provider to a models.dev provider id (e.g. `openai`). |
 | `catalog_id` | string | – | Explicit models.dev lookup id (e.g. `openai/gpt-4o-mini`) for custom aliases. |
 
-:::caution[Direct clients cover only some kinds]
-AICR's direct LLM calls (diff compression, structured-repair fallback) currently
-ship clients for `openai_compatible`, `ollama`, `azure_openai`, `anthropic`, and
-`google_ai_studio` only. `vertex_ai`, `bedrock`, and `copilot` work through their
-agent CLIs; pointing compression or fallback paths at them fails with
-not-yet-supported errors.
-:::
+AICR's direct LLM calls cover `openai_compatible`, `ollama`, `azure_openai`,
+`anthropic`, `google_ai_studio`, `bedrock`, Gemini publisher models on `vertex_ai`,
+and GitHub Copilot chat models in the pinned Pi catalogue.
+
+For Vertex Gemini, configure `vertex_project` and `vertex_location` on the
+provider and use a Google publisher model in the model chain. The host uses
+Google Application Default Credentials. Set `google_application_credentials_env`
+or `google_application_credentials` when the deployment supplies a credential
+file. The path is resolved on the host. The provider selects the Google endpoint
+for the configured location, including `global`.
+[Google Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials)
+
+For `bedrock`, direct calls use `Converse` and the built-in agent uses
+`ConverseStream`. The host resolves explicit AWS access credentials, a configured
+`aws_profile`, a Bedrock API key, or the AWS SDK default credentials. Set
+`aws_region` when the SDK configuration or a model ARN does not supply one.
+Use `aws_access_key_env`, `aws_secret_key_env`, and optionally
+`aws_session_token_env` for keys supplied by the deployment. `api_key_env`
+selects a Bedrock bearer token when AWS keys and a profile are absent.
+[AWS Converse and ConverseStream](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html)
+
+For `copilot`, use a model ID from the pinned Pi Copilot catalogue in the
+model chain. The catalogue selects Chat Completions, Responses, or Anthropic
+Messages. Set `api_key_env` for a deployment-provided bearer token or set
+`copilot_auth_file` to an existing Pi OAuth credential file. The host reads
+and refreshes the file. Relative paths resolve from the service working
+directory. The service account needs write access to persist refreshed
+credentials. An explicitly configured token takes precedence over the file.
+[Pi provider credentials](https://docs.pi.dev/latest/providers)
 
 :::tip[Mapping custom gateways to the catalog]
 A custom OpenAI-compatible gateway can still benefit from the models.dev

@@ -53,12 +53,28 @@ llm:
 | `catalog_provider` | string | – | 将自定义 provider 映射到 models.dev 的 provider id（例如 `openai`）。 |
 | `catalog_id` | string | – | 显式 models.dev 查找 id（例如 `openai/gpt-4o-mini`），用于自定义别名。 |
 
-:::caution[直连客户端只覆盖部分 kind]
-AICR 直连调用（diff 压缩、结构化修复兜底）目前只实现了
-`openai_compatible`、`ollama`、`azure_openai`、`anthropic`、`google_ai_studio`
-五种客户端。`vertex_ai`、`bedrock`、`copilot` 只能通过对应的 agent CLI 使用；
-把它们配给压缩或兜底路径会在调用时报 not yet supported。
-:::
+AICR 直连调用支持 `openai_compatible`、`ollama`、`azure_openai`、`anthropic`、
+`google_ai_studio`、`bedrock`、`vertex_ai` 上的 Google Gemini 模型，以及固定版本 Pi
+目录收录的 GitHub Copilot 对话模型。
+
+使用 Vertex Gemini 时，在 provider 上设置 `vertex_project` 和 `vertex_location`，并在模型链中选择
+Google 发布的模型。宿主使用 Google 应用默认凭据。部署提供凭据文件时，可配置
+`google_application_credentials_env` 或 `google_application_credentials`。文件路径在宿主解析。
+provider 根据位置选择对应的 Google 端点，也支持 `global`。
+[Google 应用默认凭据](https://docs.cloud.google.com/docs/authentication/application-default-credentials)
+
+`bedrock` 直连调用 `Converse`，内置 Agent 调用 `ConverseStream`。宿主解析明确指定的
+AWS 访问凭据、`aws_profile`、Bedrock API key 或 AWS SDK 默认凭据。SDK 配置及模型 ARN
+均未给出区域时，设置 `aws_region`。部署提供访问密钥时可用 `aws_access_key_env`、
+`aws_secret_key_env` 和可选的 `aws_session_token_env`。未设置 AWS 密钥或 profile 时，
+`api_key_env` 可提供 Bedrock bearer token。
+[AWS Converse 与 ConverseStream](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html)
+
+`copilot` 的模型链使用固定版本 Pi 目录中的 Copilot 模型 ID。目录决定使用 Chat Completions、
+Responses 或 Anthropic Messages。配置 `api_key_env` 可使用部署提供的 bearer token，也可将
+`copilot_auth_file` 指向已有的 Pi OAuth 凭据文件。宿主读取并刷新文件，相对路径以服务的
+工作目录为准。服务账号需要写权限才能保存刷新后的凭据。显式配置的 token 优先于文件。
+[Pi 提供方凭据](https://docs.pi.dev/latest/providers)
 
 :::tip[把自定义网关映射到目录]
 自定义的 OpenAI 兼容网关同样可以用上 models.dev 目录：在 provider 上设置

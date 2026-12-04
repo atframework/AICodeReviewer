@@ -20,11 +20,17 @@ interface PackageState {
   readonly owner: string;
   readonly policy: string;
   readonly active?: ActiveArtifact | undefined;
-  readonly target?: { readonly version: string; readonly attempt: PiPackageAttempt } | undefined;
+  readonly previous?: ActiveArtifact | undefined;
+  readonly target?: { readonly version: string; readonly attempt: PiPackageAttempt; readonly recoveryAt?: number } | undefined;
   readonly discovery?: PiPackageAttempt | undefined;
   readonly nextCheck: number;
   readonly leaseUntil?: number | undefined;
   readonly suspended?: boolean | undefined;
+  readonly manualRetry?: { readonly operationId: string; readonly requestedAt: number;
+    readonly actor: "admin-api"; readonly targetVersion?: string } | undefined;
+  readonly rollbackPin?: boolean | undefined;
+  readonly manualVersionChange?: { readonly operationId: string; readonly action: "rollback" | "resume";
+    readonly requestedAt: number; readonly actor: "admin-api" } | undefined;
 }
 
 export interface PiUpdateJob {
@@ -72,7 +78,12 @@ export function createPiPackageUpdater(input: {
   let cursor = 0;
   const write = async (key: string, expectedVersion: number | null, value: PackageState) =>
     store.writeRuntimeState({ namespace, key, expectedVersion, snapshotId: null, value, now: await now() });
-  const read = async (selection: PiPackageSelection) => readState((await store.readRuntimeState(namespace, keyOf(selection)))?.value);
+  const readWithVersion = async (selection: PiPackageSelection) => {
+    const record = await store.readRuntimeState(namespace, keyOf(selection));
+    const state = readState(record?.value);
+    return record && state ? { state, version: record.version } : undefined;
+  };
+  const read = async (selection: PiPackageSelection) => (await readWithVersion(selection))?.state;
   const pickTime = async (key: string, hours: number) => await now() + hours * HOUR + Math.max(0, jitter(key));
   const tryOnce = async (key: string, prior: PiPackageAttempt | undefined, delays: readonly number[]): Promise<PiPackageAttempt> => {
     const count = (prior?.count ?? 0) + 1;
@@ -101,8 +112,9 @@ export function createPiPackageUpdater(input: {
     let state = readState(entry?.value) ?? { name: selection.name, owner: selection.owner, policy: key, nextCheck: 0 };
     const leaseBusy = async () => (state.leaseUntil ?? 0) > await now();
     if (await leaseBusy()) return;
+    if (state.rollbackPin) return;
 
-    if (!selection.autoUpdate && state.target?.attempt.count === 0) {
+    if (!selection.autoUpdate && state.target?.attempt.count === 0 && state.manualRetry?.targetVersion !== state.target.version) {
       const cleared = await write(key, entry?.version ?? null, { ...state, target: undefined });
       if (!cleared) return;
       entry = cleared;
@@ -116,18 +128,34 @@ export function createPiPackageUpdater(input: {
       state = { ...state, suspended: undefined };
     }
 
-    if (state.target?.attempt.exhausted && preparer.recover) {
+    const exhausted = state.target?.attempt.exhausted ? state.target : undefined;
+    if (exhausted && preparer.recover && (exhausted.recoveryAt ?? 0) <= await now()) {
       if (!await input.isDesired(selection)) return;
-      const recovered = await preparer.recover(selection.name, state.target.version);
-      if (recovered && !matchesLease(recovered, selection.name, state.target.version)) {
-        throw new PiArtifactError("integrity_failed", "The recovered artifact does not match the exhausted package target.");
+      const target = { ...exhausted, recoveryAt: await pickTime(key, checkHours) };
+      const claim = await write(key, entry?.version ?? null, { ...state, target, leaseUntil: await now() + LEASE_MS });
+      if (!claim) return;
+      let recovered: PiPreparedArtifact | undefined;
+      let recoveryError: string | undefined;
+      try {
+        recovered = await preparer.recover(selection.name, target.version);
+        if (recovered && !matchesLease(recovered, selection.name, target.version)) {
+          recovered = undefined;
+          throw new PiArtifactError("integrity_failed", "The recovered artifact does not match the exhausted package target.");
+        }
+      } catch (error) {
+        recoveryError = failure(error).outcome;
       }
       if (recovered && !signal?.aborted && await input.isDesired(selection)) {
-        await write(key, entry?.version ?? null, { ...state, target: undefined, leaseUntil: undefined,
+        await write(key, claim.version, { ...state, target: undefined, leaseUntil: undefined,
           active: { id: recovered.id, name: recovered.name, version: recovered.version, platform: recovered.platform },
+          previous: state.active?.id === recovered.id ? state.previous : state.active ?? state.previous,
           nextCheck: await pickTime(key, checkHours) });
+        return;
       }
-      return;
+      state = { ...state, leaseUntil: undefined,
+        target: recoveryError ? { ...target, attempt: { ...target.attempt, lastError: recoveryError } } : target };
+      entry = await write(key, claim.version, state);
+      if (!entry) return;
     }
 
     const movable = selection.autoUpdate && (!selection.version || !valid(selection.version));
@@ -183,6 +211,7 @@ export function createPiPackageUpdater(input: {
       // activate its result for an owner/version policy that has changed.
       if (!signal?.aborted && await input.isDesired(selection)) await write(key, claim.version, {
         ...state, target: undefined, leaseUntil: undefined, active: { id, name, version, platform }, nextCheck: await pickTime(key, checkHours),
+        previous: state.active?.id === id ? state.previous : state.active ?? state.previous,
       });
     } catch (error) {
       await write(key, claim.version, { ...state, leaseUntil: undefined,
@@ -193,6 +222,65 @@ export function createPiPackageUpdater(input: {
   return {
     keyOf,
     read,
+    readWithVersion,
+    async retry(selection: PiPackageSelection, expectedVersion: number, operationId: string) {
+      if (!await input.isDesired(selection)) return "unavailable" as const;
+      const record = await readWithVersion(selection);
+      if (!record) return "unavailable" as const;
+      const { state, version } = record;
+      if (state.manualRetry?.operationId === operationId) return "accepted" as const;
+      const requestedAt = await now();
+      if (expectedVersion !== version || state.rollbackPin || (state.leaseUntil ?? 0) > requestedAt) return "changed" as const;
+      const target = state.target?.attempt.exhausted ? state.target : undefined;
+      if (!target && !state.discovery?.exhausted) return "changed" as const;
+      const manualRetry = { operationId, requestedAt, actor: "admin-api" as const, ...(target ? { targetVersion: target.version } : {}) };
+      const ready = await write(keyOf(selection), version, target
+        ? { ...state, target: { version: target.version, attempt: { count: 0, nextAt: requestedAt, exhausted: false } }, manualRetry }
+        : { ...state, nextCheck: requestedAt, discovery: undefined, manualRetry });
+      if (ready) return "accepted" as const;
+      const latest = await read(selection);
+      return latest?.manualRetry?.operationId === operationId ? "accepted" as const : "changed" as const;
+    },
+    async changeVersion(selection: PiPackageSelection, expectedVersion: number, operationId: string, action: "rollback" | "resume") {
+      if (!await input.isDesired(selection)) return "unavailable" as const;
+      const record = await readWithVersion(selection);
+      if (!record) return "unavailable" as const;
+      const { state, version } = record;
+      if (state.manualVersionChange?.operationId === operationId) {
+        return state.manualVersionChange.action === action ? "accepted" as const : "changed" as const;
+      }
+      const requestedAt = await now();
+      if (expectedVersion !== version || (state.leaseUntil ?? 0) > requestedAt) return "changed" as const;
+      const key = keyOf(selection);
+      const manualVersionChange = { operationId, requestedAt, action, actor: "admin-api" as const };
+      if (action === "resume") {
+        if (!state.rollbackPin || !selection.autoUpdate) return "changed" as const;
+        return await write(key, version, { ...state, rollbackPin: undefined, discovery: undefined, manualVersionChange, nextCheck: requestedAt })
+          ? "accepted" as const : "changed" as const;
+      }
+      if (state.rollbackPin || !state.active || !state.previous || !preparer.recover ||
+        !gt(state.active.version, state.previous.version)) return "changed" as const;
+      const claim = await write(key, version, { ...state, leaseUntil: requestedAt + LEASE_MS });
+      if (!claim) return "changed" as const;
+      let selected: PiPreparedArtifact | undefined;
+      try {
+        const previous = state.previous;
+        const artifact = await preparer.recover(selection.name, previous.version);
+        if (artifact?.id === previous.id && matchesLease(artifact, previous.name, previous.version) &&
+          (!selection.version || satisfies(previous.version, selection.version)) && await input.isDesired(selection)) selected = artifact;
+      } catch {
+        await write(key, claim.version, { ...state, leaseUntil: undefined });
+        return "unavailable" as const;
+      }
+      if (!selected) {
+        await write(key, claim.version, { ...state, leaseUntil: undefined });
+        return "unavailable" as const;
+      }
+      const { id, name, version: targetVersion, platform } = selected;
+      return await write(key, claim.version, { ...state, leaseUntil: undefined, rollbackPin: true, target: undefined,
+        active: { id, name, version: targetVersion, platform }, previous: state.active, manualVersionChange })
+        ? "accepted" as const : "changed" as const;
+    },
     async tick(jobs: readonly PiUpdateJob[], policy?: { check_interval_hours?: number | undefined; retry_delays_hours?: readonly number[] | undefined },
       signal?: AbortSignal): Promise<void> {
       if (busy) return;

@@ -13,6 +13,8 @@
  * - conflict: .cfg-panel-conflict with "Keep my changes and retry" /
  *   "Reload latest"
  */
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { test, expect, type Page, type Locator, type APIRequestContext } from "@playwright/test";
 
 const ADMIN = { username: "admin", password: "browser-test-password" };
@@ -53,6 +55,63 @@ interface ConfigView {
   head: { activeRevision: number } | null;
   fileDigest: string;
 }
+
+test("code search statistics from the real Admin endpoint declare process scope", async ({ page }) => {
+  await login(page);
+  const response = page.waitForResponse(resp => new URL(resp.url()).pathname === "/api/admin/stats/search");
+  await page.locator(".tab[data-tab='search']").click();
+  expect((await response).status()).toBe(200);
+  const panel = page.locator("#tab-search");
+  await expect(panel.getByRole("status")).toContainText("since this server process started");
+  await expect(panel.getByRole("row", { name: /Snapshot hit rate/ })).toBeVisible();
+  await expect(panel.getByRole("row", { name: /Snapshot miss rate/ })).toBeVisible();
+  await expect(panel.getByRole("row", { name: /Cached index size/ })).toBeVisible();
+  const storedResponse = page.waitForResponse(resp => new URL(resp.url()).searchParams.get("mode") === "window");
+  await panel.getByLabel("Window").selectOption("1");
+  expect((await storedResponse).status()).toBe(200);
+  await expect(panel.getByRole("status")).toContainText("No stored code search activity");
+  await expect(panel.getByRole("row", { name: /Current cache inventory/ })).toContainText("Unavailable");
+  const workspaceResponse = page.waitForResponse(resp => new URL(resp.url()).searchParams.get("workspace") === "default-project");
+  await panel.getByLabel("Workspace").fill("default-project");
+  await panel.getByLabel("Workspace").blur();
+  expect((await workspaceResponse).status()).toBe(200);
+  await page.route("**/api/admin/stats/search?*", async route => {
+    const actual = await route.fetch();
+    const json = await actual.json() as Record<string, unknown>;
+    await route.fulfill({ response: actual, json: { ...json, capacityHistory: { intervalSeconds: 3600, truncated: false,
+      buckets: [{ from: 1760000400000, roots: 2, measuredRoots: 1, incompleteRoots: 1,
+        bytes: { checkout: "12", index: "3", residual: "1" } }],
+    } } });
+  });
+  await panel.getByRole("button", { name: "Refresh code search" }).click();
+  const history = panel.locator("#search-capacity-history");
+  await expect(history).toBeVisible();
+  await history.locator("summary").click();
+  await expect(history.getByRole("cell", { name: "12 bytes" })).toBeVisible();
+  await expect(history.getByRole("cell", { name: "1 / 2" })).toBeVisible();
+  await panel.getByLabel("Window").selectOption("process");
+  await expect(history).toBeHidden();
+});
+
+test("routing quality filters workspace and distinguishes incomplete coverage", async ({ page }) => {
+  await page.route("**/api/admin/stats/routing?*", route => {
+    const url = new URL(route.request().url());
+    const workspace = url.searchParams.get("workspace");
+    const alpha = workspace === "alpha";
+    return route.fulfill({ json: { strata: [{ workspace: "alpha" }, { workspace: "beta" }],
+      eligible: alpha ? 800 : 1000, selected: alpha ? 40 : 240, decisive: alpha ? 36 : 240, unknown: alpha ? 4 : 0,
+      misrouteRate: alpha ? null : 0.06, misrouteInterval: { lower: 0.026, upper: alpha ? 0.255 : 0.153 },
+      rawCounts: { tn: 38, fn: 2, fp: 20, tp: 180 } } });
+  });
+  await login(page);
+  await page.locator(".tab[data-tab='routing']").click();
+  const panel = page.locator("#tab-routing");
+  await expect(panel.getByRole("row", { name: /Estimated misrouting/ })).toContainText("6%");
+  await panel.getByLabel("Workspace").selectOption("alpha");
+  await expect(panel.getByRole("row", { name: /Estimated misrouting/ })).toContainText("Unavailable");
+  await expect(panel.getByRole("row", { name: /Unknown sample outcomes/ })).toContainText("4");
+  await expect(panel.getByRole("status")).toContainText("too few usable reference assessments");
+});
 
 test("config lazy loading requests only active page values and document assets", async ({ page }) => {
   const requests: string[] = [];
@@ -346,6 +405,49 @@ test("Agent page browses Pi packages on demand and shows scoped package details"
   expect(requests.map(url => [url.pathname, url.searchParams.get("name"), url.searchParams.get("page")])).toEqual([
     ["/api/admin/pi/catalog", "review", "1"], ["/api/admin/pi/catalog/package", "@scope/review", null], ["/api/admin/pi/catalog", "review", "2"],
   ]);
+});
+
+test("Pi package controls use the version owner's scope and the displayed runtime revision", async ({ page }) => {
+  const name = "@fixture/pi-rollback-review";
+  const changes: Array<{ action: string; name: string; owner: string; expectedVersion: number; operationId: string }> = [];
+  let preparation: Record<string, unknown> = {
+    status: "prepared", preparedVersion: "1.2.4", retryVersion: 5, rollbackVersion: 5, previousVersion: "1.2.3",
+  };
+  await page.route(/\/api\/admin\/config\/pi-package-policies\?/u, async route => {
+    const response = await route.fetch();
+    const view = await response.json();
+    view.policies.push({ name, owner: "global", version: "~1.2.0", autoUpdate: true, enabled: true, preparation });
+    await route.fulfill({ response, json: view });
+  });
+  await page.route(/\/api\/admin\/config\/pi-package-(?:retry|rollback|resume)$/u, async route => {
+    const action = new URL(route.request().url()).pathname.split("-").at(-1)!;
+    changes.push({ action, ...route.request().postDataJSON() });
+    if (action === "retry") preparation = { status: "prepared", preparedVersion: "1.2.4", rollbackVersion: 6, previousVersion: "1.2.3" };
+    if (action === "rollback") preparation = { status: "prepared", preparedVersion: "1.2.3", rollbackPinned: true, resumeVersion: 7 };
+    if (action === "resume") preparation = { status: "prepared", preparedVersion: "1.2.3" };
+    await route.fulfill({ status: action === "rollback" ? 200 : 202, json: { state: action === "rollback" ? "pinned" : "queued" } });
+  });
+  await login(page);
+  await openConfigTab(page, "Agent");
+  const scope = page.getByLabel("Pi package scope");
+  const retry = page.getByRole("button", { name: `Retry preparation for ${name}` });
+  const rollback = page.getByRole("button", { name: `Roll back ${name} to 1.2.3` });
+  const resume = page.getByRole("button", { name: `Resume updates for ${name}` });
+  await expect(retry).toBeVisible();
+  await scope.selectOption("workspace:default-project");
+  await expect(page.getByLabel(`Version for ${name}`)).toHaveValue("~1.2.0");
+  await expect(retry).toHaveCount(0);
+  await scope.selectOption("global");
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await rollback.click();
+  await expect(page.getByText("Automatic updates are paused after rollback.")).toBeVisible();
+  await resume.click();
+  await expect(resume).toHaveCount(0);
+  expect(changes.map(({ action, name, owner, expectedVersion }) => [action, name, owner, expectedVersion])).toEqual([
+    ["retry", name, "global", 5], ["rollback", name, "global", 6], ["resume", name, "global", 7],
+  ]);
+  expect(new Set(changes.map(change => change.operationId)).size).toBe(3);
 });
 
 test("Pi catalog adds and resets a workspace-only package policy", async ({ page }) => {
@@ -941,6 +1043,174 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await save("Clear override for SearXNG endpoint");
     await expect(endpoint).toHaveValue("");
     await save("Clear override for Search providers (comma separated)");
+  });
+
+  test("publishes and clears code search diagnostics sampling", async ({ page, request }) => {
+    await login(page);
+    await openConfigTab(page, "Review");
+    const path = "observability.review_metrics.query_plan_sample_rate";
+    const retention = "observability.review_metrics.retention_days";
+    const field = await ensureFieldVisible(page, "observability:review_metrics.query_plan_sample_rate");
+    const retentionField = await ensureFieldVisible(page, "observability:review_metrics.retention_days");
+    const token = await bearerToken(page);
+    const initial = await apiGlobals(request, token, path);
+    const initialRetention = await apiGlobals(request, token, retention);
+    const set = field.getByRole("button", { name: "Set value", exact: true });
+    if (await set.count()) await set.click();
+    const setRetention = retentionField.getByRole("button", { name: "Set value", exact: true });
+    if (await setRetention.count()) await setRetention.click();
+    await field.locator("input").fill("0.375");
+    await retentionField.locator("input").fill("14");
+    const save = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(res => res.url().endsWith("/config/changesets") && res.request().method() === "POST"),
+        page.getByRole("button", { name: "Save page changes", exact: true }).click(),
+      ]);
+      expect(response.ok()).toBe(true);
+    };
+    await save();
+    await expect(field.locator("input")).toHaveValue("0.375");
+    expect(await apiGlobals(request, token, path)).toBe(0.375);
+    expect(await apiGlobals(request, token, retention)).toBe(14);
+    await field.getByRole("button", { name: "Clear (use default)", exact: true }).click();
+    await retentionField.getByRole("button", { name: "Clear (use default)", exact: true }).click();
+    await save();
+    expect(await apiGlobals(request, token, path)).toEqual(initial);
+    expect(await apiGlobals(request, token, retention)).toEqual(initialRetention);
+  });
+
+  test("edits metrics export settings and tests the active Collector connection", async ({ page, request }) => {
+    const received: { body: Buffer; credential: string | undefined }[] = [];
+    const collector = createServer(async (req, res) => {
+      const body: Buffer[] = [];
+      for await (const chunk of req) body.push(Buffer.from(chunk));
+      received.push({ body: Buffer.concat(body), credential: req.headers.authorization });
+      res.writeHead(200, { "content-type": "application/x-protobuf" }).end();
+    });
+    collector.listen(0, "127.0.0.1");
+    try {
+      await once(collector, "listening");
+      const address = collector.address();
+      if (!address || typeof address === "string") throw new Error("Expected a loopback HTTP address.");
+      const endpoint = `http://127.0.0.1:${address.port}/v1/metrics`;
+      await login(page);
+      await openConfigTab(page, "Review");
+      const endpointField = await ensureFieldVisible(page, "observability:review_metrics.otlp.endpoint");
+      const enabledField = await ensureFieldVisible(page, "observability:review_metrics.otlp.enabled");
+      const headersField = await ensureFieldVisible(page, "observability:review_metrics.otlp.headers");
+      const activateField = async (field: Locator) => {
+        const activate = field.getByRole("button", { name: "Set value", exact: true });
+        if (await activate.count()) await activate.click();
+      };
+      const fields = [endpointField, enabledField, headersField];
+      for (const field of fields) await activateField(field);
+      await endpointField.locator("input").fill(endpoint);
+      await enabledField.getByRole("checkbox").check();
+      await headersField.getByRole("button", { name: /Add .* entry/ }).click();
+      await headersField.locator(".cfg-map-key input").fill("Authorization");
+      const value = headersField.locator('[data-field-id$="headers.*.value"]');
+      const bound = headersField.locator('[data-field-id$="headers.*.bound_endpoint"]');
+      await activateField(value);
+      await activateField(bound);
+      await value.locator('input[type="password"]').fill("Bearer browser-fixture-only");
+      await bound.locator("input").fill(endpoint);
+      const save = async () => {
+        const [response] = await Promise.all([
+          page.waitForResponse(res => res.url().endsWith("/config/changesets") && res.request().method() === "POST"),
+          page.getByRole("button", { name: "Save page changes", exact: true }).click(),
+        ]);
+        expect(response.ok(), await response.text()).toBe(true);
+      };
+      await save();
+      const token = await bearerToken(page);
+      expect(await apiGlobals(request, token, "observability.review_metrics.otlp.endpoint")).toBe(endpoint);
+      const trigger = page.getByRole("button", { name: "Test OTLP connection", exact: true });
+      await expect(trigger).toBeEnabled();
+      await trigger.click();
+      await expect(page.getByText("Collector accepted the test metric", { exact: true })).toBeVisible();
+      expect(received.some(item => item.body.includes("aicr_review_metrics_connection_test") && item.credential === "Bearer browser-fixture-only")).toBe(true);
+      await expect(value.locator('input[type="password"]')).toHaveValue("");
+      await headersField.getByRole("button", { name: "Remove entry", exact: true }).click();
+      await save();
+      await expect(headersField.locator(".cfg-map-key input")).toHaveCount(0);
+      await expect.poll(() => received.some(item => item.credential === undefined)).toBe(true);
+      for (const field of fields) await field.getByRole("button", { name: "Clear (use default)", exact: true }).last().click();
+      await save();
+      await expect(trigger).toBeDisabled();
+    } finally {
+      collector.closeAllConnections();
+      await new Promise<void>(resolve => { collector.close(() => resolve()); });
+    }
+  });
+
+  test("publishes and clears tiered review settings for a file workspace", async ({ page }) => {
+    await login(page);
+    await openConfigTab(page, "Workspaces");
+    const drawer = page.locator("#config-editor");
+    const openWorkspace = () => page.locator("#config-main tbody tr", { hasText: "default-project" })
+      .getByRole("button", { name: "View", exact: true }).click();
+    const save = async (label: string) => {
+      await drawer.getByRole("button", { name: label, exact: true }).click();
+      await expect(drawer).toBeHidden();
+      await openWorkspace();
+    };
+    await openWorkspace();
+    await expect(drawer.getByRole("heading", { name: "Workspace review routing" })).toBeVisible();
+    await drawer.getByLabel("Classifier model group", { exact: true }).selectOption("default");
+    await save("Save Classifier model group");
+    await drawer.getByLabel("Simple review model group", { exact: true }).selectOption("default");
+    await save("Save Simple review model group");
+    await drawer.getByLabel("Tiered review", { exact: true }).selectOption("true");
+    await save("Save Tiered review");
+    await expect(drawer.getByLabel("Tiered review", { exact: true })).toHaveValue("true");
+    await expect(drawer.getByLabel("Classifier model group", { exact: true })).toHaveValue("default");
+    await drawer.getByLabel("Simple shadow sampling rate", { exact: true }).fill("0.375");
+    await save("Save Simple shadow sampling rate");
+    await expect(drawer.getByLabel("Simple shadow sampling rate", { exact: true })).toHaveValue("0.375");
+    await drawer.getByLabel("Routing evaluation sampling", { exact: true }).selectOption("true");
+    await save("Save Routing evaluation sampling");
+    await expect(drawer.getByLabel("Routing evaluation sampling", { exact: true })).toHaveValue("true");
+    const minimumRoutingSamples = drawer.getByLabel("Minimum effective routing samples per tier", { exact: true });
+    await expect(minimumRoutingSamples).toHaveValue("30");
+    await minimumRoutingSamples.fill("42");
+    await save("Save Minimum effective routing samples per tier");
+    await expect(minimumRoutingSamples).toHaveValue("42");
+    await save("Clear override for Minimum effective routing samples per tier");
+    await expect(minimumRoutingSamples).toHaveValue("30");
+    const shadowBudget = drawer.getByLabel("Daily shadow budget (USD)", { exact: true });
+    await expect(shadowBudget).toHaveValue("0");
+    await shadowBudget.fill("2.5");
+    await save("Save Daily shadow budget (USD)");
+    await expect(shadowBudget).toHaveValue("2.5");
+    const shadowConcurrency = drawer.getByLabel("Maximum concurrent shadow jobs", { exact: true });
+    await expect(shadowConcurrency).toHaveValue("1");
+    await shadowConcurrency.fill("2");
+    await save("Save Maximum concurrent shadow jobs");
+    await expect(shadowConcurrency).toHaveValue("2");
+    await save("Clear override for Maximum concurrent shadow jobs");
+    await expect(shadowConcurrency).toHaveValue("1");
+    await save("Clear override for Daily shadow budget (USD)");
+    await expect(shadowBudget).toHaveValue("0");
+    await save("Clear override for Simple shadow sampling rate");
+    await expect(drawer.getByLabel("Simple shadow sampling rate", { exact: true })).toHaveValue("0");
+    await save("Clear override for Routing evaluation sampling");
+    await save("Clear override for Tiered review");
+    await expect(drawer.getByLabel("Tiered review", { exact: true })).toHaveValue("false");
+    await save("Clear override for Classifier model group");
+    await save("Clear override for Simple review model group");
+    const longTaskGroups = ["Long task classifier model group", "Simple long task model group", "Complex long task model group"];
+    for (const label of longTaskGroups) {
+      await drawer.getByLabel(label, { exact: true }).selectOption("default");
+      await save(`Save ${label}`);
+    }
+    const longTaskRouting = drawer.getByLabel("Long task routing", { exact: true });
+    await longTaskRouting.selectOption("true");
+    await save("Save Long task routing");
+    await expect(longTaskRouting).toHaveValue("true");
+    for (const label of longTaskGroups) await expect(drawer.getByLabel(label, { exact: true })).toHaveValue("default");
+    await save("Clear override for Long task routing");
+    await expect(longTaskRouting).toHaveValue("false");
+    for (const label of longTaskGroups) await save(`Clear override for ${label}`);
   });
 
   test("manages machine review API credentials globally and in a file workspace", async ({ page, request }) => {

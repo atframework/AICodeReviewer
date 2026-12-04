@@ -33,6 +33,7 @@ import {
 import { createLiveRunRegistry } from "../src/live-runs.js";
 import { createProblemResolutionAnalyzer } from "../src/problem-resolution.js";
 import { runBuiltinAgentProcess } from "../src/builtin-agent-process.js";
+import { createRoutingAssessmentEvidence } from "../src/review-route-assessment.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -160,13 +161,15 @@ describe("runReviewOrchestration", () => {
     }
   }, 15_000);
 
-  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens"] as const)(
+  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens", "assessment", "assessment-invalid", "assessment-missing"] as const)(
     "runs the bundled Pi SDK with pinned model, VCS and report tools (%s)", async (provider) => {
     await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join(process.cwd(), "build/tmp/builtin-review-"));
     const requests: Array<{ endpoint: string | undefined; headers: IncomingHttpHeaders; body: Record<string, unknown> }> = [];
     const resumes = provider === "resume";
     const lens = provider === "lens";
+    const assess = provider === "assessment" || provider === "assessment-invalid" || provider === "assessment-missing";
+    const recordAssessment = vi.fn(async () => {});
     const lensHead = "a".repeat(40);
     const server = createServer(async (req, res) => {
       let raw = "";
@@ -186,7 +189,11 @@ describe("runReviewOrchestration", () => {
           ["aicr_read_structure", { path: "../private.ts", line: 1 }],
           ["ast_grep_replace", { path: "src/app.ts" }],
         ] as const : []),
-        ["aicr_publish_summary", { markdown: "Verified by the embedded worker." }],
+        ["aicr_publish_summary", { markdown: "Verified by the embedded worker.",
+          ...(provider === "assessment" ? { routing_assessment: { required_tier: "complex", signals: ["state"],
+            evidence_refs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" } }
+            : provider === "assessment-invalid" ? { routing_assessment: "malformed-internal-assessment" } : {}),
+        }],
       ] as const;
       const call = calls[requests.length - (resumes ? 2 : 1)];
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -239,8 +246,14 @@ describe("runReviewOrchestration", () => {
         { reviewEvent: createReviewEventFixture(), provider: "gitea", eventName: "pull_request", payload: {} },
         { baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, vcs,
           ...(lens ? { builtinLensEnabled: true } : {}),
+          ...(assess ? { selectReviewRoute: async (input: { diff: Parameters<typeof createRoutingAssessmentEvidence>[0] }) => ({
+            selection: { classification: { tier: "complex" as const, reason: "classified" as const }, chain: "deep", recovered: false,
+              inlineAssessment: { validate: createRoutingAssessmentEvidence(input.diff, new Set(["head\0src/app.ts\0" + 2])), record: recordAssessment } },
+            modelOptions: {},
+          }) } : {}),
           agentAdapter: createAgentAdapter({ kind: "builtin" }), sandbox: createNativeSandboxBackend(), agentTimeoutMs: 12_000,
-          model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" || lens ? "openai_compatible" : provider,
+          model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" || lens ||
+            provider === "assessment" || provider === "assessment-invalid" || provider === "assessment-missing" ? "openai_compatible" : provider,
             baseUrl: `http://127.0.0.1:${address.port}${provider === "anthropic" ? "" : provider === "google_ai_studio" ? "/v1beta" : "/v1"}`,
             apiKey: "fixture-host-key", contextWindow: 32_768, maxOutputTokens: 512, costInputPerMTok: 1_000_000,
             ...(provider === "anthropic" || resumes ? { supportsReasoning: true, thinkingLevel: "high" as const }
@@ -306,6 +319,16 @@ describe("runReviewOrchestration", () => {
       expect(result.outputState.summaries).toEqual([expect.objectContaining({ markdown: "Verified by the embedded worker." })]);
       expect(publishSummary).toHaveBeenCalledTimes(1);
       expect(result.agentResult?.stdout).not.toContain("fixture-host-key");
+      expect(toolSchema.includes("routing_assessment")).toBe(assess);
+      expect(JSON.stringify(publishSummary.mock.calls)).not.toContain("routing_assessment");
+      if (assess) {
+        expect(recordAssessment).toHaveBeenCalledExactlyOnceWith(
+          provider === "assessment" ? { state: "decisive", requiredTier: "complex", signals: ["state"],
+            evidenceRefs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" }
+            : { state: "unknown", reason: provider === "assessment-invalid" ? "invalid" : "missing" },
+          { providerId: "openai-prod", modelId: "gpt-test" },
+        );
+      }
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

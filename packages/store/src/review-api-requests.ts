@@ -18,6 +18,7 @@ export interface ReviewApiStoredRequest extends ReviewApiRequestKey {
   readonly digest: string;
   readonly input: unknown;
   readonly resolution: unknown;
+  readonly publication: unknown;
   readonly snapshotId: string | null;
   readonly state: ReviewApiRequestState;
   readonly runId: string | null;
@@ -54,7 +55,7 @@ export type ReviewApiRequestReservation =
   | { readonly kind: "conflict" };
 
 export type FinishReviewApiResolution =
-  | { readonly kind: "accepted"; readonly resolution: unknown; readonly snapshotId: string | null }
+  | { readonly kind: "accepted"; readonly resolution: unknown; readonly snapshotId: string | null; readonly executionKey?: string }
   | { readonly kind: "rejected"; readonly errorCode: string; readonly status: 404 | 422; readonly retainMs: number }
   | { readonly kind: "retry"; readonly backoffMs: number };
 
@@ -64,6 +65,7 @@ type DbRow = Record<string, DbValue>;
 const leaseMaxMs = 5 * 60_000;
 const maxReadyPageSize = 64;
 const terminalRetentionMs = 30 * 24 * 60 * 60_000;
+const maxPublicationBytes = 1024 * 1024;
 
 type ReviewApiExecutionTerminal = "succeeded" | "skipped" | "failed" | "cancelled" | "publication_unknown";
 
@@ -72,9 +74,9 @@ function boundedInteger(value: number, name: string, maximum: number): number {
   return value;
 }
 
-function storedJson(value: unknown): string {
+function storedJson(value: unknown, maxBytes = 256 * 1024): string {
   const json = JSON.stringify(value);
-  if (json === undefined || Buffer.byteLength(json) > 256 * 1024) throw new RangeError("Invalid review API request data.");
+  if (json === undefined || Buffer.byteLength(json) > maxBytes) throw new RangeError("Invalid review API request data.");
   return json;
 }
 
@@ -96,6 +98,7 @@ function fromRow(row: DbRow): ReviewApiStoredRequest {
     principalId: value("principal_id"), keyId: value("key_id"), idempotencyKey: value("idempotency_key"), digest: value("request_digest"),
     input: JSON.parse(value("input_json")) as unknown,
     resolution: row.resolution_json === null ? null : JSON.parse(value("resolution_json")) as unknown,
+    publication: row.publication_json === null ? null : JSON.parse(value("publication_json")) as unknown,
     snapshotId: optional("snapshot_id"), state: value("state") as ReviewApiRequestState, runId: optional("run_id"), errorCode: optional("error_code"),
     rejectionStatus: time("rejection_status"), acceptedAt: time("accepted_at"), updatedAt: Number(row.updated_at),
     nextAttemptAt: Number(row.next_attempt_at), expiresAt: time("expires_at"), fence,
@@ -108,6 +111,9 @@ export function createReviewApiRequestStore(store: StoreDb) {
   const clock = store.kind === "sqlite" ? "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
     : "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
   const keyPredicate = "namespace = ? AND principal_id = ? AND definition_id = ? AND idempotency_key = ?";
+  const targetAvailable = `(review_api_requests.state <> 'queued' OR review_api_requests.execution_key IS NULL OR NOT EXISTS (
+    SELECT 1 FROM review_api_requests AS active WHERE active.namespace = review_api_requests.namespace
+      AND active.execution_key = review_api_requests.execution_key AND active.state IN ('running', 'publishing')))`;
   const byKey = async (input: ReviewApiRequestKey, unexpired = false) => (await query(store, `SELECT * FROM review_api_requests
     WHERE ${keyPredicate}${unexpired ? ` AND (expires_at IS NULL OR expires_at > ${clock})` : ""}`,
   [input.namespace, input.principalId, input.definitionId, input.idempotencyKey]))[0];
@@ -165,9 +171,9 @@ export function createReviewApiRequestStore(store: StoreDb) {
           if (typeof outcome.resolution !== "object" || outcome.resolution === null || Array.isArray(outcome.resolution)) {
             throw new RangeError("An accepted review API request must have a fixed resolution.");
           }
-          rows = await query(store, `UPDATE review_api_requests SET state = 'queued', resolution_json = ?, snapshot_id = ?, accepted_at = ${clock},
+          rows = await query(store, `UPDATE review_api_requests SET state = 'queued', resolution_json = ?, snapshot_id = ?, execution_key = ?, accepted_at = ${clock},
             next_attempt_at = ${clock}, updated_at = ${clock}, lease_owner = NULL, lease_until = NULL ${predicate}`,
-          [storedJson(outcome.resolution), outcome.snapshotId, ...filter]);
+          [storedJson(outcome.resolution), outcome.snapshotId, outcome.executionKey ?? null, ...filter]);
           break;
         case "rejected":
           rows = await query(store, `UPDATE review_api_requests SET state = 'rejected', error_code = ?, rejection_status = ?, expires_at = ${clock} + ?,
@@ -191,20 +197,52 @@ export function createReviewApiRequestStore(store: StoreDb) {
     async ready(namespace: string, limit = maxReadyPageSize): Promise<readonly ReviewApiStoredRequest[]> {
       const bounded = boundedInteger(limit, "ready page size", maxReadyPageSize);
       const rows = await query(store, `SELECT * FROM review_api_requests WHERE namespace = ?
-        AND state IN ('queued', 'running', 'publishing') AND (lease_until IS NULL OR lease_until <= ${clock}) AND next_attempt_at <= ${clock}
+        AND state IN ('queued', 'running', 'publishing') AND (lease_until IS NULL OR lease_until <= ${clock})
+        AND next_attempt_at <= ${clock} AND ${targetAvailable}
         ORDER BY next_attempt_at, request_id LIMIT ?`, [namespace, bounded]);
       return rows.map(fromRow);
     },
 
+    async listActiveConfigSnapshotIds(namespace: string): Promise<readonly string[]> {
+      const rows = await query(store, `SELECT DISTINCT snapshot_id FROM review_api_requests WHERE namespace = ?
+        AND snapshot_id IS NOT NULL AND state IN ('queued', 'running', 'publishing')`, [namespace]);
+      return rows.map(row => String(row.snapshot_id));
+    },
+
+    async deferQueuedExecution(namespace: string, requestId: string, until: number): Promise<boolean> {
+      if (!Number.isSafeInteger(until)) throw new RangeError("Invalid API review execution window.");
+      const [row] = await query(store, `UPDATE review_api_requests SET next_attempt_at = ?, updated_at = ${clock}
+        WHERE namespace = ? AND request_id = ? AND state = 'queued' AND next_attempt_at <= ${clock}
+          AND ? > ${clock} RETURNING request_id`, [until, namespace, requestId, until]);
+      return row !== undefined;
+    },
+
+    async pruneExpired(namespace: string, limit = maxReadyPageSize): Promise<number> {
+      const rows = await query(store, `DELETE FROM review_api_requests WHERE namespace = ? AND expires_at <= ${clock}
+        AND request_id IN (SELECT request_id FROM review_api_requests WHERE namespace = ? AND expires_at <= ${clock}
+          ORDER BY expires_at, request_id LIMIT ?) RETURNING request_id`,
+      [namespace, namespace, boundedInteger(limit, "request cleanup page size", maxReadyPageSize)]);
+      return rows.length;
+    },
+
     async claimExecution(namespace: string, requestId: string, owner: string, leaseMs: number): Promise<ReviewApiStoredRequest | null> {
-      const [row] = await query(store, `UPDATE review_api_requests
-        SET lease_owner = ?, lease_until = ${clock} + ?, fence = fence + 1, updated_at = ${clock},
-          run_id = COALESCE(run_id, ?), execution_attempts = execution_attempts + 1,
-          state = CASE WHEN state = 'queued' THEN 'running' ELSE state END
-        WHERE namespace = ? AND request_id = ? AND state IN ('queued', 'running', 'publishing')
-          AND (lease_until IS NULL OR lease_until <= ${clock}) AND next_attempt_at <= ${clock} RETURNING *`,
-      [owner, boundedInteger(leaseMs, "execution lease", leaseMaxMs), randomUUID(), namespace, requestId]);
-      return row ? fromRow(row) : null;
+      try {
+        const [row] = await query(store, `UPDATE review_api_requests
+          SET lease_owner = ?, lease_until = ${clock} + ?, fence = fence + 1, updated_at = ${clock},
+            run_id = COALESCE(run_id, ?), execution_attempts = execution_attempts + 1,
+            state = CASE WHEN state = 'queued' THEN 'running' ELSE state END
+          WHERE namespace = ? AND request_id = ? AND state IN ('queued', 'running', 'publishing')
+            AND (lease_until IS NULL OR lease_until <= ${clock}) AND next_attempt_at <= ${clock}
+            AND ${targetAvailable} RETURNING *`,
+        [owner, boundedInteger(leaseMs, "execution lease", leaseMaxMs), randomUUID(), namespace, requestId]);
+        return row ? fromRow(row) : null;
+      } catch (error) {
+        // Concurrent transactions can both see a free target before PostgreSQL
+        // serializes their unique-index updates. Only that conflict is benign.
+        if (error && typeof error === "object" && "code" in error && error.code === "23505" &&
+            "constraint" in error && error.constraint === "uq_review_api_active_target") return null;
+        throw error;
+      }
     },
 
     async renewExecution(namespace: string, requestId: string, lease: ReviewApiRequestLease, leaseMs: number): Promise<ReviewApiStoredRequest | null> {
@@ -215,21 +253,39 @@ export function createReviewApiRequestStore(store: StoreDb) {
       return row ? fromRow(row) : null;
     },
 
-    async startPublishing(namespace: string, requestId: string, lease: ReviewApiRequestLease): Promise<ReviewApiStoredRequest | null> {
-      const [row] = await query(store, `UPDATE review_api_requests SET state = 'publishing', updated_at = ${clock}
+    async startPublishing(namespace: string, requestId: string, lease: ReviewApiRequestLease,
+      publication: unknown): Promise<ReviewApiStoredRequest | null> {
+      const [row] = await query(store, `UPDATE review_api_requests SET state = 'publishing', updated_at = ${clock},
+          publication_json = ?
         WHERE namespace = ? AND request_id = ? AND state = 'running' AND cancel_requested_at IS NULL
           AND lease_owner = ? AND fence = ? AND lease_until > ${clock} RETURNING *`,
-      [namespace, requestId, lease.owner, lease.fence]);
+      [storedJson(publication, maxPublicationBytes), namespace, requestId, lease.owner, lease.fence]);
+      return row ? fromRow(row) : null;
+    },
+
+    async savePublication(namespace: string, requestId: string, lease: ReviewApiRequestLease, publication: unknown): Promise<boolean> {
+      const [row] = await query(store, `UPDATE review_api_requests SET publication_json = ?, updated_at = ${clock}
+        WHERE namespace = ? AND request_id = ? AND state = 'publishing'
+          AND lease_owner = ? AND fence = ? AND lease_until > ${clock} RETURNING request_id`,
+      [storedJson(publication, maxPublicationBytes), namespace, requestId, lease.owner, lease.fence]);
+      return row !== undefined;
+    },
+
+    async findActiveByRunId(namespace: string, runId: string): Promise<ReviewApiStoredRequest | null> {
+      const [row] = await query(store, `SELECT * FROM review_api_requests WHERE namespace = ? AND run_id = ?
+        AND state IN ('running', 'publishing') LIMIT 1`, [namespace, runId]);
       return row ? fromRow(row) : null;
     },
 
     async completeExecution(namespace: string, requestId: string, lease: ReviewApiRequestLease,
-      state: ReviewApiExecutionTerminal, errorCode: string | null): Promise<ReviewApiStoredRequest | null> {
+      state: ReviewApiExecutionTerminal, errorCode: string | null, dryRunResult?: unknown): Promise<ReviewApiStoredRequest | null> {
       const [row] = await query(store, `UPDATE review_api_requests SET state = ?, error_code = ?, updated_at = ${clock},
-          expires_at = ${clock} + ?, lease_owner = NULL, lease_until = NULL
+          expires_at = ${clock} + ?, lease_owner = NULL, lease_until = NULL,
+          publication_json = COALESCE(?, publication_json)
         WHERE namespace = ? AND request_id = ? AND state IN ('running', 'publishing')
           AND lease_owner = ? AND fence = ? AND lease_until > ${clock} RETURNING *`,
-      [state, errorCode, terminalRetentionMs, namespace, requestId, lease.owner, lease.fence]);
+      [state, errorCode, terminalRetentionMs, dryRunResult === undefined ? null : storedJson(dryRunResult, maxPublicationBytes),
+        namespace, requestId, lease.owner, lease.fence]);
       return row ? fromRow(row) : null;
     },
 

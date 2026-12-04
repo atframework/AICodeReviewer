@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 
 import { contentHashOf } from "@aicr/core";
-import type { ReviewApiStoredRequest, createReviewApiRequestStore } from "@aicr/store";
+import type { ReviewApiRequestLease, ReviewApiStoredRequest, createReviewApiRequestStore } from "@aicr/store";
 import { GitReviewTargetError, P4ReviewTargetError, SvnReviewTargetError } from "@aicr/vcs";
 
-import { permitsReviewApiTarget } from "./review-api-auth.js";
+import { permitsReviewApiTarget, type ReviewApiScope } from "./review-api-auth.js";
 import type { ReviewApiAccess, ReviewApiOptions, ReviewApiSource, ReviewApiTarget } from "./review-api.js";
 
 interface FixedReviewResolution {
@@ -12,17 +12,28 @@ interface FixedReviewResolution {
   readonly executionTarget: object;
 }
 
-interface StoredReviewResolution extends FixedReviewResolution {
+export interface StoredReviewResolution extends FixedReviewResolution {
   readonly source: ReviewApiSource;
+}
+
+export interface StoredReviewInput {
+  readonly version: 1;
+  readonly trigger: string;
+  readonly repoRef: string;
+  readonly target: ReviewApiTarget;
+  readonly dryRun: boolean;
 }
 
 export interface DurableReviewApiOptions {
   readonly namespace: string;
   readonly store: ReturnType<typeof createReviewApiRequestStore>;
   readonly pathPrefix?: string;
-  readonly resolve: (access: ReviewApiAccess, source: ReviewApiSource, target: ReviewApiTarget) => Promise<FixedReviewResolution>;
+  readonly supportsSource?: (access: ReviewApiAccess, source: ReviewApiSource) => boolean;
+  readonly resolve: (access: ReviewApiAccess, source: ReviewApiSource, target: ReviewApiTarget,
+    reservation: { readonly requestId: string; readonly lease: ReviewApiRequestLease }) => Promise<FixedReviewResolution>;
   readonly retainSnapshot: <T>(snapshotId: string | null, accept: () => Promise<T>) => Promise<T>;
-  readonly stillAuthorized: (access: ReviewApiAccess, source: ReviewApiSource) => Promise<boolean>;
+  readonly stillAuthorized: (access: ReviewApiAccess, source: ReviewApiSource, scope: ReviewApiScope,
+    target: ReviewApiTarget, resolution?: FixedReviewResolution) => Promise<boolean>;
 }
 
 const responseDelay = "3";
@@ -41,7 +52,8 @@ function requestResource(request: ReviewApiStoredRequest, path: string, submissi
   if (request.state === "resolving") return machineError(503, "pending_request");
   if (request.state === "rejected") return machineError(request.rejectionStatus ?? 422, request.errorCode ?? "invalid_target");
   const resolution = request.resolution as FixedReviewResolution;
-  const input = request.input as { dryRun: boolean };
+  const input = request.input as StoredReviewInput;
+  const output = request.publication as { readonly dryRunResult?: unknown } | null;
   const isPending = pending(request);
   return Response.json({
     request_id: request.requestId,
@@ -53,6 +65,8 @@ function requestResource(request: ReviewApiStoredRequest, path: string, submissi
     run_id: request.runId,
     error_code: request.errorCode,
     dry_run: input.dryRun,
+    ...(input.dryRun && (request.state === "succeeded" || request.state === "skipped") && output?.dryRunResult
+      ? { result: output.dryRunResult } : {}),
     ...(request.cancelRequestedAt === null ? {} : { cancel_pending: isPending }),
   }, { status: submission && isPending ? 202 : 200,
     headers: { ...(submission ? { Location: `${path}/${request.requestId}` } : {}), ...(isPending ? { "Retry-After": responseDelay } : {}) } });
@@ -64,8 +78,9 @@ export function createDurableReviewApiHandlers(options: DurableReviewApiOptions)
   return {
     async submit(access, input, source, idempotencyKey) {
       try {
-        if (!(await options.stillAuthorized(access, source))) return machineError(404, "not_found");
-        const canonical = { version: 1, trigger: source.trigger, repoRef: source.repoRef, target: input.target, dryRun: input.dry_run === true };
+        if (!(await options.stillAuthorized(access, source, "review:create", input.target))) return machineError(404, "not_found");
+        if (options.supportsSource && !options.supportsSource(access, source)) return machineError(503, "source_unavailable");
+        const canonical: StoredReviewInput = { version: 1, trigger: source.trigger, repoRef: source.repoRef, target: input.target, dryRun: input.dry_run === true };
         const reservation = await store.reserve({ namespace, definitionId: access.workspace, principalId: access.principal.id,
           keyId: access.principal.keyId, idempotencyKey, digest: contentHashOf(canonical), input: canonical,
           owner: randomUUID(), leaseMs: resolutionLeaseMs });
@@ -76,11 +91,13 @@ export function createDurableReviewApiHandlers(options: DurableReviewApiOptions)
         const finish = (outcome: Parameters<typeof store.finishResolution>[3]) =>
           store.finishResolution(namespace, requestId, reservation.lease, outcome);
         try {
-          const resolution = await options.resolve(access, source, input.target);
+          const resolution = await options.resolve(access, source, input.target, { requestId, lease: reservation.lease });
           const saved = await options.retainSnapshot(access.generation.snapshotId, async () => {
-            if (!(await options.stillAuthorized(access, source))) return finish({ kind: "rejected", status: 404,
+            if (!(await options.stillAuthorized(access, source, "review:create", input.target, resolution))) return finish({ kind: "rejected", status: 404,
               errorCode: "not_found", retainMs: rejectionRetentionMs });
-            return finish({ kind: "accepted", snapshotId: access.generation.snapshotId, resolution: { ...resolution, source } });
+            const executionKey = contentHashOf({ workspace: access.workspace, trigger: source.trigger, repo: source.repoRef,
+              target: resolution.publicTarget });
+            return finish({ kind: "accepted", snapshotId: access.generation.snapshotId, executionKey, resolution: { ...resolution, source } });
           });
           return saved ? requestResource(saved, path(access.workspace), true) : machineError(503, "pending_request");
         } catch (error) {
@@ -101,11 +118,13 @@ export function createDurableReviewApiHandlers(options: DurableReviewApiOptions)
     async read(access, requestId, cancel) {
       try {
         const request = await store.read(namespace, requestId);
-        const repoRef = (request?.input as { repoRef?: unknown } | undefined)?.repoRef;
-        const source = (request?.resolution as StoredReviewResolution | undefined)?.source;
+        const input = request?.input as StoredReviewInput | undefined;
+        const resolution = request?.resolution as StoredReviewResolution | undefined;
+        const source = resolution?.source;
         if (!request || request.acceptedAt === null || request.definitionId !== access.workspace || request.principalId !== access.principal.id ||
-            !source || typeof repoRef !== "string" || source.repoRef !== repoRef || !permitsReviewApiTarget(access.principal, access.workspace, repoRef) ||
-            !(await options.stillAuthorized(access, source))) return machineError(404, "not_found");
+            !source || input?.version !== 1 || source.repoRef !== input.repoRef ||
+            !permitsReviewApiTarget(access.principal, access.workspace, input.repoRef) ||
+            !(await options.stillAuthorized(access, source, cancel ? "review:create" : "review:read", input.target, resolution))) return machineError(404, "not_found");
         const current = cancel && pending(request)
           ? await store.cancelExecution(namespace, requestId, access.workspace, access.principal.id) ?? await store.read(namespace, requestId)
           : request;

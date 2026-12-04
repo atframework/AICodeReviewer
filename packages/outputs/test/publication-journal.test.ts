@@ -5,6 +5,7 @@ import {
   createGithubIssueDispatcher, createGiteaIssueDispatcher, createGithubProblemIssueDispatcher,
   createGiteaProblemIssueDispatcher, createGithubPullRequestReviewDispatcher,
   createGiteaPullRequestReviewDispatcher, createGitlabMergeRequestReviewDispatcher,
+  createGitlabProblemIssueDispatcher,
   createFeishuBotDispatcher, createWeComBotDispatcher, FeishuAppClient,
   type FetchLike, type ResponseLike, type ReviewProblem,
 } from "../src/index.js";
@@ -54,26 +55,53 @@ describe("remote publication journal", () => {
     expect(JSON.stringify(f.saved())).not.toContain("Unsafe access");
   });
 
-  it.each(["github", "gitea"] as const)("%s preflights before managed issue discovery changes create into update", async (kind) => {
+  it.each(["github", "gitea", "gitlab"] as const)("%s reuses a reconciled issue when discovery takes the update path", async (kind) => {
     const f = fixture();
     let issue: Record<string, unknown> | undefined;
     const fetch = vi.fn<FetchLike>(async (url, init) => {
       if (init?.method === "POST" && url.endsWith("/issues")) {
-        issue = { ...JSON.parse(init.body!), id: 1, number: 1, state: "open", labels: [], html_url: "https://git.test/o/r/issues/1" };
+        issue = { ...JSON.parse(init.body!), id: 11, labels: [],
+          ...(kind === "gitlab" ? { iid: 1, state: "opened", web_url: "https://git.test/o/r/-/issues/1" }
+            : { number: 1, state: "open", html_url: "https://git.test/o/r/issues/1" }) };
         throw new Error("lost response");
       }
-      if (init?.method === "PATCH") { issue = { ...issue, ...JSON.parse(init.body!) }; return reply(issue); }
+      if (init?.method === "PATCH" || init?.method === "PUT") return reply({}, 404);
       return reply(url.includes("/issues") ? issue ? [issue] : [] : []);
     });
     const run = () => {
-      const opts = { baseUrl: "https://git.test", owner: "o", repo: "r", fetch, assignCommitter: false, issueMode: "per_problem" as const };
-      const dispatcher = kind === "gitea" ? createGiteaProblemIssueDispatcher(opts) : createGithubProblemIssueDispatcher(opts);
+      const opts = { baseUrl: "https://git.test", owner: "o", repo: "r", fetch, assignCommitter: false, issueMode: "per_commit" as const };
+      const dispatcher = kind === "gitea" ? createGiteaProblemIssueDispatcher(opts) : kind === "gitlab"
+        ? createGitlabProblemIssueDispatcher({ ...opts, projectId: "o/r" }) : createGithubProblemIssueDispatcher(opts);
       return f.journal().run("out", "summary:0", () => dispatcher.reconcileProblems([problem], "report"));
     };
     await expect(run()).rejects.toThrow();
-    await run();
+    expect(await run()).toContainEqual(expect.objectContaining({ status: "published" }));
     expect(fetch.mock.calls.filter(([url, init]) => url.endsWith("/issues") && init?.method === "POST")).toHaveLength(1);
-    expect(f.saved().every(op => op.status === "confirmed")).toBe(true);
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === "PATCH" || init?.method === "PUT")).toHaveLength(0);
+    expect(f.saved()).toMatchObject([{ status: "confirmed", attempts: 1, reconciliations: 1 }]);
+  });
+
+  it("reuses only the restored issue and permits an independent issue in the same dispatch", async () => {
+    const f = fixture();
+    const scope = "https://git.test/api/v1/repos/o/r/issues";
+    const remote: object[] = [];
+    const fetch = vi.fn<FetchLike>(async (_url, init) => {
+      if (init?.method === "GET") return reply(remote);
+      if (init?.method === "PATCH") return reply({}, 404);
+      const issue = { ...JSON.parse(init!.body!), id: remote.length + 1, number: remote.length + 1, state: "open" };
+      remote.push(issue);
+      if (issue.number === 1) throw new Error("lost response");
+      return reply(issue, 201);
+    });
+    const request = publicationFetch(fetch, "gitea");
+    const send = (url: string, method: string, body: string) => request(url, { method, body: JSON.stringify({ body }) });
+    await expect(f.journal().run("out", "summary:0", () => send(scope, "POST", "first issue"))).rejects.toThrow("lost response");
+    await f.journal().run("out", "summary:0", async () => {
+      expect((await send(`${scope}/1`, "PATCH", "dispatcher update after discovery")).ok).toBe(true);
+      expect((await send(scope, "POST", "second issue")).ok).toBe(true);
+    });
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "POST"]);
+    expect(f.saved().map(op => op.status)).toEqual(["confirmed", "confirmed"]);
   });
 
   it("retains independent message ordinals and confirmed partial sends", async () => {
@@ -233,6 +261,21 @@ describe("remote publication journal", () => {
     const fetch = vi.fn<FetchLike>(async () => { abort.abort(new Error("lease lost")); return reply({ id: 1 }); });
     await expect(journal.run("out", "summary:0", publishers.github_issue(fetch))).rejects.toThrow("lease lost");
     expect(saved.at(-1)?.[0]?.status).toBe("unknown");
+  });
+
+  it.each([
+    ["gitea", "https://git.test/api/v1/repos/o/r/issues/1/labels", "POST"],
+    ["gitlab", "https://git.test/api/v4/projects/o%2Fr/issues/1?add_labels=report", "PUT"],
+  ] as const)("rechecks write permission for %s label updates", async (provider, url, method) => {
+    const fetch = vi.fn<FetchLike>().mockResolvedValue(reply({}));
+    const save = vi.fn(async () => {});
+    const beforeWrite = vi.fn(async () => { throw new Error("grant revoked"); });
+    const journal = new PublicationJournal({ batchId: "permission-check", beforeWrite, save });
+    await expect(journal.run("out", "summary:0", () => publicationFetch(fetch, provider)(url, { method })))
+      .rejects.toThrow("grant revoked");
+    expect(beforeWrite).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("checks state changes and deletes by resource, without repeating the mutation", async () => {

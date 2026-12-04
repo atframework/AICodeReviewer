@@ -39,3 +39,39 @@ test("operators can re-review, terminate, close and requeue from the dashboard",
   await page.locator("#queue-table").getByRole("button", { name: "Requeue", exact: true }).click();
   await expect.poll(() => actions).toContain("auto-commit/batches/queued-batch/requeue");
 });
+
+test("operators send input to the active execution and retry an unconfirmed delivery with the same ID", async ({ page }) => {
+  const executionId = "b1e73a2d-caba-416a-a9d8-861d1e970037";
+  const requests: Array<{ action: string; text: string; operationId: string }> = [];
+  await page.route("**/api/admin/runs/live", route => route.fulfill({ json: { serverTime: new Date().toISOString(), runs: [
+    { executionId, runId: "live-input", workspaceId: "ws", phase: "analyzing", workerId: 1, agentKind: "builtin",
+      sessionInputAvailable: true, startedAt: new Date().toISOString(), metrics: {} },
+    { runId: "ordinary-run", workspaceId: "ws", phase: "analyzing", workerId: 2, agentKind: "native-llm",
+      startedAt: new Date().toISOString(), metrics: {} },
+  ] } }));
+  await page.route(`**/api/admin/runs/live/${executionId}/input`, async route => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill(requests.length === 1 ? { status: 503, json: { state: "unknown" } }
+      : { status: 202, json: { state: "queued" } });
+  });
+  await page.goto("/dashboard");
+  await page.fill("#username", "admin");
+  await page.fill("#password", "browser-test-password");
+  await page.click("#login-form button[type=submit]");
+  await page.click(".tab[data-tab='live']");
+  const sendInput = page.locator("#live-table").getByRole("button", { name: "Send input" });
+  await expect(sendInput).toHaveCount(1);
+  await sendInput.click();
+  const dialog = page.getByRole("dialog", { name: "Send session input" });
+  await dialog.getByLabel("Delivery").selectOption("follow_up");
+  await dialog.getByLabel("Message").fill("Verify the evidence already in scope.");
+  await dialog.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(dialog.getByRole("status")).toContainText("Delivery is unconfirmed");
+  await dialog.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("Message queued.");
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual(requests[0]);
+  expect(requests[0]).toMatchObject({ action: "follow_up", text: "Verify the evidence already in scope." });
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog).toBeHidden();
+});

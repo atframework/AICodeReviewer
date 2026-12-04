@@ -45,7 +45,8 @@ overrides）。由 `deploy/Dockerfile` 构建的运行时镜像内置固定版�
 :::
 
 `builtin` 试用模式支持 `openai_compatible`、`ollama`、`azure_openai` 的流式 Chat
-Completions 端点及 Anthropic Messages、Google AI Studio。
+Completions 端点及 Anthropic Messages、Google AI Studio、Vertex Gemini、Amazon Bedrock ConverseStream
+和目录内 GitHub Copilot 模型的对话协议。
 宿主发送带鉴权的请求，并经 stdio 将模型响应交给 worker。已验证的本地用法为
 `agent.sandbox.kind: native`。本地模型缺少窗口元数据时可在 `llm.model_catalog.overrides` 补齐。
 
@@ -54,9 +55,13 @@ Completions 端点及 Anthropic Messages、Google AI Studio。
 编辑期望版本、自动更新偏好和启用状态。商店新增默认固定为所显示的精确版本，并关闭自动更新。
 重置数据库覆盖会恢复同一作用域的 YAML 值，或回到继承值。内置 Agent 的商店包在后台准备，
 面板显示已准备版本、最近失败和下次检查或重试时间。精确版本保持固定，可移动版本默认每
-24 小时检查。候选失败默认最多重试两次，分别至少间隔 24、72 小时。内置包的版本由发行版固定，
+24 小时检查。候选失败默认最多重试两次，分别至少间隔 24、72 小时。可在版本所属作用域
+显式重试耗尽的作业，或回滚到同平台的上一份已验证制品。回滚后自动更新暂停，直至管理员恢复。
+内置包的版本由发行版固定，
 其版本和自动更新控件只读；版本与更新策略只适用于额外包。额外包只在兼容的隔离
 Docker 或 Podman worker 中装载。请将 `data/pi-packages` 和服务的其他数据一并持久化。
+接管机器 API 评审的副本需要在兼容平台读取同一份已验证制品。恢复沿用检查点中的版本，
+缺少制品或插件被停用会停止恢复。
 
 内置 worker 通过预装的 `pi-mcp-adapter` 调用同一套 AICR 评审工具，只向模型展示该次评审获准的工具。
 开启 `agent.web_search` 时，可通过预装的 `pi-web-access` 查询公开资料。试用模式支持携带鉴权的
@@ -64,9 +69,9 @@ Brave、Exa、Tavily 和自托管 SearXNG，按配置顺序尝试，先排除 `e
 试用模式不支持通用页面抓取或托管摘要。为使用的每个 provider 配置宿主环境变量或托管凭据，
 SearXNG 可以使用 Bearer token、Basic 用户名和密码，或匿名端点。不同工作区可以按下文的覆盖规则分别配置。
 
-在全局或工作区设置 `agent.plugins.pi-subagents.enabled: true`，可启用一次有边界的前台证据复核。
-子任务使用同一个固定模型，没有独立工具，不能发布、启动后台任务或继承其他扩展。
-父子请求使用同一个用量账本和预算。
+在全局或工作区设置 `agent.plugins.pi-subagents.enabled: true` 后，符合条件的执行可发起一次限定证据范围的复核。
+父任务可以等待结果，也可以先启动后台复核，再在本次执行中收集结果。子任务仅接收所提供的证据，
+使用同一个固定模型和预算。宿主在同一个账本标记子任务请求，并在父任务退出时取消未完成的复核。
 
 在全局或工作区设置 `agent.plugins.pi-lens.enabled: true`，可为固定 Git 提交的评审启用
 `aicr_read_structure`。工具可以读取符合条件的变更文件里的指定符号或指定行的包围块。

@@ -887,13 +887,17 @@ export function createRenderer(doc) {
    */
   function buildMap(field, value, disabled, domId, handlers) {
     const entries = Array.isArray(value) ? value : [];
-    const keyCounts = new Map();
-    for (const entry of entries) {
-      if (entry !== null && typeof entry === "object") {
-        const key = /** @type {Record<string, unknown>} */ (entry).key;
-        if (typeof key === "string" && key.length > 0) keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
+    /** @type {{ input: HTMLInputElement, error: HTMLElement }[]} */
+    const keys = [];
+    const validateKeys = () => {
+      const counts = new Map();
+      for (const { input } of keys) counts.set(input.value, (counts.get(input.value) ?? 0) + 1);
+      for (const { input, error } of keys) {
+        const message = input.value === "" ? "Key required." : counts.get(input.value) > 1 ? "Duplicate key." : "";
+        error.textContent = message;
+        error.hidden = message === "";
       }
-    }
+    };
     const box = el("div", "cfg-map");
     entries.forEach((entry, index) => {
       const record = entry !== null && typeof entry === "object" ? /** @type {Record<string, unknown>} */ (entry) : {};
@@ -908,19 +912,15 @@ export function createRenderer(doc) {
       keyInput.setAttribute("aria-label", `${field.label} key ${index + 1}`);
       keyInput.value = key;
       keyInput.disabled = disabled;
-      keyInput.addEventListener("input", () => handlers.onMapOp?.(field.id, { type: "setKey", rowId, key: keyInput.value }));
-      keyBox.append(keyInput);
-      if (key.length === 0) {
-        const required = el("div", "cfg-field-error", "Key required.");
-        required.dataset.localValidation = "true";
-        required.setAttribute("role", "alert");
-        keyBox.append(required);
-      } else if ((keyCounts.get(key) ?? 0) > 1) {
-        const dup = el("div", "cfg-field-error", "Duplicate key.");
-        dup.dataset.localValidation = "true";
-        dup.setAttribute("role", "alert");
-        keyBox.append(dup);
-      }
+      const keyError = el("div", "cfg-field-error");
+      keyError.dataset.localValidation = "true";
+      keyError.setAttribute("role", "alert");
+      keys.push({ input: keyInput, error: keyError });
+      keyInput.addEventListener("input", () => {
+        handlers.onMapOp?.(field.id, { type: "setKey", rowId, key: keyInput.value });
+        validateKeys();
+      });
+      keyBox.append(keyInput, keyError);
       row.append(keyBox);
 
       row.append(buildMapValue(field, record.value, rowId, index, disabled, domId, handlers));
@@ -931,6 +931,7 @@ export function createRenderer(doc) {
       row.append(remove);
       box.append(row);
     });
+    validateKeys();
     const add = el("button", "cfg-btn cfg-btn-ghost", "＋ Add");
     add.type = "button";
     add.disabled = disabled;

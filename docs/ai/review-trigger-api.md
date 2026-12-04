@@ -1,6 +1,6 @@
 # 外部评审触发 API 设计
 
-供 CI、构建系统和仓库外部服务提交某个已配置 workspace 的评审。[B01–B03](../../Plan.md) 依次接入机器准入、固定目标和持久派发。B01 的试用入口已支持鉴权、工作区绑定与有界 DTO。B03 接通前，准入通过的请求返回 `503 review_api_unavailable`。
+供 CI、构建系统和仓库外部服务提交某个已配置 workspace 的评审。[B01–B03](../../Plan.md) 已接入鉴权、工作区绑定、有界 DTO 和持久派发。启用 `review_api.enabled` 后，标准启动可接受已绑定的 Git、SVN、经典 P4 depot 和 P4 stream。
 
 ## 已有入口
 
@@ -87,11 +87,28 @@ source 决定 VCS，由目标的 `kind` 区分含义。对 Git 系宿主（GitHu
 
 SVN/P4 的别名表由 workspace 管理配置维护。如 `branches: {stable: {svn_path: branches/2.1}}` 或 `branches: {main: {p4_depot: "//project/main/..."}}`；stream 用互斥的 `p4_stream`，解析后的 view 必须与部署许可求交。客户端只传别名。数值范围须在 adapter 可精确表示的区间内，超界返回 422。路径/引用只用 argv 数组传入 VCS，禁 shell 展开；禁止前导选项、NUL、路径穿越、任意 refspec、reflog 和用户拼写的操作符。后续 fetch、diff、blame、重试、排队、报告一律用持久化的固定目标；分支移动不会改写已接受请求。固定目标若已被清理且无法按 OID 取回，报告 source_unavailable，不能重解分支。
 
-Git 适配器的 `resolveFixedReviewTarget` 已实现完整 OID、精确分支和标签以及比较基线。它只使用调用方已授权的 ref，远端通过独立 ref 命名空间原子刷新，再用固定 OID 读取净变更。SVN 适配器已支持固定授权目录、UUID、peg 和 operative revision，支持区间为 `1` 至 `2147483647`。发生目录删除时用上一个 peg 校验身份，用两棵版本树读取实际差异。P4 适配器已支持 submitted changelist 及授权 depot 子树内的最新提交，用固定文件版本读取变更；管理命令读取结构化 JSON。SVN/P4 别名已接入 YAML 和管理面板，持久覆盖以整张映射替换，清除后恢复 YAML。HTTP 准入只把已配置且匹配 VCS 类型的别名交给下游。P4 stream view 解析、实际取源和 HTTP 调度仍归 B02–B03。[Git ref 格式](https://git-scm.com/docs/git-check-ref-format) · [Git 合并基线](https://git-scm.com/docs/git-merge-base) · [SVN peg revision](https://svnbook.red-bean.com/en/1.8/svn.advanced.pegrevs.html) · [SVN 两树差异](https://subversion.apache.org/docs/api/latest/group__Diff.html) · [P4 filespec](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/filespecs.html) · [P4 JSON 输出](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/global.options.html)
+SVN 执行先在接受时记录的 peg 核对仓库 UUID 和作用域地址，再从固定 operative revision 读取源码和补取文件。已确定删除的文件保留在差异中，其他读取错误使评审失败。经典 P4 读取先确认服务器返回的 depot 类型为 local，再按固定 `#rev` 读取变更文件，补取文件按接受的 `@CL` 和 depot 子树读取。API 执行使用 depot filespec，可用只读账号，沿用原工作区的路径过滤。发布前会复查当前权限和别名映射。[SVN peg 与 operative revision](https://svnbook.red-bean.com/en/1.8/svn.advanced.pegrevs.html) · [P4 filespec](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/filespecs.html) · [P4 depots](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_depots.html)
+
+Git 适配器的 `resolveFixedReviewTarget` 已实现完整 OID、精确分支和标签以及比较基线。它只使用调用方已授权的 ref，远端通过独立 ref 命名空间原子刷新，再用固定 OID 读取净变更。SVN 适配器已支持固定授权目录、UUID、peg 和 operative revision，支持区间为 `1` 至 `2147483647`。发生目录删除时用上一个 peg 校验身份，用两棵版本树读取实际差异。P4 适配器使用结构化 JSON 读取 submitted changelist、经典 depot 子树和历史 stream。SVN/P4 别名已接入 YAML 和管理面板，持久覆盖以整张映射替换，清除后恢复 YAML。HTTP 准入只把已配置且匹配 VCS 类型的别名交给下游。[Git ref 格式](https://git-scm.com/docs/git-check-ref-format) · [Git 合并基线](https://git-scm.com/docs/git-merge-base) · [SVN peg revision](https://svnbook.red-bean.com/en/1.8/svn.advanced.pegrevs.html) · [SVN 两树差异](https://subversion.apache.org/docs/api/latest/group__Diff.html) · [P4 filespec](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/filespecs.html) · [P4 JSON 输出](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/global.options.html)
+
+机器入口的 Git 同步只需要分支和标签 refs。命名 ref 在联系远端前先检查作用域。完整提交仍需核对它可由获准的 ref 到达。执行时若本机已验证原 base/head 对象，则直接用这些对象。缺失时同步分支和标签后再次验证。取源期间持续检查当前授权。普通 Webhook 的 PR 读取使用其已有同步路径。
+
+B03 的隔离候选从授权范围内的固定 base/head 创建自包含 bundle。接收端先校验作用域、摘要和两个 ref，再在空仓库导入。用带原 OID 的事务删除临时 ref。带排除范围的 thin bundle 依赖目的仓库已有历史。需要跨空主机保留时使用自包含数据，控制制品大小与清理边界后再接入 202 流程。[Git bundle](https://git-scm.com/docs/git-bundle#_object_prerequisites) · [Git update-ref](https://git-scm.com/docs/git-update-ref#_description)
 
 ### P4 stream 取源验证
 
 P4 Server 2026.1 实测 `p4 -ztag -Mj client -o -S <configured-stream> -c <submitted-CL> <probe-client>` 可读取历史生成视图。修改 stream 的排除目录后，只读账户得到原排除项和导入的 `ChangeView`。命令没有创建客户端，越界文件无内容返回。解析应保留服务器给定的行顺序和导入修订上界，先与当前授权范围相交，再保存准确文件版本。历史视图不得扩大 workspace 准入范围。证据见 `build/logs/review-refactor-b02/p4-stream-read-only-probe.log`。[P4 client](https://help.perforce.com/helix-core/server-apps/cmdref/2026.1/Content/CmdRef/p4_client.html)
+
+复验中，`p4 files --streamviews //streams/Main/...@3` 使用了当前排除项，遗漏了第 3 号 CL 当时可见的文件；对照 depot 查询仍可读该文件修订。不存在的只读客户端没有可用的 client view。后续实现要用历史 view 解析实际 depot 路径，并按固定修订读取。证据见 `build/logs/review-refactor-b03/svn-p4/p4-stream-files-probe.log`。[P4 files](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_files.html)
+
+若 `ChangeView` 使用可变的自动标签，接受请求时还要固定标签解析结果。实际将标签从第 1 号 CL 改指向第 5 号 CL 后，旧视图仍返回相同标签名。按标签读取改为第二版，按已固定的 `#1` 读取仍得第一版。验收须在接受后修改标签并核对旧请求的补取。证据见 `build/logs/review-refactor-b03/svn-p4/p4-stream-label-probe.log`。[P4 client 的 ChangeView](https://help.perforce.com/helix-core/server-apps/cmdref/2026.1/Content/CmdRef/p4_client.html)
+
+别名以当前 View 和每个候选 CL 的历史 View 交集选择最新提交，最多检查 32 个候选 CL。
+数值目标要求 workspace 绑定精确的 stream 名称，使用该 CL 的历史 View。
+接受请求时持久化有序映射、数字化的导入上界、depot 路径、工作区相对路径及变更文件版本对。
+补取先从历史映射定位授权 depot 路径，再从固定上界内获得具体文件修订。
+导入和 overlay 都受 workspace 的物理 depot 授权约束。候选窗口耗尽、视图语法或标签上界无法安全解析时返回 `503 source_unavailable`。
+[P4 workspace views](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/views.html) · [P4 changes](https://help.perforce.com/helix-core/server-apps/cmdref/current/content/CmdRef/p4_changes.html)
 
 ## 幂等与持久执行
 
@@ -99,9 +116,21 @@ API 请求使用独立 request 表，接现有 store 的 migration runner、通�
 
 SQLite 和 PostgreSQL 的 `014_review_api_requests` 提供幂等唯一键、解析期租约和排队扫描。完成解析以同一 SQL 写入固定目标、快照和 queued 状态，更新同时检查数据库时间、owner 和 fence。该存储层已接入应用迁移。
 
-执行台账在领取时固定 run ID，接管累加执行次数并更换 fence。开始发布前，取消会进入终态并使旧租约失效。发布期间，取消只写入意图并保留发布状态，由收据恢复流程核对已经开始的远端调用。远端无法确认时可以记录 `publication_unknown`。这组状态变更已在存储层实现，运行执行器与发布通道接线仍归 B03.2。
+执行台账在领取时固定 run ID，接管累加执行次数并更换 fence。迁移 `017_review_api_execution` 在 SQLite 和 PostgreSQL 增加活跃目标互斥索引，以及同一 fence 下的发布检查点。执行器先保存最终分析再进入 publishing，并沿用通用发布日志记录意图及收据。开始发布前取消会使旧租约失效。发布期间取消只写入意图，执行器停止后续写入，无法确认的结果进入 `publication_unknown`。正常接管会根据已知收据跳过已送达通道，支持查询的未知写入由远端回查确认。
 
-持久 HTTP 处理器已在真实本地 listener、SQLite 与 Git 测试中验证 202、分支移动后不重解、同键冲突、请求归属及取消。处理器要求调用方提供固定目标解析、快照保留与当前授权校验。Bootstrap 将在执行器、快照留存及发布恢复接通后注册这组处理器。
+标准 bootstrap 以请求表的可恢复扫描派发 Git、SVN 和 P4 评审。派发、固定 VCS 读取和发布写入前复核当前主体、workspace 和远端绑定，复用既有并发门和 commit 执行窗口。配置快照清理识别活跃请求，终态请求到期后按有界页清理。文件配置模式在执行旧请求时核对是否仍具备接受时的业务配置，手工配置编辑仍可正常加载和接受新请求。Dry run 查询包含有界摘要、模型、变更及问题数量和可用的请求、token 统计。
+
+内置 Agent 使用业务库与部署封存密钥恢复已经提交的补审边界。新 worker 在读入检查点前重新验证当前授权及租约，
+会话内容只以密文写入业务库。模型、提示词或已固定的源发生冲突时停止恢复。已进入 publishing 的任务继续走发布收据，
+无需重新运行模型。见[内置运行时的试用路径](builtin-agent-runtime.md#当前试用路径)。
+
+设置 `AICR_CONFIG_SECRETS_KEY` 后，Git 准入会尝试封存自包含的固定范围 bundle。迁移 025 将密文与请求元数据
+分开存放，最多接受 4 MiB 的原始 bundle。每个 namespace 最多保留 128 条、共 128 MiB 密文。
+新执行租约先复核授权并检查本机原对象，再通过校验后的 bundle 在本轮临时目录恢复；终态制品按页清理。
+配额不足、源仓库为浅历史或超过制品上限时，请求仍可按已固定的 OID 读取现有对象。
+[Git bundle](https://git-scm.com/docs/git-bundle)
+
+标准 HTTP 入口已验证固定 Git、SVN、经典 P4 和 P4 stream。回环矩阵在 SQLite 和 PostgreSQL 各覆盖 GitHub、GitLab、Gitea、Forgejo、SVN、经典 P4 与 P4 stream，每种绑定运行 memory、SQLite 和 Redis 三种队列。202 后推进分支或改变 stream 视图，重新启动仍可从原目标执行和查询。独立 Git 正式发布探针在两个数据库均验证旧对象回收后的取源，以及远端响应丢失后只回查原工单。实际 PostgreSQL 断库时 GET 和 POST 都返回可重试的 503。恢复后同键重放返回原固定目标，记录到期才接受同键新请求。管理员可用现有会话调用 `POST /api/admin/review-api/requests/{request_id}/cancel`，也可经 `POST /api/admin/runs/{run_id}/cancel` 取消已领取任务。排队及分析中的请求持久取消后返回 200，已进入发布的请求记录取消意图并返回 202，继续核对已发出的远端写入。[批次 T6–T8 与最终 F3 的进度](../../Plan.md#整体进度)
 
 | 记录 | 字段、键和并发条件 |
 | --- | --- |
@@ -123,6 +152,12 @@ SQLite 和 PostgreSQL 的 `014_review_api_requests` 提供幂等唯一键、解�
 | 429 / 503 | 限流或队列容量紧张用 429，暂时性后端/取源失败或预占处理中用 503。返回 Retry-After；客户端原键重试。 |
 
 ## 入口验收
+
+启用选路评估后，正式机器 API 评审可按工作区策略抽取后台对照。后台通过原请求 ID 找回固定 Git OID、
+SVN revision 或 P4 changelist 与历史视图，取源和模型调用前复核当前授权。正式结果可先完成；
+`dry_run` 无影子作业，撤权前已完成的模型请求保留在独立账本。固定源无法取回时记录未知。
+撤权复验应在第一笔影子模型请求尚未返回时，通过 Admin 关闭 API 授权，确认后续影子请求为零。
+对照指标及发布隔离见[选路质量](review-observability.md#选路质量)。
 
 | 编号 | 测试动作 | 断言 |
 | --- | --- | --- |

@@ -1,18 +1,18 @@
 # 代码搜索与分层选路的可观测性
 
-本设计用于[执行计划](../../Plan.md) O01–O03、A07。以下指标、管理接口及导出配置均待实施。管理者应能分辨一次搜索为何变慢、缓存占用了多少空间，以及简单链是否漏接了需要复杂评审的任务。
+本专题用于[执行计划](../../Plan.md) O01–O03、A07，记录现有指标、管理接口和导出设计。管理者应能查明搜索耗时、缓存容量，以及简单链疑似漏接的复杂评审。
 
 ## 当前可采数据
 
 | 所有者 | 代码已经掌握的信息 | 当前缺口 |
 | --- | --- | --- |
-| `packages/server/src/tgrep-index.ts` | `prepare` 在缓存根内串行检查 `findSnapshot`，按 source identity、revision、TTL 及磁盘文件选择复用或 `buildSnapshot`。查找结果、构建和等待耗时，以及清理任务的合并容量采样，均已作为进程级指标暴露。 | 容量时序、跨副本持有者和按工作区的持久统计仍待接入。 |
+| `packages/server/src/tgrep-index.ts` | `prepare` 在缓存根内串行检查 `findSnapshot`，按 source identity、revision、TTL 及磁盘文件选择复用或 `buildSnapshot`。按工作区持久化查找、构建、等待及受管查询。容量按缓存根标识保存当前盘点和小时历史。 | 容量样本取决于能实际盘点且完成绑定登记的缓存根。 |
 | `packages/mcp-output/src/search-code.ts` | `executeTgrepSearch` 同时服务宿主和 MCP；能识别有/无结果、超时、启动失败、退出、截断，默认最多 50 条，全局最多 200 条或 64 KiB。 | 返回值是展示文本；常规 argv 无 `--stats`，stderr 被忽略。快照 ready 不能证明这一次查询用了磁盘索引，也无法由旧数据准确回填。 |
 | `packages/server/src/metrics.ts`、`observability-api.ts`、`packages/core/src/observability.ts` | 已有 Prometheus `/metrics` 的评审计数/耗时、受 admin 认证的业务统计 API 和 OTLP trace exporter。 | 需要搜索和路由指标 instrument、可按 workspace 查询的持久聚合，以及可从控制台配置的 metrics exporter。 |
 
 取证基线为镜像钉住的 tgrep v1.2.7。上游 CLI 可给出 query plan、raw candidates、筛选后 candidates 和 total；性能统计可能随输出模式而变。只在有已验证诊断的查询上计算索引使用率和候选比例，记录采集覆盖。选取指标的上游依据见[研究记录](sources/builtin-agent.md#指标与评估研究)。
 
-进程内 `aicr.search_code` 已在进程终结点记录一次结果和耗时，并支持测试选择收集最多 8 KiB 的 `--stats` 诊断。工具文本沿用原输出。管理端的采样配置、独立 MCP 进程的事件回传和持久统计仍归 O01–O03。
+`aicr.search_code` 在查询终结点记录一次结果和耗时。可用 `observability.review_metrics.query_plan_sample_rate` 抽样收集最多 8 KiB 的 `--stats` 诊断，默认 0，范围 0–1。支持 YAML 或控制台，派发从固定 generation 读取。内置 Agent 由宿主直接采集；受管独立 MCP 将有界事件帧写入本次执行的文件，宿主在关闭该执行时读取并按 query ID 去重。事件帧只含枚举、时间、耗时和计数，工具文本沿用原输出。
 
 ## 搜索指标
 
@@ -32,6 +32,8 @@
 
 每个评审或长任务步骤的首次派发是一条决策，使用稳定 decision_id 去重。保存分类器原始 tier（含 uncertain/失败）、守卫后的初派档、最终执行档、升级原因、任务类型、实际 workspace binding、模型组、策略/模板版本和时间。模型链内故障切换、恢复及相同输入的重放沿用该决策；真正的新步骤独立计。运营默认评价**初派档**；另提供分类器视图（uncertain/失败显示弃判率）和最终档视图，以便区分分类失误、守卫纠正及后续升级。路由关闭或准入即 skip 的任务另计。
 
+A06 的业务决策表记录首次分档和一次跨文件取证升级。O02.1 在第一条决策内保存抽样版本、分层、初派档、模型原档、入样概率和结果。业务重放继续使用第一次抽签，配置发布只影响后续 generation。升级凭据是同一 run 下的相对路径及可选行号，用于从固定版本恢复评审。管理页可查看初派复杂档的内联回判、样本汇总、抽样区间和后台影子作业。独立的逐任务验证器、留出集校准和联合放行按 O02、O03 和 A07 验收。
+
 ### 自动回判与抽样
 
 | 首次实际派发 | 自动取证 | 观测解释 |
@@ -42,6 +44,8 @@
 **回判输出。** 对正式复杂评审与影子复杂评审使用同版本 rubric，询问“要可靠地完成这项任务，最低需要哪一档？请给出可核对的依据”。对长程任务以同一入场目标、步骤和成功条件为单位。返回 `routing_assessment: {required_tier, signals, evidence_refs, visibility}`。tier 限 simple/complex/uncertain，signals 沿用分类器枚举；最多三条引用指向固定 revision 的代码/调用关系或本任务已验证的步骤。visibility 区分初派材料已见、执行后才可见和证据不足。复杂度依据是完成核验需要的工作；无发现、耗时或模型自报信心均不能单独确定档位。宿主校验 schema、引用归属与证据可解析性，不能判定时记 unknown。初始材料不足但后续才发现的风险计入初派适配度，在分类器诊断中单列，避免误归因为初判忽略了已知信息。
 
 **交付边界。** 在内置 worker 的终态工具封装给 `publish_summary`、`skip` 增加可选的内部字段，长任务在阶段终态携带。宿主先取出 assessment，再按原契约处理正式结果；模型缺填或给出非法回判只影响观测，不为补标签强加一轮模型调用，也不阻塞发布。供应商上报的整次用量归正式请求。若需拆看回判开销，可按实际 tokenizer 估算回判字段的 token 并注明来源；禁止将估算再次计费。影子 worker 用固定的原始输入、配置/权限、模型链及源版本，隐藏路由理由、档名、简单模型结论和他方评分；用本地 collector 实现同形工具，隔离写操作、外部发布、通知及自动派生生产任务。各链可自行读取同一授权源。对不可安全回放的有副作用长任务只允许只读评估并标记能力差异，其交付质量保持未知。正式复杂模型知道自己的执行过程，可能倾向为自己的工作量辩护；这一来源须可单独筛选。[模型裁判研究](sources/builtin-agent.md#指标与评估研究)
+
+当前证据引用使用固定净 diff 的 `{path, side, line}`，`base` 引用删除行，`head` 引用新增行。宿主核对引用是否曾进入初判的有界输入，并落库实际模型、rubric 版本和原决策 ID。无法核验的行、缺失回判、弃判及非内置运行时分别记录为未知。每个决策保留首份终态回判。跨文件工具读取回执及长任务步骤仍待接入。
 
 **抽样与计费。** 按 workspace、初派档、任务类型与策略版本分层，用带版本盐的 decision_id 稳定随机，先保存抽签及入样概率，再派发。去重键为 decision_id + 评估版本 + 阶段，跟随轮、切链、重启均不重抽。抽到后自然升级的简单任务，只有源、权限、复杂链、rubric、隔离输入均匹配才可复用回判。未经随机抽取的升级不能补入代表性样本。主任务、内联回判、影子、可选独立复判分别归因；同一网络响应只入请求账本一次。影子持独立低优先队列、日费用上限、并发、deadline 和 fence。重试使用稳定逻辑任务 ID，新发出的请求照实记账；过期、配额耗尽、取源失败和模型降级都保留记录。调度前按评估请求的预计上限原子预留剩余预算，结算按实际用量；workspace 子限额受全局总限额约束。定价未知且无法预留时记预算原因并跳过额外调用。若实际 fallback 使两档使用同一模型或达不到指定评估能力，保留账单与运行记录，标明缺少有效对照；未取得合格复杂回判的样本计未知。生产路由或发布不等待影子。
 
@@ -65,9 +69,15 @@
 
 若 $p_h = 0$、$n_h = 0$、预算使后半天系统性漏评、或 $u_h > 0$，不用已完成样本冒充整层。面板保留已判样本分歧率、缺失率和 Manski 部分识别区间：对 $n_h > 0$ 的层分别对 $c_h$ 取超几何下界、对 $c_h + u_h$ 取超几何上界形成层贡献上下界；对 $n_h = 0$ 的未覆盖层贡献区间为 $[0, N_h]$（对全局总误判率的贡献宽度为 $N_h / N$）。带有选择偏差的告警样本只在诊断页显示。全局与 workspace 均展示这项限制。
 
+Q1 的隔离数值探针用超几何分布的两侧尾概率反演整数边界。标准样例的总体点估计为 6%，95% 区间为 2.6%–15.3%。简单档 4 条抽中回判未知时，省略点估计，区间扩为 2.6%–25.5%。简单档完全未抽查时，保留 2%–82% 的部分识别区间。探针另外枚举总体大小 1–20 的 3,080 个参数组合，每组覆盖率至少为 95%。数据来自固定样例，接入正式采样和回判数据归 O02。日志见 `build/logs/review-refactor-a06/dispatch/routing-interval-probe.log`。[有限总体的精确区间研究](https://corescholar.libraries.wright.edu/math/299/)
+
 **自动校准。** 用跨仓库/时间留出的已知机制样例校验回判器，包括纯注释、单值权限变更、跨模块状态、浅层可见/执行后才能发现的风险、无缺陷但需深入检查。构造机制与可重复断言生成预期，另外按现有 eval 的 expectedProblems 评估交付质量。版本升级重跑相同留出集，分别报告参考回判的过派/漏派偏差。可选地从两档**一致与不一致**样本中随机抽极少量，在独立会话用另一模型链只看固定证据给第二意见；分歧继续单列。该检查需要独立预算，不能把双模型一致换算成绝对准确率。业务规则或模型版本变化后按版本分开观测。
 
-全局与 workspace 通过文件或控制台配置 `review.routing.evaluation`。以下为开启影子抽查的试点示例；部署缺省 `enabled: false`、额外评估预算为零。启用后复杂档同响应回判全量覆盖，简单档比例可设 0–1。预算为零时仍可统计已有的内联回判，面板显示简单档覆盖缺口。
+`aicr eval --eval-dir <夹具目录> --routing-captures <采集文件>` 可以断网对照留出夹具。夹具的 `routing` 字段记录预先确定的工作区、所需档位和可重放性。结果需带相同的输入指纹与 rubric 版本。报告分别列出初派及参考回判四格、未知和覆盖，质量仅比较三路都有可验证结果且强弱链实际模型不同的样例。仅跑结构校验时再加 `--validate-only`。线上影子执行与按策略生成采集文件仍按 O02.2–O02.3 和 A07 验收。
+
+给回判模型的 rubric 只列任务复杂度条件，派发档位由宿主保存。线上将模型回判作为估计信号。留出样本用可执行断言校准，并单列意见一致与真实通过的结果。模型裁判研究记录了位置、详略和自我偏好。程序化 grader 可对固定任务条件独立验算。[裁判偏差研究](https://proceedings.neurips.cc/paper_files/paper/2023/file/91f18a1287b398d378ef22505bf41832-Paper-Datasets_and_Benchmarks.pdf) · [Agent 评估方法](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
+
+全局与 workspace 通过文件或控制台配置 `review.routing.evaluation`。评估缺省关闭，两个抽样比例缺省为 0，取值范围为 0–1。开启后初派复杂任务全量记为内联回判候选，简单档按配置抽取。
 
 ```yaml
 review:
@@ -76,12 +86,20 @@ review:
       enabled: true
       simple_shadow_rate: 0.05
       complex_simple_replay_rate: 0.01
-      shadow_daily_budget_usd: 5
+      shadow_daily_budget_usd: 0
       shadow_max_concurrency: 1
-      min_effective_samples_per_tier: 30
 ```
 
-简单档抽查默认使用初派时固定的 `complex_model_chain`，复杂档对照使用 `simple_model_chain`，均遵循 `long_task` 覆盖。`complex_simple_replay_rate` 缺省为 0，示例的 1% 供试点选择。若另配 `audit_model_chain` 和 `audit_sample_rate`，校验组名并在评估日预算内预留；缺省 audit_sample_rate=0。来源分布和两次回判结果分别保存。冷启动与预算调整均遵守[配置管理契约](review-managed-config.md)。
+`min_effective_samples_per_tier` 默认 30，用于限制点估计的显示。`shadow_daily_budget_usd` 是每个 workspace 的 UTC 日预算，两个对照方向共用。设为零时仍统计内联结果，选中的后台对照记录预算原因。`shadow_max_concurrency` 在共用业务数据库的副本间限制 workspace 内的并发数，默认 1。
+
+固定版本 Git Webhook 与正式机器 API 评审的后台对照使用初派配置中的链。简单档抽查使用 `complex_model_chain`，复杂档对照使用 `simple_model_chain`。机器 API 队列只额外保存请求 ID，通过持久请求加载 Git、SVN、经典 P4 或 P4 stream 的固定目标。每次取源和模型调用之前复核主体与工作区授权，撤销前已发出的请求照常入账。活跃作业保留其数据库配置快照，纯文件配置按原文件身份重放。API `dry_run` 不排队；原记录或固定源过期时记录未知。执行使用独立 Pi 会话，缺少合规终态时按未知结算。正式报告独立发布。独立审计链、长任务和其他入口的影子执行由后续批次补齐。冷启动和预算调整遵守[配置管理契约](review-managed-config.md)。
+
+简单档影子标签可进入主四格，复杂档反向对照作为独立记录。管理接口的 `referenceJobs` 按方向提供排队总数、终态数、已知费用和待结算或未知费用的作业数。用量关联单独的 Pi 请求账本，评估轮次与费用独立于正式评审汇总。
+
+Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作业。指标
+`aicr_routing_reference_jobs` 按 `direction` 和 `status` 给出总入队数、终态数以及费用未确认的作业数，
+`aicr_routing_reference_cost_microdollars` 给出已知费用，单位为百万分之一美元。匿名抓取只提供全局汇总，
+工作区标签由对应出口的允许列表控制。两种出口均排除请求 ID、路径及回判正文。
 
 ## 存储与管理面板
 
@@ -90,20 +108,36 @@ review:
 3. 在 admin 面板新增“代码搜索”“选路质量”。共用时间范围、workspace（定义/实际绑定）、策略与评估版本筛选，默认近 24 小时全局。搜索页分列快照命中/miss、结果匹配、计划覆盖、耗时/错误及缓存容量。选路页并排显示“模型估计误派”和“可验证的质量差异”，支持按四格下钻到抽样概率、派发/回判档、证据、实际模型、费用及未知原因。显示原始样本、加权估计、区间、评估预算和水位。两页支持无数据、延迟、存储不可用。
 4. 拟新增 `GET /api/admin/stats/search`、`GET /api/admin/stats/routing`；选路接口返回 scope/window、raw_counts、estimated_counts、eligible/selected/decisive、unknown_by_reason、区间与机器验证结果。新增只读的分页决策明细，复用 `observability-api.ts` 的 admin 认证和 503 语义。面板通过配置页编辑采样和预算，评审流水线自动产出全部判定。
 
+`GET /api/admin/stats/search` 使用管理员会话。默认返回当前进程启动后的计数和最近一次本地容量采样。带 `mode=window` 或传入 `from`、`to`、`workspace` 时查询业务库，默认近 24 小时，单请求至多 31 天，窗口包含起点并排除终点，时间使用 UTC ISO 8601。窗口响应给出原始分子分母、结果和直方图分位值、最后事件时间、保留边界与 `best_effort` 标记。控制台的工作区筛选支持输入绑定 ID；全局窗口最多建议 200 个已有记录的绑定。
+
+SQLite 和 PostgreSQL 以 namespace 与事件 ID 去重，同一业务库汇总多个写入者。入队上限 2,048 条，一次写入至多 128 条。热路径不等待遥测持久化。`aicr_tgrep_observation_*` 报告本进程待发送、明确丢弃、可能已提交以及写入失败。SQLite 遥测在独立的零锁等待连接上完成并立即释放。PostgreSQL 使用独立的有界连接池。优雅关闭尝试排空已入队观测。无持久库时进程视图仍可用，窗口视图返回 503。`observability.review_metrics.retention_days` 支持文件或控制台，默认 30 天，范围 1–365。查询立即遵守当前保留期，旧记录随启动和每小时缓存维护分批清理。
+
+Admin **Code search** 展示快照命中率、查询匹配率、计划覆盖率与候选占比。进程视图中的缓存容量按去重后的逻辑字节展示，并标明采样时间及完整性。窗口视图附当前已登记缓存根的容量，支持按工作区筛选。缓存根的标识随目录保留，同一根在同一 namespace 通过带期限的持有记录提交一份盘点。较新的部分样本保留此前完整容量，页面分别显示未完成、过期及超过根数上限的状态。耗时分位值使用直方图桶上界。
+
+窗口视图的 `capacityHistory` 按 UTC 小时显示容量。每小时、每根最多使用一份完整盘点，另计最后一次未完成的样本。
+
+共用物理缓存根的进程需要使用同一业务数据库和 namespace。评审在用的快照持有独立读租约，清理等最后一份租约释放或到期后再回收。进程视图的活动租约计数针对当前进程，窗口视图仍按缓存根去重。
+只汇总已经完整采样的根，无完整样本时字节值为空。小时视图与搜索活动使用同一保留期和工作区筛选。
+超过查询上限时标记截断。持久小时记录与当前盘点在同一次已持有租约的事务中保存。
+
+当前 `GET /api/admin/stats/routing` 以管理员会话鉴权，查询参数为 `from`、`to` 和可选 `workspace`，时间使用 UTC ISO 8601，包含起点，排除终点。默认近 24 小时，单请求至多查询 31 天。响应包括 `rawCounts`、`estimatedCounts`、`unknownByReason`、`misrouteInterval`、有效样本数及最近决策时间。聚合保留策略与抽样版本分层，不返回源码证据和模型原文。管理页提供全局及 workspace 筛选。逐决策明细及机器验证结果仍待接入。
+
 ## Prometheus 与 OTLP Metrics
 
-全局业务配置草案如下，两个指标族可独立选择；导出默认关闭，面板直接查询本地数据。沿用[文件与 DB 同源契约](review-managed-config.md)，表单提供启用、协议、目标、认证、指标族、维度、采样周期、连接测试及最近成功/失败。OTLP/HTTP 直接接 Collector 或兼容平台；其他后端可由 Collector 转发。
+全局业务配置如下。两个指标族可独立选择，共享导出默认关闭，面板直接查询本地数据。文件和管理台遵循[文件与 DB 同源契约](review-managed-config.md)。OTLP/HTTP Protobuf 可直接连接 Collector 或兼容平台。管理台提供当前导出状态及连接测试。
 
 ```yaml
 observability:
   review_metrics:
     retention_days: 30
     cache_scan_interval_seconds: 300
+    routing_window_hours: 24
     query_plan_sample_rate: 0.05
     prometheus:
       enabled: true
       families: [tgrep, routing]
       workspace_labels: false
+      workspace_allowlist: [payments]
     otlp:
       enabled: true
       protocol: http/protobuf
@@ -116,11 +150,13 @@ observability:
       workspace_allowlist: [payments]
 ```
 
-复用 `packages/server/src/metrics.ts` 的无外部依赖文本导出器与 `/metrics` 路由，开关仅控制新增指标族；已有评审序列继续按原契约。默认外部输出仅含 namespace、指标族和有限枚举；workspace 标签显式开启时只导出允许清单内的定义级维度，设最大基数，其他归组或省略，并显示被省略数。绑定级明细留在有权限的管理页。scrape 若启用敏感细分，实施抓取认证或限制在受信监听/反代，管理 Bearer 不作外部接收端凭据。当前 `packages/core` 仅安装 trace 导出包；新增 `@opentelemetry/sdk-metrics` 与 `@opentelemetry/exporter-metrics-otlp-http` 时须同步核对根 manifest 的 `protobufjs` override 与 `pnpm-workspace.yaml` 的 `allowBuilds` 列表（防止 `ERR_PNPM_IGNORED_BUILDS`），推送使用独立 `PeriodicExportingMetricReader`/exporter 与 metrics endpoint，trace 的 env/管线保持独立。配置 header 支持部署授权 env 引用或 console 写入的封存值，端点和授权目的地成对验证。`bootstrap.ts` 的 `needsStore` 在启用搜索/选路指标持久化时同样初始化 `StoreDb`。
+`/metrics` 保留已有评审与搜索进程序列。启用 Prometheus 共享导出后，该路径增加全局业务 gauge。`/api/admin/metrics/review` 需要管理 Bearer，可按 `workspace_labels` 和最多 16 个精确 ID 的允许名单增加工作区数据。共享 gauge 以单个服务级抓取目标采集。每个进程的 OTLP 序列带实例 ID。业务导出复用锁定的 OpenTelemetry 指标数据类型与 Protobuf 序列化器，和现有 Trace 配置独立。
 
-两个出口均支持 `families` 和 `workspace_allowlist`；Prometheus 还需显式开启 `workspace_labels`。全局与 workspace 用不同 scope。固定回看窗口（默认 24 小时，由 `routing_window_hours` 控制）分别导出原始 `aicr_routing_assessed_decisions{reference,assigned,source}`、加权 `aicr_routing_estimated_decisions{reference,assigned}`、各层 eligible/selected/decisive/unknown、机器验证的差异和费用。估计不足时省略全局点估计，单列 coverage 与可识别上下界；区分抽样区间和模型校准结果。source 为有界枚举，模型原文/决策 ID 留在受权明细。OTLP 使用相同语义与单位。
+每个 OTLP header 可以使用 `{ env: VARIABLE }`，也可以使用 `{ value: LITERAL, bound_endpoint: URL }`。环境授权绑定规范化的完整接收地址，固定值由现有密钥封存并绑定接收地址及 header 名。数据库 header 映射整体代替文件中的映射，显式空映射会清空继承头。轮换目的地时，在同一变更集中替换旧 header 或清空映射。OTLP 只接受 HTTPS 或回环 HTTP，禁止重定向。管理端 `POST /api/admin/stats/metrics-export/test` 仅向生效地址发送一个诊断 gauge，限制每个实例 10 秒一次。状态响应不包含 header 和接收地址。
 
-搜索计数用 monotonic counter，耗时用 histogram，容量用 gauge。可更正的 TP/FN/FP/TN 按固定回看窗口输出 gauge（配置和面板标明窗口），或在 Collector 用只增的历史事件自行重算；默认使用 gauge，不将负修订报成 counter。导出四格与覆盖分母，由接收端重算比率。多副本对 DB 聚合采用**单个逻辑发布者**与租约，pull 由一个服务级统计端点提供，同一快照多目标抓取不得跨副本求和；进程级本地指标另带实例标识。OTLP 使用有时间戳的累计数据点，超时有界重试/退避，记录失败、丢弃、最后成功与水位；失败只影响导出，不阻塞评审或本地持久统计。热更新验证后切换 exporter、flush/关闭旧实例；凭据撤销停止向旧地址发送。断线/重试不承诺远端 exactly-once。
+两个出口均支持 `families` 和 `workspace_allowlist`。全局与工作区使用不同 scope。选路滚动窗口默认 24 小时，由 `routing_window_hours` 控制。导出初派档和回判档的原始四格、加权估计、各初派档的 eligible/selected/decisive/unknown 及误判区间。样本不足时省略点估计并保留分母。搜索活动定窗为最近 24 小时，共享 gauge 输出快照、构建和查询的原始计数以及可识别的延迟分位上界。机器验证差异及费用等细分数据待 O02 提供持久来源后接入。OTLP 使用相同语义与单位。
+
+搜索计数用单调 counter，耗时用 histogram，容量和选路滚动窗口用 gauge。接收端可用四格和分母重算比率。OTLP 用数据库时钟为每个 namespace 争用共享聚合发布时隙，各进程可独立发送带实例 ID 的进程采样。推送只保留当前一次发送，超时后按调度周期重新采样，遵守 `Retry-After`，暂时故障退避并加抖动。热更新会取消旧发送，并在下一次发送前重新核对生效配置。失败与部分拒绝显示在状态接口和管理台。本地评审和持久记录独立于导出进程，接收端需要容忍重复或缺漏。
 
 ## 验收样例
 
@@ -133,5 +169,5 @@ observability:
 | Q2 | 初判 simple 被守卫提升，或正式简单链自然升级。核对分类器/初派/最终三个视图，未抽中的自然升级只进诊断；模型引用无效、弃判、影子超预算、p=0、重启晚到和配额中途耗尽分别测。无覆盖层禁止总体点估计；评估终态重放不重复计费/聚合，也不重复发布。 |
 | Q3 | 对构造机制已知的简单/复杂夹具自动校准，再对固定源运行强弱两链，匹配可执行断言。加入“很复杂但没有缺陷”“意见相反但都找不到证据”和长任务不可重放样本；分别统计模型分歧、夹具错误及不可验证。再抽初派复杂样本运行简单链，断言覆盖回判同意/不同意、简单链满足契约、简单链未通过和无可用断言；四格总数不变。按版本复现放行报告。 |
 | E1 | 浏览器切换全局/两个 workspace/空区间，下钻自动回判证据、样本权重、未知原因及机器验证结果；与 SQL 夹具核对原始四格、估计值、分母、窗口、缓存水位。无认证拒绝，无 store 显示不可用。 |
-| E2 | 从文件、控制台各启用一次。抓取 Prometheus，向本地 OTLP Collector 的测试接收端推送，核对 metric name、unit、type、维度、四格、直方图与面板原始计数。 |
+| E2 | 从文件、控制台各启用一次。抓取 Prometheus，向本地 OTLP Collector 的测试接收端推送，核对 metric name、unit、type、维度、四格、直方图与面板原始计数。用同一个已结算的影子样本核对两种出口和 Admin 的方向、作业数量、费用及允许的工作区标签。 |
 | E3 | exporter 遇到 401、429、断线、慢接收、证书错误；轮换密钥和接收地址、重启/切主、达到基数上限。评审完成，本地记录仍可查，外发目标和队列有界，失败可见且无原始查询/密钥。 |

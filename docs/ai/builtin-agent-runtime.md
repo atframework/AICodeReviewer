@@ -8,18 +8,44 @@
 `packages/server/src/builtin-agent-process.ts` 通过非 TTY stdio 交换版本化 JSON 帧，
 把工作进程的模型请求转给宿主上的固定 `ModelSpec`。Chat Completions 路径覆盖
 `openai_compatible`、`ollama`、`azure_openai`。Anthropic 使用 Messages SSE，Google AI Studio
-使用 `streamGenerateContent`。宿主负责鉴权、固定地址、超时和流中断，密钥不进入
-worker。预装的 `pi-mcp-adapter` 通过其 host-managed SDK 入口装载。从宿主注册表冻结
+使用 `streamGenerateContent`。Vertex Gemini 复用 Google 流式工具协议，宿主通过 ADC 向配置位置的
+`publishers/google/models` 端点发送，同时提供 `generateContent` 直连。Bedrock 由宿主 AWS SDK 执行
+`Converse` 和 `ConverseStream`，Pi 在 worker 生成上下文与工具参数，宿主转发 AWS 流并记录用量。GitHub Copilot
+使用锁定的 Pi 目录选择 Chat Completions、Responses 或 Anthropic Messages，宿主读取部署提供的 token
+或显式配置的 Pi OAuth 文件，凭据更新只写回宿主文件。宿主负责鉴权、
+固定地址、超时和流中断，密钥保留在宿主。预装的 `pi-mcp-adapter` 通过其 host-managed SDK 入口装载。从宿主注册表冻结
 当次评审的工具表，MCP 调用用内存 transport 转为已有的 stdio 请求，不开端口，
 不读仓库 MCP 配置，不启用 OAuth、工具安装、采样或自动重放。报告先暂存，收到 SDK
 `agent_settled` 并确认 worker 成功退出后才交给原有收集和发布链。
 同一轮评审内需要补取或修复输出时，下一进程打开本轮目录内的 Pi JSONL，
 回到上次成功结束的叶节点并继续。进程退出前提交的临时分支无法替换该起点。
-此检查点随本轮目录清理，跨宿主重启恢复仍归 A03.3 的持久状态验收。
+
+运行中的内置评审可从 Admin Live 提交纯文本纠偏或排队追问。宿主以当前进程的 execution ID 路由
+到对应 worker，通过 Pi SDK 的 steer 或 follow-up 队列交付。相同 operation ID 和内容复用已有回执，
+其他工作进程或已结束的执行拒绝新输入。控制消息随正式会话和用量归档，影子评审输入仍由其固定快照决定。
+[Pi SDK 提示与会话](https://docs.pi.dev/latest/sdk#prompting)
+
+本机操作员用 `aicr session tree` 查看已提交条目的 ID 和父节点关系，用 `aicr session fork` 提取指定分支。
+Pi SDK 为副本创建新会话身份。用 `aicr review --dry-run` 导入该副本时须指定工作区、仓库和固定 revision，
+并匹配副本标记的作用域。宿主在分类或其他模型请求之前核对绑定，只把已提交的分支送入 worker。
+
+标准机器 API 使用内置 Agent 时，可在补审发送前把检查点封存到业务库。迁移 024 只为每条请求保留
+最新的有界检查点。两台执行机以同一个业务库和 `AICR_CONFIG_SECRETS_KEY` 恢复，将旧密钥留在
+`AICR_CONFIG_SECRETS_KEY_PREVIOUS` 可继续读取轮换前的记录。检查点绑定 workspace、run、固定 VCS 目标、
+配置、模型、提示词和插件清单。新租约领到后再次核对当前授权，恢复已提交叶、待执行补审及已结算用量，
+旧租约无法覆盖。额外插件从已验证的原制品加载，制品缺失、平台不兼容或撤销启用时停止恢复。
+发布收据由已有发布检查点处理。API 之外的持久恢复和跨副本正式制品验收继续归 A03/A05。
 
 宿主在每次模型发送前调用现有预算和限流检查，并从上游 SSE 读取用量，结算后才发送
 下一次请求。SDK 产生的用量事件用于 Live 预览，最终运行记录使用宿主的实际用量。
-跨进程账本、失败/重试归因及 provider 真实账户验收仍归 A04。
+
+业务库迁移 023 保存评审模型的逐请求收据。宿主完成模型请求校验后，在交给网络前写入预占；
+按工作区、run、worker invocation 和回合追踪。主执行、补审和收到 SDK 开始事件后的压缩分别标注。
+运输开始前取消记为 `not_sent`，完成、拒绝及中断均保存终态。崩溃留下的未结算记录保留未知状态。
+同一收据只能重复写入相同内容，失败后换模型使用新调用身份。收据记录供应商报告的普通及缓存 token、
+估算价格来源和 HTTP 状态。正式评审的直连与修复回退、持久初派分类、直连压缩摘要也使用同一账本。
+已完成的摘要请求随本次评审汇总用量。受管证据子任务使用 `subagent` 阶段，计入父运行的总量和预算。
+跨进程聚合以及真实账户对账继续归 A04。
 
 自动压缩使用生效的 `trigger_tokens` 和 `threshold_percent`。默认值分别为
 262144 和 75%，再受固定模型窗口上限约束。Pi 1.7.0 使用严格大于的 `reserveTokens`
@@ -32,9 +58,11 @@ SearXNG 的受控占位地址只用于 worker 内部转发。宿主在固定端�
 或 Basic 鉴权。按层更改端点时切断旧端点的凭据继承。文件 workspace 的端点、过滤项和凭据可由
 Admin 或配置文件编辑，数据库覆盖要求格式 4。其他 provider 及真实供应商对账仍归 W1–W3。[SearXNG Search API](https://docs.searxng.org/dev/search_api.html) · [pi-web-access 上游](https://github.com/nicobailon/pi-web-access)
 
-前台复核通过 `pi-subagents/delegation` 委派一个固定叶节点。同一轮评审最多在首次进程中
-启动一次，子任务只收到一段指定的证据，不加载工具、MCP 或其他扩展。原始子任务工具及后台
-路径不会发送给模型，父子请求共用宿主的模型传输和配额。后台恢复和隔离验收仍待完成。
+`pi-subagents/delegation` 为每个启用的初次评审或复杂档复核运行委派一个固定叶节点。
+父模型可以等待结果，也可以先启动后台复核并继续核证，之后用同一个工具收集结果。
+子任务只收到指定证据，不加载工具、MCP 或其他扩展。运行结束、取消或超时会关闭未完成的复核。
+父子请求共用宿主的模型传输和配额。进程恢复从已提交的 Pi 叶节点继续，后台子任务的可恢复调度仍需验收。
+[pi-subagents 委派协议](https://github.com/nicobailon/pi-subagents/blob/main/docs/extension-api.md#structured-delegation-api)
 
 数据库格式 4 标记 `builtin` 选择、绝对压缩阈值、新增的包策略和文件工作区的 SearXNG 覆盖。旧字段写入继续选所需的较低格式，
 已经采用 v4 的配置后续使用 v4。完整阶段进度与验收记录见 [Plan.md](../../Plan.md#执行进度)。
@@ -55,6 +83,8 @@ Admin 或配置文件编辑，数据库覆盖要求格式 4。其他 provider �
 2. 在已选 sandbox 中运行随 AICR 打包的 Node 入口（登记入 `packages/sandbox` 的 `ALLOWED_COMMANDS`），由它 import `@earendil-works/pi-coding-agent` 并调用 `createAgentSession`，固定 `PI_OFFLINE=1`、`PI_TELEMETRY=0`、隔离 `JITI_CACHE` 及只读包目录，打包时保留 `@silvia-odwyer/photon-node` 等 WASM 资产；自定义 shell 工具设 `exposeSessionEnvironment: false` 防止泄漏会话标记。参数显式传 `cwd`、受控 resource loader、settings、session manager、model runtime 和工具集合。网络入口、HTTP 服务进程、可写目录和敏感 env 与 worker 隔离。`native` 与 `docker`/`podman`/`docker_socket` 通过非 TTY 的双向帧化 stdio（容器加 `--interactive` 且禁用 `-t`）或 Linux 受管挂载 Unix domain socket 承载控制帧、MCP 取证与宿主模型 broker，避免依赖容器访问宿主机网络端口；`k8s_pod`、`firecracker` 在启动前做显式通道 preflight，未配置受管双向通道时 fail-closed 返回可诊断错误。native 模式仅装载部署信任的软件，显式容器不可用时禁止静默降级。
 3. 服务到 worker 的控制协议带版本、runId、sessionId、attemptId、序号及租约代次。最小消息为 start、steer、follow-up、abort、resume、event、checkpoint、settled、error。控制通道与日志分开，限制单帧和积压，未知版本拒绝启动。事件映射订阅在 prompt 之前，session 替换时重绑；`message_end` 提供完成消息，`agent_settled`（`aborted: false`）后还须宿主 collector 校验和提交。tool call、单轮 `agent_end`（含 `willRetry: true`）、stdout 文本均不能提交终态。宿主可通过同一控制通道在同一 SDK 回合内同步响应有界 `fetch_more_context`、`try_blame`、`get_review_commits` 请求，仅在源暂不可达或需跨轮恢复时回退为 `pending` follow-up，避免每次取源重发整段会话上下文。
 4. JSONL 会话树保存在 run 私有持久目录。记录 active leaf、父子 session、最后已提交事件、pending 工具、固定源版本、输出收据和版本。提交检查点采用临时文件原子替换或存储事务，再允许 worker 发下一次有副作用的请求。跨节点恢复须能访问持久记录，或显式调度回持有卷的节点。新 worker 取得 fence，重放只读工具；有发布收据的结果复用，未知外发转人工可见的未知终态。超时、取消和丢租均 abort，清理子进程、MCP、句柄和索引租约；历史留存与脱敏沿用 run 策略。
+
+Windows 到断网 Linux 的候选已验证加密的已提交叶、作用域校验、独立目录和下一次实际 Pi 流式模型调用。机器 API 的检查点指针候选由原请求行保护。当前授权者写入递增序号，新 fence 可恢复原指针，旧租约不可覆盖，进入发布后只处理发布收据。生产接线还需在开始下一轮前同时提交宿主取证和用量账本，并核对新沙箱的源路径和工具清单。命令行、Webhook 与排程要复用相同检查点契约。
 
 ### Pi 能力矩阵
 
@@ -97,7 +127,7 @@ A01 保存同模型、同 revision、同 prompt 的无插件/默认/按需三个
 | `azure_openai` | deployment 与模型名分别传递，校验 API 版本、查询串、鉴权 header 和流终态。 |
 | `anthropic` | Messages 路径、工具 ID、thinking、普通输入及 cache read/write 分别映射；自定义 base URL 只拼一次版本路径。 |
 | `google_ai_studio` | Gemini 凭据、模型路径、parts、function call/result 和 usageMetadata；用多轮工具回放检查签名等 provider 元数据。 |
-| `vertex_ai`、`bedrock`、`copilot` | 分别测项目/地区及云身份、区域及 AWS 凭据链、Copilot 授权与刷新。为部署配置明确可用的服务身份/授权存储、过期处理、目的域名和最小权限。核验受支持模型/订阅；不读取开发机登录态。三种均是当前 direct factory 的缺口。 |
+| `vertex_ai`、`bedrock`、`copilot` | 分别测项目/地区及云身份、区域及 AWS 凭据链、Copilot 授权与刷新。三个 provider 的直连、流式工具与计量已用回环端点验证。真实账户需要部署提供独立的授权、模型访问及刷新条件。 |
 | 国内平台预设 | 枚举 `packages/llm/src/provider-presets.ts` 的实际表，逐行检查 endpoint、catalog id、协议和 credential destination；有两种协议的分别回放，订阅与按量端点分别测。沿用 live 套件覆盖的实际账户，缺少凭据标记待验收。 |
 
 **U1 请求账本。** 定义每次实际模型发送唯一的 `callId`，带 run、parent/child session、phase、链名、实际 provider/model、attempt、时间、状态及 provider request ID。发送前预算预留，发送、响应、终结分别持久化。401/429/超时等已发送尝试计入 `attemptCount`；`requestCount` 保持有效模型完成/已确认计费请求口径（同一实际调用取并集），附按状态计数。取消前未发送为零；结果未知单列。禁用 SDK、transport 或插件内不可观察的自动重试；每次真实重发用新 ID。

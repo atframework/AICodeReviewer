@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createGitVcsAdapter } from "../src/git.js";
 import { createSvnVcsAdapter } from "../src/svn.js";
@@ -17,22 +17,28 @@ describe("Git review commit metadata", () => {
   beforeAll(async () => {
     await mkdir("build/tmp", { recursive: true });
     root = await mkdtemp(resolve("build/tmp/review-git-"));
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8",
-      env: { ...process.env, GIT_AUTHOR_NAME: "Raw Author", GIT_AUTHOR_EMAIL: "raw@example.com",
-        GIT_COMMITTER_NAME: "Commit Bot", GIT_COMMITTER_EMAIL: "bot@example.com" } }).trim();
-    const commit = async (path: string, content: string) => {
-      await writeFile(join(root, path), content);
-      git("add", "--", path); git("-c", "commit.gpgsign=false", "commit", "-m", path);
-      return git("rev-parse", "HEAD");
+    execFileSync("git", ["init", "--quiet", "-b", "main"], { cwd: root });
+    const data = (value: string) => `data ${Buffer.byteLength(value)}\n${value}\n`;
+    const commit = (branch: string, mark: number, path: string, content: string, parents: readonly string[]) => {
+      const time = `${1700000000 + mark} +0000`;
+      return [
+        `commit refs/heads/${branch}`, `mark :${mark}`,
+        `author Raw Author <raw@example.com> ${time}`, `committer Commit Bot <bot@example.com> ${time}`,
+        data(path).trimEnd(), ...parents,
+        `M 100644 inline ${JSON.stringify(path)}`, data(content),
+      ].join("\n");
     };
-    git("init", "-b", "main");
-    base = await commit("base.txt", "base\n");
-    git("checkout", "-b", "side");
-    side = await commit("中文 文件.txt", "side\n");
-    git("checkout", "main");
-    main = await commit("main.txt", "main\n");
-    git("-c", "commit.gpgsign=false", "merge", "--no-ff", "side", "-m", "merge");
-    head = git("rev-parse", "HEAD");
+    const input = [
+      commit("main", 1, "base.txt", "base\n", []),
+      commit("side", 2, "中文 文件.txt", "side\n", ["from :1"]),
+      commit("main", 3, "main.txt", "main\n", ["from :1"]),
+      commit("main", 4, "中文 文件.txt", "side\n", ["from :3", "merge :2"]),
+      "get-mark :1", "get-mark :2", "get-mark :3", "get-mark :4", "done", "",
+    ].join("\n");
+    const revisions = execFileSync("git", ["fast-import", "--quiet", "--done"], { cwd: root, encoding: "utf8", input })
+      .trim().split(/\r?\n/u);
+    if (revisions.length !== 4) throw new Error("The fixture did not create four revisions.");
+    [base, side, main, head] = revisions as [string, string, string, string];
     vcs = createGitVcsAdapter({ repositoryDir: root });
   });
 

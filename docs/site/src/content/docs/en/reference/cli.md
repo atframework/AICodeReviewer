@@ -20,6 +20,7 @@ way. Show help at any time with `--help` / `-h`.
 | --- | --- |
 | [`serve`](#serve) | Start the webhook server |
 | [`review`](#review) | Run a code review (prompt prep or full dry-run) |
+| [`session`](#session) | Inspect and fork a local Pi session |
 | [`eval`](#eval) | Run evaluation benchmarks against the configured LLM |
 | [`replay`](#replay) | Replay a stored review run scaffold |
 | [`memory`](#memory) | Inspect or clear workspace memory |
@@ -99,6 +100,29 @@ node packages/cli/dist/index.js review \
 | `--dry-run` | Run without publishing to output channels |
 | `--max-prompt-tokens <n>` | Maximum prompt token budget |
 
+## session
+
+Inspect the IDs and parent links of a local Pi session through its committed leaf.
+
+```sh
+aicr session tree --session-file /path/to/session.jsonl --session-leaf abcd1234
+```
+
+Create a separate session from a committed branch. `--from-leaf` chooses the
+branch to copy. When omitted, the command copies the committed leaf. Set the
+destination directory with `--session-output`.
+
+```sh
+aicr session fork --session-file /path/to/session.jsonl --session-leaf abcd1234 \
+  --from-leaf aa112233 --workspace payments --repo acme/app --head-sha "$HEAD_SHA" \
+  --session-output ./session-forks
+```
+
+The command returns `sessionFile` and `sessionLeaf`. Supply them to `aicr review
+--dry-run` using `--session-file` and `--session-leaf`. Use the built-in Agent and
+the same workspace, repository and exact revision. The continuation starts from
+the selected branch and bills its own model requests.
+
 ## eval
 
 Run evaluation fixtures. Without secrets, `--validate-only` checks fixture
@@ -115,7 +139,18 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 | Flag | Description |
 | --- | --- |
 | `--eval-dir <path>` | Directory containing eval JSON fixtures |
+| `--routing-captures <file>` | Compare previously recorded routing runs with the fixed fixture expectations |
 | `--validate-only` | Validate fixtures without loading config or LLM |
+
+`--routing-captures` runs offline. Give each fixture a `routing` object with its
+`workspace`, `requiredTier`, and `replayable` flag. The captures file contains
+`rubricVersion` and `results`. Each result supplies `exampleId`, a SHA-256
+`sourceFingerprint` of `JSON.stringify([id, changedFiles, diff])`, and any
+recorded `assigned`, `assessed`, and `reviews` values. Review roles are
+`simple`, `complex`, and `routed`. A review records `modelIdentity`, `status`,
+`problems`, and any available `requests`, `costUsd`, or `durationMs`. The
+report shows separate routing and reference scores, comparable quality outcomes,
+and evidence coverage for each workspace and the full set.
 | `--base-prompt <path>` | Path to base system prompt template |
 
 Fixtures live under `eval/*.json`. The root CI pipeline runs

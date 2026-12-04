@@ -6,6 +6,7 @@ import {
   type ChatCompletionInput,
   type ChatCompletionResult,
   type ChatCompletionUsage,
+  type DirectModelRequestReceipt,
   type ModelProviderKind,
   type ModelSpec,
 } from "./index.js";
@@ -86,6 +87,7 @@ export interface LlmGatewayProviderConfig {
   readonly awsSecretKey?: string;
   readonly awsSessionToken?: string;
   readonly awsProfile?: string;
+  readonly copilotAuthFile?: string;
   readonly anthropicVersion?: string;
   readonly anthropicBeta?: readonly string[];
   readonly cacheControl?: "ephemeral" | "off";
@@ -487,6 +489,57 @@ export function estimateCost(usage: ChatCompletionUsage | undefined, pricing?: M
   return (tokens / 1000) * 0.002;
 }
 
+class ModelRequestJournalError extends Error {}
+
+async function completeWithRequestJournal(client: ChatCompletionClient, input: ChatCompletionInput): Promise<ChatCompletionResult> {
+  const begin = input.beginModelRequest;
+  if (!begin) return client.complete(input);
+  const receipts: { settle: (value: DirectModelRequestReceipt) => Promise<void>;
+    sent: boolean; status: number | undefined }[] = [];
+
+  const flush = async (result?: ChatCompletionResult, error?: unknown): Promise<void> => {
+    const final = receipts[receipts.length - 1];
+    const prices = extractModelPricing(input.model);
+    for (const receipt of receipts) {
+      const status = receipt.status ?? (receipt === final && error instanceof LlmProviderError ? error.status : undefined);
+      const usage = receipt === final ? result?.usage : undefined;
+      const state = !receipt.sent ? "not_sent" : status !== undefined && status >= 400 ? "rejected"
+        : result && receipt === final ? "completed" : "interrupted";
+      try {
+        await receipt.settle({ state, ...(status === undefined ? {} : { status }), ...(usage ? {
+          usage, estimatedCostUsd: estimateCost(usage, prices), pricing: Object.keys(prices).length === 0 ? "fallback"
+            : prices.costInputPerMTok === undefined || prices.costOutputPerMTok === undefined ? "catalog_partial" : "catalog",
+        } : {}) });
+      } catch { throw new ModelRequestJournalError("Could not save the direct model request receipt."); }
+    }
+  };
+
+  let result: ChatCompletionResult;
+  try {
+    result = await client.complete({ ...input, async dispatchModelRequest(send) {
+      input.signal?.throwIfAborted();
+      let settle: (value: DirectModelRequestReceipt) => Promise<void>;
+      try { settle = await begin(input.model); }
+      catch { throw new ModelRequestJournalError("Could not reserve the direct model request receipt."); }
+      const record = { settle, sent: false, status: undefined as number | undefined };
+      receipts.push(record);
+      input.signal?.throwIfAborted();
+      const pending = send();
+      record.sent = true;
+      const response = await pending;
+      if (response && typeof response === "object" && "status" in response && typeof response.status === "number") {
+        record.status = response.status;
+      }
+      return response;
+    } });
+  } catch (error) {
+    await flush(undefined, error);
+    throw error;
+  }
+  await flush(result);
+  return result;
+}
+
 export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewayChatClient {
   const {
     clientFactory,
@@ -539,7 +592,7 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
             const client = clientFactory(requestModel);
             await options.beforeRequest?.(currentModel);
             input.signal?.throwIfAborted();
-            const result = await client.complete({ ...input, model: requestModel });
+            const result = await completeWithRequestJournal(client, { ...input, model: requestModel });
             const callCost = estimateCost(result.usage, extractModelPricing(currentModel));
             accumulatedCost += callCost;
 
@@ -568,7 +621,7 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
             lastError = error;
             const elapsedSeconds = (Date.now() - startTime) / 1000;
 
-            if (error instanceof LlmBudgetExceededError) {
+            if (error instanceof LlmBudgetExceededError || error instanceof ModelRequestJournalError) {
               throw error;
             }
 

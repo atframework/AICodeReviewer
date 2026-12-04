@@ -81,8 +81,9 @@ Sources: root/package manifests, `pnpm-workspace.yaml`, `tsconfig.json`,
   out-of-band revision after the UI has read its baseline 409s the first UI
   publish. Cross-process conditions (agent stub spawn after webhook →
   scheduling → VCS → bundle → exe) exceed Playwright's 10 s `expect.poll`
-  default on cold full-suite starts; give those polls an explicit 60 s
-  budget. See `tests/browser/ui-run-isolation.spec.ts`.
+  default on cold full-suite starts. Poll for agent invocation first, then
+  for the report at its receiver, with explicit 60 s budgets. Keep the exact
+  recipient and report assertions in `tests/browser/ui-run-isolation.spec.ts`.
 - Upgrading `@playwright/test` requires `pnpm exec playwright install chromium`
   again: the new version pins another browser revision, and every spec then
   fails at launch with `Executable doesn't exist … chromium_headless_shell-<rev>`

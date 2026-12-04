@@ -4,6 +4,9 @@ import { isPlainObject, mergePiPackagePolicies, PI_RELEASE_PACKAGES, type Effect
 import type { BuiltinPiPackage } from "@aicr/agents";
 import { createPiPackagePreparer } from "./pi-package-artifact.js";
 import { createPiPackageUpdater, type PiUpdateJob } from "./pi-package-updates.js";
+import { gt } from "semver";
+
+export type PiPackageAction = "retry" | "rollback" | "resume";
 
 function scopedPolicies(config: EffectiveConfigV2, workspaceId?: string) {
   const layers = [
@@ -22,6 +25,26 @@ function scopedPolicies(config: EffectiveConfigV2, workspaceId?: string) {
 
 export interface RuntimePiPackage extends BuiltinPiPackage {
   readonly root: string;
+}
+
+async function verifyPreparedPackage(root: string, platform: string, item: BuiltinPiPackage): Promise<RuntimePiPackage | undefined> {
+  if (item.platform !== platform || !/^[0-9a-f]{64}$/u.test(item.id)) return undefined;
+  const artifactRoot = join(root, item.id);
+  const [base, physical, receipt] = await Promise.all([
+    realpath(root).catch(() => undefined),
+    realpath(artifactRoot).catch(() => undefined),
+    readFile(join(artifactRoot, "verified.json"), "utf8").then(raw => JSON.parse(raw) as unknown).catch(() => undefined),
+  ]);
+  if (!base || !physical || !isPlainObject(receipt) || receipt.id !== item.id || receipt.name !== item.name ||
+    receipt.version !== item.version || receipt.platform !== item.platform) return undefined;
+  const inside = relative(base, physical);
+  if (inside === "" || isAbsolute(inside) || inside === ".." || inside.startsWith(`..${sep}`)) return undefined;
+  return { ...item, root: physical };
+}
+
+function activeReviewPackages(config: EffectiveConfigV2, workspaceId?: string) {
+  return scopedPolicies(config, workspaceId).map(job => job.selection)
+    .filter(selection => allowed(selection) && selection.phases.includes("complex_review"));
 }
 
 function allowed(selection: PiPackageSelection): boolean {
@@ -85,36 +108,49 @@ export function createPiPackageService(options: {
       if (Object.hasOwn(PI_RELEASE_PACKAGES, selection.name)) return {
         status: "bundled", preparedVersion: PI_RELEASE_PACKAGES[selection.name as keyof typeof PI_RELEASE_PACKAGES],
       };
-      const state = await updater.read(selection);
-      if (!state) return { status: "unprepared" };
+      const record = await updater.readWithVersion(selection);
+      if (!record) return { status: "unprepared" };
+      const { state, version } = record;
       return {
         status: state.active ? "prepared" : state.target?.attempt.exhausted || state.discovery?.exhausted ? "exhausted"
           : (state.leaseUntil ?? 0) > Date.now() ? "preparing" : "pending",
         preparedVersion: state.active?.version, nextCheck: state.nextCheck || undefined,
         target: state.target, discovery: state.discovery,
+        ...(state.rollbackPin ? { rollbackPinned: true, ...(selection.autoUpdate ? { resumeVersion: version } : {}) } : {}),
+        ...(!state.rollbackPin && (state.target?.attempt.exhausted || state.discovery?.exhausted) ? { retryVersion: version } : {}),
+        ...(!state.rollbackPin && state.previous && state.active && gt(state.active.version, state.previous.version)
+          ? { rollbackVersion: version, previousVersion: state.previous.version } : {}),
       };
+    },
+    async control(action: PiPackageAction, input: {
+      readonly owner: string; readonly name: string; readonly expectedVersion: number; readonly operationId: string;
+    }) {
+      const match = jobs(await readConfig()).find(({ selection }) => selection.owner === input.owner && selection.name === input.name);
+      if (!match) return "unavailable" as const;
+      return action === "retry" ? updater.retry(match.selection, input.expectedVersion, input.operationId)
+        : updater.changeVersion(match.selection, input.expectedVersion, input.operationId, action);
     },
     async select(config: EffectiveConfigV2, workspaceId?: string): Promise<RuntimePiPackage[]> {
       if (process.platform !== "linux") return [];
       const selected: RuntimePiPackage[] = [];
-      for (const { selection } of scopedPolicies(config, workspaceId)) {
-        if (!allowed(selection) || !selection.phases.includes("complex_review")) continue;
+      for (const selection of activeReviewPackages(config, workspaceId)) {
         const state = await updater.read(selection);
         const active = state?.active;
-        if (!active || active.platform !== preparer.platform || !/^[0-9a-f]{64}$/u.test(active.id) || active.name !== selection.name) continue;
-        const artifactRoot = join(root, active.id);
-        const [base, physical, receipt] = await Promise.all([
-          realpath(root).catch(() => undefined),
-          realpath(artifactRoot).catch(() => undefined),
-          readFile(join(artifactRoot, "verified.json"), "utf8").then(raw => JSON.parse(raw) as unknown).catch(() => undefined),
-        ]);
-        if (!base || !physical || !isPlainObject(receipt) || receipt.id !== active.id || receipt.name !== active.name ||
-          receipt.version !== active.version || receipt.platform !== active.platform) continue;
-        const inside = relative(base, physical);
-        if (inside === "" || isAbsolute(inside) || inside === ".." || inside.startsWith(`..${sep}`)) continue;
-        selected.push({ ...active, root: physical, resources: selection.resources });
+        if (!active || active.name !== selection.name) continue;
+        const verified = await verifyPreparedPackage(root, preparer.platform, { ...active, resources: selection.resources });
+        if (verified) selected.push(verified);
       }
       return selected;
+    },
+    async restorePinned(packages: readonly BuiltinPiPackage[], workspaceId?: string): Promise<RuntimePiPackage[]> {
+      if (packages.length === 0) return [];
+      const allowed = new Set(activeReviewPackages(await readConfig(), workspaceId).map(item => item.name));
+      return Promise.all(packages.map(async item => {
+        if (!allowed.has(item.name)) throw new Error("A pinned Pi package from the saved review is no longer allowed.");
+        const verified = await verifyPreparedPackage(root, preparer.platform, item);
+        if (!verified) throw new Error("A pinned Pi package from the saved review is unavailable on this host.");
+        return verified;
+      }));
     },
   };
 }

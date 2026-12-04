@@ -539,6 +539,46 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (page.globals === true || page.entity === undefined) renderGlobalsSection(page);
     if (page.id === "agent") renderPiPackageCatalog();
     if (page.id === "advanced") renderGlobalReviewApi(page);
+    if (page.id === "review") renderReviewMetricsStatus();
+  }
+
+  function renderReviewMetricsStatus() {
+    const panel = el("section", "cfg-panel");
+    panel.append(el("h3", "cfg-subtitle", "Metrics export status"));
+    const status = el("div", "cfg-field-note");
+    status.setAttribute("role", "status");
+    const result = el("div", "cfg-field-note");
+    result.setAttribute("role", "status");
+    const names = { disabled: "Disabled", scheduled: "Scheduled", sending: "Sending", sent: "Last export accepted",
+      partial: "Some points rejected", http_error: "HTTP request rejected", transport_error: "Destination unreachable",
+      invalid_response: "Invalid response", oversized: "Payload exceeds the size limit", cancelled: "Cancelled",
+      empty: "No metrics in this interval", rate_limited: "Wait before testing again" };
+    const load = async () => {
+      try {
+        const value = await api.getReviewMetricsStatus();
+        const last = Number.isFinite(value.lastSuccessAt) ? ` · ${new Date(value.lastSuccessAt).toLocaleString()}` : "";
+        status.textContent = value.config === "missing_header" ? "A configured OTLP header value is unavailable"
+          : `${names[value.state] ?? "Status unavailable"}${last} · Attempts ${value.attempts} · Failures ${value.failures}`;
+        test.disabled = value.config !== "ready";
+      } catch {
+        status.textContent = "Metrics export status is unavailable";
+        test.disabled = true;
+      }
+    };
+    const test = button("cfg-btn cfg-btn-ghost", "Test OTLP connection", async () => {
+      test.disabled = true;
+      result.textContent = "Testing the active destination…";
+      try {
+        const response = await api.testReviewMetricsDestination();
+        result.textContent = response.state === "sent" ? "Collector accepted the test metric" : names[response.state] ?? "Connection test failed";
+      } catch (error) {
+        result.textContent = error?.status === 429 ? names.rate_limited : "Connection test failed";
+      } finally { await load(); }
+    });
+    test.disabled = true;
+    panel.append(status, button("cfg-btn cfg-btn-ghost", "Refresh export status", load), test, result);
+    els.main.append(panel);
+    void load();
   }
 
   function renderPiPackageCatalog() {
@@ -562,6 +602,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
         if (view.revision !== baseInput.baseRevision) throw new Error("Configuration changed. Reload the page before editing.");
         policyView = {
           ...view, baseInput,
+          owner: scope === "global" ? "global" : scope === "defaults" ? "workspace-defaults" : `workspace:${workspace}`,
           path: scope === "global" ? ["agent"] : scope === "defaults" ? ["workspaces", "defaults", "agent"]
             : ["workspaces", "instances", workspace, "agent"],
         };
@@ -616,6 +657,28 @@ function createApp({ root, api, runtime, formState, schedule }) {
             ? `Prepared version ${prepared.preparedVersion}.${time}` : `Preparation — ${prepared.status}.${time}`));
           if (attempt?.lastError) row.append(el("p", "cfg-field-note",
             `Last candidate attempt ${attempt.count}: ${attempt.lastError}${attempt.exhausted ? " (paused)" : ""}.`));
+          if (prepared.rollbackPinned) row.append(el("p", "cfg-field-note", "Automatic updates are paused after rollback."));
+          if (view.editable && entry.owner === view.owner) {
+            const actions = [
+              ["retry", prepared.retryVersion, `Retry preparation for ${entry.name}`],
+              ["rollback", prepared.rollbackVersion, `Roll back ${entry.name} to ${prepared.previousVersion}`],
+              ["resume", prepared.resumeVersion, `Resume updates for ${entry.name}`],
+            ];
+            for (const [action, expectedVersion, label] of actions) {
+              if (!Number.isSafeInteger(expectedVersion)) continue;
+              const result = el("span", "cfg-field-note");
+              const input = { owner: entry.owner, name: entry.name, expectedVersion, operationId: newOperationId() };
+              const actionButton = button("cfg-btn cfg-btn-ghost", label, async () => {
+                actionButton.disabled = true;
+                try { await api.controlPiPackage(action, input); await loadPolicies(); }
+                catch (error) {
+                  result.textContent = error?.message ?? "Could not update package preparation.";
+                  actionButton.disabled = false;
+                }
+              });
+              row.append(actionButton, result);
+            }
+          }
         }
         const releasePinned = entry.owner === "release";
         if (releasePinned) row.append(el("p", "cfg-field-note", "Version and updates are pinned by this AICR release."));
@@ -1334,13 +1397,74 @@ function createApp({ root, api, runtime, formState, schedule }) {
     for (const details of host.querySelectorAll("details.cfg-section")) syncOneSectionVisibility(details);
   }
 
-  function publishWorkspaceOverride(drawer, suffix, value) {
-    const path = ["workspaces", "instances", drawer.record.id, "agent", ...suffix];
+  function publishWorkspaceOverride(drawer, suffix, value, section = "agent") {
+    const path = ["workspaces", "instances", drawer.record.id, section, ...suffix];
     void submitChangeset({
       operations: [value === undefined ? { op: "unset", path } : { op: "set", path, value }],
       operationId: newOperationId(),
       context: { kind: "action", page: drawer.page, baseInput: drawer.baseInput, closeOnCommit: true },
     });
+  }
+
+  function renderReviewRoutingOverrides(drawer) {
+    const routing = drawer.record?.reviewRoutingOverrides;
+    if (!Array.isArray(routing?.fields) || !Array.isArray(routing.modelGroups)) return null;
+    const section = el("section", "cfg-panel");
+    section.append(el("h3", "cfg-subtitle", "Workspace review routing"));
+    const labels = { enabled: "Tiered review", classifier_model_chain: "Classifier model group",
+      simple_model_chain: "Simple review model group", complex_model_chain: "Complex review model group",
+      "long_task.enabled": "Long task routing", "long_task.classifier_model_chain": "Long task classifier model group",
+      "long_task.simple_model_chain": "Simple long task model group", "long_task.complex_model_chain": "Complex long task model group",
+      "evaluation.enabled": "Routing evaluation sampling", "evaluation.simple_shadow_rate": "Simple shadow sampling rate",
+      "evaluation.complex_simple_replay_rate": "Complex replay sampling rate",
+      "evaluation.min_effective_samples_per_tier": "Minimum effective routing samples per tier",
+      "evaluation.shadow_daily_budget_usd": "Daily shadow budget (USD)",
+      "evaluation.shadow_max_concurrency": "Maximum concurrent shadow jobs" };
+    for (const field of routing.fields) {
+      if (!Object.hasOwn(labels, field.key)) continue;
+      const row = el("div", "cfg-field");
+      const label = el("label", "cfg-field-label", labels[field.key]);
+      const toggle = field.key === "enabled" || field.key.endsWith(".enabled");
+      const samplingRate = field.key.endsWith("_rate");
+      const minimumSamples = field.key === "evaluation.min_effective_samples_per_tier";
+      const budget = field.key === "evaluation.shadow_daily_budget_usd";
+      const concurrency = field.key === "evaluation.shadow_max_concurrency";
+      const integer = minimumSamples || concurrency;
+      const numeric = samplingRate || budget || integer;
+      const input = el(numeric ? "input" : "select", "cfg-input");
+      input.id = `cfg-workspace-review-routing-${field.key}`;
+      label.htmlFor = input.id;
+      if (input instanceof HTMLInputElement) {
+        input.type = "number";
+        input.min = integer ? "1" : "0";
+        if (samplingRate) input.max = "1";
+        if (budget) input.max = "1000000";
+        if (concurrency) input.max = "32";
+        input.step = integer ? "1" : "any";
+      } else {
+        const values = toggle ? [["false", "Disabled"], ["true", "Enabled"]]
+          : [["", "Select a model group"], ...routing.modelGroups.map(group => [group, group])];
+        for (const [value, text] of values) {
+          const option = el("option", undefined, text);
+          option.value = value;
+          input.append(option);
+        }
+      }
+      input.value = String(field.value ?? (toggle ? false : samplingRate || budget ? 0 : minimumSamples ? 30 : concurrency ? 1 : ""));
+      input.required = true;
+      const suffix = ["routing", ...field.key.split(".")];
+      const origin = field.overridden ? "Database override" : field.fileValue !== undefined ? "Configuration file" : "Inherited";
+      row.append(label, input, el("div", "cfg-field-note", origin),
+        button("cfg-btn cfg-btn-primary", `Save ${labels[field.key]}`, () => {
+          if (!input.reportValidity()) return;
+          const value = toggle ? input.value === "true" : numeric ? Number(input.value) : input.value;
+          publishWorkspaceOverride(drawer, suffix, value, "review");
+        }));
+      if (field.overridden) row.append(button("cfg-btn cfg-btn-ghost", `Clear override for ${labels[field.key]}`,
+        () => publishWorkspaceOverride(drawer, suffix, undefined, "review")));
+      section.append(row);
+    }
+    return section;
   }
 
   function renderCompactionOverrides(drawer) {
@@ -1596,6 +1720,8 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (overrides !== null) box.append(overrides);
     const searchOverrides = renderSearchOverrides(drawer);
     if (searchOverrides !== null) box.append(searchOverrides);
+    const routingOverrides = renderReviewRoutingOverrides(drawer);
+    if (routingOverrides !== null) box.append(routingOverrides);
     if (drawer.record?.reviewApiOverride && !drawer.record.shadowedByFile) {
       const path = ["workspaces", "instances", drawer.record.name, "review_api", "tokens"];
       box.append(renderReviewApiEditor(drawer.record.reviewApiOverride, ({ tokens }) => submitChangeset({

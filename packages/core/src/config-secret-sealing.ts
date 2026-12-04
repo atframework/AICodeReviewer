@@ -189,6 +189,8 @@ export function resolveConfigSecretSealing(
 // Document walkers (config-shaped roots and database documents alike)
 // ---------------------------------------------------------------------------
 
+import { isMetricsHeadersPath, normalizeMetricsEndpoint } from "./config-review-observability.js";
+
 type LiteralTransform = (value: string, field: string) => string;
 
 function isWebSearchCredentialsMap(ancestors: readonly string[]): boolean {
@@ -229,6 +231,14 @@ export function mapConfigSecretLiterals<T>(root: T, transform: LiteralTransform)
       // key colliding with a credential field name (e.g. a template named
       // "token") must not seal or redact the document body.
       return value;
+    }
+    if (isMetricsHeadersPath(ancestors)) {
+      return Object.fromEntries(Object.entries(value).map(([name, entry]) => {
+        if (!isPlainObject(entry) || typeof entry.value !== "string") return [name, entry];
+        const endpoint = typeof entry.bound_endpoint === "string" ? normalizeMetricsEndpoint(entry.bound_endpoint) : undefined;
+        const scope = createHash("sha256").update(JSON.stringify([endpoint, name.toLowerCase()])).digest("hex");
+        return [name, { ...entry, value: transform(entry.value, "review_metrics.header." + scope) }];
+      }));
     }
     if (isWebSearchCredentialsMap(ancestors)) {
       // web_search credentials entries: a plain string stays an env var name;
@@ -352,7 +362,8 @@ export function carryOverSecretLiterals(stored: unknown, next: unknown, baseAnce
     }
     if (!isPlainObject(newValue)) return newValue;
     const oldObject = isPlainObject(oldValue) ? oldValue : {};
-    const credentialMap = ancestors.at(-1) === "credentials" && ancestors.includes("web_search");
+    const credentialMap = isWebSearchCredentialsMap(ancestors) || isMetricsHeadersPath(ancestors);
+    const metricsHeader = isMetricsHeadersPath(ancestors.slice(0, -1));
     // Keys explicitly nulled are clears, not omissions: never carry them over.
     const cleared = new Set(Object.entries(newValue)
       .filter(([, child]) => child === null)
@@ -363,10 +374,13 @@ export function carryOverSecretLiterals(stored: unknown, next: unknown, baseAnce
       if (child === null && (LITERAL_SECRET_FIELDS.has(key) || credentialMap)) continue;
       result[key] = visit(oldObject[key], child, [...ancestors, key]);
     }
+    // This map is replaced in full. Only entries still present may keep a masked value.
+    if (isMetricsHeadersPath(ancestors)) return result;
     for (const [key, child] of Object.entries(oldObject)) {
       if (Object.hasOwn(result, key) || cleared.has(key) || child === undefined) continue;
       if (reviewToken && key === "secret" && result.secret_env !== undefined) continue;
-      const credentialValue = key === "value" && isWebSearchCredentialsMap(ancestors.slice(0, -1));
+      if (metricsHeader && key === "value" && (result.env !== undefined || result.bound_endpoint !== oldObject.bound_endpoint)) continue;
+      const credentialValue = key === "value" && (metricsHeader || isWebSearchCredentialsMap(ancestors.slice(0, -1)));
       if (SEALED_LITERAL_SECRET_FIELDS.has(key) || key === "password_hash" || credentialValue) {
         result[key] = child;
         continue;

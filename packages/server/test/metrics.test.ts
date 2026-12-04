@@ -23,6 +23,21 @@ describe("metrics", () => {
     expect(body).toContain("aicr_tgrep_cache_sample_timestamp_seconds 2");
     expect(body).toContain("aicr_tgrep_cache_inventory_complete 1");
   });
+  it("projects independent search rates and lossless cache values for the admin view", () => {
+    const search = createTgrepIndexMetrics();
+    expect(search.snapshot()).toMatchObject({ snapshotHitRate: null, queryMatchRate: null, cache: null });
+    for (const outcome of ["hit", "miss", "miss", "bypass"] as const) search.lookup(outcome);
+    search.query({ queryId: "zero", outcome: "empty", durationMs: 11, truncated: false,
+      plan: { kind: "indexed", candidates: 1, rawCandidates: 1, total: 10, noNarrowing: false } });
+    search.query({ queryId: "matched", outcome: "matched", durationMs: 80, truncated: true });
+    search.query({ queryId: "timeout", outcome: "timeout", durationMs: 400_000, truncated: false });
+    search.inventory({ bytes: { checkout: 9_007_199_254_740_993n, index: 12n, residual: 0n }, readySnapshots: 1, incomplete: true }, 2000);
+    expect(search.snapshot(2)).toMatchObject({ scope: "process", snapshotHitRate: 1 / 3, snapshotMissRate: 2 / 3,
+      queryMatchRate: 1 / 2, planCoverage: 1 / 3, indexedPlanRate: 1, candidateFileRate: 0.1, truncated: 1,
+      queryLatency: { p50Ms: 100, p95Ms: null }, activeLeases: 2,
+      cache: { complete: false, sampledAtMs: 2000, bytes: { checkout: "9007199254740993", index: "12", residual: "0" } },
+    });
+  });
   it("labels partial cache samples with explicit accounting and completeness", () => {
     const search = createTgrepIndexMetrics();
     search.inventory({ bytes: { checkout: 100n, index: 50n, residual: 2n }, readySnapshots: 2, incomplete: true }, 3000);

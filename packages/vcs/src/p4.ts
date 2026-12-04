@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -32,6 +32,7 @@ import type {
 import { P4ReviewTargetError } from "./contracts.js";
 import { parseUnifiedDiff, type ParsedDiff } from "./diff.js";
 import { filterFilesByPatterns, filterFilesByWatchPath } from "./path-filters.js";
+import { compileP4StreamView, intersectP4Pattern, p4ChangeViewRow, p4SpecLines, type FixedP4StreamView } from "./p4-stream-view.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -613,6 +614,22 @@ function readP4ReviewRecord(stdout: string): Readonly<Record<string, unknown>> |
   return record;
 }
 
+function exactP4RevisionFile(description: Readonly<Record<string, unknown>>, index: string, depotPath: string, path: string): FixedP4ReviewFile {
+  const action = description[`action${index}`];
+  const headRevision = description[`rev${index}`];
+  const fileType = description[`type${index}`];
+  if (typeof action !== "string" || !/^[a-z]+(?:\/[a-z]+)?$/u.test(action) || !p4FixedNumber(headRevision) ||
+      typeof fileType !== "string" || fileType.length === 0) {
+    throw new Error("P4 returned inconsistent file revisions.");
+  }
+  return { path, depotPath, action, headRevision, binary: isP4NonTextType(fileType),
+    baseRevision: isP4AddAction(action) || headRevision === "1" ? null : String(Number(headRevision) - 1) };
+}
+
+type P4StreamMapping = ReturnType<typeof compileP4StreamView>;
+type P4Record = Readonly<Record<string, unknown>>;
+const p4StreamCandidateLimit = 32;
+
 export class P4VcsAdapter implements VcsAdapter {
   readonly kind = "p4" as const;
 
@@ -686,7 +703,7 @@ export class P4VcsAdapter implements VcsAdapter {
   }
 
   /** Resolve a submitted CL inside the configured depot or its trusted descendant. */
-  async resolveFixedReviewTarget(target: P4ReviewTarget, expectedServerId?: string): Promise<FixedP4ReviewTarget> {
+  async resolveFixedReviewTarget(target: P4ReviewTarget, expectedServerId?: string, checkDepotType = false): Promise<FixedP4ReviewTarget> {
     const bound = this.depot?.replace(/\/\.\.\.$/u, "").replace(/\/+$/u, "");
     if (!this.port || !exactP4DepotPath(bound)) {
       throw new P4ReviewTargetError("source_unavailable", "P4 review requires a configured server and depot path.");
@@ -697,19 +714,33 @@ export class P4VcsAdapter implements VcsAdapter {
       throw new P4ReviewTargetError("invalid_target", "The P4 target is outside the configured depot or revision range.");
     }
     try {
-      const inspect = async (...command: string[]): Promise<Readonly<Record<string, unknown>> | null> =>
-        readP4ReviewRecord((await this.runP4(["-ztag", "-Mj", ...command])).stdout);
-      const info = await inspect("info", "-s");
+      const type = checkDepotType || target.kind === "stream" ? await this.fixedDepotType(depot) : "local";
+      const info = await this.inspectFixed("info", "-s");
       const serverId = typeof info?.serverID === "string" && info.serverID !== "" ? info.serverID : null;
       if (typeof info?.serverAddress !== "string" || (expectedServerId !== undefined && serverId !== expectedServerId)) {
         throw new P4ReviewTargetError("source_unavailable", "P4 server identity did not match the configured source.");
       }
+      if (type === "stream" && target.kind !== "branch") {
+        const name = target.kind === "stream" ? target.name : bound;
+        if (!exactP4DepotPath(name) || !name.slice(2).includes("/") || (name !== bound && !name.startsWith(`${bound}/`))) {
+          throw new P4ReviewTargetError("invalid_target", "A P4 stream must be inside the authorized depot and use its exact name.");
+        }
+        if (info.caseHandling !== "insensitive" && info.caseHandling !== "sensitive") {
+          throw new Error("P4 did not report a supported stream case mode.");
+        }
+        const stream = await this.resolveFixedStream(name, bound, info.caseHandling === "insensitive",
+          target.kind === "changelist" ? target.number : undefined);
+        return { vcs: "p4", server: this.port, serverId, depotScope: `${bound}/...`, ...stream };
+      }
+      if (type !== "local" || target.kind === "stream") {
+        throw new P4ReviewTargetError("source_unavailable", "The fixed P4 review requires a local depot or an authorized stream.");
+      }
       const head = target.kind === "changelist" ? target.number :
-        (await inspect("changes", "-m", "1", "-s", "submitted", `${depot}/...`))?.change;
+        (await this.inspectFixed("changes", "-m", "1", "-s", "submitted", `${depot}/...`))?.change;
       if (!p4FixedNumber(head)) {
         throw new P4ReviewTargetError("target_not_found", "No visible submitted changelist was found.");
       }
-      const description = await inspect("describe", "-s", head);
+      const description = await this.inspectFixed("describe", "-s", head);
       if (description?.change !== head || description.status !== "submitted") {
         throw new P4ReviewTargetError("target_not_found", "The requested changelist is not a visible submitted change.");
       }
@@ -718,17 +749,10 @@ export class P4VcsAdapter implements VcsAdapter {
       for (const [tag, depotPath] of Object.entries(description)) {
         const index = /^depotFile(\d+)$/u.exec(tag)?.[1];
         if (index === undefined || !exactP4DepotPath(depotPath) || !depotPath.startsWith(`${depot}/`)) continue;
-        const action = description[`action${index}`];
-        const headRevision = description[`rev${index}`];
-        const fileType = description[`type${index}`];
-        if (typeof action !== "string" || !/^[a-z]+(?:\/[a-z]+)?$/u.test(action) || !p4FixedNumber(headRevision) ||
-            typeof fileType !== "string" || fileType.length === 0 || paths.has(depotPath)) {
-          throw new Error("P4 returned inconsistent file revisions.");
-        }
+        if (paths.has(depotPath)) throw new Error("P4 returned duplicate file paths.");
         const path = normalizeChangedPath(this.repositoryDir, depotPath.slice(bound.length + 1));
         paths.add(depotPath);
-        files.push({ path, depotPath, action, headRevision, binary: isP4NonTextType(fileType),
-          baseRevision: isP4AddAction(action) || headRevision === "1" ? null : String(Number(headRevision) - 1) });
+        files.push(exactP4RevisionFile(description, index, depotPath, path));
       }
       if (files.length === 0) {
         throw new P4ReviewTargetError("target_not_found", "This changelist has no visible files in the configured depot.");
@@ -745,28 +769,174 @@ export class P4VcsAdapter implements VcsAdapter {
     }
   }
 
-  /** Read only the exact file revisions captured by the admitted changelist. */
-  async diffFixedReviewTarget(target: FixedP4ReviewTarget): Promise<ParsedDiff> {
+  private async inspectFixed(...command: string[]): Promise<P4Record | null> {
+    return readP4ReviewRecord((await this.runP4(["-ztag", "-Mj", ...command])).stdout);
+  }
+
+  private async fixedDepotType(scope: string): Promise<string> {
+    const name = scope.slice(2).split("/", 1)[0]!;
+    const depot = await this.inspectFixed("depots", "-e", name);
+    if (depot?.name !== name || typeof depot.type !== "string") {
+      throw new P4ReviewTargetError("source_unavailable", "The fixed review requires a visible P4 depot.");
+    }
+    return depot.type;
+  }
+
+  private async readFixedStreamView(name: string, scope: string, insensitive: boolean, client: string,
+    labels: Map<string, { change: string; labelView: readonly string[] }>, head?: string): Promise<FixedP4StreamView> {
+    const spec = await this.inspectFixed("client", "-o", "-S", name, ...(head ? ["-c", head] : []), client);
+    if (spec?.Stream !== name || spec.Client !== client || p4SpecLines(spec, "LimitView").length) {
+      throw new Error("The P4 server did not return the requested generated stream view.");
+    }
+    const limits: FixedP4StreamView["limits"][number][] = [];
+    for (const row of p4SpecLines(spec, "ChangeView")) {
+      const { pattern, limit } = p4ChangeViewRow(row);
+      if (!intersectP4Pattern(pattern, scope)) continue;
+      if (/^\d+$/u.test(limit)) {
+        if (!p4FixedNumber(limit)) throw new Error("The P4 stream contains an invalid import changelist.");
+        limits.push({ pattern, change: limit });
+        continue;
+      }
+      if (!/^[a-zA-Z0-9_.-]{1,128}$/u.test(limit) || limit.startsWith("-")) {
+        throw new Error("The P4 stream contains an unsupported import limit.");
+      }
+      let pin = labels.get(limit);
+      if (!pin) {
+        const label = await this.inspectFixed("label", "-o", limit);
+        const change = typeof label?.Revision === "string" && label.Revision.startsWith("@") ? label.Revision.slice(1) : undefined;
+        if (label?.Label !== limit || !p4FixedNumber(change)) throw new Error("The P4 import label is not a fixed changelist alias.");
+        pin = { change, labelView: p4SpecLines(label, "View") };
+        labels.set(limit, pin);
+      }
+      limits.push({ pattern, ...pin });
+    }
+    return { name, client, insensitive, mappings: p4SpecLines(spec, "View"), limits };
+  }
+
+  private async resolveFixedStream(name: string, scope: string, insensitive: boolean, requested?: string):
+    Promise<Pick<FixedP4ReviewTarget, "head" | "files" | "stream">> {
+    const client = `aicr-fixed-${randomUUID().replaceAll("-", "")}`;
+    const labels = new Map<string, { change: string; labelView: readonly string[] }>();
+    const current = requested === undefined ? compileP4StreamView(await this.readFixedStreamView(name, scope, insensitive, client, labels)) : undefined;
+    let candidates: readonly string[];
+    if (current) {
+      const specs = [...new Set(current.sourceSpecs.map(spec => intersectP4Pattern(spec, scope)).filter((spec): spec is string => !!spec))];
+      if (specs.length === 0) throw new P4ReviewTargetError("target_not_found", "The P4 stream has no source in the authorized depot.");
+      if (specs.length > 48 || specs.join(" ").length > 12000) throw new Error("The P4 stream source selector is too broad.");
+      const { stdout } = await this.runP4(["-ztag", "-Mj", "changes", "-m", String(p4StreamCandidateLimit), "-s", "submitted", ...specs]);
+      if (Buffer.byteLength(stdout) > 512 * 1024) throw new Error("P4 stream changelist enumeration was too large.");
+      const changes = stdout.split(/\r?\n/u).filter(line => line.trim()).map(readP4ReviewRecord).filter(record => record !== null);
+      if (!changes.every(record => p4FixedNumber(record.change) && record.status === "submitted")) {
+        throw new Error("P4 returned an invalid stream changelist listing.");
+      }
+      candidates = [...new Set(changes.map(record => record.change as string))]
+        .sort((first, second) => Number(second) - Number(first));
+    } else {
+      candidates = [requested!];
+    }
+    for (const head of candidates.slice(0, p4StreamCandidateLimit)) {
+      const description = await this.inspectFixed("describe", "-s", head);
+      if (description?.change !== head || description.status !== "submitted") continue;
+      const stream = await this.readFixedStreamView(name, scope, insensitive, client, labels, head);
+      const view = compileP4StreamView(stream);
+      const files = new Map<string, FixedP4ReviewFile>();
+      for (const [tag, depotPath] of Object.entries(description)) {
+        const index = /^depotFile(\d+)$/u.exec(tag)?.[1];
+        if (index === undefined || !exactP4DepotPath(depotPath) || !depotPath.startsWith(`${scope}/`)) continue;
+        const revision = Number(head);
+        const file = exactP4RevisionFile(description, index, depotPath, "");
+        if (current && !(await this.visibleStreamReviewPaths(current, scope, revision, file)).length) continue;
+        for (const path of await this.visibleStreamReviewPaths(view, scope, revision, file)) {
+          const local = normalizeChangedPath(this.repositoryDir, path);
+          const existing = files.get(insensitive ? local.toLowerCase() : local);
+          if (existing) throw new Error("P4 stream files collide in the workspace.");
+          files.set(insensitive ? local.toLowerCase() : local, { ...file, path: local });
+        }
+      }
+      if (files.size === 0) continue;
+      const included = new Set(this.applyFilters([...files.values()].map(file => file.path)));
+      return { head, stream, files: [...files.values()].filter(file => included.has(file.path)) };
+    }
+    if (candidates.length >= p4StreamCandidateLimit) throw new Error("P4 stream candidate budget was exhausted.");
+    throw new P4ReviewTargetError("target_not_found", "No submitted changelist modified files visible in the authorized stream.");
+  }
+
+  private async streamFileAtPath(view: P4StreamMapping, scope: string, path: string, head: number):
+    Promise<{ depotPath: string; revision: string; binary: boolean } | undefined> {
+    for (const depotPath of view.candidates(path)) {
+      if (!exactP4DepotPath(depotPath) || !depotPath.startsWith(`${scope}/`)) return undefined;
+      const cap = view.changeLimit(depotPath, head);
+      if (!cap || cap < 1) continue;
+      const file = await this.inspectFixed("files", "-e", `${depotPath}@${cap}`);
+      if (file === null) continue;
+      if (typeof file.depotFile !== "string" || !file.depotFile.startsWith(`${scope}/`) || !exactP4DepotPath(file.depotFile) ||
+          !view.samePath(depotPath, file.depotFile) || !p4FixedNumber(file.rev) || !p4FixedNumber(file.change) ||
+          Number(file.change) > cap || typeof file.type !== "string") throw new Error("P4 did not return the pinned stream file.");
+      return { depotPath: file.depotFile, revision: file.rev, binary: isP4NonTextType(file.type) };
+    }
+    return undefined;
+  }
+
+  private async visibleStreamReviewPaths(view: P4StreamMapping, scope: string, head: number, file: FixedP4ReviewFile): Promise<string[]> {
+    if (view.changeLimit(file.depotPath, head) !== head) return [];
+    const result: string[] = [];
+    for (const path of view.pathsFor(file.depotPath)) {
+      if (view.candidates(path).length === 1) {
+        result.push(path);
+        continue;
+      }
+      const deleted = isP4DeleteAction(file.action);
+      const visible = await this.streamFileAtPath(view, scope, path, deleted ? head - 1 : head);
+      if (visible && view.samePath(visible.depotPath, file.depotPath)) result.push(path);
+    }
+    return result;
+  }
+
+  private async verifyFixedReviewTarget(target: FixedP4ReviewTarget, checkDepotType = false):
+    Promise<{ bound: string; depot: string; view?: P4StreamMapping }> {
     const bound = this.depot?.replace(/\/\.\.\.$/u, "").replace(/\/+$/u, "");
     const depot = target.depotScope.replace(/\/\.\.\.$/u, "");
     if (!this.port || target.server !== this.port || !exactP4DepotPath(bound) || !exactP4DepotPath(depot) ||
         (depot !== bound && !depot.startsWith(`${bound}/`)) || !p4FixedNumber(target.head)) {
       throw new P4ReviewTargetError("invalid_target", "The fixed P4 target does not match this adapter.");
     }
-    try {
-      const info = readP4ReviewRecord((await this.runP4(["-ztag", "-Mj", "info", "-s"])).stdout);
-      const serverId = typeof info?.serverID === "string" && info.serverID !== "" ? info.serverID : null;
-      if (typeof info?.serverAddress !== "string" || serverId !== target.serverId) {
-        throw new P4ReviewTargetError("source_unavailable", "The fixed P4 source identity has changed.");
+    const stream = target.stream;
+    if (stream && (!exactP4DepotPath(stream.name) || (stream.name !== bound && !stream.name.startsWith(`${bound}/`)) || depot !== bound)) {
+      throw new P4ReviewTargetError("invalid_target", "The fixed stream is outside this authorized P4 depot.");
+    }
+    if ((checkDepotType || stream) && (await this.fixedDepotType(depot)) !== (stream ? "stream" : "local")) {
+      throw new P4ReviewTargetError("source_unavailable", "The fixed review depot type has changed.");
+    }
+    const info = await this.inspectFixed("info", "-s");
+    const serverId = typeof info?.serverID === "string" && info.serverID !== "" ? info.serverID : null;
+    if (typeof info?.serverAddress !== "string" || serverId !== target.serverId ||
+        (stream && info.caseHandling !== (stream.insensitive ? "insensitive" : "sensitive"))) {
+      throw new P4ReviewTargetError("source_unavailable", "The fixed P4 source identity has changed.");
+    }
+    const view = stream ? compileP4StreamView(stream) : undefined;
+    for (const file of target.files) {
+      if (!exactP4DepotPath(file.depotPath) || !file.depotPath.startsWith(`${depot}/`) ||
+          (view ? !view.pathsFor(file.depotPath).some(path => normalizeChangedPath(this.repositoryDir, path) === file.path) ||
+            view.changeLimit(file.depotPath, Number(target.head)) !== Number(target.head)
+            : normalizeChangedPath(this.repositoryDir, file.depotPath.slice(bound.length + 1)) !== file.path) ||
+          !p4FixedNumber(file.headRevision) || typeof file.binary !== "boolean" || (file.baseRevision !== null &&
+            (!p4FixedNumber(file.baseRevision) || Number(file.baseRevision) !== Number(file.headRevision) - 1))) {
+        throw new P4ReviewTargetError("invalid_target", "A fixed P4 file is outside its captured scope or revision range.");
       }
+    }
+    return { bound, depot, ...(view ? { view } : {}) };
+  }
+
+  /** Read only the exact file revisions captured by the admitted changelist. */
+  async diffFixedReviewTarget(target: FixedP4ReviewTarget): Promise<ParsedDiff> {
+    return this.diffFixedReviewFiles(target.files, () => this.verifyFixedReviewTarget(target));
+  }
+
+  private async diffFixedReviewFiles(files: readonly FixedP4ReviewFile[], verify?: () => Promise<unknown>): Promise<ParsedDiff> {
+    try {
+      await verify?.();
       const patch: string[] = [];
-      for (const file of target.files) {
-        if (!exactP4DepotPath(file.depotPath) || !file.depotPath.startsWith(`${depot}/`) ||
-            normalizeChangedPath(this.repositoryDir, file.depotPath.slice(bound.length + 1)) !== file.path ||
-            !p4FixedNumber(file.headRevision) || typeof file.binary !== "boolean" || (file.baseRevision !== null &&
-              (!p4FixedNumber(file.baseRevision) || Number(file.baseRevision) !== Number(file.headRevision) - 1))) {
-          throw new P4ReviewTargetError("invalid_target", "A fixed P4 file is outside its captured scope or revision range.");
-        }
+      for (const file of files) {
         const deleted = isP4DeleteAction(file.action);
         if (deleted || file.baseRevision === null) {
           const revision = deleted ? file.baseRevision : file.headRevision;
@@ -796,6 +966,84 @@ export class P4VcsAdapter implements VcsAdapter {
       if (error instanceof P4ReviewTargetError) throw error;
       throw new P4ReviewTargetError("source_unavailable", "The configured P4 source could not read the fixed file revisions.");
     }
+  }
+
+  /** Use submitted file revisions for changed files, and the admitted snapshot for related files. */
+  forFixedReviewTarget(target: FixedP4ReviewTarget, beforeRead?: () => Promise<void>): VcsAdapter & Pick<P4VcsAdapter, "diff"> {
+    let scope: Awaited<ReturnType<P4VcsAdapter["verifyFixedReviewTarget"]>>;
+    const byPath = new Map(target.files.map(file => [file.path, file]));
+    const files = [...byPath.keys()];
+    const baseRevision = String(Number(target.head) - 1);
+    const range = { baseRevision, headRevision: target.head, files };
+    const select = (selected: ChangeRange) => {
+      const requested = new Set(selected.files);
+      return target.files.filter(file => requested.has(file.path));
+    };
+    const read = async <T>(operation: () => Promise<T>): Promise<T> => {
+      await beforeRead?.();
+      scope ??= await this.verifyFixedReviewTarget(target, true);
+      return operation();
+    };
+    const specFor = async (path: string) => {
+      const version = byPath.get(path);
+      if (version) {
+        if (isP4DeleteAction(version.action) || version.binary) return undefined;
+        return `${version.depotPath}#${version.headRevision}`;
+      }
+      if (scope.view) {
+        if (!this.applyFilters([path]).length) {
+          throw new P4ReviewTargetError("invalid_target", "P4 context is outside the fixed review scope.");
+        }
+        const storagePath = path.replace(/%(?!25|2a|23|40)/giu, "%25").replaceAll("@", "%40").replaceAll("#", "%23").replaceAll("*", "%2A");
+        const file = await this.streamFileAtPath(scope.view, scope.depot, storagePath, Number(target.head));
+        return file && !file.binary ? `${file.depotPath}#${file.revision}` : undefined;
+      }
+      const literal = path.replaceAll("%", "%25").replaceAll("@", "%40").replaceAll("#", "%23").replaceAll("*", "%2A");
+      const depotPath = `${scope.bound}/${literal}`;
+      if (!exactP4DepotPath(depotPath) || !depotPath.startsWith(`${scope.depot}/`) || !this.applyFilters([path]).length) {
+        throw new P4ReviewTargetError("invalid_target", "P4 context is outside the fixed review scope.");
+      }
+      return `${depotPath}@${target.head}`;
+    };
+    const materialize = async (path: string, root: string) => {
+      const spec = await specFor(path);
+      if (!spec) return undefined;
+      const content = (await this.runP4(["print", "-q", spec])).stdout;
+      const destination = join(root, normalizeChangedPath(root, path));
+      await mkdir(dirname(destination), { recursive: true });
+      await writeFile(destination, content, "utf8");
+      return content;
+    };
+    return {
+      kind: "p4",
+      listChanges: () => read(async () => range),
+      diff: selected => read(() => this.diffFixedReviewFiles(select(selected))),
+      fetchScoped: (selected, workspace) => read(async () => {
+        const rootDir = resolve(workspace.sourceDir);
+        const fetchedFiles: string[] = [];
+        for (const file of select(selected)) {
+          if (await materialize(file.path, rootDir) !== undefined) fetchedFiles.push(file.path);
+        }
+        return { workspaceId: workspace.id, rootDir, fetchedFiles };
+      }),
+      fetchExtraContext: (request, workspace) => read(async () => {
+        const root = resolve(workspace.sourceDir);
+        const path = normalizeChangedPath(root, request.path);
+        const content = await materialize(path, root);
+        if (content === undefined) throw new P4ReviewTargetError("target_not_found", "P4 context has no text at the fixed revision.");
+        return { path, content: selectLineRange(content, request.startLine, request.endLine) };
+      }),
+      fetchAttribution: (request, workspace) => read(async () => {
+        const path = normalizeChangedPath(resolve(workspace.sourceDir), request.path);
+        const spec = await specFor(path);
+        return spec ? this.attributePath(request, path, spec) : { path, status: "not_found", entries: [] };
+      }),
+      fetchRevisionCommittedAt: () => read(() => this.fetchRevisionCommittedAt(target.head)),
+      listReviewCommitMetadataPage: query => read(async () => {
+        const page = await this.listCommitMetadataPage({ ...query, scopeRef: target.depotScope, baseRevision, headRevision: target.head });
+        return { ...page, records: page.records.map(record => ({ ...record, changedPaths: files })) };
+      }),
+    };
   }
 
   private buildEnv(): Readonly<Record<string, string>> | undefined {
@@ -1083,6 +1331,10 @@ export class P4VcsAdapter implements VcsAdapter {
     const depotPath = this.toDepotPrintPath(req.path, normalizedPath);
     const annotateTarget = req.revision ? `${depotPath}@${req.revision}` : depotPath;
 
+    return this.attributePath(req, normalizedPath, annotateTarget);
+  }
+
+  private async attributePath(req: AttributionRequest, normalizedPath: string, annotateTarget: string): Promise<AttributionResult> {
     let annotateStdout: string;
     try {
       const result = await this.runP4(["annotate", "-c", annotateTarget]);

@@ -14,14 +14,16 @@ A02 的搜索配置接入 `agent.web_search.{enabled,providers,exclude,timeout_s
 env 引用及新写入的封存密钥。清除一项后，工作区恢复使用该字段的文件或继承值。若 YAML 删除 workspace，
 下一次 preview、publish 或 restore 会清理其孤儿覆盖，保留仍有效的覆盖，不阻断无关修改。
 数据库格式 4 增加文件 workspace 的 SearXNG 端点、过滤项和凭据覆盖。`resolveAnalysisSelection`
-在较窄作用域变更端点时切断旧 SearXNG 凭据的继承，发布预览与运行时使用同一规则。Admin 修改或清除
-endpoint 覆盖时也会清除同层保存的凭据，同一 changeset 显式写入的新凭据除外；token 与 Basic 轮换会移除
-同层旧 scheme。后续层恢复相同 endpoint 时，可恢复该 endpoint 原有的凭据及其授权来源；不匹配最终 endpoint
+在较窄作用域变更端点时切断旧 SearXNG 凭据的继承，发布预览与运行时使用同一规则。Admin 将 endpoint 改为不同值或
+清除覆盖时会清除同层保存的凭据，同一 changeset 显式写入的新凭据除外；保存与继承值相同的 endpoint 只会固定目的地，
+不会清除凭据。token 与 Basic 轮换会移除同层旧 scheme。后续层恢复相同 endpoint 时，可恢复该 endpoint 原有的凭据及其授权来源；不匹配最终 endpoint
 的凭据不会发送。清除覆盖后仍可恢复该层的文件值或继承值。宿主根据固定 generation 绑定端点和鉴权。锁定版 `pi-web-access` 0.48.0 读取 `SEARXNG_BASE_URL`
 的优先级高于 JSON，因此 worker 将它固定为内部占位地址，由宿主代理真正的 `/search` 查询。
 宿主禁止重定向，真实地址及 Bearer 或 Basic 凭据不进入 worker。 [Pi 商店](https://pi.dev/packages/pi-web-access)
 
 当前真源是 `packages/core/src/config.ts` 的 schema，`config-source.ts` 管理文件与数据库合并和所有权，`config-components.ts`、`config-ui-spec.ts` 决定字段能力和表单。服务通过 `config-api.ts` preview/publish 与 `runtime-config.ts` 安装 generation。ConfigStore 的持久实现支持 `storage`（SQLite 或 PostgreSQL）与 `redis`（`createRedisConfigStore`）三后端等价；业务关系表（插件制品/作业、触发请求、观测指标）落 `StoreDb`（SQLite 或 PostgreSQL）。现行全局 `agent`、`review` 前缀允许 DB 优先；文件拥有的实体目前会整体锁住同名记录（`file_owned`），`server` 整段属于 bootstrap。只在 schema 上新增字段会出现“文件可用、控制台保存被拒绝”的情况。
+
+格式 4 支持 `review.routing` 的全局、workspace defaults、工作区实体与 v2 分析规则。文件工作区的 **Workspace review routing** 保存模型组、分层开关、评估抽样开关及两个抽样比例的独立覆盖。启用时校验引用的模型组，清除覆盖恢复该字段的文件或继承值。无头部署启用分层后会初始化业务库，评审从固定 generation 读取模型组和抽样配置。[分层评审](builtin-agent-routing.md#一次路由的生命周期)
 
 | 同一配置对象 | 管理页和生效位置 |
 | --- | --- |
@@ -29,7 +31,7 @@ endpoint 覆盖时也会清除同层保存的凭据，同一 changeset 显式写
 | `llm.providers`、`llm.model_chain`、`llm.model_catalog`、`review.routing` 及其 workspace 策略 | 编辑模型组、分类/简单/复杂/长任务引用、复杂档内联回判开关（随评估启用）、简单档抽查率、复杂档简单链对照率、评估日预算与并发上限、公布估计所需有效样本量、可选独立校准链与抽查率、模型元数据 overrides；preview 展示解析后的模型、窗口、价格来源与压缩点。路由及长任务使用同一个版本。 |
 | `prompts.system`、workspace prompt/skills | 管理内置模板的可覆盖正文、选择与引用；受保护规则由宿主组装。模板 revision 与执行决策同时固定。 |
 | 顶层 `review_api` 与 `workspaces.instances.<id>.review_api` | 可维护多 token、principal、scopes、允许目标、别名及到期时间。使用独立业务前缀，使编辑不受 `server` 启动参数锁定。写权限限受信管理员。 |
-| `search.tgrep` 与 `observability.review_metrics` | 搜索策略、索引 TTL/清理与构建、盘点、采样、保留期、外发目标/凭据/维度和预算。原 tgrep 字段目前标注 bootstrap，需逐字段接入可发布的 manager 工厂。缓存根变更受部署授权根限制，发布后新 manager 用新路径，旧租约释放前保留旧 manager 与清理归属。 |
+| `search.tgrep` 与 `observability.review_metrics` | `query_plan_sample_rate` 与 `retention_days` 支持 YAML 与 Admin。查询采样由评审固定 generation 消费，保留期由窗口查询与周期清理读取当前配置。索引 TTL、清理和构建沿用 bootstrap 配置。可管理盘点周期、外发目标与凭据待接入。缓存根变更受部署授权根限制，发布后新 manager 用新路径，旧租约释放前保留旧 manager 与清理归属。 |
 
 **实现顺序。**
 

@@ -73,6 +73,7 @@ Narrative: [LLM providers and models](/en/configuration/llm/).
 | `llm.providers[].api_key` | string | — | Literal API key; mutually exclusive with `api_key_env` (literal wins); sealed when published to the database |
 | `llm.providers[].api_version` | string | — | API version (Azure, etc.) |
 | `llm.providers[].catalog_provider` | string | — | Override the models.dev provider id for catalog lookup |
+| `llm.providers[].copilot_auth_file` | string | — | Host path to a Pi OAuth file for GitHub Copilot. Explicit provider tokens take precedence |
 | `llm.providers[].catalog_id` | string | — | Override the models.dev `<provider>/<model>` id for catalog lookup |
 | `llm.providers[].reasoning_effort` | enum | — | Reasoning effort tier: `minimal`, `low`, `medium`, `high`, `max` (passthrough) |
 | `llm.providers[].thinking_level` | enum | — | Coarser thinking tier: `off`, `minimal`, `low`, `medium`, `high`, `max` (passthrough) |
@@ -575,6 +576,29 @@ Narrative: [Agent and sandbox](/en/configuration/agent/).
 | `agent.web_search.searxng.language` | string | — | SearXNG language filter |
 | `agent.web_search.searxng.safesearch` | int 0–2 | — | SearXNG safe-search level |
 
+## `observability.review_metrics`
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `observability.review_metrics.query_plan_sample_rate` | number | — | Probability from 0 to 1 of collecting query-plan diagnostics from a managed code search. Runtime default `0`. |
+| `observability.review_metrics.retention_days` | number | — | Number of days to keep recorded code search activity. Accepts whole days from 1 to 365. Runtime default `30`. |
+| `observability.review_metrics.cache_scan_interval_seconds` | integer | — | Run bounded search cache inventory every 60–3,600 seconds. Runtime default `3600`. |
+| `observability.review_metrics.routing_window_hours` | integer | — | Export routing gauges over a rolling window of 1–168 hours. Runtime default `24`. |
+| `observability.review_metrics.prometheus.enabled` | boolean | — | Add shared gauges to `/metrics`. Defaults to `false`. |
+| `observability.review_metrics.prometheus.families` | array | — | Select `tgrep`, `routing`, or both. Both are selected by default. |
+| `observability.review_metrics.prometheus.workspace_labels` | boolean | — | Add workspace labels to the authenticated `/api/admin/metrics/review` scrape. Defaults to `false`. |
+| `observability.review_metrics.prometheus.workspace_allowlist` | array | — | Include up to 16 exact workspace IDs on the authenticated scrape. Defaults to empty. |
+| `observability.review_metrics.otlp.enabled` | boolean | — | Push business metrics to the configured Collector. Defaults to `false`. |
+| `observability.review_metrics.otlp.protocol` | enum | — | Metrics transport. Defaults to `http/protobuf`. |
+| `observability.review_metrics.otlp.endpoint` | string | — | Full HTTPS receiver URL, such as `https://collector.example.org/v1/metrics`. HTTP is allowed on loopback. |
+| `observability.review_metrics.otlp.headers.<id>.env` | string | — | Read a header value from an environment variable with a grant for the exact destination. |
+| `observability.review_metrics.otlp.headers.<id>.value` | string | — | Literal header value. Pair it with `bound_endpoint` and leave `env` unset. Database overrides seal the value. |
+| `observability.review_metrics.otlp.headers.<id>.bound_endpoint` | string | — | Exact effective receiver URL that authorizes use of a literal header. |
+| `observability.review_metrics.otlp.families` | array | — | Select `tgrep`, `routing`, or both. Both are selected by default. |
+| `observability.review_metrics.otlp.interval_seconds` | integer | — | Export interval from 15 to 3,600 seconds. Runtime default `60`. |
+| `observability.review_metrics.otlp.timeout_seconds` | integer | — | HTTP deadline from 1 to 30 seconds. Runtime default `10`. |
+| `observability.review_metrics.otlp.workspace_allowlist` | array | — | Include up to 16 exact workspace IDs in push exports. Defaults to empty. |
+
 ## `search.tgrep`
 
 These server settings apply to indexed Git reviews. See [MCP tools](/en/integrations/mcp-tools/) for query options.
@@ -596,6 +620,20 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.exclude` | string[] | `["**/vendor/**", "**/*.min.js", "**/*.lock"]` | Glob patterns to exclude (applied after include) |
 | `review.max_files` | int > 0 | `2000` | Max analyzed files per review; counts only files that pass the `review.include`/`exclude` filters — filter-passing paths beyond the cap are dropped with a visible truncation log, excluded files never count |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch budget (20 MiB) over the analyzed diff only: files dropped by the review filters never count toward it; oversized analyzed patches are rejected before model calls and the rejection reason shows as a failed run in Recent Runs |
+| `review.routing.enabled` | boolean | off | Enable classification before review dispatch. Workspaces and matching rules can override this setting. |
+| `review.routing.classifier_model_chain` | string | — | Nonempty `llm.model_chain` group for the bounded, tool-free classification request. Required when routing is enabled. |
+| `review.routing.simple_model_chain` | string | — | Nonempty model group for changes classified as simple with complete evidence. Required when routing is enabled. |
+| `review.routing.evaluation.enabled` | boolean | `false` | Store a versioned sampling decision and accept inline assessments from initially complex built-in reviews. Background comparisons support built-in Git webhook reviews with fixed revisions. |
+| `review.routing.evaluation.simple_shadow_rate` | number | `0` | Probability from 0 to 1 of selecting an initially simple review for a complex-chain comparison. |
+| `review.routing.evaluation.complex_simple_replay_rate` | number | `0` | Independent probability from 0 to 1 of selecting an initially complex review for a simple-chain comparison. |
+| `review.routing.evaluation.min_effective_samples_per_tier` | integer | `30` | Minimum effective sample size in each initially assigned tier with traffic before the dashboard shows a point estimate. |
+| `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | UTC daily comparison budget in USD per workspace, shared by both comparison directions. Zero keeps inline assessments available with zero comparison requests. |
+| `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | Concurrent comparisons per workspace across replicas sharing the business database. Range 1–32. |
+| `review.routing.complex_model_chain` | string | effective primary model group | Model group for complex changes and classification fallbacks. |
+| `review.routing.long_task.enabled` | boolean | `false` | Allow administrators to start read-only long tasks from an admitted fixed review source. Set it in YAML or manage it in Config. |
+| `review.routing.long_task.classifier_model_chain` | string | — | Nonempty named group for the bounded classification request. Required when long task routing is enabled. |
+| `review.routing.long_task.simple_model_chain` | string | — | Nonempty named group for simple long task steps. Required when long task routing is enabled. |
+| `review.routing.long_task.complex_model_chain` | string | — | Nonempty named group for complex steps and interrupted classification recovery. Required when long task routing is enabled. |
 | `review.incremental` | boolean | `true` | False adds complete head files, bounded by max_patch_bytes |
 | `review.skip_lgtm` | boolean | `true` | Skip reviews that look clean |
 | `review.output_language` | string | `zh-CN` | Output language for summaries |
@@ -630,7 +668,7 @@ Machine credentials apply only to the versioned workspace review endpoints. Defi
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `review_api.enabled` | boolean | `false` | Enable machine API authentication. Durable review submission requires the request scheduler. |
+| `review_api.enabled` | boolean | `false` | Enable the machine API and durable submission for configured Git, SVN, classic P4 depots, and P4 streams. |
 | `review_api.tokens[].id` | string | — | Key ID, unique across the deployment. |
 | `review_api.tokens[].principal` | string | — | Stable caller identity. Keep it when rotating keys for the same caller. |
 | `review_api.tokens[].scopes` | string[] | — | One or both of `review:create` and `review:read`. |
@@ -649,7 +687,7 @@ Machine credentials apply only to the versioned workspace review endpoints. Defi
 | `workspaces.instances.<id>.review_api.branches.<id>` | object | — | Trusted branch alias. Set exactly one of `svn_path`, `p4_depot`, and `p4_stream`. An Admin override replaces the alias map, and clearing the override restores the file configuration. |
 | `workspaces.instances.<id>.review_api.branches.<id>.svn_path` | string | — | Relative directory inside the workspace's bound SVN source. |
 | `workspaces.instances.<id>.review_api.branches.<id>.p4_depot` | string | — | Configured P4 depot subtree, with a final `/...` wildcard. |
-| `workspaces.instances.<id>.review_api.branches.<id>.p4_stream` | string | — | Exact P4 stream name. Stream view resolution requires the corresponding review adapter. |
+| `workspaces.instances.<id>.review_api.branches.<id>.p4_stream` | string | — | Exact stream name within the authorized depot scope. Reviews pin the historical view and import limits. A numeric stream changelist requires a workspace bound to that exact stream. |
 
 ## `queue`
 

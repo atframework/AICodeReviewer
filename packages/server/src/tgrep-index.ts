@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { renameSync, statSync } from "node:fs";
 import {
   copyFile,
   link,
@@ -14,14 +15,16 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 import type { ResolvedSearchTgrepConfig, WorkspaceLayout } from "@aicr/core";
 import type { TgrepQueryObservation } from "@aicr/mcp-output";
+import type { SearchObservation, SearchSnapshotLease, SearchSnapshotLeases } from "@aicr/store";
 
 import { createTgrepIndexMetrics, type TgrepSnapshotOutcome } from "./metrics.js";
-import { measureTgrepCacheRoots } from "./tgrep-cache-footprint.js";
+import { measureTgrepCacheRoots, type TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
+import { identifyCacheRoot, readCacheIdentity } from "./tgrep-cache-identity.js";
 
 export const TGREP_CACHE_DIR_NAME = ".tgrep-cache";
 export const TGREP_SANDBOX_MOUNT_PATH = "/workspace/tgrep-cache";
@@ -29,6 +32,8 @@ const SANDBOX_CHECKOUT = `${TGREP_SANDBOX_MOUNT_PATH}/checkout`;
 const SANDBOX_INDEX = `${TGREP_SANDBOX_MOUNT_PATH}/index`;
 const READY_FILE = "ready.json";
 const SNAPSHOT_PREFIX = "aicr-tgrep-";
+const RETIRED_PREFIX = ".aicr-retired-snapshot-";
+const RENEW_SNAPSHOT_LEASE_MS = 2 * 60 * 1000;
 
 export interface TgrepSearchHandle {
   readonly enabled: boolean;
@@ -38,8 +43,8 @@ export interface TgrepSearchHandle {
   readonly indexDir: string;
   readonly sandboxIndexDir?: string;
   readonly detail?: string;
-  readonly release?: () => void;
-  readonly observeQuery?: (observation: TgrepQueryObservation) => void;
+  readonly release?: () => void | Promise<void>;
+  readonly observeQuery?: (observation: TgrepQueryObservation, occurredAt?: number) => void;
 }
 
 export interface TgrepPrepareInput {
@@ -62,6 +67,9 @@ export interface TgrepIndexManagerOptions {
   readonly spawnProcess?: typeof spawn;
   readonly now?: () => number;
   readonly measureCacheRoots?: typeof measureTgrepCacheRoots;
+  readonly observe?: (entry: SearchObservation) => void;
+  readonly observeCapacity?: (entry: TgrepCacheFootprint & { id: string; workspace: string }) => Promise<void>;
+  readonly snapshotLeases?: SearchSnapshotLeases;
   readonly logger?: (record: {
     level: "warn";
     msg: string;
@@ -109,8 +117,8 @@ function waitForCommand(child: ChildProcess, command: string): Promise<void> {
 
 /**
  * Share immutable Git snapshots between reviews of the same source and head.
- * A review holds its snapshot through follow-ups and sandbox teardown. Cache
- * storage is local to the server, like the Git clone and run directories.
+ * A review holds its snapshot through follow-ups and sandbox teardown. Replicas
+ * sharing a persistent store and physical cache coordinate snapshot retirement.
  */
 export class TgrepIndexManager {
   readonly metrics = createTgrepIndexMetrics();
@@ -118,6 +126,9 @@ export class TgrepIndexManager {
   private readonly spawnProcess: typeof spawn;
   private readonly now: () => number;
   private readonly measureCacheRoots: typeof measureTgrepCacheRoots;
+  private readonly observe: TgrepIndexManagerOptions["observe"];
+  private readonly observeCapacity: TgrepIndexManagerOptions["observeCapacity"];
+  private readonly snapshotLeases: TgrepIndexManagerOptions["snapshotLeases"];
   private readonly log: NonNullable<TgrepIndexManagerOptions["logger"]>;
   private readonly leases = new Map<string, number>();
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -127,6 +138,9 @@ export class TgrepIndexManager {
     this.spawnProcess = options.spawnProcess ?? spawn;
     this.now = options.now ?? Date.now;
     this.measureCacheRoots = options.measureCacheRoots ?? measureTgrepCacheRoots;
+    this.observe = options.observe;
+    this.observeCapacity = options.observeCapacity;
+    this.snapshotLeases = options.snapshotLeases;
     this.log =
       options.logger ?? ((record) => console.warn(JSON.stringify(record)));
   }
@@ -146,6 +160,7 @@ export class TgrepIndexManager {
   }
 
   async prepare(input: TgrepPrepareInput): Promise<TgrepSearchHandle> {
+    const { workspaceId } = input;
     const cacheRoot = this.cacheRootFor(input);
     const degraded = {
       ...snapshotPaths(cacheRoot),
@@ -153,7 +168,7 @@ export class TgrepIndexManager {
       state: "degraded" as const,
     };
     if (!this.config.enabled) {
-      this.metrics.lookup("bypass");
+      this.recordLookup(workspaceId, "bypass");
       return { ...degraded, detail: "disabled" };
     }
 
@@ -161,7 +176,7 @@ export class TgrepIndexManager {
     return this.serialize(cacheRoot, async () => {
       const waitedMs = performance.now() - scheduledAt;
       if (input.signal?.aborted) {
-        this.metrics.lookup("bypass", waitedMs);
+        this.recordLookup(workspaceId, "bypass", waitedMs);
         return { ...degraded, detail: "cancelled" };
       }
       let outcome: TgrepSnapshotOutcome = "error";
@@ -170,6 +185,8 @@ export class TgrepIndexManager {
         await mkdir(cacheRoot, { recursive: true });
         if (!(await lstat(cacheRoot)).isDirectory())
           throw new Error("tgrep cache must be a directory, without symlinks");
+        const cacheIdentity = this.snapshotLeases ? await identifyCacheRoot(cacheRoot, workspaceId) : undefined;
+        if (this.snapshotLeases && !cacheIdentity) throw new Error("Shared tgrep cache identity is unavailable");
         const identity = await realpath(input.sourceRoot);
         if (input.signal?.aborted) {
           outcome = "bypass";
@@ -185,20 +202,29 @@ export class TgrepIndexManager {
           const startedAt = performance.now();
           try {
             snapshot = await this.buildSnapshot(cacheRoot, identity, input);
-            this.metrics.build("ready", performance.now() - startedAt);
+            this.recordBuild(workspaceId, "ready", performance.now() - startedAt);
           } catch (error) {
-            this.metrics.build("failed", performance.now() - startedAt);
+            this.recordBuild(workspaceId, "failed", performance.now() - startedAt);
             throw error;
           }
         }
-        const now = new Date(this.now());
-        await utimes(join(snapshot, READY_FILE), now, now);
+        const shared = cacheIdentity && await this.snapshotLeases?.acquire({ root: cacheIdentity.id, snapshot: basename(snapshot) });
+        const release = this.lease(snapshot, shared);
+        try {
+          input.signal?.throwIfAborted();
+          const now = new Date(this.now());
+          // Acquisition can follow a concurrent retirement. Only hand out a still-ready path.
+          await utimes(join(snapshot, READY_FILE), now, now);
+        } catch (error) {
+          await release();
+          throw error;
+        }
         return {
           ...snapshotPaths(snapshot),
           enabled: true,
           state: "ready",
-          release: this.lease(snapshot),
-          observeQuery: this.metrics.query,
+          release,
+          observeQuery: this.observe ? (query: TgrepQueryObservation, occurredAt?: number) => this.recordQuery(workspaceId, query, occurredAt) : this.metrics.query,
         };
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -210,9 +236,31 @@ export class TgrepIndexManager {
         });
         return { ...degraded, detail };
       } finally {
-        this.metrics.lookup(outcome, waitedMs);
+        if (this.observeCapacity && !this.snapshotLeases && (outcome === "hit" || outcome === "miss")) {
+          await identifyCacheRoot(cacheRoot, workspaceId).catch(() => {
+            this.log({ level: "warn", msg: "tgrep cache inventory identity unavailable", workspaceId });
+          });
+        }
+        this.recordLookup(workspaceId, outcome, waitedMs);
       }
     });
+  }
+
+  recordLookup(workspace: string, outcome: TgrepSnapshotOutcome, durationMs?: number): void {
+    this.metrics.lookup(outcome, durationMs);
+    this.observe?.({ id: randomUUID(), workspace, occurredAt: this.now(), kind: "lookup", outcome,
+      ...(durationMs === undefined ? {} : { durationMs }) });
+  }
+
+  private recordBuild(workspace: string, outcome: "ready" | "failed", durationMs: number): void {
+    this.metrics.build(outcome, durationMs);
+    this.observe?.({ id: randomUUID(), workspace, occurredAt: this.now(), kind: "build", outcome, durationMs });
+  }
+
+  private recordQuery(workspace: string, query: TgrepQueryObservation, occurredAt = this.now()): void {
+    this.metrics.query(query);
+    this.observe?.({ id: query.queryId, workspace, occurredAt, kind: "query", outcome: query.outcome,
+      durationMs: query.durationMs, truncated: query.truncated, ...(query.plan ? { plan: query.plan } : {}) });
   }
 
   private async findSnapshot(
@@ -385,28 +433,67 @@ export class TgrepIndexManager {
     }
   }
 
-  private lease(snapshot: string): () => void {
+  private lease(snapshot: string, shared?: SearchSnapshotLease): () => Promise<void> {
     this.leases.set(snapshot, (this.leases.get(snapshot) ?? 0) + 1);
     let released = false;
-    return () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reported = false;
+    const renew = async (): Promise<void> => {
+      if (released || !shared) return;
+      try {
+        if (!await shared.renew()) {
+          this.log({ level: "warn", msg: "tgrep snapshot lease expired" });
+          return;
+        }
+        reported = false;
+      } catch {
+        if (!reported) this.log({ level: "warn", msg: "tgrep snapshot lease could not be renewed" });
+        reported = true;
+      }
+      if (!released) scheduleRenewal();
+    };
+    const scheduleRenewal = () => {
+      timer = setTimeout(() => { void renew(); }, RENEW_SNAPSHOT_LEASE_MS);
+      timer.unref();
+    };
+    if (shared) scheduleRenewal();
+    return async () => {
       if (released) return;
       released = true;
+      clearTimeout(timer);
       const count = this.leases.get(snapshot) ?? 1;
       if (count === 1) this.leases.delete(snapshot);
       else this.leases.set(snapshot, count - 1);
+      await shared?.release().catch(() => {
+        this.log({ level: "warn", msg: "tgrep snapshot lease could not be released" });
+      });
     };
   }
 
+  private activeLeases(): number {
+    return [...this.leases.values()].reduce((sum, count) => sum + count, 0);
+  }
+
   prometheus(): string {
-    return this.metrics.prometheus([...this.leases.values()].reduce((sum, count) => sum + count, 0));
+    return this.metrics.prometheus(this.activeLeases());
+  }
+
+  metricSeries() {
+    return this.metrics.series(this.activeLeases());
+  }
+
+  statistics() {
+    return this.metrics.snapshot(this.activeLeases());
   }
 
   async sweepAndMeasure(workspacesRoot: string): Promise<void> {
     const roots = new Set<string>();
     await this.sweep(roots);
     await this.sweepWorkspacesRoot(workspacesRoot, roots);
+    const observed = new Map<string, TgrepCacheFootprint>();
     try {
-      const footprint = await this.measureCacheRoots(roots, SNAPSHOT_PREFIX, READY_FILE);
+      const footprint = await this.measureCacheRoots(roots, SNAPSHOT_PREFIX, READY_FILE, undefined, undefined,
+        this.observeCapacity ? (root, sample) => { observed.set(root, sample); } : undefined);
       this.metrics.inventory(footprint, this.now());
       if (footprint.incomplete) {
         this.metrics.inventoryError();
@@ -415,6 +502,14 @@ export class TgrepIndexManager {
     } catch (error) {
       this.metrics.inventoryError();
       this.log({ level: "warn", msg: "tgrep cache inventory failed", error: error instanceof Error ? error.message : String(error) });
+    }
+    for (const [root, sample] of observed) {
+      try {
+        const identity = await readCacheIdentity(root);
+        if (identity) await this.observeCapacity?.({ ...sample, id: identity.id, workspace: identity.workspace });
+      } catch {
+        this.log({ level: "warn", msg: "tgrep cache inventory could not be stored" });
+      }
     }
   }
 
@@ -451,9 +546,14 @@ export class TgrepIndexManager {
 
   private async sweepCacheRoot(cacheRoot: string): Promise<void> {
     await this.serialize(cacheRoot, async () => {
+      const cacheIdentity = this.snapshotLeases ? await readCacheIdentity(cacheRoot) : undefined;
       const snapshots: { path: string; lastUsed: number; identity?: string }[] =
         [];
       for (const name of await directories(cacheRoot)) {
+        if (name.startsWith(RETIRED_PREFIX)) {
+          await rm(join(cacheRoot, name), { recursive: true, force: true });
+          continue;
+        }
         if (!name.startsWith(SNAPSHOT_PREFIX)) continue;
         const path = join(cacheRoot, name);
         const readyPath = join(path, READY_FILE);
@@ -483,7 +583,27 @@ export class TgrepIndexManager {
           (superseded ||
             this.now() - snapshot.lastUsed >= this.config.cleanupAfterMs)
         ) {
-          await rm(snapshot.path, { recursive: true, force: true });
+          if (this.snapshotLeases) {
+            if (!cacheIdentity) continue;
+            const retired = join(cacheRoot, `${RETIRED_PREFIX}${randomUUID()}`);
+            const moved = await this.snapshotLeases.retire({ root: cacheIdentity.id, snapshot: basename(snapshot.path) }, () => {
+              const ready = statSync(join(snapshot.path, READY_FILE), { throwIfNoEntry: false });
+              const lastUsed = ready ?? statSync(snapshot.path, { throwIfNoEntry: false });
+              if (!lastUsed) return false;
+              const staleAfter = ready ? this.config.cleanupAfterMs : Math.max(this.config.buildTimeoutMs, this.config.cleanupAfterMs);
+              if (!superseded && this.now() - lastUsed.mtimeMs < staleAfter) return false;
+              try {
+                renameSync(snapshot.path, retired);
+                return true;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+                throw error;
+              }
+            });
+            if (moved) await rm(retired, { recursive: true, force: true });
+          } else {
+            await rm(snapshot.path, { recursive: true, force: true });
+          }
         }
       }
       // Retire the old daemon-based layout after its retention period. Never
@@ -530,8 +650,11 @@ export function tgrepSearchPaths(
 /** Advertise only the search surfaces usable by this review route. */
 export function buildTgrepGuidance(
   handle: TgrepSearchHandle | undefined,
-  route: "host-tools" | "native" | "container",
+  route: "builtin" | "host-tools" | "native" | "container",
 ): string {
+  if (route === "builtin") {
+    return "Use aicr.search_code when available to locate related source. Verify indexed excerpts against the fixed revision with aicr.fetch_more_context. If indexed search is unavailable, request specific paths directly.";
+  }
   if (
     handle?.state !== "ready" ||
     (route === "container" && handle.sandboxIndexDir === undefined)

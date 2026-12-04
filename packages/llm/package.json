@@ -13,7 +13,13 @@
   },
   "dependencies": {
     "@aicr/core": "workspace:*",
-    "@aicr/vcs": "workspace:*"
+    "@aicr/vcs": "workspace:*",
+    "@aws-sdk/client-bedrock-runtime": "3.1127.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@smithy/node-http-handler": "4.12.1",
+    "google-auth-library": "10.9.1",
+    "https-proxy-agent": "7.0.6"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

@@ -1,4 +1,7 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { z } from "zod";
+import { isBuiltinControlText } from "@aicr/agents";
 
 import type { StoreDb } from "@aicr/store";
 import {
@@ -24,8 +27,11 @@ import {
   type AdminAuthContext,
   type AdminSessionStore,
 } from "./admin-auth.js";
+import type { createReviewMetricsRuntime } from "./review-metrics-runtime.js";
 import type { LiveRunRegistry } from "./live-runs.js";
+import type { TgrepIndexManager } from "./tgrep-index.js";
 import type { ReviewCancellationService } from "./review-cancellation.js";
+import { longTaskSubmission, type createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
 
 export interface ObservabilityApiOptions {
   /**
@@ -35,6 +41,10 @@ export interface ObservabilityApiOptions {
    * store is present (A04: availability must be explicit, not a crash).
    */
   readonly store?: StoreDb;
+  readonly routingStats?: (context: Context) => Promise<Response>;
+  readonly searchStats?: () => ReturnType<TgrepIndexManager["statistics"]>;
+  readonly searchWindow?: (context: Context) => Promise<Response>;
+  readonly reviewMetrics?: ReturnType<typeof createReviewMetricsRuntime>;
   readonly adminAuth: AdminAuthConfig;
   /** Durable admin sessions (P2): sha256-hashed, TTL-bound, multi-process. */
   readonly sessionStore: AdminSessionStore;
@@ -62,6 +72,7 @@ export interface ObservabilityApiOptions {
   readonly autoCommitStore?: AutoCommitStore;
   /** In-memory registry of currently running analyses; enables the live-runs endpoint. */
   readonly liveRuns?: LiveRunRegistry;
+  readonly longTasks?: ReturnType<typeof createReviewLongTaskRuntime>;
 }
 
 interface DashboardStats {
@@ -199,6 +210,32 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
     return c.json({ ok: true });
   });
 
+  api.get("/metrics/review", authMiddleware, async (c) => {
+    c.header("Cache-Control", "no-store");
+    const metrics = await options.reviewMetrics?.prometheus(true);
+    return metrics === undefined ? statsUnavailable(c) : c.text(metrics ? metrics + "\n" : "");
+  });
+  api.get("/stats/metrics-export", authMiddleware, (c) => {
+    c.header("Cache-Control", "no-store");
+    return options.reviewMetrics ? c.json(options.reviewMetrics.status()) : statsUnavailable(c);
+  });
+  api.post("/stats/metrics-export/test", authMiddleware, async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!options.reviewMetrics) return statsUnavailable(c);
+    try {
+      const result = await options.reviewMetrics.probe();
+      return c.json(result, result.state === "rate_limited" ? 429 : 200);
+    } catch { return statsUnavailable(c); }
+  });
+  api.get("/stats/routing", authMiddleware, options.routingStats ?? ((c) => statsUnavailable(c)));
+  api.get("/stats/search", authMiddleware, (c) => {
+    c.header("Cache-Control", "no-store");
+    const mode = c.req.query("mode");
+    const filters = ["from", "to", "workspace"].some(key => c.req.query(key) !== undefined);
+    if (mode === "window" || (mode === undefined && filters)) return options.searchWindow?.(c) ?? statsUnavailable(c);
+    if (filters || (mode !== undefined && mode !== "process")) return c.json({ error: "bad_request", message: "Use window mode for time and workspace filters." }, 400);
+    return options.searchStats ? c.json(options.searchStats()) : statsUnavailable(c);
+  });
   if (!options.store) {
     api.get("/stats", authMiddleware, (c) => statsUnavailable(c));
     api.get("/stats/projects", authMiddleware, (c) => statsUnavailable(c));
@@ -293,7 +330,44 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
       runs: options.liveRuns?.list() ?? [],
     });
   });
+  const liveInputSchema = z.strictObject({
+    operationId: z.string().min(8).max(128), action: z.enum(["steer", "follow_up"]), text: z.string().refine(isBuiltinControlText),
+  });
+  api.post("/runs/live/:executionId/input", authMiddleware,
+    bodyLimit({ maxSize: 16 * 1024, onError: c => c.json({ error: "request_too_large" }, 413) }), async (c) => {
+      const executionId = z.uuid().safeParse(c.req.param("executionId"));
+      const input = liveInputSchema.safeParse(await c.req.json().catch(() => undefined));
+      if (!executionId.success || !input.success) return c.json({ error: "invalid_request" }, 400);
+      const result = await options.liveRuns?.submitSessionInput?.(executionId.data, input.data) ?? "closed";
+      return c.json({ state: result }, result === "queued" ? 202 : result === "handled" ? 200 : result === "unknown" ? 503 : 409);
+    });
 
+
+  if (options.longTasks) {
+    const tasks = options.longTasks;
+    const taskKey = z.strictObject({ id: z.uuid(), workspace: z.string().min(1).max(128) });
+    api.post("/review-long-tasks", authMiddleware,
+      bodyLimit({ maxSize: 64 * 1024, onError: c => c.json({ error: "request_too_large" }, 413) }), async (c) => {
+        const input = longTaskSubmission.safeParse(await c.req.json().catch(() => undefined));
+        if (!input.success) return c.json({ error: "invalid_request" }, 400);
+        const task = await tasks.submit(input.data, c.req.raw.signal);
+        if (typeof task === "string") return c.json({ error: task }, task === "unavailable" ? 404 : 409);
+        return c.json(task, task.status === "queued" || task.status === "running" ? 202 : 200);
+      });
+    api.get("/review-long-tasks/:id", authMiddleware, async (c) => {
+      const key = taskKey.safeParse({ id: c.req.param("id"), workspace: c.req.query("workspace_id") });
+      if (!key.success) return c.json({ error: "invalid_request" }, 400);
+      c.header("Cache-Control", "no-store");
+      const task = await tasks.read(key.data.id, key.data.workspace);
+      return task ? c.json(task) : c.json({ error: "not_found" }, 404);
+    });
+    api.post("/review-long-tasks/:id/cancel", authMiddleware, async (c) => {
+      const key = taskKey.safeParse({ id: c.req.param("id"), workspace: c.req.query("workspace_id") });
+      if (!key.success) return c.json({ error: "invalid_request" }, 400);
+      if (!await tasks.cancel(key.data.id, key.data.workspace)) return c.json({ error: "not_active" }, 409);
+      return c.json({ status: "cancelled" });
+    });
+  }
 
   if (options.autoCommitStore) {
     const autoCommitStore = options.autoCommitStore;
@@ -431,12 +505,22 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
 
   if (options.cancellation) {
     const cancellation = options.cancellation;
+    const cancelStatus = { cancelled: 200, cancel_pending: 202, not_found: 404, already_settled: 409 } as const;
     api.post("/runs/:id/cancel", authMiddleware, async (c) => {
       const runId = c.req.param("id");
       if (!runId) return c.json({ error: "bad_request" }, 400);
       const outcome = await cancellation.cancelRun(runId);
-      return c.json(outcome, outcome.status === "cancelled" ? 200 : outcome.status === "not_found" ? 404 : 409);
+      return c.json(outcome, cancelStatus[outcome.status]);
     });
+    const cancelApiReviewRequest = cancellation.cancelApiReviewRequest;
+    if (cancelApiReviewRequest) {
+      api.post("/review-api/requests/:id/cancel", authMiddleware, async (c) => {
+        const requestId = c.req.param("id");
+        if (!requestId || !/^[A-Za-z0-9_-]{1,128}$/u.test(requestId)) return c.json({ error: "bad_request" }, 400);
+        const outcome = await cancelApiReviewRequest(requestId);
+        return c.json(outcome, cancelStatus[outcome.status]);
+      });
+    }
     // Operator cancellation: terminally skip a queued batch (close) or abort
     // a running one (force-terminate). Audited through the structured log.
     api.post("/auto-commit/batches/:id/cancel", authMiddleware, async (c) => {

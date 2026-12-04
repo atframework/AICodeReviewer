@@ -92,6 +92,7 @@ export class ReviewDeferralManager {
   private readonly generations = new Map<string, symbol>();
   private readonly handoffs = new Set<Promise<void>>();
   private storeQueue: Promise<void> = Promise.resolve();
+  private recovery: Promise<void> | undefined;
   private stopped = false;
   private readonly queuedTimeoutFor: ReviewDeferralManagerOptions["queuedTimeoutFor"];
 
@@ -266,12 +267,21 @@ export class ReviewDeferralManager {
   }
 
   /** Startup recovery: un-stick claimed rows and re-arm every pending timer. */
-  async recover(): Promise<void> {
-    if (!this.store || this.stopped) return;
+  recover(): Promise<void> {
+    if (this.recovery) return this.recovery;
+    if (!this.store || this.stopped) return Promise.resolve();
+    this.recovery = this.recoverPending(this.store).finally(() => { this.recovery = undefined; });
+    return this.recovery;
+  }
+
+  private async recoverPending(store: StoreDb): Promise<void> {
     try {
-      const reset = await resetClaimedReviewDeferrals(this.store);
+      const reset = await resetClaimedReviewDeferrals(store);
+      if (this.stopped) return;
       await this.expireQueued();
-      const pending = await listPendingReviewDeferrals(this.store);
+      if (this.stopped) return;
+      const pending = await listPendingReviewDeferrals(store);
+      if (this.stopped) return;
       if (reset > 0 || pending.length > 0) {
         console.info(JSON.stringify({
           level: "info",
@@ -304,6 +314,7 @@ export class ReviewDeferralManager {
 
   async drain(): Promise<void> {
     this.stop();
+    await this.recovery;
     await this.storeQueue;
     while (this.handoffs.size > 0) await Promise.all([...this.handoffs]);
     await this.storeQueue;

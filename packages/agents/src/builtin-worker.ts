@@ -5,7 +5,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { builtinCompactionReserve, builtinRequestExceedsContext, builtinSettlementSucceeded } from "./builtin.js";
 import {
   BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_MODEL_PROTOCOLS, BUILTIN_SEARCH_TRANSPORTS, BUILTIN_SEARXNG_ORIGIN,
-  createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinSessionCheckpoint,
+  createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinControlText, isBuiltinSessionCheckpoint,
   type BuiltinFrame, type BuiltinStartFrame,
 } from "./builtin-protocol.js";
 
@@ -18,6 +18,8 @@ const modelStreams = new Map<number, ReadableStreamDefaultController<Uint8Array>
 let callId = 0;
 let started = false;
 let activeSession: AgentSession | undefined;
+let acceptsControl = false;
+let controlQueue = Promise.resolve();
 let closeBuiltinToolTransport: (() => Promise<void>) | undefined;
 
 function request(type: "model-request" | "tool-request" | "search-request", input: Readonly<Record<string, unknown>>) {
@@ -92,7 +94,10 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
     if (builtinRequestExceedsContext(serialized, frame.contextWindow, frame.maxTokens)) {
       throw new Error("Built-in model request exceeds the pinned context window after reserving output tokens.");
     }
-    const reply = await request("model-request", { body: serialized });
+    const reply = await request("model-request", { body: serialized,
+      ...(delegate?.isBuiltinSubagentRequest() ? { subagent: true } : {}), ...(frame.copilot ? { copilot: {
+      initiator: outbound.headers.get("x-initiator"), vision: outbound.headers.get("copilot-vision-request") === "true",
+    } } : {}) });
     outbound.signal.throwIfAborted();
     if (typeof reply.status !== "number" || !(reply.body instanceof ReadableStream) || typeof reply.contentType !== "string") {
       throw new Error("Invalid built-in model response.");
@@ -170,8 +175,10 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
   const modelRuntime = await ModelRuntime.create({
     authPath: join(agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false,
   });
+  const bedrock = frame.api === "bedrock-converse-stream" ? await import("./builtin-bedrock.js") : undefined;
   modelRuntime.registerProvider(frame.providerId, {
     baseUrl: protocol.baseUrl, api: frame.api, apiKey: "aicr-host-broker",
+    ...(bedrock ? { streamSimple: (model, context, options) => bedrock.streamBuiltinBedrock(expectedModelUrl, model, context, options) } : {}),
     models: [{
       id: frame.modelId, name: frame.modelId, contextWindow: frame.contextWindow, maxTokens: frame.maxTokens,
       reasoning: frame.reasoning, input: frame.supportsVision ? ["text", "image"] : ["text"],
@@ -234,7 +241,10 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
       throw new Error("The built-in tool profile is incomplete or ambiguous.");
     }
     session.setActiveToolsByName(permitted);
+    acceptsControl = frame.hostControls === true;
     await session.prompt(frame.task);
+    acceptsControl = false;
+    await controlQueue;
     if (!builtinSettlementSucceeded(settled, aborted, terminalStopReason)) {
       throw new Error(`Built-in model did not settle successfully (${terminalStopReason ?? "unknown"}).`);
     }
@@ -243,6 +253,7 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
     if (!isBuiltinSessionCheckpoint(checkpoint)) throw new Error("The built-in session did not produce a valid checkpoint.");
     send({ type: "settled", content: session.getLastAssistantText() ?? "", checkpoint });
   } finally {
+    acceptsControl = false;
     unsubscribe();
     await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
     activeSession = undefined;
@@ -273,6 +284,29 @@ const reader = createBuiltinFrameReader(frame => {
     return;
   }
   if (frame.type === "abort") { void activeSession?.abort(); return; }
+  if (frame.type === "session-control") {
+    if (!acceptsControl || typeof frame.id !== "number" || !Number.isSafeInteger(frame.id) || frame.id < 1 ||
+      (frame.action !== "steer" && frame.action !== "follow_up") || !isBuiltinControlText(frame.text)) {
+      send({ type: "session-control-reply", id: frame.id, disposition: "rejected" });
+      return;
+    }
+    const { id, action, text } = frame;
+    controlQueue = controlQueue.then(async () => {
+      const session = activeSession;
+      if (!acceptsControl || !session?.isStreaming) {
+        send({ type: "session-control-reply", id, disposition: "closed" });
+        return;
+      }
+      try {
+        const disposition = action === "steer" ? await session.steer(text, undefined, { source: "rpc" })
+          : await session.followUp(text, undefined, { source: "rpc" });
+        send({ type: "session-control-reply", id, disposition });
+      } catch {
+        send({ type: "session-control-reply", id, disposition: "rejected" });
+      }
+    });
+    return;
+  }
   if (typeof frame.id !== "number") throw new Error("Built-in agent reply is missing a request ID.");
   const id = frame.id;
   if (frame.type === "model-data" || frame.type === "model-end" || frame.type === "model-error") {

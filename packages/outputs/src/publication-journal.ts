@@ -115,6 +115,7 @@ export function validateRemotePublicationOperations(value: unknown): value is re
 
 export class PublicationJournal {
   private readonly operations: Map<string, Operation>;
+  private readonly restoredIds: ReadonlySet<string>;
   private readonly checked = new Set<string>();
   private failure: unknown;
 
@@ -127,6 +128,7 @@ export class PublicationJournal {
     readonly beforeWrite?: () => Promise<void>;
   }) {
     this.operations = new Map(options.operations?.map(op => [op.id, op]));
+    this.restoredIds = new Set(this.operations.keys());
   }
 
   private now(): number { return (this.options.now ?? Date.now)(); }
@@ -218,7 +220,7 @@ export class PublicationJournal {
       if (op.collection && !Array.isArray(raw)) throw new PublicationReconciliationError("invalid_query_response");
       for (const item of op.collection ? raw as unknown[] : [raw]) {
         const data = object(item);
-        const bodies = [data.body, ...(Array.isArray(data.notes) ? data.notes.map(n => object(n).body) : [])];
+        const bodies = [data.body, data.description, ...(Array.isArray(data.notes) ? data.notes.map(n => object(n).body) : [])];
         if (op.strategy === "marker" ? bodies.some(body => typeof body === "string" && body.includes(marker(op.id)))
           : op.strategy === "state" && data.state === op.expectedState) matches.push(item);
       }
@@ -233,6 +235,19 @@ export class PublicationJournal {
     const data = compactResponse(matches[0]);
     if (op.strategy === "marker" && data.id === undefined) throw new PublicationReconciliationError("invalid_remote_identity");
     await this.save({ ...checking, status: "confirmed", response: { status: 200, data } });
+  }
+
+  private restoredIssueReport(channel: string, call: string, provider: Provider, scope: string, issue: URL):
+    NonNullable<Operation["response"]> | undefined {
+    const collection = `${scope}/issues`;
+    if (!/^\d+$/u.test(issue.href.slice(collection.length + 1)) || !issue.href.startsWith(`${collection}/`)) return undefined;
+    for (const op of this.operations.values()) {
+      if (!this.restoredIds.has(op.id) || op.channel !== channel || op.call !== call || op.scope !== scope ||
+          op.strategy !== "marker" || op.status !== "confirmed" || op.response?.data.state === "closed") continue;
+      const id = op.response?.data[provider === "gitlab" ? "iid" : "number"];
+      if (op.collection ? op.target === collection && issue.href === `${collection}/${id}` : op.target === issue.href) return op.response;
+    }
+    return undefined;
   }
 
   async fetch(channel: string, call: string, provider: Provider, fetch: FetchLike, input: string, init: Request, identity?: string): Promise<ResponseLike> {
@@ -255,18 +270,29 @@ export class PublicationJournal {
     const method = (init.method ?? "GET").toUpperCase();
     if (method === "GET" || method === "HEAD") return fetch(input, init);
     const body = init.body === undefined ? {} : object(JSON.parse(init.body));
-    // Labels are optional, set-like metadata; they do not publish report messages.
-    if (scope && /\/labels(?:\/[^/]+)?$/u.test(url.pathname)) return fetch(input, init);
+    // Label updates use the same live write permission as reports.
+    if (scope && (/\/labels(?:\/[^/]+)?$/u.test(url.pathname) || (method === "PUT" && url.searchParams.has("add_labels")))) {
+      await this.options.beforeWrite?.();
+      this.guard();
+      return fetch(input, init);
+    }
+    const gitlabIssue = provider === "gitlab" && /\/issues(?:\/\d+)?$/u.test(url.pathname);
+    const textField = gitlabIssue && typeof body.description === "string" ? "description" : "body";
+    const updatesText = method === "PATCH" || (gitlabIssue && method === "PUT");
+    const hasReportText = typeof body[textField] === "string";
     let strategy: Operation["strategy"] = "unqueryable";
     let collection = false;
     if (scope && !url.search && !url.hash) {
-      if ((method === "POST" || method === "PATCH") && typeof body.body === "string") {
+      if (updatesText && hasReportText && body.state === undefined && body.state_event === undefined) {
+        const completed = this.restoredIssueReport(channel, call, provider, scope, url);
+        if (completed) return response(completed, provider);
+      }
+      if ((method === "POST" || updatesText) && hasReportText) {
         strategy = "marker";
         collection = method === "POST";
       } else if (method === "PATCH" && ["open", "closed"].includes(String(body.state))) strategy = "state";
       else if (method === "DELETE") strategy = "delete";
-      // GitLab add_labels is a set-like update, not a report publication.
-    } else if (scope && method === "PUT" && url.searchParams.has("add_labels")) return fetch(input, init);
+    }
     if (provider === "feishu") strategy = "feishu_uuid";
     const { uuid: _uuid, timestamp: _timestamp, sign: _sign, ...stableBody } = body;
     const id = hash([this.options.batchId, channel, call, method, hashInput, stableBody, identity ?? null]);
@@ -311,7 +337,7 @@ export class PublicationJournal {
       firstAttemptAt: existing?.firstAttemptAt ?? this.now(), updatedAt: this.now(),
     };
     let outgoing = init;
-    if (strategy === "marker") outgoing = { ...init, body: JSON.stringify({ ...body, body: `${body.body}\n\n${marker(id)}` }) };
+    if (strategy === "marker") outgoing = { ...init, body: JSON.stringify({ ...body, [textField]: `${body[textField]}\n\n${marker(id)}` }) };
     if (strategy === "feishu_uuid") outgoing = { ...init, body: JSON.stringify({ ...body, uuid: id.slice(0, 48) }) };
     await this.options.beforeWrite?.();
     await this.save(op); // Write-ahead intent, fenced by the batch lease.

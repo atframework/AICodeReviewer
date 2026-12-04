@@ -17,6 +17,10 @@ cannot change only the reported revision. Keep the network regression in
 - Scoped fetch materializes changed files only. Missing related files need
   `git show <headRevision>:<path>` fallback, then persistence into the workspace;
   do not treat a failed disk read as proof the repository lacks the file.
+- A fixed-target `fetchExtraContext` can read an existing file from its supplied
+  workspace before fetching the pinned blob. A standalone task must supply a
+  fresh private source directory. Validate with a moved branch and a modified
+  working copy before comparing the returned source to the admitted revision.
 - Gitlinks are not blobs. On show failure inspect the path and its ancestors with
   `ls-tree`; use the submodule's pinned commit and `.gitmodules` URL. Resolve
   relative URLs against the parent remote, pass tokens only to same-host HTTP(S),
@@ -36,12 +40,25 @@ cannot change only the reported revision. Keep the network regression in
   the later diff pathspec. The final diff still performs rename detection; a pure
   or edited rename must not degrade to an add with the old side missing
   (`git-review-target.test.ts`).
+- The machine API handles commit targets. Fetching all pull refs on its first
+  clone can stall admission on repositories with many PRs. Keep the API adapter
+  on heads and tags and verify an advertised pull ref stays out of its cache
+  (`review-api.test.ts`).
+- For integration tests that inspect the direct model's diff, include
+  `{{TASK_CONTEXT}}` in the fixture system prompt. The direct call sends the
+  compiled system prompt on its first turn. The machine API dry-run fixture in
+  `review-api.test.ts` checks that a branch move after acceptance cannot change
+  the diff passed to the model.
 - Fixed P4 resolution preserves the `describe -Mj` file type. Binary add/delete
   entries stay hunkless without `print`: the default UTF-8 runner cannot use a
   NUL probe to detect non-UTF8 binary bytes reliably. Match canonical, legacy,
   temporary-object and Apple resource types in the shared diff2 predicate. Accept
   configured depot roots ending in `/...`, normalize them before exact scope checks,
   and test both descendant and sibling scopes (`p4-review-target.test.ts`).
+- Fixed SVN API reads use the captured peg to validate repository identity and
+  the operative revision to read the historical tree. Keep explicit deleted
+  paths from the admission summary. Other source read errors fail the run.
+  Verify path removal and sibling exclusions in `svn-live-repo.test.ts`.
 - Validate command parsers against real Git/SVN/P4 output. Git blame porcelain
   uses both four-field group-start and three-field coalesced headers; accept the
   optional fourth field. Synthetic three-field-only fixtures missed that defect.
@@ -57,6 +74,11 @@ cannot change only the reported revision. Keep the network regression in
 
 ## P4 diagnostics and recovery
 
+- A numeric revision on `p4 files --streamviews` still uses the current view.
+  Capture the historical `p4 client -o -S <stream> -c <change>` view. Resolve
+  an automatic ChangeView label while accepting the request, since historical
+  views can keep a movable label name. Intersect the physical path with the
+  authorized depot before reading a file. See `review-api-vcs-live.test.ts`.
 - Routing descriptors require a pinned submitted changelist. Only its recorded
   stream is historical evidence; do not infer one from depot segments or the
   submitter's current client. User/client disagreement between metadata reads

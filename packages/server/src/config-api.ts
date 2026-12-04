@@ -92,6 +92,7 @@ import { MODEL_PROVIDER_PRESETS } from "@aicr/llm";
 import { listBuiltinTemplates } from "@aicr/outputs";
 import type { RuntimeConfigManager } from "./runtime-config.js";
 import { compileReviewApiTokenIndex } from "./review-api-auth.js";
+import type { PiPackageAction } from "./pi-package-service.js";
 
 /** Mirrors the config source cap: one MiB JSON bodies are already generous. */
 const CONFIG_API_MAX_BODY_BYTES = 1024 * 1024;
@@ -109,6 +110,8 @@ export interface ConfigApiOptions {
   readonly fileDigest: string;
   readonly formatVersion?: number | undefined;
   readonly piPackageStatus?: (selection: PiPackageSelection) => Promise<unknown>;
+  readonly controlPiPackage?: (action: PiPackageAction, input: { readonly owner: string; readonly name: string; readonly expectedVersion: number;
+    readonly operationId: string }) => Promise<"accepted" | "unavailable" | "changed">;
   /** Runtime generation installer; when absent, publishes skip local install. */
   readonly manager?: RuntimeConfigManager | undefined;
   readonly envLookup?: ((name: string) => string | undefined) | undefined;
@@ -613,6 +616,23 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
         }),
       } : {}),
       ...(collection.kind === "workspace" && (options.formatVersion ?? 2) >= CONFIG_BUILTIN_AGENT_FORMAT ? {
+        reviewRoutingOverrides: (() => {
+          const selected = resolveAnalysisSelection(view.effective, name).reviewRouting;
+          const stored = view.database.workspaceOverrides?.[name]?.review?.routing;
+          const fields = ["enabled", "classifier_model_chain", "simple_model_chain", "complex_model_chain",
+            "long_task.enabled", "long_task.classifier_model_chain", "long_task.simple_model_chain", "long_task.complex_model_chain",
+            "evaluation.enabled", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
+            "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency"];
+          return {
+            modelGroups: Object.entries(view.effective.llm.model_chain).filter(([, entries]) => entries.length > 0).map(([group]) => group),
+            fields: fields.map(key => {
+              const path = key.split(".");
+              return { key, value: getPathValue(selected, path),
+                fileValue: getPathValue(options.fileConfig, ["workspaces", "instances", name, "review", "routing", ...path]),
+                overridden: getPathValue(stored, path) !== undefined };
+            }),
+          };
+        })(),
         reviewApiOverride: {
           tokens: view.effective.workspaces.instances[name]?.review_api?.tokens ?? [],
           overridden: view.database.workspaceOverrides?.[name]?.review_api?.tokens !== undefined,
@@ -1016,6 +1036,28 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
       return configErrorResponse(c, error);
     }
   });
+
+  const piActionSchema = z.strictObject({
+    owner: z.string().min(1).max(256), name: piPackageNameSchema, expectedVersion: z.number().int().safe().nonnegative(),
+    operationId: operationIdSchema,
+  });
+  for (const action of ["retry", "rollback", "resume"] as const) {
+    app.post(`/pi-package-${action}`, async (c) => {
+      if (!options.controlPiPackage || (options.formatVersion ?? 2) < CONFIG_BUILTIN_AGENT_FORMAT) {
+        return c.json({ error: "not_found", message: "This Pi package action is unavailable." }, 404);
+      }
+      const body = await readJsonBody(c, piActionSchema, Math.min(maxBodyBytes, 4096));
+      if (!body.ok) return body.response;
+      try {
+        const result = await options.controlPiPackage(action, body.value);
+        if (result === "accepted") return action === "rollback" ? c.json({ state: "pinned" }) : c.json({ state: "queued" }, 202);
+        return result === "changed" ? c.json({ error: "conflict", message: "Refresh package status before repeating the action." }, 409)
+          : c.json({ error: "not_found", message: "The package policy or verified artifact is unavailable." }, 404);
+      } catch (error) {
+        return configErrorResponse(c, error);
+      }
+    });
+  }
 
   // ----------------------------------------------------------- GET /schema
   app.get("/schema", (c) => {

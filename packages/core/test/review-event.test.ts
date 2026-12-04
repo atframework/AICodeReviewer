@@ -130,7 +130,7 @@ describe("createReviewEvent", () => {
 
     expect(event.provider).toBe("gitea");
     expect(event.author.username).toBe("owent");
-    expect(event.requestOrigin?.requestedBy.id).toBe("alice_zhang");
+    expect(event.requestOrigin).toMatchObject({ kind: "im_command", requestedBy: { id: "alice_zhang" } });
   });
 
   it("rejects malformed requestOrigin provenance", () => {

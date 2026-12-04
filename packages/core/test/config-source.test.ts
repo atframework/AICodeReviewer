@@ -928,6 +928,29 @@ describe("changeset passthrough preservation (C06)", () => {
 });
 
 describe("unset restores lower-layer value (F08)", () => {
+  it("round-trips a database query plan sampling rate over the file setting", () => {
+    const file = { observability: { review_metrics: { query_plan_sample_rate: 0.05 } } };
+    const path = ["observability", "review_metrics", "query_plan_sample_rate"];
+    const database = applyConfigChangeset({}, [{ op: "set", path, value: 0.375 }]);
+    const actual = appConfigSchema.parse(mergeConfigSources({ file, database }).document);
+    expect(actual.observability?.review_metrics?.query_plan_sample_rate).toBe(0.375);
+    const removed = applyConfigChangeset(database, [{ op: "unset", path }]);
+    const restored = appConfigSchema.parse(mergeConfigSources({ file, database: removed }).document);
+    expect(restored.observability?.review_metrics?.query_plan_sample_rate).toBe(0.05);
+    expect(appConfigSchema.parse({}).observability).toBeUndefined();
+    expect(appConfigSchema.safeParse({ observability: { review_metrics: { query_plan_sample_rate: 1.01 } } }).success).toBe(false);
+  });
+  it("accepts and clears a database code search retention override", () => {
+    const file = { observability: { review_metrics: { retention_days: 14 } } };
+    const path = ["observability", "review_metrics", "retention_days"];
+    const database = applyConfigChangeset({}, [{ op: "set", path, value: 7 }]);
+    expect(appConfigSchema.parse(mergeConfigSources({ file, database }).document).observability?.review_metrics?.retention_days).toBe(7);
+    const removed = applyConfigChangeset(database, [{ op: "unset", path }]);
+    expect(appConfigSchema.parse(mergeConfigSources({ file, database: removed }).document).observability?.review_metrics?.retention_days).toBe(14);
+    for (const invalid of [0, 2.5, 366]) {
+      expect(appConfigSchema.safeParse({ observability: { review_metrics: { retention_days: invalid } } }).success).toBe(false);
+    }
+  });
   it("removing a database-only override falls back to schema defaults, not JSON null", () => {
     const base: DatabaseConfigDocument = {
       globals: { review: { exclude: ["db-glob"], max_files: 99 } },

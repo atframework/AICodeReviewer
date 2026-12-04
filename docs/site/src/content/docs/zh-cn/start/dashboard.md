@@ -75,6 +75,10 @@ HTTP 请求数；完成后的检查点只保留本地记账结果。
 对 Kilo 而言，每个 `step_finish` 模型回合计为一次请求。本地 prompt 大小估算单独保存，只有拿不到
 真实 usage 时才作为参考显示，绝不会混入 provider token 总数。
 
+使用持久 SQLite 或 PostgreSQL 时，内置 Agent 还会按工作区和评审 run 将逐请求收据存入业务库。
+上游拒绝或流中断时，用量可以是未知。已预占但在发送前取消的请求会记为未发送。
+收据按 Recent Runs 的保留时长清理。面板继续使用上述已完成评审的汇总数据。
+
 缓存命中 token 已含在输入总量内：命中率 = `命中 token / 输入 token`，未命中输入 =
 `输入 - 命中 - 缓存写入` token。provider 尚未上报非零输入的 usage 时命中率显示 `—`。
 
@@ -87,6 +91,9 @@ Recent Runs / Events 默认各保留最近 2000 条，Queue 保留最近 1000 �
 清理保留汇总统计，并保护 Queue 中的活动和待重试任务。Live 标签轮询
 `GET /api/admin/runs/live`，读取当前进程的内存注册表。已结束的 run 可在 Recent Runs
 的保留范围内查询。dashboard 以实时聚合为真源。
+
+内置 Agent 正在分析时，可在 Live 选择 **Send input**，发送下一回合的纠偏消息，
+或把追问排在当前工作之后。投递未确认时，可重试同一条消息来查询原请求。该操作绑定页面显示的执行实例。
 
 分支随 webhook 事件携带，实际分析的 head revision 和 VCS 类型来自 adapter 解析的范围和类型。
 提交时间由 VCS adapter 在 scoped fetch 后尽力解析（`git log` / `svn log` / `p4 describe`）：
@@ -114,20 +121,38 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 `prune`。面板显示生效值和文件值。**Clear override** 恢复文件值或继承值。
 仓库绑定、工作路径和沙箱设置继续由文件配置。
 
+在 **Review → Review routing** 设置全局分层选路。文件定义的工作区可通过
+**Workspaces → View → Workspace review routing** 覆盖分类、简单和复杂模型组及启用开关。
+先保存必需的分类组和简单组，再启用。清除工作区覆盖后恢复该字段的文件值或上层继承值。
+同一分区可启用持久抽样并为两类对照分别设置 0–1 的概率。抽样在派发前记录。内置 Agent 在初派复杂档的评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略点估计。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
+
+工作区选路面板可覆盖每日影子预算及影子作业的并发上限。
+
+打开 **Code search** 可查看快照命中率、miss 率、查询结果、耗时与计划覆盖。选择时间窗口并按需输入 workspace ID，可读取业务数据库中的活动记录，并查看该范围内当前缓存容量、未完成和过期的盘点数。展开 **Hourly cache inventory** 可查看每小时容量、完整采样的根数和最新样本未完成的根数。选择 **This server process** 可查看最近一次本地缓存盘点。容量以逻辑字节计，同一缓存根内的硬链接只算一次。通过 **Config → Review → Code search index** 设置 `observability.review_metrics.retention_days` 和 `observability.review_metrics.query_plan_sample_rate`，分别控制活动及容量历史保留期和查询诊断采样，默认 30 天及关闭采样。
+
+共享物理缓存的服务副本需要使用同一业务数据库和 namespace。清理保留有活跃评审租约的快照。进程视图的活跃租约数只统计当前进程。
+
+在 **Config → Review → Metrics export** 选择指标族并配置 Prometheus 或 OTLP/HTTP Protobuf 接收地址。通过 **Metrics export status** 查看最近成功推送，或向当前接收地址发送一个诊断 gauge 测试连接。启用后，`/metrics` 提供全局共享指标。需要工作区标签时，从经过管理鉴权的 `/api/admin/metrics/review` 抓取允许名单内的工作区。每个 namespace 的共享 gauge 使用单一抓取目标。
+
 打开 **Workspaces → View → Workspace web search overrides**，可设置搜索开关、
 provider 顺序、排除列表或超时。为列表中的 provider 配置凭据时，选择
 **Use environment variable** 可使用部署已授权的环境变量，选择 **Set new key** 可写入
 新密钥。面板对保存的密钥显示掩码。**Clear search key override** 恢复该 provider
 在文件中设置或从上层继承的凭据。选择 `searxng` 后可编辑端点和过滤项。数据库配置使用
-格式 4 时，可在此面板或部署 YAML 设置 SearXNG 端点和凭据。修改或清除端点覆盖会删除该覆盖层保存的
-SearXNG 凭据；新端点需要鉴权时，请设置它自己的凭据。清除后可能恢复文件或上层继承的凭据。
-在 Bearer 和 Basic 之间切换时，会移除该层的另一种认证凭据。
+格式 4 时，可在此面板或部署 YAML 设置 SearXNG 端点和凭据。改为不同的端点或清除覆盖会删除该覆盖层保存的
+SearXNG 凭据；保存与继承值相同的端点只会固定目的地，不会删除凭据。新端点需要鉴权时，请设置它自己的凭据。
+清除后可能恢复文件或上层继承的凭据。在 Bearer 和 Basic 之间切换时，会移除该层的另一种认证凭据。
 
 在 **Advanced → Machine review API** 管理全局机器凭据，在 **Workspaces → View → Workspace review API credentials**
 管理单个工作区的凭据。保留 token ID 即可保留已遮罩的密钥。工作区记录需要 `id`、`principal`、
 `scopes`，以及 `secret_env` 或 `secret`。全局记录还需要 `workspaces`。新录入的字面值使用
-`{"secret":{"value":"…"}}`，配置数据库会封存。部署接通持久派发后再启用，当前仅有准入时，
-鉴权通过后仍返回 503。
+`{"secret":{"value":"…"}}`，配置数据库会封存。启用 API 需要持久 SQLite 或 PostgreSQL 业务库。
+服务写入固定 VCS 目标并排队后才接受请求。持久派发不可用时返回 503。
+使用内置 Agent 处理 API 评审时，在共享业务库的 worker 上设置 `AICR_CONFIG_SECRETS_KEY`，
+接替的 worker 即可从补审前的加密检查点继续。轮换密钥时，活动评审还未结束前，
+将旧密钥保留在 `AICR_CONFIG_SECRETS_KEY_PREVIOUS`。
+同一密钥也用于加密留存满足体积上限的 Git 制品，以供接替的 worker 恢复。
+较大的仓库继续通过 Git 来源提供的固定对象 ID 执行评审。
 
 Queue 的预留字段（`workers.lock_ttl_seconds`、`dead_letter.*`）没有运行时消费者，
 仍保持只读。重置也会丢弃当前页未保存的编辑；revision 冲突时展示最新数据库值再重试。
@@ -200,6 +225,20 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 | `GET /api/admin/config/revisions/:revision` | 单个 revision 的文档及其审计条目 |
 | `POST /api/admin/config/revisions/:revision/restore` | 以旧版本为准发布新 revision；需要 `baseRevision` 和 `operationId`，保留文件锁与引用校验 |
 | `GET /api/admin/config/operations/:id`、`/revisions`、`/status` | 操作恢复、版本历史和激活状态 |
+
+### 长程评审任务
+
+在 YAML 或 **Config** 启用 `review.routing.long_task` 并选择三个模型组。
+对文件定义的工作区，在 **Workspaces → View → Workspace review routing** 保存或清除覆盖。
+
+用 Admin 会话向 `POST /api/admin/review-long-tasks` 提交只读任务。请求包含 UUID 格式的
+`operation_id`、`workspace_id`、`source_request_id`、`objective`、`budget_micros`、
+`timeout_seconds` 和 `steps`。每步有唯一 `id`、`instruction` 和 `success_criteria`。
+源码来自同一工作区、同一配置 generation 下已接受的机器 API 评审。重试时使用原内容和原操作 ID 可找回回执。
+
+`GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` 显示档位、模型组、已完成步骤和已记录用量。
+`POST /api/admin/review-long-tasks/{task_id}/cancel?workspace_id=…` 取消活动任务。
+执行器只读取固定版本，接管者从首个未提交的步骤继续。
 
 ## `/metrics`
 

@@ -96,6 +96,25 @@ async function request(
   });
 }
 
+it("authenticates explicit Pi package retries and preserves runtime-state version checks", async () => {
+  const controlPiPackage = vi.fn<NonNullable<ConfigApiOptions["controlPiPackage"]>>()
+    .mockResolvedValueOnce("changed").mockResolvedValueOnce("accepted");
+  const app = makeApp({ ...apiOptions, formatVersion: 4, controlPiPackage });
+  const body = { owner: "workspace:review", name: "@example/pi-package", expectedVersion: 3, operationId: "retry-attempt-local" };
+  expect((await request(app, "/pi-package-retry", { method: "POST", body, token: null })).status).toBe(401);
+  expect((await request(app, "/pi-package-retry", { method: "POST", body: { ...body, name: "https://fixture.invalid/package" } })).status).toBe(400);
+  expect((await request(app, "/pi-package-retry", { method: "POST", body })).status).toBe(409);
+  const accepted = await request(app, "/pi-package-retry", { method: "POST", body });
+  expect(accepted.status).toBe(202);
+  expect(await accepted.json()).toEqual({ state: "queued" });
+  expect(controlPiPackage.mock.calls).toEqual([["retry", body], ["retry", body]]);
+  controlPiPackage.mockResolvedValue("accepted");
+  const restored = await request(app, "/pi-package-rollback", { method: "POST", body });
+  expect(restored.status).toBe(200);
+  expect(await restored.json()).toEqual({ state: "pinned" });
+  expect(controlPiPackage).toHaveBeenLastCalledWith("rollback", body);
+});
+
 function providerCreate(id: string): unknown {
   return {
     op: "create",
@@ -401,6 +420,34 @@ it("publishes file-workspace SearXNG overrides and preserves pinned credentials"
   expect((await submit(7, "searxng-inherit", [{ op: "unset", path: endpoint }])).status).toBe(200);
   expect(resolveSearch((await manager.admission()).config, "payments")?.credentials)
     .toEqual({ searxng_token: { value: "file-search-fixture" } });
+});
+
+it.each(["global", "defaults"])("keeps a stored workspace credential when pinning the inherited SearXNG endpoint from %s", async (layer) => {
+  const endpoint = "https://global-search.invalid";
+  const file = {
+    ...FILE_CONFIG,
+    agent: { web_search: { enabled: true, providers: ["searxng"], ...(layer === "global" ? { searxng: { endpoint } } : {}) } },
+    workspaces: { defaults: { agent: { web_search: layer === "defaults" ? { searxng: { endpoint } } : {} } }, instances: { payments: {} } },
+  };
+  manager = new RuntimeConfigManager({ fileConfig: appConfigSchema.parse(file), fileDocument: file, fileDigest: DIGEST,
+    store, namespace: NAMESPACE, baseDir: dir, secretSealing: SEALING });
+  const app = makeApp({ ...apiOptions, store, fileConfig: file, formatVersion: 4, manager, secretSealing: SEALING });
+  const submit = (baseRevision: number | null, operationId: string, operations: unknown[]) =>
+    request(app, "/changesets", { method: "POST", body: { baseRevision, operationId, operations } });
+  const root = ["workspaces", "instances", "payments", "agent", "web_search"];
+  const endpointPath = [...root, "searxng", "endpoint"];
+  const tokenPath = [...root, "credentials", "searxng_token"];
+  const secret = "payments-private-inherited-endpoint";
+  expect((await submit(null, "workspace-token-first", [{ op: "set", path: tokenPath, value: { value: secret } }])).status).toBe(200);
+  const initial = await manager.admission();
+  const pinned = await submit(1, "pin-inherited-endpoint", [{ op: "set", path: endpointPath, value: endpoint }]);
+  expect(pinned.status, await pinned.text()).toBe(200);
+  const current = await manager.admission();
+  expect(resolveAnalysisSelection(current.config, "payments").agent?.web_search)
+    .toMatchObject({ searxng: { endpoint }, credentials: { searxng_token: { value: secret } } });
+  expect(JSON.stringify(await store.readRevision(NAMESPACE, 2))).not.toContain(secret);
+  expect(resolveAnalysisSelection((await manager.resolveGeneration(initial.snapshotId)).config, "payments")
+    .agent?.web_search.credentials.searxng_token).toEqual({ value: secret });
 });
 
 it("rotates SearXNG auth schemes without reviving stale same-layer credentials", async () => {

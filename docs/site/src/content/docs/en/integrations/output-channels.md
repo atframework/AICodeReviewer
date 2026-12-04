@@ -16,6 +16,9 @@ Recovery skips the analysis and confirmed sends. Each remote report write has a
 stable operation ID, persisted before sending. GitHub/Gitea issue and review
 publishers and GitLab MR publishers query a hidden body marker to recover lost
 responses. Managed issue state changes and deletes query the original resource.
+If the same dispatch reaches an update for an already recovered managed issue,
+it reuses that issue's receipt. GitLab managed issues carry the marker in
+`description`.
 
 Feishu applications reuse a stable UUID for at most 59 minutes after the first
 attempt. Feishu/WeCom webhooks cannot query an uncertain send and do not resend

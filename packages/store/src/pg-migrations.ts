@@ -22,7 +22,19 @@ import type {
   MigrationStore,
   NamespaceMigrationPlan,
 } from "@aicr/core";
-import { REVIEW_API_REQUEST_SQL } from "./review-api-request-schema.js";
+import { REVIEW_API_EXECUTION_SQL, REVIEW_API_REQUEST_SQL } from "./review-api-request-schema.js";
+import { REVIEW_ROUTE_DECISIONS_SQL, REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL, REVIEW_ROUTE_PROMOTIONS_SQL } from "./review-route-decisions.js";
+import { ROUTING_WINDOW_INDEX_SQL } from "./routing-strata.js";
+import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
+import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
+import { REVIEW_API_SESSION_CHECKPOINTS_SQL } from "./review-api-session-checkpoints.js";
+import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
+import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
+import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
+import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
+import { REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
+import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
+import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
 
 /**
  * Transaction-scoped advisory lock key serializing store migrations across
@@ -529,10 +541,25 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("012_review_event", 11, 12, "ALTER TABLE review_runs ADD COLUMN review_event_json TEXT;"),
   pgSqlStep("013_im_reply_payload", 12, 13, "ALTER TABLE im_reply_outbox ADD COLUMN payload_json TEXT;"),
   pgSqlStep("014_review_api_requests", 13, 14, REVIEW_API_REQUEST_SQL),
+  pgSqlStep("015_review_route_decisions", 14, 15, REVIEW_ROUTE_DECISIONS_SQL),
+  pgSqlStep("016_review_route_promotions", 15, 16, REVIEW_ROUTE_PROMOTIONS_SQL),
+  pgSqlStep("017_review_api_execution", 16, 17, REVIEW_API_EXECUTION_SQL),
+  pgSqlStep("018_review_route_inline_assessments", 17, 18, REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL),
+  pgSqlStep("019_review_routing_window", 18, 19, ROUTING_WINDOW_INDEX_SQL),
+  pgSqlStep("020_review_search_observations", 19, 20, REVIEW_SEARCH_OBSERVATIONS_SQL),
+  pgSqlStep("021_review_search_capacity", 20, 21, CAPACITY_OWNER_SCHEMA),
+  pgSqlStep("022_review_metrics_publishers", 21, 22, REVIEW_METRICS_PUBLISHER_SQL),
+  pgSqlStep("023_review_model_requests", 22, 23, REVIEW_MODEL_REQUESTS_SQL),
+  pgSqlStep("024_review_api_session_checkpoints", 23, 24, REVIEW_API_SESSION_CHECKPOINTS_SQL),
+  pgSqlStep("025_review_api_git_artifacts", 24, 25, REVIEW_API_GIT_ARTIFACTS_SQL),
+  pgSqlStep("026_search_capacity_history", 25, 26, SEARCH_CAPACITY_HISTORY_SQL),
+  pgSqlStep("027_search_snapshot_leases", 26, 27, SEARCH_SNAPSHOT_LEASES_SQL),
+  pgSqlStep("028_review_route_shadow_jobs", 27, 28, REVIEW_ROUTE_SHADOW_JOBS_SQL),
+  pgSqlStep("029_review_long_tasks", 28, 29, REVIEW_LONG_TASKS_SQL),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 14,
+  targetVersion: 29,
   steps: STORE_MIGRATION_STEPS,
 };

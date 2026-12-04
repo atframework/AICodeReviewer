@@ -2,6 +2,13 @@ import type { StoreDb } from "@aicr/store";
 import { insertWebhookEvent, type WebhookEventInsert } from "@aicr/store";
 import type { ReviewEvent } from "@aicr/core";
 
+const pendingWebhookEvents = new WeakMap<StoreDb, Set<Promise<void>>>();
+
+export async function drainWebhookEventWrites(store: StoreDb): Promise<void> {
+  const pending = pendingWebhookEvents.get(store);
+  while (pending?.size) await Promise.all(pending);
+}
+
 function toErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -68,7 +75,13 @@ export function recordWebhookEvent(
   const merged: WebhookEventInsert = detail === entry.detail ? entry : { ...entry, detail };
   // Fire-and-forget: the store contract is async, but recording must never
   // block or fail the webhook decision path; failures surface as a warning.
-  void insertWebhookEvent(store, merged).catch((error: unknown) => {
+  let pending = pendingWebhookEvents.get(store);
+  if (!pending) {
+    pending = new Set<Promise<void>>();
+    pendingWebhookEvents.set(store, pending);
+  }
+  const writes = pending;
+  const write = insertWebhookEvent(store, merged).catch((error: unknown) => {
     console.warn(JSON.stringify({
       level: "warn",
       msg: "failed to record webhook event",
@@ -78,5 +91,6 @@ export function recordWebhookEvent(
       reason: entry.reason ?? undefined,
       error: toErrorMessage(error),
     }));
-  });
+  }).finally(() => { writes.delete(write); });
+  writes.add(write);
 }

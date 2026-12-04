@@ -60,6 +60,7 @@ const API_BASE = "api/admin/config";
  *   listPiPackages: (name: string, page: number) => Promise<object>,
  *   getPiPackage: (name: string) => Promise<object>,
  *   getPiPackagePolicies: (scope: string, workspace?: string) => Promise<object>,
+ *   controlPiPackage: (action: "retry"|"rollback"|"resume", input: {owner: string, name: string, expectedVersion: number, operationId: string}) => Promise<object>,
  *   getSchema: () => Promise<object>,
  *   getOptions: (source: string) => Promise<{source: string, options: object[]}>,
  *   validate: (payload: {baseRevision?: number|null, fileDigest?: string, operations: readonly object[]}) => Promise<object>,
@@ -70,6 +71,8 @@ const API_BASE = "api/admin/config";
  *   getRevision: (revision: number) => Promise<object>,
  *   restore: (revision: number, payload: {baseRevision: number|null, fileDigest: string, operationId: string}) => Promise<object>,
  *   getStatus: () => Promise<object>,
+ *   getReviewMetricsStatus: () => Promise<object>,
+ *   testReviewMetricsDestination: () => Promise<object>,
  * }}
  */
 export function createConfigApiClient({ getToken, onUnauthorized }) {
@@ -77,9 +80,11 @@ export function createConfigApiClient({ getToken, onUnauthorized }) {
    * @param {string} method
    * @param {string} path Path relative to API_BASE ("" for the view root).
    * @param {unknown} [body] JSON body; undefined for GET.
+   * @param {string} [base] API mount path.
+   * @param {boolean} [acceptQueued] Whether a queued runtime action is a successful response.
    * @returns {Promise<any>} Parsed response body.
    */
-  async function request(method, path, body, base = API_BASE) {
+  async function request(method, path, body, base = API_BASE, acceptQueued = false) {
     const headers = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const token = typeof getToken === "function" ? getToken() : null;
@@ -112,6 +117,9 @@ export function createConfigApiClient({ getToken, onUnauthorized }) {
     // D7/A12: committed_activating is durable but NOT live — surface it as its
     // own kind so callers can never mistake it for an applied change.
     if (response.status === 202) {
+      if (acceptQueued && parsed !== null && typeof parsed === "object" && /** @type {Record<string, unknown>} */ (parsed).state === "queued") {
+        return parsed;
+      }
       throw normalizedError({
         kind: "activating",
         status: 202,
@@ -172,6 +180,9 @@ export function createConfigApiClient({ getToken, onUnauthorized }) {
     },
     getPiPackagePolicies(scope, workspace) {
       return request("GET", `pi-package-policies?${new URLSearchParams({ scope, ...(workspace ? { workspace } : {}) })}`);
+    },
+    controlPiPackage(action, input) {
+      return request("POST", `pi-package-${action}`, input, API_BASE, true);
     },
     /** GET / — shell: head, fileDigest, namespace, per-collection counts. */
     getShell() {
@@ -234,6 +245,12 @@ export function createConfigApiClient({ getToken, onUnauthorized }) {
     },
     getProviderPresets() {
       return request("GET", "provider-presets");
+    },
+    getReviewMetricsStatus() {
+      return request("GET", "", undefined, "api/admin/stats/metrics-export");
+    },
+    testReviewMetricsDestination() {
+      return request("POST", "test", undefined, "api/admin/stats/metrics-export");
     },
     /** GET /schema — protocol version plus the ConfigUiSpec (uiSpec key). */
     getSchema() {

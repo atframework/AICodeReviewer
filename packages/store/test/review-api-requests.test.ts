@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { closeStoreDb, createStoreDb, type StoreDb } from "../src/database.js";
+import { createReviewApiGitArtifactStore } from "../src/review-api-git-artifacts.js";
 import { createReviewApiRequestStore } from "../src/review-api-requests.js";
 
 const pgUrl = process.env.AICR_PG_TEST_URL;
@@ -63,14 +64,22 @@ describe.each(["sqlite", "postgres"] as const)("review API request storage (%s)"
       expect(reservations.map(result => result.kind).sort()).toEqual(["busy", "reserved"]);
       const holder = reservations.find(result => result.kind === "reserved")!;
       const requestId = holder.request.requestId;
+      const artifactIdentity = { namespace: input.namespace, requestId, workspaceId: input.definitionId };
+      const artifacts = createReviewApiGitArtifactStore(primary);
+      expect(await artifacts.save(artifactIdentity, holder.lease, "old-capsule")).toBe(true);
+      expect(await artifacts.load(artifactIdentity, holder.lease)).toBeNull();
       expect(await b.reserve({ ...input, owner: "two", digest: "different-body" })).toEqual({ kind: "conflict" });
 
       await writeTestDeadline("lease_until", requestId);
       const next = await b.reserve({ ...input, owner: "replacement" });
       expect(next).toMatchObject({ kind: "reserved", request: { requestId }, lease: { fence: holder.lease.fence + 1 } });
       if (next.kind !== "reserved") throw new Error("Expected the replacement lease.");
+      expect(await artifacts.save(artifactIdentity, holder.lease, "stale-capsule")).toBe(false);
+      const replacementArtifacts = createReviewApiGitArtifactStore(secondary);
+      expect(await replacementArtifacts.save(artifactIdentity, next.lease, "replacement-capsule")).toBe(true);
+      expect(await replacementArtifacts.save({ ...artifactIdentity, workspaceId: "foreign" }, next.lease, "other-capsule")).toBe(false);
       const resolution = { vcs: "git", head: "a".repeat(40), base: "b".repeat(40), files: ["a.ts"] };
-      const outcome = { kind: "accepted", resolution, snapshotId: "cfg-pinned" } as const;
+      const outcome = { kind: "accepted", resolution, snapshotId: "cfg-pinned", executionKey: "same-fixed-target" } as const;
       expect(await a.finishResolution(input.namespace, requestId, holder.lease, outcome)).toBeNull();
       const accepted = await b.finishResolution(input.namespace, requestId, next.lease, outcome);
       expect(accepted).toMatchObject({ state: "queued", requestId, resolution, snapshotId: "cfg-pinned", lease: null, acceptedAt: expect.any(Number) });
@@ -81,8 +90,32 @@ describe.each(["sqlite", "postgres"] as const)("review API request storage (%s)"
       const restart = createReviewApiRequestStore(reopened);
       expect(await restart.read(input.namespace, requestId)).toEqual(accepted);
       expect(await restart.ready(input.namespace)).toEqual([accepted]);
+      expect(await restart.listActiveConfigSnapshotIds(input.namespace)).toEqual(["cfg-pinned"]);
+      expect(await restart.listActiveConfigSnapshotIds("foreign-namespace")).toEqual([]);
       expect(await restart.reserve({ ...input, owner: "restarted", keyId: "rotated-key" })).toEqual({ kind: "existing", request: accepted });
       expect(await restart.read("foreign-namespace", requestId)).toBeNull();
+
+      const alternative = await a.reserve({ ...input, owner: "resolver", idempotencyKey: "other-event-same-target" });
+      if (alternative.kind !== "reserved") throw new Error("Expected a fresh reservation for the same fixed target.");
+      const otherId = alternative.request.requestId;
+      expect(await artifacts.save({ ...artifactIdentity, requestId: otherId }, alternative.lease, "other-valid-capsule")).toBe(true);
+      await a.finishResolution(input.namespace, otherId, alternative.lease, outcome);
+      const sameTargetClaims = await Promise.all([a.claimExecution(input.namespace, requestId, "one", 60_000),
+        restart.claimExecution(input.namespace, otherId, "two", 60_000)]);
+      expect(sameTargetClaims.filter(Boolean)).toHaveLength(1);
+      const [originalLease, otherLease] = sameTargetClaims.map(claim => claim?.lease);
+      if (originalLease) {
+        expect(await artifacts.load(artifactIdentity, originalLease)).toBe("replacement-capsule");
+        expect(await artifacts.load({ ...artifactIdentity, workspaceId: "foreign" }, originalLease)).toBeNull();
+      }
+      if (otherLease) {
+        expect(await artifacts.load({ ...artifactIdentity, requestId: otherId }, otherLease)).toBe("other-valid-capsule");
+        expect(await artifacts.load(artifactIdentity, otherLease)).toBeNull();
+      }
+      expect(await a.ready(input.namespace)).toEqual([]);
+      expect(await a.cancelExecution(input.namespace, otherId, input.definitionId, input.principalId))
+        .toMatchObject({ state: "cancelled" });
+      if (sameTargetClaims[0]) await writeTestDeadline("lease_until", requestId);
 
       const retryInput = { ...input, owner: "temporary", idempotencyKey: "retryable" };
       const retry = await restart.reserve(retryInput);
@@ -109,27 +142,40 @@ describe.each(["sqlite", "postgres"] as const)("review API request storage (%s)"
       if (!firstExecution?.lease) throw new Error("Expected one execution lease.");
       expect(await a.ready(input.namespace)).toEqual([]);
       expect(await restart.cancelExecution(input.namespace, requestId, input.definitionId, "foreign-principal")).toBeNull();
-      expect(await a.startPublishing(input.namespace, requestId, firstExecution.lease)).toMatchObject({ state: "publishing" });
+      const publication = { output: { summaries: [], problems: [] }, receipts: [] };
+      expect(await a.startPublishing(input.namespace, requestId, firstExecution.lease, publication))
+        .toMatchObject({ state: "publishing", publication });
       expect(await restart.cancelExecution(input.namespace, requestId, input.definitionId, input.principalId))
         .toMatchObject({ state: "publishing", cancelRequestedAt: expect.any(Number) });
 
       await writeTestDeadline("lease_until", requestId);
       const recovery = await restart.claimExecution(input.namespace, requestId, "recovery", 60_000);
-      expect(recovery).toMatchObject({ state: "publishing", runId: firstExecution.runId, executionAttempts: 2 });
+      expect(recovery).toMatchObject({ state: "publishing", runId: firstExecution.runId,
+        executionAttempts: firstExecution.executionAttempts + 1, publication });
       if (!recovery?.lease) throw new Error("Expected the recovery lease.");
       expect(await a.completeExecution(input.namespace, requestId, firstExecution.lease, "succeeded", null)).toBeNull();
+      expect(await a.savePublication(input.namespace, requestId, firstExecution.lease, {})).toBe(false);
+      expect(await restart.savePublication(input.namespace, requestId, recovery.lease, { ...publication, receipts: ["recovered"] })).toBe(true);
       expect(await restart.completeExecution(input.namespace, requestId, recovery.lease, "publication_unknown", "receipt_unknown"))
         .toMatchObject({ state: "publication_unknown", lease: null, expiresAt: expect.any(Number) });
+      expect(await restart.listActiveConfigSnapshotIds(input.namespace)).toEqual([]);
 
       const cancellable = await a.reserve({ ...input, owner: "resolver", idempotencyKey: "cancellable" });
       if (cancellable.kind !== "reserved") throw new Error("Expected a cancellable request.");
       await a.finishResolution(input.namespace, cancellable.request.requestId, cancellable.lease, outcome);
+      expect(await a.deferQueuedExecution(input.namespace, cancellable.request.requestId, Date.now() + 60_000)).toBe(true);
+      expect(await a.claimExecution(input.namespace, cancellable.request.requestId, "executor", 60_000)).toBeNull();
+      await writeTestDeadline("next_attempt_at", cancellable.request.requestId);
       const beforePublish = await a.claimExecution(input.namespace, cancellable.request.requestId, "executor", 60_000);
       if (!beforePublish?.lease) throw new Error("Expected an execution lease before cancellation.");
       expect(await restart.cancelExecution(input.namespace, beforePublish.requestId, input.definitionId, input.principalId))
         .toMatchObject({ state: "cancelled", lease: null });
       expect(await a.renewExecution(input.namespace, beforePublish.requestId, beforePublish.lease, 60_000)).toBeNull();
-      expect(await a.startPublishing(input.namespace, beforePublish.requestId, beforePublish.lease)).toBeNull();
+      expect(await a.startPublishing(input.namespace, beforePublish.requestId, beforePublish.lease, publication)).toBeNull();
+      await writeTestDeadline("expires_at", requestId);
+      expect(await a.pruneExpired("foreign-namespace")).toBe(0);
+      expect(await restart.pruneExpired(input.namespace, 1)).toBe(1);
+      expect(await a.read(input.namespace, beforePublish.requestId)).toMatchObject({ state: "cancelled" });
     } finally {
       if (reopened) await closeStoreDb(reopened);
       if (secondary) await closeStoreDb(secondary);

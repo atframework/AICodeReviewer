@@ -1,4 +1,5 @@
-import { execFile, spawn, type SpawnOptions } from "node:child_process";
+import { execFile, execFileSync, spawn, type SpawnOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   link,
   mkdir,
@@ -14,11 +15,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resolveSearchTgrepConfig, type WorkspaceLayout } from "@aicr/core";
 import { executeTgrepSearch } from "@aicr/mcp-output";
+import { closeStoreDb, createSearchSnapshotLeaseStore, createStoreDb } from "@aicr/store";
 import { buildTgrepGuidance, TgrepIndexManager } from "../src/tgrep-index.js";
 import { measureTgrepCacheRoots } from "../src/tgrep-cache-footprint.js";
 
 const exec = promisify(execFile);
 const testTgrep = process.env.AICR_TGREP_TEST_EXECUTABLE;
+const pgUrl = process.env.AICR_PG_TEST_URL;
 const cacheDirectory = resolve("build/tmp");
 const dayMs = 86_400_000;
 
@@ -97,15 +100,74 @@ describe("TgrepIndexManager", () => {
     root = await mkdtemp(join(cacheDirectory, "aicr-tgrep-"));
     sourceRoot = join(root, "source");
     await mkdir(sourceRoot);
-    await runGit(["init", "-q"]);
+    await runGit(["init", "-q", "-b", "main"]);
     await runGit(["config", "core.autocrlf", "false"]);
-    revision = await commit("first.revision\n");
+    const initial = "first.revision\n";
+    const commands = ["commit refs/heads/main", "mark :1", "committer Fixture <fixture@example.com> 946684800 +0000",
+      "data 8", "fixture", "M 100644 inline app.ts", `data ${Buffer.byteLength(initial)}`, initial,
+      "get-mark :1", "done", ""].join("\n");
+    revision = execFileSync("git", ["fast-import", "--quiet"], { cwd: sourceRoot, input: commands, encoding: "utf8" }).trim();
+    await runGit(["reset", "--hard", "--quiet", "HEAD"]);
     now = Date.now();
   });
 
   afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
+
+  for (const kind of ["sqlite", "postgres"] as const) {
+    it.skipIf(kind === "postgres" && !pgUrl)(`keeps shared snapshots while another ${kind} replica holds a reader`, async () => {
+      const schema = `aicr_tgrep_${randomUUID().replaceAll("-", "")}`;
+      const open = () => kind === "sqlite" ? Promise.resolve(createStoreDb(join(root, "search.sqlite"))) :
+        createStoreDb({ kind: "postgres", url: pgUrl!, schema });
+      const primary = await open();
+      const replica = await open();
+      const primaryLeases = createSearchSnapshotLeaseStore(primary, "fixture");
+      const replicaLeases = createSearchSnapshotLeaseStore(replica, "fixture");
+      const options = { config: resolveSearchTgrepConfig(undefined), now: () => now,
+        spawnProcess: ((command: string, args: string[], spawnOptions: SpawnOptions) => testTgrep
+          ? spawn(command === "tgrep" ? testTgrep : command, args, spawnOptions)
+          : spawnIndexer(command, args, spawnOptions)) as typeof spawn };
+      const first = new TgrepIndexManager({ ...options, snapshotLeases: primaryLeases });
+      const second = new TgrepIndexManager({ ...options, snapshotLeases: replicaLeases });
+      const key = { root: "lease-fixture", snapshot: "one" };
+      try {
+        const held = await first.prepare(prepareInput());
+        const alsoHeld = await first.prepare(prepareInput());
+        try {
+          expect(held.state).toBe("ready");
+          expect(alsoHeld.cacheRoot).toEqual(held.cacheRoot);
+          now += options.config.cleanupAfterMs + dayMs;
+          await second.sweepWorkspacesRoot(root);
+          await held.release?.();
+          await second.sweepWorkspacesRoot(root);
+          expect(await readFile(join(held.checkoutDir, "app.ts"), "utf8")).toBe("first.revision\n");
+        } finally {
+          await held.release?.();
+          await alsoHeld.release?.();
+        }
+        await second.sweepWorkspacesRoot(root);
+        await expect(readFile(join(held.checkoutDir, "app.ts"))).rejects.toMatchObject({ code: "ENOENT" });
+
+        const abandoned = await primaryLeases.acquire(key);
+        const other = await primaryLeases.acquire({ ...key, snapshot: "two" });
+        expect(await abandoned.renew()).toBe(true);
+        expect(await replicaLeases.retire(key, () => true)).toBe(false);
+        const expire = "UPDATE review_search_snapshot_readers SET expires_at = 0 WHERE namespace = 'fixture' AND root_id = 'lease-fixture' AND snapshot_id = 'one'";
+        if (primary.kind === "sqlite") primary.sqlite.exec(expire);
+        else await primary.pool.query(expire);
+        expect(await abandoned.renew()).toBe(false);
+        expect(await replicaLeases.retire(key, () => true)).toBe(true);
+        await replicaLeases.prune();
+        expect(await other.renew()).toBe(true);
+        await other.release();
+      } finally {
+        await closeStoreDb(replica);
+        if (primary.kind === "postgres") await primary.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+        await closeStoreDb(primary);
+      }
+    }, 20_000);
+  }
 
   it("archives a normal Git repository and rebases only sandbox index metadata", async () => {
     const manager = new TgrepIndexManager({
@@ -512,6 +574,10 @@ describe("buildTgrepGuidance", () => {
     const nativeLlm = buildTgrepGuidance(ready, "host-tools");
     expect(nativeLlm).toContain("next pass");
     expect(nativeLlm).not.toContain("/cache");
+    const builtin = buildTgrepGuidance(ready, "builtin");
+    expect(builtin).toContain("aicr.search_code when available");
+    expect(builtin).not.toContain("/cache");
+    expect(buildTgrepGuidance(undefined, "builtin")).toBe(builtin);
     expect(buildTgrepGuidance(undefined, "host-tools")).toContain(
       "aicr.fetch_more_context",
     );

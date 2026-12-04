@@ -51,6 +51,7 @@ import type {
   StreamReservation,
   WorkspaceHead,
 } from "./auto-commit-store.js";
+import { withTransientIoRetry } from "./io-retry.js";
 import {
   AUTO_COMMIT_STORE_SCHEMA_VERSION,
   computeMemberEligibility,
@@ -520,8 +521,15 @@ export async function createSqliteAutoCommitStore(
 
   const db: SqliteDb = new Database(options.path);
   try {
-    db.pragma("journal_mode = WAL");
     db.pragma("busy_timeout = 5000");
+    await withTransientIoRetry(async () => {
+      // A competing process may be converting the file or releasing the last WAL connection.
+      if (db.pragma("journal_mode", { simple: true }) !== "wal") db.pragma("journal_mode = WAL");
+    }, {
+      attempts: 3, baseMs: 50, maxMs: 200,
+      isRetryable: error => error !== null && typeof error === "object" && "code" in error &&
+        typeof error.code === "string" && /^SQLITE_BUSY(?:_|$)/u.test(error.code),
+    });
     db.pragma("synchronous = NORMAL");
     db.transaction(() => {
       db.exec(SCHEMA_SQL);

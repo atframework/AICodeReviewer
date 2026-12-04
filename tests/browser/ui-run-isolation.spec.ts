@@ -286,8 +286,8 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
 
   const response2 = await fireWebhook();
   expect(response2.status()).toBe(202);
-  await expect.poll(async () => reviewPosts(await captured(request, 9398)).length, { message: "run 2 review POST on 9398" }).toBe(1);
   await expect.poll(agentLogBinaries, { message: "opencode stub invocation should be logged", timeout: 60_000 }).toEqual(["kilo", "opencode"]);
+  await expect.poll(async () => reviewPosts(await captured(request, 9398)).length, { message: "run 2 review POST on 9398", timeout: 60_000 }).toBe(1);
 
   // --- Step 5: isolation assertions. ----------------------------------------
   const posts9399 = reviewPosts(await captured(request, 9399));

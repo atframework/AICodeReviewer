@@ -13,6 +13,7 @@ import {
 } from "./search-code.js";
 export * from "./review-data.js";
 export * from "./search-code.js";
+export { readSearchReceipts, SEARCH_RECEIPTS_ENV, SEARCH_PLAN_RATE_ENV } from "./search-receipts.js";
 
 export const mcpOutputPackageName = "@aicr/mcp-output";
 

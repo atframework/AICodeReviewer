@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -68,6 +68,25 @@ describe.skipIf(!svn)("SVN local repository metadata and batch diff", () => {
       .toMatchObject({ files: [{ oldPath: "a file.txt", status: "deleted" }] });
     expect(await repository.diffFixedReviewTarget(target))
       .toMatchObject({ files: [{ newPath: "branches/stable/a file.txt", status: "added" }] });
+    const event = createReviewEvent({ triggerName: "machine", provider: "svn", workspaceId: "fixture",
+      repoRef: url, targetKind: "commit", author: {}, reason: "fixed" });
+    const workspace = { id: "fixture", sourceDir: join(root, "fixed-tree") };
+    let authorized = true;
+    const fixed = repository.forFixedReviewTarget(target, async () => {
+      if (!authorized) throw new Error("grant revoked");
+    });
+    const range = await fixed.listChanges(event);
+    expect(await fixed.fetchScoped({ ...range, headRevision: "4", files: [...range.files, "trunk/a file.txt"] }, workspace))
+      .toMatchObject({ fetchedFiles: ["branches/stable/a file.txt"] });
+    expect(await readFile(join(workspace.sourceDir, range.files[0]!), "utf8")).toBe("base text\n");
+    expect(await fixed.fetchAttribution!({ path: range.files[0]!, revision: "4" }, workspace))
+      .toMatchObject({ status: "ok", entries: [{ line: 1 }] });
+    await expect(fixed.fetchExtraContext({ path: "trunk/a file.txt" }, workspace)).rejects.toMatchObject({ code: "invalid_target" });
+    authorized = false;
+    await expect(fixed.fetchExtraContext({ path: range.files[0]! }, workspace)).rejects.toThrow("grant revoked");
+    const deleted = scoped.forFixedReviewTarget(removal);
+    expect(await deleted.fetchScoped(await deleted.listChanges(event), { ...workspace, sourceDir: join(root, "deleted-tree") }))
+      .toMatchObject({ fetchedFiles: [] });
   }, 60_000);
 
   it("reads real XML metadata, tolerates a missing author, and diffs a batch", async () => {

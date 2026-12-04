@@ -72,6 +72,8 @@ your existing Prometheus/Grafana stack alongside `/healthz` for liveness.
 
 After a successful inventory, `aicr_tgrep_cache_bytes` reports logical bytes for checkout, index, and residual data. It counts each hard-linked file once across the roots sampled by the server. `aicr_tgrep_cache_sample_timestamp_seconds` identifies the recorded sample. A cap/timeout can instead produce a partial sample: `aicr_tgrep_cache_inventory_complete` is `0`, bytes use `accounting="logical_unique_partial"`, and snapshots use `accounting="partial"`. Inventory errors are logged separately from cache sweep failures.
 
+If a temporary file lock blocks publication of a shared cache identity, the server attempts the atomic rename up to four times. When a replica has already published the identity for the workspace, the server uses it. If publication keeps failing, the review falls back to plain search and logs the cache error.
+
 ## Store (SQLite / PostgreSQL)
 
 The built-in store supports two backends, selected by

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { scrubText } from "@aicr/core";
 import {
   LlmBudgetExceededError,
+  type ChatCompletionInput,
   type ChatCompletionUsage,
   type LlmGatewayCallResult,
   type LlmGatewayChatClient,
@@ -40,10 +41,10 @@ interface ReviewClassificationInput {
   readonly onlyDocuments: boolean;
 }
 
-interface ReviewClassification {
+export interface ReviewClassification {
   readonly tier: "simple" | "complex";
   readonly label?: ClassifierLabel;
-  readonly reason: "classified" | "uncertain" | "incomplete" | "host_guard" | "malformed" | "timeout" | "classifier_unavailable" | "budget_exceeded";
+  readonly reason: "classified" | "uncertain" | "incomplete" | "host_guard" | "malformed" | "timeout" | "classifier_unavailable" | "budget_exceeded" | "interrupted";
   readonly usage?: ChatCompletionUsage;
   readonly model?: { readonly providerId: string; readonly modelId: string };
   readonly costUsd?: number;
@@ -164,6 +165,10 @@ function parseLabel(content: string): ClassifierLabel | undefined {
   } catch {
     return undefined;
   }
+  return parseReviewRoutingLabel(response);
+}
+
+export function parseReviewRoutingLabel(response: unknown): ClassifierLabel | undefined {
   if (response === null || typeof response !== "object" || Array.isArray(response) ||
       Object.keys(response).length !== 2 || !("tier" in response) || !("signals" in response)) return undefined;
   const { tier, signals: tags } = response;
@@ -186,6 +191,7 @@ export async function classifyReviewTask(options: {
   readonly model: ModelSpec;
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  readonly beginModelRequest?: NonNullable<ChatCompletionInput["beginModelRequest"]>;
 }): Promise<ReviewClassification> {
   const timeout = AbortSignal.timeout(options.timeoutMs ?? CLASSIFICATION_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
@@ -201,6 +207,7 @@ export async function classifyReviewTask(options: {
       ],
       maxTokens: MAX_OUTPUT_TOKENS,
       useModelRequestOverrides: false,
+      ...(options.beginModelRequest ? { beginModelRequest: options.beginModelRequest } : {}),
       signal,
     });
     const aborted = new Promise<never>((_, reject) => {

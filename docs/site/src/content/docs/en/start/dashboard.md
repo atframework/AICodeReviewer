@@ -138,6 +138,13 @@ Kilo, each `step_finish` model turn counts as one request. The locally estimated
 prompt size is kept separate and is shown only when real usage was unavailable;
 it is never mixed into provider token totals.
 
+With persistent SQLite or PostgreSQL, the built-in agent also records each
+model request in the business database, scoped to the workspace and review run.
+A rejected or interrupted request can have unknown usage. A request cancelled
+before transport starts is recorded as unsent if it was already reserved. The
+ledger ages out using the Recent Runs retention period. The dashboard still
+uses the completed-run totals described above.
+
 Cached tokens are part of the input total: the hit rate is
 `cached tokens / input tokens`, and the non-cached input is
 `input - cached - cache-write` tokens. The rate shows `—` until a provider
@@ -155,6 +162,11 @@ The Live tab polls `GET /api/admin/runs/live`, which reads an
 in-memory registry of the current process. Completed runs are available in
 Recent Runs, subject to its retention limit. The dashboard queries real-time aggregation
 as the source of truth.
+
+On an active built-in review, choose **Send input** in Live to steer the next
+turn or queue a follow-up after the current work. If delivery is unconfirmed,
+retry the same message to check the original request. The control applies to
+the displayed execution.
 
 Branch, revision, and commit time come from the run's VCS stamp: the branch
 travels with the webhook event; the analyzed head revision and VCS family
@@ -192,6 +204,51 @@ workspace. The panel shows the effective value and the file value. **Clear
 override** restores the file value or the inherited default. Repository binding,
 working paths and sandbox settings still come from the file.
 
+Set deployment-wide tiered routing under **Review → Review routing**. For a
+file-defined workspace, **Workspaces → View → Workspace review routing** can
+override the classifier, simple and complex model groups and the enable switch.
+Save the required classifier and simple groups before enabling the feature.
+Clearing a workspace override restores its file value or the inherited value.
+The same section lets you enable persistent evaluation sampling and set each
+comparison probability from 0 to 1. Samples are recorded before dispatch.
+Initially complex reviews using the built-in agent can add an internal assessment
+to the existing review response. Open **Routing quality** to see sample coverage,
+misrouting estimates and sampling intervals across all workspaces or one workspace.
+The view omits a point estimate when reference coverage is incomplete or the
+effective sample size is below the configured minimum. Set `shadow_daily_budget_usd`
+and the sampling rates to enable background comparisons for built-in reviews
+from fixed-revision Git webhooks or machine API requests on Git, SVN, or Perforce.
+The workspace panel also lets you override the daily shadow budget and maximum
+number of concurrent shadow jobs.
+The page lists completed jobs and recorded costs for each comparison direction.
+Review reports publish independently of those jobs. The routing export family
+includes rolling job counts and recorded costs in millionths of a US dollar.
+
+Open **Code search** for snapshot hit and miss rates, query outcomes, latency,
+and plan coverage. Choose a time window and optionally enter a workspace ID
+to read activity from the business database. The window view also shows current
+recorded cache capacity for the selected scope, with incomplete and stale roots
+identified. Choose **This server process** for the latest local inventory.
+Capacity uses logical bytes with hard links counted once per cache root.
+Open **Hourly cache inventory** in a stored window to see the last complete
+sample per root each hour, the measured root count, and the number of roots
+whose latest sample was incomplete.
+Replicas that share the physical cache must use the same business database and
+namespace. Cleanup preserves snapshots covered by an active review lease. The
+active lease count in the process view is local to that process.
+Under **Config → Review → Code search index**, set
+`observability.review_metrics.retention_days` for recorded activity and cache history or
+`observability.review_metrics.query_plan_sample_rate` for hosted query diagnostics.
+The defaults are 30 days and zero, respectively.
+
+In **Config → Review → Metrics export**, select metric families and configure
+Prometheus or an OTLP/HTTP Protobuf destination. Use **Metrics export status**
+to check the last successful push or test the active destination with a
+single diagnostic gauge. `/metrics` serves global shared metrics when enabled.
+Use `/api/admin/metrics/review` with admin authentication for workspace labels
+from the allowlist. Configure a single scrape target for shared gauges in each
+namespace.
+
 In **Workspaces → View → Workspace web search overrides**, set whether search
 is enabled, the provider order, the excluded providers, or the timeout. For a
 listed credential provider, choose **Use environment variable** for a
@@ -200,8 +257,9 @@ masks saved secrets.
 **Clear search key override** restores that provider's file or inherited key.
 Select `searxng` in the provider list to show its endpoint and filter settings.
 With database config format 4, you can set the endpoint and its key here or in
-the deployment YAML. Changing or clearing an endpoint override removes SearXNG
-keys stored at that override layer. Set the key required by the new endpoint;
+the deployment YAML. Changing to a different endpoint or clearing the override
+removes SearXNG keys stored at that override layer. Saving the inherited endpoint
+only pins that destination and keeps them. Set the key required by a new endpoint;
 after a clear, a file or inherited key may apply again. Switching between bearer
 and Basic removes the other scheme at that layer.
 
@@ -211,8 +269,17 @@ workspace. The editor preserves saved, masked secrets by token ID. Workspace
 records use `id`, `principal`, `scopes`, and either `secret_env` or `secret`.
 Global records additionally require `workspaces`. New literals use
 `{"secret":{"value":"…"}}` and are sealed in the configuration database.
-Keep the API disabled until persistent request dispatch is available on the
-deployment. The admission-only path returns 503 after successful authorization.
+Enable the API with a persistent SQLite or PostgreSQL business database. The
+service accepts a request after it has stored its fixed VCS target and queued it
+for execution. It returns 503 when persistent dispatch is unavailable.
+For API reviews using the built-in agent, set `AICR_CONFIG_SECRETS_KEY` on all
+workers that share the business database. A replacement worker can then resume
+from an encrypted checkpoint saved before a follow-up call. During key rotation,
+keep the previous key in `AICR_CONFIG_SECRETS_KEY_PREVIOUS` while those reviews
+are still active.
+For Git requests, the same key also enables encrypted retention of eligible
+source bundles for a replacement worker. Larger repositories can still be
+reviewed using the fixed object IDs available from the Git source.
 
 Reserved Queue settings (`workers.lock_ttl_seconds` and `dead_letter.*`) remain
 read-only because they have no runtime consumer. A reset also discards unsaved
@@ -298,6 +365,24 @@ All endpoints except `/login` require `Authorization: Bearer <token>`.
 | `GET /api/admin/config/revisions/:revision` | One revision's document plus its audit entries |
 | `POST /api/admin/config/revisions/:revision/restore` | Publish a new revision restoring an old one; requires `baseRevision` and `operationId`, keeps file locks and reference validation |
 | `GET /api/admin/config/operations/:id`, `/revisions`, `/status` | Operation recovery, version history and activation status |
+
+### Long-running review tasks
+
+Enable `review.routing.long_task` and select the three model groups in YAML or
+**Config**. For a file-defined workspace, open **Workspaces → View → Workspace
+review routing** to save or clear its overrides.
+
+Use an Admin session to submit a read-only task to `POST /api/admin/review-long-tasks`.
+Provide `operation_id` (a UUID), `workspace_id`, `source_request_id`, `objective`,
+`budget_micros`, `timeout_seconds`, and `steps`. Each step has a unique `id`, an
+`instruction` and `success_criteria`. The source is an accepted machine API review
+in the same workspace and configuration generation. Repeat the original request
+with the same operation ID to recover its receipt.
+
+`GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` shows the tier, model
+group, completed steps and recorded usage. `POST /api/admin/review-long-tasks/{task_id}/cancel?workspace_id=…`
+cancels an active task. The worker reads the fixed revision, and a replacement
+worker starts from the first uncommitted step.
 
 ## `/metrics`
 

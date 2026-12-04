@@ -3,11 +3,13 @@ import { mkdirSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-import { createStoreDb, closeStoreDb, type StoreDb, softDeleteMissingProjects } from "@aicr/store";
+import { createReviewApiRequestStore, createSearchObservationStore, createStoreDb, closeStoreDb, type StoreDb, softDeleteMissingProjects } from "@aicr/store";
 import { insertReviewRun, insertWebhookEvent } from "@aicr/store";
 import type { ObservabilityApiOptions } from "../src/observability-api.js";
 import { createObservabilityApi } from "../src/observability-api.js";
 import { createLiveRunRegistry } from "../src/live-runs.js";
+import { createTgrepIndexMetrics } from "../src/metrics.js";
+import { createSearchWindowReader } from "../src/search-observation-route.js";
 import type { AdminAuthConfig } from "../src/admin-auth.js";
 import {
   computeSourceKey,
@@ -69,6 +71,60 @@ async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
 }
 
 describe("observability API", () => {
+  it("serves code search metrics with process scope and authentication", async () => {
+    expect((await fetchApi("/stats/search")).status).toBe(503);
+    const search = createTgrepIndexMetrics();
+    search.lookup("hit");
+    search.lookup("miss");
+    app = createObservabilityApi({ store, adminAuth: ADMIN_CONFIG, sessionStore, searchStats: search.snapshot });
+    expect((await app.request("/stats/search")).status).toBe(401);
+    expect((await fetchApi("/stats/search?mode=process&workspace=alpha")).status).toBe(400);
+    expect((await fetchApi("/stats/search?mode=window")).status).toBe(503);
+    const result = await fetchApi("/stats/search");
+    expect(result.headers.get("Cache-Control")).toBe("no-store");
+    expect(await result.json()).toMatchObject({ scope: "process", snapshotHitRate: 0.5, snapshotMissRate: 0.5, cache: null });
+  });
+
+  it("serves stored code search data for the requested workspace and UTC window", async () => {
+    const observations = createSearchObservationStore(store, "search-fixture");
+    const now = Date.now();
+    const from = new Date(now - 10_000).toISOString();
+    const to = new Date(now - 1000).toISOString();
+    try {
+      await observations.append([
+        { id: "alpha-hit", workspace: "alpha", occurredAt: now - 10_000, kind: "lookup", outcome: "hit", durationMs: 2 },
+        { id: "alpha-miss", workspace: "alpha", occurredAt: now - 2000, kind: "lookup", outcome: "miss", durationMs: 80 },
+        { id: "beta-miss", workspace: "beta", occurredAt: now - 6000, kind: "lookup", outcome: "miss" },
+        { id: "boundary", workspace: "beta", occurredAt: now - 1000, kind: "lookup", outcome: "hit" },
+        { id: "query-a", workspace: "alpha", occurredAt: now - 3000, kind: "query", outcome: "empty", durationMs: 199,
+          truncated: false, plan: { kind: "indexed", total: 11, candidates: 2, noNarrowing: false } },
+      ]);
+      app = createObservabilityApi({ store, adminAuth: ADMIN_CONFIG, sessionStore, searchWindow: createSearchWindowReader(observations, () => 30) });
+      const path = `/stats/search?${new URLSearchParams({ mode: "window", from, to })}`;
+      expect((await app.request(path)).status).toBe(401);
+      const response = await fetchApi(path);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ scope: "window", collection: "best_effort", lookups: { hit: 1, miss: 2 },
+        workspaces: { ids: ["alpha", "beta"], truncated: false }, queries: { empty: 1 },
+        latestEventAt: now - 2000, planCoverage: 1, candidateFileRate: 2 / 11, queryLatency: { p50Ms: 500, p95Ms: 500 } });
+      expect(await (await fetchApi(`${path}&workspace=beta`)).json()).toMatchObject({ window: { workspace: "beta" },
+        lookups: { hit: 0, miss: 1 }, candidates: 0, snapshotMissRate: 1, queryMatchRate: null });
+      expect(await (await fetchApi(`${path}&workspace=empty`)).json()).toMatchObject({ latestEventAt: null, snapshotHitRate: null });
+      expect(await observations.recordCapacity({ id: "capacity-alpha", workspace: "alpha", readySnapshots: 2,
+        complete: true, bytes: { checkout: 12n, index: 3n, residual: 1n } }, 60000)).toBe(true);
+      const capacityPath = `/stats/search?${new URLSearchParams({ mode: "window", from, to: new Date(Date.now() + 3000).toISOString() })}`;
+      expect(await (await fetchApi(`${capacityPath}&workspace=alpha`)).json()).toMatchObject({ capacityHistory: {
+        intervalSeconds: 3600, truncated: false, buckets: [{ roots: 1, measuredRoots: 1, incompleteRoots: 0,
+          readySnapshots: 2, bytes: { checkout: "12", index: "3", residual: "1" } }],
+      } });
+      expect(await (await fetchApi(`${capacityPath}&workspace=beta`)).json()).toMatchObject({ capacityHistory: { buckets: [] } });
+      expect((await fetchApi("/stats/search?mode=window&from=2026-02-30T00%3A00%3A00Z")).status).toBe(400);
+      await observations.close();
+      expect((await fetchApi(path)).status).toBe(503);
+    } finally {
+      await observations.close();
+    }
+  });
   it("authenticates termination and records cancellation only once", async () => {
     const { createReviewCancellationService } = await import("../src/review-cancellation.js");
     await insertReviewRun(store, { id: "operator-run", eventId: "e", workspaceId: "ws", triggerName: "git",
@@ -78,6 +134,46 @@ describe("observability API", () => {
     expect((await app.request("/runs/operator-run/cancel", { method: "POST" })).status).toBe(401);
     expect((await fetchApi("/runs/operator-run/cancel", { method: "POST" })).status).toBe(200);
     expect((await fetchApi("/runs/operator-run/cancel", { method: "POST" })).status).toBe(409);
+  });
+  it("cancels durable API requests by request or run and leaves publication reconciliation pending", async () => {
+    const { createReviewCancellationService } = await import("../src/review-cancellation.js");
+    const requests = createReviewApiRequestStore(store);
+    const namespace = "fixture";
+    const accept = async (key: string) => {
+      const holder = await requests.reserve({ namespace, definitionId: "ws", principalId: "ci", keyId: "token",
+        idempotencyKey: key, digest: key, input: {}, owner: "admission", leaseMs: 30_000 });
+      if (holder.kind !== "reserved") throw new Error("Expected a fresh reservation.");
+      const id = holder.request.requestId;
+      await requests.finishResolution(namespace, id, holder.lease, { kind: "accepted", snapshotId: null, resolution: {} });
+      return id;
+    };
+    const abort = vi.fn(() => true);
+    app = createObservabilityApi({ store, adminAuth: ADMIN_CONFIG, sessionStore,
+      cancellation: createReviewCancellationService({ store, imNamespace: namespace, cancelRunningRun: abort,
+        reviewApi: { namespace, store: requests } }) });
+    const queued = await accept("queued");
+    const route = `/review-api/requests/${queued}/cancel`;
+    expect((await app.request(route, { method: "POST" })).status).toBe(401);
+    expect((await fetchApi(route, { method: "POST" })).status).toBe(200);
+    expect(await requests.claimExecution(namespace, queued, "worker", 30_000)).toBeNull();
+    expect((await fetchApi(route, { method: "POST" })).status).toBe(409);
+
+    const running = await accept("running");
+    const claimed = await requests.claimExecution(namespace, running, "worker", 30_000);
+    expect((await fetchApi(`/runs/${claimed!.runId}/cancel`, { method: "POST" })).status).toBe(200);
+    expect(await requests.renewExecution(namespace, running, claimed!.lease!, 30_000)).toBeNull();
+    expect(abort).toHaveBeenCalledExactlyOnceWith(claimed!.runId);
+
+    const publishing = await accept("publishing");
+    const publishLease = (await requests.claimExecution(namespace, publishing, "worker", 30_000))!.lease!;
+    const checkpoint = { receipts: ["existing"] };
+    await requests.startPublishing(namespace, publishing, publishLease, checkpoint);
+    const pending = await fetchApi(`/review-api/requests/${publishing}/cancel`, { method: "POST" });
+    expect(pending.status).toBe(202);
+    expect(await pending.json()).toMatchObject({ status: "cancel_pending" });
+    expect(await requests.read(namespace, publishing)).toMatchObject({ state: "publishing", publication: checkpoint,
+      lease: publishLease, cancelRequestedAt: expect.any(Number) });
+    expect(abort).toHaveBeenCalledTimes(1);
   });
   it("returns bounded run/event pages with a lookahead and stable timestamp ties", async () => {
     const now = new Date();

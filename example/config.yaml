@@ -37,6 +37,24 @@ llm:
       #                                 # for the Kilo agent it becomes `kilo run --variant`
       #                                 # (variants are materialized into .kilo/kilo.json).
 
+    # Vertex Gemini uses host-side Google Application Default Credentials.
+    # - id: vertex-gemini
+    #   kind: vertex_ai
+    #   vertex_project: your-google-project
+    #   vertex_location: global
+    #   google_application_credentials_env: GOOGLE_APPLICATION_CREDENTIALS # Optional environment variable holding a credential file path.
+
+    # Bedrock uses the AWS SDK on the host.
+    # - id: aws-bedrock
+    #   kind: bedrock
+    #   aws_region: us-east-1
+    #   aws_profile: review-service # Optional when the SDK uses the deployment's default credentials.
+
+    # GitHub Copilot uses discovery from the pinned Pi model catalogue.
+    # - id: github-copilot
+    #   kind: copilot
+    #   copilot_auth_file: /etc/aicr/credentials/pi-auth.json # Existing Pi OAuth file, writable by the service to persist refreshes.
+
     # --- China platform presets ---------------------------------------------
     # The dashboard Config → Providers page prefills these fields from a
     # curated preset list (Kimi For Coding, Kimi Open Platform, Zhipu,
@@ -889,7 +907,7 @@ agent:
   #   "@example/pi-review": {source: "npm:@example/pi-review", version: "~1.2.3", auto_update: false}
   # plugins:
   #   "@example/pi-review": {enabled: true, phases: [complex_review]}
-  #   pi-subagents: {enabled: true} # optional foreground evidence check
+  #   pi-subagents: {enabled: true} # optional foreground or background evidence check
   #   pi-lens: {enabled: true} # optional pinned Git source navigation
   # package_store:
   #   check_interval_hours: 24
@@ -977,7 +995,8 @@ agent:
 # Review defaults
 # ---------------------------------------------------------------------------
 # Machine review credentials and workspace scope for /api/v1/workspaces/<id>/reviews.
-# Keep disabled until the persistent review dispatch is available on this deployment.
+# Durable submission supports configured Git, SVN, classic P4 depots, and P4 streams over HTTPS.
+# A P4 stream alias must be within the workspace's authorized depot scope.
 # review_api:
 #   enabled: false
 #   tokens:
@@ -987,7 +1006,47 @@ agent:
 #       scopes: [review:create, review:read]
 #       workspaces: [payments]
 
+# observability:
+#   review_metrics:
+#     retention_days: 30       # Retain recorded code search activity in the business store.
+#     cache_scan_interval_seconds: 3600
+#     routing_window_hours: 24
+#     prometheus:
+#       enabled: false         # Add shared gauges to /metrics. Existing process metrics remain available.
+#       families: [tgrep, routing]
+#       workspace_labels: false
+#       workspace_allowlist: [payments] # Workspace labels appear only at the authenticated scrape endpoint.
+#     otlp:
+#       enabled: false
+#       protocol: http/protobuf
+#       endpoint: https://collector.example.org/v1/metrics
+#       headers:
+#         Authorization: { env: AICR_METRICS_AUTH }
+#       families: [tgrep, routing]
+#       interval_seconds: 60
+#       timeout_seconds: 10
+#       workspace_allowlist: [payments]
+#     query_plan_sample_rate: 0  # Set 0-1 to sample hosted tgrep query plans.
+
 review:
+  # Tiered review is optional. Use names of nonempty groups under llm.model_chain.
+  # routing:
+  #   enabled: true
+  #   classifier_model_chain: default
+  #   simple_model_chain: default
+  #   complex_model_chain: thorough
+  #   long_task:
+  #     enabled: false
+  #     classifier_model_chain: default
+  #     simple_model_chain: default
+  #     complex_model_chain: thorough
+  #   evaluation:
+  #     enabled: false  # Persist sampling decisions before dispatch.
+  #     simple_shadow_rate: 0
+  #     complex_simple_replay_rate: 0
+  #     min_effective_samples_per_tier: 30
+  #     shadow_daily_budget_usd: 0      # Both comparison directions share the UTC daily workspace budget.
+  #     shadow_max_concurrency: 1       # Per workspace across replicas using the same business database.
   languages_auto_detect: true
   # Path globs: * stays within one directory; ** spans zero or more directories.
   # Only files surviving these filters are analyzed — and only analyzed files

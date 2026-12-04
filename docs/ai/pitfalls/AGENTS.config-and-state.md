@@ -13,9 +13,12 @@ Read the section matching a config, model-selection, persistence, or usage chang
   adding an env field. Require the effective purpose grant and never query an
   unauthorized env (config-secret-policy tests A06).
 - Treat SearXNG destination and authentication changes as credential lifecycle
-  operations. Changing or unsetting a workspace endpoint override removes stale
-  credentials stored at that layer, except fields explicitly touched in the same
-  changeset; setting Bearer or Basic removes the other scheme at that layer.
+  operations. Changing to a different destination or unsetting a workspace
+  endpoint override removes stale credentials stored at that layer, except fields
+  explicitly touched in the same changeset. Saving the actual inherited endpoint
+  only pins that destination and must retain them; derive the inherited value from
+  the merged global/defaults config, including database priority. Setting Bearer
+  or Basic removes the other scheme at that layer.
   Merge file and database search settings as separate layers so file credentials
   neither follow a database endpoint override nor override its new auth scheme.
   Preserve each declaration's endpoint and origin layer: restoring an endpoint
@@ -79,6 +82,13 @@ Read the section matching a config, model-selection, persistence, or usage chang
 
 Sources: `packages/core/src/config.ts`, `utils.ts`, their tests, and the actual
 consumers in `packages/server/src/bootstrap.ts`.
+
+- The OTLP header map is a whole replacement. Deep-merging a header entry can
+  retain an old environment reference alongside a new literal. Preserve a masked
+  literal only for the same header name and bound endpoint. Keep the browser's
+  key validation synchronized as each map key changes so a repaired key can be
+  saved. See `config-secret-sealing.ts`, `config-source.ts` and the metrics export
+  scenario in `tests/browser/config-ui.spec.ts`.
 
 - A file member directory must compare the real path of both `allowed_root`
   and the target on every read. Checking only changed symlink targets lets a
@@ -242,6 +252,12 @@ consumers in `packages/server/src/bootstrap.ts`.
   awaits; never report a worker's 30-second wait expiry as success. Stop new
   admission before waiting, close stores last, and close both BullMQ clients
   (`runtime-config`, `queue-worker`, `server-shutdown` and E2E drain tests).
+- A webhook response can finish before its audit append and subsequent retention
+  query. Await outstanding audit appends and startup deferral recovery before
+  closing PostgreSQL. Cover both blocked phases with `webhook-event-drain.test.ts`
+  and `deferral-drain.test.ts`. Release temporary SQLite telemetry connections
+  after each operation. A retained handle prevents removing or replacing the
+  database on Windows (`bootstrap.test.ts`).
 
 ## Model catalog and failure routing
 
@@ -302,6 +318,11 @@ Sources: `packages/store/src/schema.ts`, `database.ts`, store tests, architectur
   handle (`sqlite-auto-commit-store.test.ts`). Reproduce WAL locking failures
   on a native local filesystem before changing concurrency logic; a WSL v9fs
   Windows-drive mount is not equivalent to Linux local storage.
+- Auto-commit replicas can see `SQLITE_BUSY` while opening a database during
+  WAL recovery or connection cleanup. Configure the busy timeout first, read
+  the current journal mode, and retry only transient busy errors within a fixed
+  startup budget. Verify with `replica-process-matrix.test.ts`.
+  [SQLite WAL contention](https://sqlite.org/wal.html#sometimes_queries_return_sqlite_busy_in_wal_mode)
 - SQLite `ConfigStore.currentTime()` can return fractional epoch milliseconds.
   Normalize them before comparing or persisting integer time windows. The
   machine review API's shared limiter rounds down and retains its failure
@@ -449,3 +470,6 @@ Sources: `packages/server/src/review-orchestrator.ts`, `live-runs.ts`,
   against git history (`git show <pre-append>:<file>`) and slice the shipped
   array, never label current schema with old version tags (M02,
   `packages/store/test/store-migration-fixture.test.ts`).
+- When appending PostgreSQL store steps, advance `STORE_MIGRATION_PLAN.targetVersion`
+  to the last step. A stale target rejects the chain before any query runs.
+  Run the PostgreSQL form of `review-route-decisions.test.ts` as well as SQLite.

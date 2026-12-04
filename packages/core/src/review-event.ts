@@ -78,21 +78,26 @@ export const reviewEventSchema = z
      */
     resolution: z.lazy(() => reviewEventResolutionSchema).optional(),
     /**
-     * Manual re-review provenance (IM design §7.2): present only on requests
-     * admitted from IM commands or card actions. The VCS provider family and
-     * `author` (the commit author) stay untouched; `requestedBy` is the chat
-     * operator kept for audit only. `connectionIdentity` is the stable
-     * connection identity key (imConnectionIdentityKey).
+     * Audit provenance for manually admitted requests. IM commands and card
+     * actions retain their chat operator and connection identity. Machine API
+     * requests retain the stable principal and the ID of the accepting key.
+     * The VCS actor remains the author of the source change.
      */
-    requestOrigin: z
-      .object({
+    requestOrigin: z.discriminatedUnion("kind", [
+      z.object({
         kind: z.literal("im_command"),
         requestId: z.string().min(1),
         connectionIdentity: z.string().min(1),
         requestedBy: imPrincipalSchema,
-      })
-      .strict()
-      .optional(),
+      }).strict(),
+      z.object({
+        kind: z.literal("api_request"),
+        requestId: z.string().min(1),
+        principalId: z.string().min(1),
+        keyId: z.string().min(1),
+        dryRun: z.boolean(),
+      }).strict(),
+    ]).optional(),
   })
   .strict();
 

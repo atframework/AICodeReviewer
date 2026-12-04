@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { isBuiltinSessionCheckpoint } from "@aicr/agents";
 import {
   createDefaultLogger,
   createOtelSdk,
@@ -28,11 +29,17 @@ import {
   createServerApp,
   closeServerApp,
   createWorkspaceRuntime,
+  listBuiltinSessionEntries,
+  prepareBuiltinSessionFork,
   runReviewOrchestration,
   serveAsync,
   summarizeReviewOrchestrationForWebhook,
 } from "@aicr/server";
 import {
+  compareRoutingHoldout,
+  parseRoutingHoldoutCaptures,
+  problemMatchesExpected,
+  routingHoldoutFingerprint,
   runEval,
   validateEvalExample,
   type EvalExample,
@@ -52,6 +59,7 @@ Usage:
 Commands:
   serve    Start the webhook server
   review   Run a code review (prompt preparation or full dry-run)
+  session  Inspect or fork a local built-in Pi session
   eval     Run evaluation benchmarks against configured LLM
   replay   Replay a stored review run scaffold
   memory   Inspect or clear workspace memory scaffold
@@ -80,6 +88,10 @@ Options:
   --memory-hint <text>    Memory hint passed to the review (repeatable)
   --task-context <text>   Extra task context
   --dry-run               Run review without publishing to output channels
+  --session-file <path>  Local Pi JSONL file for session commands or a built-in dry-run
+  --session-leaf <id>     File's committed leaf for session inspection or import
+  --from-leaf <id>        Earlier committed leaf to fork, defaults to --session-leaf
+  --session-output <dir>  Destination directory for a new session fork
   --port <number>         HTTP listen port (serve command, default: 8080)
   --max-prompt-tokens <n> Maximum prompt token budget
   --run-id <id>           Run ID for replay command
@@ -89,6 +101,7 @@ Options:
   --template-kind <kind>  Template kind: summary or problem (lint command)
   --channel-kind <kind>   Output channel kind for lint sample context
   --eval-dir <path>       Directory containing eval JSON fixtures (eval command)
+  --routing-captures <file> Compare recorded routing runs with fixed evaluation fixtures
   --validate-only         Validate eval fixtures without loading config or LLM (eval command)
   --status                Read-only schema ledger report (migrate command)
   --check                 Read-only ledger gate: exit 0 clean, 1 pending, 2 unsafe (migrate command)
@@ -249,6 +262,10 @@ export async function runCli(
           "author-display-name": { type: "string" },
           "max-prompt-tokens": { type: "string" },
           "dry-run": { type: "boolean" },
+          "session-file": { type: "string" },
+          "session-leaf": { type: "string" },
+          "from-leaf": { type: "string" },
+          "session-output": { type: "string" },
           port: { type: "string" },
           "run-id": { type: "string" },
           scope: { type: "string" },
@@ -257,6 +274,7 @@ export async function runCli(
           "template-kind": { type: "string" },
           "channel-kind": { type: "string" },
           "eval-dir": { type: "string" },
+          "routing-captures": { type: "string" },
           "validate-only": { type: "boolean" },
           status: { type: "boolean" },
           check: { type: "boolean" },
@@ -374,6 +392,37 @@ export async function runCli(
     }
   }
 
+  const sessionSource = (file?: string, leafId?: string) => {
+    if (!file) throw new TypeError("Specify a local Pi JSONL path with --session-file.");
+    const path = resolve(cwd, file);
+    const checkpoint = { file: basename(path), leafId };
+    if (!isBuiltinSessionCheckpoint(checkpoint)) throw new TypeError("Specify a valid --session-leaf and Pi session filename.");
+    return { sourceDir: dirname(path), checkpoint, leafId: values["from-leaf"] ?? checkpoint.leafId };
+  };
+
+  if (command === "session") {
+    try {
+      const action = positionals[1];
+      const source = sessionSource(values["session-file"], values["session-leaf"]);
+      if (action === "tree") {
+        stdout.write(`${JSON.stringify(await listBuiltinSessionEntries(source.sourceDir, source.checkpoint), null, 2)}\n`);
+        return 0;
+      }
+      const { workspace, repo, "head-sha": revision, "session-output": destination } = values;
+      if (action !== "fork" || !workspace || !repo || !revision || !destination) {
+        throw new TypeError("Use session tree or session fork. A fork requires --workspace, --repo, --head-sha and --session-output.");
+      }
+      const root = resolve(cwd, destination);
+      const fork = await prepareBuiltinSessionFork({ ...source, targetDirectory: root, targetCwd: root,
+        authorize: async () => {}, scope: { workspaceId: workspace, repoRef: repo, revision } });
+      stdout.write(`${JSON.stringify({ sessionFile: resolve(root, fork.file), sessionLeaf: fork.leafId }, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      stderr.write(`aicr session failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      return 1;
+    }
+  }
+
   if (command === "review") {
     if (!values.repo) {
       stderr.write('aicr review requires --repo.\n');
@@ -381,6 +430,11 @@ export async function runCli(
     }
 
     try {
+      const wantsImport = values["session-file"] !== undefined || values["session-leaf"] !== undefined || values["from-leaf"] !== undefined;
+      if (wantsImport && (!values["dry-run"] || !values.workspace || !values["head-sha"])) {
+        throw new TypeError("A Pi session import requires --dry-run, --workspace and --head-sha.");
+      }
+      const builtinSessionImport = wantsImport ? sessionSource(values["session-file"], values["session-leaf"]) : undefined;
       const sourceRoot = resolve(cwd, values["source-root"] ?? ".");
       const basePromptPath = resolve(cwd, values["base-prompt"] ?? "prompts/system/code-reviewer.system.md");
       const maxPromptTokens = parseOptionalInteger(values["max-prompt-tokens"], "--max-prompt-tokens");
@@ -503,6 +557,7 @@ export async function runCli(
               sourceRootResolver: () => sourceRoot,
               ...(reviewEvent.resolution?.kind === "match" && runtimeDirsResolver ? { runtimeDirsResolver } : {}),
               dryRun: true,
+              ...(builtinSessionImport ? { builtinSessionImport } : {}),
               ...(maxPromptTokens !== undefined ? { maxPromptTokens } : {}),
               ...(values["operator-override"]?.length
                 ? { operatorOverrides: values["operator-override"] }
@@ -803,6 +858,23 @@ export async function runCli(
       if (fixtureLoad.issues.length > 0) {
         writeEvalValidationFailure(stderr, fixtureLoad.issues);
         return 1;
+      }
+
+      if (values["routing-captures"]) {
+        const path = resolve(cwd, values["routing-captures"]);
+        const stat = statSync(path);
+        if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new TypeError("Routing captures must be a JSON file up to 8 MiB.");
+        let capture: unknown;
+        try { capture = JSON.parse(readFileSync(path, "utf8")); }
+        catch { throw new TypeError("Routing captures contain invalid JSON."); }
+        const { rubricVersion, results } = parseRoutingHoldoutCaptures(capture);
+        const fixtures = fixtureLoad.examples.map(example => {
+          if (!example.routing) throw new TypeError("Routing fixtures must specify a predetermined routing expectation.");
+          return { example, ...example.routing, sourceFingerprint: routingHoldoutFingerprint(example) };
+        });
+        const report = compareRoutingHoldout({ rubricVersion, fixtures, results, matchesProblem: problemMatchesExpected });
+        stdout.write(JSON.stringify(values["validate-only"] ? { ok: true, fixtureCount: fixtures.length, rubricVersion } : report, null, 2) + "\n");
+        return 0;
       }
 
       if (values["validate-only"]) {

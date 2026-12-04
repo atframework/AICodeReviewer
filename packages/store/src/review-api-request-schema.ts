@@ -37,3 +37,9 @@ export const REVIEW_API_REQUEST_SQL = `
   CREATE INDEX idx_review_api_requests_expiry ON review_api_requests(namespace, expires_at, request_id)
     WHERE expires_at IS NOT NULL;
 `;
+export const REVIEW_API_EXECUTION_SQL = `
+  ALTER TABLE review_api_requests ADD COLUMN publication_json TEXT;
+  ALTER TABLE review_api_requests ADD COLUMN execution_key TEXT;
+  CREATE UNIQUE INDEX uq_review_api_active_target ON review_api_requests(namespace, execution_key)
+    WHERE execution_key IS NOT NULL AND state IN ('running', 'publishing');
+`;

@@ -15,6 +15,8 @@ import { randomUUID } from "node:crypto";
  * the agent to fall back to `rg`.
  */
 
+import { appendSearchReceipt, SEARCH_RECEIPTS_ENV, SEARCH_PLAN_RATE_ENV } from "./search-receipts.js";
+
 export const TGREP_INDEX_DIR_ENV = "AICR_TGREP_INDEX_DIR";
 export const TGREP_SOURCE_DIR_ENV = "AICR_TGREP_SOURCE_DIR";
 
@@ -296,5 +298,16 @@ export function searchCodeHandlerFromEnv(
   const indexDir = env[TGREP_INDEX_DIR_ENV];
   const sourceDir = env[TGREP_SOURCE_DIR_ENV];
   if (!indexDir || !sourceDir) return undefined;
-  return (input) => executeTgrepSearch(input, { indexDir, sourceDir });
+  const path = env[SEARCH_RECEIPTS_ENV];
+  if (!path) return input => executeTgrepSearch(input, { indexDir, sourceDir });
+  const rate = Number(env[SEARCH_PLAN_RATE_ENV] ?? 0);
+  return async input => {
+    let receipt: TgrepQueryObservation | undefined;
+    const result = await executeTgrepSearch(input, { indexDir, sourceDir,
+      samplePlan: rate === 1 || (rate > 0 && rate < 1 && Math.random() < rate),
+      observe: observation => { receipt = observation; },
+    });
+    if (receipt) await appendSearchReceipt(path, { observedAt: Date.now(), observation: receipt }).catch(() => {});
+    return result;
+  };
 }

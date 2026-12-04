@@ -1,5 +1,6 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { cacheIdentityDirectory } from "./tgrep-cache-identity.js";
 
 export type TgrepCacheComponent = "checkout" | "index" | "residual";
 
@@ -17,6 +18,7 @@ export async function measureTgrepCacheRoots(
   readyMarker: string,
   signal: AbortSignal = AbortSignal.timeout(10_000),
   entryLimit = 100_000,
+  observeRoot?: (root: string, footprint: TgrepCacheFootprint) => void,
 ): Promise<TgrepCacheFootprint> {
   const bytes: Record<TgrepCacheComponent, bigint> = { checkout: 0n, index: 0n, residual: 0n };
   const identities = new Set<string>();
@@ -36,7 +38,7 @@ export async function measureTgrepCacheRoots(
         if (error.code !== "ENOENT") throw error;
         return [];
       });
-      for (const name of entries) await walk(join(path, name), component);
+      for (const name of entries.sort()) await walk(join(path, name), component);
     } else if (entry?.isFile()) {
       if (entry.nlink > 1n && entry.ino === 0n) throw new Error("tgrep cache inventory cannot identify linked files");
       if (entry.ino !== 0n) {
@@ -48,23 +50,34 @@ export async function measureTgrepCacheRoots(
     }
   };
   try {
-    for (const cacheRoot of new Set(Array.from(cacheRoots, root => resolve(root)))) {
+    for (const cacheRoot of [...new Set(Array.from(cacheRoots, root => resolve(root)))].sort()) {
       const directory = await status(cacheRoot);
       if (!directory?.isDirectory()) continue;
       const identity = directory.ino === 0n ? cacheRoot : `${directory.dev}:${directory.ino}`;
       if (rootsSeen.has(identity)) continue;
       rootsSeen.add(identity);
-      for (const name of await readdir(cacheRoot)) {
-        const path = join(cacheRoot, name);
-        if (!name.startsWith(snapshotPrefix) || !(await status(path))?.isDirectory() ||
-            !(await status(join(path, readyMarker)))?.isFile()) {
-          await walk(path, "residual");
-          continue;
+      const baseline = { ...bytes };
+      const readyAtStart = readySnapshots;
+      let completed = false;
+      try {
+        for (const name of (await readdir(cacheRoot)).sort()) {
+          if (name === cacheIdentityDirectory) continue;
+          const path = join(cacheRoot, name);
+          if (!name.startsWith(snapshotPrefix) || !(await status(path))?.isDirectory() ||
+              !(await status(join(path, readyMarker)))?.isFile()) {
+            await walk(path, "residual");
+            continue;
+          }
+          readySnapshots++;
+          for (const child of (await readdir(path)).sort()) {
+            await walk(join(path, child), child === "checkout" ? "checkout" : "index");
+          }
         }
-        readySnapshots++;
-        for (const child of await readdir(path)) {
-          await walk(join(path, child), child === "checkout" ? "checkout" : "index");
-        }
+        signal.throwIfAborted();
+        completed = true;
+      } finally {
+        observeRoot?.(cacheRoot, { bytes: { checkout: bytes.checkout - baseline.checkout, index: bytes.index - baseline.index,
+          residual: bytes.residual - baseline.residual }, readySnapshots: readySnapshots - readyAtStart, incomplete: !completed });
       }
     }
     signal.throwIfAborted();

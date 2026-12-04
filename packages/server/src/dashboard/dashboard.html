@@ -8,6 +8,10 @@
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 :root{--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#e2e8f0;--muted:#94a3b8;--accent:#3b82f6;--green:#22c55e;--red:#ef4444;--yellow:#eab308;--orange:#f97316}
+#live-input-dialog{margin:auto;width:min(32rem,calc(100% - 2rem));padding:1.25rem;border:1px solid var(--border);border-radius:12px;background:var(--card);color:var(--text)}
+#live-input-dialog::backdrop{background:#0009}
+#live-input-form{display:grid;gap:0.6rem}
+#live-input-form textarea{width:100%;padding:0.5rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:inherit}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
 .login-container{display:flex;justify-content:center;align-items:center;min-height:100vh;padding:1rem}
 .login-form{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:2rem;width:100%;max-width:400px}
@@ -104,6 +108,8 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <div class="tab" data-tab="live" onclick="switchTab('live')">Live</div>
 <div class="tab" data-tab="projects" onclick="switchTab('projects')">Projects</div>
 <div class="tab" data-tab="providers" onclick="switchTab('providers')">LLM Providers</div>
+<div class="tab" data-tab="routing" onclick="switchTab('routing')">Routing quality</div>
+<div class="tab" data-tab="search" onclick="switchTab('search')">Code search</div>
 <div class="tab" data-tab="runs" onclick="switchTab('runs')">Recent Runs</div>
 <div class="tab" data-tab="events" onclick="switchTab('events')">Events</div>
 <div class="tab" data-tab="queue" onclick="switchTab('queue')">Queue</div>
@@ -124,7 +130,66 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <span id="live-indicator" class="indicator" role="status" aria-live="polite"></span>
 </div>
 <div id="live-table" class="live-grid"></div>
+<dialog id="live-input-dialog" aria-labelledby="live-input-title" onclose="clearLiveSessionInput()">
+<form id="live-input-form" onsubmit="submitLiveSessionInput(event)">
+<h2 id="live-input-title">Send session input</h2>
+<label for="live-input-action">Delivery</label>
+<select id="live-input-action">
+<option value="steer">Steer at the next turn</option>
+<option value="follow_up">Follow up after current work</option>
+</select>
+<label for="live-input-text">Message</label>
+<textarea id="live-input-text" rows="5" maxlength="8192" required></textarea>
+<p id="live-input-status" role="status" aria-live="polite"></p>
+<button id="live-input-send" class="btn btn-sm" type="submit">Send</button>
+<button class="btn btn-sm btn-ghost" type="button" onclick="document.getElementById('live-input-dialog').close()">Close</button>
+</form>
+</dialog>
 <div class="cell-sub" style="margin-top:0.5rem">Workers are active analysis slots in this server process. Usage updates after completed model turns for streaming agents, or when other invocations finish. Unreported usage stays unavailable; prompt estimates are separate. Entries disappear when an execution settles or the server restarts.</div>
+</div>
+
+<div id="tab-search" class="tab-content">
+<div class="toolbar">
+<label for="search-window">Window</label>
+<select id="search-window" onchange="changeSearchWindow()">
+<option value="process">This server process</option><option value="1">Last 24 hours</option>
+<option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+</select>
+<label for="search-workspace">Workspace</label>
+<input id="search-workspace" list="search-workspaces" placeholder="All workspaces" maxlength="512" disabled onchange="loadCodeSearchStats()">
+<datalist id="search-workspaces"></datalist>
+<button class="btn btn-sm btn-ghost" onclick="loadCodeSearchStats()">Refresh code search</button>
+</div>
+<p id="search-status" class="cell-sub" role="status" aria-live="polite"></p>
+<div class="table-scroll"><table>
+<thead><tr><th scope="col">Measure</th><th scope="col">Result</th></tr></thead>
+<tbody id="search-data"></tbody>
+</table></div>
+<details id="search-capacity-history" hidden>
+<summary>Hourly cache inventory</summary>
+<div class="table-scroll" style="max-height:18rem;overflow:auto"><table>
+<thead><tr><th scope="col">Hour (UTC)</th><th scope="col">Checkout</th><th scope="col">Index</th>
+<th scope="col">Residual</th><th scope="col">Measured roots</th><th scope="col">Incomplete latest samples</th></tr></thead>
+<tbody id="search-capacity-history-data"></tbody>
+</table></div>
+</details>
+</div>
+
+<div id="tab-routing" class="tab-content">
+<div class="toolbar">
+<label for="routing-workspace">Workspace</label>
+<select id="routing-workspace" onchange="loadRoutingStats()"><option value="">All workspaces</option></select>
+<label for="routing-window">Window</label>
+<select id="routing-window" onchange="loadRoutingStats()">
+<option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+</select>
+<button class="btn btn-sm btn-ghost" onclick="loadRoutingStats()">Refresh routing</button>
+</div>
+<p id="routing-status" class="cell-sub" role="status" aria-live="polite"></p>
+<div class="table-scroll"><table>
+<thead><tr><th scope="col">Measure</th><th scope="col">Result</th></tr></thead>
+<tbody id="routing-data"></tbody>
+</table></div>
 </div>
 
 <div id="tab-overview" class="tab-content active">
@@ -256,6 +321,8 @@ var providerStatsData=null;
 var runsData=null;
 var runsPage=1;
 var runsHasMore=false;
+var routingRequest=0;
+var searchRequest=0;
 var runsRequest=0;
 var RUNS_PAGE_SIZE=20;
 var eventsData=null;
@@ -389,7 +456,17 @@ function showDashboard(){
 
 function logout(){
   authToken=null;
-  runsRequest++;eventsRequest++;queueRequest++;
+  runsRequest++;eventsRequest++;queueRequest++;routingRequest++;searchRequest++;
+  document.getElementById("search-data").textContent="";
+  document.getElementById("search-capacity-history").hidden=true;
+  document.getElementById("search-capacity-history-data").textContent="";
+  document.getElementById("search-status").textContent="";
+  document.getElementById("search-workspace").value="";
+  document.getElementById("search-workspaces").textContent="";
+  document.getElementById("search-window").value="process";
+  document.getElementById("routing-workspace").innerHTML='<option value="">All workspaces</option>';
+  document.getElementById("routing-data").textContent="";
+  document.getElementById("routing-status").textContent="";
   runsData=null;eventsData=null;queueData=null;
   runsPage=1;eventsPage=1;queuePage=1;
   runsHasMore=false;eventsHasMore=false;queueHasMore=false;
@@ -407,6 +484,8 @@ function logout(){
 async function refreshStats(){
   if(!authToken)return;
   if(liveIsVisible())loadLiveRuns();
+  if(document.getElementById("tab-routing").classList.contains("active"))loadRoutingStats();
+  if(document.getElementById("tab-search").classList.contains("active"))loadCodeSearchStats();
   var ind=document.getElementById("refresh-indicator");
   ind.textContent="Loading...";
   try{
@@ -443,8 +522,197 @@ function switchTab(t){
   if(t==="runs"&&!runsData)loadRuns();
   if(t==="events"&&!eventsData)loadEvents();
   if(t==="queue")loadQueue();
+  if(t==="routing")loadRoutingStats();
+  else routingRequest++;
+  if(t==="search")loadCodeSearchStats();
+  else searchRequest++;
   if(t==="live"){loadLiveRuns();startLiveTicker();}
   else {stopLiveTicker();stopLiveRefresh();}
+}
+
+async function loadRoutingStats(){
+  if(!authToken)return;
+  var request=++routingRequest;
+  var workspaceSelect=document.getElementById("routing-workspace");
+  var workspace=workspaceSelect.value;
+  var days=Number(document.getElementById("routing-window").value);
+  var now=new Date();
+  var query=new URLSearchParams({from:new Date(now.getTime()-days*86400000).toISOString(),to:now.toISOString()});
+  if(workspace)query.set("workspace",workspace);
+  var status=document.getElementById("routing-status");
+  var tbody=document.getElementById("routing-data");
+  status.textContent="Loading routing statistics…";
+  tbody.replaceChildren();
+  try{
+    var response=await apiFetch("api/admin/stats/routing?"+query);
+    if(!response.ok)throw new Error("Routing statistics request failed");
+    var stats=await response.json();
+    if(!authToken||request!==routingRequest)return;
+    if(!workspace){
+      var scopes=Array.from(new Set(stats.strata.map(function(stratum){return stratum.workspace}))).sort();
+      workspaceSelect.replaceChildren(new Option("All workspaces",""));
+      scopes.forEach(function(scope){workspaceSelect.append(new Option(scope,scope))});
+    }
+    if(!stats.eligible){status.textContent="No eligible routing decisions in this window.";return;}
+    status.textContent=stats.misrouteRate==null?"There are too few usable reference assessments for an estimate.":
+      "Estimates compare the initial route with the automated reference assessment.";
+    var percent=new Intl.NumberFormat(undefined,{style:"percent",maximumFractionDigits:2});
+    var interval=stats.misrouteInterval;
+    var rows=[
+      ["Estimated misrouting",stats.misrouteRate==null?"Unavailable":percent.format(stats.misrouteRate)],
+      ["95% uncertainty interval",interval?percent.format(interval.lower)+" – "+percent.format(interval.upper):"Unavailable"],
+      ["Eligible decisions",stats.eligible],
+      ["Sampled decisions",stats.selected],
+      ["Decisive assessments",stats.decisive],
+      ["Unknown sample outcomes",stats.unknown],
+      ["Sampled under-routing",stats.rawCounts.fn],
+      ["Sampled over-routing",stats.rawCounts.fp],
+      ["Sampled simple assignments confirmed",stats.rawCounts.tn],
+      ["Sampled complex assignments confirmed",stats.rawCounts.tp],
+    ];
+    var dollars=new Intl.NumberFormat(undefined,{style:"currency",currency:"USD",maximumFractionDigits:6});
+    (stats.referenceJobs||[]).forEach(function(job){
+      var label=job.phase==="reverse_shadow"?"Simple-chain comparison":"Complex-chain reference";
+      rows.push([label+" settled",job.settled+" / "+job.total]);
+      rows.push([label+" recorded cost",dollars.format(Number(job.costMicros)/1000000)]);
+      if(job.unknownCostCount)rows.push([label+" with pending or unknown cost",job.unknownCostCount]);
+    });
+    fillMetricRows(tbody,rows);
+  }catch{
+    if(request===routingRequest&&authToken)status.textContent="Routing statistics are unavailable.";
+  }
+}
+
+function fillMetricRows(tbody,rows){
+  rows.forEach(function(row){
+    var tr=document.createElement("tr");
+    var label=document.createElement("th");
+    label.scope="row";
+    label.textContent=row[0];
+    var value=document.createElement("td");
+    value.textContent=String(row[1]);
+    tr.append(label,value);
+    tbody.append(tr);
+  });
+}
+
+function changeSearchWindow(){
+  document.getElementById("search-workspace").value="";
+  void loadCodeSearchStats();
+}
+
+async function loadCodeSearchStats(){
+  if(!authToken)return;
+  var request=++searchRequest;
+  var status=document.getElementById("search-status");
+  var tbody=document.getElementById("search-data");
+  var history=document.getElementById("search-capacity-history");
+  var historyData=document.getElementById("search-capacity-history-data");
+  history.hidden=true;
+  historyData.replaceChildren();
+  var workspaceInput=document.getElementById("search-workspace");
+  var days=document.getElementById("search-window").value;
+  workspaceInput.disabled=days==="process";
+  var url="api/admin/stats/search";
+  if(days!=="process"){
+    var now=new Date();
+    var query=new URLSearchParams({mode:"window",from:new Date(now.getTime()-Number(days)*86400000).toISOString(),to:now.toISOString()});
+    if(workspaceInput.value)query.set("workspace",workspaceInput.value);
+    url+="?"+query;
+  }
+  status.textContent="Loading code search statistics…";
+  tbody.replaceChildren();
+  try{
+    var response=await apiFetch(url);
+    if(!response.ok)throw new Error("Code search statistics request failed");
+    var stats=await response.json();
+    if(!authToken||request!==searchRequest)return;
+    var stored=stats.scope==="window";
+    if(stored&&stats.workspaces){
+      var list=document.getElementById("search-workspaces");
+      list.textContent="";
+      stats.workspaces.ids.forEach(function(id){var option=document.createElement("option");option.value=id;list.append(option)});
+    }
+    status.textContent=stored?(stats.latestEventAt==null?"No stored code search activity in this window.":"Recorded activity for the selected window. Last event: "+formatTime(stats.latestEventAt)+"."):
+      "Activity since this server process started. Cache occupancy uses the latest local inventory.";
+    if(stored&&stats.window.from<stats.retainedFrom)status.textContent+=" Part of this window falls outside retention.";
+    var percent=new Intl.NumberFormat(undefined,{style:"percent",maximumFractionDigits:2});
+    var rate=function(value){return value==null?"Unavailable":percent.format(value)};
+    var bytes=function(value){return value==null?"Unavailable":BigInt(value).toLocaleString()+" bytes"};
+    var cache=stats.cache;
+    var rows=[
+      ["Snapshot hit rate",rate(stats.snapshotHitRate)],
+      ["Snapshot miss rate",rate(stats.snapshotMissRate)],
+      ["Snapshot hits",stats.lookups.hit],
+      ["Snapshot misses",stats.lookups.miss],
+      ["Snapshot lookup errors",stats.lookups.error],
+      ["Bypassed preparations",stats.lookups.bypass],
+      ["Builds completed",stats.builds.ready],
+      ["Builds failed",stats.builds.failed],
+      ["Query match rate",rate(stats.queryMatchRate)],
+      ["Queries with matches",stats.queries.matched],
+      ["Empty queries",stats.queries.empty],
+      ["Query timeouts",stats.queries.timeout],
+      ["Query errors",stats.queries.error],
+      ["Cancelled queries",stats.queries.cancelled],
+      ["Unclassified query outcomes",stats.queries.unknown],
+      ["Truncated queries",stats.truncated],
+      ["Query latency p95 (bucket upper bound)",formatDuration(stats.queryLatency.p95Ms)],
+      ["Snapshot build latency p95 (bucket upper bound)",formatDuration(stats.buildLatency.p95Ms)],
+      ["Plan coverage",rate(stats.planCoverage)],
+      ["Pure index use among known plans",rate(stats.indexedPlanRate)],
+      ["Plans with no index narrowing",stats.plans.noNarrowing],
+      ["Candidate file ratio",rate(stats.candidateFileRate)],
+    ];
+    if(stored){
+      rows.push(["Snapshot wait p95 (bucket upper bound)",formatDuration(stats.waitLatency.p95Ms)]);
+      var current=stats.currentCache;
+      rows.push(["Current cache inventory",current?current.roots+" recorded roots (logical bytes)":"Unavailable"]);
+      if(current)rows.push(
+        ["Roots with incomplete latest samples",current.incompleteRoots],
+        ["Roots with stale samples",current.staleRoots],
+        ["Ready snapshots",current.readySnapshots],
+        ["Cached checkout size",bytes(current.bytes.checkout)],
+        ["Cached index size",bytes(current.bytes.index)],
+        ["Residual cache size",bytes(current.bytes.residual)],
+        ["Cache last sampled",current.sampledAt==null?"Unavailable":formatTime(current.sampledAt)]
+      );
+      if(current?.truncated)status.textContent+=" Cache capacity is a partial total because the root limit was reached.";
+    }else rows.push(
+      ["Active snapshot leases",stats.activeLeases],
+      ["Cache inventory",cache?(cache.complete?"Complete (logical bytes)":"Partial (logical bytes)"):"Unavailable"],
+      ["Ready snapshots",cache?cache.readySnapshots:"Unavailable"],
+      ["Cached checkout size",bytes(cache?.bytes.checkout)],
+      ["Cached index size",bytes(cache?.bytes.index)],
+      ["Residual cache size",bytes(cache?.bytes.residual)],
+      ["Cache last sampled",cache?formatTime(cache.sampledAtMs):"Unavailable"],
+      ["Cache inventory errors",stats.inventoryErrors]
+    );
+    fillMetricRows(tbody,rows);
+    var capacityHistory=stored?stats.capacityHistory:null;
+    if(capacityHistory?.buckets.length){
+      var entries=document.createDocumentFragment();
+      capacityHistory.buckets.slice().reverse().forEach(function(bucket){
+        var row=document.createElement("tr");
+        var time=document.createElement("th");
+        time.scope="row";
+        time.textContent=new Date(bucket.from).toISOString().slice(0,16).replace("T"," ");
+        row.append(time);
+        [bytes(bucket.bytes?.checkout),bytes(bucket.bytes?.index),bytes(bucket.bytes?.residual),
+          bucket.measuredRoots+" / "+bucket.roots,bucket.incompleteRoots].forEach(function(value){
+          var cell=document.createElement("td");
+          cell.textContent=String(value);
+          row.append(cell);
+        });
+        entries.append(row);
+      });
+      historyData.append(entries);
+      history.hidden=false;
+      if(capacityHistory.truncated)status.textContent+=" The hourly inventory only includes the latest retained root samples.";
+    }
+  }catch{
+    if(request===searchRequest&&authToken)status.textContent="Code search statistics are unavailable.";
+  }
 }
 
 function getSinceForWindow(w){
@@ -795,11 +1063,72 @@ function renderLiveTable(){
       liveMetric("LLM Requests",requests)+liveMetric("Estimated Cost",cost)+
       '</dl><div class="cell-sub">Usage updated '+(r.metricsUpdatedAt?formatTime(r.metricsUpdatedAt):"—")+
       (m.usageSource?' · '+esc(m.usageSource):'')+(r.compressed?' · Prompt compressed':'')+'</div>'+
+      (r.sessionInputAvailable?'<button class="btn btn-sm btn-ghost" data-execution-id="'+escAttr(r.executionId)+'" onclick="openLiveSessionInput(this.dataset.executionId)">Send input</button>':'')+
       '<button class="btn btn-sm btn-ghost" onclick="cancelRun(\''+esc(r.runId)+'\')">Terminate</button></article>';
   }).join("");
   tickLiveElapsed();
 }
 function liveMetric(label,value){return '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>'}
+
+var liveInputDraft;
+function openLiveSessionInput(executionId){
+  var dialog=document.getElementById("live-input-dialog");
+  if(dialog.open)return;
+  liveInputDraft={executionId:executionId};
+  document.getElementById("live-input-action").value="steer";
+  document.getElementById("live-input-text").value="";
+  document.getElementById("live-input-status").textContent="";
+  document.getElementById("live-input-send").disabled=false;
+  dialog.showModal();
+  document.getElementById("live-input-text").focus();
+}
+
+function clearLiveSessionInput(){
+  liveInputDraft=undefined;
+  document.getElementById("live-input-text").value="";
+}
+
+async function submitLiveSessionInput(event){
+  event.preventDefault();
+  var current=liveInputDraft;
+  if(!current)return;
+  var action=document.getElementById("live-input-action").value;
+  var field=document.getElementById("live-input-text");
+  var status=document.getElementById("live-input-status");
+  var send=document.getElementById("live-input-send");
+  if(send.disabled)return;
+  var text=field.value;
+  if(!text.trim()||text.trimStart().startsWith("/")||new TextEncoder().encode(text).length>8192){
+    status.textContent="Enter a plain-text message up to 8,192 bytes.";
+    return;
+  }
+  if(current.action!==action||current.text!==text){
+    current.action=action;current.text=text;
+    current.operationId=globalThis.crypto?.randomUUID?.()||"input-"+Date.now()+"-"+Math.random().toString(16).slice(2);
+  }
+  send.disabled=true;
+  try{
+    var response=await apiFetch("api/admin/runs/live/"+encodeURIComponent(current.executionId)+"/input",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({action:action,text:text,operationId:current.operationId})
+    });
+    var data=await response.json();
+    if(liveInputDraft!==current)return;
+    if(data.state==="queued"||data.state==="handled"){
+      status.textContent=data.state==="queued"?"Message queued.":"Message accepted.";
+      field.value="";
+      current.text=undefined;
+    }else{
+      status.textContent=data.state==="closed"?"The worker is no longer accepting input.":
+        data.state==="busy"?"The worker reached its message limit.":
+        data.state==="unknown"?"Delivery is unconfirmed. Retry this message to check the same request.":"The worker rejected this message.";
+    }
+  }catch(_error){
+    if(liveInputDraft===current)status.textContent="Delivery is unconfirmed. Retry this message to check the same request.";
+  }finally{
+    if(liveInputDraft===current)send.disabled=false;
+  }
+}
 
 function tickLiveElapsed(){
   document.querySelectorAll("[data-live-elapsed]").forEach(function(el){

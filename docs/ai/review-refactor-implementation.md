@@ -163,7 +163,7 @@
 实施批次 [A03](#a03)。对应签收 [pi-resume](review-refactor-acceptance.md#会话分支恢复与交互模式)。
 
 1. 持久化会话树、active leaf、pending、工具回执和已提交序号。
-2. 接 fork/import/resume、分支摘要和交互/print/JSON/RPC 会话控制。
+2. 用 `aicr session tree --session-file <path> --session-leaf <id>` 读取已提交节点。用 `aicr session fork --from-leaf <id>` 复制指定分支，同时填写会话文件、已提交叶节点、目标目录、workspace、仓库及固定 revision。将返回的文件与叶 ID 交给 `aicr review --dry-run`，同一 workspace、仓库和固定 revision 才能续审。分支摘要及交互/print/JSON/RPC 会话控制按对应入口补验。
 3. 跨进程恢复两个分支，并用 P4 验无人值守模式下的 UI 请求。
 
 #### Pi 插件兼容、安装与首轮上下文
@@ -268,9 +268,11 @@
 
 实施批次 [A06](#a06)。对应签收 [long-tasks](review-refactor-acceptance.md#长程任务分类检查点与恢复)。
 
-1. 为独立任务/步骤固定目标、验收条件、三组模型及期限。
-2. 第一次执行前分类，保存决策、费用、已完成步骤及 fence。
-3. 对独立步骤、恢复、升级、丢租、取消验证实际派发和最终收据。
+1. 登录 Admin。在 `review.routing.long_task` 启用路由并选择三个非空 `llm.model_chain` 组。文件 workspace 可通过 **Config → Workspaces → View → Workspace review routing** 发布或清除覆盖。也可用全局配置页或 YAML 设置同一字段。
+2. 先通过 HTTP v1 在目标 workspace 接受一个普通固定评审，保存请求 ID。先完成配置部署，让该评审和待提交长任务使用同一 generation。
+3. 用 Admin 会话向 `POST /api/admin/review-long-tasks` 提交 `operation_id`、`workspace_id`、`source_request_id`、`objective`、`budget_micros`、`timeout_seconds` 和 `steps`。每步有唯一 `id`、`instruction`、`success_criteria`。重复请求使用原操作 ID 和原内容。响应提供独立的 `task_id` 与 `run_id`。
+4. 用 `GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` 查看档位、模型组、已提交步骤、剩余预算和实际账本。用 `POST /api/admin/review-long-tasks/{task_id}/cancel?workspace_id=…` 取消。
+5. 用 SQLite 文件配置、PostgreSQL 数据库配置各重启一次执行进程。准备两步任务，等第一步提交且第二步已发请求，再停止旧进程。新进程从原固定 revision 继续。核对迁移 029、固定快照留存、已发送请求、确认的 tokens、旧持有人拒绝和取消回执。最后验证历史清理保留活跃任务并删除到期终态。
 
 #### 内置提示词、skills 与工具权限
 
@@ -399,6 +401,12 @@
 | A03.2 | 将 SDK 流事件映射成有序帧；订阅后再 prompt。接 steer、follow-up、切模型、abort 和多模态能力。接原生交互/print/JSON/RPC 入口，共用会话控制及权限。 | 验两工具并发、事件顺序、需要 UI 的插件在有/无 UI 两种模式、文本及图片能力差异。单轮结束、日志中的 summary 均不会直接发布。 |
 | A03.3 | 将 active leaf、固定源、pending、输出收据、fence 和最后序号持久化；恢复时先领新 fence，重绑会话及 collector。实现分支、fork、导入及子进程清理。 | 在 pending 后、终态提交前分别停 worker，换进程恢复。只读请求可补取，已提交结果只出现一次；取消后无存活子进程或悬挂快照租约。旧 fence 写入失败。 |
 
+机器 API 的补审检查点使用 `packages/server/src/builtin-review-session.ts` 和迁移 024。
+先运行 `packages/server/test/builtin-review-session.test.ts`，同时提供专用 PG 测试端点，验证新租约、
+旧租约拒写、配置绑定和密钥轮换。实际接管测试让回环模型停在第二次请求中间，结束首个服务进程，
+再启动另一个工作目录下的服务。核对请求 ID、固定版本、上一叶、独立模型调用账本和最终用量，
+再补启用正式发布的同类场景。Dry run 的外部写入应为零。
+
 定向入口 `node node_modules/vitest/vitest.mjs run packages/sandbox/test/native.test.ts packages/sandbox/test/docker.test.ts packages/server/test/review-orchestrator.test.ts packages/mcp-output/test/collector.test.ts`。保存 session 事件序列、两次 fence 与最终收据；另从实际隔离后端运行一次。
 
 ### A04
@@ -413,6 +421,11 @@
 | A04.4 | 为八种 kind 和国内预设列协议回放、真实账户或本地实际服务两栏。对应用量 fixture 后，再跑预算内的真实工具往返。 | 每栏给具体模型/协议、结果、用量来源和环境。缺服务身份的 kind 留待验收，其他 kind 继续，不用成功的通用 HTTP 回放代替实际云身份。 |
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/llm/test/gateway.test.ts packages/llm/test/provider-presets.test.ts packages/server/test/live-runs.test.ts packages/store/test/rollups.test.ts`。已有付费 live 入口为 `packages/llm/test/providers-live.test.ts`；按[本地服务指南](../testing-services.md)启用已有适用项并补缺项。
+
+内置宿主路径的增量验证同时运行 `packages/server/test/builtin-agent-process.test.ts` 和
+`packages/store/test/review-model-requests.test.ts`。设置专用 `AICR_PG_TEST_URL` 以覆盖 PG 迁移和跨连接读取。
+用签名回环评审同时核对正式发布次数、模型请求收据及现有汇总；该场景有 1 次分类和 3 次内置调用，
+业务库账本应保留 3 条内置模型收据。当前阶段分类用量仍通过既有方式进入 4 次的总计。
 
 ### A05
 
@@ -449,7 +462,7 @@
 | A06.3 | 接 classifier/reviewer/长任务/摘要四种模板，固定受保护层与可见工具；暴露取证、发现和终态能力，模型选择保留在宿主。 | 在合成缺陷、无缺陷、pending 三例检查实际模型请求和 collector。分别得到可核对行号与 summary、合规 skip、补取后继续。命名 prompt 更新只影响相应 generation。 |
 | A06.4 | 长任务保存 task、step、成功条件、固定源、当前链、预算、fence 与已完成记录。第一步前分类，后续按独立工作单元记录并复用已有决策。 | 对只读多批核验及跨模块状态任务分别演练；在步骤结束前后重启或取消。已提交步骤不重做，有副作用的未知结果保留未知。固定四组质量对照移交 A07。 |
 
-定向入口 `node node_modules/vitest/vitest.mjs run packages/core/test/review-preparation.test.ts packages/core/test/prompt-manager.test.ts packages/server/test/model-chain-overrides.test.ts packages/server/test/review-orchestrator.test.ts`。保存原分类、初派、最终链及每阶段真实工具清单，作为 O02 的输入。
+定向入口 `node node_modules/vitest/vitest.mjs run packages/server/test/review-task-classifier.test.ts packages/server/test/config-e2e-publish-review.test.ts packages/server/test/review-orchestrator.test.ts packages/store/test/review-route-decisions.test.ts`。按仓库基线设置 `AICR_PG_TEST_URL`，核对两种业务库竞争升级的结果。保留初派、最终模型、取证位置、用量和正式发布接收记录，作为 O02 的输入证据。
 
 ## 外部触发 API
 
@@ -477,9 +490,42 @@
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/vcs/test/contracts.test.ts packages/vcs/test/git-review-target.test.ts packages/vcs/test/git.test.ts packages/vcs/test/svn-live-repo.test.ts packages/vcs/test/p4-live-batch-diff.test.ts`。`git-review-target.test.ts` 使用真实 Git 仓库及独立克隆验证固定目标。准备真实服务见[服务指南](../testing-services.md)和[基线环境变量](AGENTS.repository-baseline.md#real-service-test-endpoints)。B03 后对同一组版本再走一次 POST → 排队 → 移动分支 → GET。
 
+实现 B02.3 的 stream 分支时，先用只读命令取目标 CL 的有序 `View` 和 `ChangeView`。用真实仓库的排除、导入、重映射样例核对双向路径映射，再与当次授权范围求交。解析自动标签得到可保存的固定导入版本，并在确认准入前写入执行目标。补取源码、归属与差异都从该目标解析并读取具体文件修订。解析或授权无法确认时沿用 `source_unavailable`。验证时在 202 之后修改 stream 排除项和导入标签，重启 worker 后核对文件和实际修订。[历史视图及导入标签探针](review-trigger-api.md#p4-stream-取源验证)
+
 ### B03
 
 **持久接受、领取及发布恢复。** 从 `packages/store/src/sqlite-migrations.ts`、`packages/store/src/pg-migrations.ts`、`packages/core/src/review-event.ts`、`packages/server/src/runtime-queue.ts` 和现有 review pipeline 开始。[持久状态与 T6–T8](review-trigger-api.md#幂等与持久执行)
+
+接线从 `packages/server/src/review-api-requests-http.ts` 和 `packages/server/src/review-api-worker.ts` 开始。启动扫描器前注册活跃快照查询，并把当前鉴权、固定取源和同一评审入口传入执行器。发布检查点和租约使用同一请求行的 fence。进程重启后用新连接、回环接收端和实际 side-effect 计数复验。[当前增量](../../Plan.md#当前增量验收)
+
+标准启动已经接收 Git、SVN 和 P4 请求。跨进程或跨副本继续验证 T6–T8 矩阵。管理端按请求 ID 或 run ID 取消。排队及分析中先持久化终态再中断执行，发布中先保存取消意图，并继续核对现有收据。[机器 API 的接线与边界](review-trigger-api.md#幂等与持久执行)
+
+补 Git 跨主机对象留存时，先在独立工作目录复现分支强制移动。新 checkout 缺少旧对象时，验证已授权的完整 OID 可否直接取回。随后清理测试远端的旧对象，验证共享制品可恢复原 diff，或在制品缺失时返回取源暂不可用。保存增量 bundle 时须同时验证其 base 先决条件在恢复端可用。在远端清理后的窗口中重跑时，核对用量、收据和原请求的 base/head。隔离探针证据见 `build/logs/review-refactor-p4-stream/git-object-retention-probe.log`。
+
+当前 Git 留存使用迁移 025。为 SQLite 和 PostgreSQL 分别运行 `packages/store/test/review-api-requests.test.ts`，
+验证旧准入租约无法覆盖、新执行租约可以读取对应制品、不同 workspace 无法读取。
+真实 Git 演练停止首进程后删除固定提交并回收对象，屏蔽后续取源，再启动不同工作目录的服务。
+正式发布响应丢失时，从第三个进程查询保存的工单，核对只创建 1 条并且同键重发返回原请求和原 OID。
+
+先在服务器入口实现以下接线顺序。
+
+1. 从当前 generation 复核主体和仓库授权。复用请求准入的 workspace
+   解析，在排队、开始取源和各发布通道前校验当前授予主体、源配置与目标作用域。
+   同主体轮换到仍授予 `review:create` 的 key 时继续执行。用两副本分别验证
+   撤销旧 key 后续跑、全部撤权后零取源和发布前撤权后零外发。
+2. 让执行器从请求的快照加载业务配置，将 VCS 固定身份投影到
+   `ReviewEvent`。验证发生同名分支移动、别名改指或 config 换代时，
+   当前授权判定与 admission-time 固定源各自生效。应记录实际读到的
+   版本、源码摘要、模型调用次数及发布接收器计数。
+3. 使用既有 commit 执行窗口计算最早领取时间。排队由
+   `deferQueuedExecution` 保存下次派发，已进 publishing 的请求独立续做收据确认。
+   停止 listener 后停止新领取并等待 worker 退出，再释放存储和 generation。
+   分别用 memory、SQLite、Redis 配置启动真实应用，验证关闭时的租约接管、
+   活跃快照保护和终态清理。默认关闭配置仍应通过入口拒绝用例。
+4. 通过实际 HTTPS 入口接入持久 handler，随后对同一固定目标创建
+   两种幂等键，核对各自 request ID 和活动互斥。监控正式通道、回环
+   模型端点和数据库三个计数，覆盖接受响应丢失、发布响应丢失、取消与重启。
+   `dry_run` 终态必须可查到模型用量，所有正式通道均保持零写入。
 
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
@@ -495,17 +541,27 @@
 
 **tgrep 采集。** 从 `packages/server/src/tgrep-index.ts` 的 prepare/lease/清理及 `packages/mcp-output/src/search-code.ts` 的查询终结点开始。[指标与口径](review-observability.md#搜索指标)
 
+管理页与 `/metrics` 读取同一组进程计数器。SQLite 和 PostgreSQL 通过迁移 020 持久化查找、构建、等待和受管查询，通过迁移 021 保存最新的每根盘点。对默认近 24 小时和指定 workspace 核对 `[from,to)` 边界、去重、分母、最近事件时间及清理范围。受管独立 MCP 的帧内容、租约到期和共享根归属按 O01.2–O01.3 复验。
+
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
 | O01.1 | 在真正查索引处记录 hit/miss/error/bypass，另记构建及等待。使用固定 revision、可控时钟和真实 tgrep，依次冷建、热查、过期重建、关闭。 | H=1、M=2、bypass=1，命中率 1/3；补构建失败和并发冷建，失败保留 miss，两次 prepare 只构建一次。 |
 | O01.2 | 在查询唯一终结点记录结果、耗时、截断、可选计划；采样开启时以有界 `stderr` 缓冲区读取 `--stats`，MCP 帧带稳定 query_id。按现有输出限额剥离采样诊断，原查询只运行一次。 | 同一查询开关采样返回相同文本。索引上零匹配仍可 hit；`SIGKILL` 截断与无索引路径记 `plan=unknown`；模拟超时/取消和重复事件。 |
 | O01.3 | 盘点 snapshot/checkout/索引/残留，按卷和文件身份去重。持久事件有唯一键，盘点有时间戳，页面读取最近有效采样。 | 真目录造硬链接、复制、持租约的旧代和权限失败；清理前后与磁盘独立计数比，报告物理或逻辑单位；两副本共享根总容量只计一份。 |
 
+共享快照由同一业务库、namespace 和物理缓存根内的副本协调。租约键由盘点根标识、快照代号和随机读者标识组成，数据库用自己的时钟计时。持有时每两分钟续租一次，正常 teardown 后释放，进程失联最长保留一小时。SQLite 立即写事务和 PostgreSQL 事务级 advisory lock 分别串行化领取及清理。清理在锁内复核活跃读者和保留时间，只做同目录重命名，递归删除在锁外。领取后还要确认 ready 文件存在才交给评审。无法获得租约时本次评审退回普通搜索，清理器跳过没有可读根标识的旧目录。升级时共享同一物理缓存的副本均需装载新清理器及数据库迁移；旧缓存根在下次成功 prepare 时登记。
+
 定向入口 `node node_modules/vitest/vitest.mjs run packages/server/test/tgrep-index.test.ts packages/mcp-output/test/search-code.test.ts`。记录镜像内 tgrep 版本、实际命令和采样覆盖，供 O03 对照。
 
 ### O02
 
 **分层选路的自动评估。** 输入为 A06 的决策和 A04 的请求账本。按[自动回判、估计与校准](review-observability.md#选路质量)分五步实施，每一步都能用固定输入重放。
+
+内置评审的初派复杂档回判由 `review-route-assessment.ts` 从终态工具读取，经宿主核验后写入 `review_route_decisions.inline_assessment_json`。现有测试覆盖有效、非法、缺失三类结果与双库去重。后续扩展工具读源回执时保持同一 rubric，只有固定源和实际读取的证据同时成立才补入可决样本。
+
+固定 Git Webhook 的内置评审使用迁移 028 保存影子作业。抽样仍在初派时固定。主模型完成后只入队版本指纹、配置标识、目标链和主模型身份，发布随原流程继续。另一任务读取已固定的修订和配置，重新计算变更指纹，在独立的只读评审会话中使用同一 rubric。主评审消息和输出不进入影子会话。作业终结后移除重放输入，保留回判、模型、独立执行 ID 和计量。
+
+队列以决策和方向去重。已领取但尚未计费的作业可由另一副本接管。计费开始后进程丢失则保留预算预留和未知收据，由清理器在期限到达后结算状态。日预算及并发在 SQLite 写事务或 PostgreSQL 工作区事务锁下预留。每次模型请求在实际发送前核对价格上界和已记录费用。复验入口为 `packages/store/test/review-route-shadow-jobs.test.ts`；另用真实签名 Git Webhook 让影子模型先等待，再核对正式渠道是否已收到唯一报告。通过 Admin 复查全局、原 workspace 和无匹配 workspace。
 
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
@@ -517,9 +573,32 @@
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/eval/test/index.test.ts packages/store/test/rollups.test.ts packages/server/test/observability-api.test.ts`。将带期望四格的固定事件同时交给 O03。本地 Q1 验算法时直接构造已选 40 条，无需反复运行随机任务直到恰好抽中 40 条。
 
+机器 API 的对照在 `review-api-runtime.ts` 从请求记录恢复源，在 `review-route-shadow-runtime.ts` 复查摘要与授权。分别提交固定 Git、SVN 和 P4 目标，在分类端点收到请求后推进分支或 stream；释放正式模型后挂起影子响应，待正式状态可查再释放影子。对比两边实际请求里的源码标记、用量和账本 ID。另通过 Admin 撤权后再释放第一笔影子响应，检查第二笔请求未发出。用 `dry_run` 和零预算各跑一次，核对前者零入队、后者零参考请求。
+
+O02.5 的离线入口为 `node packages/cli/dist/index.js eval --eval-dir <固定夹具目录> --routing-captures <已记录结果>`。构建后先加 `--validate-only`，确认每条结果的指纹仍对应原始夹具。去掉校验开关后核对全局和工作区的初派、回判及质量结果。将同一夹具的 `diff` 改一处并重试，CLI 应拒绝该记录。`packages/cli/test/routing-holdout.test.ts` 覆盖基线。真实配对模型调用及采集文件仍由 O02.2–O02.3 和 A07 提供。
+
+用 `packages/eval/scripts/capture-routing-holdout.mjs` 采集 R6 的四组实际评审。准备带 `routing.workspace`、`routing.requiredTier`、`routing.replayable` 和 `expectedProblems` 的留出 fixture，固定记录的净补丁和变更路径。清单的 `model_groups` 设置 `simple`、`complex`、`fast_classifier`、`advanced_classifier` 四个组名。`fixtures` 数组每行提供 `id`、本机 Git `repository` 和完整的 `base`、`head`。清单与评测目录包含同一组样例。先运行校验，确认 fixture 数、固定版本和预计执行数。
+
+```sh
+node packages/eval/scripts/capture-routing-holdout.mjs \
+  --config config.yaml --manifest build/tmp/holdout-manifest.json \
+  --eval-dir eval/holdout --output-dir build/tmp/holdout-captures \
+  --per-run-usd 0.25
+```
+
+正式采集时附 `--enable-model-calls`，从仓库根使用独立限额的模型组。程序将提交对象复制到独立的 Git 库，用相同的源码和随包提示词执行全简单、全复杂和两个分类路由。参考复杂组在原评审中返回内部回判。程序保存 `fast-captures.json`、`advanced-captures.json` 和两份报告。两份采集分别交给 `aicr eval --routing-captures` 重算。
+
+请求量和费用以分类、评审及重试的持久收据为准。存在未结算请求时将请求数记为未知，缺完整目录价格或用量时将费用记为未知。`*-offline-gate.json` 检查所有可回放样本是否完成可比较的独立模型评审、初派和限额对账，并核对独立固定变更数、档位覆盖、关键缺陷保留及复杂任务漏派。单次测试预算用于发送检查与事后核对。配置测试账户时还应使用独立的服务端限额。线上采样覆盖、含影子的费用和延迟按验收手册另验。回环样本验证采集机制，真实模型留出结果用于放行。
+
 ### O03
 
 **管理页和导出。** 从 `packages/server/src/observability-api.ts`、`packages/server/src/metrics.ts`、`packages/server/src/dashboard/` 和 config-api 接线。[存储与管理面板](review-observability.md#存储与管理面板)
+
+选路汇总已从 `review_route_decisions` 读取，经过 `routing-strata.ts` 和 `review-routing-estimate.ts` 接到管理查询。管理面板使用同一响应显示点估计、抽样区间和样本覆盖。加入影子执行后，在同一决策时窗补正式回判来源，保持当前聚合去重和缺失状态。
+
+`review-metrics-runtime.ts` 从配置和数据库生成共享导出，与 `metrics.ts` 的进程序列共用指标结构。SQLite 与 PostgreSQL 的迁移 022 提供按 namespace 的发布时隙。Prometheus 从 `/metrics` 抓取全局数据，工作区标签从经过管理鉴权的 `/api/admin/metrics/review` 抓取。验证 OTLP 时选实际接收端的输出，同时读取 `/api/admin/stats/metrics-export` 状态，核对配置变更、负样本和受权范围。
+
+影子作业的聚合由 `review-route-shadow-jobs.ts` 读取。用 `review-route-shadow-jobs.test.ts` 对照全局与允许的工作区、两个回判方向和未知成本。运行真实 Collector 时可关闭测试实例的内部指标，避免多个实例竞争默认端口。等到影子结算后收集下一时隙，按同一方向核对 Admin、Prometheus 和 Collector 中的作业数及百万分之一美元值。[Collector 内部指标配置](https://opentelemetry.io/docs/collector/internal-telemetry/#metric-verbosity)
 
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |

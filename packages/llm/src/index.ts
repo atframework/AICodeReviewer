@@ -1,5 +1,11 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createVertexGeminiChatClient, requestVertexGemini } from "./vertex-gemini.js";
+import { createBedrockChatClient, normalizeBedrockUsage } from "./bedrock.js";
+import { createCopilotChatClient } from "./github-copilot.js";
+export { forwardBuiltinCopilotRequest, resolveCopilotModel } from "./github-copilot.js";
+export { decodeBedrockFrame, encodeBedrockFrame, forwardBuiltinBedrockRequest, type ConverseStreamOutput } from "./bedrock.js";
+export { vertexModelId } from "./vertex-gemini.js";
 
 export const llmPackageName = "@aicr/llm";
 
@@ -60,6 +66,7 @@ export interface ModelSpec {
 	readonly awsSecretKey?: string;
 	readonly awsSessionToken?: string;
 	readonly awsProfile?: string;
+	readonly copilotAuthFile?: string;
 	readonly anthropicVersion?: string;
 	readonly anthropicBeta?: readonly string[];
 	readonly cacheControl?: "ephemeral" | "off";
@@ -152,6 +159,20 @@ export interface ChatCompletionInput {
 	readonly signal?: AbortSignal;
 	/** A bounded host task owns the request shape across all gateway fallback models. */
 	readonly useModelRequestOverrides?: false;
+	readonly beginModelRequest?: (model: ModelSpec) => Promise<(receipt: DirectModelRequestReceipt) => Promise<void>>;
+	readonly dispatchModelRequest?: <T>(send: () => Promise<T>) => Promise<T>;
+}
+
+export interface DirectModelRequestReceipt {
+	readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
+	readonly status?: number;
+	readonly usage?: ChatCompletionUsage;
+	readonly estimatedCostUsd?: number;
+	readonly pricing?: "catalog" | "catalog_partial" | "fallback";
+}
+
+export function dispatchDirectModelRequest<T>(input: ChatCompletionInput, send: () => Promise<T>): Promise<T> {
+	return input.dispatchModelRequest ? input.dispatchModelRequest(send) : send();
 }
 
 export interface ChatCompletionUsage {
@@ -550,8 +571,14 @@ function buildOpenAICompatibleBody(input: ChatCompletionInput): Record<string, u
 }
 
 /** Forward a Pi-serialized tool conversation through the pinned AICR model. */
-export async function forwardBuiltinChatRequest(model: ModelSpec, serialized: string, signal: AbortSignal): Promise<Response> {
+export async function forwardBuiltinChatRequest(
+	model: ModelSpec, serialized: string, signal: AbortSignal, dispatch: typeof fetch = fetch,
+): Promise<Response> {
 	const body: unknown = JSON.parse(serialized);
+	if (model.providerKind === "vertex_ai") {
+		if (!isRecord(body)) throw new TypeError("Invalid built-in agent Vertex request.");
+		return requestVertexGemini(model, { ...body, ...model.extraBody, contents: body.contents, tools: body.tools }, true, signal, dispatch);
+	}
 	const google = model.providerKind === "google_ai_studio";
 	if (!isRecord(body) || (google ? !Array.isArray(body.contents) :
 		body.model !== model.modelId || body.stream !== true || !Array.isArray(body.messages))) {
@@ -587,7 +614,7 @@ export async function forwardBuiltinChatRequest(model: ModelSpec, serialized: st
 		const key = model.apiKey ?? (model.apiKeyEnv ? resolveKey(model.apiKeyEnv) : undefined);
 		if (key) { delete headers.authorization; headers["api-key"] = key; }
 	}
-	return fetch(url, {
+	return dispatch(url, {
 		method: "POST", headers,
 		body: JSON.stringify(payload), redirect: "error", signal: timeout,
 	});
@@ -633,11 +660,20 @@ export function createBuiltinModelUsageReader(kind: ModelProviderKind) {
 		try { event = JSON.parse(encoded); }
 		catch { return; }
 		if (!isRecord(event)) return;
-		if (kind === "anthropic") {
+		if (kind === "anthropic" || (kind === "copilot" && (event.type === "message_start" || event.type === "message_delta"))) {
 			const counters = event.type === "message_start" && isRecord(event.message) ? event.message.usage : event.usage;
 			if (isRecord(counters)) anthropicUsage = { ...anthropicUsage, ...counters };
-		} else if (kind === "google_ai_studio") {
+		} else if (kind === "google_ai_studio" || kind === "vertex_ai") {
 			usage = extractGoogleUsage(event) ?? usage;
+		} else if (kind === "bedrock" && isRecord(event.metadata) && isRecord(event.metadata.usage)) {
+			usage = normalizeBedrockUsage(event.metadata.usage as unknown as Parameters<typeof normalizeBedrockUsage>[0]) ?? usage;
+		} else if (kind === "copilot" && isRecord(event.response) && isRecord(event.response.usage)) {
+			const { input_tokens, output_tokens, total_tokens, input_tokens_details } = event.response.usage;
+			usage = { ...(typeof input_tokens === "number" ? { promptTokens: input_tokens } : {}),
+				...(typeof output_tokens === "number" ? { completionTokens: output_tokens } : {}),
+				...(typeof total_tokens === "number" ? { totalTokens: total_tokens } : {}),
+				...(isRecord(input_tokens_details) && typeof input_tokens_details.cached_tokens === "number"
+					? { cachedPromptTokens: input_tokens_details.cached_tokens } : {}) };
 		} else {
 			usage = extractUsage(event) ?? usage;
 		}
@@ -655,7 +691,7 @@ export function createBuiltinModelUsageReader(kind: ModelProviderKind) {
 		push(chunk: Uint8Array) { push(decoder.decode(chunk, { stream: true })); },
 		finish(): ChatCompletionUsage | undefined {
 			push(decoder.decode() + "\n\n");
-			if (kind !== "anthropic") return usage;
+			if (kind !== "anthropic" && (kind !== "copilot" || Object.keys(anthropicUsage).length === 0)) return usage;
 			const found = extractAnthropicUsage({ usage: anthropicUsage });
 			if (!found || Object.keys(found).length === 0) return undefined;
 			return { ...found, ...(found.totalTokens === undefined && found.promptTokens !== undefined && found.completionTokens !== undefined
@@ -727,12 +763,13 @@ export function createOpenAICompatibleChatClient(
 		async complete(input: ChatCompletionInput): Promise<ChatCompletionResult> {
 			const baseUrl = normalizeBaseUrl(input.model);
 			const body = buildOpenAICompatibleBody(input);
-			const response = await fetchImpl(`${baseUrl}/chat/completions`, {
+			const request = {
 				method: "POST",
 				headers: buildHeaders(input.model, apiKeyResolver),
 				body: JSON.stringify(body),
 				...(input.signal ? { signal: input.signal } : {}),
-			});
+			};
+			const response = await dispatchDirectModelRequest(input, () => fetchImpl(`${baseUrl}/chat/completions`, request));
 
 			if (!response.ok) {
 				const responseBody = await response.text();
@@ -794,10 +831,10 @@ export function createChatClientFromModelSpec(model: ModelSpec): ChatCompletionC
 		case "google_ai_studio":
 			return createGoogleAiStudioChatClient();
 		case "vertex_ai":
+			return createVertexGeminiChatClient();
 		case "bedrock":
+			return createBedrockChatClient();
 		case "copilot":
-			throw new TypeError(
-				`Provider kind "${model.providerKind}" is not yet supported. Only openai_compatible, ollama, azure_openai, anthropic, and google_ai_studio are implemented.`,
-			);
+			return createCopilotChatClient();
 	}
 }

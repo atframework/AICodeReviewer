@@ -35,6 +35,7 @@ export function permitsReviewApiTarget(principal: ReviewApiPrincipal, workspace:
 
 export interface ReviewApiTokenIndex {
   authenticate(authorization: string | null, now: number): ReviewApiPrincipal | undefined;
+  authorizes(principalId: string, scope: ReviewApiScope, workspace: string, repoRef: string, now: number): boolean;
 }
 
 export function compileReviewApiTokenIndex(
@@ -79,6 +80,12 @@ export function compileReviewApiTokenIndex(
       add(token, workspace, [workspace], ["workspaces", "instances", workspace, "review_api", "tokens", token.id]);
     }
   }
+  const grants = new Map<string, TokenRecord[]>();
+  for (const record of records.values()) {
+    const matching = grants.get(record.principal.id) ?? [];
+    matching.push(record);
+    grants.set(record.principal.id, matching);
+  }
   return {
     authenticate(authorization, now) {
       if (authorization === null || authorization.length > 125) return undefined;
@@ -88,6 +95,10 @@ export function compileReviewApiTokenIndex(
       const digest = createHash("sha256").update(match[2]!).digest();
       const matches = timingSafeEqual(record?.digest ?? DUMMY_DIGEST, digest);
       return matches && record && now < record.expiresAt ? record.principal : undefined;
+    },
+    authorizes(principalId, scope, workspace, repoRef, now) {
+      return grants.get(principalId)?.some(({ principal, expiresAt }) =>
+        now < expiresAt && principal.scopes.has(scope) && permitsReviewApiTarget(principal, workspace, repoRef)) ?? false;
     },
   };
 }

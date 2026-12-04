@@ -58,3 +58,7 @@ export * from "./secret-scrubber.js";
 export * from "./utils.js";
 export * from "./config-secret-policy.js";
 export * from "./config-secret-sealing.js";
+
+export { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES } from "./config-review-routing.js";
+
+export { isMetricsHeaderName, normalizeMetricsEndpoint, type ReviewMetricsConfig } from "./config-review-observability.js";

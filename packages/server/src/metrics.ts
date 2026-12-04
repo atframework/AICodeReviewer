@@ -1,4 +1,6 @@
 import type { TgrepQueryObservation, TgrepQueryOutcome, TgrepQueryPlan } from "@aicr/mcp-output";
+import { SEARCH_DURATION_SECONDS as searchSeconds } from "@aicr/store";
+import { formatReviewMetricsPrometheus, metricPoint, type ReviewMetricLabels, type ReviewMetricSeries } from "./review-metric-series.js";
 import type { TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
 
 export interface AicrMetrics {
@@ -12,7 +14,6 @@ export interface AicrMetrics {
   reviewDurationSumMs: number;
 }
 
-const searchSeconds = ["0.01", "0.05", "0.1", "0.5", "1", "2.5", "5", "10", "30", "60", "120", "300", "+Inf"] as const;
 export type TgrepSnapshotOutcome = "hit" | "miss" | "error" | "bypass";
 type TgrepBuildOutcome = "ready" | "failed";
 
@@ -42,11 +43,59 @@ export function createTgrepIndexMetrics() {
       if (boundary === "+Inf" || seconds <= Number(boundary)) histogram.buckets[index] = (histogram.buckets[index] ?? 0) + 1;
     }
   };
-  const formatHistogram = (name: string, histogram: ReturnType<typeof searchHistogram>, extra: string) => [
-    ...searchSeconds.map((label, index) => `${name}_bucket{${extra ? `${extra},` : ""}le="${label}"} ${histogram.buckets[index] ?? 0}`),
-    `${name}_sum${extra ? `{${extra}}` : ""} ${histogram.sumMs / 1000}`,
-    `${name}_count${extra ? `{${extra}}` : ""} ${histogram.buckets.at(-1) ?? 0}`,
-  ];
+  const count = (histogram: ReturnType<typeof searchHistogram>) => histogram.buckets.at(-1) ?? 0;
+  const quantileUpperBound = (histograms: readonly ReturnType<typeof searchHistogram>[], fraction: number) => {
+    const total = histograms.reduce((sum, histogram) => sum + count(histogram), 0);
+    if (!total) return null;
+    const rank = Math.ceil(total * fraction);
+    const bucket = searchSeconds.find((_, index) => histograms.reduce((sum, histogram) => sum + (histogram.buckets[index] ?? 0), 0) >= rank);
+    return bucket === undefined || bucket === "+Inf" ? null : Number(bucket) * 1000;
+  };
+  const latency = (histograms: readonly ReturnType<typeof searchHistogram>[]) => ({
+    p50Ms: quantileUpperBound(histograms, 0.5), p95Ms: quantileUpperBound(histograms, 0.95),
+  });
+  const ratio = (numerator: number, denominator: number) => denominator > 0 ? numerator / denominator : null;
+  const lookupPoints = (counts: Record<string, number>, label: string) =>
+    Object.entries(counts).map(([key, value]) => metricPoint(value, { [label]: key }));
+  const histogramPoint = (histogram: ReturnType<typeof searchHistogram>, labels: ReviewMetricLabels = {}) => ({
+    labels, sum: histogram.sumMs / 1000, cumulativeCounts: [...histogram.buckets],
+  });
+  const bounds = searchSeconds.slice(0, -1).map(Number);
+  function series(activeLeases = 0): ReviewMetricSeries[] {
+    const partial = inventory?.footprint.incomplete === true;
+    const discoveredQueries = Object.entries(queries);
+    return [
+      { type: "counter", name: "aicr_tgrep_snapshot_lookups_total", unit: "{lookup}",
+        help: "Search snapshot preparation outcomes.", points: lookupPoints(lookups, "outcome") },
+      { type: "histogram", name: "aicr_tgrep_build_duration_seconds", unit: "s",
+        help: "Time spent building a search snapshot.", bounds,
+        points: Object.entries(builds).map(([outcome, histogram]) => histogramPoint(histogram, { outcome })) },
+      { type: "histogram", name: "aicr_tgrep_snapshot_wait_duration_seconds", unit: "s",
+        help: "Time waiting to prepare a snapshot.", bounds, points: [histogramPoint(waits)] },
+      { type: "counter", name: "aicr_tgrep_queries_total", unit: "{query}",
+        help: "Managed tgrep query outcomes.", points: discoveredQueries.map(([outcome, histogram]) => metricPoint(count(histogram), { outcome })) },
+      { type: "histogram", name: "aicr_tgrep_query_duration_seconds", unit: "s", help: "Managed tgrep query latency.", bounds,
+        points: discoveredQueries.map(([outcome, histogram]) => histogramPoint(histogram, { outcome })) },
+      { type: "counter", name: "aicr_tgrep_query_plans_total", unit: "{query}",
+        help: "Sampled and validated tgrep query plans.", points: lookupPoints(plans, "plan") },
+      { type: "counter", name: "aicr_tgrep_queries_truncated_total", unit: "{query}", points: [metricPoint(truncated)] },
+      { type: "counter", name: "aicr_tgrep_query_plans_no_narrowing_total", unit: "{query}", points: [metricPoint(noNarrowing)] },
+      { type: "counter", name: "aicr_tgrep_query_candidate_files_total", unit: "{file}", points: [metricPoint(candidateFiles)] },
+      { type: "counter", name: "aicr_tgrep_query_eligible_files_total", unit: "{file}", points: [metricPoint(eligibleFiles)] },
+      { type: "counter", name: "aicr_tgrep_cache_inventory_errors_total", unit: "{error}", points: [metricPoint(inventoryErrors)] },
+      { type: "gauge", name: "aicr_tgrep_active_leases", unit: "{lease}", points: [metricPoint(activeLeases)] },
+      ...(inventory ? [{ type: "gauge" as const, name: "aicr_tgrep_cache_bytes", unit: "By",
+        help: "Logical file bytes, counting hard-linked data once within this process's sampled roots.",
+        points: Object.entries(inventory.footprint.bytes).map(([component, value]) => metricPoint(value, {
+          component, accounting: partial ? "logical_unique_partial" : "logical_unique",
+        })) },
+      { type: "gauge" as const, name: "aicr_tgrep_cache_inventory_complete", unit: "1", points: [metricPoint(partial ? 0 : 1)] },
+      { type: "gauge" as const, name: "aicr_tgrep_snapshots", unit: "{snapshot}",
+        points: [metricPoint(inventory.footprint.readySnapshots, partial ? { accounting: "partial" } : {})] },
+      { type: "gauge" as const, name: "aicr_tgrep_cache_sample_timestamp_seconds", unit: "s", points: [metricPoint(inventory.sampledAtMs / 1000)] },
+      ] : []),
+    ];
+  }
   return {
     lookup(outcome: TgrepSnapshotOutcome, waitedMs?: number): void {
       lookups[outcome]++;
@@ -69,55 +118,30 @@ export function createTgrepIndexMetrics() {
       inventory = { footprint, sampledAtMs };
     },
     inventoryError(): void { inventoryErrors++; },
-    prometheus(activeLeases = 0): string {
-      const partial = inventory?.footprint.incomplete === true;
-      return [
-        "# HELP aicr_tgrep_snapshot_lookups_total Search snapshot preparation outcomes.",
-        "# TYPE aicr_tgrep_snapshot_lookups_total counter",
-        ...Object.entries(lookups).map(([outcome, count]) => `aicr_tgrep_snapshot_lookups_total{outcome="${outcome}"} ${count}`),
-        "# HELP aicr_tgrep_build_duration_seconds Time spent building a search snapshot.",
-        "# TYPE aicr_tgrep_build_duration_seconds histogram",
-        ...formatHistogram("aicr_tgrep_build_duration_seconds", builds.ready, 'outcome="ready"'),
-        ...formatHistogram("aicr_tgrep_build_duration_seconds", builds.failed, 'outcome="failed"'),
-        "# HELP aicr_tgrep_snapshot_wait_duration_seconds Time waiting to prepare a snapshot.",
-        "# TYPE aicr_tgrep_snapshot_wait_duration_seconds histogram",
-        ...formatHistogram("aicr_tgrep_snapshot_wait_duration_seconds", waits, ""),
-        "# HELP aicr_tgrep_queries_total Managed tgrep query outcomes.",
-        "# TYPE aicr_tgrep_queries_total counter",
-        ...Object.entries(queries).map(([outcome, histogram]) => `aicr_tgrep_queries_total{outcome="${outcome}"} ${histogram.buckets.at(-1) ?? 0}`),
-        "# HELP aicr_tgrep_query_duration_seconds Managed tgrep query latency.",
-        "# TYPE aicr_tgrep_query_duration_seconds histogram",
-        ...Object.entries(queries).flatMap(([outcome, histogram]) => formatHistogram("aicr_tgrep_query_duration_seconds", histogram, `outcome="${outcome}"`)),
-        "# HELP aicr_tgrep_query_plans_total Sampled and validated tgrep query plans.",
-        "# TYPE aicr_tgrep_query_plans_total counter",
-        ...Object.entries(plans).map(([plan, count]) => `aicr_tgrep_query_plans_total{plan="${plan}"} ${count}`),
-        "# TYPE aicr_tgrep_queries_truncated_total counter",
-        `aicr_tgrep_queries_truncated_total ${truncated}`,
-        "# TYPE aicr_tgrep_query_plans_no_narrowing_total counter",
-        `aicr_tgrep_query_plans_no_narrowing_total ${noNarrowing}`,
-        "# TYPE aicr_tgrep_query_candidate_files_total counter",
-        `aicr_tgrep_query_candidate_files_total ${candidateFiles}`,
-        "# TYPE aicr_tgrep_query_eligible_files_total counter",
-        `aicr_tgrep_query_eligible_files_total ${eligibleFiles}`,
-        "# TYPE aicr_tgrep_cache_inventory_errors_total counter",
-        `aicr_tgrep_cache_inventory_errors_total ${inventoryErrors}`,
-        "# TYPE aicr_tgrep_active_leases gauge",
-        `aicr_tgrep_active_leases ${activeLeases}`,
-        ...(inventory ? [
-          "# HELP aicr_tgrep_cache_bytes Logical file bytes, counting hard-linked data once within this process's sampled roots.",
-          "# TYPE aicr_tgrep_cache_bytes gauge",
-          ...Object.entries(inventory.footprint.bytes).map(([component, amount]) => `aicr_tgrep_cache_bytes{component="${component}",accounting="${partial ? "logical_unique_partial" : "logical_unique"}"} ${amount}`),
-          "# TYPE aicr_tgrep_cache_inventory_complete gauge",
-          `aicr_tgrep_cache_inventory_complete ${partial ? 0 : 1}`,
-          "# TYPE aicr_tgrep_snapshots gauge",
-          partial
-            ? `aicr_tgrep_snapshots{accounting="partial"} ${inventory.footprint.readySnapshots}`
-            : `aicr_tgrep_snapshots ${inventory.footprint.readySnapshots}`,
-          "# TYPE aicr_tgrep_cache_sample_timestamp_seconds gauge",
-          `aicr_tgrep_cache_sample_timestamp_seconds ${inventory.sampledAtMs / 1000}`,
-        ] : []),
-      ].join("\n");
+    snapshot(activeLeases = 0) {
+      const lookupDecisions = lookups.hit + lookups.miss;
+      const queryCounts = { matched: count(queries.matched), empty: count(queries.empty), timeout: count(queries.timeout),
+        error: count(queries.error), cancelled: count(queries.cancelled), unknown: count(queries.unknown) };
+      const knownPlans = plans.indexed + plans.scan + plans.mixed;
+      const footprint = inventory?.footprint;
+      return {
+        scope: "process" as const,
+        lookups: { ...lookups },
+        snapshotHitRate: ratio(lookups.hit, lookupDecisions), snapshotMissRate: ratio(lookups.miss, lookupDecisions),
+        builds: { ready: count(builds.ready), failed: count(builds.failed) }, buildLatency: latency(Object.values(builds)),
+        queries: queryCounts, queryMatchRate: ratio(queryCounts.matched, queryCounts.matched + queryCounts.empty),
+        queryLatency: latency(Object.values(queries)), truncated,
+        plans: { ...plans, noNarrowing }, planCoverage: ratio(knownPlans, Object.values(queryCounts).reduce((total, value) => total + value, 0)),
+        indexedPlanRate: ratio(plans.indexed, knownPlans), candidateFileRate: ratio(candidateFiles, eligibleFiles),
+        cache: footprint && inventory ? { complete: !footprint.incomplete, accounting: "logical_unique" as const,
+          sampledAtMs: inventory.sampledAtMs, readySnapshots: footprint.readySnapshots,
+          bytes: { checkout: String(footprint.bytes.checkout), index: String(footprint.bytes.index), residual: String(footprint.bytes.residual) },
+        } : null,
+        activeLeases, inventoryErrors,
+      };
     },
+    series,
+    prometheus: (activeLeases = 0): string => formatReviewMetricsPrometheus(series(activeLeases)),
   };
 }
 

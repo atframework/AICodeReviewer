@@ -1,18 +1,22 @@
 import { once } from "node:events";
 import { dirname } from "node:path";
 import { PassThrough } from "node:stream";
+import { isPlainObject } from "@aicr/core";
 import {
   BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_WORKER_CONTAINER_PATH, builtinCompactionThreshold, createBuiltinFrameReader, encodeBuiltinFrame,
   isBuiltinSessionCheckpoint, type BuiltinFrame, type BuiltinStartFrame, type AgentCompactionOptions, type BuiltinSessionCheckpoint, type AgentWebSearchOptions,
   type BuiltinPiPackage, type BuiltinLensInput,
 } from "@aicr/agents";
+import { isBuiltinControlText, type BuiltinControlAction, type BuiltinControlDisposition } from "@aicr/agents";
 import {
-  createBuiltinModelUsageReader, estimateCost, extractModelPricing, forwardBuiltinChatRequest,
+  createBuiltinModelUsageReader, estimateCost, extractModelPricing, forwardBuiltinBedrockRequest, forwardBuiltinChatRequest,
+  forwardBuiltinCopilotRequest, resolveCopilotModel, vertexModelId,
   LlmBudgetExceededError, LlmProviderError, type ChatCompletionUsage, type ModelSpec,
 } from "@aicr/llm";
 import type { AicrOutputToolDefinition } from "@aicr/mcp-output";
 import type { SandboxBackend, SandboxSpawnOptions, SandboxSpawnResult } from "@aicr/sandbox";
 import { DEFAULT_TIMEOUT_MS } from "@aicr/sandbox";
+import type { ReviewModelRequestJournal, ReviewModelRequestReceipt } from "@aicr/store";
 import { createBuiltinSearchBroker } from "./builtin-search.js";
 
 const MAX_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -58,6 +62,8 @@ async function readModelErrorBody(body: ReadableStream<Uint8Array> | null): Prom
   return Buffer.concat(chunks, bytes).toString("utf8");
 }
 
+export type BuiltinSessionControl = (action: BuiltinControlAction, text: string) => Promise<BuiltinControlDisposition>;
+
 export async function runBuiltinAgentProcess(input: {
   readonly sandbox: SandboxBackend;
   readonly spawn: SandboxSpawnOptions;
@@ -70,7 +76,10 @@ export async function runBuiltinAgentProcess(input: {
   readonly lens?: BuiltinLensInput;
   readonly packages?: readonly BuiltinPiPackage[];
   readonly beforeRequest?: (model: ModelSpec) => Promise<void>;
+  readonly modelRequestJournal?: ReviewModelRequestJournal;
+  readonly followUp?: boolean;
   readonly onRequestCost?: (cost: number) => void;
+  readonly attachControls?: (control: BuiltinSessionControl) => () => void;
   readonly tools: readonly AicrOutputToolDefinition[];
 }): Promise<{ result: SandboxSpawnResult; content: string; requestCount: number; checkpoint: BuiltinSessionCheckpoint; usage?: ChatCompletionUsage }> {
   const { sandbox, spawn, model, tools } = input;
@@ -81,13 +90,15 @@ export async function runBuiltinAgentProcess(input: {
     throw new TypeError("Catalog packages require an isolated Docker or Podman worker.");
   }
   if (!(model.providerKind === "openai_compatible" || model.providerKind === "ollama" ||
-    model.providerKind === "azure_openai" || model.providerKind === "anthropic" || model.providerKind === "google_ai_studio")) {
+    model.providerKind === "azure_openai" || model.providerKind === "anthropic" || model.providerKind === "google_ai_studio" ||
+    model.providerKind === "vertex_ai" || model.providerKind === "bedrock" || model.providerKind === "copilot")) {
     throw new TypeError(`Built-in agent model transport does not yet support ${model.providerKind}.`);
   }
   if (!model.contextWindow || !model.maxOutputTokens) {
     throw new TypeError(`Built-in agent requires context_window and max_output_tokens for ${model.providerId}/${model.modelId}.`);
   }
-  if (model.httpProxy) throw new TypeError("Built-in agent does not yet support an explicit model proxy.");
+  if (model.httpProxy && model.providerKind !== "bedrock") throw new TypeError("Built-in agent does not yet support an explicit model proxy.");
+  const copilot = model.providerKind === "copilot" ? await resolveCopilotModel(model) : undefined;
   const abort = new AbortController();
   const deadline = AbortSignal.timeout(spawn.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const signal = AbortSignal.any([abort.signal, deadline, ...(spawn.signal ? [spawn.signal] : [])]);
@@ -99,12 +110,16 @@ export async function runBuiltinAgentProcess(input: {
   const handlers = new Map<string, AicrOutputToolDefinition>(tools.map(tool => [tool.name, tool]));
   const start: BuiltinStartFrame = {
     type: "start", version: BUILTIN_AGENT_PROTOCOL_VERSION, task: input.task,
-    providerId: model.providerId, modelId: model.modelId, contextWindow: model.contextWindow,
-    api: model.providerKind === "anthropic" ? "anthropic-messages"
-      : model.providerKind === "google_ai_studio" ? "google-generative-ai" : "openai-completions",
+    providerId: copilot ? "github-copilot" : model.providerId,
+    modelId: model.providerKind === "vertex_ai" ? vertexModelId(model.modelId) : model.modelId,
+    contextWindow: model.contextWindow,
+    api: copilot?.api ?? (model.providerKind === "anthropic" ? "anthropic-messages"
+      : model.providerKind === "google_ai_studio" || model.providerKind === "vertex_ai" ? "google-generative-ai"
+      : model.providerKind === "bedrock" ? "bedrock-converse-stream" : "openai-completions"),
+    ...(copilot ? { copilot: true } : {}),
     maxTokens: model.maxOutputTokens, reasoning: model.supportsReasoning === true,
     ...(thinkingLevel ? { thinkingLevel } : {}),
-    supportsVision: model.supportsVision === true,
+    supportsVision: model.supportsVision ?? copilot?.input.includes("image") ?? false,
     compaction: { auto: input.compaction?.auto ?? true, triggerTokens: builtinCompactionThreshold(model.contextWindow, input.compaction) },
     tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
     ...(search ? { search: { providers: search.providers } } : {}),
@@ -112,6 +127,7 @@ export async function runBuiltinAgentProcess(input: {
     ...(input.lens ? { lens: input.lens } : {}),
     ...(input.packages?.length ? { packages: input.packages } : {}),
     ...(input.checkpoint ? { checkpoint: input.checkpoint } : {}),
+    ...(input.attachControls ? { hostControls: true } : {}),
   };
   const send = (frame: BuiltinFrame): boolean => {
     if (stdin.destroyed || stdin.writableEnded || signal.aborted) return true;
@@ -124,10 +140,41 @@ export async function runBuiltinAgentProcess(input: {
   let failure: Error | undefined;
   let modelFailure: LlmProviderError | LlmBudgetExceededError | undefined;
   let priorRequest = Promise.resolve();
+  let compacting = false;
+  let controlId = 0;
+  const pendingControls = new Map<number, (disposition: BuiltinControlDisposition) => void>();
+  const control: BuiltinSessionControl = async (action, text) => {
+    if (!lastRequest || content !== undefined || failure || signal.aborted) return "closed";
+    if (!isBuiltinControlText(text)) return "rejected";
+    if (pendingControls.size >= 8) return "busy";
+    const id = ++controlId;
+    return new Promise(resolve => {
+      const finish = (disposition: BuiltinControlDisposition) => {
+        clearTimeout(timer);
+        pendingControls.delete(id);
+        resolve(disposition);
+      };
+      const timer = setTimeout(() => finish("unknown"), 5000);
+      timer.unref();
+      pendingControls.set(id, finish);
+      send({ type: "session-control", id, action, text });
+    });
+  };
   const usage: Partial<Record<keyof ChatCompletionUsage, number>> = {};
   const reader = createBuiltinFrameReader(frame => {
+    if (frame.type === "session-control-reply") {
+      const answer = frame.disposition;
+      if (typeof frame.id === "number" && (answer === "queued" || answer === "handled" || answer === "rejected" || answer === "closed")) {
+        pendingControls.get(frame.id)?.(answer);
+      }
+      return;
+    }
     if (content !== undefined || failure) throw new Error("Built-in agent emitted a frame after termination.");
     if (frame.type === "event") {
+      if (isPlainObject(frame.event)) {
+        if (frame.event.type === "compaction_start") compacting = true;
+        if (frame.event.type === "compaction_end") compacting = false;
+      }
       const line = `${JSON.stringify(frame.event)}\n`;
       events.push(line);
       spawn.onStdout?.(line);
@@ -150,6 +197,8 @@ export async function runBuiltinAgentProcess(input: {
       throw new Error("Invalid built-in agent request sequence.");
     }
     const id = ++lastRequest;
+    const phase = frame.type === "model-request" && frame.subagent === true && start.delegateEvidence ? "subagent"
+      : compacting ? "compaction" : input.followUp ? "follow_up" : "primary";
     const reply = async (): Promise<void> => {
       signal.throwIfAborted();
       if (frame.type === "search-request") {
@@ -167,9 +216,44 @@ export async function runBuiltinAgentProcess(input: {
       if (typeof frame.body !== "string") throw new Error("Invalid built-in model request body.");
       await input.beforeRequest?.(model);
       signal.throwIfAborted();
-      requestCount++;
-      const response = await forwardBuiltinChatRequest(model, frame.body, signal);
+      let commit: ((receipt: ReviewModelRequestReceipt) => Promise<void>) | undefined;
+      async function settle(receipt: ReviewModelRequestReceipt): Promise<void> {
+        try {
+          await commit?.(receipt);
+        } catch {
+          failure = new Error("Could not commit the built-in model request receipt.");
+          abort.abort(failure);
+          throw failure;
+        }
+      }
+      let dispatched = false;
+      let response: Response;
+      async function dispatch<T>(requestSignal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+        requestSignal.throwIfAborted();
+        try {
+          commit = await input.modelRequestJournal?.begin(requestCount + 1, phase, model);
+        } catch {
+          failure = new Error("Could not reserve the built-in model request receipt.");
+          abort.abort(failure);
+          throw failure;
+        }
+        requestSignal.throwIfAborted();
+        const upstream = operation();
+        dispatched = true;
+        requestCount++;
+        return upstream;
+      }
+      try {
+        const sendHttp: typeof fetch = (endpoint, init) => dispatch(init?.signal ?? signal, () => fetch(endpoint, init));
+        if (copilot) response = await forwardBuiltinCopilotRequest(model, copilot, frame.body, start.maxTokens, frame.copilot, signal, sendHttp);
+        else if (model.providerKind === "bedrock") response = await forwardBuiltinBedrockRequest(model, frame.body, start.maxTokens, signal, dispatch);
+        else response = await forwardBuiltinChatRequest(model, frame.body, signal, sendHttp);
+      } catch (error) {
+        if (commit) await settle({ state: dispatched ? "interrupted" : "not_sent" });
+        throw error;
+      }
       if (!response.ok) {
+        if (commit) await settle({ state: "rejected", status: response.status });
         const responseBody = await readModelErrorBody(response.body);
         modelFailure = new LlmProviderError(`Built-in agent provider returned ${response.status}.`, {
           status: response.status,
@@ -178,10 +262,14 @@ export async function runBuiltinAgentProcess(input: {
         });
         throw modelFailure;
       }
-      if (!response.body) throw new Error("Model response has no body.");
+      if (!response.body) {
+        if (commit) await settle({ state: "interrupted", status: response.status });
+        throw new Error("Model response has no body.");
+      }
       const accounting = createBuiltinModelUsageReader(model.providerKind);
       send({ type: "model-head", id, status: response.status,
         contentType: response.headers.get("content-type") ?? "text/event-stream" });
+      let completed = false;
       try {
         await streamModelResponse(response.body, async chunk => {
           signal.throwIfAborted();
@@ -190,18 +278,29 @@ export async function runBuiltinAgentProcess(input: {
             await once(stdin, "drain", { signal });
           }
         });
+        completed = true;
       } catch {
+        // The provider may have reported usage before an interrupted stream.
+      }
+      const bill = accounting.finish();
+      const pricing = extractModelPricing(model);
+      const cost = bill ? estimateCost(bill, pricing) : undefined;
+      if (commit) {
+        const source = Object.keys(pricing).length === 0 ? "fallback"
+          : pricing.costInputPerMTok === undefined || pricing.costOutputPerMTok === undefined ? "catalog_partial" : "catalog";
+        await settle({ state: completed ? "completed" : "interrupted", status: response.status,
+          ...(bill && cost !== undefined ? { usage: bill, estimatedCostUsd: cost, pricing: source } : {}) });
+      }
+      if (!completed) {
         send({ type: "model-error", id });
         return;
       }
-      const bill = accounting.finish();
       if (bill) {
         for (const key of Object.keys(bill) as Array<keyof ChatCompletionUsage>) {
           const count = bill[key];
           if (count !== undefined && Number.isSafeInteger(count) && count >= 0) usage[key] = (usage[key] ?? 0) + count;
         }
-        const cost = estimateCost(bill, extractModelPricing(model));
-        if (cost > 0) input.onRequestCost?.(cost);
+        if (cost !== undefined && cost > 0) input.onRequestCost?.(cost);
       }
       send({ type: "model-end", id });
     };
@@ -216,6 +315,7 @@ export async function runBuiltinAgentProcess(input: {
     if (frame.type === "model-request") priorRequest = priorRequest.then(reply).catch(onRequestError);
     else void reply().catch(onRequestError);
   });
+  const detachControls = input.attachControls?.(control);
   try {
     send(start);
     const result = await sandbox.spawn({
@@ -242,6 +342,9 @@ export async function runBuiltinAgentProcess(input: {
       ...(Object.keys(usage).length ? { usage } : {}) };
   } finally {
     abort.abort();
+    detachControls?.();
+    for (const finish of pendingControls.values()) finish("unknown");
     stdin.destroy();
+    if (input.modelRequestJournal) await priorRequest;
   }
 }

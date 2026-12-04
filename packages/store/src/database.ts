@@ -12,7 +12,19 @@ import { ConfigError, MigrationRunner } from "@aicr/core";
 import * as schema from "./schema.js";
 import * as pgSchema from "./schema.pg.js";
 import { createPgMigrationStore, STORE_MIGRATION_LOCK_KEY, STORE_MIGRATION_PLAN } from "./pg-migrations.js";
-import { REVIEW_API_REQUEST_SQL } from "./review-api-request-schema.js";
+import { REVIEW_API_EXECUTION_SQL, REVIEW_API_REQUEST_SQL } from "./review-api-request-schema.js";
+import { REVIEW_ROUTE_DECISIONS_SQL, REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL, REVIEW_ROUTE_PROMOTIONS_SQL } from "./review-route-decisions.js";
+import { ROUTING_WINDOW_INDEX_SQL } from "./routing-strata.js";
+import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
+import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
+import { REVIEW_API_SESSION_CHECKPOINTS_SQL } from "./review-api-session-checkpoints.js";
+import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
+import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
+import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
+import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
+import { REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
+import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
+import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
 
 export interface SqliteStoreDb {
   readonly kind: "sqlite";
@@ -612,4 +624,19 @@ export const STORE_SQLITE_MIGRATIONS = [
   },
   { name: "013_im_reply_payload", sql: "ALTER TABLE im_reply_outbox ADD COLUMN payload_json TEXT;" },
   { name: "014_review_api_requests", sql: REVIEW_API_REQUEST_SQL },
+  { name: "015_review_route_decisions", sql: REVIEW_ROUTE_DECISIONS_SQL },
+  { name: "016_review_route_promotions", sql: REVIEW_ROUTE_PROMOTIONS_SQL },
+  { name: "017_review_api_execution", sql: REVIEW_API_EXECUTION_SQL },
+  { name: "018_review_route_inline_assessments", sql: REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL },
+  { name: "019_review_routing_window", sql: ROUTING_WINDOW_INDEX_SQL },
+  { name: "020_review_search_observations", sql: REVIEW_SEARCH_OBSERVATIONS_SQL },
+  { name: "021_review_search_capacity", sql: CAPACITY_OWNER_SCHEMA },
+  { name: "022_review_metrics_publishers", sql: REVIEW_METRICS_PUBLISHER_SQL },
+  { name: "023_review_model_requests", sql: REVIEW_MODEL_REQUESTS_SQL },
+  { name: "024_review_api_session_checkpoints", sql: REVIEW_API_SESSION_CHECKPOINTS_SQL },
+  { name: "025_review_api_git_artifacts", sql: REVIEW_API_GIT_ARTIFACTS_SQL },
+  { name: "026_search_capacity_history", sql: SEARCH_CAPACITY_HISTORY_SQL },
+  { name: "027_search_snapshot_leases", sql: SEARCH_SNAPSHOT_LEASES_SQL },
+  { name: "028_review_route_shadow_jobs", sql: REVIEW_ROUTE_SHADOW_JOBS_SQL },
+  { name: "029_review_long_tasks", sql: REVIEW_LONG_TASKS_SQL },
 ];

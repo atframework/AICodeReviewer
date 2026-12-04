@@ -85,6 +85,7 @@ import {
   type AutoCommitAcceptor,
 } from "./auto-commit-runtime.js";
 import {
+  drainWebhookEventWrites,
   recordWebhookEvent,
   webhookEventFields,
 } from "./webhook-events.js";
@@ -200,6 +201,7 @@ export interface ServerAppOptions {
   readonly runsDir?: string;
   readonly metrics?: AicrMetrics;
   readonly searchMetrics?: () => string;
+  readonly reviewMetricsPrometheus?: () => Promise<string | undefined>;
   readonly observability?: ObservabilityApiOptions;
   /**
    * Automatic-commit receive path. When present, push/change-commit/
@@ -2383,7 +2385,10 @@ export async function closeServerApp(options: ServerAppOptions): Promise<void> {
   options.closeImReplies?.();
   options.imDirectory?.dispose();
   await options.sessionStore?.close();
-  if (options.store) await closeStoreDb(options.store);
+  if (options.store) {
+    await drainWebhookEventWrites(options.store);
+    await closeStoreDb(options.store);
+  }
 }
 
 export function createServerApp(options: ServerAppOptions = {}): Hono {
@@ -2450,8 +2455,10 @@ function mountRoutes(app: Hono, options: ServerAppOptions): void {
       return c.text("configuration unavailable", 503);
     }
   });
-  app.get("/metrics", (c) => {
-    const search = options.searchMetrics?.();
+  app.get("/metrics", async (c) => {
+    const legacy = options.searchMetrics?.();
+    const shared = await options.reviewMetricsPrometheus?.();
+    const search = [legacy, shared].filter(Boolean).join("\n");
     const metricsText = formatPrometheusMetrics(metrics);
     return c.text(search ? `${metricsText}\n\n${search}\n` : metricsText);
   });
@@ -2708,6 +2715,7 @@ export { serve, serveAsync } from "./node-serve.js";
 export type { ServeOptions } from "./node-serve.js";
 
 export { createWorkspaceRuntime } from "./workspace-runtime.js";
+export { listBuiltinSessionEntries, prepareBuiltinSessionFork } from "./builtin-session-navigation.js";
 export type { WorkspaceRuntime, WorkspaceRuntimeEvent } from "./workspace-runtime.js";
 
 export type { ObservabilityApiOptions } from "./observability-api.js";

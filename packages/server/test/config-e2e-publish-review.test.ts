@@ -44,6 +44,7 @@ import type {
   ReviewOrchestrationContext,
   ServerReviewOrchestrationOptions,
 } from "../src/review-orchestrator.js";
+import { runReviewOrchestration } from "../src/review-orchestrator.js";
 
 const NAMESPACE = "gen-e2e-publish-review";
 const SUMMARY_SENTINEL = "E2E review summary sentinel: all checks passed.";
@@ -274,6 +275,8 @@ interface FetchGate {
   /** Block the FIRST chat/completions request on this promise (E02). */
   readonly holdFirstChat?: Promise<void>;
   readonly onFirstChat?: () => void;
+  readonly classifierModel?: string;
+  readonly reviewerResponses?: Readonly<Record<string, object>>;
 }
 
 function stubFetch(captured: CapturedRequest[], gate: FetchGate = {}): void {
@@ -299,8 +302,12 @@ function stubFetch(captured: CapturedRequest[], gate: FetchGate = {}): void {
         gate.onFirstChat?.();
         await gate.holdFirstChat;
       }
+      const model = bodyField({ method, url: target, headers, body }, "model");
+      const response = gate.classifierModel !== undefined && model === gate.classifierModel
+        ? { tier: "simple", signals: ["docs_only"] }
+        : (typeof model === "string" ? gate.reviewerResponses?.[model] : undefined) ?? { summary: SUMMARY_SENTINEL };
       return new Response(JSON.stringify({
-        choices: [{ message: { content: JSON.stringify({ summary: SUMMARY_SENTINEL }) } }],
+        choices: [{ message: { content: JSON.stringify(response) } }],
         usage: { prompt_tokens: 5, completion_tokens: 2 },
       }), { headers: { "content-type": "application/json" } });
     }
@@ -323,14 +330,14 @@ function bodyField(request: CapturedRequest | undefined, key: string): unknown {
 }
 
 /** Deterministic VCS seam; model clients and publishers use the intercepted HTTP path. */
-function createFakeVcs(): DiffCapableVcsAdapter {
+function createFakeVcs(file = "src/app.ts"): DiffCapableVcsAdapter {
   return {
     kind: "git",
     async listChanges(): Promise<ChangeRange> {
-      return { baseRevision: "base", headRevision: "head", files: ["src/app.ts"] };
+      return { baseRevision: "base", headRevision: "head", files: [file] };
     },
     async fetchScoped(range: ChangeRange, ws: { id: string; sourceDir: string }) {
-      const filePath = join(ws.sourceDir, "src/app.ts");
+      const filePath = join(ws.sourceDir, file);
       await mkdir(dirname(filePath), { recursive: true });
       await writeFile(filePath, "const value = oldValue();\ncommitBeforeReturn();\n", "utf8");
       return { workspaceId: ws.id, rootDir: ws.sourceDir, fetchedFiles: [...range.files] };
@@ -339,7 +346,7 @@ function createFakeVcs(): DiffCapableVcsAdapter {
       return { path: req.path, content: "extra context" };
     },
     async diff() {
-      return parseUnifiedDiff(
+      return file === "README.md" ? parseUnifiedDiff("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-Old description\n+New description\n") : parseUnifiedDiff(
         [
           "diff --git a/src/app.ts b/src/app.ts",
           "--- a/src/app.ts",
@@ -565,6 +572,101 @@ describe("config publication → review execution e2e", () => {
     expect(bodyField(captured[1], "event")).toBe("COMMENT");
     expect(bodyField(captured[1], "body")).toContain(SUMMARY_SENTINEL);
     await options.closeAutoCommit?.();
+  });
+
+  it("routes a fixed review after config publication and includes classifier usage", async () => {
+    const captured: CapturedRequest[] = [];
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    stubFetch(captured, { classifierModel: "classifier", holdFirstChat: resume.promise, onFirstChat: () => entered.resolve(),
+      reviewerResponses: { "fresh-review": { toolCalls: [
+        { name: "aicr.fetch_more_context", input: { path: "src/contract.ts", reason: "Verify linked behavior" } },
+        { name: "aicr.publish_summary", input: { markdown: "PROVISIONAL ROUTE REPORT" } },
+      ] } },
+    });
+    const { options } = await bootstrap(makeConfig());
+    const provider = providerOperation("p-route", "http://127.0.0.1:9011/v1");
+    await publishOperations([
+      workspaceOperation(), provider,
+      modelGroupOperation("g-classifier", "p-route", "classifier"),
+      modelGroupOperation("g-simple", "p-route", "simple-review"),
+      modelGroupOperation("g-complex", "p-route", "complex-review"),
+      { op: "set", path: ["llm", "default_model_chain"], value: "g-complex" },
+      { op: "set", path: ["agent", "default"], value: "native-llm" },
+      { op: "set", path: ["review", "routing"], value: {
+        enabled: true, classifier_model_chain: "g-classifier", simple_model_chain: "g-simple",
+        evaluation: { enabled: true, simple_shadow_rate: 0, complex_simple_replay_rate: 1 },
+      } },
+      giteaChannelOperation("c-e01", "http://127.0.0.1:9021"),
+      routeOperation("r-tiered", 10, ["pull_request"], ["c-e01"]),
+    ]);
+    const pending = postPullRequest(options, createFakeVcs("README.md"), {}, undefined, true);
+    try {
+      await entered.promise;
+      await publishOperations([
+        modelGroupOperation("g-fresh", "p-route", "fresh-review"),
+        { op: "set", path: ["review", "routing", "simple_model_chain"], value: "g-fresh" },
+        { op: "set", path: ["review", "routing", "evaluation", "simple_shadow_rate"], value: 1 },
+      ]);
+    } finally {
+      resume.resolve();
+    }
+    const simple = await pending;
+    const complex = await postPullRequest(options, createFakeVcs(), { prNumber: 8 }, undefined, true);
+    const fresh = await postPullRequest(options, createFakeVcs("README.md"), { prNumber: 9 }, undefined, true);
+    for (const [result, model] of [[simple, "simple-review"], [complex, "complex-review"]] as const) {
+      expect(result.outcome).toBe("reviewed");
+      expect(result.reviewRun).toMatchObject({ status: "published", model: { modelId: model }, requestCount: 2,
+        llmUsage: { promptTokens: 10, completionTokens: 4, totalTokens: 14 } });
+    }
+    expect(fresh.outcome).toBe("reviewed");
+    expect(fresh.reviewRun).toMatchObject({ status: "published", model: { modelId: "complex-review" }, requestCount: 3,
+      llmUsage: { promptTokens: 15, completionTokens: 6, totalTokens: 21 } });
+    const models = captured.filter(request => request.url.endsWith("/chat/completions"));
+    expect(models.map(request => bodyField(request, "model"))).toEqual([
+      "classifier", "simple-review", "classifier", "complex-review", "classifier", "fresh-review", "complex-review",
+    ]);
+    expect(bodyField(models[0], "tools")).toBeUndefined();
+    expect(bodyField(models[2], "max_tokens")).toBe(256);
+    expect(JSON.stringify(bodyField(models[6], "messages"))).toContain("extra context");
+    expect(JSON.stringify(bodyField(models[6], "messages"))).not.toContain("PROVISIONAL ROUTE REPORT");
+    const publications = captured.filter(request => request.url.endsWith("/reviews"));
+    expect(publications).toHaveLength(3);
+    expect(JSON.stringify(publications)).not.toContain("PROVISIONAL ROUTE REPORT");
+
+    const business = options.observability?.store;
+    if (business?.kind !== "sqlite" || !fresh.reviewEvent) throw new Error("Fixture requires the durable review run and its translated event.");
+    const decisionRows = business.sqlite.prepare("SELECT decision_json FROM review_route_decisions ORDER BY run_id");
+    const storedDecisions = () => (decisionRows.all() as { decision_json: string }[]).map(row => JSON.parse(row.decision_json) as unknown);
+    const beforeReplay = storedDecisions();
+    expect(beforeReplay).toHaveLength(3);
+    expect(beforeReplay).toEqual(expect.arrayContaining([
+      expect.objectContaining({ chain: "g-simple", evaluation: expect.objectContaining({
+        samplingVersion: 1, eligible: true, primary: { probability: 0, selected: false },
+        stratum: expect.objectContaining({ initialTier: "simple", taskKind: "code_review" }),
+      }) }),
+      expect.objectContaining({ chain: "g-complex", evaluation: expect.objectContaining({
+        primary: { probability: 1, selected: true }, complexReplay: { probability: 1, selected: true },
+        stratum: expect.objectContaining({ initialTier: "complex" }),
+      }) }),
+      expect.objectContaining({ chain: "g-fresh", evaluation: expect.objectContaining({
+        classifierTier: "simple", primary: { probability: 1, selected: true },
+      }) }),
+    ]));
+    const promotion = business.sqlite.prepare("SELECT run_id, promotion_json FROM review_route_decisions WHERE promotion_json IS NOT NULL")
+      .get() as { run_id: string; promotion_json: string };
+    expect(JSON.parse(promotion.promotion_json)).toMatchObject({ path: "src/contract.ts", settledUsage: {
+      requestCount: 2, usage: { totalTokens: 14 },
+    } });
+    const replay = await runReviewOrchestration({ runId: promotion.run_id, reviewEvent: fresh.reviewEvent,
+      provider: "gitea", eventName: "pull_request", payload: null }, {
+      ...reviewOptions(options, createFakeVcs("README.md"), undefined, true), dryRun: true,
+    });
+    expect(replay).toMatchObject({ status: "dry_run", model: { modelId: "complex-review" }, requestCount: 3,
+      llmResult: { usage: { totalTokens: 21 } } });
+    expect(storedDecisions()).toEqual(beforeReplay);
+    expect(captured.filter(request => request.url.endsWith("/chat/completions"))).toHaveLength(8);
+    expect(captured.filter(request => request.url.endsWith("/reviews"))).toHaveLength(3);
   });
 
   it("M17: shutdown drains an accepted asynchronous review through publication and rejects later admissions", async () => {

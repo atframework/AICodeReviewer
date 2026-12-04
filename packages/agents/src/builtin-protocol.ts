@@ -10,8 +10,10 @@ export type BuiltinSearchProvider = keyof typeof BUILTIN_SEARCH_TRANSPORTS;
 const BUILTIN_MODEL_ORIGIN = "http://aicr-builtin.invalid";
 export const BUILTIN_MODEL_PROTOCOLS = {
   "openai-completions": { baseUrl: `${BUILTIN_MODEL_ORIGIN}/v1`, requestUrl: `${BUILTIN_MODEL_ORIGIN}/v1/chat/completions` },
+  "openai-responses": { baseUrl: `${BUILTIN_MODEL_ORIGIN}/v1`, requestUrl: `${BUILTIN_MODEL_ORIGIN}/v1/responses` },
   "anthropic-messages": { baseUrl: BUILTIN_MODEL_ORIGIN, requestUrl: `${BUILTIN_MODEL_ORIGIN}/v1/messages?beta=true` },
   "google-generative-ai": { baseUrl: `${BUILTIN_MODEL_ORIGIN}/v1beta` },
+  "bedrock-converse-stream": { baseUrl: BUILTIN_MODEL_ORIGIN, requestUrl: `${BUILTIN_MODEL_ORIGIN}/v1/bedrock/converse-stream` },
 } as const;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
@@ -82,13 +84,23 @@ export function isBuiltinSessionCheckpoint(value: unknown): value is BuiltinSess
     typeof value.leafId === "string" && /^[\da-f]{8}$/iu.test(value.leafId);
 }
 
+export type BuiltinControlAction = "steer" | "follow_up";
+export type BuiltinControlDisposition = "queued" | "handled" | "rejected" | "closed" | "busy" | "unknown";
+
+export function isBuiltinControlText(text: unknown): text is string {
+  return typeof text === "string" && text.trim().length > 0 && !text.trimStart().startsWith("/") &&
+    !/\0/u.test(text) && Buffer.byteLength(text) <= 8192;
+}
+
 export interface BuiltinStartFrame extends BuiltinFrame {
   readonly type: "start";
   readonly version: typeof BUILTIN_AGENT_PROTOCOL_VERSION;
   readonly task: string;
+  readonly hostControls?: boolean;
   readonly providerId: string;
   readonly modelId: string;
   readonly api: keyof typeof BUILTIN_MODEL_PROTOCOLS;
+  readonly copilot?: true;
   readonly contextWindow: number;
   readonly maxTokens: number;
   readonly reasoning: boolean;

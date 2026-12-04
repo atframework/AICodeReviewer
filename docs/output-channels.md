@@ -160,10 +160,13 @@ their local receipt; unconfirmed operations use the channel protocol below.
 
 | Publisher | Recovery protocol |
 | --- | --- |
-| GitHub/Gitea issue comments, managed issues and PR reviews; GitLab MR notes/discussions | Write an `aicr:publication` HTML marker. Query the original resource or collection before repeating the publisher's create/update decision. Exactly one matching result confirms the write. Discussions inspect `notes[].body`. |
+| GitHub/Gitea issue comments, managed issues and PR reviews, plus GitLab managed issues and MR notes/discussions | Write an `aicr:publication` HTML marker. Query the original resource or collection before resuming the dispatch. Exactly one matching result confirms the write. GitLab issues use `description` and discussions use `notes[].body`. |
 | Managed issue state changes and deletes | Read the original issue and confirm the requested state or its absence. This verifies a previously authorized action; it does not approve semantic problem resolution. |
 | Feishu application | Use a stable UUID, up to 48 characters. Retry the same request within 59 minutes of the first attempt, leaving a margin inside the API's one-hour deduplication window. Confirmation still requires a successful response with a message ID. |
 | Feishu/WeCom webhook and managed-issue webhook notification | Replay a confirmed local receipt. An unknown outcome blocks automatic resending because these publishers have no implemented query/idempotency protocol. |
+
+A recovered managed issue reuses its receipt if the same dispatch reaches an
+update for that issue. Recovery can continue with other issues in that dispatch.
 
 Queries stay within the configured repository/project, use at most 20 pages of
 100 items and a 30-second request deadline, and honor next-page headers even on

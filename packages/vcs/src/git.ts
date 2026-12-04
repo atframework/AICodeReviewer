@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { retainFixedGitRange } from "./git-fixed-range-retention.js";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -50,6 +51,8 @@ export interface GitVcsAdapterOptions {
   readonly deepenBy?: number;
   readonly remote?: string;
   readonly remoteUrl?: string;
+  /** Machine commit review uses only heads and tags. */
+  readonly skipPullRequestRefs?: boolean;
   readonly token?: string;
   /**
    * Resolve a fresh token immediately before every repository sync. Long-lived
@@ -441,6 +444,7 @@ export class GitVcsAdapter implements VcsAdapter {
   private readonly deepenBy: number;
   private readonly remote: string;
   private readonly remoteUrl: string | undefined;
+  private readonly skipPullRequestRefs: boolean;
   private readonly token: string | undefined;
   private readonly tokenProvider: GitVcsAdapterOptions["tokenProvider"];
   private readonly alwaysFetch: boolean;
@@ -455,6 +459,7 @@ export class GitVcsAdapter implements VcsAdapter {
     this.deepenBy = options.deepenBy ?? 100;
     this.remote = options.remote ?? "origin";
     this.remoteUrl = options.remoteUrl;
+    this.skipPullRequestRefs = options.skipPullRequestRefs ?? false;
     this.token = options.token;
     this.tokenProvider = options.tokenProvider;
     this.alwaysFetch = options.alwaysFetch ?? false;
@@ -549,6 +554,7 @@ export class GitVcsAdapter implements VcsAdapter {
   }
 
   private async fetchPrRefs(): Promise<void> {
+    if (this.skipPullRequestRefs) return;
     try {
       await this.runGit([
         "-C", this.repositoryDir, "fetch", this.remote,
@@ -1022,6 +1028,7 @@ export class GitVcsAdapter implements VcsAdapter {
     const git = (...args: string[]) => this.runGit(["-C", this.repositoryDir, ...args]);
     const externalRoots = this.remoteUrl ? ["refs/aicr/api/heads/", "refs/aicr/api/tags/"] : ["refs/heads/", "refs/tags/"];
     const logicalRef = (local: string): string => this.remoteUrl ? local.replace(/^refs\/aicr\/api\//u, "refs/") : local;
+    const notFound = () => new GitReviewTargetError("target_not_found", "Git target is outside the permitted refs or unavailable.");
     const requireName = async (endpoint: GitReviewEndpoint) => {
       if (endpoint.kind === "commit") {
         if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(endpoint.oid)) {
@@ -1032,32 +1039,37 @@ export class GitVcsAdapter implements VcsAdapter {
       if (endpoint.name.startsWith("-") || endpoint.name.startsWith("refs/") || endpoint.name.length > 256) {
         throw new GitReviewTargetError("invalid_target", "Expected a short Git ref name.");
       }
-      try { await this.runGit(["check-ref-format", `refs/${endpoint.kind === "branch" ? "heads" : "tags"}/${endpoint.name}`]); }
+      const ref = `refs/${endpoint.kind === "branch" ? "heads" : "tags"}/${endpoint.name}`;
+      try { await this.runGit(["check-ref-format", ref]); }
       catch { throw new GitReviewTargetError("invalid_target", "Invalid Git ref name."); }
+      return ref;
     };
     // check-ref-format has no repository dependency. Run it before cloning so an
     // invalid ref cannot initiate a fetch or require an existing checkout.
     const endpoints = target.kind === "compare" ? [target.base, target.head] : [target];
     try {
-      for (const endpoint of endpoints) await requireName(endpoint);
+      const namedRefs = await Promise.all(endpoints.map(requireName));
+      if (namedRefs.some(ref => ref !== undefined && !permitsRef(ref))) throw notFound();
       if (this.remoteUrl) {
         if (!await this.isGitRepository()) await this.syncRepository();
         const url = this.authenticatedRemoteUrl(await this.resolveSyncToken()) ?? this.remoteUrl;
         await git("fetch", "--atomic", "--prune", "--no-tags", "--", url,
           "+refs/heads/*:refs/aicr/api/heads/*", "+refs/tags/*:refs/aicr/api/tags/*");
       }
-      const { stdout: formatText } = await git("rev-parse", "--show-object-format");
+      const refFormat = "--format=%(refname)%00%(objectname)";
+      const [{ stdout: formatText }, names] = await Promise.all([
+        git("rev-parse", "--show-object-format"),
+        git("for-each-ref", refFormat, ...externalRoots),
+      ]);
       const format = formatText.trim();
       if (format !== "sha1" && format !== "sha256") throw new GitReviewTargetError("source_unavailable", "Unsupported Git object format.");
       const oidPattern = format === "sha1" ? /^[a-f0-9]{40}$/u : /^[a-f0-9]{64}$/u;
-      const refFormat = "--format=%(refname)%00%(objectname)";
-      const names = await git("for-each-ref", refFormat, ...externalRoots);
+
       const permitted = new Map<string, string>();
       for (const line of names.stdout.split(/\r?\n/u)) {
         const [ref, oid] = line.split("\0");
         if (ref && oid && oidPattern.test(oid) && permitsRef(logicalRef(ref))) permitted.set(ref, oid);
       }
-      const notFound = () => new GitReviewTargetError("target_not_found", "Git target is outside the permitted refs or unavailable.");
       const resolveEndpoint = async (endpoint: GitReviewEndpoint): Promise<string> => {
         if (endpoint.kind === "commit") {
           const oid = endpoint.oid.toLowerCase();
@@ -1084,12 +1096,12 @@ export class GitVcsAdapter implements VcsAdapter {
         } catch { throw notFound(); }
         throw notFound();
       };
-      const head = await resolveEndpoint(target.kind === "compare" ? target.head : target);
+      let head: string;
       let requestedBase: string | undefined;
       let base: string;
       let root = false;
       if (target.kind === "compare") {
-        requestedBase = await resolveEndpoint(target.base);
+        [head, requestedBase] = await Promise.all([resolveEndpoint(target.head), resolveEndpoint(target.base)]);
         base = requestedBase;
         if (target.mode === "merge_base") {
           const result = await git("merge-base", "--all", requestedBase, head).catch(() => undefined);
@@ -1100,6 +1112,7 @@ export class GitVcsAdapter implements VcsAdapter {
           base = candidate;
         }
       } else {
+        head = await resolveEndpoint(target);
         const { stdout } = await git("show", "-s", "--format=%P", head, "--");
         const parent = stdout.trim().split(" ", 1)[0];
         root = !parent;
@@ -1116,6 +1129,71 @@ export class GitVcsAdapter implements VcsAdapter {
         cause: redactGitError(error),
       });
     }
+  }
+
+  retainFixedReviewTarget(target: FixedGitReviewTarget,
+    options: Omit<Parameters<typeof retainFixedGitRange>[0], "repository" | "range">) {
+    return retainFixedGitRange({ ...options, repository: this.repositoryDir,
+      range: { base: target.base, head: target.head, root: target.root } });
+  }
+
+  /** Use admitted object IDs throughout review, including later context reads. */
+  forFixedReviewTarget(target: FixedGitReviewTarget, beforeRead?: () => Promise<void>, localOnly = false): VcsAdapter & Pick<GitVcsAdapter, "diff"> {
+    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+    if (target.vcs !== "git" || !oid.test(target.head) || !oid.test(target.base) ||
+        target.head.length !== target.base.length || typeof target.root !== "boolean" ||
+        !Array.isArray(target.files) || target.files.some(path => typeof path !== "string")) {
+      throw new GitReviewTargetError("invalid_target", "Invalid fixed Git range.");
+    }
+    const files = uniqueNormalizedPaths(this.repositoryDir, target.files);
+    const baseRevision = target.root ? undefined : target.base;
+    const pinnedRevisions = { ...(baseRevision === undefined ? {} : { baseRevision }), headRevision: target.head };
+    const range = (paths: readonly string[]): ChangeRange => ({ ...pinnedRevisions, files: paths });
+    const restrict = (requested: readonly string[]) => {
+      const includes = new Set(requested);
+      return range(files.filter(file => includes.has(file)));
+    };
+    const verify = async () => {
+      for (const revision of new Set([target.head, ...(baseRevision ? [baseRevision] : [])])) {
+        const { stdout } = await this.runGit(["-C", this.repositoryDir, "rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`]);
+        if (stdout.trim() !== revision) throw new Error("Git object ID changed.");
+      }
+    };
+    const prepare = async () => {
+      try {
+        // Admission has fetched these commits. A machine adapter only needs
+        // the fixed objects during execution, even if remote refs have moved.
+        if (this.skipPullRequestRefs && await verify().then(() => true, () => false)) {
+          this.repositorySynced = true;
+        } else {
+          if (localOnly) throw new Error("The fixed Git objects are missing locally.");
+          await this.syncRepository();
+          await verify();
+        }
+      } catch (error) {
+        throw new GitReviewTargetError("source_unavailable", "A fixed Git object is unavailable.", { cause: redactGitError(error) });
+      }
+    };
+    let ready: Promise<void> | undefined;
+    const read = async <T>(operation: () => Promise<T>): Promise<T> => {
+      await beforeRead?.();
+      ready ??= prepare().catch(error => { ready = undefined; throw error; });
+      await ready;
+      return operation();
+    };
+    return {
+      kind: "git",
+      listChanges: () => read(async () => range(files)),
+      diff: (selected, options) => read(async () => {
+        const fixed = restrict(selected.files);
+        return fixed.files.length === 0 ? { files: [] } : this.diff(fixed, options);
+      }),
+      fetchScoped: (selected, workspace) => read(() => this.fetchScoped(restrict(selected.files), workspace)),
+      fetchExtraContext: (request, workspace) => read(() => this.fetchExtraContext({ ...request, revision: target.head }, workspace)),
+      fetchAttribution: (request, workspace) => read(() => this.fetchAttribution({ ...request, revision: target.head }, workspace)),
+      fetchRevisionCommittedAt: () => read(() => this.fetchRevisionCommittedAt(target.head)),
+      listReviewCommitMetadataPage: ({ baseRevision: _base, ...query }) => read(() => this.listReviewCommitMetadataPage({ ...query, ...pinnedRevisions })),
+    };
   }
 
   /** All-parent review membership; scheduler enumeration below stays first-parent. */

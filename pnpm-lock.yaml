@@ -80,6 +80,9 @@ importers:
       '@aicr/llm':
         specifier: workspace:*
         version: link:../llm
+      '@earendil-works/pi-ai':
+        specifier: 1.7.0
+        version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)(zod@4.6.7)
       '@earendil-works/pi-coding-agent':
         specifier: 1.7.0
         version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
@@ -189,6 +192,24 @@ importers:
       '@aicr/vcs':
         specifier: workspace:*
         version: link:../vcs
+      '@aws-sdk/client-bedrock-runtime':
+        specifier: 3.1127.0
+        version: 3.1127.0
+      '@earendil-works/pi-ai':
+        specifier: 1.7.0
+        version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.0)(zod@4.6.7)
+      '@earendil-works/pi-coding-agent':
+        specifier: 1.7.0
+        version: 1.7.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.0)(zod@4.6.7)
+      '@smithy/node-http-handler':
+        specifier: 4.12.1
+        version: 4.12.1
+      google-auth-library:
+        specifier: 10.9.1
+        version: 10.9.1
+      https-proxy-agent:
+        specifier: 7.0.6
+        version: 7.0.6
 
   packages/mcp-output:
     dependencies:
@@ -242,6 +263,18 @@ importers:
       '@larksuiteoapi/node-sdk':
         specifier: ^1.77.0
         version: 1.77.0
+      '@opentelemetry/api':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@opentelemetry/otlp-transformer':
+        specifier: 0.301.2
+        version: 0.301.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources':
+        specifier: 3.1.1
+        version: 3.1.1(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-metrics':
+        specifier: 3.1.1
+        version: 3.1.1(@opentelemetry/api@1.10.0)
       '@slack/socket-mode':
         specifier: 3.2.0
         version: 3.2.0(undici@8.13.1)

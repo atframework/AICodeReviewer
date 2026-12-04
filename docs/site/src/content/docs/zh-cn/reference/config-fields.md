@@ -62,6 +62,7 @@ web_search `credentials` 条目接受环境变量名字符串或 `{ value: "..."
 | `llm.providers[].api_key` | string | — | 明文 API key；与 `api_key_env` 互斥（明文优先）；发布到数据库后加密落库 |
 | `llm.providers[].api_version` | string | — | API 版本（Azure 等） |
 | `llm.providers[].catalog_provider` | string | — | 覆盖 catalog 查询时的 models.dev provider id |
+| `llm.providers[].copilot_auth_file` | string | — | GitHub Copilot 的 Pi OAuth 文件宿主路径，显式配置的 token 优先 |
 | `llm.providers[].catalog_id` | string | — | 覆盖 catalog 查询时的 models.dev `<provider>/<model>` id |
 | `llm.providers[].reasoning_effort` | enum | — | 推理强度档位：`minimal`、`low`、`medium`、`high`、`max`（透传字段） |
 | `llm.providers[].thinking_level` | enum | — | 思考强度抽象档位：`off`、`minimal`、`low`、`medium`、`high`、`max`（透传字段） |
@@ -538,6 +539,29 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `agent.web_search.searxng.language` | string | — | SearXNG 语言过滤 |
 | `agent.web_search.searxng.safesearch` | int 0–2 | — | SearXNG 安全搜索级别 |
 
+## `observability.review_metrics`
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `observability.review_metrics.query_plan_sample_rate` | number | — | 对受管代码搜索采集计划诊断的概率，范围为 0–1。运行时默认 `0`。 |
+| `observability.review_metrics.retention_days` | number | — | 保留代码搜索活动记录的天数，范围为 1–365 的整数。运行时默认 `30`。 |
+| `observability.review_metrics.cache_scan_interval_seconds` | integer | — | 代码搜索缓存的有界盘点间隔，范围 60–3,600 秒。运行时默认 `3600`。 |
+| `observability.review_metrics.routing_window_hours` | integer | — | 导出选路 gauge 的滚动窗口，范围 1–168 小时。运行时默认 `24`。 |
+| `observability.review_metrics.prometheus.enabled` | boolean | — | 在 `/metrics` 中增加共享 gauge。默认 `false`。 |
+| `observability.review_metrics.prometheus.families` | array | — | 选择 `tgrep`、`routing` 或两组。默认两组。 |
+| `observability.review_metrics.prometheus.workspace_labels` | boolean | — | 在经过鉴权的 `/api/admin/metrics/review` 抓取中增加工作区标签。默认 `false`。 |
+| `observability.review_metrics.prometheus.workspace_allowlist` | array | — | 在经过鉴权的抓取中包括最多 16 个精确工作区 ID。默认为空。 |
+| `observability.review_metrics.otlp.enabled` | boolean | — | 向配置的 Collector 推送业务指标。默认 `false`。 |
+| `observability.review_metrics.otlp.protocol` | enum | — | 指标传输协议。默认 `http/protobuf`。 |
+| `observability.review_metrics.otlp.endpoint` | string | — | 完整的 HTTPS 接收地址，如 `https://collector.example.org/v1/metrics`。回环地址可用 HTTP。 |
+| `observability.review_metrics.otlp.headers.<id>.env` | string | — | 从环境变量读取请求头。变量授权须匹配完整接收地址。 |
+| `observability.review_metrics.otlp.headers.<id>.value` | string | — | 固定请求头值。与 `bound_endpoint` 一起配置，省略 `env`。数据库覆盖会封存该值。 |
+| `observability.review_metrics.otlp.headers.<id>.bound_endpoint` | string | — | 允许使用固定请求头的完整接收地址，须与当前生效地址一致。 |
+| `observability.review_metrics.otlp.families` | array | — | 选择 `tgrep`、`routing` 或两组。默认两组。 |
+| `observability.review_metrics.otlp.interval_seconds` | integer | — | 导出间隔，范围 15–3,600 秒。运行时默认 `60`。 |
+| `observability.review_metrics.otlp.timeout_seconds` | integer | — | HTTP 请求时限，范围 1–30 秒。运行时默认 `10`。 |
+| `observability.review_metrics.otlp.workspace_allowlist` | array | — | 在推送中包括最多 16 个精确工作区 ID。默认为空。 |
+
 ## `search.tgrep`
 
 这些服务端设置用于 Git 评审的索引搜索。查询参数见 [MCP 工具](/zh-cn/integrations/mcp-tools/)。
@@ -559,6 +583,20 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `review.exclude` | string[] | `["**/vendor/**", "**/*.min.js", "**/*.lock"]` | 排除的 glob 模式（在 include 之后应用） |
 | `review.max_files` | int > 0 | `2000` | 单次评审最大分析文件数；只统计通过 `review.include`/`exclude` 过滤的文件——超出上限的过滤后路径被截断并记录可见日志，被排除的文件从不计数 |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch 预算（20 MiB），只计分析用 diff：被评审过滤规则排除的文件从不计入；分析集超额在调用模型前拒绝，拒绝原因以失败 run 显示在 Recent Runs |
+| `review.routing.enabled` | boolean | 关闭 | 在评审派发前分类。工作区和命中的路由规则可覆盖此设置。 |
+| `review.routing.classifier_model_chain` | string | — | 用于有界、无工具分类请求的非空 `llm.model_chain` 组。启用分层时必填。 |
+| `review.routing.simple_model_chain` | string | — | 用于证据完整且判为简单的变更的非空模型组。启用分层时必填。 |
+| `review.routing.evaluation.enabled` | boolean | `false` | 保存带版本的抽样决定，接收内置 Agent 在初派复杂档中的内联回判。后台对照支持固定版本 Git Webhook 的内置评审。 |
+| `review.routing.evaluation.simple_shadow_rate` | number | `0` | 初派简单评审进入复杂链对照的抽样概率，范围为 0–1。 |
+| `review.routing.evaluation.complex_simple_replay_rate` | number | `0` | 初派复杂评审进入简单链对照的独立抽样概率，范围为 0–1。 |
+| `review.routing.evaluation.min_effective_samples_per_tier` | integer | `30` | 有流量的初派档各自达到该有效样本数后，管理页才显示点估计。 |
+| `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | 每个工作区的 UTC 日预算，单位为美元，两个对照方向共用。设为零仍保留内联回判，后台对照调用次数为零。 |
+| `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | 同一业务数据库的服务副本在每个工作区共用的并发对照数，范围 1–32。 |
+| `review.routing.complex_model_chain` | string | 当前有效主模型组 | 用于复杂变更和分类回退的模型组。 |
+| `review.routing.long_task.enabled` | boolean | `false` | 允许管理员在已接受的固定评审源上执行只读长任务。可在 YAML 或 Config 编辑。 |
+| `review.routing.long_task.classifier_model_chain` | string | — | 用于有界分类请求的非空命名模型组。启用长任务路由时必填。 |
+| `review.routing.long_task.simple_model_chain` | string | — | 用于简单长任务步骤的非空命名模型组。启用长任务路由时必填。 |
+| `review.routing.long_task.complex_model_chain` | string | — | 用于复杂步骤和分类中断恢复的非空命名模型组。启用长任务路由时必填。 |
 | `review.incremental` | boolean | `true` | false 追加 head 完整文件，受 max_patch_bytes 限制 |
 | `review.skip_lgtm` | boolean | `true` | 跳过看起来干净的评审 |
 | `review.output_language` | string | `zh-CN` | summary 输出语言 |
@@ -593,7 +631,7 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `review_api.enabled` | boolean | `false` | 启用机器 API 鉴权。评审请求的持久接收依赖请求调度接入。 |
+| `review_api.enabled` | boolean | `false` | 启用机器 API 及已绑定 Git、SVN、经典 P4 depot 和 P4 stream 的持久提交。 |
 | `review_api.tokens[].id` | string | — | 部署内唯一的密钥 ID。 |
 | `review_api.tokens[].principal` | string | — | 稳定的调用主体。轮换同一调用方的密钥时保留该值。 |
 | `review_api.tokens[].scopes` | string[] | — | 从 `review:create` 和 `review:read` 中选择一项或两项。 |
@@ -612,7 +650,7 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `workspaces.instances.<id>.review_api.branches.<id>` | object | — | 受信分支别名。在 `svn_path`、`p4_depot` 与 `p4_stream` 中设置一项。管理面板发布时整体覆盖别名表，清除覆盖后恢复文件配置。 |
 | `workspaces.instances.<id>.review_api.branches.<id>.svn_path` | string | — | 工作区绑定 SVN 源内的相对目录。 |
 | `workspaces.instances.<id>.review_api.branches.<id>.p4_depot` | string | — | 已配置的 P4 depot 子树，以 `/...` 结尾。 |
-| `workspaces.instances.<id>.review_api.branches.<id>.p4_stream` | string | — | 精确的 P4 stream 名称，解析其视图依赖相应的评审适配器。 |
+| `workspaces.instances.<id>.review_api.branches.<id>.p4_stream` | string | — | 授权 depot 范围内的精确 stream 名称。评审固定历史视图和导入上界。按数字 changelist 提交时，workspace 须绑定该精确 stream。 |
 
 ## `queue`
 

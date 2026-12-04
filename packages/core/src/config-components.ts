@@ -924,12 +924,30 @@ const EXCLUDE_SOURCE_MATCH_FIELDS = [
   "author",
 ] as const;
 
+const REVIEW_ROUTING_META = { own: "business", wir: true, con: "packages/server/src/bootstrap.ts:resolveRunOptions", tid: "A06" } as const;
+const ROUTING_EVALUATION_META = { own: "business", wir: true, con: "packages/server/src/review-route-selection.ts", tid: "O02" } as const;
+
 const REVIEW_TREE_EXPANDED: readonly (readonly [
   string,
   string,
   Omit<RowSpec, "t">,
 ])[] = [
   ...REVIEW_TREE,
+  ["routing.enabled", "ZodBoolean", { ...REVIEW_ROUTING_META, ui: "toggle" }],
+  ...["classifier_model_chain", "simple_model_chain", "complex_model_chain"].map(
+    field => [`routing.${field}`, "ZodString", { ...REVIEW_ROUTING_META, ui: "select" }] as const),
+  ["routing.long_task.enabled", "ZodBoolean", { ...REVIEW_ROUTING_META, con: "packages/server/src/review-long-task-worker.ts", ui: "toggle" }],
+  ...["classifier_model_chain", "simple_model_chain", "complex_model_chain"].map(
+    field => [`routing.long_task.${field}`, "ZodString", { ...REVIEW_ROUTING_META,
+      con: "packages/server/src/review-long-task-worker.ts", ui: "select" }] as const),
+  ["routing.evaluation.enabled", "ZodBoolean", { ...ROUTING_EVALUATION_META, ui: "toggle" }],
+  ...["simple_shadow_rate", "complex_simple_replay_rate"].map(
+    field => [`routing.evaluation.${field}`, "ZodNumber", { ...ROUTING_EVALUATION_META, ui: "number" }] as const),
+  ["routing.evaluation.min_effective_samples_per_tier", "ZodNumber", { ...ROUTING_EVALUATION_META,
+    con: "packages/server/src/routing-route.ts:createRoutingStatsReader", ui: "number" }],
+  ...["shadow_daily_budget_usd", "shadow_max_concurrency"].map(
+    field => [`routing.evaluation.${field}`, "ZodNumber", { ...ROUTING_EVALUATION_META,
+      con: "packages/server/src/review-route-shadow-worker.ts", ui: "number" }] as const),
   ...EXCLUDE_SOURCE_MATCH_FIELDS.flatMap(
     (field): readonly (readonly [string, string, Omit<RowSpec, "t">])[] => [
       [
@@ -1827,6 +1845,38 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     }),
   ]),
 
+  g("observability.review_metrics.query_plan_sample_rate", {
+    t: "ZodNumber", own: "business", wir: true,
+    con: "packages/server/src/review-orchestrator.ts", ui: "number",
+    cap: "Defaults to 0 at runtime, which disables diagnostics.",
+  }),
+  g("observability.review_metrics.retention_days", {
+    t: "ZodNumber", own: "business", wir: true,
+    con: "packages/server/src/bootstrap.ts", ui: "number",
+    cap: "Defaults to 30 days at runtime. Enter a whole number from 1 to 365.",
+  }),
+
+  ...([
+    ["cache_scan_interval_seconds", "ZodNumber", "number", "Default 3600 seconds. Valid range 60–3600."],
+    ["routing_window_hours", "ZodNumber", "number", "Default 24 hours. Valid range 1–168."],
+    ["prometheus.enabled", "ZodBoolean", "toggle", "Adds shared business metrics to the scrape endpoints."],
+    ["prometheus.families", "ZodEnum[]", "multiselect", "Defaults to both metric families."],
+    ["prometheus.workspace_labels", "ZodBoolean", "toggle", "Send workspace labels only on the authenticated scrape."],
+    ["prometheus.workspace_allowlist", "ZodString[]", "multiselect", "Up to 16 exact workspace IDs."],
+    ["otlp.enabled", "ZodBoolean", "toggle", "Disabled if omitted."],
+    ["otlp.protocol", "ZodEnum", "select", "Default http/protobuf."],
+    ["otlp.endpoint", "ZodString", "text", "Full HTTPS /v1/metrics destination, or HTTP on loopback."],
+    ["otlp.headers.*.env", "ZodString", "secret-ref", "Deployment grants authorize the exact endpoint."],
+    ["otlp.headers.*.value", "ZodString", "secret-value", "A sealable credential for the bound endpoint."],
+    ["otlp.headers.*.bound_endpoint", "ZodString", "text", "Required for a literal credential; enter the exact full destination."],
+    ["otlp.families", "ZodEnum[]", "multiselect", "Defaults to both metric families."],
+    ["otlp.interval_seconds", "ZodNumber", "number", "Default 60 seconds. Valid range 15–3600."],
+    ["otlp.timeout_seconds", "ZodNumber", "number", "Default 10 seconds. Valid range 1–30."],
+    ["otlp.workspace_allowlist", "ZodString[]", "multiselect", "Up to 16 exact workspace IDs."],
+  ] as const).map(([name, t, ui, cap]) => g(`observability.review_metrics.${name}`, {
+    t, ui, cap, own: "business", wir: true, con: "packages/server/src/review-metrics-runtime.ts",
+  })),
+
   // ------------------------------------------------------- search (tgrep index)
   g("search.tgrep.enabled", {
     t: "ZodBoolean",
@@ -1884,7 +1934,7 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     t: "ZodEnum",
     own: "entity",
     ent: "provider",
-    cap: "direct LLM client implements openai_compatible/ollama/azure_openai/anthropic/google_ai_studio; vertex_ai/bedrock/copilot throw at createChatClientFromModelSpec",
+    cap: "direct LLM supports OpenAI-compatible, Ollama, Azure OpenAI, Anthropic, Google AI Studio, Vertex Gemini, Bedrock, and catalogued GitHub Copilot chat models",
     con: "packages/llm/src/index.ts:createChatClientFromModelSpec",
     wir: true,
     ui: "select",
@@ -1936,6 +1986,15 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     own: "entity",
     ent: "provider",
     con: "packages/server/src/bootstrap.ts providerHints",
+    wir: true,
+    ui: "text",
+  }),
+  g("llm.providers[].copilot_auth_file", {
+    t: "ZodString",
+    own: "entity",
+    ent: "provider",
+    cap: "GitHub Copilot host credential file shared with Pi",
+    con: "packages/server/src/bootstrap.ts:resolveModelProviderFields",
     wir: true,
     ui: "text",
   }),

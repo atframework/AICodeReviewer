@@ -161,6 +161,12 @@ const MODEL_GROUP_REF_CANONICALS: Readonly<Record<string, true>> = {
   "llm.default_model_chain": true,
   "llm.triage_model_chain": true,
   "llm.author_resolution_model_chain": true,
+  "review.routing.classifier_model_chain": true,
+  "review.routing.simple_model_chain": true,
+  "review.routing.complex_model_chain": true,
+  "review.routing.long_task.classifier_model_chain": true,
+  "review.routing.long_task.simple_model_chain": true,
+  "review.routing.long_task.complex_model_chain": true,
 };
 
 /** Trigger reference fields, compared by exact inventory path. */
@@ -1067,6 +1073,7 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
           "review.log_thinking",
         ],
       },
+      { id: "review-routing", label: "Review routing", scope: "globals", match: ["review.routing"] },
       {
         id: "auto-commit",
         label: "Auto commit",
@@ -1107,10 +1114,16 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         match: ["review.reflection"],
       },
       {
+        id: "review-metrics-export",
+        label: "Metrics export",
+        scope: "globals",
+        match: ["observability.review_metrics.prometheus", "observability.review_metrics.otlp", "observability.review_metrics.routing_window_hours"],
+      },
+      {
         id: "code-search",
         label: "Code search index",
         scope: "globals",
-        match: ["search.tgrep"],
+        match: ["search.tgrep", "observability.review_metrics"],
       },
     ],
   },
@@ -1399,6 +1412,7 @@ const PAGE_ASSIGNMENT: readonly (readonly [string, string])[] = [
   ["prompts.", "prompts"],
   ["review.", "review"],
   ["search.", "review"],
+  ["observability.review_metrics.", "review"],
   ["agent.", "agent"],
   ["compression.", "agent"],
   ["workspaces.", "workspaces"],

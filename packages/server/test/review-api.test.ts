@@ -1,20 +1,23 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { request } from "node:http";
-import { join, resolve } from "node:path";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { appConfigSchema, createMemoryConfigStore, workspaceConfigFileSchema } from "@aicr/core";
-import { closeStoreDb, createReviewApiRequestStore, createStoreDb } from "@aicr/store";
-import { GitVcsAdapter } from "@aicr/vcs";
-import { createServerApp } from "../src/index.js";
+import { closeStoreDb, createReviewApiRequestStore, createStoreDb, getReviewRunById } from "@aicr/store";
+import { GitVcsAdapter, type FixedGitReviewTarget } from "@aicr/vcs";
+import { closeServerApp, createServerApp } from "../src/index.js";
+import { bootstrapServerApp } from "../src/bootstrap.js";
 import { serveAsync, type TrustProxyConfig } from "../src/node-serve.js";
 import { compileReviewApiTokenIndex } from "../src/review-api-auth.js";
 import { createReviewApiRateLimiter } from "../src/review-api-rate-limit.js";
 import { createDurableReviewApiHandlers, type DurableReviewApiOptions } from "../src/review-api-requests-http.js";
+import { createReviewApiWorker } from "../src/review-api-worker.js";
 import { reviewSourceIsWithinProfile } from "../src/review-api-source-boundary.js";
 import type { ReviewApiOptions } from "../src/review-api.js";
+import { runReviewOrchestration } from "../src/review-orchestrator.js";
 import { RuntimeConfigManager } from "../src/runtime-config.js";
 
 const secret = (name: string) => createHash("sha256").update(name).digest("base64url");
@@ -312,11 +315,48 @@ describe("v1 review machine admission", () => {
     expect(cancellation.status).toBe(200);
     expect(await cancellation.json()).toMatchObject({ state: "cancelled" });
     expect((await post(base, token("payments-first"), input)).status).toBe(200);
+
+    const dryResponse = await post(base, token("payments-first"), { ...input, dry_run: true }, endpoint,
+      { "idempotency-key": "dry-run" });
+    expect(dryResponse.status).toBe(202);
+    const { request_id: dryId } = await dryResponse.json() as { request_id: string };
+    await commit("const four = 400 as const;\n");
+    const publishSummary = vi.fn(async () => []);
+    const publishProblem = vi.fn(async () => []);
+    const model = { providerKind: "openai_compatible" as const, providerId: "fixture", modelId: "fixture" };
+    const complete = vi.fn<Parameters<typeof runReviewOrchestration>[1]["llm"]["complete"]>(async request => {
+      const prompt = request.messages.map(message => message.content).join("\n");
+      expect(prompt).toContain("const four = 40 as const;");
+      expect(prompt).not.toContain("const four = 400 as const;");
+      return { providerId: model.providerId, modelId: model.modelId, raw: null, content: JSON.stringify({ summary: "Dry run finished." }),
+        usage: { totalTokens: 20 } };
+    });
+    let executionFailure: unknown;
+    const runner = createReviewApiWorker({ namespace: "fixture", store, authorized: async () => authorized,
+      onError: error => { executionFailure = error; },
+      execute: (request, execution) => {
+        const fixed = execution.resolution.executionTarget as FixedGitReviewTarget;
+        const reviewEvent = { triggerName: "git-host", provider: "gitea" as const, workspaceId: "payments", targetKind: "commit" as const,
+          repoRef: "acme/payments", baseSha: fixed.base, headSha: fixed.head, author: {}, reason: "api_fixture" };
+        return runReviewOrchestration({ reviewEvent, provider: reviewEvent.provider, eventName: "api_fixture", payload: null,
+          runId: request.runId!, signal: execution.signal, publicationRecovery: execution.publicationRecovery }, {
+          baseSystemPrompt: "Review the pinned change.\n{{TASK_CONTEXT}}", sourceRootResolver: () => repository, model, llm: { complete },
+          vcs: adapter.forFixedReviewTarget(fixed), dryRun: execution.input.dryRun, onAnalysisComplete: execution.onAnalysisComplete,
+          runsDir: join(directory, "runs"), outputPublisher: { publishProblem, publishSummary },
+        });
+      } });
+    try { await runner.tick(); } finally { await runner.close(); }
+    if (executionFailure) throw executionFailure;
+    const dryResource = await fetch(`${base}${endpoint}/${dryId}`, { headers: { authorization: token("payments-rotated") } });
+    expect(await dryResource.json()).toMatchObject({ state: "succeeded", result: { request_count: 1, total_tokens: 20 } });
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(publishProblem).not.toHaveBeenCalled();
+    expect(publishSummary).not.toHaveBeenCalled();
     authorized = false;
     expect((await get("payments-rotated")).status).toBe(404);
     expect((await post(base, token("payments-first"), input)).status).toBe(404);
-    expect(resolver).toHaveBeenCalledTimes(1);
-  });
+    expect(resolver).toHaveBeenCalledTimes(2);
+  }, 60_000);
 
   it("validates key encoding and keeps machine grants out of repository-owned configuration", () => {
     expect(workspaceConfigFileSchema.safeParse(fixtures.workspaces.instances.payments).success).toBe(false);
@@ -326,6 +366,158 @@ describe("v1 review machine admission", () => {
     broken.review_api.tokens[0]!.id = "payments-first";
     expect(appConfigSchema.safeParse(broken).success).toBe(false);
   });
+
+  it("checks queued work against current stable-principal grants across key rotation", () => {
+    const raw = structuredClone(fixtures);
+    const now = Date.parse("2026-12-02T00:00:00Z");
+    const initial = compileReviewApiTokenIndex(appConfigSchema.parse(raw), "fixture")!;
+    const oldPrincipal = initial.authenticate(token("payments-first"), now)!;
+    expect(initial.authorizes(oldPrincipal.id, "review:create", "payments", "acme/payments", now)).toBe(true);
+    const grants = raw.workspaces.instances.payments.review_api.tokens;
+    grants.shift();
+    const removed = compileReviewApiTokenIndex(appConfigSchema.parse(raw), "fixture")!;
+    expect(removed.authorizes(oldPrincipal.id, "review:create", "payments", "acme/payments", now)).toBe(false);
+    expect(removed.authorizes(oldPrincipal.id, "review:read", "payments", "acme/payments", now)).toBe(true);
+    grants[0]!.scopes.push("review:create");
+    const rotated = compileReviewApiTokenIndex(appConfigSchema.parse(raw), "fixture")!;
+    expect(rotated.authenticate(token("payments-first"), now)).toBeUndefined();
+    expect(rotated.authorizes(oldPrincipal.id, "review:create", "payments", "acme/payments", now)).toBe(true);
+    expect(rotated.authorizes(oldPrincipal.id, "review:create", "another-workspace", "acme/payments", now)).toBe(false);
+  });
+
+  it("executes a machine request through standard bootstrap, remote Git, and a loopback model", async () => {
+    const scratch = resolve("build/tmp/review-api-bootstrap");
+    await mkdir(scratch, { recursive: true });
+    const directory = await mkdtemp(join(scratch, "fixture-"));
+    const repository = join(directory, "repository");
+    const remote = join(repository, ".git");
+    await mkdir(repository);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+      "-c", "core.autocrlf=false", ...args], { cwd: repository, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+    git("init", "-q", "-b", "main");
+    // Serve the fixture repository over dumb HTTP. A second local push for
+    // every commit would exercise unrelated git-receive-pack processes.
+    const commit = async (line: string) => {
+      await writeFile(join(repository, "code.ts"), `${line}\n`);
+      git("add", "code.ts");
+      git("commit", "-qm", "fixture update");
+      git("update-server-info");
+      return git("rev-parse", "HEAD");
+    };
+    await commit("const evaluatedVersion = 4;");
+    const fixedHead = await commit("const evaluatedVersion = 40;");
+    git("update-ref", "refs/pull/4242/head", fixedHead);
+    git("update-server-info");
+    const modelRequests: string[] = [];
+    const reports: string[] = [];
+    const fixtureServer = createServer(async (req, res) => {
+      const path = new URL(req.url ?? "/", "http://localhost").pathname;
+      if (req.method === "POST" && path === "/v1/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
+        modelRequests.push(Buffer.concat(chunks).toString());
+        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ summary: "Machine request completed.",
+            ...(modelRequests.length === 1 ? {} : { problems: [{ file: "code.ts", line: 1, severity: "medium",
+              category: "correctness", message: "A controlled example finding." }] }) }) } }],
+          usage: { prompt_tokens: 18, completion_tokens: 4, total_tokens: 22 },
+        }));
+        return;
+      }
+      if (req.method === "POST" && path === "/api/v1/repos/acme/payments/issues") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
+        reports.push(Buffer.concat(chunks).toString());
+        const issue = JSON.parse(reports.at(-1)!) as object;
+        res.writeHead(201, { "Content-Type": "application/json" }).end(JSON.stringify({ ...issue,
+          id: 1, number: 1, state: "open", html_url: "https://fixture.invalid/acme/payments/issues/1" }));
+        return;
+      }
+      if (req.method === "GET" && path.startsWith("/api/v1/repos/acme/payments/")) {
+        res.writeHead(200, { "Content-Type": "application/json" }).end("[]");
+        return;
+      }
+      if (req.method !== "GET" || !path.startsWith("/acme/payments.git/")) { res.writeHead(404).end(); return; }
+      try {
+        const file = resolve(remote, decodeURIComponent(path.slice("/acme/payments.git/".length)));
+        if (relative(remote, file).startsWith("..")) { res.writeHead(404).end(); return; }
+        const content = await readFile(file);
+        res.writeHead(200, { "Content-Type": "text/plain" }).end(content);
+      } catch {
+        if (!res.headersSent) res.writeHead(404).end();
+        else res.destroy();
+      }
+    });
+    await new Promise<void>(ready => fixtureServer.listen(0, "127.0.0.1", ready));
+    cleanup.push(async () => {
+      fixtureServer.closeAllConnections();
+      await new Promise<void>(done => fixtureServer.close(() => done()));
+    });
+    const address = fixtureServer.address();
+    if (!address || typeof address === "string") throw new Error("Expected Git and model listener address.");
+    const fixtureOrigin = `http://127.0.0.1:${address.port}`;
+    const config = appConfigSchema.parse({ ...fixtures,
+      triggers: [{ ...fixtures.triggers[0], base_url: fixtureOrigin }],
+      storage: { database: { kind: "sqlite", sqlite: { path: join(directory, "app.sqlite") } } },
+      llm: { providers: [{ id: "loopback", kind: "openai_compatible", base_url: `${fixtureOrigin}/v1` }],
+        default_model_chain: "default", model_chain: { default: [{ provider: "loopback", model: "fixture", role: "heavy" }] },
+        model_catalog: { enabled: false } },
+      agent: { default: "native-llm" }, queue: { kind: "memory" },
+      outputs: { channels: [{ kind: "gitea_problem_issue", name: "fixture-report", base_url: fixtureOrigin,
+        owner: "acme", repo: "payments", issue_mode: "per_commit", resolved_action: "none", assign_committer: false }],
+        routes: { default: { summary: ["fixture-report"] } } },
+    });
+    const app = await bootstrapServerApp({ config, baseDir: directory, baseSystemPrompt: "Review the fixed change.\n{{TASK_CONTEXT}}" });
+    cleanup.push(() => closeServerApp(app));
+    const listener = await serveAsync(createServerApp(app), { port: 0, hostname: "127.0.0.1", proxy: { trustProxy: "loopback" } });
+    cleanup.push(async () => {
+      listener.closeAllConnections();
+      await new Promise<void>(done => listener.close(() => done()));
+    });
+    const listenerAddress = listener.address();
+    if (!listenerAddress || typeof listenerAddress === "string") throw new Error("Expected machine API listener address.");
+    const api = `http://127.0.0.1:${listenerAddress.port}`;
+    const headers = { "x-forwarded-proto": "https" };
+    const target = { kind: "branch", name: "main" };
+    const submitted = await post(api, token("payments-first"), { target, dry_run: true }, endpoint, headers);
+    const accepted = await submitted.json() as { request_id: string };
+    const { sourceRoot } = app.runtimeConfig!.current().workspaceRuntime.layoutForEvent({
+      triggerName: "git-host", workspaceId: "payments", repoRef: "acme/payments",
+    });
+    expect(git("-C", sourceRoot, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/pr/")).toBe("");
+    expect({ status: submitted.status, resource: accepted }).toMatchObject({ status: 202,
+      resource: { request_id: expect.any(String), resolved_target: { head: fixedHead } } });
+    await commit("const evaluatedVersion = 400;");
+    const location = submitted.headers.get("location")!;
+    await vi.waitFor(async () => {
+      const state = await fetch(`${api}${location}`, { headers: { ...headers, authorization: token("payments-rotated") } });
+      expect(await state.json()).toMatchObject({ state: "succeeded", result: { total_tokens: 22, request_count: 1 } });
+    }, { timeout: 12_000, interval: 300 });
+    expect(modelRequests).toHaveLength(1);
+    expect(modelRequests[0]).toContain("const evaluatedVersion = 40;");
+    expect(modelRequests[0]).not.toContain("const evaluatedVersion = 400;");
+    expect(reports).toEqual([]);
+    const formalHeaders = { ...headers, "idempotency-key": "formal-report" };
+    const formal = await post(api, token("payments-first"), { target }, endpoint, formalHeaders);
+    expect(formal.status).toBe(202);
+    const formalId = (await formal.json() as { request_id: string }).request_id;
+    const formalLocation = formal.headers.get("location")!;
+    const final = await vi.waitFor(async () => {
+      const state = await fetch(`${api}${formalLocation}`, { headers: { ...headers, authorization: token("payments-rotated") } });
+      const resource = await state.json() as { state: string; run_id: string };
+      expect(resource).toMatchObject({ state: "succeeded", run_id: expect.any(String) });
+      return resource;
+    }, { timeout: 12_000, interval: 300 });
+    expect(modelRequests).toHaveLength(2);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain("A controlled example finding.");
+    const run = await getReviewRunById(app.store!, final.run_id);
+    expect(JSON.parse(run?.reviewEventJson ?? "null")).toMatchObject({ requestOrigin: { kind: "api_request",
+      requestId: formalId, keyId: "payments-first", dryRun: false } });
+    expect((await post(api, token("payments-first"), { target }, endpoint, formalHeaders)).status).toBe(200);
+    expect(modelRequests).toHaveLength(2);
+    expect(reports).toHaveLength(1);
+  }, 45_000);
 });
 
 describe("machine API source profile boundaries", () => {

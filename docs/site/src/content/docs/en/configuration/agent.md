@@ -48,8 +48,9 @@ by default).
 :::
 
 The `builtin` pilot accepts streaming chat endpoints for `openai_compatible`,
-`ollama`, and `azure_openai`, plus Anthropic Messages and Google AI Studio. The
-host sends the authenticated request and forwards model responses
+`ollama`, and `azure_openai`, plus Anthropic Messages, Google AI Studio, and
+Vertex Gemini, Amazon Bedrock ConverseStream, and the chat protocols offered by catalogued
+GitHub Copilot models. The host sends the authenticated request and forwards model responses
 to the worker over stdio. Use `agent.sandbox.kind: native` for the verified local
 path. Set `llm.model_catalog.overrides` if your local model lacks window metadata.
 
@@ -64,10 +65,16 @@ prepare in the background for the embedded Agent. The panel displays the
 prepared version, last failure and next check or retry. Exact versions stay
 pinned. Movable versions can check every 24 hours. By default, a failed
 candidate gets at most two retries, after at least 24 and then 72 hours.
+From the version-owning scope, an operator can retry an exhausted preparation
+or roll back to the previous verified artifact on the same platform. A rollback
+pauses automatic updates until the operator resumes them.
 Built-in packages keep their release-pinned versions; version and auto-update
 controls for them are read-only. Version and update policies apply to additional
 packages. Additional packages load only in compatible isolated Docker or Podman workers.
-Keep `data/pi-packages` persistent alongside the service's other data.
+Keep `data/pi-packages` persistent alongside the service's other data. Replicas
+that resume machine API reviews need access to the same verified artifacts on
+a compatible platform. A resumed review keeps the package versions from its
+checkpoint and stops if a package is missing or has been disabled.
 
 The embedded worker uses the bundled `pi-mcp-adapter` to reach the same AICR
 review tools, with only the run's authorized tools visible. Enable
@@ -80,10 +87,11 @@ keyed provider. SearXNG can use a bearer token, a Basic credential pair, or an
 anonymous endpoint. See the workspace overrides below for applying different keys.
 
 Set `agent.plugins.pi-subagents.enabled: true` globally or in a workspace to
-offer one bounded foreground evidence check. The child uses the same pinned
-model without its own tools. It cannot publish, call background agents, or
-inherit other extensions. The parent and this foreground call share the same
-request accounting and budget.
+offer one bounded evidence check in each eligible agent execution. The parent
+can wait for the check or start it in the background and collect its result
+later in the same execution. The child receives only the supplied evidence and
+uses the same pinned model and budget. The host identifies child requests in
+the same ledger and cancels pending checks when the parent exits.
 
 Set `agent.plugins.pi-lens.enabled: true` globally or in a workspace to offer
 `aicr_read_structure` on explicitly enabled reviews of a fixed Git commit. It

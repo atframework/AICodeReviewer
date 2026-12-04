@@ -7,6 +7,10 @@ only the matching references in the
 Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`,
 `packages/core/src/markdown-fixer.ts`, server bootstrap/orchestrator, and tests.
 
+- In a resumed dispatch, confirming a managed issue creation can change the
+  publisher's next branch from create to update. Reuse the restored receipt for
+  that exact issue and let independent issues continue. Verify both POST and
+  PATCH/PUT counts in `publication-journal.test.ts`.
 - Keep authorization and publisher inheritance aligned: an unpinned channel
   uses the accepting event's compatible trigger, so secret-policy collection
   must cover every possible profile. Resolve GitHub App tokens for the output

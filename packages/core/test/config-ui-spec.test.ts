@@ -93,6 +93,7 @@ const AUDIT_PAGE_ASSIGNMENT: readonly (readonly [string, string])[] = [
   ["prompts.", "prompts"],
   ["review.", "review"],
   ["search.", "review"],
+  ["observability.review_metrics.", "review"],
   ["agent.", "agent"],
   ["compression.", "agent"],
   ["workspaces.", "workspaces"],

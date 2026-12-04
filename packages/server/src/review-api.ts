@@ -103,16 +103,25 @@ function boundSource(access: ReviewApiAccess, input: CreateRequest): ReviewApiSo
   const source = input.source ?? (configured ? { trigger: configured.trigger, repo_ref: configured.repo } : undefined);
   if (!source || (configured && (source.trigger !== configured.trigger || source.repo_ref !== configured.repo)) ||
     !permitsReviewApiTarget(principal, workspace, source.repo_ref)) return undefined;
-  const trigger = generation.config.triggers.find(item => item.name === source.trigger && item.enabled !== false);
-  if (!trigger || !reviewSourceIsWithinProfile(trigger, source.repo_ref)) return undefined;
+  return resolveReviewApiSource(generation, workspace, source.trigger, source.repo_ref, input.target);
+}
+
+export function resolveReviewApiSource(generation: RuntimeConfigGeneration, workspace: string, triggerName: string,
+  repoRef: string, target: ReviewApiTarget): ReviewApiSource | undefined {
+  const definitions = generation.config.workspaces.instances;
+  const definition = Object.hasOwn(definitions, workspace) ? definitions[workspace] : undefined;
+  if (!definition || definition.enabled === false) return undefined;
+  if (definition.source_repo && (definition.source_repo.trigger !== triggerName || definition.source_repo.repo !== repoRef)) return undefined;
+  const trigger = generation.config.triggers.find(item => item.name === triggerName && item.enabled !== false);
+  if (!trigger || !reviewSourceIsWithinProfile(trigger, repoRef)) return undefined;
   const vcs = triggerKindToVcs(trigger.kind);
   if (vcs !== "git" && vcs !== "svn" && vcs !== "p4") return undefined;
-  const ref = input.target.kind === "compare" ? input.target.head : input.target;
-  const resolution = generation.workspaceRuntime.resolveForSource(source.trigger, {
-    vcs, repo_ref: source.repo_ref, branch: ref.kind === "branch" ? ref.name : null, ref: null,
+  const ref = target.kind === "compare" ? target.head : target;
+  const resolution = generation.workspaceRuntime.resolveForSource(triggerName, {
+    vcs, repo_ref: repoRef, branch: ref.kind === "branch" ? ref.name : null, ref: null,
   }, { target_kind: "commit" }, { workspaceId: workspace });
   if ((resolution.kind !== "legacy_binding" && resolution.kind !== "match") || resolution.definitionId !== workspace) return undefined;
-  return { trigger: source.trigger, repoRef: source.repo_ref, vcs, resolution };
+  return { trigger: triggerName, repoRef, vcs, resolution };
 }
 
 export function createReviewApi(options: ReviewApiOptions): Hono {

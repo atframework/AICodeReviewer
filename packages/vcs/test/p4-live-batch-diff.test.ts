@@ -1,10 +1,11 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { describe, expect, it } from "vitest";
+import { createReviewEvent } from "@aicr/core";
 
 import { P4VcsAdapter } from "../src/p4.js";
 
@@ -78,7 +79,7 @@ describe.skipIf(!p4d)("P4 local server metadata and endpoint diff", () => {
       expect(diff.files.map((file) => file.newPath).sort()).toEqual(["a.txt", "b.txt"]);
       expect(diff.files.every((file) => file.status === "modified" && file.hunks.length > 0)).toBe(true);
 
-      const tip = await adapter.resolveFixedReviewTarget({ kind: "branch", depotScope: "//depot/main/..." });
+      const tip = await adapter.resolveFixedReviewTarget({ kind: "branch", depotScope: "//depot/main/..." }, undefined, true);
       expect(tip).toMatchObject({ vcs: "p4", server: port, depotScope: "//depot/main/...", head: "1",
         files: [{ path: "main/a file.txt", depotPath: "//depot/main/a file.txt", headRevision: "1", baseRevision: null, action: "add" }] });
       const scoped = new P4VcsAdapter({ repositoryDir: clientRoot, port, user: "alice", depot: "//depot/main", p4: runner });
@@ -99,6 +100,19 @@ describe.skipIf(!p4d)("P4 local server metadata and endpoint diff", () => {
       expect(await adapter.diffFixedReviewTarget(tip)).toMatchObject({ files: [{ newPath: "main/a file.txt", status: "added", hunks: [expect.any(Object)] }] });
       expect(await scoped.resolveFixedReviewTarget({ kind: "changelist", number: tip.head }))
         .toMatchObject({ head: "1", files: [{ path: "a file.txt", headRevision: "1", baseRevision: null, action: "add" }] });
+      const event = createReviewEvent({ triggerName: "machine", provider: "p4", workspaceId: "fixture",
+        repoRef: "//depot", targetKind: "commit", author: {}, reason: "fixed" });
+      const workspace = { id: "fixture", sourceDir: join(root, "fixed-tree") };
+      const fixed = adapter.forFixedReviewTarget(tip);
+      const range = await fixed.listChanges(event);
+      expect(await fixed.fetchScoped({ ...range, headRevision: "5", files: [...range.files, "a.txt"] }, workspace))
+        .toMatchObject({ fetchedFiles: ["main/a file.txt"] });
+      expect(await readFile(join(workspace.sourceDir, "main/a file.txt"), "utf8")).toMatch(/^first\r?\n$/u);
+      expect(await fixed.fetchAttribution!({ path: "main/a file.txt", revision: "5" }, workspace))
+        .toMatchObject({ status: "ok", entries: [{ revision: "1" }] });
+      await expect(fixed.fetchExtraContext({ path: "a.txt" }, workspace)).rejects.toMatchObject({ code: "invalid_target" });
+      const fixedRemoval = scoped.forFixedReviewTarget(removed);
+      expect(await fixedRemoval.fetchScoped(await fixedRemoval.listChanges(event), workspace)).toMatchObject({ fetchedFiles: [] });
     } finally {
       try { p4(["admin", "stop"]); } catch { /* Preserve the test failure if the server could not initialize. */ }
       finally { server.kill(); }

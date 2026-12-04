@@ -1,4 +1,5 @@
 import type { ReviewEvent } from "@aicr/core";
+import type { FixedP4StreamView } from "./p4-stream-view.js";
 
 export interface ChangeRange {
   readonly baseRevision?: string;
@@ -49,6 +50,7 @@ export interface FixedSvnReviewTarget {
   readonly base: string;
   /** Paths are relative to the adapter's configured workspace scope. */
   readonly files: readonly string[];
+  readonly deletedFiles?: readonly string[];
 }
 
 export class SvnReviewTargetError extends Error {
@@ -60,7 +62,8 @@ export class SvnReviewTargetError extends Error {
 
 export type P4ReviewTarget =
   | { readonly kind: "changelist"; readonly number: string }
-  | { readonly kind: "branch"; readonly depotScope: string };
+  | { readonly kind: "branch"; readonly depotScope: string }
+  | { readonly kind: "stream"; readonly name: string };
 
 export interface FixedP4ReviewFile {
   readonly path: string;
@@ -78,6 +81,7 @@ export interface FixedP4ReviewTarget {
   readonly depotScope: string;
   readonly head: string;
   readonly files: readonly FixedP4ReviewFile[];
+  readonly stream?: FixedP4StreamView;
 }
 
 export class P4ReviewTargetError extends Error {

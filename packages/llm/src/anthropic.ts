@@ -1,5 +1,6 @@
 import {
 	LlmProviderError,
+	dispatchDirectModelRequest,
 	type ChatCompletionClient,
 	type ChatCompletionInput,
 	type ChatCompletionResult,
@@ -149,12 +150,13 @@ export function createAnthropicChatClient(options: AnthropicClientOptions = {}):
 				...(input.model.extraBody ?? {}),
 			};
 
-			const response = await fetchImpl(`${baseUrl}/v1/messages`, {
+			const request = {
 				method: "POST",
 				headers: buildAnthropicHeaders(input.model, apiKeyResolver),
 				body: JSON.stringify(body),
 				...(input.signal ? { signal: input.signal } : {}),
-			});
+			};
+			const response = await dispatchDirectModelRequest(input, () => fetchImpl(`${baseUrl}/v1/messages`, request));
 
 			if (!response.ok) {
 				const responseBody = await response.text();

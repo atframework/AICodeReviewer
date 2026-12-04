@@ -18,6 +18,7 @@ node packages/cli/dist/index.js <command> [options]
 | --- | --- |
 | [`serve`](#serve) | 启动 webhook 服务 |
 | [`review`](#review) | 运行代码评审（prompt 准备或完整 dry-run） |
+| [`session`](#session) | 检查和复制本机 Pi 会话分支 |
 | [`eval`](#eval) | 对配置的 LLM 运行评测基准 |
 | [`replay`](#replay) | 回放已存储的评审 run 脚手架 |
 | [`memory`](#memory) | 查看或清除 workspace memory |
@@ -93,6 +94,27 @@ node packages/cli/dist/index.js review \
 | `--dry-run` | 运行但不发布到输出通道 |
 | `--max-prompt-tokens <n>` | Prompt token 预算上限 |
 
+## session
+
+查看本机 Pi 会话中已提交叶节点之前的条目 ID 和父节点关系。
+
+```sh
+aicr session tree --session-file /path/to/session.jsonl --session-leaf abcd1234
+```
+
+从已提交分支建立独立会话。`--from-leaf` 选择要复制的分支，省略时复制已提交叶节点。
+用 `--session-output` 指定保存新会话的目录。
+
+```sh
+aicr session fork --session-file /path/to/session.jsonl --session-leaf abcd1234 \
+  --from-leaf aa112233 --workspace payments --repo acme/app --head-sha "$HEAD_SHA" \
+  --session-output ./session-forks
+```
+
+命令返回 `sessionFile` 和 `sessionLeaf`。通过 `--session-file` 和 `--session-leaf` 传给
+`aicr review --dry-run`。使用内置 Agent、同一工作区和仓库，以及完全相同的 revision。
+续审从所选分支开始，独立记录实际发出的模型请求。
+
 ## eval
 
 运行评测 fixture。无密钥时，`--validate-only` 只校验 fixture 结构和预期 problem 格式——
@@ -109,7 +131,15 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 | 参数 | 说明 |
 | --- | --- |
 | `--eval-dir <path>` | 包含 eval JSON fixture 的目录 |
+| `--routing-captures <file>` | 将已记录的选路结果与固定夹具的预期比较 |
 | `--validate-only` | 仅校验 fixture，不加载 config 或 LLM |
+
+`--routing-captures` 可断网运行。每个夹具提供 `routing` 对象，包含 `workspace`、
+`requiredTier` 和 `replayable`。采集文件包含 `rubricVersion` 与 `results`。每条结果提供
+`exampleId`、按 `JSON.stringify([id, changedFiles, diff])` 计算的 SHA-256 `sourceFingerprint`，
+以及已采集的 `assigned`、`assessed` 和 `reviews`。`reviews` 可记录 `simple`、`complex`
+与 `routed` 三路的 `modelIdentity`、`status`、`problems`，以及可用的 `requests`、
+`costUsd`、`durationMs`。输出按全局和工作区分别统计初派、参考回判、可比较的质量样例及证据覆盖。
 | `--base-prompt <path>` | 基础 system prompt 模板路径 |
 
 Fixture 位于 `eval/*.json`。根 CI 流水线在每次变更时运行 `pnpm eval:validate`

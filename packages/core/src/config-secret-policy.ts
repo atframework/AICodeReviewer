@@ -3,6 +3,7 @@ import { ConfigError, stableSerialize } from "./config-format.js";
 import { resolveAnalysisSearchLayers } from "./config-compiler.js";
 import { LITERAL_SECRET_FIELDS, SEALED_LITERAL_SECRET_FIELDS } from "./config-secret-sealing.js";
 import { isPlainObject } from "./utils.js";
+import { isMetricsHeadersPath, normalizeMetricsEndpoint } from "./config-review-observability.js";
 import { searxngCredentialNames } from "./config-web-search.js";
 import { isMarkdownConfigMap, isMarkdownDatabaseCollection } from "./markdown-document.js";
 
@@ -93,6 +94,16 @@ export function collectConfigSecretReferences(config: unknown): readonly ConfigS
       }
     }
     if (!isPlainObject(value)) return;
+    if (isMetricsHeadersPath(path)) {
+      for (const [name, header] of Object.entries(value)) {
+        if (!isPlainObject(header) || typeof header.env !== "string") continue;
+        const target = [...path, name, "env"];
+        if (!ENV_NAME.test(header.env)) throw new ConfigError("invalid_secret_env", "Invalid environment reference.", { path: target });
+        const endpoint = typeof owner.endpoint === "string" ? normalizeMetricsEndpoint(owner.endpoint) : undefined;
+        references.push({ env: header.env, target, destinations: { endpoint: endpoint ?? null } });
+      }
+      return;
+    }
     const credentialMap = path.at(-1) === "credentials" && path.includes("web_search");
     for (const [key, child] of Object.entries(value)) {
       if (path.length === 0 && ["config_sources", "admin", "server", "storage"].includes(key)) continue;
@@ -100,7 +111,8 @@ export function collectConfigSecretReferences(config: unknown): readonly ConfigS
         if (!ENV_NAME.test(child)) throw new ConfigError("invalid_secret_env", "Invalid environment reference.", { path: [...path, key] });
         references.push({ env: child, target: [...path, key], destinations: reviewTokenDestination(path, owner) ?? destinationContext(owner, triggers) });
       }
-      const newOwner = key === "web_search" || key === "source_repo" || key === "notify_feishu";
+      const metricsOwner = key === "otlp" && path.join(".") === "observability.review_metrics";
+      const newOwner = key === "web_search" || key === "source_repo" || key === "notify_feishu" || metricsOwner;
       // Each im connection is its own credential destination: its env refs and
       // callback credentials bind to that connection's corp/app identity.
       const imConnectionEntry = path.length === 2 && path[0] === "im" && path[1] === "connections" && isPlainObject(child);
@@ -180,6 +192,13 @@ export function collectConfigSecretReferences(config: unknown): readonly ConfigS
  */
 export function assertNoConfigCredentialLiterals(value: unknown, path: readonly string[] = []): void {
   if (isMarkdownConfigMap(path)) return;
+  if (isPlainObject(value) && value.op === "set" && Object.hasOwn(value, "value") && Array.isArray(value.path) &&
+      value.path.every(part => typeof part === "string") && value.path.slice(0, 2).join(".") === "observability.review_metrics") {
+    const { value: setting, ...operation } = value;
+    assertNoConfigCredentialLiterals(operation, path);
+    assertNoConfigCredentialLiterals(setting, value.path);
+    return;
+  }
   if (isMarkdownDatabaseCollection(path) && isPlainObject(value)) {
     // Record ids and bodies in these collections are display data. Continue
     // checking metadata and malformed non-string values normally.
@@ -200,6 +219,11 @@ export function assertNoConfigCredentialLiterals(value: unknown, path: readonly 
   }
   if (!value || typeof value !== "object") return;
   for (const [key, child] of Object.entries(value)) {
+    if (isMetricsHeadersPath(path) && isPlainObject(child)) {
+      // The strict metrics schema restricts this destination-bound credential record.
+      assertNoConfigCredentialLiterals(child.bound_endpoint, [...path, key, "bound_endpoint"]);
+      continue;
+    }
     const searchCredential = path.at(-1) === "credentials" && path.includes("web_search");
     if (searchCredential && typeof child === "string" && ENV_NAME.test(child)) continue;
     // web_search credentials { value } entries are registered literals.
@@ -252,6 +276,9 @@ function projectLiteralReferences(root: unknown, path: readonly string[] = []): 
   return Object.fromEntries(Object.entries(root).map(([key, value]) => {
     if (key === "secret" && path.at(-1) === "tokens" && path.at(-2) === "review_api" &&
       isPlainObject(value) && typeof value.value === "string") return ["secret_env", fingerprint(value.value)];
+    if (isMetricsHeadersPath(path) && isPlainObject(value) && typeof value.value === "string") {
+      return [key, { env: fingerprint(value.value) }];
+    }
     if (path.at(-1) === "credentials" && path.includes("web_search") && isPlainObject(value) && typeof value.value === "string") {
       return [key, fingerprint(value.value)];
     }

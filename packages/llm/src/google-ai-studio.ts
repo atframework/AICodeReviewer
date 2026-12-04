@@ -1,5 +1,6 @@
 import {
 	LlmProviderError,
+	dispatchDirectModelRequest,
 	type ChatCompletionClient,
 	type ChatCompletionInput,
 	type ChatCompletionResult,
@@ -58,7 +59,7 @@ function extractTextPart(part: unknown): string | undefined {
 	return isRecord(part) && typeof part.text === "string" ? part.text : undefined;
 }
 
-function extractGoogleContent(raw: unknown): { readonly content: string; readonly reasoningContent?: string } {
+export function extractGoogleContent(raw: unknown): { readonly content: string; readonly reasoningContent?: string } {
 	if (!isRecord(raw) || !Array.isArray(raw.candidates)) {
 		throw new LlmProviderError("Google AI Studio response did not include candidates[].");
 	}
@@ -134,7 +135,7 @@ function buildGenerationConfig(input: ChatCompletionInput): Record<string, unkno
 	return Object.keys(generationConfig).length > 0 ? generationConfig : undefined;
 }
 
-function buildGoogleBody(input: ChatCompletionInput): Record<string, unknown> {
+export function buildGoogleBody(input: ChatCompletionInput): Record<string, unknown> {
 	const systemMessages = input.messages.filter((message) => message.role === "system");
 	const conversationMessages = input.messages.filter((message) => message.role !== "system");
 	const generationConfig = buildGenerationConfig(input);
@@ -162,12 +163,13 @@ export function createGoogleAiStudioChatClient(options: GoogleAiStudioClientOpti
 		async complete(input: ChatCompletionInput): Promise<ChatCompletionResult> {
 			const baseUrl = normalizeBaseUrl(input.model);
 			const modelPath = normalizeModelPath(input.model.modelId);
-			const response = await fetchImpl(`${baseUrl}/${modelPath}:generateContent`, {
+			const request = {
 				method: "POST",
 				headers: buildGoogleAiStudioHeaders(input.model, apiKeyResolver),
 				body: JSON.stringify(buildGoogleBody(input)),
 				...(input.signal ? { signal: input.signal } : {}),
-			});
+			};
+			const response = await dispatchDirectModelRequest(input, () => fetchImpl(`${baseUrl}/${modelPath}:generateContent`, request));
 
 			if (!response.ok) {
 				const responseBody = await response.text();

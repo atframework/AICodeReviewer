@@ -1,0 +1,106 @@
+import { randomUUID } from "node:crypto";
+import type { StoreDb } from "./database.js";
+
+export const REVIEW_MODEL_REQUESTS_SQL = `
+  CREATE TABLE review_model_requests (
+    namespace TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    invocation_id TEXT NOT NULL,
+    model_turn INTEGER NOT NULL CHECK (model_turn > 0),
+    phase TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    started_at BIGINT NOT NULL,
+    receipt_json TEXT,
+    PRIMARY KEY (namespace, invocation_id, model_turn)
+  );
+  CREATE INDEX idx_review_model_requests_run ON review_model_requests(namespace, workspace_id, run_id, started_at);
+  CREATE INDEX idx_review_model_requests_expiry ON review_model_requests(namespace, started_at);
+`;
+
+type ModelRequestPhase = "primary" | "follow_up" | "compaction" | "classifier" | "subagent" | "long_task_step";
+type ModelIdentity = { readonly providerId: string; readonly modelId: string };
+type RunIdentity = { readonly workspaceId: string; readonly runId: string };
+
+const TOKEN_FIELDS = ["promptTokens", "completionTokens", "totalTokens", "cachedPromptTokens", "cacheCreationTokens"] as const;
+type Usage = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
+
+export interface ReviewModelRequestReceipt {
+  readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
+  readonly status?: number;
+  readonly usage?: Usage;
+  readonly estimatedCostUsd?: number;
+  readonly pricing?: "catalog" | "catalog_partial" | "fallback";
+}
+
+export interface ReviewModelRequestJournal {
+  begin(turn: number, phase: ModelRequestPhase, model: ModelIdentity): Promise<(receipt: ReviewModelRequestReceipt) => Promise<void>>;
+}
+
+type ReadRow = {
+  invocation_id: string; model_turn: number; phase: ModelRequestPhase; provider_id: string; model_id: string; receipt_json: string | null;
+};
+
+function encodeReceipt(receipt: ReviewModelRequestReceipt): string {
+  const { state, status, estimatedCostUsd, pricing } = receipt;
+  const usage: Usage = {};
+  for (const field of TOKEN_FIELDS) {
+    const tokens = receipt.usage?.[field];
+    if (tokens !== undefined && Number.isSafeInteger(tokens) && tokens >= 0) usage[field] = tokens;
+  }
+  const hasUsage = Object.keys(usage).length > 0;
+  const hasPrice = hasUsage && estimatedCostUsd !== undefined && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0;
+  return JSON.stringify({ state, status, usage: hasUsage ? usage : undefined,
+    estimatedCostUsd: hasPrice ? estimatedCostUsd : undefined, pricing: hasPrice ? pricing : undefined });
+}
+
+/** A new invocation identifies a physical execution, including quota fallback and lease takeover. */
+export function createReviewModelRequestStore(store: StoreDb, namespace: string) {
+  const clock = store.kind === "postgres" ? "FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::BIGINT"
+    : "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+  async function query<Row extends object>(sql: string, ...params: (string | number)[]): Promise<Row[]> {
+    if (store.kind === "sqlite") return store.sqlite.prepare(sql).all(...params) as Row[];
+    let index = 0;
+    const request = { text: sql.replace(/\?/gu, () => `$${++index}`), values: params, query_timeout: 5000 };
+    return (await store.pool.query<Row>(request)).rows;
+  }
+
+  return {
+    journal({ workspaceId, runId }: RunIdentity): ReviewModelRequestJournal {
+      const invocationId = randomUUID();
+      return {
+        async begin(turn, phase, model) {
+          const [inserted] = await query(`INSERT INTO review_model_requests
+            (namespace, workspace_id, run_id, invocation_id, model_turn, phase, provider_id, model_id, started_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${clock}) ON CONFLICT DO NOTHING RETURNING model_turn`,
+            namespace, workspaceId, runId, invocationId, turn, phase, model.providerId, model.modelId);
+          if (!inserted) throw new Error("The built-in model request was already reserved.");
+
+          return async receipt => {
+            const encoded = encodeReceipt(receipt);
+            const [settled] = await query(`UPDATE review_model_requests SET receipt_json = ?
+              WHERE namespace = ? AND workspace_id = ? AND run_id = ? AND invocation_id = ? AND model_turn = ?
+                AND (receipt_json IS NULL OR receipt_json = ?) RETURNING model_turn`,
+              encoded, namespace, workspaceId, runId, invocationId, turn, encoded);
+            if (!settled) throw new Error("The built-in model request has no matching open receipt.");
+          };
+        },
+      };
+    },
+    async readRun({ workspaceId, runId }: RunIdentity) {
+      const rows = await query<ReadRow>(`SELECT invocation_id, model_turn, phase, provider_id, model_id, receipt_json
+        FROM review_model_requests WHERE namespace = ? AND workspace_id = ? AND run_id = ?
+        ORDER BY started_at, invocation_id, model_turn LIMIT 10001`, namespace, workspaceId, runId);
+      if (rows.length > 10_000) throw new RangeError("There are too many model requests to read for one run.");
+      return rows.map(row => ({ invocationId: row.invocation_id, turn: row.model_turn, phase: row.phase,
+        providerId: row.provider_id, modelId: row.model_id,
+        receipt: row.receipt_json === null ? null : JSON.parse(row.receipt_json) as ReviewModelRequestReceipt }));
+    },
+    async purgeBefore(cutoff: number): Promise<void> {
+      await query(`DELETE FROM review_model_requests WHERE namespace = ? AND (invocation_id, model_turn) IN (
+        SELECT invocation_id, model_turn FROM review_model_requests WHERE namespace = ? AND started_at < ?
+        ORDER BY started_at LIMIT 500) RETURNING model_turn`, namespace, namespace, cutoff);
+    },
+  };
+}

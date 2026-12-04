@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { createReviewEvent } from "@aicr/core";
 import { closeStoreDb, createStoreDb, listPendingReviewDeferrals } from "@aicr/store";
+import * as reviewStore from "@aicr/store";
 import { expect, it, vi } from "vitest";
 import { ReviewDeferralManager } from "../src/deferral-manager.js";
 
@@ -47,5 +49,29 @@ it("persists accepted work during drain without waking it, then resumes once aft
     info.mockRestore();
     vi.useRealTimers();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("waits for in-flight deferral recovery when draining the store", async () => {
+  const store = createStoreDb(":memory:");
+  const manager = new ReviewDeferralManager({ store });
+  let release = () => {};
+  const blocked = new Promise<number>(resolve => { release = () => resolve(0); });
+  const reset = vi.spyOn(reviewStore, "resetClaimedReviewDeferrals").mockReturnValue(blocked);
+  try {
+    const recovering = manager.recover();
+    expect(manager.recover()).toBe(recovering);
+    let drained = false;
+    const draining = manager.drain().then(() => { drained = true; });
+    await nextTurn();
+    expect(drained).toBe(false);
+    release();
+    await Promise.all([recovering, draining]);
+    expect(reset).toHaveBeenCalledExactlyOnceWith(store);
+  } finally {
+    release();
+    await manager.drain();
+    reset.mockRestore();
+    await closeStoreDb(store);
   }
 });

@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { createSqliteConfigStore, type PiPackageSelection } from "@aicr/core";
 import { describe, expect, it } from "vitest";
 import { createPiPackagePreparer } from "../src/pi-package-artifact.js";
+import { createPiPackageUpdater } from "../src/pi-package-updates.js";
 
 /** Minimal published-package archive with deterministic ustar headers. */
 function tarball(entries: Readonly<Record<string, string>>): Buffer {
@@ -106,6 +108,43 @@ describe("Pi npm artifact preparation", () => {
     expect(calls).toHaveLength(callCount);
     expect(await readdir(root)).toEqual([artifact.id]);
   }), 30_000);
+
+  it("recovers the exact previous npm artifact for a rollback with the registry offline", async () => withFixture(async root => {
+    const older = setupRegistry();
+    const newer = setupRegistry({ releases: { [VERSION]: {}, "1.2.4": {} } });
+    const artifactRoot = join(root, "artifacts");
+    const store = await createSqliteConfigStore({ path: join(root, "state.sqlite") });
+    const selection: PiPackageSelection = { name: PI, owner: "global", source: `npm:${PI}`, version: "~1.2.0", autoUpdate: true,
+      enabled: true, freezesParent: false, phases: ["complex_review"], resources: {} };
+    let clock = 0;
+    let fetcher = older.fetcher;
+    const openUpdater = (preparer: ReturnType<typeof createPiPackagePreparer>) => createPiPackageUpdater({
+      store, preparer, namespace: "offline-rollback", now: () => clock, jitterMs: () => 0, isDesired: async () => true,
+    });
+    const prepare = createPiPackagePreparer({ root: artifactRoot, sdkVersion: "1.7.0", fetcher: (...args) => fetcher(...args) });
+    try {
+      const updater = openUpdater(prepare);
+      await updater.tick([{ selection }]);
+      const original = (await updater.read(selection))?.active;
+      expect(original?.version).toBe(VERSION);
+      clock = 24 * 3_600_000;
+      fetcher = newer.fetcher;
+      await updater.tick([{ selection }]);
+      expect((await updater.read(selection))?.active?.version).toBe("1.2.4");
+      let requests = 0;
+      const offline = openUpdater(createPiPackagePreparer({ root: artifactRoot, sdkVersion: "1.7.0", fetcher: async () => {
+        requests++;
+        throw new Error("Registry disabled for fixture.");
+      } }));
+      const status = (await offline.readWithVersion(selection))!;
+      expect(await offline.changeVersion(selection, status.version, "offline-pinned", "rollback")).toBe("accepted");
+      expect((await offline.read(selection))?.active).toEqual(original);
+      expect((await offline.read(selection))?.rollbackPin).toBe(true);
+      expect(JSON.parse(await readFile(join(artifactRoot, original!.id, "node_modules", ...PI.split("/"), "package.json"), "utf8")).version)
+        .toBe(VERSION);
+      expect(requests).toBe(0);
+    } finally { await store.close(); }
+  }), 60_000);
 
   it("rejects mismatched integrity without publishing a candidate", async () => withFixture(async root => {
     const fixture = setupRegistry({ corrupt: true });

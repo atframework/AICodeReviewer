@@ -1,4 +1,17 @@
+import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createReviewRouteSelector, type ReviewRoutePromotion } from "./review-route-selection.js";
+import { executeShadowReview, maxModelRequestMicros, shadowSourceSchema } from "./review-route-shadow-runtime.js";
+import { createReviewRouteShadowWorker } from "./review-route-shadow-worker.js";
+import { createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
+import { createReviewMetricsRuntime } from "./review-metrics-runtime.js";
+import { createSharedReviewSeries } from "./review-metrics-shared.js";
+import { createRoutingStatsReader } from "./routing-route.js";
+import { OBSERVABILITY_DAY_MS } from "./observability-window.js";
+import { createSearchWindowReader } from "./search-observation-route.js";
+import { createSearchObservationCollector } from "./search-observation-collector.js";
+import { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES } from "@aicr/core";
 
 import {
   fixAndValidateMarkdown,
@@ -35,8 +48,11 @@ import {
   extractModelPricing,
   getModelCatalogBundledSnapshotPath,
   type ChatCompletionClient,
+  type ChatCompletionInput,
+  type ChatCompletionResult,
   type CompressionConfig,
   type LlmGatewayProviderConfig,
+  type LlmGatewayChatClient,
   type LlmGatewayRetryConfig,
   type LlmGatewayBudgetConfig,
   type LlmGatewayFallbackEntry,
@@ -113,6 +129,15 @@ import {
   bindImActionSource,
   closeStoreDb,
   createStoreDb,
+  createReviewApiRequestStore,
+  createReviewApiGitArtifactStore,
+  createReviewApiSessionCheckpointStore,
+  createReviewModelRequestStore,
+  createReviewLongTaskStore,
+  createReviewRouteDecisionStore,
+  createSearchObservationStore,
+  createSearchSnapshotLeaseStore,
+  createReviewRouteShadowStore,
   getReviewRunById,
   hardDeleteExpiredProjects,
   markWebhookEventsTimedOut,
@@ -178,6 +203,8 @@ import { AutoCommitScheduler } from "./auto-commit-scheduler.js";
 import { type AuthConfig } from "./auth.js";
 import { compileReviewApiTokenIndex } from "./review-api-auth.js";
 import { createReviewApiRateLimiter } from "./review-api-rate-limit.js";
+import { createReviewApiGitArtifacts } from "./review-api-git-artifact-runtime.js";
+import { createReviewApiRuntime } from "./review-api-runtime.js";
 import { createReviewDeduplicator } from "./review-deduplicator.js";
 import { ReviewDeferralManager } from "./deferral-manager.js";
 import { createRuntimeQueue } from "./runtime-queue.js";
@@ -270,6 +297,7 @@ import {
   resolveRouteForEvent,
   resolveOutputChannelsForEvent,
   ConfigError,
+  nextAllowedInstant,
   type EffectiveConfigV2,
   type CompiledRoutingRule,
   type AppConfigInput,
@@ -969,6 +997,8 @@ function resolveModelProviderFields(
   if (apiKeyEnv !== undefined) fields.apiKeyEnv = apiKeyEnv;
   const apiKey = readString(raw, "api_key", "apiKey");
   if (apiKey !== undefined) fields.apiKey = apiKey;
+  const copilotAuthFile = readString(raw, "copilot_auth_file", "copilotAuthFile");
+  if (copilotAuthFile !== undefined) fields.copilotAuthFile = copilotAuthFile;
   const organization = readString(raw, "organization");
   if (organization !== undefined) fields.organization = organization;
   const extraHeaders = readStringRecord(raw, "extra_headers", "extraHeaders");
@@ -4773,6 +4803,7 @@ export function createVcsAdapterFromConfig(
     readonly tokenProvider?: () =>
       Promise<string | undefined> | string | undefined;
     readonly alwaysFetch?: boolean;
+    readonly fixedReviewOnly?: boolean;
   },
 ): GitVcsAdapter | P4VcsAdapter | SvnVcsAdapter {
   const p4Trigger = triggerName
@@ -4805,7 +4836,7 @@ export function createVcsAdapterFromConfig(
       ...(port ? { port } : {}),
       ...(user ? { user } : {}),
       ...(password ? { password } : {}),
-      ...(workspace ? { workspace } : {}),
+      ...(workspace && !options?.fixedReviewOnly ? { workspace } : {}),
       ...(boundDepot ? { depot: boundDepot } : {}),
       ...(watchPath ? { watchPath } : {}),
       ...(includeCrFile ? { includeCrFile } : {}),
@@ -4883,6 +4914,7 @@ export function createVcsAdapterFromConfig(
     repositoryDir: resolve(repositoryDir),
     allowDeepen: config.review.git?.allow_deepen ?? false,
     ...(remoteUrl ? { remoteUrl } : {}),
+    ...(options?.fixedReviewOnly ? { skipPullRequestRefs: true } : {}),
     ...(resolvedGitToken ? { token: resolvedGitToken } : {}),
     ...(options?.tokenProvider ? { tokenProvider: options.tokenProvider } : {}),
     ...(options?.alwaysFetch ? { alwaysFetch: true } : {}),
@@ -5150,6 +5182,10 @@ async function createAppTokenServices(
 /** Resources bootstrap opens and must release when a later build step fails. */
 interface BootstrapOpenedResources {
   store: StoreDb | undefined;
+  closeSearch?: () => Promise<void>;
+  closeReviewMetrics?: () => Promise<void>;
+  closeReviewShadow?: () => Promise<void>;
+  closeLongTasks?: () => Promise<void>;
   sessionStore: ConfigStore | undefined;
   configStore: ConfigStore | undefined;
   reviewApiRateStore: ConfigStore | undefined;
@@ -5222,6 +5258,10 @@ export async function bootstrapServerApp(
           logBootstrapCloseFailure("catalogBackend", closeError),
         );
     }
+    await opened.closeReviewMetrics?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewMetrics", closeError));
+    await opened.closeReviewShadow?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewShadow", closeError));
+    await opened.closeLongTasks?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewLongTasks", closeError));
+    await opened.closeSearch?.().catch((closeError: unknown) => logBootstrapCloseFailure("searchObservations", closeError));
     if (opened.store !== undefined) {
       await closeStoreDb(opened.store).catch((closeError: unknown) =>
         logBootstrapCloseFailure("store", closeError),
@@ -5259,6 +5299,7 @@ async function bootstrapServerAppCore(
     runtime: { refresh_interval_seconds: 5 },
   };
   let runtimeConfigStore: ConfigStore | undefined;
+  const reviewMetricsHooks: { onConfig?: () => void } = {};
   if (configSources.database.enabled) {
     if (configSources.database.backend === "redis") {
       const urlEnv = config.storage.cache.redis?.url_env;
@@ -5298,9 +5339,15 @@ async function bootstrapServerAppCore(
     await runtimeConfig.heartbeat();
     // Background refresh only accelerates generation swaps; every admission
     // re-reads the durable head regardless (H15).
+    let refreshRunning: Promise<void> | undefined;
     const refreshTimer = setInterval(() => {
-      void runtimeConfig
-        .admission()
+      if (refreshRunning) return;
+      const refresh = runtimeConfig.status().draining ? Promise.resolve()
+        : runtimeConfig.admission().then(() => reviewMetricsHooks.onConfig?.());
+      refreshRunning = refresh
+        .catch((error: unknown) => {
+          if (!runtimeConfig.status().draining) throw error;
+        })
         .finally(() => runtimeConfig.heartbeat())
         .catch((error: unknown) => {
           console.warn(
@@ -5310,7 +5357,7 @@ async function bootstrapServerAppCore(
               error: admissionUnavailableReason(error),
             }),
           );
-        });
+        }).finally(() => { refreshRunning = undefined; });
     }, configSources.runtime.refresh_interval_seconds * 1000);
     refreshTimer.unref();
     const closeConfigStore = runtimeConfigStore.close.bind(runtimeConfigStore);
@@ -5319,6 +5366,7 @@ async function bootstrapServerAppCore(
       if (configStoreClosed) return;
       configStoreClosed = true;
       clearInterval(refreshTimer);
+      await refreshRunning;
       await runtimeConfig.drain();
       await closeConfigStore();
     };
@@ -5343,7 +5391,7 @@ async function bootstrapServerAppCore(
   // services are rebuilt per generation, so a published revision swaps the
   // effective clients and trigger credentials on the next request.
   interface ModelRoute {
-    readonly llm: ChatCompletionClient;
+    readonly llm: LlmGatewayChatClient;
     readonly model: ModelSpec;
     readonly agentModelChain: readonly ModelSpec[];
     readonly compression?: CompressionConfig;
@@ -5449,12 +5497,19 @@ async function bootstrapServerAppCore(
     !!reflectionConfig &&
     reflectionConfig.enabled !== false &&
     reflectionConfig.mode !== "off";
+  const initialConfig = runtimeConfig.current().config;
+  const routingNeedsStore = [initialConfig.review.routing, initialConfig.workspaces.defaults.review?.routing,
+    ...Object.values(initialConfig.workspaces.instances).map(workspace => workspace.review?.routing),
+    ...(initialConfig.routing?.rules ?? []).filter(rule => rule.enabled).map(rule => rule.analysis?.review?.routing),
+  ].some(routing => routing?.enabled === true);
   const needsStore =
     !!adminAuthConfig ||
     catalogNeedsStore ||
     reflectionNeedsStore ||
+    routingNeedsStore ||
     runtimeConfig.current().config.review_api?.enabled === true ||
     runtimeConfig.mode === "database";
+  const searchObservationStoreConfigured = initialConfig.observability?.review_metrics !== undefined;
   compileReviewApiTokenIndex(runtimeConfig.current().config, configSources.database.namespace, resolveEnv);
 
   let store: StoreDb | undefined;
@@ -5463,7 +5518,7 @@ async function bootstrapServerAppCore(
   // Operator cancellation must also work for IM deployments without Web Admin.
   const liveRunRegistry: LiveRunRegistry = createLiveRunRegistry();
 
-  if (needsStore) {
+  if (needsStore || searchObservationStoreConfigured) {
     try {
       if (config.storage.database.kind === "postgres") {
         const pgConfig = (config.storage.database.postgres ?? {}) as Record<
@@ -5493,17 +5548,39 @@ async function bootstrapServerAppCore(
         });
       }
     } catch (error) {
-      if (!runtimeConfigStore || catalogNeedsStore || reflectionNeedsStore)
+      if (needsStore && (!runtimeConfigStore || catalogNeedsStore || reflectionNeedsStore || routingNeedsStore))
         throw error;
       console.warn(
         JSON.stringify({
           level: "warn",
-          msg: "Statistics store unavailable; configuration administration remains available.",
+          msg: needsStore ? "Statistics store unavailable; configuration administration remains available."
+            : "Code search observation store unavailable; process metrics remain available.",
         }),
       );
     }
   }
   opened.store = store;
+  const searchObservations = store && (store.kind === "postgres" || !store.sqlite.memory)
+    ? createSearchObservationStore(store, configSources.database.namespace) : undefined;
+  const searchCollector = searchObservations ? createSearchObservationCollector(searchObservations.append) : undefined;
+  const searchRetentionDays = () => runtimeConfig.current().config.observability?.review_metrics?.retention_days ?? 30;
+  if (searchObservations && searchCollector) opened.closeSearch = async () => {
+    await searchCollector.close();
+    await searchObservations.close();
+  };
+  const minimumRoutingSamples = (workspace?: string) => {
+    const current = currentConfig();
+    const routing = workspace ? resolveAnalysisSelection(current, workspace).reviewRouting : current.review.routing;
+    return routing?.evaluation?.min_effective_samples_per_tier ?? DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES;
+  };
+  const modelRequestStore = store && (store.kind === "postgres" || !store.sqlite.memory)
+    ? createReviewModelRequestStore(store, configSources.database.namespace) : undefined;
+  const routeDecisionStore = store ? createReviewRouteDecisionStore(store, configSources.database.namespace) : undefined;
+  const shadowQueue = store && (store.kind === "postgres" || !store.sqlite.memory)
+    ? createReviewRouteShadowStore(store, configSources.database.namespace) : undefined;
+  let notifyShadow = () => {};
+  const reviewApiRequests = store ? createReviewApiRequestStore(store) : undefined;
+  let classifierSystemPrompt: Promise<string> | undefined;
 
   const generationCatalogs = new WeakMap<
     RuntimeConfigGeneration,
@@ -5824,8 +5901,13 @@ async function bootstrapServerAppCore(
       clearInterval(sessionSweep);
       await closeSessions();
     };
+    const routingStats = store ? createRoutingStatsReader({ store, namespace: configSources.database.namespace,
+      minimumEffectiveSamples: minimumRoutingSamples }) : undefined;
     observability = {
       ...(store ? { store } : {}),
+      ...(routingStats ? { routingStats } : {}),
+      searchStats: () => tgrepIndexManager.statistics(),
+      ...(searchObservations ? { searchWindow: createSearchWindowReader(searchObservations, searchRetentionDays) } : {}),
       adminAuth: adminAuthConfig,
       sessionStore,
       liveRuns: liveRunRegistry,
@@ -5962,10 +6044,10 @@ async function bootstrapServerAppCore(
           dailySpend,
         );
     };
-    const budgetedClient = (
-      client: ChatCompletionClient,
-    ): ChatCompletionClient => ({
-      async complete(input) {
+    const budgetedClient = <T extends ChatCompletionResult>(
+      client: { complete(input: ChatCompletionInput): Promise<T> },
+    ) => ({
+      async complete(input: ChatCompletionInput): Promise<T> {
         checkBudget();
         const result = await client.complete(input);
         const cost = (result as { estimatedCostUsd?: number }).estimatedCostUsd;
@@ -5975,14 +6057,49 @@ async function bootstrapServerAppCore(
       },
     });
     const runClient = budgetedClient(route.llm);
+    let selectReviewRoute: ServerReviewOrchestrationOptions["selectReviewRoute"];
+    if (analysis.reviewRouting.enabled) {
+      if (!routeDecisionStore) throw new Error("Review routing requires the business database.");
+      const classifier = getModelRouteFor(generation, analysis.reviewRouting.classifier_model_chain!, billingScope);
+      classifierSystemPrompt ??= loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/task-classifier.system.md", import.meta.url)));
+      const choose = createReviewRouteSelector({
+        configurationIdentity: generation.snapshotId ?? generation.fileDigest ?? hashStructured([generationConfig]),
+        routing: analysis.reviewRouting, defaultChain: analysis.modelChain, store: routeDecisionStore,
+        systemPrompt: await classifierSystemPrompt,
+        classifier: { ...classifier, llm: budgetedClient(classifier.llm) },
+        budgetLimitUsd: budget?.per_run_usd ?? budget?.per_repo_daily_usd,
+        ...(modelRequestStore ? { classifierJournal: modelRequestStore.journal } : {}),
+        ...(shadowQueue && selectedAgentAdapter?.kind === "builtin" ? { shadow: { queue: shadowQueue, notify: () => notifyShadow() } } : {}),
+      });
+      selectReviewRoute = async (input) => {
+        const selection = await choose(input);
+        if (!selection) return undefined;
+        if (selection.recovered) runSpend += selection.promotion?.settledUsage?.estimatedCostUsd ?? selection.classification.costUsd ?? 0;
+        const modelOptionsFor = (chain: string) => {
+          const selected = getModelRouteFor(generation, chain, billingScope);
+          const llm = budgetedClient(selected.llm);
+          return { ...selected, llm, summarizeModel: selected.summarizeModel,
+            summarizeClient: selected.summarizeModel ? llm : undefined };
+        };
+        const promote = selection.promote;
+        return {
+          selection,
+          modelOptions: { ...modelOptionsFor(selection.chain),
+            ...(promote ? { builtinDelegateEvidence: false, builtinLensEnabled: false, builtinPackages: [] } : {}) },
+          ...(promote ? { promote: async (evidence: ReviewRoutePromotion) => modelOptionsFor(await promote(evidence)) } : {}),
+        };
+      };
+    }
     return {
       ...route,
       llm: runClient,
+      ...(selectReviewRoute ? { selectReviewRoute } : {}),
       ...(route.summarizeModel ? { summarizeClient: runClient } : {}),
       beforeAgentCall: async (model) => {
         checkBudget();
         await rateLimiter.acquireAsync(model.providerId);
       },
+      restoreBuiltinSpend: (cost) => { runSpend = Math.max(runSpend, cost); },
       onAgentCost: (cost) => {
         if (!Number.isFinite(cost) || cost <= 0) return;
         runSpend += cost;
@@ -6129,9 +6246,11 @@ async function bootstrapServerAppCore(
       webSearch: webSearchFromConfig(agentConfig, selectedAgentAdapter?.kind !== "builtin" || builtinPackageAllowed(generationConfig, "pi-web-access", workspaceId), selectedAgentAdapter?.kind === "builtin"),
       builtinDelegateEvidence: selectedAgentAdapter?.kind === "builtin" && builtinPackageAllowed(generationConfig, "pi-subagents", workspaceId),
       builtinLensEnabled: selectedAgentAdapter?.kind === "builtin" && builtinPackageAllowed(generationConfig, "pi-lens", workspaceId),
-      ...(selectedAgentAdapter?.kind === "builtin" && piPackages ? { builtinPackages: await piPackages.select(generationConfig, workspaceId) } : {}),
+      ...(selectedAgentAdapter?.kind === "builtin" && piPackages ? { builtinPackages: await piPackages.select(generationConfig, workspaceId),
+        restoreBuiltinPackages: (items) => piPackages.restorePinned(items, workspaceId) } : {}),
       tgrepSearch: (input) => tgrepIndexManager.prepare(input),
-      onTgrepBypass: () => tgrepIndexManager.metrics.lookup("bypass"),
+      tgrepQueryPlanSampleRate: generationConfig.observability?.review_metrics?.query_plan_sample_rate ?? 0,
+      onTgrepBypass: (workspace) => tgrepIndexManager.recordLookup(workspace, "bypass"),
       ignoreLabelsResolver: (id: string) => {
         if (id === workspaceId)
           return reviewPolicy.labels?.ignore ?? ["aicr:ignore", "aicr-ignore"];
@@ -6237,6 +6356,8 @@ async function bootstrapServerAppCore(
     ...defaultRoute,
     modelOptionsResolver,
     optionsResolver: resolveRunOptions,
+    ...(modelRequestStore ? { builtinModelRequestJournal: (workspaceId, runId) =>
+      modelRequestStore.journal({ workspaceId, runId }) } : {}),
     executionScope: async (context, run) => {
       const generation =
         context.configSnapshotId === undefined
@@ -6284,7 +6405,8 @@ async function bootstrapServerAppCore(
     builtinDelegateEvidence: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-subagents"),
     builtinLensEnabled: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-lens"),
     tgrepSearch: (input) => tgrepIndexManager.prepare(input),
-    onTgrepBypass: () => tgrepIndexManager.metrics.lookup("bypass"),
+    tgrepQueryPlanSampleRate: config.observability?.review_metrics?.query_plan_sample_rate ?? 0,
+    onTgrepBypass: (workspace) => tgrepIndexManager.recordLookup(workspace, "bypass"),
     ignoreLabelsResolver: (workspaceId) => {
       try {
         const workspace = resolveWorkspaceConfig(config, workspaceId);
@@ -6578,8 +6700,75 @@ async function bootstrapServerAppCore(
     ...(store ? { reviewStore: store } : {}),
   });
   opened.closeAutoCommit = autoCommitPipeline.close;
+  const apiNamespace = configSources.database.namespace;
+  const reviewApiRuntime = reviewApiRequests && reviewApiRateStore && store
+    ? createReviewApiRuntime({
+        namespace: apiNamespace,
+        store: reviewApiRequests,
+        config: runtimeConfig,
+        sessionCheckpoints: createReviewApiSessionCheckpointStore(store),
+        ...(configSecretSealing ? { sessionSealing: configSecretSealing,
+          gitArtifacts: createReviewApiGitArtifacts(createReviewApiGitArtifactStore(store), configSecretSealing) } : {}),
+        resolveEnv,
+        ...(config.server.path_prefix ? { pathPrefix: config.server.path_prefix } : {}),
+        async adapterFor(generation, event) {
+          const token = await resolveGithubAppInstallationToken(generation.config, await appTokenServicesFor(generation),
+            event.triggerName, event.repoRef);
+          return createVcsAdapterFromConfig(generation.config, generation.workspaceRuntime.layoutForEvent(event).sourceRoot,
+            event.triggerName, event.repoRef, { fixedReviewOnly: true, ...(token === undefined ? {} : { resolvedToken: token }) });
+        },
+        orchestration: orchestrationOptions,
+        nextAllowedAt(workspaceId) {
+          const schedule = autoCommitPipeline.runtime.policyFor(workspaceId).schedule;
+          return schedule ? nextAllowedInstant(schedule, Date.now()) : undefined;
+        },
+        async onResult(result, context, startedAt) {
+          context.signal?.throwIfAborted();
+          await persistReviewRunToStore(store!, context.runId!, context.reviewEvent,
+            summarizeReviewOrchestrationForWebhook(result), Date.now() - startedAt, startedAt, { strict: true, idempotent: true });
+        },
+        onError: () => console.warn(JSON.stringify({ level: "warn", msg: "API review execution failed" })),
+      })
+    : undefined;
+  const longTaskQueue = store && modelRequestStore && reviewApiRuntime ? createReviewLongTaskStore(store, apiNamespace) : undefined;
+  if (longTaskQueue && modelRequestStore && reviewApiRuntime) {
+    const scratchRoot = resolve(baseDir, "data", "review-long-tasks", "tmp");
+    await mkdir(scratchRoot, { recursive: true, mode: 0o700 });
+    let promptTemplates: ReturnType<Parameters<typeof createReviewLongTaskRuntime>[0]["prompts"]> | undefined;
+    const tasks = createReviewLongTaskRuntime({ queue: longTaskQueue, config: runtimeConfig, source: reviewApiRuntime.prepareFixedWork,
+      policy: (generation, event) => resolveAnalysisSelection(generation.config, event.workspaceId,
+        executionRoute(generation.config, event)).reviewRouting.long_task,
+      model(generation, chain, workspaceId) {
+        const selected = getModelRouteFor(generation, chain, workspaceId);
+        return { name: chain, members: selected.agentModelChain, gateway: selected.llm };
+      },
+      modelPolicy(generation, scope) {
+        const limit = generation.config.llm.budget?.per_repo_daily_usd;
+        return { async rateLimit(model) {
+          const spent = dailyBudgetTracker.getDailySpend(scope);
+          if (limit && spent >= limit) throw new LlmBudgetExceededError("per_repo_daily", limit, spent);
+          await rateLimiter.acquireAsync(model.providerId);
+        }, recordAgentCost: cost => dailyBudgetTracker.recordSpend(scope, cost) };
+      },
+      prompts: () => (promptTemplates ??= Promise.all([
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-classifier.system.md", import.meta.url))),
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-step.system.md", import.meta.url))),
+      ]).then(([classifier, step]) => ({ classifier, step }))),
+      sandbox(generation, event) {
+        const analysis = resolveAnalysisSelection(generation.config, event.workspaceId, executionRoute(generation.config, event));
+        return createSandboxBackendFromSandboxConfig(analysis.sandbox ?? generation.config.agent.sandbox);
+      },
+      execution: { scratchRoot, ledger: modelRequestStore },
+      onError: () => { console.warn(JSON.stringify({ level: "warn", msg: "Review long task scheduling failed." })); },
+    });
+    opened.closeLongTasks = tasks.close;
+    if (observability) observability = { ...observability, longTasks: tasks };
+  }
+  let reviewApiTimer: ReturnType<typeof setInterval> | undefined;
   const historyMaintenance = createHistoryMaintenance({
     store,
+    ...(modelRequestStore ? { purgeModelRequests: modelRequestStore.purgeBefore } : {}),
+    ...(longTaskQueue ? { purgeCompletedLongTasks: longTaskQueue.purgeTerminalBefore } : {}),
     batches: autoCommitPipeline.store,
     policy: () =>
       runtimeConfig.withoutGeneration(() =>
@@ -6620,6 +6809,11 @@ async function bootstrapServerAppCore(
               autoCommitPipeline.store,
               deferralManager,
               ...(runtimeQueue ? [runtimeQueue] : []),
+              ...(shadowQueue ? [shadowQueue] : []),
+              ...(longTaskQueue ? [longTaskQueue] : []),
+              ...(reviewApiRequests
+                ? [{ listActiveConfigSnapshotIds: () => reviewApiRequests.listActiveConfigSnapshotIds(configSources.database.namespace) }]
+                : []),
               ...(store
                 ? [
                     {
@@ -6800,6 +6994,8 @@ async function bootstrapServerAppCore(
 
   // Sweep unused Git search snapshots (architecture §3.17).
   const tgrepConfig = resolveSearchTgrepConfig(config.search);
+  const snapshotLeases = store && searchObservations ? createSearchSnapshotLeaseStore(store, configSources.database.namespace) : undefined;
+  const searchSweepPeriod = () => (currentConfig().observability?.review_metrics?.cache_scan_interval_seconds ?? 3600) * 1000;
   const tgrepIndexManager = new TgrepIndexManager({
     config: {
       ...tgrepConfig,
@@ -6807,8 +7003,19 @@ async function bootstrapServerAppCore(
         ? { dataDir: resolve(baseDir, tgrepConfig.dataDir) }
         : {}),
     },
+    ...(searchCollector ? { observe: searchCollector.observe } : {}),
+    ...(snapshotLeases ? { snapshotLeases } : {}),
+    ...(searchObservations ? { observeCapacity: async (sample) => {
+      await searchObservations.recordCapacity({ ...sample, complete: !sample.incomplete }, Math.floor(searchSweepPeriod() * 0.9));
+    } } : {}),
   });
+  let searchPurge: Promise<void> | undefined;
   const tgrepSweep = async (): Promise<void> => {
+    if (searchObservations && !searchPurge) {
+      searchPurge = searchObservations.purgeBefore(Date.now() - searchRetentionDays() * OBSERVABILITY_DAY_MS)
+        .catch(() => console.warn(JSON.stringify({ level: "warn", msg: "code search observation retention sweep failed" })))
+        .finally(() => { searchPurge = undefined; });
+    }
     try {
       await tgrepIndexManager.sweepAndMeasure(
         resolve(baseDir, currentConfig().workspaces.root ?? "workspaces"),
@@ -6822,15 +7029,43 @@ async function bootstrapServerAppCore(
         }),
       );
     }
+    await snapshotLeases?.prune().catch(() => {
+      console.warn(JSON.stringify({ level: "warn", msg: "tgrep snapshot lease retention sweep failed" }));
+    });
   };
-  const tgrepSweepTimer = setInterval(
-    () => {
-      void tgrepSweep();
-    },
-    60 * 60 * 1000,
-  );
-  tgrepSweepTimer.unref();
-  void tgrepSweep();
+  let tgrepSweepTimer: ReturnType<typeof setTimeout> | undefined;
+  let tgrepSweepRunning: Promise<void> | undefined;
+  let searchSweepStopped = false;
+  let scheduledSweepPeriod = 0;
+  const scheduleTgrepSweep = (immediate = false): void => {
+    if (searchSweepStopped || tgrepSweepRunning) return;
+    const period = searchSweepPeriod();
+    if (tgrepSweepTimer && scheduledSweepPeriod === period) return;
+    if (tgrepSweepTimer) clearTimeout(tgrepSweepTimer);
+    scheduledSweepPeriod = period;
+    tgrepSweepTimer = setTimeout(() => {
+      tgrepSweepTimer = undefined;
+      tgrepSweepRunning = tgrepSweep().finally(() => { tgrepSweepRunning = undefined; scheduleTgrepSweep(); });
+    }, immediate ? 0 : period);
+    tgrepSweepTimer.unref();
+  };
+  scheduleTgrepSweep(true);
+
+  const shareReviewMetrics = searchObservations
+    ? createSharedReviewSeries(searchObservations, configSources.database.namespace, minimumRoutingSamples, shadowQueue) : async () => [];
+  const reviewMetrics = createReviewMetricsRuntime({ namespace: configSources.database.namespace,
+    config: () => currentConfig().observability?.review_metrics,
+    readCurrentConfig: () => runtimeConfig.withoutGeneration(async () => (await runtimeConfig.admission()).config.observability?.review_metrics),
+    env: resolveEnv, processSeries: () => tgrepIndexManager.metricSeries(), sharedSeries: shareReviewMetrics,
+    claimSharedExport: period => searchObservations?.claimMetricsPublication(period) ?? Promise.resolve(false),
+  });
+  reviewMetricsHooks.onConfig = () => { scheduleTgrepSweep(); reviewMetrics.synchronize(); };
+  opened.closeReviewMetrics = async () => {
+    searchSweepStopped = true;
+    if (tgrepSweepTimer) clearTimeout(tgrepSweepTimer);
+    await Promise.all([reviewMetrics.stop(), tgrepSweepRunning, searchPurge]);
+  };
+  reviewMetrics.synchronize();
 
   let imReviewTimer: ReturnType<typeof setInterval> | undefined;
   let imReviewRunning: Promise<void> | undefined;
@@ -6840,6 +7075,71 @@ async function bootstrapServerAppCore(
   });
   let slackSockets: SlackSocketModeService | undefined;
   if (store) socialReadiness.start();
+  if (shadowQueue) {
+    const worker = createReviewRouteShadowWorker({
+      queue: shadowQueue,
+      log: msg => { console.warn(JSON.stringify({ level: "warn", msg })); },
+      async prepare(job, signal) {
+        const parsed = shadowSourceSchema.safeParse(job.source);
+        if (!parsed.success || parsed.data.event.workspaceId !== job.workspaceId || parsed.data.event.requestOrigin) return "unavailable_source";
+        const source = parsed.data;
+        const event = source.event;
+        const active = await runtimeConfig.admission();
+        if (!active.config.triggers.some(trigger => trigger.name === event.triggerName && trigger.enabled !== false)) return "disabled";
+        if (!source.apiRequestId) {
+          try {
+            const authorized = active.workspaceRuntime.resolveForSource(event.triggerName,
+              { vcs: "git", repo_ref: event.repoRef, branch: event.branch ?? null, ref: null },
+              { target_kind: event.targetKind, base_branch: event.targetBranch ?? null,
+                head_branch: event.targetKind === "pull_request" ? event.branch ?? null : null },
+              { workspaceId: event.workspaceId });
+            if (authorized.kind !== "match" && authorized.kind !== "legacy_binding") return "disabled";
+          } catch { return "disabled"; }
+        }
+
+        const fileOnly = job.configSnapshotId.startsWith("file:");
+        const generation = fileOnly
+          ? (active.snapshotId === null && `file:${active.fileDigest}` === job.configSnapshotId ? active : undefined)
+          : await runtimeConfig.resolveGeneration(job.configSnapshotId).catch(() => undefined);
+        if (!generation) return "unavailable_config";
+        const apiShadow = source.apiRequestId
+          ? await reviewApiRuntime?.prepareShadow(generation, { requestId: source.apiRequestId, runId: job.runId, event, signal }) ?? "disabled"
+          : undefined;
+        if (typeof apiShadow === "string") return apiShadow;
+        const currentPath = active.workspaceRuntime.layoutForEvent({ ...event, resolution: undefined }).sourceRoot;
+        if (currentPath !== generation.workspaceRuntime.layoutForEvent(event).sourceRoot) return "unavailable_source";
+        const current = resolveAnalysisSelection(active.config, job.workspaceId, executionRoute(active.config, event)).reviewRouting.evaluation;
+        const pinned = resolveAnalysisSelection(generation.config, job.workspaceId, executionRoute(generation.config, event)).reviewRouting.evaluation;
+        if (!current?.enabled || !pinned?.enabled) return "disabled";
+        const budgetMicros = Math.floor(Math.min(current.shadow_daily_budget_usd ?? 0, pinned.shadow_daily_budget_usd ?? 0) * 1_000_000);
+        if (budgetMicros <= 0) return "shadow_budget";
+        const route = getModelRouteFor(generation, source.chain, `routing-evaluation:${job.workspaceId}`);
+        const pricing = (route.agentModelChain ?? [route.model]).map(maxModelRequestMicros);
+        if (pricing.some(amount => amount === undefined)) return "unpriced_model";
+        const maxRequest = Math.max(1, ...pricing.map(amount => amount ?? 0));
+        if (budgetMicros < maxRequest) return "shadow_budget";
+        const reservationMicros = Math.min(budgetMicros, maxRequest * 8);
+        const overrides = await resolveRunOptions({ reviewEvent: event, provider: event.provider, eventName: source.eventName,
+          payload: null, configSnapshotId: fileOnly ? null : job.configSnapshotId, signal });
+        if (overrides.agentAdapter?.kind !== "builtin") return "disabled";
+        const referenceOptions = { ...orchestrationOptions, ...overrides, ...route,
+          ...(apiShadow ? { vcsFactory: apiShadow.vcsFactory } : {}),
+          builtinPackages: [], builtinLensEnabled: false, builtinDelegateEvidence: false };
+        // Direct summarization is separate from the Pi request broker, so this lane uses Pi compaction.
+        delete referenceOptions.summarizeModel;
+        delete referenceOptions.summarizeClient;
+        delete referenceOptions.webSearch;
+        return { budgetMicros, reservationMicros, maxConcurrent: Math.min(current.shadow_max_concurrency ?? 1,
+          pinned.shadow_max_concurrency ?? 1), execute: (evaluateSignal: AbortSignal) =>
+          executeShadowReview(job, source, referenceOptions, reservationMicros,
+            model => rateLimiter.acquireAsync(model.providerId), evaluateSignal, apiShadow?.authorized) };
+      },
+    });
+    opened.closeReviewShadow = worker.close;
+    notifyShadow = worker.wake;
+    worker.wake();
+  }
+
   const adminReviews = new Map<
     string,
     { controller: AbortController; task: Promise<void> }
@@ -6853,17 +7153,25 @@ async function bootstrapServerAppCore(
     if (sweepTimer) clearInterval(sweepTimer);
     clearInterval(concurrencyTimer);
     clearInterval(queuedTimeoutTimer);
-    clearInterval(tgrepSweepTimer);
+    searchSweepStopped = true;
+    if (tgrepSweepTimer) clearTimeout(tgrepSweepTimer);
     if (imReviewTimer) clearInterval(imReviewTimer);
+    if (reviewApiTimer) clearInterval(reviewApiTimer);
     for (const run of adminReviews.values())
       run.controller.abort(new ReviewCancelledError());
     draining = Promise.all([
+      opened.closeReviewShadow?.(),
+      opened.closeLongTasks?.(),
       slackSockets?.stop(),
       sweepRunning,
       imReviewRunning,
       imReviewService?.stop(),
+      reviewApiRuntime?.worker.close(),
       ...[...adminReviews.values()].map((run) => run.task),
       historyMaintenance.stop(),
+      tgrepSweepRunning,
+      searchPurge,
+      reviewMetrics.stop(),
       worker?.stop(),
       autoCommitPipeline.scheduler.stopAndDrain(),
     ]).then(() => {});
@@ -7050,6 +7358,7 @@ async function bootstrapServerAppCore(
         }
       : {}),
     imNamespace: configSources.database.namespace,
+    ...(reviewApiRequests ? { reviewApi: { namespace: apiNamespace, store: reviewApiRequests } } : {}),
   });
   const imCancellationHandler =
     createImCancelCommandHandler(reviewCancellation);
@@ -7226,6 +7535,15 @@ async function bootstrapServerAppCore(
   }
 
   piPackages?.start();
+  if (reviewApiRuntime) {
+    const tick = () => {
+      if (runtimeConfig.current().config.review_api?.enabled !== true) return;
+      void runtimeConfig.withoutGeneration(() => reviewApiRuntime.worker.tick()).catch(() =>
+        console.warn(JSON.stringify({ level: "warn", msg: "API review scan deferred" })));
+    };
+    reviewApiTimer = setInterval(tick, 3_000);
+    reviewApiTimer.unref();
+  }
   return {
     // Fixed dispatcher sources (P4/H06): index.ts resolves these per request
     // against the current generation; trigger changes apply to the next
@@ -7287,6 +7605,7 @@ async function bootstrapServerAppCore(
       await piFileStore?.close();
       await runtimeConfig.drain();
       await deferralManager.drain();
+      await opened.closeSearch?.();
       await autoCommitPipeline.close();
       await runtimeConfigStore?.close();
       await reviewApiFileRateStore?.close();
@@ -7295,9 +7614,19 @@ async function bootstrapServerAppCore(
     },
     // Runtime config manager (P4): admission barrier + generation pinning.
     runtimeConfig,
-    searchMetrics: () => tgrepIndexManager.prometheus(),
-    reviewApi: { namespace: configSources.database.namespace, admission: () => runtimeConfig.admission(), resolveEnv,
-      rateLimit: reviewApiRateStore ? createReviewApiRateLimiter(reviewApiRateStore, configSources.database.namespace) : null },
+    reviewMetricsPrometheus: () => reviewMetrics.prometheus(false),
+    searchMetrics: () => {
+      const base = tgrepIndexManager.prometheus();
+      if (!searchCollector) return base;
+      const { pending, dropped, unconfirmed, writeFailures } = searchCollector.status();
+      return `${base}\n# TYPE aicr_tgrep_observation_pending gauge\naicr_tgrep_observation_pending ${pending}
+# TYPE aicr_tgrep_observation_dropped_total counter\naicr_tgrep_observation_dropped_total ${dropped}
+# TYPE aicr_tgrep_observation_unconfirmed_total counter\naicr_tgrep_observation_unconfirmed_total ${unconfirmed}
+# TYPE aicr_tgrep_observation_write_failures_total counter\naicr_tgrep_observation_write_failures_total ${writeFailures}`;
+    },
+    reviewApi: { namespace: apiNamespace, admission: () => runtimeConfig.admission(), resolveEnv,
+      rateLimit: reviewApiRateStore ? createReviewApiRateLimiter(reviewApiRateStore, apiNamespace) : null,
+      ...reviewApiRuntime?.handlers },
     // Config admin API surface (P5) �?mounted only with admin auth plus the
     // config store; independent of the stats store.
     ...(adminAuthConfig && runtimeConfigStore
@@ -7312,7 +7641,7 @@ async function bootstrapServerAppCore(
             fileDigest: options.configDocument?.digest ?? "",
             formatVersion: CONFIG_BUILTIN_AGENT_FORMAT,
             manager: runtimeConfig,
-            ...(piPackages ? { piPackageStatus: piPackages.status } : {}),
+            ...(piPackages ? { piPackageStatus: piPackages.status, controlPiPackage: piPackages.control } : {}),
             envLookup: resolveEnv,
             builtinPrompts: [
               {
@@ -7360,7 +7689,7 @@ async function bootstrapServerAppCore(
       ),
     // Window-deferred async events persist here so a restart resumes them.
     deferralManager,
-    ...(observability ? { observability } : {}),
+    ...(observability ? { observability: { ...observability, reviewMetrics } } : {}),
     ...(sessionStore ? { sessionStore } : {}),
     liveRuns: liveRunRegistry,
     ...(store ? { store } : {}),
