@@ -18,6 +18,27 @@ export const reviewRoutingModelFields = {
   complex_model_chain: modelChainReferenceSchema,
 };
 export const longTaskRoutingFields = { enabled: z.boolean(), ...reviewRoutingModelFields };
+export const orchestrationStageNames = ["planner", "replan", "verify", "review", "summary"] as const;
+const stageChain = z.strictObject({ model_chain: modelChainReferenceSchema });
+const executionTiers = z.array(z.strictObject({
+  min_score: z.int().min(0).max(100),
+  model_chain: modelChainReferenceSchema,
+})).min(1).max(101).refine(tiers => new Set(tiers.map(tier => tier.min_score)).size === tiers.length,
+  "Execution tier thresholds must be unique.");
+const orchestrationSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  mode: z.enum(["shadow", "execute"]).optional(),
+  stages: z.partialRecord(z.enum(orchestrationStageNames), stageChain).optional(),
+  execution_tiers: executionTiers.optional(),
+  max_parallel_nodes: z.int().min(1).max(8).optional(),
+  memory: z.strictObject({ enabled: z.boolean().optional(), ttl_days: z.int().min(1).max(90).optional() }).optional(),
+});
+export type OrchestrationConfig = z.infer<typeof orchestrationSchema>;
+
+export function selectOrchestrationModel(tiers: NonNullable<OrchestrationConfig["execution_tiers"]>, score: number) {
+  const ordered = tiers.toSorted((a, b) => a.min_score - b.min_score);
+  return ordered.findLast(tier => tier.min_score <= score) ?? ordered[0];
+}
 export const DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES = 30;
 export const reviewRoutingEvaluationFields = {
   enabled: z.boolean(),
@@ -29,7 +50,8 @@ export const reviewRoutingEvaluationFields = {
 };
 export const reviewRoutingFields = { enabled: z.boolean(), ...reviewRoutingModelFields,
   evaluation: z.strictObject(reviewRoutingEvaluationFields).partial(),
-  long_task: z.strictObject(longTaskRoutingFields).partial() };
+  long_task: z.strictObject(longTaskRoutingFields).partial(),
+  orchestration: orchestrationSchema };
 export const reviewRoutingSchema = z.strictObject(reviewRoutingFields).partial();
 export type ReviewRoutingConfig = z.infer<typeof reviewRoutingSchema>;
 
@@ -37,9 +59,15 @@ export function mergeReviewRouting(layers: readonly (ReviewRoutingConfig | undef
   const merged = Object.assign({}, ...layers);
   const evaluationLayers = layers.flatMap(layer => layer?.evaluation ? [layer.evaluation] : []);
   const longTaskLayers = layers.flatMap(layer => layer?.long_task ? [layer.long_task] : []);
+  const orchestrationLayers = layers.flatMap(layer => layer?.orchestration ? [layer.orchestration] : []);
   return { ...merged,
     ...(evaluationLayers.length ? { evaluation: Object.assign({}, ...evaluationLayers) } : {}),
     ...(longTaskLayers.length ? { long_task: Object.assign({}, ...longTaskLayers) } : {}),
+    ...(orchestrationLayers.length ? { orchestration: {
+      ...Object.assign({}, ...orchestrationLayers),
+      stages: Object.assign({}, ...orchestrationLayers.map(layer => layer.stages)),
+      ...(orchestrationLayers.some(layer => layer.memory) ? { memory: Object.assign({}, ...orchestrationLayers.map(layer => layer.memory)) } : {}),
+    } } : {}),
   };
 }
 
@@ -57,6 +85,21 @@ export function reviewRoutingIssues(configured: ReviewRoutingConfig | undefined,
     if ((longTaskChain !== undefined && !available(longTaskChain)) ||
       (merged.long_task?.enabled === true && !available(merged.long_task[field]))) {
       issues.push({ path: ["long_task", field], message: "Long task routing requires a defined, nonempty model chain." });
+    }
+  }
+  const orchestration = merged.orchestration;
+  for (const stage of orchestrationStageNames) {
+    const group = orchestration?.stages?.[stage]?.model_chain;
+    if ((group !== undefined && !available(group)) || (stage === "planner" && orchestration?.enabled === true && !available(group))) {
+      issues.push({ path: ["orchestration", "stages", stage, "model_chain"], message: "Orchestration requires a defined, nonempty model chain." });
+    }
+  }
+  if (orchestration?.enabled === true && !orchestration.execution_tiers) {
+    issues.push({ path: ["orchestration", "execution_tiers"], message: "Enabled orchestration requires execution tiers." });
+  }
+  for (const [index, tier] of (orchestration?.execution_tiers ?? []).entries()) {
+    if (!available(tier.model_chain)) {
+      issues.push({ path: ["orchestration", "execution_tiers", String(index), "model_chain"], message: "Execution tiers require a defined, nonempty model chain." });
     }
   }
   return issues;

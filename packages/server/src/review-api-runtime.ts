@@ -171,6 +171,7 @@ export function createReviewApiRuntime(options: {
     readonly workspaceId: string;
     readonly runId?: string;
     readonly event?: ReviewEvent;
+    readonly allowDryRun?: boolean;
     readonly signal: AbortSignal;
   }) => {
     const { requestId, workspaceId, runId, signal } = key;
@@ -188,7 +189,7 @@ export function createReviewApiRuntime(options: {
     const { source } = resolution;
     const fixed = resolution.executionTarget as FixedExecution;
     const profile = sourceProfile(generation, source.trigger);
-    if (input.version !== 1 || input.dryRun || !profile || profile.identity !== fixed.remoteIdentity ||
+    if (input.version !== 1 || (input.dryRun && !key.allowDryRun) || !profile || profile.identity !== fixed.remoteIdentity ||
       (fixed.fileIdentity !== null && fixed.fileIdentity !== fileIdentity(generation))) return "unavailable_source" as const;
     const target = fixedTarget(fixed);
     const event = eventFor(source, input.target, profile, target);
@@ -196,13 +197,14 @@ export function createReviewApiRuntime(options: {
     const authorized = async () => {
       const active = await readBoundRequest();
       if (!active || active.cancelRequestedAt !== null || !["running", "publishing", "succeeded", "skipped"].includes(active.state)) return false;
+      if (input.dryRun && active.state !== "succeeded" && active.state !== "skipped") return false;
       return currentAuthorized(active.principalId, active.definitionId, source, "review:create", input.target, fixed.remoteIdentity);
     };
     if (!await authorized()) return "disabled" as const;
     const checkGrant = async () => {
       if (!await authorized()) throw new Error("The API review grant has changed.");
     };
-    return { event, runId: request.runId, revision: target.head, authorized, async vcsFactory() {
+    return { event, runId: request.runId, revision: target.head, dryRun: input.dryRun, authorized, async vcsFactory() {
       await checkGrant();
       return executionAdapter(await options.adapterFor(generation, event), target, checkGrant);
     } };

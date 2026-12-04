@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "source": "synthetic",
+  "receipts": {
+    "planning": { "tokens": 20, "cost_micros": 40, "latency_ms": 5 },
+    "execution": { "tokens": 100, "cost_micros": 200, "latency_ms": 20 },
+    "review": { "tokens": 40, "cost_micros": 80, "latency_ms": 10 },
+    "review_timeout": { "tokens": null, "cost_micros": null, "latency_ms": 35 }
+  },
+  "tasks": [
+    { "id": "T1", "expected": "clean", "A": "clean", "B": "clean", "C": "clean" },
+    { "id": "T2", "expected": "critical", "A": "clean", "B": "critical", "C": "critical" },
+    { "id": "T3", "expected": "clean", "A": "clean", "B": "critical", "C": "clean" },
+    { "id": "T4", "expected": "blocked", "A": "clean", "B": "blocked", "C": "timeout" }
+  ]
+}

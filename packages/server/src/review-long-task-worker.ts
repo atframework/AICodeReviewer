@@ -19,7 +19,7 @@ interface LongTaskExecution {
     readonly prior: readonly Receipt[];
     readonly signal: AbortSignal;
     readonly beforeRequest: () => Promise<void>;
-  }) => Promise<Receipt>;
+  }) => Promise<Receipt & Required<Pick<Receipt, "acceptance">>>;
 }
 
 export function createReviewLongTaskWorker(options: {
@@ -84,6 +84,10 @@ export function createReviewLongTaskWorker(options: {
         }
       }
       const prior = [...task.completed];
+      if (prior.some(receipt => !receipt.acceptance)) {
+        await queue.fail(fence, "criterion_unassessed");
+        return true;
+      }
       failure = "step_failed";
       for (let ordinal = task.nextStep; ordinal < task.plan.steps.length; ordinal++) {
         const step = task.plan.steps[ordinal]!;
@@ -93,11 +97,13 @@ export function createReviewLongTaskWorker(options: {
           return true;
         }
         const receipt = await work.execute({ step, ordinal, route, prior, signal, beforeRequest });
+        await beforeRequest();
         if (!await queue.settleStep(fence, ordinal, receipt)) {
           await queue.fail(fence, failure);
           return true;
         }
         prior.push(receipt);
+        if (receipt.acceptance.assessment !== "answered") return true;
       }
     } catch (error) {
       // Leave an interrupted lease for the owning store to retire or recover.

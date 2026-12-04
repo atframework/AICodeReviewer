@@ -54,19 +54,32 @@ describe.each(["sqlite", "postgres"] as const)("review long tasks (%s)", backend
       expect(await queue.setRoute(first, route)).toBe(true);
       expect(await queue.beginStep(first, 0, 20)).toBe(true);
       expect(await peer.beginStep(first, 0, 20)).toBe(false);
-      expect(await queue.settleStep(first, 0, { stepId: "scan", evidence: { line: 1 }, costMicros: 7 })).toBe(true);
+      const receipt = { stepId: "scan", evidence: { line: 1 }, costMicros: 7, acceptance: { assessment: "answered" as const } };
+      expect(await queue.settleStep(first, 0, receipt)).toBe(true);
       expect(await queue.beginStep(first, 1, 20)).toBe(true);
       await expire();
       const recovered = await required(peer);
       expect(recovered).toMatchObject({ configSnapshot: "fixed-config", inputDigest: "fixed-verify", route, nextStep: 1,
-        completed: [{ stepId: "scan", evidence: { line: 1 }, costMicros: 7 }], remainingMicros: 73 });
+        completed: [receipt], remainingMicros: 73 });
       expect(recovered.fence).not.toBe(first.fence);
       expect(await queue.settleStep(first, 1, { stepId: "verify", evidence: {}, costMicros: 5 })).toBe(false);
       expect(await peer.setRoute(recovered, { ...route, modelChain: "other" })).toBe(false);
       expect(await peer.beginStep(recovered, 0, 10)).toBe(false);
       expect(await peer.beginStep(recovered, 1, 10)).toBe(true);
-      expect(await peer.settleStep(recovered, 1, { stepId: "verify", evidence: { line: 2 }, costMicros: 9 })).toBe(true);
+      expect(await peer.settleStep(recovered, 1, { ...receipt, stepId: "verify", evidence: { line: 2 }, costMicros: 9 })).toBe(true);
       expect(await peer.read("verify", "a")).toMatchObject({ state: "succeeded", remainingMicros: 64, nextStep: 2, fence: null });
+
+      expect(await queue.submit(input("missing-evidence"))).toBe(true);
+      const missing = await required(queue);
+      expect(await queue.setRoute(missing, route)).toBe(true);
+      expect(await queue.beginStep(missing, 0, 20)).toBe(true);
+      expect(await queue.settleStep(missing, 0, { ...receipt, acceptance: {
+        assessment: "inconclusive", gap: "Caller unavailable.",
+      } })).toBe(true);
+      expect(await peer.read("missing-evidence", "a")).toMatchObject({
+        state: "failed", stopReason: "criterion_inconclusive", remainingMicros: 93, nextStep: 1, fence: null,
+      });
+      expect(await peer.claim(15_000)).toBeUndefined();
 
       const external: ReviewLongTaskPlan = { ...plan, steps: [{ ...plan.steps[0]!, id: "emit", effect: "external" }] };
       expect(await queue.submit(input("effect", external))).toBe(true);

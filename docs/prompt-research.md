@@ -61,7 +61,7 @@ tgrep 的 `--max-count` 按文件计算，AICR 另对整次查询限制结果条
 
 ## 修改与验证
 
-长任务需要按实际调用者核对模板。现行分类模板由网关作为 system 消息发送，输出为整项任务的 `tier, signals`；步骤模板与工作单一起传入 Pi，收据消费端只接受 `conclusion, citations` 和本步读到的行段。逐节点打分的规划器单独装配受保护系统指令，并通过阶段专用 MCP 工具提交完整计划。协议升级时同时验证 worker 首个模型请求的 system/user 分层、实际工具列表和宿主收据。[分类模板](../prompts/system/long-task-classifier.system.md) · [步骤模板](../prompts/system/long-task-step.system.md) · [规划器装配与工具契约](ai/builtin-agent-whitepaper.md#规划器系统提示词与-mcp)
+长任务分类模板由网关作为 system 消息发送，输出整项任务的 `tier, signals`。顺序任务的执行和复核模板分别与工作单一起传入 Pi，返回 `assessment, conclusion, citations, gap`。执行器可按 ID 读取声明的前驱收据，复核会话独立读取固定源码，宿主逐会话核对引用并按复核结果签收。v2 worker 接受带阶段和模板版本的启动帧，以独立 system 消息装配规则，工作单留在 user 消息。只有 planner 和 replan 能看见计划提交工具，执行节点的引用校验仅接受当前会话实际读取的行段。[分类模板](../prompts/system/long-task-classifier.system.md) · [执行模板](../prompts/system/agent-node.system.md) · [复核模板](../prompts/system/long-task-verify.system.md) · [规划模板](../prompts/system/agent-planner.system.md)
 
 修改前检查默认 prompt、Prompt Manager、runtime bundle、MCP registry，以及
 server 的 JSON/修复/triage/resolution 提示词。调整影响到哪个约定，就验证其调用

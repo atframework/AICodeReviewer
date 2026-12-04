@@ -1040,6 +1040,15 @@ review:
   #     classifier_model_chain: default
   #     simple_model_chain: default
   #     complex_model_chain: thorough
+  #   orchestration:
+  #     enabled: false
+  #     mode: shadow
+  #     max_parallel_nodes: 2
+  #     stages:
+  #       planner: { model_chain: thorough }
+  #     execution_tiers:
+  #       - { min_score: 0, model_chain: default }
+  #       - { min_score: 60, model_chain: thorough }
   #   evaluation:
   #     enabled: false  # Persist sampling decisions before dispatch.
   #     simple_shadow_rate: 0

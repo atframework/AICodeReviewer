@@ -926,6 +926,7 @@ const EXCLUDE_SOURCE_MATCH_FIELDS = [
 
 const REVIEW_ROUTING_META = { own: "business", wir: true, con: "packages/server/src/bootstrap.ts:resolveRunOptions", tid: "A06" } as const;
 const ROUTING_EVALUATION_META = { own: "business", wir: true, con: "packages/server/src/review-route-selection.ts", tid: "O02" } as const;
+const AGENT_ORCHESTRATION_META = { own: "business", wir: true, con: "packages/server/src/agent-orchestration-runtime.ts", tid: "A06" } as const;
 
 const REVIEW_TREE_EXPANDED: readonly (readonly [
   string,
@@ -940,6 +941,14 @@ const REVIEW_TREE_EXPANDED: readonly (readonly [
   ...["classifier_model_chain", "simple_model_chain", "complex_model_chain"].map(
     field => [`routing.long_task.${field}`, "ZodString", { ...REVIEW_ROUTING_META,
       con: "packages/server/src/review-long-task-worker.ts", ui: "select" }] as const),
+  ["routing.orchestration.enabled", "ZodBoolean", { ...AGENT_ORCHESTRATION_META, ui: "toggle" }],
+  ["routing.orchestration.mode", "ZodEnum", { ...AGENT_ORCHESTRATION_META, ui: "select" }],
+  ["routing.orchestration.stages.*.model_chain", "ZodString", { ...AGENT_ORCHESTRATION_META, ui: "select" }],
+  ["routing.orchestration.execution_tiers[].min_score", "ZodNumber", { ...AGENT_ORCHESTRATION_META, ui: "number" }],
+  ["routing.orchestration.execution_tiers[].model_chain", "ZodString", { ...AGENT_ORCHESTRATION_META, ui: "select" }],
+  ["routing.orchestration.max_parallel_nodes", "ZodNumber", { ...AGENT_ORCHESTRATION_META, ui: "number" }],
+  ["routing.orchestration.memory.enabled", "ZodBoolean", { ...AGENT_ORCHESTRATION_META, ui: "toggle" }],
+  ["routing.orchestration.memory.ttl_days", "ZodNumber", { ...AGENT_ORCHESTRATION_META, ui: "number" }],
   ["routing.evaluation.enabled", "ZodBoolean", { ...ROUTING_EVALUATION_META, ui: "toggle" }],
   ...["simple_shadow_rate", "complex_simple_replay_rate"].map(
     field => [`routing.evaluation.${field}`, "ZodNumber", { ...ROUTING_EVALUATION_META, ui: "number" }] as const),

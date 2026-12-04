@@ -19,7 +19,7 @@ describe("long task dispatch", () => {
           await beforeRequest();
           calls.push(route.modelChain);
           expect(prior).toHaveLength(ordinal);
-          return { stepId: step.id, evidence: { inspected: step.instruction }, costMicros: 4 };
+          return { stepId: step.id, evidence: { inspected: step.instruction }, costMicros: 4, acceptance: { assessment: "answered" } };
         },
       };
     } });

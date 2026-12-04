@@ -20,7 +20,7 @@
 | [O01 tgrep 指标](docs/ai/review-refactor-implementation.md#o01) | **本批已验收** | S1–S3 的查询、窗口汇总、容量和共享快照租约通过双库专项。正式制品的双库多进程探针和 Git 夹具复验通过。 | 与选路质量一起纳入 O03 最终双出口对账。 |
 | [O02 自动回判与选路评估](docs/ai/review-refactor-implementation.md#o02) | **部分完成** | 固定抽样、复杂档内联回判、离线校准、Git 签名 Webhook 及四种 VCS 机器入口的后台影子已接入。双库正式构建已核对固定源、账本、零预算、dry-run、撤权和 Admin 查询。 | 完成其他入口的配对采集、验证器和 Q1–Q3 联验。 |
 | [O03 管理面板与观测导出](docs/ai/review-refactor-implementation.md#o03) | **部分完成** | 正式双库产物以同一签名评审向 Admin、Prometheus 和 Collector 核对搜索与选路回判。影子费用、凭据轮换和出口故障已单独定向验证。 | 补真实模型评估明细及最终联合故障验收。 |
-| [A07 候选制品联合验收](docs/ai/review-refactor-implementation.md#a07) | **部分完成** | 四种选路策略可自动采集和比较。回环固定 Git 样本重算结果一致，分类及评审请求与逐请求账本一致；缺数据时离线门禁保持关闭。 | 使用真实模型与正式跨仓库留出集验证质量、用量和延迟，再完成候选制品联合验收。 |
+| [A07 候选制品联合验收](docs/ai/review-refactor-implementation.md#a07) | **部分完成** | 四种选路策略可自动采集和比较。回环固定 Git 样本与逐请求账本一致，v2 本地候选镜像通过断网验收。 | 使用真实模型与正式跨仓库留出集验证质量、用量和延迟，再完成正式联合验收。 |
 | [A08 切换与退役旧 Agent](docs/ai/review-refactor-implementation.md#a08) | 待实施 | 已定义迁移、兼容及回滚范围。 | 在 A07 放行后统一执行入口，移除外部 Agent 并验证旧配置、队列、历史读取与回滚。 |
 | [A09 离线模型目录与发行](docs/ai/review-refactor-implementation.md#a09) | 待实施 | 已有离线目录刷新脚本和验收步骤。 | A08 后刷新随包模型目录，用最终包和镜像完成 M1–M2 与发行验收。 |
 
@@ -31,6 +31,43 @@
 - **内置 Agent**。复验 A03 的恢复与会话操作、A04 的真实账户和账本、A05 的插件与搜索组合。A06 联验长任务与选路质量，A02 的配置覆盖随各功能验收。
 - **外部入口与观测**。B01–B03 已通过本批验收，最终 F3 仍需在发行制品复验。O01 交付搜索组合证据，O02 补更多入口和自动校准，两路共同交 O03 的导出验收。
 - **切换与发行**。A06、B03、O03 汇合到 A07，通过后由 A08 切换，最后执行 A09 的离线目录刷新和[最终贯通验收](docs/ai/review-refactor-acceptance.md#最终贯通场景)。
+
+### 内置 Agent 编排实施
+
+按[白皮书实施顺序](docs/ai/builtin-agent-whitepaper.md#分批实现与回滚)推进。运行时和评估增量沿用 A06、O02、A07 的批次计数。
+
+| 增量 | 进度 | 验收与下一关 |
+| --- | --- | --- |
+| 顺序长任务验收与计量（A06） | 已接入 Admin，SQLite 和 PostgreSQL 专项通过 | 固定 SVN r2 取证、前驱 MCP、独立复核、旧租约恢复、取消和中断计量均已核对 |
+| 计划与路由契约（A06、O02） | 已通过 v2 Admin、真实 Pi 回环和 Kimi 影子烟测 | 阈值边界、修正和重复提交、不交工具零节点派发及 system/user 分层已核对。评分稳定性待正式留出集 |
+| DAG、闭环、记忆与插件 | 只读 DAG 双库及本地候选镜像的断网验收通过，replan 与文件记忆已接入 | 向量后端、生产插件、正式评审 collector 仍需接入与验收 |
+| 三组编排对照（A07） | 合成收据已可重放，开发模型短请求已通过 | 用正式跨仓库留出集收集三组真实轨迹，按预算和配对质量门槛放行 |
+
+2026-12-04 顺序长任务从标准机器 API 固定 SVN r2，再由 Admin 提交。SQLite 与 PostgreSQL 的真实 Pi 回环均读到了已声明的前驱收据，执行与独立复核分别记账。续跑只重做未提交步骤，账本 10 次尝试中 9 次有总 token 和估价，另 1 次中断。合法引用但缺调用方证据的任务以 `criterion_inconclusive` 停止。变更涉及的 4 项定向测试覆盖两库及第六步取回第一步、历史收据和计量对账。证据见 `build/logs/agent-orchestration-0/native-admin-sqlite.log`、`native-admin-pg.log` 和 `targeted-pg.log`。
+
+同批全量覆盖率验证发现 5,770 项，5,732 项通过，37 项按环境跳过，1 项失败。现有 `im-store-pg.test.ts` 的阻塞入箱用例要求小于 1,000 ms，全量实测约 2,167 ms，新建 PostgreSQL 定向复跑约 1,217 ms。SVN 和 Perforce 专项另有 11 项通过，Perforce 使用仓库约定的 p4d 3042095 和进程级 `P4CHARSET=none`。ESLint、TypeScript、Markdown、包构建、6 份 eval 夹具结构检查和 60 页双语站点构建通过。失败项与复跑分别记录在 `build/logs/agent-orchestration-0/tests.log` 和 `targeted-pg.log`。
+
+2026-12-04 使用开发手册指定的配置，各执行一次智谱和 Kimi 的受限合成代码请求。两项均返回非空结果与用量。记录见 `build/logs/agent-orchestration-v2/dev-llm-smoke.log`。正式 A07 留出集质量和预算放行独立验收。
+
+同日 v2 Admin 在 SQLite 和 PostgreSQL 均通过固定 SVN r2 的真实 Pi 回环。宿主拒绝只有文本输出的计划，并在两个前驱均验收后领取汇合节点。成功运行记录 12 次物理请求，均关联阶段和节点尝试。另用开发 Kimi 账户经真实 Pi 提交一节点影子计划，2 次请求均报告用量，合计 2,319 token。文件记忆定向覆盖工作区与 revision 隔离、TTL 和撤销后重放。证据见 `build/logs/agent-orchestration-v2/native-admin.log`、`native-admin-pg.log` 和 `dev-kimi-shadow.log`。
+
+同一真实 Pi 回环已将终态知识写入文件索引，在后续运行注入，并经 Admin 撤销后验证旧 ID 不再返回。IM PostgreSQL 验收使用连接获取到事务结束的统一期限，原一秒断言保持不变。修复后 15 项双库与 IM 定向用例通过，包含前次失败用例。证据见 `build/logs/agent-orchestration-v2/memory-native.log` 和 `deadline-pg.log`。
+
+本轮先验收本地实现和候选镜像。首次 v2 全量仅有配置清单 U24 失败，已补齐编排字段在全局、工作区默认及实例中的元数据。配置与运行时定向 96 项、真实 SVN/Perforce 专项 11 项通过。后续全量与 rootless 镜像并发期间出现四项 Git 取源或旧评审跟进超时。四项均按原条件定向复跑通过，仍需镜像完成后串行复验全量门禁。证据见 `build/logs/agent-orchestration-v2/final/tests.log` 和 `git-timeout-recheck.log`。
+
+WSL Debian 的本地候选镜像为 `localhost/aicr-orchestration:acceptance-final-20261204185006`，镜像 ID 前缀 `38bbf25ca0f4`。在 `--network none` 容器中用 SVN r2、真实 Pi 和回环模型夹具完成 v2 规划与并行汇合，12 次物理请求逐条对账。镜像复验文件记忆持久化、后续注入和 Admin 撤销，核对随包提示词及 Kilo 7.8.40、Bun 1.4.5 的入口。日志见 `build/logs/agent-orchestration-v2/container-rechecked.log`。
+
+本地实现与候选镜像验收完成。基于同一候选镜像、临时 PostgreSQL 与两套 Redis 执行 Linux 全量覆盖率门禁，5,736 项通过、38 项按环境跳过，行覆盖率 87.12%。Windows 前一轮全量暴露的 IM 取连接取消与记忆并发发布已修复；这两项与同轮 Git 分页、子进程树清理分别纳入最终 Windows 定向复验，合计 26 项通过。ESLint、TypeScript、Markdown、包构建、六份 eval 夹具、三组离线对照、Chromium 57 项及双语配置引用与 60 页站点构建通过。日志见 `build/logs/agent-orchestration-v2/linux-coverage-rechecked.log`、`rechecked-pg.log` 和 `rechecked-win/`。
+
+正式 A07 的跨仓库留出集、评分稳定性和模型质量对照继续保留为放行条件。三组离线对照的已知用量分别为 400、480、600 token，已知估价为 800、960、1,200 微美元，第三组的用量及估价覆盖均为 11/12。这些数字来自合成收据。候选镜像保留在本机，未进入发行流程。[离线对照脚本](packages/eval/scripts/compare-agent-orchestration.mjs)
+
+2026-12-04 进入配置迁移和影子验证。v2 影子规划可使用同一配置代次中已完成的机器 API dry-run，v1 和 v2 执行模式继续拒绝该来源。断网候选镜像 `e297143064bd` 使用真实 Pi、固定 SVN r2 和回环模型，确认两次 planner 请求、零节点派发和幂等重放。另从 Admin 发布隔离工作区的 SQLite 配置覆盖后重跑，同样未发布报告。日志见 `build/logs/agent-orchestration-v2/shadow-migration-container.log` 和 `shadow-database-config.log`。
+
+同轮 Linux 全量 5,737 项通过、38 项按环境跳过，行覆盖率 87.11%。新增的 SQLite 回归可将版本 013 的数据库迁至 030，并保留历史评审。Windows 的静态检查、构建、Chromium 57 项和双语站点 60 页通过。证据见 `build/logs/agent-orchestration-v2/shadow-migration-coverage.log`、`shadow-migration-store.log` 和 `shadow-win/`。
+
+公网同主机的隔离演练通过。完整镜像构建受依赖下载和证书问题影响，改用已获授权的同一源码重新编译应用层，复用正式镜像的系统层。演练镜像 `279ba5a06c28` 使用现行文件配置通过校验和 readiness，将一致性 SQLite 副本由 `013_im_reply_payload` 升至 `030_agent_orchestration`，数据库活动配置版本保持一致。该镜像另以合成 SVN 和回环模型完成工作区配置发布及影子验证，确认两次 planner 请求、零节点派发和零报告发布。证据见 `build/logs/agent-orchestration-v2/public-migration-app.log` 和 `public-dynamic-shadow.log`。
+
+旧正式镜像可以打开迁移前副本，对迁移后的副本返回 `schema_version_unsupported`。正式迁移前需保留同一切换窗口的镜像、配置和数据库备份。恢复写入后需备有支持新 schema 的回滚镜像，不能仅回退旧标签。演练结束已删除临时生产配置和数据副本，正式容器、配置和业务库保持原状态。正式 A07 与执行入口切换继续等待放行。证据见 `build/logs/agent-orchestration-v2/public-migration-rollback.log`。
 
 ### 最新验收结果
 

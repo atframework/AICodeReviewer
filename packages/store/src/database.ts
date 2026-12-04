@@ -24,6 +24,7 @@ import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
 import { REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
+import { AGENT_ORCHESTRATION_SQL } from "./agent-orchestration.js";
 import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
 
 export interface SqliteStoreDb {
@@ -639,4 +640,5 @@ export const STORE_SQLITE_MIGRATIONS = [
   { name: "027_search_snapshot_leases", sql: SEARCH_SNAPSHOT_LEASES_SQL },
   { name: "028_review_route_shadow_jobs", sql: REVIEW_ROUTE_SHADOW_JOBS_SQL },
   { name: "029_review_long_tasks", sql: REVIEW_LONG_TASKS_SQL },
+  { name: "030_agent_orchestration", sql: AGENT_ORCHESTRATION_SQL },
 ];

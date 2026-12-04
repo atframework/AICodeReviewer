@@ -5,6 +5,9 @@ import { createReviewRouteSelector, type ReviewRoutePromotion } from "./review-r
 import { executeShadowReview, maxModelRequestMicros, shadowSourceSchema } from "./review-route-shadow-runtime.js";
 import { createReviewRouteShadowWorker } from "./review-route-shadow-worker.js";
 import { createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
+import { createAgentOrchestrationRuntime } from "./agent-orchestration-runtime.js";
+import { createAgentFileMemory } from "./agent-file-memory.js";
+import { contentHashOf } from "@aicr/core";
 import { createReviewMetricsRuntime } from "./review-metrics-runtime.js";
 import { createSharedReviewSeries } from "./review-metrics-shared.js";
 import { createRoutingStatsReader } from "./routing-route.js";
@@ -134,6 +137,7 @@ import {
   createReviewApiSessionCheckpointStore,
   createReviewModelRequestStore,
   createReviewLongTaskStore,
+  createAgentOrchestrationStore,
   createReviewRouteDecisionStore,
   createSearchObservationStore,
   createSearchSnapshotLeaseStore,
@@ -6731,13 +6735,13 @@ async function bootstrapServerAppCore(
       })
     : undefined;
   const longTaskQueue = store && modelRequestStore && reviewApiRuntime ? createReviewLongTaskStore(store, apiNamespace) : undefined;
-  if (longTaskQueue && modelRequestStore && reviewApiRuntime) {
+  const agentQueue = store && modelRequestStore && reviewApiRuntime ? createAgentOrchestrationStore(store, apiNamespace) : undefined;
+  if (longTaskQueue && agentQueue && modelRequestStore && reviewApiRuntime) {
     const scratchRoot = resolve(baseDir, "data", "review-long-tasks", "tmp");
     await mkdir(scratchRoot, { recursive: true, mode: 0o700 });
     let promptTemplates: ReturnType<Parameters<typeof createReviewLongTaskRuntime>[0]["prompts"]> | undefined;
-    const tasks = createReviewLongTaskRuntime({ queue: longTaskQueue, config: runtimeConfig, source: reviewApiRuntime.prepareFixedWork,
-      policy: (generation, event) => resolveAnalysisSelection(generation.config, event.workspaceId,
-        executionRoute(generation.config, event)).reviewRouting.long_task,
+    const taskOptions: Pick<Parameters<typeof createReviewLongTaskRuntime>[0], "config" | "source" | "model" | "modelPolicy" | "sandbox"> = {
+      config: runtimeConfig, source: reviewApiRuntime.prepareFixedWork,
       model(generation, chain, workspaceId) {
         const selected = getModelRouteFor(generation, chain, workspaceId);
         return { name: chain, members: selected.agentModelChain, gateway: selected.llm };
@@ -6750,25 +6754,45 @@ async function bootstrapServerAppCore(
           await rateLimiter.acquireAsync(model.providerId);
         }, recordAgentCost: cost => dailyBudgetTracker.recordSpend(scope, cost) };
       },
-      prompts: () => (promptTemplates ??= Promise.all([
-        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-classifier.system.md", import.meta.url))),
-        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-step.system.md", import.meta.url))),
-      ]).then(([classifier, step]) => ({ classifier, step }))),
       sandbox(generation, event) {
         const analysis = resolveAnalysisSelection(generation.config, event.workspaceId, executionRoute(generation.config, event));
         return createSandboxBackendFromSandboxConfig(analysis.sandbox ?? generation.config.agent.sandbox);
       },
+    };
+    const tasks = createReviewLongTaskRuntime({ ...taskOptions, queue: longTaskQueue,
+      policy: (generation, event) => resolveAnalysisSelection(generation.config, event.workspaceId,
+        executionRoute(generation.config, event)).reviewRouting.long_task,
+      prompts: () => (promptTemplates ??= Promise.all([
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-classifier.system.md", import.meta.url))),
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-step.system.md", import.meta.url))),
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-verify.system.md", import.meta.url))),
+      ]).then(([classifier, step, verify]) => ({ classifier, step, verify }))),
       execution: { scratchRoot, ledger: modelRequestStore },
       onError: () => { console.warn(JSON.stringify({ level: "warn", msg: "Review long task scheduling failed." })); },
     });
-    opened.closeLongTasks = tasks.close;
-    if (observability) observability = { ...observability, longTasks: tasks };
+    let orchestrationPrompts: ReturnType<Parameters<typeof createAgentOrchestrationRuntime>[0]["prompts"]> | undefined;
+    const agentOrchestration = createAgentOrchestrationRuntime({ ...taskOptions, queue: agentQueue, scratchRoot, ledger: modelRequestStore,
+      memory: createAgentFileMemory(resolve(baseDir, "data", "agent-memory", contentHashOf(apiNamespace))),
+      policy: (generation, event) => resolveAnalysisSelection(generation.config, event.workspaceId,
+        executionRoute(generation.config, event)).reviewRouting.orchestration,
+      prompts: () => (orchestrationPrompts ??= Promise.all([
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/agent-planner.system.md", import.meta.url))),
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/agent-node.system.md", import.meta.url))),
+        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-verify.system.md", import.meta.url))),
+      ]).then(([planner, step, verify]) => ({ planner, step, verify }))),
+      onError: () => { console.warn(JSON.stringify({ level: "warn", msg: "Agent orchestration scheduling failed." })); },
+    });
+    opened.closeLongTasks = async () => { await Promise.all([tasks.close(), agentOrchestration.close()]); };
+    if (observability) observability = { ...observability, longTasks: tasks, agentOrchestration };
   }
   let reviewApiTimer: ReturnType<typeof setInterval> | undefined;
   const historyMaintenance = createHistoryMaintenance({
     store,
     ...(modelRequestStore ? { purgeModelRequests: modelRequestStore.purgeBefore } : {}),
-    ...(longTaskQueue ? { purgeCompletedLongTasks: longTaskQueue.purgeTerminalBefore } : {}),
+    ...(longTaskQueue && agentQueue ? { purgeCompletedLongTasks: async (before: number) => {
+      await longTaskQueue.purgeTerminalBefore(before);
+      await agentQueue.purgeTerminalBefore(before);
+    } } : {}),
     batches: autoCommitPipeline.store,
     policy: () =>
       runtimeConfig.withoutGeneration(() =>
@@ -6811,6 +6835,7 @@ async function bootstrapServerAppCore(
               ...(runtimeQueue ? [runtimeQueue] : []),
               ...(shadowQueue ? [shadowQueue] : []),
               ...(longTaskQueue ? [longTaskQueue] : []),
+              ...(agentQueue ? [agentQueue] : []),
               ...(reviewApiRequests
                 ? [{ listActiveConfigSnapshotIds: () => reviewApiRequests.listActiveConfigSnapshotIds(configSources.database.namespace) }]
                 : []),

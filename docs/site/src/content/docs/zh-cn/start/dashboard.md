@@ -234,11 +234,28 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 用 Admin 会话向 `POST /api/admin/review-long-tasks` 提交只读任务。请求包含 UUID 格式的
 `operation_id`、`workspace_id`、`source_request_id`、`objective`、`budget_micros`、
 `timeout_seconds` 和 `steps`。每步有唯一 `id`、`instruction` 和 `success_criteria`。
+可选 `depends_on` 指向此前步骤的唯一 ID，供当前步骤按需读取收据。
 源码来自同一工作区、同一配置 generation 下已接受的机器 API 评审。重试时使用原内容和原操作 ID 可找回回执。
 
 `GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` 显示档位、模型组、已完成步骤和已记录用量。
 `POST /api/admin/review-long-tasks/{task_id}/cancel?workspace_id=…` 取消活动任务。
-执行器只读取固定版本，接管者从首个未提交的步骤继续。
+执行器只读取固定版本，接管者从首个未提交的步骤继续。拟通过的步骤由单独的会话重新取证，复核和执行共用该步的预算。
+`acceptance` 逐项展示判定和缺口。证据不足或必要来源不可用时保留已有证据并停止，历史收据可能显示 `unassessed`。
+用量中，`billable_candidates` 为尝试数扣除确定未发送数。`requests_with_total_tokens` 和 `requests_with_estimated_cost` 分别表示其中有总 token 和估价的请求数。
+
+## v2 长任务
+
+启用 `review.routing.orchestration` 可试用 v2 长任务。
+`POST /api/admin/review-long-tasks/v2` 沿用现有长任务的标识、期限和预算字段，并用
+`acceptance: [{id, criterion}]` 代替 `steps`。
+默认 `shadow` 模式保存版本化计划，状态为 `planned`。
+`mode: execute` 允许就绪节点并行读取固定版本，结果保存在 Admin 收据。
+从 `/api/admin/review-long-tasks/v2/{task_id}` 带 `workspace_id` 查询，添加 `/cancel` 后缀可取消。
+
+验证上线配置时，在启用了 v2 `shadow` 的工作区通过机器 API 提交 `dry_run: true`。
+待该请求进入 `succeeded` 或 `skipped` 后，将请求 ID 填入影子任务的 `source_request_id`。
+两个请求使用同一配置代次，各自保存收据。影子任务在生成计划后结束，节点派发和报告发布均为零。
+`execute` 模式需要普通评审请求作为固定源。
 
 ## `/metrics`
 

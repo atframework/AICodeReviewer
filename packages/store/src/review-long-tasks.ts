@@ -39,6 +39,7 @@ export interface ReviewLongTaskStep {
   readonly id: string;
   readonly instruction: string;
   readonly successCriteria: string;
+  readonly dependsOn?: readonly string[];
   readonly effect: "read_only" | "external";
 }
 
@@ -68,6 +69,12 @@ export interface ReviewLongTaskCompletedStep {
   readonly stepId: string;
   readonly evidence: object;
   readonly costMicros: number;
+  /** Absent in receipts created before criterion-level acceptance. */
+  readonly acceptance?: {
+    readonly assessment: "answered" | "inconclusive" | "blocked";
+    readonly gap?: string;
+    readonly verifier?: { readonly providerId: string; readonly modelId: string };
+  };
 }
 
 type Route = { readonly decisionId: string; readonly tier: "simple" | "complex"; readonly modelChain: string };
@@ -201,16 +208,27 @@ export function createReviewLongTaskStore(store: StoreDb, namespace: string) {
       if (!Number.isSafeInteger(result.costMicros) || result.costMicros < 0) throw new RangeError("Invalid step receipt cost.");
       const [record] = await query<Pick<TaskRow, "completed_json" | "plan_json">>(
         `SELECT completed_json, plan_json FROM review_long_tasks WHERE ${owned} AND next_step = ?`, [...fenceParams(fence), ordinal]);
-      if (!record || (JSON.parse(record.plan_json) as ReviewLongTaskPlan).steps[ordinal]?.id !== result.stepId) return false;
-      const settled = boundedJson([...JSON.parse(record.completed_json) as ReviewLongTaskCompletedStep[], result], 256 * 1024);
+      if (!record) return false;
+      const plan = JSON.parse(record.plan_json) as ReviewLongTaskPlan;
+      if (plan.steps[ordinal]?.id !== result.stepId) return false;
+      const receipts = [...JSON.parse(record.completed_json) as ReviewLongTaskCompletedStep[], result];
+      const settled = boundedJson(receipts, 256 * 1024);
+      const last = ordinal + 1 === plan.steps.length;
+      const assessment = result.acceptance?.assessment;
+      let reason = "";
+      if (assessment === "blocked" || assessment === "inconclusive") reason = `criterion_${assessment}`;
+      else if (last && receipts.some(receipt => receipt.acceptance?.assessment !== "answered")) reason = "criterion_unassessed";
+      const terminal = last || reason !== "";
+      const state = reason ? "failed" : last ? "succeeded" : "running";
       return acted(`UPDATE review_long_tasks SET completed_json = ?, next_step = next_step + 1,
           remaining_micros = remaining_micros + reserved_micros - ?, reserved_micros = 0, active_effect = 0,
-          state = CASE WHEN next_step + 1 = step_count THEN 'succeeded' ELSE 'running' END,
-          finished_at = CASE WHEN next_step + 1 = step_count THEN ${now} ELSE NULL END,
-          lease_until = CASE WHEN next_step + 1 = step_count THEN NULL ELSE lease_until END,
-          lease_token = CASE WHEN next_step + 1 = step_count THEN NULL ELSE lease_token END
+          state = ?, stop_reason = NULLIF(?, ''),
+          finished_at = CASE WHEN ? = 1 THEN ${now} ELSE NULL END,
+          lease_until = CASE WHEN ? = 1 THEN NULL ELSE lease_until END,
+          lease_token = CASE WHEN ? = 1 THEN NULL ELSE lease_token END
         WHERE ${owned} AND next_step = ? AND reserved_micros > 0 AND reserved_micros >= ?`,
-      [settled, result.costMicros, ...fenceParams(fence), ordinal, result.costMicros]);
+      [settled, result.costMicros, state, reason, Number(terminal), Number(terminal), Number(terminal),
+        ...fenceParams(fence), ordinal, result.costMicros]);
     },
     async cancel(taskId: string, workspaceId: string) {
       return acted(`UPDATE review_long_tasks SET state = CASE WHEN active_effect = 1 THEN 'unknown' ELSE 'cancelled' END,
@@ -218,7 +236,7 @@ export function createReviewLongTaskStore(store: StoreDb, namespace: string) {
           lease_token = NULL, lease_until = NULL, reserved_micros = 0, finished_at = ${now}
         WHERE namespace = ? AND task_id = ? AND workspace_id = ? AND state IN ('queued', 'running')`, [namespace, taskId, workspaceId]);
     },
-    async fail(fence: TaskFence, reason: "budget" | "source_unavailable" | "classification_failed" | "step_failed") {
+    async fail(fence: TaskFence, reason: "budget" | "source_unavailable" | "classification_failed" | "step_failed" | "criterion_unassessed") {
       return acted(`UPDATE review_long_tasks SET state = CASE WHEN active_effect = 1 THEN 'unknown' ELSE 'failed' END,
           stop_reason = CASE WHEN active_effect = 1 THEN 'effect_receipt_missing' ELSE ? END,
           lease_token = NULL, lease_until = NULL, reserved_micros = 0, finished_at = ${now} WHERE ${owned}`, [reason, ...fenceParams(fence)]);

@@ -26,7 +26,7 @@ import { isPlainObject } from "./utils.js";
 import { isMarkdownConfigMap } from "./markdown-document.js";
 import { agentWebSearchCredentialSchema, agentWebSearchSearxngSchema, searxngCredentialNames, workspaceSearxngFields, workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
 import { workspaceReviewApiConfigSchema } from "./config-review-api.js";
-import { longTaskRoutingFields, reviewRoutingEvaluationFields, reviewRoutingFields, reviewRoutingSchema } from "./config-review-routing.js";
+import { longTaskRoutingFields, orchestrationStageNames, reviewRoutingEvaluationFields, reviewRoutingFields, reviewRoutingSchema } from "./config-review-routing.js";
 import { piPackageDeclarationFields, piPackageMapSchema, piPackageNameSchema, piPluginMapSchema, piPluginResourceFields } from "./config-pi-packages.js";
 import type { AppConfigInput } from "./config.js";
 
@@ -567,6 +567,14 @@ export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined 
       path.length === 7 && Object.hasOwn(reviewRoutingEvaluationFields, provider)) return [section, group, field, provider];
   if (section === "review" && group === "routing" && field === "long_task" && provider &&
       path.length === 7 && Object.hasOwn(longTaskRoutingFields, provider)) return [section, group, field, provider];
+  if (section === "review" && group === "routing" && field === "orchestration" && provider) {
+    if (path.length === 7 && ["enabled", "mode", "stages", "execution_tiers", "max_parallel_nodes", "memory"].includes(provider))
+      return [section, group, field, provider];
+    if (provider === "memory" && path.length === 8 && (path[7] === "enabled" || path[7] === "ttl_days"))
+      return [section, group, field, provider, path[7]];
+    if (provider === "stages" && orchestrationStageNames.some(stage => stage === path[7]) &&
+      (path.length === 8 || path.length === 9 && path[8] === "model_chain")) return path.slice(3);
+  }
   if (section === "review" && group === "routing" && field && path.length === 6 && Object.hasOwn(reviewRoutingFields, field)) {
     return [section, group, field];
   }

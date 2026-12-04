@@ -375,14 +375,41 @@ review routing** to save or clear its overrides.
 Use an Admin session to submit a read-only task to `POST /api/admin/review-long-tasks`.
 Provide `operation_id` (a UUID), `workspace_id`, `source_request_id`, `objective`,
 `budget_micros`, `timeout_seconds`, and `steps`. Each step has a unique `id`, an
-`instruction` and `success_criteria`. The source is an accepted machine API review
+`instruction` and `success_criteria`. An optional `depends_on` lists distinct
+earlier step IDs whose receipts this step can read. The source is an accepted machine API review
 in the same workspace and configuration generation. Repeat the original request
 with the same operation ID to recover its receipt.
 
 `GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` shows the tier, model
 group, completed steps and recorded usage. `POST /api/admin/review-long-tasks/{task_id}/cancel?workspace_id=…`
 cancels an active task. The worker reads the fixed revision, and a replacement
-worker starts from the first uncommitted step.
+worker starts from the first uncommitted step. A separate session re-reads the
+source for each proposed answer and shares the step budget with execution.
+`acceptance` shows each criterion and any evidence gap. Missing evidence or an
+unavailable source stops the task and preserves the evidence already collected.
+Historical receipts may show `unassessed`.
+`billable_candidates` counts attempts except those confirmed as unsent.
+`requests_with_total_tokens` and `requests_with_estimated_cost` show how many of
+those attempts have a reported total or an estimate, respectively.
+
+## v2 long tasks
+
+Enable `review.routing.orchestration` to try v2 long tasks.
+`POST /api/admin/review-long-tasks/v2` accepts the existing long task identity,
+deadline and budget fields with `acceptance: [{id, criterion}]` in place of
+`steps`. In the default `shadow` mode, the planner saves a versioned plan and
+the task ends as `planned`. With `mode: execute`, ready nodes can read the pinned
+revision in parallel, and results stay in the Admin receipt. Inspect or cancel
+a task at `/api/admin/review-long-tasks/v2/{task_id}` with `workspace_id`, using
+the `/cancel` suffix for cancellation.
+
+For a rollout check, submit a machine API review with `dry_run: true`, wait for
+`succeeded` or `skipped` and use its request ID as `source_request_id`. The
+workspace must have v2 `shadow` mode enabled. The original request and the
+planner have separate receipts. The plan stops before any node is dispatched
+or any report is published. An execution-mode v2 task requires a regular source
+request. Complete the machine dry run with the configuration generation used
+for the subsequent shadow submission.
 
 ## `/metrics`
 

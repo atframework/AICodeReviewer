@@ -19,9 +19,11 @@ export const REVIEW_MODEL_REQUESTS_SQL = `
   CREATE INDEX idx_review_model_requests_expiry ON review_model_requests(namespace, started_at);
 `;
 
-type ModelRequestPhase = "primary" | "follow_up" | "compaction" | "classifier" | "subagent" | "long_task_step";
+export type ModelRequestPhase = "primary" | "follow_up" | "compaction" | "classifier" | "subagent" | "long_task_step" | "long_task_verify"
+  | "planner" | "replan" | "execute" | "verify" | "review" | "summary" | "memory_extraction";
 type ModelIdentity = { readonly providerId: string; readonly modelId: string };
 type RunIdentity = { readonly workspaceId: string; readonly runId: string };
+type NodeAttemptRef = { readonly version: number; readonly nodeId: string; readonly attemptId: string };
 
 const TOKEN_FIELDS = ["promptTokens", "completionTokens", "totalTokens", "cachedPromptTokens", "cacheCreationTokens"] as const;
 type Usage = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
@@ -39,7 +41,8 @@ export interface ReviewModelRequestJournal {
 }
 
 type ReadRow = {
-  invocation_id: string; model_turn: number; phase: ModelRequestPhase; provider_id: string; model_id: string; receipt_json: string | null;
+  invocation_id: string; model_turn: number; phase: ModelRequestPhase; provider_id: string; model_id: string;
+  receipt_json: string | null; attempt_json: string | null;
 };
 
 function encodeReceipt(receipt: ReviewModelRequestReceipt): string {
@@ -67,14 +70,14 @@ export function createReviewModelRequestStore(store: StoreDb, namespace: string)
   }
 
   return {
-    journal({ workspaceId, runId }: RunIdentity): ReviewModelRequestJournal {
+    journal({ workspaceId, runId }: RunIdentity, attempt?: NodeAttemptRef): ReviewModelRequestJournal {
       const invocationId = randomUUID();
       return {
         async begin(turn, phase, model) {
           const [inserted] = await query(`INSERT INTO review_model_requests
-            (namespace, workspace_id, run_id, invocation_id, model_turn, phase, provider_id, model_id, started_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${clock}) ON CONFLICT DO NOTHING RETURNING model_turn`,
-            namespace, workspaceId, runId, invocationId, turn, phase, model.providerId, model.modelId);
+            (namespace, workspace_id, run_id, invocation_id, model_turn, phase, provider_id, model_id, started_at, attempt_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${clock}, NULLIF(?, '')) ON CONFLICT DO NOTHING RETURNING model_turn`,
+            namespace, workspaceId, runId, invocationId, turn, phase, model.providerId, model.modelId, attempt ? JSON.stringify(attempt) : "");
           if (!inserted) throw new Error("The built-in model request was already reserved.");
 
           return async receipt => {
@@ -89,13 +92,14 @@ export function createReviewModelRequestStore(store: StoreDb, namespace: string)
       };
     },
     async readRun({ workspaceId, runId }: RunIdentity) {
-      const rows = await query<ReadRow>(`SELECT invocation_id, model_turn, phase, provider_id, model_id, receipt_json
+      const rows = await query<ReadRow>(`SELECT invocation_id, model_turn, phase, provider_id, model_id, receipt_json, attempt_json
         FROM review_model_requests WHERE namespace = ? AND workspace_id = ? AND run_id = ?
         ORDER BY started_at, invocation_id, model_turn LIMIT 10001`, namespace, workspaceId, runId);
       if (rows.length > 10_000) throw new RangeError("There are too many model requests to read for one run.");
       return rows.map(row => ({ invocationId: row.invocation_id, turn: row.model_turn, phase: row.phase,
         providerId: row.provider_id, modelId: row.model_id,
-        receipt: row.receipt_json === null ? null : JSON.parse(row.receipt_json) as ReviewModelRequestReceipt }));
+        receipt: row.receipt_json === null ? null : JSON.parse(row.receipt_json) as ReviewModelRequestReceipt,
+        ...(row.attempt_json ? { attempt: JSON.parse(row.attempt_json) as NodeAttemptRef } : {}) }));
     },
     async purgeBefore(cutoff: number): Promise<void> {
       await query(`DELETE FROM review_model_requests WHERE namespace = ? AND (invocation_id, model_turn) IN (

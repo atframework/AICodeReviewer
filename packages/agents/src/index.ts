@@ -5,7 +5,7 @@ export {
   BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_LENS_MOUNT, BUILTIN_SEARCH_TRANSPORTS, createBuiltinFrameReader, encodeBuiltinFrame,
   isBuiltinControlText, isBuiltinSessionCheckpoint, type BuiltinControlAction, type BuiltinControlDisposition,
   type BuiltinFrame, type BuiltinStartFrame, type BuiltinSessionCheckpoint, type BuiltinSearchProvider, type BuiltinPiPackage,
-  type BuiltinLensInput,
+  BUILTIN_STAGE_PROTOCOL_VERSION, type BuiltinStageInstructions, type BuiltinLensInput,
 } from "./builtin-protocol.js";
 
 export type {

@@ -26,7 +26,7 @@
 
 ## 路线图
 
-内置 Agent 拟优先补上顺序长任务的逐项验收、用量覆盖和前驱证据读取，再以影子规划校准分数，验证 DAG 的预算等待与局部恢复。是否增加独立 Review 用同一留出集成对评估。实施顺序和验收条件见[技术白皮书](builtin-agent-whitepaper.md#分批实现与回滚)，报表可先按[三组离线样例](../../example/builtin-agent-orchestration.md#三组离线对照样例)复算。
+内置 Agent 已接入顺序长任务逐项验收、v2 影子计划与只读 DAG 试点。继续校准评分、核对预算等待和局部恢复，并在正式留出集衡量独立 Review 增益。实施进度和放行条件见[执行计划](../../Plan.md#内置-agent-编排实施)和[技术白皮书](builtin-agent-whitepaper.md#分批实现与回滚)。合成报表可按[三组离线样例](../../example/builtin-agent-orchestration.md#三组离线对照样例)复算。
 
 按[执行计划](../../Plan.md)推进 Pi SDK 内置评审、插件更新、分层选路和用量对账。多凭据 HTTP 入口已接 Git、SVN 与 P4 持久评审，待补跨主机 Git 对象留存和联合恢复矩阵。管理页可查询选路和搜索活动的工作区窗口。Prometheus 抓取与 OTLP 推送已接文件和管理配置，继续补影子评估细分指标和联合故障验收。外部 Agent 在 provider、沙箱、历史配置与恢复验收通过后退役，最后刷新发行物的离线模型目录。[机器触发接口](review-trigger-api.md)
 

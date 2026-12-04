@@ -1,4 +1,19 @@
 export const BUILTIN_AGENT_PROTOCOL_VERSION = 1;
+export const BUILTIN_STAGE_PROTOCOL_VERSION = 2;
+export interface BuiltinStageInstructions {
+  readonly role: "planner" | "replan" | "execute" | "verify" | "review" | "summary" | "memory_extraction";
+  readonly promptVersion: string;
+  readonly systemInstructions: string;
+}
+
+export function isBuiltinStageInstructions(value: unknown): value is BuiltinStageInstructions {
+  if (!value || typeof value !== "object" || !("role" in value) || !("promptVersion" in value) || !("systemInstructions" in value))
+    return false;
+  return typeof value.role === "string" && ["planner", "replan", "execute", "verify", "review", "summary", "memory_extraction"].includes(value.role) &&
+    typeof value.promptVersion === "string" && /^[a-zA-Z0-9_-]{1,128}$/u.test(value.promptVersion) &&
+    typeof value.systemInstructions === "string" && value.systemInstructions.trim().length > 0 &&
+    Buffer.byteLength(value.systemInstructions) <= 32_768;
+}
 export const BUILTIN_SEARXNG_ORIGIN = "http://127.0.0.1:1";
 export const BUILTIN_SEARCH_TRANSPORTS = {
   brave: { url: "https://api.search.brave.com/res/v1/web/search", method: "GET", header: "x-subscription-token", keyField: "braveApiKey" },
@@ -94,7 +109,8 @@ export function isBuiltinControlText(text: unknown): text is string {
 
 export interface BuiltinStartFrame extends BuiltinFrame {
   readonly type: "start";
-  readonly version: typeof BUILTIN_AGENT_PROTOCOL_VERSION;
+  readonly version: typeof BUILTIN_AGENT_PROTOCOL_VERSION | typeof BUILTIN_STAGE_PROTOCOL_VERSION;
+  readonly stage?: BuiltinStageInstructions;
   readonly task: string;
   readonly hostControls?: boolean;
   readonly providerId: string;

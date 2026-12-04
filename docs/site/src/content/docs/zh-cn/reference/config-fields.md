@@ -597,6 +597,14 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `review.routing.long_task.classifier_model_chain` | string | — | 用于有界分类请求的非空命名模型组。启用长任务路由时必填。 |
 | `review.routing.long_task.simple_model_chain` | string | — | 用于简单长任务步骤的非空命名模型组。启用长任务路由时必填。 |
 | `review.routing.long_task.complex_model_chain` | string | — | 用于复杂步骤和分类中断恢复的非空命名模型组。启用长任务路由时必填。 |
+| `review.routing.orchestration.enabled` | boolean | `false` | 从固定的机器 API 源准入 v2 只读长任务。 |
+| `review.routing.orchestration.mode` | enum | `shadow` | `shadow` 保存已接受的计划。`execute` 派发已授权的节点。 |
+| `review.routing.orchestration.max_parallel_nodes` | integer | `2` | 共享同一业务库的副本对单个 run 可同时领取的节点数。范围 1–8。 |
+| `review.routing.orchestration.stages.<id>.model_chain` | string | — | 分别覆盖规划、replan、验证、Review 或总结的模型组。启用时必须指定规划组。 |
+| `review.routing.orchestration.execution_tiers[].min_score` | integer | — | 0–100 的唯一阈值，包含边界。最低阈值用作无匹配时的档位。 |
+| `review.routing.orchestration.execution_tiers[].model_chain` | string | — | 执行档位使用的非空命名模型组。 |
+| `review.routing.orchestration.memory.enabled` | boolean | `false` | 将已验证的结论保存为工作区独立的文件记忆。 |
+| `review.routing.orchestration.memory.ttl_days` | integer | `30` | 记忆有效天数，范围 1–90。 |
 | `review.incremental` | boolean | `true` | false 追加 head 完整文件，受 max_patch_bytes 限制 |
 | `review.skip_lgtm` | boolean | `true` | 跳过看起来干净的评审 |
 | `review.output_language` | string | `zh-CN` | summary 输出语言 |

@@ -8,6 +8,7 @@ import { and, eq, gt, gte, inArray, notInArray, isNull, lt, lte, or, sql } from 
 import { drizzle as drizzlePg } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 
 import type { PgStoreDb } from "./database.js";
 import {
@@ -18,6 +19,7 @@ import {
   imReplyOutbox,
   imReviewRequests,
 } from "./schema.pg.js";
+import * as pgSchema from "./schema.pg.js";
 import type {
   AcceptImDeliveryInput,
   AcceptImDeliveryOutcome,
@@ -40,6 +42,23 @@ import {
   checkImReviewRequestQueryBudget,
 } from "./im-store.js";
 
+async function connectImClient(store: PgStoreDb, signal?: AbortSignal): Promise<PoolClient> {
+  if (!signal) return store.pool.connect();
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    void store.pool.connect().then(client => {
+      signal.removeEventListener("abort", cancel);
+      if (signal.aborted) client.release();
+      else resolve(client);
+    }, error => {
+      signal.removeEventListener("abort", cancel);
+      reject(error);
+    });
+  });
+}
+
 export async function findImReviewRequestPg(
   store: PgStoreDb,
   namespace: string,
@@ -52,7 +71,7 @@ export async function findImReviewRequestPg(
     return rows[0] !== undefined ? toRequestRow(rows[0]) : undefined;
   }
   checkImReviewRequestQueryBudget(options);
-  const client = await store.pool.connect();
+  const client = await connectImClient(store, options.signal);
   let aborted = false;
   let transactionOpen = false;
   const onAbort = (): void => {
@@ -158,11 +177,39 @@ function toRequestRow(row: typeof imReviewRequests.$inferSelect): ImReviewReques
   return { ...row };
 }
 
+type ImTransaction = Parameters<Parameters<PgStoreDb["db"]["transaction"]>[0]>[0];
+async function withImAdmissionTransaction<T>(store: PgStoreDb, input: AcceptImDeliveryInput, work: (tx: ImTransaction) => Promise<T>): Promise<T> {
+  if (input.deadlineAt === undefined && input.signal === undefined) return store.db.transaction(work);
+  // Keep time for the caller to acknowledge the delivery after an expired transaction.
+  const deadline = input.deadlineAt === undefined ? undefined : AbortSignal.timeout(Math.max(1, input.deadlineAt - Date.now() - 100));
+  const signal = AbortSignal.any([...(deadline ? [deadline] : []), ...(input.signal ? [input.signal] : [])]);
+  const client = await connectImClient(store, signal);
+  let rejectTimeout: (reason: unknown) => void = () => undefined;
+  const aborted = new Promise<never>((_resolve, reject) => { rejectTimeout = reject; });
+  const onAbort = () => {
+    void client.end().catch(() => undefined);
+    rejectTimeout(signal.reason);
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    signal.throwIfAborted();
+    return await Promise.race([drizzlePg(client, { schema: pgSchema }).transaction(work), aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    client.release(signal.aborted);
+  }
+}
+
 export async function acceptImDeliveryPg(store: PgStoreDb, input: AcceptImDeliveryInput): Promise<AcceptImDeliveryOutcome> {
   checkImAdmissionBudget(input);
   try {
-    return await store.db.transaction(async (tx) => {
-    if (input.deadlineAt !== undefined) await tx.execute(sql`SET LOCAL statement_timeout = '750ms'`);
+    return await withImAdmissionTransaction(store, input, async tx => {
+    // A cold pool connection consumes part of the admission deadline.
+    checkImAdmissionBudget(input);
+    if (input.deadlineAt !== undefined) {
+      const remaining = Math.max(1, Math.min(750, input.deadlineAt - Date.now() - 50));
+      await tx.execute(sql`SELECT set_config('statement_timeout', ${String(remaining)}, true)`);
+    }
     const notify = async (kind: "created" | "active_merged", requestId: string): Promise<void> => {
       checkImAdmissionBudget(input);
       const notification = input.notification?.({ kind, requestId });

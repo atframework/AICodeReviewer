@@ -46,6 +46,29 @@ describe("verify startup is read-only before accepting the database", () => {
       .toEqual(STORE_SQLITE_MIGRATIONS.map(step => ({ name: step.name })));
     await closeStoreDb(store);
   });
+
+  it("upgrades the pre-orchestration production SQLite schema and retains review history", async () => {
+    const path = join(directory, "before-orchestration.sqlite");
+    const legacy = new Database(path);
+    legacy.exec("CREATE TABLE _migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, applied_at TEXT DEFAULT (datetime('now')));");
+    for (const step of STORE_SQLITE_MIGRATIONS.slice(0, 13)) {
+      legacy.exec(step.sql);
+      legacy.prepare("INSERT INTO _migrations (name) VALUES (?)").run(step.name);
+    }
+    legacy.exec(`INSERT INTO projects (id, workspace_id, trigger_name, repo_ref, created_at) VALUES (1, 'ws', 'git', 'org/repo', 0);
+      INSERT INTO review_runs (id, project_id, event_id, workspace_id, status, head_sha) VALUES ('legacy-run', 1, 'event', 'ws', 'reviewed', 'fixed');`);
+    legacy.close();
+
+    await closeStoreDb(createStoreDb(path));
+    const upgraded = createStoreDb({ kind: "sqlite", path, migrationMode: "verify" });
+    try {
+      expect(upgraded.sqlite.prepare("SELECT status, head_sha FROM review_runs WHERE id = 'legacy-run'").get())
+        .toEqual({ status: "reviewed", head_sha: "fixed" });
+      expect(upgraded.sqlite.prepare("SELECT count(*) AS count FROM agent_orchestration_runs").get()).toEqual({ count: 0 });
+      expect(upgraded.sqlite.prepare("PRAGMA table_info(review_model_requests)").all())
+        .toContainEqual(expect.objectContaining({ name: "attempt_json" }));
+    } finally { await closeStoreDb(upgraded); }
+  });
 });
 
 describe.skipIf(!process.env.AICR_PG_TEST_URL)("PostgreSQL migration review", () => {

@@ -3,9 +3,9 @@ import { dirname } from "node:path";
 import { PassThrough } from "node:stream";
 import { isPlainObject } from "@aicr/core";
 import {
-  BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_WORKER_CONTAINER_PATH, builtinCompactionThreshold, createBuiltinFrameReader, encodeBuiltinFrame,
+  BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_STAGE_PROTOCOL_VERSION, BUILTIN_WORKER_CONTAINER_PATH, builtinCompactionThreshold, createBuiltinFrameReader, encodeBuiltinFrame,
   isBuiltinSessionCheckpoint, type BuiltinFrame, type BuiltinStartFrame, type AgentCompactionOptions, type BuiltinSessionCheckpoint, type AgentWebSearchOptions,
-  type BuiltinPiPackage, type BuiltinLensInput,
+  type BuiltinPiPackage, type BuiltinLensInput, type BuiltinStageInstructions,
 } from "@aicr/agents";
 import { isBuiltinControlText, type BuiltinControlAction, type BuiltinControlDisposition } from "@aicr/agents";
 import {
@@ -21,6 +21,10 @@ import { createBuiltinSearchBroker } from "./builtin-search.js";
 
 const MAX_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024;
 const MAX_MODEL_ERROR_BYTES = 64 * 1024;
+type BuiltinHostTool = Omit<AicrOutputToolDefinition, "name"> & {
+  readonly name: AicrOutputToolDefinition["name"] | "aicr.get_step_evidence" | "aicr.submit_plan";
+};
+
 export class BuiltinPackageStartupError extends Error {}
 
 async function streamModelResponse(body: ReadableStream<Uint8Array>, write: (chunk: Uint8Array) => Promise<void>): Promise<void> {
@@ -80,7 +84,8 @@ export async function runBuiltinAgentProcess(input: {
   readonly followUp?: boolean;
   readonly onRequestCost?: (cost: number) => void;
   readonly attachControls?: (control: BuiltinSessionControl) => () => void;
-  readonly tools: readonly AicrOutputToolDefinition[];
+  readonly tools: readonly BuiltinHostTool[];
+  readonly stage?: BuiltinStageInstructions;
 }): Promise<{ result: SandboxSpawnResult; content: string; requestCount: number; checkpoint: BuiltinSessionCheckpoint; usage?: ChatCompletionUsage }> {
   const { sandbox, spawn, model, tools } = input;
   if (sandbox.kind === "k8s_pod" || sandbox.kind === "firecracker") {
@@ -107,9 +112,10 @@ export async function runBuiltinAgentProcess(input: {
     : model.reasoningEffort ?? model.defaultReasoningEffort ?? model.thinkingLevel;
   const stdin = new PassThrough();
   const events: string[] = [];
-  const handlers = new Map<string, AicrOutputToolDefinition>(tools.map(tool => [tool.name, tool]));
+  const handlers = new Map<string, BuiltinHostTool>(tools.map(tool => [tool.name, tool]));
   const start: BuiltinStartFrame = {
-    type: "start", version: BUILTIN_AGENT_PROTOCOL_VERSION, task: input.task,
+    type: "start", version: input.stage ? BUILTIN_STAGE_PROTOCOL_VERSION : BUILTIN_AGENT_PROTOCOL_VERSION, task: input.task,
+    ...(input.stage ? { stage: input.stage } : {}),
     providerId: copilot ? "github-copilot" : model.providerId,
     modelId: model.providerKind === "vertex_ai" ? vertexModelId(model.modelId) : model.modelId,
     contextWindow: model.contextWindow,

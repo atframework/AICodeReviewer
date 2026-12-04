@@ -32,6 +32,7 @@ import type { LiveRunRegistry } from "./live-runs.js";
 import type { TgrepIndexManager } from "./tgrep-index.js";
 import type { ReviewCancellationService } from "./review-cancellation.js";
 import { longTaskSubmission, type createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
+import { agentOrchestrationSubmission, type createAgentOrchestrationRuntime } from "./agent-orchestration-runtime.js";
 
 export interface ObservabilityApiOptions {
   /**
@@ -73,6 +74,7 @@ export interface ObservabilityApiOptions {
   /** In-memory registry of currently running analyses; enables the live-runs endpoint. */
   readonly liveRuns?: LiveRunRegistry;
   readonly longTasks?: ReturnType<typeof createReviewLongTaskRuntime>;
+  readonly agentOrchestration?: ReturnType<typeof createAgentOrchestrationRuntime>;
 }
 
 interface DashboardStats {
@@ -342,6 +344,37 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
       return c.json({ state: result }, result === "queued" ? 202 : result === "handled" ? 200 : result === "unknown" ? 503 : 409);
     });
 
+
+  if (options.agentOrchestration) {
+    const tasks = options.agentOrchestration;
+    const key = z.strictObject({ taskId: z.uuid(), workspaceId: z.string().min(1).max(128) });
+    api.post("/review-long-tasks/v2", authMiddleware,
+      bodyLimit({ maxSize: 64 * 1024, onError: c => c.json({ error: "request_too_large" }, 413) }), async c => {
+        const input = agentOrchestrationSubmission.safeParse(await c.req.json().catch(() => undefined));
+        if (!input.success) return c.json({ error: "invalid_request" }, 400);
+        const result = await tasks.submit(input.data, c.req.raw.signal);
+        if (typeof result === "string") return c.json({ error: result }, result === "unavailable" ? 404 : 409);
+        return c.json(result, ["queued", "planning", "executing"].includes(result.status) ? 202 : 200);
+      });
+    api.get("/review-long-tasks/v2/:id", authMiddleware, async c => {
+      const input = key.safeParse({ taskId: c.req.param("id"), workspaceId: c.req.query("workspace_id") });
+      if (!input.success) return c.json({ error: "invalid_request" }, 400);
+      c.header("Cache-Control", "no-store");
+      const result = await tasks.read(input.data);
+      return result ? c.json(result) : c.json({ error: "not_found" }, 404);
+    });
+    api.post("/review-long-tasks/v2/:id/cancel", authMiddleware, async c => {
+      const input = key.safeParse({ taskId: c.req.param("id"), workspaceId: c.req.query("workspace_id") });
+      if (!input.success) return c.json({ error: "invalid_request" }, 400);
+      return await tasks.cancel(input.data) ? c.json({ status: "cancelled" }) : c.json({ error: "not_active" }, 409);
+    });
+    api.delete("/review-long-tasks/v2/:id/memory/:entry", authMiddleware, async c => {
+      const input = key.safeParse({ taskId: c.req.param("id"), workspaceId: c.req.query("workspace_id") });
+      const entry = c.req.param("entry");
+      if (!input.success || !entry || !/^[a-f0-9]{64}$/u.test(entry)) return c.json({ error: "invalid_request" }, 400);
+      return await tasks.revokeMemory(input.data, entry) ? c.body(null, 204) : c.json({ error: "not_found" }, 404);
+    });
+  }
 
   if (options.longTasks) {
     const tasks = options.longTasks;

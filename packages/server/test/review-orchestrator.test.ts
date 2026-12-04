@@ -5,6 +5,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 
@@ -4874,11 +4875,11 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
       // The webSearch option rides the same bundle path as compaction and lands in
       // the audited runtime-bundle manifest next to the agent workspace.
       expect(ompManifest?.webSearch).toEqual({ enabled: true, mode: "injected" });
-      // Native sandboxes share host paths, so the generated mcp.json must point at the
-      // module-relative aicr-output server script, not the container-image /app path.
+      // The native MCP script is resolved relative to the host checkout.
       expect(aicrOutputServer?.command).toBe("node");
-      expect(aicrOutputServer?.args?.[0]).toMatch(/mcp-output[/\\]dist[/\\]server\.js$/u);
-      expect(aicrOutputServer?.args?.[0]).not.toContain("/app/");
+      expect(aicrOutputServer?.args?.[0]).toBe(
+        fileURLToPath(new URL("../../mcp-output/dist/server.js", import.meta.url)),
+      );
       expect(aicrOutputServer?.env?.AICR_OUTPUT_STATE_PATH).toBe(
         join(String(agentSpawn?.cwd ?? ""), ".aicr-output-state.json"),
       );

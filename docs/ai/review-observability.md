@@ -30,7 +30,7 @@
 
 ## 选路质量
 
-顺序长任务的 Admin 查询中，`unknown_requests=0` 表示每条账本记录都有回执；即使如此，某笔中断的请求仍可能没有 token 和估价。拟在同一查询中增加两项覆盖率，以全部尝试扣除明确未发送数为分母，分别统计有总 token 和有估价的请求。[五条账本行的对账样例](builtin-agent-whitepaper.md#请求状态与计量覆盖)
+顺序长任务的 Admin 查询中，`unknown_requests=0` 表示每条账本记录都有回执；某笔中断的请求仍可能缺少 token 和估价。`request_states` 按结算状态分桶，`delivery_unknown_requests` 统计没有响应凭据的中断及无回执记录。覆盖率以 `billable_candidates` 为分母，分别以 `requests_with_total_tokens` 和 `requests_with_estimated_cost` 为分子。`pricing_sources` 标明估价来源，显式报告 0 也计入覆盖。[五条账本行的对账样例](builtin-agent-whitepaper.md#请求状态与计量覆盖)
 
 DAG 试点需要从每条物理请求关联回节点尝试，分别统计原分、初派、阶段覆盖和组内故障切换。复用前驱收据时只增加复用次数。工作区长期记忆的检索、注入与已验证引用分别计数。比较规划和独立 Review 的开销时，按相同任务配对并同时报告质量、成本覆盖和延迟。[逐节点计量](builtin-agent-whitepaper.md#计量与可观测性) · [三组对照设计](builtin-agent-whitepaper.md#单节点规划与独立复核的对照)
 

@@ -167,6 +167,8 @@ const MODEL_GROUP_REF_CANONICALS: Readonly<Record<string, true>> = {
   "review.routing.long_task.classifier_model_chain": true,
   "review.routing.long_task.simple_model_chain": true,
   "review.routing.long_task.complex_model_chain": true,
+  "review.routing.orchestration.stages.*.model_chain": true,
+  "review.routing.orchestration.execution_tiers[].model_chain": true,
 };
 
 /** Trigger reference fields, compared by exact inventory path. */

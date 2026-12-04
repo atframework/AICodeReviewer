@@ -634,6 +634,14 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.routing.long_task.classifier_model_chain` | string | — | Nonempty named group for the bounded classification request. Required when long task routing is enabled. |
 | `review.routing.long_task.simple_model_chain` | string | — | Nonempty named group for simple long task steps. Required when long task routing is enabled. |
 | `review.routing.long_task.complex_model_chain` | string | — | Nonempty named group for complex steps and interrupted classification recovery. Required when long task routing is enabled. |
+| `review.routing.orchestration.enabled` | boolean | `false` | Admit read-only v2 long tasks from a fixed machine API source. |
+| `review.routing.orchestration.mode` | enum | `shadow` | Record only the accepted plan in `shadow`. Use `execute` to dispatch authorized nodes. |
+| `review.routing.orchestration.max_parallel_nodes` | integer | `2` | Maximum leased nodes per run across replicas sharing its database. Range 1–8. |
+| `review.routing.orchestration.stages.<id>.model_chain` | string | — | Stage override for planner, replan, verify, review or summary. The planner group is required when enabled. |
+| `review.routing.orchestration.execution_tiers[].min_score` | integer | — | Unique inclusive minimum reasoning score from 0 to 100. The lowest threshold is the fallback. |
+| `review.routing.orchestration.execution_tiers[].model_chain` | string | — | Nonempty named model group for an execution tier. |
+| `review.routing.orchestration.memory.enabled` | boolean | `false` | Store verified conclusions as workspace-scoped file hints. |
+| `review.routing.orchestration.memory.ttl_days` | integer | `30` | Hint lifetime in days. Range 1–90. |
 | `review.incremental` | boolean | `true` | False adds complete head files, bounded by max_patch_bytes |
 | `review.skip_lgtm` | boolean | `true` | Skip reviews that look clean |
 | `review.output_language` | string | `zh-CN` | Output language for summaries |

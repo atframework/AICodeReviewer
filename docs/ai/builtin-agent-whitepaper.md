@@ -15,7 +15,7 @@ AICR 的内置 Agent 要在固定的代码版本上回答一个可验收的问�
 
 ### 顺序长任务的验收缺口
 
-一次固定输入的本地复现说明了两处会影响管理者判断的行为。步骤读到了配置行，在结论中写明“缺少调用方证据，无法判断是否重试”。宿主检查引用落在已读行内，末步提交后任务仍成为 `succeeded`。另一次向请求账本提供 `interrupted` 收据，省略 usage 和费用，长任务查询得到 `requests=1, unknown_requests=0, reported_total_tokens=0, reported_cost_usd=0`。前一个例子能证明步骤读过源码，后一个例子能证明账本有收据。两个结果都不足以回答操作者实际关心的问题。[步骤输出校验](../../packages/server/src/builtin-long-task-execution.ts) · [末步状态提交](../../packages/store/src/review-long-tasks.ts) · [Admin 用量汇总](../../packages/server/src/review-long-task-runtime.ts)
+改造前的固定输入复现了两处会影响管理者判断的行为。步骤读到了配置行，在结论中写明“缺少调用方证据，无法判断是否重试”。宿主检查引用落在已读行内，末步提交后任务仍成为 `succeeded`。另一次向请求账本提供 `interrupted` 收据，省略 usage 和费用，长任务查询得到 `requests=1, unknown_requests=0, reported_total_tokens=0, reported_cost_usd=0`。前一个例子只能证明步骤读过源码，后一个例子只能证明账本有收据。[步骤输出校验](../../packages/server/src/builtin-long-task-execution.ts) · [末步状态提交](../../packages/store/src/review-long-tasks.ts) · [Admin 用量汇总](../../packages/server/src/review-long-task-runtime.ts)
 
 建议优先为顺序长任务设计两项向后兼容的读写约定，再引入并行。**步骤是否执行完**看执行收据，**任务是否答完**看原始必需验收项，**本次费用能否确定**看每个请求的用量与计价覆盖。后续改造按下表从提交者、宿主和 Admin 查询三个边界验收。
 
@@ -25,9 +25,11 @@ AICR 的内置 Agent 要在固定的代码版本上回答一个可验收的问�
 | 查明实现显式关闭重试，当前 revision 的调用点和生效条件均已复核 | 记为 `answered`，答案为“不能重试”。宿主校验引用归属、固定源与行段；预先登记的确定性规则或独立复核者判定证据是否足以回答该项 | 否定答案也能通过。仅当所有必需项通过并满足该任务的复核要求时签收；模型自报完成不能单独触发签收 |
 | 必需源不可访问，或接管的是只有旧版结论和引用的收据 | 前者记 `blocked` 并给出缺少的前提。后者读取为 `unassessed`，保存历史执行状态与收据。恢复在途任务时若要签收，先补验收 | 查询分别展示执行状态、逐项验收和缺口。历史成功记录仍能读取，验收覆盖显示未知 |
 
-建议用独立收据版本协商步骤输出。在新格式中，`answered` 须有本次有效取证或宿主验证器的收据，`inconclusive` 和 `blocked` 可带空引用与具体原因。模型提供判断，宿主核验并在同一受租约保护的提交中记录证据、验收结果和费用。批准新格式前需同时验收模板装配、解析、存储与 Admin 读取；当前步骤模板与解析器的字段仍为 `conclusion, citations`。[现行步骤模板](../../prompts/system/long-task-step.system.md)
+第 0 批使用新增的 `acceptance` 收据字段区分新旧记录。步骤和复核都返回 `assessment, conclusion, citations, gap`。`answered` 需要本次实际读取的引用。执行者拟签收时，宿主启动新会话，复用所选链并要求复读证据。复核记录实际 provider 和 model，同模型会话仍可能有相关误差。两个阶段共用原有的步骤费用预留和八次模型请求上限，各自最多读八段源码。`inconclusive` 和 `blocked` 保留证据及缺口，在 `failed` 状态下分别提供 `criterion_inconclusive` 和 `criterion_blocked` 原因。旧成功记录照常显示，逐项验收为 `unassessed`；接管到含旧收据的活跃任务会以 `criterion_unassessed` 停止，可用新的操作 ID 重新验证。发布时应先暂停新准入，排空或停止仍能产生旧格式收据的旧 worker，再统一升级相关副本。[执行模板](../../prompts/system/long-task-step.system.md) · [复核模板](../../prompts/system/long-task-verify.system.md)
 
 ## 宿主与 worker 架构
+
+当前试点已接入 v2 Admin 入口、逐节点选链、受保护的阶段指令、只读 DAG 和文件记忆。迁移 030 在独立的 `agent_orchestration_runs` 根表保存有界计划版本、租约和产物，通过根行序号做 CAS。原有请求账本在发送前记录物理请求的节点尝试身份。以下分表和发布作业是扩展目标。试点通过每 run 的共享租约限制并发，保留未对账预留，提供最多三轮和无进展停止。正式评审 collector、单独的里程碑推进和跨 run 的共享执行槽属于后续接线。
 
 宿主管理工作流，Pi worker 负责一次有身份、有期限的模型执行。独立持久化的最小单位是**节点尝试**。同一节点可以先后有两次尝试，只有持有有效租约的一次能提交产物；两次发生的模型请求都要结算。下图实线表示调用或数据流，数据库里的计划与收据使任一宿主副本都能接续。
 
@@ -65,6 +67,10 @@ flowchart LR
 新提交返回 `202 {task_id, run_id, status, plan_version: 0}`；相同 workspace、操作 ID 和内容的重放返回原任务，内容冲突返回 409。v2 的 `GET /api/admin/review-long-tasks/v2/{task_id}` 及同路径的 `POST …/cancel` 同样校验 workspace。查询返回当前版本、各节点/尝试状态、覆盖的验收项、已知用量和未知请求数。取消先持久化，再唤醒持有租约的 worker。普通评审接入时从已准入事件构造同一个内部命令，在准备好固定 diff 后选择 v2，向原 collector 提交最终产物。影子模式用独立 run、预算和无发布能力的 collector。
 
 v2 使用独立根表，旧 worker 的领取 SQL 只扫描原 `review_long_tasks`。迁移先扩表，再部署能读写两种格式的宿主，最后按 workspace 开启新准入。回滚先关闭新准入，保留能处理 v2 的副本排空在途任务；若必须停用该副本，持久化阻塞原因并在兼容版本重新部署后接续。文件配置与数据库配置均须能取回接单时的有效策略，无法恢复其版本或固定源则停止派发。[现有存储及领取条件](../../packages/store/src/review-long-tasks.ts)
+
+部署前，用生产数据库的一致性副本和现行配置启动断网候选容器，复验已有配置 head、历史收据、迁移版本及 readiness。SQLite 启动会拒绝超出该镜像已知范围的迁移账本。公网隔离演练中，旧镜像打开 013 副本成功，打开 030 副本返回 `schema_version_unsupported`。保留同一切换窗口的数据库、配置和镜像，开放写入后优先回退功能开关或使用支持当前 schema 的镜像。[迁移前缀校验](../../packages/store/src/database.ts) · [演练结果](../../Plan.md#内置-agent-编排实施)
+
+影子试点可绑定同一配置代次下已完成的机器 API dry-run。它沿用原请求授权和固定 revision，并以 `planned` 结束。dry-run 来源不可用于 v1 长任务或 v2 `execute`，影子计划不派发节点或发布结果。生产环境若尚未启用机器 API，可先在隔离配置中为演练工作区启用。[三档选链示例](../../example/builtin-agent-orchestration.md)
 
 ### 数据模型与事务
 
@@ -161,7 +167,7 @@ v2 使用独立根表，旧 worker 的领取 SQL 只扫描原 `review_long_tasks
 }
 ```
 
-成功返回 `{"status":"accepted","version":1,"receipt_id":"p1"}`。例如 score 为 101 时返回 `{"status":"invalid","path":"nodes[0].score","code":"out_of_range"}`；重用旧版本且提交不同的新计划时返回 `{"status":"conflict","active_version":1}`。阶段工具返回收据后宿主关闭本次规划会话。简单任务可由宿主做确定性验收并归档，需语义复核的验收项则要求计划覆盖 verify、review 或由宿主追加有评分的补充规划。
+成功返回 `{"status":"accepted","version":1,"receipt_id":"p1"}`。例如 score 为 101 时返回 `{"status":"invalid","path":"nodes.0.score","code":"out_of_range"}`。重用旧版本提交不同计划会返回冲突和当前版本。宿主在规划会话结算后派发节点，接管时可恢复已持久化的计划收据。只读试点在执行节点拟签收时启动单独复核会话，并支持计划里的显式 verify 和 Review 节点。
 
 **模板装配。** 当前长任务分类器把模板作为网关 system 消息，把目标和步骤作为 user 消息；步骤执行器将模板和工作单一起传给 `session.prompt(frame.task)`，Pi 的 system prompt 由资源加载器设置。v2 在 start frame 增加必填的 `role, prompt_version, system_instructions`，由宿主从已解析的模板版本装配受保护的系统层；节点工作单、历史记忆和工具返回放入数据消息。worker 握手校验协议和角色，将受保护系统正文交给资源加载器；缺少所需协议支持即拒绝该阶段。保留 v1 帧解码，并为在途 v2 保存模板正文或可取回的不可变版本。工具的宿主名 `aicr.submit_plan` 经现有桥在 Pi 中呈现为 `aicr_submit_plan`。[协议](../../packages/agents/src/builtin-protocol.ts) · [Pi 工具桥](../../packages/agents/src/builtin-mcp.ts) · [资源加载与调用](../../packages/agents/src/builtin-worker.ts)
 
@@ -192,9 +198,9 @@ v2 使用独立根表，旧 worker 的领取 SQL 只扫描原 `review_long_tasks
 
 ### 前驱证据的按需读取
 
-当前顺序执行器用 `prior.slice(-4)` 把最近四份收据附在工作单上。设第六步 F 依赖第一步 A 的单位定义，中间 B 至 E 读取其他文件，F 会收到 B 至 E，恰好漏掉 A。建议让提交者或规划器显式声明直接依赖。顺序接口如增加可选依赖，只允许引用本计划中较早且唯一的步骤 ID；DAG 接口按图验证。对旧计划保留原有最近四步的输入方式。[现行工作单](../../packages/server/src/builtin-long-task-execution.ts)
+未声明依赖的顺序计划把最近四份收据附在工作单上。设第六步 F 依赖第一步 A 的单位定义，中间 B 至 E 读取其他文件，F 会收到 B 至 E，恰好漏掉 A。现行顺序接口接受可选 `depends_on`，只允许引用本计划中较早且唯一的步骤 ID。显式传入空数组表示没有前驱，不附最近四步。拟议的 DAG 接口按图验证。[现行工作单](../../packages/server/src/builtin-long-task-execution.ts)
 
-派发 F 时先给依赖目录（步骤 ID、验收项、收据摘要及固定版本）。需要正文时，用阶段只读工具按 ID 取有界片段。宿主从会话绑定 run、workspace、计划版本和允许的前驱，每次取件复查当前权限，记录读取的收据与字节数。若要将 A 的引用作为 F 的新源码证据，F 须复读固定 revision 的对应行，或引用验收策略明确接受的独立验证收据。验收样例中，F 能取到 A；请求无依赖的 E、其他 run 的同名 A 或撤权后的 A 均不得返回正文。必要收据缺失时明确报告阻塞。
+顺序执行会话收到已声明的步骤 ID 及判定，按需用 `aicr.get_step_evidence` 读取有界收据。工具请求只接受步骤 ID，宿主在同一次任务内解析，并逐次重新核验租约和授权。F 可以取到声明的 A；E 或其他 run 的 A 都无法由该工具读取。必要收据缺失时报告阻塞。F 若要引用 A 指向的源码，必须在自己的会话中复读。DAG 还应绑定计划版本、记录收据摘要和读取字节数，并支持验收策略明确接受的独立验证收据。
 
 ## Self Loop 与熔断
 
@@ -248,6 +254,8 @@ replan 时逐项比对旧收据和当前验收要求，先复查授权和撤销�
 
 阶段显式引用优先于该阶段的缺省策略；宿主照常记录所有分数。准入时校验每个组满足该阶段的结构化输出、上下文和工具能力。按全局、workspace 默认、实例及匹配策略解析有效配置，档位表整体替换以避免意外混入旧阈值。固定已解析的表、链成员、提示词和策略版本。保存节点原分、宿主调整后的分数、命中阈值或覆盖原因、初派组、组内实际模型和升级记录。模型只能提出评分与证据，不能自行指定模型或扩大权限。
 
+试点的 `stages.verify.model_chain` 用于计划中的显式 `verify` 节点。每个 `execute` 节点拟签收时，还会在新会话中复读证据；这次复核沿用执行链，共用该节点的请求上限与费用预留，物理请求在账本中记为 `verify`。要用另一模型链进一步复核，可在声明依赖的 `verify` 或 `review` 节点配置阶段覆盖。
+
 ## 工作区长期记忆
 
 每个 workspace 独立拥有知识条目。沿用 `reviewMemoryScope`，匹配型工作区按解析后的 `binding.instanceId` 隔离，旧绑定按 `workspaceId` 隔离；两个项目即使共用配置定义，也各自学习。宿主从已授权事件派生 scope，写入、搜索、缓存键、向量查询、审计与删除全程携带它。检查点记录一次 run 的进度，长期记忆记录未来任务可重新核实的知识，两者有各自的生命周期。[scope 定义](../../packages/core/src/review-event.ts) · [反思存储](../../packages/store/src/reflection.ts) · [提示词预算](../../packages/core/src/prompt-manager.ts)
@@ -262,6 +270,8 @@ replan 时逐项比对旧收据和当前验收要求，先复查授权和撤销�
 终态收据与提炼作业使用持久任务记录衔接，消费端以来源收据幂等。知识存储不可用时记录待重试的作业和费用，评审交付以原有终态为准。一个缺证据而结束的运行可以沉淀经独立验证的局部事实；“任务已完成”必须有完整验收支持。
 
 ### 存储与检索选择
+
+文件试点在每个 workspace scope 下按 ID 保存索引 JSON 和 Markdown 正文。在同一固定 revision 上按词项选择最多三条提示，各自限长 384 字符。终态事务登记待提炼标记，采用已验证并做过脱敏检查的结论。过期与无匹配返回空提示，后续提炼作业清理旧条目。Admin 可按 run 和条目 ID 写入撤销标记并清理正文。注入记录跟随节点收据，含记忆输入的节点遇到 replan 会重新验证。SQLite 向量、LanceDB 与 Qdrant 作为可选后端设计保留。
 
 各后端共享 `scope + entry_id + version`、来源、状态与删除语义。建议让业务存储或文件正文持有权威版本，词法及向量索引都能从它重建。查询返回 ID 后，注入前再查权威版本、撤销标记和权限，覆盖索引更新延迟。
 
@@ -311,7 +321,7 @@ replan 时逐项比对旧收据和当前验收要求，先复查授权和撤销�
 
 ### 请求状态与计量覆盖
 
-拟在长任务查询中保留现有四个用量字段，另给出下列计数及其分母。现有 `unknown_requests` 只计缺回执的账本行。一次 `interrupted` 可以有 HTTP 状态、有部分流式用量，也可以两者均缺失。聚合时逐字段检查，禁止由费用或 token 的数值反推请求状态。[物理请求收据](../../packages/store/src/review-model-requests.ts) · [宿主发送与结算](../../packages/server/src/builtin-agent-process.ts)
+长任务查询保留原有四个用量字段，增加请求状态分桶、总 token 和估价覆盖的计数。旧字段 `unknown_requests` 只计缺回执的账本行。一次 `interrupted` 可以有 HTTP 状态、有部分流式用量，也可以两者均缺失。宿主逐字段聚合。下表的分项 token 覆盖与前端展示方式供后续 DAG 和仪表板使用。[物理请求收据](../../packages/store/src/review-model-requests.ts) · [宿主发送与结算](../../packages/server/src/builtin-agent-process.ts)
 
 | 维度 | 统计规则 | 边界 |
 | --- | --- | --- |

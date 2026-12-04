@@ -1,8 +1,8 @@
 # 内置 Agent 三档模型链示例
 
-本例是[内置 Agent 技术白皮书](../docs/ai/builtin-agent-whitepaper.md)的配置设计稿。`llm.model_chain` 使用仓库已有的命名组格式。`review.routing.orchestration` 是拟议字段，需要对应的配置编译器和运行时支持。当前部署可用的两档路由示例见 [config.yaml](config.yaml)。
+本例演示 v2 长任务的三档模型链。部署时将 provider 与模型替换为已注册值，再开启工作区试点。默认影子模式只保存计划和选链收据。其他评审的两档配置见 [config.yaml](config.yaml)。[内置 Agent 技术白皮书](../docs/ai/builtin-agent-whitepaper.md)
 
-## 配置草案
+## 影子规划配置
 
 `my-llm` 表示已注册的 provider，三个 `model` 值是部署时替换的占位标识。试点启用后采用示例初始档位；新的执行节点即使没有单独的阶段配置也能选链。
 
@@ -21,16 +21,22 @@ review:
   routing:
     orchestration:
       enabled: true
+      mode: shadow
       stages:
         planner: { model_chain: complex }
         review: { model_chain: hardest }
         summary: { model_chain: light }
-        memory_extraction: { model_chain: light }
       execution_tiers:
         - { min_score: 0, model_chain: light }
         - { min_score: 60, model_chain: complex }
         - { min_score: 90, model_chain: hardest }
 ```
+
+## 工作区影子验证
+
+迁移配置时，把上例的 `orchestration` 配置放入试点工作区的 `workspaces.instances.<id>.review.routing`，共享模型链仍由 `llm.model_chain` 定义。其他工作区可以沿用 v2 未启用的默认值。数据库配置可以用 Admin 的工作区覆盖发布，文件配置应保留现有 anchors、环境变量引用和数据库活动版本。
+
+在试点工作区用已有机器身份提交 `dry_run: true`，等待固定源请求完成，再为该请求提交 v2 `shadow`。核对 `status=planned`、`plan_version=1`、`completed={}`，以及 `model_requests` 只有 planner 阶段。相同操作 ID 与提交内容返回同一收据。若更改配置代次，先重新提交用于影子的机器 dry-run。[v2 Admin 操作](../docs/site/src/content/docs/zh-cn/start/dashboard.md#v2-长任务)
 
 ## 派发结果
 
@@ -47,6 +53,8 @@ review:
 执行节点得 60 分时选 `complex`，90 分时选 `hardest`。若 workspace 将整张档位表替换为 30 分的 `complex` 和 80 分的 `hardest`，20 分任务因没有命中项而选最低阈值的 `complex`。
 
 ## 三组离线对照样例
+
+在仓库根目录运行 `node packages/eval/scripts/compare-agent-orchestration.mjs`，可按本节合成收据重算结果。
 
 下面的任务、回答、账本值和时钟都是合成输入，用于验算评估设计。A 直接执行，B 先规划再执行，C 从 B 的相同规划和执行结果开始，新增独立 Review。每个任务最终产生一份提交或一个有原因的停止状态。可在纸上按任务 ID 对照下表复算，无需模型、数据库或 v2 服务。
 
