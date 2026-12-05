@@ -49,7 +49,7 @@ session TTL 字段是 `session_ttl_seconds`（默认 `86400` = 24 小时）。`s
 登录后，dashboard 默认落在 **Overview** 标签，共七个标签：
 
 - **Overview**——落地标签：总评审次数、成功/失败/跳过次数、发现问题的 run 次数、problem 总数、创建 issue 数、分析代码量、LLM 请求数、输入/输出/总 token、prompt 缓存命中率（含命中/未命中 token 拆分）、估算成本、平均 duration。时间窗口选择器切换 today / this week / this month / all（均按 UTC）。Recent activity 表格与 Runs 标签一样展示每条 run 的总 token、缓存命中/未命中拆分与命中率，外加分支、缩写 revision 与提交时间。
-- **Live**——当前服务进程中正在执行的分析。卡片随屏幕宽度排列，展示 worker 槽位、run ID、任务标题、attempt、workspace/trigger/repo、分支和 revision（git 短 sha、SVN `r<N>`、P4 `CL <N>`，悬停显示完整 revision）、提交时间、model 与 agent、phase（preparing → analyzing → publishing）、开始时间及耗时。指标包括输入/输出 token、缓存命中/未命中/写入量、命中率、LLM 请求数、重试/fallback 次数、估算成本及用量更新时间；usage 缺失时单独显示 `~N est. prompt`。worker 编号代表本进程的活动分析槽位，任务结束后可复用。Kilo/OpenCode 和 pi/oh-my-pi 每完成一个模型回合便更新用量，其他 agent 和直连 LLM 在调用结束时更新。执行结束或服务重启后条目消失。Refresh 手动刷新；自动刷新默认 **Off (manual)**，可选前次请求结束后每 5/15/30/60 秒刷新。离开 Live 或隐藏浏览器页面时暂停，退出登录恢复手动模式；刷新失败时保留的快照标为过期。
+- **Live** 显示当前进程中正在执行的分析。卡片列出任务、工作区、固定版本、模型、阶段和耗时，并随内置 Agent 的请求收据更新 token、缓存、请求数和估算成本。任务结束或服务重启后条目消失。默认手动刷新，可设置每 5、15、30 或 60 秒刷新。
 - **Projects**——按 project 聚合（`workspaceId + triggerName + repoRef`）：评审/成功/失败/跳过次数、problem 总数、创建 issue 数、变更文件数、增删行数、LLM 请求数、token、缓存命中 token 与命中率、成本、平均 duration。软删除的 project 在宽限期内仍可见，并用 `isActive` 标记。
 - **Providers**——按 provider+model 聚合：请求数、输入/输出 token、缓存命中 token 与命中率、成本、重试/fallback/失败次数、平均延迟。
 - **Runs**——保留范围内的运行记录，每页从服务端取 20 条，用 Prev/Next 翻页。每行展示真实 token 用量：总 token、命中/未命中输入拆分与命中率；run 未上报可解析 usage 时显示 `—`。Revision 列展示分支、缩写 revision，以及 VCS adapter 解析成功时的提交时间。
@@ -230,22 +230,10 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 | `POST /api/admin/config/revisions/:revision/restore` | 以旧版本为准发布新 revision；需要 `baseRevision` 和 `operationId`，保留文件锁与引用校验 |
 | `GET /api/admin/config/operations/:id`、`/revisions`、`/status` | 操作恢复、版本历史和激活状态 |
 
-### 长程评审任务
+### 查询旧顺序任务
 
-在 YAML 或 **Config** 启用 `review.routing.long_task` 并选择三个模型组。
-对文件定义的工作区，在 **Workspaces → View → Workspace review routing** 保存或清除覆盖。
-
-用 Admin 会话向 `POST /api/admin/review-long-tasks` 提交只读任务。请求包含 UUID 格式的
-`operation_id`、`workspace_id`、`source_request_id`、`objective`、`budget_micros`、
-`timeout_seconds` 和 `steps`。每步有唯一 `id`、`instruction` 和 `success_criteria`。
-可选 `depends_on` 指向此前步骤的唯一 ID，供当前步骤按需读取收据。
-源码来自同一工作区、同一配置 generation 下已接受的机器 API 评审。重试时使用原内容和原操作 ID 可找回回执。
-
-`GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` 显示档位、模型组、已完成步骤和已记录用量。
-`POST /api/admin/review-long-tasks/{task_id}/cancel?workspace_id=…` 取消活动任务。
-执行器只读取固定版本，接管者从首个未提交的步骤继续。拟通过的步骤由单独的会话重新取证，复核和执行共用该步的预算。
-`acceptance` 逐项展示判定和缺口。证据不足或必要来源不可用时保留已有证据并停止，历史收据可能显示 `unassessed`。
-用量中，`billable_candidates` 为尝试数扣除确定未发送数。`requests_with_total_tokens` 和 `requests_with_estimated_cost` 分别表示其中有总 token 和估价的请求数。
+通过 `GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` 查询历史任务及收据。
+用原操作 ID 重发原请求，可以取回已有收据。旧入口收到新请求时返回 `410 use_v2`。
 
 ## v2 长任务
 
@@ -256,6 +244,25 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 `mode: execute` 允许就绪节点并行读取固定版本，结果保存在 Admin 收据。
 从 `/api/admin/review-long-tasks/v2/{task_id}` 带 `workspace_id` 查询，添加 `/cancel` 后缀可取消。
 启用记忆提取后，即使任务执行达到并发上限，已完成任务的记忆也会继续提取。
+
+工作区启用 v2 且 `review.routing.orchestration.mode: execute` 时，新的机器 API 和 IM 命令评审进入固定的 v2 评审节点，使用内置 Agent。查询时使用原机器或 IM 请求 ID。
+此时向旧顺序长任务接口提交新任务会返回 HTTP 410 和 `use_v2`。已接收的顺序任务仍可重放、查询和取消。
+
+在全局配置中同时设置 `agent.improvement_loop.model_chain` 和
+`agent.improvement_loop.knowledge_dir`，即可开启自循环改进。
+诊断入队后，v2 任务查询会显示 `improvement_loop`、`improvement_usage` 和
+`improvement_requests`。在配置目录中打开编号最大的版本里的 `INDEX.md` 浏览问题卡。
+工作区启用 v2 执行后，Webhook、自动提交批次、Admin 重审、机器 API 和 IM 命令均可参与。
+影子任务和 dry-run 的诊断预览保存在任务查询结果中。CLI dry-run 输出相应的 `orchestration_task_id`。
+同类记录会更新原问题卡。例如同一项目的同一模型在不同阶段返回 HTTP 429 时，
+这些记录会合入一张卡，各阶段仍可在卡片中查看。
+
+验证修复后，通过
+`POST /api/admin/review-long-tasks/v2/{task_id}/improvement/issues/{issue_id}/resolve?workspace_id=…`
+将问题标为已解决。使用同项目已导出诊断结果的执行任务 ID，提交索引版本
+`expected_edition`、修复标识 `fix` 和简短验证结果 `verification`。
+同类问题再次出现时，原问题卡重新打开。
+要撤下问题卡，改用 `/withdraw` 后缀并提交 `expected_edition`。导出完成后，索引和保留的旧版本会清除该卡。
 
 验证上线配置时，在启用了 v2 `shadow` 的工作区通过机器 API 提交 `dry_run: true`。
 待该请求进入 `succeeded` 或 `skipped` 后，将请求 ID 填入影子任务的 `source_request_id`。

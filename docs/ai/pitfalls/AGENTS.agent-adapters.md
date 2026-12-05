@@ -122,6 +122,12 @@ snapshots, not a current CLI specification.
 
 ## Task transport and web search
 
+- HTTP 200 can precede an interrupted model stream. Built-in streaming models
+  with a large output window can exceed a fixed wire limit because SSE repeats
+  metadata. Size that limit from the model's output cap, keep an absolute bound,
+  and retain an interrupted request receipt. `builtin-agent-process.test.ts`
+  covers both the regular limit and the absolute bound.
+
 - Single-argument task adapters declare `taskTransport: "argv"`. Keep the
   orchestrator's Windows full-command and Linux single-string safe budgets;
   oversized tasks go into `.aicr-task.md` after bundle creation, with a short

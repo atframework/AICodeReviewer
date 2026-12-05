@@ -33,6 +33,7 @@ import type { TgrepIndexManager } from "./tgrep-index.js";
 import type { ReviewCancellationService } from "./review-cancellation.js";
 import { longTaskSubmission, type createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
 import { agentOrchestrationSubmission, type createAgentOrchestrationRuntime } from "./agent-orchestration-runtime.js";
+import { resolveImprovementIssueInput, withdrawImprovementIssueInput } from "./agent-improvement-loop.js";
 
 export interface ObservabilityApiOptions {
   /**
@@ -374,6 +375,21 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
       if (!input.success || !entry || !/^[a-f0-9]{64}$/u.test(entry)) return c.json({ error: "invalid_request" }, 400);
       return await tasks.revokeMemory(input.data, entry) ? c.body(null, 204) : c.json({ error: "not_found" }, 404);
     });
+    api.post("/review-long-tasks/v2/:id/improvement/issues/:issue/:operation", authMiddleware,
+      bodyLimit({ maxSize: 4096, onError: c => c.json({ error: "request_too_large" }, 413) }), async c => {
+        const task = key.safeParse({ taskId: c.req.param("id"), workspaceId: c.req.query("workspace_id") });
+        const issue = c.req.param("issue");
+        const operation = c.req.param("operation");
+        if (operation !== "resolve" && operation !== "withdraw") return c.json({ error: "not_found" }, 404);
+        const body = await c.req.json().catch(() => undefined);
+        const resolution = operation === "resolve" ? resolveImprovementIssueInput.safeParse(body) : undefined;
+        const input = resolution ?? withdrawImprovementIssueInput.safeParse(body);
+        if (!task.success || !input.success || !/^[a-f0-9]{64}$/u.test(issue)) return c.json({ error: "invalid_request" }, 400);
+        const result = await tasks.updateIssue(task.data, issue, input.data.expected_edition,
+          resolution?.success ? resolution.data : undefined);
+        if (typeof result === "string") return c.json({ error: result }, result === "conflict" ? 409 : 404);
+        return c.json(result, 202);
+      });
   }
 
   if (options.longTasks) {
@@ -384,7 +400,8 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
         const input = longTaskSubmission.safeParse(await c.req.json().catch(() => undefined));
         if (!input.success) return c.json({ error: "invalid_request" }, 400);
         const task = await tasks.submit(input.data, c.req.raw.signal);
-        if (typeof task === "string") return c.json({ error: task }, task === "unavailable" ? 404 : 409);
+        if (task === "use_v2") return c.json({ error: "use_v2" }, 410);
+        if (task === "conflict") return c.json({ error: task }, 409);
         return c.json(task, task.status === "queued" || task.status === "running" ? 202 : 200);
       });
     api.get("/review-long-tasks/:id", authMiddleware, async (c) => {

@@ -937,10 +937,6 @@ const REVIEW_TREE_EXPANDED: readonly (readonly [
   ["routing.enabled", "ZodBoolean", { ...REVIEW_ROUTING_META, ui: "toggle" }],
   ...["classifier_model_chain", "simple_model_chain", "complex_model_chain"].map(
     field => [`routing.${field}`, "ZodString", { ...REVIEW_ROUTING_META, ui: "select" }] as const),
-  ["routing.long_task.enabled", "ZodBoolean", { ...REVIEW_ROUTING_META, con: "packages/server/src/review-long-task-worker.ts", ui: "toggle" }],
-  ...["classifier_model_chain", "simple_model_chain", "complex_model_chain"].map(
-    field => [`routing.long_task.${field}`, "ZodString", { ...REVIEW_ROUTING_META,
-      con: "packages/server/src/review-long-task-worker.ts", ui: "select" }] as const),
   ["routing.orchestration.enabled", "ZodBoolean", { ...AGENT_ORCHESTRATION_META, ui: "toggle" }],
   ["routing.orchestration.mode", "ZodEnum", { ...AGENT_ORCHESTRATION_META, ui: "select" }],
   ["routing.orchestration.stages.*.model_chain", "ZodString", { ...AGENT_ORCHESTRATION_META, ui: "select" }],
@@ -3737,7 +3733,7 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
   // ------------------------------------------------------- agent / sandbox / search
   g("agent.default", {
     t: "ZodEnum",
-    d: "kilo",
+    d: "builtin",
     own: "business",
     res: "resolveAgentAdapterFromConfig",
     con: "packages/server/src/bootstrap.ts:resolveAgentAdapterFromConfig",
@@ -3823,8 +3819,8 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     t: "ZodBoolean",
     d: false,
     own: "business",
-    cap: "adapter support varies (kilo=exa, opencode=exa/parallel, oh-my-pi full, claude-code/copilot-cli switch-only, zoo/pi none)",
-    con: "packages/agents/src/web-search.ts",
+    cap: "built-in web search",
+    con: "packages/server/src/builtin-search.ts",
     wir: true,
     ui: "toggle",
     tid: "H03",
@@ -3848,8 +3844,8 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
   g("agent.web_search.timeout_seconds", {
     t: "ZodNumber",
     own: "business",
-    cap: "oh-my-pi only",
-    con: "packages/agents/src/oh-my-pi.ts",
+    cap: "built-in web search",
+    con: "packages/server/src/builtin-search.ts",
     wir: true,
     ui: "number",
   }),
@@ -3864,40 +3860,40 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
   g("agent.web_search.searxng.endpoint", {
     t: "ZodString",
     own: "business",
-    cap: "oh-my-pi only",
-    con: "packages/agents/src/oh-my-pi.ts",
+    cap: "built-in web search",
+    con: "packages/server/src/builtin-search.ts",
     wir: true,
     ui: "text",
   }),
   g("agent.web_search.searxng.categories", {
     t: "ZodString",
     own: "business",
-    cap: "oh-my-pi only",
-    con: "packages/agents/src/oh-my-pi.ts",
+    cap: "built-in web search",
+    con: "packages/server/src/builtin-search.ts",
     wir: true,
     ui: "text",
   }),
   g("agent.web_search.searxng.engines", {
     t: "ZodString",
     own: "business",
-    cap: "oh-my-pi only",
-    con: "packages/agents/src/oh-my-pi.ts",
+    cap: "built-in web search",
+    con: "packages/server/src/builtin-search.ts",
     wir: true,
     ui: "text",
   }),
   g("agent.web_search.searxng.language", {
     t: "ZodString",
     own: "business",
-    cap: "oh-my-pi only",
-    con: "packages/agents/src/oh-my-pi.ts",
+    cap: "built-in web search",
+    con: "packages/server/src/builtin-search.ts",
     wir: true,
     ui: "text",
   }),
   g("agent.web_search.searxng.safesearch", {
     t: "ZodNumber",
     own: "business",
-    cap: "oh-my-pi only",
-    con: "packages/agents/src/oh-my-pi.ts",
+    cap: "built-in web search",
+    con: "packages/server/src/builtin-search.ts",
     wir: true,
     ui: "number",
   }),
@@ -4348,6 +4344,14 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
   ...contextRepositoryRows(),
   ...workspaceAgentRows(),
   ...piPackageRows(),
+  g("agent.improvement_loop.model_chain", {
+    t: "ZodString", ui: "select", own: "business", wir: true, tid: "D01",
+    con: "packages/server/src/agent-orchestration-runtime.ts",
+  }),
+  g("agent.improvement_loop.knowledge_dir", {
+    t: "ZodString", ui: "text", own: "business", wir: true, tid: "D01",
+    con: "packages/server/src/agent-improvement-loop.ts",
+  }),
 
   // -------------------------------------------------- im (IM plan)
   // Map entities registered since IM-02. `wired` reflects audited runtime

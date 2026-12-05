@@ -170,7 +170,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     },
     queue: { kind: "memory" },
     agent: {
-      default: "kilo",
+      default: "builtin",
       timeout_seconds: 600,
       auto_approve: true,
       sandbox: { kind: "native" },
@@ -3579,7 +3579,7 @@ describe("bootstrapServerApp", () => {
       expect(sandboxA).not.toBe(sandboxB);
       await sandboxA?.teardown();
       await sandboxB?.teardown();
-      expect(result.reviewOrchestration?.agentAdapter?.kind).toBe("kilo");
+      expect(result.reviewOrchestration?.agentAdapter?.kind).toBe("builtin");
       expect(result.reviewOrchestration?.agentTimeoutMs).toBe(600_000);
       // Hand-built AppConfig literals (like makeConfig) omit web_search; bootstrap
       // must degrade to the schema default instead of crashing.
@@ -4349,6 +4349,38 @@ describe("resolveP4TriggerConfig", () => {
       if (result?.store) {
         (await closeStoreDb(result.store));
       }
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])("stops the auto-commit expiry sweep before closing storage (in flight=%s)", async inFlight => {
+    const tmpDir = await mkdtemp(join(tmpdir(), "aicr-bootstrap-queued-timeout-"));
+    vi.useFakeTimers();
+    let result: Awaited<ReturnType<typeof bootstrapServerApp>> | undefined;
+    const release = Promise.withResolvers<void>();
+    try {
+      result = await bootstrapServerApp({ config: makeConfig({}), baseSystemPrompt: "test", baseDir: tmpDir });
+      const expire = vi.spyOn(result.autoCommitStore!, "timeoutStaleBatches").mockImplementation(async () => {
+        await release.promise;
+        return [];
+      });
+      if (inFlight) await vi.advanceTimersByTimeAsync(30_000);
+      let drained = false;
+      const draining = result.beginDrain?.().then(() => { drained = true; });
+      if (inFlight) {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(expire).toHaveBeenCalledOnce();
+        expect(drained).toBe(false);
+      }
+      release.resolve();
+      await draining;
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(expire).toHaveBeenCalledTimes(inFlight ? 1 : 0);
+    } finally {
+      release.resolve();
+      await result?.closeAutoCommit?.();
+      if (result?.store) await closeStoreDb(result.store);
+      vi.useRealTimers();
       await rm(tmpDir, { recursive: true, force: true });
     }
   });

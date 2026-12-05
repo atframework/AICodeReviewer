@@ -9,7 +9,7 @@ description: 通过 CLI 运行一次性评审，不发布任何输出，并解�
 
 ## 何时使用 dry-run
 
-- 在向 webhook 开放服务前，验证 LLM 凭据、agent CLI 和沙箱配置正确。
+- 在启用 webhook 前，验证模型凭据、内置 Agent 和沙箱配置。
 - 在不发布的情况下迭代 prompt、技能或模型选择。
 - 从本地检出本地复现一次评审。
 

@@ -156,6 +156,11 @@ export function createReviewLongTaskStore(store: StoreDb, namespace: string) {
         WHERE namespace = ? AND state IN ('queued', 'running') AND deadline > ${now} AND config_snapshot NOT LIKE 'file:%'`, [namespace]);
       return rows.map(row => row.config_snapshot);
     },
+    async hasPending() {
+      const rows = await query<{ task_id: string }>(`SELECT task_id FROM review_long_tasks
+        WHERE namespace = ? AND state IN ('queued', 'running') LIMIT 1`, [namespace]);
+      return rows.length !== 0;
+    },
     async purgeTerminalBefore(cutoff: number): Promise<void> {
       await query(`DELETE FROM review_long_tasks WHERE namespace = ? AND finished_at < ? RETURNING task_id`, [namespace, cutoff]);
     },

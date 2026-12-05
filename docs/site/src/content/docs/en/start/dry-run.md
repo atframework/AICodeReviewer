@@ -13,7 +13,7 @@ For the complete CLI command reference, see [CLI commands](/en/reference/cli/).
 
 ## When to use dry-run
 
-- Validating that LLM credentials, the agent CLI, and the sandbox are wired
+- Validating that LLM credentials, the built-in Agent, and the sandbox are wired
   up before opening the server to webhooks.
 - Iterating on prompts, skills, or model choice without publishing.
 - Reproducing a review locally from a checkout.

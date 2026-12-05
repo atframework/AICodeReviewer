@@ -19,6 +19,9 @@ for (const backend of ["sqlite", "redis"] as const) {
     const config = join(dir, "config.json");
     writeFileSync(config, JSON.stringify({
       llm: { providers: [{ id: "local", kind: "ollama" }], model_chain: { default: [{ provider: "local", model: "test", role: "any" }] }, model_catalog: { enabled: false } },
+      review: { routing: { orchestration: { enabled: true, mode: "execute",
+        stages: { planner: { model_chain: "default" } }, execution_tiers: [{ min_score: 0, model_chain: "default" }],
+      } } },
       server: { hostname: "127.0.0.1", port },
       queue: backend === "sqlite" ? { kind: "sqlite", sqlite: { path: join(dir, "queue.sqlite") } } :
         { kind: "redis", redis: { url_env: "AICR_REDIS_TEST_URL", key_prefix: `signal-${port}` } },

@@ -101,6 +101,21 @@ compatibility symlinks (`fd`, `bat`) so agent prompts can consistently refer
 to those names. The container also ships `p4` directly, so deployment no longer
 depends on bind-mounting a host-side Perforce binary.
 
+## Deploy with the built-in v2 Agent
+
+For an existing deployment, migrate the mounted YAML and any active database
+configuration to `agent.default: builtin`, including workspace and route
+overrides. Enable `review.routing.orchestration` in `execute` mode for the
+effective review configuration and remove sequential `long_task` policies
+after draining their queue. Keep the business database on persistent SQLite
+or PostgreSQL.
+
+The CLI requires a v2 execution profile. `deploy.sh` checks the mounted
+file before stopping the existing service and passes the same setting to the new
+container. The server checks the effective configuration at startup and on
+publication. The deploy command succeeds once `/healthz` and `/readyz` respond
+successfully. The Admin editor offers the built-in Agent and the v2 execution policy.
+
 ## Configurable build args
 
 All of these are optional. Override them with `docker build --build-arg ...`

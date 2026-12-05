@@ -1001,7 +1001,7 @@ describe("database priority prefixes", () => {
 
   it("file values under priority prefixes never create file locks", () => {
     const merged = mergeConfigSources({
-      file: { review: { exclude: ["dist/**"] }, agent: { default: "kilo" }, queue: { retry: { max_attempts: 3 } } },
+      file: { review: { exclude: ["dist/**"] }, agent: { default: "builtin" }, queue: { retry: { max_attempts: 3 } } },
     });
     expect(merged.fileLocks.has("review.exclude")).toBe(false);
     expect(merged.fileLocks.has("agent.default")).toBe(false);

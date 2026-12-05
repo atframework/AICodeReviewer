@@ -61,7 +61,7 @@ tgrep 的 `--max-count` 按文件计算，AICR 另对整次查询限制结果条
 
 ## 修改与验证
 
-长任务分类模板由网关作为 system 消息发送，输出整项任务的 `tier, signals`。顺序任务的执行和复核模板分别与工作单一起传入 Pi，返回 `assessment, conclusion, citations, gap`。执行器可按 ID 读取声明的前驱收据，复核会话独立读取固定源码，宿主逐会话核对引用并按复核结果签收。v2 worker 接受带阶段和模板版本的启动帧，以独立 system 消息装配规则，工作单留在 user 消息。只有 planner 和 replan 能看见计划提交工具，执行节点的引用校验仅接受当前会话实际读取的行段。[分类模板](../prompts/system/long-task-classifier.system.md) · [执行模板](../prompts/system/agent-node.system.md) · [复核模板](../prompts/system/long-task-verify.system.md) · [规划模板](../prompts/system/agent-planner.system.md)
+长任务的 v2 worker 接受带阶段和模板版本的启动帧，以独立 system 消息装配规则，工作单留在 user 消息。只有 planner 和 replan 能看见计划提交工具。节点返回 `assessment, conclusion, citations, gap`，宿主按当前会话实际读取的固定源码验证引用。[执行模板](../prompts/system/agent-node.system.md) · [复核模板](../prompts/system/long-task-verify.system.md) · [规划模板](../prompts/system/agent-planner.system.md)
 
 修改前检查默认 prompt、Prompt Manager、runtime bundle、MCP registry，以及
 server 的 JSON/修复/triage/resolution 提示词。调整影响到哪个约定，就验证其调用

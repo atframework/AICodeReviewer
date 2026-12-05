@@ -6,7 +6,7 @@ AICR 的内置 Agent 要在固定的代码版本上回答一个可验收的问�
 
 | 接入点 | 当前可核对的行为 | 本设计需要补充 |
 | --- | --- | --- |
-| 分类与执行 | 评审分类器只接受 `tier` 和 `signals`。已启用的长任务在第一步前分类一次，worker 从 `nextStep` 按序执行并保存收据。已有租约、取消、期限和预算。 [分类器](../../packages/server/src/review-task-classifier.ts) · [长任务 worker](../../packages/server/src/review-long-task-worker.ts) | 版本化计划、逐节点分数、依赖就绪队列及独立复核。 |
+| 分类与执行 | 早期评审分类器只接受 `tier` 和 `signals`。旧长任务从 `nextStep` 按序执行，记录租约、取消、期限、预算以及每步收据。[分类器](../../packages/server/src/review-task-classifier.ts) · [历史任务查询](../../packages/server/src/review-long-task-runtime.ts) | 版本化计划、逐节点分数、按依赖派发及独立复核。 |
 | 模型链 | `llm.model_chain` 定义有序候选组。评审与长任务分别解析分类、简单、复杂链，配置编译器检查引用。 [配置](../../packages/core/src/config.ts) · [路由校验](../../packages/core/src/config-review-routing.ts) | 按阶段引用命名组，执行节点按分数选组，保存实际选路依据。 |
 | 长期记忆 | 宿主提取反思、清理并去重，按 scope 读取，通过 `{{MEMORY_HINTS}}` 注入。CLI 另有 `INDEX.json` 与 `runs/*.md` 的工作区文件入口。 [反思提取](../../packages/core/src/reflection-extractor.ts) · [装配](../../packages/server/src/bootstrap.ts) · [CLI](../../packages/cli/src/app.ts) | 有来源、版本和失效条件的知识条目，可回放的检索与注入记录。 |
 | 插件与账本 | 已有 Pi 包策略、制品收据和受限的证据委派。模型请求账本以 namespace、invocation ID、turn 为主键，保存实际 provider、模型、阶段和回执。 [插件商店](pi-plugin-store.md) · [委派入口](../../packages/agents/src/builtin-subagents.ts) · [请求账本](../../packages/store/src/review-model-requests.ts) | 把插件、计划节点和物理请求关联起来，跨重试汇总质量与用量。 |
@@ -25,7 +25,7 @@ AICR 的内置 Agent 要在固定的代码版本上回答一个可验收的问�
 | 查明实现显式关闭重试，当前 revision 的调用点和生效条件均已复核 | 记为 `answered`，答案为“不能重试”。宿主校验引用归属、固定源与行段；预先登记的确定性规则或独立复核者判定证据是否足以回答该项 | 否定答案也能通过。仅当所有必需项通过并满足该任务的复核要求时签收；模型自报完成不能单独触发签收 |
 | 必需源不可访问，或接管的是只有旧版结论和引用的收据 | 前者记 `blocked` 并给出缺少的前提。后者读取为 `unassessed`，保存历史执行状态与收据。恢复在途任务时若要签收，先补验收 | 查询分别展示执行状态、逐项验收和缺口。历史成功记录仍能读取，验收覆盖显示未知 |
 
-第 0 批使用新增的 `acceptance` 收据字段区分新旧记录。步骤和复核都返回 `assessment, conclusion, citations, gap`。`answered` 需要本次实际读取的引用。执行者拟签收时，宿主启动新会话，复用所选链并要求复读证据。复核记录实际 provider 和 model，同模型会话仍可能有相关误差。两个阶段共用原有的步骤费用预留和八次模型请求上限，各自最多读八段源码。`inconclusive` 和 `blocked` 保留证据及缺口，在 `failed` 状态下分别提供 `criterion_inconclusive` 和 `criterion_blocked` 原因。旧成功记录照常显示，逐项验收为 `unassessed`；接管到含旧收据的活跃任务会以 `criterion_unassessed` 停止，可用新的操作 ID 重新验证。发布时应先暂停新准入，排空或停止仍能产生旧格式收据的旧 worker，再统一升级相关副本。[执行模板](../../prompts/system/long-task-step.system.md) · [复核模板](../../prompts/system/long-task-verify.system.md)
+第 0 批使用新增的 `acceptance` 收据字段区分新旧记录。步骤和复核都返回 `assessment, conclusion, citations, gap`。`answered` 需要本次实际读取的引用。执行者拟签收时，宿主启动新会话，复用所选链并要求复读证据。复核记录实际 provider 和 model，同模型会话仍可能有相关误差。两个阶段共用原有的步骤费用预留和八次模型请求上限，各自最多读八段源码。`inconclusive` 和 `blocked` 保留证据及缺口，在 `failed` 状态下分别提供 `criterion_inconclusive` 和 `criterion_blocked` 原因。旧成功记录照常显示，逐项验收为 `unassessed`；接管到含旧收据的活跃任务会以 `criterion_unassessed` 停止，可用新的操作 ID 重新验证。发布时应先暂停新准入，排空或停止仍能产生旧格式收据的旧 worker，再统一升级相关副本。[复核模板](../../prompts/system/long-task-verify.system.md)
 
 ## 宿主与 worker 架构
 
@@ -366,7 +366,7 @@ replan 时逐项比对旧收据和当前验收要求，先复查授权和撤销�
 | 0. 顺序长任务的验收与计量 | 步骤收据版本化，宿主按原始验收项签收；查询增加用量和费用覆盖。允许新计划声明直接取证依赖 | 用“有效行号但缺调用方”、有效否定答案、历史收据和五行账本验算查询。第六步可按 ID 取第一步的授权证据。与后续 v2 开关独立验收 |
 | 1. 计划与路由契约 | core 增加配置编译、计划和工具 schema。启动帧协商角色模板与工具列表。server 建立仅影子调用的规划 worker，捕获模型实际看到的首个请求。 | 解析[示例](../../example/builtin-agent-orchestration.md)；60/90 精确命中对应组。省略 score、增加越权 scope、循环依赖、重复提交不同内容分别返回规定错误；旧分类器仍只消费两个字段。[现行分类测试](../../packages/server/test/review-task-classifier.test.ts) · [worker 协议测试](../../packages/server/test/builtin-agent-process.test.ts) |
 | 2. 持久化 DAG 与影子调度 | 在两种业务数据库迁移新表，增加 v2 准入/查询和事务接口。先以并发 1 跑通，再用两个 worker 争抢同一组节点，接入请求账本。 | 以相同管理请求在 SQLite 和 PostgreSQL 重放上文事务轨迹，核对唯一提交、未知费用及预算余额。旧任务恢复仍按 nextStep；影子无外发。[现有存储测试](../../packages/store/test/review-long-tasks.test.ts) · [账本测试](../../packages/store/test/review-model-requests.test.ts) |
-| 3. 正式执行与闭环 | 固定取源、节点级派发、独立 Review、replan、取消和终态作业接入现有 worker 与 collector。增加按 workspace 停止新准入及排空状态。 | 在真实宿主与隔离 worker 之间重放 A/B/C；在提交前后分别终止进程，验证局部重做、取消拒绝迟到提交、外发结果未知时暂停。再以真实模型留出集校准阈值和熔断上限。[现有调度测试入口](../../packages/server/test/review-long-task-worker.test.ts) |
+| 3. 正式执行与反馈 | 在宿主记录固定源码、节点派发、独立复核、重规划、取消和任务结果。支持按工作区暂停接收并排空队列。 | 在真实宿主与隔离 worker 之间重放 A/B/C。分别在提交前后终止进程，核对局部重做、取消后拒绝迟到提交、发布结果未知时暂停。用真实模型留出集校准阈值和熔断上限。[调度测试](../../packages/server/test/agent-orchestration-runtime.test.ts) |
 | 4. 记忆与插件 | 先交付文件索引、脱敏候选、撤销日志、检索追踪和只读验证器，再逐个接可选向量后端。索引升级先双读比较，再切换读取版本。 | 两个 workspace 使用同名符号，覆盖冲突、撤权、迟到索引、备份恢复、插件超时。按同一根任务对照检索命中、输出质量和总费用；关闭故障后端仍能回到经授权的文件/词法路径。[现有反思测试入口](../../packages/core/test/reflection-extractor.test.ts) |
 
 第 1、2 批可独立在影子环境验证。正式开启第 3 批前，同一发布需要具备 v2 配置编译、持久读取、worker 协议和终态恢复能力，并同步部署样例、Admin 字段及双语用户文档。第 4 批可独立开关。路由质量和并行收益取自真实模型与负载回放，文档及输入结构检查仅覆盖接口和样例。

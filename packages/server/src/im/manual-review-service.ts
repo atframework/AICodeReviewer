@@ -176,6 +176,16 @@ function readResolvedTarget(request: ImReviewRequestRow): ResolvedImRevision | u
   } catch { return undefined; }
 }
 
+export function imReviewEvent(request: ImReviewRequestRow): ReviewEvent {
+  return createReviewEvent({
+    triggerName: request.sourceTrigger, provider: "manual", workspaceId: request.workspaceId, targetKind: "commit",
+    repoRef: request.repoRef, headSha: request.resolvedRevision ?? request.requestedRevision,
+    baseSha: request.baseRevision ?? undefined, author: readResolvedTarget(request)?.author ?? {}, reason: "im:command",
+    requestOrigin: { kind: "im_command", requestId: request.requestId, connectionIdentity: request.connectionIdentity,
+      requestedBy: { type: request.requestedByType as ImPrincipal["type"], id: request.requestedById } },
+  });
+}
+
 /**
  * IM-14 request worker (design §7.3, contracts §5): claims due requests,
  * validates the fixed revision through the trusted VCS adapter, builds a
@@ -561,23 +571,7 @@ export class ManualReviewService {
       return;
     }
 
-    const event = createReviewEvent({
-      triggerName: request.sourceTrigger,
-      provider: "manual",
-      workspaceId: request.workspaceId,
-      targetKind: "commit",
-      repoRef: request.repoRef,
-      headSha: request.resolvedRevision ?? request.requestedRevision,
-      baseSha: request.baseRevision ?? undefined,
-      author: readResolvedTarget(request)?.author ?? {},
-      reason: "im:command",
-      requestOrigin: {
-        kind: "im_command",
-        requestId: request.requestId,
-        connectionIdentity: request.connectionIdentity,
-        requestedBy: { type: request.requestedByType as ImPrincipal["type"], id: request.requestedById },
-      },
-    });
+    const event = imReviewEvent(request);
 
     let phaseAttempts = parseAttempts(request);
     const phase = resume === undefined ? "analysis" : "publication";

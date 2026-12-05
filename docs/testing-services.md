@@ -92,8 +92,8 @@ sidekiq 进程内设置缓存与快速开关存在竞态，会把后续投递拦
 成员指派，且 CE 静默丢弃 `assignee_ids` 复数形式（多人指派是 Premium 功能），发布器
 对单个 assignee 使用 `assignee_id`。成员的指派资格由 `project_authorizations`
 异步传播（busy 实例上延迟可达秒级），用例先以作者模拟令牌轮询 `read_project`
-生效再发布。flow 用例经 `agent.default: native-llm` 直连回环假
-OpenAI 端点返回固定评审，不调用付费 LLM；push 身份按设计来自 git 作者证据，用例经
+生效再发布。flow 用例通过内置 v2 Agent 使用回环模型端点返回固定评审。模型端点不访问外网。
+push 身份来自 git 作者记录，用例经
 `outputs.author_resolution.email_mappings` 解析为平台用户。MR 与窗口腿的 webhook
 关闭 push 事件：fixture 分支提交触发的 push 评审会按批次 scope 另建 issue 并与 MR 评审
 竞争 assignee 归属。push 腿则按至多一次投递语义在等待期内重发提交触发器。管理员

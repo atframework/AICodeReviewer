@@ -26,7 +26,7 @@ import { isPlainObject } from "./utils.js";
 import { isMarkdownConfigMap } from "./markdown-document.js";
 import { agentWebSearchCredentialSchema, agentWebSearchSearxngSchema, searxngCredentialNames, workspaceSearxngFields, workspaceWebSearchCredentialProviderSchema, workspaceWebSearchFields } from "./config-web-search.js";
 import { workspaceReviewApiConfigSchema } from "./config-review-api.js";
-import { longTaskRoutingFields, orchestrationStageNames, reviewRoutingEvaluationFields, reviewRoutingFields, reviewRoutingSchema } from "./config-review-routing.js";
+import { orchestrationStageNames, reviewRoutingEvaluationFields, reviewRoutingFields, reviewRoutingSchema } from "./config-review-routing.js";
 import { piPackageDeclarationFields, piPackageMapSchema, piPackageNameSchema, piPluginMapSchema, piPluginResourceFields } from "./config-pi-packages.js";
 import type { AppConfigInput } from "./config.js";
 
@@ -565,8 +565,6 @@ export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined 
   if (section === "review_api" && (group === "tokens" || group === "branches") && path.length === 5) return [section, group];
   if (section === "review" && group === "routing" && field === "evaluation" && provider &&
       path.length === 7 && Object.hasOwn(reviewRoutingEvaluationFields, provider)) return [section, group, field, provider];
-  if (section === "review" && group === "routing" && field === "long_task" && provider &&
-      path.length === 7 && Object.hasOwn(longTaskRoutingFields, provider)) return [section, group, field, provider];
   if (section === "review" && group === "routing" && field === "orchestration" && provider) {
     if (path.length === 7 && ["enabled", "mode", "stages", "execution_tiers", "max_parallel_nodes", "memory"].includes(provider))
       return [section, group, field, provider];
@@ -1345,6 +1343,7 @@ export function collectEntityReferences(config: AppConfigInput): readonly Config
     addGroupRef(llm.default_model_chain, ["llm", "default_model_chain"]);
     addGroupRef(llm.triage_model_chain, ["llm", "triage_model_chain"]);
     addGroupRef(llm.author_resolution_model_chain, ["llm", "author_resolution_model_chain"]);
+    addGroupRef(getPathValue(config, ["agent", "improvement_loop", "model_chain"]), ["agent", "improvement_loop", "model_chain"]);
     if (isPlainObject(llm.per_provider_overrides)) {
       for (const id of Object.keys(llm.per_provider_overrides)) {
         add(["llm", "per_provider_overrides", id], { kind: "provider", id });

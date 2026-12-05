@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { agentCriterion, agentPlanSubmission, agentRubricVersion, agentScoreWeights, contentHashOf,
   reviewMemoryScope, selectOrchestrationModel, validateAgentPlan, type AgentPlanNode, type OrchestrationConfig, type ReviewEvent } from "@aicr/core";
-import { LlmProviderError, type ModelSpec } from "@aicr/llm";
+import { LlmProviderError, type LlmGatewayChatClient, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
-import type { AgentAttempt, AgentNodeResult, AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
+import type { AgentAttempt, AgentDiagnosticSignal, AgentNodeResult, AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
 import { z } from "zod";
+import { executeAgentImprovement, improvementLeaseMs } from "./agent-improvement-loop.js";
 import { budgetedTaskJournal, longTaskEvidence, readRange, readRangeJson, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 import { runBuiltinTaskSession } from "./builtin-task-session.js";
 import type { createAgentFileMemory } from "./agent-file-memory.js";
+import type { createAutoCommitDag } from "./auto-commit-dag.js";
+import type { createReviewRunDag } from "./review-run-dag.js";
 import type { createReviewApiRuntime } from "./review-api-runtime.js";
 import { summarizeLongTaskUsage } from "./review-long-task-runtime.js";
 import type { RuntimeConfigGeneration, RuntimeConfigManager } from "./runtime-config.js";
@@ -60,6 +64,11 @@ function view(run: AgentRun) {
         .map(node => ({ id: node.id, assessment: run.completed[`${run.activeVersion}:${node.id}`]?.assessment ?? "pending" })) ?? [],
     })),
     completed: run.completed,
+    ...(run.hostedReview?.owner === "auto_commit" ? {
+      source_batch_id: run.source.requestId, source_run_id: run.source.runId,
+    } : {}),
+    ...(run.improvementJob ? { improvement_loop: { status: run.improvementJob.status, reason: run.improvementJob.reason,
+      preview: run.improvementJob.preview } } : {}),
   };
 }
 
@@ -67,6 +76,10 @@ export function createAgentOrchestrationRuntime(options: {
   readonly queue: Queue;
   readonly config: RuntimeConfigManager;
   readonly source: Source;
+  readonly batchReview?: Pick<ReturnType<typeof createAutoCommitDag>, "source" | "reconcile">;
+  readonly reviewRunSource?: ReturnType<typeof createReviewRunDag>["source"];
+  readonly imImprovementSource?: (run: AgentRun, generation: RuntimeConfigGeneration, signal: AbortSignal) =>
+    Promise<{ event: ReviewEvent; authorized: (current: RuntimeConfigGeneration) => Promise<boolean> } | undefined>;
   readonly policy: (generation: RuntimeConfigGeneration, event: ReviewEvent) => OrchestrationConfig | undefined;
   readonly model: (generation: RuntimeConfigGeneration, chain: string, scope: string) => TaskModelChain;
   readonly modelPolicy: (generation: RuntimeConfigGeneration, scope: string) =>
@@ -76,29 +89,100 @@ export function createAgentOrchestrationRuntime(options: {
   readonly scratchRoot: string;
   readonly ledger: ReturnType<typeof createReviewModelRequestStore>;
   readonly memory?: ReturnType<typeof createAgentFileMemory>;
+  readonly improvement?: {
+    baseDir: string;
+    namespace: string;
+    prompt: () => Promise<string>;
+    model: (generation: RuntimeConfigGeneration, chain: string, scope: string) => TaskModelChain & { gateway: LlmGatewayChatClient };
+  };
   readonly onError: () => void;
 }) {
   const { queue, config, ledger } = options;
   const stopping = new AbortController();
   const active = new Map<string, { taskId: string; workspaceId: string; controller: AbortController; done: Promise<void> }>();
   let scanning: Promise<void> | undefined;
+  let diagnosing: Promise<void> | undefined;
+
+  function improvementPolicy(generation: RuntimeConfigGeneration) {
+    const policy = generation.config.agent?.improvement_loop;
+    return options.improvement && policy?.model_chain && policy.knowledge_dir
+      ? { chain: policy.model_chain, root: resolve(options.improvement.baseDir, policy.knowledge_dir) } : undefined;
+  }
+
+  async function scanImprovement() {
+    const service = options.improvement;
+    if (!service) return;
+    for (const candidate of await queue.listImprovementJobs()) {
+      if (stopping.signal.aborted) return;
+      const claimed = await queue.claimImprovement(candidate, improvementLeaseMs);
+      if (!claimed?.lease) continue;
+      const { run, lease } = claimed;
+      try {
+        const bound = await bindImprovement(run, stopping.signal);
+        const policy = bound && improvementPolicy(bound.generation);
+        const prompt = policy && await service.prompt();
+        if (stopping.signal.aborted) return;
+        if (!bound || !policy || !prompt || contentHashOf(prompt) !== run.improvement?.promptDigest ||
+          contentHashOf([service.namespace, policy.root, bound.scope]) !== run.improvement.library) {
+          await queue.finishImprovement(run, lease, "skipped", "source_or_configuration_unavailable");
+          continue;
+        }
+        await executeAgentImprovement({ queue, ledger, run, lease, root: policy.root, prompt,
+          chain: service.model(bound.generation, policy.chain, bound.scope), stopping: stopping.signal,
+          async authorized() {
+            const current = improvementPolicy(await config.admission());
+            return current?.root === policy.root && current.chain === policy.chain && await bound.allowed();
+          },
+          ...(bound.generation.config.llm.budget?.per_run_usd !== undefined
+            ? { budgetMicros: Math.floor(bound.generation.config.llm.budget.per_run_usd * 1_000_000) } : {}),
+        });
+      } catch {
+        if (!stopping.signal.aborted) await queue.deferImprovement(run, lease, "retry_wait");
+        options.onError();
+      }
+    }
+  }
+
+  async function resolveGeneration(run: AgentRun) {
+    const current = await config.admission();
+    return run.snapshot.startsWith("file:") ? (snapshot(current) === run.snapshot ? current : undefined)
+      : await config.resolveGeneration(run.snapshot).catch(() => undefined);
+  }
+
+  async function bindImprovement(run: AgentRun, signal: AbortSignal) {
+    const owner = run.hostedReview?.owner;
+    if (owner !== "im_command" && owner !== "auto_commit" && owner !== "review_run") return bind(run, signal);
+    const generation = await resolveGeneration(run);
+    const lookup = owner === "auto_commit" ? options.batchReview?.source
+      : owner === "review_run" ? options.reviewRunSource : options.imImprovementSource;
+    const source = generation && await lookup?.(run, generation, signal);
+    if (!generation || !source) return undefined;
+    const pinned = options.policy(generation, source.event);
+    if (pinned?.enabled !== true || pinned.mode !== "execute") return undefined;
+    const allowed = async () => {
+      const current = await config.admission();
+      if (!await source.authorized(current)) return false;
+      const live = options.policy(current, source.event);
+      return live?.enabled === true && live.mode === "execute";
+    };
+    if (await allowed()) return { generation, scope: reviewMemoryScope(source.event), allowed };
+  }
 
   async function bind(run: AgentRun, signal: AbortSignal) {
-    const current = await config.admission();
-    const generation = run.snapshot.startsWith("file:") ? (snapshot(current) === run.snapshot ? current : undefined)
-      : await config.resolveGeneration(run.snapshot).catch(() => undefined);
+    const generation = await resolveGeneration(run);
     if (!generation) return undefined;
     const source = await options.source(generation, { workspaceId: run.workspaceId, requestId: run.source.requestId,
-      runId: run.source.runId, allowDryRun: run.mode === "shadow", signal });
+      runId: run.source.runId, allowDryRun: run.mode === "shadow",
+      ...(run.hostedReview ? { diagnoseHostedReview: true } : {}), signal });
     if (typeof source === "string" || source.revision !== run.source.revision) return undefined;
     const policy = options.policy(generation, source.event);
     if (policy?.enabled !== true) return undefined;
     const prompts = await options.prompts();
-    if (contentHashOf(prompts) !== run.promptDigest) return undefined;
+    if (!run.hostedReview && contentHashOf(prompts) !== run.promptDigest) return undefined;
     const { event, authorized } = source;
     const allowed = async () => {
       const live = options.policy(await config.admission(), event);
-      return live?.enabled === true && (run.mode !== "execute" || live.mode === "execute") && await authorized();
+      return live?.enabled === true && (run.mode !== "execute" && !run.hostedReview || live.mode === "execute") && await authorized();
     };
     if (!await allowed()) return undefined;
     const scope = reviewMemoryScope(source.event);
@@ -112,6 +196,10 @@ export function createAgentOrchestrationRuntime(options: {
     const signal = AbortSignal.any([stopping.signal, controller.signal, AbortSignal.timeout(Math.max(1, run.deadline - Date.now()))]);
     const planning = attempt.role === "planner" || attempt.role === "replan";
     const budget = budgetedTaskJournal(ledger, run, chain, attempt.reserved, planning ? planRequests : nodeRequests, attempt);
+    const signals: Partial<Record<AgentDiagnosticSignal, number>> = {};
+    function record(code: AgentDiagnosticSignal) {
+      if (run.improvement) signals[code] = (signals[code] ?? 0) + 1;
+    }
     const modelPolicy = options.modelPolicy(generation, scope);
     const checkLease = async () => {
       signal.throwIfAborted();
@@ -159,7 +247,7 @@ export function createAgentOrchestrationRuntime(options: {
             await checkLease();
             if (invalid >= 2) return { status: "invalid", path: "", code: "correction_limit" };
             const parsed = validateAgentPlan(value, [scopeRef], run.acceptance);
-            if (parsed.status === "invalid") { invalid++; return parsed; }
+            if (parsed.status === "invalid") { invalid++; record("invalid_plan"); return parsed; }
             const plan = parsed.plan;
             const routes = Object.fromEntries(plan.nodes.map(node => [node.id, nodeChain(policy, node) ?? ""]));
             if (Object.values(routes).some(route => !route)) return { status: "invalid", path: "nodes", code: "model_chain_unavailable" };
@@ -202,13 +290,21 @@ export function createAgentOrchestrationRuntime(options: {
                 const verified = { ...range, end_line: last };
                 reads.push(verified);
                 return { ...verified, content };
+              } catch (error) {
+                record("source_read_failed");
+                throw error;
               } finally { await rm(directory, { recursive: true, force: true }); }
             },
           };
           return session(role, system, data, [sourceTool], output => {
-            const evidence = longTaskEvidence.parse(JSON.parse(output));
+            let evidence: z.infer<typeof longTaskEvidence>;
+            try { evidence = longTaskEvidence.parse(JSON.parse(output)); }
+            catch (error) { record("invalid_node_output"); throw error; }
             if (evidence.citations.some(citation => !reads.some(range => citation.path === range.path &&
-              citation.start_line >= range.start_line && citation.end_line <= range.end_line))) throw new Error("Unverified source citation.");
+              citation.start_line >= range.start_line && citation.end_line <= range.end_line))) {
+              record("unverified_citation");
+              throw new Error("Unverified source citation.");
+            }
             return evidence;
           }, () => { reads.length = 0; });
         }
@@ -226,9 +322,11 @@ export function createAgentOrchestrationRuntime(options: {
           ...(decision.gap ? { gap: decision.gap } : {}), inputDigest: contentHashOf([run.snapshot, work, chain.name, prompts.step, prompts.verify]) };
       }
       await checkLease();
-      await queue.settle(key, attempt.id, budget.costMicros - budget.unknownMicros, budget.unknownMicros, result);
+      await queue.settle(key, attempt.id, budget.costMicros - budget.unknownMicros, budget.unknownMicros, result,
+        run.improvement ? signals : undefined);
     } catch {
-      if (!signal.aborted) await queue.settle(key, attempt.id, budget.costMicros - budget.unknownMicros, budget.unknownMicros);
+      if (!signal.aborted) await queue.settle(key, attempt.id, budget.costMicros - budget.unknownMicros, budget.unknownMicros,
+        undefined, run.improvement ? signals : undefined);
     } finally {
       clearInterval(heartbeat);
     }
@@ -258,6 +356,11 @@ export function createAgentOrchestrationRuntime(options: {
   }
 
   async function scan() {
+    await queue.reconcileHostedReviews();
+    await queue.reconcileReviewRuns();
+    await options.batchReview?.reconcile(stopping.signal).catch(() => {
+      if (!stopping.signal.aborted) options.onError();
+    });
     for (const run of await queue.listActive()) {
       if (stopping.signal.aborted) return;
       if (active.size >= 8) break;
@@ -297,6 +400,9 @@ export function createAgentOrchestrationRuntime(options: {
   }
   function wake() {
     if (!stopping.signal.aborted && !scanning) scanning = scan().catch(options.onError).finally(() => { scanning = undefined; });
+    if (options.improvement && !stopping.signal.aborted && !diagnosing) {
+      diagnosing = scanImprovement().catch(options.onError).finally(() => { diagnosing = undefined; });
+    }
   }
   const timer = setInterval(wake, 500);
   timer.unref();
@@ -323,6 +429,8 @@ export function createAgentOrchestrationRuntime(options: {
       const budgetMicros = Math.min(input.budget_micros, limit === undefined ? Infinity : Math.floor(limit * 1_000_000));
       if (budgetMicros < 1) return "budget" as const;
       const promptDigest = contentHashOf(await options.prompts());
+      const improvement = improvementPolicy(generation);
+      const improvementPrompt = improvement && await options.improvement!.prompt().catch(options.onError);
       await config.withAdmissionPin(generation.snapshotId, async () => {
         signal.throwIfAborted();
         if (stopping.signal.aborted || !await source.authorized()) return;
@@ -331,6 +439,10 @@ export function createAgentOrchestrationRuntime(options: {
           objective: input.objective, acceptance: input.acceptance, mode, budgetMicros, promptDigest,
           ...(mode === "execute" && options.memory && policy.memory?.enabled
             ? { memory: { scope: reviewMemoryScope(source.event), ttlDays: policy.memory.ttl_days ?? 30 } } : {}),
+          ...(improvement && improvementPrompt ? { improvement: {
+            library: contentHashOf([options.improvement!.namespace, improvement.root, reviewMemoryScope(source.event)]),
+            promptDigest: contentHashOf(improvementPrompt),
+          } } : {}),
           deadline: Date.now() + input.timeout_seconds * 1000, maxParallel: policy.max_parallel_nodes ?? 2 });
       });
       const saved = await queue.read(key);
@@ -342,7 +454,25 @@ export function createAgentOrchestrationRuntime(options: {
       const run = await queue.read(key);
       if (!run) return undefined;
       const receipts = await ledger.readRun({ workspaceId: run.workspaceId, runId: run.runId });
-      return { ...view(run), usage: summarizeLongTaskUsage(receipts), model_requests: receipts };
+      const execution = receipts.filter(receipt => receipt.phase !== "improvement_loop");
+      const improvement = receipts.filter(receipt => receipt.phase === "improvement_loop");
+      return { ...view(run), usage: summarizeLongTaskUsage(execution), model_requests: execution,
+        ...(run.improvementJob ? { improvement_usage: summarizeLongTaskUsage(improvement), improvement_requests: improvement } : {}),
+      };
+    },
+    async previewForLocalReview(key: Parameters<Queue["read"]>[0]) {
+      const original = await queue.read(key);
+      if (original?.hostedReview?.owner !== "review_run" || original.mode !== "shadow" || !original.improvement) return undefined;
+      await queue.reconcileReviewRuns();
+      wake();
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline && !stopping.signal.aborted) {
+        const run = await queue.read(key);
+        if (!run) return undefined;
+        if (run.improvementJob && !run.improvementJob.readyAt) return view(run).improvement_loop;
+        await delay(100);
+      }
+      return { status: "pending" };
     },
     async cancel(key: Parameters<Queue["cancel"]>[0]) {
       if (!await queue.cancel(key)) return false;
@@ -355,10 +485,26 @@ export function createAgentOrchestrationRuntime(options: {
       await options.memory.revoke(run.memory.scope, entryId);
       return true;
     },
+    async updateIssue(key: Parameters<Queue["read"]>[0], issueId: string, edition: number, resolution?: { fix: string; verification: string }) {
+      const run = await queue.read(key);
+      const service = options.improvement;
+      if (!run?.improvement || !service || stopping.signal.aborted) return "not_found" as const;
+      const bound = await bindImprovement(run, stopping.signal);
+      const pinned = bound && improvementPolicy(bound.generation);
+      const current = improvementPolicy(await config.admission());
+      if (!bound || !pinned || current?.root !== pinned.root || current.chain !== pinned.chain ||
+        contentHashOf([service.namespace, current.root, bound.scope]) !== run.improvement.library || !await bound.allowed()) {
+        return "not_found" as const;
+      }
+      const result = await queue.updateImprovementIssue(run, issueId, edition, resolution);
+      wake();
+      return result;
+    },
     async close() {
       stopping.abort();
       clearInterval(timer);
       await scanning;
+      await diagnosing;
       await Promise.all([...active.values()].map(job => job.done));
     },
   };

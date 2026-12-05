@@ -328,14 +328,14 @@ function innerEnumValues(schema: z.ZodTypeAny): readonly string[] {
 }
 
 describe("enum parity", () => {
-  it("offers the direct LLM mode at every agent selection layer", () => {
+  it("offers only the built-in Agent at every selection layer", () => {
     for (const [page, id] of [
       ["agent", "agent:default"],
       ["workspaces", "workspaces:defaults.agent.default"],
       ["workspaces", "workspace:agent.default"],
       ["routing", "route:analysis.agent.default"],
     ] as const) {
-      expect(optionValues(findField(page, id)), `${page} ${id}`).toContain("native-llm");
+      expect(optionValues(findField(page, id)), `${page} ${id}`).toEqual(["builtin"]);
     }
   });
 
@@ -622,7 +622,7 @@ describe("visibleWhen", () => {
     }
     expect(findField("agent", "agent:web_search.providers").visibleWhen).toBeUndefined();
     expect(findField("agent", "agent:web_search.timeout_seconds").visibleWhen).toBeUndefined();
-    expect(findField("agent", "agent:web_search.timeout_seconds").capability).toContain("oh-my-pi");
+    expect(findField("agent", "agent:web_search.timeout_seconds").capability).toContain("built-in web search");
   });
 
   it("gates reflection.memory on reflection.enabled", () => {

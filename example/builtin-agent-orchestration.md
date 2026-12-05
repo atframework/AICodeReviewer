@@ -54,6 +54,24 @@ review:
 
 执行节点得 60 分时选 `complex`，90 分时选 `hardest`。若 workspace 将整张档位表替换为 30 分的 `complex` 和 80 分的 `hardest`，20 分任务因没有命中项而选最低阈值的 `complex`。
 
+## 自循环改进配置
+
+在已配置 v2 编排的部署中，加入以下全局配置。将 `diagnostic` 替换成服务中已有的模型组名。
+模型需要已知的输入、输出价格和 token 上限。
+
+```yaml
+agent:
+  improvement_loop:
+    model_chain: diagnostic
+    knowledge_dir: data/agent-improvement
+```
+
+通过 Admin 提交 v2 任务，或在启用 v2 `execute` 的工作区通过机器 API 或 IM 命令提交评审。
+任务结束后在 Admin 的 v2 任务接口查询 `improvement_loop.status`。机器 API 和 IM 使用各自返回的请求 ID。
+`exported` 表示文件已生成。进入知识库中该项目的目录，从最新编号打开 `INDEX.md`，
+再打开问题卡核对受影响的任务数、可能原因和验证方法。影子任务只在查询结果中给出预览。
+[配置和实现范围](../docs/ai/builtin-agent-improvement-loop.md#启用条件与任务边界)
+
 ## 三组离线对照样例
 
 在仓库根目录运行 `node packages/eval/scripts/compare-agent-orchestration.mjs`，可按本节合成收据重算结果。

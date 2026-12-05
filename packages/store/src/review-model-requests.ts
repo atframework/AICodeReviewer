@@ -20,7 +20,7 @@ export const REVIEW_MODEL_REQUESTS_SQL = `
 `;
 
 export type ModelRequestPhase = "primary" | "follow_up" | "compaction" | "classifier" | "subagent" | "long_task_step" | "long_task_verify"
-  | "planner" | "replan" | "execute" | "verify" | "review" | "summary" | "memory_extraction";
+  | "planner" | "replan" | "execute" | "verify" | "review" | "summary" | "memory_extraction" | "improvement_loop";
 type ModelIdentity = { readonly providerId: string; readonly modelId: string };
 type RunIdentity = { readonly workspaceId: string; readonly runId: string };
 type NodeAttemptRef = { readonly version: number; readonly nodeId: string; readonly attemptId: string };
@@ -31,6 +31,7 @@ type Usage = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
 export interface ReviewModelRequestReceipt {
   readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
   readonly status?: number;
+  readonly interruptionReason?: "response_limit";
   readonly usage?: Usage;
   readonly estimatedCostUsd?: number;
   readonly pricing?: "catalog" | "catalog_partial" | "fallback";
@@ -46,7 +47,7 @@ type ReadRow = {
 };
 
 function encodeReceipt(receipt: ReviewModelRequestReceipt): string {
-  const { state, status, estimatedCostUsd, pricing } = receipt;
+  const { state, status, interruptionReason, estimatedCostUsd, pricing } = receipt;
   const usage: Usage = {};
   for (const field of TOKEN_FIELDS) {
     const tokens = receipt.usage?.[field];
@@ -54,7 +55,8 @@ function encodeReceipt(receipt: ReviewModelRequestReceipt): string {
   }
   const hasUsage = Object.keys(usage).length > 0;
   const hasPrice = hasUsage && estimatedCostUsd !== undefined && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0;
-  return JSON.stringify({ state, status, usage: hasUsage ? usage : undefined,
+  return JSON.stringify({ state, status, interruptionReason: state === "interrupted" && interruptionReason === "response_limit"
+    ? interruptionReason : undefined, usage: hasUsage ? usage : undefined,
     estimatedCostUsd: hasPrice ? estimatedCostUsd : undefined, pricing: hasPrice ? pricing : undefined });
 }
 

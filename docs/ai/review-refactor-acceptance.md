@@ -60,8 +60,8 @@ Get-Command node,pnpm,git,rg
 
 功能 `http-reviews` · 主验收 `T8` · [实施步骤](review-refactor-implementation.md#外部创建状态查询与错误契约)
 
-- **执行**　用合法单源请求获取 202 和 Location。重复 POST、轮询至终态，验证可选 `dry_run` 与取消接口，再试无 Web Admin 时启用 API、缺键、媒体类型错误和断库。
-- **通过条件**　有效请求可查到同一固定目标与 run，无 PR 通道静默跳过、`dry_run` 外发为 0、取消递增 fence 并停止执行。终态重放 200。非法输入 400/415，断库 503，无凭空的成功接受。
+- **执行**　用合法单源请求获取 202 和 Location。重复 POST、轮询到任务结束，验证可选 `dry_run` 与取消接口，再试无 Web Admin 时启用 API、缺键、媒体类型错误和断库。
+- **通过条件**　有效请求可查到同一固定目标与 run，无 PR 通道静默跳过、`dry_run` 外发为 0、取消递增 fence 并停止执行。重放已结束的请求返回 200。非法输入 400/415，断库 503，无凭空的成功接受。
 - **保存证据**　脱敏 HTTP、request_id、run、取消状态和收据。
 
 #### 机器鉴权、多 token 与授权范围
@@ -185,7 +185,7 @@ Get-Command node,pnpm,git,rg
 功能 `pi-resume` · 主验收 `P2` · [实施步骤](review-refactor-implementation.md#会话分支恢复与交互模式)
 
 - **执行**　两 workspace 开同名文件。创建分支、导入、重启并恢复指定叶。交互请求在两类宿主分别运行。
-- **通过条件**　原分支可读、范围不串、已提交结果无重放。无人值守调用得到受控终态。
+- **通过条件**　原分支可读、范围不串、已提交结果无重放。无人值守调用得到明确的结束结果。
 - **保存证据**　会话树、叶 ID、UI/RPC 记录。
 
 #### Pi 插件兼容、安装与首轮上下文
@@ -267,7 +267,7 @@ Get-Command node,pnpm,git,rg
 
 功能 `usage` · 主验收 `U4` · [实施步骤](review-refactor-implementation.md#请求token费用与预算对账)
 
-- **执行**　执行 U4 的分类、429 后主评审、摘要及两个子任务，再重放终态。另测成功缺 usage 和预算竞争。
+- **执行**　执行 U4 的分类、429 后主评审、摘要及两个子任务，再重放结束时的收据。另测成功缺 usage 和预算竞争。
 - **通过条件**　录制端发送 6、完成 5，预览和父子未重复，未知保留未知。影子/压缩/子任务可分列且与总数相符。
 - **保存证据**　callId 账本、端点计数、run 与聚合。
 
@@ -284,7 +284,7 @@ Get-Command node,pnpm,git,rg
 功能 `review-routing` · 主验收 `R1` · [实施步骤](review-refactor-implementation.md#快速分类简繁评审与-model_chain)
 
 - **执行**　两个 workspace 选不同命名组，分类文本正常/非法/超时分别跑。检查守卫、实际模型及一次升级。
-- **通过条件**　简单项去配置的便宜链，高风险和证据不足走复杂链或预算终态。禁用额外分类请求为 0。分类模型选择有 R6 实测依据。
+- **通过条件**　简单项去配置的便宜链，高风险和证据不足走复杂链，预算不足时结束。禁用额外分类请求为 0。分类模型选择有 R6 实测依据。
 - **保存证据**　决策、有效链、调用及校准对照。
 
 #### 长程任务分类、检查点与恢复
@@ -293,7 +293,7 @@ Get-Command node,pnpm,git,rg
 
 - **执行**　分别在 SQLite 文件配置及 PostgreSQL 数据库配置下运行简单只读和跨服务两步任务。先提交固定机器评审，再移动分支。第一步提交前后分别更换执行进程。补测同操作 ID 重放、未知引用、低预算、跨 workspace 查询和运行中取消。
 - **通过条件**　两类任务进入各自模型组，分类工具数为零。步骤只能引用所读的固定版本行。恢复会跳过已提交步骤和分类，中断请求留账。预算不足时外发为零，取消后活动模型连接关闭。Admin 查询/账本的请求数及已报告 tokens 相符。
-- **保存证据**　源 revision、两个进程的任务状态、分类与步骤收据、取消和重放响应。另核对活跃任务保护配置快照，历史清理只淘汰到期终态。
+- **保存证据**　源 revision、两个进程的任务状态、分类与步骤收据、取消和重放响应。另核对活跃任务保护配置快照，历史清理只淘汰已结束且到期的任务记录。
 
 #### 内置提示词、skills 与工具权限
 
@@ -301,7 +301,7 @@ Get-Command node,pnpm,git,rg
 
 - **执行**　同一 fixture 在简单/复杂、旧/新模板、压缩前后运行，另测不可信输入和不可见上下文。
 - **通过条件**　有发现按行给证据和 summary。无发现合规 skip。pending 后补取，分类无工具，子任务无发布权限。
-- **保存证据**　模板版本、受控输入、工具与终态。
+- **保存证据**　模板版本、受控输入、工具和任务结果。
 
 #### 复杂档全量回判与简单档随机复评
 
@@ -328,7 +328,7 @@ Get-Command node,pnpm,git,rg
 功能 `route-quality` · 主验收 `R6` · 必验组合 `all-simple all-complex cheap-classifier strong-classifier` · [实施步骤](review-refactor-implementation.md#免人工盲评的校准与质量放行)
 
 - **执行**　使用未参与调参的跨仓库/时间样本，纳入复杂无缺陷、两链各有独有问题以及不可安全重放的长任务。
-- **通过条件**　证据不足列未知。可验证结果和模型意见分开。按 R6 预登记门槛报告关键缺陷、费用、延迟、样本覆盖，四组都有实际 worker 证据。
+- **通过条件**　四组都有实际 worker 证据，按 R6 核对样本覆盖、初派、请求账本和延迟。证据不足列未知。报告关键缺陷命中和按公开 API 单价计算的费用估价。
 - **保存证据**　留出集版本、断言、四组账单与质量报告。
 
 ### 既有链路与发行
@@ -362,7 +362,7 @@ Get-Command node,pnpm,git,rg
 功能 `run-controls` · 主验收 `F1` · [实施步骤](review-refactor-implementation.md#既有-runslive取消与重评)
 
 - **执行**　在 Runs/Live 查同一 run，取消后刷新。在临时库对保留完整事件的旧 run 发起管理端重评。
-- **通过条件**　终态与账本一致，取消后没有新发送。重评沿原有授权与版本语义。管理端入口和新 v1 持久接受入口分别记录恢复边界。
+- **通过条件**　任务结果与账本一致，取消后没有新发送。重评沿原有授权与版本语义。管理端入口和新 v1 持久接受入口分别记录恢复边界。
 - **保存证据**　浏览器、live 事件、历史来源和两次 run。
 
 #### 外部 Agent 退役、历史兼容与回滚
@@ -409,13 +409,13 @@ Get-Command node,pnpm,git,rg
 | 编号 | 从用户入口执行 | 必须能够独立核对的结果 |
 | --- | --- | --- |
 | F1 执行与兼容 | 从 CLI `review --dry-run`、Webhook/trigger、排程与自动批次、HTTP v1、Admin 和 IM 各提交已知变更。再运行可恢复的长任务及真插件子任务，检查无外部 Agent 的干净镜像。 | 每个入口均可按同一 v2 根 ID 核对 DAG、节点尝试、内置 session、固定源和请求账本。dry-run 外发 0，正式发布仅有预期收据。核验 P1–P5、G1–G3 及七种旧 CLI 配置的迁移记录。 |
-| F2 成本与质量 | 同一留出集执行四组对照，再从外部请求触发一次普通审查及一次有 shadow 的审查。用易改档、单行权限和复杂无缺陷三类样本核对回判。 | 自动报告列样本/未知/模型版本/缺陷断言/费用/时延；校准和 release 阈值符合 R6。比对 U4 发送 6/完成 5；Q1 用固定 1,000 条 decision 得 6%。默认阈值边界 C4 单测及真实 session 均有记录。 |
-| F3 身份、VCS 与恢复 | POST 后移动分支、模拟响应丢失，以相同 key 重放并 GET。评审中换 worker，排队时撤权，再覆盖发布收据未知。Git、P4、SVN 用各自的真实仓库。 | 比较原始 VCS 版本、HTTP 的 resolved_target、worker 实际 diff 和报告版本；已接受请求指向同一原始变更。已知收据重放数为 0；拒绝鉴权导致的取源与模型调用为 0。双数据库均保有终态。 |
+| F2 选路和用量 | 同一留出集执行四组对照，再从外部请求触发一次普通审查及一次有 shadow 的审查。用易改档、单行权限和复杂无缺陷三类样本核对回判。 | 报告样本、未知结果、模型版本、缺陷命中、API 费用估价和时延。按 R6 核对覆盖、初派与延迟。比对 U4 发送 6 次、完成 5 次。Q1 用固定 1,000 条选路记录得 6%。默认阈值边界 C4 通过单测及真实会话核对。 |
+| F3 身份、VCS 与恢复 | POST 后移动分支、模拟响应丢失，以相同 key 重放并 GET。评审中换 worker，排队时撤权，再覆盖发布收据未知。Git、P4、SVN 用各自的真实仓库。 | 比较原始 VCS 版本、HTTP 的 resolved_target、worker 实际 diff 和报告版本；已接受请求指向同一原始变更。已知收据重放数为 0；拒绝鉴权导致的取源与模型调用为 0。两个数据库均保有任务结束时的结果。 |
 | F4 配置隔离 | 对 A02 字段矩阵经文件、控制台分别更改。两个 workspace 同时运行，新旧 generation 跨过一次发布；轮换搜索 key、导出 header 和触发 token，重启后清除覆盖。 | 核对每个实际生效值/来源和两类外部接收器的身份记录；旧任务业务配置固定，当前撤权生效，其他 workspace 不串用凭据；重启后可恢复，清除覆盖回到文件值。 |
 | F5 指标与管理页 | 固定 UTC 窗口灌入 O01/O02 fixture，切换全局、两个 workspace、空窗口，进行真实 scrape 和 OTLP 推送。让一个接收端短暂拒绝，再轮换目的地址。 | 核对 S1 的 H/M、磁盘字节口径、Q1 的四格及两类分母。SQL、API、UI、两接收端使用相同单位/窗口；失败可见，正式评审、计费与本地查询继续。 |
 | F6 发行与回滚 | A08 在隔离环境预演上版回滚和切回。A09 刷新、重建并以最终制品从空目录离线启动；阻断模型目录出网，模型服务使用允许的测试端点。 | 最终包/镜像内资产摘要等于刷新文件，能解析实际三条模型链。恢复历史数据和已有缓存成功，旧版回滚演练可追溯。保存最终基线发现数、镜像标识、全套报告及资源清理结果。 |
 
-**HTTP 复验示例。** B03 完成后，在仓库根设置 `AICR_TEST_REVIEW_BASE` 为临时服务的受信 HTTPS 基址，`AICR_TEST_REVIEW_TOKEN` 为有 create/read 授权的合成身份。将 B02 创建的一次性 bare Git 仓库作为 `payments` 的单源，设置 `AICR_TEST_GIT_ORIGIN` 为其本地地址。该库放在本次的 `build/tmp/` 子目录中；预先让 `release/2.1` 指向提交 A，让 `fixture-next-tip` 指向有后续改动的提交 B。示例会在首次接受后将前一个引用从 A 移到 B，使用同一幂等键重放并轮询终态。每轮使用独立 fixture，完成后按 F3 对照 run 和收据。
+**HTTP 复验示例。** B03 完成后，在仓库根设置 `AICR_TEST_REVIEW_BASE` 为临时服务的受信 HTTPS 基址，`AICR_TEST_REVIEW_TOKEN` 为有 create/read 授权的合成身份。将 B02 创建的一次性 bare Git 仓库作为 `payments` 的单源，设置 `AICR_TEST_GIT_ORIGIN` 为其本地地址。该库放在本次的 `build/tmp/` 子目录中；预先让 `release/2.1` 指向提交 A，让 `fixture-next-tip` 指向有后续改动的提交 B。示例会在首次接受后将前一个引用从 A 移到 B，使用同一幂等键重放并轮询到任务结束。每轮使用独立 fixture，完成后按 F3 对照 run 和收据。
 
 ```powershell
 $reviewBase = $env:AICR_TEST_REVIEW_BASE.TrimEnd('/')
@@ -454,7 +454,7 @@ do {
   $status = Invoke-RestMethod -Uri "$reviewBase$pollPath" -Headers $pollHeaders -TimeoutSec 10 -ResponseHeadersVariable replyHeaders
   if ($status.request_id -ne $first.request_id) { throw '查询返回其他请求' }
 } while ($status.state -in 'queued','running','publishing')
-if ($status.state -notin 'succeeded','skipped' -or $status.resolved_target.head -ne $first.resolved_target.head) { throw '终态或固定版本错误' }
+if ($status.state -notin 'succeeded','skipped' -or $status.resolved_target.head -ne $first.resolved_target.head) { throw '任务状态或固定版本错误' }
 ```
 
 ## 最终证据清单

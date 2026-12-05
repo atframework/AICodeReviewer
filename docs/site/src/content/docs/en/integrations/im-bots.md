@@ -709,6 +709,12 @@ workspace concurrency limit. Git requires a full commit hash reachable from
 the configured repository; SVN and P4 require a positive revision number.
 A repeated request for the same active workspace, repository and revision
 reuses the existing review without consuming the quota for a new request.
+When v2 orchestration is enabled in `execute` mode for the workspace, a new
+review runs as a fixed v2 node on the built-in agent. If the Agent Improvement
+Loop is enabled, diagnosis waits until the IM request has a recorded review and
+publication outcome. Administrators can inspect it with the original IM
+request ID in the v2 task endpoint. [Agent Improvement Loop](/en/start/dashboard/#v2-long-tasks)
+
 `aicr status` reveals a request only to its original actor on the original
 connection and conversation, while its repository remains allowed by the
 status binding. An interrupted review recovers per phase: a crash during

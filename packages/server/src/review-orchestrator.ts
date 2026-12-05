@@ -60,8 +60,7 @@ import type {
 import {
   BUILTIN_LENS_MOUNT,
   materializeRuntimeBundle,
-  OMP_AGENT_DIR_NAME,
-  PI_AGENT_DIR_NAME,
+  BUILTIN_AGENT_DIR_NAME,
 } from "@aicr/agents";
 import type { BuiltinReviewSessionRecovery } from "./builtin-review-session.js";
 import { prepareBuiltinSessionFork } from "./builtin-session-navigation.js";
@@ -225,6 +224,10 @@ export interface ReviewOrchestrationContext {
   readonly runId?: string;
   /** Execution path feeding the run; defaults to "webhook" for live-run reporting. */
   readonly runSource?: LiveRunSource;
+  /** Set by a trusted entrypoint after it claims the persisted v2 review node. */
+  readonly hostedDag?: true;
+  /** The caller persists the final review_runs row after its retries. */
+  readonly persistReviewLifecycle?: true;
   /** 1-based attempt counter when the caller retries with the same runId. */
   readonly attempt?: number;
   /**
@@ -256,6 +259,8 @@ export interface ReviewOrchestrationContext {
 }
 
 export interface ServerReviewOrchestrationOptions {
+  readonly runWithReviewDag?: ((context: ReviewOrchestrationContext, options: ServerReviewOrchestrationOptions) =>
+    Promise<ReviewOrchestrationResult>) | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly executionConcurrency?: ExecutionConcurrency;
   /** Hold the task's generation lease across options resolution and execution. */
@@ -319,7 +324,9 @@ export interface ServerReviewOrchestrationOptions {
   readonly builtinModelRequestJournal?: (workspaceId: string, runId: string) => ReviewModelRequestJournal;
   readonly beforeAgentCall?: (model: ModelSpec) => Promise<void>;
   readonly onAgentCost?: (costUsd: number) => void;
+  readonly onUnsupportedAgentReviewTool?: () => Promise<void>;
   readonly allowDirectFallback?: boolean;
+  readonly hostedReviewDag?: boolean;
   /** Resolve once per run; all model-dependent options belong to that workspace. */
   readonly modelOptionsResolver?: (
     workspaceId: string,
@@ -470,6 +477,7 @@ type RoutedReviewOptions = Pick<ServerReviewOrchestrationOptions, "llm" | "model
   "builtinPackages" | "restoreBuiltinPackages">;
 
 export interface ReviewOrchestrationResult {
+  readonly orchestrationTaskId?: string;
   readonly configVersion?: ExecutionConfigVersion;
   readonly status: "dry_run" | "published" | "skipped";
   readonly sourceRoot: string;
@@ -932,7 +940,7 @@ function buildJsonToolContract(): string {
     "Do not speculate. If you have not read the surrounding code, fetch it first. Every reported problem must be backed by code you have actually read.",
     "Diff hunks may end at an opening brace or a statement that starts a new scope; treat that as a visible scope boundary, not as incomplete code.",
     "Focus all output on validated problems. Do not narrate files, hunks, or areas that were checked and found correct — not in tool inputs, not in summaries, and not in notes.",
-    "If there are no actionable problems, or the changed file has no reviewable code, emit aicr.skip with a concise reason such as lgtm or no_reviewable_code; that skip is the complete output.",
+    "If there are no actionable problems, call aicr.skip with reason exactly lgtm. If there is no reviewable code, use reason exactly no_reviewable_code. The skip is the complete output.",
     "If you found any actionable problem, emit one aicr.report_problem per problem; never mention found-problem counts only in a summary.",
     "When useful, add a short title to aicr.publish_summary input.title so summary channels can render a concise heading.",
     "Preferred shape:",
@@ -1243,11 +1251,11 @@ function agentConfigDirEnvVars(
     XDG_STATE_HOME: joinPath(".aicr-xdg-state"),
     XDG_RUNTIME_DIR: joinPath(".aicr-xdg-runtime"),
   };
-  if (kind === "builtin" || kind === "pi" || kind === "oh-my-pi") {
+  if (kind === "builtin") {
     return {
       ...isolated,
       PI_CODING_AGENT_DIR: joinPath(
-        kind === "oh-my-pi" ? OMP_AGENT_DIR_NAME : PI_AGENT_DIR_NAME,
+        BUILTIN_AGENT_DIR_NAME,
       ),
     };
   }
@@ -2589,7 +2597,7 @@ async function runAgentReviewInDirs(
           ...output,
           description: `${output.description} ${ROUTING_ASSESSMENT_INSTRUCTION}`,
           inputSchema: { ...output.inputSchema, properties: { ...output.inputSchema.properties as object,
-            routing_assessment: { description: "Optional internal complexity assessment. See the tool description." },
+            routing_assessment: { description: "Optional internal complexity assessment. Pass an object using the shape in the tool description." },
           } },
           async call(input: unknown) {
             const result = await output.call(input);
@@ -2974,6 +2982,7 @@ async function requestReviewCompletion(
     );
   }
 
+  if (options.hostedReviewDag) throw new Error("The v2 review node requires the built-in worker and sandbox.");
   return requestDirectLlmCompletion(
     systemPrompt,
     options,
@@ -3191,6 +3200,8 @@ function extractJsonPayload(content: string): unknown {
 
 const KILO_MCP_TOOL_NAME_RE = /^(?:[a-z0-9_-]+)_aicr[_]([a-z_]+)$/iu;
 
+class UnsupportedAicrToolNameError extends TypeError {}
+
 function normalizeToolName(value: unknown): AicrOutputToolName {
   if (typeof value === "string") {
     const suffix = KILO_MCP_TOOL_NAME_RE.exec(value)?.[1];
@@ -3200,7 +3211,7 @@ function normalizeToolName(value: unknown): AicrOutputToolName {
     }
   }
 
-  throw new TypeError(`Unsupported AICR tool name: ${String(value)}`);
+  throw new UnsupportedAicrToolNameError(`Unsupported AICR tool name: ${String(value)}`);
 }
 
 function problemToToolInput(value: unknown): ReportProblemInput {
@@ -3570,7 +3581,7 @@ async function collectCompletionOutputs(
   completion: ReviewCompletionResult,
   tools: readonly AicrOutputToolDefinition[],
   collector: AicrOutputCollector,
-  options: ParseToolCallOptions = {},
+  onUnsupportedTool: ServerReviewOrchestrationOptions["onUnsupportedAgentReviewTool"],
 ): Promise<ToolCallExecutionResult> {
   const executions: ToolCallExecutionResult[] = [];
 
@@ -3624,9 +3635,15 @@ async function collectCompletionOutputs(
 
   // Fall back to text-based parsing only when no structured output was collected
   // via MCP state or stream tool-call events.
-  executions.push(
-    await callAicrTools(completion.llmResult.content, tools, options),
-  );
+  try {
+    executions.push(await callAicrTools(completion.llmResult.content, tools, {
+      allowNaturalLanguageSummary: completion.agentResult === undefined,
+    }));
+  } catch (error) {
+    if (!completion.agentResult || !(error instanceof UnsupportedAicrToolNameError)) throw error;
+    console.warn(JSON.stringify({ level: "warn", msg: "Agent text output named an unsupported review tool." }));
+    await onUnsupportedTool?.();
+  }
   return mergeToolExecutionResults(...executions);
 }
 
@@ -3752,7 +3769,7 @@ function buildContextFollowUpPrompt(
           ? "The previous output reported problems while its aicr.fetch_more_context requests were still pending; AICR has now fetched that context from VCS."
           : "The previous output did not include parseable final review problems, summary, or skip reason.",
     "Use the original task plus the context below to finish the review now.",
-    "Return one JSON object only. Prefer problems plus summary; if there are no actionable problems or no reviewable code, call aicr.skip with a concise reason such as lgtm or no_reviewable_code.",
+    "Return one JSON object only. Prefer problems plus summary. Call aicr.skip with reason exactly lgtm for no actionable problems or exactly no_reviewable_code for no reviewable code.",
     "If you found any actionable problem, emit one aicr.report_problem entry per problem with file and line; do not mention problem counts only in a summary.",
     "Use aicr.fetch_more_context only for a concrete changed file or a narrowly related repository file; never ask the user to provide diff or source context.",
     "Use aicr.try_blame only for VCS-verified line attribution; do not guess authors from prose, usernames, or commit summaries.",
@@ -4145,6 +4162,9 @@ export async function runReviewOrchestration(
     );
   }
   context.signal?.throwIfAborted();
+  if (options.runWithReviewDag && context.persistReviewLifecycle && !context.hostedDag) {
+    return options.runWithReviewDag(context, options);
+  }
   if (options.modelOptionsResolver && !options.optionsResolver) {
     options = {
       ...options,
@@ -4775,7 +4795,7 @@ async function executeReviewInRunDirs(
     );
   }
   const runMetricsAccumulator = createReviewRunMetricsAccumulator();
-  const sessionDirectory = join(runDirs.agentDir, PI_AGENT_DIR_NAME, "sessions");
+  const sessionDirectory = join(runDirs.agentDir, BUILTIN_AGENT_DIR_NAME, "sessions");
   const recovery = options.agentAdapter?.kind === "builtin" ? options.builtinSessionRecovery : undefined;
   let importedCheckpoint: BuiltinSessionCheckpoint | undefined;
   if (options.builtinSessionImport) {
@@ -5206,9 +5226,7 @@ async function executeReviewInRunDirs(
   );
   accumulateCompletion(completion);
   let lastAgentResult = completion.agentResult;
-  let execution = await collectCompletionOutputs(completion, tools, collector, {
-    allowNaturalLanguageSummary: completion.agentResult === undefined,
-  });
+  let execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool);
   let outputState = collector.snapshot();
   let agentFollowUps = restored?.nextAgentFollowUp ?? 0;
   let directAttempts = completion.agentResult ? 0 : 1;
@@ -5244,9 +5262,7 @@ async function executeReviewInRunDirs(
       agentFollowUps = 0;
       directAttempts = completion.agentResult ? 0 : 1;
       usedDirectFallback = false;
-      execution = await collectCompletionOutputs(completion, tools, collector, {
-        allowNaturalLanguageSummary: completion.agentResult === undefined,
-      });
+      execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool);
       outputState = collector.snapshot();
     }
     const summaryOnlyProblemClaim =
@@ -5399,9 +5415,7 @@ async function executeReviewInRunDirs(
     }
     accumulateCompletion(completion);
     if (completion.agentResult) lastAgentResult = completion.agentResult;
-    execution = await collectCompletionOutputs(completion, tools, collector, {
-      allowNaturalLanguageSummary: completion.agentResult === undefined,
-    });
+    execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool);
     outputState = collector.snapshot();
   }
 

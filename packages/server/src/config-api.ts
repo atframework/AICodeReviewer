@@ -114,6 +114,8 @@ export interface ConfigApiOptions {
     readonly operationId: string }) => Promise<"accepted" | "unavailable" | "changed">;
   /** Runtime generation installer; when absent, publishes skip local install. */
   readonly manager?: RuntimeConfigManager | undefined;
+  readonly requireV2?: boolean;
+  readonly validateEffective?: ((candidate: AppConfig) => void) | undefined;
   readonly envLookup?: ((name: string) => string | undefined) | undefined;
   readonly maxBodyBytes?: number | undefined;
   /**
@@ -620,7 +622,6 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
           const selected = resolveAnalysisSelection(view.effective, name).reviewRouting;
           const stored = view.database.workspaceOverrides?.[name]?.review?.routing;
           const fields = ["enabled", "classifier_model_chain", "simple_model_chain", "complex_model_chain",
-            "long_task.enabled", "long_task.classifier_model_chain", "long_task.simple_model_chain", "long_task.complex_model_chain",
             "evaluation.enabled", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
             "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency"];
           return {
@@ -742,10 +743,26 @@ function entityIdsAtPath(overlay: unknown, path: readonly string[], idField: str
 
 /** Lazily built UI spec: derived from the inventory, never per-request. */
 let cachedConfigUiSpec: ConfigUiSpec | undefined;
+let cachedV2ConfigUiSpec: ConfigUiSpec | undefined;
 
-function configUiSpec(): ConfigUiSpec {
+function configUiSpec(requireV2: boolean | undefined): ConfigUiSpec {
   cachedConfigUiSpec ??= buildConfigUiSpec();
-  return cachedConfigUiSpec;
+  if (!requireV2) return cachedConfigUiSpec;
+  cachedV2ConfigUiSpec ??= {
+    ...cachedConfigUiSpec,
+    pages: cachedConfigUiSpec.pages.map((page) => ({ ...page,
+      sections: page.sections.map((section) => ({ ...section,
+        fields: section.fields.map((field) => {
+          const path = field.path.slice(-2).join(".");
+          if (path === "orchestration.mode") {
+            return { ...field, options: field.options?.filter((choice) => choice.value === "execute") ?? [] };
+          }
+          return field;
+        }),
+      })).filter((section) => section.fields.length > 0),
+    })),
+  };
+  return cachedV2ConfigUiSpec;
 }
 
 /**
@@ -806,7 +823,8 @@ const CONFIG_OPTIONS_SOURCES: Readonly<Record<string, (options: ConfigApiOptions
 // ---------------------------------------------------------------------------
 
 export function createConfigApi(options: ConfigApiOptions): Hono {
-  const validateReviewApi = (candidate: AppConfig) => {
+  const validateEffective = (candidate: AppConfig) => {
+    options.validateEffective?.(candidate);
     if (candidate.review_api?.enabled !== true) return;
     const opened = options.secretSealing ? openConfigSecretLiterals(candidate, options.secretSealing) : candidate;
     compileReviewApiTokenIndex(opened, options.namespace, options.envLookup);
@@ -925,7 +943,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
       }
       const keys: (readonly string[])[] = [];
       if (pageParam !== undefined) {
-        const page = configUiSpec().pages.find((candidate) => candidate.id === pageParam);
+        const page = configUiSpec(options.requireV2).pages.find((candidate) => candidate.id === pageParam);
         if (page === undefined) {
           return c.json({ error: "invalid_request", message: `Unknown page "${pageParam}".` }, 400);
         }
@@ -1063,7 +1081,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
   app.get("/schema", (c) => {
     return c.json({
       protocolVersion: 2,
-      uiSpec: configUiSpec(),
+      uiSpec: configUiSpec(options.requireV2),
       formatVersion: options.formatVersion ?? 2,
       // Global prefixes where the database wins over the file (§3.15
       // exception); the dashboard renders reset controls for these pages.
@@ -1115,7 +1133,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         operations: body.value.operations as readonly ConfigChangesetOperation[],
         formatVersion: options.formatVersion ?? 2,
         secretSealing: options.secretSealing,
-        validateEffective: validateReviewApi,
+        validateEffective,
       });
       // A09: preview is side-effect free by contract; the preview service
       // itself never writes. Report shape only — no env values exist here.
@@ -1179,7 +1197,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         operations,
         formatVersion: Math.min(writeFormat, Math.max(current.formatVersion, minimumDatabaseFormatForChangeset(operations))),
       });
-      validateReviewApi(prepared.effective);
+      validateEffective(prepared.effective);
       const result = await publishConfig(options.store, prepared, {
         secretSealing: options.secretSealing,
         ...(options.manager
@@ -1307,7 +1325,7 @@ export function createConfigApi(options: ConfigApiOptions): Hono {
         ...((options.formatVersion ?? 2) >= CONFIG_WORKSPACE_OVERRIDE_FORMAT ? {} : { formatVersion: options.formatVersion ?? 2 }),
       });
       assertNoInlineCredentials(prepared.document);
-      validateReviewApi(prepared.effective);
+      validateEffective(prepared.effective);
       const result = await publishConfig(options.store, prepared, {
         secretSealing: options.secretSealing,
         ...(options.manager

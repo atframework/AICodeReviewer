@@ -1,11 +1,9 @@
 import { z } from "zod";
 
 /**
- * Credential providers whose omp-native env var name is verified for AICR
- * env-name indirection (omp 18.0.6, `docs/tools/web_search.md` + binary strings;
- * `packages/agents/src/oh-my-pi.ts` holds the env-name mapping and must stay in
- * sync). OAuth-stored providers (perplexity/gemini/codex OAuth) are excluded:
- * the per-run `PI_CODING_AGENT_DIR` bundle has no auth store.
+ * Search credential keys supported by the configuration and its secret policy.
+ * The host broker grants only providers in the built-in worker's transport list
+ * and resolves their credentials before sending each allowed request.
  */
 export const agentWebSearchCredentialProviderSchema = z.enum([
   "tavily",

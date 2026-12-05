@@ -88,6 +88,19 @@ function executionInput(overrides: Partial<ImReviewExecutionInput> = {}): ImRevi
 }
 
 describe("IM review executor publication recovery", () => {
+  it.each([false, true])("classifies a v2 error after delivery has started (%s)", async publishing => {
+    const runReview = vi.fn<typeof runReviewOrchestration>(async (context) => {
+      expect(context.hostedDag).toBe(true);
+      if (publishing) await context.publicationRecovery!.onChannelStart!("fixture");
+      throw new Error("fixture review failed");
+    });
+    const execute = createImReviewExecutor({ store, orchestrationOptions: {} as ServerReviewOrchestrationOptions,
+      runReview, prepareDag: async () => ({ optionsFor: () => ({}) }) });
+    expect(await execute(executionInput())).toEqual(publishing
+      ? { state: "publication_unknown", errorCode: "im.review_failed_unknown" }
+      : { state: "failed", errorCode: "im.review_execution_failed" });
+  });
+
   it.each(platforms)("blocks %s analysis when current authorization has been revoked", async platform => {
     const runReview = vi.fn<typeof runReviewOrchestration>();
     const execute = createImReviewExecutor({ store, orchestrationOptions: {} as ServerReviewOrchestrationOptions, runReview });

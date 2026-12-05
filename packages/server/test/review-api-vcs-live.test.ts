@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { appConfigSchema } from "@aicr/core";
+import { closeStoreDb, createStoreDb } from "@aicr/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { bootstrapServerApp } from "../src/bootstrap.js";
@@ -50,20 +51,50 @@ async function scratch(kind: string): Promise<string> {
 async function review(directory: string, source: SourceFixture): Promise<void> {
   const head = source.head ?? "1";
   const prompts: string[] = [];
+  const diagnostics: string[] = [];
   const model = createServer(async (req, res) => {
     if (req.method !== "POST" || req.url !== "/v1/chat/completions") { res.writeHead(404).end(); return; }
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
-    prompts.push(Buffer.concat(chunks).toString());
+    const body = Buffer.concat(chunks).toString();
+    const diagnostic = !JSON.parse(body).stream;
+    (diagnostic ? diagnostics : prompts).push(body);
+    if (!diagnostic) {
+      const call = prompts.length === 1 ? { name: "aicr_get_review_context", arguments: "{}" }
+        : prompts.length === 2 ? { name: "aicr_publish_summary", arguments: '{"markdown":"Fixed review fixture."}' } : undefined;
+      const chunk = (delta: object, finish: string | null, usage?: object) => res.write(`data: ${JSON.stringify({
+        id: "review-fixture", model: "fixture", object: "chat.completion.chunk",
+        choices: usage ? [] : [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}),
+      })}\n\n`);
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      chunk(call ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${prompts.length}`, type: "function",
+        function: call }] }
+        : { role: "assistant", content: "Fixed review fixture." }, null);
+      chunk({}, call ? "tool_calls" : "stop");
+      chunk({}, null, { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 });
+      res.end("data: [DONE]\n\n");
+      return;
+    }
     res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-      choices: [{ message: { content: '{"summary":"Fixed review fixture."}' } }],
+      choices: [{ message: { content: '{"outcome":"no_issue"}' } }],
       usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
     }));
   });
-  await new Promise<void>(done => model.listen(0, "127.0.0.1", done));
+  const modelPort = await freeLoopbackPort();
+  await new Promise<void>((done, reject) => {
+    model.once("error", reject);
+    model.listen(modelPort, "127.0.0.1", done);
+  });
   try {
     const config = appConfigSchema.parse({
-      triggers: [source.trigger], agent: { default: "native-llm" },
+      triggers: [source.trigger], agent: {
+        sandbox: { kind: "native" },
+        improvement_loop: { model_chain: "default", knowledge_dir: "improvement" },
+      },
+      review: { routing: { orchestration: { enabled: true, mode: "execute",
+        stages: { planner: { model_chain: "default" } },
+        execution_tiers: [{ min_score: 0, model_chain: "default" }],
+      } } },
       review_api: { enabled: true, tokens: [{ id: "ci", principal: "ci", scopes: ["review:create", "review:read"],
         secret: { value: secret }, workspaces: ["fixture"] }] },
       workspaces: { instances: { fixture: { source_repo: { trigger: "primary", repo: source.repo },
@@ -71,11 +102,14 @@ async function review(directory: string, source: SourceFixture): Promise<void> {
       storage: { database: { kind: "sqlite", sqlite: { path: join(directory, "app.sqlite") } } },
       llm: { providers: [{ id: "loopback", kind: "openai_compatible", base_url: `${origin(model)}/v1` }],
         default_model_chain: "default", model_chain: { default: [{ provider: "loopback", model: "fixture", role: "heavy" }] },
-        model_catalog: { enabled: false } },
+        model_catalog: { enabled: true, offline: true, cache: { backend: "memory" },
+          overrides: { "loopback/fixture": { context_window: 16000, max_output_tokens: 1024,
+            cost_input_per_mtok: 1, cost_output_per_mtok: 1, supports_tool_call: true } } } },
     });
-    const bootstrap = async () => bootstrapServerApp({ config, baseDir: directory, baseSystemPrompt: "Review the fixed change.\n{{TASK_CONTEXT}}" });
+    const bootstrap = async () => bootstrapServerApp({ config, baseDir: directory, requireV2: true,
+      baseSystemPrompt: "Review the fixed change.\n{{TASK_CONTEXT}}" });
     const listen = async (app: Awaited<ReturnType<typeof bootstrap>>) => serveAsync(createServerApp(app),
-      { port: 0, hostname: "127.0.0.1", proxy: { trustProxy: "loopback" } });
+      { port: await freeLoopbackPort(), hostname: "127.0.0.1", proxy: { trustProxy: "loopback" } });
     const started = await bootstrap();
     let path: string;
     let accepted: { request_id: string };
@@ -111,18 +145,39 @@ async function review(directory: string, source: SourceFixture): Promise<void> {
         await vi.waitFor(async () => {
           const response = await fetch(origin(listener) + path, { headers });
           expect(await response.json()).toMatchObject({ state: "succeeded", request_id: accepted.request_id,
-            resolved_target: { head }, result: { total_tokens: 8, request_count: 1 } });
+            resolved_target: { head }, result: { total_tokens: 24, request_count: 3 } });
         }, { timeout: 12_000, interval: 300 });
+        const database = createStoreDb(join(directory, "app.sqlite"));
+        try {
+          const readRoot = () => database.sqlite.prepare("SELECT run_id, payload_json FROM agent_orchestration_runs WHERE operation_id = ?")
+            .get(accepted.request_id) as { run_id: string; payload_json: string } | undefined;
+          await vi.waitFor(() => {
+            const row = readRoot();
+            expect(row && JSON.parse(row.payload_json)).toMatchObject({
+              status: "succeeded", attemptsStarted: 1, hostedReview: { owner: "review_api" },
+              completed: { "1:review": { evidence: { request_state: "succeeded" } } },
+              improvementJob: { status: "no_issue", requests: 1 },
+            });
+            const requests = database.sqlite.prepare("SELECT attempt_json FROM review_model_requests WHERE run_id = ? AND phase <> ?")
+              .all(row!.run_id, "improvement_loop");
+            expect(requests).toHaveLength(3);
+            for (const item of requests as { attempt_json: string }[]) {
+              expect(JSON.parse(item.attempt_json)).toMatchObject({ version: 1, nodeId: "review" });
+            }
+          }, { timeout: 5_000 });
+        } finally { await closeStoreDb(database); }
       } finally {
         await close(listener);
       }
     } finally {
       await closeServerApp(restarted);
     }
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toContain("admitted source");
-    expect(prompts[0]).not.toContain("later source");
-    expect(prompts[0]).not.toContain("sibling scope");
+    expect(prompts).toHaveLength(3);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).not.toMatch(/admitted source|later source|sibling scope/u);
+    expect(prompts.join("\n")).toContain("admitted source");
+    expect(prompts.join("\n")).not.toContain("later source");
+    expect(prompts.join("\n")).not.toContain("sibling scope");
   } finally {
     await close(model);
   }
@@ -131,7 +186,7 @@ async function review(directory: string, source: SourceFixture): Promise<void> {
 describe("machine API on real SVN and P4", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it.skipIf(!svn)("recovers an admitted SVN alias from SQLite after its branch is removed", async () => {
+  it.skipIf(!svn)("recovers an admitted SVN alias after branch removal (v2 DAG)", async () => {
     const directory = await scratch("svn");
     const repository = join(directory, "repository");
     const url = pathToFileURL(repository).href;
@@ -152,7 +207,7 @@ describe("machine API on real SVN and P4", () => {
     });
   }, 45_000);
 
-  it.skipIf(!p4d)("recovers a P4 depot alias with read-only access and keeps the first file revision", async () => {
+  it.skipIf(!p4d)("recovers a read-only P4 depot alias at the first file revision (v2 DAG)", async () => {
     const directory = await scratch("p4");
     const serverRoot = join(directory, "server");
     const clientRoot = join(directory, "client");
@@ -200,7 +255,7 @@ describe("machine API on real SVN and P4", () => {
     }
   }, 60_000);
 
-  it.skipIf(!p4d)("uses the historical stream view for an alias and a numeric changelist", async () => {
+  it.skipIf(!p4d)("uses the historical P4 stream view for an alias and changelist (v2 DAG)", async () => {
     const directory = await scratch("p4-stream");
     const serverRoot = join(directory, "server");
     const clientRoot = join(directory, "client");

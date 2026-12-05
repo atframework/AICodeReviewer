@@ -20,6 +20,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { closeStoreDb, createStoreDb, listPendingReviewDeferrals } from "@aicr/store";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { openAIReviewStream } from "./fixtures/openai-review-stream.js";
 
 const baseUrl = process.env.AICR_GITLAB_TEST_URL;
 const token = process.env.AICR_GITLAB_TEST_TOKEN;
@@ -87,15 +88,8 @@ describe.skipIf(!enabled)("GitLab serve end-to-end with a disposable real servic
     const server = createServer((req, res) => {
       if (req.method === "POST" && req.url === "/v1/chat/completions") {
         requests += 1;
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({
-          choices: [{
-            message: {
-              content: JSON.stringify({ summary: "Acceptance review summary.", problems: [FAKE_PROBLEM] }),
-            },
-          }],
-          usage: { prompt_tokens: 8, completion_tokens: 4 },
-        }));
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(openAIReviewStream("fixture-model", JSON.stringify({ summary: "Acceptance review summary.", problems: [FAKE_PROBLEM] }), 8, 4));
         return;
       }
       res.writeHead(404, { "content-type": "application/json" });
@@ -171,11 +165,21 @@ describe.skipIf(!enabled)("GitLab serve end-to-end with a disposable real servic
       "  model_chain:",
       "    default:",
       "      - { provider: fake, model: fixture-model, role: any }",
-      // native-llm selects the direct-LLM completion path: no agent CLI and no
-      // sandbox container, so the review hits the loopback fake provider above.
+      "  model_catalog:",
+      "    offline: true",
+      "    cache: { backend: memory }",
+      "    overrides:",
+      "      fake/fixture-model: { context_window: 16000, max_output_tokens: 1024, supports_tool_call: true }",
       "agent:",
-      "  default: native-llm",
+      "  sandbox: { kind: native }",
       "review:",
+      "  routing:",
+      "    orchestration:",
+      "      enabled: true",
+      "      mode: execute",
+      "      stages:",
+      "        planner: { model_chain: default }",
+      "      execution_tiers: [{ min_score: 0, model_chain: default }]",
       "  auto_commit:",
       "    delay_seconds: 0",
       options.scheduleYaml ?? "",

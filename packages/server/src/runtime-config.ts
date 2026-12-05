@@ -93,6 +93,8 @@ export interface RuntimeConfigManagerOptions {
   readonly store?: ConfigStore | undefined;
   readonly namespace: string;
   readonly baseDir: string;
+  /** Deployment policy for active configuration. Pinned history remains readable. */
+  readonly validateActiveConfig?: ((config: AppConfig) => void) | undefined;
   /** Generation-scoped resource disposal (H16); runs once at zero refs. */
   readonly onGenerationDispose?: ((generation: RuntimeConfigGeneration) => void) | undefined;
   /**
@@ -267,6 +269,7 @@ export class RuntimeConfigManager {
   private readonly scope = new AsyncLocalStorage<RuntimeConfigGeneration>();
   private generationPreparer: ((generation: RuntimeConfigGeneration) => Promise<void>) | undefined;
   private readonly prepared = new WeakMap<RuntimeConfigGeneration, Promise<void>>();
+  private readonly validateActiveConfig: RuntimeConfigManagerOptions["validateActiveConfig"];
 
   /** Bootstrap installs this before dispatchers/workers become reachable. */
   async setGenerationPreparer(prepare: (generation: RuntimeConfigGeneration) => Promise<void>): Promise<void> {
@@ -292,6 +295,7 @@ export class RuntimeConfigManager {
     this.store = options.store;
     this.namespace = options.namespace;
     this.baseDir = options.baseDir;
+    this.validateActiveConfig = options.validateActiveConfig;
     this.fileConfig = structuredClone(options.fileConfig);
     this.fileDocument = options.fileDocument === undefined ? undefined : structuredClone(options.fileDocument);
     this.fileDigest = options.fileDigest ?? null;
@@ -597,6 +601,7 @@ export class RuntimeConfigManager {
       throw new ConfigError("store_unavailable", "RuntimeConfigManager refresh requires a config store and file document.");
     }
     const generation = await this.buildGenerationForRevision(activeRevision);
+    this.validateActiveConfig?.(generation.config);
     this.assertOpen();
     let entry = generation.snapshotId ? this.pinnedEntries.get(generation.snapshotId) : undefined;
     if (!entry || entry.disposed) {

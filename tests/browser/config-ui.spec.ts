@@ -361,15 +361,15 @@ test("P6 regression: switching config pages closes the drawer and confirms dirty
   await expect(page.locator("#config-nav button.cfg-active")).toHaveText("Triggers");
 });
 
-test("Agent page offers the built-in direct LLM mode", async ({ page }) => {
+test("Agent page offers only the built-in Agent", async ({ page }) => {
   await login(page);
   await openConfigTab(page, "Agent");
   const row = await ensureFieldVisible(page, "agent:default");
   await row.getByRole("button", { name: "Set value" }).click();
   const select = row.locator("select");
-  await expect(select.locator('option[value="native-llm"]')).toHaveCount(1);
-  await select.selectOption("native-llm");
-  await expect(select).toHaveValue("native-llm");
+  await expect(select.locator('option[value="native-llm"]')).toHaveCount(0);
+  await select.selectOption("builtin");
+  await expect(select).toHaveValue("builtin");
 });
 
 test("Agent page browses Pi packages on demand and shows scoped package details", async ({ page }) => {
@@ -1198,19 +1198,7 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(drawer.getByLabel("Tiered review", { exact: true })).toHaveValue("false");
     await save("Clear override for Classifier model group");
     await save("Clear override for Simple review model group");
-    const longTaskGroups = ["Long task classifier model group", "Simple long task model group", "Complex long task model group"];
-    for (const label of longTaskGroups) {
-      await drawer.getByLabel(label, { exact: true }).selectOption("default");
-      await save(`Save ${label}`);
-    }
-    const longTaskRouting = drawer.getByLabel("Long task routing", { exact: true });
-    await longTaskRouting.selectOption("true");
-    await save("Save Long task routing");
-    await expect(longTaskRouting).toHaveValue("true");
-    for (const label of longTaskGroups) await expect(drawer.getByLabel(label, { exact: true })).toHaveValue("default");
-    await save("Clear override for Long task routing");
-    await expect(longTaskRouting).toHaveValue("false");
-    for (const label of longTaskGroups) await save(`Clear override for ${label}`);
+    await expect(drawer.getByLabel("Long task routing", { exact: true })).toHaveCount(0);
   });
 
   test("manages machine review API credentials globally and in a file workspace", async ({ page, request }) => {
@@ -1642,7 +1630,7 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     expect(await apiGlobals(request, token, "review.max_files")).toBe(75);
     await conflict.getByRole("button", { name: "Keep my changes and retry", exact: true }).click();
     await expect(page.locator("#config-status")).toContainText("Saved as revision");
-    // The override is gone: the effective value falls back to the schema default.
+    // Resetting the override restores the review limit from the file fixture.
     expect(await apiGlobals(request, token, "review.max_files")).toBe(2000);
 
     // Nothing left to reset: the button warns instead of publishing.

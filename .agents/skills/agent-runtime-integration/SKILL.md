@@ -1,69 +1,54 @@
 ---
 name: agent-runtime-integration
-description: "Maintain agent CLI bundles, model/MCP config translation, prompt layers, and skills; skip ordinary review logic or output rendering."
+description: "Maintain built-in Agent bundles, model transport, MCP tools, prompt layers, and skills; skip ordinary review logic or output rendering."
 user-invocable: false
 ---
 
 # Agent Runtime Integration
 
-1. Trace the affected path through `packages/agents/src/types.ts`, the target
-   adapter, `runtime-bundle.ts`, server orchestration, and their tests. Consult
-   architecture §3.6–3.8 only for the corresponding interface.
-   For `agent.default: native-llm`, trace core selection → bootstrap → direct
-   gateway completion instead: it creates no adapter, sandbox, or runtime bundle.
-2. Before changing a CLI flag or generated config, refresh that adapter's
-   [external source record](../../../docs/ai/source-index.md) and verify current
-   upstream schema/help. Local fixtures alone can encode an invented behavior.
-   For platform presets, verify both protocol choices through the enriched model
-   and actual bundle: catalog SDK metadata can describe a different protocol,
-   and SDKs differ in whether they append /messages or /v1/messages.
-   An adapter that serves several CLI majors (OpenCode) probes `<binary> --version`
-   in the target execution environment (container sandboxes probe inside the
-   container via `resolveRunIsolation`'s `probeVersion`, never host PATH) and
-   threads the resolved `cliMajorVersion` through isolation, bundle, and command
-   generation; pin `cliMajorVersion` in tests. Exercise the real release binary
-   against a local mock endpoint before trusting a flag, config, variant set, or
-   stream shape. Keep what the CLI must receive as sandbox-visible paths (cwd
-   pin, explicit config, instruction mirrors) in the adapter's
-   `resolveRunIsolation`, not in host-side adapter env.
-3. Treat model config, MCP, instructions, skills, env/mounts and manifest as one
-   per-run materialization. Write into the isolated bundle; env references keep
-   secrets out of the bundle, while registered literal credentials (literal
-   `api_key`, web_search `{ value }`) resolve before the bundle is built and
-   may enter generated config or the per-run spawn environment. Verify the
-   actual adapter output; never let either form reach developer-global config.
-4. Keep protected rules above common/project layers. Materialize canonical skills
-   into native surfaces as needed, expose one active instruction surface, reject
-   path collisions, and record dropped/unsupported capabilities in the manifest.
-5. For dynamic configuration, test an old pinned run and a new run through each
-   affected adapter's generated config, command, env and manifest. Resolve search
-   credentials after layering against deployment grants (env names stay `${VAR}`
-   references; `{ value }` literals inject directly). Inherited file literals
-   retain their destination restrictions; repository-owned input
-   cannot increase approval or sandbox permissions (architecture §3.16).
-   Named base/extra prompts must resolve from the pinned generation; strip
-   frontmatter and append the extra body after the resolved base. Exercise
-   actual bootstrap resolvers and an old task after publication
-   (`runtime-generation.test.ts`), alongside prompt assembly tests.
-6. Validate generated files, sandbox-visible paths, env, manifest, and actual
-   context/output collection. Use current registry names and implemented tools;
-   stdout JSON/XML is a compatibility fallback to native MCP.
+1. Trace the effective model, sandbox and DAG settings through `bootstrap.ts`,
+   `agent-orchestration-runtime.ts`, `builtin-agent-process.ts`, and the embedded
+   Pi worker. Verify changed SDK, plugin and provider contracts against the
+   [upstream sources](../../../docs/ai/sources/builtin-agent.md).
+2. Verify model limits, selected protocol, host request receipts and sandbox
+   paths with the shipped Pi worker. Use loopback model endpoints to exercise
+   transport failures and model fallback. Keep model and search credentials on
+   the host and out of sandbox bundles and logs.
+3. Keep protected rules above project instructions. Materialize canonical skills
+   in the bundle, reject path collisions, and verify host MCP tools with their
+   registered names and permissions.
+4. For a configuration change, exercise a previously pinned task and a new task.
+   Compare model selection, prompts, search grants and permitted tools. Verify
+   cancellation, recovery and output repair through the caller that uses them.
 
 The current bundle copies `SKILL.md` bodies, not their sibling references.
 Repository references must be read from the source checkout (or fetched by a
 concrete repository-relative context request); do not assume bundle-local links
 work or move required runtime safety/output rules behind them.
 
-For the planned migration to the embedded Pi SDK, select the current work item in [Plan.md](../../../Plan.md) and use its linked specifications ([runtime](../../../docs/ai/builtin-agent-runtime.md), [plugin store](../../../docs/ai/pi-plugin-store.md), [routing & prompts](../../../docs/ai/builtin-agent-routing.md), [upstream sources](../../../docs/ai/sources/builtin-agent.md)) and [acceptance cases](../../../docs/ai/review-refactor-acceptance.md). Preserve the four base-prompt placeholders (`{{REPO_INSTRUCTION_SUMMARIES}}`, `{{ACTIVE_SKILL_SUMMARIES}}`, `{{MEMORY_HINTS}}`, `{{TASK_CONTEXT}}`) and retain `packages/llm` direct gateway support for bounded host tasks (triage, lifecycle resolution, author resolution, diff compression, output repair, task classification). Follow the adapter workflow below for the shipping CLI integrations.
+For built-in runtime changes, use the linked specifications in [Plan.md](../../../Plan.md) and the [acceptance cases](../../../docs/ai/review-refactor-acceptance.md). Preserve the four base-prompt placeholders (`{{REPO_INSTRUCTION_SUMMARIES}}`, `{{ACTIVE_SKILL_SUMMARIES}}`, `{{MEMORY_HINTS}}`, `{{TASK_CONTEXT}}`) and keep the `packages/llm` gateway available for bounded host tasks such as triage, author resolution, diff compression, output repair and classification.
+
+The v2 [Agent Improvement Loop](../../../docs/ai/builtin-agent-improvement-loop.md)
+runs in the host after a root task finishes. Its system template and bounded
+request ledger are independent of the execution worker. When changing it, verify
+the Admin task response and open the published index and issue card. Check a replay,
+shadow preview, and missing configuration through the same entrypoint. For a
+host-owned review, verify that diagnosis waits for the durable delivery receipt.
+Test repeated model failures with both matching and different host evidence.
+When editing response transport, verify that the request receipt preserves a
+confirmed host byte-limit failure. Exercise the same failure in different phases
+and ensure an interruption without a recorded cause gets a separate card.
+For a v2-only rollout, check the mounted file and current database revision as
+separate sources. Exercise a configuration publication and confirm that the
+runtime rejects an old Agent choice before saving the revision.
 
 ## Load by changed interface
 
 | Change | Reference / source |
 | --- | --- |
 | Prompt discovery, instruction precedence, MCP replay/repair, sandbox processes | [Review runtime](../../../docs/ai/pitfalls/AGENTS.review-runtime.md); prompt-manager, runtime-bundle, mcp-output tests |
-| Adapter config, native skills, MCP, compaction, web search, argv, usage parser | [Agent adapters](../../../docs/ai/pitfalls/AGENTS.agent-adapters.md); target adapter and sandbox tests |
 | Embedded Pi worker, plugin store/locks, tiered routing, dual-threshold compaction | [Pi runtime](../../../docs/ai/builtin-agent-runtime.md), [plugin store](../../../docs/ai/pi-plugin-store.md), [routing](../../../docs/ai/builtin-agent-routing.md); [upstream sources](../../../docs/ai/sources/builtin-agent.md) |
-| Model catalog, workspace groups, quota fallback, live/final usage | [Config and state](../../../docs/ai/pitfalls/AGENTS.config-and-state.md); model-metadata, catalog-service, orchestration tests |
+| Model catalog, workspace groups, quota fallback, live and final usage | [Config and state](../../../docs/ai/pitfalls/AGENTS.config-and-state.md); catalog-service and orchestration tests |
 
 For MCP schema changes, update server/client tests and prompt guidance together;
 verify host VCS execution and follow-up replay as well as tool discovery.

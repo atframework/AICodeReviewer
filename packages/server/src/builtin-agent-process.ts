@@ -19,15 +19,19 @@ import { DEFAULT_TIMEOUT_MS } from "@aicr/sandbox";
 import type { ReviewModelRequestJournal, ReviewModelRequestReceipt } from "@aicr/store";
 import { createBuiltinSearchBroker } from "./builtin-search.js";
 
-const MAX_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MIN_MODEL_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MAX_MODEL_RESPONSE_BYTES = 64 * 1024 * 1024;
+// Streaming providers repeat metadata around the generated text and tool calls.
+const MODEL_RESPONSE_BYTES_PER_TOKEN = 512;
 const MAX_MODEL_ERROR_BYTES = 64 * 1024;
 type BuiltinHostTool = Omit<AicrOutputToolDefinition, "name"> & {
   readonly name: AicrOutputToolDefinition["name"] | "aicr.get_step_evidence" | "aicr.submit_plan";
 };
 
 export class BuiltinPackageStartupError extends Error {}
+class BuiltinModelResponseLimitError extends Error {}
 
-async function streamModelResponse(body: ReadableStream<Uint8Array>, write: (chunk: Uint8Array) => Promise<void>): Promise<void> {
+async function streamModelResponse(body: ReadableStream<Uint8Array>, limit: number, write: (chunk: Uint8Array) => Promise<void>): Promise<void> {
   const reader = body.getReader();
   let bytes = 0;
   try {
@@ -35,7 +39,7 @@ async function streamModelResponse(body: ReadableStream<Uint8Array>, write: (chu
       const chunk = await reader.read();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > MAX_MODEL_RESPONSE_BYTES) throw new Error("Model response exceeds the built-in agent transport limit.");
+      if (bytes > limit) throw new BuiltinModelResponseLimitError("Model response exceeds the built-in agent transport limit.");
       await write(chunk.value);
     }
   } finally {
@@ -102,6 +106,8 @@ export async function runBuiltinAgentProcess(input: {
   if (!model.contextWindow || !model.maxOutputTokens) {
     throw new TypeError(`Built-in agent requires context_window and max_output_tokens for ${model.providerId}/${model.modelId}.`);
   }
+  const responseByteLimit = Math.min(MAX_MODEL_RESPONSE_BYTES,
+    Math.max(MIN_MODEL_RESPONSE_BYTES, model.maxOutputTokens * MODEL_RESPONSE_BYTES_PER_TOKEN));
   if (model.httpProxy && model.providerKind !== "bedrock") throw new TypeError("Built-in agent does not yet support an explicit model proxy.");
   const copilot = model.providerKind === "copilot" ? await resolveCopilotModel(model) : undefined;
   const abort = new AbortController();
@@ -276,8 +282,9 @@ export async function runBuiltinAgentProcess(input: {
       send({ type: "model-head", id, status: response.status,
         contentType: response.headers.get("content-type") ?? "text/event-stream" });
       let completed = false;
+      let interruptionReason: ReviewModelRequestReceipt["interruptionReason"];
       try {
-        await streamModelResponse(response.body, async chunk => {
+        await streamModelResponse(response.body, responseByteLimit, async chunk => {
           signal.throwIfAborted();
           accounting.push(chunk);
           if (!send({ type: "model-data", id, data: Buffer.from(chunk).toString("base64") })) {
@@ -285,8 +292,14 @@ export async function runBuiltinAgentProcess(input: {
           }
         });
         completed = true;
-      } catch {
+      } catch (error) {
+        if (error instanceof BuiltinModelResponseLimitError) interruptionReason = "response_limit";
         // The provider may have reported usage before an interrupted stream.
+        if (!signal.aborted) {
+          console.warn(JSON.stringify({ level: "warn", msg: "Built-in model response stream interrupted", phase,
+            status: response.status, reason: interruptionReason ?? "stream_interrupted",
+            limitBytes: responseByteLimit }));
+        }
       }
       const bill = accounting.finish();
       const pricing = extractModelPricing(model);
@@ -295,6 +308,7 @@ export async function runBuiltinAgentProcess(input: {
         const source = Object.keys(pricing).length === 0 ? "fallback"
           : pricing.costInputPerMTok === undefined || pricing.costOutputPerMTok === undefined ? "catalog_partial" : "catalog";
         await settle({ state: completed ? "completed" : "interrupted", status: response.status,
+          ...(interruptionReason ? { interruptionReason } : {}),
           ...(bill && cost !== undefined ? { usage: bill, estimatedCostUsd: cost, pricing: source } : {}) });
       }
       if (!completed) {

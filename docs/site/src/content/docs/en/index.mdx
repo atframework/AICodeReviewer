@@ -6,7 +6,7 @@ hero:
   title: AICodeReviewer
   tagline: >-
     Self-hosted AI code review orchestration. One intake for every VCS webhook
-    and trigger, your agent CLI of choice, and structured findings routed to PR
+    and trigger, a built-in Agent, and structured findings routed to PR
     comments, issues, and IM bots.
   image:
     html: |
@@ -33,16 +33,14 @@ import {
   Card,
   CardGrid,
   LinkCard,
-  Steps,
   Aside,
 } from "@astrojs/starlight/components";
 import IntegrationGallery from "../../../components/IntegrationGallery.astro";
 
 **AICodeReviewer (AICR)** is a self-hosted service that orchestrates AI code
 review across your version-control systems. It normalizes webhooks and triggers
-into one review pipeline, runs the agent CLI of your choice inside a locked-down
-sandbox, and routes structured findings back to pull-request comments, managed
-issues, or IM bots. Free-form agent stdout never becomes the report.
+into one review pipeline. The built-in Agent runs in a sandbox and sends
+structured findings to pull-request comments, managed issues, or IM bots.
 
 ## IM integration examples
 
@@ -122,9 +120,9 @@ content; open a screenshot for the unmodified image.
     deduplicates, and renders them. Free-form agent stdout never becomes the
     report.
   </Card>
-  <Card title="Multiple agents" icon="puzzle">
-    Kilo Code, Claude Code, opencode, Zoo Code, and Copilot CLI share one
-    runtime contract. Switch agents without rewriting your pipeline.
+  <Card title="Built-in Agent" icon="puzzle">
+    The v2 Agent runs reviews with a named model chain and preserves the
+    task, node attempts, and request receipts across the supported entry points.
   </Card>
   <Card title="Multiple VCS" icon="code-branch">
     GitHub, Gitea, Forgejo, and GitLab over webhooks; Perforce and Subversion
@@ -146,8 +144,6 @@ content; open a screenshot for the unmodified image.
 
 ## Review workflow
 
-<Steps>
-
 1. **A webhook or trigger arrives** from your VCS (push, PR, or a manual
    `/aicr review` command). AICR validates the request against your configured
    HMAC secret or API key.
@@ -159,27 +155,22 @@ content; open a screenshot for the unmodified image.
 3. **Diff compression** kicks in when the change set is too large for the
    model's context window. AICR keeps the most relevant hunks and trims the rest.
 
-4. **The agent runs in a sandbox.** Your chosen agent CLI executes inside a
-   Docker or Podman container with the diff, your AI instructions, and the stable
-   MCP tool set — with read-only source mounts, allowlisted commands, and a hard
-   timeout that cleans up the whole process tree.
+4. **The built-in Agent runs in a sandbox.** It receives the diff, your AI
+   instructions, and the workspace's allowed review tools. Source mounts are
+   read-only. The host stops the process tree when a pass reaches its time limit.
 
 5. **Structured findings are routed.** Problems become PR line comments (with
    code context), managed issues (with lifecycle tracking and auto-close on fix),
    or IM summary cards (Feishu/WeCom with proper rendering). The same
    `aicr.report_problem` call drives all three.
 
-</Steps>
-
 ## Key features
 
 - **One pipeline, many VCS.** GitHub, Gitea, Forgejo, and GitLab arrive over
   webhooks; Perforce (P4) and Subversion (SVN) arrive over trigger endpoints.
   All are normalized into one `ReviewEvent`.
-- **Multiple agents.** Kilo Code, Claude Code, opencode, Zoo Code, and
-  Copilot CLI share one runtime contract. AICR translates `ModelSpec` into each
-  tool's native fields and records capability downgrades in the run manifest
-  instead of silently dropping them.
+- **v2 task orchestration.** Simple reviews use one node. Multi-step tasks
+  can record dependencies and recover work from saved node receipts.
 - **Structured report contract.** Agents emit findings through a fixed MCP
   tool set (`aicr.report_problem`, `aicr.publish_summary`,
   `aicr.skip`, `aicr.fetch_more_context`, `aicr.try_blame`). The same problem
@@ -207,15 +198,14 @@ content; open a screenshot for the unmodified image.
 | Surface         | Options                                                                               |
 | --------------- | ------------------------------------------------------------------------------------- |
 | VCS providers   | GitHub, Gitea, Forgejo, GitLab (webhooks); Perforce (P4), Subversion (SVN) (triggers) |
-| Agent CLIs      | Kilo Code, Claude Code, opencode, Zoo Code, Copilot CLI                               |
+| Agent runtime   | Built-in Agent with v2 orchestration                                                  |
 | Output channels | PR/MR line comments & summary, managed problem issues; Feishu, WeCom, Slack, Discord and Telegram |
 | Sandboxes       | native, docker, podman, docker_socket (`k8s_pod`, `firecracker` reserved)             |
 | Model providers | Any OpenAI-compatible API; models.dev catalog for context window and pricing metadata |
 
 ## Review output standards
 
-Every finding follows one contract, so reports stay consistent no matter which
-agent produced them or which channel renders them. A problem always carries a
+Every finding follows one contract across output channels. A problem always carries a
 **severity**, a **category**, a **file path**, a **line range**, and a
 human-readable **message** (with an optional fix `suggestion`).
 
@@ -284,7 +274,7 @@ ends with an explicit skip instead of a praise-filled summary.
   <LinkCard
     title="Agent & sandbox"
     href="/en/configuration/agent/"
-    description="Choose an agent CLI, set timeouts, enable auto-compaction, and lock down the sandbox."
+    description="Configure the built-in Agent, timeouts, context compaction, and sandbox."
   />
   <LinkCard
     title="Output channels & routing"

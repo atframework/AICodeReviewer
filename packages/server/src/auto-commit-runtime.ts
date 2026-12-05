@@ -22,6 +22,7 @@ import {
 import type { AicrOutputState } from "@aicr/mcp-output";
 import { PublicationJournal, validateRemotePublicationOperations, type DispatchResult } from "@aicr/outputs";
 import type { BatchExecutionContext } from "./auto-commit-scheduler.js";
+import type { createHostedReviewDag } from "./hosted-review-dag.js";
 import {
   runReviewOrchestration,
   summarizeReviewOrchestrationForWebhook,
@@ -293,6 +294,7 @@ export interface AutoCommitExecutionResult {
   readonly reviewRun: ReviewOrchestrationWebhookSummary;
   readonly startedAt: number;
   readonly durationMs: number;
+  readonly deliveryPartial?: true;
 }
 
 /** Frozen receipt resolution projected onto the event snapshot (V14). */
@@ -310,7 +312,7 @@ function eventResolutionFromReceipt(
 
 /** Reconstruct routing from the sealed range and authoritative source evidence. */
 export function reviewEventForBatch(
-  context: BatchExecutionContext,
+  context: Pick<BatchExecutionContext, "batch" | "members" | "receipt">,
 ): ReviewEvent {
   const { batch, members, receipt } = context;
   const envelope = receipt.envelope as Record<string, string | undefined>;
@@ -466,6 +468,8 @@ export function createAutoCommitBatchExecutor(options: {
     result: AutoCommitExecutionResult,
   ) => Promise<void> | void;
   readonly runReview?: typeof runReviewOrchestration;
+  readonly prepareDag?: (context: BatchExecutionContext, reviewEvent: ReviewEvent, resumePublication: boolean) =>
+    ReturnType<ReturnType<typeof createHostedReviewDag>>;
   readonly now?: () => number;
 }): (context: BatchExecutionContext) => Promise<void> {
   const now = options.now ?? Date.now;
@@ -609,8 +613,15 @@ export function createAutoCommitBatchExecutor(options: {
       );
     }
     const startedAt = now();
+    const attachDag = await options.prepareDag?.({ ...context, signal }, reviewEvent, resumePublication !== undefined);
     const orchestrationOptions: ServerReviewOrchestrationOptions = {
       ...options.orchestrationOptions,
+      ...(attachDag ? {
+        async optionsResolver(active) {
+          const configured = await options.orchestrationOptions.optionsResolver?.(active);
+          return { ...configured, ...attachDag.optionsFor(configured) };
+        },
+      } : {}),
       ...(resumePublication ? { resumePublication } : {}),
       onAnalysisComplete: async (outputState, analysis) => {
         await options.orchestrationOptions.onAnalysisComplete?.(outputState, analysis);
@@ -631,6 +642,7 @@ export function createAutoCommitBatchExecutor(options: {
         payload: undefined,
         runId: batch.runId,
         runSource: "auto_commit",
+        ...(attachDag ? { hostedDag: true } : {}),
         attempt: batch.attempt,
         // Execute the batch on the config generation its receipts pinned at
         // admission (H08). `null` marks legacy batches accepted before
@@ -657,6 +669,7 @@ export function createAutoCommitBatchExecutor(options: {
       reviewRun: summarizeReviewOrchestrationForWebhook(result),
       startedAt,
       durationMs: now() - startedAt,
+      ...([...receipts.values()].some(receipt => receipt.lastError === "recipient_partial") ? { deliveryPartial: true } : {}),
     };
     signal.throwIfAborted();
     // A completed pass also confirms line-only channels and channels whose

@@ -17,7 +17,6 @@ export const reviewRoutingModelFields = {
   simple_model_chain: modelChainReferenceSchema,
   complex_model_chain: modelChainReferenceSchema,
 };
-export const longTaskRoutingFields = { enabled: z.boolean(), ...reviewRoutingModelFields };
 export const orchestrationStageNames = ["planner", "replan", "verify", "review", "summary"] as const;
 const stageChain = z.strictObject({ model_chain: modelChainReferenceSchema });
 const executionTiers = z.array(z.strictObject({
@@ -50,7 +49,6 @@ export const reviewRoutingEvaluationFields = {
 };
 export const reviewRoutingFields = { enabled: z.boolean(), ...reviewRoutingModelFields,
   evaluation: z.strictObject(reviewRoutingEvaluationFields).partial(),
-  long_task: z.strictObject(longTaskRoutingFields).partial(),
   orchestration: orchestrationSchema };
 export const reviewRoutingSchema = z.strictObject(reviewRoutingFields).partial();
 export type ReviewRoutingConfig = z.infer<typeof reviewRoutingSchema>;
@@ -58,11 +56,9 @@ export type ReviewRoutingConfig = z.infer<typeof reviewRoutingSchema>;
 export function mergeReviewRouting(layers: readonly (ReviewRoutingConfig | undefined)[]): ReviewRoutingConfig {
   const merged = Object.assign({}, ...layers);
   const evaluationLayers = layers.flatMap(layer => layer?.evaluation ? [layer.evaluation] : []);
-  const longTaskLayers = layers.flatMap(layer => layer?.long_task ? [layer.long_task] : []);
   const orchestrationLayers = layers.flatMap(layer => layer?.orchestration ? [layer.orchestration] : []);
   return { ...merged,
     ...(evaluationLayers.length ? { evaluation: Object.assign({}, ...evaluationLayers) } : {}),
-    ...(longTaskLayers.length ? { long_task: Object.assign({}, ...longTaskLayers) } : {}),
     ...(orchestrationLayers.length ? { orchestration: {
       ...Object.assign({}, ...orchestrationLayers),
       stages: Object.assign({}, ...orchestrationLayers.map(layer => layer.stages)),
@@ -80,11 +76,6 @@ export function reviewRoutingIssues(configured: ReviewRoutingConfig | undefined,
     const effective = merged[field] ?? (field === "complex_model_chain" ? fallback : undefined);
     if ((declared !== undefined && !available(declared)) || (merged.enabled === true && !available(effective))) {
       issues.push({ path: [field], message: "Review routing requires a defined, nonempty model chain." });
-    }
-    const longTaskChain = configured?.long_task?.[field];
-    if ((longTaskChain !== undefined && !available(longTaskChain)) ||
-      (merged.long_task?.enabled === true && !available(merged.long_task[field]))) {
-      issues.push({ path: ["long_task", field], message: "Long task routing requires a defined, nonempty model chain." });
     }
   }
   const orchestration = merged.orchestration;

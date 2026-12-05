@@ -415,10 +415,25 @@ describe("runCli", () => {
         "prompts/system/code-reviewer.system.md",
         "<task>\n{{TASK_CONTEXT}}\n</task>\n",
       );
+      const configLines = [
+        "llm:",
+        "  providers: [{ id: fixture, kind: openai_compatible, base_url: 'http://127.0.0.1:9/v1' }]",
+        "  model_chain:",
+        "    default: [{ provider: fixture, model: gpt-4o, role: any }]",
+        "review:",
+        "  routing:",
+        "    orchestration:",
+        "      enabled: true",
+        "      mode: execute",
+        "      stages:",
+        "        planner: { model_chain: default }",
+        "      execution_tiers: [{ min_score: 0, model_chain: default }]",
+      ];
       await writeWorkspaceFile(
         tempDir,
         "config.yaml",
         [
+          ...configLines,
           "triggers:",
           "  - name: github-main",
           "    kind: github",
@@ -445,6 +460,11 @@ describe("runCli", () => {
       expect(parsed.checks).toEqual([
         expect.objectContaining({ kind: "config", ok: true, triggers: 1, outputChannels: 1, workspaces: 1 }),
       ]);
+
+      await writeWorkspaceFile(tempDir, "config.yaml", "agent: { default: builtin }\n");
+      const strictError = new MemoryWriter();
+      expect(await runCli(["lint", "--config", "config.yaml"], { cwd: tempDir, stdout: new MemoryWriter(), stderr: strictError })).toBe(1);
+      expect(strictError.output).toContain("requires an enabled v2 execution profile");
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

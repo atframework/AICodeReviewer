@@ -60,8 +60,9 @@ host snapshot or secrets into a committed helper.
   For another config phase, use a fresh validation-copy directory and checkpoint;
   never reuse a stopped database copy from an earlier activation.
 - Preserve runtime-owned `0700` directories and `0600` files for member lists
-  under `data/db/private` and task backups under `data/db/build`. Recursive
-  permission repair must prune these subtrees; verify modes after deployment.
+  under `data/db/private`, task backups under `data/db/build`, and diagnosis files
+  under `data/db/agent-improvement`. Recursive permission repair must prune these
+  subtrees. Verify the directory and file modes after deployment.
   See `ensure_writable_tree` and `deploy-private-permissions.test.ts`.
 - Name pre-migration DB/config backups with a unique second-resolution path and
   confirm the target differs from any cleanup path before removing superseded

@@ -33,9 +33,7 @@ llm:
                                    # api_key_env; sealed when published to the database
       # reasoning_effort: high        # optional per-provider reasoning effort:
       #                                 # minimal | low | medium | high | max
-      #                                 # Sent as reasoning_effort on direct LLM calls;
-      #                                 # for the Kilo agent it becomes `kilo run --variant`
-      #                                 # (variants are materialized into .kilo/kilo.json).
+      #                                 # Sent with compatible model requests.
 
     # Vertex Gemini uses host-side Google Application Default Credentials.
     # - id: vertex-gemini
@@ -77,7 +75,6 @@ llm:
     #     api_key_env: ZHIPU_API_KEY
     #     catalog_provider: zhipuai-coding-plan
     #
-    # OpenCode/Kilo add /v1 to the generated AI SDK URL automatically.
     # Add this provider/model to a model_chain group before selecting it.
     # Full endpoint table incl. plan eligibility and key caveats:
     # docs/site/src/content/docs/zh-cn/configuration/llm.md (国内平台预设)
@@ -121,9 +118,8 @@ llm:
   # Reads model parameters (context window, max input/output tokens,
   # input/output/cache pricing, and tool-call / vision / reasoning / structured
   # output flags) from models.dev so you do not have to hand-maintain them per
-  # provider. These values feed compression thresholds, llm.budget cost
-  # accounting, and the model config passed to external agent CLIs (Kilo, Zoo,
-  # opencode, ...). Disabled by default; set enabled: true to opt in.
+  # provider. These values feed compression thresholds, request accounting,
+  # and the built-in Agent's model limits. Set enabled: true to opt in.
   #
   # The refresh cache is stored in storage.database (SQLite by default) as a
   # keyed model_catalog table. Optional Redis backend reuses storage.cache.redis
@@ -168,9 +164,7 @@ llm:
   #       cost_output_per_mtok: 0.6
   #       display_name: "GPT-4o mini (via gateway)"
   #       # supported_reasoning_efforts: [minimal, low, medium, high, max]
-  #       # default_reasoning_effort: max        # per-model default effort; direct LLM
-  #       #                                      # calls send reasoning_effort and the Kilo
-  #       #                                      # agent runs with `kilo run --variant max`
+  #       # default_reasoning_effort: max        # default for supported provider requests
   #
   # To map a custom provider to a models.dev provider, add `catalog_provider`
   # (or `catalog_id`) to the provider entry under llm.providers above, e.g.:
@@ -203,17 +197,14 @@ llm:
 #   session_ttl_seconds: 86400
 
 # ---------------------------------------------------------------------------
-# Storage (optional, for observability and future features)
+# Storage for review tasks and request receipts
 # ---------------------------------------------------------------------------
-# Controls the local database path and retention for review run statistics.
-# The database is created automatically when admin auth is configured, when
-# llm.model_catalog uses the sqlite backend, or when reflection memory is enabled.
-#
-# storage:
-#   database:
-#     kind: sqlite
-#     sqlite:
-#       path: /app/data/aicr.sqlite
+# The deployment mounts /app/data on persistent storage.
+storage:
+  database:
+    kind: sqlite
+    sqlite:
+      path: /app/data/aicr.sqlite
 #     # postgres:                       # wired: same stats/catalog/reflection/deferral contracts
 #     #   url_env: AICR_DATABASE_URL
 #     # migrate: auto                   # auto | verify — startup schema-migration mode;
@@ -850,53 +841,17 @@ queue:
 # ---------------------------------------------------------------------------
 # Agent & sandbox
 # ---------------------------------------------------------------------------
-# Kilo is the default supported agent path. Set agent.default to another
-# CLI kind (opencode, zoo, claude-code, copilot-cli, pi, oh-my-pi) when
-# validating that adapter. Set "native-llm" to review with the configured LLM
-# gateway and prepared prompt without launching a CLI or sandbox. This mode
-# cannot read mounted files or call agent MCP tools. pi/oh-my-pi require the
-# model's context_window and max_output_tokens (enable llm.model_catalog or
-# set overrides). They support openai_compatible, ollama, anthropic, and
-# google_ai_studio provider kinds.
-# The deploy/Dockerfile runtime image ships pinned Kilo and `omp` CLIs for the
-# native sandbox; other sandbox images need the matching CLI preinstalled.
-# For OpenCode v2, install the `@opencode/cli` executable on PATH in the
-# selected sandbox. AICR probes it with the run's HOME and XDG directories and
-# sends the review prompt on stdin.
-# Agent sandboxes expose scoped source read-only and AICR MCP tools. If an
-# agent needs more code to validate a changed line, it should inspect mounted
-# files with read-only commands or call aicr.fetch_more_context for a concrete
-# path; final summaries that only say the full repository is inaccessible are
-# treated as format/context failures and repaired by the orchestrator.
-#
-# Context auto-compaction: when enabled (default), AICR injects each agent's
-# native compaction settings so long-running reviews (large diffs, many tool
-# calls) summarize conversation history before hitting the model's context
-# window. This complements (does not replace) the top-level compression
-# diff-summarization settings. The agent MUST know the model's context window
-# for compaction to activate — enable llm.model_catalog or set context_window
-# in overrides so the limit is injected into the agent config.
-#   - Kilo:        compaction.auto / threshold_percent / prune in kilo.json
-#   - opencode:    compaction.auto (plus prune on v1; v2 ignores prune) in opencode.json
-#   - Zoo:         autoCondenseContext / condenseContextPercentThreshold in .roo/settings.json
-#   - Claude Code: auto-compacts by default (delegated, no config injected)
-#   - Copilot CLI: not applicable (no context management surface)
-#   - pi:          compaction.enabled in settings.json (threshold/prune delegated)
-#   - oh-my-pi:    compaction.enabled / thresholdPercent in config.yml
+# The built-in Agent reads scoped source and uses the AICR tools. Enable the
+# model catalog or set context_window and max_output_tokens for the models.
 agent:
-  default: kilo
-  # Embedded Pi SDK pilot with a known model window and output limit:
-  # default: builtin # openai_compatible, ollama, azure_openai, anthropic, google_ai_studio
-  # To use AICR's direct LLM path instead, replace the line above with:
-  # default: native-llm
-  # Hard cap on a SINGLE agent run. On timeout the sandbox kills the WHOLE
-  # process tree (the agent binary plus its worker subprocesses, including
-  # workers that `setsid` into their own session), so a run cannot overrun by
-  # leaving orphaned workers behind. The orchestrator may run several passes
-  # (initial + context-repair + direct-LLM fallback), so the wall-clock per
-  # review can be a few times this value. Keep it comfortably above the slowest
-  # expected single pass; lower it for small-PR environments (1800 = 30 minutes
-  # is the built-in default).
+  default: builtin
+  # Enable the Agent Improvement Loop by setting both fields. The model chain
+  # must already be defined in llm.model_chain. The container stores the
+  # knowledge files on its persistent data mount.
+  # improvement_loop:
+  #   model_chain: default
+  #   knowledge_dir: /app/data/agent-improvement
+  # Timeout in seconds for one Agent execution pass.
   timeout_seconds: 1800
   auto_approve: true
   # Desired Pi package policy. The catalog writes the same leaves to the
@@ -915,48 +870,21 @@ agent:
   context_compaction:
     # A file-defined workspace can override these fields under its agent
     # block, or in Admin → Workspaces → View → Workspace compaction overrides.
-    auto: true # enable auto-compaction in supported agent runtimes
-    # threshold_percent: 75 # built-in default, also configurable for Kilo
+    auto: true
+    # threshold_percent: 75 # built-in default
     # trigger_tokens: 262144 # built-in absolute limit, combined with the percentage
-    prune: true # prune old tool outputs between turns (Kilo / opencode v1; ignored on opencode v2)
-  # Agent built-in web search control. omp enables web_search by default, and
-  # kilo/opencode/claude-code/copilot-cli ship search tools that auto-approval
-  # leaves reachable; AICR materializes the explicit switch per agent so reviews
-  # stay hermetic unless an operator opts in. Enabled runs let the agent send
-  # review-context queries to the configured search engines — treat this as a
-  # data-governance decision. Per-agent mapping (unsupported fields warn+skip,
-  # manifest records the mode): omp = full chain (config.yml), kilo = Exa via
-  # kilo.json permission.websearch, opencode = first listed Exa/Parallel provider
-  # via opencode.json permission + v1 OPENCODE_* env or v2 websearch config switch, claude-code = --disallowedTools WebSearch
-  # switch only (Anthropic backend), copilot-cli = --excluded-tools=
-  # web_search,web_fetch switch only (Copilot backend), zoo/pi = none.
+    prune: true # prune old tool outputs between turns
+  # Enabled runs can send review-context queries to the configured search engines.
   web_search:
     # Set workspace policy in workspaces.instances.<id>.agent.web_search or
     # Admin → Workspaces → View → Workspace web search overrides (format 4
     # for file-workspace SearXNG endpoints and credentials).
     enabled: false
-    # builtin: select brave, exa, tavily, or searxng. For example
-    # providers: ["brave"] and credentials: {brave: "AICR_BRAVE_KEY"}.
-    # providers: ["tavily", "duckduckgo"]  # -> omp providers.webSearchOrder;
-    #   kilo accepts only exa; opencode selects the first exa/parallel entry.
-    #   known omp ids: perplexity, gemini, anthropic, codex, xai, zai, exa,
-    #   tinyfish, jina, kagi, tavily, firecrawl, brave, kimi, parallel,
-    #   synthetic, searxng, startpage, duckduckgo, ecosia, google, mojeek,
-    #   public. omp ignores unknown ids. Credential-free scrapers
-    #   (duckduckgo/startpage) need no credentials; browser-backed ones
-    #   (google/ecosia/mojeek) try to download Chromium on first use.
-    # exclude: ["google", "ecosia", "mojeek"]  # -> providers.webSearchExclude
-    # timeout_seconds: 30  # per-provider transport timeout (1..300, omp default 60)
-    # credentials map a provider to the ENV VAR NAME holding its API key on the
-    # AICR host; the adapter injects the agent-native env var (e.g. TAVILY_API_KEY
-    # for omp, EXA_API_KEY/PARALLEL_API_KEY for kilo/opencode) as a ${VAR}
-    # reference, so secrets never land in the runtime bundle.
-    # Supported: tavily, brave, exa, jina, kagi, parallel, kimi, perplexity,
-    # zai, xai, anthropic (search-only key), tinyfish, firecrawl, searxng_token,
-    # searxng_basic_username, searxng_basic_password.
-    # exa/parallel serve omp AND kilo/opencode; the rest are omp-only.
-    # OAuth-only providers (gemini/codex/perplexity OAuth) cannot authenticate
-    # inside the ephemeral per-run agent dir.
+    # The built-in Agent supports brave, exa, tavily, and searxng.
+    # providers: ["tavily", "exa"]
+    # timeout_seconds: 30  # per-provider transport timeout (1..300)
+    # The AICR host resolves the credential environment variables and sends
+    # the search requests on the Agent's behalf.
     # credentials:
     #   tavily: AICR_SEARCH_TAVILY_KEY
     #   exa: AICR_SEARCH_EXA_KEY
@@ -1030,25 +958,18 @@ agent:
 
 review:
   # Tiered review is optional. Use names of nonempty groups under llm.model_chain.
-  # routing:
+  routing:
+    orchestration:
+      enabled: true
+      mode: execute
+      stages:
+        planner: { model_chain: default }
+      execution_tiers:
+        - { min_score: 0, model_chain: default }
   #   enabled: true
   #   classifier_model_chain: default
   #   simple_model_chain: default
   #   complex_model_chain: thorough
-  #   long_task:
-  #     enabled: false
-  #     classifier_model_chain: default
-  #     simple_model_chain: default
-  #     complex_model_chain: thorough
-  #   orchestration:
-  #     enabled: false
-  #     mode: shadow
-  #     max_parallel_nodes: 2
-  #     stages:
-  #       planner: { model_chain: thorough }
-  #     execution_tiers:
-  #       - { min_score: 0, model_chain: default }
-  #       - { min_score: 60, model_chain: thorough }
   #   evaluation:
   #     enabled: false  # Persist sampling decisions before dispatch.
   #     simple_shadow_rate: 0

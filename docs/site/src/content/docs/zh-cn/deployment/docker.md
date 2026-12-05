@@ -92,6 +92,17 @@ Debian 包提供的是 `fdfind` 和 `batcat`。镜像添加了兼容性符号链
 （`fd`、`bat`），这样 agent 的提示词就能一致地引用这些名字。容器还直接内置了 `p4`，因此部署
 不再依赖 bind-mount 宿主侧的 Perforce 二进制。
 
+## 部署内置 v2 Agent
+
+迁移已有部署时，在挂载的 YAML 和生效的数据库配置中统一选择
+`agent.default: builtin`，同时检查工作区和路由的覆盖项。在生效的评审配置中启用
+`review.routing.orchestration` 并设为 `execute`。排空旧任务队列后删除顺序任务的
+`long_task` 配置。业务数据库须使用持久化的 SQLite 或 PostgreSQL。
+
+CLI 要求配置 v2 执行设置。`deploy.sh` 在停止旧服务前检查挂载配置，
+并以同一设置启动新容器。服务在启动和发布配置时检查生效配置。
+`/healthz` 和 `/readyz` 均成功后，部署命令才返回成功。管理页提供内置 Agent 和 v2 执行策略。
+
 ## 可配置的构建参数
 
 以下参数均为可选。当你的网络无法访问上游镜像源，或想锁定到不同版本时，用

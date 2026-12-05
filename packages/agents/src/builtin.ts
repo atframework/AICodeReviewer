@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentAdapter, AgentCompactionOptions } from "./types.js";
 
 export const BUILTIN_WORKER_CONTAINER_PATH = "/app/packages/agents/dist/builtin-worker.js";
+export const BUILTIN_AGENT_DIR_NAME = ".pi-agent";
 
 export function builtinCompactionThreshold(contextWindow: number, policy?: AgentCompactionOptions): number {
   return Math.max(1, Math.min(contextWindow, policy?.thresholdTokens ?? 256 * 1024,

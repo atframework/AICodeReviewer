@@ -118,8 +118,8 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		openAiBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
 		apiKeyEnv: "ZHIPU_API_KEY",
 		catalogProvider: "zhipuai",
-		docsUrl: "https://zcode.z.ai/en/docs/configuration",
-		suggestedModels: ["glm-5.3", "glm-5.3-flash"],
+		docsUrl: "https://docs.bigmodel.cn/cn/guide/start/pricing",
+		suggestedModels: ["glm-5.4", "glm-5.3", "glm-5.3-flash"],
 		note: "Use the general OpenAI endpoint for prepaid balance. Anthropic balance billing requires a never-subscribed, allowlisted account; it is not a general pay-as-you-go option.",
 	},
 	{
@@ -139,8 +139,8 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		openAiBaseUrl: "https://api.z.ai/api/paas/v4",
 		apiKeyEnv: "ZAI_API_KEY",
 		catalogProvider: "zai",
-		docsUrl: "https://zcode.z.ai/en/docs/configuration",
-		suggestedModels: ["glm-5.3", "glm-5.3-flash"],
+		docsUrl: "https://docs.z.ai/guides/overview/pricing",
+		suggestedModels: ["glm-5.4", "glm-5.3", "glm-5.3-flash"],
 		note: "Use the general OpenAI endpoint for prepaid balance. Anthropic balance billing requires a never-subscribed, allowlisted account; it is not a general pay-as-you-go option.",
 	},
 	{
@@ -162,7 +162,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "DASHSCOPE_API_KEY",
 		catalogProvider: "alibaba-cn",
 		docsUrl: "https://help.aliyun.com/zh/model-studio/base-url",
-		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3-coder-plus"],
+		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3-coder-flash"],
 		note: "Beijing region. For production, replace the shared URL with your workspace-specific endpoint from the console; API keys are region-specific.",
 	},
 	{
@@ -173,7 +173,7 @@ const PRESET_PAIRS: readonly PresetPairInput[] = [
 		apiKeyEnv: "DASHSCOPE_API_KEY",
 		catalogProvider: "alibaba",
 		docsUrl: "https://help.aliyun.com/zh/model-studio/base-url",
-		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3-coder-plus"],
+		suggestedModels: ["qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "qwen3-coder-flash"],
 		note: "Singapore region. For production, replace the shared URL with your workspace-specific endpoint from the console; API keys are region-specific.",
 	},
 	{

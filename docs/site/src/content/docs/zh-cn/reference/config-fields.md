@@ -29,7 +29,7 @@ web_search `credentials` 条目接受环境变量名字符串或 `{ value: "..."
 | 概念 | 枚举值 |
 | --- | --- |
 | Trigger `kind` | `gitea`、`forgejo`、`github`、`gitlab`、`p4`、`svn`、`scheduled`、`manual` |
-| Agent 执行模式 | `kilo`、`opencode`、`zoo`、`copilot-cli`、`claude-code`、`pi`、`oh-my-pi`、`native-llm`、`builtin` |
+| Agent 执行模式 | `builtin` |
 | Sandbox `kind` | `native`、`docker`、`podman`、`docker_socket`、`k8s_pod`、`firecracker` |
 | Sandbox `engine` | `auto`、`docker`、`podman` |
 | Queue `kind` | `memory`、`sqlite`、`redis`、`rabbitmq`（预留） |
@@ -498,10 +498,12 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 
 叙述：[Agent 与沙箱](/zh-cn/configuration/agent/)。
 
+v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订时可能遇到的兼容取值。
+
 | 字段 | 类型 | 默认值 | 描述 |
 | --- | --- | --- | --- |
-| `agent.default` | enum | `kilo` | 执行模式。`builtin` 选择内置 Pi SDK 试用路径，`native-llm` 选择直连 gateway。 |
-| `agent.timeout_seconds` | int > 0 | `1800` | CLI agent 单次运行硬超时；超时时杀整棵进程树；`native-llm` 不使用 |
+| `agent.default` | enum | `builtin` | 内置 Pi SDK Agent |
+| `agent.timeout_seconds` | int > 0 | `1800` | 内置 Agent 单次执行时限 |
 | `agent.auto_approve` | boolean | `true` | 传给所选 CLI adapter；CLI 支持时 false 取消自动批准；`native-llm` 不使用 |
 | `agent.sandbox` | object | `{}` | CLI 沙箱后端；`native-llm` 不使用 |
 | `agent.sandbox.kind` | enum | — | sandbox kind（见枚举表） |
@@ -522,6 +524,9 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `agent.package_store` | object | — | 包的检查间隔与非递减重试延迟，单位为小时。 |
 | `agent.package_store.check_interval_hours` | int 6–168 | `24` | 可移动版本的检查间隔。 |
 | `agent.package_store.retry_delays_hours` | int[] | `[24, 72]` | 长间隔重试。默认最多执行三次尝试。 |
+| `agent.improvement_loop` | object | — | 内置 v2 DAG 任务结束后的分析。两项同时配置才开启。 |
+| `agent.improvement_loop.model_chain` | string | — | 诊断所用的 `llm.model_chain` 命名组。组内模型须有已知的输入、输出价格和 token 上限。 |
+| `agent.improvement_loop.knowledge_dir` | string | — | 存放 Markdown 索引和问题卡的宿主目录。相对路径以部署根目录为准。此项在全局配置中设置。 |
 | `agent.context_compaction.auto` | boolean | `true` | 启用自动压缩 |
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
 | `agent.context_compaction.trigger_tokens` | int > 0 | — | 绝对 token 阈值。内置 Agent 默认为 262144，并同时应用百分比和模型窗口上限。 |
@@ -593,10 +598,6 @@ workspace 的 `prompt.system_prompt` 引用其中一个名称替换内置基底 
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | 每个工作区的 UTC 日预算，单位为美元，两个对照方向共用。设为零仍保留内联回判，后台对照调用次数为零。 |
 | `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | 同一业务数据库的服务副本在每个工作区共用的并发对照数，范围 1–32。 |
 | `review.routing.complex_model_chain` | string | 当前有效主模型组 | 用于复杂变更和分类回退的模型组。 |
-| `review.routing.long_task.enabled` | boolean | `false` | 允许管理员在已接受的固定评审源上执行只读长任务。可在 YAML 或 Config 编辑。 |
-| `review.routing.long_task.classifier_model_chain` | string | — | 用于有界分类请求的非空命名模型组。启用长任务路由时必填。 |
-| `review.routing.long_task.simple_model_chain` | string | — | 用于简单长任务步骤的非空命名模型组。启用长任务路由时必填。 |
-| `review.routing.long_task.complex_model_chain` | string | — | 用于复杂步骤和分类中断恢复的非空命名模型组。启用长任务路由时必填。 |
 | `review.routing.orchestration.enabled` | boolean | `false` | 从固定的机器 API 源准入 v2 只读长任务。 |
 | `review.routing.orchestration.mode` | enum | `shadow` | `shadow` 保存已接受的计划。`execute` 派发已授权的节点。 |
 | `review.routing.orchestration.max_parallel_nodes` | integer | `2` | 共享同一业务库的副本对单个 run 可同时领取的节点数。范围 1–8。 |

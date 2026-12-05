@@ -7,7 +7,8 @@ export const ROUTING_ASSESSMENT_VERSION = 1;
 
 export const ROUTING_ASSESSMENT_INSTRUCTION = [
   "In the final publish_summary or skip call, optionally include internal routing_assessment metadata. Keep it out of the review text.",
-  "Use {required_tier, signals, evidence_refs, visibility}. The minimum tier needed for reliable verification is simple for comments_only, docs_only, or literal_only; complex for business_rule, contract, concurrency, security, state, cross_module, or external_effect.",
+  'Pass routing_assessment as a JSON object with exactly four keys. The shape is {"required_tier":"simple","signals":["docs_only"],"evidence_refs":[{"path":"example.md","side":"head","line":1}],"visibility":"at_dispatch"}. Replace the example values with evidence from the net patch.',
+  "The minimum tier needed for reliable verification is simple for comments_only, docs_only, or literal_only and complex for business_rule, contract, concurrency, security, state, cross_module, or external_effect.",
   "Use one to three evidence_refs with {path, side, line}. Cite exact repository-relative paths and positive line numbers from the net patch. Side is base for removed lines or head for added lines.",
   "Use visibility at_dispatch for patch evidence. If you could only determine the tier after further investigation, use after_execution. If evidence is insufficient, use required_tier uncertain, signals [\"insufficient_context\"], evidence_refs [], visibility insufficient.",
   "Assess the verification work required even when there are no findings. Elapsed time and confidence do not establish complexity. Continue the ordinary review if you cannot assess it.",
@@ -55,6 +56,10 @@ export function createRoutingAssessmentEvidence(diff: ParsedDiff | undefined, in
   }
   return (value: unknown): RoutingAssessment => {
     if (value === undefined) return { state: "unknown", reason: "missing" };
+    if (typeof value === "string" && Buffer.byteLength(value) <= 8192) {
+      try { value = JSON.parse(value) as unknown; }
+      catch { return { state: "unknown", reason: "invalid" }; }
+    }
     if (!isPlainObject(value) || Object.keys(value).length !== 4 || !Array.isArray(value.evidence_refs) ||
       value.evidence_refs.length > 3 || (value.visibility !== "at_dispatch" && value.visibility !== "after_execution" && value.visibility !== "insufficient")) {
       return { state: "unknown", reason: "invalid" };

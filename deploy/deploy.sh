@@ -51,15 +51,19 @@ ensure_writable_tree() {
   # Repair the whole tree before starting a new container so restarts and
   # rollouts remain no-downtime.
   chmod u+rwX,g+rwX,o+rwX "$path" 2>/dev/null || true
-  # Member directories and task backups carry private identities. Preserve
-  # their owner-only permissions while repairing the public runtime tree.
+  # Preserve owner-only access to member data, backups, and diagnostic evidence.
+  local private_paths=(
+    -path "$DEPLOY_DIR/data/db/private" -o
+    -path "$DEPLOY_DIR/data/db/build" -o
+    -path "$DEPLOY_DIR/data/db/agent-improvement"
+  )
   if [ "$ENGINE_BASENAME" = "podman" ]; then
     "$ENGINE_CMD" unshare find "$path" \
-      \( -path "$DEPLOY_DIR/data/db/private" -o -path "$DEPLOY_DIR/data/db/build" \) -prune \
+      \( "${private_paths[@]}" \) -prune \
       -o -exec chmod u+rwX,g+rwX,o+rwX {} +
   else
     find "$path" \
-      \( -path "$DEPLOY_DIR/data/db/private" -o -path "$DEPLOY_DIR/data/db/build" \) -prune \
+      \( "${private_paths[@]}" \) -prune \
       -o -exec chmod u+rwX,g+rwX,o+rwX {} +
   fi
 }
@@ -415,9 +419,7 @@ fi
 
 # Build the image
 echo "=== Building AICR image ==="
-# CLI_REFRESH busts the build cache for the unpinned agent-CLI install layers
-# (kilo/bun/omp), so "latest" is actually re-resolved on every build.
-BUILD_ARGS=(--build-arg NPM_STRICT_SSL=false --build-arg "CLI_REFRESH=$(date +%Y%m%d%H%M%S)")
+BUILD_ARGS=(--build-arg NPM_STRICT_SSL=false)
 if [ -n "$BUILD_NETWORK_MODE" ]; then
   BUILD_ARGS+=("--network=${BUILD_NETWORK_MODE}")
 fi
@@ -485,6 +487,21 @@ run_with_build_proxy "$ENGINE_CMD" "${ENGINE_ARGS[@]}" build \
   -f "$DEPLOY_DIR/deploy/Dockerfile" \
   "$DEPLOY_DIR/source"
 
+# Reject a bad mounted file before stopping the running service. The candidate
+# checks the effective database configuration when it starts on the migrated store.
+if [ -f "$DEPLOY_DIR/.env" ]; then
+  if grep -qPml '\x00' "$DEPLOY_DIR/.env" 2>/dev/null || file "$DEPLOY_DIR/.env" 2>/dev/null | grep -qi "UTF-16"; then
+    echo "ERROR: $DEPLOY_DIR/.env appears to be UTF-16 encoded. Convert to ASCII/UTF-8 first:"
+    echo "  iconv -f UTF-16LE -t UTF-8 .env > .env.tmp && mv .env.tmp .env"
+    exit 1
+  fi
+fi
+echo "=== Checking mounted v2 configuration ==="
+"$ENGINE_CMD" "${ENGINE_ARGS[@]}" run --rm --network none \
+  --env-file "$DEPLOY_DIR/.env" -e AICR_REQUIRE_AGENT_V2=1 \
+  -v "$DEPLOY_DIR/config.yaml:/app/config.yaml:ro" \
+  "$IMAGE_NAME" lint --config /app/config.yaml
+
 # Stop existing container if any. Under systemd management the service must be
 # stopped first, otherwise Restart=always resurrects the container mid-deploy.
 # The stop is hard-bounded: the server aborts in-flight auto-commit batches on
@@ -507,15 +524,6 @@ if [ "$AICR_ENABLE_COMPOSE" = "true" ]; then
 fi
 "$ENGINE_CMD" "${ENGINE_ARGS[@]}" rm -f "$CONTAINER_NAME" 2>/dev/null || true
 
-# Validate .env file is not UTF-16 (PowerShell redirect produces UTF-16 LE)
-if [ -f "$DEPLOY_DIR/.env" ]; then
-  if grep -qPml '\x00' "$DEPLOY_DIR/.env" 2>/dev/null || file "$DEPLOY_DIR/.env" 2>/dev/null | grep -qi "UTF-16"; then
-    echo "ERROR: $DEPLOY_DIR/.env appears to be UTF-16 encoded. Convert to ASCII/UTF-8 first:"
-    echo "  iconv -f UTF-16LE -t UTF-8 .env > .env.tmp && mv .env.tmp .env"
-    exit 1
-  fi
-fi
-
 # Run new container
 # Rewrite proxy vars: replace any proxy host with host.containers.internal
 # so the container can reach the host proxy through Podman's DNS resolution.
@@ -531,6 +539,7 @@ done
 
 echo "=== Starting AICR container ==="
 STATIC_ENV_ARGS=(
+  -e AICR_REQUIRE_AGENT_V2=1
   -e AICR_LOG_DIR=/app/logs
   -e AICR_LOG_FILE=aicr.log
   -e AICR_LOG_MAX_AGE_DAYS=7
@@ -615,9 +624,16 @@ if [ -n "$P4_PORT" ] && "$ENGINE_CMD" "${ENGINE_ARGS[@]}" exec "$CONTAINER_NAME"
   "$ENGINE_CMD" "${ENGINE_ARGS[@]}" exec "$CONTAINER_NAME" p4 -p "$P4_PORT" trust -y -f >/dev/null 2>&1 || true
 fi
 
-# Check health
-echo "=== Health check ==="
-curl -sf "http://127.0.0.1:${HOST_PORT}/healthz" && echo " - OK" || echo " - FAILED"
+echo "=== Checking health and readiness ==="
+ready_by=$((SECONDS + 60))
+while ! curl -fs --max-time 2 "http://127.0.0.1:${HOST_PORT}/healthz" >/dev/null ||
+      ! curl -fs --max-time 2 "http://127.0.0.1:${HOST_PORT}/readyz" >/dev/null; do
+  if ((SECONDS >= ready_by)); then
+    echo "ERROR: AICR did not report both health and readiness after deployment." >&2
+    exit 1
+  fi
+  sleep 1
+done
 
 echo "=== Done ==="
 "$ENGINE_CMD" "${ENGINE_ARGS[@]}" ps --filter name="$CONTAINER_NAME"

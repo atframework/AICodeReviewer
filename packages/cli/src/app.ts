@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -6,6 +7,7 @@ import { isBuiltinSessionCheckpoint } from "@aicr/agents";
 import {
   createDefaultLogger,
   createOtelSdk,
+  contentHashOf,
   fixMarkdown,
   createReviewEvent,
   loadConfigFile,
@@ -25,6 +27,7 @@ import {
   type TemplateKind,
 } from "@aicr/outputs";
 import {
+  assertV2RuntimePolicy,
   bootstrapServerApp,
   createServerApp,
   closeServerApp,
@@ -46,6 +49,7 @@ import {
   type EvalReviewOutput,
   type EvalValidationIssue,
 } from "@aicr/eval";
+import { parseUnifiedDiff } from "@aicr/vcs";
 
 import { installFileLogTeeFromEnv } from "./log-file.js";
 import { runMigrateCommand } from "./migrate.js";
@@ -345,6 +349,7 @@ export async function runCli(
         config,
         baseSystemPrompt,
         baseDir: cwd,
+        requireV2: true,
         configDocument: { document: loaded.document, digest: loaded.digest },
       });
       const app = createServerApp(serverOptions);
@@ -471,13 +476,14 @@ export async function runCli(
         const configPath = values.config
           ? resolve(cwd, values.config)
           : resolve(cwd, "config.yaml");
-        let config;
+        let loaded;
         try {
-          config = await loadConfigFile(configPath);
+          loaded = await loadConfigDocumentFile(configPath);
         } catch {
           stderr.write(`aicr review --dry-run requires a valid config file at ${configPath}\n`);
           return 1;
         }
+        const { config } = loaded;
 
         // Manual explicit-route admission (W08/W09): when the named trigger
         // is configured, the operator's --workspace is validated against the
@@ -536,6 +542,8 @@ export async function runCli(
           baseSystemPrompt,
           baseDir: cwd,
           workspaceId: reviewEvent.workspaceId,
+          requireV2: true,
+          configDocument: { document: loaded.document, digest: loaded.digest },
         });
         try {
           const orchestration = serverOptions.reviewOrchestration;
@@ -551,6 +559,8 @@ export async function runCli(
               payload: null,
               provider: reviewProvider,
               eventName: "manual",
+              runId: randomUUID(),
+              persistReviewLifecycle: true,
             },
             {
               ...runtimeOrchestration,
@@ -567,6 +577,8 @@ export async function runCli(
                 : {}),
             },
           );
+          const taskId = result.orchestrationTaskId;
+          const improvement = taskId && await serverOptions.reviewDagPreview?.({ taskId, workspaceId: reviewEvent.workspaceId });
 
           stdout.write(
             `${JSON.stringify(
@@ -575,6 +587,8 @@ export async function runCli(
                 reviewRun: summarizeReviewOrchestrationForWebhook(result),
                 problems: result.outputState.problems,
                 summaries: result.outputState.summaries,
+                ...(taskId ? { orchestration_task_id: taskId } : {}),
+                ...(improvement ? { improvement_loop: improvement } : {}),
                 ...(result.outputState.skipReason
                   ? { skipReason: result.outputState.skipReason }
                   : {}),
@@ -790,6 +804,7 @@ export async function runCli(
 
       if (configPath) {
         const config = await loadConfigFile(configPath);
+        assertV2RuntimePolicy(config);
         checks.push({
           kind: "config",
           path: configPath,
@@ -895,70 +910,92 @@ export async function runCli(
         return 1;
       }
 
-      const config = await loadConfigFile(configPath);
+      const loaded = await loadConfigDocumentFile(configPath);
       const basePromptPath = resolve(cwd, values["base-prompt"] ?? "prompts/system/code-reviewer.system.md");
       const baseSystemPrompt = await loadSystemPromptTemplate(basePromptPath);
       const serverOptions = await bootstrapServerApp({
-        config,
+        config: loaded.config,
         baseSystemPrompt,
         baseDir: cwd,
+        requireV2: true,
+        configDocument: { document: loaded.document, digest: loaded.digest },
       });
-      const orchestration = serverOptions.reviewOrchestration;
-      if (!orchestration) {
-        stderr.write("aicr eval: failed to initialize review orchestration.\n");
-        return 1;
-      }
+      try {
+        const orchestration = serverOptions.reviewOrchestration;
+        if (!orchestration) {
+          stderr.write("aicr eval: failed to initialize review orchestration.\n");
+          return 1;
+        }
+        const { runtimeDirsResolver: _runtimeDirs, reviewPolicyResolver: _reviewPolicy, ...evalOrchestration } = orchestration;
 
-      const examples = fixtureLoad.examples;
+        const examples = fixtureLoad.examples;
 
-      const reviewFn = async (example: EvalExample): Promise<EvalReviewOutput> => {
-        const reviewEvent = createReviewEvent({
-          triggerName: "eval",
-          provider: "gitea",
-          workspaceId: "eval",
-          targetKind: "pull_request",
-          repoRef: "eval/repo",
-          reason: `eval:${example.id}`,
-          headSha: "eval-sha",
-          changedFiles: [...example.changedFiles],
-          author: {},
-        });
-
-        const result = await runReviewOrchestration(
-          {
-            reviewEvent,
-            payload: null,
+        const reviewFn = async (example: EvalExample): Promise<EvalReviewOutput> => {
+          const revision = contentHashOf([example.id, example.diff]);
+          const reviewEvent = createReviewEvent({
+            triggerName: "eval",
             provider: "gitea",
-            eventName: "eval",
-          },
-          {
-            baseSystemPrompt: orchestration.baseSystemPrompt,
-            sourceRootResolver: () => cwd,
-            vcs: orchestration.vcs,
-            ...(orchestration.vcsFactory ? { vcsFactory: orchestration.vcsFactory } : {}),
-            llm: orchestration.llm,
-            model: orchestration.model,
-            dryRun: true,
-            taskContextBuilder: () => example.diff,
-          },
-        );
+            workspaceId: "eval",
+            targetKind: "manual",
+            repoRef: "eval/repo",
+            reason: `eval:${example.id}`,
+            headSha: revision,
+            changedFiles: [...example.changedFiles],
+            author: {},
+          });
 
-        return {
-          problems: result.outputState.problems.map((p) => ({
-            file: p.file,
-            line: p.line,
-            severity: p.severity,
-            category: p.category,
-            message: p.message,
-          })),
-          ...(result.outputState.skipReason ? { skipReason: result.outputState.skipReason } : {}),
-          ...(result.outputState.summaries[0]?.markdown ? { summary: result.outputState.summaries[0].markdown } : {}),
+          const vcs: typeof orchestration.vcs = {
+            kind: "git",
+            async listChanges() { return { headRevision: revision, files: [...example.changedFiles] }; },
+            async fetchScoped(range, workspace) {
+              return { workspaceId: workspace.id, rootDir: workspace.sourceDir, fetchedFiles: [...range.files] };
+            },
+            async fetchExtraContext() { throw new Error("The evaluation fixture includes only the supplied diff."); },
+            async diff() { return parseUnifiedDiff(example.diff); },
+          };
+          const result = await runReviewOrchestration(
+            {
+              runId: randomUUID(),
+              persistReviewLifecycle: true,
+              reviewEvent,
+              payload: null,
+              provider: "gitea",
+              eventName: "eval",
+            },
+            {
+              ...evalOrchestration,
+              sourceRootResolver: () => evalDir,
+              vcs,
+              vcsFactory: () => vcs,
+              async optionsResolver(context) {
+                const { runtimeDirsResolver: _resolvedDirs, reviewPolicyResolver: _resolvedPolicy, ...resolved } =
+                  await orchestration.optionsResolver?.(context) ?? {};
+                return { ...resolved, sourceRootResolver: () => evalDir, vcs, vcsFactory: () => vcs };
+              },
+              dryRun: true,
+              taskContextBuilder: () => example.diff,
+            },
+          );
+
+          return {
+            problems: result.outputState.problems.map((p) => ({
+              file: p.file,
+              line: p.line,
+              severity: p.severity,
+              category: p.category,
+              message: p.message,
+            })),
+            ...(result.outputState.skipReason ? { skipReason: result.outputState.skipReason } : {}),
+            ...(result.outputState.summaries[0]?.markdown ? { summary: result.outputState.summaries[0].markdown } : {}),
+          };
         };
-      };
 
-      const summary = await runEval({ examples, reviewFn });
-      stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
-      return summary.failed > 0 ? 1 : 0;
+        const summary = await runEval({ examples, reviewFn });
+        stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+        return summary.failed > 0 ? 1 : 0;
+      } finally {
+        await closeServerApp(serverOptions);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       stderr.write(`aicr eval failed: ${message}\n`);

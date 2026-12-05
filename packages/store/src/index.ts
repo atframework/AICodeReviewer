@@ -22,5 +22,6 @@ export { readRoutingEvaluationStrata, type RoutingGroupRow } from "./routing-str
 export { createSearchObservationStore, SEARCH_DURATION_SECONDS, SEARCH_OBSERVATION_BATCH_SIZE,
   type SearchObservation, type SearchObservationWindow } from "./search-observations.js";
 export { createSearchSnapshotLeaseStore, type SearchSnapshotLease, type SearchSnapshotLeases } from "./search-snapshot-leases.js";
-export { createAgentOrchestrationStore, type AgentAttempt, type AgentNodeResult, type AgentRun } from "./agent-orchestration.js";
+export { createAgentOrchestrationStore, issueResolved, type AgentAttempt, type AgentDiagnosticSignal, type AgentImprovementFinding,
+  type AgentNodeResult, type AgentRun } from "./agent-orchestration.js";
 export type { ModelRequestPhase } from "./review-model-requests.js";

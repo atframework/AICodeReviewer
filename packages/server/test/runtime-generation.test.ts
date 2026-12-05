@@ -52,7 +52,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     outputs: { template_engine: "handlebars", channels: [] },
     review: {},
     agent: {
-      default: "kilo",
+      default: "builtin",
       timeout_seconds: 1800,
       auto_approve: true,
       sandbox: {},
@@ -515,35 +515,30 @@ describe("runtime config generation integration (bootstrap)", () => {
     expect(requests).toHaveLength(count);
   });
 
-  it.each(["kilo", "opencode", "oh-my-pi", "claude-code", "copilot-cli", "zoo", "pi"] as const)("H03: %s consumes published workspace agent/search in its real bundle", async kind => {
+  it("H03: consumes published workspace search in the built-in bundle", async () => {
     const { options } = await bootstrap(makeConfig());
-    const workspace = { source_repo: { trigger: "gitea-internal", repo: "acme/repo" }, agent: { default: kind, web_search: { enabled: false } } };
+    const workspace = { source_repo: { trigger: "gitea-internal", repo: "acme/repo" }, agent: { default: "builtin", web_search: { enabled: false } } };
     await publishOperations([
       { op: "create", collection: "workspaces", record: { id: "ws", name: "ws", enabled: true, value: workspace } },
       { op: "set", path: ["llm", "model_catalog"], value: { enabled: true, offline: true, cache: { backend: "memory" },
         overrides: { "openai-prod/gpt-4o": { context_window: 16000, max_output_tokens: 512 } } } },
-    ]);
+    ], FILE_DOCUMENT, 4);
     const generation = await options.runtimeConfig!.admission();
     const context = { reviewEvent: createReviewEvent({ triggerName: "gitea-internal", provider: "gitea", workspaceId: "ws", repoRef: "acme/repo", targetKind: "pull_request", author: {}, reason: "test" }),
       provider: "gitea" as const, eventName: "pull_request", payload: {}, configSnapshotId: generation.snapshotId };
     const resolve = options.reviewOrchestration!.optionsResolver!;
     const old = await resolve(context);
     await publishOperations([{ op: "update", collection: "workspaces", recordId: "ws", value: { ...workspace,
-      agent: { default: kind, timeout_seconds: 91, auto_approve: false, web_search: { enabled: true } } } }]);
+      agent: { default: "builtin", timeout_seconds: 91, auto_approve: false, web_search: { enabled: true } } } }], FILE_DOCUMENT, 4);
     const latest = await options.runtimeConfig!.admission();
     const current = await resolve({ ...context, configSnapshotId: latest.snapshotId });
-    const oldBundle = await materializeRuntimeBundle({ adapter: old.agentAdapter!, model: old.model!, workingDir: join(dir, `old-${kind}`), webSearch: old.webSearch });
-    const newBundle = await materializeRuntimeBundle({ adapter: current.agentAdapter!, model: current.model!, workingDir: join(dir, `new-${kind}`), webSearch: current.webSearch });
-    expect(newBundle.manifest.agentKind).toBe(kind);
+    const oldBundle = await materializeRuntimeBundle({ adapter: old.agentAdapter!, model: old.model!, workingDir: join(dir, `old-builtin`), webSearch: old.webSearch });
+    const newBundle = await materializeRuntimeBundle({ adapter: current.agentAdapter!, model: current.model!, workingDir: join(dir, `new-builtin`), webSearch: current.webSearch });
+    expect(newBundle.manifest.agentKind).toBe("builtin");
     expect(oldBundle.manifest.webSearch?.enabled).toBe(false);
-    expect(newBundle.manifest.webSearch?.mode).toBe(["zoo", "pi"].includes(kind) ? "not_applicable" : ["claude-code", "copilot-cli"].includes(kind) ? "delegated" : "injected");
-    if (kind === "oh-my-pi") expect(current.webSearch?.providers).toBeUndefined();
+    expect(newBundle.manifest.webSearch?.mode).toBe("injected");
     expect(current.agentTimeoutMs).toBe(91_000);
     expect(current.agentAutoApprove).toBe(false);
-    if (kind === "kilo") {
-      expect(oldBundle.envVars.KILO_ENABLE_EXA).toBeUndefined();
-      expect(newBundle.envVars.KILO_ENABLE_EXA).toBe("1");
-    }
     const command = current.agentAdapter!.buildCommand("review", { task: "review", workingDir: newBundle.workingDir,
       model: current.model!, autoApprove: current.agentAutoApprove, webSearch: current.webSearch });
     expect(command.length).toBeGreaterThan(0);
@@ -575,7 +570,7 @@ describe("runtime config generation integration (bootstrap)", () => {
     const searchPath = ["workspaces", "instances", "ws", "agent", "web_search"];
     const workspace = {
       source_repo: { trigger: "gitea-internal", repo: "acme/repo" },
-      agent: { default: "oh-my-pi" as const, web_search: { enabled: true, providers: ["brave"] } },
+      agent: { default: "builtin" as const, web_search: { enabled: true, providers: ["brave"] } },
     };
     const file = {
       ...FILE_DOCUMENT,
@@ -608,7 +603,8 @@ describe("runtime config generation integration (bootstrap)", () => {
     expect(current.webSearch).toMatchObject({ providers: ["tavily"], timeoutSeconds: 29 });
     const bundle = await materializeRuntimeBundle({ adapter: current.agentAdapter!, model: current.model!,
       workingDir: join(dir, "workspace-search-new"), webSearch: current.webSearch });
-    expect(bundle.envVars.TAVILY_API_KEY).toBe("${PAYMENTS_TAVILY}");
+    expect(bundle.envVars.TAVILY_API_KEY).toBeUndefined();
+    expect(current.webSearch?.credentials?.tavily).toBe("PAYMENTS_TAVILY");
     const old = await resolve({ ...context, configSnapshotId: before.snapshotId });
     expect(old.webSearch?.providers).toEqual(["brave"]);
     const oldBundle = await materializeRuntimeBundle({ adapter: old.agentAdapter!, model: old.model!,
@@ -788,9 +784,9 @@ describe("runtime config generation integration (bootstrap)", () => {
     const { options } = await bootstrap(config);
 
     await publishOperations([
-      { op: "create", collection: "workspaces", record: { id: "ws-agent", name: "ws-agent", enabled: true, value: { source_repo: { trigger: "gitea-internal", repo: "acme/x" }, agent: { default: "opencode" } } } },
+      { op: "create", collection: "workspaces", record: { id: "ws-agent", name: "ws-agent", enabled: true, value: { source_repo: { trigger: "gitea-internal", repo: "acme/x" }, agent: { default: "builtin" } } } },
       { op: "create", collection: "workspaces", record: { id: "ws-sandbox", name: "ws-sandbox", enabled: true, value: { source_repo: { trigger: "gitea-internal", repo: "acme/y" }, sandbox: { kind: "native" }, review: { max_files: 3, include: ["src/*"] } } } },
-    ]);
+    ], FILE_DOCUMENT, 4);
     await options.runtimeConfig!.admission();
 
     const resolver = options.reviewOrchestration!.optionsResolver!;
@@ -801,15 +797,16 @@ describe("runtime config generation integration (bootstrap)", () => {
       eventName: "push",
     } as never;
     const agentRun = await resolver(baseContext);
-    expect(agentRun.agentAdapter?.kind).toBe("opencode");
+    expect(agentRun.agentAdapter?.kind).toBe("builtin");
     await publishOperations([{ op: "update", collection: "workspaces", recordId: "ws-agent", value: {
-      source_repo: { trigger: "gitea-internal", repo: "acme/x" }, agent: { default: "native-llm" },
-    } }]);
+      source_repo: { trigger: "gitea-internal", repo: "acme/x" }, agent: { default: "builtin", timeout_seconds: 91 },
+    } }], FILE_DOCUMENT, 4);
     await options.runtimeConfig!.admission();
-    const directRun = await resolver(baseContext);
-    expect(agentRun.agentAdapter?.kind).toBe("opencode");
-    expect(directRun.agentAdapter).toBeUndefined();
-    expect(directRun.sandboxFactory).toBeUndefined();
+    const updatedRun = await resolver(baseContext);
+    expect(updatedRun.agentAdapter?.kind).toBe("builtin");
+    expect(updatedRun.sandboxFactory).toBeDefined();
+    expect(updatedRun.agentTimeoutMs).toBe(91_000);
+    expect(agentRun.agentTimeoutMs).not.toBe(updatedRun.agentTimeoutMs);
 
     const sandboxContext = {
       reviewEvent: { workspaceId: "ws-sandbox", triggerName: "gitea-internal", repoRef: "acme/y" },
@@ -831,12 +828,12 @@ describe("runtime config generation integration (bootstrap)", () => {
     await options.closeAutoCommit?.();
   });
 
-  it("selects the direct LLM path from the global agent setting", async () => {
+  it("uses the built-in agent and its sandbox from the global agent setting", async () => {
     const config = makeConfig();
-    config.agent.default = "native-llm";
+    config.agent.default = "builtin";
     const { options } = await bootstrap(config);
-    expect(options.reviewOrchestration?.agentAdapter).toBeUndefined();
-    expect(options.reviewOrchestration?.sandboxFactory).toBeUndefined();
+    expect(options.reviewOrchestration?.agentAdapter?.kind).toBe("builtin");
+    expect(options.reviewOrchestration?.sandboxFactory).toBeDefined();
     await options.closeAutoCommit?.();
   });
 

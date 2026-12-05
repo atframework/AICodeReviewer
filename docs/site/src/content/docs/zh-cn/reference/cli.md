@@ -117,8 +117,8 @@ aicr session fork --session-file /path/to/session.jsonl --session-leaf abcd1234 
 
 ## eval
 
-运行评测 fixture。无密钥时，`--validate-only` 只校验 fixture 结构和预期 problem 格式——
-这是 CI 运行的模式。
+通过内置 v2 Agent 评测样本。每次评测使用样本提供的 diff，以试运行方式执行。
+CI 使用 `--validate-only` 检查样本结构和预期问题格式，无需调用模型。
 
 ```bash
 # 仅校验 fixture（无需 LLM、无需 config 密钥）

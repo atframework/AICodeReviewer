@@ -125,8 +125,9 @@ the selected branch and bills its own model requests.
 
 ## eval
 
-Run evaluation fixtures. Without secrets, `--validate-only` checks fixture
-shape and expected-problem contracts only — this is what CI runs.
+Run evaluation fixtures with the built-in v2 agent. Each run uses the supplied
+diff and executes as a dry run. CI uses `--validate-only` to check fixture
+shape and expected findings without calling a model.
 
 ```bash
 # Validate fixtures only (no LLM, no config secrets needed)

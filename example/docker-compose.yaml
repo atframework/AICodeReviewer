@@ -25,6 +25,8 @@ services:
       - "${AICR_PORT:-8080}:8080"
     env_file:
       - .env
+    environment:
+      AICR_REQUIRE_AGENT_V2: "1"
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - aicr-data:/app/data

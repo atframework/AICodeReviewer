@@ -495,12 +495,8 @@ AICR 采用**两层上下文管理**，两者互补：
   `ContextOverflowError` / `context length exceeded` 模式后抛出 `AgentContextOverflowError`，
   携带 model limit、requested tokens 与可操作修复建议（启用 model_catalog / 配置 compression /
   缩小 diff scope），而不是裸 `review_orchestration_failed`。
-- `agent.default: native-llm` 可在全局、workspace 和 route analysis 层选择内置直连 LLM
-  路径；orchestrator 不创建 CLI adapter、sandbox 或 runtime bundle。该路径只发送已准备的
-  prompt，不能读取挂载文件、调用 agent MCP 工具或物化辅助上下文仓库；CLI 超时、自动批准、
-  对话压缩与 web-search 配置不生效。orchestrator 根据 `contextWindow × 0.6` 计算
-  `maxPromptTokens`，让 prompt-manager 在预算内裁剪 memory hints / skills / instructions；
-  diff 本身由 §3.3.1 压缩。
+- 新评审通过内置 v2 DAG 运行，任务使用固定的配置版本和源码。模型请求由宿主发送并记录，
+  评审节点通过沙箱读取固定输入。模型窗口、压缩与重试见[内置 Agent 运行时](builtin-agent-runtime.md)。
 
 ### 3.4 Secrets Scrubber
 
@@ -625,7 +621,9 @@ AICR 采用**两层上下文管理**，两者互补：
   - orchestrator 给 `aicr-output` server 注入 `AICR_OUTPUT_STATE_PATH` 绝对路径（native 沙箱用宿主 agent 目录，docker 沙箱固定 `/workspace/agent/...`），状态文件落点不再依赖宿主 CLI 拉起 MCP server 时的 cwd。server 脚本路径同样按沙箱类型改写：容器沙箱用 runtime 镜像内的 `/app/packages/mcp-output/dist/server.js`，native 沙箱改写为相对本模块解析的宿主 `packages/mcp-output/dist/server.js`（`adaptMcpServersForSandbox`），否则 MCP server 在 native 沙箱内启动失败、agent 静默退化为 stdout JSON 约定。同一注入模式用于 pi/oh-my-pi 的 `PI_CODING_AGENT_DIR`：其值必须是沙箱可见路径（容器固定 `/workspace/agent/.pi-agent` 或 `.omp-agent`），由 orchestrator 在已知沙箱 workdir 后注入，而不是由适配器在 host 侧物化。
   - manifest 增加 `nativeSurfaces.{instructions,skills,mcp}` 记录实际接线面；无原生面的 adapter（如 zoo 的 MCP）显式记为 `none` 而不是静默走 prompt-only。适配器支持多个 CLI 主版本时（OpenCode），manifest 与 bundle 结果另记 `cliMajorVersion`，标明本次生成所用的契约。
 
-### 3.7 AgentAdapter 与模型翻译
+### 3.7 历史记录：外部 Agent 与模型翻译
+
+本节记录已退役的外部 Agent。当前配置、评审和扩展见[内置 Agent 运行时](builtin-agent-runtime.md)。
 
 - `AgentAdapter` 统一封装 Kilo、Claude Code、OpenCode、Zoo、Copilot CLI 等外部 agent。
 - 每个 adapter 都要显式说明支持能力：

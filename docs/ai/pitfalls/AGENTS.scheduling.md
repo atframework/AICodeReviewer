@@ -130,6 +130,10 @@ bootstrap, core auto-commit stores, scheduler and real-backend conformance tests
   Completed receipts must retain their original decision; expired unexpanded
   receipts must never rematerialize members. Run rows flip to `timeout` through
   `onBatchTimedOut`.
+  Shutdown clears both the startup timeout and the recurring timer, then waits
+  for an active sweep before closing the queues or store. Clearing only the
+  interval let a recently started instance touch SQLite after it had closed.
+  `bootstrap.test.ts` covers shutdown before and during the startup sweep.
   Operator cancellation goes through `review-cancellation.ts`: a running batch
   persists its terminal state before aborting with `BATCH_CANCEL_REASON`
   (`skipped`/`cancelled_by_user` — never `failBatch`, which would consume the

@@ -161,12 +161,10 @@ const MODEL_GROUP_REF_CANONICALS: Readonly<Record<string, true>> = {
   "llm.default_model_chain": true,
   "llm.triage_model_chain": true,
   "llm.author_resolution_model_chain": true,
+  "agent.improvement_loop.model_chain": true,
   "review.routing.classifier_model_chain": true,
   "review.routing.simple_model_chain": true,
   "review.routing.complex_model_chain": true,
-  "review.routing.long_task.classifier_model_chain": true,
-  "review.routing.long_task.simple_model_chain": true,
-  "review.routing.long_task.complex_model_chain": true,
   "review.routing.orchestration.stages.*.model_chain": true,
   "review.routing.orchestration.execution_tiers[].model_chain": true,
 };
@@ -1031,6 +1029,12 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         label: "Context compaction",
         scope: "globals",
         match: ["agent.context_compaction"],
+      },
+      {
+        id: "improvement-loop",
+        label: "Agent improvement loop",
+        scope: "globals",
+        match: ["agent.improvement_loop"],
       },
       {
         id: "search",

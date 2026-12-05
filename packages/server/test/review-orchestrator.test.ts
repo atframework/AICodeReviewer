@@ -5,12 +5,11 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 
 import type { AgentAdapter } from "@aicr/agents";
-import { createAgentAdapter, createKiloAdapter, createOpencodeAdapter, createBuiltinFrameReader, encodeBuiltinFrame, materializeRuntimeBundle } from "@aicr/agents";
+import { createAgentAdapter, createBuiltinFrameReader, encodeBuiltinFrame, materializeRuntimeBundle } from "@aicr/agents";
 import { computeWorkspaceLayout, createReviewEvent } from "@aicr/core";
 import type { ChatCompletionClient, ModelSpec } from "@aicr/llm";
 import { LlmBudgetExceededError } from "@aicr/llm";
@@ -162,14 +161,17 @@ describe("runReviewOrchestration", () => {
     }
   }, 15_000);
 
-  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens", "assessment", "assessment-invalid", "assessment-missing"] as const)(
+  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens", "assessment", "assessment-encoded", "assessment-invalid", "assessment-missing"] as const)(
     "runs the bundled Pi SDK with pinned model, VCS and report tools (%s)", async (provider) => {
     await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join(process.cwd(), "build/tmp/builtin-review-"));
     const requests: Array<{ endpoint: string | undefined; headers: IncomingHttpHeaders; body: Record<string, unknown> }> = [];
     const resumes = provider === "resume";
     const lens = provider === "lens";
-    const assess = provider === "assessment" || provider === "assessment-invalid" || provider === "assessment-missing";
+    const validAssessment = provider === "assessment" || provider === "assessment-encoded";
+    const assess = validAssessment || provider === "assessment-invalid" || provider === "assessment-missing";
+    const routingAssessment = { required_tier: "complex", signals: ["state"],
+      evidence_refs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" };
     const recordAssessment = vi.fn(async () => {});
     const lensHead = "a".repeat(40);
     const server = createServer(async (req, res) => {
@@ -191,8 +193,7 @@ describe("runReviewOrchestration", () => {
           ["ast_grep_replace", { path: "src/app.ts" }],
         ] as const : []),
         ["aicr_publish_summary", { markdown: "Verified by the embedded worker.",
-          ...(provider === "assessment" ? { routing_assessment: { required_tier: "complex", signals: ["state"],
-            evidence_refs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" } }
+          ...(validAssessment ? { routing_assessment: provider === "assessment-encoded" ? JSON.stringify(routingAssessment) : routingAssessment }
             : provider === "assessment-invalid" ? { routing_assessment: "malformed-internal-assessment" } : {}),
         }],
       ] as const;
@@ -253,8 +254,7 @@ describe("runReviewOrchestration", () => {
             modelOptions: {},
           }) } : {}),
           agentAdapter: createAgentAdapter({ kind: "builtin" }), sandbox: createNativeSandboxBackend(), agentTimeoutMs: 12_000,
-          model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" || lens ||
-            provider === "assessment" || provider === "assessment-invalid" || provider === "assessment-missing" ? "openai_compatible" : provider,
+          model: { ...model, providerKind: provider === "interrupted" || resumes || provider === "budget" || lens || assess ? "openai_compatible" : provider,
             baseUrl: `http://127.0.0.1:${address.port}${provider === "anthropic" ? "" : provider === "google_ai_studio" ? "/v1beta" : "/v1"}`,
             apiKey: "fixture-host-key", contextWindow: 32_768, maxOutputTokens: 512, costInputPerMTok: 1_000_000,
             ...(provider === "anthropic" || resumes ? { supportsReasoning: true, thinkingLevel: "high" as const }
@@ -324,7 +324,7 @@ describe("runReviewOrchestration", () => {
       expect(JSON.stringify(publishSummary.mock.calls)).not.toContain("routing_assessment");
       if (assess) {
         expect(recordAssessment).toHaveBeenCalledExactlyOnceWith(
-          provider === "assessment" ? { state: "decisive", requiredTier: "complex", signals: ["state"],
+          validAssessment ? { state: "decisive", requiredTier: "complex", signals: ["state"],
             evidenceRefs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" }
             : { state: "unknown", reason: provider === "assessment-invalid" ? "invalid" : "missing" },
           { providerId: "openai-prod", modelId: "gpt-test" },
@@ -2746,99 +2746,10 @@ describe("runReviewOrchestration", () => {
     }
   });
 
-  it("switches to the fallback model when OpenCode v2 reports quota exhaustion via error.type or response.body", async () => {
-    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-v2-quota-fallback-"));
-
-    try {
-      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
-      const fallbackModel: ModelSpec = {
-        ...model,
-        providerId: "backup-provider",
-        modelId: "backup-model",
-      };
-      const commands: Array<readonly string[]> = [];
-      let attempts = 0;
-      const sandbox: SandboxBackend = {
-        kind: "native",
-        async materializeFs(layout) {
-          await mkdir(layout.agentDir, { recursive: true });
-          await mkdir(layout.tmpDir, { recursive: true });
-          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
-        },
-        async spawn(spawnOptions) {
-          commands.push(spawnOptions.command);
-          attempts += 1;
-          if (attempts === 1) {
-            // Provider returned a generic summary message while the durable quota
-            // signal is carried in OpenCode v2's `error.type` and `error.response.body`.
-            return {
-              exitCode: 1,
-              stdout: JSON.stringify({
-                type: "error",
-                timestamp: 1,
-                sessionID: "ses_1",
-                error: {
-                  type: "provider.quota",
-                  message: "Provider request rejected",
-                  status: 429,
-                  response: { body: JSON.stringify({ error: { code: "1308", message: "Quota exhausted" } }) },
-                },
-              }),
-              stderr: "(node:1234) ExperimentalWarning: noise on stderr\n",
-              timedOut: false,
-              durationMs: 10,
-            };
-          }
-          return {
-            exitCode: 0,
-            stdout: JSON.stringify({
-              type: "text",
-              timestamp: 2,
-              sessionID: "ses_2",
-              part: { type: "text", text: JSON.stringify({ skipReason: "lgtm" }) },
-            }),
-            stderr: "",
-            timedOut: false,
-            durationMs: 12,
-          };
-        },
-        async teardown() {},
-      };
-      const agentAdapter: AgentAdapter = {
-        ...createOpencodeAdapter({ cliMajorVersion: 2 }),
-        async detect() { return { available: true, binary: "opencode" }; },
-      };
-      const llm: ChatCompletionClient = { async complete() { throw new Error("unused"); } };
-
-      const result = await runReviewOrchestration(
-        {
-          reviewEvent: createReviewEventFixture(),
-          payload: {},
-          provider: "gitea",
-          eventName: "pull_request",
-        },
-        {
-          baseSystemPrompt: "{{TASK_CONTEXT}}",
-          sourceRootResolver: () => tempDir,
-          vcs: createVcs(tempDir),
-          llm,
-          model,
-          agentModelChain: [model, fallbackModel],
-          sandbox,
-          agentAdapter,
-        },
-      );
-
-      expect(attempts).toBe(2);
-      expect(commands[0]).toContain(`${model.providerId}/${model.modelId}`);
-      expect(commands[1]).toContain("backup-provider/backup-model");
-      expect(result.fallbackCount).toBe(1);
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it("repairs free-form agent stdout before publishing summary-channel results", async () => {
+  it.each([
+    "审查完成。发现 1 个问题：提交前返回可能跳过必要状态。",
+    '<tool_call name="aicr.unknown"/>',
+  ])("repairs unstructured agent stdout before publishing summary-channel results (%s)", async malformedText => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-agent-freeform-repair-"));
 
     try {
@@ -2874,7 +2785,7 @@ describe("runReviewOrchestration", () => {
                     text: [
                       "Looking at this diff, I need to understand the session iteration behavior.",
                       "Based on my analysis, let me report my findings.",
-                      "审查完成。发现 1 个问题：提交前返回可能跳过必要状态。",
+                      malformedText,
                     ].join("\n"),
                   },
                 },
@@ -2955,6 +2866,7 @@ describe("runReviewOrchestration", () => {
         },
       };
       const summaryCalls: { summary: string; problems: readonly ReviewProblem[] }[] = [];
+      const onUnsupportedAgentReviewTool = vi.fn(() => Promise.resolve());
 
       const result = await runReviewOrchestration(
         {
@@ -2971,6 +2883,7 @@ describe("runReviewOrchestration", () => {
           model,
           sandbox,
           agentAdapter,
+          onUnsupportedAgentReviewTool,
           outputPublisher: {
             publishesProblems: false,
             async publishProblem() {
@@ -2988,6 +2901,7 @@ describe("runReviewOrchestration", () => {
       expect(result.problemCount).toBe(1);
       expect(result.summaryCount).toBe(1);
       expect(result.dispatchCount).toBe(1);
+      expect(onUnsupportedAgentReviewTool).toHaveBeenCalledTimes(malformedText.includes("aicr.unknown") ? 1 : 0);
       expect(spawnCalls).toHaveLength(2);
       expect(spawnCalls[1]?.stdin).toContain("previous stdout was free-form text");
       expect(teardownCount).toBe(2);
@@ -4130,298 +4044,6 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
     }
   });
 
-  it.each(["native", "docker"] as const)("loads generated Kilo config with isolated directories and a sandbox-visible trusted path (%s)", async kind => {
-    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-kilo-xdg-"));
-
-    try {
-      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
-      // kilo schema-strictly validates the global $XDG_CONFIG_HOME/kilo config too,
-      // so the orchestrator must redirect it away from the developer's host config.
-      const kiloStream = [{ type: "text", text: JSON.stringify({ skipReason: "lgtm" }) }]
-        .map((e) => JSON.stringify(e))
-        .join("\n");
-      const spawnCalls: SandboxSpawnOptions[] = [];
-      let bundleManifest: { envKeys?: string[] } | undefined;
-      let hostAgentDir = "";
-      let generatedProviderNpm: string | undefined;
-      const sandbox: SandboxBackend = {
-        kind,
-        async materializeFs(layout) {
-          hostAgentDir = layout.agentDir;
-          await mkdir(layout.agentDir, { recursive: true });
-          await mkdir(layout.tmpDir, { recursive: true });
-          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
-        },
-        async spawn(spawnOptions) {
-          spawnCalls.push(spawnOptions);
-          bundleManifest = JSON.parse(await readFile(join(hostAgentDir, "manifest.json"), "utf8")) as {
-            envKeys?: string[];
-          };
-          const config = JSON.parse(await readFile(join(hostAgentDir, ".kilo/kilo.json"), "utf8"));
-          generatedProviderNpm = config.provider[model.providerId].npm;
-          return { exitCode: 0, stdout: kiloStream, stderr: "", timedOut: false, durationMs: 9 };
-        },
-        async teardown() {},
-      };
-      const agentAdapter: AgentAdapter = {
-        ...createKiloAdapter(),
-        async detect() { return { available: true, binary: "kilo" }; },
-      };
-
-      await runReviewOrchestration(
-        {
-          reviewEvent: createReviewEventFixture(),
-          payload: {},
-          provider: "gitea",
-          eventName: "pull_request",
-        },
-        {
-          baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
-          sourceRootResolver: () => tempDir,
-          vcs: createVcs(tempDir),
-          llm: { async complete() { throw new Error("direct llm must not be called"); } },
-          model,
-          sandbox,
-          agentAdapter,
-        },
-      );
-
-      const agentSpawn = spawnCalls[0];
-      const agentDir = kind === "native" ? String(agentSpawn?.cwd ?? "") : "/workspace/agent";
-      const sandboxPath = (suffix: string) => kind === "native" ? join(agentDir, suffix) : `${agentDir}/${suffix}`;
-      expect(agentSpawn?.env?.XDG_CONFIG_HOME).toBe(sandboxPath(".aicr-xdg-config"));
-      expect(agentSpawn?.env?.XDG_DATA_HOME).toBe(sandboxPath(".aicr-xdg-data"));
-      expect(bundleManifest?.envKeys).toContain("XDG_DATA_HOME");
-      expect(agentSpawn?.env?.KILO_CONFIG).toBe(sandboxPath(".kilo/kilo.json"));
-      expect(generatedProviderNpm).toBe("@ai-sdk/openai-compatible");
-      expect(bundleManifest?.envKeys).toContain("KILO_CONFIG");
-      expect(agentSpawn?.env?.PI_CODING_AGENT_DIR).toBeUndefined();
-      expect(bundleManifest?.envKeys).toContain("XDG_CONFIG_HOME");
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it.each(["native", "docker"] as const)("isolates an OpenCode v2 run from ancestor directories and a stale PWD (%s)", async kind => {
-    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-v2-"));
-
-    try {
-      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
-      await writeWorkspaceFile(tempDir, "AGENTS.md", "# Root\nKeep problems focused.\n");
-      // v2 event shapes: text carries its string under `part`, usage under `step_finish`.
-      const stream = [
-        {
-          type: "text",
-          timestamp: 1,
-          sessionID: "ses_1",
-          part: { id: "prt_1", messageID: "msg_1", type: "text", text: JSON.stringify({ skipReason: "lgtm" }), time: { start: 1, end: 2 } },
-        },
-        {
-          type: "step_finish",
-          timestamp: 2,
-          sessionID: "ses_1",
-          part: {
-            id: "prt_2", messageID: "msg_1", type: "step-finish", cost: 0,
-            tokens: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 } },
-          },
-        },
-      ].map((event) => JSON.stringify(event)).join("\n");
-      const spawnCalls: SandboxSpawnOptions[] = [];
-      let bundleManifest: { envKeys?: string[]; cliMajorVersion?: number } | undefined;
-      let hostAgentDir = "";
-      // The per-run agent directory is removed once the review ends, so the bundle is read at spawn time.
-      const bundleFiles: Record<string, string> = {};
-      const sandbox: SandboxBackend = {
-        kind,
-        async materializeFs(layout) {
-          hostAgentDir = layout.agentDir;
-          await mkdir(layout.agentDir, { recursive: true });
-          await mkdir(layout.tmpDir, { recursive: true });
-          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
-        },
-        async spawn(spawnOptions) {
-          spawnCalls.push(spawnOptions);
-          bundleManifest = JSON.parse(await readFile(join(hostAgentDir, "manifest.json"), "utf8"));
-          for (const [name, path] of Object.entries({
-            config: "opencode.json",
-            agents: "AGENTS.md",
-            mirroredAgents: join(".aicr-xdg-config", "opencode", "AGENTS.md"),
-          })) {
-            bundleFiles[name] = await readFile(join(hostAgentDir, path), "utf8");
-          }
-          return { exitCode: 0, stdout: stream, stderr: "", timedOut: false, durationMs: 9 };
-        },
-        async teardown() {},
-      };
-      const agentAdapter: AgentAdapter = {
-        ...createOpencodeAdapter({ cliMajorVersion: 2 }),
-        async detect() { return { available: true, binary: "opencode" }; },
-      };
-
-      await runReviewOrchestration(
-        {
-          reviewEvent: createReviewEventFixture(),
-          payload: {},
-          provider: "gitea",
-          eventName: "pull_request",
-        },
-        {
-          baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
-          sourceRootResolver: () => tempDir,
-          vcs: createVcs(tempDir),
-          llm: { async complete() { throw new Error("direct llm must not be called"); } },
-          model,
-          sandbox,
-          agentAdapter,
-        },
-      );
-
-      const agentSpawn = spawnCalls[0];
-      const agentDir = kind === "native" ? String(agentSpawn?.cwd ?? "") : "/workspace/agent";
-      const sandboxPath = (suffix: string) => kind === "native" ? join(agentDir, suffix) : `${agentDir}/${suffix}`;
-      // v2 `run` trusts `$PWD` over the working directory and walks every ancestor
-      // for config unless project discovery is off; both are pinned to the bundle.
-      expect(agentSpawn?.env?.PWD).toBe(agentDir);
-      expect(agentSpawn?.env?.OPENCODE_CONFIG).toBe(sandboxPath("opencode.json"));
-      expect(agentSpawn?.env?.OPENCODE_CONFIG_PROJECT_DISABLE).toBe("1");
-      for (const key of ["PWD", "OPENCODE_CONFIG", "OPENCODE_CONFIG_PROJECT_DISABLE"]) {
-        expect(bundleManifest?.envKeys, key).toContain(key);
-      }
-      // Project discovery off also hides the bundle's AGENTS.md, so v2 reads the
-      // mirrored copy from the run's isolated global config directory instead.
-      expect(bundleFiles.agents).toContain("Keep problems focused.");
-      expect(bundleFiles.mirroredAgents).toBe(bundleFiles.agents);
-      const config = JSON.parse(bundleFiles.config!);
-      expect(config.websearch).toBe(false);
-      expect(config.automations).toBe(false);
-      expect(bundleManifest?.cliMajorVersion).toBe(2);
-      const command = agentSpawn?.command ?? [];
-      expect(command).toContain("--standalone");
-      expect(command).not.toContain("--pure");
-      expect(command).not.toContain("--dir");
-      expect(command).not.toContain("--variant");
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it.each(["native", "docker"] as const)("probes an unpinned OpenCode binary with the isolated %s runtime paths", async kind => {
-    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-opencode-version-probe-"));
-
-    try {
-      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
-      await writeWorkspaceFile(tempDir, "AGENTS.md", "# Root\nKeep problems focused.\n");
-      const stream = JSON.stringify({
-        type: "text",
-        timestamp: 1,
-        sessionID: "ses_1",
-        part: { type: "text", text: JSON.stringify({ skipReason: "lgtm" }) },
-      });
-      const spawnCalls: SandboxSpawnOptions[] = [];
-      let hostAgentDir = "";
-      let hostTmpDir = "";
-      let configJsonText = "";
-      let bundleManifest: { cliMajorVersion?: number } | undefined;
-      const sandbox: SandboxBackend = {
-        kind,
-        async materializeFs(layout) {
-          hostAgentDir = layout.agentDir;
-          hostTmpDir = layout.tmpDir;
-          await mkdir(layout.agentDir, { recursive: true });
-          await mkdir(layout.tmpDir, { recursive: true });
-          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
-        },
-        async spawn(spawnOptions) {
-          spawnCalls.push(spawnOptions);
-          if (spawnOptions.command[1] === "--version") {
-            // OpenCode v2 opens its log under XDG_DATA_HOME before printing a version.
-            if (!spawnOptions.env?.XDG_DATA_HOME) {
-              return { exitCode: 1, stdout: "", stderr: "Log directory is read-only", timedOut: false, durationMs: 5 };
-            }
-            return { exitCode: 0, stdout: "opencode v2.4.1\n", stderr: "", timedOut: false, durationMs: 5 };
-          }
-          bundleManifest = JSON.parse(await readFile(join(hostAgentDir, "manifest.json"), "utf8"));
-          configJsonText = await readFile(join(hostAgentDir, "opencode.json"), "utf8");
-          return { exitCode: 0, stdout: stream, stderr: "", timedOut: false, durationMs: 9 };
-        },
-        async teardown() {},
-      };
-      const agentAdapter = createOpencodeAdapter({ binary: "opencode-probe-fixture" });
-      const glmModel: ModelSpec = {
-        providerKind: "openai_compatible",
-        providerId: "zhipuai-coding-plan",
-        modelId: "glm-5.4",
-        baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-        apiKeyEnv: "ZHIPU_API_KEY",
-        contextWindow: 1_000_000,
-        maxOutputTokens: 131_072,
-        supportedReasoningEfforts: ["low", "high", "max"],
-        defaultReasoningEffort: "high",
-        reasoningEffort: "max",
-      };
-
-      await runReviewOrchestration(
-        {
-          reviewEvent: createReviewEventFixture(),
-          payload: {},
-          provider: "gitea",
-          eventName: "pull_request",
-        },
-        {
-          baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
-          sourceRootResolver: () => tempDir,
-          vcs: createVcs(tempDir),
-          llm: { async complete() { throw new Error("direct llm must not be called"); } },
-          model: glmModel,
-          sandbox,
-          agentAdapter,
-        },
-      );
-
-      expect(spawnCalls).toHaveLength(2);
-      const agentDir = kind === "native" ? hostAgentDir : "/workspace/agent";
-      const sandboxPath = (suffix: string) => kind === "native" ? join(agentDir, suffix) : `${agentDir}/${suffix}`;
-      expect(spawnCalls[0]).toMatchObject({
-        command: ["opencode-probe-fixture", "--version"],
-        cwd: hostAgentDir,
-        env: {
-          HOME: sandboxPath(".aicr-home"),
-          PWD: agentDir,
-          XDG_CONFIG_HOME: sandboxPath(".aicr-xdg-config"),
-          XDG_DATA_HOME: sandboxPath(".aicr-xdg-data"),
-          TMPDIR: kind === "native" ? hostTmpDir : "/workspace/tmp",
-        },
-      });
-      expect(spawnCalls[0]?.env?.ZHIPU_API_KEY).toBeUndefined();
-      expect(spawnCalls[0]?.stdin).toBeUndefined();
-      expect(spawnCalls[1]?.command).toEqual([
-        "opencode-probe-fixture",
-        "run",
-        "--format",
-        "json",
-        "--standalone",
-        "--auto",
-        "--model",
-        "zhipuai-coding-plan/glm-5.4#max",
-      ]);
-      expect(spawnCalls[1]?.env?.OPENCODE_CONFIG).toBe(sandboxPath("opencode.json"));
-      expect(spawnCalls[1]?.env?.OPENCODE_CONFIG_PROJECT_DISABLE).toBe("1");
-      expect(spawnCalls[1]?.env?.OPENCODE_DISABLE_MODELS_FETCH).toBe("1");
-      expect(spawnCalls[1]?.env?.OPENCODE_FILEWATCHER_DISABLE).toBe("1");
-      expect(bundleManifest?.cliMajorVersion).toBe(2);
-      const parsedConfig = JSON.parse(configJsonText);
-      expect(parsedConfig.websearch).toBe(false);
-      expect(parsedConfig.automations).toBe(false);
-      expect(parsedConfig.provider["zhipuai-coding-plan"].models["glm-5.4"].variants).toEqual({
-        low: { reasoningEffort: "low" },
-        high: { reasoningEffort: "high" },
-        max: { reasoningEffort: "max" },
-      });
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
   it("omits llmUsage when an agent run emits no step-finish events", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-kilo-no-usage-"));
 
@@ -4575,140 +4197,6 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
     }
   });
 
-  it("parses pi --mode json events: bridged tool calls, message_end usage, config dir env", async () => {
-    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-pi-stream-"));
-
-    try {
-      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
-      // pi/omp NDJSON: session header + agent/turn/message/tool events. Usage is the
-      // authoritative per-message `message_end.message.usage` (disjoint counters:
-      // input excludes cache; totalTokens = input+output+cacheRead+cacheWrite).
-      const summaryText = JSON.stringify({
-        toolCalls: [{ name: "aicr.publish_summary", input: { markdown: "structured summary" } }],
-      });
-      const piStream = [
-        { type: "session", version: 3, id: "s1", timestamp: "2026-08-26T00:00:00Z", cwd: "/workspace/agent" },
-        { type: "agent_start" },
-        {
-          type: "tool_execution_start",
-          toolCallId: "t1",
-          toolName: "pi_aicr_output_aicr_report_problem",
-          args: {
-            file: "src/app.ts",
-            line: 1,
-            severity: "medium",
-            category: "correctness",
-            message: "pi bridged tool call.",
-          },
-        },
-        {
-          type: "message_end",
-          message: {
-            role: "assistant",
-            content: [],
-            stopReason: "toolUse",
-            usage: {
-              input: 1000, output: 50, cacheRead: 200, cacheWrite: 20, totalTokens: 1270,
-              cost: { input: 0.001, output: 0.0005, cacheRead: 0.0001, cacheWrite: 0.0001, total: 0.0017 },
-            },
-          },
-        },
-        {
-          type: "message_end",
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: summaryText }],
-            stopReason: "stop",
-            usage: {
-              input: 500, output: 30, cacheRead: 0, cacheWrite: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.0005 },
-            },
-          },
-        },
-        { type: "agent_end", messages: [] },
-      ].map((e) => JSON.stringify(e)).join("\n");
-      const spawnCalls: SandboxSpawnOptions[] = [];
-      let bundleManifest: { envKeys?: string[] } | undefined;
-      const sandbox: SandboxBackend = {
-        kind: "native",
-        async materializeFs(layout) {
-          await mkdir(layout.agentDir, { recursive: true });
-          await mkdir(layout.tmpDir, { recursive: true });
-          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
-        },
-        async spawn(spawnOptions) {
-          spawnCalls.push(spawnOptions);
-          bundleManifest = JSON.parse(await readFile(join(spawnOptions.cwd, "manifest.json"), "utf8")) as {
-            envKeys?: string[];
-          };
-          return { exitCode: 0, stdout: piStream, stderr: "", timedOut: false, durationMs: 9 };
-        },
-        async teardown() {},
-      };
-      const agentAdapter: AgentAdapter = {
-        kind: "pi",
-        async detect() { return { available: true, binary: "pi" }; },
-        buildCommand() { return ["pi", "--mode", "json"]; },
-        buildStdin() { return ""; },
-        async materializeConfig(_m, workingDir) {
-          return { configFiles: new Map(), envVars: {}, workingDir };
-        },
-      };
-
-      const result = await runReviewOrchestration(
-        {
-          reviewEvent: createReviewEventFixture(),
-          payload: {},
-          provider: "gitea",
-          eventName: "pull_request",
-        },
-        {
-          baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
-          sourceRootResolver: () => tempDir,
-          vcs: createVcs(tempDir),
-          llm: { async complete() { throw new Error("direct llm must not be called"); } },
-          model,
-          sandbox,
-          agentAdapter,
-          outputPublisher: {
-            async publishProblem() {
-              return { channel: "test", status: "published", externalId: "1", raw: {} };
-            },
-          },
-        },
-      );
-
-      expect(result.outputState.problems).toHaveLength(1);
-      expect(result.outputState.problems[0]?.message).toBe("pi bridged tool call.");
-      const summary = summarizeReviewOrchestrationForWebhook(result);
-      // prompt = (1000+200+20) + (500+0+0); completion = 50+30; total = 1270+530.
-      expect(summary.llmUsage).toMatchObject({
-        promptTokens: 1720,
-        completionTokens: 80,
-        totalTokens: 1800,
-        cachedPromptTokens: 200,
-        cacheCreationTokens: 20,
-      });
-      expect(summary.usageSource).toBe("agent_stdout");
-      expect(summary.estimatedCostUsd).toBeCloseTo(0.0022, 5);
-
-      // PI_CODING_AGENT_DIR is injected with the sandbox-visible bundle config dir,
-      // and the pi MCP bridge spec arrives via AICR_PI_MCP_SERVERS.
-      const agentSpawn = spawnCalls[0];
-      const agentDir = String(agentSpawn?.cwd ?? "");
-      expect(agentSpawn?.env?.PI_CODING_AGENT_DIR).toBe(join(agentDir, ".pi-agent"));
-      expect(bundleManifest?.envKeys).toContain("PI_CODING_AGENT_DIR");
-      const bridgeSpecs = JSON.parse(String(agentSpawn?.env?.AICR_PI_MCP_SERVERS ?? "[]"));
-      expect(bridgeSpecs).toHaveLength(1);
-      expect(bridgeSpecs[0].name).toBe("aicr-output");
-      expect(bridgeSpecs[0].environment.AICR_OUTPUT_STATE_PATH).toBe(
-        join(agentDir, ".aicr-output-state.json"),
-      );
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
   it("does not synthesize pi usage or cost when assistant messages omit usage", async () => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-pi-no-usage-"));
 
@@ -4773,116 +4261,6 @@ describe("summarizeReviewOrchestrationForWebhook", () => {
         llmUsage: expect.anything(),
         estimatedCostUsd: expect.anything(),
       });
-    } finally {
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it("normalizes oh-my-pi mcp__ tool names and points PI_CODING_AGENT_DIR at .omp-agent", async () => {
-    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-omp-stream-"));
-
-    try {
-      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
-      const skipText = JSON.stringify({ skipReason: "lgtm" });
-      const ompStream = [
-        { type: "session", version: 3, id: "s2", timestamp: "2026-08-26T00:00:00Z", cwd: "/workspace/agent" },
-        {
-          type: "tool_execution_start",
-          toolCallId: "t1",
-          toolName: "mcp__aicr_output_aicr_report_problem",
-          args: {
-            file: "src/app.ts",
-            line: 1,
-            severity: "low",
-            category: "correctness",
-            message: "omp native MCP tool call.",
-          },
-        },
-        {
-          type: "message_end",
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: skipText }],
-            stopReason: "stop",
-            usage: { input: 42, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 49 },
-          },
-        },
-      ].map((e) => JSON.stringify(e)).join("\n");
-      const spawnCalls: SandboxSpawnOptions[] = [];
-      // Per-run dirs are cleaned after the run (L09): bundle artifacts are
-      // captured where the agent would read them, inside spawn.
-      let ompManifest: { webSearch?: { enabled: boolean; mode: string } } | undefined;
-      let aicrOutputServer: { command: string; args: string[]; env: Record<string, string> } | undefined;
-      const sandbox: SandboxBackend = {
-        kind: "native",
-        async materializeFs(layout) {
-          await mkdir(layout.agentDir, { recursive: true });
-          await mkdir(layout.tmpDir, { recursive: true });
-          return { agentDir: layout.agentDir, tmpDir: layout.tmpDir, mountSpecs: [] };
-        },
-        async spawn(spawnOptions) {
-          spawnCalls.push(spawnOptions);
-          ompManifest = JSON.parse(
-            await readFile(join(spawnOptions.cwd, "manifest.json"), "utf8"),
-          ) as { webSearch?: { enabled: boolean; mode: string } };
-          const ompMcpJson = JSON.parse(
-            await readFile(join(spawnOptions.cwd, ".omp-agent", "mcp.json"), "utf8"),
-          ) as { mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> };
-          aicrOutputServer = ompMcpJson.mcpServers["aicr-output"];
-          return { exitCode: 0, stdout: ompStream, stderr: "", timedOut: false, durationMs: 7 };
-        },
-        async teardown() {},
-      };
-      const agentAdapter: AgentAdapter = {
-        kind: "oh-my-pi",
-        async detect() { return { available: true, binary: "omp" }; },
-        buildCommand() { return ["omp", "-p", "--mode", "json"]; },
-        buildStdin() { return ""; },
-        async materializeConfig(_m, workingDir) {
-          return { configFiles: new Map(), envVars: {}, workingDir };
-        },
-      };
-
-      const result = await runReviewOrchestration(
-        {
-          reviewEvent: createReviewEventFixture(),
-          payload: {},
-          provider: "gitea",
-          eventName: "pull_request",
-        },
-        {
-          baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
-          sourceRootResolver: () => tempDir,
-          vcs: createVcs(tempDir),
-          llm: { async complete() { throw new Error("direct llm must not be called"); } },
-          model,
-          sandbox,
-          agentAdapter,
-          webSearch: { enabled: true, providers: ["tavily"], timeoutSeconds: 30 },
-          outputPublisher: {
-            async publishProblem() {
-              return { channel: "test", status: "published", externalId: "1", raw: {} };
-            },
-          },
-        },
-      );
-
-      expect(result.outputState.problems).toHaveLength(1);
-      expect(result.outputState.problems[0]?.message).toBe("omp native MCP tool call.");
-      const agentSpawn = spawnCalls[0];
-      expect(agentSpawn?.env?.PI_CODING_AGENT_DIR).toBe(join(String(agentSpawn?.cwd ?? ""), ".omp-agent"));
-      expect(agentSpawn?.env?.AICR_PI_MCP_SERVERS).toBeUndefined();
-      // The webSearch option rides the same bundle path as compaction and lands in
-      // the audited runtime-bundle manifest next to the agent workspace.
-      expect(ompManifest?.webSearch).toEqual({ enabled: true, mode: "injected" });
-      // The native MCP script is resolved relative to the host checkout.
-      expect(aicrOutputServer?.command).toBe("node");
-      expect(aicrOutputServer?.args?.[0]).toBe(
-        fileURLToPath(new URL("../../mcp-output/dist/server.js", import.meta.url)),
-      );
-      expect(aicrOutputServer?.env?.AICR_OUTPUT_STATE_PATH).toBe(
-        join(String(agentSpawn?.cwd ?? ""), ".aicr-output-state.json"),
-      );
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

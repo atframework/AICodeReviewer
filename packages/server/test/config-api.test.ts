@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createMemoryConfigStore, applyConfigChangeset, appConfigSchema, createConfigSecretSealing, parseConfigSecretsKeyMaterial, type ConfigStore, type ConfigChangesetOperation } from "@aicr/core";
-import { createSqliteConfigStore, resolveAnalysisSelection } from "@aicr/core";
+import { createSqliteConfigStore, resolveAnalysisSelection, type ConfigUiSpec } from "@aicr/core";
 import { createAdminSession, type AdminAuthConfig } from "../src/admin-auth.js";
 import { createConfigApi, type ConfigApiOptions } from "../src/config-api.js";
 import { RuntimeConfigManager } from "../src/runtime-config.js";
@@ -1451,6 +1451,24 @@ describe("config api P6 fields view + options sources", () => {
     // The spec round-trips through JSON and carries no secret material.
     expect(JSON.parse(JSON.stringify(body.uiSpec))).toEqual(body.uiSpec);
     expect(JSON.stringify(body)).not.toContain("only-in-process-secret-value");
+  });
+
+  it("only offers v2 Agent and orchestration choices on the v2 deployment", async () => {
+    const strict = makeApp({ ...apiOptions, requireV2: true });
+    const response = await request(strict, "/schema");
+    expect(response.status).toBe(200);
+    const { uiSpec } = await response.json() as { uiSpec: ConfigUiSpec };
+    const fields = uiSpec.pages.flatMap(page => page.sections.flatMap(section => section.fields));
+    const agents = fields.filter(field => field.path.slice(-2).join(".") === "agent.default");
+    expect(agents.length).toBeGreaterThan(1);
+    for (const agent of agents) {
+      expect(agent.options?.map(option => option.value)).toEqual(["builtin"]);
+      if (agent.hasDefault) expect(agent.defaultValue).toBe("builtin");
+    }
+    const modes = fields.filter(field => field.path.slice(-2).join(".") === "orchestration.mode");
+    expect(modes.length).toBeGreaterThan(0);
+    for (const mode of modes) expect(mode.options?.map(option => option.value)).toEqual(["execute"]);
+    expect(fields.filter(field => field.path.includes("long_task"))).toHaveLength(0);
   });
 
   it("GET /builtin-assets serves read-only copy sources", async () => {

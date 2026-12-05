@@ -35,6 +35,7 @@ import {
   type WorkspaceResolution,
 } from "@aicr/core";
 import { admissionUnavailableReason, type RuntimeConfigManager } from "./runtime-config.js";
+import type { createAgentOrchestrationRuntime } from "./agent-orchestration-runtime.js";
 import { createConfigApi, type ConfigApiOptions } from "./config-api.js";
 import { createPiCatalogApi } from "./pi-catalog.js";
 import { createReviewApi, type ReviewApiOptions } from "./review-api.js";
@@ -189,6 +190,7 @@ export interface ServerAppOptions {
   readonly svn?: WebhookConfigSource<SvnTriggerConfig>;
   readonly reviewPreparation?: ServerReviewPreparationOptions;
   readonly reviewOrchestration?: ServerReviewOrchestrationOptions;
+  readonly reviewDagPreview?: ReturnType<typeof createAgentOrchestrationRuntime>["previewForLocalReview"];
   readonly issueTriage?: IssueTriageConfigSource | undefined;
   readonly queue?: ReviewQueue;
   readonly worker?: QueueWorker;
@@ -1410,6 +1412,7 @@ export async function runTriggerProcessing(
           ...(execution
             ? {
               runId: execution.runId,
+              persistReviewLifecycle: true,
               ...(execution.attempt !== undefined ? { attempt: execution.attempt } : {}),
               ...(execution.configSnapshotId !== undefined ? { configSnapshotId: execution.configSnapshotId } : {}),
             }
@@ -2336,6 +2339,9 @@ async function handleReviewOrchestration(
     recordReviewResult(metrics, { status: "failed", durationMs });
     const reason = error instanceof TriggerProcessingError ? error.reason : "trigger_processing_failed";
     const status = error instanceof TriggerProcessingError ? error.status : 500;
+    if (reviewOrchestrationOptions?.runWithReviewDag && reviewEvent.targetKind !== "issue") {
+      await persistFailedRunToStore(store, runId, reviewEvent, durationMs, startMs, error);
+    }
     recordWebhookEvent(store, {
       provider,
       eventName,
@@ -2763,3 +2769,5 @@ export type {
   TriageResult,
   WorkspaceIssueTriagePolicy,
 } from "./issue-triage.js";
+
+export { assertV2RuntimePolicy } from "./v2-runtime-policy.js";

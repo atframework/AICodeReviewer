@@ -806,17 +806,7 @@ export const sandboxSchema = z
     image: z.string().min(1).optional(),
   })
   .strict();
-export const agentKindSchema = z.enum([
-  "kilo",
-  "opencode",
-  "zoo",
-  "copilot-cli",
-  "claude-code",
-  "pi",
-  "oh-my-pi",
-  "native-llm",
-  "builtin",
-]);
+export const agentKindSchema = z.enum(["builtin"]);
 
 const contextCompactionShape = workspaceCompactionFields;
 
@@ -1541,7 +1531,7 @@ export const queueConfigSchema = z
 
 export const agentConfigSchema = z
   .object({
-    default: agentKindSchema.default("kilo"),
+    default: agentKindSchema.default("builtin"),
     timeout_seconds: z.number().int().positive().default(1800),
     auto_approve: z.boolean().default(true),
     // No kind default (H04): an unset kind means "auto-detect, native
@@ -1556,6 +1546,10 @@ export const agentConfigSchema = z
     packages: piPackageMapSchema.optional(),
     plugins: piPluginMapSchema.optional(),
     package_store: piPackageStoreSchema.optional(),
+    improvement_loop: z.strictObject({
+      model_chain: modelChainReferenceSchema.optional(),
+      knowledge_dir: z.string().trim().min(1).max(1024).refine(path => !/\p{Cc}/u.test(path)).optional(),
+    }).optional(),
   })
   .strict();
 
@@ -1729,7 +1723,7 @@ const appConfigObjectSchema = z
     prompts: promptsConfigSchema.default({ system: {} }),
     queue: queueConfigSchema.default({ kind: "memory" }),
     agent: agentConfigSchema.default({
-      default: "kilo",
+      default: "builtin",
       timeout_seconds: 1800,
       auto_approve: true,
       sandbox: {},
@@ -1913,6 +1907,7 @@ const appConfigRefinement = (
     "llm",
     "triage_model_chain",
   ]);
+  checkModelChainReference(config.agent.improvement_loop?.model_chain, ["agent", "improvement_loop", "model_chain"]);
   checkModelChainReference(config.llm.author_resolution_model_chain, [
     "llm",
     "author_resolution_model_chain",

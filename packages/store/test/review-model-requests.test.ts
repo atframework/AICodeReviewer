@@ -32,16 +32,19 @@ describe.each(["sqlite", "postgres"] as const)("built-in model request receipts 
       await settle(receipt);
       await expect(settle({ state: "rejected", status: 429 })).rejects.toThrow("no matching open receipt");
       await journal.begin(2, "compaction", model);
+      const interrupted: ReviewModelRequestReceipt = { state: "interrupted", status: 200, interruptionReason: "response_limit" };
+      await (await journal.begin(3, "follow_up", model))(interrupted);
       const peer = await open();
       try {
         const read = createReviewModelRequestStore(peer, "review");
         const retry = await read.journal(identity).begin(1, "follow_up", { ...model, modelId: "fallback-model" });
         await retry({ state: "rejected", status: 429 });
         const rows = await read.readRun(identity);
-        expect(rows).toHaveLength(3);
+        expect(rows).toHaveLength(4);
         expect(rows).toEqual(expect.arrayContaining([
           expect.objectContaining({ phase: "primary", receipt }),
           expect.objectContaining({ phase: "compaction", receipt: null }),
+          expect.objectContaining({ phase: "follow_up", modelId: "primary-model", receipt: interrupted }),
           expect.objectContaining({ phase: "follow_up", modelId: "fallback-model", receipt: { state: "rejected", status: 429 } }),
         ]));
         expect(new Set(rows.map(row => row.invocationId)).size).toBe(2);

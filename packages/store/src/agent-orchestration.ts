@@ -22,6 +22,63 @@ export const AGENT_ORCHESTRATION_SQL = `
   ALTER TABLE review_model_requests ADD COLUMN attempt_json TEXT;
 `;
 
+export const AGENT_IMPROVEMENT_SQL = `
+  ALTER TABLE agent_orchestration_runs ADD COLUMN improvement_ready_at BIGINT;
+  CREATE INDEX idx_agent_improvement_ready ON agent_orchestration_runs(namespace, improvement_ready_at)
+    WHERE improvement_ready_at IS NOT NULL;
+  CREATE TABLE agent_improvement_libraries (
+    namespace TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    edition INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (namespace, library_id)
+  );
+`;
+
+export interface AgentImprovementFinding {
+  readonly id: string;
+  readonly component: "agent" | "model" | "tool";
+  readonly stage: string;
+  readonly code: string;
+  readonly analysis: string;
+  readonly check: string;
+  readonly evidence: string;
+  readonly relatedIds?: readonly string[];
+}
+
+export interface AgentImprovementCard extends Omit<AgentImprovementFinding, "relatedIds"> {
+  readonly count: number;
+  readonly firstAt: number;
+  readonly lastAt: number;
+  readonly firstRunId: string;
+  readonly lastRunId: string;
+  readonly samples: readonly string[];
+  readonly notes?: readonly { readonly analysis: string; readonly check: string }[];
+  readonly resolution?: { readonly at: number; readonly fix: string; readonly verification: string };
+  readonly reopenedAt?: number;
+}
+
+interface AgentImprovementLibrary {
+  readonly edition: number;
+  readonly cards: readonly AgentImprovementCard[];
+  readonly overflow: number;
+  readonly reviewNeeded?: number;
+  readonly withdrawn?: readonly string[];
+}
+
+type ImprovementOutcome = "no_issue" | "insufficient_evidence" | "failed" | "skipped" | "preview" | "exported";
+type ImprovementJob = {
+  status: "pending" | "applied" | ImprovementOutcome;
+  readyAt: number | null;
+  expires: number;
+  lease?: string;
+  requests: number;
+  preview?: readonly AgentImprovementFinding[];
+  reason?: string;
+};
+
+export type AgentDiagnosticSignal = "invalid_plan" | "source_read_failed" | "invalid_node_output" | "unverified_citation" | "unsupported_review_tool";
+
 export interface AgentRunInput {
   readonly taskId: string;
   readonly runId: string;
@@ -37,6 +94,8 @@ export interface AgentRunInput {
   readonly maxParallel: number;
   readonly promptDigest: string;
   readonly memory?: { readonly scope: string; readonly ttlDays: number };
+  readonly improvement?: { readonly library: string; readonly promptDigest: string };
+  readonly hostedReview?: { readonly owner: "review_api" | "im_command" | "auto_commit" | "review_run" };
 }
 
 export interface AgentAttempt {
@@ -57,7 +116,7 @@ export interface AgentNodeResult {
   readonly memoryIds?: readonly string[];
 }
 
-type RunStatus = "queued" | "planning" | "planned" | "executing" | "succeeded" | "failed" | "cancelled";
+type RunStatus = "queued" | "planning" | "planned" | "executing" | "succeeded" | "skipped" | "failed" | "cancelled";
 type StoredPlan = { version: number; attemptId: string; digest: string; receiptId: string; plan: AgentPlan; routes: Record<string, string> };
 export interface AgentRun extends AgentRunInput {
   status: RunStatus;
@@ -72,11 +131,22 @@ export interface AgentRun extends AgentRunInput {
   unknown: number;
   lastProgress?: string;
   memoryPending: boolean;
+  improvementJob?: ImprovementJob;
+  diagnosticSignals?: Partial<Record<AgentDiagnosticSignal, number>>;
+  hostedFence?: number;
+  hostedLease?: string;
+  hostedDelivery?: HostedOutcome | "started";
+  hostedAttemptId?: string;
+  finishedAt?: number;
 }
 
 type Key = Pick<AgentRunInput, "workspaceId" | "taskId">;
+type HostedOwner = NonNullable<AgentRunInput["hostedReview"]>["owner"];
+type DatabaseHostedOwner = Extract<HostedOwner, "review_api" | "im_command">;
+type HostedOutcome = "succeeded" | "skipped" | "cancelled" | "review_failed" | "publication_partial"
+  | "publication_unknown" | "publication_rejected" | "review_receipt_unavailable";
 type Row = { sequence: number; payload_json: string; now_ms: number | string };
-const terminal = new Set<RunStatus>(["planned", "succeeded", "failed", "cancelled"]);
+const terminal = new Set<RunStatus>(["planned", "succeeded", "skipped", "failed", "cancelled"]);
 const maxPlanningRounds = 3;
 const maxAttempts = 96;
 const maxNodeAttempts = 2;
@@ -94,25 +164,90 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
   const where = "namespace = ? AND workspace_id = ? AND operation_id = ?";
   const pendingMemory = db.kind === "sqlite" ? "json_extract(payload_json, '$.memoryPending') = 1"
     : "payload_json::jsonb->>'memoryPending' = 'true'";
+  const hostedOwner = db.kind === "sqlite" ? "json_extract(payload_json, '$.hostedReview.owner')"
+    : "payload_json::jsonb->'hostedReview'->>'owner'";
   const select = (key: Key) => query<Row>(`SELECT sequence, payload_json, ${now} AS now_ms FROM agent_orchestration_runs WHERE ${where}`, identity(key));
+  const libraryWhere = "namespace = ? AND library_id = ?";
+  async function readImprovementLibrary(library: string): Promise<AgentImprovementLibrary> {
+    const [row] = await query<{ edition: number; payload_json: string }>(
+      `SELECT edition, payload_json FROM agent_improvement_libraries WHERE ${libraryWhere}`, [namespace, library]);
+    return row ? { ...JSON.parse(row.payload_json) as Omit<AgentImprovementLibrary, "edition">, edition: row.edition }
+      : { edition: 0, cards: [], overflow: 0 };
+  }
+
+  async function commitWithLibrary(sql: string, args: (string | number)[], library: string, value: AgentImprovementLibrary) {
+    const save = `INSERT INTO agent_improvement_libraries (namespace, library_id, edition, payload_json)
+      SELECT ?, ?, ?, ? WHERE ? = 1 OR EXISTS (
+        SELECT 1 FROM agent_improvement_libraries WHERE ${libraryWhere} AND edition = ?
+      )
+      ON CONFLICT (namespace, library_id) DO UPDATE SET edition = excluded.edition, payload_json = excluded.payload_json
+      WHERE agent_improvement_libraries.edition = ? RETURNING edition`;
+    const previous = value.edition - 1;
+    const params = [namespace, library, value.edition, JSON.stringify(value), value.edition, namespace, library, previous, previous];
+    if (db.kind === "sqlite") {
+      return db.sqlite.transaction(() => {
+        if (!db.sqlite.prepare(sql).get(...args)) return false;
+        if (!db.sqlite.prepare(save).get(...params)) throw new LibraryChanged();
+        return true;
+      }).immediate();
+    }
+    const client = await db.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const execute = (statement: string, values: (string | number)[]) => {
+        let index = 0;
+        const request = { text: statement.replace(/\?/gu, () => `$${++index}`), values, query_timeout: 5_000 };
+        return client.query(request);
+      };
+      const root = await execute(sql, args);
+      if (root.rowCount && !(await execute(save, params)).rowCount) throw new LibraryChanged();
+      await client.query("COMMIT");
+      return Boolean(root.rowCount);
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   function json(run: AgentRun) {
     const encoded = JSON.stringify(run);
     if (Buffer.byteLength(encoded) > 1_048_576) throw new RangeError("Agent run exceeds its storage limit.");
     return encoded;
   }
-  async function update<T>(key: Key, apply: (run: AgentRun, clock: number) => T | undefined, leaseId?: string): Promise<T | undefined> {
+  async function update<T>(key: Key, apply: (run: AgentRun, clock: number) => T | undefined, leaseId?: string,
+    improvement?: { lease?: string; library?: AgentImprovementLibrary }, hosted?: { owner: DatabaseHostedOwner; fence: number }): Promise<T | undefined> {
     for (let retry = 0; retry < 12; retry++) {
       const [row] = await select(key);
       if (!row) return undefined;
       const run = JSON.parse(row.payload_json) as AgentRun;
-      const expiry = leaseId ? Math.min(run.deadline, run.attempts.find(attempt => attempt.id === leaseId)?.leaseUntil ?? 0) : undefined;
-      const result = apply(run, Number(row.now_ms));
+      const clock = Number(row.now_ms);
+      if (improvement?.lease && (run.improvementJob?.lease !== improvement.lease || !run.improvementJob.readyAt)) return undefined;
+      const expiry = improvement?.lease ? run.improvementJob?.readyAt ?? 0
+        : leaseId ? Math.min(run.deadline, run.attempts.find(attempt => attempt.id === leaseId)?.leaseUntil ?? 0) : undefined;
+      const wasTerminal = terminal.has(run.status);
+      const result = apply(run, clock);
       if (result === undefined) return undefined;
-      const rows = await query(`UPDATE agent_orchestration_runs SET sequence = sequence + 1,
-        state = ?, payload_json = ?
-        WHERE ${where} AND sequence = ?${expiry === undefined ? "" : ` AND ${now} < ?`} RETURNING sequence`,
-      [run.status, json(run), ...identity(key), row.sequence, ...(expiry === undefined ? [] : [expiry])]);
-      if (rows.length) return result;
+      if (!wasTerminal && terminal.has(run.status)) run.finishedAt ??= clock;
+      if (run.improvement && !run.improvementJob && terminal.has(run.status) && run.attemptsStarted > 0) {
+        run.improvementJob = { status: "pending", readyAt: clock, expires: clock + 7 * 86_400_000, requests: 0 };
+      }
+      const hostedGrant = !hosted ? "" : hosted.owner === "review_api" ? ` AND EXISTS (SELECT 1 FROM review_api_requests
+        WHERE namespace = ? AND request_id = ? AND definition_id = ? AND run_id = ? AND fence = ?
+        AND lease_until > ${now} AND cancel_requested_at IS NULL AND state IN ('running','publishing'))`
+        : ` AND EXISTS (SELECT 1 FROM im_review_requests
+        WHERE namespace = ? AND request_id = ? AND workspace_id = ? AND run_id = ? AND fence = ?
+        AND lease_until > ${now} AND state IN ('running','publishing'))`;
+      const sql = `UPDATE agent_orchestration_runs SET sequence = sequence + 1,
+        state = ?, payload_json = ?, improvement_ready_at = NULLIF(CAST(? AS BIGINT), 0)
+        WHERE ${where} AND sequence = ?${expiry === undefined ? "" : ` AND ${now} < ?`}${hostedGrant} RETURNING sequence`;
+      const args = [run.status, json(run), run.improvementJob?.readyAt ?? 0, ...identity(key), row.sequence,
+        ...(expiry === undefined ? [] : [expiry]),
+        ...(hosted ? [namespace, key.taskId, key.workspaceId, run.runId, hosted.fence] : [])];
+      const saved = improvement?.library && run.improvement
+        ? await commitWithLibrary(sql, args, run.improvement.library, improvement.library)
+        : Boolean((await query(sql, args)).length);
+      if (saved) return result;
     }
     return undefined;
   }
@@ -174,23 +309,153 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     }
   }
 
+  async function submit(input: AgentRunInput, plan?: StoredPlan) {
+    const run: AgentRun = { ...input, status: plan ? "executing" : "queued",
+      stopReason: null, plans: plan ? [plan] : [], activeVersion: plan?.version ?? 0,
+      attempts: [], attemptsStarted: 0, claims: {}, completed: {}, spent: 0, unknown: 0, memoryPending: false };
+    return !!(await query(`INSERT INTO agent_orchestration_runs
+      (namespace, workspace_id, operation_id, run_id, config_snapshot, sequence, deadline, created_at, state, payload_json)
+      VALUES (?, ?, ?, ?, ?, 0, ?, ${now}, ?, ?) ON CONFLICT DO NOTHING RETURNING run_id`,
+    [...identity(run), run.runId, run.snapshot, run.deadline, run.status, json(run)])).length;
+  }
+
+  function settleHosted(run: AgentRun, outcome: HostedOutcome) {
+    if (outcome === "succeeded" || outcome === "skipped") {
+      run.status = outcome;
+      run.completed["1:review"] = { assessment: "answered", conclusion: outcome,
+        evidence: { request_state: outcome }, inputDigest: run.digest };
+    } else {
+      run.status = outcome === "cancelled" ? "cancelled" : "failed";
+      run.stopReason = outcome;
+    }
+  }
+
   return {
-    async submit(input: AgentRunInput) {
-      const run: AgentRun = { ...input, status: "queued", stopReason: null, plans: [], activeVersion: 0,
-        attempts: [], attemptsStarted: 0, claims: {}, completed: {}, spent: 0, unknown: 0, memoryPending: false };
-      return !!(await query(`INSERT INTO agent_orchestration_runs
-        (namespace, workspace_id, operation_id, run_id, config_snapshot, sequence, deadline, created_at, state, payload_json)
-        VALUES (?, ?, ?, ?, ?, 0, ?, ${now}, ?, ?) ON CONFLICT DO NOTHING RETURNING run_id`,
-      [...identity(run), run.runId, run.snapshot, run.deadline, run.status, json(run)])).length;
-    },
+    submit,
     async read(key: Key): Promise<AgentRun | undefined> {
       const [row] = await select(key);
       return row && JSON.parse(row.payload_json) as AgentRun;
     },
     async listActive() {
       const rows = await query<{ payload_json: string }>(`SELECT payload_json FROM agent_orchestration_runs
-        WHERE namespace = ? AND state IN ('queued','planning','executing') ORDER BY created_at LIMIT 128`, [namespace]);
+        WHERE namespace = ? AND state IN ('queued','planning','executing') AND (${hostedOwner}) IS NULL
+        ORDER BY created_at LIMIT 128`, [namespace]);
       return rows.map(row => JSON.parse(row.payload_json) as AgentRun);
+    },
+    async claimHostedReview(key: Key, digest: string, fence: number, owner: DatabaseHostedOwner = "review_api") {
+      return update(key, run => {
+        if (run.hostedReview?.owner !== owner || run.digest !== digest || run.status !== "executing" || (run.hostedFence ?? 0) >= fence) return undefined;
+        run.hostedFence = fence;
+        run.attemptsStarted++;
+        run.hostedAttemptId = randomUUID();
+        return run.hostedAttemptId;
+      }, undefined, undefined, { owner, fence });
+    },
+    async claimHostedBatch(key: Key, digest: string, lease: string) {
+      return update(key, run => {
+        if (run.hostedReview?.owner !== "auto_commit" || run.digest !== digest || run.status !== "executing" || run.hostedLease === lease) return undefined;
+        run.hostedLease = lease;
+        run.attemptsStarted++;
+        run.hostedAttemptId = randomUUID();
+        return run.hostedAttemptId;
+      });
+    },
+    async listHostedBatches(after: string) {
+      const rows = await query<{ payload_json: string }>(`SELECT payload_json FROM agent_orchestration_runs
+        WHERE namespace = ? AND state = 'executing' AND (${hostedOwner}) = 'auto_commit' AND run_id > ?
+        ORDER BY run_id LIMIT 16`, [namespace, after]);
+      return rows.map(row => JSON.parse(row.payload_json) as AgentRun);
+    },
+    async finishHostedBatch(key: Key, outcome: HostedOutcome) {
+      return update(key, run => {
+        if (run.hostedReview?.owner !== "auto_commit" || run.status !== "executing") return undefined;
+        settleHosted(run, outcome);
+        return true;
+      });
+    },
+    async claimHostedReviewRun(key: Key, digest: string, attempt: number) {
+      return update(key, run => {
+        if (run.hostedReview?.owner !== "review_run" || run.digest !== digest || run.status !== "executing" || (run.hostedFence ?? 0) >= attempt) return undefined;
+        run.hostedFence = attempt;
+        run.attemptsStarted++;
+        run.hostedAttemptId = randomUUID();
+        delete run.hostedDelivery;
+        return run.hostedAttemptId;
+      });
+    },
+    async recordHostedReviewDelivery(key: Key, attemptId: string, outcome: HostedOutcome | "started") {
+      return update(key, run => {
+        if (run.hostedReview?.owner !== "review_run" || run.status !== "executing" || run.hostedAttemptId !== attemptId) return undefined;
+        if (outcome !== "started" || !run.hostedDelivery) run.hostedDelivery = outcome;
+        return true;
+      });
+    },
+    async recordHostedDiagnostic(key: Key, attemptId: string, code: AgentDiagnosticSignal) {
+      return update(key, run => {
+        if (!run.improvement || !run.hostedReview || run.status !== "executing" || run.hostedAttemptId !== attemptId) return undefined;
+        run.diagnosticSignals ??= {};
+        run.diagnosticSignals[code] = (run.diagnosticSignals[code] ?? 0) + 1;
+        return true;
+      });
+    },
+    async reconcileReviewRuns() {
+      const rows = await query<{ workspace_id: string; operation_id: string; outcome: string | null;
+        finished_at: number | string | null }>(`SELECT run.workspace_id, run.operation_id, review.status AS outcome, review.finished_at
+        FROM agent_orchestration_runs AS run LEFT JOIN review_runs AS review
+          ON review.id = run.run_id AND review.workspace_id = run.workspace_id
+        WHERE run.namespace = ? AND run.state = 'executing' AND (${hostedOwner}) = 'review_run'
+        AND (review.status IN ('succeeded','skipped','failed','cancelled','timeout') OR (review.id IS NULL AND run.deadline <= ${now}))
+        ORDER BY run.created_at LIMIT 16`, [namespace]);
+      for (const row of rows) {
+        await update({ workspaceId: row.workspace_id, taskId: row.operation_id }, run => {
+          if (run.hostedReview?.owner !== "review_run" || run.status !== "executing") return undefined;
+          if (row.finished_at !== null) run.finishedAt = Number(row.finished_at);
+          const outcome = row.outcome === "cancelled" ? "cancelled"
+            : run.hostedDelivery === "started" ? "publication_unknown"
+              : run.hostedDelivery ?? (row.outcome === "failed" || row.outcome === "timeout" ? "review_failed" : "review_receipt_unavailable");
+          settleHosted(run, outcome);
+          return true;
+        });
+      }
+    },
+    async reconcileHostedReviews() {
+      const read = (owner: DatabaseHostedOwner) => {
+        const api = owner === "review_api";
+        const table = api ? "review_api_requests" : "im_review_requests";
+        const workspace = api ? "definition_id" : "workspace_id";
+        const parentStates = api ? "'succeeded','skipped','failed','cancelled','publication_unknown'"
+          : "'succeeded','partial','failed','rejected','publication_unknown'";
+        return query<{ workspace_id: string; operation_id: string; outcome: string | null;
+          error_code: string | null; updated_at: number | string | null }>(
+          `SELECT run.workspace_id, run.operation_id, request.state AS outcome, request.error_code, request.updated_at
+            FROM agent_orchestration_runs AS run LEFT JOIN ${table} AS request
+            ON request.namespace = run.namespace AND request.${workspace} = run.workspace_id
+            AND request.run_id = run.run_id AND request.request_id = run.operation_id
+            WHERE run.namespace = ? AND run.state = 'executing' AND (${hostedOwner}) = ?
+            AND (request.state IN (${parentStates}) OR (request.request_id IS NULL AND run.deadline <= ${now}))
+            ORDER BY run.created_at LIMIT 16`, [namespace, owner]);
+      };
+      const [api, im] = await Promise.all([read("review_api"), read("im_command")]);
+      for (const row of [...api, ...im]) {
+        await update({ taskId: row.operation_id, workspaceId: row.workspace_id }, run => {
+          if (!run.hostedReview || run.status !== "executing") return undefined;
+          const { outcome } = row;
+          if (row.updated_at !== null) run.finishedAt = Number(row.updated_at);
+          if (outcome === "succeeded" || outcome === "skipped") {
+            run.status = outcome;
+            run.completed["1:review"] = { assessment: "answered", conclusion: outcome,
+              evidence: { request_state: outcome }, inputDigest: run.digest };
+          } else {
+            const cancelled = outcome === "cancelled" || row.error_code === "im.cancelled_by_user";
+            run.status = cancelled ? "cancelled" : "failed";
+            run.stopReason = cancelled ? "cancelled" : outcome === "publication_unknown" ? "publication_unknown"
+              : outcome === "partial" ? "publication_partial"
+                : row.error_code === "publication_rejected" || row.error_code === "im.publication_failed" ? "publication_rejected"
+                  : outcome === "rejected" ? "review_rejected" : outcome === "failed" ? "review_failed" : "review_receipt_unavailable";
+          }
+          return true;
+        });
+      }
     },
     async listMemoryJobs() {
       const rows = await query<{ payload_json: string }>(`SELECT payload_json FROM agent_orchestration_runs
@@ -207,12 +472,13 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     async listActiveConfigSnapshotIds() {
       const rows = await query<{ config_snapshot: string }>(`SELECT DISTINCT config_snapshot FROM agent_orchestration_runs
         WHERE namespace = ? AND ((deadline > ${now} AND state IN ('queued','planning','executing'))
-          OR (state = 'succeeded' AND ${pendingMemory})) AND config_snapshot NOT LIKE 'file:%'`, [namespace]);
+          OR (state = 'succeeded' AND ${pendingMemory}) OR improvement_ready_at IS NOT NULL)
+          AND config_snapshot NOT LIKE 'file:%'`, [namespace]);
       return rows.map(row => row.config_snapshot);
     },
     async claim(key: Key, expectedVersion: number, leaseMs: number, ceiling: (node?: AgentPlanNode) => number | undefined) {
       const result = await update(key, (run, clock) => {
-        if (terminal.has(run.status) || run.activeVersion !== expectedVersion) return undefined;
+        if (run.hostedReview || terminal.has(run.status) || run.activeVersion !== expectedVersion) return undefined;
         const expired = expire(run, clock);
         if (terminal.has(run.status)) return { run, attempt: undefined };
         const pending = run.status === "planning" && !run.attempts.length
@@ -274,7 +540,8 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         return { receipt: input, activeVersion: run.activeVersion };
       }, id);
     },
-    async settle(key: Key, id: string, cost: number, unknown: number, result?: AgentNodeResult) {
+    async settle(key: Key, id: string, cost: number, unknown: number, result?: AgentNodeResult,
+      signals?: Partial<Record<AgentDiagnosticSignal, number>>) {
       return Boolean(await update(key, (run, clock) => {
         const attempt = valid(run, id, clock);
         if (!attempt || !Number.isSafeInteger(cost) || !Number.isSafeInteger(unknown) || cost < 0 || unknown < 0 ||
@@ -282,6 +549,12 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         run.attempts = run.attempts.filter(item => item.id !== id);
         run.spent += cost;
         run.unknown += unknown;
+        if (signals) {
+          run.diagnosticSignals ??= {};
+          for (const [kind, count] of Object.entries(signals) as [AgentDiagnosticSignal, number][]) {
+            run.diagnosticSignals[kind] = (run.diagnosticSignals[kind] ?? 0) + count;
+          }
+        }
         if (attempt.role === "planner" || attempt.role === "replan") {
           const committed = run.plans.find(item => item.version === run.activeVersion + 1 && item.attemptId === id);
           if (!committed) { run.status = "failed"; run.stopReason = "plan_not_submitted"; return true; }
@@ -303,7 +576,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     },
     async cancel(key: Key) {
       return Boolean(await update(key, run => {
-        if (terminal.has(run.status)) return undefined;
+        if (run.hostedReview || terminal.has(run.status)) return undefined;
         run.status = "cancelled";
         run.stopReason = "cancelled";
         run.unknown += holds(run);
@@ -323,7 +596,173 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     },
     async purgeTerminalBefore(cutoff: number) {
       await query(`DELETE FROM agent_orchestration_runs WHERE namespace = ? AND deadline < ?
-        AND state IN ('planned','succeeded','failed','cancelled') RETURNING run_id`, [namespace, cutoff]);
+        AND improvement_ready_at IS NULL AND state IN ('planned','succeeded','skipped','failed','cancelled') RETURNING run_id`, [namespace, cutoff]);
+    },
+    readImprovementLibrary,
+    async restoreImprovementLibrary(libraryId: string, library: AgentImprovementLibrary) {
+      await query(`INSERT INTO agent_improvement_libraries (namespace, library_id, edition, payload_json)
+        VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING edition`,
+      [namespace, libraryId, library.edition, JSON.stringify(library)]);
+      return readImprovementLibrary(libraryId);
+    },
+    async listImprovementJobs() {
+      const rows = await query<{ payload_json: string }>(`SELECT payload_json FROM agent_orchestration_runs
+        WHERE namespace = ? AND improvement_ready_at <= ${now} ORDER BY improvement_ready_at LIMIT 8`, [namespace]);
+      return rows.map(row => JSON.parse(row.payload_json) as AgentRun);
+    },
+    async claimImprovement(key: Key, leaseMs: number) {
+      return update(key, (run, clock) => {
+        const job = run.improvementJob;
+        if (!job || job.readyAt === null || job.readyAt > clock) return undefined;
+        if (job.expires <= clock) {
+          job.status = "failed";
+          job.reason = "expired";
+          job.readyAt = null;
+          return { lease: null, run };
+        }
+        const lease = randomUUID();
+        job.lease = lease;
+        job.readyAt = clock + leaseMs;
+        return { lease, run };
+      });
+    },
+    async reserveImprovementRequest(key: Key, lease: string, maxRequests: number) {
+      return update(key, run => {
+        const job = run.improvementJob!;
+        return job.status === "pending" && job.requests < maxRequests ? ++job.requests : undefined;
+      }, undefined, { lease });
+    },
+    async ownsImprovement(key: Key, lease: string) {
+      const [row] = await select(key);
+      if (!row) return false;
+      const run = JSON.parse(row.payload_json) as AgentRun;
+      return run.improvementJob?.lease === lease && Number(run.improvementJob.readyAt) > Number(row.now_ms);
+    },
+    async deferImprovement(key: Key, lease: string, reason: string) {
+      return update(key, run => {
+        run.improvementJob!.reason = reason;
+        return true;
+      }, undefined, { lease });
+    },
+    async finishImprovement(key: Key, lease: string, status: ImprovementOutcome, reason?: string,
+      preview?: readonly AgentImprovementFinding[]) {
+      return update(key, run => {
+        const job = run.improvementJob!;
+        job.status = status;
+        job.readyAt = null;
+        delete job.lease;
+        if (reason) job.reason = reason;
+        else delete job.reason;
+        if (preview) job.preview = preview;
+        return true;
+      }, undefined, { lease });
+    },
+    async applyImprovement(run: AgentRun, lease: string, findings: readonly AgentImprovementFinding[]) {
+      const library = run.improvement!.library;
+      for (let retry = 0; retry < 8; retry++) {
+        const current = await readImprovementLibrary(library);
+        const value = mergeFindings(current, run.runId, run.finishedAt ?? Date.now(), findings);
+        try {
+          return await update(run, active => {
+            if (active.improvementJob?.status !== "pending") return undefined;
+            active.improvementJob.status = "applied";
+            return true;
+          }, undefined, { lease, library: value });
+        } catch (error) {
+          if (!(error instanceof LibraryChanged)) throw error;
+        }
+      }
+      throw new Error("Agent improvement library is busy.");
+    },
+    async updateImprovementIssue(run: AgentRun, issueId: string, expectedEdition: number,
+      resolution?: { fix: string; verification: string }) {
+      if (!run.improvement || run.mode !== "execute") return "not_found" as const;
+      const current = await readImprovementLibrary(run.improvement.library);
+      if (!resolution && current.withdrawn?.includes(issueId)) return { edition: current.edition };
+      const card = current.cards.find(item => item.id === issueId);
+      if (!card) return "not_found" as const;
+      if (resolution && issueResolved(card) && card.resolution?.fix === resolution.fix &&
+        card.resolution.verification === resolution.verification) {
+        return { edition: current.edition };
+      }
+      if (current.edition !== expectedEdition || !resolution && (current.withdrawn?.length ?? 0) >= 256) return "conflict" as const;
+      const value = resolution ? { ...current, edition: current.edition + 1, cards: current.cards.map(item => item.id === issueId
+        ? { ...item, resolution: { fix: resolution.fix, verification: resolution.verification, at: Date.now() } } : item) }
+        : { ...current, edition: current.edition + 1, cards: current.cards.filter(item => item.id !== issueId),
+          withdrawn: [...(current.withdrawn ?? []), issueId] };
+      try {
+        const updated = await update(run, (active, clock) => {
+          const job = active.improvementJob;
+          if (!job || job.status !== "exported" || active.improvement?.library !== run.improvement?.library) return undefined;
+          job.status = "applied";
+          job.readyAt = clock;
+          job.expires = clock + 7 * 86_400_000;
+          return true;
+        }, undefined, { library: value });
+        return updated ? { edition: value.edition } : "conflict" as const;
+      } catch (error) {
+        if (error instanceof LibraryChanged) return "conflict" as const;
+        throw error;
+      }
     },
   };
+}
+
+class LibraryChanged extends Error {}
+
+export function issueResolved(card: Pick<AgentImprovementCard, "resolution" | "reopenedAt">) {
+  return card.resolution !== undefined && (card.reopenedAt ?? 0) <= card.resolution.at;
+}
+
+function mergeFindings(library: AgentImprovementLibrary, runId: string, clock: number,
+  findings: readonly AgentImprovementFinding[]): AgentImprovementLibrary {
+  const cards = new Map(library.cards.map(card => [card.id, card]));
+  const withdrawn = new Set(library.withdrawn);
+  let overflow = library.overflow;
+  let reviewNeeded = library.reviewNeeded ?? 0;
+  const counted = new Set<string>();
+  for (const { relatedIds = [], ...finding } of new Map(findings.map(item => [item.id, item])).values()) {
+    const ids = [finding.id, ...relatedIds];
+    if (ids.some(id => withdrawn.has(id))) continue;
+    const matches = ids.flatMap(id => {
+      const card = cards.get(id);
+      return card?.component === finding.component && card.code === finding.code ? [card] : [];
+    });
+    if (matches.length > 1) {
+      reviewNeeded = Math.min(reviewNeeded + 1, Number.MAX_SAFE_INTEGER);
+      continue;
+    }
+    const prior = matches[0];
+    const id = prior?.id ?? finding.id;
+    if (counted.has(id)) continue;
+    counted.add(id);
+    if (!prior && cards.size >= 256) {
+      overflow = Math.min(overflow + 1, Number.MAX_SAFE_INTEGER);
+      continue;
+    }
+    const samples = [...new Set([...(prior?.samples ?? []), finding.evidence])];
+    const notes = [...(prior?.notes ?? [])];
+    if (prior && ![prior, ...notes].some(note => note.analysis === finding.analysis && note.check === finding.check)) {
+      notes.push({ analysis: finding.analysis, check: finding.check });
+    }
+    cards.set(id, {
+      ...finding,
+      id,
+      stage: prior?.stage ?? finding.stage,
+      analysis: prior?.analysis ?? finding.analysis,
+      check: prior?.check ?? finding.check,
+      count: (prior?.count ?? 0) + 1,
+      firstAt: Math.min(prior?.firstAt ?? clock, clock),
+      lastAt: Math.max(prior?.lastAt ?? clock, clock),
+      firstRunId: prior && prior.firstAt <= clock ? prior.firstRunId : runId,
+      lastRunId: prior && prior.lastAt > clock ? prior.lastRunId : runId,
+      samples: samples.length > 6 ? [samples[0]!, ...samples.slice(-5)] : samples,
+      ...(notes.length ? { notes: notes.slice(-3) } : {}),
+      ...(prior?.resolution ? { resolution: prior.resolution } : {}),
+      ...(prior?.resolution && issueResolved(prior) && clock > prior.resolution.at ? { reopenedAt: clock }
+        : prior?.reopenedAt ? { reopenedAt: prior.reopenedAt } : {}),
+    });
+  }
+  return { ...library, edition: library.edition + 1, cards: [...cards.values()], overflow,
+    ...(reviewNeeded ? { reviewNeeded } : {}) };
 }

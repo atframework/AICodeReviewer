@@ -19,6 +19,7 @@ import { reviewSourceIsWithinProfile } from "../src/review-api-source-boundary.j
 import type { ReviewApiOptions } from "../src/review-api.js";
 import { runReviewOrchestration } from "../src/review-orchestrator.js";
 import { RuntimeConfigManager } from "../src/runtime-config.js";
+import { openAIReviewStream } from "./fixtures/openai-review-stream.js";
 
 const secret = (name: string) => createHash("sha256").update(name).digest("base64url");
 const token = (id: string) => `Bearer aicr_v1.${id}.${secret(id)}`;
@@ -416,12 +417,11 @@ describe("v1 review machine admission", () => {
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(Buffer.from(chunk as Buffer));
         modelRequests.push(Buffer.concat(chunks).toString());
-        res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-          choices: [{ message: { content: JSON.stringify({ summary: "Machine request completed.",
-            ...(modelRequests.length === 1 ? {} : { problems: [{ file: "code.ts", line: 1, severity: "medium",
-              category: "correctness", message: "A controlled example finding." }] }) }) } }],
-          usage: { prompt_tokens: 18, completion_tokens: 4, total_tokens: 22 },
-        }));
+        const report = { summary: "Machine request completed.",
+          ...(modelRequests.length === 1 ? {} : { problems: [{ file: "code.ts", line: 1, severity: "medium",
+            category: "correctness", message: "A controlled example finding." }] }) };
+        res.writeHead(200, { "Content-Type": "text/event-stream" })
+          .end(openAIReviewStream("fixture", JSON.stringify(report), 18, 4));
         return;
       }
       if (req.method === "POST" && path === "/api/v1/repos/acme/payments/issues") {
@@ -461,8 +461,14 @@ describe("v1 review machine admission", () => {
       storage: { database: { kind: "sqlite", sqlite: { path: join(directory, "app.sqlite") } } },
       llm: { providers: [{ id: "loopback", kind: "openai_compatible", base_url: `${fixtureOrigin}/v1` }],
         default_model_chain: "default", model_chain: { default: [{ provider: "loopback", model: "fixture", role: "heavy" }] },
-        model_catalog: { enabled: false } },
-      agent: { default: "native-llm" }, queue: { kind: "memory" },
+        model_catalog: { enabled: true, offline: true, cache: { backend: "memory" },
+          overrides: { "loopback/fixture": { context_window: 16000, max_output_tokens: 1024,
+            supports_tool_call: true } } } },
+      review: { routing: { orchestration: { enabled: true, mode: "execute",
+        stages: { planner: { model_chain: "default" } },
+        execution_tiers: [{ min_score: 0, model_chain: "default" }],
+      } } },
+      agent: { default: "builtin", sandbox: { kind: "native" } }, queue: { kind: "memory" },
       outputs: { channels: [{ kind: "gitea_problem_issue", name: "fixture-report", base_url: fixtureOrigin,
         owner: "acme", repo: "payments", issue_mode: "per_commit", resolved_action: "none", assign_committer: false }],
         routes: { default: { summary: ["fixture-report"] } } },

@@ -135,7 +135,7 @@ export default defineConfig({
             },
             {
               slug: "integrations/agent-adapters",
-              translations: { "zh-CN": "Agent 适配器" },
+              translations: { "zh-CN": "迁移旧 Agent" },
             },
             {
               slug: "integrations/output-channels",

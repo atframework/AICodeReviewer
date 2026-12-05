@@ -138,6 +138,7 @@ import {
   createReviewModelRequestStore,
   createReviewLongTaskStore,
   createAgentOrchestrationStore,
+  findImReviewRequest,
   createReviewRouteDecisionStore,
   createSearchObservationStore,
   createSearchSnapshotLeaseStore,
@@ -209,6 +210,10 @@ import { compileReviewApiTokenIndex } from "./review-api-auth.js";
 import { createReviewApiRateLimiter } from "./review-api-rate-limit.js";
 import { createReviewApiGitArtifacts } from "./review-api-git-artifact-runtime.js";
 import { createReviewApiRuntime } from "./review-api-runtime.js";
+import { createHostedReviewDag } from "./hosted-review-dag.js";
+import { createAutoCommitDag } from "./auto-commit-dag.js";
+import { createReviewRunDag } from "./review-run-dag.js";
+import { assertV2RuntimePolicy } from "./v2-runtime-policy.js";
 import { createReviewDeduplicator } from "./review-deduplicator.js";
 import { ReviewDeferralManager } from "./deferral-manager.js";
 import { createRuntimeQueue } from "./runtime-queue.js";
@@ -288,7 +293,7 @@ import {
 import { ImAuthorizationDirectory } from "./im/authorization-directory.js";
 import { ImQueryService } from "./im/query-service.js";
 import { ImReplyService } from "./im/reply-service.js";
-import { ManualReviewService } from "./im/manual-review-service.js";
+import { imReviewEvent, ManualReviewService } from "./im/manual-review-service.js";
 import { createImReviewExecutor } from "./im/review-execution.js";
 import {
   MemberDirectoryService,
@@ -313,6 +318,7 @@ export interface BootstrapServerOptions {
   readonly baseDir?: string;
   readonly workspaceId?: string;
   readonly jobHandler?: QueueJobHandler;
+  readonly requireV2?: boolean;
   /**
    * Raw file document + digest for dynamic-config mode (P4). Required when
    * `config_sources.database.enabled`: source merging and file-digest checks
@@ -1170,16 +1176,10 @@ export function createLlmClientFromModelSpec(
   return createChatClientFromModelSpec(model);
 }
 
-function createConfiguredAgentAdapter(
-  kind: AppConfig["agent"]["default"],
-): AgentAdapter | undefined {
-  return kind === "native-llm" ? undefined : createAgentAdapter({ kind });
-}
-
 export function resolveAgentAdapterFromConfig(
   config: AppConfig,
-): AgentAdapter | undefined {
-  return createConfiguredAgentAdapter(config.agent.default);
+): AgentAdapter {
+  return createAgentAdapter({ kind: config.agent.default });
 }
 
 export async function createSandboxBackendFromConfig(
@@ -5056,18 +5056,12 @@ function buildGatewayModelPricing(
   config: AppConfig,
 ): Record<string, ModelPricing> {
   const pricing: Record<string, ModelPricing> = {};
-  const collect = (
-    provider: AppConfig["llm"]["providers"][number],
-    modelId: string,
-  ): void => {
-    const key = `${provider.id}/${modelId}`;
-    if (pricing[key]) return;
-    const enriched = catalogService.enrichModelSpec({
-      providerKind: provider.kind as ModelProviderKind,
-      providerId: provider.id,
-      modelId,
-      ...resolveModelProviderFields(provider),
-    });
+  for (const entry of Object.values(config.llm.model_chain).flat()) {
+    const key = `${entry.provider}/${entry.model}`;
+    if (pricing[key]) continue;
+    // The generation pins the resolved entry, including request overrides.
+    const model = resolveModelSpecFromChain(config.llm.providers, [entry]);
+    const enriched = catalogService.enrichModelSpec(model);
     const extracted = extractModelPricing(enriched);
     if (
       extracted.costInputPerMTok !== undefined ||
@@ -5076,12 +5070,6 @@ function buildGatewayModelPricing(
       extracted.costCacheWritePerMTok !== undefined
     ) {
       pricing[key] = extracted;
-    }
-  };
-  for (const entry of Object.values(config.llm.model_chain).flat()) {
-    const provider = config.llm.providers.find((p) => p.id === entry.provider);
-    if (provider) {
-      collect(provider, entry.model);
     }
   }
   return pricing;
@@ -5324,6 +5312,7 @@ async function bootstrapServerAppCore(
     }
     opened.configStore = runtimeConfigStore;
   }
+  const requireV2 = options.requireV2 === true || resolveEnv("AICR_REQUIRE_AGENT_V2") === "1";
   const runtimeConfig = new RuntimeConfigManager({
     fileConfig: config,
     ...(options.configDocument
@@ -5335,6 +5324,7 @@ async function bootstrapServerAppCore(
     ...(runtimeConfigStore ? { store: runtimeConfigStore } : {}),
     namespace: configSources.database.namespace,
     baseDir,
+    ...(requireV2 ? { validateActiveConfig: assertV2RuntimePolicy } : {}),
     ...(configSecretSealing ? { secretSealing: configSecretSealing } : {}),
   });
   if (runtimeConfigStore !== undefined) {
@@ -5376,6 +5366,7 @@ async function bootstrapServerAppCore(
     };
   }
   const currentConfig = (): AppConfig => runtimeConfig.current().config;
+  if (requireV2) assertV2RuntimePolicy(currentConfig());
   // File-owned configuration still needs shared rate counters when enabled.
   const reviewApiFileRateStore = !runtimeConfigStore && config.review_api?.enabled === true
     ? await createConfigStoreFromDatabaseConfig(config.storage.database, resolveEnv) : undefined;
@@ -5505,7 +5496,7 @@ async function bootstrapServerAppCore(
   const routingNeedsStore = [initialConfig.review.routing, initialConfig.workspaces.defaults.review?.routing,
     ...Object.values(initialConfig.workspaces.instances).map(workspace => workspace.review?.routing),
     ...(initialConfig.routing?.rules ?? []).filter(rule => rule.enabled).map(rule => rule.analysis?.review?.routing),
-  ].some(routing => routing?.enabled === true);
+  ].some(routing => routing?.enabled === true || routing?.orchestration?.enabled === true);
   const needsStore =
     !!adminAuthConfig ||
     catalogNeedsStore ||
@@ -5579,6 +5570,9 @@ async function bootstrapServerAppCore(
   };
   const modelRequestStore = store && (store.kind === "postgres" || !store.sqlite.memory)
     ? createReviewModelRequestStore(store, configSources.database.namespace) : undefined;
+  if (requireV2 && !modelRequestStore) {
+    throw new ConfigError("store_unavailable", "V2-only operation requires persistent review and model request storage.");
+  }
   const routeDecisionStore = store ? createReviewRouteDecisionStore(store, configSources.database.namespace) : undefined;
   const shadowQueue = store && (store.kind === "postgres" || !store.sqlite.memory)
     ? createReviewRouteShadowStore(store, configSources.database.namespace) : undefined;
@@ -5991,6 +5985,7 @@ async function bootstrapServerAppCore(
   const resolveRunOptions = async (
     context: ReviewOrchestrationContext,
   ): Promise<Partial<ServerReviewOrchestrationOptions>> => {
+    if (requireV2 && !context.hostedDag) throw new ConfigError("routing_invalid", "A v2 review node must be claimed before execution.");
     const generation =
       context.configSnapshotId === undefined
         ? await runtimeConfig.captureForTask()
@@ -6021,9 +6016,7 @@ async function bootstrapServerAppCore(
       ...generationConfig,
       agent: analysis.agent ?? generationConfig.agent,
     };
-    const selectedAgentAdapter = createConfiguredAgentAdapter(
-      analysis.agent?.default ?? generationConfig.agent.default,
-    );
+    const selectedAgentAdapter = resolveAgentAdapterFromConfig(agentConfig);
     const route = getModelRouteFor(
       generation,
       analysis.modelChain,
@@ -6351,6 +6344,7 @@ async function bootstrapServerAppCore(
           ?.per_workspace_concurrency ?? 1,
     })),
   );
+  let reviewRunDag: ReturnType<typeof createReviewRunDag> | undefined;
   const orchestrationOptions: ServerReviewOrchestrationOptions = {
     executionConcurrency,
     baseSystemPrompt,
@@ -6360,6 +6354,9 @@ async function bootstrapServerAppCore(
     ...defaultRoute,
     modelOptionsResolver,
     optionsResolver: resolveRunOptions,
+    ...(store && modelRequestStore ? { runWithReviewDag: (context, options) => reviewRunDag
+      ? reviewRunDag.run(context, options)
+      : runReviewOrchestration(context, { ...options, runWithReviewDag: undefined }) } : {}),
     ...(modelRequestStore ? { builtinModelRequestJournal: (workspaceId, runId) =>
       modelRequestStore.journal({ workspaceId, runId }) } : {}),
     executionScope: async (context, run) => {
@@ -6694,6 +6691,33 @@ async function bootstrapServerAppCore(
     const { failActiveReviewRuns } = await import("@aicr/store");
     await failActiveReviewRuns(store, RESTART_SWEEP_ERROR);
   }
+  const apiNamespace = configSources.database.namespace;
+  if (requireV2 && store && await createReviewLongTaskStore(store, apiNamespace).hasPending()) {
+    throw new ConfigError("routing_invalid", "Drain the sequential review queue before starting v2-only operation.");
+  }
+  const agentQueue = store && modelRequestStore && reviewApiRequests ? createAgentOrchestrationStore(store, apiNamespace) : undefined;
+  const improvementPromptPath = fileURLToPath(new URL("../../../prompts/system/agent-improvement-loop.system.md", import.meta.url));
+  let improvementPrompt: Promise<string> | undefined;
+  const loadImprovementPrompt = () => improvementPrompt ??= loadSystemPromptTemplate(improvementPromptPath);
+  const useReviewDag = (generation: RuntimeConfigGeneration, event: ReviewEvent) => {
+    const policy = resolveAnalysisSelection(generation.config, event.workspaceId,
+      executionRoute(generation.config, event)).reviewRouting.orchestration;
+    const enabled = policy?.enabled === true && policy.mode === "execute";
+    if (requireV2 && !enabled) throw new ConfigError("routing_invalid", "This workspace requires an enabled v2 review execution profile.");
+    return enabled;
+  };
+  const hostedReview = agentQueue && modelRequestStore ? createHostedReviewDag({
+    queue: agentQueue,
+    ledger: modelRequestStore,
+    async improvement(generation, event) {
+      const policy = generation.config.agent.improvement_loop;
+      if (!policy?.model_chain || !policy.knowledge_dir) return undefined;
+      const prompt = await loadImprovementPrompt();
+      return { library: contentHashOf([apiNamespace, resolve(baseDir, policy.knowledge_dir), reviewMemoryScope(event)]),
+        promptDigest: contentHashOf(prompt) };
+    },
+  }) : undefined;
+  if (store && hostedReview) reviewRunDag = createReviewRunDag({ store, start: hostedReview, config: runtimeConfig, enabled: useReviewDag, requireV2 });
   const autoCommitPipeline = await createAutoCommitPipeline({
     config,
     baseDir,
@@ -6702,15 +6726,17 @@ async function bootstrapServerAppCore(
     runtimeConfig,
     appTokenServicesFor,
     ...(store ? { reviewStore: store } : {}),
+    ...(hostedReview && agentQueue ? { dag: { queue: agentQueue, start: hostedReview, enabled: useReviewDag } } : {}),
   });
   opened.closeAutoCommit = autoCommitPipeline.close;
-  const apiNamespace = configSources.database.namespace;
   const reviewApiRuntime = reviewApiRequests && reviewApiRateStore && store
     ? createReviewApiRuntime({
         namespace: apiNamespace,
         store: reviewApiRequests,
         config: runtimeConfig,
+        useDag: useReviewDag,
         sessionCheckpoints: createReviewApiSessionCheckpointStore(store),
+        ...(hostedReview ? { hostedReview } : {}),
         ...(configSecretSealing ? { sessionSealing: configSecretSealing,
           gitArtifacts: createReviewApiGitArtifacts(createReviewApiGitArtifactStore(store), configSecretSealing) } : {}),
         resolveEnv,
@@ -6735,13 +6761,12 @@ async function bootstrapServerAppCore(
       })
     : undefined;
   const longTaskQueue = store && modelRequestStore && reviewApiRuntime ? createReviewLongTaskStore(store, apiNamespace) : undefined;
-  const agentQueue = store && modelRequestStore && reviewApiRuntime ? createAgentOrchestrationStore(store, apiNamespace) : undefined;
-  if (longTaskQueue && agentQueue && modelRequestStore && reviewApiRuntime) {
+  let reviewDagPreview: ServerAppOptions["reviewDagPreview"];
+  if (agentQueue && modelRequestStore) {
     const scratchRoot = resolve(baseDir, "data", "review-long-tasks", "tmp");
     await mkdir(scratchRoot, { recursive: true, mode: 0o700 });
-    let promptTemplates: ReturnType<Parameters<typeof createReviewLongTaskRuntime>[0]["prompts"]> | undefined;
-    const taskOptions: Pick<Parameters<typeof createReviewLongTaskRuntime>[0], "config" | "source" | "model" | "modelPolicy" | "sandbox"> = {
-      config: runtimeConfig, source: reviewApiRuntime.prepareFixedWork,
+    const taskOptions: Pick<Parameters<typeof createAgentOrchestrationRuntime>[0], "config" | "source" | "model" | "modelPolicy" | "sandbox"> = {
+      config: runtimeConfig, source: reviewApiRuntime?.prepareFixedWork ?? (async () => "unavailable_source"),
       model(generation, chain, workspaceId) {
         const selected = getModelRouteFor(generation, chain, workspaceId);
         return { name: chain, members: selected.agentModelChain, gateway: selected.llm };
@@ -6759,20 +6784,29 @@ async function bootstrapServerAppCore(
         return createSandboxBackendFromSandboxConfig(analysis.sandbox ?? generation.config.agent.sandbox);
       },
     };
-    const tasks = createReviewLongTaskRuntime({ ...taskOptions, queue: longTaskQueue,
-      policy: (generation, event) => resolveAnalysisSelection(generation.config, event.workspaceId,
-        executionRoute(generation.config, event)).reviewRouting.long_task,
-      prompts: () => (promptTemplates ??= Promise.all([
-        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-classifier.system.md", import.meta.url))),
-        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-step.system.md", import.meta.url))),
-        loadSystemPromptTemplate(fileURLToPath(new URL("../../../prompts/system/long-task-verify.system.md", import.meta.url))),
-      ]).then(([classifier, step, verify]) => ({ classifier, step, verify }))),
-      execution: { scratchRoot, ledger: modelRequestStore },
-      onError: () => { console.warn(JSON.stringify({ level: "warn", msg: "Review long task scheduling failed." })); },
-    });
+    const tasks = longTaskQueue ? createReviewLongTaskRuntime({ queue: longTaskQueue, ledger: modelRequestStore }) : undefined;
     let orchestrationPrompts: ReturnType<Parameters<typeof createAgentOrchestrationRuntime>[0]["prompts"]> | undefined;
     const agentOrchestration = createAgentOrchestrationRuntime({ ...taskOptions, queue: agentQueue, scratchRoot, ledger: modelRequestStore,
+      ...(autoCommitPipeline.dag ? { batchReview: autoCommitPipeline.dag } : {}),
+      ...(reviewRunDag ? { reviewRunSource: reviewRunDag.source } : {}),
+      async imImprovementSource(run, generation, signal) {
+        const request = await findImReviewRequest(store!, apiNamespace, run.source.requestId, { signal });
+        if (!request || request.workspaceId !== run.workspaceId || request.runId !== run.runId ||
+          request.resolvedRevision !== run.source.revision || request.configSnapshotId !== generation.snapshotId ||
+          !["succeeded", "partial", "publication_unknown", "failed", "rejected"].includes(request.state)) return undefined;
+        const sourceKind = generation.config.triggers.find(trigger => trigger.name === request.sourceTrigger)?.kind;
+        return { event: imReviewEvent(request), async authorized({ config }) {
+          if (!config.workspaces.instances[request.workspaceId] || !config.triggers.some(trigger =>
+            trigger.name === request.sourceTrigger && trigger.kind === sourceKind && trigger.enabled !== false)) return false;
+          return currentImRequestAuthorized(config, request, imAuthorizationDirectory);
+        } };
+      },
       memory: createAgentFileMemory(resolve(baseDir, "data", "agent-memory", contentHashOf(apiNamespace))),
+      improvement: { baseDir, namespace: apiNamespace, prompt: loadImprovementPrompt,
+        model(generation, chain, scope) {
+          const route = getModelRouteFor(generation, chain, scope);
+          return { name: chain, members: route.agentModelChain, gateway: route.llm };
+        } },
       policy: (generation, event) => resolveAnalysisSelection(generation.config, event.workspaceId,
         executionRoute(generation.config, event)).reviewRouting.orchestration,
       prompts: () => (orchestrationPrompts ??= Promise.all([
@@ -6782,16 +6816,17 @@ async function bootstrapServerAppCore(
       ]).then(([planner, step, verify]) => ({ planner, step, verify }))),
       onError: () => { console.warn(JSON.stringify({ level: "warn", msg: "Agent orchestration scheduling failed." })); },
     });
-    opened.closeLongTasks = async () => { await Promise.all([tasks.close(), agentOrchestration.close()]); };
-    if (observability) observability = { ...observability, longTasks: tasks, agentOrchestration };
+    opened.closeLongTasks = () => agentOrchestration.close();
+    reviewDagPreview = agentOrchestration.previewForLocalReview;
+    if (observability) observability = { ...observability, ...(tasks ? { longTasks: tasks } : {}), agentOrchestration };
   }
   let reviewApiTimer: ReturnType<typeof setInterval> | undefined;
   const historyMaintenance = createHistoryMaintenance({
     store,
     ...(modelRequestStore ? { purgeModelRequests: modelRequestStore.purgeBefore } : {}),
     ...(routeDecisionStore ? { purgeReviewRoutes: routeDecisionStore.purgeBefore } : {}),
-    ...(longTaskQueue && agentQueue ? { purgeCompletedLongTasks: async (before: number) => {
-      await longTaskQueue.purgeTerminalBefore(before);
+    ...(agentQueue ? { purgeCompletedLongTasks: async (before: number) => {
+      await longTaskQueue?.purgeTerminalBefore(before);
       await agentQueue.purgeTerminalBefore(before);
     } } : {}),
     batches: autoCommitPipeline.store,
@@ -6875,11 +6910,9 @@ async function bootstrapServerAppCore(
   // decision, so a stuck queue can never accumulate forever, show stale queue
   // entries, or replay ancient work after a long downtime.
   const QUEUED_TIMEOUT_SWEEP_INTERVAL_MS = 10 * 60_000;
-  let queuedTimeoutRunning = false;
+  let queuedTimeoutRunning: Promise<void> | undefined;
   let imReviewService: ManualReviewService | undefined;
   const runQueuedTimeoutSweep = async (): Promise<void> => {
-    if (queuedTimeoutRunning) return;
-    queuedTimeoutRunning = true;
     try {
       await imReviewService?.expireQueued();
       await deferralManager.expireQueued();
@@ -6991,17 +7024,25 @@ async function bootstrapServerAppCore(
           error: error instanceof Error ? error.message : String(error),
         }),
       );
-    } finally {
-      queuedTimeoutRunning = false;
     }
   };
-  const queuedTimeoutTimer = setInterval(() => {
-    void runQueuedTimeoutSweep();
-  }, QUEUED_TIMEOUT_SWEEP_INTERVAL_MS);
+  const startQueuedTimeoutSweep = () => {
+    queuedTimeoutRunning ??= runQueuedTimeoutSweep().finally(() => { queuedTimeoutRunning = undefined; });
+  };
+  const queuedTimeoutTimer = setInterval(startQueuedTimeoutSweep, QUEUED_TIMEOUT_SWEEP_INTERVAL_MS);
   queuedTimeoutTimer.unref();
-  setTimeout(() => {
-    void runQueuedTimeoutSweep();
-  }, 30_000).unref();
+  const firstQueuedTimeout = setTimeout(startQueuedTimeoutSweep, 30_000);
+  firstQueuedTimeout.unref();
+  const stopQueuedTimeoutSweep = () => {
+    clearInterval(queuedTimeoutTimer);
+    clearTimeout(firstQueuedTimeout);
+    return queuedTimeoutRunning;
+  };
+  const closeAutoCommitAfterSweep = opened.closeAutoCommit;
+  opened.closeAutoCommit = async () => {
+    await stopQueuedTimeoutSweep();
+    await closeAutoCommitAfterSweep?.();
+  };
 
   const authConfig = resolveAuthConfig(config);
 
@@ -7146,7 +7187,7 @@ async function bootstrapServerAppCore(
         if (budgetMicros < maxRequest) return "shadow_budget";
         const reservationMicros = Math.min(budgetMicros, maxRequest * 8);
         const overrides = await resolveRunOptions({ reviewEvent: event, provider: event.provider, eventName: source.eventName,
-          payload: null, configSnapshotId: fileOnly ? null : job.configSnapshotId, signal });
+          payload: null, configSnapshotId: fileOnly ? null : job.configSnapshotId, signal, ...(requireV2 ? { hostedDag: true } : {}) });
         if (overrides.agentAdapter?.kind !== "builtin") return "disabled";
         const referenceOptions = { ...orchestrationOptions, ...overrides, ...route,
           ...(apiShadow ? { vcsFactory: apiShadow.vcsFactory } : {}),
@@ -7178,7 +7219,7 @@ async function bootstrapServerAppCore(
     deferralManager.stop();
     if (sweepTimer) clearInterval(sweepTimer);
     clearInterval(concurrencyTimer);
-    clearInterval(queuedTimeoutTimer);
+    const queuedTimeoutDrain = stopQueuedTimeoutSweep();
     searchSweepStopped = true;
     if (tgrepSweepTimer) clearTimeout(tgrepSweepTimer);
     if (imReviewTimer) clearInterval(imReviewTimer);
@@ -7190,6 +7231,7 @@ async function bootstrapServerAppCore(
       opened.closeLongTasks?.(),
       slackSockets?.stop(),
       sweepRunning,
+      queuedTimeoutDrain,
       imReviewRunning,
       imReviewService?.stop(),
       reviewApiRuntime?.worker.close(),
@@ -7227,11 +7269,7 @@ async function bootstrapServerAppCore(
       store,
       namespace: configSources.database.namespace,
       reauthorize: (request) =>
-        currentImRequestAuthorized(
-          currentConfig(),
-          request,
-          imAuthorizationDirectory,
-        ),
+        runtimeConfig.admission().then(({ config }) => currentImRequestAuthorized(config, request, imAuthorizationDirectory)),
       canScan: () => executionConcurrency.available,
       blockedWorkspaceIds: () => executionConcurrency.blockedWorkspaceIds(),
       batchLimit: 10,
@@ -7325,7 +7363,25 @@ async function bootstrapServerAppCore(
         else
           await executionConcurrency.run(handoff.workspaceId, handoff.execute);
       },
-      executeReview: createImReviewExecutor({ store, orchestrationOptions }),
+      executeReview: createImReviewExecutor({ store, orchestrationOptions,
+        async prepareDag({ event, request, resume, signal }, checkGrant) {
+          const generation = await runtimeConfig.resolveGeneration(request.configSnapshotId === "file-only" ? null : request.configSnapshotId);
+          if (!useReviewDag(generation, event)) return undefined;
+          if (!hostedReview || !request.resolvedRevision) throw new Error("The v2 review requires a persisted fixed source.");
+          return hostedReview({ owner: "im_command", requestId: request.requestId, runId: request.runId,
+            admissionId: request.requestId, revision: request.resolvedRevision,
+            fixedSource: [request.sourceTrigger, request.repoRef, request.baseRevision, request.resolvedRevision],
+            event, generation, fence: request.fence, preview: false, resumePublication: resume !== undefined,
+            async authorize() {
+              signal.throwIfAborted();
+              await checkGrant();
+              const active = await findImReviewRequest(store, apiNamespace, request.requestId, { signal });
+              if (active?.fence !== request.fence || !active.leaseUntil || active.leaseUntil.getTime() <= Date.now() ||
+                (active.state !== "running" && active.state !== "publishing")) throw new Error("The IM request lease was lost.");
+            },
+          });
+        },
+      }),
     });
     const scanService = imReviewService;
     const scanImReviews = () => {
@@ -7479,6 +7535,7 @@ async function bootstrapServerAppCore(
                     eventName: "admin.rereview",
                     runId: freshRunId,
                     runSource: "admin_rereview",
+                    persistReviewLifecycle: true,
                     signal: controller.signal,
                     configSnapshotId: generation.snapshotId,
                   },
@@ -7623,6 +7680,7 @@ async function bootstrapServerAppCore(
     // Automatic commit events persist as receipts and run through the
     // scheduler; PR/issue/comment/manual flows run on the async path below.
     autoCommit: autoCommitPipeline.runtime,
+    ...(reviewDagPreview ? { reviewDagPreview } : {}),
     autoCommitStore: autoCommitPipeline.store,
     beginDrain,
     closeAutoCommit: async () => {
@@ -7667,6 +7725,7 @@ async function bootstrapServerAppCore(
             fileDigest: options.configDocument?.digest ?? "",
             formatVersion: CONFIG_BUILTIN_AGENT_FORMAT,
             manager: runtimeConfig,
+            ...(requireV2 ? { requireV2, validateEffective: assertV2RuntimePolicy } : {}),
             ...(piPackages ? { piPackageStatus: piPackages.status, controlPiPackage: piPackages.control } : {}),
             envLookup: resolveEnv,
             builtinPrompts: [
@@ -7903,6 +7962,7 @@ async function createAutoCommitPipeline(deps: {
   readonly baseDir: string;
   readonly orchestrationOptions: ServerReviewOrchestrationOptions;
   readonly reviewStore?: StoreDb;
+  readonly dag?: Omit<Parameters<typeof createAutoCommitDag>[0], "store" | "config">;
   readonly appTokenServices?: ReadonlyMap<string, GithubAppTokenService>;
   readonly workspaceRuntime: WorkspaceRuntime;
   /** P4 generation source: policies, adapters, and profiles read the CURRENT generation. */
@@ -7914,11 +7974,13 @@ async function createAutoCommitPipeline(deps: {
   readonly runtime: AutoCommitRuntime;
   readonly scheduler: AutoCommitScheduler;
   readonly store: AutoCommitStore;
+  readonly dag?: ReturnType<typeof createAutoCommitDag>;
   readonly close: () => Promise<void>;
 }> {
   const { config, orchestrationOptions, workspaceRuntime, runtimeConfig } =
     deps;
   const store = await createAutoCommitStoreFromConfig(config);
+  const dag = deps.dag && createAutoCommitDag({ ...deps.dag, store, config: runtimeConfig });
   if (config.queue.kind === "memory" || config.queue.kind === "rabbitmq") {
     console.warn(
       JSON.stringify({
@@ -8136,6 +8198,7 @@ async function createAutoCommitPipeline(deps: {
   const executeBatch = createAutoCommitBatchExecutor({
     store,
     orchestrationOptions,
+    ...(dag ? { prepareDag: dag.prepare } : {}),
     persistResult: async (runId, result) => {
       const reviewStore = deps.reviewStore;
       if (!reviewStore) return;
@@ -8276,6 +8339,7 @@ async function createAutoCommitPipeline(deps: {
   }
   scheduler.start();
   return {
+    ...(dag ? { dag } : {}),
     runtime,
     scheduler,
     store,

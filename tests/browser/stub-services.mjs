@@ -21,11 +21,12 @@ import http from "node:http";
 /** pkt-line service header + flush + empty ref advertisement + flush. */
 const EMPTY_GIT_ADVERTISEMENT = Buffer.from("001e# service=git-upload-pack\n00000000");
 
-function createStubListener(captured) {
+function createStubListener(captured, model, summary, hold = false) {
+  const release = Promise.withResolvers();
   return http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
       const body = Buffer.concat(chunks).toString("utf8");
       const url = req.url ?? "/";
 
@@ -40,8 +41,31 @@ function createStubListener(captured) {
         res.end("{}");
         return;
       }
+      if (url === "/__release") {
+        release.resolve();
+        res.writeHead(204).end();
+        return;
+      }
 
       captured.push({ method: req.method, url, headers: { ...req.headers }, body });
+
+      if (req.method === "POST" && url === "/v1/chat/completions") {
+        const request = JSON.parse(body);
+        if (request.model !== model || request.stream !== true) {
+          res.writeHead(400).end();
+          return;
+        }
+        if (hold) await release.promise;
+        const chunk = (choices, usage) => `data: ${JSON.stringify({
+          id: "browser-review", model, object: "chat.completion.chunk", choices, ...(usage ? { usage } : {}),
+        })}\n\n`;
+        res.writeHead(200, { "content-type": "text/event-stream" }).end(
+          chunk([{ index: 0, delta: { role: "assistant", content: JSON.stringify({ summary }) }, finish_reason: null }])
+          + chunk([{ index: 0, delta: {}, finish_reason: "stop" }])
+          + chunk([], { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 })
+          + "data: [DONE]\n\n");
+        return;
+      }
 
       if (req.method === "GET" && url.includes(".git/info/refs")) {
         res.writeHead(200, { "content-type": "application/x-git-upload-pack-advertisement" });
@@ -78,8 +102,8 @@ function listen(server, port) {
  * returned handle closes them (used on fixture shutdown).
  */
 export async function startStubServices() {
-  const main = createStubListener([]);
-  const preview = createStubListener([]);
+  const main = createStubListener([], "iso-old-model", "Old review model sentinel", true);
+  const preview = createStubListener([], "iso-new-model", "New review model sentinel");
   await Promise.all([listen(main, 9399), listen(preview, 9398)]);
   return {
     async close() {

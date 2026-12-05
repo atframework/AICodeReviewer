@@ -1413,8 +1413,6 @@ function createApp({ root, api, runtime, formState, schedule }) {
     section.append(el("h3", "cfg-subtitle", "Workspace review routing"));
     const labels = { enabled: "Tiered review", classifier_model_chain: "Classifier model group",
       simple_model_chain: "Simple review model group", complex_model_chain: "Complex review model group",
-      "long_task.enabled": "Long task routing", "long_task.classifier_model_chain": "Long task classifier model group",
-      "long_task.simple_model_chain": "Simple long task model group", "long_task.complex_model_chain": "Complex long task model group",
       "evaluation.enabled": "Routing evaluation sampling", "evaluation.simple_shadow_rate": "Simple shadow sampling rate",
       "evaluation.complex_simple_replay_rate": "Complex replay sampling rate",
       "evaluation.min_effective_samples_per_tier": "Minimum effective routing samples per tier",

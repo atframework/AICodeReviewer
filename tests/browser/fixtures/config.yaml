@@ -1,13 +1,7 @@
 # Browser-gate fixture for tests/browser (P6; P7 run isolation leg). Real CLI
 # `serve` wiring: SQLite config store, file-owned entities for readonly/copy
 # flows, dummy env secrets injected by playwright.config.ts webServer env.
-# P6 specs never trigger a review: the provider URL stays unroutable (the
-# direct-LLM path is never exercised). The P7 spec drives the agent path:
-# trigger base URLs point at the in-process stub gitea services hosted by
-# start-fixture.mjs (git smart-HTTP + captured /api/v1 writes), stub
-# kilo/opencode CLIs shadow PATH, and the sandbox is pinned native so the
-# agent child inherits the fixture PATH/env (a container engine would
-# auto-detect otherwise and lose the stubs).
+# P7 runs the built-in worker against loopback model and Git services.
 llm:
   providers:
     - id: file-llm
@@ -18,6 +12,24 @@ llm:
     default:
       - { provider: file-llm, model: browser-test-model, role: any }
   default_model_chain: default
+  model_catalog:
+    enabled: true
+    offline: true
+    cache: { backend: memory }
+    overrides:
+      iso-provider/iso-old-model: { context_window: 16000, max_output_tokens: 1024, supports_tool_call: true }
+      iso-provider/iso-new-model: { context_window: 16000, max_output_tokens: 1024, supports_tool_call: true }
+
+review:
+  max_files: 2000
+  routing:
+    orchestration:
+      enabled: true
+      mode: execute
+      stages:
+        planner: { model_chain: default }
+      execution_tiers:
+        - { min_score: 0, model_chain: default }
 
 triggers:
   - name: git-main

@@ -45,6 +45,7 @@ import type {
   ServerReviewOrchestrationOptions,
 } from "../src/review-orchestrator.js";
 import { runReviewOrchestration } from "../src/review-orchestrator.js";
+import { openAIReviewStream } from "./fixtures/openai-review-stream.js";
 
 const NAMESPACE = "gen-e2e-publish-review";
 const SUMMARY_SENTINEL = "E2E review summary sentinel: all checks passed.";
@@ -76,7 +77,7 @@ function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     outputs: { template_engine: "handlebars", channels: [] },
     review: {},
     agent: {
-      default: "kilo",
+      default: "builtin",
       timeout_seconds: 1800,
       auto_approve: true,
       sandbox: {},
@@ -194,7 +195,11 @@ async function bootstrap(config: AppConfig): Promise<Harness> {
   const file = parseConfigDocumentText(JSON.stringify({ ...FILE_DOCUMENT,
     storage: config.storage, admin: config.admin, queue: config.queue,
     config_sources: { ...config.config_sources, ...FILE_DOCUMENT.config_sources },
-    llm: { ...FILE_DOCUMENT.llm, model_catalog: { enabled: false } },
+    agent: { sandbox: { kind: "native" } },
+    llm: { ...FILE_DOCUMENT.llm, model_catalog: { enabled: true, offline: true, cache: { backend: "memory" },
+      overrides: Object.fromEntries([
+        "p-e01/model-e01", "p-route/classifier", "p-route/simple-review", "p-route/complex-review", "p-route/fresh-review",
+      ].map(model => [model, { context_window: 16000, max_output_tokens: 1024, supports_tool_call: true }])) } },
   }));
   const options = await bootstrapServerApp({
     config: file.config,
@@ -255,7 +260,7 @@ async function postPullRequest(
     "x-gitea-signature": createHmac("sha256", target.secret ?? "test-secret").update(body).digest("hex"),
   } });
   const result = await response.json() as PullRequestRunResult;
-  expect(response.status).toBe(202);
+  expect(response.status, JSON.stringify(result)).toBe(202);
   return result;
 }
 
@@ -306,6 +311,10 @@ function stubFetch(captured: CapturedRequest[], gate: FetchGate = {}): void {
       const response = gate.classifierModel !== undefined && model === gate.classifierModel
         ? { tier: "simple", signals: ["docs_only"] }
         : (typeof model === "string" ? gate.reviewerResponses?.[model] : undefined) ?? { summary: SUMMARY_SENTINEL };
+      if (typeof model === "string" && bodyField({ method, url: target, headers, body }, "stream") === true) {
+        return new Response(openAIReviewStream(model, JSON.stringify(response), 5, 2),
+          { headers: { "content-type": "text/event-stream" } });
+      }
       return new Response(JSON.stringify({
         choices: [{ message: { content: JSON.stringify(response) } }],
         usage: { prompt_tokens: 5, completion_tokens: 2 },
@@ -537,7 +546,7 @@ describe("config publication → review execution e2e", () => {
       providerOperation("p-e01", providerBase),
       modelGroupOperation("g-e01", "p-e01", "model-e01"),
       { op: "set", path: ["llm", "default_model_chain"], value: "g-e01" },
-      { op: "set", path: ["agent", "default"], value: "native-llm" },
+      { op: "set", path: ["agent", "default"], value: "builtin" },
       giteaChannelOperation("c-e01", channelBase),
       routeOperation("r-e01", 10, ["pull_request"], ["c-e01"]),
     ]);
@@ -553,7 +562,7 @@ describe("config publication → review execution e2e", () => {
     expect(result.outcome).toBe("reviewed");
     expect(result.reviewRun?.status).toBe("published");
     expect(result.reviewRun?.problemCount).toBe(0);
-    expect(resolvedAgentKind).toBeUndefined();
+    expect(resolvedAgentKind).toBe("builtin");
     // §7: the run is pinned to the published head, not merely "published".
     expect(result.reviewRun?.configVersion).toEqual({
       configSnapshotId: generation.snapshotId,
@@ -592,7 +601,7 @@ describe("config publication → review execution e2e", () => {
       modelGroupOperation("g-simple", "p-route", "simple-review"),
       modelGroupOperation("g-complex", "p-route", "complex-review"),
       { op: "set", path: ["llm", "default_model_chain"], value: "g-complex" },
-      { op: "set", path: ["agent", "default"], value: "native-llm" },
+      { op: "set", path: ["agent", "default"], value: "builtin" },
       { op: "set", path: ["review", "routing"], value: {
         enabled: true, classifier_model_chain: "g-classifier", simple_model_chain: "g-simple",
         evaluation: { enabled: true, simple_shadow_rate: 0, complex_simple_replay_rate: 1 },
@@ -677,7 +686,7 @@ describe("config publication → review execution e2e", () => {
       workspaceOperation(), providerOperation("p-route", "http://127.0.0.1:9011/v1"),
       modelGroupOperation("g-classifier", "p-route", "classifier"),
       modelGroupOperation("g-simple", "p-route", "simple-review"),
-      { op: "set", path: ["agent", "default"], value: "native-llm" },
+      { op: "set", path: ["agent", "default"], value: "builtin" },
       { op: "set", path: ["review", "routing"], value: { enabled: true, classifier_model_chain: "g-classifier", simple_model_chain: "g-simple" } },
     ]);
     const firstSnapshot = options.runtimeConfig!.current().snapshotId;
@@ -819,7 +828,7 @@ describe("config publication → review execution e2e", () => {
     expect(run1Requests.some(request => request.url.includes("9102") || request.url.includes("9202"))).toBe(false);
     expect(JSON.stringify(run1Requests)).not.toContain("model-new");
     expect(run1Resolved).toEqual([
-      { agentKind: "kilo", agentTimeoutMs: 1_800_000, agentAutoApprove: true, webSearchEnabled: false },
+      { agentKind: "builtin", agentTimeoutMs: 1_800_000, agentAutoApprove: true, webSearchEnabled: false },
     ]);
 
     // Run 2, admitted after the swap, uses the new head exclusively: the
@@ -837,7 +846,7 @@ describe("config publication → review execution e2e", () => {
     expect(run2Requests.some(request => request.url.includes("9101") || request.url.includes("9201"))).toBe(false);
     expect(JSON.stringify(run2Requests)).not.toContain("model-old");
     expect(run2Resolved).toEqual([
-      { agentKind: "kilo", agentTimeoutMs: 91_000, agentAutoApprove: false, webSearchEnabled: true },
+      { agentKind: "builtin", agentTimeoutMs: 91_000, agentAutoApprove: false, webSearchEnabled: true },
     ]);
     } finally {
       releaseFirstChat();

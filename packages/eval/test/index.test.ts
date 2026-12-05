@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { evalPackageName, runEval, validateEvalExample, type EvalExample, type EvalReviewOutput } from "../src/index.js";
+import { compareRoutingHoldout, evalPackageName, problemMatchesExpected, routingHoldoutFingerprint, runEval,
+  validateEvalExample, type EvalExample, type EvalReviewOutput } from "../src/index.js";
 
 describe("@aicr/eval", () => {
   it("exports the package name", () => {
@@ -184,5 +185,23 @@ describe("@aicr/eval", () => {
     const result = await runEval({ examples: [example], reviewFn });
     expect(result.passed).toBe(0);
     expect(result.results[0]!.missingProblems.length).toBe(1);
+  });
+
+  it("matches reported lines within the recorded range and uses each finding once", () => {
+    const first = { file: "src/app.ts", line: 2, lineEnd: 4, severity: "high", category: "correctness" } as const;
+    const second = { ...first, line: 3, lineEnd: 3, messagePattern: "missing" };
+    const example: EvalExample = { id: "ranges", description: "Overlapping reference ranges", changedFiles: [first.file],
+      diff: "diff", expectedProblems: [first, second] };
+    expect(validateEvalExample(example).valid).toBe(true);
+    expect(validateEvalExample({ ...example, expectedProblems: [{ ...first, lineEnd: 1 }] }).valid).toBe(false);
+    const report = { ...first, line: 3, message: "missing check" };
+    expect(problemMatchesExpected({ ...report, line: 5 }, first)).toBe(false);
+    const sourceFingerprint = routingHoldoutFingerprint(example);
+    const compare = (problems: EvalReviewOutput["problems"]) => compareRoutingHoldout({ rubricVersion: "ranges",
+      fixtures: [{ example, sourceFingerprint, workspace: "example", requiredTier: "complex", replayable: true }],
+      results: [{ exampleId: example.id, sourceFingerprint, reviews: { routed: { modelIdentity: "model",
+        status: "completed", problems } } }], matchesProblem: problemMatchesExpected }).cases[0]?.reviews[2]?.matchedCritical;
+    expect(compare([report])).toBe(1);
+    expect(compare([report, { ...report, line: 4, message: "different issue" }])).toBe(2);
   });
 });

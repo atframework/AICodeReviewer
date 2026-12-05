@@ -1,8 +1,7 @@
 /**
  * Browser-fixture launcher (P6; P7 run isolation leg). Resets the throwaway
  * SQLite store, pre-seeds the workspace git clone the real VCS adapter diffs
- * against, hosts the in-process stub gitea services (stub-services.mjs), and
- * starts the real CLI server with the stub agent CLIs on PATH so the
+ * against, hosts the in-process Git and model services, and starts the CLI so the
  * Playwright gate exercises production wiring end to end.
  * Invoked by playwright.config.ts webServer; not part of the shipped package.
  */
@@ -60,26 +59,6 @@ writeFileSync(join(tmpDir, "fixture-shas.json"), `${JSON.stringify({ baseSha, he
 // VCS fetch or channel POST.
 const stubServices = await startStubServices();
 
-// Stub agent CLI directory. POSIX resolves the committed extensionless shims;
-// Windows cannot spawn `.cmd` shims by bare name (libuv only resolves the
-// exact name + `.exe`), so on Windows the committed stub-launcher.c is
-// compiled once per launch into kilo.exe / opencode.exe, which forward to the
-// shared .mjs stubs. Requires clang on PATH (scoop llvm on this workstation).
-const stubBinSource = join(repoRoot, "tests", "browser", "fixtures", "stub-bin");
-let stubBinDir = stubBinSource;
-if (process.platform === "win32") {
-  stubBinDir = join(tmpDir, "stub-bin-win");
-  mkdirSync(stubBinDir, { recursive: true });
-  const launcherSource = join(stubBinSource, "stub-launcher.c");
-  for (const name of ["kilo", "opencode"]) {
-    execFileSync("clang", [launcherSource, "-O2", "-o", join(stubBinDir, `${name}.exe`)], { stdio: "inherit" });
-  }
-}
-
-// Windows env keys are case-insensitive: adding a fresh "PATH" next to the
-// inherited "Path" would leave the agent child with whichever spelling the
-// loader happens to keep (the one without the stubs → spawn kilo ENOENT).
-const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
 const env = {
   ...process.env,
   AICR_ADMIN_USERNAME: "admin",
@@ -89,13 +68,6 @@ const env = {
   AICR_BROWSER_GIT_TOKEN: "browser-dummy-git-token",
   AICR_BROWSER_GIT_SECRET: "browser-dummy-git-secret",
   AICR_BROWSER_GIT_SECRET_PREVIEW: "browser-dummy-git-secret-preview",
-  // Stub agent CLIs (kilo/opencode) shadow any real installation for the
-  // native-sandbox agent path; the agent child inherits this PATH and the
-  // invocation-log / release-flag locations through the sandbox spawn env.
-  [pathKey]: `${stubBinDir}${process.platform === "win32" ? ";" : ":"}${process.env[pathKey] ?? ""}`,
-  AICR_STUB_BIN_DIR: stubBinSource,
-  AICR_STUB_AGENT_LOG: join(tmpDir, "stub-agent.log"),
-  AICR_STUB_RELEASE_FILE: join(tmpDir, "release.flag"),
 };
 
 const child = spawn(

@@ -167,7 +167,7 @@ describe("collectSchemaFieldPaths", () => {
 
   it("captures enum options and inherited object-level defaults", () => {
     const leaves = new Map(collectSchemaFieldPaths(appConfigSchema).map((leaf) => [leaf.path, leaf]));
-    expect(leaves.get("agent.default")?.enumValues).toContain("kilo");
+    expect(leaves.get("agent.default")?.enumValues).toEqual(["builtin"]);
     expect(leaves.get("review.include")?.defaultValue).toEqual(["**/*"]);
     expect(leaves.get("agent.sandbox.kind")?.defaultValue).toBeUndefined();
   });

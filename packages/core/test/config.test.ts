@@ -16,25 +16,42 @@ import {
 } from "../src/config.js";
 
 describe("mergeConfigLayers", () => {
-  it("accepts native-llm at global and workspace selection layers", () => {
-    const config = appConfigSchema.parse({
-      agent: { default: "native-llm" },
-      workspaces: {
-        defaults: { agent: { default: "native-llm" } },
-        instances: { example: { agent: { default: "native-llm" } } },
-      },
-    });
-    expect(config.agent.default).toBe("native-llm");
-    expect(config.workspaces.defaults.agent?.default).toBe("native-llm");
-    expect(config.workspaces.instances.example?.agent?.default).toBe("native-llm");
-    expect(routingRuleSchema.parse({ id: "direct", workspace: "example", analysis: { agent: { default: "native-llm" } } }).analysis?.agent?.default).toBe("native-llm");
+  it("validates the global improvement loop model and directory independently", () => {
+    const llm = {
+      providers: [{ id: "local", kind: "openai_compatible", base_url: "http://127.0.0.1:1234/v1" }],
+      model_chain: { default: [{ provider: "local", model: "diagnostic", role: "any" }] },
+    };
+    const improvement_loop = { model_chain: "default", knowledge_dir: "data/agent-improvement" };
+    expect(appConfigSchema.parse({ llm, agent: { improvement_loop } }).agent.improvement_loop).toEqual(improvement_loop);
+    expect(appConfigSchema.safeParse({ agent: { improvement_loop: { knowledge_dir: "data/agent-improvement" } } }).success).toBe(true);
+    expect(appConfigSchema.safeParse({ llm, agent: { improvement_loop: { ...improvement_loop, model_chain: "missing" } } }).success).toBe(false);
+    expect(appConfigSchema.safeParse({ llm, agent: { improvement_loop: { ...improvement_loop, knowledge_dir: " " } } }).success).toBe(false);
+  });
+
+  it.each(["kilo", "opencode", "zoo", "copilot-cli", "claude-code", "pi", "oh-my-pi", "native-llm"])(
+    "rejects the retired %s Agent at each active config layer",
+    (kind) => {
+      const agent = { default: kind };
+      expect(appConfigSchema.safeParse({ agent }).success).toBe(false);
+      expect(appConfigSchema.safeParse({ workspaces: { defaults: { agent } } }).success).toBe(false);
+      expect(appConfigSchema.safeParse({ workspaces: { instances: { fixture: { agent } } } }).success).toBe(false);
+      expect(routingRuleSchema.safeParse({ id: "fixture", workspace: "fixture", analysis: { agent } }).success).toBe(false);
+    },
+  );
+
+  it("rejects the retired sequential task policy at each config layer", () => {
+    const review = { routing: { long_task: { enabled: false } } };
+    expect(appConfigSchema.safeParse({ review }).success).toBe(false);
+    expect(appConfigSchema.safeParse({ workspaces: { defaults: { review } } }).success).toBe(false);
+    expect(appConfigSchema.safeParse({ workspaces: { instances: { fixture: { review } } } }).success).toBe(false);
+    expect(routingRuleSchema.safeParse({ id: "fixture", workspace: "fixture", analysis: { review } }).success).toBe(false);
   });
 
   it("deep merges defaults, system config, and workspace overrides", () => {
     const merged = mergeConfigLayers(
       {
         agent: {
-          default: "kilo",
+          default: "builtin",
           sandbox: {
             kind: "docker",
             engine: "auto",
@@ -67,7 +84,7 @@ describe("mergeConfigLayers", () => {
           instances: {
             "gitea-internal-owent-example": {
               agent: {
-                default: "claude-code",
+                default: "builtin",
               },
               review: {
                 exclude: ["docs/**"],
@@ -78,10 +95,10 @@ describe("mergeConfigLayers", () => {
       },
     );
 
-    expect(merged.agent.default).toBe("kilo");
+    expect(merged.agent.default).toBe("builtin");
     expect(merged.agent.timeout_seconds).toBe(900);
     expect(merged.workspaces.instances["gitea-internal-owent-example"]?.agent?.default).toBe(
-      "claude-code",
+      "builtin",
     );
     expect(merged.workspaces.cache.max_total_gb).toBe(50);
     expect(merged.outputs.template_engine).toBe("handlebars");
@@ -161,7 +178,7 @@ describe("mergeConfigLayers", () => {
       prompts: { system: {} },
       queue: { kind: "memory" },
       agent: {
-        default: "kilo",
+        default: "builtin",
         timeout_seconds: 1800,
         auto_approve: true,
         sandbox: {},
@@ -232,7 +249,7 @@ describe("mergeConfigLayers", () => {
 
       const loaded = await loadConfigFile(filePath);
 
-      expect(loaded.agent.default).toBe("kilo");
+      expect(loaded.agent.default).toBe("builtin");
       expect(loaded.outputs.template_engine).toBe("handlebars");
       expect(loaded.workspaces.instances).toEqual({});
     } finally {
@@ -261,7 +278,7 @@ describe("mergeConfigLayers", () => {
         workspaces: {
           instances: {
             "ws-a": {
-              agent: { default: "kilo" },
+              agent: { default: "builtin" },
               review: { commit_strategy: "aggregate" as const },
             },
           },
@@ -271,7 +288,7 @@ describe("mergeConfigLayers", () => {
         workspaces: {
           instances: {
             "ws-b": {
-              agent: { default: "claude-code" },
+              agent: { default: "builtin" },
               sandbox: { kind: "docker" as const },
             },
           },
@@ -279,8 +296,8 @@ describe("mergeConfigLayers", () => {
       },
     );
 
-    expect(merged.workspaces.instances["ws-a"]?.agent?.default).toBe("kilo");
-    expect(merged.workspaces.instances["ws-b"]?.agent?.default).toBe("claude-code");
+    expect(merged.workspaces.instances["ws-a"]?.agent?.default).toBe("builtin");
+    expect(merged.workspaces.instances["ws-b"]?.agent?.default).toBe("builtin");
     expect(merged.workspaces.instances["ws-b"]?.sandbox?.kind).toBe("docker");
   });
 
@@ -353,7 +370,7 @@ describe("mergeConfigLayers", () => {
     const merged = mergeConfigLayers(
       {
         agent: {
-          default: "kilo",
+          default: "builtin",
           timeout_seconds: 600,
           sandbox: { kind: "docker" as const, engine: "auto" as const },
         },
@@ -365,7 +382,7 @@ describe("mergeConfigLayers", () => {
       },
     );
 
-    expect(merged.agent.default).toBe("kilo");
+    expect(merged.agent.default).toBe("builtin");
     expect(merged.agent.timeout_seconds).toBe(900);
     expect(merged.agent.sandbox.kind).toBe("docker");
   });
@@ -380,12 +397,12 @@ describe("mergeConfigLayers", () => {
 
   it("accepts zoo as an agent default", () => {
     const result = appConfigSchema.safeParse({
-      agent: { default: "zoo" },
+      agent: { default: "builtin" },
     });
 
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data.agent.default).toBe("zoo");
+      expect(result.data.agent.default).toBe("builtin");
     }
   });
 
@@ -397,17 +414,6 @@ describe("mergeConfigLayers", () => {
     expect(result.success).toBe(false);
   });
 
-  it("accepts the pi and oh-my-pi agent kinds", () => {
-    for (const kind of ["pi", "oh-my-pi"] as const) {
-      const result = appConfigSchema.safeParse({
-        agent: { default: kind },
-      });
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.agent.default).toBe(kind);
-      }
-    }
-  });
   it("rejects non-positive max_total_gb", () => {
     const result = appConfigSchema.safeParse({
       workspaces: {
@@ -420,11 +426,11 @@ describe("mergeConfigLayers", () => {
 
   it("handles mergeValue with undefined override values", () => {
     const merged = mergeConfigLayers(
-      { agent: { default: "kilo" } },
+      { agent: { default: "builtin" } },
       { agent: { default: undefined } },
     );
 
-    expect(merged.agent.default).toBe("kilo");
+    expect(merged.agent.default).toBe("builtin");
   });
 
   it("replaces arrays wholesale when override has a different array", () => {
@@ -466,7 +472,7 @@ describe("mergeConfigLayers", () => {
           "queue:",
           "  kind: memory",
           "agent:",
-          "  default: kilo",
+          "  default: builtin",
           "  timeout_seconds: 300",
           "  auto_approve: true",
           "review:",
@@ -508,7 +514,7 @@ describe("mergeConfigLayers", () => {
     try {
       await writeFile(filePath, "\n", "utf8");
       const loaded = await loadConfigFile(filePath);
-      expect(loaded.agent.default).toBe("kilo");
+      expect(loaded.agent.default).toBe("builtin");
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
@@ -1433,7 +1439,7 @@ describe("mergeConfigLayers", () => {
   it("accepts agent.context_compaction configuration", () => {
     const result = appConfigSchema.safeParse({
       agent: {
-        default: "kilo",
+        default: "builtin",
         context_compaction: {
           auto: true,
           threshold_percent: 80,
@@ -1583,7 +1589,7 @@ describe("mergeConfigLayers", () => {
     const result = appConfigSchema.safeParse({
       workspaces: {
         defaults: {
-          agent: { default: "claude-code" },
+          agent: { default: "builtin" },
         },
       },
     });
@@ -1675,7 +1681,7 @@ describe("mergeConfigLayers", () => {
             commit_strategy: "aggregate",
             exclude: ["**/vendor/**"],
           },
-          agent: { default: "kilo" },
+          agent: { default: "builtin" },
           outputs: {
             no_problems: { action: "suppress" },
             channel_overrides: {
@@ -1686,7 +1692,7 @@ describe("mergeConfigLayers", () => {
         instances: {
           "gitea-internal-owent-example": {
             source_repo: { trigger: "gitea-internal", repo: "owent/example" },
-            agent: { default: "claude-code" },
+            agent: { default: "builtin" },
             review: { exclude: ["docs/**"] },
             outputs: {
               channel_overrides: {
@@ -1701,7 +1707,7 @@ describe("mergeConfigLayers", () => {
     const workspace = resolveWorkspaceConfig(merged, "gitea-internal-owent-example");
 
     expect(workspace.source_repo?.repo).toBe("owent/example");
-    expect(workspace.agent?.default).toBe("claude-code");
+    expect(workspace.agent?.default).toBe("builtin");
     expect(workspace.sandbox?.kind).toBe("docker");
     expect(workspace.sandbox?.engine).toBe("auto");
     expect(workspace.review?.commit_strategy).toBe("aggregate");
@@ -1727,7 +1733,7 @@ describe("mergeConfigLayers", () => {
         filePath,
         [
           "source_repo: { trigger: gitea-internal, repo: owent/example }",
-          "agent: { default: claude-code }",
+          "agent: { default: builtin }",
           "review: { exclude: [docs/**] }",
           "outputs:",
           "  summary: [feishu-team-a]",
@@ -1738,7 +1744,7 @@ describe("mergeConfigLayers", () => {
       const loaded = await loadWorkspaceConfigFile(filePath);
 
       expect(loaded.source_repo?.repo).toBe("owent/example");
-      expect(loaded.agent?.default).toBe("claude-code");
+      expect(loaded.agent?.default).toBe("builtin");
       expect(loaded.review?.exclude).toEqual(["docs/**"]);
       expect(loaded.outputs?.summary).toEqual(["feishu-team-a"]);
     } finally {
@@ -1821,7 +1827,7 @@ it("rejects system-only fields in workspace config files per Plan §3.10", () =>
         defaults: {
           sandbox: { kind: "docker", engine: "auto" },
           review: { commit_strategy: "aggregate" },
-          agent: { default: "kilo" },
+          agent: { default: "builtin" },
         },
         instances: {
           "bare-workspace": {},
@@ -1833,7 +1839,7 @@ it("rejects system-only fields in workspace config files per Plan §3.10", () =>
     expect(workspace.sandbox?.kind).toBe("docker");
     expect(workspace.sandbox?.engine).toBe("auto");
     expect(workspace.review?.commit_strategy).toBe("aggregate");
-    expect(workspace.agent?.default).toBe("kilo");
+    expect(workspace.agent?.default).toBe("builtin");
   });
 
   it("accepts workspace instances with sandbox override that upgrades isolation", () => {

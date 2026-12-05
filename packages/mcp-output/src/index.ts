@@ -36,7 +36,7 @@ export const AICR_OUTPUT_TOOL_DESCRIPTIONS: Readonly<
   "aicr.publish_summary":
     "Publish one concise final summary after all problem reports. Roll up the reported problems and material uncertainty; do not recap code that was checked and found correct or claim unreported problems.",
   "aicr.skip":
-    "End the review without other output when there are no actionable problems (lgtm) or no reviewable code (no_reviewable_code).",
+    "End the review without other output. Set reason to exactly lgtm for no actionable problems or no_reviewable_code for no reviewable code.",
   "aicr.fetch_more_context":
     "Read a changed file or a narrowly related contract, caller, schema, or configuration needed to validate a finding. Omit range for the full file and give a specific reason.",
   "aicr.try_blame":
@@ -407,7 +407,7 @@ export function createAicrOutputToolRegistry(
       inputSchema: {
         type: "object",
         required: ["reason"],
-        properties: { reason: { type: "string" } },
+        properties: { reason: { type: "string", description: "Use exactly lgtm or no_reviewable_code for a normal review skip." } },
       },
       async call(input: unknown) {
         return collector.skip(parseSkip(input));

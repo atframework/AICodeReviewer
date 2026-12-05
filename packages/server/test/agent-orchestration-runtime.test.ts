@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createMemoryConfigStore } from "@aicr/core";
-import type { ModelSpec } from "@aicr/llm";
+import { createResilientChatClient, dispatchDirectModelRequest, LlmProviderError, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
 import { closeStoreDb, createAgentOrchestrationStore, createReviewModelRequestStore, createStoreDb } from "@aicr/store";
 import { expect, it, vi } from "vitest";
@@ -30,7 +30,44 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
   const sessionStore = createMemoryConfigStore();
   const adminAuth = { username: "admin", password: "test-password", sessionTtlSeconds: 60 };
   const token = (await createAdminSession({ config: adminAuth, sessions: sessionStore }, adminAuth.username, adminAuth.password))!.token;
-  const generation = { snapshotId: null, fileDigest: "fixture", config: { llm: {} } };
+  const generation = { snapshotId: null, fileDigest: "fixture", config: {
+    llm: {}, agent: { improvement_loop: undefined as { model_chain?: string; knowledge_dir?: string } | undefined },
+  } };
+  const knowledge = join(scratchRoot, "improvement");
+  const diagnosticModels = ["diag-primary", "diag-backup"].map(modelId => ({ ...model, modelId }));
+  const diagnosticCalls: string[] = [];
+  let fabricateEvidence = false;
+  const gateway = createResilientChatClient({
+    providers: [{ id: model.providerId, kind: "openai_compatible" }],
+    fallbackChain: diagnosticModels.map(item => ({ provider: item.providerId, model: item.modelId, role: "any" })),
+    modelPricing: { "fixture/diag-backup": { costInputPerMTok: 1, costOutputPerMTok: 1 } },
+    clientFactory: () => ({
+      async complete(input) {
+        const primary = input.model.modelId === "diag-primary";
+        await dispatchDirectModelRequest(input, async () => {
+          diagnosticCalls.push(input.model.modelId);
+          return new Response(null, { status: primary ? 429 : 200 });
+        });
+        if (primary) throw new LlmProviderError("fixture rate limit", { status: 429 });
+        expect(input.messages[0]?.content).toContain("Agent Improvement Loop");
+        expect(input.messages[1]?.content).not.toContain("Missing tool call");
+        const { evidence } = JSON.parse(String(input.messages[1]?.content)) as { evidence: { code: string; id: string }[] };
+        const transport = evidence.filter(entry => entry.code === "response_limit" || entry.code === "interrupted");
+        if (transport.length) return { modelId: input.model.modelId, providerId: model.providerId, raw: null, usage: { totalTokens: 50 },
+          content: JSON.stringify({ outcome: "findings", findings: transport.map(({ id }) => ({
+            id, analysis: "The model stream ended early.", check: "Compare the host receipt and response stream.",
+          })) }) };
+        const item = evidence.find(entry => entry.code === "rejected_http_429") ??
+          evidence.find(entry => entry.code === "plan_not_submitted");
+        return { modelId: input.model.modelId, providerId: model.providerId, raw: null, usage: { totalTokens: 50 },
+          content: JSON.stringify(item ? { outcome: "findings", findings: [{ id: fabricateEvidence ? "f".repeat(64) : item.id,
+            ...(item.code === "rejected_http_429"
+              ? { analysis: "The model request was rejected with 429.", check: "Check the provider's limit and quota records." }
+              : { analysis: "The planning response left no tool receipt.", check: "Compare the planner reply and the tool journal." }) }] }
+            : { outcome: "no_issue" }) };
+      },
+    }),
+  });
   const dryRunSourceId = randomUUID();
   let mode: "shadow" | "execute" = "shadow";
   let memoryEnabled = false;
@@ -50,6 +87,21 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
       expect(input.stage?.systemInstructions).toBe("planner template");
       expect(input.task).not.toContain("planner template");
       if (work.objective === "Missing tool call") return result("Plan submitted.");
+      if (work.objective === "429 during planning" || work.objective === "429 during follow-up") {
+        const phase = work.objective === "429 during planning" ? "primary" : "follow_up";
+        await (await input.modelRequestJournal!.begin(2, phase, input.model))({ state: "rejected", status: 429 });
+        return result("No plan submitted.");
+      }
+      if (work.objective === "Host limit in planning" || work.objective === "Host limit in follow-up") {
+        const phase = work.objective === "Host limit in planning" ? "primary" : "follow_up";
+        await (await input.modelRequestJournal!.begin(2, phase, input.model))({
+          state: "interrupted", status: 200, interruptionReason: "response_limit",
+        });
+        if (phase === "follow_up") {
+          await (await input.modelRequestJournal!.begin(3, phase, input.model))({ state: "interrupted", status: 200 });
+        }
+        return result("No plan submitted.");
+      }
       if (work.objective === "Hold planner") {
         blockedPlanners++;
         await unblockPlanners.promise;
@@ -70,6 +122,10 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
   });
   const runtime = createAgentOrchestrationRuntime({
     queue, ledger, scratchRoot, memory,
+    improvement: { baseDir: scratchRoot, namespace: "test",
+      prompt: async () => readFile(resolve("prompts/system/agent-improvement-loop.system.md"), "utf8"),
+      model: (_config, name) => ({ name, gateway, members: diagnosticModels }),
+    },
     config: { admission: async () => generation,
       resolveGeneration: async () => generation,
       withAdmissionPin: async (_id: unknown, submit: () => Promise<void>) => submit(),
@@ -125,6 +181,138 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     }), { timeout: 5_000 });
     expect(roles.filter(role => role === "execute")).toHaveLength(2);
     expect(roles.at(-1)).toBe("review");
+
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: knowledge };
+    mode = "shadow";
+    const preview = randomUUID();
+    expect((await submit("Missing tool call", preview, dryRunSourceId)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(preview)).toMatchObject({ status: "failed",
+      improvement_loop: { status: "preview", preview: [{ code: "plan_not_submitted" }] } }), { timeout: 5_000 });
+    await expect(readdir(knowledge)).rejects.toMatchObject({ code: "ENOENT" });
+    mode = "execute";
+    const diagnosed = [randomUUID(), randomUUID()];
+    for (const id of diagnosed) expect((await submit("Missing tool call", id)).status).toBe(202);
+    for (const id of diagnosed) {
+      await vi.waitFor(async () => expect(await get(id)).toMatchObject({
+        status: "failed", improvement_loop: { status: "exported" },
+        model_requests: [{ phase: "planner" }],
+        improvement_requests: [
+          { phase: "improvement_loop", modelId: "diag-primary", receipt: { state: "rejected", status: 429 } },
+          { phase: "improvement_loop", modelId: "diag-backup", receipt: { state: "completed" } },
+        ],
+      }), { timeout: 5_000 });
+      expect((await submit("Missing tool call", id)).status).toBe(200);
+    }
+    const [scope] = await readdir(knowledge);
+    const directory = join(knowledge, scope!);
+    const editions = (await readdir(directory)).sort();
+    const current = join(directory, editions.at(-1)!);
+    const index = await readFile(join(current, "INDEX.md"), "utf8");
+    const [file] = await readdir(join(current, "issues"));
+    expect(index).toContain(`issues/${file}`);
+    expect(await readFile(join(current, "issues", file!), "utf8")).toContain("Affected tasks: 2");
+    expect(diagnosticCalls).toHaveLength(6);
+    fabricateEvidence = true;
+    const bad = randomUUID();
+    expect((await submit("Missing tool call", bad)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(bad)).toMatchObject({
+      improvement_loop: { status: "failed", reason: "model_or_output_unavailable" },
+    }), { timeout: 5_000 });
+    expect((await readdir(directory)).sort()).toEqual(editions);
+    fabricateEvidence = false;
+    const resolveIssue = (expected_edition: number) => app.request(
+      `${url}/${diagnosed[0]}/improvement/issues/${file!.slice(0, -3)}/resolve?workspace_id=fixture`,
+      { method: "POST", headers, body: JSON.stringify({ expected_edition, fix: "fixture-fix", verification: "Replayed the planning check." }) });
+    expect((await resolveIssue(1)).status).toBe(409);
+    const resolved = await resolveIssue(2);
+    expect(resolved.status).toBe(202);
+    expect(await resolved.json()).toEqual({ edition: 3 });
+    await vi.waitFor(async () => {
+      const updatedIndex = await readFile(join(directory, "0000000003", "INDEX.md"), "utf8");
+      expect(updatedIndex).toContain("2 task(s) · resolved");
+    }, { timeout: 5_000 });
+    expect(diagnosticCalls).toHaveLength(8);
+    expect(await (await resolveIssue(2)).json()).toEqual({ edition: 3 });
+    const recurrence = randomUUID();
+    expect((await submit("Missing tool call", recurrence)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(recurrence)).toMatchObject({
+      improvement_loop: { status: "exported" },
+    }), { timeout: 5_000 });
+    expect(await readFile(join(directory, "0000000004", "INDEX.md"), "utf8")).toContain("3 task(s) · reopened");
+    expect(await readFile(join(directory, "0000000004", "issues", file!), "utf8")).toContain("Fix: fixture-fix");
+    database.sqlite.prepare("DELETE FROM agent_improvement_libraries WHERE library_id = ?").run(scope);
+    const restored = randomUUID();
+    expect((await submit("Missing tool call", restored)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(restored)).toMatchObject({
+      improvement_loop: { status: "exported" },
+    }), { timeout: 5_000 });
+    expect(await readFile(join(directory, "0000000005", "INDEX.md"), "utf8")).toContain("4 task(s) · reopened");
+    const withdrawn = await app.request(
+      `${url}/${restored}/improvement/issues/${file!.slice(0, -3)}/withdraw?workspace_id=fixture`,
+      { method: "POST", headers, body: JSON.stringify({ expected_edition: 5 }) });
+    expect(withdrawn.status).toBe(202);
+    await vi.waitFor(async () => {
+      expect(await get(restored)).toMatchObject({ improvement_loop: { status: "exported" } });
+      expect(await readdir(directory)).toEqual(["0000000006"]);
+      expect(await readdir(join(directory, "0000000006", "issues"))).toEqual([]);
+    }, { timeout: 5_000 });
+    const afterWithdrawal = randomUUID();
+    expect((await submit("Missing tool call", afterWithdrawal)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(afterWithdrawal)).toMatchObject({
+      improvement_loop: { status: "no_issue" },
+    }), { timeout: 5_000 });
+    await appendFile(join(directory, "0000000006", "INDEX.md"), "\nchanged outside the writer\n");
+    database.sqlite.prepare("DELETE FROM agent_improvement_libraries WHERE library_id = ?").run(scope);
+    const corrupted = randomUUID();
+    expect((await submit("Missing tool call", corrupted)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(corrupted)).toMatchObject({
+      improvement_loop: { status: "failed", reason: "library_validation_failed" }, improvement_requests: [],
+    }), { timeout: 5_000 });
+
+    const rateLibrary = join(scratchRoot, "rate-library");
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: rateLibrary };
+    for (const objective of ["429 during planning", "429 during follow-up"]) {
+      const id = randomUUID();
+      expect((await submit(objective, id)).status).toBe(202);
+      await vi.waitFor(async () => expect(await get(id)).toMatchObject({
+        improvement_loop: { status: "exported" },
+      }), { timeout: 5_000 });
+    }
+    const [rateScope] = await readdir(rateLibrary);
+    const folder = join(rateLibrary, rateScope!, "0000000002", "issues");
+    const entries = await readdir(folder);
+    expect(entries).toHaveLength(1);
+    const merged = await readFile(join(folder, entries[0]!), "utf8");
+    expect(merged).toContain("Affected tasks: 2");
+    expect(merged).toContain("planner: rejected\\_http\\_429");
+    expect(merged).toContain("follow\\_up: rejected\\_http\\_429");
+    const transportLibrary = join(scratchRoot, "transport-library");
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: transportLibrary };
+    for (const objective of ["Host limit in planning", "Host limit in follow-up"]) {
+      const id = randomUUID();
+      expect((await submit(objective, id)).status).toBe(202);
+      await vi.waitFor(async () => expect(await get(id)).toMatchObject({
+        improvement_loop: { status: "exported" },
+      }), { timeout: 5_000 });
+    }
+    const [transportScope] = await readdir(transportLibrary);
+    const transportFolder = join(transportLibrary, transportScope!, "0000000002", "issues");
+    const transportFiles = await readdir(transportFolder);
+    expect(transportFiles).toHaveLength(2);
+    const cards = await Promise.all(transportFiles.map(name => readFile(join(transportFolder, name), "utf8")));
+    expect(cards).toEqual(expect.arrayContaining([
+      expect.stringContaining("Affected tasks: 2"),
+      expect.stringContaining("Affected tasks: 1"),
+    ]));
+    const responseLimitCard = cards.find(card => card.includes("response byte limit"))!;
+    expect(responseLimitCard).toContain("Affected tasks: 2");
+    expect(responseLimitCard).toContain("response byte limit in: planner");
+    expect(responseLimitCard).toContain("response byte limit in: follow\\_up");
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic" };
+    const disabled = randomUUID();
+    expect((await submit("Missing tool call", disabled)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(disabled)).toMatchObject({ status: "failed" }));
+    expect(await get(disabled)).not.toHaveProperty("improvement_loop");
 
     for (let i = 0; i < 8; i++) expect((await submit("Hold planner")).status).toBe(202);
     await vi.waitFor(() => expect(blockedPlanners).toBe(8), { timeout: 5_000 });

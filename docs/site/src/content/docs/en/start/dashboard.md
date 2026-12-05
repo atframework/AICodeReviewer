@@ -372,44 +372,51 @@ All endpoints except `/login` require `Authorization: Bearer <token>`.
 | `POST /api/admin/config/revisions/:revision/restore` | Publish a new revision restoring an old one; requires `baseRevision` and `operationId`, keeps file locks and reference validation |
 | `GET /api/admin/config/operations/:id`, `/revisions`, `/status` | Operation recovery, version history and activation status |
 
-### Long-running review tasks
+### Historical sequential tasks
 
-Enable `review.routing.long_task` and select the three model groups in YAML or
-**Config**. For a file-defined workspace, open **Workspaces → View → Workspace
-review routing** to save or clear its overrides.
-
-Use an Admin session to submit a read-only task to `POST /api/admin/review-long-tasks`.
-Provide `operation_id` (a UUID), `workspace_id`, `source_request_id`, `objective`,
-`budget_micros`, `timeout_seconds`, and `steps`. Each step has a unique `id`, an
-`instruction` and `success_criteria`. An optional `depends_on` lists distinct
-earlier step IDs whose receipts this step can read. The source is an accepted machine API review
-in the same workspace and configuration generation. Repeat the original request
-with the same operation ID to recover its receipt.
-
-`GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` shows the tier, model
-group, completed steps and recorded usage. `POST /api/admin/review-long-tasks/{task_id}/cancel?workspace_id=…`
-cancels an active task. The worker reads the fixed revision, and a replacement
-worker starts from the first uncommitted step. A separate session re-reads the
-source for each proposed answer and shares the step budget with execution.
-`acceptance` shows each criterion and any evidence gap. Missing evidence or an
-unavailable source stops the task and preserves the evidence already collected.
-Historical receipts may show `unassessed`.
-`billable_candidates` counts attempts except those confirmed as unsent.
-`requests_with_total_tokens` and `requests_with_estimated_cost` show how many of
-those attempts have a reported total or an estimate, respectively.
+Use `GET /api/admin/review-long-tasks/{task_id}?workspace_id=…` to inspect an
+existing task and its receipts. Resending the original request with its operation
+ID retrieves the existing receipt. New submissions to the old endpoint return
+`410 use_v2`.
 
 ## v2 long tasks
 
-Enable `review.routing.orchestration` to try v2 long tasks.
+Configure `review.routing.orchestration` with `enabled: true` and `mode: execute`.
 `POST /api/admin/review-long-tasks/v2` accepts the existing long task identity,
 deadline and budget fields with `acceptance: [{id, criterion}]` in place of
-`steps`. In the default `shadow` mode, the planner saves a versioned plan and
-the task ends as `planned`. With `mode: execute`, ready nodes can read the pinned
+`steps`. The planner saves a versioned plan. Ready nodes can read the pinned
 revision in parallel, and results stay in the Admin receipt. Inspect or cancel
 a task at `/api/admin/review-long-tasks/v2/{task_id}` with `workspace_id`, using
 the `/cancel` suffix for cancellation.
 When enabled, memory extraction for completed tasks also runs while the task
 executor is at its concurrency limit.
+
+In a workspace with `review.routing.orchestration.mode: execute` and v2 enabled,
+new machine API and IM command reviews use a fixed v2 review node and the built-in agent.
+Use the original machine or IM request ID when querying the v2 task endpoint.
+New Admin requests to the sequential long-task endpoint return HTTP 410 with
+`use_v2`. Replay, status, and cancellation still work for accepted sequential tasks.
+
+To enable the Agent Improvement Loop, set both `agent.improvement_loop.model_chain`
+and `agent.improvement_loop.knowledge_dir` in the global configuration.
+The v2 task response shows `improvement_loop`, `improvement_usage`, and
+`improvement_requests` after diagnosis is queued. In the configured directory,
+open the latest numbered edition's `INDEX.md` to browse issue cards. Webhook
+reviews, automatic commit batches, Admin re-reviews, machine API requests, and
+IM commands participate when their workspace uses v2 execution. Shadow tasks
+and dry-runs keep their preview in the task response. A CLI dry-run prints the
+corresponding `orchestration_task_id`.
+Repeated observations update the same card. For example, HTTP 429 rejections
+from the same model in one project share a card with observations from each
+affected phase.
+
+After verifying a fix, resolve its issue card via
+`POST /api/admin/review-long-tasks/v2/{task_id}/improvement/issues/{issue_id}/resolve?workspace_id=…`.
+Use an execution-mode task that exported a diagnosis for the same project.
+Send the index's `expected_edition`, a `fix` identifier, and a short
+`verification` result. A subsequent occurrence reopens the card.
+To withdraw a card, use the `/withdraw` suffix with `expected_edition`. Once
+the export finishes, the index and retained editions omit that card.
 
 For a rollout check, submit a machine API review with `dry_run: true`, wait for
 `succeeded` or `skipped` and use its request ID as `source_request_id`. The

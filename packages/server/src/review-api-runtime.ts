@@ -9,6 +9,7 @@ import {
 import { compileReviewApiTokenIndex, type ReviewApiScope, type ReviewApiTokenIndex } from "./review-api-auth.js";
 import { createDurableReviewApiHandlers, type StoredReviewInput, type StoredReviewResolution } from "./review-api-requests-http.js";
 import { createBuiltinReviewSessionRecovery } from "./builtin-review-session.js";
+import type { createHostedReviewDag } from "./hosted-review-dag.js";
 import type { createReviewApiGitArtifacts } from "./review-api-git-artifact-runtime.js";
 import { createReviewApiWorker } from "./review-api-worker.js";
 import { resolveReviewApiSource, type ReviewApiSource, type ReviewApiTarget } from "./review-api.js";
@@ -89,6 +90,8 @@ export function createReviewApiRuntime(options: {
   readonly resolveEnv: (key: string) => string | undefined;
   readonly adapterFor: (generation: RuntimeConfigGeneration, event: ReviewEvent) => Promise<SourceAdapter>;
   readonly orchestration: ServerReviewOrchestrationOptions;
+  readonly useDag?: (generation: RuntimeConfigGeneration, event: ReviewEvent) => boolean;
+  readonly hostedReview?: ReturnType<typeof createHostedReviewDag>;
   readonly nextAllowedAt: (workspaceId: string) => number | undefined;
   readonly onResult: (result: ReviewOrchestrationResult, context: ReviewOrchestrationContext, startedAt: number) => Promise<void>;
   readonly onError: () => void;
@@ -172,6 +175,7 @@ export function createReviewApiRuntime(options: {
     readonly runId?: string;
     readonly event?: ReviewEvent;
     readonly allowDryRun?: boolean;
+    readonly diagnoseHostedReview?: boolean;
     readonly signal: AbortSignal;
   }) => {
     const { requestId, workspaceId, runId, signal } = key;
@@ -196,8 +200,13 @@ export function createReviewApiRuntime(options: {
     if (key.event && contentHashOf(event) !== contentHashOf(key.event)) return "unavailable_source" as const;
     const authorized = async () => {
       const active = await readBoundRequest();
-      if (!active || active.cancelRequestedAt !== null || !["running", "publishing", "succeeded", "skipped"].includes(active.state)) return false;
-      if (input.dryRun && active.state !== "succeeded" && active.state !== "skipped") return false;
+      if (!active) return false;
+      if (key.diagnoseHostedReview) {
+        if (!["succeeded", "skipped", "failed", "cancelled", "publication_unknown"].includes(active.state)) return false;
+      } else {
+        if (active.cancelRequestedAt !== null || !["running", "publishing", "succeeded", "skipped"].includes(active.state)) return false;
+        if (input.dryRun && active.state !== "succeeded" && active.state !== "skipped") return false;
+      }
       return currentAuthorized(active.principalId, active.definitionId, source, "review:create", input.target, fixed.remoteIdentity);
     };
     if (!await authorized()) return "disabled" as const;
@@ -244,12 +253,18 @@ export function createReviewApiRuntime(options: {
             runId: request.runId!, snapshotId: request.snapshotId },
           sourceBinding: contentHashOf(fixed), checkCurrentGrant: execution.checkCurrentGrant,
         }) : undefined;
-        const result = await runReviewOrchestration(context, { ...options.orchestration,
+        const useDag = options.useDag?.(generation, reviewEvent);
+        if (useDag && !options.hostedReview) throw new Error("The v2 review requires persistent orchestration and request storage.");
+        const attachDag = useDag ? await options.hostedReview?.({ owner: "review_api", requestId: request.requestId, runId: request.runId!,
+          admissionId: request.digest, revision: target.head, fixedSource: target, event: reviewEvent, generation,
+          fence: execution.lease.fence, authorize: execution.checkCurrentGrant, preview: execution.input.dryRun,
+          resumePublication: execution.resumePublication !== undefined }) : undefined;
+        const result = await runReviewOrchestration({ ...context, ...(attachDag ? { hostedDag: true } : {}) }, { ...options.orchestration,
           ...(recovery ? { builtinSessionRecovery: recovery } : {}),
           ...(execution.resumePublication ? { resumePublication: execution.resumePublication } : {}),
           async optionsResolver(active) {
             const configured = await options.orchestration.optionsResolver?.(active);
-            return { ...configured, async vcsFactory(_sourceRoot, _context, scratch) {
+            return { ...configured, ...attachDag?.optionsFor(configured), async vcsFactory(_sourceRoot, _context, scratch) {
               if (adapter.kind !== "git" || !("git" in fixed) || !fixed.gitArtifact || !gitArtifacts) return vcs;
               const local = adapter.forFixedReviewTarget(fixed.git, execution.checkCurrentGrant, true);
               try {

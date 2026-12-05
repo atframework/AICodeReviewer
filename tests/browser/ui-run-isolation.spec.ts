@@ -1,20 +1,12 @@
 /**
- * P7 browser gate: UI-driven config changes fully isolate an in-flight run
- * from a later run (route channel flip + agent.default flip mid-run).
- *
- * Flow (grounded against the live fixture, see tests/browser/start-fixture.mjs):
- * the real CLI server runs with stub kilo/opencode CLIs on PATH (native
- * sandbox agent path) and stub gitea services on 127.0.0.1:9399 (git-main)
- * and :9398 (git-preview). Run 1 is held inside the kilo stub by a release
- * flag while the route's summary channel and the global agent kind are flipped
- * through the UI; run 1 must still publish through the OLD generation
- * (kilo → 9399) and run 2 through the NEW one (opencode → 9398), with
- * distinct persisted config snapshots and zero cross-posts.
+ * P7 browser gate: changing the model and report channel in the dashboard
+ * preserves the settings pinned to a running v2 review. The loopback model
+ * holds the first response while both configuration changes are published.
  *
  * Selector contract follows tests/browser/config-ui.spec.ts (same renderer).
  */
 import { createHmac } from "node:crypto";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
@@ -23,10 +15,8 @@ import { test, expect, type Page, type Locator, type APIRequestContext } from "@
 const ADMIN = { username: "admin", password: "browser-test-password" };
 const GIT_SECRET = "browser-dummy-git-secret-preview";
 const TMP_DIR = join(process.cwd(), "build", "tmp", "browser");
-const AGENT_LOG = join(TMP_DIR, "stub-agent.log");
-const RELEASE_FLAG = join(TMP_DIR, "release.flag");
-const KILO_SENTINEL = "KILO-OLD-RUN sentinel";
-const OPENCODE_SENTINEL = "OPENCODE-NEW-RUN sentinel";
+const OLD_MODEL_SUMMARY = "Old review model sentinel";
+const NEW_MODEL_SUMMARY = "New review model sentinel";
 
 const requireStore = createRequire(join(process.cwd(), "packages", "store", "package.json"));
 type SqliteDatabase = { prepare(sql: string): { all(...args: unknown[]): unknown[] }; close(): void };
@@ -145,14 +135,12 @@ function reviewPosts(requests: readonly CapturedRequest[]): CapturedRequest[] {
   return requests.filter((entry) => entry.method === "POST" && entry.url.includes("/api/v1/") && entry.url.includes("/reviews"));
 }
 
-function agentLogBinaries(): string[] {
-  if (!existsSync(AGENT_LOG)) return [];
-  const content = readFileSync(AGENT_LOG, "utf8").trim();
-  if (content === "") return [];
-  return content.split("\n").map((line) => (JSON.parse(line) as { binary: string }).binary);
+function requestedModels(requests: readonly CapturedRequest[]): string[] {
+  return requests.filter(entry => entry.method === "POST" && entry.url === "/v1/chat/completions")
+    .map(entry => JSON.parse(entry.body).model);
 }
 
-test("P7: UI route/agent changes mid-run fully isolate the old and new runs", async ({ page, request }) => {
+test("P7: v2 runs pin the model and channel selected when admitted", async ({ page, request }) => {
   test.setTimeout(120_000);
   const shas = JSON.parse(readFileSync(join(TMP_DIR, "fixture-shas.json"), "utf8")) as { baseSha: string; headSha: string };
 
@@ -165,12 +153,12 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
   const head0 = (await apiStatusRevision(request, token)) ?? 0;
   const drawer = page.locator("#config-editor");
   // E01: create the actual provider/group/workspace through the UI, then
-  // execute the published route against a local Git repository and agent CLI.
+  // execute the published route against a local Git repository and model endpoint.
   await page.locator("#config-nav").getByRole("button", { name: "Providers", exact: true }).click();
   await page.getByRole("button", { name: "New provider", exact: true }).click();
-  await drawer.locator("#cfg-drawer-kind").selectOption("ollama");
+  await drawer.locator("#cfg-drawer-kind").selectOption("openai_compatible");
   await setTextField(drawer, "provider:id", "iso-provider");
-  await setTextField(drawer, "provider:base_url", "http://127.0.0.1:9/v1");
+  await setTextField(drawer, "provider:base_url", "http://127.0.0.1:9399/v1");
   await drawer.getByRole("button", { name: "Stage changes", exact: true }).click();
   await page.locator("#config-nav").getByRole("button", { name: "Model groups", exact: true }).click();
   await page.getByRole("button", { name: "New model group", exact: true }).click();
@@ -178,6 +166,7 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
   await drawer.getByRole("button", { name: "Add Model entries row", exact: true }).click();
   await setSelectField(drawer, "model_group:entries[].provider", "iso-provider");
   await setTextField(drawer, "model_group:entries[].model", "iso-old-model");
+  await setTextField(drawer, "model_group:entries[].overrides.seed", "7");
   await setSelectField(drawer, "model_group:entries[].role", "any");
   await drawer.getByRole("button", { name: "Stage changes", exact: true }).click();
   await page.locator("#config-nav").getByRole("button", { name: "Workspaces", exact: true }).click();
@@ -231,7 +220,7 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
   expect(isAbsolute(relativeRoot) || relativeRoot.startsWith(".."), JSON.stringify({ sourceRoot, temporaryRoot: TMP_DIR })).toBe(false);
   cpSync(join(TMP_DIR, "workspaces", "default-project", "source", "acme_app"), sourceRoot, { recursive: true });
 
-  // --- Step 2: fire webhook 1; the kilo stub holds the run in flight. ------
+  // The first model holds its response while the dashboard changes settings.
   const webhookBody = JSON.stringify({
     action: "opened",
     repository: { full_name: "acme/app" },
@@ -246,12 +235,9 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
     },
   });
   const webhook1 = fireWebhook();
-  // The agent log is a cross-process condition (webhook → scheduling → VCS →
-  // bundle → exe spawn → stub write); the 10 s expect default flakes on cold
-  // full-suite starts, so these polls get an explicit 60 s budget.
-  await expect.poll(agentLogBinaries, { message: "kilo stub invocation should be logged", timeout: 60_000 }).toEqual(["kilo"]);
+  await expect.poll(async () => requestedModels(await captured(request, 9399)), { timeout: 60_000 }).toEqual(["iso-old-model"]);
 
-  // --- Step 3: flip route → c-iso-b and agent.default → opencode via UI. ---
+  // Publish the channel and model changes through the dashboard.
   await page.locator("#config-nav").getByRole("button", { name: "Routing", exact: true }).click();
   await page.locator("#config-main tbody tr", { hasText: "r-iso" }).getByRole("button", { name: "Edit", exact: true }).click();
   const summaryRow = drawer.locator('[data-field-id="route:outputs.summary"]');
@@ -263,7 +249,7 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
 
   await page.locator("#config-nav").getByRole("button", { name: "Providers", exact: true }).click();
   await page.locator("#config-main tbody tr", { hasText: "iso-provider" }).getByRole("button", { name: "Edit", exact: true }).click();
-  await setTextField(drawer, "provider:base_url", "http://127.0.0.1:8/v1");
+  await setTextField(drawer, "provider:base_url", "http://127.0.0.1:9398/v1");
   await drawer.getByRole("button", { name: "Stage changes", exact: true }).click();
   await page.locator("#config-nav").getByRole("button", { name: "Model groups", exact: true }).click();
   await page.locator("#config-main tbody tr", { hasText: "iso-group" }).getByRole("button", { name: "Edit", exact: true }).click();
@@ -272,21 +258,14 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
   await page.getByRole("button", { name: "Publish staged changes", exact: true }).click();
   await expect.poll(async () => apiStatusRevision(request, token)).toBe(head0 + 4);
 
-  await page.locator("#config-nav").getByRole("button", { name: "Agent", exact: true }).click();
-  await setSelectField(page.locator("#config-main"), "agent:default", "opencode");
-  await page.locator("#config-main").getByRole("button", { name: "Save page changes", exact: true }).click();
-  await expect(page.locator("#config-status")).toContainText("Saved as revision");
-  await expect.poll(async () => apiStatusRevision(request, token)).toBe(head0 + 5);
-
-  // --- Step 4: release run 1; both runs complete (background mode). --------
-  writeFileSync(RELEASE_FLAG, "go\n");
+  expect((await request.get("http://127.0.0.1:9399/__release")).status()).toBe(204);
   const response1 = await webhook1;
   expect(response1.status()).toBe(202);
   await expect.poll(async () => reviewPosts(await captured(request, 9399)).length, { message: "run 1 review POST on 9399" }).toBe(1);
 
   const response2 = await fireWebhook();
   expect(response2.status()).toBe(202);
-  await expect.poll(agentLogBinaries, { message: "opencode stub invocation should be logged", timeout: 60_000 }).toEqual(["kilo", "opencode"]);
+  await expect.poll(async () => requestedModels(await captured(request, 9398)), { timeout: 60_000 }).toEqual(["iso-new-model"]);
   await expect.poll(async () => reviewPosts(await captured(request, 9398)).length, { message: "run 2 review POST on 9398", timeout: 60_000 }).toBe(1);
 
   // --- Step 5: isolation assertions. ----------------------------------------
@@ -294,13 +273,13 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
   const posts9398 = reviewPosts(await captured(request, 9398));
   expect(posts9399.map((entry) => entry.url)).toEqual(["/api/v1/repos/acme/app/pulls/7/reviews"]);
   expect(posts9398.map((entry) => entry.url)).toEqual(["/api/v1/repos/acme/app/pulls/7/reviews"]);
-  expect(posts9399[0]!.body).toContain(KILO_SENTINEL);
-  expect(posts9399[0]!.body).not.toContain(OPENCODE_SENTINEL);
-  expect(posts9398[0]!.body).toContain(OPENCODE_SENTINEL);
-  expect(posts9398[0]!.body).not.toContain(KILO_SENTINEL);
+  expect(posts9399[0]!.body).toContain(OLD_MODEL_SUMMARY);
+  expect(posts9399[0]!.body).not.toContain(NEW_MODEL_SUMMARY);
+  expect(posts9398[0]!.body).toContain(NEW_MODEL_SUMMARY);
+  expect(posts9398[0]!.body).not.toContain(OLD_MODEL_SUMMARY);
 
   // Persisted state: two succeeded runs, and the two execution generations
-  // (rev head0+2 at run 1 admission, rev head0+5 at run 2 admission) persisted
+  // (rev head0+2 at run 1 admission, rev head0+4 at run 2 admission) persisted
   // as DISTINCT snapshots with the second pinned at the new head.
   await expect.poll(async () => {
     const db = new Database(join(TMP_DIR, "aicr.sqlite"), { readonly: true });
@@ -317,32 +296,25 @@ test("P7: UI route/agent changes mid-run fully isolate the old and new runs", as
       { status: "succeeded", trigger_name: "git-preview", head_sha: shas.headSha },
       { status: "succeeded", trigger_name: "git-preview", head_sha: shas.headSha },
     ]);
+    const tasks = db.prepare(`SELECT json_extract(task.payload_json, '$.hostedReview.owner') AS owner
+      FROM agent_orchestration_runs task JOIN review_runs run ON run.id = task.run_id WHERE run.workspace_id = 'iso-workspace'`).all();
+    expect(tasks).toEqual([{ owner: "review_run" }, { owner: "review_run" }]);
     const snapshots = db.prepare("SELECT id, database_revision FROM config_runtime_snapshots WHERE database_revision >= ? ORDER BY database_revision").all(head0 + 1) as { id: string; database_revision: number }[];
     const revisions = snapshots.map((row) => row.database_revision);
     expect(revisions).toContain(head0 + 2);
-    expect(revisions).toContain(head0 + 5);
+    expect(revisions).toContain(head0 + 4);
     expect(new Set(snapshots.map((row) => row.id)).size).toBe(snapshots.length);
   } finally {
     db.close();
   }
-  expect(await apiStatusRevision(request, token)).toBe(head0 + 5);
-  const launches = readFileSync(AGENT_LOG, "utf8").trim().split("\n").map(line => JSON.parse(line) as { argv: string[]; cwd: string; providerBaseUrl: string });
-  expect(launches).toHaveLength(2);
-  expect(launches[0]!.argv).toContain("iso-provider/iso-old-model");
-  expect(launches[1]!.argv).toContain("iso-provider/iso-new-model");
-  expect(launches.map(launch => launch.providerBaseUrl)).toEqual(["http://127.0.0.1:9/v1", "http://127.0.0.1:8/v1"]);
+  expect(await apiStatusRevision(request, token)).toBe(head0 + 4);
   const completed = readFileSync(join(TMP_DIR, "cli-events.log"), "utf8").split("\n").flatMap(line => {
     try { const entry = JSON.parse(line); return entry.msg === "trigger processing completed" ? [entry] : []; } catch { return []; }
   });
-  expect(completed.map(entry => entry.reviewRun.configVersion.databaseRevision)).toEqual([head0 + 2, head0 + 5]);
+  expect(completed.map(entry => entry.reviewRun.configVersion.databaseRevision)).toEqual([head0 + 2, head0 + 4]);
   expect(completed.map(entry => entry.reviewRun.configVersion.routeId)).toEqual(["r-iso", "r-iso"]);
   expect(completed[0].reviewRun.configVersion.configSnapshotId).not.toBe(completed[1].reviewRun.configVersion.configSnapshotId);
 
-  // --- Step 6: cleanup — restore agent.default and reset the stub captures. -
-  await setSelectField(page.locator("#config-main"), "agent:default", "kilo");
-  await page.locator("#config-main").getByRole("button", { name: "Save page changes", exact: true }).click();
-  await expect(page.locator("#config-status")).toContainText("Saved as revision");
-  await expect.poll(async () => apiStatusRevision(request, token)).toBe(head0 + 6);
   await request.get("http://127.0.0.1:9399/__reset");
   await request.get("http://127.0.0.1:9398/__reset");
 });

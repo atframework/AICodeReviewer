@@ -119,10 +119,10 @@ describe("preview admission and compiler parity", () => {
   });
 
   it("inherits an omitted agent field and sandbox image through partial overrides", () => {
-    const config = routeConfig({ agent: { default: "kilo", sandbox: { kind: "docker", image: "review:test" } }, workspaces: {
+    const config = routeConfig({ agent: { default: "builtin", sandbox: { kind: "docker", image: "review:test" } }, workspaces: {
       defaults: { agent: {}, sandbox: { engine: "podman" } }, instances: { service: { match: [{ triggers: ["primary"] }] } },
     } });
-    expect(resolveAnalysisSelection(config, "service")).toMatchObject({ agent: { default: "kilo" }, sandbox: { kind: "docker", image: "review:test", engine: "podman" } });
+    expect(resolveAnalysisSelection(config, "service")).toMatchObject({ agent: { default: "builtin" }, sandbox: { kind: "docker", image: "review:test", engine: "podman" } });
   });
   it("cannot widen a workspace match using an explicit route", () => {
     expect(previewConfigRoute(routeConfig(), { triggerName: "primary", targetKind: "pull_request", repoRef: "denied/repo" }).status).not.toBe("matched");
@@ -148,7 +148,7 @@ describe("preview admission and compiler parity", () => {
     expect(() => compileExecutionGraph(config)).toThrowError(expect.objectContaining({ code: "routing_conflict" }));
   });
   it("inherits global agent selection when workspace and route omit it", () => {
-    expect(resolveAnalysisSelection(routeConfig({ agent: { default: "kilo" } }), "service").agent).toMatchObject({ default: "kilo" });
+    expect(resolveAnalysisSelection(routeConfig({ agent: { default: "builtin" } }), "service").agent).toMatchObject({ default: "builtin" });
   });
 });
 

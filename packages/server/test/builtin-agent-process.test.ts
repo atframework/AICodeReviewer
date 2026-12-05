@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isLlmQuotaExhaustedError, LlmProviderError, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
+import type { ReviewModelRequestJournal } from "@aicr/store";
 import { runBuiltinAgentProcess } from "../src/builtin-agent-process.js";
 
 const model: ModelSpec = {
@@ -13,7 +14,7 @@ const model: ModelSpec = {
   maxOutputTokens: 512,
 };
 
-/** Minimal worker that asks for one model response and then reports the SDK's generic failure. */
+/** Minimal worker that settles one model response. */
 function oneRequestWorker(): SandboxBackend {
   return {
     kind: "native",
@@ -26,7 +27,11 @@ function oneRequestWorker(): SandboxBackend {
           if (frame.type === "start") {
             options.onStdout?.(`${JSON.stringify({ type: "model-request", id: 1,
               body: JSON.stringify({ model: model.modelId, messages: [], stream: true }) })}\n`);
-          } else if (frame.type === "reply-error") {
+          } else if (frame.type === "model-end") {
+            options.onStdout?.(`${JSON.stringify({ type: "settled", content: "Done.",
+              checkpoint: { file: "2026-12-05_abcd.jsonl", leafId: "1234abcd" } })}\n`);
+            return { exitCode: 0, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
+          } else if (frame.type === "reply-error" || frame.type === "model-error") {
             options.onStdout?.(`${JSON.stringify({ type: "failed", message: "Built-in Pi SDK run failed before successful settlement." })}\n`);
             return { exitCode: 1, stdout: "", stderr: "", timedOut: false, durationMs: 1 };
           }
@@ -41,11 +46,11 @@ function oneRequestWorker(): SandboxBackend {
   };
 }
 
-function runWithModel(overrides: Partial<ModelSpec> = {}) {
+function runWithModel(overrides: Partial<ModelSpec> = {}, modelRequestJournal?: ReviewModelRequestJournal) {
   const selected = { ...model, ...overrides };
   return runBuiltinAgentProcess({
-    sandbox: oneRequestWorker(), model: selected, task: "Review.", tools: [],
-    spawn: { command: ["node", "unused"], cwd: process.cwd(), timeoutMs: 1_000 },
+    sandbox: oneRequestWorker(), model: selected, task: "Review.", tools: [], modelRequestJournal,
+    spawn: { command: ["node", "unused"], cwd: process.cwd(), timeoutMs: 5_000 },
   });
 }
 
@@ -80,5 +85,30 @@ describe("built-in host model failures", () => {
     expect(error).toBeInstanceOf(LlmProviderError);
     expect(error).toMatchObject({ status: 429, retryAfter: "17", responseBody: expect.stringContaining("insufficient_quota") });
     expect(isLlmQuotaExhaustedError(error)).toBe(true);
+  });
+
+  it.each([
+    { maxOutputTokens: 512, wireMiB: 5, accepted: false },
+    { maxOutputTokens: 131_072, wireMiB: 5, accepted: true },
+    { maxOutputTokens: 131_072, wireMiB: 65, accepted: false },
+  ])("limits response framing for $maxOutputTokens output tokens and $wireMiB MiB on the wire", async ({ maxOutputTokens, wireMiB, accepted }) => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const body = new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new Uint8Array(wireMiB * 1024 * 1024));
+      controller.close();
+    } });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200 })));
+
+    const settle = vi.fn(async () => {});
+    const result = runWithModel({ maxOutputTokens }, { begin: async () => settle });
+    if (accepted) {
+      await expect(result).resolves.toMatchObject({ content: "Done.", requestCount: 1 });
+      expect(warning).not.toHaveBeenCalled();
+      expect(settle).toHaveBeenCalledWith({ state: "completed", status: 200 });
+    } else {
+      await expect(result).rejects.toThrow("Built-in Pi SDK run failed");
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('"reason":"response_limit"'));
+      expect(settle).toHaveBeenCalledWith(expect.objectContaining({ state: "interrupted", interruptionReason: "response_limit" }));
+    }
   });
 });

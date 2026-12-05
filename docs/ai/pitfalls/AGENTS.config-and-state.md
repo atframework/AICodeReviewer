@@ -109,10 +109,9 @@ consumers in `packages/server/src/bootstrap.ts`.
 - Trace schema → workspace resolution → consumer before documenting behavior.
   Schema-only fields are not implemented features. Add config tests and sync
   architecture §3.10, examples, and both public reference locales when affected.
-  `agent.default: native-llm` must remain selectable at global, workspace and
-  route layers; bootstrap leaves both adapter and sandbox factory unset so the
-  orchestrator uses direct gateway completion. The Config UI enum comes from the
-  schema (`config-ui-spec.test.ts`; `runtime-generation.test.ts`).
+  The Config UI sources the built-in Agent selection from the schema at global,
+  workspace and routing layers. Keep retired Agent values in migration evidence
+  and history only (`config-ui-spec.test.ts`; `runtime-generation.test.ts`).
   Auto-commit schema/tests live in `auto-commit-policy.ts` / its matching test;
   receive-side branch policy is covered in [scheduling](AGENTS.scheduling.md).
 - Renames inside `.passthrough()` objects need explicit legacy-shape errors;

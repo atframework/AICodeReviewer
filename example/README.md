@@ -376,23 +376,13 @@ How the lookup behaves:
   into the cache on demand).
 - The resolved metadata fills compression thresholds, replaces the legacy flat
   cost estimate in `llm.budget` accounting, and feeds the model config handed to
-  agent CLIs. Values you set on `llm.providers[]` and `model_catalog.overrides`
+  the built-in worker. Values you set on `llm.providers[]` and `model_catalog.overrides`
   always win over catalog data; missing fields are never fabricated. Set
   `catalog_id` on either a provider or a per-model override to map custom aliases
   to a specific models.dev entry.
 
-Per-tool config translation differs by agent: opencode resolves known providers
-from models.dev natively; custom providers use its schema-native
-`provider.<provider>.models.<model>` structure and receive complete `limit` /
-`cost` pairs plus known capabilities. Kilo Code and Zoo Code need their native
-model-info fields injected. Claude Code derives output/context limits and
-explicit thinking budgets, then delegates the rest to its built-in catalog;
-pi and oh-my-pi get a custom-provider entry (`$PI_CODING_AGENT_DIR/models.json`
-or `models.yml`) whose model entries require `contextWindow` / `maxTokens` —
-keep `llm.model_catalog` enabled so those limits resolve; Copilot CLI uses its
-subscription's fixed catalog and gets no injection. Each
-runtime bundle `manifest.json` records whether metadata was `injected`,
-`delegated` to the tool's native catalog, or `not_applicable`.
+The built-in worker requires context and output limits for each model. Keep the
+catalog enabled, or give private aliases explicit limits in `model_catalog.overrides`.
 
 ### Model-chain quota failover
 
@@ -483,24 +473,11 @@ PRs and changelists:
    `compression` section is omitted; tune the commented `compression` block in
    [config.yaml](config.yaml) for production. See `docs/ai/architecture.md` §3.3.1.
 
-2. **Agent auto-compaction (runtime-side):** `agent.context_compaction` (enabled
-   by default) injects each agent CLI's native conversation-compaction settings so
-   long-running reviews summarize their own history before hitting the limit:
-   - **Kilo**: `compaction.{auto,threshold_percent,prune}` in `kilo.json`.
-   - **opencode**: `compaction.{auto,prune}` in `opencode.json` (working-directory root). `prune` is written for v1 only; v2 drops it.
-   - **Zoo**: `autoCondenseContext` / `condenseContextPercentThreshold` in Zoo Code's current `.roo/settings.json` compatibility path.
-   - **Claude Code**: auto-compacts by default (no config injected).
-   - **Copilot CLI**: not applicable.
-   - **pi**: `compaction.enabled` in `settings.json` (threshold/prune delegated to pi defaults).
-   - **oh-my-pi**: `compaction.{enabled,thresholdPercent}` in `config.yml`.
-
-   **Important:** Kilo only auto-compacts for models that declare a `contextWindow`.
-   If the model catalog is disabled and no `context_window` override is set, Kilo
-   cannot track the context and will overflow. **Always enable `llm.model_catalog`
-   or set `context_window` in overrides.** If an overflow still occurs, AICR
-   throws `AgentContextOverflowError` with the model limit, requested tokens, and
-   actionable guidance instead of a generic failure. See
-    `docs/ai/architecture.md` §3.3.2.
+2. **Agent auto-compaction (runtime-side).** `agent.context_compaction` lets the
+   built-in Agent summarize its conversation during a review. It triggers at the
+   lower of `threshold_percent` of the model's context window and `trigger_tokens`.
+   Set `llm.model_catalog.overrides` for models whose catalog entries lack a
+   context window or output limit.
 
 ## Auxiliary context repositories (multi-source context)
 
@@ -534,13 +511,11 @@ Behavior contract (see `docs/ai/architecture.md` §3.2.2):
 
 - Materialization runs once per review after changed files are known:
   git `clone --depth 1`, svn `export --no-auth-cache`, p4 `files -e` +
-  `print -q` (never `p4 sync`). v1 does not cache across runs.
+  `print -q` (never `p4 sync`). Auxiliary repositories are materialized per review.
 - Container sandboxes get each repository as a read-only mount at
   `/workspace/context-repos/<alias>`; the native sandbox reads the host path
   directly. The task prompt lists the available aliases and revisions.
-- Only the CLI agent path (sandbox + agent CLI) materializes these repositories;
-  `agent.default: native-llm` and direct-LLM fallback have no shell to read
-  them and skip materialization.
+- The review worker reads these repositories through its sandbox.
 - A failing repository is isolated (warning + `status: failed` in the run
   result); the review continues without it. `max_mb` (default 512) caps the
   materialized size.
@@ -555,52 +530,13 @@ Behavior contract (see `docs/ai/architecture.md` §3.2.2):
   fails that alias. Local Podman and opt-in Feishu/LLM acceptance commands are in
   [the service guide](../docs/testing-services.md).
 
-## Agent web search (per-agent mapping)
+## Agent web search
 
-Several agent CLIs ship built-in search tools, and auto-approval leaves them
-reachable by default — omp even enables its `web_search` tool out of the box
-(credential-free scrapers included). AICR's `agent.web_search` section
-(disabled by default) always materializes the explicit switch, so reviews stay
-hermetic unless an operator opts in. Enabling it means the agent can send
-review-context queries (code snippets, symbols, error text) to the configured
-search engines — treat this as a data-governance decision.
-
-| Agent | Switch lands as | Providers / credentials | Manifest mode |
-| --- | --- | --- | --- |
-| oh-my-pi | `web_search.enabled` + `providers.webSearch*` + `searxng.*` in `config.yml` | Full chain; 16 credential env names | `injected` |
-| kilo | `permission.websearch: allow/deny` in `kilo.json` + `KILO_ENABLE_EXA` activation env | Exa only (`credentials.exa` → `EXA_API_KEY`) | `injected` |
-| opencode | v1: `permission.websearch` in `opencode.json` + activation and `OPENCODE_WEBSEARCH_PROVIDER` env. v2: `permission.websearch` plus the config `websearch` switch (`false`, or `{ provider }`) | First listed Exa or Parallel provider; only its credential is injected | `injected` |
-| claude-code | `--disallowedTools WebSearch` when disabled | None (Anthropic-owned backend) | `delegated` |
-| copilot-cli | `--excluded-tools=web_search,web_fetch` when disabled | None (Copilot subscription backend) | `delegated` |
-| zoo / pi | — | No built-in search tool | `not_applicable` |
-
-- `credentials` maps a provider id to the env var name holding its API key on
-  the AICR host (for example `tavily: AICR_SEARCH_TAVILY_KEY`). The adapter
-  injects the agent-native env var (`TAVILY_API_KEY`, `EXA_API_KEY`, ...) as a
-  `${VAR}` reference, so secrets never persist in the runtime bundle. Supported
-  ids: `tavily`, `brave`, `exa`, `jina`, `kagi`, `parallel`, `kimi`,
-  `perplexity`, `zai`, `xai`, `anthropic` (search-only key), `tinyfish`,
-  `firecrawl`, `searxng_token`, `searxng_basic_username`,
-  `searxng_basic_password`; `exa`/`parallel` also serve kilo/opencode, the rest
-  are omp-only, and OAuth-only providers (gemini/codex/perplexity
-  OAuth) cannot authenticate inside the ephemeral per-run agent dir.
-- `searxng` configures a self-hosted SearXNG endpoint (queries stay inside your
-  network, omp only). The three `searxng_*` credential ids provide bearer-token
-  or HTTP Basic authentication through env-name references.
-- Custom-provider kilo sessions only offer the `websearch` tool to the model
-  when `KILO_ENABLE_EXA=1` is set (kilo v7.2.40 registry gate); the adapter
-  materializes it automatically for enabled runs. Copilot CLI's `--deny-url`
-  layer cannot gate `web_search` (it covers shell/web-fetch only), which is why
-  the off switch removes the tools from the model's toolset instead.
-- Credential-free scrapers (`duckduckgo`, `startpage`) work without keys;
-  browser-backed ones (`google`, `ecosia`, `mojeek`) attempt a Chromium download
-  on first use, which fails in locked-down containers and burns provider
-  timeout — prefer excluding them.
-- One global `agent.web_search` block can serve mixed-agent workspaces. Kilo
-  accepts only `exa`; opencode selects the first listed `exa`/`parallel` entry.
-  Unsupported provider ids and fields are skipped with a startup warning and
-  audited in the runtime-bundle manifest (`webSearch.{enabled,mode}`) instead of
-  failing the run. Disabled runs do not receive any search credentials.
+`agent.web_search` is disabled by default. When enabled, the built-in Agent can
+send public-source queries through Brave, Exa, Tavily, or a configured SearXNG
+server. The AICR host tries eligible providers in the configured order and keeps
+their credentials. Set workspace overrides for projects that use different
+providers or keys. See the [Agent configuration guide](../docs/site/src/content/docs/en/configuration/agent.md#agentweb_search--agent-web-search-control).
 
 ## Runtime Image Baseline
 
@@ -705,49 +641,22 @@ If the target host already configures Podman/Docker registry mirrors globally,
 leave `NODE_IMAGE` unset and let the default `node:lts-trixie-slim` pull flow
 use that host-level configuration.
 
-## Built-in direct LLM mode
+## Built-in Agent deployment verification
 
-Set `agent.default: native-llm` in `config.yaml`, or select `native-llm` on the
-dashboard's Agent page, to review through AICR's configured LLM gateway. This
-uses the prepared review prompt and structured-output parser without installing
-an external agent CLI. Workspace defaults, instance overrides, and route
-analysis can select the same value. The model cannot inspect mounted files,
-call agent MCP tools, or use auxiliary context repositories; CLI timeout,
-approval, compaction, web-search, and sandbox settings do not apply. Keep
-`kilo` for reviews that need those agent capabilities.
+Use the release image with `AICR_REQUIRE_AGENT_V2=1`, `agent.default: builtin`,
+an enabled orchestration profile in `execute` mode, and persistent storage. Load
+model credentials from environment variables or managed credentials. See the
+[orchestration example](builtin-agent-orchestration.md) for the policy fields.
 
-## Kilo Code Deployment Verification
-
-Kilo Code is the primary deployment-test agent for AICodeReviewer. The repeatable Kilo CLI path can be used for automation, but a production deployment is not considered verified until at least one end-to-end run has been checked from Kilo Code with the same model and workspace configuration.
-
-### Prerequisites
-
-- Kilo Code installed for interactive verification. The deployment image installs `@kilocode/cli` (plus pinned `@oh-my-pi/pi-coding-agent`) so the service container has the `kilo`/`omp` binaries for automated runs.
-- `agent.default: kilo` in `config.yaml`.
-- A test Gitea/GitHub/GitLab PR or a P4 changelist that routes to a non-production output channel.
-- Required secrets loaded through environment variables; do not copy token values into `config.yaml` or prompts.
-
-### Verification flow
-
-1. Start AICR locally or in the deployment environment.
-2. In Kilo Code, run a review task against the same workspace that the service will use.
-3. Confirm that AICR materializes Kilo provider config under the run `agent/` directory and injects the model provider from `llm.model_chain`.
-4. Confirm Kilo receives the default stdio `aicr-output` MCP server config in the materialized `.kilo/kilo.json`, calls AICR tools, and writes `.aicr-output-state.json` in the run `agent/` directory. `aicr.fetch_more_context` requests should either return already mounted source content or be replayed by the orchestrator through VCS fetch; `aicr.try_blame` requests should be replayed through VCS attribution when supported. Both return paths feed a final follow-up pass.
-5. Trigger the review through the normal entry point, such as `/webhooks/gitea` or `/triggers/p4`.
-6. Verify the AICR log contains a scheduled run and a completed `reviewRun` with a non-zero `dispatchCount` when an output route is configured.
-7. Verify the destination channel received the report: PR/MR line comments, managed issue comments, Feishu card, or WeCom Markdown. A final report that only says the full repository/source is inaccessible should be treated as a failed verification unless it first requested concrete context through `aicr.fetch_more_context` and AICR reran the final pass. Authorship-sensitive reports should use `aicr.try_blame` rather than inferred attribution.
-
-### Automation supplement
-
-Use Kilo CLI for repeatable smoke tests after the Kilo Code check:
-
-```bash
-kilo run --auto --format json --model <model-id> --dir <workspace-agent-dir>
-```
-
-The CLI smoke test must use the same model id and provider that AICR translates from `llm.providers` and `llm.model_chain`. If the CLI succeeds but Kilo Code fails, treat the deployment as not verified.
-
-For transport-level MCP smoke tests outside Kilo, build first and run `node packages/mcp-output/dist/server.js --transport http --host 127.0.0.1 --port 3000`. This starts the same AICR output tools over a local Streamable HTTP endpoint; production Kilo runtime bundles still use local stdio MCP unless an adapter explicitly chooses HTTP.
+1. Run the [CLI dry-run](#cli-one-shot-review-dry-run) on a fixed change in an
+   isolated workspace. Verify the v2 task ID, selected model, and zero dispatches.
+2. Submit the same fixed change from an isolated webhook or trigger with a test
+   output channel. Follow the v2 task ID to its node attempt, reviewed revision,
+   model request receipts, and report. Check that replaying the event does not
+   send a second report.
+3. If the Agent Improvement Loop is enabled, check the diagnosis after the task
+   finishes. Follow the knowledge directory's `INDEX.md` to a problem card when
+   a supported signal is recorded.
 
 ## Docker (without Compose)
 
@@ -759,6 +668,7 @@ docker build -t aicodereviewer -f deploy/Dockerfile .
 docker run -d \
   --name aicr \
   --env-file example/.env \
+  -e AICR_REQUIRE_AGENT_V2=1 \
   -p 8080:8080 \
   -v $(pwd)/example/config.yaml:/app/config.yaml:ro \
   -v aicr-data:/app/data \
@@ -1086,8 +996,7 @@ Set `admin.username_env` plus either `admin.password_env` or
 - `GET /api/admin/runs` lists recent runs with branch, revision, and commit
   time; `GET /api/admin/runs/live` lists analyses currently running in this
   process (worker slot, run ID, task, phase, cumulative tokens/requests/cost).
-  Live cards update usage per completed turn for Kilo/OpenCode and pi/oh-my-pi;
-  other invocations report on completion. Refresh defaults to manual, with
+  Live cards show usage as the built-in worker reports it. Refresh defaults to manual, with
   optional 5/15/30/60-second polling while Live is visible.
 
 The current built-in store is SQLite + Drizzle at

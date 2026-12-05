@@ -19,6 +19,7 @@ const evalExampleKeys = new Set([
 const evalExpectedProblemKeys = new Set([
   "file",
   "line",
+  "lineEnd",
   "severity",
   "category",
   "messagePattern",
@@ -38,6 +39,7 @@ export interface EvalExample {
 export interface EvalExpectedProblem {
   readonly file: string;
   readonly line: number;
+  readonly lineEnd?: number;
   readonly severity: EvalSeverity;
   readonly category: string;
   readonly messagePattern?: RegExp | string;
@@ -163,8 +165,12 @@ function validateExpectedProblem(
   }
 
   validateNonEmptyString(value.file, `${path}.file`, issues, sourceName);
-  if (!Number.isInteger(value.line) || (value.line as number) <= 0) {
+  if (typeof value.line !== "number" || !Number.isSafeInteger(value.line) || value.line <= 0) {
     addIssue(issues, `${path}.line`, "must be a positive integer", sourceName);
+  }
+  if (value.lineEnd !== undefined && (typeof value.line !== "number" || typeof value.lineEnd !== "number" ||
+    !Number.isSafeInteger(value.lineEnd) || value.lineEnd < value.line || value.lineEnd <= 0)) {
+    addIssue(issues, `${path}.lineEnd`, "must be an integer on or after line", sourceName);
   }
   if (typeof value.severity !== "string" || !evalProblemSeverities.has(value.severity)) {
     addIssue(
@@ -248,7 +254,7 @@ export function problemMatchesExpected(
 ): boolean {
   return (
     prob.file === exp.file &&
-    prob.line === exp.line &&
+    prob.line >= exp.line && prob.line <= (exp.lineEnd ?? exp.line) &&
     prob.severity === exp.severity &&
     prob.category === exp.category &&
     matchesMessagePattern(prob.message, exp.messagePattern)

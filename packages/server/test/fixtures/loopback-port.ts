@@ -1,10 +1,10 @@
 import { randomInt } from "node:crypto";
 import { createServer } from "node:net";
 
-/** Probe explicit candidates: port 0 can repeatedly choose the same port. */
+/** Probe explicit candidates above the ports blocked by the Fetch Standard. */
 export async function freeLoopbackPort(): Promise<number> {
   for (let attempt = 0; attempt < 100; attempt++) {
-    const port = randomInt(10_000, 49_152);
+    const port = randomInt(20_000, 49_152);
     const server = createServer();
     try {
       await new Promise<void>((resolve, reject) => {

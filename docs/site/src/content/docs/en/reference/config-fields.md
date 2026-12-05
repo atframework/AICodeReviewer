@@ -37,7 +37,7 @@ quick lookup.
 | Concept | Enum values |
 | --- | --- |
 | Trigger `kind` | `gitea`, `forgejo`, `github`, `gitlab`, `p4`, `svn`, `scheduled`, `manual` |
-| Agent execution mode | `kilo`, `opencode`, `zoo`, `copilot-cli`, `claude-code`, `pi`, `oh-my-pi`, `native-llm`, `builtin` |
+| Agent execution mode | `builtin` |
 | Sandbox `kind` | `native`, `docker`, `podman`, `docker_socket`, `k8s_pod`, `firecracker` |
 | Sandbox `engine` | `auto`, `docker`, `podman` |
 | Queue `kind` | `memory`, `sqlite`, `redis`, `rabbitmq` (reserved) |
@@ -535,10 +535,13 @@ offers it read-only with a "copy as new config" action.
 
 Narrative: [Agent and sandbox](/en/configuration/agent/).
 
+Set `agent.default: builtin` for v2 deployments. The compatibility values in
+the reference tables apply when reading earlier configuration revisions.
+
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `agent.default` | enum | `kilo` | Execution mode. `builtin` selects the embedded Pi SDK pilot and `native-llm` selects the direct gateway. |
-| `agent.timeout_seconds` | int > 0 | `1800` | Hard timeout for a CLI agent pass; on timeout the whole process tree is killed; unused by `native-llm` |
+| `agent.default` | enum | `builtin` | Built-in Pi SDK Agent |
+| `agent.timeout_seconds` | int > 0 | `1800` | Hard timeout for one built-in Agent execution pass |
 | `agent.auto_approve` | boolean | `true` | Passed to the selected CLI adapter; false removes automatic approval where supported; unused by `native-llm` |
 | `agent.sandbox` | object | `{}` | CLI sandbox backend; unused by `native-llm` |
 | `agent.sandbox.kind` | enum | — | Sandbox kind (see enum table) |
@@ -559,6 +562,9 @@ Narrative: [Agent and sandbox](/en/configuration/agent/).
 | `agent.package_store` | object | — | Package check interval and non-decreasing retry delays in hours. |
 | `agent.package_store.check_interval_hours` | int 6–168 | `24` | Check interval for movable packages. |
 | `agent.package_store.retry_delays_hours` | int[] | `[24, 72]` | Long retry delays. The defaults allow three total attempts. |
+| `agent.improvement_loop` | object | — | Post-task analysis for the built-in v2 DAG. Set both fields to enable it. |
+| `agent.improvement_loop.model_chain` | string | — | Named group in `llm.model_chain` for the diagnosis requests. The group needs known input and output price and token limits. |
+| `agent.improvement_loop.knowledge_dir` | string | — | Host directory for Markdown indexes and issue cards. Relative paths resolve against the deployment base directory. Set this in global configuration. |
 | `agent.context_compaction.auto` | boolean | `true` | Enable auto-compaction |
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
 | `agent.context_compaction.trigger_tokens` | int > 0 | — | Absolute token threshold. The built-in Agent uses 262144 when omitted and also applies the percentage and model-window limits. |
@@ -630,10 +636,6 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | UTC daily comparison budget in USD per workspace, shared by both comparison directions. Zero keeps inline assessments available with zero comparison requests. |
 | `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | Concurrent comparisons per workspace across replicas sharing the business database. Range 1–32. |
 | `review.routing.complex_model_chain` | string | effective primary model group | Model group for complex changes and classification fallbacks. |
-| `review.routing.long_task.enabled` | boolean | `false` | Allow administrators to start read-only long tasks from an admitted fixed review source. Set it in YAML or manage it in Config. |
-| `review.routing.long_task.classifier_model_chain` | string | — | Nonempty named group for the bounded classification request. Required when long task routing is enabled. |
-| `review.routing.long_task.simple_model_chain` | string | — | Nonempty named group for simple long task steps. Required when long task routing is enabled. |
-| `review.routing.long_task.complex_model_chain` | string | — | Nonempty named group for complex steps and interrupted classification recovery. Required when long task routing is enabled. |
 | `review.routing.orchestration.enabled` | boolean | `false` | Admit read-only v2 long tasks from a fixed machine API source. |
 | `review.routing.orchestration.mode` | enum | `shadow` | Record only the accepted plan in `shadow`. Use `execute` to dispatch authorized nodes. |
 | `review.routing.orchestration.max_parallel_nodes` | integer | `2` | Maximum leased nodes per run across replicas sharing its database. Range 1–8. |

@@ -4,6 +4,7 @@ import { PublicationJournal, type DispatchResult } from "@aicr/outputs";
 
 import { receiptStatusForDispatch } from "../auto-commit-runtime.js";
 import { persistFailedRunToStore, persistReviewRunToStore } from "../index.js";
+import type { createHostedReviewDag } from "../hosted-review-dag.js";
 import {
   runReviewOrchestration,
   summarizeReviewOrchestrationForWebhook,
@@ -23,13 +24,16 @@ import { classifyImReviewResult, IM_CANCEL_REASON, type ImReviewCheckpoint, type
 export function createImReviewExecutor(options: {
   readonly store: StoreDb;
   readonly orchestrationOptions: ServerReviewOrchestrationOptions;
+  readonly prepareDag?: (input: ImReviewExecutionInput, authorize: () => Promise<void>) =>
+    ReturnType<ReturnType<typeof createHostedReviewDag>>;
   /** Test seam; defaults to the real orchestration. */
   readonly runReview?: typeof runReviewOrchestration;
   readonly now?: () => number;
 }): (input: ImReviewExecutionInput) => Promise<ImReviewExecutionResult> {
   const now = options.now ?? Date.now;
   const runReview = options.runReview ?? runReviewOrchestration;
-  return async ({ event, request, signal, resume, hooks }) => {
+  return async (input) => {
+    const { event, request, signal, resume, hooks } = input;
     const requireAuthorization = async (): Promise<void> => {
       if (hooks.isAuthorized && !await hooks.isAuthorized()) throw new Error("im.authorization_revoked");
     };
@@ -41,6 +45,7 @@ export function createImReviewExecutor(options: {
     let payload: ResumePublicationPayload | undefined = resume?.output;
     let remote = resume?.remote;
     let leaseLost = false;
+    let hosted = false;
     const abort = new AbortController();
     const executionSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
 
@@ -130,13 +135,22 @@ export function createImReviewExecutor(options: {
 
     try {
       await requireAuthorization();
+      const attachDag = await options.prepareDag?.(input, requireAuthorization);
+      hosted = attachDag !== undefined;
       const result = await runReview({
         reviewEvent: event, payload: {}, provider: "manual", eventName: "im.command.review",
         runId: request.runId, runSource: "im_command", signal: executionSignal,
         configSnapshotId: request.configSnapshotId === "file-only" ? null : request.configSnapshotId,
+        ...(attachDag ? { hostedDag: true } : {}),
         publicationRecovery,
       }, {
         ...options.orchestrationOptions,
+        ...(attachDag ? {
+          async optionsResolver(context) {
+            const configured = await options.orchestrationOptions.optionsResolver?.(context);
+            return { ...configured, ...attachDag.optionsFor(configured) };
+          },
+        } : {}),
         ...(payload !== undefined ? { resumePublication: payload } : {}),
         onAnalysisComplete: async (outputState, analysis?: ReviewAnalysisSnapshot) => {
           await requireAuthorization();
@@ -173,9 +187,14 @@ export function createImReviewExecutor(options: {
         console.warn(JSON.stringify({ msg: "im_review_orchestration_failed", requestId: request.requestId, error: String(error) }));
         await persistFailedRunToStore(options.store, request.runId, event, now() - startMs, startMs, error);
       }
+      const revoked = error instanceof Error && error.message === "im.authorization_revoked";
+      if (revoked && attempted.size === 0) return { state: "rejected", errorCode: "im.authorization_revoked" };
+      if (hosted && !resume && attempted.size === 0 && !signal.aborted && !leaseLost) {
+        return { state: "failed", errorCode: "im.review_execution_failed" };
+      }
       return {
-        state: error instanceof Error && error.message === "im.authorization_revoked" && attempted.size === 0 ? "rejected" : "publication_unknown",
-        errorCode: error instanceof Error && error.message === "im.authorization_revoked" ? "im.authorization_revoked" : cancelled ? "im.cancelled_by_user" : "im.review_failed_unknown",
+        state: "publication_unknown",
+        errorCode: revoked ? "im.authorization_revoked" : cancelled ? "im.cancelled_by_user" : "im.review_failed_unknown",
       };
     }
   };

@@ -6,7 +6,7 @@ hero:
   title: AICodeReviewer
   tagline: >-
     自托管的 AI 代码评审编排服务。统一接入各 VCS 的 webhook 和 trigger，
-    用你选的 agent CLI 评审代码，把结构化结果路由到 PR 评论、issue 和 IM 机器人。
+    用内置 Agent 评审代码，将结构化结果发送到 PR 评论、issue 和 IM 机器人。
   image:
     html: |
       <img src="/favicon.svg" alt="AICodeReviewer 标志" width="208" height="208" />
@@ -32,15 +32,13 @@ import {
   Card,
   CardGrid,
   LinkCard,
-  Steps,
   Aside,
 } from "@astrojs/starlight/components";
 import IntegrationGallery from "../../../components/IntegrationGallery.astro";
 
 **AICodeReviewer (AICR)** 是一个自托管服务，在多个版本控制系统之上编排 AI
-代码评审。它把 webhook 和 trigger 归一到同一条评审流水线，在你选定的沙箱里运行
-agent CLI，再把结构化结果路由回 PR 评论、托管 issue 或 IM 机器人。agent 的
-自由文本 stdout 不会作为正式报告。
+代码评审。它把 webhook 和 trigger 交给同一条评审流程。内置 Agent 在沙箱中运行，
+将结构化结果发送到 PR 评论、托管 issue 或 IM 机器人。
 
 ## IM 集成示例
 
@@ -118,9 +116,8 @@ agent CLI，再把结构化结果路由回 PR 评论、托管 issue 或 IM 机�
     Agent 通过一组固定的 MCP 工具上报发现，AICR 负责校验、去重和渲染。
     agent 的自由文本 stdout 不会成为报告。
   </Card>
-  <Card title="多 agent 支持" icon="puzzle">
-    Kilo Code、Claude Code、opencode、Zoo Code 和 Copilot CLI
-    遵循同一套运行时约定，切换 agent 不用改流水线。
+  <Card title="内置 Agent" icon="puzzle">
+    v2 Agent 使用指定模型链执行评审，统一记录各个入口的任务、节点尝试和模型请求收据。
   </Card>
   <Card title="多 VCS 接入" icon="code-branch">
     GitHub、Gitea、Forgejo、GitLab 走 webhook；Perforce 和 Subversion 走
@@ -142,8 +139,6 @@ agent CLI，再把结构化结果路由回 PR 评论、托管 issue 或 IM 机�
 
 ## 工作流程
 
-<Steps>
-
 1. **Webhook 或 trigger 到达**，来自你的 VCS（push、PR 或手动 `/aicr review`
    命令）。AICR 用你配置的 HMAC secret 或 API key 验证请求。
 
@@ -153,24 +148,19 @@ agent CLI，再把结构化结果路由回 PR 评论、托管 issue 或 IM 机�
 3. **Diff 压缩。** 当变更集超过模型上下文窗口时，AICR 保留最相关的 hunk，
    裁剪其余部分。
 
-4. **Agent 在沙箱中运行。** 你选择的 agent CLI 在 Docker 或 Podman 容器中执行，
-   带着 diff、你的 instructions 和固定的 MCP 工具集。源码挂载只读，命令走白名单，
-   超时后杀掉整棵进程树。
+4. **内置 Agent 在沙箱中运行。** Agent 收到 diff、评审指令和当前工作区允许使用的工具。
+   源码以只读方式挂载。执行超时后，宿主清理整棵进程树。
 
 5. **结构化结果路由。** Problem 变成 PR 行内评论（带代码上下文）、托管 issue
    （带生命周期跟踪，修复后自动关闭）或 IM 摘要卡片（飞书/企业微信）。同一个
    `aicr.report_problem` 调用驱动全部三种输出。
-
-</Steps>
 
 ## 功能特性
 
 - **多 VCS 接入。** GitHub、Gitea、Forgejo、GitLab 通过 webhook
   接入；Perforce (P4) 和 Subversion (SVN) 通过 trigger 端点接入。全部归一为同一个
   `ReviewEvent`。
-- **多 agent 支持。** Kilo Code、Claude Code、opencode、Zoo Code 和 Copilot CLI
-  遵循同一套运行时约定。AICR 把你的 `ModelSpec` 翻译成每个工具的原生字段，并在
-  run manifest 里记录不支持的能力降级，不会静默丢弃。
+- **v2 任务编排。** 简单评审使用单个节点。多步任务可以记录节点依赖，并读取已保存的收据继续执行。
 - **结构化报告规范。** Agent 通过一组固定的 MCP 工具产出结果
   （`aicr.report_problem`、`aicr.publish_summary`、`aicr.skip`、
   `aicr.fetch_more_context`、`aicr.try_blame`）。同一个 problem 可以渲染为
@@ -192,15 +182,14 @@ agent CLI，再把结构化结果路由回 PR 评论、托管 issue 或 IM 机�
 | 维度       | 选项                                                                                  |
 | ---------- | ------------------------------------------------------------------------------------- |
 | VCS 提供商 | GitHub、Gitea、Forgejo、GitLab（webhook）；Perforce (P4)、Subversion (SVN)（trigger） |
-| Agent CLI  | Kilo Code、Claude Code、opencode、Zoo Code、Copilot CLI                               |
+| Agent 运行时 | 支持 v2 任务编排的内置 Agent                                                         |
 | 输出通道   | PR/MR 行内评论与摘要、托管 problem issue；飞书、企业微信、Slack、Discord、Telegram |
 | 沙箱       | native、docker、podman、docker_socket（`k8s_pod`、`firecracker` 预留）                |
 | 模型提供商 | 任意 OpenAI 兼容 API；models.dev 目录提供上下文窗口和定价元数据                       |
 
 ## 评审输出规范
 
-每个发现都遵循同一套格式规则：无论由哪个 agent 产出、由哪个 channel 渲染，报告格式都
-一致。一个 problem 始终携带**严重级别**、**分类**、**文件路径**、**行范围**和人类可读的
+各输出通道使用同一套评审结果格式。一个 problem 始终携带**严重级别**、**分类**、**文件路径**、**行范围**和人类可读的
 **message**（外加可选的修复 `suggestion`）。
 
 **严重级别**是固定的五级刻度，方便下游路由和分诊：
@@ -260,7 +249,7 @@ agent CLI，再把结构化结果路由回 PR 评论、托管 issue 或 IM 机�
   <LinkCard
     title="Agent 与沙箱"
     href="/zh-cn/configuration/agent/"
-    description="选择 agent CLI、设置超时、启用自动压缩、配置执行沙箱。"
+    description="配置内置 Agent、超时、上下文压缩和沙箱。"
   />
   <LinkCard
     title="输出通道与路由"

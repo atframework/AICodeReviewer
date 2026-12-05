@@ -20,6 +20,10 @@
 同一轮评审内需要补取或修复输出时，下一进程打开本轮目录内的 Pi JSONL，
 回到上次成功结束的叶节点并继续。进程退出前提交的临时分支无法替换该起点。
 
+宿主按模型输出上限为每个流式响应预留传输空间，每个 token 对应 512 字节，限制在
+4 至 64 MiB。传输空间包含 SSE 元数据、推理内容和工具调用。超过上限时记录
+`response_limit`，账本将已发送请求记为中断，并保留已收到的用量。
+
 运行中的内置评审可从 Admin Live 提交纯文本纠偏或排队追问。宿主以当前进程的 execution ID 路由
 到对应 worker，通过 Pi SDK 的 steer 或 follow-up 队列交付。相同 operation ID 和内容复用已有回执，
 其他工作进程或已结束的执行拒绝新输入。控制消息随正式会话和用量归档，影子评审输入仍由其固定快照决定。
@@ -154,5 +158,12 @@ A01 保存同模型、同 revision、同 prompt 的无插件/默认/按需三个
 A07 验证业务入口能在内置 v2 DAG 上完成评审和交付，A08 才切换全部新任务。旧外部 Agent 流程及旧顺序执行器在迁移窗口结束后退出调度。HTTP v1 等客户端协议继续通过宿主提交 v2 任务。自循环改进只分析 v2 根任务及其交付记录。[执行与放行条件](review-refactor-implementation.md#a08)
 
 先记录旧配置到新策略的逐字段转换，覆盖全部七个 CLI kind、`native-llm`、binary/CLI 专属参数、token 限制、sandbox、搜索、命名 prompt、权限与历史 manifests。支持幂等 dry-run 和差异预览；未能等价映射的字段给出具体路径和人工选择。手工文件编辑继续由配置解析器接收，同步保留已接受任务的快照。旧版任务先排空，或使用已验证的映射固定恢复；上线前用历史 schema 和队列 fixture 实走恢复。回滚窗口保留上一版镜像及可读取的数据版本，新增持久格式采用向后兼容的 expand/contract 迁移。
+
+| 当前入口 | 迁移时核对的内容 |
+| --- | --- |
+| `agent.default`、`workspaces.defaults.agent.default`、`workspaces.instances.<id>.agent.default` | 全局省略 Agent 时目前使用 Kilo。清点文件和已发布的数据库配置，区分显式选择与继承。给迁移后的运行绑定实际工作区的模型组并复测继承，每个工作区保留一份迁移报告。[配置 schema](../../packages/core/src/config.ts) |
+| `kilo`、`opencode`、`zoo`、`copilot-cli`、`claude-code`、`pi`、`oh-my-pi` | 逐个用相同的固定变更比较旧 runtime 与内置 SDK。检查沙箱、工具、提示词、用量和发布。对各 CLI 独有的启动选项与包列出要复核的字段。[旧 Agent 工厂](../../packages/agents/src/factory.ts) |
+| `native-llm` 评审 | 核对内置执行能满足原评审、跳过和交付条件。宿主的结构化模型调用仍由各自的任务代码控制，验收时按调用用途核对。[评审运行时](../../packages/server/src/review-orchestrator.ts) |
+| 容器和部署探针 | 镜像现装有 Kilo CLI 和 Bun。删除前沿健康探针、容器启动脚本和部署样例核对依赖。用干净镜像检查实际进程及外部 Agent 启动数。[镜像定义](../../deploy/Dockerfile) |
 
 A08 清点 factory/CLI 参数与 stdout parser、旧 Pi bridge、bundle 方言、bootstrap 选择与 agent→direct 后备调用、镜像全局安装、部署探针、UI 枚举、环境变量、示例、教程、skill、eval。退役 `agent.default` 中的七类外部 CLI 与 `native-llm` 评审入口，保留历史记录解码器、沙箱模块，以及仍由宿主直接调用的 `packages/llm` 单轮结构化/补全入口（issue triage、受管工单/PR 已解决判定、作者与成员目录解析、送评前 diff 压缩摘要、输出修复、任务复杂度分类），并统一纳入 U1–U3 调用账本与配额控制。用干净镜像从 CLI、webhook、外部评审 API 完成子任务、续审和故障恢复，检查进程树。A09 随后[刷新并验证离线模型目录](review-managed-config.md)。运行[完整基线](AGENTS.repository-baseline.md)，缺真实 provider 或运行环境证据的项在交接中保持待验收。
