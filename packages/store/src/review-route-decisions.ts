@@ -26,10 +26,13 @@ export interface ReviewRouteDecisionKey {
 type Row = { readonly workspace_id: string; readonly input_identity: string; readonly decision_json: string | null;
   readonly promotion_json: string | null };
 
-/** One initial classification per stable run. An interrupted claim is settled conservatively on recovery. */
+/** One initial classification per route key. An interrupted claim is settled conservatively on recovery. */
 export function createReviewRouteDecisionStore(store: StoreDb, namespace: string) {
   const now = store.kind === "sqlite" ? "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
     : "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
+  const budgetFailure = store.kind === "sqlite"
+    ? "json_extract(review_route_decisions.decision_json, '$.classification.reason') = 'budget_exceeded'"
+    : "review_route_decisions.decision_json::jsonb #>> '{classification,reason}' = 'budget_exceeded'";
   async function query(sql: string, ...params: (string | number)[]): Promise<Row[]> {
     if (store.kind === "sqlite") return store.sqlite.prepare(sql).all(...params) as Row[];
     let i = 0;
@@ -41,10 +44,24 @@ export function createReviewRouteDecisionStore(store: StoreDb, namespace: string
     return json;
   };
   return {
+    async keyForConfiguration(key: ReviewRouteDecisionKey, scopedRunId: string): Promise<ReviewRouteDecisionKey> {
+      // Auto-commit can repin the same batch after a configuration publish.
+      // Reuse a pre-upgrade decision when its original input still matches.
+      const [legacy] = await query(`SELECT workspace_id FROM review_route_decisions
+        WHERE namespace = ? AND run_id = ? AND workspace_id = ? AND input_identity = ?`,
+      namespace, key.runId, key.workspaceId, key.identity);
+      return legacy ? key : { ...key, runId: scopedRunId };
+    },
     async claim(key: ReviewRouteDecisionKey, interruption: object, ttlMs = 45_000): Promise<"claimed" | "busy" | { readonly decision: unknown; readonly promotion?: unknown }> {
+      // A budget failure applies to the execution that encountered it. Admit a
+      // fresh classifier under the live budget, with the same single claimant.
       const [inserted] = await query(`INSERT INTO review_route_decisions
         (namespace, run_id, workspace_id, input_identity, created_at, claims_until)
-        VALUES (?, ?, ?, ?, ${now}, ${now} + ?) ON CONFLICT (namespace, run_id) DO NOTHING RETURNING workspace_id`,
+        VALUES (?, ?, ?, ?, ${now}, ${now} + ?) ON CONFLICT (namespace, run_id) DO UPDATE SET
+          created_at = excluded.created_at, claims_until = excluded.claims_until, decision_json = NULL
+        WHERE review_route_decisions.workspace_id = excluded.workspace_id
+          AND review_route_decisions.input_identity = excluded.input_identity AND ${budgetFailure}
+        RETURNING workspace_id`,
       namespace, key.runId, key.workspaceId, key.identity, ttlMs);
       if (inserted) return "claimed";
       // A previous classifier may already have incurred a charge. On expiry
@@ -81,6 +98,17 @@ export function createReviewRouteDecisionStore(store: StoreDb, namespace: string
         AND decision_json IS NOT NULL AND promotion_json IS NULL RETURNING workspace_id`,
       serialize(promotion), namespace, key.runId, key.workspaceId, key.identity);
       return record !== undefined;
+    },
+    async purgeBefore(cutoff: number): Promise<void> {
+      const lock = store.kind === "postgres" ? "FOR UPDATE SKIP LOCKED" : "";
+      await query(`DELETE FROM review_route_decisions WHERE namespace = ? AND created_at < ? AND claims_until <= ${now}
+        AND run_id IN (SELECT decisions.run_id FROM review_route_decisions decisions
+          WHERE decisions.namespace = ? AND decisions.created_at < ? AND decisions.claims_until <= ${now}
+          AND NOT EXISTS (SELECT 1 FROM review_route_shadow_jobs jobs
+            WHERE jobs.namespace = decisions.namespace AND jobs.run_id = decisions.run_id
+            AND ((jobs.state <> 'settled' AND jobs.deadline > ${now}) OR jobs.budget_day = ${now} / 86400000))
+          ORDER BY decisions.created_at, decisions.run_id LIMIT 500 ${lock}) RETURNING workspace_id`,
+      namespace, cutoff, namespace, cutoff);
     },
   };
 }

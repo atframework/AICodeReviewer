@@ -17,6 +17,7 @@ export interface ReviewRouteInput {
   readonly diff: ParsedDiff | undefined;
   readonly forceComplex: boolean;
   readonly persistDecision: boolean;
+  readonly allowConfigurationChange?: boolean;
   readonly signal?: AbortSignal | undefined;
 }
 
@@ -126,16 +127,19 @@ export function createReviewRouteSelector(options: {
     input.signal?.throwIfAborted();
     const evidence = buildReviewClassificationInput(input.changedPaths, input.diff);
     if (!evidence) return undefined;
-    const key = { runId: input.runId, workspaceId: input.workspaceId,
+    const runKey = { runId: input.runId, workspaceId: input.workspaceId,
       identity: hashStructured([policy, input.sourceIdentity, evidence.digest, input.forceComplex]) };
-    const interrupted = recordDecision(key, { tier: "complex", reason: "interrupted" });
+    const key = input.persistDecision && input.allowConfigurationChange
+      ? await store.keyForConfiguration(runKey, hashStructured(["review-route", input.runId, configurationIdentity]))
+      : runKey;
+    const interrupted = recordDecision(runKey, { tier: "complex", reason: "interrupted" });
     const claim = input.persistDecision ? await store.claim(key, interrupted) : "claimed";
     if (claim === "busy") throw new Error("This review classification is already in progress.");
     let decision: StoredRoute;
     let promotion: ReviewRoutePromotion | undefined;
     if (claim === "claimed") {
       let classification: ReviewClassification;
-      const journal = input.persistDecision ? options.classifierJournal?.(key) : undefined;
+      const journal = input.persistDecision ? options.classifierJournal?.(runKey) : undefined;
       let turn = 0;
       try {
         classification = await classifyReviewTask({ input: evidence, systemPrompt,
@@ -147,7 +151,7 @@ export function createReviewRouteSelector(options: {
         classification = { tier: "complex", reason: "budget_exceeded" };
       }
       if (input.forceComplex && classification.tier === "simple") classification = { ...classification, tier: "complex", reason: "host_guard" };
-      decision = recordDecision(key, classification);
+      decision = recordDecision(runKey, classification);
       if (input.persistDecision) await store.settle(key, decision);
     } else {
       const row = claim.decision;

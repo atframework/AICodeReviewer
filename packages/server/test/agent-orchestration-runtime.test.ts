@@ -7,6 +7,7 @@ import type { SandboxBackend } from "@aicr/sandbox";
 import { closeStoreDb, createAgentOrchestrationStore, createReviewModelRequestStore, createStoreDb } from "@aicr/store";
 import { expect, it, vi } from "vitest";
 import { createAdminSession } from "../src/admin-auth.js";
+import { createAgentFileMemory } from "../src/agent-file-memory.js";
 import { createAgentOrchestrationRuntime } from "../src/agent-orchestration-runtime.js";
 import * as processBridge from "../src/builtin-agent-process.js";
 import { createObservabilityApi } from "../src/observability-api.js";
@@ -32,6 +33,11 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
   const generation = { snapshotId: null, fileDigest: "fixture", config: { llm: {} } };
   const dryRunSourceId = randomUUID();
   let mode: "shadow" | "execute" = "shadow";
+  let memoryEnabled = false;
+  let blockedPlanners = 0;
+  const unblockPlanners = Promise.withResolvers<void>();
+  const memory = createAgentFileMemory(join(scratchRoot, "memory"));
+  const remember = vi.spyOn(memory, "remember");
   const roles: string[] = [];
   const spy = vi.spyOn(processBridge, "runBuiltinAgentProcess").mockImplementation(async input => {
     const role = input.stage?.role ?? "";
@@ -44,6 +50,11 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
       expect(input.stage?.systemInstructions).toBe("planner template");
       expect(input.task).not.toContain("planner template");
       if (work.objective === "Missing tool call") return result("Plan submitted.");
+      if (work.objective === "Hold planner") {
+        blockedPlanners++;
+        await unblockPlanners.promise;
+        return result("No plan submitted.");
+      }
       const submit = input.tools.find(tool => tool.name === "aicr.submit_plan")!;
       const body = { root_score: 90, root_signals: ["competing_orders"], base_version: 0, idempotency_key: "p0",
         nodes: [node, { ...node, id: "b", score: 90, signals: ["competing_orders"] },
@@ -58,8 +69,9 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     return result(JSON.stringify({ assessment: "answered", conclusion: "Unit verified.", citations: [citation], gap: null }));
   });
   const runtime = createAgentOrchestrationRuntime({
-    queue, ledger, scratchRoot,
+    queue, ledger, scratchRoot, memory,
     config: { admission: async () => generation,
+      resolveGeneration: async () => generation,
       withAdmissionPin: async (_id: unknown, submit: () => Promise<void>) => submit(),
     } as Parameters<typeof createAgentOrchestrationRuntime>[0]["config"],
     source: vi.fn(async (_generation, binding) => {
@@ -69,6 +81,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
         authorized: async () => true, vcsFactory: async () => ({ fetchExtraContext: async () => ({ content: "seconds" }) }) };
     }) as Parameters<typeof createAgentOrchestrationRuntime>[0]["source"],
     policy: () => ({ enabled: true, mode, stages: { planner: { model_chain: "complex" }, review: { model_chain: "hardest" } },
+      memory: { enabled: memoryEnabled },
       execution_tiers: [{ min_score: 0, model_chain: "light" }, { min_score: 60, model_chain: "complex" }, { min_score: 90, model_chain: "hardest" }] }),
     model: (_config, name) => ({ name, members: [{ ...model, modelId: name }] }),
     modelPolicy: () => ({ rateLimit: async () => undefined }),
@@ -112,7 +125,22 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     }), { timeout: 5_000 });
     expect(roles.filter(role => role === "execute")).toHaveLength(2);
     expect(roles.at(-1)).toBe("review");
+
+    for (let i = 0; i < 8; i++) expect((await submit("Hold planner")).status).toBe(202);
+    await vi.waitFor(() => expect(blockedPlanners).toBe(8), { timeout: 5_000 });
+    memoryEnabled = true;
+    const completed = (await queue.read({ taskId: execute, workspaceId: "fixture" }))!;
+    const snapshot = "completed-run-snapshot";
+    database.sqlite.prepare("UPDATE agent_orchestration_runs SET config_snapshot = ?, payload_json = ? WHERE operation_id = ?")
+      .run(snapshot, JSON.stringify({ ...completed, snapshot, memory: { scope: "fixture", ttlDays: 1 }, memoryPending: true }), execute);
+    expect(await queue.listActiveConfigSnapshotIds()).toEqual([snapshot]);
+    await vi.waitFor(async () => {
+      expect(remember).toHaveBeenCalledWith(expect.objectContaining({ sourceRunId: completed.runId, citations: [citation] }));
+      expect(await queue.listActiveConfigSnapshotIds()).toEqual([]);
+    }, { timeout: 5_000 });
+    expect(blockedPlanners).toBe(8);
   } finally {
+    unblockPlanners.resolve();
     await runtime.close();
     spy.mockRestore();
     await closeStoreDb(database);

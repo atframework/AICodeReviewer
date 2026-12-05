@@ -1,4 +1,4 @@
-import { createMemoryAutoCommitStore, resolveHistoryRetention } from "@aicr/core";
+import { createMemoryAutoCommitStore, historyCutoff, resolveHistoryRetention } from "@aicr/core";
 import { describe, expect, it, vi } from "vitest";
 import { createHistoryMaintenance } from "../src/history-maintenance.js";
 
@@ -8,7 +8,10 @@ describe("history maintenance lifecycle", () => {
     const batches = createMemoryAutoCommitStore();
     const pending = Promise.withResolvers<number>();
     const prune = vi.spyOn(batches, "pruneBatchHistory").mockReturnValue(pending.promise);
-    const maintenance = createHistoryMaintenance({ batches, policy: () => resolveHistoryRetention() });
+    const purgeReviewRoutes = vi.fn(async () => {});
+    const policy = resolveHistoryRetention();
+    const cutoff = historyCutoff(policy.recent_runs);
+    const maintenance = createHistoryMaintenance({ batches, purgeReviewRoutes, policy: () => policy });
     try {
       const sweep = maintenance.sweep();
       const observed = sweep.catch(() => {});
@@ -17,6 +20,7 @@ describe("history maintenance lifecycle", () => {
       const stopping = maintenance.stop().then(() => { drained = true; });
       await vi.advanceTimersByTimeAsync(120_000);
       expect(prune).toHaveBeenCalledTimes(1);
+      expect(purgeReviewRoutes).toHaveBeenCalledExactlyOnceWith(cutoff);
       expect(drained).toBe(false);
       if (fail) pending.reject(new Error("store unavailable"));
       else pending.resolve(0);

@@ -6789,6 +6789,7 @@ async function bootstrapServerAppCore(
   const historyMaintenance = createHistoryMaintenance({
     store,
     ...(modelRequestStore ? { purgeModelRequests: modelRequestStore.purgeBefore } : {}),
+    ...(routeDecisionStore ? { purgeReviewRoutes: routeDecisionStore.purgeBefore } : {}),
     ...(longTaskQueue && agentQueue ? { purgeCompletedLongTasks: async (before: number) => {
       await longTaskQueue.purgeTerminalBefore(before);
       await agentQueue.purgeTerminalBefore(before);

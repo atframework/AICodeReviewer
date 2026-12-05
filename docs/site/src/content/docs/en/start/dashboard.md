@@ -209,6 +209,9 @@ file-defined workspace, **Workspaces → View → Workspace review routing** can
 override the classifier, simple and complex model groups and the enable switch.
 Save the required classifier and simple groups before enabling the feature.
 Clearing a workspace override restores its file value or the inherited value.
+An admin retry of an automatic commit batch keeps the same run ID and uses the
+current configuration. If the generation changes, the classifier runs again.
+A retry can also classify again after an earlier attempt exhausted its budget.
 The same section lets you enable persistent evaluation sampling and set each
 comparison probability from 0 to 1. Samples are recorded before dispatch.
 Initially complex reviews using the built-in agent can add an internal assessment
@@ -223,6 +226,9 @@ number of concurrent shadow jobs.
 The page lists completed jobs and recorded costs for each comparison direction.
 Review reports publish independently of those jobs. The routing export family
 includes rolling job counts and recorded costs in millionths of a US dollar.
+`storage.retention.recent_runs.max_age_months` sets the retention age for route
+decisions and their shadow jobs. In-progress classifications, live shadow jobs
+and records that still count against the current day's shadow budget are kept.
 
 Open **Code search** for snapshot hit and miss rates, query outcomes, latency,
 and plan coverage. Choose a time window and optionally enter a workspace ID
@@ -402,6 +408,8 @@ the task ends as `planned`. With `mode: execute`, ready nodes can read the pinne
 revision in parallel, and results stay in the Admin receipt. Inspect or cancel
 a task at `/api/admin/review-long-tasks/v2/{task_id}` with `workspace_id`, using
 the `/cancel` suffix for cancellation.
+When enabled, memory extraction for completed tasks also runs while the task
+executor is at its concurrency limit.
 
 For a rollout check, submit a machine API review with `dry_run: true`, wait for
 `succeeded` or `skipped` and use its request ID as `source_request_id`. The

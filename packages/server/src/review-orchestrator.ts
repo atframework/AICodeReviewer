@@ -4801,6 +4801,7 @@ async function executeReviewInRunDirs(
       diff,
       forceComplex: policy?.incremental === false || !range.headRevision,
       persistDecision: options.dryRun !== true || context.runId !== undefined,
+      allowConfigurationChange: context.runSource === "auto_commit",
       signal: context.signal,
     };
     const routed = await options.selectReviewRoute(input);

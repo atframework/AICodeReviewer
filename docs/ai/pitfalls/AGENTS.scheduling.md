@@ -35,6 +35,11 @@ Sources: `packages/server/src/webhook-common.ts`, `bootstrap.ts`, `index.ts`,
 
 Sources: `packages/core/src/io-retry.ts`, queue config, and server trigger tests.
 
+- Admin requeue can pin a new configuration for the same auto-commit run and
+  fixed source. Keep route claims scoped to that generation, and retain exact
+  matches to older stored decisions. Classifier budget exhaustion ends the
+  attempt but permits a new claim under the current budget. A lost classifier
+  lease still falls back to complex to avoid repeating a potentially billed call.
 - Trigger retry uses `queue.retry.attempts/backoff`, separate from LLM retry.
   Preserve the upstream cause in `TriggerProcessingError`; retry only transient
   IO, never deterministic context overflow. `onCompleted` runs after final success

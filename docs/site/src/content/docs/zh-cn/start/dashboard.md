@@ -123,8 +123,12 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 
 在 **Review → Review routing** 设置全局分层选路。文件定义的工作区可通过
 **Workspaces → View → Workspace review routing** 覆盖分类、简单和复杂模型组及启用开关。
+管理员重试自动提交批次时沿用原 run ID，并使用当前配置。配置换代后会重新分类，
+上次因预算耗尽而失败的批次也可以在重试时再次分类。
 先保存必需的分类组和简单组，再启用。清除工作区覆盖后恢复该字段的文件值或上层继承值。
 同一分区可启用持久抽样并为两类对照分别设置 0–1 的概率。抽样在派发前记录。内置 Agent 在初派复杂档的评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略点估计。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
+`storage.retention.recent_runs.max_age_months` 控制选路决策和关联影子作业的保留期。
+领取中的分类、未到期的待处理影子作业和计入当日影子预算的记录继续保留。
 
 工作区选路面板可覆盖每日影子预算及影子作业的并发上限。
 
@@ -251,6 +255,7 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 默认 `shadow` 模式保存版本化计划，状态为 `planned`。
 `mode: execute` 允许就绪节点并行读取固定版本，结果保存在 Admin 收据。
 从 `/api/admin/review-long-tasks/v2/{task_id}` 带 `workspace_id` 查询，添加 `/cancel` 后缀可取消。
+启用记忆提取后，即使任务执行达到并发上限，已完成任务的记忆也会继续提取。
 
 验证上线配置时，在启用了 v2 `shadow` 的工作区通过机器 API 提交 `dry_run: true`。
 待该请求进入 `succeeded` 或 `skipped` 后，将请求 ID 填入影子任务的 `source_request_id`。

@@ -5,10 +5,12 @@ import {
   createOpenAICompatibleChatClient, createResilientChatClient, LlmBudgetExceededError,
   type LlmGatewayChatClient, type ModelSpec,
 } from "@aicr/llm";
+import { closeStoreDb, createReviewRouteDecisionStore, createStoreDb } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { describe, expect, it, vi } from "vitest";
 
 import { buildReviewClassificationInput, classifyReviewTask } from "../src/review-task-classifier.js";
+import { createReviewRouteSelector } from "../src/review-route-selection.js";
 
 const model: ModelSpec = { providerKind: "openai_compatible", providerId: "router", modelId: "classifier" };
 const docsOnly = '{"tier":"simple","signals":["docs_only"]}';
@@ -138,6 +140,26 @@ describe("review task classifier", () => {
     const cancel = new Error("cancelled");
     await expect(classifyReviewTask({ ...options, client, signal: AbortSignal.abort(cancel) })).rejects.toBe(cancel);
     expect(client.complete).toHaveBeenCalledOnce();
+  });
+
+  it.each(["admission", "gateway"] as const)("retries a persisted %s budget failure under the same configuration", async failure => {
+    const database = createStoreDb(":memory:");
+    const store = createReviewRouteDecisionStore(database, "routing-tests");
+    const client = clientReturning(docsOnly);
+    if (failure === "admission") client.complete.mockRejectedValueOnce(new LlmBudgetExceededError("daily budget", 1, 1));
+    else client.complete.mockImplementationOnce(clientReturning(docsOnly, "per_run").complete);
+    const select = () => createReviewRouteSelector({ routing: { enabled: true, classifier_model_chain: "classifier", simple_model_chain: "light" },
+      defaultChain: "heavy", configurationIdentity: "fixed-config", systemPrompt: "classifier", classifier: { llm: client, model }, store });
+    const input = { runId: "review", workspaceId: "test", sourceIdentity: ["base", "head"], changedPaths: ["README.md"],
+      diff: parseUnifiedDiff(change("README.md", "old", "new")), forceComplex: false, persistDecision: true };
+    try {
+      await expect(select()(input)).rejects.toBeInstanceOf(LlmBudgetExceededError);
+      await expect(select()(input)).resolves.toMatchObject({ chain: "light", recovered: false });
+      await expect(select()(input)).resolves.toMatchObject({ chain: "light", recovered: true });
+      expect(client.complete).toHaveBeenCalledTimes(2);
+    } finally {
+      await closeStoreDb(database);
+    }
   });
 
   it("enforces the deadline and caller cancellation when a client ignores abort", async () => {

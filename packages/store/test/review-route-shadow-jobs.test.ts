@@ -84,6 +84,26 @@ describe.each(["sqlite", "postgres"] as const)("routing shadow queue (%s)", kind
         { workspace: "first", phase: "shadow", total: 2, settled: 2, costMicros: "60", unknownCostCount: 0 },
       ]));
       expect(await peer.exportStatistics({ ...scope, to: 1 }, ["first"])).toEqual([]);
+
+      const pending = await seed("pending", "simple", "first");
+      expect(await queue.enqueue(pending, pending.runId, "shadow", input)).toBe(true);
+      // Age the decisions without changing the pending deadline or today's budget reservations.
+      const age = "UPDATE review_route_decisions SET created_at = 1, claims_until = 1 WHERE namespace = ";
+      if (primary.kind === "sqlite") primary.sqlite.prepare(`${age}?`).run(namespace);
+      else await primary.pool.query(`${age}$1`, [namespace]);
+      const fresh = await seed("fresh", "simple", "first");
+      const claiming = { runId: "classifying", workspaceId: "first", identity: "fixed" };
+      expect(await decisions.claim(claiming, {})).toBe("claimed");
+      const ageClaim = "UPDATE review_route_decisions SET created_at = 1 WHERE run_id = ";
+      if (primary.kind === "sqlite") primary.sqlite.prepare(`${ageClaim}?`).run(claiming.runId);
+      else await primary.pool.query(`${ageClaim}$1`, [claiming.runId]);
+      await decisions.purgeBefore(2);
+      const retentionQuery = "SELECT run_id FROM review_route_decisions ORDER BY run_id";
+      const kept = primary.kind === "sqlite" ? primary.sqlite.prepare(retentionQuery).all() : (await primary.pool.query(retentionQuery)).rows;
+      expect(kept).toEqual([x!.runId, c.runId, claiming.runId, fresh.runId, pending.runId].sort().map(run_id => ({ run_id })));
+      const remaining = await peer.statistics(scope);
+      expect(remaining).toContainEqual({ phase: "shadow", total: 2, settled: 1, costMicros: "60", unknownCostCount: 0 });
+      expect(await peer.listActiveConfigSnapshotIds()).toEqual([input.configSnapshotId]);
     } finally {
       await closeStoreDb(replica);
       if (primary.kind === "postgres") await primary.pool.query(`DROP SCHEMA "${schema}" CASCADE`);

@@ -25,7 +25,7 @@
  * optionsResolver seam so model-route resolution, generation pinning and
  * output publishing stay on the production code path.
  */
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -667,6 +667,41 @@ describe("config publication → review execution e2e", () => {
     expect(storedDecisions()).toEqual(beforeReplay);
     expect(captured.filter(request => request.url.endsWith("/chat/completions"))).toHaveLength(8);
     expect(captured.filter(request => request.url.endsWith("/reviews"))).toHaveLength(3);
+  });
+
+  it("reuses a legacy decision and selects again when an auto-commit retry pins a newer generation", async () => {
+    const captured: CapturedRequest[] = [];
+    stubFetch(captured, { classifierModel: "classifier" });
+    const { options } = await bootstrap(makeConfig());
+    await publishOperations([
+      workspaceOperation(), providerOperation("p-route", "http://127.0.0.1:9011/v1"),
+      modelGroupOperation("g-classifier", "p-route", "classifier"),
+      modelGroupOperation("g-simple", "p-route", "simple-review"),
+      { op: "set", path: ["agent", "default"], value: "native-llm" },
+      { op: "set", path: ["review", "routing"], value: { enabled: true, classifier_model_chain: "g-classifier", simple_model_chain: "g-simple" } },
+    ]);
+    const firstSnapshot = options.runtimeConfig!.current().snapshotId;
+    const runId = randomUUID();
+    const event = createReviewEvent({ ...pullRequestEvent(), targetKind: "push", changedFiles: ["README.md"] });
+    const run = (configSnapshotId: string | null, runSource?: "auto_commit", file = "README.md") => runReviewOrchestration({
+      runId, configSnapshotId, ...(runSource ? { runSource } : {}),
+      reviewEvent: event, provider: "gitea", eventName: "push", payload: null,
+    }, { ...reviewOptions(options, createFakeVcs(file)), dryRun: true });
+
+    await expect(run(firstSnapshot)).resolves.toMatchObject({ status: "dry_run", model: { modelId: "simple-review" } });
+    await expect(run(firstSnapshot, "auto_commit")).resolves.toMatchObject({ status: "dry_run", model: { modelId: "simple-review" } });
+    await publishOperations([
+      modelGroupOperation("g-fresh", "p-route", "fresh-review"),
+      { op: "set", path: ["review", "routing", "simple_model_chain"], value: "g-fresh" },
+    ]);
+    const newSnapshot = options.runtimeConfig!.current().snapshotId;
+    expect(newSnapshot).not.toBe(firstSnapshot);
+    for (let retry = 0; retry < 2; retry++) {
+      await expect(run(newSnapshot, "auto_commit")).resolves.toMatchObject({ status: "dry_run", model: { modelId: "fresh-review" } });
+    }
+    const models = captured.filter(request => request.url.endsWith("/chat/completions"))
+      .map(request => bodyField(request, "model"));
+    expect(models).toEqual(["classifier", "simple-review", "simple-review", "classifier", "fresh-review", "fresh-review"]);
   });
 
   it("M17: shutdown drains an accepted asynchronous review through publication and rejects later admissions", async () => {

@@ -259,7 +259,8 @@ export function createAgentOrchestrationRuntime(options: {
 
   async function scan() {
     for (const run of await queue.listActive()) {
-      if (stopping.signal.aborted || active.size >= 8) return;
+      if (stopping.signal.aborted) return;
+      if (active.size >= 8) break;
       const bound = await bind(run, stopping.signal);
       if (!bound) {
         await queue.stopUnavailable(runKey(run), run.activeVersion);

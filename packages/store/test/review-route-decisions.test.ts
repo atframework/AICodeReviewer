@@ -56,6 +56,14 @@ describe.each(["sqlite", "postgres"] as const)("initial review route decisions (
       else await firstDb.pool.query("UPDATE review_route_decisions SET claims_until = 0 WHERE run_id = $1", [stale.runId]);
       await expect(other.claim(stale, interrupted)).resolves.toEqual({ decision: interrupted });
       await expect(first.settle(stale, decided)).rejects.toThrow("expired");
+
+      const overBudget = { ...key, runId: "budget" };
+      expect(await first.claim(overBudget, interrupted)).toBe("claimed");
+      await first.settle(overBudget, { classification: { tier: "complex", reason: "budget_exceeded" } });
+      const retries = await Promise.all([first.claim(overBudget, interrupted), other.claim(overBudget, interrupted)]);
+      expect(retries.sort()).toEqual(["busy", "claimed"]);
+      await first.settle(overBudget, decided);
+      await expect(other.claim(overBudget, interrupted)).resolves.toEqual({ decision: decided });
     } finally {
       await closeStoreDb(otherDb);
       if (firstDb.kind === "postgres") await firstDb.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
