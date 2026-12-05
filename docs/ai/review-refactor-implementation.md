@@ -623,14 +623,14 @@ node packages/eval/scripts/capture-routing-holdout.mjs \
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
 | A07.1 | 给留出 fixture 加已知档位、预期缺陷或可执行断言；按仓库和时间隔开校准与留出集。通过 CLI eval 配置四组运行：全简单、全复杂、低成本分类、高能力分类。检查每组实际命中的模型/版本和路由策略。 | 四组使用相同 fixture ID 列表；记录按档样本数、关键缺陷命中、过派/漏派、弃判、费用、请求与 p50/p95。校准区间先登记再跑。禁用路由作基线时须把主链接到对应档。 |
-| A07.2 | 在同一隔离部署显式选 builtin，实际触发 CLI、原 webhook/trigger、已有排程、v1 API 和内部长任务；配置发布接收器及可注入故障的模型端点。 | 按[最终贯通场景](review-refactor-acceptance.md#最终贯通场景)核对每个入口的固定源、分类、工具、终态、正式收据与账本。付费模型评估使用独立限额；真模型执行的留出结果另记。 |
+| A07.2 | 在隔离部署把 CLI、Webhook/trigger、排程与自动批次、HTTP v1、Admin、IM 和长任务接入同一内置 v2 DAG。配置发布接收器及可注入故障的模型端点。 | 从各入口请求追到 v2 根记录和实际节点尝试，再核对固定源、分类、工具调用、任务结果、发布收据与账本。覆盖单节点和含依赖的多节点任务。付费模型评估使用独立限额。[最终贯通场景](review-refactor-acceptance.md#最终贯通场景) |
 | A07.3 | 对相同 revision/配置测试 worker 丢租、模型切链、实例重启与租约接手，并从记录重算结果。比较全复杂基线及 R6 门槛。 | 质量、成本、延迟、覆盖和恢复证据达到登记的门槛后进入 A08。若可验证缺陷丢失，从固定 fixture 查分类、守卫、提示词或后端，修复后用同版基线重测。 |
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/cli/test/app.test.ts packages/eval/test/index.test.ts packages/server/test/review-orchestrator.test.ts`。构建后用 `node packages/cli/dist/index.js eval --config <该组配置文件> --eval-dir <同一留出目录>`，尖括号替换为实际路径。仅 validate-only 的结果记入结构校验。
 
 ### A08
 
-**退役外部 Agent。** 输入为 A07 放行记录、历史配置/队列 fixture 及先前可运行的镜像。[退役与回滚](builtin-agent-runtime.md#退役与回滚)
+**统一使用内置 v2 DAG，退役外部 Agent。** A07 须先证明各入口能在 v2 上完成原任务。切换后所有新 Agent 任务由 v2 编排器准入，简单任务可用单节点 DAG。旧顺序队列只在迁移窗口排空或转换，随后移除旧执行分支。历史配置和报告保留迁移与只读用途。[退役与回滚](builtin-agent-runtime.md#退役与回滚)
 
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |

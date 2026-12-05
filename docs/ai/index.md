@@ -9,6 +9,7 @@
 | 当前待办与验收边界 | [执行计划](../../Plan.md)、[路线图](#路线图)；Workspace 动态配置规则见架构 §3.10、§3.14–3.16 |
 | 内置 Agent 与外部调用设计 | [Pi 运行时](builtin-agent-runtime.md)、[官方插件商店、作用域与更新](pi-plugin-store.md)、[模型选路与提示词](builtin-agent-routing.md)、[触发 API](review-trigger-api.md)、[调研来源](sources/builtin-agent.md) |
 | 内置 Agent 任务规划与计量提案 | [技术白皮书](builtin-agent-whitepaper.md)、[三档选链示例](../../example/builtin-agent-orchestration.md) |
+| 内置 Agent 自循环改进提案 | [技术白皮书、研究依据与知识库格式](builtin-agent-improvement-loop.md)、[分步执行与验收](../../Plan.md#内置-agent-自循环改进) |
 | 本轮全部功能的实施与最终验收 | [按功能查实施顺序、源码与测试](review-refactor-implementation.md)、[按同一功能查通过条件、证据与放行检查](review-refactor-acceptance.md)、[功能域与批次入口](../../Plan.md#全功能手册) |
 | 本轮重构的管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
 | Config / workspace / model groups | `packages/core/src/config.ts`、server bootstrap；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
@@ -26,16 +27,18 @@
 
 ## 路线图
 
+自循环改进仅面向内置 v2 DAG。先在已有 v2 入口验收根任务、诊断链和知识库归并，其他入口迁入同一编排器后复用该流程。[执行计划](../../Plan.md#内置-agent-自循环改进)
+
 内置 Agent 已接入顺序长任务逐项验收、v2 影子计划与只读 DAG 试点。继续校准评分、核对预算等待和局部恢复，并在正式留出集衡量独立 Review 增益。实施进度和放行条件见[执行计划](../../Plan.md#内置-agent-编排实施)和[技术白皮书](builtin-agent-whitepaper.md#分批实现与回滚)。合成报表可按[三组离线样例](../../example/builtin-agent-orchestration.md#三组离线对照样例)复算。
 
-按[执行计划](../../Plan.md)推进 Pi SDK 内置评审、插件更新、分层选路和用量对账。多凭据 HTTP 入口已接 Git、SVN 与 P4 持久评审，待补跨主机 Git 对象留存和联合恢复矩阵。管理页可查询选路和搜索活动的工作区窗口。Prometheus 抓取与 OTLP 推送已接文件和管理配置，继续补影子评估细分指标和联合故障验收。外部 Agent 在 provider、沙箱、历史配置与恢复验收通过后退役，最后刷新发行物的离线模型目录。[机器触发接口](review-trigger-api.md)
+按[执行计划](../../Plan.md)推进 Pi SDK 内置评审、插件更新、分层选路和用量对账。多凭据 HTTP 入口已接 Git、SVN 与 P4 持久评审，待补跨主机 Git 对象留存和联合恢复矩阵。管理页可查询选路和搜索活动的工作区窗口。Prometheus 抓取与 OTLP 推送已接文件和管理配置，继续补影子评估细分指标和联合故障验收。A07 验证各入口实际经过 v2 DAG，A08 退役外部 Agent 集成，所有新 Agent 任务统一走内置 v2，最后刷新发行物的离线模型目录。[机器触发接口](review-trigger-api.md)
 
 动态配置后续需在多副本滚动重启时验收文件同步、接收快照分离及旧队列续跑。手动改文件
 不需要发布数据库修订，稳定约定见[架构 §3.16](architecture.md#316-运行时配置-generation-与管理-apiruntime-config--config-api)。
 
 分层选路的部署验收需核对自动提交批次在配置换代和预算恢复后的重试，以及历史清理与影子作业并发时的预算记录。v2 长任务负载验收同时检查执行并发满载时记忆仍会写入、配置快照引用能释放。[选路生命周期](builtin-agent-routing.md#一次路由的生命周期)
 
-在自然评审中验收多轮补取上下文及 Agent 转直连模型后的续审，核验累计上下文、
+在 v2 自然评审中验收多轮补取上下文和节点内模型切链后的续审，核验累计上下文、
 最终问题复核和次数耗尽时的失败状态与错误通知。构造测试和部署健康检查不能
 替代真实模型完成审查的证据；次数与发布边界见[架构 §3.9](architecture.md)。
 

@@ -151,6 +151,8 @@ A01 保存同模型、同 revision、同 prompt 的无插件/默认/按需三个
 
 ## 退役与回滚
 
+A07 验证业务入口能在内置 v2 DAG 上完成评审和交付，A08 才切换全部新任务。旧外部 Agent 流程及旧顺序执行器在迁移窗口结束后退出调度。HTTP v1 等客户端协议继续通过宿主提交 v2 任务。自循环改进只分析 v2 根任务及其交付记录。[执行与放行条件](review-refactor-implementation.md#a08)
+
 先记录旧配置到新策略的逐字段转换，覆盖全部七个 CLI kind、`native-llm`、binary/CLI 专属参数、token 限制、sandbox、搜索、命名 prompt、权限与历史 manifests。支持幂等 dry-run 和差异预览；未能等价映射的字段给出具体路径和人工选择。手工文件编辑继续由配置解析器接收，同步保留已接受任务的快照。旧版任务先排空，或使用已验证的映射固定恢复；上线前用历史 schema 和队列 fixture 实走恢复。回滚窗口保留上一版镜像及可读取的数据版本，新增持久格式采用向后兼容的 expand/contract 迁移。
 
 A08 清点 factory/CLI 参数与 stdout parser、旧 Pi bridge、bundle 方言、bootstrap 选择与 agent→direct 后备调用、镜像全局安装、部署探针、UI 枚举、环境变量、示例、教程、skill、eval。退役 `agent.default` 中的七类外部 CLI 与 `native-llm` 评审入口，保留历史记录解码器、沙箱模块，以及仍由宿主直接调用的 `packages/llm` 单轮结构化/补全入口（issue triage、受管工单/PR 已解决判定、作者与成员目录解析、送评前 diff 压缩摘要、输出修复、任务复杂度分类），并统一纳入 U1–U3 调用账本与配额控制。用干净镜像从 CLI、webhook、外部评审 API 完成子任务、续审和故障恢复，检查进程树。A09 随后[刷新并验证离线模型目录](review-managed-config.md)。运行[完整基线](AGENTS.repository-baseline.md)，缺真实 provider 或运行环境证据的项在交接中保持待验收。

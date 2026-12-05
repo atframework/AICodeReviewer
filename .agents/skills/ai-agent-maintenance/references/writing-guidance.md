@@ -33,6 +33,7 @@ a failed check each tell the reader something different.
   headings. Preserve actual ranges and execution order in instructions.
   Skip decorative emoji, final periods and forced line breaks. Check both
   languages at their rendered widths when changing a page layout.
+- 中文标题直接点明主题。例如「一手研究与方案取舍」可写作「方案取舍」。正文引用具体来源；只有来源类型会影响读者判断时才说明。
 - Use the destination name for a link and the actual action for a button.
   `快速上手` opens that guide and `查看完整截图` opens the full image.
   Merge entries only when both destination and action match. Check inbound
@@ -88,6 +89,7 @@ transitions. The validator owns the exact matches and exclusions.
 
 | Context | Wording decision |
 | --- | --- |
+| 中文设计、计划和操作说明 | 优先用日常说法。「进入终态后」可写成「任务结束后」；需要区分成功、失败或取消时，写出具体结果。「归因」按上下文写成「查找问题原因」或「判断哪个环节出错」。解读论文、引用原文或解释正式定义时可保留术语。 |
 | 软件文档中的「合同」 | 按所指对象写设计规范、接口约定、字段规则、平台协议或验收标准。法律合同、引文和标识符保留原词。 |
 | 测试与定时器 | 静态输入可写「测试数据」或「样本」，测试环境的 fixture 保留原义。定时器按接口行为写「设置」「重启」或「再次注册」。 |
 | 「证据」「门槛」「兜底」 | 指明日志、样本、测试结果、前置条件、阈值或失败后的具体动作。保留条件是否必需、比较方向和验证范围。 |
