@@ -8,7 +8,7 @@ import { LlmProviderError, type LlmGatewayChatClient, type ModelSpec } from "@ai
 import type { SandboxBackend } from "@aicr/sandbox";
 import type { AgentAttempt, AgentDiagnosticSignal, AgentNodeResult, AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
 import { z } from "zod";
-import { cleanImprovementExportStages, executeAgentImprovement, improvementLeaseMs, InvalidImprovementLibrary } from "./agent-improvement-loop.js";
+import { cleanImprovementExports, executeAgentImprovement, improvementLeaseMs, InvalidImprovementLibrary } from "./agent-improvement-loop.js";
 import { budgetedTaskJournal, longTaskEvidence, readRange, readRangeJson, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 import { runBuiltinTaskSession } from "./builtin-task-session.js";
 import type { createAgentFileMemory } from "./agent-file-memory.js";
@@ -160,7 +160,7 @@ export function createAgentOrchestrationRuntime(options: {
     if (!policy) return;
     for (const libraryId of await queue.listImprovementLibraryIds()) {
       if (stopping.signal.aborted) return;
-      await cleanImprovementExportStages(policy.root, libraryId).catch(options.onError);
+      await cleanImprovementExports(policy.root, libraryId).catch(options.onError);
     }
   }
 

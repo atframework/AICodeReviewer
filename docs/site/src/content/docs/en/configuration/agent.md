@@ -113,7 +113,9 @@ Set `model_chain` to an existing group in `llm.model_chain` with model limits
 and pricing metadata. Set `knowledge_dir` to a persistent directory.
 The example's container path maps to the deployment's `data/db/agent-improvement`
 when using `deploy.sh`. Keep the runtime owner's permissions on that directory.
-Open the latest `INDEX.md` to review recurring issues and their evidence.
+Open `INDEX.md` in the newest numbered directory to review recurring issues and
+their evidence. Each project keeps one complete export, with one Markdown file
+per issue.
 The Loop groups confirmed host response-size limits across stages in the same
 project. A stream interruption with an unknown cause retains its original stage
 and model.
@@ -134,8 +136,9 @@ needs more space returns HTTP 409 with the same code. Read-only previews use no
 quota. The size limit measures the database JSON.
 With the improvement loop enabled, the runtime checks registered libraries in the
 configured directory at startup and at most once per hour per process. It removes
-staging directories idle for more than 24 hours and keeps published editions
-available for inspection and recovery.
+older editions after validating the newest export and removes staging directories
+idle for more than 24 hours. A failed validation preserves older files for
+investigation.
 An invalid directory or a damaged export ends the affected diagnosis with
 `library_path_invalid` or `library_validation_failed`. A temporary storage error
 can retry the export after the finding has been committed.

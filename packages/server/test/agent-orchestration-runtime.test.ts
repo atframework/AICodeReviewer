@@ -211,6 +211,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     const [scope] = await readdir(knowledge);
     const directory = join(knowledge, scope!);
     const editions = (await readdir(directory)).sort();
+    expect(editions).toEqual(["0000000002"]);
     const current = join(directory, editions.at(-1)!);
     const index = await readFile(join(current, "INDEX.md"), "utf8");
     const [file] = await readdir(join(current, "issues"));
