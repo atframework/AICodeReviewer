@@ -21,6 +21,7 @@ review:
   routing:
     orchestration:
       enabled: true
+      strategy_name: evidence-planning
       mode: shadow
       stages:
         planner: { model_chain: complex }
@@ -75,7 +76,8 @@ agent:
 同一部署命名空间最多登记 128 个项目库。`max_knowledge_mib` 控制数据库 JSON 的总容量，默认 256 MiB。达到字节上限后，
 等量更新和撤下问题卡仍可提交。需要更多空间的诊断会显示 `knowledge_capacity_reached`。
 `exported` 表示文件已生成。进入知识库中该项目的目录，从最新编号打开 `INDEX.md`，
-再打开问题卡核对受影响的任务数、可能原因和验证方法。影子任务只在查询结果中给出预览。
+再打开问题卡核对受影响的任务数、可能原因和验证方法。每个项目保留一份完整导出，同类问题更新原卡。
+后台检查核实最新文件完整后清理此前保留的旧版。影子任务只在查询结果中给出预览。
 如果状态为 `failed`，`library_path_invalid` 表示路径无效，`library_validation_failed` 表示导出版本校验失败。
 [配置和实现范围](../docs/ai/builtin-agent-improvement-loop.md#启用条件与任务边界)
 

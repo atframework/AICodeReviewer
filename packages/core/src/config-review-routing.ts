@@ -1,5 +1,13 @@
 import { z } from "zod";
 
+export const tieredReviewStrategyName = "tiered-review";
+export const scoreBasedPlanningStrategyName = "score-based-dag";
+export const fixedReviewPlanningStrategyName = "fixed-review-dag";
+
+const strategyNameSchema = z.string().min(1).max(64)
+  .regex(/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._-]*$/u)
+  .refine(name => name === name.trim(), { message: "Strategy names must not have trailing whitespace." });
+
 export const modelChainReferenceSchema = z
   .string({
     error: (issue) =>
@@ -26,6 +34,7 @@ const executionTiers = z.array(z.strictObject({
   "Execution tier thresholds must be unique.");
 const orchestrationSchema = z.strictObject({
   enabled: z.boolean().optional(),
+  strategy_name: strategyNameSchema.optional(),
   mode: z.enum(["shadow", "execute"]).optional(),
   stages: z.partialRecord(z.enum(orchestrationStageNames), stageChain).optional(),
   execution_tiers: executionTiers.optional(),
@@ -47,7 +56,7 @@ export const reviewRoutingEvaluationFields = {
   shadow_daily_budget_usd: z.number().min(0).max(1_000_000),
   shadow_max_concurrency: z.number().int().min(1).max(32),
 };
-export const reviewRoutingFields = { enabled: z.boolean(), ...reviewRoutingModelFields,
+export const reviewRoutingFields = { enabled: z.boolean(), strategy_name: strategyNameSchema, ...reviewRoutingModelFields,
   evaluation: z.strictObject(reviewRoutingEvaluationFields).partial(),
   orchestration: orchestrationSchema };
 export const reviewRoutingSchema = z.strictObject(reviewRoutingFields).partial();

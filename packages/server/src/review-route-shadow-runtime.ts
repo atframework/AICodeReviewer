@@ -79,7 +79,8 @@ export async function executeShadowReview(job: ReviewRouteShadowJob, source: Sha
         sameSource = true;
         const evidence = buildReviewClassificationInput(input.changedPaths, input.diff);
         return { modelOptions: { model: baseOptions.model, llm: baseOptions.llm }, selection: { classification: { tier: job.phase === "shadow" ? "complex" : "simple",
-          reason: "host_guard" }, chain: source.chain, recovered: false,
+          reason: "host_guard" }, strategyName: job.phase === "shadow" ? "complex-chain-reference" : "simple-chain-comparison",
+          chain: source.chain, recovered: false,
           inlineAssessment: {
             validate: createRoutingAssessmentEvidence(input.diff, evidence ? classifierAssessmentEvidence(evidence.content) : new Set()),
             record: async (value) => { assessment = value; },

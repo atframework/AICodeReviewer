@@ -3,11 +3,13 @@ import type { StoreDb } from "./database.js";
 type Dialect = "sqlite" | "postgres";
 
 export const ROUTING_WINDOW_INDEX_SQL = "CREATE INDEX idx_review_route_decisions_window ON review_route_decisions(namespace, created_at);";
+export const PLANNING_WINDOW_INDEX_SQL = "CREATE INDEX idx_agent_orchestration_window ON agent_orchestration_runs(namespace, created_at);";
 
 export interface RoutingGroupRow {
   readonly workspace_id: string;
   readonly task_kind: string;
   readonly policy: string;
+  readonly strategy_name?: string | null;
   readonly assigned: "simple" | "complex";
   readonly sampling_version: number | string;
   readonly probability: number | string;
@@ -28,11 +30,25 @@ const allowedOutcomes = ["missing", "invalid", "unverified_evidence", "uncertain
   "shadow_failure", "shadow_interrupted", "shadow_expired"];
 export const MAX_ROUTING_GROUPED_ROWS = 32_000;
 
+const jsonField = (kind: Dialect, column: string, path: readonly string[]) => kind === "postgres"
+  ? `(${column}::jsonb #>> '{${path.join(",")}}')`
+  : `json_extract(${column}, '$.${path.join(".")}')`;
+
+function dialectSql(kind: Dialect, sql: string) {
+  let param = 0;
+  return kind === "postgres" ? sql.replace(/\?/gu, () => `$${++param}`) : sql;
+}
+
+async function readGroupedRows<T extends object>(store: StoreDb, sql: string, params: (string | number)[]) {
+  const rows = store.kind === "sqlite" ? store.sqlite.prepare(sql).all(...params) as T[]
+    : (await store.pool.query<T>(sql, params)).rows;
+  if (rows.length > MAX_ROUTING_GROUPED_ROWS) throw new RangeError("Routing statistics window has too many distinct groups.");
+  return rows;
+}
+
 /** SQL returns only sums over fixed strata. It does not return run IDs, source or model payloads. */
 export function routingStrataQuery(kind: Dialect, namespace: string, scope: RoutingWindow) {
-  const field = (column: string, path: readonly string[]) => kind === "postgres"
-    ? `(${column}::jsonb #>> '{${path.join(",")}}')`
-    : `json_extract(${column}, '$.${path.join(".")}')`;
+  const field = (column: string, path: readonly string[]) => jsonField(kind, column, path);
   const sampling = (...path: readonly string[]) => field("decisions.decision_json", ["evaluation", ...path]);
   const assessment = (...path: readonly string[]) => field("COALESCE(shadow.assessment_json, decisions.inline_assessment_json)", path);
   const literalTrue = kind === "postgres" ? "'true'" : "1";
@@ -40,7 +56,8 @@ export function routingStrataQuery(kind: Dialect, namespace: string, scope: Rout
   const workspaceClause = scope.workspace === undefined ? "" : " AND decisions.workspace_id = ?";
   const sql = `WITH projected AS (
     SELECT decisions.workspace_id, decisions.created_at, ${sampling("stratum", "taskKind")} AS task_kind,
-      ${sampling("stratum", "policy")} AS policy, ${sampling("stratum", "initialTier")} AS assigned,
+      ${sampling("stratum", "policy")} AS policy, ${field("decisions.decision_json", ["strategyName"])} AS strategy_name,
+      ${sampling("stratum", "initialTier")} AS assigned,
       ${sampling("samplingVersion")} AS sampling_version, ${sampling("primary", "probability")} AS probability,
       CASE WHEN ${sampling("eligible")} = ${literalTrue} THEN 1 ELSE 0 END AS eligible,
       CASE WHEN ${sampling("primary", "selected")} = ${literalTrue} THEN
@@ -59,20 +76,34 @@ export function routingStrataQuery(kind: Dialect, namespace: string, scope: Rout
     WHERE decisions.namespace = ? AND decisions.created_at >= ? AND decisions.created_at < ?${workspaceClause}
       AND decisions.decision_json IS NOT NULL AND ${sampling("decisionId")} IS NOT NULL
   )
-  SELECT workspace_id, task_kind, policy, assigned, sampling_version, probability, eligible, outcome,
+  SELECT workspace_id, task_kind, policy, strategy_name, assigned, sampling_version, probability, eligible, outcome,
     count(*) AS observations, max(created_at) AS latest_decision
-  FROM projected GROUP BY workspace_id, task_kind, policy, assigned, sampling_version, probability, eligible, outcome
+  FROM projected GROUP BY workspace_id, task_kind, policy, strategy_name, assigned, sampling_version, probability, eligible, outcome
   ORDER BY workspace_id, task_kind, policy, assigned, sampling_version, probability, eligible, outcome
   LIMIT ${MAX_ROUTING_GROUPED_ROWS + 1}`;
-  let param = 0;
-  return { sql: kind === "postgres" ? sql.replace(/\?/gu, () => `$${++param}`) : sql,
+  return { sql: dialectSql(kind, sql),
     params: [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])] };
 }
 
 export async function readRoutingEvaluationStrata(store: StoreDb, namespace: string, scope: RoutingWindow) {
   const { sql, params } = routingStrataQuery(store.kind, namespace, scope);
-  const rows = store.kind === "sqlite" ? store.sqlite.prepare(sql).all(...params) as RoutingGroupRow[]
-    : (await store.pool.query<RoutingGroupRow>(sql, params)).rows;
-  if (rows.length > MAX_ROUTING_GROUPED_ROWS) throw new RangeError("Routing statistics window has too many distinct strata.");
-  return rows;
+  return readGroupedRows<RoutingGroupRow>(store, sql, params);
+}
+
+export async function readRoutingStrategyUsage(store: StoreDb, namespace: string, scope: RoutingWindow) {
+  const filter = `WHERE namespace = ? AND created_at >= ? AND created_at < ?${scope.workspace === undefined ? "" : " AND workspace_id = ?"}`;
+  const params = [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])];
+  const sql = `
+    SELECT workspace_id, 'review_routing' AS kind, ${jsonField(store.kind, "decision_json", ["strategyName"])} AS strategy_name,
+      COUNT(*) AS observations FROM review_route_decisions ${filter} AND decision_json IS NOT NULL
+      GROUP BY workspace_id, strategy_name
+    UNION ALL
+    SELECT workspace_id, 'task_planning' AS kind, ${jsonField(store.kind, "payload_json", ["planningStrategy"])} AS strategy_name,
+      COUNT(*) AS observations FROM agent_orchestration_runs ${filter}
+      GROUP BY workspace_id, strategy_name
+    ORDER BY kind, workspace_id, strategy_name
+    LIMIT ${MAX_ROUTING_GROUPED_ROWS + 1}`;
+  const rows = await readGroupedRows<{ workspace_id: string; kind: "review_routing" | "task_planning"; strategy_name: string | null;
+    observations: number | string }>(store, dialectSql(store.kind, sql), [...params, ...params]);
+  return rows.map(row => ({ workspace: row.workspace_id, kind: row.kind, strategyName: row.strategy_name, count: Number(row.observations) }));
 }

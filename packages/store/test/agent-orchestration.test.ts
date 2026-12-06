@@ -167,13 +167,13 @@ it.skipIf(backend === "postgres" && !pgUrl)("indexes existing issue fingerprints
   try {
     // Strip only the newly added schema from this test database to model a v31 store with live data.
     if (previous.kind === "sqlite") {
-      previous.sqlite.exec("DROP TABLE agent_improvement_issue_index; DELETE FROM _migrations WHERE name = '032_agent_improvement_index'");
+      previous.sqlite.exec("DROP TABLE agent_improvement_issue_index; DROP INDEX idx_agent_orchestration_window; DELETE FROM _migrations WHERE name >= '032_agent_improvement_index'");
       const insert = previous.sqlite.prepare("INSERT INTO agent_improvement_libraries VALUES (?, ?, ?, ?)");
       insert.run(namespace, library, edition, snapshot("matched"));
       insert.run(namespace, "other-project", edition, snapshot("different"));
       insert.run("other-namespace", library, edition, snapshot("different"));
     } else {
-      await previous.pool.query("DROP TABLE agent_improvement_issue_index; DELETE FROM schema_migrations WHERE namespace = 'store' AND to_version = 32");
+      await previous.pool.query("DROP TABLE agent_improvement_issue_index; DROP INDEX idx_agent_orchestration_window; DELETE FROM schema_migrations WHERE namespace = 'store' AND to_version >= 32");
       await previous.pool.query(`INSERT INTO agent_improvement_libraries VALUES ($1, $2, $3, $4), ($1, 'other-project', $3, $5),
         ('other-namespace', $2, $3, $5)`, [namespace, library, edition, snapshot("matched"), snapshot("different")]);
     }

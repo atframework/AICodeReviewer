@@ -628,6 +628,7 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.max_files` | int > 0 | `2000` | Max analyzed files per review; counts only files that pass the `review.include`/`exclude` filters — filter-passing paths beyond the cap are dropped with a visible truncation log, excluded files never count |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch budget (20 MiB) over the analyzed diff only: files dropped by the review filters never count toward it; oversized analyzed patches are rejected before model calls and the rejection reason shows as a failed run in Recent Runs |
 | `review.routing.enabled` | boolean | off | Enable classification before review dispatch. Workspaces and matching rules can override this setting. |
+| `review.routing.strategy_name` | string | `tiered-review` | Name saved with each review routing decision for Admin statistics. |
 | `review.routing.classifier_model_chain` | string | — | Nonempty `llm.model_chain` group for tool-free classification when host rules cannot already select the complex tier. Required when routing is enabled. |
 | `review.routing.simple_model_chain` | string | — | Nonempty model group for changes classified as simple with complete evidence. Required when routing is enabled. |
 | `review.routing.evaluation.enabled` | boolean | `false` | Store a versioned sampling decision and accept inline assessments from initially complex built-in reviews. Background comparisons support built-in Git webhook reviews with fixed revisions. |
@@ -638,6 +639,7 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | Concurrent comparisons per workspace across replicas sharing the business database. Range 1–32. |
 | `review.routing.complex_model_chain` | string | effective primary model group | Model group for complex changes and classification fallbacks. |
 | `review.routing.orchestration.enabled` | boolean | `false` | Admit read-only v2 long tasks from a fixed machine API source. |
+| `review.routing.orchestration.strategy_name` | string | `score-based-dag` | Name saved with a newly admitted v2 long task. Hosted reviews use the built-in `fixed-review-dag` name. |
 | `review.routing.orchestration.mode` | enum | `shadow` | Record only the accepted plan in `shadow`. Use `execute` to dispatch authorized nodes. |
 | `review.routing.orchestration.max_parallel_nodes` | integer | `2` | Maximum leased nodes per run across replicas sharing its database. Range 1–8. |
 | `review.routing.orchestration.stages.<id>.model_chain` | string | — | Stage override for planner, replan, verify, review or summary. The planner group is required when enabled. |

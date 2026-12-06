@@ -75,6 +75,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
   });
   const dryRunSourceId = randomUUID();
   let mode: "shadow" | "execute" = "shadow";
+  let planningStrategyName = "Evidence planning";
   let memoryEnabled = false;
   let blockedPlanners = 0;
   const unblockPlanners = Promise.withResolvers<void>();
@@ -141,7 +142,8 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
       return { event: { workspaceId: "fixture" }, runId: randomUUID(), revision: "fixed", dryRun,
         authorized: async () => true, vcsFactory: async () => ({ fetchExtraContext: async () => ({ content: "seconds" }) }) };
     }) as Parameters<typeof createAgentOrchestrationRuntime>[0]["source"],
-    policy: () => ({ enabled: true, mode, stages: { planner: { model_chain: "complex" }, review: { model_chain: "hardest" } },
+    policy: () => ({ enabled: true, mode, strategy_name: planningStrategyName,
+      stages: { planner: { model_chain: "complex" }, review: { model_chain: "hardest" } },
       memory: { enabled: memoryEnabled },
       execution_tiers: [{ min_score: 0, model_chain: "light" }, { min_score: 60, model_chain: "complex" }, { min_score: 90, model_chain: "hardest" }] }),
     model: (_config, name) => ({ name, members: [{ ...model, modelId: name }] }),
@@ -163,8 +165,10 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     expect((await submit("Shadow plan", shadow, dryRunSourceId)).status).toBe(202);
     mode = "execute";
     await vi.waitFor(async () => expect(await get(shadow)).toMatchObject({ status: "planned", plan_version: 1,
-      plans: [{ routes: { a: "complex", b: "hardest", c: "hardest" } }],
+      planning_strategy: "Evidence planning", plans: [{ planner_model_chain: "complex", routes: { a: "complex", b: "hardest", c: "hardest" } }],
       model_requests: [{ phase: "planner", attempt: { nodeId: "@plan" } }], completed: {} }));
+    planningStrategyName = "New planning policy";
+    await expect(get(shadow)).resolves.toMatchObject({ planning_strategy: "Evidence planning" });
     expect((await submit("Shadow plan", shadow, dryRunSourceId)).status).toBe(200);
     expect((await submit("Changed input", shadow, dryRunSourceId)).status).toBe(409);
     expect((await submit("Execute dry run", randomUUID(), dryRunSourceId)).status).toBe(404);
@@ -173,7 +177,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     mode = "shadow";
     const missingTool = randomUUID();
     expect((await submit("Missing tool call", missingTool)).status).toBe(202);
-    await vi.waitFor(async () => expect(await get(missingTool)).toMatchObject({ status: "failed", plan_version: 0,
+    await vi.waitFor(async () => expect(await get(missingTool)).toMatchObject({ status: "failed", plan_version: 0, planning_strategy: "New planning policy",
       stop_reason: "plan_not_submitted", completed: {} }));
 
     mode = "execute";
@@ -211,6 +215,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     const [scope] = await readdir(knowledge);
     const directory = join(knowledge, scope!);
     const editions = (await readdir(directory)).sort();
+    expect(editions).toEqual(["0000000002"]);
     const current = join(directory, editions.at(-1)!);
     const index = await readFile(join(current, "INDEX.md"), "utf8");
     const [file] = await readdir(join(current, "issues"));

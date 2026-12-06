@@ -93,6 +93,25 @@ test("code search statistics from the real Admin endpoint declare process scope"
   await expect(history).toBeHidden();
 });
 
+test("routing statistics display named review and planning strategies without an evaluation sample", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/admin/stats/routing?**", route => {
+    const workspace = new URL(route.request().url()).searchParams.get("workspace");
+    const strategyUsage = [
+      { workspace: "review-ws", kind: "review_routing", strategyName: "证据选路", count: 3 },
+      { workspace: "planning-ws", kind: "task_planning", strategyName: "分档规划", count: 2 },
+    ].filter(row => !workspace || workspace === row.workspace);
+    return route.fulfill({ json: { strata: [], eligible: 0, strategyUsage } });
+  });
+  await page.locator(".tab[data-tab='routing']").click();
+  const strategies = page.locator("#routing-strategies");
+  await expect(strategies.getByRole("row", { name: "Review routing · 证据选路 3" })).toBeVisible();
+  await expect(strategies.getByRole("row", { name: "Task planning · 分档规划 2" })).toBeVisible();
+  await page.locator("#routing-workspace").selectOption("planning-ws");
+  await expect(strategies.getByRole("row", { name: "Task planning · 分档规划 2" })).toBeVisible();
+  await expect(strategies.getByText("证据选路")).toHaveCount(0);
+});
+
 test("routing quality filters workspace and distinguishes incomplete coverage", async ({ page }) => {
   await page.route("**/api/admin/stats/routing?*", route => {
     const url = new URL(route.request().url());
@@ -1156,6 +1175,14 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     };
     await openWorkspace();
     await expect(drawer.getByRole("heading", { name: "Workspace review routing" })).toBeVisible();
+    for (const [label, name] of [["Review routing strategy", "证据选路"], ["Task planning strategy", "分档规划"]]) {
+      const field = drawer.getByLabel(label, { exact: true });
+      await field.fill(name);
+      await save(`Save ${label}`);
+      await expect(field).toHaveValue(name);
+      await save(`Clear override for ${label}`);
+      await expect(field).toHaveValue("");
+    }
     await drawer.getByLabel("Classifier model group", { exact: true }).selectOption("default");
     await save("Save Classifier model group");
     await drawer.getByLabel("Simple review model group", { exact: true }).selectOption("default");

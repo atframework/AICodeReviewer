@@ -566,7 +566,7 @@ export function workspaceOverridePath(path: ConfigPath): ConfigPath | undefined 
   if (section === "review" && group === "routing" && field === "evaluation" && provider &&
       path.length === 7 && Object.hasOwn(reviewRoutingEvaluationFields, provider)) return [section, group, field, provider];
   if (section === "review" && group === "routing" && field === "orchestration" && provider) {
-    if (path.length === 7 && ["enabled", "mode", "stages", "execution_tiers", "max_parallel_nodes", "memory"].includes(provider))
+    if (path.length === 7 && ["enabled", "strategy_name", "mode", "stages", "execution_tiers", "max_parallel_nodes", "memory"].includes(provider))
       return [section, group, field, provider];
     if (provider === "memory" && path.length === 8 && (path[7] === "enabled" || path[7] === "ttl_days"))
       return [section, group, field, provider, path[7]];

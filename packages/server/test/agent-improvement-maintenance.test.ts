@@ -9,7 +9,7 @@ import { createAgentOrchestrationRuntime } from "../src/agent-orchestration-runt
 const pgUrl = process.env.AICR_PG_TEST_URL;
 
 describe.each(["sqlite", "postgres"] as const)("idle knowledge exports (%s)", backend => {
-  it.skipIf(backend === "postgres" && !pgUrl)("reclaims abandoned staging without opening or changing published versions", async () => {
+  it.skipIf(backend === "postgres" && !pgUrl)("removes superseded exports only after validating their replacement", async () => {
     const parent = resolve("build/tmp/agent-improvement-maintenance");
     await mkdir(parent, { recursive: true });
     const scratch = await mkdtemp(join(parent, "fixture-"));
@@ -24,7 +24,9 @@ describe.each(["sqlite", "postgres"] as const)("idle knowledge exports (%s)", ba
     const otherId = contentHashOf(["other-namespace", "project"]);
     const unknownId = contentHashOf(["unregistered", "project"]);
     const linkedId = contentHashOf(["fixture", "linked"]);
+    const damagedId = contentHashOf(["fixture", "damaged"]);
     const ownedDir = join(knowledgeDir, ownedId);
+    const damagedDir = join(knowledgeDir, damagedId);
     const externalDir = join(scratch, "external");
     const abandonedBytes = 1024 * 1024;
     const oldTime = new Date(Date.now() - 25 * 60 * 60 * 1000);
@@ -36,16 +38,30 @@ describe.each(["sqlite", "postgres"] as const)("idle knowledge exports (%s)", ba
       if (expires) await utimes(folder, oldTime, oldTime);
       return file;
     }
+    async function publishedEdition(directory: string, id: string, edition: number) {
+      const folder = join(directory, String(edition).padStart(10, "0"));
+      const index = `# Agent Improvement Loop\n\nEdition: ${edition}\n`;
+      const payload = { ...library, id, version: 1, edition, publishedAt: Date.now(),
+        files: { "INDEX.md": contentHashOf(index) } };
+      await mkdir(join(folder, "issues"), { recursive: true });
+      await writeFile(join(folder, "INDEX.md"), index);
+      await writeFile(join(folder, "LIBRARY.json"), JSON.stringify({ library: payload, digest: contentHashOf(payload) }));
+      return join(folder, "INDEX.md");
+    }
     let runtime: ReturnType<typeof createAgentOrchestrationRuntime> | undefined;
     try {
       await queue.restoreImprovementLibrary(ownedId, library);
       await queue.restoreImprovementLibrary("../external", library);
       await queue.restoreImprovementLibrary(linkedId, library);
+      await queue.restoreImprovementLibrary(damagedId, library);
       await createAgentOrchestrationStore(db, "other-namespace").restoreImprovementLibrary(otherId, library);
       const abandoned = await stage(ownedDir, ".export-old123", true, abandonedBytes);
       const currentStage = await stage(ownedDir, ".export-new123", false);
-      const published = await stage(ownedDir, "0000000002");
-      const priorEdition = await stage(ownedDir, "0000000001");
+      const published = await publishedEdition(ownedDir, ownedId, 2);
+      const priorEdition = await publishedEdition(ownedDir, ownedId, 1);
+      const goodPriorEdition = await publishedEdition(damagedDir, damagedId, 1);
+      const damagedEdition = await publishedEdition(damagedDir, damagedId, 2);
+      await writeFile(damagedEdition, "damaged index");
       const unknown = await stage(join(knowledgeDir, unknownId));
       const otherDeployment = await stage(join(knowledgeDir, otherId));
       const linked = await stage(externalDir);
@@ -70,10 +86,14 @@ describe.each(["sqlite", "postgres"] as const)("idle knowledge exports (%s)", ba
         onError,
       });
       await vi.waitFor(async () => {
-        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledTimes(2);
         await expect(stat(abandoned)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(stat(priorEdition)).rejects.toMatchObject({ code: "ENOENT" });
       }, { timeout: 5_000 });
-      for (const file of [currentStage, published, priorEdition, unknown, otherDeployment, linked]) {
+      expect(await readFile(published, "utf8")).toContain("Edition: 2");
+      expect(await readFile(goodPriorEdition, "utf8")).toContain("Edition: 1");
+      expect(await readFile(damagedEdition, "utf8")).toBe("damaged index");
+      for (const file of [currentStage, unknown, otherDeployment, linked]) {
         expect(await readFile(file, "utf8")).toBe("xxxxx");
       }
       expect(await readFile(similarlyNamedFile, "utf8")).toBe("operator file");

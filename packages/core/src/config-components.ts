@@ -935,9 +935,11 @@ const REVIEW_TREE_EXPANDED: readonly (readonly [
 ])[] = [
   ...REVIEW_TREE,
   ["routing.enabled", "ZodBoolean", { ...REVIEW_ROUTING_META, ui: "toggle" }],
+  ["routing.strategy_name", "ZodString", { ...REVIEW_ROUTING_META, ui: "text" }],
   ...["classifier_model_chain", "simple_model_chain", "complex_model_chain"].map(
     field => [`routing.${field}`, "ZodString", { ...REVIEW_ROUTING_META, ui: "select" }] as const),
   ["routing.orchestration.enabled", "ZodBoolean", { ...AGENT_ORCHESTRATION_META, ui: "toggle" }],
+  ["routing.orchestration.strategy_name", "ZodString", { ...AGENT_ORCHESTRATION_META, ui: "text" }],
   ["routing.orchestration.mode", "ZodEnum", { ...AGENT_ORCHESTRATION_META, ui: "select" }],
   ["routing.orchestration.stages.*.model_chain", "ZodString", { ...AGENT_ORCHESTRATION_META, ui: "select" }],
   ["routing.orchestration.execution_tiers[].min_score", "ZodNumber", { ...AGENT_ORCHESTRATION_META, ui: "number" }],

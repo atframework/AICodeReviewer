@@ -1,4 +1,4 @@
-import { contentHashOf, type AgentPlan, type ReviewEvent } from "@aicr/core";
+import { contentHashOf, fixedReviewPlanningStrategyName, type AgentPlan, type ReviewEvent } from "@aicr/core";
 import type { AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
 import type { ServerReviewOrchestrationOptions } from "./review-orchestrator.js";
 import type { RuntimeConfigGeneration } from "./runtime-config.js";
@@ -48,6 +48,7 @@ export function createHostedReviewDag(options: {
         objective: "Review the accepted fixed change.", acceptance, mode: input.preview ? "shadow" : "execute",
         budgetMicros: budget === undefined ? Number.MAX_SAFE_INTEGER : Math.floor(budget * 1_000_000),
         deadline: Date.now() + 7 * 86_400_000, maxParallel: 1, promptDigest: planDigest,
+        planningStrategy: fixedReviewPlanningStrategyName,
         hostedReview: { owner }, ...(improvement ? { improvement } : {}) },
       { version: 1, attemptId: "host", receiptId: requestId, digest: planDigest, plan, routes: { review: "configured_review_route" } });
     }

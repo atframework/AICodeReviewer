@@ -64,4 +64,5 @@ export { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES } from "./config-review-routing.j
 export { isMetricsHeaderName, normalizeMetricsEndpoint, type ReviewMetricsConfig } from "./config-review-observability.js";
 export { agentCriterion, agentPlanId, agentPlanSubmission, agentRubricVersion, agentScoreWeights, validateAgentPlan,
   type AgentCriterion, type AgentPlan, type AgentPlanNode } from "./agent-plan.js";
-export { selectOrchestrationModel, type OrchestrationConfig } from "./config-review-routing.js";
+export { fixedReviewPlanningStrategyName, scoreBasedPlanningStrategyName, selectOrchestrationModel,
+  tieredReviewStrategyName, type OrchestrationConfig } from "./config-review-routing.js";

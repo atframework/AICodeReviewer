@@ -209,10 +209,10 @@ async function removeStaleExportStages(root: string, entries: readonly Dirent[])
   }
 }
 
-export async function cleanImprovementExportStages(root: string, libraryId: string) {
+export async function cleanImprovementExports(root: string, libraryId: string) {
   if (!cardId.safeParse(libraryId).success) return;
   const folder = join(root, libraryId);
-  if (await directory(folder, false)) await removeStaleExportStages(folder, await readdir(folder, { withFileTypes: true }));
+  if (await directory(folder, false)) await pruneImprovementExports(folder, libraryId);
 }
 
 async function readLibraryFile(folder: string, name: string, limit: number) {
@@ -253,17 +253,57 @@ async function readPublishedLibrary(root: string, libraryId: string, edition: st
     publishedAt: library.publishedAt };
 }
 
+function publishedEditions(entries: readonly Dirent[]) {
+  return entries.map(entry => entry.name).filter(name => editionPattern.test(name)).sort().reverse();
+}
+
+async function latestPublishedEdition(root: string) {
+  return publishedEditions(await readdir(root, { withFileTypes: true }))[0];
+}
+
+async function readPublishedOrNewer(root: string, libraryId: string, edition: string) {
+  for (;;) {
+    try {
+      return { ...await readPublishedLibrary(root, libraryId, edition), edition };
+    } catch (error) {
+      if (!(error instanceof InvalidImprovementLibrary) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // Another writer can replace the edition while its files are being read.
+      const newer = await latestPublishedEdition(root);
+      if (!newer || newer <= edition) throw error;
+      edition = newer;
+    }
+  }
+}
+
+async function pruneImprovementExports(root: string, libraryId: string, verifiedEdition?: string) {
+  const entries = await readdir(root, { withFileTypes: true });
+  await removeStaleExportStages(root, entries);
+  const editions = publishedEditions(entries);
+  const newest = editions[0];
+  if (!newest || editions.length === 1) return;
+  const retained = newest === verifiedEdition ? newest : (await readPublishedOrNewer(root, libraryId, newest)).edition;
+  for (const entry of entries) {
+    if (entry.isDirectory() && editionPattern.test(entry.name) && entry.name < retained) {
+      await rm(join(root, entry.name), { recursive: true, force: true });
+    }
+  }
+}
+
 async function publish(root: string, libraryId: string, library: Library, authorized: () => Promise<boolean>) {
   await directory(root, true);
   const edition = editionName(library.edition);
   const target = join(root, edition);
   async function verifyExisting() {
-    const saved = await readPublishedLibrary(root, libraryId, edition);
-    if (contentHashOf(saved.library) !== contentHashOf(library)) throw new InvalidImprovementLibrary("library_validation_failed");
+    const newest = await latestPublishedEdition(root);
+    if (!newest || newest < edition) return undefined;
+    const saved = await readPublishedOrNewer(root, libraryId, newest);
+    if (saved.edition === edition && contentHashOf(saved.library) !== contentHashOf(library)) {
+      throw new InvalidImprovementLibrary("library_validation_failed");
+    }
+    return saved.edition;
   }
-  if (await directory(target, false)) {
-    await verifyExisting();
-  } else {
+  let verified = await verifyExisting();
+  if (!verified) {
     const stage = await mkdtemp(join(root, ".export-"));
     try {
       await mkdir(join(stage, "issues"), { mode: 0o700 });
@@ -299,29 +339,17 @@ async function publish(root: string, libraryId: string, library: Library, author
       if (!await authorized()) return false;
       try { await rename(stage, target); }
       catch (error) {
-        if (!await directory(target, false)) throw error;
-        await verifyExisting();
+        verified = await verifyExisting();
+        if (!verified) throw error;
       }
     } finally {
       await rm(stage, { recursive: true, force: true });
     }
+    verified ??= await verifyExisting();
+    if (!verified) throw new InvalidImprovementLibrary("library_validation_failed");
   }
-  const entries = await readdir(root, { withFileTypes: true });
-  const editions = entries.filter(entry => entry.isDirectory() && editionPattern.test(entry.name))
-    .map(entry => entry.name).sort().reverse();
-  const obsolete = new Set(editions.slice(2));
-  const newest = editions[0];
-  const withdrawn = newest && newest > edition
-    ? (await readPublishedLibrary(root, libraryId, newest)).library.withdrawn : library.withdrawn;
-  for (const name of editions) {
-    if (!withdrawn?.length || obsolete.has(name) || name === newest) continue;
-    const folder = join(root, name, "issues");
-    if (await directory(folder, false) && (await readdir(folder)).some(file => withdrawn.includes(file.slice(0, -3)))) {
-      obsolete.add(name);
-    }
-  }
-  for (const name of obsolete) await rm(join(root, name), { recursive: true, force: true });
-  await removeStaleExportStages(root, entries);
+  if (!await authorized()) return false;
+  await pruneImprovementExports(root, libraryId, verified);
   return true;
 }
 
@@ -353,9 +381,9 @@ export async function executeAgentImprovement(options: {
     }
     const hasLocalLibrary = await directory(root, false);
     if (matches.edition === 0 && hasLocalLibrary) {
-      const existing = (await readdir(root)).filter(name => editionPattern.test(name)).sort().at(-1);
+      const existing = await latestPublishedEdition(root);
       if (existing) {
-        const published = await readPublishedLibrary(root, libraryId, existing);
+        const published = await readPublishedOrNewer(root, libraryId, existing);
         if (!run.finishedAt || run.finishedAt <= published.publishedAt || !await authorized()) {
           await finish("skipped", "outside_library_restore_window");
           return;

@@ -217,6 +217,10 @@ comparison probability from 0 to 1. Samples are recorded before dispatch.
 Initially complex reviews using the built-in agent can add an internal assessment
 to the existing review response. Open **Routing quality** to see sample coverage,
 misrouting estimates and sampling intervals across all workspaces or one workspace.
+The same view counts review routing decisions and admitted v2 tasks by recorded
+strategy name, including when evaluation sampling is disabled. Set
+`review.routing.strategy_name` or `review.routing.orchestration.strategy_name`
+in the configuration or the workspace's **Workspace review routing** panel.
 The view omits a point estimate when reference coverage is incomplete or the
 effective sample size is below the configured minimum. Set `shadow_daily_budget_usd`
 and the sampling rates to enable background comparisons for built-in reviews
@@ -389,6 +393,7 @@ deadline and budget fields with `acceptance: [{id, criterion}]` in place of
 revision in parallel, and results stay in the Admin receipt. Inspect or cancel
 a task at `/api/admin/review-long-tasks/v2/{task_id}` with `workspace_id`, using
 the `/cancel` suffix for cancellation.
+The task response includes `planning_strategy`. Each model-generated plan includes `planner_model_chain`.
 When enabled, memory extraction for completed tasks also runs while the task
 executor is at its concurrency limit.
 
