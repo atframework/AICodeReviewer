@@ -185,6 +185,10 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 </select>
 <button class="btn btn-sm btn-ghost" onclick="loadRoutingStats()">Refresh routing</button>
 </div>
+<div id="routing-strategies" class="table-scroll" hidden><table>
+<thead><tr><th scope="col">Strategy</th><th scope="col">Count</th></tr></thead>
+<tbody id="routing-strategy-data"></tbody>
+</table></div>
 <p id="routing-status" class="cell-sub" role="status" aria-live="polite"></p>
 <div class="table-scroll"><table>
 <thead><tr><th scope="col">Measure</th><th scope="col">Result</th></tr></thead>
@@ -466,6 +470,8 @@ function logout(){
   document.getElementById("search-window").value="process";
   document.getElementById("routing-workspace").innerHTML='<option value="">All workspaces</option>';
   document.getElementById("routing-data").textContent="";
+  document.getElementById("routing-strategy-data").textContent="";
+  document.getElementById("routing-strategies").hidden=true;
   document.getElementById("routing-status").textContent="";
   runsData=null;eventsData=null;queueData=null;
   runsPage=1;eventsPage=1;queuePage=1;
@@ -541,18 +547,31 @@ async function loadRoutingStats(){
   if(workspace)query.set("workspace",workspace);
   var status=document.getElementById("routing-status");
   var tbody=document.getElementById("routing-data");
+  var strategies=document.getElementById("routing-strategies");
+  var strategyRows=document.getElementById("routing-strategy-data");
   status.textContent="Loading routing statistics…";
   tbody.replaceChildren();
+  strategyRows.replaceChildren();
+  strategies.hidden=true;
   try{
     var response=await apiFetch("api/admin/stats/routing?"+query);
     if(!response.ok)throw new Error("Routing statistics request failed");
     var stats=await response.json();
     if(!authToken||request!==routingRequest)return;
+    var usage=stats.strategyUsage||[];
     if(!workspace){
-      var scopes=Array.from(new Set(stats.strata.map(function(stratum){return stratum.workspace}))).sort();
+      var scopes=Array.from(new Set(stats.strata.concat(usage).map(function(row){return row.workspace}))).sort();
       workspaceSelect.replaceChildren(new Option("All workspaces",""));
       scopes.forEach(function(scope){workspaceSelect.append(new Option(scope,scope))});
     }
+    var namedCounts=new Map();
+    usage.forEach(function(row){
+      var kind=row.kind==="task_planning"?"Task planning":"Review routing";
+      var label=kind+" · "+(row.strategyName??"Unrecorded");
+      namedCounts.set(label,(namedCounts.get(label)||0)+row.count);
+    });
+    fillMetricRows(strategyRows,Array.from(namedCounts));
+    strategies.hidden=!namedCounts.size;
     if(!stats.eligible){status.textContent="No eligible routing decisions in this window.";return;}
     status.textContent=stats.misrouteRate==null?"There are too few usable reference assessments for an estimate.":
       "Estimates compare the initial route with the automated reference assessment.";

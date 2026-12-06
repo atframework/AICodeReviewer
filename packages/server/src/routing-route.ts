@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 
-import { createReviewRouteShadowStore, readRoutingEvaluationStrata, type StoreDb } from "@aicr/store";
+import { createReviewRouteShadowStore, readRoutingEvaluationStrata, readRoutingStrategyUsage, type StoreDb } from "@aicr/store";
 
 import { summarizeRoutingStrata } from "./review-routing-summary.js";
 import { readObservabilityWindow } from "./observability-window.js";
@@ -18,10 +18,11 @@ export function createRoutingStatsReader(options: {
       return c.json({ error: "bad_request", message: "Supply an increasing UTC window up to 31 days and an optional workspace." }, 400);
     }
     try {
-      const [rows, referenceJobs] = await Promise.all([
+      const [rows, referenceJobs, strategyUsage] = await Promise.all([
         readRoutingEvaluationStrata(options.store, options.namespace, scope), queue.statistics(scope),
+        readRoutingStrategyUsage(options.store, options.namespace, scope),
       ]);
-      return c.json({ ...summarizeRoutingStrata(rows, scope, options.minimumEffectiveSamples(scope.workspace)), referenceJobs });
+      return c.json({ ...summarizeRoutingStrata(rows, scope, options.minimumEffectiveSamples(scope.workspace)), referenceJobs, strategyUsage });
     } catch {
       return c.json({ error: "stats_unavailable", message: "Routing statistics are unavailable for this request." }, 503);
     }

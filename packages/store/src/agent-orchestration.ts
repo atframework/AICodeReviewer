@@ -135,6 +135,7 @@ export interface AgentRunInput {
   readonly deadline: number;
   readonly maxParallel: number;
   readonly promptDigest: string;
+  readonly planningStrategy?: string;
   readonly memory?: { readonly scope: string; readonly ttlDays: number };
   readonly improvement?: { readonly library: string; readonly promptDigest: string };
   readonly hostedReview?: { readonly owner: "review_api" | "im_command" | "auto_commit" | "review_run" };
@@ -159,7 +160,8 @@ export interface AgentNodeResult {
 }
 
 type RunStatus = "queued" | "planning" | "planned" | "executing" | "succeeded" | "skipped" | "failed" | "cancelled";
-type StoredPlan = { version: number; attemptId: string; digest: string; receiptId: string; plan: AgentPlan; routes: Record<string, string> };
+type StoredPlan = { version: number; attemptId: string; digest: string; receiptId: string; plan: AgentPlan;
+  routes: Record<string, string>; plannerChain?: string };
 export interface AgentRun extends AgentRunInput {
   status: RunStatus;
   stopReason: string | null;

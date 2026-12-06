@@ -1,4 +1,4 @@
-import { hashStructured, isPlainObject, type ReviewRoutingConfig } from "@aicr/core";
+import { hashStructured, isPlainObject, tieredReviewStrategyName, type ReviewRoutingConfig } from "@aicr/core";
 import { LlmBudgetExceededError, type LlmGatewayChatClient, type ModelSpec } from "@aicr/llm";
 import type { createReviewRouteDecisionStore, createReviewRouteShadowStore, ReviewModelRequestJournal, ReviewRouteShadowPhase } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
@@ -27,6 +27,7 @@ export function shadowSourceFingerprint(input: Pick<ReviewRouteInput, "sourceIde
 
 export interface ReviewRouteSelection {
   readonly classification: ReviewClassification;
+  readonly strategyName: string | null;
   readonly chain: string;
   readonly recovered: boolean;
   readonly promotion?: ReviewRoutePromotion;
@@ -67,6 +68,7 @@ function validPromotion(value: unknown): value is ReviewRoutePromotion {
 
 interface StoredRoute {
   readonly version: 1;
+  readonly strategyName?: string;
   readonly classifierPromptHash: string;
   readonly classification: ReviewClassification;
   readonly chain: string;
@@ -105,9 +107,10 @@ export function createReviewRouteSelector(options: {
   const policy = hashStructured([1, configurationIdentity, classifierChain, simpleChain, complexChain]);
   const classifierPromptHash = hashStructured([systemPrompt]);
   const evaluation = routing.evaluation;
+  const strategyName = routing.strategy_name ?? tieredReviewStrategyName;
   const recordDecision = (key: { runId: string; workspaceId: string; identity: string }, classification: ReviewClassification): StoredRoute => {
     const chain = classification.tier === "simple" ? simpleChain : complexChain;
-    const decision: StoredRoute = { version: 1, classifierPromptHash, chain, classification };
+    const decision: StoredRoute = { version: 1, classifierPromptHash, chain, classification, strategyName };
     if (evaluation?.enabled !== true) return decision;
     const decisionId = hashStructured([key.runId, key.workspaceId, key.identity]);
     const eligible = classification.reason !== "budget_exceeded";
@@ -189,6 +192,7 @@ export function createReviewRouteSelector(options: {
       } : undefined;
     return {
       classification: decision.classification,
+      strategyName: decision.strategyName ?? null,
       ...(inlineAssessment ? { inlineAssessment } : {}),
       ...(scheduleShadow ? { scheduleShadow } : {}),
       chain: promotion ? complexChain : decision.chain,

@@ -24,7 +24,7 @@
 | [A03 内置 worker 与恢复](docs/ai/review-refactor-implementation.md#a03) | 补非 API 入口的持久恢复、跨宿主会话读取和交互模式，核对快照、租约及发布收据。 |
 | [A04 Provider 与用量](docs/ai/review-refactor-implementation.md#a04) | 用获准账户核对其余身份和计费，完成 U1–U4 的分类、直连、宿主节点和跨进程对账。 |
 | [A05 插件、搜索与压缩](docs/ai/review-refactor-implementation.md#a05) | 补 Git 和本地插件制品登记、分发及后台委派接管。比较多文件合并摘要与逐文件摘要的送审 token、行号和关键缺陷覆盖。 |
-| [A06 分层选路与长任务](docs/ai/review-refactor-implementation.md#a06) | 补 R1–R6 剩余组合，验证评审续取上下文、节点内切链、长任务满载时的记忆写入和快照释放。 |
+| [A06 分层选路与长任务](docs/ai/review-refactor-implementation.md#a06) | 发布策略名称统计时应用 `033_agent_orchestration_window`。补 R1–R6 剩余组合，验证评审续取上下文、节点内切链、长任务满载时的记忆写入和快照释放。 |
 | [O02 自动回判与选路评估](docs/ai/review-refactor-implementation.md#o02) | 补各入口配对采集、真实样本回判与 Q1–Q3 联验。核对恢复和保留期清理时的影子预算收据。 |
 | [O03 管理面板与观测导出](docs/ai/review-refactor-implementation.md#o03) | 用真实影子明细和联合故障场景核对 Admin、Prometheus、OTLP 的数据。 |
 

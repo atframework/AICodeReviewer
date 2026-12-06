@@ -11,6 +11,7 @@ interface RoutingGroup {
   readonly workspace: string;
   readonly taskKind: string;
   readonly policy: string;
+  strategyName: string | null;
   readonly assigned: "simple" | "complex";
   readonly samplingVersion: number;
   readonly probability: number;
@@ -41,8 +42,9 @@ export function summarizeRoutingStrata(rows: readonly RoutingGroupRow[], scope: 
       continue;
     }
     const key = JSON.stringify([row.workspace_id, row.task_kind, row.policy, row.assigned, samplingVersion, probability]);
-    const group = groups.get(key) ?? { workspace: row.workspace_id, taskKind: row.task_kind, policy: row.policy,
+    const group = groups.get(key) ?? { workspace: row.workspace_id, taskKind: row.task_kind, policy: row.policy, strategyName: null,
       assigned: row.assigned, samplingVersion, probability, eligible: 0, selected: 0, referenceSimple: 0, referenceComplex: 0 };
+    group.strategyName ??= row.strategy_name ?? null;
     group.eligible += count;
     if (row.outcome !== "not_selected") {
       group.selected += count;

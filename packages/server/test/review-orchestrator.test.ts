@@ -249,7 +249,8 @@ describe("runReviewOrchestration", () => {
         { baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, vcs,
           ...(lens ? { builtinLensEnabled: true } : {}),
           ...(assess ? { selectReviewRoute: async (input: { diff: Parameters<typeof createRoutingAssessmentEvidence>[0] }) => ({
-            selection: { classification: { tier: "complex" as const, reason: "classified" as const }, chain: "deep", recovered: false,
+            selection: { classification: { tier: "complex" as const, reason: "classified" as const }, strategyName: "tiered-review",
+              chain: "deep", recovered: false,
               inlineAssessment: { validate: createRoutingAssessmentEvidence(input.diff, new Set(["head\0src/app.ts\0" + 2])), record: recordAssessment } },
             modelOptions: {},
           }) } : {}),

@@ -127,6 +127,8 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 上次因预算耗尽而失败的批次也可以在重试时再次分类。
 先保存必需的分类组和简单组，再启用。清除工作区覆盖后恢复该字段的文件值或上层继承值。
 同一分区可启用持久抽样并为两类对照分别设置 0–1 的概率。抽样在派发前记录。内置 Agent 在初派复杂档的评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略点估计。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
+
+同一页面按保存的策略名称统计评审选路和已接收的 v2 任务，抽样关闭时仍显示这些计数。可在配置文件或工作区的 **Workspace review routing** 面板设置 `review.routing.strategy_name` 和 `review.routing.orchestration.strategy_name`。
 `storage.retention.recent_runs.max_age_months` 控制选路决策和关联影子作业的保留期。
 领取中的分类、未到期的待处理影子作业和计入当日影子预算的记录继续保留。
 
@@ -244,6 +246,7 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 默认 `shadow` 模式保存版本化计划，状态为 `planned`。
 `mode: execute` 允许就绪节点并行读取固定版本，结果保存在 Admin 收据。
 从 `/api/admin/review-long-tasks/v2/{task_id}` 带 `workspace_id` 查询，添加 `/cancel` 后缀可取消。
+任务结果含 `planning_strategy`，每版模型生成的计划含 `planner_model_chain`。
 启用记忆提取后，即使任务执行达到并发上限，已完成任务的记忆也会继续提取。
 
 工作区启用 v2 且 `review.routing.orchestration.mode: execute` 时，新的机器 API 和 IM 命令评审进入固定的 v2 评审节点，使用内置 Agent。查询时使用原机器或 IM 请求 ID。

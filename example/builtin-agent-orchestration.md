@@ -21,6 +21,7 @@ review:
   routing:
     orchestration:
       enabled: true
+      strategy_name: evidence-planning
       mode: shadow
       stages:
         planner: { model_chain: complex }

@@ -126,6 +126,8 @@ Admin **Code search** 展示快照命中率、查询匹配率、计划覆盖率�
 
 当前 `GET /api/admin/stats/routing` 以管理员会话鉴权，查询参数为 `from`、`to` 和可选 `workspace`，时间使用 UTC ISO 8601，包含起点，排除终点。默认近 24 小时，单请求至多查询 31 天。响应包括 `rawCounts`、`estimatedCounts`、`unknownByReason`、`misrouteInterval`、有效样本数及最近决策时间。聚合保留策略与抽样版本分层，不返回源码证据和模型原文。管理页提供全局及 workspace 筛选。逐决策明细及机器验证结果仍待接入。
 
+`strategyUsage` 按工作区、用途和当时保存的名称计数。评审选路统计已落库的选路决定，任务规划统计已接收的 v2 任务。两者使用同一查询窗口，在抽样关闭时仍可查询。旧记录缺少名称时显示为未记录。同名策略在计数中可合并，选路质量估算继续按策略指纹分层。名称在管理页和认证接口可见。
+
 ## Prometheus 与 OTLP Metrics
 
 全局业务配置如下。两个指标族可独立选择，共享导出默认关闭，面板直接查询本地数据。文件和管理台遵循[文件与 DB 同源契约](review-managed-config.md)。OTLP/HTTP Protobuf 可直接连接 Collector 或兼容平台。管理台提供当前导出状态及连接测试。

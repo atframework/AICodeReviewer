@@ -961,8 +961,10 @@ review:
   # Tiered review is optional. Use names of nonempty groups under llm.model_chain.
   # Host rules send known complex changes directly to the complex chain.
   routing:
+    # strategy_name: tiered-review
     orchestration:
       enabled: true
+      # strategy_name: score-based-dag
       mode: execute
       stages:
         planner: { model_chain: default }

@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { agentCriterion, agentPlanSubmission, agentRubricVersion, agentScoreWeights, contentHashOf, DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB,
-  reviewMemoryScope, selectOrchestrationModel, validateAgentPlan, type AgentPlanNode, type OrchestrationConfig, type ReviewEvent } from "@aicr/core";
+  reviewMemoryScope, scoreBasedPlanningStrategyName, selectOrchestrationModel, validateAgentPlan,
+  type AgentPlanNode, type OrchestrationConfig, type ReviewEvent } from "@aicr/core";
 import { LlmProviderError, type LlmGatewayChatClient, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
 import type { AgentAttempt, AgentDiagnosticSignal, AgentNodeResult, AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
@@ -55,10 +56,11 @@ function view(run: AgentRun) {
   const active = run.plans.find(plan => plan.version === run.activeVersion);
   return { task_id: run.taskId, run_id: run.runId, workspace_id: run.workspaceId, mode: run.mode,
     status: run.status, stop_reason: run.stopReason, plan_version: run.activeVersion, rubric_version: agentRubricVersion,
+    planning_strategy: run.planningStrategy ?? null,
     deadline: new Date(run.deadline).toISOString(), budget_micros: run.budgetMicros, known_micros: run.spent,
     unreconciled_micros: run.unknown, held_micros: run.attempts.reduce((sum, attempt) => sum + attempt.reserved, 0),
-    attempts_started: run.attemptsStarted, plans: run.plans.map(({ version, receiptId, plan, routes }) =>
-      ({ version, receipt_id: receiptId, ...plan, routes })),
+    attempts_started: run.attemptsStarted, plans: run.plans.map(({ version, receiptId, plan, routes, plannerChain }) =>
+      ({ version, receipt_id: receiptId, ...plan, routes, planner_model_chain: plannerChain ?? null })),
     acceptance: run.acceptance.map(criterion => ({
       ...criterion,
       covered_by: active?.plan.nodes.filter(node => node.kind !== "summary" && node.acceptance_ids.includes(criterion.id))
@@ -274,6 +276,7 @@ export function createAgentOrchestrationRuntime(options: {
             if (Object.values(routes).some(route => !route)) return { status: "invalid", path: "nodes", code: "model_chain_unavailable" };
             const saved = await queue.submitPlan(key, attempt.id, {
               version: attempt.version + 1, attemptId: attempt.id, receiptId: randomUUID(), plan, routes, digest: contentHashOf(plan),
+              plannerChain: chain.name,
             });
             if (!saved) return { status: "conflict", active_version: (await queue.read(key))?.activeVersion ?? attempt.version };
             accepted = true;
@@ -463,6 +466,7 @@ export function createAgentOrchestrationRuntime(options: {
         await queue.submit({ ...key, runId: randomUUID(), digest, snapshot: snapshot(generation),
           source: { requestId: input.source_request_id, runId: sourceRunId, revision: source.revision },
           objective: input.objective, acceptance: input.acceptance, mode, budgetMicros, promptDigest,
+          planningStrategy: policy.strategy_name ?? scoreBasedPlanningStrategyName,
           ...(mode === "execute" && options.memory && policy.memory?.enabled
             ? { memory: { scope: reviewMemoryScope(source.event), ttlDays: policy.memory.ttl_days ?? 30 } } : {}),
           ...(improvement && improvementPrompt ? { improvement: {

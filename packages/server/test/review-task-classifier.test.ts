@@ -152,8 +152,8 @@ describe("review task classifier", () => {
     const decisions = createReviewRouteDecisionStore(db, namespace);
     const ledger = createReviewModelRequestStore(db, namespace);
     const client = clientReturning(docsOnly);
-    const select = () => createReviewRouteSelector({
-      routing: { enabled: true, classifier_model_chain: "classifier", simple_model_chain: "light",
+    const select = (strategyName = "Evidence triage") => createReviewRouteSelector({
+      routing: { enabled: true, strategy_name: strategyName, classifier_model_chain: "classifier", simple_model_chain: "light",
         evaluation: { enabled: true, complex_simple_replay_rate: 1 } }, defaultChain: "heavy",
       configurationIdentity: "fixed-config", systemPrompt: "classifier", classifier: { llm: client, model },
       store: decisions, classifierJournal: scope => ledger.journal(scope),
@@ -162,14 +162,14 @@ describe("review task classifier", () => {
       diff: completeDiff ? parseUnifiedDiff(change(path, "old value", "new value")) : undefined, forceComplex, persistDecision: true };
     try {
       const route = await select()(input);
-      expect(route).toMatchObject({ chain: "heavy", recovered: false, classification: { tier: "complex", reason },
+      expect(route).toMatchObject({ chain: "heavy", strategyName: "Evidence triage", recovered: false, classification: { tier: "complex", reason },
         inlineAssessment: { record: expect.any(Function) } });
       expect(route?.classification).toEqual({ tier: "complex", reason });
-      expect((await select()(input))?.recovered).toBe(true);
+      await expect(select("Renamed triage")(input)).resolves.toMatchObject({ recovered: true, strategyName: "Evidence triage" });
       expect(client.complete).not.toHaveBeenCalled();
       expect(await ledger.readRun(input)).toEqual([]);
       const row = db.sqlite.prepare("SELECT decision_json FROM review_route_decisions").get() as { decision_json: string };
-      expect(JSON.parse(row.decision_json)).toMatchObject({ classification: { tier: "complex", reason }, evaluation: {
+      expect(JSON.parse(row.decision_json)).toMatchObject({ strategyName: "Evidence triage", classification: { tier: "complex", reason }, evaluation: {
         classifierTier: null, primary: { selected: true }, complexReplay: { selected: true },
       } });
     } finally {

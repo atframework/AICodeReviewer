@@ -23,6 +23,7 @@ llm:
 review:
   routing:
     enabled: true
+    strategy_name: standard-review
     classifier_model_chain: classify
     simple_model_chain: routine
     complex_model_chain: reasoning
@@ -42,6 +43,8 @@ workspaces:
 ## 一次路由的生命周期
 
 评审在准备净 diff 后先用宿主规则检查。全文件评审、未固定头版本、高风险变更或分类证据不完整直接进复杂档，并记录 `host_guard` 或 `incomplete`。这些决策的模型标签和分类用量留空，仍可参加复杂档回判及已配置的影子抽样。其余变更的分类输入最多 3,200 个 UTF-8 字节，轮询抽取各文件的变更行，模型输出最多 256 token，分类阶段没有工具。评审派发前保存输入摘要和所选模型链，模型参与时还保存标签、实际模型和已知用量。同一 run 按同一配置与输入重试时复用原决策。管理员重试自动提交批次时会固定到当前配置代次，换代后同一 run 重新路由。分类预算耗尽或请求无法结算时继续按原有规则处理。普通 CLI dry-run 可预览选路，评审决策表不会增加行。简单档暂停额外 Pi 包、证据委派和只读结构导航。[执行进度](../../Plan.md#执行进度)
+
+`review.routing.strategy_name` 默认 `tiered-review`。名称随评审选路结果保存，供管理端统计。字段沿用前述覆盖规则，支持汉字、字母、数字、空格、点、短横线和下划线，最多 64 个字符，首字符为字母或数字，末尾无空格。长任务的 `review.routing.orchestration.strategy_name` 遵循相同规则，默认 `score-based-dag`。普通评审的固定计划记为 `fixed-review-dag`。
 
 选路记录随 `storage.retention.recent_runs.max_age_months` 定期清理，关联的影子评估作业一并删除。仍在领取期的分类、未到期的待处理影子作业和计入当日影子预算的记录继续保留。
 

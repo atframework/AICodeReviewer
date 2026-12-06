@@ -641,7 +641,8 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
         reviewRoutingOverrides: (() => {
           const selected = resolveAnalysisSelection(view.effective, name).reviewRouting;
           const stored = view.database.workspaceOverrides?.[name]?.review?.routing;
-          const fields = ["enabled", "classifier_model_chain", "simple_model_chain", "complex_model_chain",
+          const fields = ["enabled", "strategy_name", "orchestration.strategy_name",
+            "classifier_model_chain", "simple_model_chain", "complex_model_chain",
             "evaluation.enabled", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
             "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency"];
           return {

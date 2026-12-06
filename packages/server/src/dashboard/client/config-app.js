@@ -1411,7 +1411,8 @@ function createApp({ root, api, runtime, formState, schedule }) {
     if (!Array.isArray(routing?.fields) || !Array.isArray(routing.modelGroups)) return null;
     const section = el("section", "cfg-panel");
     section.append(el("h3", "cfg-subtitle", "Workspace review routing"));
-    const labels = { enabled: "Tiered review", classifier_model_chain: "Classifier model group",
+    const labels = { enabled: "Tiered review", strategy_name: "Review routing strategy",
+      "orchestration.strategy_name": "Task planning strategy", classifier_model_chain: "Classifier model group",
       simple_model_chain: "Simple review model group", complex_model_chain: "Complex review model group",
       "evaluation.enabled": "Routing evaluation sampling", "evaluation.simple_shadow_rate": "Simple shadow sampling rate",
       "evaluation.complex_simple_replay_rate": "Complex replay sampling rate",
@@ -1429,10 +1430,14 @@ function createApp({ root, api, runtime, formState, schedule }) {
       const concurrency = field.key === "evaluation.shadow_max_concurrency";
       const integer = minimumSamples || concurrency;
       const numeric = samplingRate || budget || integer;
-      const input = el(numeric ? "input" : "select", "cfg-input");
+      const strategyName = field.key === "strategy_name" || field.key === "orchestration.strategy_name";
+      const input = el(numeric || strategyName ? "input" : "select", "cfg-input");
       input.id = `cfg-workspace-review-routing-${field.key}`;
       label.htmlFor = input.id;
-      if (input instanceof HTMLInputElement) {
+      if (strategyName && input instanceof HTMLInputElement) {
+        input.type = "text";
+        input.maxLength = 64;
+      } else if (input instanceof HTMLInputElement) {
         input.type = "number";
         input.min = integer ? "1" : "0";
         if (samplingRate) input.max = "1";

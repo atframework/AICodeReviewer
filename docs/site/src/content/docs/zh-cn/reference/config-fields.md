@@ -590,6 +590,7 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.max_files` | int > 0 | `2000` | 单次评审最大分析文件数；只统计通过 `review.include`/`exclude` 过滤的文件——超出上限的过滤后路径被截断并记录可见日志，被排除的文件从不计数 |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch 预算（20 MiB），只计分析用 diff：被评审过滤规则排除的文件从不计入；分析集超额在调用模型前拒绝，拒绝原因以失败 run 显示在 Recent Runs |
 | `review.routing.enabled` | boolean | 关闭 | 在评审派发前分类。工作区和命中的路由规则可覆盖此设置。 |
+| `review.routing.strategy_name` | string | `tiered-review` | 随每次评审选路保存的名称，用于管理端统计。 |
 | `review.routing.classifier_model_chain` | string | — | 宿主规则无法直接选定复杂档时，用此非空 `llm.model_chain` 组进行无工具分类。启用分层时必填。 |
 | `review.routing.simple_model_chain` | string | — | 用于证据完整且判为简单的变更的非空模型组。启用分层时必填。 |
 | `review.routing.evaluation.enabled` | boolean | `false` | 保存带版本的抽样决定，接收内置 Agent 在初派复杂档中的内联回判。后台对照支持固定版本 Git Webhook 的内置评审。 |
@@ -600,6 +601,7 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | 同一业务数据库的服务副本在每个工作区共用的并发对照数，范围 1–32。 |
 | `review.routing.complex_model_chain` | string | 当前有效主模型组 | 用于复杂变更和分类回退的模型组。 |
 | `review.routing.orchestration.enabled` | boolean | `false` | 从固定的机器 API 源准入 v2 只读长任务。 |
+| `review.routing.orchestration.strategy_name` | string | `score-based-dag` | 随新接收的 v2 长任务保存的名称。常规评审的固定计划使用 `fixed-review-dag`。 |
 | `review.routing.orchestration.mode` | enum | `shadow` | `shadow` 保存已接受的计划。`execute` 派发已授权的节点。 |
 | `review.routing.orchestration.max_parallel_nodes` | integer | `2` | 共享同一业务库的副本对单个 run 可同时领取的节点数。范围 1–8。 |
 | `review.routing.orchestration.stages.<id>.model_chain` | string | — | 分别覆盖规划、replan、验证、Review 或总结的模型组。启用时必须指定规划组。 |

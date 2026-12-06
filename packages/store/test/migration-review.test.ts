@@ -83,7 +83,7 @@ describe("verify startup is read-only before accepting the database", () => {
 });
 
 describe.skipIf(!process.env.AICR_PG_TEST_URL)("PostgreSQL migration review", () => {
-  it("upgrades a v31 PostgreSQL store to the indexed knowledge schema without rewriting its ledger", async () => {
+  it("upgrades a v31 PostgreSQL store to the indexed knowledge and planning schema", async () => {
     const url = process.env.AICR_PG_TEST_URL!;
     const schema = `knowledge_v31_${randomUUID().replaceAll("-", "")}`;
     const pool = new pg.Pool({ connectionString: url, max: 1, options: `-c search_path=${schema}` });
@@ -108,7 +108,7 @@ describe.skipIf(!process.env.AICR_PG_TEST_URL)("PostgreSQL migration review", ()
       try {
         const ledger = await readLedger();
         expect(ledger.slice(0, 31)).toEqual(released);
-        expect(ledger[31]?.id).toBe("032_agent_improvement_index");
+        expect(ledger.slice(31).map(row => row.id)).toEqual(["032_agent_improvement_index", "033_agent_orchestration_window"]);
         const store = createAgentOrchestrationStore(upgraded, namespace);
         expect(await store.readImprovementMatches("project", ["finding", "removed"])).toEqual({
           edition: 1, cards: library.cards, withdrawn: library.withdrawn,
