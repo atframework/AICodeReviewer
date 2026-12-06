@@ -41,7 +41,7 @@ export function createAutoCommitDag(options: {
   readonly queue: Queue;
   readonly start: ReturnType<typeof createHostedReviewDag>;
   readonly config: RuntimeConfigManager;
-  readonly enabled: (generation: RuntimeConfigGeneration, event: ReviewEvent) => boolean;
+  readonly enabled: (generation: RuntimeConfigGeneration, event: ReviewEvent, resumePublication: boolean) => boolean;
 }) {
   const { store, queue } = options;
   let after = "";
@@ -49,7 +49,7 @@ export function createAutoCommitDag(options: {
     async prepare(context: BatchExecutionContext, event: ReviewEvent, resumePublication: boolean) {
       const { batch, leaseToken, signal } = context;
       const generation = await options.config.resolveGeneration(batch.configSnapshotId);
-      if (!options.enabled(generation, event)) return undefined;
+      if (!options.enabled(generation, event, resumePublication)) return undefined;
       const id = operationId(batch);
       return options.start({
         owner: "auto_commit", lease: leaseToken, requestId: id, runId: id, admissionId: id,

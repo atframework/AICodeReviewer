@@ -15,6 +15,7 @@ import {
   createSqliteQueue,
   createConfigSecretSealing,
   isSealedSecretValue,
+  parseEffectiveConfig,
   parseConfigSecretsKeyMaterial,
   prepareConfigPublication,
   publishConfig,
@@ -99,6 +100,31 @@ async function publishProviderRevision(
 describe("RuntimeConfigManager", () => {
   const makeManager = () => new RuntimeConfigManager({ fileConfig: FILE_CONFIG, fileDocument: FILE_DOCUMENT,
     fileDigest: DIGEST, store, namespace: NAMESPACE, baseDir: dir });
+
+  it("keeps an existing improvement configuration snapshot readable after publishing a storage override", async () => {
+    const improvement = { model_chain: "default", knowledge_dir: "data/agent-improvement" };
+    const file = { ...FILE_DOCUMENT, agent: { improvement_loop: improvement } };
+    const base = { namespace: NAMESPACE, actor: "test", file, fileDigest: DIGEST, formatVersion: 2 as const };
+    const original = await publishConfig(store, prepareConfigPublication({
+      ...base, baseRevision: null, current: {}, operationId: "publish-original-improvement", operations: [providerCreate("main", "ollama")],
+    }));
+    if (original.status !== "committed") throw new Error(`publish failed: ${original.status}`);
+    const manager = new RuntimeConfigManager({ fileConfig: parseEffectiveConfig(file), fileDocument: file,
+      fileDigest: DIGEST, store, namespace: NAMESPACE, baseDir: dir });
+    try {
+      expect((await manager.admission()).config.agent.improvement_loop).toEqual(improvement);
+      const updated = await publishConfig(store, prepareConfigPublication({
+        ...base, baseRevision: original.revision.revision, current: original.revision.document,
+        operationId: "publish-improvement-capacity",
+        operations: [{ op: "set", path: ["agent", "improvement_loop", "max_knowledge_mib"], value: 384 }],
+      }));
+      if (updated.status !== "committed") throw new Error(`publish failed: ${updated.status}`);
+      expect((await manager.admission()).config.agent.improvement_loop).toEqual({ ...improvement, max_knowledge_mib: 384 });
+      expect((await manager.resolveGeneration(original.snapshotId)).config.agent.improvement_loop).toEqual(improvement);
+    } finally {
+      manager.close();
+    }
+  });
 
   it("H12: null historical references keep one legacy_import across publish and restart", async () => {
     const first = makeManager();

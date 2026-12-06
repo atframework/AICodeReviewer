@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildCompactedDiff,
   compressDiff,
+  createResilientChatClient,
+  dispatchDirectModelRequest,
   estimatePromptTokenCount,
   generatePerFileSummaries,
   scoreAndSelectHunks,
@@ -361,6 +363,35 @@ describe("estimatePromptTokenCount", () => {
 });
 
 describe("compressDiff", () => {
+  it("keeps every changed line without model summaries when the complete textual diff fits", async () => {
+    const before = "const expiresIn = 30;";
+    const after = "const expiresIn = 60;";
+    const originalContext = "// " + "unchanged context ".repeat(1_000);
+    const hunk = makeHunk(17, 3, 17, 3, [ctxLine("// nearby comment"), ctxLine(originalContext), delLine(before), addLine(after)]);
+    const path = "src/session.ts";
+    const diff = makeDiff([makeFile(path, "modified", [hunk])]);
+    const complete = vi.fn(makeSummarizeClient().complete);
+    const beginSummaryRequest = vi.fn(async () => async () => undefined);
+    const result = await compressDiff({ diff, promptText: `${path}\n${originalContext}\n-${before}\n+${after}`, model: baseModel,
+      config: { triggerTokens: 300, contextLines: 1 }, summarizeModel: baseModel, summarizeClient: { complete }, beginSummaryRequest });
+    expect(result.compressed).toBe(true);
+    expect(result.compactDiff).toContain(`## ${path} [modified]`);
+    expect(result.compactDiff).toContain(`@@ -17,3 +17,3 @@\n // nearby comment\n...\n-${before}\n+${after}`);
+    expect(result.compressedTokenEstimate).toBeLessThanOrEqual(300);
+    expect(result.selectedHunks).toMatchObject([{ fileIndex: 0, hunkIndex: 0 }]);
+    expect(complete).not.toHaveBeenCalled();
+    expect(beginSummaryRequest).not.toHaveBeenCalled();
+  });
+
+  it("retains model summaries for a truncated hunk even when the remaining text fits", async () => {
+    const diff = makeDiff([makeFile("src/session.ts", "modified", [makeHunk(17, 2, 17, 2, [delLine("old"), addLine("new")])])]);
+    const complete = vi.fn(makeSummarizeClient().complete);
+    const result = await compressDiff({ diff, promptText: "long input".repeat(1_000), model: baseModel,
+      config: { triggerTokens: 300 }, summarizeModel: baseModel, summarizeClient: { complete } });
+    expect(complete).toHaveBeenCalledOnce();
+    expect(result.compactDiff).toContain("minor changes");
+  });
+
   it("returns uncompressed result when under threshold", async () => {
     const diff = makeSmallDiff();
     const promptText = "small prompt";
@@ -456,5 +487,50 @@ describe("compressDiff", () => {
 
     expect(result.compressed).toBe(true);
     expect(result.compressedTokenEstimate).toBeLessThanOrEqual(100);
+  });
+
+  it.each([false, true])("limits large-diff summary requests with a retry pattern of %s", async retry => {
+    const diff = makeDiff([
+      ...Array.from({ length: 70 }, (_, index) => makeFile(`src/file-${index}.ts`, "modified", [
+        makeHunk(1, 1, 1, 2, [ctxLine("const value = 1;"), addLine(`const newValue = ${index};`)]),
+      ])),
+      makeFile("src/permissions.ts", "modified", [
+        makeHunk(1, 1, 1, 2, [ctxLine("const allowed = false;"), addLine("const auth = verify(permission, token);")]),
+      ]),
+    ]);
+    const sent: string[] = [];
+    let recorded = 0;
+    let settled = 0;
+    const result = await compressDiff({
+      diff, promptText: "long change ".repeat(8000), model: baseModel,
+      config: { triggerTokens: 16_000 }, summarizeModel: baseModel,
+      async beginSummaryRequest() {
+        recorded++;
+        return async () => { settled++; };
+      },
+      summarizeClient: createResilientChatClient({
+        providers: [{ id: baseModel.providerId, kind: "openai_compatible" }],
+        fallbackChain: [{ provider: baseModel.providerId, model: baseModel.modelId, role: "any" }],
+        clientFactory: () => ({ async complete(input) {
+          const content = String(input.messages[0]?.content);
+          const send = () => dispatchDirectModelRequest(input, async () => {
+            sent.push(content);
+            return new Response(null, { status: 200 });
+          });
+          await send();
+          if (retry && sent.length > 1) await send();
+          return makeSummarizeClient().complete(input);
+        } }),
+      }),
+    });
+
+    expect(sent).toHaveLength(16);
+    expect(recorded).toBe(16);
+    expect(settled).toBe(16);
+    expect(sent[0]).toContain("File: src/permissions.ts");
+    expect(sent.some(prompt => prompt.includes("File: src/file-69.ts"))).toBe(false);
+    expect(result.compactDiff).toContain("const auth = verify(permission, token);");
+    expect(result.compactDiff).toContain("## src/file-69.ts [modified]");
+    expect(result.compactDiff).toContain("1 changed hunk(s) · no model summary");
   });
 });

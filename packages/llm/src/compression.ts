@@ -5,7 +5,7 @@ import type {
 	ParsedDiffHunk,
 } from "@aicr/vcs";
 
-import type { ChatCompletionClient, ModelSpec } from "./index.js";
+import type { ChatCompletionClient, ChatCompletionInput, ModelSpec } from "./index.js";
 
 export interface CompressionConfig {
 	readonly triggerTokens?: number;
@@ -83,6 +83,7 @@ const HIGH_RISK_EXTENSIONS = new Set([
 	".yml",
 	".toml",
 ]);
+export const MAX_DIFF_SUMMARY_REQUESTS = 16;
 
 function getFilePath(file: ParsedDiffFile): string {
 	return file.newPath ?? file.oldPath ?? "(unknown)";
@@ -110,8 +111,6 @@ function scoreSecurityKeywords(text: string): number {
 function scoreHunk(
 	file: ParsedDiffFile,
 	hunk: ParsedDiffHunk,
-	_fileIndex: number,
-	_hunkIndex: number,
 ): number {
 	let score = 0;
 
@@ -237,7 +236,7 @@ export function scoreAndSelectHunks(
 			allHunks.push({
 				fileIndex: fi,
 				hunkIndex: hi,
-				score: scoreHunk(file, hunk, fi, hi),
+				score: scoreHunk(file, hunk),
 			});
 		}
 	}
@@ -252,26 +251,37 @@ export async function generatePerFileSummaries(
 	summarizeModel: ModelSpec,
 	summarizeClient: ChatCompletionClient,
 	budgetTokenLimit?: number,
+	beginSummaryRequest?: ChatCompletionInput["beginModelRequest"],
 ): Promise<PerFileSummary[]> {
 	const summaries: PerFileSummary[] = [];
+	const files = diff.files.map((file, fileIndex) => ({
+		file, fileIndex,
+		score: file.hunks.reduce((highest, hunk) => Math.max(highest, scoreHunk(file, hunk)), 0),
+	}));
+	files.sort((a, b) => b.score - a.score || a.fileIndex - b.fileIndex);
+	let summaryCalls = 0;
+	let modelRequests = 0;
+	const beginModelRequest: NonNullable<ChatCompletionInput["beginModelRequest"]> = async candidate => {
+		if (modelRequests >= MAX_DIFF_SUMMARY_REQUESTS) throw new Error("Diff summary request limit reached.");
+		modelRequests++;
+		return beginSummaryRequest ? beginSummaryRequest(candidate) : async () => undefined;
+	};
 
-	for (let fi = 0; fi < diff.files.length; fi++) {
-		const file = diff.files[fi]!;
+	for (const { file, fileIndex } of files) {
 		const filePath = getFilePath(file);
+		const totalHunks = file.hunks.length;
+		const fallback = { fileIndex, filePath, highRisk: false, totalHunks };
 
-		const fileDiffText = file.hunks.map((h) => formatHunkCompact(h, 3)).join("");
-
-		if (fileDiffText.trim().length === 0) {
-			summaries.push({
-				fileIndex: fi,
-				filePath,
-				summary: `[${file.status}] ${filePath}: empty or binary change.`,
-				highRisk: false,
-				totalHunks: file.hunks.length,
-			});
+		if (totalHunks === 0) {
+			summaries[fileIndex] = { ...fallback, summary: `[${file.status}] ${filePath}: empty or binary change.` };
+			continue;
+		}
+		if (summaryCalls >= MAX_DIFF_SUMMARY_REQUESTS || modelRequests >= MAX_DIFF_SUMMARY_REQUESTS) {
+			summaries[fileIndex] = { ...fallback, summary: `${totalHunks} changed hunk(s) · no model summary` };
 			continue;
 		}
 
+		const fileDiffText = file.hunks.map((h) => formatHunkCompact(h, 3)).join("");
 		const prompt = [
 			"Analyze this code change and produce a structured summary in JSON format:",
 			`File: ${filePath}`,
@@ -286,9 +296,11 @@ export async function generatePerFileSummaries(
 		].join("\n");
 
 		try {
+			summaryCalls++;
 			const result = await summarizeClient.complete({
 				model: summarizeModel,
 				messages: [{ role: "user", content: prompt }],
+				beginModelRequest,
 			});
 
 			let parsed: Record<string, unknown> | undefined;
@@ -306,21 +318,13 @@ export async function generatePerFileSummaries(
 			const desc = typeof parsed?.desc === "string" ? parsed.desc : `Changes in ${filePath}`;
 			const highRisk = parsed?.highRisk === true || impact === "high";
 
-			summaries.push({
-				fileIndex: fi,
-				filePath,
+			summaries[fileIndex] = {
+				...fallback,
 				summary: `[${impact.toUpperCase()}] ${desc}${dangers.length > 0 ? ` | Risks: ${dangers.join("; ")}` : ""}`,
 				highRisk,
-				totalHunks: file.hunks.length,
-			});
+			};
 		} catch {
-			summaries.push({
-				fileIndex: fi,
-				filePath,
-				summary: `[${file.status}] ${filePath}: (summary unavailable)`,
-				highRisk: false,
-				totalHunks: file.hunks.length,
-			});
+			summaries[fileIndex] = { ...fallback, summary: `[${file.status}] ${filePath}: (summary unavailable)` };
 		}
 	}
 
@@ -399,6 +403,20 @@ function buildCompactedDiffWithinBudget(
 	return { compactDiff, selectedHunks: retainedHunks, tokenEstimate };
 }
 
+function hasCompleteTextHunks(file: ParsedDiffFile): boolean {
+	if ((!file.newPath && !file.oldPath) || file.hunks.length === 0 || file.status === "renamed" || file.status === "copied" ||
+		file.rawHeaders.some(header => /^(?:Binary files|GIT binary patch|old mode|new mode|Property changes)/u.test(header))) return false;
+	return file.hunks.every(hunk => {
+		let oldLines = 0;
+		let newLines = 0;
+		for (const line of hunk.lines) {
+			if (line.kind === "context" || line.kind === "delete") oldLines++;
+			if (line.kind === "context" || line.kind === "add") newLines++;
+		}
+		return oldLines === hunk.oldLines && newLines === hunk.newLines;
+	});
+}
+
 export interface CompressDiffOptions {
 	readonly diff: ParsedDiff;
 	readonly promptText: string;
@@ -406,6 +424,7 @@ export interface CompressDiffOptions {
 	readonly config: CompressionConfig;
 	readonly summarizeModel: ModelSpec;
 	readonly summarizeClient: ChatCompletionClient;
+	readonly beginSummaryRequest?: ChatCompletionInput["beginModelRequest"];
 }
 
 export async function compressDiff(options: CompressDiffOptions): Promise<CompressionResult> {
@@ -428,12 +447,23 @@ export async function compressDiff(options: CompressDiffOptions): Promise<Compre
 	const budgetTokenLimit = Math.max(1, Math.floor(compressionTokenLimit * 0.3));
 
 	const selectedHunks = scoreAndSelectHunks(diff, keepTopK);
+	const totalHunks = diff.files.reduce((count, file) => count + file.hunks.length, 0);
+	if (totalHunks > 0 && selectedHunks.length === totalHunks && diff.files.every(hasCompleteTextHunks)) {
+		const descriptions = diff.files.map((file, fileIndex) => ({ fileIndex, filePath: getFilePath(file),
+			summary: `${file.hunks.length} changed hunk(s)`, highRisk: false, totalHunks: file.hunks.length }));
+		const compactDiff = buildCompactedDiff(diff, descriptions, selectedHunks, contextLines);
+		const compressedTokenEstimate = estimatePromptTokenCount(compactDiff);
+		if (compressedTokenEstimate <= compressionTokenLimit) {
+			return { compressed: true, compactDiff, selectedHunks, originalTokenEstimate, compressedTokenEstimate };
+		}
+	}
 
 	const summaries = await generatePerFileSummaries(
 		diff,
 		summarizeModel,
 		summarizeClient,
 		budgetTokenLimit,
+		options.beginSummaryRequest,
 	);
 
 	const compacted = buildCompactedDiffWithinBudget(

@@ -210,7 +210,7 @@ export async function runBuiltinAgentProcess(input: {
     }
     const id = ++lastRequest;
     const phase = frame.type === "model-request" && frame.subagent === true && start.delegateEvidence ? "subagent"
-      : compacting ? "compaction" : input.followUp ? "follow_up" : "primary";
+      : compacting ? "session_compaction" : input.followUp ? "follow_up" : "primary";
     const reply = async (): Promise<void> => {
       signal.throwIfAborted();
       if (frame.type === "search-request") {

@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { appConfigSchema, contentHashOf } from "@aicr/core";
-import { createAgentOrchestrationStore, createReviewModelRequestStore, findImReviewRequest } from "@aicr/store";
+import { claimImReviewRequestById, createAgentOrchestrationStore, createReviewModelRequestStore, findImReviewRequest,
+  updateImReviewRequest, type ModelRequestPhase } from "@aicr/store";
 import { expect, it, vi } from "vitest";
 
 import { createAdminSession } from "../src/admin-auth.js";
@@ -16,6 +17,7 @@ import { storedConnectionIdentity } from "../src/im/social-identity.js";
 import { closeServerApp, createServerApp } from "../src/index.js";
 
 const svn = process.env.AICR_SVN_TEST_EXECUTABLE;
+const usageSignalCodes = ["diff_summary_request_limit_exceeded", "review_request_count_high"];
 
 it("opens the persistent v2 store for file-only configuration without review classification", async () => {
   const parent = resolve("build/tmp/hosted-review-v2");
@@ -73,8 +75,13 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
     }
     if (!(JSON.parse(body) as { stream?: boolean }).stream) {
       diagnostics.push(body);
+      const input = JSON.parse(body) as { messages: { content: string }[] };
+      const { evidence } = JSON.parse(input.messages.at(-1)!.content) as { evidence: { id: string; code: string }[] };
+      const findings = evidence.filter(item => usageSignalCodes.includes(item.code)).map(({ id }) => ({
+        id, analysis: "The request ledger shows a high completed request count.", check: "Check for repeated work in the recorded phase.",
+      }));
       response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
-        choices: [{ message: { content: '{"outcome":"no_issue"}' } }],
+        choices: [{ message: { content: JSON.stringify(findings.length ? { outcome: "findings", findings } : { outcome: "no_issue" }) } }],
         usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 },
       }));
       return;
@@ -171,6 +178,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
       configDocument: { document, digest: contentHashOf(document) } });
     const database = app.store!;
     const queue = createAgentOrchestrationStore(database, namespace);
+    const ledger = createReviewModelRequestStore(database, namespace);
     let requestId: string | undefined;
     if (owner === "im_command") {
       const generation = await app.runtimeConfig!.admission();
@@ -216,19 +224,94 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
       source: { revision } });
     expect(await queue.listImprovementJobs()).toEqual([]);
     expect(diagnostics).toHaveLength(0);
+    const executing = (await queue.read(key))!;
+    const originalRequests = await ledger.readRun(executing);
+    expect(originalRequests).toHaveLength(3);
+    expect(originalRequests.every(row => row.attempt?.nodeId === "review")).toBe(true);
+    const seedCompleted = async (phase: ModelRequestPhase, count: number) => {
+      const journal = ledger.journal(executing, originalRequests[0]!.attempt);
+      for (let turn = 1; turn <= count; turn++) {
+        await (await journal.begin(turn, phase, originalRequests[0]!))({ state: "completed", status: 200,
+          ...(turn > 1 ? { usage: { totalTokens: 10 } } : {}) });
+      }
+    };
+    // Attach aggregate fixtures while the real review waits for its publication receipt.
+    if (owner === "auto_commit") {
+      await seedCompleted("compaction", 126);
+      await seedCompleted("diff_summary", 17);
+      await seedCompleted("follow_up", 64);
+      await seedCompleted("session_compaction", 1);
+    } else if (owner === "im_command") {
+      await seedCompleted("diff_summary", 16);
+      await seedCompleted("diff_summary", 16);
+      await seedCompleted("primary", 61);
+    }
     deliveryHeld.resolve();
     await vi.waitFor(async () => expect(await queue.read(key)).toMatchObject({ status: "succeeded",
       completed: { "1:review": { evidence: { request_state: "succeeded" } } },
-      improvementJob: { status: "no_issue", requests: 1 },
+      improvementJob: { status: owner === "auto_commit" ? "exported" : "no_issue", requests: 1 },
     }), { timeout: 5000 });
     const root = (await queue.read(key))!;
-    const requests = await createReviewModelRequestStore(database, namespace).readRun(root);
-    expect(requests.filter(row => row.phase !== "improvement_loop")).toHaveLength(3);
-    expect(requests.filter(row => row.phase !== "improvement_loop").every(row => row.attempt?.nodeId === "review")).toBe(true);
+    const requests = await ledger.readRun(root);
+    expect(requests.filter(row => row.phase === "improvement_loop")).toHaveLength(1);
     expect(modelInputs.join("\n")).toContain("private fixture marker");
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]).not.toMatch(/private fixture marker|fixture-user|fixture-corp/u);
+    const diagnosticRequest = JSON.parse(diagnostics[0]!) as { messages: { content: string }[] };
+    const diagnosisInput: unknown = JSON.parse(diagnosticRequest.messages.at(-1)!.content);
+    if (owner === "auto_commit") {
+      expect(diagnosisInput).toMatchObject({ result: "succeeded", requests: 211, completed_requests: 211,
+        review_request_usage: {
+          diff_summary: { completed: 17, with_token_usage: 16, reported_total_tokens: 160 },
+          review_session: { completed: 67 }, session_compaction: { completed: 1, with_token_usage: 0, reported_total_tokens: 0 },
+          legacy_compaction: { completed: 126 },
+        },
+        evidence: [{ code: usageSignalCodes[0], evidence: expect.stringContaining("17 model requests") },
+          { code: usageSignalCodes[1], evidence: expect.stringContaining("67 primary or follow-up") }],
+      });
+      const folder = join(dir, "improvement", root.improvement!.library, "0000000001");
+      const files = await readdir(join(folder, "issues"));
+      const cards = await Promise.all(files.map(file => readFile(join(folder, "issues", file), "utf8")));
+      expect(cards).toHaveLength(2);
+      expect(cards.join("\n").replaceAll("\\_", "_")).toContain(usageSignalCodes[0]);
+      expect(cards.join("\n").replaceAll("\\_", "_")).toContain(usageSignalCodes[1]);
+    } else if (owner === "im_command") {
+      expect(diagnosisInput).toMatchObject({ evidence: [], review_request_usage: {
+        diff_summary: { completed: 32 }, review_session: { completed: 64 },
+      } });
+    }
     expect(deliveries).toHaveLength(1);
+    if (owner === "im_command") {
+      const generation = await app.runtimeConfig!.admission();
+      const old = await admitImCommand(database, { config: generation.config, namespace,
+        connectionName: "bot", connectionIdentity: storedConnectionIdentity(connection, namespace),
+        deliveryKey: "saved-publication", payloadDigest: "saved-publication", actor, conversation: { kind: "bot_direct" },
+        command: { kind: "review", repoAlias: "fixture", revision }, now: new Date(),
+        configSnapshotId: generation.snapshotId!, configFileDigest: generation.fileDigest!,
+      });
+      if (old.kind !== "accepted") throw new Error(`Saved IM admission returned ${old.kind}`);
+      const lease = await claimImReviewRequestById(database, { namespace, requestId: old.requestId,
+        owner: "saved-publication", now: new Date(), leaseMs: 30_000 });
+      expect(lease).toBeDefined();
+      const oldKey = { workspaceId: "fixture", taskId: old.requestId };
+      expect(await queue.read(oldKey)).toBeUndefined();
+      const checkpoint = { phase: "publication_pending", publication: {
+        output: { problems: [], summaries: [{ markdown: "Recovered previously saved review." }] }, receipts: [],
+      } };
+      expect(await updateImReviewRequest(database, { requestId: old.requestId, fence: lease!.fence, state: "publishing",
+        resumePhase: "publication_pending", resolvedRevision: revision, baseRevision: base, checkpointJson: JSON.stringify(checkpoint),
+        releaseLease: true, now: new Date() })).toBe(true);
+      await vi.waitFor(async () => expect(await findImReviewRequest(database, namespace, old.requestId)).toMatchObject({ state: "succeeded" }),
+        { timeout: 14_000 });
+      await vi.waitFor(async () => expect(await queue.read(oldKey)).toMatchObject({ status: "succeeded", attemptsStarted: 1 }), { timeout: 5_000 });
+      const adopted = (await queue.read(oldKey))!;
+      expect(adopted.improvementJob).toBeUndefined();
+      expect(await ledger.readRun(adopted)).toEqual([]);
+      expect(modelInputs).toHaveLength(3);
+      expect(diagnostics).toHaveLength(1);
+      expect(deliveries).toHaveLength(2);
+      expect(deliveries[1]).toContain("Recovered previously saved review.");
+    }
     if (webhook) {
       const observation = app.observability!;
       const session = await createAdminSession({ config: observation.adminAuth, sessions: observation.sessionStore },

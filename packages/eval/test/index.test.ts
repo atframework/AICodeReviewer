@@ -190,8 +190,9 @@ describe("@aicr/eval", () => {
   it("matches reported lines within the recorded range and uses each finding once", () => {
     const first = { file: "src/app.ts", line: 2, lineEnd: 4, severity: "high", category: "correctness" } as const;
     const second = { ...first, line: 3, lineEnd: 3, messagePattern: "missing" };
+    const minor = { ...first, line: 10, lineEnd: 10, severity: "low" } as const;
     const example: EvalExample = { id: "ranges", description: "Overlapping reference ranges", changedFiles: [first.file],
-      diff: "diff", expectedProblems: [first, second] };
+      diff: "diff", expectedProblems: [minor, first, second] };
     expect(validateEvalExample(example).valid).toBe(true);
     expect(validateEvalExample({ ...example, expectedProblems: [{ ...first, lineEnd: 1 }] }).valid).toBe(false);
     const report = { ...first, line: 3, message: "missing check" };
@@ -200,8 +201,11 @@ describe("@aicr/eval", () => {
     const compare = (problems: EvalReviewOutput["problems"]) => compareRoutingHoldout({ rubricVersion: "ranges",
       fixtures: [{ example, sourceFingerprint, workspace: "example", requiredTier: "complex", replayable: true }],
       results: [{ exampleId: example.id, sourceFingerprint, reviews: { routed: { modelIdentity: "model",
-        status: "completed", problems } } }], matchesProblem: problemMatchesExpected }).cases[0]?.reviews[2]?.matchedCritical;
-    expect(compare([report])).toBe(1);
-    expect(compare([report, { ...report, line: 4, message: "different issue" }])).toBe(2);
+        status: "completed", problems } } }], matchesProblem: problemMatchesExpected }).cases[0]?.reviews[2];
+    expect(compare([report])).toMatchObject({ matchedCritical: 1, unexpected: 0 });
+    const other = { ...report, line: 4, message: "different issue" };
+    expect(compare([report, other])).toMatchObject({ matchedCritical: 2, unexpected: 0 });
+    const minorReport = { ...minor, message: "minor issue" };
+    expect(compare([report, other, report, minorReport, minorReport])).toMatchObject({ matchedCritical: 2, unexpected: 2 });
   });
 });

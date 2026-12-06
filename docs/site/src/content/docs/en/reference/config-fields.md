@@ -562,9 +562,10 @@ the reference tables apply when reading earlier configuration revisions.
 | `agent.package_store` | object | — | Package check interval and non-decreasing retry delays in hours. |
 | `agent.package_store.check_interval_hours` | int 6–168 | `24` | Check interval for movable packages. |
 | `agent.package_store.retry_delays_hours` | int[] | `[24, 72]` | Long retry delays. The defaults allow three total attempts. |
-| `agent.improvement_loop` | object | — | Post-task analysis for the built-in v2 DAG. Set both fields to enable it. |
+| `agent.improvement_loop` | object | — | Post-task analysis for the built-in v2 DAG. Set `model_chain` and `knowledge_dir` to enable it. |
 | `agent.improvement_loop.model_chain` | string | — | Named group in `llm.model_chain` for the diagnosis requests. The group needs known input and output price and token limits. |
 | `agent.improvement_loop.knowledge_dir` | string | — | Host directory for Markdown indexes and issue cards. Relative paths resolve against the deployment base directory. Set this in global configuration. |
+| `agent.improvement_loop.max_knowledge_mib` | integer | 256 | Combined UTF-8 library JSON limit in MiB per deployment namespace. Set a positive integer in global configuration. |
 | `agent.context_compaction.auto` | boolean | `true` | Enable auto-compaction |
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | Compaction trigger threshold |
 | `agent.context_compaction.trigger_tokens` | int > 0 | — | Absolute token threshold. The built-in Agent uses 262144 when omitted and also applies the percentage and model-window limits. |
@@ -627,7 +628,7 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.max_files` | int > 0 | `2000` | Max analyzed files per review; counts only files that pass the `review.include`/`exclude` filters — filter-passing paths beyond the cap are dropped with a visible truncation log, excluded files never count |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch budget (20 MiB) over the analyzed diff only: files dropped by the review filters never count toward it; oversized analyzed patches are rejected before model calls and the rejection reason shows as a failed run in Recent Runs |
 | `review.routing.enabled` | boolean | off | Enable classification before review dispatch. Workspaces and matching rules can override this setting. |
-| `review.routing.classifier_model_chain` | string | — | Nonempty `llm.model_chain` group for the bounded, tool-free classification request. Required when routing is enabled. |
+| `review.routing.classifier_model_chain` | string | — | Nonempty `llm.model_chain` group for tool-free classification when host rules cannot already select the complex tier. Required when routing is enabled. |
 | `review.routing.simple_model_chain` | string | — | Nonempty model group for changes classified as simple with complete evidence. Required when routing is enabled. |
 | `review.routing.evaluation.enabled` | boolean | `false` | Store a versioned sampling decision and accept inline assessments from initially complex built-in reviews. Background comparisons support built-in Git webhook reviews with fixed revisions. |
 | `review.routing.evaluation.simple_shadow_rate` | number | `0` | Probability from 0 to 1 of selecting an initially simple review for a complex-chain comparison. |

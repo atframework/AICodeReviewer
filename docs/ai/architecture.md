@@ -443,7 +443,10 @@ AICR 采用**两层上下文管理**，两者互补：
 
 #### 3.3.1 AICR 侧 Diff 压缩（review model 看到之前）
 
-- 压缩是 `summarize -> review` 两阶段，而不是简单截断 diff。
+- 压缩先尝试用本地渲染保留全部文本改动行和文件路径。全部变更块在配置的数量和输入预算内时，直接交给评审模型。
+  需要用模型摘要时，单次 diff 压缩最多发出 16 次摘要模型请求，
+  其中包含重试和切换模型。文件按其优先级最高的变更块排序。未生成模型摘要的文件保留文件状态和变更块数，
+  选中的原始变更块继续按输入预算保留。
 - 触发阈值由 token 预算与输入占比共同决定。
 - 当 `compression` 配置缺失时，bootstrap 从 review model 的 `contextWindow` 派生默认配置
   （`toDefaultCompressionConfig`：`trigger_tokens = min(131072, max(8192, floor(contextWindow × 0.6)))`，

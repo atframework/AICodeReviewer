@@ -260,7 +260,7 @@
 
 实施批次 [A06](#a06)。对应签收 [review-routing](review-refactor-acceptance.md#快速分类简繁评审与-model_chain)。
 
-1. 基于准备后的净变更选有界分类输入。初始用低成本链，对照允许高能力分类链。
+1. 基于准备后的净变更选有界分类输入。宿主发现高风险、证据缺失或必须用复杂档时直接选路。需要模型判断时用低成本链，对照可用高能力分类链。
 2. 按 classifier/simple/complex 命名组、风险守卫和失败原因派发，记录初判与初派。
 3. 比较纯文案、单行权限/结算、跨模块、截断及禁用。固定输入做四组评估。
 
@@ -459,7 +459,7 @@
 
 | 子步 | 实现动作 | 验证产物与通过条件 |
 | --- | --- | --- |
-| A06.1 | 在固定 revision、过滤净 diff 后构造有界分类输入；严格解析 tier/signals。在分类前走现有准入。将分类器、简单、复杂组经固定 generation 解析，禁用时走原主链。 | 纯文字和单行权限变更进不同链；截断、malformed、超时、文本内指令等按 R1/R2 处理。分类 prompt 可见工具数为 0；关闭路由额外分类请求为 0。 |
+| A06.1 | 在固定 revision、过滤净 diff 后构造有界分类输入，先检查宿主复杂档条件，再对剩余输入做模型分类并严格解析 tier/signals。将分类器、简单、复杂组经固定 generation 解析，禁用时走原主链。 | 纯文字和单行权限变更进不同链。宿主直接判为复杂档时分类账本无新增请求。malformed、超时、文本内指令等按 R1/R2 处理。分类 prompt 可见工具数为 0。 |
 | A06.2 | 在派发前写唯一 decision_id、分类原档及守卫后的初派档；升级时在同一逻辑决策下追加有序事件并交给复杂链，保留原证据。 | 用并发投递、重启和 simple → complex 分别测试。旧步骤分类只一次，升级最多一次，follow-up 和切 provider 不增加决策母数，正式结果只发布一份。 |
 | A06.3 | 接 classifier/reviewer/长任务/摘要四种模板，固定受保护层与可见工具；暴露取证、记录发现和提交结果的工具，模型选择保留在宿主。 | 在合成缺陷、无缺陷、pending 三例检查实际模型请求和 collector。分别得到可核对行号与 summary、合规 skip、补取后继续。命名 prompt 更新只影响相应 generation。 |
 | A06.4 | 长任务保存 task、step、成功条件、固定源、当前链、预算、fence 与已完成记录。第一步前分类，后续按独立工作单元记录并复用已有决策。 | 对只读多批核验及跨模块状态任务分别演练；在步骤结束前后重启或取消。已提交步骤不重做，有副作用的未知结果保留未知。固定四组质量对照移交 A07。 |
@@ -498,7 +498,7 @@
 
 **持久接受、领取及发布恢复。** 从 `packages/store/src/sqlite-migrations.ts`、`packages/store/src/pg-migrations.ts`、`packages/core/src/review-event.ts`、`packages/server/src/runtime-queue.ts` 和现有 review pipeline 开始。[持久状态与 T6–T8](review-trigger-api.md#幂等与持久执行)
 
-接线从 `packages/server/src/review-api-requests-http.ts` 和 `packages/server/src/review-api-worker.ts` 开始。启动扫描器前注册活跃快照查询，并把当前鉴权、固定取源和同一评审入口传入执行器。发布检查点和租约使用同一请求行的 fence。进程重启后用新连接、回环接收端和实际 side-effect 计数复验。[当前增量](../../Plan.md#当前增量验收)
+接线从 `packages/server/src/review-api-requests-http.ts` 和 `packages/server/src/review-api-worker.ts` 开始。启动扫描器前注册活跃快照查询，并把当前鉴权、固定取源和同一评审入口传入执行器。发布检查点和租约使用同一请求行的 fence。进程重启后用新连接、回环接收端和实际 side-effect 计数复验。[机器 API 验收记录](milestones/M43.md#已完成批次)
 
 标准启动已经接收 Git、SVN 和 P4 请求。跨进程或跨副本继续验证 T6–T8 矩阵。管理端按请求 ID 或 run ID 取消。排队及分析中先保存取消结果，再中断执行，发布中先保存取消意图，并继续核对现有收据。[机器 API 的接线与边界](review-trigger-api.md#幂等与持久执行)
 
@@ -581,7 +581,7 @@ O02.5 的离线入口为 `node packages/cli/dist/index.js eval --eval-dir <固�
 
 用 `packages/eval/scripts/capture-routing-holdout.mjs` 采集 R6 的四组实际评审。准备带 `routing.workspace`、`routing.requiredTier`、`routing.replayable` 和 `expectedProblems` 的留出 fixture，固定记录的净补丁和变更路径。清单的 `model_groups` 设置 `simple`、`complex`、`fast_classifier`、`advanced_classifier` 四个组名。`fixtures` 数组每行提供 `id`、本机 Git `repository` 和完整的 `base`、`head`。清单与评测目录包含同一组样例。先运行校验，确认 fixture 数、固定版本和预计执行数。
 
-预期缺陷的 `line` 默认匹配单行。参考标注已有行范围时，可在模型运行前将原标注的末行写入 `lineEnd`。评分继续校验文件、严重性、类别和已设置的文本规则，每条评审结果最多匹配一个关键缺陷。
+预期缺陷的 `line` 默认匹配单行。参考标注已有行范围时，可在模型运行前将原标注的末行写入 `lineEnd`。评分校验文件、严重性、类别和已设置的文本规则。先匹配关键缺陷，再匹配其他预期缺陷。每条评审发现和每项标注最多各使用一次。多报的重复发现计入额外发现。
 
 ```sh
 node packages/eval/scripts/capture-routing-holdout.mjs \
@@ -645,6 +645,8 @@ IM 命令使用原请求租约。报告收据落库前，根任务保持执行�
 **统一使用内置 v2 DAG，退役外部 Agent。** A07 须先证明各入口能在 v2 上完成原任务。切换后所有新 Agent 任务由 v2 编排器准入，简单任务可用单节点 DAG。旧顺序队列只在迁移窗口排空或转换，随后移除旧执行分支。历史配置和报告保留迁移与只读用途。[退役与回滚](builtin-agent-runtime.md#退役与回滚)
 
 早期公网试点通过 `review.routing.orchestration.automatic_review: true` 打开自动评审。切换时核对有效编排为 `enabled: true` 和 `mode: execute`，通过配置发布器新建修订并移除试点字段，同步迁移挂载的 YAML。CLI 的服务、评审试运行、评测与配置校验均要求 v2 设置。旧队列排空后移除顺序执行器及其配置字段，历史记录可查询，重放原请求可取回原收据，新请求返回 `410 use_v2`。业务库升到 031 后，用支持 031 的镜像读取同一份业务库进行回滚，以保留切换期间新增的记录。
+
+切换前已经保存评审结果的请求，可以持原固定来源、可读取的配置快照和发布检查点领取 v2 节点来完成剩余发布。恢复使用已保存的评审结果，遵守原发布收据及现行授权。如果该请求没有先前的 v2 运行记录，恢复只记发布结果，新节点不补做旧执行的诊断。[回环恢复验收](../../packages/server/test/hosted-review-v2-live.test.ts)
 
 回滚前暂停新请求和自动调度，核对评审入口与各队列均已排空。旧编排 worker 会扫描所有运行中的编排任务，因此 SQLite 回滚制品在入队暂停后检查编排、长任务、机器 API 和 IM 队列，仍有任务时退出并保留原记录。恢复新版本继续完成这些任务后再做回滚。自动提交队列若使用独立存储，也要单独核对。
 

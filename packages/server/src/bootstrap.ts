@@ -6699,7 +6699,8 @@ async function bootstrapServerAppCore(
   const improvementPromptPath = fileURLToPath(new URL("../../../prompts/system/agent-improvement-loop.system.md", import.meta.url));
   let improvementPrompt: Promise<string> | undefined;
   const loadImprovementPrompt = () => improvementPrompt ??= loadSystemPromptTemplate(improvementPromptPath);
-  const useReviewDag = (generation: RuntimeConfigGeneration, event: ReviewEvent) => {
+  const useReviewDag = (generation: RuntimeConfigGeneration, event: ReviewEvent, resumePublication = false) => {
+    if (requireV2 && resumePublication) return true;
     const policy = resolveAnalysisSelection(generation.config, event.workspaceId,
       executionRoute(generation.config, event)).reviewRouting.orchestration;
     const enabled = policy?.enabled === true && policy.mode === "execute";
@@ -7366,7 +7367,7 @@ async function bootstrapServerAppCore(
       executeReview: createImReviewExecutor({ store, orchestrationOptions,
         async prepareDag({ event, request, resume, signal }, checkGrant) {
           const generation = await runtimeConfig.resolveGeneration(request.configSnapshotId === "file-only" ? null : request.configSnapshotId);
-          if (!useReviewDag(generation, event)) return undefined;
+          if (!useReviewDag(generation, event, resume !== undefined)) return undefined;
           if (!hostedReview || !request.resolvedRevision) throw new Error("The v2 review requires a persisted fixed source.");
           return hostedReview({ owner: "im_command", requestId: request.requestId, runId: request.runId,
             admissionId: request.requestId, revision: request.resolvedRevision,

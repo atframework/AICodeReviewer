@@ -326,6 +326,10 @@ Sources: `packages/store/src/schema.ts`, `database.ts`, store tests, architectur
   Normalize them before comparing or persisting integer time windows. The
   machine review API's shared limiter rounds down and retains its failure
   path for a missing or invalid clock (`review-api.test.ts`).
+- The machine review API credential editor relies on token-list shape. Mask
+  each literal secret and preserve the approved metadata and empty arrays.
+  The browser test waits for the post-save globals response. It checks the
+  saved view after refresh (`config-api.test.ts`, `config-ui.spec.ts`).
 - Old-schema tests must reproduce the actual prior DDL, removing all later
   columns before stamping its version. Migration DDL and the version write must
   be atomic. Verify preserved receipts and reopening, and update derived state

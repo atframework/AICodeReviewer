@@ -1211,7 +1211,7 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await globalTokens.fill(JSON.stringify([{ id: "browser-ops", principal: "ops", scopes: ["review:read"],
       workspaces: ["default-project"], secret: { value: globalSecret } }]));
     await page.getByRole("button", { name: "Save review API settings", exact: true }).click();
-    await expect(globalTokens).toHaveValue(/<redacted>/u);
+    await expect(globalTokens).toHaveValue(/"id": "browser-ops"[\s\S]*"secret": "<redacted>"/u);
     await expect(globalTokens).not.toHaveValue(new RegExp(globalSecret, "u"));
     await openConfigTab(page, "Workspaces");
     const drawer = page.locator("#config-editor");
@@ -1225,7 +1225,7 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await drawer.getByRole("button", { name: "Save review API settings", exact: true }).click();
     await expect(drawer).toBeHidden();
     await openWorkspace();
-    await expect(workspaceTokens).toHaveValue(/<redacted>/u);
+    await expect(workspaceTokens).toHaveValue(/"id": "browser-workspace"[\s\S]*"secret": "<redacted>"/u);
     expect(JSON.stringify(await apiCollection(request, await bearerToken(page), "workspace"))).not.toContain(workspaceSecret);
     await drawer.getByRole("button", { name: "Clear review API token override", exact: true }).click();
     await expect(drawer).toBeHidden();
@@ -1241,11 +1241,16 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(drawer).toBeHidden();
     await openConfigTab(page, "Advanced");
     await globalTokens.fill("[]");
-    const [saved] = await Promise.all([
+    const [saved, refreshed] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/config/changesets") && response.request().method() === "POST"),
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname.endsWith("/config/globals") && url.searchParams.get("prefix") === "review_api";
+      }),
       page.getByRole("button", { name: "Save review API settings", exact: true }).click(),
     ]);
     expect(saved.ok()).toBe(true);
+    expect(await refreshed.json()).toMatchObject({ value: { tokens: [] } });
     await expect(globalTokens).toHaveValue("[]");
   });
 

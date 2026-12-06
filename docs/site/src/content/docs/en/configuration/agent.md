@@ -20,6 +20,7 @@ agent:
   # improvement_loop:
   #   model_chain: default
   #   knowledge_dir: /app/data/agent-improvement
+  #   max_knowledge_mib: 256
   timeout_seconds: 1800
   auto_approve: true
   context_compaction:
@@ -116,6 +117,24 @@ Open the latest `INDEX.md` to review recurring issues and their evidence.
 The Loop groups confirmed host response-size limits across stages in the same
 project. A stream interruption with an unknown cause retains its original stage
 and model.
+For hosted reviews, the request ledger records pre-review diff summaries and
+in-session compaction as `diff_summary` and `session_compaction`. The Loop
+checks completed request counts even when the review succeeds. For example,
+more than 64 primary and follow-up requests in a review flags it for diagnosis.
+The review can continue past this diagnostic reference.
+For each diagnosis, the runtime looks up the current issue fingerprints in the
+project's index and sends summaries of up to five matching entries to the model.
+Each deployment namespace can register up to 128 project libraries. Set
+`max_knowledge_mib` to a positive integer to change its total UTF-8 database JSON
+limit, which defaults to 256 MiB. The runtime checks the active limit when admitting
+a new library or writing to the database. At the size limit, updates that
+fit the current size and withdrawals can still go through. Diagnosis that needs
+more space reports `knowledge_capacity_reached`, and a maintenance request that
+needs more space returns HTTP 409 with the same code. Read-only previews use no
+quota. The size limit measures the database JSON.
+An invalid directory or a damaged export ends the affected diagnosis with
+`library_path_invalid` or `library_validation_failed`. A temporary storage error
+can retry the export after the finding has been committed.
 [Inspect diagnosis status](/en/start/dashboard/#v2-long-tasks).
 
 ## `agent.timeout_seconds` — hard per-run cap

@@ -2,7 +2,7 @@
 
 For repository development, use the checked-in root guide and skill index.
 Check the client's effective paths, settings and version before enabling another
-bridge. Product adapter bundles have a separate [integration workflow](../../../.agents/skills/agent-runtime-integration/SKILL.md).
+bridge. The built-in AICR review bundle follows the [runtime integration workflow](../../../.agents/skills/agent-runtime-integration/SKILL.md).
 
 ## VS Code Copilot customization
 
@@ -30,10 +30,14 @@ bridge. Product adapter bundles have a separate [integration workflow](../../../
   plugin and session settings. Keep the import for mixed sessions. Inspect
   loaded files with `/context` and check local overrides. For skills, use the
   root guide's fallback index if native discovery omits the project directory.
-  A link in the index guides an explicit read. For headless adapter changes,
-  check print mode, JSON output, MCP isolation, web-tool permissions and
-  environment names against the CLI version in use.
-- `update_trigger`: Re-check when changing `CLAUDE.md`, adding `.claude/` assets, changing the claude-code adapter command line or env translation, or relying on Claude-specific frontmatter or plugin behavior.
+  A link in the index guides an explicit read.
+- A11 tracks an optional compatibility check for developers using Claude Code
+  in this repository. Open a session from the repository root and a subdirectory,
+  inspect the loaded instructions with `/context`, and verify where skills
+  load from, whether they can be invoked, and which permissions apply.
+  The earlier audit verified the import in the file. The live check remains
+  open because `claude` was unavailable in that environment.
+- `update_trigger`: Re-check when changing `CLAUDE.md`, adding `.claude/` assets, or relying on Claude-specific frontmatter or plugin behavior.
 
 ## Windsurf
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createMemoryConfigStore } from "@aicr/core";
 import { createResilientChatClient, dispatchDirectModelRequest, LlmProviderError, type ModelSpec } from "@aicr/llm";
@@ -31,11 +31,13 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
   const adminAuth = { username: "admin", password: "test-password", sessionTtlSeconds: 60 };
   const token = (await createAdminSession({ config: adminAuth, sessions: sessionStore }, adminAuth.username, adminAuth.password))!.token;
   const generation = { snapshotId: null, fileDigest: "fixture", config: {
-    llm: {}, agent: { improvement_loop: undefined as { model_chain?: string; knowledge_dir?: string } | undefined },
+    llm: {}, agent: { improvement_loop: undefined as { model_chain?: string; knowledge_dir?: string; max_knowledge_mib?: number } | undefined },
   } };
   const knowledge = join(scratchRoot, "improvement");
   const diagnosticModels = ["diag-primary", "diag-backup"].map(modelId => ({ ...model, modelId }));
   const diagnosticCalls: string[] = [];
+  const diagnosticCandidates: { id: string; code: string; count: number; analysis: string }[][] = [];
+  const libraryRead = vi.spyOn(queue, "readImprovementLibrary");
   let fabricateEvidence = false;
   const gateway = createResilientChatClient({
     providers: [{ id: model.providerId, kind: "openai_compatible" }],
@@ -51,7 +53,10 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
         if (primary) throw new LlmProviderError("fixture rate limit", { status: 429 });
         expect(input.messages[0]?.content).toContain("Agent Improvement Loop");
         expect(input.messages[1]?.content).not.toContain("Missing tool call");
-        const { evidence } = JSON.parse(String(input.messages[1]?.content)) as { evidence: { code: string; id: string }[] };
+        const { evidence, candidates } = JSON.parse(String(input.messages[1]?.content)) as {
+          evidence: { code: string; id: string }[]; candidates: typeof diagnosticCandidates[number];
+        };
+        diagnosticCandidates.push(candidates);
         const transport = evidence.filter(entry => entry.code === "response_limit" || entry.code === "interrupted");
         if (transport.length) return { modelId: input.model.modelId, providerId: model.providerId, raw: null, usage: { totalTokens: 50 },
           content: JSON.stringify({ outcome: "findings", findings: transport.map(({ id }) => ({
@@ -212,6 +217,8 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     expect(index).toContain(`issues/${file}`);
     expect(await readFile(join(current, "issues", file!), "utf8")).toContain("Affected tasks: 2");
     expect(diagnosticCalls).toHaveLength(6);
+    expect(diagnosticCandidates).toEqual([[], [], [{ id: file!.slice(0, -3), code: "plan_not_submitted", count: 1,
+      analysis: "The planning response left no tool receipt." }]]);
     fabricateEvidence = true;
     const bad = randomUUID();
     expect((await submit("Missing tool call", bad)).status).toBe(202);
@@ -257,10 +264,13 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
       expect(await readdir(join(directory, "0000000006", "issues"))).toEqual([]);
     }, { timeout: 5_000 });
     const afterWithdrawal = randomUUID();
+    libraryRead.mockClear();
     expect((await submit("Missing tool call", afterWithdrawal)).status).toBe(202);
     await vi.waitFor(async () => expect(await get(afterWithdrawal)).toMatchObject({
       improvement_loop: { status: "no_issue" },
     }), { timeout: 5_000 });
+    expect(libraryRead).not.toHaveBeenCalled();
+    expect(diagnosticCandidates.at(-1)).toEqual([]);
     await appendFile(join(directory, "0000000006", "INDEX.md"), "\nchanged outside the writer\n");
     database.sqlite.prepare("DELETE FROM agent_improvement_libraries WHERE library_id = ?").run(scope);
     const corrupted = randomUUID();
@@ -268,6 +278,41 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     await vi.waitFor(async () => expect(await get(corrupted)).toMatchObject({
       improvement_loop: { status: "failed", reason: "library_validation_failed" }, improvement_requests: [],
     }), { timeout: 5_000 });
+
+    const invalidPath = join(scratchRoot, "file-instead-of-library");
+    await writeFile(invalidPath, "fixture");
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: invalidPath };
+    const invalid = randomUUID();
+    expect((await submit("Missing tool call", invalid)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(invalid)).toMatchObject({
+      improvement_loop: { status: "failed", reason: "library_path_invalid" }, improvement_requests: [],
+    }), { timeout: 5_000 });
+
+    const recoveryLibrary = join(scratchRoot, "export-recovery");
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: recoveryLibrary };
+    const retry = randomUUID();
+    const initialCalls = diagnosticCalls.length;
+    libraryRead.mockRejectedValueOnce(new Error("Temporary store read failed during export."));
+    expect((await submit("Missing tool call", retry)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(retry)).toMatchObject({
+      improvement_loop: { status: "applied", reason: "retry_wait" },
+    }), { timeout: 5_000 });
+    const stored = (await queue.read({ taskId: retry, workspaceId: "fixture" }))!;
+    const recoveryRoot = join(recoveryLibrary, stored.improvement!.library);
+    for (const name of [".export-old123", ".export-new123", "keep"]) {
+      await mkdir(join(recoveryRoot, name), { recursive: true });
+      await writeFile(join(recoveryRoot, name, "fixture"), "temporary export");
+    }
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+    await utimes(join(recoveryRoot, ".export-old123"), twoDaysAgo, twoDaysAgo);
+    database.sqlite.prepare(`UPDATE agent_orchestration_runs SET improvement_ready_at = 1,
+      payload_json = json_set(payload_json, '$.improvementJob.readyAt', 1) WHERE operation_id = ?`).run(retry);
+    await vi.waitFor(async () => expect(await get(retry)).toMatchObject({
+      improvement_loop: { status: "exported" },
+    }), { timeout: 5_000 });
+    expect(diagnosticCalls.length - initialCalls).toBe(2);
+    expect(await readFile(join(recoveryRoot, "0000000001", "INDEX.md"), "utf8")).toContain("1 task(s)");
+    expect((await readdir(recoveryRoot)).sort()).toEqual([".export-new123", "0000000001", "keep"]);
 
     const rateLibrary = join(scratchRoot, "rate-library");
     generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: rateLibrary };
@@ -288,8 +333,10 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     expect(merged).toContain("follow\\_up: rejected\\_http\\_429");
     const transportLibrary = join(scratchRoot, "transport-library");
     generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: transportLibrary };
+    const transportTasks: string[] = [];
     for (const objective of ["Host limit in planning", "Host limit in follow-up"]) {
       const id = randomUUID();
+      transportTasks.push(id);
       expect((await submit(objective, id)).status).toBe(202);
       await vi.waitFor(async () => expect(await get(id)).toMatchObject({
         improvement_loop: { status: "exported" },
@@ -308,6 +355,63 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     expect(responseLimitCard).toContain("Affected tasks: 2");
     expect(responseLimitCard).toContain("response byte limit in: planner");
     expect(responseLimitCard).toContain("response byte limit in: follow\\_up");
+
+    const existingBytes = database.sqlite.prepare("SELECT SUM(octet_length(payload_json)) FROM agent_improvement_libraries WHERE namespace = 'test'")
+      .pluck().get() as number;
+    const archivedFixture = JSON.stringify({ edition: 1, cards: [], overflow: 0 });
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: transportLibrary, max_knowledge_mib: 1 };
+    database.sqlite.prepare("INSERT INTO agent_improvement_libraries VALUES ('test', 'archived-capacity-fixture', 1, ?)")
+      .run(archivedFixture.padEnd(1024 * 1024 - existingBytes));
+    const responseLimitIssue = transportFiles[cards.indexOf(responseLimitCard)]!.slice(0, -3);
+    const responseLimitTask = transportTasks.at(-1)!;
+    const resolveTransportIssue = () => app.request(
+      `${url}/${responseLimitTask}/improvement/issues/${responseLimitIssue}/resolve?workspace_id=fixture`,
+      { method: "POST", headers, body: JSON.stringify({ expected_edition: 2, fix: "fixture-fix", verification: "Replayed the transport check." }) });
+    const rejectedResolution = await resolveTransportIssue();
+    expect(rejectedResolution.status).toBe(409);
+    expect(await rejectedResolution.json()).toEqual({ error: "knowledge_capacity_reached" });
+    expect(await get(responseLimitTask)).toMatchObject({ improvement_loop: { status: "exported" } });
+
+    const newLibrary = join(scratchRoot, "byte-limited-library");
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: newLibrary, max_knowledge_mib: 1 };
+    const unavailable = randomUUID();
+    expect((await submit("Missing tool call", unavailable)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(unavailable)).toMatchObject({
+      improvement_loop: { status: "skipped", reason: "knowledge_capacity_reached" }, improvement_requests: [],
+    }));
+    await expect(readdir(newLibrary)).rejects.toMatchObject({ code: "ENOENT" });
+
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: transportLibrary, max_knowledge_mib: 2 };
+    const acceptedResolution = await resolveTransportIssue();
+    expect(acceptedResolution.status).toBe(202);
+    expect(await acceptedResolution.json()).toEqual({ edition: 3 });
+    await vi.waitFor(async () => expect(await get(responseLimitTask)).toMatchObject({ improvement_loop: { status: "exported" } }));
+    database.sqlite.prepare("DELETE FROM agent_improvement_libraries WHERE namespace = 'test' AND library_id = 'archived-capacity-fixture'").run();
+
+    const occupied = database.sqlite.prepare("SELECT COUNT(*) FROM agent_improvement_libraries WHERE namespace = 'test'").pluck().get() as number;
+    for (let slot = occupied; slot < 128; slot++) {
+      expect(await queue.restoreImprovementLibrary(`capacity-fixture-${slot}`, { edition: 1, cards: [], overflow: 0 })).toBeDefined();
+    }
+    const fullLibrary = join(scratchRoot, "unopened-library");
+    generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: fullLibrary };
+    const callsBeforeCapacity = diagnosticCalls.length;
+    const capacity = randomUUID();
+    expect((await submit("Missing tool call", capacity)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(capacity)).toMatchObject({ status: "failed",
+      improvement_loop: { status: "skipped", reason: "knowledge_capacity_reached" }, improvement_requests: [],
+    }));
+    expect(diagnosticCalls).toHaveLength(callsBeforeCapacity);
+    await expect(readdir(fullLibrary)).rejects.toMatchObject({ code: "ENOENT" });
+
+    mode = "shadow";
+    const capacityPreview = randomUUID();
+    expect((await submit("Missing tool call", capacityPreview, dryRunSourceId)).status).toBe(202);
+    await vi.waitFor(async () => expect(await get(capacityPreview)).toMatchObject({
+      improvement_loop: { status: "preview", preview: [{ code: "plan_not_submitted" }] },
+    }));
+    await expect(readdir(fullLibrary)).rejects.toMatchObject({ code: "ENOENT" });
+
+    mode = "execute";
     generation.config.agent.improvement_loop = { model_chain: "diagnostic" };
     const disabled = randomUUID();
     expect((await submit("Missing tool call", disabled)).status).toBe(202);

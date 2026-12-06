@@ -462,6 +462,11 @@ The resolved metadata is consumed by three subsystems:
 1. **Diff compression** — `compression.trigger_tokens` and `max_input_ratio`
    default from the model's `context_window` when the `compression` section is
    omitted. Larger windows raise the compression threshold automatically.
+   If all textual hunks are complete and fit the hunk limit and input budget,
+   compression keeps every changed line locally. The model-summary path makes up
+   to 16 summary requests, including retries
+   and fallback. Files without a model summary retain their change status and hunk
+   count within the compact diff's input budget.
 2. **`llm.budget` accounting** — catalog pricing replaces the legacy flat cost
    estimate, so spend caps reflect real per-token prices.
 3. **Agent config injection** — the context window, max output tokens, vision

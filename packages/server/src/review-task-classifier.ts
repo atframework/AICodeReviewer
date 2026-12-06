@@ -186,6 +186,7 @@ export function parseReviewRoutingLabel(response: unknown): ClassifierLabel | un
 /** Use the host gateway so classifier usage, retry and fallback can be attributed to this stage. */
 export async function classifyReviewTask(options: {
   readonly input: ReviewClassificationInput;
+  readonly forceComplex?: boolean;
   readonly systemPrompt: string;
   readonly client: LlmGatewayChatClient;
   readonly model: ModelSpec;
@@ -193,6 +194,10 @@ export async function classifyReviewTask(options: {
   readonly timeoutMs?: number;
   readonly beginModelRequest?: NonNullable<ChatCompletionInput["beginModelRequest"]>;
 }): Promise<ReviewClassification> {
+  options.signal?.throwIfAborted();
+  if (options.forceComplex || options.input.highRisk) return { tier: "complex", reason: "host_guard" };
+  if (options.input.incomplete) return { tier: "complex", reason: "incomplete" };
+
   const timeout = AbortSignal.timeout(options.timeoutMs ?? CLASSIFICATION_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let completion: LlmGatewayCallResult;
@@ -229,8 +234,6 @@ export async function classifyReviewTask(options: {
   const label = parseLabel(completion.content);
   const reason = completion.budgetExceeded ? "budget_exceeded"
     : timeout.aborted ? "timeout"
-    : options.input.highRisk ? "host_guard"
-    : options.input.incomplete ? "incomplete"
     : !label ? "malformed"
     : label.tier === "uncertain" ? "uncertain"
     : label.tier === "simple" && label.signals.includes("docs_only") && !options.input.onlyDocuments ? "host_guard"

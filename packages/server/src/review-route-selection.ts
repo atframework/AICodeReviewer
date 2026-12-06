@@ -142,7 +142,7 @@ export function createReviewRouteSelector(options: {
       const journal = input.persistDecision ? options.classifierJournal?.(runKey) : undefined;
       let turn = 0;
       try {
-        classification = await classifyReviewTask({ input: evidence, systemPrompt,
+        classification = await classifyReviewTask({ input: evidence, forceComplex: input.forceComplex, systemPrompt,
           model: classifier.model, client: classifier.llm, ...(input.signal ? { signal: input.signal } : {}),
           ...(journal ? { beginModelRequest: (model: ModelSpec) => journal.begin(++turn, "classifier", model) } : {}),
         });
@@ -150,7 +150,6 @@ export function createReviewRouteSelector(options: {
         if (!(error instanceof LlmBudgetExceededError)) throw error;
         classification = { tier: "complex", reason: "budget_exceeded" };
       }
-      if (input.forceComplex && classification.tier === "simple") classification = { ...classification, tier: "complex", reason: "host_guard" };
       decision = recordDecision(runKey, classification);
       if (input.persistDecision) await store.settle(key, decision);
     } else {

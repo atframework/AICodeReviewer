@@ -151,6 +151,7 @@ SearXNG 凭据；保存与继承值相同的端点只会固定目的地，不会
 管理单个工作区的凭据。保留 token ID 即可保留已遮罩的密钥。工作区记录需要 `id`、`principal`、
 `scopes`，以及 `secret_env` 或 `secret`。全局记录还需要 `workspaces`。新录入的字面值使用
 `{"secret":{"value":"…"}}`，配置数据库会封存。启用 API 需要持久 SQLite 或 PostgreSQL 业务库。
+保存 `[]` 可清空该范围的令牌列表，刷新后表单仍显示空列表。
 服务写入固定 VCS 目标并排队后才接受请求。持久派发不可用时返回 503。
 使用内置 Agent 处理 API 评审时，在共享业务库的 worker 上设置 `AICR_CONFIG_SECRETS_KEY`，
 接替的 worker 即可从补审前的加密检查点继续。轮换密钥时，活动评审还未结束前，

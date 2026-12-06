@@ -102,7 +102,7 @@ function quantified(values: readonly (number | undefined)[]) {
     p95: full ? observed[Math.ceil(observed.length * 0.95) - 1] : null };
 }
 
-function matchCriticalFindings(expected: readonly EvalExpectedProblem[], actual: readonly EvalUnexpectedProblem[],
+function matchFindings(expected: readonly EvalExpectedProblem[], actual: readonly EvalUnexpectedProblem[],
   matches: (problem: EvalUnexpectedProblem, target: EvalExpectedProblem) => boolean) {
   const candidates = expected.map(target => actual.flatMap((problem, index) => matches(problem, target) ? [index] : []));
   const assigned = new Map<number, number>();
@@ -142,13 +142,15 @@ export function compareRoutingHoldout(input: {
     const result = results.get(fixture.example.id);
     if (result && result.sourceFingerprint !== fixture.sourceFingerprint) throw new Error("Calibration source identity mismatch.");
     const { expectedProblems } = fixture.example;
-    const critical = expectedProblems?.filter(expected => expected.severity === "high" || expected.severity === "critical") ?? [];
+    const isCritical = (expected: EvalExpectedProblem) => expected.severity === "high" || expected.severity === "critical";
+    const critical = expectedProblems?.filter(isCritical) ?? [];
+    const targets = [...critical, ...expectedProblems?.filter(expected => !isCritical(expected)) ?? []];
     const delivered = policies.map(policy => {
       const review = result?.reviews[policy];
       const valid = fixture.replayable && expectedProblems !== undefined && review?.status === "completed";
-      const hits = valid ? matchCriticalFindings(critical, review.problems, input.matchesProblem)
-        : new Set<number>();
-      const unexpected = valid ? review.problems.filter(problem => !expectedProblems.some(expected => input.matchesProblem(problem, expected))).length : null;
+      const matched = valid ? matchFindings(targets, review.problems, input.matchesProblem) : new Set<number>();
+      const hits = new Set([...matched].filter(index => index < critical.length));
+      const unexpected = valid ? review.problems.length - matched.size : null;
       return { policy, valid, hits, unexpected, review };
     });
     const [simple, complex] = delivered;

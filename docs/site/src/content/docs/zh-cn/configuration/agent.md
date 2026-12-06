@@ -19,6 +19,7 @@ agent:
   # improvement_loop:
   #   model_chain: default
   #   knowledge_dir: /app/data/agent-improvement
+  #   max_knowledge_mib: 256
   timeout_seconds: 1800
   auto_approve: true
   context_compaction:
@@ -91,6 +92,17 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 该目录应仅向服务运行账户开放。打开最新的 `INDEX.md`，可以查看重复出现的问题及其证据。
 同一项目在不同阶段触发宿主响应大小上限时，相关证据归入同一张问题卡。
 原因未知的流中断按原阶段和模型记录。
+普通评审的请求账本分别用 `diff_summary` 和 `session_compaction` 记录评审前摘要与会话内压缩。
+评审成功后也会检查调用量。例如正式评审和续审合计超过 64 次成功请求时，会把这条证据交给诊断。
+评审可以继续执行。
+每次诊断按本次问题指纹查询对应项目的索引，最多向模型提供五张匹配卡的简要内容。
+同一部署命名空间最多登记 128 个项目库。`max_knowledge_mib` 设置数据库中各库的 UTF-8 JSON 总容量，
+须为正整数，默认 256 MiB。新建项目库和写入数据库时检查当前生效的容量配置。
+达到字节上限后，等量更新和撤下问题卡仍可提交。需要更多空间的诊断会显示
+`knowledge_capacity_reached`，需要更多空间的维护请求返回 HTTP 409 与相同原因码。
+只读预览不占用配额。字节数以数据库 JSON 为准。
+目录无效或导出文件损坏时，本次诊断以 `library_path_invalid` 或 `library_validation_failed` 结束。
+暂时的存储故障可在问题卡入库后重试导出。
 [查看分析状态](/zh-cn/start/dashboard/#v2-长任务)。
 
 ## `agent.timeout_seconds` —— 单次运行的硬上限

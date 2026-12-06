@@ -20,18 +20,18 @@
 | Store / 用量 / 实时面板 | store、server live-runs/observability；[架构 §3.11](architecture.md#311-run-状态与可观测性) |
 | 模型目录 / 压缩 / reflection | llm、server catalog-service、core reflection；架构 §3.3、§3.5、§3.12–3.13 |
 | 验证 / 工具 / 公开文档站 | [基线门禁](AGENTS.repository-baseline.md)、[文档 skill](../../.agents/skills/docs-writing-style/SKILL.md)、[构建坑点](pitfalls/AGENTS.build-and-docs.md) |
-| AI 提示词与 skills 维护 | [维护 skill](../../.agents/skills/ai-agent-maintenance/SKILL.md)、[技能索引](../../.agents/skills/README.md)、[来源地图](source-index.md)、[本次初始化要求覆盖表](../../Plan.md#仓库-agent-指引维护) |
+| AI 提示词与 skills 维护 | [维护 skill](../../.agents/skills/ai-agent-maintenance/SKILL.md)、[技能索引](../../.agents/skills/README.md)、[来源地图](source-index.md)、[指引维护验收](../../Plan.md#仓库-agent-指引维护) |
 | 易回归问题 / 设计取舍 | [坑点地图](AGENTS.known-pitfalls.md)、[决策索引](decisions.md)，按议题选择 |
 | 默认评审 prompt 依据 | [设计依据](../prompt-research.md)、[实际模板](../../prompts/system/code-reviewer.system.md) |
 | 部署 / 用户示例 | [部署 skill](../../.agents/skills/remote-deployment/SKILL.md)、[Podman](../podman.md)、[示例](../../example/README.md) |
 
 ## 路线图
 
-自循环改进已接入 Admin v2 DAG，以及启用 v2 执行的机器 API 和 IM 命令。可查询诊断用量、预览和问题卡。继续验收真实模型质量和其余入口的交付记录。[执行计划](../../Plan.md#内置-agent-自循环改进)
+公网新任务使用内置 v2 DAG。自循环改进继续核对同类问题复发时的归并、独立样本质量、导出总字节与闲置库回收。[执行计划](../../Plan.md#内置-agent-自循环改进)
 
-内置 Agent 已接入顺序长任务逐项验收、v2 影子计划与只读 DAG 试点。继续校准评分、核对预算等待和局部恢复，并在正式留出集衡量独立 Review 增益。实施进度和放行条件见[执行计划](../../Plan.md#内置-agent-编排实施)和[技术白皮书](builtin-agent-whitepaper.md#分批实现与回滚)。合成报表可按[三组离线样例](../../example/builtin-agent-orchestration.md#三组离线对照样例)复算。
+内置 Agent 后续继续校准节点评分、核对预算等待和局部恢复，并在留出集衡量独立复核的作用。[执行计划](../../Plan.md#内置-agent-编排实施) · [编排设计](builtin-agent-whitepaper.md#分批实现与回滚)
 
-公网的新 Agent 任务统一走内置 v2 DAG，A07 至 A09 的切换与发行证据已记录在[执行计划](../../Plan.md)。多凭据 HTTP 入口已接 Git、SVN 与 P4 持久评审，待补跨主机 Git 对象留存和联合恢复矩阵。管理页已提供按工作区查询的选路与搜索活动。Prometheus 和 OTLP 后续补齐影子评估细分指标和联合故障验收。自循环改进已上线，独立样本评估与部署容量验证仍在计划中。[机器触发接口](review-trigger-api.md)
+A07 至 A09 的公网观察集中登记在[执行计划](../../Plan.md#公网运行观察)。多凭据 HTTP 入口待补跨主机 Git 对象留存和联合恢复矩阵。Prometheus 和 OTLP 后续补齐影子评估细分指标和联合故障验收。[机器触发接口](review-trigger-api.md) · [发布里程碑](milestones/M43.md)
 
 动态配置后续需在多副本滚动重启时验收文件同步、接收快照分离及旧队列续跑。手动改文件
 不需要发布数据库修订，稳定约定见[架构 §3.16](architecture.md#316-运行时配置-generation-与管理-apiruntime-config--config-api)。
@@ -48,29 +48,8 @@
 以及企微正文与手机提醒的独立回执和跨重启恢复。单次人工修复和健康检查不能
 替代自然流量验收；规则见[输出规范](../output-channels.md)。
 
-Slack、Discord、Telegram 的本地实现已落地；待完成专用账户上的公开 HTTPS 回调、
-真实命令、报告显示、长任务终态与回滚验收。按
-[执行步骤](../design/slack-discord-telegram-execution.md)和
-[验收矩阵](../design/slack-discord-telegram-acceptance.md)控制调用预算并保留未覆盖边界。
-真实平台验收需核验实际运行容器的 API 访问与目的地 readiness，再验证命令和报告；公网健康检查不能替代这些证据。
-命令无回复时需核验客户端实际 slash 调用、平台命令定义和回调状态；Slack/Discord 的 inline 初始回复与 Telegram 回复 outbox 分开验收。
-Slack 的 HTTP 命令验收需确认 Socket Mode 已关闭、命令 Request URL 可编辑且与回调一致；导入生成的 manifest 不能代替该检查。
-SDC-13-live：Slack Socket Mode 需补跨刷新周期 help/chat-id ACK 与控制台/HTTP 回切；
-回切时核验应用级开关与接收器配置一致，并验证保留的 HTTP URL。实际命令回复与连接状态分列验收。
-真实命令可用性需跨越 readiness 缓存刷新周期验证；一次成功的签名探针不能替代连续接收证据。
-平台验收还需在并发命令和刷新重叠时观察 ACK 时限与实际回复；本地配置读取超时、刷新合并和代码块保真用例不能替代客户端证据。
-报告显示待复验单行问题标题、分节与空行、内部标记隐藏、Slack 围栏和 Telegram 嵌套实体；检查含代码的长报告在实际客户端的截断呈现。
-真实平台还需核验 issue 成功后的简要通知、issue 失败时的全文回退、恢复链接及截断后作者提醒；
-确认终态采用实际 flush 回执，并验收发送前五次退避耗尽与未知发送不重发。
-作者提醒待补真实平台验收：核对映射/目录中的人类用户 ID、Slack 实际 Bot scopes 与频道成员资格、
-Discord Server Members Intent 和目标可见性、Telegram 用户 ID 与隐私条件；验证精确 @、歧义省略、
-权限撤销和长报告截断后的通知。真实目录读取、宿主本地构造的提及 payload 和健康检查不能替代客户端通知证据。
-稳定配置与恢复约定见[接入规范](../design/slack-discord-telegram.md)，外部接口见
-[官方来源](sources/slack-discord-telegram.md)，使用文档见[目录](../README.md)。
-指定群/频道的 `conversation_users` 批量授权还需补真实成员变化与 status 归属证据；
-它使用平台认证的命令上下文，不查询当前成员目录，退群不自动取消已接受任务。
-精确 `repo_ref` 旧报告路由按既有配置中的仓库核验映射及其他组织隔离；本次不扩展组织仓库清单或 GitHub 安装权限。
-配置清单不代表平台授权，真实审查结果仍需单独验证。
+Slack、Discord、Telegram 的真实平台验收已由用户确认完成。范围见[验收矩阵](../design/slack-discord-telegram-acceptance.md)，
+平台配置及恢复规则见[接入规范](../design/slack-discord-telegram.md)和[官方来源记录](sources/slack-discord-telegram.md)。
 
 IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 [IM 实施规范](../design/im-implementation-spec.md)，外部协议见[来源记录](sources/im-integrations.md)。
@@ -102,13 +81,10 @@ IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 ## 路线图：搜索索引与工具链维护（M41 之后）
 
 - 完成受管 MCP 查询事件回传、共享根容量盘点和对外导出，按[观测验收表](review-observability.md#验收样例)核对工作区时间窗口、容量和接收平台。
-- 在生产签收环境验证 Kilo 的真实 MCP 调用、真实仓库首次归档、Docker/Podman
+- 在公网内置 v2 评审中核对 MCP 调用、真实仓库首次归档、Docker/Podman
   内的索引命中和连续 revision 评审。用 `tgrep --stats` 确认查询使用索引。
 - 记录大仓库冷启动索引耗时、并发快照数量和磁盘峰值，再评估跨 revision 复用。
   缓存行为见[架构 §3.17](architecture.md#317-tgrep-代码搜索缓存)。
-- 用真实 provider 验收 OpenCode v2（`@opencode/cli`）的评审质量及 Anthropic 协议预设。
-  用带 CLI 的 Docker 或 Podman 镜像在 Linux 上复验版本探测、stdin prompt 和 MCP 直调。
-  Windows 和 mock 验收范围见 [M42](milestones/M42.md)。
 - 单独评估 TypeScript 7 的编译与 ESLint 生态迁移，覆盖运行时包和文档站；
   typescript-eslint 8.74.0 与 `@astrojs/check` 的 peer 范围目前仍不含 7.x。
 - 镜像工具 jaq v3.2.0、tgrep v1.2.8 已发布，当前仍钉 v3.1.2 / v1.2.7。升级 tgrep 前需在
@@ -177,6 +153,7 @@ IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 | [M40](milestones/M40.md) | 社交 IM 复审与依赖、模型快照维护 |
 | [M41](milestones/M41.md) | 提示词与工具链现代化、依赖升级、tgrep 索引 |
 | [M42](milestones/M42.md) | OpenCode v2 适配、依赖与模型快照维护 |
+| [M43](milestones/M43.md) | 内置 v2 发布与旧 Agent 退役 |
 | [P0–P15](milestones/local-priority-queue.md) | 本地优先执行队列 |
 
 归档规则见根 [AGENTS.md](../../AGENTS.md)；详细过程由 Git 历史追溯。

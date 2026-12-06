@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { contentHashOf } from "@aicr/core";
+import { contentHashOf, DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB } from "@aicr/core";
 import type { AgentCriterion, AgentPlan, AgentPlanNode } from "@aicr/core";
 import type { StoreDb } from "./database.js";
 
@@ -35,6 +35,42 @@ export const AGENT_IMPROVEMENT_SQL = `
   );
 `;
 
+const improvementIndexTable = `
+  CREATE TABLE agent_improvement_issue_index (
+    namespace TEXT NOT NULL,
+    library_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    card_order INTEGER,
+    code TEXT,
+    occurrences BIGINT,
+    analysis TEXT,
+    PRIMARY KEY (namespace, library_id, issue_id),
+    FOREIGN KEY (namespace, library_id) REFERENCES agent_improvement_libraries(namespace, library_id) ON DELETE CASCADE
+  );
+`;
+
+function populateImprovementIndex(kind: StoreDb["kind"], selection: string) {
+  const cards = kind === "sqlite"
+    ? `SELECT namespace, library_id, json_extract(card.value, '$.id'), CAST(card.key AS INTEGER),
+        json_extract(card.value, '$.code'), json_extract(card.value, '$.count'), substr(json_extract(card.value, '$.analysis'), 1, 96)
+      FROM libraries CROSS JOIN json_each(payload_json, '$.cards') AS card`
+    : `SELECT namespace, library_id, card.value->>'id', card.ordinality::integer,
+        card.value->>'code', (card.value->>'count')::bigint, substr(card.value->>'analysis', 1, 96)
+      FROM libraries CROSS JOIN LATERAL jsonb_array_elements(payload_json::jsonb->'cards') WITH ORDINALITY AS card`;
+  const withdrawn = kind === "sqlite"
+    ? `SELECT namespace, library_id, issue.value, NULL, NULL, NULL, NULL
+      FROM libraries CROSS JOIN json_each(payload_json, '$.withdrawn') AS issue`
+    : `SELECT namespace, library_id, issue.value, NULL, NULL, NULL, NULL
+      FROM libraries CROSS JOIN LATERAL jsonb_array_elements_text(payload_json::jsonb->'withdrawn') AS issue`;
+  return `WITH libraries AS (${selection})
+    INSERT INTO agent_improvement_issue_index (namespace, library_id, issue_id, card_order, code, occurrences, analysis)
+    ${cards} UNION ALL ${withdrawn}`;
+}
+
+const allImprovementLibraries = "SELECT namespace, library_id, payload_json FROM agent_improvement_libraries";
+export const SQLITE_AGENT_IMPROVEMENT_INDEX_SQL = improvementIndexTable + populateImprovementIndex("sqlite", allImprovementLibraries);
+export const PG_AGENT_IMPROVEMENT_INDEX_SQL = improvementIndexTable + populateImprovementIndex("postgres", allImprovementLibraries);
+
 export interface AgentImprovementFinding {
   readonly id: string;
   readonly component: "agent" | "model" | "tool";
@@ -65,6 +101,12 @@ interface AgentImprovementLibrary {
   readonly reviewNeeded?: number;
   readonly withdrawn?: readonly string[];
 }
+
+type ImprovementMatches = {
+  readonly edition: number;
+  readonly cards: readonly Pick<AgentImprovementCard, "id" | "code" | "count" | "analysis">[];
+  readonly withdrawn?: readonly string[];
+};
 
 type ImprovementOutcome = "no_issue" | "insufficient_evidence" | "failed" | "skipped" | "preview" | "exported";
 type ImprovementJob = {
@@ -150,6 +192,7 @@ const terminal = new Set<RunStatus>(["planned", "succeeded", "skipped", "failed"
 const maxPlanningRounds = 3;
 const maxAttempts = 96;
 const maxNodeAttempts = 2;
+const maxImprovementLibraries = 128;
 
 export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
   const now = db.kind === "postgres" ? "FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::BIGINT"
@@ -168,6 +211,16 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     : "payload_json::jsonb->'hostedReview'->>'owner'";
   const select = (key: Key) => query<Row>(`SELECT sequence, payload_json, ${now} AS now_ms FROM agent_orchestration_runs WHERE ${where}`, identity(key));
   const libraryWhere = "namespace = ? AND library_id = ?";
+  const libraryCapacity = `WITH sizes AS (
+    SELECT COUNT(*) AS library_count, COALESCE(SUM(octet_length(payload_json)), 0) AS used_bytes,
+      COALESCE(MAX(CASE WHEN library_id = ? THEN octet_length(payload_json) ELSE 0 END), 0) AS existing_bytes
+    FROM agent_improvement_libraries WHERE namespace = ?
+  ) SELECT 1 FROM sizes WHERE (? = 1 AND existing_bytes > 0)
+    OR ((existing_bytes > 0 OR library_count < ?)
+      AND (? <= existing_bytes OR used_bytes - existing_bytes + ? <= ?))`;
+  const capacityArgs = (library: string, bytes: number, keepExisting: boolean, maxMib: number) => [
+    library, namespace, Number(keepExisting), maxImprovementLibraries, bytes, bytes, maxMib * 1024 * 1024,
+  ];
   async function readImprovementLibrary(library: string): Promise<AgentImprovementLibrary> {
     const [row] = await query<{ edition: number; payload_json: string }>(
       `SELECT edition, payload_json FROM agent_improvement_libraries WHERE ${libraryWhere}`, [namespace, library]);
@@ -175,34 +228,86 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
       : { edition: 0, cards: [], overflow: 0 };
   }
 
-  async function commitWithLibrary(sql: string, args: (string | number)[], library: string, value: AgentImprovementLibrary) {
-    const save = `INSERT INTO agent_improvement_libraries (namespace, library_id, edition, payload_json)
+  const clearImprovementIndex = `DELETE FROM agent_improvement_issue_index WHERE ${libraryWhere}`;
+  const refreshImprovementIndex = populateImprovementIndex(db.kind, `${allImprovementLibraries} WHERE ${libraryWhere}`);
+
+  async function readImprovementMatches(library: string, issueIds: readonly string[]): Promise<ImprovementMatches> {
+    const ids = [...new Set(issueIds)];
+    const match = ids.length ? `index_row.issue_id IN (${ids.map(() => "?").join(", ")})` : "1 = 0";
+    const rows = await query<{ edition: number } & (
+      { issue_id: null } | { issue_id: string; code: null } |
+      { issue_id: string; code: string; occurrences: string | number; analysis: string }
+    )>(`SELECT library.edition, index_row.issue_id, index_row.code, index_row.occurrences, index_row.analysis
+      FROM agent_improvement_libraries AS library
+      LEFT JOIN agent_improvement_issue_index AS index_row ON index_row.namespace = library.namespace
+        AND index_row.library_id = library.library_id AND ${match}
+      WHERE library.namespace = ? AND library.library_id = ?
+      ORDER BY index_row.card_order`, [...ids, namespace, library]);
+    const cards: ImprovementMatches["cards"][number][] = [];
+    const withdrawn: string[] = [];
+    for (const row of rows) {
+      if (row.issue_id === null) continue;
+      if (row.code === null) withdrawn.push(row.issue_id);
+      else cards.push({ id: row.issue_id, code: row.code, count: Number(row.occurrences), analysis: row.analysis });
+    }
+    return { edition: rows[0]?.edition ?? 0, cards, withdrawn };
+  }
+
+  async function writeImprovementLibrary(library: string, value: AgentImprovementLibrary, maxMib: number,
+    root?: { sql: string; args: (string | number)[] }) {
+    const previous = value.edition - 1;
+    const insert = `INSERT INTO agent_improvement_libraries (namespace, library_id, edition, payload_json)`;
+    const save = root ? `${insert}
       SELECT ?, ?, ?, ? WHERE ? = 1 OR EXISTS (
         SELECT 1 FROM agent_improvement_libraries WHERE ${libraryWhere} AND edition = ?
       )
       ON CONFLICT (namespace, library_id) DO UPDATE SET edition = excluded.edition, payload_json = excluded.payload_json
-      WHERE agent_improvement_libraries.edition = ? RETURNING edition`;
-    const previous = value.edition - 1;
-    const params = [namespace, library, value.edition, JSON.stringify(value), value.edition, namespace, library, previous, previous];
+      WHERE agent_improvement_libraries.edition = ? RETURNING edition`
+      : `${insert} VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING edition`;
+    const payload = JSON.stringify(value);
+    const quota = capacityArgs(library, Buffer.byteLength(payload), !root, maxMib);
+    const params = [namespace, library, value.edition, payload];
+    if (root) params.push(value.edition, namespace, library, previous, previous);
     if (db.kind === "sqlite") {
       return db.sqlite.transaction(() => {
-        if (!db.sqlite.prepare(sql).get(...args)) return false;
-        if (!db.sqlite.prepare(save).get(...params)) throw new LibraryChanged();
+        if (root && !db.sqlite.prepare(root.sql).get(...root.args)) return false;
+        if (!db.sqlite.prepare(libraryCapacity).get(...quota)) {
+          throw new ImprovementCapacityReached();
+        }
+        const saved = db.sqlite.prepare(save).get(...params);
+        if (root && !saved) throw new LibraryChanged();
+        if (saved) {
+          db.sqlite.prepare(clearImprovementIndex).run(namespace, library);
+          db.sqlite.prepare(refreshImprovementIndex).run(namespace, library);
+        }
         return true;
       }).immediate();
     }
     const client = await db.pool.connect();
     try {
-      await client.query("BEGIN");
+      await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
       const execute = (statement: string, values: (string | number)[]) => {
         let index = 0;
         const request = { text: statement.replace(/\?/gu, () => `$${++index}`), values, query_timeout: 5_000 };
         return client.query(request);
       };
-      const root = await execute(sql, args);
-      if (root.rowCount && !(await execute(save, params)).rowCount) throw new LibraryChanged();
+      // Replacements and restores share the quota with new libraries in this namespace.
+      await execute("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ?, 0))",
+        [JSON.stringify(["agent-improvement-libraries", namespace])]);
+      const rootSaved = !root || Boolean((await execute(root.sql, root.args)).rowCount);
+      if (rootSaved) {
+        if (!(await execute(libraryCapacity, quota)).rowCount) {
+          throw new ImprovementCapacityReached();
+        }
+        const saved = await execute(save, params);
+        if (root && !saved.rowCount) throw new LibraryChanged();
+        if (saved.rowCount) {
+          await execute(clearImprovementIndex, [namespace, library]);
+          await execute(refreshImprovementIndex, [namespace, library]);
+        }
+      }
       await client.query("COMMIT");
-      return Boolean(root.rowCount);
+      return rootSaved;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -216,7 +321,8 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     return encoded;
   }
   async function update<T>(key: Key, apply: (run: AgentRun, clock: number) => T | undefined, leaseId?: string,
-    improvement?: { lease?: string; library?: AgentImprovementLibrary }, hosted?: { owner: DatabaseHostedOwner; fence: number }): Promise<T | undefined> {
+    improvement?: { lease?: string; library?: { value: AgentImprovementLibrary; maxMib: number } },
+    hosted?: { owner: DatabaseHostedOwner; fence: number }): Promise<T | undefined> {
     for (let retry = 0; retry < 12; retry++) {
       const [row] = await select(key);
       if (!row) return undefined;
@@ -245,7 +351,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         ...(expiry === undefined ? [] : [expiry]),
         ...(hosted ? [namespace, key.taskId, key.workspaceId, run.runId, hosted.fence] : [])];
       const saved = improvement?.library && run.improvement
-        ? await commitWithLibrary(sql, args, run.improvement.library, improvement.library)
+        ? await writeImprovementLibrary(run.improvement.library, improvement.library.value, improvement.library.maxMib, { sql, args })
         : Boolean((await query(sql, args)).length);
       if (saved) return result;
     }
@@ -599,10 +705,17 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         AND improvement_ready_at IS NULL AND state IN ('planned','succeeded','skipped','failed','cancelled') RETURNING run_id`, [namespace, cutoff]);
     },
     readImprovementLibrary,
-    async restoreImprovementLibrary(libraryId: string, library: AgentImprovementLibrary) {
-      await query(`INSERT INTO agent_improvement_libraries (namespace, library_id, edition, payload_json)
-        VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING edition`,
-      [namespace, libraryId, library.edition, JSON.stringify(library)]);
+    readImprovementMatches,
+    async hasImprovementLibraryCapacity(libraryId: string, maxMib = DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB) {
+      return Boolean((await query(libraryCapacity, capacityArgs(libraryId, 1, true, maxMib))).length);
+    },
+    async restoreImprovementLibrary(libraryId: string, library: AgentImprovementLibrary, maxMib = DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB) {
+      try {
+        await writeImprovementLibrary(libraryId, library, maxMib);
+      } catch (error) {
+        if (error instanceof ImprovementCapacityReached) return undefined;
+        throw error;
+      }
       return readImprovementLibrary(libraryId);
     },
     async listImprovementJobs() {
@@ -657,7 +770,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         return true;
       }, undefined, { lease });
     },
-    async applyImprovement(run: AgentRun, lease: string, findings: readonly AgentImprovementFinding[]) {
+    async applyImprovement(run: AgentRun, lease: string, findings: readonly AgentImprovementFinding[], maxMib = DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB) {
       const library = run.improvement!.library;
       for (let retry = 0; retry < 8; retry++) {
         const current = await readImprovementLibrary(library);
@@ -667,15 +780,16 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
             if (active.improvementJob?.status !== "pending") return undefined;
             active.improvementJob.status = "applied";
             return true;
-          }, undefined, { lease, library: value });
+          }, undefined, { lease, library: { value, maxMib } });
         } catch (error) {
+          if (error instanceof ImprovementCapacityReached) return "capacity_reached" as const;
           if (!(error instanceof LibraryChanged)) throw error;
         }
       }
       throw new Error("Agent improvement library is busy.");
     },
     async updateImprovementIssue(run: AgentRun, issueId: string, expectedEdition: number,
-      resolution?: { fix: string; verification: string }) {
+      resolution?: { fix: string; verification: string }, maxMib = DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB) {
       if (!run.improvement || run.mode !== "execute") return "not_found" as const;
       const current = await readImprovementLibrary(run.improvement.library);
       if (!resolution && current.withdrawn?.includes(issueId)) return { edition: current.edition };
@@ -698,9 +812,10 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
           job.readyAt = clock;
           job.expires = clock + 7 * 86_400_000;
           return true;
-        }, undefined, { library: value });
+        }, undefined, { library: { value, maxMib } });
         return updated ? { edition: value.edition } : "conflict" as const;
       } catch (error) {
+        if (error instanceof ImprovementCapacityReached) return "knowledge_capacity_reached" as const;
         if (error instanceof LibraryChanged) return "conflict" as const;
         throw error;
       }
@@ -709,6 +824,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
 }
 
 class LibraryChanged extends Error {}
+class ImprovementCapacityReached extends Error {}
 
 export function issueResolved(card: Pick<AgentImprovementCard, "resolution" | "reopenedAt">) {
   return card.resolution !== undefined && (card.reopenedAt ?? 0) <= card.resolution.at;

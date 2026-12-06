@@ -5,7 +5,7 @@ import {
   createOpenAICompatibleChatClient, createResilientChatClient, LlmBudgetExceededError,
   type LlmGatewayChatClient, type ModelSpec,
 } from "@aicr/llm";
-import { closeStoreDb, createReviewRouteDecisionStore, createStoreDb } from "@aicr/store";
+import { closeStoreDb, createReviewModelRequestStore, createReviewRouteDecisionStore, createStoreDb } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { describe, expect, it, vi } from "vitest";
 
@@ -140,6 +140,41 @@ describe("review task classifier", () => {
     const cancel = new Error("cancelled");
     await expect(classifyReviewTask({ ...options, client, signal: AbortSignal.abort(cancel) })).rejects.toBe(cancel);
     expect(client.complete).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { name: "forced complex", path: "README.md", forceComplex: true, completeDiff: true, reason: "host_guard" },
+    { name: "high risk", path: "src/permissions.ts", forceComplex: false, completeDiff: true, reason: "host_guard" },
+    { name: "incomplete", path: "README.md", forceComplex: false, completeDiff: false, reason: "incomplete" },
+  ])("persists $name as complex with no classifier request and recovers it", async ({ path, forceComplex, completeDiff, reason }) => {
+    const db = createStoreDb(":memory:");
+    const namespace = "routing-tests";
+    const decisions = createReviewRouteDecisionStore(db, namespace);
+    const ledger = createReviewModelRequestStore(db, namespace);
+    const client = clientReturning(docsOnly);
+    const select = () => createReviewRouteSelector({
+      routing: { enabled: true, classifier_model_chain: "classifier", simple_model_chain: "light",
+        evaluation: { enabled: true, complex_simple_replay_rate: 1 } }, defaultChain: "heavy",
+      configurationIdentity: "fixed-config", systemPrompt: "classifier", classifier: { llm: client, model },
+      store: decisions, classifierJournal: scope => ledger.journal(scope),
+    });
+    const input = { runId: "review", workspaceId: "fixture", sourceIdentity: ["base", "head"], changedPaths: [path],
+      diff: completeDiff ? parseUnifiedDiff(change(path, "old value", "new value")) : undefined, forceComplex, persistDecision: true };
+    try {
+      const route = await select()(input);
+      expect(route).toMatchObject({ chain: "heavy", recovered: false, classification: { tier: "complex", reason },
+        inlineAssessment: { record: expect.any(Function) } });
+      expect(route?.classification).toEqual({ tier: "complex", reason });
+      expect((await select()(input))?.recovered).toBe(true);
+      expect(client.complete).not.toHaveBeenCalled();
+      expect(await ledger.readRun(input)).toEqual([]);
+      const row = db.sqlite.prepare("SELECT decision_json FROM review_route_decisions").get() as { decision_json: string };
+      expect(JSON.parse(row.decision_json)).toMatchObject({ classification: { tier: "complex", reason }, evaluation: {
+        classifierTier: null, primary: { selected: true }, complexReplay: { selected: true },
+      } });
+    } finally {
+      await closeStoreDb(db);
+    }
   });
 
   it.each(["admission", "gateway"] as const)("retries a persisted %s budget failure under the same configuration", async failure => {

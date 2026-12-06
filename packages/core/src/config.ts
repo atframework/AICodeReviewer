@@ -1529,6 +1529,8 @@ export const queueConfigSchema = z
   })
   .passthrough();
 
+export const DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB = 256;
+
 export const agentConfigSchema = z
   .object({
     default: agentKindSchema.default("builtin"),
@@ -1549,6 +1551,8 @@ export const agentConfigSchema = z
     improvement_loop: z.strictObject({
       model_chain: modelChainReferenceSchema.optional(),
       knowledge_dir: z.string().trim().min(1).max(1024).refine(path => !/\p{Cc}/u.test(path)).optional(),
+      // Apply the default at runtime so older persisted configuration keeps its original hash.
+      max_knowledge_mib: z.int().positive().max(Math.floor(Number.MAX_SAFE_INTEGER / (1024 * 1024))).optional(),
     }).optional(),
   })
   .strict();

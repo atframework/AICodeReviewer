@@ -525,8 +525,10 @@ it("seals machine API credentials and preserves masked entries by ID across a re
     expect(view).not.toContain(alice);
     expect(view).not.toContain(bob);
   }
-  expect(globalView).toContain("<redacted>");
-  expect(workspaceView).toContain("<redacted>");
+  expect(JSON.parse(globalView)).toMatchObject({ value: { tokens: [{ ...global, secret: "<redacted>" }] } });
+  expect(JSON.parse(workspaceView)).toMatchObject({ collections: { workspace: { records: [{
+    name: "payments", reviewApiOverride: { tokens: [{ ...scoped, secret: "<redacted>" }] },
+  }] } } });
   expect(workspaceView).toContain('"branches":[["secret",{"p4_depot":"//depot/main/..."}]]');
   const second = await put(1, "machine-api-rotation", [{ op: "set", path: workspace, value: [
     { id: scoped.id, principal: scoped.principal, scopes: scoped.scopes },
@@ -541,6 +543,9 @@ it("seals machine API credentials and preserves masked entries by ID across a re
   const restored = await put(2, "machine-api-restore-file-branches", [{ op: "unset", path: branches }]);
   expect(restored.status, await restored.text()).toBe(200);
   expect((await manager.admission()).config.workspaces.instances.payments?.review_api?.branches).toEqual({ stable: { svn_path: "branches/stable" } });
+  const cleared = await put(3, "machine-api-clear-global-tokens", [{ op: "set", path: ["review_api", "tokens"], value: [] }]);
+  expect(cleared.status, await cleared.text()).toBe(200);
+  expect(await (await request(app, "/globals?prefix=review_api.tokens")).json()).toMatchObject({ value: [] });
 });
 
 describe("config api auth (A01/A02)", () => {

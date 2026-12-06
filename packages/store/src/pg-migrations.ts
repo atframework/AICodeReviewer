@@ -34,7 +34,7 @@ import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
 import { REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
-import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL } from "./agent-orchestration.js";
+import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, PG_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
 import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
 
 /**
@@ -559,10 +559,11 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("029_review_long_tasks", 28, 29, REVIEW_LONG_TASKS_SQL),
   pgSqlStep("030_agent_orchestration", 29, 30, AGENT_ORCHESTRATION_SQL),
   pgSqlStep("031_agent_improvement", 30, 31, AGENT_IMPROVEMENT_SQL),
+  pgSqlStep("032_agent_improvement_index", 31, 32, PG_AGENT_IMPROVEMENT_INDEX_SQL),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 31,
+  targetVersion: 32,
   steps: STORE_MIGRATION_STEPS,
 };

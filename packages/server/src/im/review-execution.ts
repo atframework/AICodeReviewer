@@ -4,7 +4,7 @@ import { PublicationJournal, type DispatchResult } from "@aicr/outputs";
 
 import { receiptStatusForDispatch } from "../auto-commit-runtime.js";
 import { persistFailedRunToStore, persistReviewRunToStore } from "../index.js";
-import type { createHostedReviewDag } from "../hosted-review-dag.js";
+import type { HostedReviewAttachment } from "../hosted-review-dag.js";
 import {
   runReviewOrchestration,
   summarizeReviewOrchestrationForWebhook,
@@ -25,7 +25,7 @@ export function createImReviewExecutor(options: {
   readonly store: StoreDb;
   readonly orchestrationOptions: ServerReviewOrchestrationOptions;
   readonly prepareDag?: (input: ImReviewExecutionInput, authorize: () => Promise<void>) =>
-    ReturnType<ReturnType<typeof createHostedReviewDag>>;
+    Promise<HostedReviewAttachment | undefined>;
   /** Test seam; defaults to the real orchestration. */
   readonly runReview?: typeof runReviewOrchestration;
   readonly now?: () => number;

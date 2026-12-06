@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { agentCriterion, agentPlanSubmission, agentRubricVersion, agentScoreWeights, contentHashOf,
+import { agentCriterion, agentPlanSubmission, agentRubricVersion, agentScoreWeights, contentHashOf, DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB,
   reviewMemoryScope, selectOrchestrationModel, validateAgentPlan, type AgentPlanNode, type OrchestrationConfig, type ReviewEvent } from "@aicr/core";
 import { LlmProviderError, type LlmGatewayChatClient, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
 import type { AgentAttempt, AgentDiagnosticSignal, AgentNodeResult, AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
 import { z } from "zod";
-import { executeAgentImprovement, improvementLeaseMs } from "./agent-improvement-loop.js";
+import { executeAgentImprovement, improvementLeaseMs, InvalidImprovementLibrary } from "./agent-improvement-loop.js";
 import { budgetedTaskJournal, longTaskEvidence, readRange, readRangeJson, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 import { runBuiltinTaskSession } from "./builtin-task-session.js";
 import type { createAgentFileMemory } from "./agent-file-memory.js";
@@ -109,6 +109,10 @@ export function createAgentOrchestrationRuntime(options: {
       ? { chain: policy.model_chain, root: resolve(options.improvement.baseDir, policy.knowledge_dir) } : undefined;
   }
 
+  function improvementCapacityMib(generation: RuntimeConfigGeneration) {
+    return generation.config.agent?.improvement_loop?.max_knowledge_mib ?? DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB;
+  }
+
   async function scanImprovement() {
     const service = options.improvement;
     if (!service) return;
@@ -129,6 +133,7 @@ export function createAgentOrchestrationRuntime(options: {
         }
         await executeAgentImprovement({ queue, ledger, run, lease, root: policy.root, prompt,
           chain: service.model(bound.generation, policy.chain, bound.scope), stopping: stopping.signal,
+          async capacityMib() { return improvementCapacityMib(await config.admission()); },
           async authorized() {
             const current = improvementPolicy(await config.admission());
             return current?.root === policy.root && current.chain === policy.chain && await bound.allowed();
@@ -136,8 +141,11 @@ export function createAgentOrchestrationRuntime(options: {
           ...(bound.generation.config.llm.budget?.per_run_usd !== undefined
             ? { budgetMicros: Math.floor(bound.generation.config.llm.budget.per_run_usd * 1_000_000) } : {}),
         });
-      } catch {
-        if (!stopping.signal.aborted) await queue.deferImprovement(run, lease, "retry_wait");
+      } catch (error) {
+        if (!stopping.signal.aborted) {
+          if (error instanceof InvalidImprovementLibrary) await queue.finishImprovement(run, lease, "failed", error.reason);
+          else await queue.deferImprovement(run, lease, "retry_wait");
+        }
         options.onError();
       }
     }
@@ -491,12 +499,13 @@ export function createAgentOrchestrationRuntime(options: {
       if (!run?.improvement || !service || stopping.signal.aborted) return "not_found" as const;
       const bound = await bindImprovement(run, stopping.signal);
       const pinned = bound && improvementPolicy(bound.generation);
-      const current = improvementPolicy(await config.admission());
+      const generation = await config.admission();
+      const current = improvementPolicy(generation);
       if (!bound || !pinned || current?.root !== pinned.root || current.chain !== pinned.chain ||
         contentHashOf([service.namespace, current.root, bound.scope]) !== run.improvement.library || !await bound.allowed()) {
         return "not_found" as const;
       }
-      const result = await queue.updateImprovementIssue(run, issueId, edition, resolution);
+      const result = await queue.updateImprovementIssue(run, issueId, edition, resolution, improvementCapacityMib(generation));
       wake();
       return result;
     },

@@ -22,7 +22,7 @@ import {
 import type { AicrOutputState } from "@aicr/mcp-output";
 import { PublicationJournal, validateRemotePublicationOperations, type DispatchResult } from "@aicr/outputs";
 import type { BatchExecutionContext } from "./auto-commit-scheduler.js";
-import type { createHostedReviewDag } from "./hosted-review-dag.js";
+import type { HostedReviewAttachment } from "./hosted-review-dag.js";
 import {
   runReviewOrchestration,
   summarizeReviewOrchestrationForWebhook,
@@ -469,7 +469,7 @@ export function createAutoCommitBatchExecutor(options: {
   ) => Promise<void> | void;
   readonly runReview?: typeof runReviewOrchestration;
   readonly prepareDag?: (context: BatchExecutionContext, reviewEvent: ReviewEvent, resumePublication: boolean) =>
-    ReturnType<ReturnType<typeof createHostedReviewDag>>;
+    Promise<HostedReviewAttachment | undefined>;
   readonly now?: () => number;
 }): (context: BatchExecutionContext) => Promise<void> {
   const now = options.now ?? Date.now;

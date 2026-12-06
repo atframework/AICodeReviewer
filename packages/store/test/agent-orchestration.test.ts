@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { contentHashOf, type AgentPlan } from "@aicr/core";
 import { describe, expect, it } from "vitest";
@@ -16,6 +18,17 @@ const plan: AgentPlan = {
     { ...node, id: "join", kind: "review", depends_on: ["a", "b"] }],
 };
 const answered = { assessment: "answered" as const, conclusion: "Verified.", evidence: {}, inputDigest: "fixed" };
+
+async function startImprovementJob(queue: ReturnType<typeof createAgentOrchestrationStore>, library: string) {
+  const key = { workspaceId: library, taskId: randomUUID() };
+  await queue.submit({ ...key, runId: randomUUID(), snapshot: "pinned", source: { requestId: randomUUID(),
+    runId: randomUUID(), revision: "fixed" }, digest: "input", mode: "execute", budgetMicros: 100, deadline: Date.now() + 60_000,
+    objective: "Verify source.", acceptance: [{ id: "unit", criterion: "Unit matches." }], maxParallel: 1, promptDigest: "p",
+    improvement: { library, promptDigest: "d" } });
+  const claim = await queue.claim(key, 0, 30_000, () => 10);
+  await queue.settle(key, claim!.attempt.id, 0, 0);
+  return (await queue.claimImprovement(key, 30_000))!;
+}
 
 describe.each(["sqlite", "postgres"] as const)("DAG store (%s)", backend => {
 it.skipIf(backend === "postgres" && !pgUrl)("waits for reserved budget and conserves receipts across plan versions", async () => {
@@ -110,6 +123,8 @@ it.skipIf(backend === "postgres" && !pgUrl)("recovers improvement leases and mer
       queue.applyImprovement(b.run, b.lease!, [finding])])).toEqual([true, true]);
     expect(await other.applyImprovement(a.run, a.lease!, [finding])).toBeUndefined();
     expect(await queue.readImprovementLibrary(library)).toMatchObject({ edition: 2, cards: [{ count: 2 }] });
+    expect(await other.readImprovementMatches(library, [finding.id])).toEqual({ edition: 2, withdrawn: [],
+      cards: [{ id: finding.id, code: finding.code, count: 2, analysis: finding.analysis }] });
     expect(await other.reserveImprovementRequest(first, a.lease!, 3)).toBeUndefined();
     await other.finishImprovement(first, a.lease!, "exported");
     await queue.finishImprovement(second, b.lease!, "exported");
@@ -130,6 +145,145 @@ it.skipIf(backend === "postgres" && !pgUrl)("recovers improvement leases and mer
     expect(await queue.readImprovementLibrary(library)).toMatchObject({
       edition: 5, reviewNeeded: 1, cards: [{ id: "problem", count: 3 }, { id: "another_prior_card", count: 1 }],
     });
+  } finally {
+    if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await closeStoreDb(db);
+  }
+});
+
+it.skipIf(backend === "postgres" && !pgUrl)("indexes existing issue fingerprints and withdrawals when upgrading from schema 31", async () => {
+  await mkdir("build/tmp", { recursive: true });
+  const folder = await mkdtemp("build/tmp/improvement-index-");
+  const schema = `aicr_improvement_index_${randomUUID().replaceAll("-", "")}`;
+  const open = () => createStoreDb(backend === "sqlite" ? join(folder, "store.sqlite") : { kind: "postgres", url: pgUrl!, schema });
+  const previous = await open();
+  const namespace = "migration-fixture";
+  const library = "project";
+  const edition = 4;
+  const analysis = "长".repeat(100);
+  const count = 3_000_000_000;
+  const snapshot = (issue: string) => JSON.stringify({ edition, cards: [{ id: issue, code: "plan_not_submitted", count, analysis },
+    { id: "unrelated", code: "no_progress", count: 1, analysis: "Not part of the current evidence." }], overflow: 0, withdrawn: ["old"] });
+  try {
+    // Strip only the newly added schema from this test database to model a v31 store with live data.
+    if (previous.kind === "sqlite") {
+      previous.sqlite.exec("DROP TABLE agent_improvement_issue_index; DELETE FROM _migrations WHERE name = '032_agent_improvement_index'");
+      const insert = previous.sqlite.prepare("INSERT INTO agent_improvement_libraries VALUES (?, ?, ?, ?)");
+      insert.run(namespace, library, edition, snapshot("matched"));
+      insert.run(namespace, "other-project", edition, snapshot("different"));
+      insert.run("other-namespace", library, edition, snapshot("different"));
+    } else {
+      await previous.pool.query("DROP TABLE agent_improvement_issue_index; DELETE FROM schema_migrations WHERE namespace = 'store' AND to_version = 32");
+      await previous.pool.query(`INSERT INTO agent_improvement_libraries VALUES ($1, $2, $3, $4), ($1, 'other-project', $3, $5),
+        ('other-namespace', $2, $3, $5)`, [namespace, library, edition, snapshot("matched"), snapshot("different")]);
+    }
+    const upgraded = await open();
+    try {
+      const queue = createAgentOrchestrationStore(upgraded, namespace);
+      expect(await queue.readImprovementMatches(library, ["matched", "old", "matched", "missing", "different"])).toEqual({
+        edition, cards: [{ id: "matched", code: "plan_not_submitted", count, analysis: "长".repeat(96) }], withdrawn: ["old"],
+      });
+      expect(await queue.readImprovementMatches(library, [])).toEqual({ edition, cards: [], withdrawn: [] });
+      expect(await queue.readImprovementMatches("missing", ["matched"])).toEqual({ edition: 0, cards: [], withdrawn: [] });
+    } finally {
+      await closeStoreDb(upgraded);
+    }
+  } finally {
+    if (previous.kind === "postgres") await previous.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await closeStoreDb(previous);
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(backend === "postgres" && !pgUrl)("shares the last knowledge-library slot across writers and restore", async () => {
+  await mkdir("build/tmp", { recursive: true });
+  const folder = await mkdtemp("build/tmp/improvement-capacity-");
+  const schema = `aicr_capacity_${randomUUID().replaceAll("-", "")}`;
+  const open = () => createStoreDb(backend === "sqlite" ? join(folder, "store.sqlite") : { kind: "postgres", url: pgUrl!, schema });
+  const db = await open();
+  const replica = await open();
+  const queue = createAgentOrchestrationStore(db, "test");
+  const other = createAgentOrchestrationStore(replica, "test");
+  const restored = { edition: 1, cards: [], overflow: 0 };
+  const finding = { id: "problem", component: "agent" as const, stage: "task", code: "plan_not_submitted",
+    analysis: "No tool result.", check: "Check the reply.", evidence: "A failed run." };
+  try {
+    for (let index = 0; index < 127; index++) {
+      expect(await queue.restoreImprovementLibrary(`existing-${index}`, restored)).toEqual(restored);
+    }
+    const incoming = await startImprovementJob(queue, "new-finding");
+    const [applied, restore] = await Promise.all([queue.applyImprovement(incoming.run, incoming.lease!, [finding]),
+      other.restoreImprovementLibrary("new-restore", restored)]);
+    expect(Number(applied === true) + Number(restore !== undefined)).toBe(1);
+    expect(applied === true ? restore : applied).toBe(applied === true ? undefined : "capacity_reached");
+    if (applied !== true) {
+      expect(await queue.read(incoming.run)).toMatchObject({ improvementJob: { status: "pending" } });
+      expect((await queue.readImprovementLibrary("new-finding")).edition).toBe(0);
+    }
+    expect(await other.hasImprovementLibraryCapacity("another-new-library")).toBe(false);
+    expect(await other.restoreImprovementLibrary("another-new-library", restored)).toBeUndefined();
+    const rejected = await startImprovementJob(queue, "another-new-library");
+    expect(await other.applyImprovement(rejected.run, rejected.lease!, [finding])).toBe("capacity_reached");
+    expect(await queue.read(rejected.run)).toMatchObject({ improvementJob: { status: "pending" } });
+    expect(await other.hasImprovementLibraryCapacity("existing-0")).toBe(true);
+    const current = await startImprovementJob(queue, "existing-0");
+    expect(await other.applyImprovement(current.run, current.lease!, [finding])).toBe(true);
+    expect(await queue.readImprovementLibrary("existing-0")).toMatchObject({ edition: 2, cards: [{ id: "problem" }] });
+    expect(await other.restoreImprovementLibrary("existing-0", restored)).toMatchObject({ edition: 2 });
+    expect(await createAgentOrchestrationStore(replica, "unrelated").hasImprovementLibraryCapacity("fresh")).toBe(true);
+  } finally {
+    await closeStoreDb(replica);
+    if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await closeStoreDb(db);
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(backend === "postgres" && !pgUrl)("limits total knowledge by UTF-8 bytes and frees space on withdrawal", async () => {
+  const schema = `aicr_library_bytes_${randomUUID().replaceAll("-", "")}`;
+  const db = backend === "sqlite" ? createStoreDb(":memory:") : await createStoreDb({ kind: "postgres", url: pgUrl!, schema });
+  const namespace = "bytes";
+  const queue = createAgentOrchestrationStore(db, namespace);
+  const other = createAgentOrchestrationStore(db, namespace);
+  const bytes = (library: object) => Buffer.byteLength(JSON.stringify(library));
+  const maxMib = 1;
+  const maxBytes = maxMib * 1024 * 1024;
+  const finding = { id: "problem", component: "agent" as const, stage: "task", code: "plan_not_submitted",
+    analysis: "计划没有提交工具调用。", check: "核对工具回执。", evidence: "一次失败。" };
+  try {
+    const initial = await startImprovementJob(queue, "existing");
+    expect(await queue.applyImprovement(initial.run, initial.lease!, [finding])).toBe(true);
+    await queue.finishImprovement(initial.run, initial.lease!, "exported");
+    const existing = await queue.readImprovementLibrary("existing");
+    const archive = { ...existing, cards: existing.cards.map(card => ({ ...card, notes: [{ analysis: "补充分析。", check: "核对记录。" }] })) };
+    const limitSeed = JSON.stringify({ edition: 1, cards: [], overflow: 0 });
+    const seedBytes = maxBytes - bytes(existing) - bytes(archive);
+    if (db.kind === "sqlite") {
+      db.sqlite.prepare("INSERT INTO agent_improvement_libraries VALUES (?, ?, ?, ?)")
+        .run(namespace, "legacy", 1, limitSeed.padEnd(seedBytes));
+    } else {
+      await db.pool.query("INSERT INTO agent_improvement_libraries VALUES ($1, 'legacy', 1, $2 || repeat(' ', $3))",
+        [namespace, limitSeed, seedBytes - Buffer.byteLength(limitSeed)]);
+    }
+    const competing = await Promise.all([queue.restoreImprovementLibrary("first", archive, maxMib),
+      other.restoreImprovementLibrary("second", archive, maxMib)]);
+    expect(competing.filter(Boolean)).toHaveLength(1);
+    expect(await queue.hasImprovementLibraryCapacity("another", maxMib)).toBe(false);
+    expect(await queue.hasImprovementLibraryCapacity("another", maxMib + 1)).toBe(true);
+    expect(await queue.hasImprovementLibraryCapacity("existing", maxMib)).toBe(true);
+    expect(await queue.restoreImprovementLibrary("existing", archive, maxMib)).toEqual(existing);
+
+    const retry = await startImprovementJob(other, "existing");
+    expect(await other.applyImprovement(retry.run, retry.lease!, [{ ...finding, id: "growth" }], maxMib)).toBe("capacity_reached");
+    expect(await queue.readImprovementLibrary("existing")).toEqual(existing);
+    expect(await queue.read(retry.run)).toMatchObject({ improvementJob: { status: "pending" } });
+    expect(await queue.updateImprovementIssue(initial.run, "problem", existing.edition,
+      { fix: "commit", verification: "已通过验证。" }, maxMib)).toBe("knowledge_capacity_reached");
+    expect(await queue.read(initial.run)).toMatchObject({ improvementJob: { status: "exported" } });
+    expect(await queue.updateImprovementIssue(initial.run, "problem", existing.edition, undefined, maxMib)).toEqual({ edition: 2 });
+    expect(await queue.readImprovementLibrary("existing")).toMatchObject({ edition: 2, cards: [], withdrawn: ["problem"] });
+    expect(await queue.readImprovementMatches("existing", ["problem"])).toEqual({ edition: 2, cards: [], withdrawn: ["problem"] });
+    expect(await queue.restoreImprovementLibrary("reclaimed", { edition: 1, cards: [], overflow: 0 }, maxMib)).toBeDefined();
   } finally {
     if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
     await closeStoreDb(db);

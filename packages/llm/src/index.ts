@@ -725,6 +725,7 @@ export {
 	compressDiff,
 	estimatePromptTokenCount,
 	generatePerFileSummaries,
+	MAX_DIFF_SUMMARY_REQUESTS,
 	scoreAndSelectHunks,
 	shouldTriggerCompression,
 	type CompressionConfig,

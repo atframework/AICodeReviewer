@@ -1,6 +1,7 @@
 # Slack、Discord、Telegram 验收矩阵
 
-状态：本地实现、参数化测试和适用完整门禁通过；真实账户 L01–L03 未执行。
+本地实现、参数化测试和适用完整门禁通过。2026-12-06，用户确认 Slack、Discord 和 Telegram 的真实平台验收完成。
+平台任务 SDC-10-live 至 SDC-13-live 已归档。[用户确认记录](../ai/milestones/M39.md#用户确认的真实平台验收)
 规范见[接入规范](slack-discord-telegram.md)，任务见[执行步骤](slack-discord-telegram-execution.md)。
 表中测试位置相对相应 package 的 `test/`；平台专属协议和发送用例合并到共享 `social-im-*` 文件。
 沿用原 IM 验收作为共享前置，不用同名新编号覆盖原文件中的证据。
@@ -22,7 +23,7 @@
 | R03、R06–R07 | `reply-service.ts`、版本化 payload/current auth/sending CAS | `social-im-replies.test.ts` 三平台只持久有限回执、fresh worker 响应丢失不重发、撤权无远端请求；Telegram 429 due 跨 worker 恢复；sending crash 不重发 |
 | G03、D01–D03 | 注册工具、双语指南、侧栏、字段参考、三份 YAML | `social-im-registration.test.ts` 默认离线 dry-run、Discord 单条 PATCH 保留其他命令、Telegram webhook 所有权冲突零写入；启动没有注册调用；六篇指南及样例由配置示例/文档门禁检查 |
 | G04、D04 | repository baseline；专用 loopback PG/Redis/OOM | 完整覆盖率最终发现 239 文件、5139 用例；5107 通过、32 环境跳过；真实存储与服务清理见下方门禁记录 |
-| L01–L03 | 专用真实平台账户与公开 HTTPS callback | 未执行；没有平台注册、真实通知或真实 LLM 验收证据 |
+| L01–L03 | 专用真实平台账户与公开 HTTPS callback | 2026-10-12 本地测试范围之外。后续真实平台验收由用户确认完成。 |
 
 上述行定位本轮覆盖的断言与限制，不把同一编号内所有未列出的 crash/跨进程组合自动标完成。
 原 IM 的完整范围目录、P4 depot/SVN 作者和多进程组合仍见 [Plan.md](../../Plan.md)。
@@ -46,7 +47,7 @@
 | `git diff --check` | 无 whitespace 错误 | `social-im-diff-check-last.log` |
 
 完整测试显式注入本次拥有的 PostgreSQL、Redis、独立 Redis OOM 端点，PG migration/conformance、
-Redis 故障注入未因端点缺失跳过。其余环境条件跳过不计为通过，真实平台 L01–L03 未运行。
+Redis 故障注入未因端点缺失跳过。该次门禁的环境跳过项和后续真实平台 L01–L03 单独记录。
 服务清理见 `social-im-services-cleanup.log`；独立检查确认三个监听端口及专用 fixture 数据均已移除。
 
 首轮失败保留在 `social-im-coverage-final.log`：指南配置片段缺少连接域字段、

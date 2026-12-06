@@ -808,8 +808,8 @@ queue:
 # Diff compression (AICR-side)
 # ---------------------------------------------------------------------------
 # When the task context (diff + instructions) exceeds a token budget, AICR
-# summarizes the diff per-file using a "light" model, keeps only the highest-
-# risk hunks, and truncates to fit the model's context window. This runs
+# packs complete text changes locally when they fit. Larger or incomplete diffs
+# can use up to 16 summary model requests, including retries and fallback. This runs
 # BEFORE the review model or agent sees the task, preventing context-overflow
 # failures on large PRs/changelists.
 #
@@ -845,12 +845,13 @@ queue:
 # model catalog or set context_window and max_output_tokens for the models.
 agent:
   default: builtin
-  # Enable the Agent Improvement Loop by setting both fields. The model chain
+  # Set model_chain and knowledge_dir to enable the Agent Improvement Loop. The chain
   # must already be defined in llm.model_chain. The container stores the
   # knowledge files on its persistent data mount.
   # improvement_loop:
   #   model_chain: default
   #   knowledge_dir: /app/data/agent-improvement
+  #   max_knowledge_mib: 256  # Optional. Combined database JSON per deployment namespace.
   # Timeout in seconds for one Agent execution pass.
   timeout_seconds: 1800
   auto_approve: true
@@ -958,6 +959,7 @@ agent:
 
 review:
   # Tiered review is optional. Use names of nonempty groups under llm.model_chain.
+  # Host rules send known complex changes directly to the complex chain.
   routing:
     orchestration:
       enabled: true

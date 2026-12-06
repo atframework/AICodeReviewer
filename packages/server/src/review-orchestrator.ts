@@ -4934,12 +4934,11 @@ async function executeReviewInRunDirs(
         model: options.model,
         config: options.compression,
         summarizeModel: options.summarizeModel,
+        ...(summaryJournal ? { beginSummaryRequest: (model: ModelSpec) => summaryJournal.begin(++turn, "diff_summary", model) } : {}),
         summarizeClient: {
           async complete(input) {
             const llmResult = await summaryClient.complete({ ...input,
               ...(context.signal ? { signal: context.signal } : {}),
-              ...(summaryJournal ? { beginModelRequest: (model: ModelSpec) =>
-                summaryJournal.begin(++turn, "compaction", model) } : {}),
             });
             accumulateReviewCompletionMetrics(runMetricsAccumulator, { llmResult });
             return llmResult;

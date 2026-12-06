@@ -1,20 +1,22 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { contentHashOf, scrubText } from "@aicr/core";
-import type { LlmGatewayChatClient } from "@aicr/llm";
+import { MAX_DIFF_SUMMARY_REQUESTS, type LlmGatewayChatClient } from "@aicr/llm";
 import { issueResolved, type AgentImprovementFinding, type AgentRun, type createAgentOrchestrationStore, type createReviewModelRequestStore, type ModelRequestPhase } from "@aicr/store";
 import { z } from "zod";
 import { budgetedTaskJournal, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 
 type Queue = ReturnType<typeof createAgentOrchestrationStore>;
 type Ledger = ReturnType<typeof createReviewModelRequestStore>;
+type ModelRequests = Awaited<ReturnType<Ledger["readRun"]>>;
 type Library = Awaited<ReturnType<Queue["readImprovementLibrary"]>>;
 type Signal = Omit<AgentImprovementFinding, "analysis" | "check">;
 
-const legacyModelPhases: readonly ModelRequestPhase[] = ["primary", "follow_up", "compaction", "classifier", "subagent",
+const legacyModelPhases: readonly ModelRequestPhase[] = ["primary", "follow_up", "compaction", "diff_summary", "session_compaction", "classifier", "subagent",
   "long_task_step", "long_task_verify", "planner", "replan", "execute", "verify", "review", "summary", "memory_extraction"];
 
 const maxRequests = 3;
+const reviewRequestReference = 64;
 const maxOutputTokens = 2048;
 const cardId = z.string().regex(/^[a-f0-9]{64}$/u);
 const cardDate = z.int().min(0).max(8_640_000_000_000_000);
@@ -59,7 +61,32 @@ function signalFor(component: Signal["component"], stage: string, code: string, 
   return { id: contentHashOf([1, component, stage, code, variant]), component, stage, code, evidence };
 }
 
-function collectSignals(run: AgentRun, requests: Awaited<ReturnType<Ledger["readRun"]>>) {
+function summarizeHostedReviewRequests(requests: ModelRequests) {
+  const empty = () => ({ completed: 0, with_token_usage: 0, reported_total_tokens: 0 });
+  const phases = { diff_summary: empty(), review_session: empty(), session_compaction: empty(), legacy_compaction: empty() };
+  const summaryPasses = new Map<string, number>();
+  let largestSummaryPass = 0;
+  for (const row of requests) {
+    if (row.receipt?.state !== "completed") continue;
+    const phase = row.phase === "primary" || row.phase === "follow_up" ? "review_session"
+      : row.phase === "compaction" ? "legacy_compaction" : row.phase;
+    if (phase !== "diff_summary" && phase !== "review_session" && phase !== "session_compaction" && phase !== "legacy_compaction") continue;
+    const usage = phases[phase];
+    usage.completed++;
+    if (row.receipt.usage?.totalTokens !== undefined) {
+      usage.with_token_usage++;
+      usage.reported_total_tokens += row.receipt.usage.totalTokens;
+    }
+    if (phase === "diff_summary") {
+      const count = (summaryPasses.get(row.invocationId) ?? 0) + 1;
+      summaryPasses.set(row.invocationId, count);
+      largestSummaryPass = Math.max(largestSummaryPass, count);
+    }
+  }
+  return { phases, largestSummaryPass };
+}
+
+function collectSignals(run: AgentRun, requests: ModelRequests) {
   const signals = new Map<string, Signal>();
   const model429 = new Map<string, Set<ModelRequestPhase>>();
   const responseLimitPhases = new Set<ModelRequestPhase>();
@@ -73,6 +100,18 @@ function collectSignals(run: AgentRun, requests: Awaited<ReturnType<Ledger["read
     add(signalFor(code === "source_read_failed" ? "tool" : "agent", "execution", code, `${code} occurred ${count} time(s).`));
   }
   const execution = requests.filter(row => row.phase !== "improvement_loop");
+  const review = run.hostedReview && summarizeHostedReviewRequests(execution);
+  if (review) {
+    if (review.largestSummaryPass > MAX_DIFF_SUMMARY_REQUESTS) {
+      add(signalFor("tool", "diff_summary", "diff_summary_request_limit_exceeded",
+        `A single diff-summary pass completed ${review.largestSummaryPass} model requests. The per-pass limit is ${MAX_DIFF_SUMMARY_REQUESTS}, including retries and model switches.`));
+    }
+    const count = review.phases.review_session.completed;
+    if (count > reviewRequestReference) {
+      add(signalFor("agent", "review_session", "review_request_count_high",
+        `The review completed ${count} primary or follow-up model requests. This exceeds the diagnostic reference of ${reviewRequestReference}. Check for repeated work in the review session.`));
+    }
+  }
   for (const row of execution) {
     const state = row.receipt?.state ?? "unknown_receipt";
     if (state === "not_sent" || state === "completed") continue;
@@ -102,7 +141,8 @@ function collectSignals(run: AgentRun, requests: Awaited<ReturnType<Ledger["read
     add({ ...signal, relatedIds: legacyModelPhases.map(phase => contentHashOf([1, "model", phase, code, variant])) });
   }
   return { evidence: [...signals.values()].slice(0, 16), omitted: Math.max(0, signals.size - 16),
-    requests: execution.length, completed_requests: execution.filter(row => row.receipt?.state === "completed").length };
+    requests: execution.length, completed_requests: execution.filter(row => row.receipt?.state === "completed").length,
+    ...(review ? { review_request_usage: review.phases } : {}) };
 }
 
 function safeText(input: string) {
@@ -128,6 +168,12 @@ function parseFindings(content: string, evidence: readonly Signal[]) {
   return { outcome: output.outcome, findings };
 }
 
+export class InvalidImprovementLibrary extends Error {
+  constructor(readonly reason: "library_path_invalid" | "library_validation_failed") {
+    super(reason);
+  }
+}
+
 async function directory(path: string, create: boolean): Promise<boolean> {
   const parent = dirname(path);
   if (parent !== path && !await directory(parent, create)) return false;
@@ -136,7 +182,7 @@ async function directory(path: string, create: boolean): Promise<boolean> {
     throw error;
   });
   if (stat) {
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Improvement path must contain real directories.");
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new InvalidImprovementLibrary("library_path_invalid");
     return true;
   }
   if (!create) return false;
@@ -144,7 +190,7 @@ async function directory(path: string, create: boolean): Promise<boolean> {
     if (error.code !== "EEXIST") throw error;
   });
   const created = await lstat(path);
-  if (!created.isDirectory() || created.isSymbolicLink()) throw new Error("Improvement directory changed while opening it.");
+  if (!created.isDirectory() || created.isSymbolicLink()) throw new InvalidImprovementLibrary("library_path_invalid");
   return true;
 }
 
@@ -154,26 +200,34 @@ const markdown = (value: string) => value.replace(/[\\`*_[\](){}!|#~&]/gu, "\\$&
 
 async function readLibraryFile(folder: string, name: string, limit: number) {
   const path = join(folder, name);
-  const entry = await lstat(path);
-  if (entry.isSymbolicLink() || !entry.isFile() || entry.size > limit) throw new Error("Invalid improvement library file.");
+  const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") throw new InvalidImprovementLibrary("library_validation_failed");
+    throw error;
+  });
+  if (entry.isSymbolicLink() || !entry.isFile() || entry.size > limit) throw new InvalidImprovementLibrary("library_validation_failed");
   return await readFile(path, "utf8");
 }
 
 async function readPublishedLibrary(root: string, libraryId: string, edition: string) {
   const folder = join(root, edition);
-  if (!await directory(join(folder, "issues"), false)) throw new Error("Missing improvement issue directory.");
-  const value = manifest.parse(JSON.parse(await readLibraryFile(folder, manifestName, 2_097_152)));
-  const library = value.library;
+  if (!await directory(join(folder, "issues"), false)) throw new InvalidImprovementLibrary("library_validation_failed");
+  const text = await readLibraryFile(folder, manifestName, 2_097_152);
+  let decoded: unknown;
+  try { decoded = JSON.parse(text); }
+  catch { throw new InvalidImprovementLibrary("library_validation_failed"); }
+  const parsed = manifest.safeParse(decoded);
+  if (!parsed.success) throw new InvalidImprovementLibrary("library_validation_failed");
+  const { library, digest } = parsed.data;
   const withdrawn = new Set(library.withdrawn);
   const expected = new Set(["INDEX.md", ...library.cards.map(card => `issues/${card.id}.md`)]);
-  if (library.id !== libraryId || editionName(library.edition) !== edition || contentHashOf(library) !== value.digest ||
+  if (library.id !== libraryId || editionName(library.edition) !== edition || contentHashOf(library) !== digest ||
       expected.size !== library.cards.length + 1 || expected.size !== Object.keys(library.files).length ||
       withdrawn.size !== (library.withdrawn?.length ?? 0) || library.cards.some(card => withdrawn.has(card.id))) {
-    throw new Error("Improvement library does not match its manifest.");
+    throw new InvalidImprovementLibrary("library_validation_failed");
   }
   for (const name of expected) {
     if (contentHashOf(await readLibraryFile(folder, name, name === "INDEX.md" ? 131_072 : 8192)) !== library.files[name]) {
-      throw new Error("Improvement library has a changed index or issue card.");
+      throw new InvalidImprovementLibrary("library_validation_failed");
     }
   }
   return { library: { edition: library.edition, overflow: library.overflow, cards: library.cards as Library["cards"],
@@ -188,7 +242,7 @@ async function publish(root: string, libraryId: string, library: Library, author
   const target = join(root, edition);
   async function verifyExisting() {
     const saved = await readPublishedLibrary(root, libraryId, edition);
-    if (contentHashOf(saved.library) !== contentHashOf(library)) throw new Error("Improvement edition differs from the database.");
+    if (contentHashOf(saved.library) !== contentHashOf(library)) throw new InvalidImprovementLibrary("library_validation_failed");
   }
   if (await directory(target, false)) {
     await verifyExisting();
@@ -262,6 +316,7 @@ async function publish(root: string, libraryId: string, library: Library, author
 export async function executeAgentImprovement(options: {
   queue: Queue; ledger: Ledger; run: AgentRun; lease: string; root: string; prompt: string;
   chain: TaskModelChain & { gateway: LlmGatewayChatClient }; authorized: () => Promise<boolean>;
+  capacityMib: () => Promise<number>;
   stopping: AbortSignal; budgetMicros?: number;
 }) {
   const { queue, ledger, run, lease, chain, stopping } = options;
@@ -275,26 +330,39 @@ export async function executeAgentImprovement(options: {
   }
   const libraryId = run.improvement!.library;
   const root = resolve(options.root, libraryId);
-  let library = await queue.readImprovementLibrary(libraryId);
   if (run.improvementJob?.status !== "applied") {
-    if (library.edition === 0 && await directory(root, false)) {
+    const collected = collectSignals(run, await ledger.readRun(run));
+    const signalIds = ({ id, relatedIds }: Signal) => [id, ...relatedIds ?? []];
+    const issueIds = collected.evidence.flatMap(signalIds);
+    let matches = await queue.readImprovementMatches(libraryId, issueIds);
+    if (matches.edition === 0 && run.mode === "execute" && !await queue.hasImprovementLibraryCapacity(libraryId, await options.capacityMib())) {
+      await finish("skipped", "knowledge_capacity_reached");
+      return;
+    }
+    const hasLocalLibrary = await directory(root, false);
+    if (matches.edition === 0 && hasLocalLibrary) {
       const existing = (await readdir(root)).filter(name => editionPattern.test(name)).sort().at(-1);
       if (existing) {
-        let published: Awaited<ReturnType<typeof readPublishedLibrary>>;
-        try { published = await readPublishedLibrary(root, libraryId, existing); }
-        catch { await finish("failed", "library_validation_failed"); return; }
+        const published = await readPublishedLibrary(root, libraryId, existing);
         if (!run.finishedAt || run.finishedAt <= published.publishedAt || !await authorized()) {
           await finish("skipped", "outside_library_restore_window");
           return;
         }
-        library = published.library;
-        if (run.mode === "execute") library = await queue.restoreImprovementLibrary(libraryId, library);
+        matches = published.library;
+        if (run.mode === "execute") {
+          const restored = await queue.restoreImprovementLibrary(libraryId, published.library, await options.capacityMib());
+          if (!restored) {
+            await finish("skipped", "knowledge_capacity_reached");
+            return;
+          }
+          matches = restored;
+        }
       }
     }
-    const collected = collectSignals(run, await ledger.readRun(run));
-    const evidence = collected.evidence.filter(item => ![item.id, ...item.relatedIds ?? []].some(id => library.withdrawn?.includes(id)));
-    const candidateIds = new Set(evidence.flatMap(item => [item.id, ...item.relatedIds ?? []]));
-    const candidates = library.cards.filter(card => candidateIds.has(card.id)).slice(0, 5)
+    const withdrawn = new Set(matches.withdrawn);
+    const evidence = collected.evidence.filter(item => !signalIds(item).some(id => withdrawn.has(id)));
+    const candidateIds = new Set(evidence.flatMap(signalIds));
+    const candidates = matches.cards.filter(card => candidateIds.has(card.id)).slice(0, 5)
       .map(({ id, code, count, analysis }) => ({ id, code, count, analysis: analysis.slice(0, 96) }));
     const input = JSON.stringify({ result: run.status, plans: run.activeVersion, attempts: run.attemptsStarted,
       ...collected, evidence: evidence.map(({ id, component, stage, code, evidence }) => ({ id, component, stage, code, evidence })), candidates });
@@ -338,9 +406,14 @@ export async function executeAgentImprovement(options: {
       await finish("preview", undefined, output.findings);
       return;
     }
-    if (!await queue.applyImprovement(run, lease, output.findings)) return;
-    library = await queue.readImprovementLibrary(libraryId);
+    const applied = await queue.applyImprovement(run, lease, output.findings, await options.capacityMib());
+    if (applied === "capacity_reached") {
+      await finish("skipped", "knowledge_capacity_reached");
+      return;
+    }
+    if (!applied) return;
   }
+  const library = await queue.readImprovementLibrary(libraryId);
   if (await authorized() && await publish(root, libraryId, library, authorized)) {
     await finish("exported");
   } else if (!stopping.aborted) {

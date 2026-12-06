@@ -357,9 +357,9 @@ function createFakeVcs(file = "src/app.ts"): DiffCapableVcsAdapter {
     async diff() {
       return file === "README.md" ? parseUnifiedDiff("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-Old description\n+New description\n") : parseUnifiedDiff(
         [
-          "diff --git a/src/app.ts b/src/app.ts",
-          "--- a/src/app.ts",
-          "+++ b/src/app.ts",
+          `diff --git a/${file} b/${file}`,
+          `--- a/${file}`,
+          `+++ b/${file}`,
           "@@ -1 +1,2 @@",
           " const value = oldValue();",
           "+commitBeforeReturn();",
@@ -621,24 +621,25 @@ describe("config publication → review execution e2e", () => {
       resume.resolve();
     }
     const simple = await pending;
-    const complex = await postPullRequest(options, createFakeVcs(), { prNumber: 8 }, undefined, true);
+    const complex = await postPullRequest(options, createFakeVcs("src/permissions.ts"), { prNumber: 8 }, undefined, true);
     const fresh = await postPullRequest(options, createFakeVcs("README.md"), { prNumber: 9 }, undefined, true);
-    for (const [result, model] of [[simple, "simple-review"], [complex, "complex-review"]] as const) {
-      expect(result.outcome).toBe("reviewed");
-      expect(result.reviewRun).toMatchObject({ status: "published", model: { modelId: model }, requestCount: 2,
-        llmUsage: { promptTokens: 10, completionTokens: 4, totalTokens: 14 } });
-    }
+    expect(simple.outcome).toBe("reviewed");
+    expect(simple.reviewRun).toMatchObject({ status: "published", model: { modelId: "simple-review" }, requestCount: 2,
+      llmUsage: { promptTokens: 10, completionTokens: 4, totalTokens: 14 } });
+    expect(complex.outcome).toBe("reviewed");
+    expect(complex.reviewRun).toMatchObject({ status: "published", model: { modelId: "complex-review" }, requestCount: 1,
+      llmUsage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 } });
     expect(fresh.outcome).toBe("reviewed");
     expect(fresh.reviewRun).toMatchObject({ status: "published", model: { modelId: "complex-review" }, requestCount: 3,
       llmUsage: { promptTokens: 15, completionTokens: 6, totalTokens: 21 } });
     const models = captured.filter(request => request.url.endsWith("/chat/completions"));
     expect(models.map(request => bodyField(request, "model"))).toEqual([
-      "classifier", "simple-review", "classifier", "complex-review", "classifier", "fresh-review", "complex-review",
+      "classifier", "simple-review", "complex-review", "classifier", "fresh-review", "complex-review",
     ]);
     expect(bodyField(models[0], "tools")).toBeUndefined();
-    expect(bodyField(models[2], "max_tokens")).toBe(256);
-    expect(JSON.stringify(bodyField(models[6], "messages"))).toContain("extra context");
-    expect(JSON.stringify(bodyField(models[6], "messages"))).not.toContain("PROVISIONAL ROUTE REPORT");
+    expect(bodyField(models[0], "max_tokens")).toBe(256);
+    expect(JSON.stringify(bodyField(models[5], "messages"))).toContain("extra context");
+    expect(JSON.stringify(bodyField(models[5], "messages"))).not.toContain("PROVISIONAL ROUTE REPORT");
     const publications = captured.filter(request => request.url.endsWith("/reviews"));
     expect(publications).toHaveLength(3);
     expect(JSON.stringify(publications)).not.toContain("PROVISIONAL ROUTE REPORT");
@@ -654,7 +655,8 @@ describe("config publication → review execution e2e", () => {
         samplingVersion: 1, eligible: true, primary: { probability: 0, selected: false },
         stratum: expect.objectContaining({ initialTier: "simple", taskKind: "code_review" }),
       }) }),
-      expect.objectContaining({ chain: "g-complex", evaluation: expect.objectContaining({
+      expect.objectContaining({ chain: "g-complex", classification: { tier: "complex", reason: "host_guard" }, evaluation: expect.objectContaining({
+        classifierTier: null,
         primary: { probability: 1, selected: true }, complexReplay: { probability: 1, selected: true },
         stratum: expect.objectContaining({ initialTier: "complex" }),
       }) }),
@@ -674,7 +676,7 @@ describe("config publication → review execution e2e", () => {
     expect(replay).toMatchObject({ status: "dry_run", model: { modelId: "complex-review" }, requestCount: 3,
       llmResult: { usage: { totalTokens: 21 } } });
     expect(storedDecisions()).toEqual(beforeReplay);
-    expect(captured.filter(request => request.url.endsWith("/chat/completions"))).toHaveLength(8);
+    expect(captured.filter(request => request.url.endsWith("/chat/completions"))).toHaveLength(7);
     expect(captured.filter(request => request.url.endsWith("/reviews"))).toHaveLength(3);
   });
 

@@ -467,8 +467,11 @@ AICR uses two complementary layers to prevent context-window overflows on large
 PRs and changelists:
 
 1. **Diff compression (AICR-side):** when the task context (diff + instructions)
-   exceeds a token budget, AICR summarizes the diff per-file with a "light"
-   model, keeps the highest-risk hunks, and truncates to fit the model's window.
+   exceeds a token budget, AICR first tries to keep every changed line using
+   local compression. If the complete textual diff cannot fit, AICR ranks files
+   by hunk priority and uses up to 16 summary model requests, including retries and fallback. Files
+   without a model summary retain their change status and hunk count within the
+   compact diff's input budget. Raw hunks are selected using the same scoring.
    Sensible defaults are derived from the model's context window when the
    `compression` section is omitted; tune the commented `compression` block in
    [config.yaml](config.yaml) for production. See `docs/ai/architecture.md` §3.3.1.

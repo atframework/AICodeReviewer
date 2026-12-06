@@ -19,7 +19,8 @@ export const REVIEW_MODEL_REQUESTS_SQL = `
   CREATE INDEX idx_review_model_requests_expiry ON review_model_requests(namespace, started_at);
 `;
 
-export type ModelRequestPhase = "primary" | "follow_up" | "compaction" | "classifier" | "subagent" | "long_task_step" | "long_task_verify"
+export type ModelRequestPhase = "primary" | "follow_up" | "diff_summary" | "session_compaction" | "compaction" | "classifier"
+  | "subagent" | "long_task_step" | "long_task_verify"
   | "planner" | "replan" | "execute" | "verify" | "review" | "summary" | "memory_extraction" | "improvement_loop";
 type ModelIdentity = { readonly providerId: string; readonly modelId: string };
 type RunIdentity = { readonly workspaceId: string; readonly runId: string };

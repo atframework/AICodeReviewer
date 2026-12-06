@@ -387,7 +387,7 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
         if (!task.success || !input.success || !/^[a-f0-9]{64}$/u.test(issue)) return c.json({ error: "invalid_request" }, 400);
         const result = await tasks.updateIssue(task.data, issue, input.data.expected_edition,
           resolution?.success ? resolution.data : undefined);
-        if (typeof result === "string") return c.json({ error: result }, result === "conflict" ? 409 : 404);
+        if (typeof result === "string") return c.json({ error: result }, result === "not_found" ? 404 : 409);
         return c.json(result, 202);
       });
   }

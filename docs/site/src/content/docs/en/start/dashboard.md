@@ -275,6 +275,7 @@ workspace. The editor preserves saved, masked secrets by token ID. Workspace
 records use `id`, `principal`, `scopes`, and either `secret_env` or `secret`.
 Global records additionally require `workspaces`. New literals use
 `{"secret":{"value":"…"}}` and are sealed in the configuration database.
+Save `[]` to clear the token list at that scope. The editor reloads it as an empty array.
 Enable the API with a persistent SQLite or PostgreSQL business database. The
 service accepts a request after it has stored its fixed VCS target and queued it
 for execution. It returns 503 when persistent dispatch is unavailable.

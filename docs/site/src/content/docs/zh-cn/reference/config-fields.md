@@ -524,9 +524,10 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `agent.package_store` | object | — | 包的检查间隔与非递减重试延迟，单位为小时。 |
 | `agent.package_store.check_interval_hours` | int 6–168 | `24` | 可移动版本的检查间隔。 |
 | `agent.package_store.retry_delays_hours` | int[] | `[24, 72]` | 长间隔重试。默认最多执行三次尝试。 |
-| `agent.improvement_loop` | object | — | 内置 v2 DAG 任务结束后的分析。两项同时配置才开启。 |
+| `agent.improvement_loop` | object | — | 内置 v2 DAG 任务结束后的分析。同时设置 `model_chain` 和 `knowledge_dir` 即可开启。 |
 | `agent.improvement_loop.model_chain` | string | — | 诊断所用的 `llm.model_chain` 命名组。组内模型须有已知的输入、输出价格和 token 上限。 |
 | `agent.improvement_loop.knowledge_dir` | string | — | 存放 Markdown 索引和问题卡的宿主目录。相对路径以部署根目录为准。此项在全局配置中设置。 |
+| `agent.improvement_loop.max_knowledge_mib` | integer | 256 | 每个部署命名空间的数据库 UTF-8 知识库 JSON 总容量，单位为 MiB。在全局配置中填写正整数。 |
 | `agent.context_compaction.auto` | boolean | `true` | 启用自动压缩 |
 | `agent.context_compaction.threshold_percent` | int 1–100 | — | 压缩触发阈值 |
 | `agent.context_compaction.trigger_tokens` | int > 0 | — | 绝对 token 阈值。内置 Agent 默认为 262144，并同时应用百分比和模型窗口上限。 |
@@ -589,7 +590,7 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.max_files` | int > 0 | `2000` | 单次评审最大分析文件数；只统计通过 `review.include`/`exclude` 过滤的文件——超出上限的过滤后路径被截断并记录可见日志，被排除的文件从不计数 |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch 预算（20 MiB），只计分析用 diff：被评审过滤规则排除的文件从不计入；分析集超额在调用模型前拒绝，拒绝原因以失败 run 显示在 Recent Runs |
 | `review.routing.enabled` | boolean | 关闭 | 在评审派发前分类。工作区和命中的路由规则可覆盖此设置。 |
-| `review.routing.classifier_model_chain` | string | — | 用于有界、无工具分类请求的非空 `llm.model_chain` 组。启用分层时必填。 |
+| `review.routing.classifier_model_chain` | string | — | 宿主规则无法直接选定复杂档时，用此非空 `llm.model_chain` 组进行无工具分类。启用分层时必填。 |
 | `review.routing.simple_model_chain` | string | — | 用于证据完整且判为简单的变更的非空模型组。启用分层时必填。 |
 | `review.routing.evaluation.enabled` | boolean | `false` | 保存带版本的抽样决定，接收内置 Agent 在初派复杂档中的内联回判。后台对照支持固定版本 Git Webhook 的内置评审。 |
 | `review.routing.evaluation.simple_shadow_rate` | number | `0` | 初派简单评审进入复杂链对照的抽样概率，范围为 0–1。 |

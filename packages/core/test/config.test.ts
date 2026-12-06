@@ -23,6 +23,11 @@ describe("mergeConfigLayers", () => {
     };
     const improvement_loop = { model_chain: "default", knowledge_dir: "data/agent-improvement" };
     expect(appConfigSchema.parse({ llm, agent: { improvement_loop } }).agent.improvement_loop).toEqual(improvement_loop);
+    const raisedLimit = { ...improvement_loop, max_knowledge_mib: 384 };
+    expect(appConfigSchema.parse({ llm, agent: { improvement_loop: raisedLimit } }).agent.improvement_loop).toEqual(raisedLimit);
+    for (const max_knowledge_mib of [0, -1, 1.5, "256", Number.MAX_SAFE_INTEGER]) {
+      expect(appConfigSchema.safeParse({ llm, agent: { improvement_loop: { ...improvement_loop, max_knowledge_mib } } }).success).toBe(false);
+    }
     expect(appConfigSchema.safeParse({ agent: { improvement_loop: { knowledge_dir: "data/agent-improvement" } } }).success).toBe(true);
     expect(appConfigSchema.safeParse({ llm, agent: { improvement_loop: { ...improvement_loop, model_chain: "missing" } } }).success).toBe(false);
     expect(appConfigSchema.safeParse({ llm, agent: { improvement_loop: { ...improvement_loop, knowledge_dir: " " } } }).success).toBe(false);

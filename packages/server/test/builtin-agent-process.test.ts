@@ -15,7 +15,7 @@ const model: ModelSpec = {
 };
 
 /** Minimal worker that settles one model response. */
-function oneRequestWorker(): SandboxBackend {
+function oneRequestWorker(compacting = false): SandboxBackend {
   return {
     kind: "native",
     async spawn(options) {
@@ -25,6 +25,7 @@ function oneRequestWorker(): SandboxBackend {
         for (const line of String(chunk).split("\n").filter(Boolean)) {
           const frame = JSON.parse(line) as { type?: string };
           if (frame.type === "start") {
+            if (compacting) options.onStdout?.('{"type":"event","event":{"type":"compaction_start"}}\n');
             options.onStdout?.(`${JSON.stringify({ type: "model-request", id: 1,
               body: JSON.stringify({ model: model.modelId, messages: [], stream: true }) })}\n`);
           } else if (frame.type === "model-end") {
@@ -46,10 +47,10 @@ function oneRequestWorker(): SandboxBackend {
   };
 }
 
-function runWithModel(overrides: Partial<ModelSpec> = {}, modelRequestJournal?: ReviewModelRequestJournal) {
+function runWithModel(overrides: Partial<ModelSpec> = {}, modelRequestJournal?: ReviewModelRequestJournal, compacting = false) {
   const selected = { ...model, ...overrides };
   return runBuiltinAgentProcess({
-    sandbox: oneRequestWorker(), model: selected, task: "Review.", tools: [], modelRequestJournal,
+    sandbox: oneRequestWorker(compacting), model: selected, task: "Review.", tools: [], modelRequestJournal,
     spawn: { command: ["node", "unused"], cwd: process.cwd(), timeoutMs: 5_000 },
   });
 }
@@ -60,6 +61,15 @@ afterEach(() => {
 });
 
 describe("built-in host model failures", () => {
+  it("records model requests during worker compaction as session compaction", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 200 })));
+    const settle = vi.fn(async () => {});
+    const begin = vi.fn(async () => settle);
+    await expect(runWithModel({}, { begin }, true)).resolves.toMatchObject({ content: "Done.", requestCount: 1 });
+    expect(begin).toHaveBeenCalledWith(1, "session_compaction", model);
+    expect(settle).toHaveBeenCalledWith({ state: "completed", status: 200 });
+  });
+
   it("retains the concrete missing-credential error instead of the worker's generic settlement error", async () => {
     const name = "AICR_BUILTIN_MISSING_TEST_KEY";
     const previous = process.env[name];

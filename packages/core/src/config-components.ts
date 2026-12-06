@@ -4352,6 +4352,10 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     t: "ZodString", ui: "text", own: "business", wir: true, tid: "D01",
     con: "packages/server/src/agent-improvement-loop.ts",
   }),
+  g("agent.improvement_loop.max_knowledge_mib", {
+    t: "ZodNumber", ui: "number", own: "business", wir: true, tid: "D04",
+    con: "packages/store/src/agent-orchestration.ts:writeImprovementLibrary",
+  }),
 
   // -------------------------------------------------- im (IM plan)
   // Map entities registered since IM-02. `wired` reflects audited runtime

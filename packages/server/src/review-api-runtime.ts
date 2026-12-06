@@ -90,7 +90,7 @@ export function createReviewApiRuntime(options: {
   readonly resolveEnv: (key: string) => string | undefined;
   readonly adapterFor: (generation: RuntimeConfigGeneration, event: ReviewEvent) => Promise<SourceAdapter>;
   readonly orchestration: ServerReviewOrchestrationOptions;
-  readonly useDag?: (generation: RuntimeConfigGeneration, event: ReviewEvent) => boolean;
+  readonly useDag?: (generation: RuntimeConfigGeneration, event: ReviewEvent, resumePublication: boolean) => boolean;
   readonly hostedReview?: ReturnType<typeof createHostedReviewDag>;
   readonly nextAllowedAt: (workspaceId: string) => number | undefined;
   readonly onResult: (result: ReviewOrchestrationResult, context: ReviewOrchestrationContext, startedAt: number) => Promise<void>;
@@ -253,7 +253,7 @@ export function createReviewApiRuntime(options: {
             runId: request.runId!, snapshotId: request.snapshotId },
           sourceBinding: contentHashOf(fixed), checkCurrentGrant: execution.checkCurrentGrant,
         }) : undefined;
-        const useDag = options.useDag?.(generation, reviewEvent);
+        const useDag = options.useDag?.(generation, reviewEvent, execution.resumePublication !== undefined);
         if (useDag && !options.hostedReview) throw new Error("The v2 review requires persistent orchestration and request storage.");
         const attachDag = useDag ? await options.hostedReview?.({ owner: "review_api", requestId: request.requestId, runId: request.runId!,
           admissionId: request.digest, revision: target.head, fixedSource: target, event: reviewEvent, generation,

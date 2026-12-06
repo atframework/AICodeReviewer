@@ -9,6 +9,8 @@ const plan: AgentPlan = { base_version: 0, idempotency_key: "fixed_review", root
     scope_refs: ["fixed_source"], acceptance_ids: ["report"], deliverable: "Review the fixed change and record the delivery outcome." }] };
 const planDigest = contentHashOf(plan);
 
+export type HostedReviewAttachment = Awaited<ReturnType<ReturnType<typeof createHostedReviewDag>>>;
+
 export function createHostedReviewDag(options: {
   readonly queue: ReturnType<typeof createAgentOrchestrationStore>;
   readonly ledger: ReturnType<typeof createReviewModelRequestStore>;
@@ -36,9 +38,8 @@ export function createHostedReviewDag(options: {
     await authorize();
     const existing = await options.queue.read(key);
     if (!existing) {
-      // A publication checkpoint can predate the first v2 execution of an entrypoint.
-      if (input.resumePublication) return undefined;
-      const improvement = await options.improvement(generation, event).catch(() => {
+      // Adopt the saved delivery into v2 without diagnosing the earlier review execution.
+      const improvement = input.resumePublication ? undefined : await options.improvement(generation, event).catch(() => {
         console.warn(JSON.stringify({ level: "warn", msg: "Could not prepare the v2 review diagnosis." }));
         return undefined;
       });

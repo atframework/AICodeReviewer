@@ -47,6 +47,7 @@ import {
   getConfigOperation,
   isConfigError,
   isMarkdownConfigMap,
+  isPlainObject,
   minimumDatabaseFormatForChangeset,
   isMarkdownDatabaseCollection,
   mergeConfigSources,
@@ -382,6 +383,21 @@ function isSensitiveKey(key: string): boolean {
     || /^(authorization|proxy-authorization|cookie|set-cookie|headers)$/i.test(key)) && !key.endsWith("_env");
 }
 
+const reviewApiTokenViewFields = ["id", "principal", "scopes", "secret_env", "expires_at", "repo_refs", "workspaces"] as const;
+
+function redactReviewApiToken(token: unknown): unknown {
+  if (!isPlainObject(token)) return "<redacted>";
+  const view: Record<string, unknown> = {};
+  for (const key of reviewApiTokenViewFields) {
+    const value = token[key];
+    if (typeof value === "string" || (Array.isArray(value) && value.every(item => typeof item === "string"))) {
+      view[key] = redactDeep(value);
+    }
+  }
+  if (Object.hasOwn(token, "secret")) view.secret = "<redacted>";
+  return view;
+}
+
 /**
  * Deep response redaction (A05): config surfaces carry env var *names* by
  * contract, but passthrough values could hold literal credentials. Keys that
@@ -435,6 +451,10 @@ function redactDeep(value: unknown, ancestors: readonly string[] = []): unknown 
     }
     if (key === "credentials" && ancestors.includes("web_search")) {
       output[key] = redactDeep(entry, [...ancestors, key]);
+      continue;
+    }
+    if (key === "tokens" && Array.isArray(entry) && ["review_api", "reviewApiOverride"].includes(ancestors.at(-1) ?? "")) {
+      output[key] = entry.map(redactReviewApiToken);
       continue;
     }
     // web_search credentials { value } literals mask like any other secret;
