@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { contentHashOf, scrubText } from "@aicr/core";
@@ -198,6 +199,22 @@ const editionName = (edition: number) => String(edition).padStart(10, "0");
 const editionPattern = /^[0-9]{10}$/u;
 const markdown = (value: string) => value.replace(/[\\`*_[\](){}!|#~&]/gu, "\\$&");
 
+async function removeStaleExportStages(root: string, entries: readonly Dirent[]) {
+  const expiredBefore = Date.now() - 86_400_000;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^\.export-[a-zA-Z0-9]{6}$/u.test(entry.name)) continue;
+    const path = join(root, entry.name);
+    const info = await lstat(path).catch(() => undefined);
+    if (info?.isDirectory() && info.mtimeMs < expiredBefore) await rm(path, { recursive: true, force: true });
+  }
+}
+
+export async function cleanImprovementExportStages(root: string, libraryId: string) {
+  if (!cardId.safeParse(libraryId).success) return;
+  const folder = join(root, libraryId);
+  if (await directory(folder, false)) await removeStaleExportStages(folder, await readdir(folder, { withFileTypes: true }));
+}
+
 async function readLibraryFile(folder: string, name: string, limit: number) {
   const path = join(folder, name);
   const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => {
@@ -304,12 +321,7 @@ async function publish(root: string, libraryId: string, library: Library, author
     }
   }
   for (const name of obsolete) await rm(join(root, name), { recursive: true, force: true });
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !/^\.export-[a-zA-Z0-9]{6}$/u.test(entry.name)) continue;
-    const path = join(root, entry.name);
-    const info = await lstat(path).catch(() => undefined);
-    if (info?.isDirectory() && info.mtimeMs < Date.now() - 86_400_000) await rm(path, { recursive: true, force: true });
-  }
+  await removeStaleExportStages(root, entries);
   return true;
 }
 

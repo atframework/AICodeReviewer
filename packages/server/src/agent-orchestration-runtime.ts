@@ -8,7 +8,7 @@ import { LlmProviderError, type LlmGatewayChatClient, type ModelSpec } from "@ai
 import type { SandboxBackend } from "@aicr/sandbox";
 import type { AgentAttempt, AgentDiagnosticSignal, AgentNodeResult, AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
 import { z } from "zod";
-import { executeAgentImprovement, improvementLeaseMs, InvalidImprovementLibrary } from "./agent-improvement-loop.js";
+import { cleanImprovementExportStages, executeAgentImprovement, improvementLeaseMs, InvalidImprovementLibrary } from "./agent-improvement-loop.js";
 import { budgetedTaskJournal, longTaskEvidence, readRange, readRangeJson, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 import { runBuiltinTaskSession } from "./builtin-task-session.js";
 import type { createAgentFileMemory } from "./agent-file-memory.js";
@@ -39,6 +39,7 @@ const planToolSchema = z.toJSONSchema(agentPlanSubmission);
 const leaseMs = 45_000;
 const planRequests = 4;
 const nodeRequests = 8;
+const improvementCleanupIntervalMs = 60 * 60 * 1000;
 const runKey = (run: AgentRun) => ({ taskId: run.taskId, workspaceId: run.workspaceId });
 
 function snapshot(generation: RuntimeConfigGeneration) {
@@ -92,6 +93,7 @@ export function createAgentOrchestrationRuntime(options: {
   readonly improvement?: {
     baseDir: string;
     namespace: string;
+    maintainExports?: boolean;
     prompt: () => Promise<string>;
     model: (generation: RuntimeConfigGeneration, chain: string, scope: string) => TaskModelChain & { gateway: LlmGatewayChatClient };
   };
@@ -102,6 +104,8 @@ export function createAgentOrchestrationRuntime(options: {
   const active = new Map<string, { taskId: string; workspaceId: string; controller: AbortController; done: Promise<void> }>();
   let scanning: Promise<void> | undefined;
   let diagnosing: Promise<void> | undefined;
+  let cleaningImprovementExports: Promise<void> | undefined;
+  let nextImprovementCleanupAt = 0;
 
   function improvementPolicy(generation: RuntimeConfigGeneration) {
     const policy = generation.config.agent?.improvement_loop;
@@ -148,6 +152,15 @@ export function createAgentOrchestrationRuntime(options: {
         }
         options.onError();
       }
+    }
+  }
+
+  async function cleanIdleImprovementExports() {
+    const policy = improvementPolicy(await config.admission());
+    if (!policy) return;
+    for (const libraryId of await queue.listImprovementLibraryIds()) {
+      if (stopping.signal.aborted) return;
+      await cleanImprovementExportStages(policy.root, libraryId).catch(options.onError);
     }
   }
 
@@ -411,6 +424,11 @@ export function createAgentOrchestrationRuntime(options: {
     if (options.improvement && !stopping.signal.aborted && !diagnosing) {
       diagnosing = scanImprovement().catch(options.onError).finally(() => { diagnosing = undefined; });
     }
+    const now = Date.now();
+    if (options.improvement?.maintainExports && !stopping.signal.aborted && !cleaningImprovementExports && now >= nextImprovementCleanupAt) {
+      nextImprovementCleanupAt = now + improvementCleanupIntervalMs;
+      cleaningImprovementExports = cleanIdleImprovementExports().catch(options.onError).finally(() => { cleaningImprovementExports = undefined; });
+    }
   }
   const timer = setInterval(wake, 500);
   timer.unref();
@@ -514,6 +532,7 @@ export function createAgentOrchestrationRuntime(options: {
       clearInterval(timer);
       await scanning;
       await diagnosing;
+      await cleaningImprovementExports;
       await Promise.all([...active.values()].map(job => job.done));
     },
   };

@@ -133,6 +133,8 @@ fixture 放 `packages/server/test/fixtures/im/`。协议 fixture 不依赖真实
 主要位置：新增 `packages/server/test/im-revision-resolver.test.ts`；
 扩展 VCS adapter 和 auto-commit/runtime 测试。Git 建真实本地仓库；P4/SVN 使用既有受控 fixture/服务。
 
+当前计划跳过 SVN 专项 V04。其他 VCS 待补的真实取源、范围和作者证据按公网正式环境运行记录核对，已有验收记录照常保留。[公网运行观察](../../Plan.md#公网运行观察)
+
 | 编号 | 输入或故障 | 必须观察到的结果 |
 | --- | --- | --- |
 | V01 | Git 完整 SHA-1/SHA-256 与短 SHA/branch/tag/revspec | 支持配置仓库 object format 的完整 commit ID；拒绝浮动/范围表达式；不从输入构造 shell |
@@ -239,6 +241,8 @@ IM store、队列或迁移修改须启用专用 PG/Redis 后端；管理页面�
 手动真实 IM 账户用例独立于全量 coverage，防止重复消息和付费调用。
 
 ## 12. 完成判定
+
+R10–R12 和 R14–R15 的本地证据来自 [运行测试](../../packages/server/test/im-review-runtime.test.ts)和[发布执行测试](../../packages/server/test/im-review-execution.test.ts)。[组合测试](../../packages/server/test/im-combined.test.ts)另核对命令、评审状态和通知失败后的查询。多进程队列和共享许可仍需联合验证。[执行记录](../ai/milestones/M43.md#知识库导出与-im-恢复复验)
 
 IM-19 之前逐行建立 C/D/O/S/A/V/R/X 的实现映射；IM-20 汇总门禁，IM-21 补 L 组证据。
 一组只验证正常路径、不含对应故障断言，或测试被 skip，均不能勾选相关任务。

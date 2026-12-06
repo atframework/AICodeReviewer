@@ -350,6 +350,7 @@ export async function runCli(
         baseSystemPrompt,
         baseDir: cwd,
         requireV2: true,
+        maintainImprovementExports: true,
         configDocument: { document: loaded.document, digest: loaded.digest },
       });
       const app = createServerApp(serverOptions);

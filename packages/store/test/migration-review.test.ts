@@ -4,13 +4,24 @@ import { resolve, join } from "node:path";
 import Database from "better-sqlite3";
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
-import { createPgConfigStore, createSqliteConfigStore } from "@aicr/core";
+import { createPgConfigStore, createSqliteConfigStore, MigrationRunner } from "@aicr/core";
+import { createAgentOrchestrationStore } from "../src/agent-orchestration.js";
 import { closeStoreDb, createStoreDb, STORE_SQLITE_MIGRATIONS } from "../src/database.js";
+import { createPgMigrationStore, STORE_MIGRATION_PLAN } from "../src/pg-migrations.js";
 
 const root = resolve("build/tmp/p2p3-migration-tests");
 mkdirSync(root, { recursive: true });
 const directory = mkdtempSync(join(root, "case-"));
 afterAll(() => rmSync(directory, { recursive: true, force: true }));
+
+// Generated from the compiled v31 plan at e5be870, independently of today's DDL.
+const releasedPgChecksums = readFileSync(new URL("fixtures/postgres-store-v31.checksums", import.meta.url), "utf8").trim().split(/\r?\n/u);
+const pgV31 = { ...STORE_MIGRATION_PLAN, targetVersion: 31, steps: STORE_MIGRATION_PLAN.steps.slice(0, 31) };
+const formatChecksum = ({ id, checksum }: { id: string; checksum: string }) => `${id} ${checksum}`;
+
+it("preserves every released PostgreSQL store checksum through version 31", () => {
+  expect(pgV31.steps.map(formatChecksum)).toEqual(releasedPgChecksums);
+});
 
 describe("verify startup is read-only before accepting the database", () => {
   it("does not create a missing SQLite database or directory", async () => {
@@ -72,6 +83,45 @@ describe("verify startup is read-only before accepting the database", () => {
 });
 
 describe.skipIf(!process.env.AICR_PG_TEST_URL)("PostgreSQL migration review", () => {
+  it("upgrades a v31 PostgreSQL store to the indexed knowledge schema without rewriting its ledger", async () => {
+    const url = process.env.AICR_PG_TEST_URL!;
+    const schema = `knowledge_v31_${randomUUID().replaceAll("-", "")}`;
+    const pool = new pg.Pool({ connectionString: url, max: 1, options: `-c search_path=${schema}` });
+    const namespace = "fixture";
+    const library = { edition: 1, cards: [{ id: "finding", code: "plan_not_submitted", count: 2, analysis: "Compare receipts." }],
+      withdrawn: ["removed"], overflow: 0 };
+    const readLedger = async () => (await pool.query<{ id: string; checksum: string; applied_at: string }>(
+      "SELECT id, checksum, applied_at FROM schema_migrations WHERE namespace = 'store' ORDER BY to_version")).rows;
+    try {
+      await pool.query(`CREATE SCHEMA ${schema}`);
+      const client = await pool.connect();
+      try {
+        await new MigrationRunner(createPgMigrationStore(client), [pgV31]).apply();
+      } finally {
+        client.release();
+      }
+      const released = await readLedger();
+      expect(released.map(formatChecksum)).toEqual(releasedPgChecksums);
+      await pool.query("INSERT INTO agent_improvement_libraries (namespace, library_id, edition, payload_json) VALUES ($1, $2, $3, $4)",
+        [namespace, "project", library.edition, JSON.stringify(library)]);
+      const upgraded = await createStoreDb({ kind: "postgres", url, schema });
+      try {
+        const ledger = await readLedger();
+        expect(ledger.slice(0, 31)).toEqual(released);
+        expect(ledger[31]?.id).toBe("032_agent_improvement_index");
+        const store = createAgentOrchestrationStore(upgraded, namespace);
+        expect(await store.readImprovementMatches("project", ["finding", "removed"])).toEqual({
+          edition: 1, cards: library.cards, withdrawn: library.withdrawn,
+        });
+      } finally {
+        await closeStoreDb(upgraded);
+      }
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await pool.end();
+    }
+  });
+
   it("verify refuses a missing schema without creating it", async () => {
     const url = process.env.AICR_PG_TEST_URL!;
     const schema = `verify_${randomUUID().replaceAll("-", "")}`;

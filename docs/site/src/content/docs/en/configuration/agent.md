@@ -132,6 +132,10 @@ fit the current size and withdrawals can still go through. Diagnosis that needs
 more space reports `knowledge_capacity_reached`, and a maintenance request that
 needs more space returns HTTP 409 with the same code. Read-only previews use no
 quota. The size limit measures the database JSON.
+With the improvement loop enabled, the runtime checks registered libraries in the
+configured directory at startup and at most once per hour per process. It removes
+staging directories idle for more than 24 hours and keeps published editions
+available for inspection and recovery.
 An invalid directory or a damaged export ends the affected diagnosis with
 `library_path_invalid` or `library_validation_failed`. A temporary storage error
 can retry the export after the finding has been committed.

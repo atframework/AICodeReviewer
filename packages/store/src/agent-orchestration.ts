@@ -706,6 +706,11 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     },
     readImprovementLibrary,
     readImprovementMatches,
+    async listImprovementLibraryIds() {
+      const rows = await query<{ library_id: string }>(`SELECT library_id FROM agent_improvement_libraries
+        WHERE namespace = ? ORDER BY library_id`, [namespace]);
+      return rows.map(row => row.library_id);
+    },
     async hasImprovementLibraryCapacity(libraryId: string, maxMib = DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB) {
       return Boolean((await query(libraryCapacity, capacityArgs(libraryId, 1, true, maxMib))).length);
     },

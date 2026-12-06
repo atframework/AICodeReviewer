@@ -319,6 +319,7 @@ export interface BootstrapServerOptions {
   readonly workspaceId?: string;
   readonly jobHandler?: QueueJobHandler;
   readonly requireV2?: boolean;
+  readonly maintainImprovementExports?: boolean;
   /**
    * Raw file document + digest for dynamic-config mode (P4). Required when
    * `config_sources.database.enabled`: source merging and file-digest checks
@@ -6804,6 +6805,7 @@ async function bootstrapServerAppCore(
       },
       memory: createAgentFileMemory(resolve(baseDir, "data", "agent-memory", contentHashOf(apiNamespace))),
       improvement: { baseDir, namespace: apiNamespace, prompt: loadImprovementPrompt,
+        maintainExports: options.maintainImprovementExports === true,
         model(generation, chain, scope) {
           const route = getModelRouteFor(generation, chain, scope);
           return { name: chain, members: route.agentModelChain, gateway: route.llm };
