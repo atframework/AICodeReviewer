@@ -1,6 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { cacheIdentityDirectory } from "./tgrep-cache-identity.js";
+import { snapshotInvalidMarker } from "./tgrep-index-seal.js";
 
 export type TgrepCacheComponent = "checkout" | "index" | "residual";
 
@@ -64,7 +65,7 @@ export async function measureTgrepCacheRoots(
           if (name === cacheIdentityDirectory) continue;
           const path = join(cacheRoot, name);
           if (!name.startsWith(snapshotPrefix) || !(await status(path))?.isDirectory() ||
-              !(await status(join(path, readyMarker)))?.isFile()) {
+              !(await status(join(path, readyMarker)))?.isFile() || await status(join(path, snapshotInvalidMarker))) {
             await walk(path, "residual");
             continue;
           }

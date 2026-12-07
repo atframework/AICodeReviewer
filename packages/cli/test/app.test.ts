@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -92,7 +92,8 @@ describe("runCli", () => {
     const stderr = new MemoryWriter();
     const exitCode = await runCli(["--version"], { stdout, stderr });
     expect(exitCode).toBe(0);
-    expect(stdout.output.trim()).toBe("0.3.0");
+    const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    expect(stdout.output.trim()).toBe(manifest.version);
     expect(stderr.output).toBe("");
   });
 

@@ -59,6 +59,13 @@ review prompt's search guidance. Keep the snapshot leased through all follow-up
 passes and teardown. Container index metadata must name the sandbox-visible
 checkout, or tgrep silently scans instead. Verify actual indexed queries with
 `--stats`. Search failures fall back to materialized shell reads or VCS context.
+For [cross-revision tgrep caching](../../../docs/ai/tgrep-incremental-index.md),
+compare searches with a full build on the same archive. Exercise two pinned
+revisions while an index update and cache retirement run concurrently. Check
+the exact-revision hit and the incremental build as separate outcomes. Keep
+the builder in a private Linux namespace with Landlock. Verify a missing or
+corrupt posting member is rejected with query-plan sampling off. Keep the
+fixed-revision guidance while the review tool contract stays the same.
 For live usage, exercise split stdout records before exit and final accounting
 after exit; previews must not be added twice. Run applicable final gates from
 [the baseline](../../../docs/ai/AGENTS.repository-baseline.md).

@@ -164,7 +164,7 @@ describe("executeTgrepSearch", () => {
     expect(sampled).toBe(await runSearch(script));
     expect(observe).toHaveBeenCalledOnce();
     expect(observe).toHaveBeenCalledWith({ outcome: "empty", truncated: false, queryId: expect.any(String), durationMs: expect.any(Number),
-      plan: { kind: "indexed", candidates: 0, rawCandidates: 0, total: 3, noNarrowing: false } });
+      plan: { kind: "indexed", candidates: 0, rawCandidates: 0, total: 3, noNarrowing: false }, indexCheck: "valid" });
   });
 
   it.each([
@@ -188,7 +188,19 @@ describe("executeTgrepSearch", () => {
     const diagnostic = "Query plan: AND(2 trigrams) (candidates: 1/3; raw candidates: 1/3)\n";
     const script = `process.stderr.write(${JSON.stringify(diagnostic)} + "x".repeat(9000));process.stdout.write("a:1:x\\n")`;
     await runSearch(script, 50, undefined, { samplePlan: true, observe });
-    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: "matched", plan: { kind: "unknown" } }));
+    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      outcome: "error", plan: { kind: "unknown" }, indexCheck: "incomplete",
+    }));
+  });
+
+  it("withholds structural fallback results with plan sampling disabled", async () => {
+    const observe = vi.fn<(event: TgrepQueryObservation) => void>();
+    const result = await runSearch(String.raw`process.stderr.write("warning: no index at /private - scanning every file (slow on large trees)\n");process.stdout.write("a:1:untrusted\n")`,
+      50, undefined, { observe });
+    expect(result).toContain("could not be verified");
+    expect(result).not.toContain("untrusted");
+    expect(result).not.toContain("/private");
+    expect(observe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: "error", indexCheck: "invalid" }));
   });
 
   it("keeps truncated diagnostics unknown and emits cancellation and timeout once", async () => {

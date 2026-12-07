@@ -48,11 +48,23 @@ type SearchPlan = { readonly kind: "unknown" } | {
   readonly noNarrowing: boolean;
 };
 
+export const searchIncrementalOutcomes = ["published", "seeded", "unsupported", "unavailable", "fallback_ready",
+  "fallback_failed", "full_failed", "attempt_cancelled", "cancelled"] as const;
+export type SearchValidationStage = "lookup" | "runtime" | "background";
+type SearchValidationResult = "valid" | "missing" | "malformed" | "binding" | "content" | "incomplete";
+export type SearchCacheAssessment =
+  | { readonly kind: "incremental"; readonly outcome: typeof searchIncrementalOutcomes[number]; readonly durationMs: number }
+  | { readonly kind: "validation"; readonly outcome: `${SearchValidationStage}:${SearchValidationResult}` |
+      `runtime_diagnostic:${"valid" | "invalid" | "incomplete"}`; readonly durationMs?: never }
+  | { readonly kind: "quarantine"; readonly outcome: SearchValidationStage; readonly durationMs?: never }
+  | { readonly kind: "cache_skip"; readonly outcome: "ttl" | "scope" | "retention"; readonly durationMs?: never };
+
 export type SearchObservation = (
   | { readonly kind: "lookup"; readonly outcome: "hit" | "miss" | "error" | "bypass"; readonly durationMs?: number }
   | { readonly kind: "build"; readonly outcome: "ready" | "failed"; readonly durationMs: number }
   | { readonly kind: "query"; readonly outcome: "matched" | "empty" | "error" | "cancelled" | "timeout" | "unknown";
       readonly durationMs: number; readonly truncated: boolean; readonly plan?: SearchPlan }
+  | SearchCacheAssessment
 ) & { readonly id: string; readonly workspace: string; readonly occurredAt: number };
 
 export interface SearchObservationWindow {

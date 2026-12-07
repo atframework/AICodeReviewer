@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import { SEARCH_DURATION_SECONDS, type createSearchObservationStore } from "@aicr/store";
 
 import { OBSERVABILITY_DAY_MS, readObservabilityWindow } from "./observability-window.js";
+import { createCacheEvaluation, isCacheAssessment } from "./tgrep-cache-evaluation.js";
 
 type ObservationStore = ReturnType<typeof createSearchObservationStore>;
 type ObservationRows = Awaited<ReturnType<ObservationStore["read"]>>;
@@ -25,7 +26,7 @@ function createHistogram() {
   };
 }
 
-export function summarizeSearch(rows: ObservationRows) {
+export function summarizeSearch(rows: ObservationRows, evaluation = createCacheEvaluation()) {
   const lookups = { hit: 0, miss: 0, error: 0, bypass: 0 };
   const builds = { ready: 0, failed: 0 };
   const queries = { matched: 0, empty: 0, error: 0, cancelled: 0, timeout: 0, unknown: 0 };
@@ -40,7 +41,9 @@ export function summarizeSearch(rows: ObservationRows) {
   for (const row of rows) {
     const count = Number(row.events);
     latestEventAt = Math.max(latestEventAt ?? -Infinity, Number(row.latest_at));
-    if (row.kind === "lookup") {
+    if (isCacheAssessment(row.kind)) {
+      evaluation.add(row.kind, row.outcome, count);
+    } else if (row.kind === "lookup") {
       if (Object.hasOwn(lookups, row.outcome)) lookups[row.outcome as keyof typeof lookups] += count;
       waitTime.add(row.duration_bucket, count);
     } else if (row.kind === "build") {
@@ -59,6 +62,7 @@ export function summarizeSearch(rows: ObservationRows) {
   const decisions = lookups.hit + lookups.miss;
   const knownPlans = plans.indexed + plans.scan + plans.mixed;
   return {
+    evaluation: evaluation.stats(),
     lookups, snapshotHitRate: ratio(lookups.hit, decisions), snapshotMissRate: ratio(lookups.miss, decisions),
     waitLatency: waitTime.latency(), builds, buildLatency: buildTime.latency(),
     queries, queryMatchRate: ratio(queries.matched, queries.matched + queries.empty), queryLatency: queryTime.latency(),

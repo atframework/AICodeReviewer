@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0]
+
+### Added
+
+- Built-in Agent review orchestration with tiered model routing and persistent evaluation records. Tiered reviews enable evaluation by default and sample eligible decisions at 100% unless configured otherwise. The daily comparison budget remains separately configurable.
+- Browser language detection and language selection in the Admin dashboard. Code search metrics include exact snapshot reuse, incremental build coverage, and index validation and quarantine counts.
+- Optional cross-revision tgrep indexing on supported Linux hosts. Each review keeps a fixed-revision snapshot, and incremental builds default to off.
+
+### Fixed
+
+- Managed code search detects structural index failures independently of query-plan sampling and withholds results from an invalid index.
+- The CLI reads its reported version from its package manifest.
+
 ## [0.5.0]
 
 ### Added
@@ -143,9 +156,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v0.6.0...HEAD
 [0.1.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.1.0
 [0.2.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.2.0
 [0.3.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.3.0
 [0.4.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.4.0
 [0.5.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.5.0
+[0.6.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.6.0

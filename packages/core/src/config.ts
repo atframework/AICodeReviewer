@@ -1668,6 +1668,8 @@ export type RoutingConfig = z.infer<typeof routingConfigSchema>;
 export const searchTgrepSchema = z
   .object({
     enabled: z.boolean().default(true),
+    /** Opt in to the isolated Git index builder. Absence preserves existing snapshots. */
+    incremental: z.boolean().optional(),
     /** Optional external cache root; defaults to `<instanceRoot>/.tgrep-cache`. */
     data_dir: z.string().min(1).optional(),
     /** Rebuild the index when the recorded head revision or this TTL drifts. */
@@ -1690,6 +1692,7 @@ export type SearchTgrepConfig = z.infer<typeof searchTgrepSchema>;
 
 export interface ResolvedSearchTgrepConfig {
   readonly enabled: boolean;
+  readonly incremental?: boolean;
   /** External cache root; undefined means per-instance `<instanceRoot>/.tgrep-cache`. */
   readonly dataDir?: string;
   readonly indexTtlMs: number;
@@ -1704,6 +1707,7 @@ export function resolveSearchTgrepConfig(
   const tgrep = search?.tgrep;
   return {
     enabled: tgrep?.enabled ?? true,
+    ...(tgrep?.incremental !== undefined ? { incremental: tgrep.incremental } : {}),
     ...(tgrep?.data_dir !== undefined ? { dataDir: tgrep.data_dir } : {}),
     indexTtlMs: (tgrep?.index_ttl_seconds ?? 86400) * 1000,
     cleanupAfterMs: (tgrep?.cleanup_after_days ?? 7) * 24 * 60 * 60 * 1000,

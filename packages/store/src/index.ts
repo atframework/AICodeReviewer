@@ -20,6 +20,7 @@ export { createReviewRouteShadowStore, type ReviewRouteShadowJob, type ReviewRou
 export { createReviewLongTaskStore, type ReviewLongTaskCompletedStep, type ReviewLongTaskPlan, type ReviewLongTaskStep } from "./review-long-tasks.js";
 export { readRoutingEvaluationStrata, readRoutingStrategyUsage, type RoutingGroupRow } from "./routing-strata.js";
 export { createSearchObservationStore, SEARCH_DURATION_SECONDS, SEARCH_OBSERVATION_BATCH_SIZE,
+  searchIncrementalOutcomes, type SearchCacheAssessment, type SearchValidationStage,
   type SearchObservation, type SearchObservationWindow } from "./search-observations.js";
 export { createSearchSnapshotLeaseStore, type SearchSnapshotLease, type SearchSnapshotLeases } from "./search-snapshot-leases.js";
 export { createAgentOrchestrationStore, issueResolved, type AgentAttempt, type AgentDiagnosticSignal, type AgentImprovementFinding,

@@ -23,6 +23,14 @@ and the `aicr.search_code` tool. Check release assets when changing pinned
 versions or Kubernetes package repositories.
 [tgrep v1.2.7](https://github.com/microsoft/tgrep/tree/v1.2.7)
 
+The v1.2.7 startup refresh can update a complete ordinary disk index with
+watching disabled. Managed storage has a separate view and reclamation
+protocol. A new managed attachment and an advance of a current view pass
+different predecessor inputs to generation building. See the
+[AICR design and Windows probes](../tgrep-incremental-index.md#现状与验证).
+Recheck the pinned behavior before changing the binary, file layout or
+startup readiness checks.
+
 ## tgrep disk-index compatibility and Actions versions
 
 - Sources:

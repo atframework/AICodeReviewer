@@ -4,6 +4,7 @@ import { routingMetricSeries } from "./review-routing-metric-series.js";
 import { summarizeRoutingStrata } from "./review-routing-summary.js";
 import { OBSERVABILITY_DAY_MS } from "./observability-window.js";
 import { summarizeCurrentSearchCapacity, summarizeSearch } from "./search-observation-route.js";
+import { createCacheEvaluation } from "./tgrep-cache-evaluation.js";
 
 function scopeLabels(workspace?: string): ReviewMetricLabels {
   return workspace === undefined ? { scope: "global" } : { scope: "workspace", workspace };
@@ -43,8 +44,13 @@ export function createSharedReviewSeries(
     }
     if (input.families.includes("tgrep")) {
       const activity = await store.readExportWindow(input.now - OBSERVABILITY_DAY_MS, input.now, input.workspaces);
-      const windows = workspaces.map(workspace => ({ labels: scopeLabels(workspace),
-        stats: summarizeSearch(activity.filter(row => row.workspace_id === (workspace ?? null))) }));
+      const windows = workspaces.map(workspace => {
+        const labels = scopeLabels(workspace);
+        const evaluation = createCacheEvaluation();
+        const stats = summarizeSearch(activity.filter(row => row.workspace_id === (workspace ?? null)), evaluation);
+        results.push(...evaluation.series(labels, true));
+        return { labels, stats };
+      });
       for (const [series, statistic] of [["snapshot_lookups", "lookups"], ["builds", "builds"], ["queries", "queries"]] as const) {
         results.push({ name: `aicr_tgrep_window_${series}`, type: "gauge", unit: "{event}",
           help: "Stored code search activity by outcome over the previous 24 hours.",

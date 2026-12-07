@@ -916,6 +916,7 @@ agent:
 #   tgrep:
 #     enabled: true
 #     # data_dir: /app/data/tgrep-cache  # optional server-local cache root
+#     incremental: false       # opt in on Linux to isolated, cross-revision Git index updates
 #     index_ttl_seconds: 86400   # rebuild on next use after 24h
 #     cleanup_after_days: 7      # delete caches unused for 7 days
 #     build_timeout_seconds: 600 # bound one checkout/index build
@@ -975,8 +976,9 @@ review:
   #   simple_model_chain: default
   #   complex_model_chain: thorough
   #   evaluation:
-  #     enabled: false  # Persist sampling decisions before dispatch.
-  #     simple_shadow_rate: 0
+  #     enabled: true  # Default for tiered reviews. Persist sampling decisions before dispatch.
+  #     sample_rate: 1  # Primary sampling in both tiers. 0.25 samples 25%.
+  #     simple_shadow_rate: 1  # Optional override. Inherits sample_rate when omitted.
   #     complex_simple_replay_rate: 0
   #     min_effective_samples_per_tier: 30
   #     shadow_daily_budget_usd: 0      # Both comparison directions share the UTC daily workspace budget.

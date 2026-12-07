@@ -7,6 +7,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   realpath,
@@ -20,17 +21,20 @@ import { pipeline } from "node:stream/promises";
 
 import type { ResolvedSearchTgrepConfig, WorkspaceLayout } from "@aicr/core";
 import type { TgrepQueryObservation } from "@aicr/mcp-output";
-import type { SearchObservation, SearchSnapshotLease, SearchSnapshotLeases } from "@aicr/store";
+import type { SearchObservation, SearchSnapshotLease, SearchSnapshotLeases, SearchCacheAssessment } from "@aicr/store";
 
 import { createTgrepIndexMetrics, type TgrepSnapshotOutcome } from "./metrics.js";
 import { measureTgrepCacheRoots, type TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
 import { identifyCacheRoot, readCacheIdentity } from "./tgrep-cache-identity.js";
+import { incrementalScope, linuxIncrementalHost, TgrepIncrementalBuilder, type TgrepIncrementalHost } from "./tgrep-incremental-builder.js";
+import { indexMeta, InvalidTgrepIndex, postingFiles, publishJson, regularJson, snapshotInvalidMarker, TgrepIndexVerifier, type IndexSeal } from "./tgrep-index-seal.js";
 
 export const TGREP_CACHE_DIR_NAME = ".tgrep-cache";
 export const TGREP_SANDBOX_MOUNT_PATH = "/workspace/tgrep-cache";
 const SANDBOX_CHECKOUT = `${TGREP_SANDBOX_MOUNT_PATH}/checkout`;
 const SANDBOX_INDEX = `${TGREP_SANDBOX_MOUNT_PATH}/index`;
 const READY_FILE = "ready.json";
+const SEAL_FILE = "seal.json";
 const SNAPSHOT_PREFIX = "aicr-tgrep-";
 const RETIRED_PREFIX = ".aicr-retired-snapshot-";
 const RENEW_SNAPSHOT_LEASE_MS = 2 * 60 * 1000;
@@ -60,18 +64,20 @@ interface SnapshotMeta {
   readonly identity: string;
   readonly revision: string;
   readonly builtAt: number;
+  readonly scope?: string;
 }
 
 export interface TgrepIndexManagerOptions {
   readonly config: ResolvedSearchTgrepConfig;
   readonly spawnProcess?: typeof spawn;
+  readonly incrementalHost?: TgrepIncrementalHost;
   readonly now?: () => number;
   readonly measureCacheRoots?: typeof measureTgrepCacheRoots;
   readonly observe?: (entry: SearchObservation) => void;
   readonly observeCapacity?: (entry: TgrepCacheFootprint & { id: string; workspace: string }) => Promise<void>;
   readonly snapshotLeases?: SearchSnapshotLeases;
   readonly logger?: (record: {
-    level: "warn";
+    level: "warn" | "info";
     msg: string;
     [key: string]: unknown;
   }) => void;
@@ -129,6 +135,8 @@ export class TgrepIndexManager {
   private readonly observe: TgrepIndexManagerOptions["observe"];
   private readonly observeCapacity: TgrepIndexManagerOptions["observeCapacity"];
   private readonly snapshotLeases: TgrepIndexManagerOptions["snapshotLeases"];
+  private readonly builder: TgrepIncrementalBuilder;
+  private readonly verifier = new TgrepIndexVerifier();
   private readonly log: NonNullable<TgrepIndexManagerOptions["logger"]>;
   private readonly leases = new Map<string, number>();
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -137,12 +145,13 @@ export class TgrepIndexManager {
     this.config = options.config;
     this.spawnProcess = options.spawnProcess ?? spawn;
     this.now = options.now ?? Date.now;
+    this.builder = new TgrepIncrementalBuilder(options.incrementalHost ?? linuxIncrementalHost, this.now);
     this.measureCacheRoots = options.measureCacheRoots ?? measureTgrepCacheRoots;
     this.observe = options.observe;
     this.observeCapacity = options.observeCapacity;
     this.snapshotLeases = options.snapshotLeases;
     this.log =
-      options.logger ?? ((record) => console.warn(JSON.stringify(record)));
+      options.logger ?? ((record) => console[record.level](JSON.stringify(record)));
   }
 
   cacheRootFor(input: {
@@ -188,6 +197,8 @@ export class TgrepIndexManager {
         const cacheIdentity = this.snapshotLeases ? await identifyCacheRoot(cacheRoot, workspaceId) : undefined;
         if (this.snapshotLeases && !cacheIdentity) throw new Error("Shared tgrep cache identity is unavailable");
         const identity = await realpath(input.sourceRoot);
+        const incremental = this.config.incremental === true && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(input.revision);
+        const scope = incremental ? await incrementalScope(workspaceId, cacheRoot, identity, await this.toolVersion(input.signal)) : undefined;
         if (input.signal?.aborted) {
           outcome = "bypass";
           return { ...degraded, detail: "cancelled" };
@@ -196,12 +207,15 @@ export class TgrepIndexManager {
           cacheRoot,
           identity,
           input.revision,
+          workspaceId,
+          scope,
+          input.signal,
         );
         outcome = snapshot === undefined ? "miss" : "hit";
         if (snapshot === undefined) {
           const startedAt = performance.now();
           try {
-            snapshot = await this.buildSnapshot(cacheRoot, identity, input);
+            snapshot = await this.buildSnapshot(cacheRoot, identity, input, scope);
             this.recordBuild(workspaceId, "ready", performance.now() - startedAt);
           } catch (error) {
             this.recordBuild(workspaceId, "failed", performance.now() - startedAt);
@@ -212,6 +226,7 @@ export class TgrepIndexManager {
         const release = this.lease(snapshot, shared);
         try {
           input.signal?.throwIfAborted();
+          if (await this.hasInvalidMarker(snapshot)) throw new Error("tgrep snapshot was quarantined");
           const now = new Date(this.now());
           // Acquisition can follow a concurrent retirement. Only hand out a still-ready path.
           await utimes(join(snapshot, READY_FILE), now, now);
@@ -224,7 +239,12 @@ export class TgrepIndexManager {
           enabled: true,
           state: "ready",
           release,
-          observeQuery: this.observe ? (query: TgrepQueryObservation, occurredAt?: number) => this.recordQuery(workspaceId, query, occurredAt) : this.metrics.query,
+          observeQuery: (query, occurredAt) => {
+            this.recordQuery(workspaceId, query, occurredAt);
+            if (query.indexCheck === "invalid") {
+              void this.checkSnapshot(snapshot, workspaceId, "runtime").catch(() => {});
+            }
+          },
         };
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -261,34 +281,88 @@ export class TgrepIndexManager {
     this.metrics.query(query);
     this.observe?.({ id: query.queryId, workspace, occurredAt, kind: "query", outcome: query.outcome,
       durationMs: query.durationMs, truncated: query.truncated, ...(query.plan ? { plan: query.plan } : {}) });
+    if (query.indexCheck) this.assess(workspace, { kind: "validation", outcome: `runtime_diagnostic:${query.indexCheck}` });
+  }
+
+  private assess(workspace: string, assessment: SearchCacheAssessment): void {
+    this.metrics.assess(assessment);
+    this.observe?.({ ...assessment, id: randomUUID(), workspace, occurredAt: this.now() });
+  }
+
+  private async hasInvalidMarker(snapshot: string): Promise<boolean> {
+    return lstat(join(snapshot, snapshotInvalidMarker)).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    });
+  }
+
+  private async checkSnapshot(
+    snapshot: string, workspace: string, stage: "lookup" | "runtime" | "background",
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (await this.hasInvalidMarker(snapshot)) return false;
+    try {
+      if (!(await lstat(snapshot)).isDirectory()) throw new InvalidTgrepIndex("malformed");
+      const ready = await regularJson(join(snapshot, READY_FILE), 8192) as SnapshotMeta | null;
+      if (!ready || typeof ready.identity !== "string" || typeof ready.revision !== "string" || !Number.isFinite(ready.builtAt))
+        throw new InvalidTgrepIndex("malformed");
+      const { checkoutDir, indexDir, sandboxIndexDir } = snapshotPaths(snapshot);
+      if (!(await lstat(checkoutDir).catch(() => undefined))?.isDirectory()) throw new InvalidTgrepIndex("missing");
+      const seal = await regularJson(join(snapshot, SEAL_FILE), 8192).catch((error: unknown) => {
+        if (error instanceof InvalidTgrepIndex && error.reason === "missing" && ready.scope === undefined) return undefined;
+        throw error;
+      }) as { ready: SnapshotMeta; index: IndexSeal; sandbox: IndexSeal } | undefined;
+      if ((ready.scope !== undefined && !seal) || (seal && (seal.ready?.scope !== ready.scope || seal.ready.identity !== ready.identity ||
+          seal.ready.revision !== ready.revision || seal.ready.builtAt !== ready.builtAt || !seal.index || !seal.sandbox)))
+        throw new InvalidTgrepIndex("binding");
+      await this.verifier.inspect(indexDir, checkoutDir, seal?.index, signal);
+      await this.verifier.inspect(sandboxIndexDir, SANDBOX_CHECKOUT, seal?.sandbox, signal);
+      this.assess(workspace, { kind: "validation", outcome: `${stage}:valid` });
+      return true;
+    } catch (error) {
+      if (!(error instanceof InvalidTgrepIndex)) {
+        this.assess(workspace, { kind: "validation", outcome: `${stage}:incomplete` });
+        return false;
+      }
+      this.assess(workspace, { kind: "validation", outcome: `${stage}:${error.reason}` });
+      const marker = await open(join(snapshot, snapshotInvalidMarker), "wx", 0o600).catch(() => undefined);
+      if (marker) {
+        await marker.close();
+        this.assess(workspace, { kind: "quarantine", outcome: stage });
+      }
+      return false;
+    }
   }
 
   private async findSnapshot(
     cacheRoot: string,
     identity: string,
     revision: string,
+    workspace: string,
+    scope: string | undefined,
+    signal: AbortSignal | undefined,
   ): Promise<string | undefined> {
     let latest: { path: string; builtAt: number } | undefined;
     for (const name of await directories(cacheRoot)) {
       if (!name.startsWith(SNAPSHOT_PREFIX)) continue;
       const path = join(cacheRoot, name);
-      const meta = (await readJson(join(path, READY_FILE))) as
+      if (await this.hasInvalidMarker(path)) continue;
+      const meta = (await regularJson(join(path, READY_FILE), 8192).catch(() => undefined)) as
         SnapshotMeta | undefined;
       if (
         meta?.identity === identity &&
         meta.revision === revision &&
-        this.now() - meta.builtAt < this.config.indexTtlMs &&
         (!latest || meta.builtAt > latest.builtAt)
       ) {
-        const { indexDir, sandboxIndexDir, checkoutDir } = snapshotPaths(path);
-        const available = await Promise.all(
-          [
-            checkoutDir,
-            join(indexDir, "meta.json"),
-            join(sandboxIndexDir, "meta.json"),
-          ].map((item) => stat(item).catch(() => undefined)),
-        );
-        if (available.every(Boolean)) latest = { path, builtAt: meta.builtAt };
+        if (this.now() - meta.builtAt >= this.config.indexTtlMs) {
+          this.assess(workspace, { kind: "cache_skip", outcome: "ttl" });
+          continue;
+        }
+        if (scope !== undefined && meta.scope !== undefined && meta.scope !== scope) {
+          this.assess(workspace, { kind: "cache_skip", outcome: "scope" });
+          continue;
+        }
+        if (await this.checkSnapshot(path, workspace, "lookup", signal)) latest = { path, builtAt: meta.builtAt };
       }
     }
     return latest?.path;
@@ -298,63 +372,85 @@ export class TgrepIndexManager {
     cacheRoot: string,
     identity: string,
     input: TgrepPrepareInput,
+    scope: string | undefined,
   ): Promise<string> {
+    const startedAt = performance.now();
     const timeout = AbortSignal.timeout(this.config.buildTimeoutMs);
     const signal = input.signal
       ? AbortSignal.any([input.signal, timeout])
       : timeout;
-    await this.run("tgrep", ["--version"], signal);
-    // tgrep records the absolute checkout root, so build at its final path.
-    // ready.json is written last. Readers ignore incomplete generations.
     const snapshot = await mkdtemp(join(cacheRoot, SNAPSHOT_PREFIX));
     const { checkoutDir, indexDir, sandboxIndexDir } = snapshotPaths(snapshot);
+    let attempted = false;
+    let strategy: Extract<SearchCacheAssessment, { kind: "incremental" }>["outcome"] = "full_failed";
+    const publish = async () => {
+      await this.createSandboxIndex(indexDir, sandboxIndexDir, checkoutDir);
+      const meta: SnapshotMeta = { identity, revision: input.revision, builtAt: this.now(), ...(scope ? { scope } : {}) };
+      if (scope) {
+        const index = await this.verifier.seal(indexDir, checkoutDir, signal);
+        const sandbox = await this.verifier.seal(sandboxIndexDir, SANDBOX_CHECKOUT, signal);
+        await publishJson(join(snapshot, SEAL_FILE), { ready: meta, index, sandbox });
+      }
+      signal.throwIfAborted();
+      await publishJson(join(snapshot, READY_FILE), meta);
+    };
     try {
+      if (!scope) await this.run("tgrep", ["--version"], signal);
       await mkdir(checkoutDir);
       await this.archive(input.sourceRoot, input.revision, checkoutDir, signal);
-      await this.run(
-        "tgrep",
-        [
-          "index",
-          "--no-ignore",
-          "--hidden",
-          "--index-path",
-          indexDir,
-          checkoutDir,
-        ],
-        signal,
-      );
-      await this.createSandboxIndex(indexDir, sandboxIndexDir);
-      signal.throwIfAborted();
-      const meta: SnapshotMeta = {
-        identity,
-        revision: input.revision,
-        builtAt: this.now(),
-      };
-      await writeFile(join(snapshot, READY_FILE), JSON.stringify(meta));
+      let fullOutcome: "unsupported" | "unavailable" | "fallback" = "unavailable";
+      if (scope) {
+        const remaining = this.config.buildTimeoutMs - (performance.now() - startedAt);
+        const budgetMs = Math.max(1, Math.floor(remaining / 2));
+        try {
+          const result = await this.builder.build({
+            cacheRoot, scope, revision: input.revision, source: checkoutDir, output: indexDir,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(budgetMs)]), budgetMs,
+            retentionMs: this.config.cleanupAfterMs, started: () => { attempted = true; }, publish,
+            report: changes => this.log({ level: "info", msg: "tgrep incrementally indexed archive",
+              workspaceId: input.workspaceId, ...changes }),
+          });
+          if (result === "incremental" || result === "seeded") {
+            strategy = result === "incremental" ? "published" : "seeded";
+            return snapshot;
+          }
+          fullOutcome = result;
+        } catch {
+          signal.throwIfAborted();
+          fullOutcome = attempted ? "fallback" : "unavailable";
+          await rm(sandboxIndexDir, { recursive: true, force: true });
+        }
+      }
+      await this.runIndex(checkoutDir, indexDir, signal);
+      await publish();
+      strategy = fullOutcome === "fallback" ? "fallback_ready" : fullOutcome;
       return snapshot;
     } catch (error) {
+      strategy = input.signal?.aborted
+        ? (attempted ? "attempt_cancelled" : "cancelled")
+        : (attempted ? "fallback_failed" : "full_failed");
       await rm(snapshot, { recursive: true, force: true }).catch(() => {});
       throw error;
+    } finally {
+      if (scope) this.assess(input.workspaceId, { kind: "incremental", outcome: strategy,
+        durationMs: performance.now() - startedAt });
     }
+  }
+
+  private runIndex(checkoutDir: string, indexDir: string, signal: AbortSignal): Promise<void> {
+    return this.run("tgrep", ["index", "--no-ignore", "--hidden", "--index-path", indexDir, checkoutDir], signal);
   }
 
   private async createSandboxIndex(
     indexDir: string,
     sandboxIndexDir: string,
+    checkoutDir: string,
   ): Promise<void> {
     // tgrep v1.2.7 resolves IndexMeta.root_path before using an on-disk index.
     // Share the immutable posting files and give the sandbox its own metadata.
-    const meta = (await readJson(join(indexDir, "meta.json"))) as
-      { root_path?: unknown; complete?: unknown } | undefined;
-    if (typeof meta?.root_path !== "string" || meta.complete !== true)
-      throw new Error("tgrep did not publish a complete index");
+    const meta = await indexMeta(indexDir, checkoutDir);
     await mkdir(sandboxIndexDir);
-    for (const name of [
-      "files.bin",
-      "files-extra.bin",
-      "index.bin",
-      "lookup.bin",
-    ]) {
+    for (const name of postingFiles) {
       const source = join(indexDir, name);
       const target = join(sandboxIndexDir, name);
       try {
@@ -389,6 +485,21 @@ export class TgrepIndexManager {
       }),
       `${command} ${args[0]}`,
     );
+  }
+
+  private async toolVersion(signal?: AbortSignal): Promise<string> {
+    const deadline = AbortSignal.timeout(3000);
+    const child = this.spawnProcess("tgrep", ["--version"], {
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
+    });
+    let version = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (version.length <= 256) version += chunk.subarray(0, 257).toString("utf8");
+    });
+    await waitForCommand(child, "tgrep --version");
+    if (!version.trim() || version.length > 256) throw new Error("tgrep version is unavailable");
+    return version.trim();
   }
 
   private async archive(
@@ -546,8 +657,11 @@ export class TgrepIndexManager {
 
   private async sweepCacheRoot(cacheRoot: string): Promise<void> {
     await this.serialize(cacheRoot, async () => {
-      const cacheIdentity = this.snapshotLeases ? await readCacheIdentity(cacheRoot) : undefined;
-      const snapshots: { path: string; lastUsed: number; identity?: string }[] =
+      const cacheIdentity = await readCacheIdentity(cacheRoot);
+      await this.builder.sweep(cacheRoot, this.now() - this.config.cleanupAfterMs);
+      const inspectionBudget = AbortSignal.timeout(2000);
+      let inspections = 0;
+      const snapshots: { path: string; lastUsed: number; invalid: boolean; identity?: string; scope?: string }[] =
         [];
       for (const name of await directories(cacheRoot)) {
         if (name.startsWith(RETIRED_PREFIX)) {
@@ -559,28 +673,35 @@ export class TgrepIndexManager {
         const readyPath = join(path, READY_FILE);
         const [ready, meta] = await Promise.all([
           stat(readyPath).catch(() => undefined),
-          readJson(readyPath) as Promise<SnapshotMeta | undefined>,
+          regularJson(readyPath, 8192).catch(() => undefined) as Promise<SnapshotMeta | undefined>,
         ]);
+        if (cacheIdentity && ready && !inspectionBudget.aborted && inspections < 8) {
+          inspections++;
+          await this.checkSnapshot(path, cacheIdentity.workspace, "background", inspectionBudget);
+        }
         const lastUsed = ready ?? (await stat(path).catch(() => undefined));
         if (lastUsed)
           snapshots.push({
             path,
             lastUsed: lastUsed.mtimeMs,
+            invalid: await this.hasInvalidMarker(path),
+            ...(typeof meta?.scope === "string" ? { scope: meta.scope } : {}),
             ...(typeof meta?.identity === "string"
               ? { identity: meta.identity }
               : {}),
           });
       }
-      const retained = new Set<string>();
+      const retained = new Map<string, number>();
       for (const snapshot of snapshots.sort(
         (a, b) => b.lastUsed - a.lastUsed,
       )) {
-        const superseded =
-          snapshot.identity !== undefined && retained.has(snapshot.identity);
-        if (snapshot.identity !== undefined) retained.add(snapshot.identity);
+        const key = snapshot.scope ?? snapshot.identity;
+        const count = key === undefined ? 0 : retained.get(key) ?? 0;
+        const superseded = count >= (this.config.incremental && snapshot.scope ? 3 : 1);
+        if (key !== undefined && !snapshot.invalid) retained.set(key, count + 1);
         if (
           !this.leases.has(snapshot.path) &&
-          (superseded ||
+          (snapshot.invalid || superseded ||
             this.now() - snapshot.lastUsed >= this.config.cleanupAfterMs)
         ) {
           if (this.snapshotLeases) {
@@ -591,7 +712,7 @@ export class TgrepIndexManager {
               const lastUsed = ready ?? statSync(snapshot.path, { throwIfNoEntry: false });
               if (!lastUsed) return false;
               const staleAfter = ready ? this.config.cleanupAfterMs : Math.max(this.config.buildTimeoutMs, this.config.cleanupAfterMs);
-              if (!superseded && this.now() - lastUsed.mtimeMs < staleAfter) return false;
+              if (!snapshot.invalid && !superseded && this.now() - lastUsed.mtimeMs < staleAfter) return false;
               try {
                 renameSync(snapshot.path, retired);
                 return true;
@@ -600,10 +721,12 @@ export class TgrepIndexManager {
                 throw error;
               }
             });
-            if (moved) await rm(retired, { recursive: true, force: true });
+            if (!moved) continue;
+            await rm(retired, { recursive: true, force: true });
           } else {
             await rm(snapshot.path, { recursive: true, force: true });
           }
+          if (cacheIdentity && !snapshot.invalid) this.assess(cacheIdentity.workspace, { kind: "cache_skip", outcome: "retention" });
         }
       }
       // Retire the old daemon-based layout after its retention period. Never

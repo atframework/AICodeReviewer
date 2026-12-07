@@ -49,8 +49,15 @@ statistics initialization fails, provided its own configuration store is availab
 
 ## Navigating the dashboard
 
-The browser title and page heading are **AICodeReviewer Admin**. Config editors
-are visible only on their current page. Switching Config subpages closes clean
+The English browser title and page heading are **AICodeReviewer Admin**.
+The Admin UI uses the first supported language in the browser's preference list,
+with English as the fallback. Choose **Language** before or after signing in to
+save a preference in this browser, or choose **Browser language** to follow the
+browser again. The dashboard supports English, Simplified Chinese, Traditional
+Chinese, Japanese, Korean, Spanish, French, German, and Brazilian Portuguese.
+Configuration field descriptions and server diagnostics may appear in English.
+
+Config editors are visible only on their current page. Switching Config subpages closes clean
 or read-only drawers; dirty drawers require discarding changes or cancelling the
 switch. Switching a top-level tab hides the editor and preserves its draft.
 Literal credentials use password inputs: leave a stored value untouched to keep
@@ -212,10 +219,12 @@ Clearing a workspace override restores its file value or the inherited value.
 An admin retry of an automatic commit batch keeps the same run ID and uses the
 current configuration. If the generation changes, the classifier runs again.
 A retry can also classify again after an earlier attempt exhausted its budget.
-The same section lets you enable persistent evaluation sampling and set each
-comparison probability from 0 to 1. Samples are recorded before dispatch.
-Initially complex reviews using the built-in agent can add an internal assessment
-to the existing review response. Open **Routing quality** to see sample coverage,
+Quality evaluation is enabled by default when tiered routing is enabled. Set
+`review.routing.evaluation.sample_rate` to control the primary sample for both
+initial tiers. The default is 1 (100%). Set `simple_shadow_rate` to override
+the simple tier. The system records the sampling decision before dispatch.
+Sampled reviews initially assigned to the complex tier can include an internal
+assessment in the built-in agent's existing review response. Open **Routing quality** to see sample coverage,
 misrouting estimates and sampling intervals across all workspaces or one workspace.
 The same view counts review routing decisions and admitted v2 tasks by recorded
 strategy name, including when evaluation sampling is disabled. Set
@@ -228,14 +237,19 @@ from fixed-revision Git webhooks or machine API requests on Git, SVN, or Perforc
 The workspace panel also lets you override the daily shadow budget and maximum
 number of concurrent shadow jobs.
 The page lists completed jobs and recorded costs for each comparison direction.
-Review reports publish independently of those jobs. The routing export family
+To disable evaluation, set `review.routing.evaluation.enabled: false`.
+Decisions recorded while evaluation was disabled still count toward strategy use.
+Review reports publish independently of comparison jobs. The routing export family
 includes rolling job counts and recorded costs in millionths of a US dollar.
 `storage.retention.recent_runs.max_age_months` sets the retention age for route
 decisions and their shadow jobs. In-progress classifications, live shadow jobs
 and records that still count against the current day's shadow budget are kept.
 
 Open **Code search** for snapshot hit and miss rates, query outcomes, latency,
-and plan coverage. Choose a time window and optionally enter a workspace ID
+and plan coverage. Incremental build coverage and success rates show both
+counts used in each percentage. Snapshot checks, runtime index warnings, and
+quarantines are recorded even when query-plan sampling is off.
+Choose a time window and optionally enter a workspace ID
 to read activity from the business database. The window view also shows current
 recorded cache capacity for the selected scope, with incomplete and stale roots
 identified. Choose **This server process** for the latest local inventory.
@@ -248,7 +262,7 @@ namespace. Cleanup preserves snapshots covered by an active review lease. The
 active lease count in the process view is local to that process.
 Under **Config → Review → Code search index**, set
 `observability.review_metrics.retention_days` for recorded activity and cache history or
-`observability.review_metrics.query_plan_sample_rate` for hosted query diagnostics.
+`observability.review_metrics.query_plan_sample_rate` for hosted query-plan sampling.
 The defaults are 30 days and zero, respectively.
 
 In **Config → Review → Metrics export**, select metric families and configure

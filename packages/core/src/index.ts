@@ -59,7 +59,7 @@ export * from "./utils.js";
 export * from "./config-secret-policy.js";
 export * from "./config-secret-sealing.js";
 
-export { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES } from "./config-review-routing.js";
+export { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES, DEFAULT_REVIEW_ROUTING_SAMPLE_RATE } from "./config-review-routing.js";
 
 export { isMetricsHeaderName, normalizeMetricsEndpoint, type ReviewMetricsConfig } from "./config-review-observability.js";
 export { agentCriterion, agentPlanId, agentPlanSubmission, agentRubricVersion, agentScoreWeights, validateAgentPlan,

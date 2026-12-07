@@ -299,7 +299,8 @@ export async function runCli(
   const { positionals, values } = parsedArgs;
 
   if (values.version) {
-    stdout.write("0.3.0\n");
+    const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
+    stdout.write(version + "\n");
     return 0;
   }
 

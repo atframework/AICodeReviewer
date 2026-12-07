@@ -32,9 +32,12 @@ final follow-up pass with the fetched content/attribution.
 Git reviews can use `aicr.search_code` when tgrep is available. Each repository
 has its own cached revision snapshots under `<instanceRoot>/.tgrep-cache/`
 by default. A new revision or an expired `search.tgrep.index_ttl_seconds`
-triggers a build. The hourly sweep keeps the last-used snapshot until
-`cleanup_after_days` elapses and removes older snapshots once active reviews
-release them. External agents use MCP and native LLM runs receive results in a
+triggers a build. With `search.tgrep.incremental: true` on a supported Linux
+host, tgrep can update its private index from a previously verified revision.
+Every review still gets its own revision snapshot. The hourly sweep applies
+`cleanup_after_days` and keeps up to three recent scoped snapshots when
+incremental updates are enabled. Active reviews hold a lease until teardown.
+External agents use MCP and native LLM runs receive results in a
 follow-up pass. An external agent in a custom image without tgrep can also
 submit a JSON tool call for host execution and receive the result in a
 follow-up pass.

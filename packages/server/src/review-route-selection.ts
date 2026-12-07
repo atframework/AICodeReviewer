@@ -1,4 +1,4 @@
-import { hashStructured, isPlainObject, tieredReviewStrategyName, type ReviewRoutingConfig } from "@aicr/core";
+import { DEFAULT_REVIEW_ROUTING_SAMPLE_RATE, hashStructured, isPlainObject, tieredReviewStrategyName, type ReviewRoutingConfig } from "@aicr/core";
 import { LlmBudgetExceededError, type LlmGatewayChatClient, type ModelSpec } from "@aicr/llm";
 import type { createReviewRouteDecisionStore, createReviewRouteShadowStore, ReviewModelRequestJournal, ReviewRouteShadowPhase } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
@@ -107,11 +107,12 @@ export function createReviewRouteSelector(options: {
   const policy = hashStructured([1, configurationIdentity, classifierChain, simpleChain, complexChain]);
   const classifierPromptHash = hashStructured([systemPrompt]);
   const evaluation = routing.evaluation;
+  const sampleRate = evaluation?.sample_rate ?? DEFAULT_REVIEW_ROUTING_SAMPLE_RATE;
   const strategyName = routing.strategy_name ?? tieredReviewStrategyName;
   const recordDecision = (key: { runId: string; workspaceId: string; identity: string }, classification: ReviewClassification): StoredRoute => {
     const chain = classification.tier === "simple" ? simpleChain : complexChain;
     const decision: StoredRoute = { version: 1, classifierPromptHash, chain, classification, strategyName };
-    if (evaluation?.enabled !== true) return decision;
+    if (evaluation?.enabled === false) return decision;
     const decisionId = hashStructured([key.runId, key.workspaceId, key.identity]);
     const eligible = classification.reason !== "budget_exceeded";
     const draw = (stage: "primary" | "complex_replay", probability: number) => ({
@@ -122,8 +123,8 @@ export function createReviewRouteSelector(options: {
     return { ...decision, evaluation: { decisionId, samplingVersion: 1,
       stratum: { workspaceId: key.workspaceId, taskKind: "code_review", policy, initialTier: classification.tier },
       classifierTier: classification.label?.tier ?? null, eligible,
-      primary: draw("primary", complex ? 1 : evaluation.simple_shadow_rate ?? 0),
-      ...(complex ? { complexReplay: draw("complex_replay", evaluation.complex_simple_replay_rate ?? 0) } : {}),
+      primary: draw("primary", complex ? sampleRate : evaluation?.simple_shadow_rate ?? sampleRate),
+      ...(complex ? { complexReplay: draw("complex_replay", evaluation?.complex_simple_replay_rate ?? 0) } : {}),
     } };
   };
   return async (input: ReviewRouteInput): Promise<ReviewRouteSelection | undefined> => {

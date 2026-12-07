@@ -74,7 +74,12 @@ export function createRenderer(doc) {
   function el(tag, className, text) {
     const node = doc.createElement(tag);
     if (className !== undefined) node.className = className;
-    if (text !== undefined) node.textContent = text;
+    if (text !== undefined) {
+      node.textContent = text;
+      if (tag === "button" || tag === "label" || tag === "summary") {
+        globalThis.aicrDashboardI18n?.localize(node, text);
+      }
+    }
     return node;
   }
 

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AICodeReviewer Admin</title>
+<title data-i18n>AICodeReviewer Admin</title>
 <link rel="icon" type="image/svg+xml" href="dashboard/favicon.svg">
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
@@ -33,6 +33,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;b
 .header h1{font-size:1.125rem;font-weight:600}
 .header .brand-icon{width:1.75rem;height:1.75rem}
 .header-actions{display:flex;gap:0.75rem;align-items:center}
+[data-dashboard-language]{max-width:100%;color:inherit;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:0.35rem}
 .btn-sm{padding:0.375rem 0.75rem;font-size:0.8125rem}
 .btn-ghost{background:transparent;border:1px solid var(--border);color:var(--muted)}
 .btn-ghost:hover{color:var(--text);border-color:var(--muted)}
@@ -84,9 +85,10 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <div id="login-view" class="login-container">
 <form class="login-form" id="login-form">
 <h1 class="brand-heading"><img class="brand-icon" src="dashboard/favicon.svg" alt="" width="32" height="32">AICodeReviewer</h1>
-<div class="form-group"><label for="username">Username</label><input type="text" id="username" autocomplete="username" required></div>
-<div class="form-group"><label for="password">Password</label><input type="password" id="password" autocomplete="current-password" required></div>
-<button type="submit" class="btn btn-primary">Sign In</button>
+<div class="form-group"><label for="login-language" data-i18n>Language</label><select id="login-language" data-dashboard-language></select></div>
+<div class="form-group"><label for="username" data-i18n>Username</label><input type="text" id="username" autocomplete="username" required></div>
+<div class="form-group"><label for="password" data-i18n>Password</label><input type="password" id="password" autocomplete="current-password" required></div>
+<button type="submit" class="btn btn-primary" data-i18n>Sign In</button>
 <div class="error-msg" id="login-error"></div>
 <div class="hint-msg" id="login-hint" style="display:none"></div>
 </form>
@@ -94,82 +96,83 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 
 <div id="dashboard-view" class="dashboard">
 <div class="header">
-<h1 class="brand-heading"><img class="brand-icon" src="dashboard/favicon.svg" alt="" width="28" height="28">AICodeReviewer Admin</h1>
+<h1 class="brand-heading"><img class="brand-icon" src="dashboard/favicon.svg" alt="" width="28" height="28"><span data-i18n>AICodeReviewer Admin</span></h1>
 <div class="header-actions">
+<label for="dashboard-language" data-i18n>Language</label><select id="dashboard-language" data-dashboard-language></select>
 <span id="refresh-indicator" style="font-size:0.75rem;color:var(--muted)"></span>
-<button class="btn btn-sm btn-ghost" onclick="refreshStats()">Refresh</button>
-<button class="btn btn-sm btn-ghost" onclick="logout()">Logout</button>
+<button class="btn btn-sm btn-ghost" onclick="refreshStats()" data-i18n>Refresh</button>
+<button class="btn btn-sm btn-ghost" onclick="logout()" data-i18n>Logout</button>
 </div>
 </div>
 <div class="content">
 
 <div class="tabs">
-<div class="tab active" data-tab="overview" onclick="switchTab('overview')">Overview</div>
-<div class="tab" data-tab="live" onclick="switchTab('live')">Live</div>
-<div class="tab" data-tab="projects" onclick="switchTab('projects')">Projects</div>
-<div class="tab" data-tab="providers" onclick="switchTab('providers')">LLM Providers</div>
-<div class="tab" data-tab="routing" onclick="switchTab('routing')">Routing quality</div>
-<div class="tab" data-tab="search" onclick="switchTab('search')">Code search</div>
-<div class="tab" data-tab="runs" onclick="switchTab('runs')">Recent Runs</div>
-<div class="tab" data-tab="events" onclick="switchTab('events')">Events</div>
-<div class="tab" data-tab="queue" onclick="switchTab('queue')">Queue</div>
-<div class="tab" data-tab="config" onclick="switchTab('config')">Config</div>
+<div class="tab active" data-tab="overview" onclick="switchTab('overview')" data-i18n>Overview</div>
+<div class="tab" data-tab="live" onclick="switchTab('live')" data-i18n>Live</div>
+<div class="tab" data-tab="projects" onclick="switchTab('projects')" data-i18n>Projects</div>
+<div class="tab" data-tab="providers" onclick="switchTab('providers')" data-i18n>LLM Providers</div>
+<div class="tab" data-tab="routing" onclick="switchTab('routing')" data-i18n>Routing quality</div>
+<div class="tab" data-tab="search" onclick="switchTab('search')" data-i18n>Code search</div>
+<div class="tab" data-tab="runs" onclick="switchTab('runs')" data-i18n>Recent Runs</div>
+<div class="tab" data-tab="events" onclick="switchTab('events')" data-i18n>Events</div>
+<div class="tab" data-tab="queue" onclick="switchTab('queue')" data-i18n>Queue</div>
+<div class="tab" data-tab="config" onclick="switchTab('config')" data-i18n>Config</div>
 </div>
 
 <div id="tab-live" class="tab-content">
 <div class="toolbar">
-<button id="live-refresh" class="btn btn-sm btn-ghost" onclick="loadLiveRuns()">Refresh</button>
-<label class="indicator" for="live-auto">Auto-refresh</label>
+<button id="live-refresh" class="btn btn-sm btn-ghost" onclick="loadLiveRuns()" data-i18n>Refresh</button>
+<label class="indicator" for="live-auto" data-i18n>Auto-refresh</label>
 <select id="live-auto" onchange="setLiveAuto()">
-<option value="0" selected>Off (manual)</option>
-<option value="5000">Every 5s</option>
-<option value="15000">Every 15s</option>
-<option value="30000">Every 30s</option>
-<option value="60000">Every 60s</option>
+<option value="0" selected data-i18n>Off (manual)</option>
+<option value="5000" data-i18n>Every 5s</option>
+<option value="15000" data-i18n>Every 15s</option>
+<option value="30000" data-i18n>Every 30s</option>
+<option value="60000" data-i18n>Every 60s</option>
 </select>
 <span id="live-indicator" class="indicator" role="status" aria-live="polite"></span>
 </div>
 <div id="live-table" class="live-grid"></div>
 <dialog id="live-input-dialog" aria-labelledby="live-input-title" onclose="clearLiveSessionInput()">
 <form id="live-input-form" onsubmit="submitLiveSessionInput(event)">
-<h2 id="live-input-title">Send session input</h2>
-<label for="live-input-action">Delivery</label>
+<h2 id="live-input-title" data-i18n>Send session input</h2>
+<label for="live-input-action" data-i18n>Delivery</label>
 <select id="live-input-action">
-<option value="steer">Steer at the next turn</option>
-<option value="follow_up">Follow up after current work</option>
+<option value="steer" data-i18n>Steer at the next turn</option>
+<option value="follow_up" data-i18n>Follow up after current work</option>
 </select>
-<label for="live-input-text">Message</label>
+<label for="live-input-text" data-i18n>Message</label>
 <textarea id="live-input-text" rows="5" maxlength="8192" required></textarea>
 <p id="live-input-status" role="status" aria-live="polite"></p>
-<button id="live-input-send" class="btn btn-sm" type="submit">Send</button>
-<button class="btn btn-sm btn-ghost" type="button" onclick="document.getElementById('live-input-dialog').close()">Close</button>
+<button id="live-input-send" class="btn btn-sm" type="submit" data-i18n>Send</button>
+<button class="btn btn-sm btn-ghost" type="button" onclick="document.getElementById('live-input-dialog').close()" data-i18n>Close</button>
 </form>
 </dialog>
-<div class="cell-sub" style="margin-top:0.5rem">Workers are active analysis slots in this server process. Usage updates after completed model turns for streaming agents, or when other invocations finish. Unreported usage stays unavailable; prompt estimates are separate. Entries disappear when an execution settles or the server restarts.</div>
+<div class="cell-sub" style="margin-top:0.5rem" data-i18n>Workers are active analysis slots in this server process. Usage updates after completed model turns for streaming agents, or when other invocations finish. Unreported usage stays unavailable; prompt estimates are separate. Entries disappear when an execution settles or the server restarts.</div>
 </div>
 
 <div id="tab-search" class="tab-content">
 <div class="toolbar">
-<label for="search-window">Window</label>
+<label for="search-window" data-i18n>Window</label>
 <select id="search-window" onchange="changeSearchWindow()">
-<option value="process">This server process</option><option value="1">Last 24 hours</option>
-<option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+<option value="process" data-i18n>This server process</option><option value="1" data-i18n>Last 24 hours</option>
+<option value="7" data-i18n>Last 7 days</option><option value="30" data-i18n>Last 30 days</option>
 </select>
-<label for="search-workspace">Workspace</label>
-<input id="search-workspace" list="search-workspaces" placeholder="All workspaces" maxlength="512" disabled onchange="loadCodeSearchStats()">
+<label for="search-workspace" data-i18n>Workspace</label>
+<input id="search-workspace" list="search-workspaces" placeholder="All workspaces" data-i18n-placeholder maxlength="512" disabled onchange="loadCodeSearchStats()">
 <datalist id="search-workspaces"></datalist>
-<button class="btn btn-sm btn-ghost" onclick="loadCodeSearchStats()">Refresh code search</button>
+<button class="btn btn-sm btn-ghost" onclick="loadCodeSearchStats()" data-i18n>Refresh code search</button>
 </div>
 <p id="search-status" class="cell-sub" role="status" aria-live="polite"></p>
 <div class="table-scroll"><table>
-<thead><tr><th scope="col">Measure</th><th scope="col">Result</th></tr></thead>
+<thead><tr><th scope="col" data-i18n>Measure</th><th scope="col" data-i18n>Result</th></tr></thead>
 <tbody id="search-data"></tbody>
 </table></div>
 <details id="search-capacity-history" hidden>
-<summary>Hourly cache inventory</summary>
+<summary data-i18n>Hourly cache inventory</summary>
 <div class="table-scroll" style="max-height:18rem;overflow:auto"><table>
-<thead><tr><th scope="col">Hour (UTC)</th><th scope="col">Checkout</th><th scope="col">Index</th>
-<th scope="col">Residual</th><th scope="col">Measured roots</th><th scope="col">Incomplete latest samples</th></tr></thead>
+<thead><tr><th scope="col" data-i18n>Hour (UTC)</th><th scope="col" data-i18n>Checkout</th><th scope="col" data-i18n>Index</th>
+<th scope="col" data-i18n>Residual</th><th scope="col" data-i18n>Measured roots</th><th scope="col" data-i18n>Incomplete latest samples</th></tr></thead>
 <tbody id="search-capacity-history-data"></tbody>
 </table></div>
 </details>
@@ -177,65 +180,65 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 
 <div id="tab-routing" class="tab-content">
 <div class="toolbar">
-<label for="routing-workspace">Workspace</label>
-<select id="routing-workspace" onchange="loadRoutingStats()"><option value="">All workspaces</option></select>
-<label for="routing-window">Window</label>
+<label for="routing-workspace" data-i18n>Workspace</label>
+<select id="routing-workspace" onchange="loadRoutingStats()"><option value="" data-i18n>All workspaces</option></select>
+<label for="routing-window" data-i18n>Window</label>
 <select id="routing-window" onchange="loadRoutingStats()">
-<option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option>
+<option value="1" data-i18n>Last 24 hours</option><option value="7" data-i18n>Last 7 days</option><option value="30" data-i18n>Last 30 days</option>
 </select>
-<button class="btn btn-sm btn-ghost" onclick="loadRoutingStats()">Refresh routing</button>
+<button class="btn btn-sm btn-ghost" onclick="loadRoutingStats()" data-i18n>Refresh routing</button>
 </div>
 <div id="routing-strategies" class="table-scroll" hidden><table>
-<thead><tr><th scope="col">Strategy</th><th scope="col">Count</th></tr></thead>
+<thead><tr><th scope="col" data-i18n>Strategy</th><th scope="col" data-i18n>Count</th></tr></thead>
 <tbody id="routing-strategy-data"></tbody>
 </table></div>
 <p id="routing-status" class="cell-sub" role="status" aria-live="polite"></p>
 <div class="table-scroll"><table>
-<thead><tr><th scope="col">Measure</th><th scope="col">Result</th></tr></thead>
+<thead><tr><th scope="col" data-i18n>Measure</th><th scope="col" data-i18n>Result</th></tr></thead>
 <tbody id="routing-data"></tbody>
 </table></div>
 </div>
 
 <div id="tab-overview" class="tab-content active">
 <div id="time-selector" style="margin-bottom:1rem;display:flex;gap:0.5rem">
-<button class="btn btn-sm btn-ghost active" data-window="today" onclick="selectWindow('today')">Today</button>
-<button class="btn btn-sm btn-ghost" data-window="week" onclick="selectWindow('week')">This Week</button>
-<button class="btn btn-sm btn-ghost" data-window="month" onclick="selectWindow('month')">This Month</button>
-<button class="btn btn-sm btn-ghost" data-window="all" onclick="selectWindow('all')">All Time</button>
+<button class="btn btn-sm btn-ghost active" data-window="today" onclick="selectWindow('today')" data-i18n>Today</button>
+<button class="btn btn-sm btn-ghost" data-window="week" onclick="selectWindow('week')" data-i18n>This Week</button>
+<button class="btn btn-sm btn-ghost" data-window="month" onclick="selectWindow('month')" data-i18n>This Month</button>
+<button class="btn btn-sm btn-ghost" data-window="all" onclick="selectWindow('all')" data-i18n>All Time</button>
 </div>
 <div id="overview-stats" class="stats-grid"></div>
-<div class="section-title">Recent Activity</div>
+<div class="section-title" data-i18n>Recent Activity</div>
 <div class="table-scroll"><table>
-<thead><tr><th>Time</th><th>Workspace</th><th>Revision</th><th>Provider</th><th>Status</th><th>Problems</th><th>Tokens</th><th>Duration</th></tr></thead>
+<thead><tr><th data-i18n>Time</th><th data-i18n>Workspace</th><th data-i18n>Revision</th><th data-i18n>Provider</th><th data-i18n>Status</th><th data-i18n>Problems</th><th data-i18n>Tokens</th><th data-i18n>Duration</th></tr></thead>
 <tbody id="overview-recent"></tbody>
 </table></div>
 </div>
 
 <div id="tab-projects" class="tab-content">
 <div style="margin-bottom:1rem;display:flex;gap:0.5rem">
-<button class="btn btn-sm btn-ghost active" data-pwin="today" onclick="selectProjectWindow('today')">Today</button>
-<button class="btn btn-sm btn-ghost" data-pwin="week" onclick="selectProjectWindow('week')">This Week</button>
-<button class="btn btn-sm btn-ghost" data-pwin="month" onclick="selectProjectWindow('month')">This Month</button>
-<button class="btn btn-sm btn-ghost" data-pwin="all" onclick="selectProjectWindow('all')">All Time</button>
+<button class="btn btn-sm btn-ghost active" data-pwin="today" onclick="selectProjectWindow('today')" data-i18n>Today</button>
+<button class="btn btn-sm btn-ghost" data-pwin="week" onclick="selectProjectWindow('week')" data-i18n>This Week</button>
+<button class="btn btn-sm btn-ghost" data-pwin="month" onclick="selectProjectWindow('month')" data-i18n>This Month</button>
+<button class="btn btn-sm btn-ghost" data-pwin="all" onclick="selectProjectWindow('all')" data-i18n>All Time</button>
 </div>
-<div id="project-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem">Loading...</div>
+<div id="project-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem" data-i18n>Loading...</div>
 <div class="table-scroll"><table>
 <thead>
 <tr>
-<th>Project</th>
-<th style="text-align:right">Reviews</th>
-<th style="text-align:right">Success</th>
-<th style="text-align:right">Failed</th>
-<th style="text-align:right">Skipped</th>
-<th style="text-align:right">Problems</th>
-<th style="text-align:right">Issues</th>
-<th style="text-align:right">Files</th>
-<th style="text-align:right">Lines (+/-)</th>
-<th style="text-align:right">LLM Req</th>
-<th style="text-align:right">Tokens</th>
-<th style="text-align:right">Cache Hit</th>
-<th style="text-align:right">Cost</th>
-<th style="text-align:right">Avg Dur</th>
+<th data-i18n>Project</th>
+<th style="text-align:right" data-i18n>Reviews</th>
+<th style="text-align:right" data-i18n>Success</th>
+<th style="text-align:right" data-i18n>Failed</th>
+<th style="text-align:right" data-i18n>Skipped</th>
+<th style="text-align:right" data-i18n>Problems</th>
+<th style="text-align:right" data-i18n>Issues</th>
+<th style="text-align:right" data-i18n>Files</th>
+<th style="text-align:right" data-i18n>Lines (+/-)</th>
+<th style="text-align:right" data-i18n>LLM Req</th>
+<th style="text-align:right" data-i18n>Tokens</th>
+<th style="text-align:right" data-i18n>Cache Hit</th>
+<th style="text-align:right" data-i18n>Cost</th>
+<th style="text-align:right" data-i18n>Avg Dur</th>
 </tr>
 </thead>
 <tbody id="project-table"></tbody>
@@ -244,67 +247,67 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 
 <div id="tab-providers" class="tab-content">
 <div style="margin-bottom:1rem;display:flex;gap:0.5rem">
-<button class="btn btn-sm btn-ghost active" data-prwin="today" onclick="selectProviderWindow('today')">Today</button>
-<button class="btn btn-sm btn-ghost" data-prwin="week" onclick="selectProviderWindow('week')">This Week</button>
-<button class="btn btn-sm btn-ghost" data-prwin="month" onclick="selectProviderWindow('month')">This Month</button>
-<button class="btn btn-sm btn-ghost" data-prwin="all" onclick="selectProviderWindow('all')">All Time</button>
+<button class="btn btn-sm btn-ghost active" data-prwin="today" onclick="selectProviderWindow('today')" data-i18n>Today</button>
+<button class="btn btn-sm btn-ghost" data-prwin="week" onclick="selectProviderWindow('week')" data-i18n>This Week</button>
+<button class="btn btn-sm btn-ghost" data-prwin="month" onclick="selectProviderWindow('month')" data-i18n>This Month</button>
+<button class="btn btn-sm btn-ghost" data-prwin="all" onclick="selectProviderWindow('all')" data-i18n>All Time</button>
 </div>
-<div id="provider-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem">Loading...</div>
+<div id="provider-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem" data-i18n>Loading...</div>
 <div class="table-scroll"><table>
-<thead><tr><th>Provider</th><th>Model</th><th>Requests</th><th>Tokens In</th><th>Tokens Out</th><th>Total Tokens</th><th>Cache Hit</th><th>Cost (USD)</th><th>Retries/Fails</th><th>Avg Latency</th></tr></thead>
+<thead><tr><th data-i18n>Provider</th><th data-i18n>Model</th><th data-i18n>Requests</th><th data-i18n>Tokens In</th><th data-i18n>Tokens Out</th><th data-i18n>Total Tokens</th><th data-i18n>Cache Hit</th><th data-i18n>Cost (USD)</th><th data-i18n>Retries/Fails</th><th data-i18n>Avg Latency</th></tr></thead>
 <tbody id="provider-table"></tbody>
 </table></div>
 </div>
 
 <div id="tab-runs" class="tab-content">
-<div id="runs-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem">Loading...</div>
+<div id="runs-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem" data-i18n>Loading...</div>
 <div style="margin-bottom:1rem;display:flex;gap:0.5rem;align-items:center">
-<button class="btn btn-sm btn-ghost" id="runs-prev" onclick="prevRunsPage()">Prev</button>
+<button class="btn btn-sm btn-ghost" id="runs-prev" onclick="prevRunsPage()" data-i18n>Prev</button>
 <span id="runs-page-info" style="font-size:0.8125rem;color:var(--muted)"></span>
-<button class="btn btn-sm btn-ghost" id="runs-next" onclick="nextRunsPage()">Next</button>
+<button class="btn btn-sm btn-ghost" id="runs-next" onclick="nextRunsPage()" data-i18n>Next</button>
 </div>
 <div class="table-scroll"><table>
-<thead><tr><th>ID</th><th>Time</th><th>Workspace</th><th>Trigger</th><th>Revision</th><th>Provider</th><th>Model</th><th>Status</th><th>Problems</th><th>Tokens</th><th>Duration</th><th>Actions</th></tr></thead>
+<thead><tr><th data-i18n>ID</th><th data-i18n>Time</th><th data-i18n>Workspace</th><th data-i18n>Trigger</th><th data-i18n>Revision</th><th data-i18n>Provider</th><th data-i18n>Model</th><th data-i18n>Status</th><th data-i18n>Problems</th><th data-i18n>Tokens</th><th data-i18n>Duration</th><th data-i18n>Actions</th></tr></thead>
 <tbody id="runs-table"></tbody>
 </table></div>
 </div>
 
 <div id="tab-events" class="tab-content">
-<p class="cell-sub" id="events-help">Receipt history. Decisions describe how an event was accepted, not its current execution status. Check Queue for batch status and Live for running analyses; refresh Live or enable auto-refresh for a current snapshot.</p>
-<div id="events-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem">Loading...</div>
+<p class="cell-sub" id="events-help" data-i18n>Receipt history. Decisions describe how an event was accepted, not its current execution status. Check Queue for batch status and Live for running analyses; refresh Live or enable auto-refresh for a current snapshot.</p>
+<div id="events-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem" data-i18n>Loading...</div>
 <div style="margin-bottom:1rem;display:flex;gap:0.5rem;align-items:center">
-<button class="btn btn-sm btn-ghost" id="events-prev" onclick="prevEventsPage()">Prev</button>
+<button class="btn btn-sm btn-ghost" id="events-prev" onclick="prevEventsPage()" data-i18n>Prev</button>
 <span id="events-page-info" style="font-size:0.8125rem;color:var(--muted)"></span>
-<button class="btn btn-sm btn-ghost" id="events-next" onclick="nextEventsPage()">Next</button>
+<button class="btn btn-sm btn-ghost" id="events-next" onclick="nextEventsPage()" data-i18n>Next</button>
 </div>
 <div class="table-scroll"><table>
-<thead><tr><th>Time</th><th>Provider</th><th>Event</th><th>Workspace</th><th>Repo</th><th>Target</th><th>Receipt decision</th><th>Reason</th></tr></thead>
+<thead><tr><th data-i18n>Time</th><th data-i18n>Provider</th><th data-i18n>Event</th><th data-i18n>Workspace</th><th data-i18n>Repo</th><th data-i18n>Target</th><th data-i18n>Receipt decision</th><th data-i18n>Reason</th></tr></thead>
 <tbody id="events-table"></tbody>
 </table></div>
 </div>
 <div id="tab-queue" class="tab-content">
 <div style="margin-bottom:1rem;display:flex;gap:0.5rem;align-items:center">
-<button class="btn btn-sm btn-ghost" onclick="loadQueue()">Refresh</button>
+<button class="btn btn-sm btn-ghost" onclick="loadQueue()" data-i18n>Refresh</button>
 <select id="queue-status" onchange="queuePage=1;loadQueue()">
-<option value="dead,skipped" selected>Stuck / terminal (dead, skipped)</option>
-<option value="retry_wait">Waiting retry</option>
-<option value="queued,running,dispatch_pending">Active</option>
-<option value="completed">Completed</option>
+<option value="dead,skipped" selected data-i18n>Stuck / terminal (dead, skipped)</option>
+<option value="retry_wait" data-i18n>Waiting retry</option>
+<option value="queued,running,dispatch_pending" data-i18n>Active</option>
+<option value="completed" data-i18n>Completed</option>
 </select>
-<button class="btn btn-sm btn-ghost" id="queue-prev" onclick="prevQueuePage()">Prev</button>
+<button class="btn btn-sm btn-ghost" id="queue-prev" onclick="prevQueuePage()" data-i18n>Prev</button>
 <span id="queue-page-info"></span>
-<button class="btn btn-sm btn-ghost" id="queue-next" onclick="nextQueuePage()">Next</button>
+<button class="btn btn-sm btn-ghost" id="queue-next" onclick="nextQueuePage()" data-i18n>Next</button>
 <span id="queue-indicator" class="indicator" role="status" aria-live="polite"></span>
 </div>
 <div class="table-scroll"><table>
-<thead><tr><th>Created</th><th>Workspace</th><th>Range</th><th>Status</th><th>Attempt</th><th>Retry at</th><th>Last error</th><th></th></tr></thead>
+<thead><tr><th data-i18n>Created</th><th data-i18n>Workspace</th><th data-i18n>Range</th><th data-i18n>Status</th><th data-i18n>Attempt</th><th data-i18n>Retry at</th><th data-i18n>Last error</th><th></th></tr></thead>
 <tbody id="queue-table"></tbody>
 </table></div>
-<div class="cell-sub" style="margin-top:0.5rem">Automatic commit batches. A terminal failure consumes one automatic recovery (attempt budget reset); if that retry fails the batch is skipped and the stream continues. Use Retry to re-arm a dead/skipped batch manually — re-execution may re-publish output that the failed attempt already delivered.</div>
+<div class="cell-sub" style="margin-top:0.5rem" data-i18n>Automatic commit batches. A terminal failure consumes one automatic recovery (attempt budget reset); if that retry fails the batch is skipped and the stream continues. Use Retry to re-arm a dead/skipped batch manually — re-execution may re-publish output that the failed attempt already delivered.</div>
 </div>
 <div id="tab-config" class="tab-content">
 <div id="config-status" role="status" aria-live="polite"></div>
-<nav id="config-nav" aria-label="Configuration sections"></nav><div id="config-main"></div>
+<nav id="config-nav" aria-label="Configuration sections" data-i18n-aria-label></nav><div id="config-main"></div>
 <div id="config-editor" hidden></div>
 </div>
 
@@ -312,6 +315,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 </div>
 </div>
 
+<script src="dashboard/i18n.js"></script>
 <script>
 var authToken=null;
 var dashboardEnabled=__AICR_DASHBOARD_ENABLED__;
@@ -341,6 +345,30 @@ var liveTickTimer=null;
 var liveRequest=null;
 var liveGeneration=0;
 
+function t(message,values){
+  return globalThis.aicrDashboardI18n?.text(message,values)??message.replace(/\{(\w+)\}/g,function(placeholder,name){
+    return values&&Object.hasOwn(values,name)?String(values[name]):placeholder;
+  });
+}
+function locale(){return globalThis.aicrDashboardI18n?.language}
+function htmlText(message,values){return esc(t(message,values))}
+function formatClock(){return new Date().toLocaleTimeString(locale())}
+function onDashboardLanguageChange(){
+  if(!dashboardEnabled){configureDisabledDashboard();return}
+  if(!authToken)return;
+  if(currentData)renderOverviewStats();
+  if(liveData)renderLiveTable();
+  if(runsData)renderRunsPage();
+  if(eventsData)renderEventsPage();
+  if(projectStatsData)renderProjectTable();
+  if(providerStatsData)renderProviderTable();
+  var workspaces=document.getElementById("routing-workspace");
+  workspaces.options[0].textContent=t("All workspaces");
+  var active=document.querySelector(".tab.active")?.dataset.tab;
+  if(active==="routing")loadRoutingStats();
+  if(active==="search")loadCodeSearchStats();
+  if(active==="queue")loadQueue();
+}
 function $(s){return document.querySelector(s)}
 function $$(s){return document.querySelectorAll(s)}
 
@@ -357,15 +385,15 @@ function configureDisabledDashboard(){
   var submit=document.querySelector('#login-form button[type="submit"]');
   if(username)username.disabled=true;
   if(password)password.disabled=true;
-  if(submit){submit.disabled=true;submit.textContent="Dashboard not configured"}
-  setLoginHint(dashboardDisabledMessage);
+  if(submit){submit.disabled=true;submit.textContent=t("Dashboard not configured")}
+  setLoginHint(t(dashboardDisabledMessage));
 }
 
-function formatNumber(n){return n==null?"-":n.toLocaleString()}
+function formatNumber(n){return n==null?"-":n.toLocaleString(locale())}
 function formatCost(n){return n==null?"-":"$"+n.toFixed(4)}
 function formatDuration(ms){if(ms==null)return"-";if(ms<1000)return ms+"ms";return(ms/1000).toFixed(1)+"s"}
 function formatElapsed(ms){if(ms<0)ms=0;var s=Math.floor(ms/1000);if(s<60)return s+"s";var m=Math.floor(s/60);s%=60;if(m<60)return m+"m "+s+"s";return Math.floor(m/60)+"h "+(m%60)+"m"}
-function formatTime(d){if(!d)return"-";return new Date(d).toLocaleString()}
+function formatTime(d){if(!d)return"-";return new Date(d).toLocaleString(locale())}
 function formatRevisionShort(r){
   var sha=r.headSha;
   if(!sha)return null;
@@ -380,7 +408,7 @@ function revisionContent(r){
   if(!r.branch&&!rev)return"—";
   var titleAttr=r.headSha?' title="'+escAttr(r.headSha)+'"':"";
   var line1=(r.branch?esc(r.branch)+" ":"")+(rev?'<span class="mono"'+titleAttr+">"+esc(rev)+"</span>":"");
-  var line2='<div class="cell-sub">Committed '+(r.headCommittedAt?formatTime(r.headCommittedAt):"—")+"</div>";
+  var line2='<div class="cell-sub">'+htmlText("Committed {time}",{time:r.headCommittedAt?formatTime(r.headCommittedAt):"—"})+"</div>";
   return line1+line2;
 }
 function revisionCell(r){return"<td>"+revisionContent(r)+"</td>"}
@@ -396,7 +424,7 @@ function runTokensCell(r){
     " ("+cacheHitRate(u.cachedTokens||0,u.tokensIn||0)+")</div>";
 }
 function statusBadge(s){var m={succeeded:"success",published:"success",failed:"failure",skipped:"skip",queued:"running",dead:"failure",timeout:"failure",retry_wait:"running",dispatch_pending:"running"};return '<span class="badge badge-'+(m[s]||"skip")+'">'+esc(s)+"</span>"}
-function decisionBadge(d){var labels={executed:"execution accepted",queued:"queued at receipt",deferred:"deferred at receipt"};var m={timeout:"failure",rejected:"failure"};return '<span class="badge badge-'+(m[d]||"skip")+'">'+esc(labels[d]||d)+"</span>"}
+function decisionBadge(d){var labels={executed:"execution accepted",queued:"queued at receipt",deferred:"deferred at receipt"};var m={timeout:"failure",rejected:"failure"};return '<span class="badge badge-'+(m[d]||"skip")+'">'+htmlText(labels[d]||d)+"</span>"}
 function eventTargetRef(e){
   var d=(e&&typeof e.detail==="object"&&e.detail)||{};
   var kind=e.targetKind||"";
@@ -430,7 +458,7 @@ document.getElementById("login-form").addEventListener("submit",async function(e
   var err=document.getElementById("login-error");
   err.textContent="";
   if(!dashboardEnabled){
-    setLoginHint(dashboardDisabledMessage);
+    setLoginHint(t(dashboardDisabledMessage));
     return;
   }
   var username=document.getElementById("username").value;
@@ -443,11 +471,11 @@ document.getElementById("login-form").addEventListener("submit",async function(e
     });
     var data={};
     try{data=await r.json()}catch(_parseError){}
-    if(!r.ok){err.textContent=data.message||"Login failed";return}
+    if(!r.ok){err.textContent=data.message||t("Login failed");return}
     authToken=data.token;
     localStorage.setItem("aicr_token",authToken);
     showDashboard();
-  }catch(ex){err.textContent="Network error"}
+  }catch(ex){err.textContent=t("Network error")}
 });
 
 function showDashboard(){
@@ -468,7 +496,7 @@ function logout(){
   document.getElementById("search-workspace").value="";
   document.getElementById("search-workspaces").textContent="";
   document.getElementById("search-window").value="process";
-  document.getElementById("routing-workspace").innerHTML='<option value="">All workspaces</option>';
+  document.getElementById("routing-workspace").innerHTML='<option value="">'+htmlText("All workspaces")+'</option>';
   document.getElementById("routing-data").textContent="";
   document.getElementById("routing-strategy-data").textContent="";
   document.getElementById("routing-strategies").hidden=true;
@@ -493,13 +521,13 @@ async function refreshStats(){
   if(document.getElementById("tab-routing").classList.contains("active"))loadRoutingStats();
   if(document.getElementById("tab-search").classList.contains("active"))loadCodeSearchStats();
   var ind=document.getElementById("refresh-indicator");
-  ind.textContent="Loading...";
+  ind.textContent=t("Loading...");
   try{
     var r=await apiFetch("api/admin/stats");
     currentData=await r.json();
     renderDashboard();
-    ind.textContent="Updated "+new Date().toLocaleTimeString();
-  }catch(ex){ind.textContent="Error: "+ex.message}
+    ind.textContent=t("Updated {time}",{time:formatClock()});
+  }catch(ex){ind.textContent=t("Error: {error}",{error:ex.message})}
 }
 
 function selectWindow(w){
@@ -519,7 +547,7 @@ function switchTab(t){
       window.__aicrConfigApp=null;
       var main=document.getElementById("config-main");
       main.textContent="";
-      main.appendChild(document.createTextNode("Failed to load the configuration editor."));
+      main.appendChild(document.createTextNode(t("Failed to load the configuration editor.")));
     });
   }
   if(t!=="config"&&window.__aicrConfigApp)window.__aicrConfigApp.then(function(m){if(!document.getElementById("tab-config").classList.contains("active"))m.default.hide();}).catch(function(){});
@@ -549,7 +577,7 @@ async function loadRoutingStats(){
   var tbody=document.getElementById("routing-data");
   var strategies=document.getElementById("routing-strategies");
   var strategyRows=document.getElementById("routing-strategy-data");
-  status.textContent="Loading routing statistics…";
+  status.textContent=t("Loading routing statistics…");
   tbody.replaceChildren();
   strategyRows.replaceChildren();
   strategies.hidden=true;
@@ -561,25 +589,25 @@ async function loadRoutingStats(){
     var usage=stats.strategyUsage||[];
     if(!workspace){
       var scopes=Array.from(new Set(stats.strata.concat(usage).map(function(row){return row.workspace}))).sort();
-      workspaceSelect.replaceChildren(new Option("All workspaces",""));
+      workspaceSelect.replaceChildren(new Option(t("All workspaces"),""));
       scopes.forEach(function(scope){workspaceSelect.append(new Option(scope,scope))});
     }
     var namedCounts=new Map();
     usage.forEach(function(row){
-      var kind=row.kind==="task_planning"?"Task planning":"Review routing";
-      var label=kind+" · "+(row.strategyName??"Unrecorded");
+      var kind=row.kind==="task_planning"?t("Task planning"):t("Review routing");
+      var label=kind+" · "+(row.strategyName??t("Unrecorded"));
       namedCounts.set(label,(namedCounts.get(label)||0)+row.count);
     });
-    fillMetricRows(strategyRows,Array.from(namedCounts));
+    fillMetricRows(strategyRows,Array.from(namedCounts),false);
     strategies.hidden=!namedCounts.size;
-    if(!stats.eligible){status.textContent="No eligible routing decisions in this window.";return;}
-    status.textContent=stats.misrouteRate==null?"There are too few usable reference assessments for an estimate.":
-      "Estimates compare the initial route with the automated reference assessment.";
-    var percent=new Intl.NumberFormat(undefined,{style:"percent",maximumFractionDigits:2});
+    if(!stats.eligible){status.textContent=t("No eligible routing decisions in this window.");return;}
+    status.textContent=stats.misrouteRate==null?t("There are too few usable reference assessments for an estimate."):
+      t("Estimates compare the initial route with the automated reference assessment.");
+    var percent=new Intl.NumberFormat(locale(),{style:"percent",maximumFractionDigits:2});
     var interval=stats.misrouteInterval;
     var rows=[
-      ["Estimated misrouting",stats.misrouteRate==null?"Unavailable":percent.format(stats.misrouteRate)],
-      ["95% uncertainty interval",interval?percent.format(interval.lower)+" – "+percent.format(interval.upper):"Unavailable"],
+      ["Estimated misrouting",stats.misrouteRate==null?t("Unavailable"):percent.format(stats.misrouteRate)],
+      ["95% uncertainty interval",interval?percent.format(interval.lower)+" – "+percent.format(interval.upper):t("Unavailable")],
       ["Eligible decisions",stats.eligible],
       ["Sampled decisions",stats.selected],
       ["Decisive assessments",stats.decisive],
@@ -589,27 +617,27 @@ async function loadRoutingStats(){
       ["Sampled simple assignments confirmed",stats.rawCounts.tn],
       ["Sampled complex assignments confirmed",stats.rawCounts.tp],
     ];
-    var dollars=new Intl.NumberFormat(undefined,{style:"currency",currency:"USD",maximumFractionDigits:6});
+    var dollars=new Intl.NumberFormat(locale(),{style:"currency",currency:"USD",maximumFractionDigits:6});
     (stats.referenceJobs||[]).forEach(function(job){
-      var label=job.phase==="reverse_shadow"?"Simple-chain comparison":"Complex-chain reference";
-      rows.push([label+" settled",job.settled+" / "+job.total]);
-      rows.push([label+" recorded cost",dollars.format(Number(job.costMicros)/1000000)]);
-      if(job.unknownCostCount)rows.push([label+" with pending or unknown cost",job.unknownCostCount]);
+      var reverse=job.phase==="reverse_shadow";
+      rows.push([reverse?"Simple-chain comparisons settled":"Complex-chain references settled",job.settled+" / "+job.total]);
+      rows.push([reverse?"Simple-chain comparison cost":"Complex-chain reference cost",dollars.format(Number(job.costMicros)/1000000)]);
+      if(job.unknownCostCount)rows.push([reverse?"Simple-chain comparisons with pending or unknown cost":"Complex-chain references with pending or unknown cost",job.unknownCostCount]);
     });
     fillMetricRows(tbody,rows);
   }catch{
-    if(request===routingRequest&&authToken)status.textContent="Routing statistics are unavailable.";
+    if(request===routingRequest&&authToken)status.textContent=t("Routing statistics are unavailable.");
   }
 }
 
-function fillMetricRows(tbody,rows){
+function fillMetricRows(tbody,rows,translateLabels=true){
   rows.forEach(function(row){
     var tr=document.createElement("tr");
     var label=document.createElement("th");
     label.scope="row";
-    label.textContent=row[0];
+    label.textContent=translateLabels?t(row[0]):row[0];
     var value=document.createElement("td");
-    value.textContent=String(row[1]);
+    value.textContent=typeof row[1]==="number"?formatNumber(row[1]):String(row[1]);
     tr.append(label,value);
     tbody.append(tr);
   });
@@ -639,7 +667,7 @@ async function loadCodeSearchStats(){
     if(workspaceInput.value)query.set("workspace",workspaceInput.value);
     url+="?"+query;
   }
-  status.textContent="Loading code search statistics…";
+  status.textContent=t("Loading code search statistics…");
   tbody.replaceChildren();
   try{
     var response=await apiFetch(url);
@@ -652,12 +680,12 @@ async function loadCodeSearchStats(){
       list.textContent="";
       stats.workspaces.ids.forEach(function(id){var option=document.createElement("option");option.value=id;list.append(option)});
     }
-    status.textContent=stored?(stats.latestEventAt==null?"No stored code search activity in this window.":"Recorded activity for the selected window. Last event: "+formatTime(stats.latestEventAt)+"."):
-      "Activity since this server process started. Cache occupancy uses the latest local inventory.";
-    if(stored&&stats.window.from<stats.retainedFrom)status.textContent+=" Part of this window falls outside retention.";
-    var percent=new Intl.NumberFormat(undefined,{style:"percent",maximumFractionDigits:2});
-    var rate=function(value){return value==null?"Unavailable":percent.format(value)};
-    var bytes=function(value){return value==null?"Unavailable":BigInt(value).toLocaleString()+" bytes"};
+    status.textContent=stored?(stats.latestEventAt==null?t("No stored code search activity in this window."):t("Recorded activity for the selected window. Last event: {time}.",{time:formatTime(stats.latestEventAt)})):
+      t("Activity since this server process started. Cache occupancy uses the latest local inventory.");
+    if(stored&&stats.window.from<stats.retainedFrom)status.textContent+=" "+t("Part of this window falls outside retention.");
+    var percent=new Intl.NumberFormat(locale(),{style:"percent",maximumFractionDigits:2});
+    var rate=function(value){return value==null?t("Unavailable"):percent.format(value)};
+    var bytes=function(value){return value==null?t("Unavailable"):t("{count} bytes",{count:BigInt(value).toLocaleString(locale())})};
     var cache=stats.cache;
     var rows=[
       ["Snapshot hit rate",rate(stats.snapshotHitRate)],
@@ -683,10 +711,24 @@ async function loadCodeSearchStats(){
       ["Plans with no index narrowing",stats.plans.noNarrowing],
       ["Candidate file ratio",rate(stats.candidateFileRate)],
     ];
+    if(stats.evaluation){
+      var incremental=stats.evaluation.incremental;
+      var validations=stats.evaluation.validation;
+      var countRate=function(value,n,d){return value==null?t("Unavailable"):rate(value)+" ("+formatNumber(n)+" / "+formatNumber(d)+")"};
+      rows.splice(8,0,
+        ["Incremental build coverage",countRate(incremental.coverage,incremental.published,incremental.requested)],
+        ["Incremental build success rate",countRate(incremental.successRate,incremental.published,incremental.attempts)],
+        ["Full builds after an incremental failure",incremental.fallback_ready],
+        ["Snapshot lookup invalidation rate",countRate(validations.lookup.detectionRate,validations.lookup.invalid,validations.lookup.completed)],
+        ["Snapshot lookup check coverage",countRate(validations.lookup.coverage,validations.lookup.completed,validations.lookup.required)],
+        ["Runtime index warnings",validations.runtime_diagnostic.invalid],
+        ["Quarantined snapshots",Object.values(stats.evaluation.quarantined).reduce(function(sum,count){return sum+count},0)]
+      );
+    }
     if(stored){
       rows.push(["Snapshot wait p95 (bucket upper bound)",formatDuration(stats.waitLatency.p95Ms)]);
       var current=stats.currentCache;
-      rows.push(["Current cache inventory",current?current.roots+" recorded roots (logical bytes)":"Unavailable"]);
+      rows.push(["Current cache inventory",current?t("{count} recorded roots (logical bytes)",{count:formatNumber(current.roots)}):t("Unavailable")]);
       if(current)rows.push(
         ["Roots with incomplete latest samples",current.incompleteRoots],
         ["Roots with stale samples",current.staleRoots],
@@ -694,17 +736,17 @@ async function loadCodeSearchStats(){
         ["Cached checkout size",bytes(current.bytes.checkout)],
         ["Cached index size",bytes(current.bytes.index)],
         ["Residual cache size",bytes(current.bytes.residual)],
-        ["Cache last sampled",current.sampledAt==null?"Unavailable":formatTime(current.sampledAt)]
+        ["Cache last sampled",current.sampledAt==null?t("Unavailable"):formatTime(current.sampledAt)]
       );
-      if(current?.truncated)status.textContent+=" Cache capacity is a partial total because the root limit was reached.";
+      if(current?.truncated)status.textContent+=" "+t("Cache capacity is a partial total because the root limit was reached.");
     }else rows.push(
       ["Active snapshot leases",stats.activeLeases],
-      ["Cache inventory",cache?(cache.complete?"Complete (logical bytes)":"Partial (logical bytes)"):"Unavailable"],
-      ["Ready snapshots",cache?cache.readySnapshots:"Unavailable"],
+      ["Cache inventory",cache?(cache.complete?t("Complete (logical bytes)"):t("Partial (logical bytes)")):t("Unavailable")],
+      ["Ready snapshots",cache?cache.readySnapshots:t("Unavailable")],
       ["Cached checkout size",bytes(cache?.bytes.checkout)],
       ["Cached index size",bytes(cache?.bytes.index)],
       ["Residual cache size",bytes(cache?.bytes.residual)],
-      ["Cache last sampled",cache?formatTime(cache.sampledAtMs):"Unavailable"],
+      ["Cache last sampled",cache?formatTime(cache.sampledAtMs):t("Unavailable")],
       ["Cache inventory errors",stats.inventoryErrors]
     );
     fillMetricRows(tbody,rows);
@@ -727,10 +769,10 @@ async function loadCodeSearchStats(){
       });
       historyData.append(entries);
       history.hidden=false;
-      if(capacityHistory.truncated)status.textContent+=" The hourly inventory only includes the latest retained root samples.";
+      if(capacityHistory.truncated)status.textContent+=" "+t("The hourly inventory only includes the latest retained root samples.");
     }
   }catch{
-    if(request===searchRequest&&authToken)status.textContent="Code search statistics are unavailable.";
+    if(request===searchRequest&&authToken)status.textContent=t("Code search statistics are unavailable.");
   }
 }
 
@@ -770,7 +812,7 @@ async function loadProjectStats(w){
     renderProjectTable();
   }catch(ex){
     var tbody=document.getElementById("project-table");
-    if(tbody)tbody.innerHTML='<tr><td colspan="14" style="text-align:center;color:var(--muted)">Error loading data</td></tr>';
+    if(tbody)tbody.innerHTML='<tr><td colspan="14" style="text-align:center;color:var(--muted)">'+htmlText("Error loading data")+'</td></tr>';
   }finally{
     if(el)el.style.display="none";
   }
@@ -787,7 +829,7 @@ async function loadProviderStats(w){
     renderProviderTable();
   }catch(ex){
     var tbody=document.getElementById("provider-table");
-    if(tbody)tbody.innerHTML='<tr><td colspan="10" style="text-align:center;color:var(--muted)">Error loading data</td></tr>';
+    if(tbody)tbody.innerHTML='<tr><td colspan="10" style="text-align:center;color:var(--muted)">'+htmlText("Error loading data")+'</td></tr>';
   }finally{
     if(el)el.style.display="none";
   }
@@ -810,7 +852,7 @@ async function loadRuns(){
   }catch(ex){
     if(request!==runsRequest)return;
     var tbody=document.getElementById("runs-table");
-    if(tbody)tbody.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--muted)">Error loading data</td></tr>';
+    if(tbody)tbody.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--muted)">'+htmlText("Error loading data")+'</td></tr>';
   }finally{
     if(el&&request===runsRequest)el.style.display="none";
   }
@@ -819,7 +861,7 @@ async function loadRuns(){
 function renderRunsPage(){
   renderRunsTable(runsData||[]);
   var info=document.getElementById("runs-page-info");
-  if(info)info.textContent="Page "+runsPage+" · "+(runsData||[]).length+" runs";
+  if(info)info.textContent=t("Page {page} · {count} runs",{page:formatNumber(runsPage),count:formatNumber((runsData||[]).length)});
   var prev=document.getElementById("runs-prev");
   var next=document.getElementById("runs-next");
   if(prev)prev.disabled=runsPage<=1;
@@ -851,7 +893,7 @@ async function loadEvents(){
   }catch(ex){
     if(request!==eventsRequest)return;
     var tbody=document.getElementById("events-table");
-    if(tbody)tbody.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--muted)">Error loading data</td></tr>';
+    if(tbody)tbody.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--muted)">'+htmlText("Error loading data")+'</td></tr>';
   }finally{
     if(el&&request===eventsRequest)el.style.display="none";
   }
@@ -860,7 +902,7 @@ async function loadEvents(){
 function renderEventsPage(){
   renderEventsTable(eventsData||[]);
   var info=document.getElementById("events-page-info");
-  if(info)info.textContent="Page "+eventsPage+" · "+(eventsData||[]).length+" events";
+  if(info)info.textContent=t("Page {page} · {count} events",{page:formatNumber(eventsPage),count:formatNumber((eventsData||[]).length)});
   var prev=document.getElementById("events-prev");
   var next=document.getElementById("events-next");
   if(prev)prev.disabled=eventsPage<=1;
@@ -878,7 +920,7 @@ function nextEventsPage(){
 function renderEventsTable(events){
   var el=document.getElementById("events-table");
   if(!events||events.length===0){
-    el.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--muted)">No events</td></tr>';
+    el.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--muted)">'+htmlText("No events")+'</td></tr>';
     return;
   }
   el.innerHTML=events.map(function(e){
@@ -900,7 +942,7 @@ async function loadQueue(){
   var sel=document.getElementById("queue-status");
   var status=sel?sel.value:"dead,skipped";
   var ind=document.getElementById("queue-indicator");
-  if(ind)ind.textContent="Loading...";
+  if(ind)ind.textContent=t("Loading...");
   try{
     var r=await apiFetch("api/admin/auto-commit/batches?limit=20&page="+queuePage+"&status="+encodeURIComponent(status));
     if(!r.ok)throw new Error("HTTP "+r.status);
@@ -910,15 +952,15 @@ async function loadQueue(){
     queueHasMore=data.hasMore;
     if(!queueData.length&&queuePage>1){queuePage=1;return loadQueue()}
     renderQueueTable();
-    document.getElementById("queue-page-info").textContent="Page "+queuePage;
+    document.getElementById("queue-page-info").textContent=t("Page {page}",{page:formatNumber(queuePage)});
     document.getElementById("queue-prev").disabled=queuePage<=1;
     document.getElementById("queue-next").disabled=!queueHasMore;
-    if(ind)ind.textContent=queueData.length+" batch(es)";
+    if(ind)ind.textContent=t("Batches: {count}",{count:formatNumber(queueData.length)});
   }catch(ex){
     if(request!==queueRequest)return;
     queueData=queueData||[];
     renderQueueTable();
-    if(ind)ind.textContent="Refresh failed: "+ex.message;
+    if(ind)ind.textContent=t("Refresh failed: {error}",{error:ex.message});
   }
 }
 function prevQueuePage(){if(queuePage>1){queuePage--;loadQueue()}}
@@ -927,7 +969,7 @@ function renderQueueTable(){
   var el=document.getElementById("queue-table");
   if(!el)return;
   if(!queueData||queueData.length===0){
-    el.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--muted)">No batches for this filter</td></tr>';
+    el.innerHTML='<tr><td colspan="8" style="text-align:center;color:var(--muted)">'+htmlText("No batches for this filter")+'</td></tr>';
     return;
   }
   el.innerHTML=queueData.map(function(b){
@@ -937,9 +979,9 @@ function renderQueueTable(){
     var canCancel=["dispatch_pending","queued","retry_wait","running"].indexOf(b.status)>=0;
     var canRequeue=["dispatch_pending","queued","retry_wait"].indexOf(b.status)>=0;
     var action="";
-    if(canCancel)action+='<button class="btn btn-sm btn-ghost" onclick="cancelBatch(\''+esc(b.batchId)+'\')">Cancel</button> ';
-    if(canRequeue)action+='<button class="btn btn-sm btn-ghost" onclick="requeueStalledBatch(\''+esc(b.batchId)+'\')">Requeue</button> ';
-    if(canRetry)action+='<button class="btn btn-sm btn-ghost" onclick="retryBatch(\''+esc(b.batchId)+'\')">Retry</button>';
+    if(canCancel)action+='<button class="btn btn-sm btn-ghost" onclick="cancelBatch(\''+esc(b.batchId)+'\')">'+htmlText("Cancel")+'</button> ';
+    if(canRequeue)action+='<button class="btn btn-sm btn-ghost" onclick="requeueStalledBatch(\''+esc(b.batchId)+'\')">'+htmlText("Requeue")+'</button> ';
+    if(canRetry)action+='<button class="btn btn-sm btn-ghost" onclick="retryBatch(\''+esc(b.batchId)+'\')">'+htmlText("Retry")+'</button>';
     return "<tr><td>"+formatTime(b.createdAt)+"</td><td>"+esc(b.workspaceId||"-")+"</td><td>"+
       range+"</td><td>"+statusBadge(b.status)+"</td><td>"+esc(b.attempt+"/"+b.maxAttempts+(b.recoveryAttempt>0?" (R)":""))+
       "</td><td>"+retry+"</td><td>"+esc(String(b.lastError||"-").slice(0,120))+"</td><td>"+action+"</td></tr>";
@@ -947,7 +989,7 @@ function renderQueueTable(){
 }
 async function retryBatch(batchId){
   if(!batchId)return;
-  if(!window.confirm("Re-arm this batch for re-execution? A failed attempt may already have published output; the retry may publish it again."))return;
+  if(!window.confirm(t("Re-arm this batch for re-execution? A failed attempt may already have published output; the retry may publish it again.")))return;
   var ind=document.getElementById("queue-indicator");
   try{
     var r=await apiFetch("api/admin/auto-commit/batches/"+encodeURIComponent(batchId)+"/retry",{method:"POST"});
@@ -956,15 +998,15 @@ async function retryBatch(batchId){
       try{data=await r.json()}catch(_parseError){}
       throw new Error(data.message||("HTTP "+r.status));
     }
-    if(ind)ind.textContent="Re-armed "+String(batchId).slice(0,8)+"…";
+    if(ind)ind.textContent=t("Re-armed {id}…",{id:String(batchId).slice(0,8)});
     await loadQueue();
   }catch(ex){
-    if(ind)ind.textContent="Retry failed: "+ex.message;
+    if(ind)ind.textContent=t("Retry failed: {error}",{error:ex.message});
   }
 }
 async function cancelBatch(batchId){
   if(!batchId)return;
-  if(!window.confirm("Cancel this batch? A running execution is aborted (any already-published output stays); a queued batch is closed terminally and never executes."))return;
+  if(!window.confirm(t("Cancel this batch? A running execution is aborted (any already-published output stays); a queued batch is closed terminally and never executes.")))return;
   var ind=document.getElementById("queue-indicator");
   try{
     var r=await apiFetch("api/admin/auto-commit/batches/"+encodeURIComponent(batchId)+"/cancel",{method:"POST"});
@@ -973,15 +1015,15 @@ async function cancelBatch(batchId){
       try{data=await r.json()}catch(_parseError){}
       throw new Error(data.message||("HTTP "+r.status));
     }
-    if(ind)ind.textContent="Cancelled "+String(batchId).slice(0,8)+"…";
+    if(ind)ind.textContent=t("Cancelled {id}…",{id:String(batchId).slice(0,8)});
     await loadQueue();
   }catch(ex){
-    if(ind)ind.textContent="Cancel failed: "+ex.message;
+    if(ind)ind.textContent=t("Cancel failed: {error}",{error:ex.message});
   }
 }
 async function requeueStalledBatch(batchId){
   if(!batchId)return;
-  if(!window.confirm("Clear this batch's retry backoff and dispatch it immediately?"))return;
+  if(!window.confirm(t("Clear this batch's retry backoff and dispatch it immediately?")))return;
   var ind=document.getElementById("queue-indicator");
   try{
     var r=await apiFetch("api/admin/auto-commit/batches/"+encodeURIComponent(batchId)+"/requeue",{method:"POST"});
@@ -990,10 +1032,10 @@ async function requeueStalledBatch(batchId){
       try{data=await r.json()}catch(_parseError){}
       throw new Error(data.message||("HTTP "+r.status));
     }
-    if(ind)ind.textContent="Requeued "+String(batchId).slice(0,8)+"…";
+    if(ind)ind.textContent=t("Requeued {id}…",{id:String(batchId).slice(0,8)});
     await loadQueue();
   }catch(ex){
-    if(ind)ind.textContent="Requeue failed: "+ex.message;
+    if(ind)ind.textContent=t("Requeue failed: {error}",{error:ex.message});
   }
 }
 
@@ -1010,7 +1052,7 @@ async function loadLiveRuns(){
   var request={controller:new AbortController(),generation:liveGeneration,token:authToken};
   liveRequest=request;
   if(button)button.disabled=true;
-  if(ind)ind.textContent="Loading...";
+  if(ind)ind.textContent=t("Loading...");
   var timeout=setTimeout(function(){request.controller.abort()},30000);
   try{
     var r=await apiFetch("api/admin/runs/live",{signal:request.controller.signal,cache:"no-store"});
@@ -1021,11 +1063,11 @@ async function loadLiveRuns(){
     liveServerSkewMs=new Date(data.serverTime).getTime()-Date.now();
     liveData=data.runs;
     renderLiveTable();
-    if(ind)ind.textContent=liveData.length+" running · Updated "+new Date().toLocaleTimeString();
+    if(ind)ind.textContent=t("{count} running · Updated {time}",{count:formatNumber(liveData.length),time:formatClock()});
   }catch(ex){
     if(request.generation!==liveGeneration||request.token!==authToken)return;
-    if(liveData===null)document.getElementById("live-table").textContent="Running analyses unavailable";
-    if(ind)ind.textContent="Refresh failed: "+ex.message+(liveData!==null?" · Displayed snapshot is stale":"");
+    if(liveData===null)document.getElementById("live-table").textContent=t("Running analyses unavailable");
+    if(ind)ind.textContent=t("Refresh failed: {error}",{error:ex.message})+(liveData!==null?" · "+t("Displayed snapshot is stale"):"");
   }finally{
     clearTimeout(timeout);
     if(liveRequest===request){
@@ -1039,7 +1081,7 @@ async function loadLiveRuns(){
 function liveTokensCell(r){
   var m=r.metrics||{};
   if(m.promptTokens==null&&m.completionTokens==null&&m.totalTokens==null){
-    if(r.promptTokenEstimate!=null)return'Usage unavailable<div class="cell-sub">~'+formatNumber(r.promptTokenEstimate)+" est. prompt</div>";
+    if(r.promptTokenEstimate!=null)return htmlText("Usage unavailable")+'<div class="cell-sub">'+htmlText("~{count} est. prompt",{count:formatNumber(r.promptTokenEstimate)})+"</div>";
     return"—";
   }
   var miss=Math.max(0,(m.promptTokens||0)-(m.cachedPromptTokens||0)-(m.cacheCreationTokens||0));
@@ -1054,20 +1096,20 @@ function renderLiveTable(){
   if(!el)return;
   var runs=liveData||[];
   if(runs.length===0){
-    el.innerHTML='<div class="cell-sub">No running analyses</div>';
+    el.innerHTML='<div class="cell-sub">'+htmlText("No running analyses")+'</div>';
     return;
   }
   el.innerHTML=runs.map(function(r){
-    var head='<div class="live-heading"><strong>Worker '+esc(String(r.workerId||"—"))+'</strong>'+phaseBadge(r.phase)+'</div>'+
+    var head='<div class="live-heading"><strong>'+htmlText("Worker {id}",{id:r.workerId||"—"})+'</strong>'+phaseBadge(r.phase)+'</div>'+
       '<div><strong>'+esc(r.workspaceId)+"</strong> / "+esc(r.triggerName||"-")+"</div>"+
       '<div class="cell-sub">'+esc(r.repoRef||"")+"</div>";
     var task=esc(r.title||r.targetKind||r.eventName||"Analysis");
     if(/^https?:\/\//i.test(r.url||""))task='<a href="'+escAttr(r.url)+'" target="_blank" rel="noopener noreferrer">'+task+'</a>';
-    head+='<div>'+task+'</div><div class="cell-sub mono">Run '+esc(r.runId||"—")+'</div>';
+    head+='<div>'+task+'</div><div class="cell-sub mono">'+htmlText("Run {id}",{id:r.runId||"—"})+'</div>';
     var tags=[];
-    if(r.source==="auto_commit")tags.push('<span class="badge badge-skip">auto-commit</span>');
-    if(r.source==="webhook")tags.push('<span class="badge badge-skip">webhook</span>');
-    if((r.attempt||1)>1)tags.push('<span class="badge badge-running">attempt '+esc(String(r.attempt))+"</span>");
+    if(r.source==="auto_commit")tags.push('<span class="badge badge-skip">'+htmlText("auto-commit")+'</span>');
+    if(r.source==="webhook")tags.push('<span class="badge badge-skip">'+htmlText("webhook")+'</span>');
+    if((r.attempt||1)>1)tags.push('<span class="badge badge-running">'+htmlText("attempt {count}",{count:formatNumber(r.attempt)})+"</span>");
     if(tags.length)head+='<div class="cell-sub">'+tags.join(" ")+"</div>";
     var model='<div>'+esc(r.modelProviderId)+" / "+esc(r.modelId)+"</div>"+(r.agentKind?'<div class="cell-sub">'+esc(r.agentKind)+"</div>":"");
     var started=formatTime(r.startedAt)+'<div class="cell-sub" data-live-elapsed data-started="'+escAttr(r.startedAt)+'"></div>';
@@ -1075,19 +1117,19 @@ function renderLiveTable(){
     var cacheHit=m.promptTokens?cacheHitRate(m.cachedPromptTokens||0,m.promptTokens):"—";
     var req=m.requestCount==null?"—":formatNumber(m.requestCount);
     var cost=m.estimatedCostUsd==null?"—":formatCost(m.estimatedCostUsd);
-    var requests=req+'<div class="cell-sub">Retries '+formatNumber(m.retryCount)+' · Fallbacks '+formatNumber(m.fallbackCount)+'</div>';
+    var requests=req+'<div class="cell-sub">'+htmlText("Retries {count}",{count:formatNumber(m.retryCount)})+' · '+htmlText("Fallbacks {count}",{count:formatNumber(m.fallbackCount)})+'</div>';
     return '<article class="live-card">'+head+'<div>'+revisionContent(r)+'</div><dl class="live-metrics">'+
       liveMetric("Model / Agent",model)+liveMetric("Started / Elapsed",started)+
       liveMetric("Tokens",liveTokensCell(r))+liveMetric("Cache Hit",cacheHit)+
       liveMetric("LLM Requests",requests)+liveMetric("Estimated Cost",cost)+
       '</dl><div class="cell-sub">Usage updated '+(r.metricsUpdatedAt?formatTime(r.metricsUpdatedAt):"—")+
       (m.usageSource?' · '+esc(m.usageSource):'')+(r.compressed?' · Prompt compressed':'')+'</div>'+
-      (r.sessionInputAvailable?'<button class="btn btn-sm btn-ghost" data-execution-id="'+escAttr(r.executionId)+'" onclick="openLiveSessionInput(this.dataset.executionId)">Send input</button>':'')+
-      '<button class="btn btn-sm btn-ghost" onclick="cancelRun(\''+esc(r.runId)+'\')">Terminate</button></article>';
+      (r.sessionInputAvailable?'<button class="btn btn-sm btn-ghost" data-execution-id="'+escAttr(r.executionId)+'" onclick="openLiveSessionInput(this.dataset.executionId)">'+htmlText("Send input")+'</button>':'')+
+      '<button class="btn btn-sm btn-ghost" onclick="cancelRun(\''+esc(r.runId)+'\')">'+htmlText("Terminate")+'</button></article>';
   }).join("");
   tickLiveElapsed();
 }
-function liveMetric(label,value){return '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>'}
+function liveMetric(label,value){return '<div><dt>'+htmlText(label)+'</dt><dd>'+value+'</dd></div>'}
 
 var liveInputDraft;
 function openLiveSessionInput(executionId){
@@ -1118,7 +1160,7 @@ async function submitLiveSessionInput(event){
   if(send.disabled)return;
   var text=field.value;
   if(!text.trim()||text.trimStart().startsWith("/")||new TextEncoder().encode(text).length>8192){
-    status.textContent="Enter a plain-text message up to 8,192 bytes.";
+    status.textContent=t("Enter a plain-text message up to 8,192 bytes.");
     return;
   }
   if(current.action!==action||current.text!==text){
@@ -1134,16 +1176,16 @@ async function submitLiveSessionInput(event){
     var data=await response.json();
     if(liveInputDraft!==current)return;
     if(data.state==="queued"||data.state==="handled"){
-      status.textContent=data.state==="queued"?"Message queued.":"Message accepted.";
+      status.textContent=data.state==="queued"?t("Message queued."):t("Message accepted.");
       field.value="";
       current.text=undefined;
     }else{
-      status.textContent=data.state==="closed"?"The worker is no longer accepting input.":
-        data.state==="busy"?"The worker reached its message limit.":
-        data.state==="unknown"?"Delivery is unconfirmed. Retry this message to check the same request.":"The worker rejected this message.";
+      status.textContent=data.state==="closed"?t("The worker is no longer accepting input."):
+        data.state==="busy"?t("The worker reached its message limit."):
+        data.state==="unknown"?t("Delivery is unconfirmed. Retry this message to check the same request."):t("The worker rejected this message.");
     }
   }catch(_error){
-    if(liveInputDraft===current)status.textContent="Delivery is unconfirmed. Retry this message to check the same request.";
+    if(liveInputDraft===current)status.textContent=t("Delivery is unconfirmed. Retry this message to check the same request.");
   }finally{
     if(liveInputDraft===current)send.disabled=false;
   }
@@ -1225,25 +1267,25 @@ function renderOverviewStats(){
   var s=getWindowStats();
   var el=document.getElementById("overview-stats");
   var cards=[
-    {label:"Reviews",value:formatNumber(s.reviewCount),sub:"Success: "+formatNumber(s.successCount)},
-    {label:"Failures",value:formatNumber(s.failureCount),sub:"Skipped: "+formatNumber(s.skipCount)},
-    {label:"Problems Found",value:formatNumber(s.problemTotal),sub:"In "+formatNumber(s.problemRunCount)+" runs"},
+    {label:"Reviews",value:formatNumber(s.reviewCount),sub:t("Success: {count}",{count:formatNumber(s.successCount)})},
+    {label:"Failures",value:formatNumber(s.failureCount),sub:t("Skipped: {count}",{count:formatNumber(s.skipCount)})},
+    {label:"Problems Found",value:formatNumber(s.problemTotal),sub:t("In {count} runs",{count:formatNumber(s.problemRunCount)})},
     {label:"Issues Created",value:formatNumber(s.issueCreatedCount)},
-    {label:"Files Changed",value:formatNumber(s.filesChangedTotal),sub:"+"+formatNumber(s.linesAddedTotal)+" / -"+formatNumber(s.linesDeletedTotal)+" lines"},
+    {label:"Files Changed",value:formatNumber(s.filesChangedTotal),sub:t("+{added} / -{deleted} lines",{added:formatNumber(s.linesAddedTotal),deleted:formatNumber(s.linesDeletedTotal)})},
     {label:"LLM Requests",value:formatNumber(s.llmRequestTotal)},
     {label:"Total Tokens",value:formatNumber(s.tokensTotalTotal),sub:(s.tokensInTotal||s.tokensOutTotal)
-      ?("In: "+formatNumber(s.tokensInTotal)+" / Out: "+formatNumber(s.tokensOutTotal))
+      ?t("In: {input} / Out: {output}",{input:formatNumber(s.tokensInTotal),output:formatNumber(s.tokensOutTotal)})
       :((s.promptTokenEstimateTotal||0)>0
-        ?("~"+formatNumber(s.promptTokenEstimateTotal)+" est. (agent usage unavailable)")
-        :"In: 0 / Out: 0")},
+        ?t("~{count} est. (agent usage unavailable)",{count:formatNumber(s.promptTokenEstimateTotal)})
+        :t("In: {input} / Out: {output}",{input:0,output:0}))},
     {label:"Cache Hit Rate",value:cacheHitRate(s.cachedTokensInTotal||0,s.tokensInTotal||0),sub:(s.tokensInTotal||0)>0
-      ?("Hit: "+formatNumber(s.cachedTokensInTotal||0)+" / Miss: "+formatNumber(Math.max(0,(s.tokensInTotal||0)-(s.cachedTokensInTotal||0)-(s.cacheCreationTokensTotal||0))))
+      ?t("Hit: {hit} / Miss: {miss}",{hit:formatNumber(s.cachedTokensInTotal||0),miss:formatNumber(Math.max(0,(s.tokensInTotal||0)-(s.cachedTokensInTotal||0)-(s.cacheCreationTokensTotal||0)))})
       :null},
     {label:"Est. Cost",value:formatCost(s.costUsdTotal)}
   ];
   el.innerHTML=cards.map(function(c){
-    return '<div class="stat-card"><div class="label">'+c.label+'</div><div class="value">'+c.value+"</div>"+
-      (c.sub?'<div class="sub">'+c.sub+"</div>":"")+"</div>";
+    return '<div class="stat-card"><div class="label">'+htmlText(c.label)+'</div><div class="value">'+c.value+"</div>"+
+      (c.sub?'<div class="sub">'+esc(c.sub)+"</div>":"")+"</div>";
   }).join("");
   renderRunsTable(currentData.recentRuns,document.getElementById("overview-recent"),true);
 }
@@ -1252,7 +1294,7 @@ function renderProviderTable(data){
   var el=document.getElementById("provider-table");
   var src=data||providerStatsData;
   if(!src||src.length===0){
-    el.innerHTML='<tr><td colspan="10" style="text-align:center;color:var(--muted)">No data</td></tr>';
+    el.innerHTML='<tr><td colspan="10" style="text-align:center;color:var(--muted)">'+htmlText("No data")+'</td></tr>';
     return;
   }
   el.innerHTML=src.map(function(p){
@@ -1281,7 +1323,7 @@ function runStatusCell(r){
 function renderRunsTable(runs,target,compact){
   var el=target||document.getElementById("runs-table");
   if(!runs||runs.length===0){
-    el.innerHTML='<tr><td colspan="'+(compact?8:12)+'" style="text-align:center;color:var(--muted)">No runs</td></tr>';
+    el.innerHTML='<tr><td colspan="'+(compact?8:12)+'" style="text-align:center;color:var(--muted)">'+htmlText("No runs")+'</td></tr>';
     return;
   }
   el.innerHTML=runs.map(function(r){
@@ -1292,8 +1334,8 @@ function renderRunsTable(runs,target,compact){
     }
     var terminal=["succeeded","failed","cancelled","timeout","skipped"].indexOf(r.status)>=0;
     var reReviewable=terminal;
-    var actions=reReviewable?'<button class="btn btn-sm btn-ghost" onclick="rereviewRun(\''+esc(r.id)+'\')">Re-review</button>':"";
-    if(!terminal)actions+='<button class="btn btn-sm btn-ghost" onclick="cancelRun(\''+esc(r.id)+'\')">Terminate</button>';
+    var actions=reReviewable?'<button class="btn btn-sm btn-ghost" onclick="rereviewRun(\''+esc(r.id)+'\')">'+htmlText("Re-review")+'</button>':"";
+    if(!terminal)actions+='<button class="btn btn-sm btn-ghost" onclick="cancelRun(\''+esc(r.id)+'\')">'+htmlText("Terminate")+'</button>';
     return "<tr><td>"+esc(r.id.slice(0,8))+"</td><td>"+formatTime(r.startedAt)+"</td><td>"+
       esc(r.workspaceId)+"</td><td>"+esc(r.triggerName||"-")+"</td>"+
       revisionCell(r)+"<td>"+esc(r.provider||"-")+"</td><td>"+esc(r.providerModel||"-")+"</td>"+runStatusCell(r)+"<td>"+formatNumber(r.problemCount)+"</td><td>"+
@@ -1301,30 +1343,30 @@ function renderRunsTable(runs,target,compact){
   }).join("");
 }
 async function cancelRun(runId){
-  if(!window.confirm("Terminate this review? Output already published will remain."))return;
+  if(!window.confirm(t("Terminate this review? Output already published will remain.")))return;
   var ind=document.getElementById(liveIsVisible()?"live-indicator":"runs-loading");
   try{
     var response=await apiFetch("api/admin/runs/"+encodeURIComponent(runId)+"/cancel",{method:"POST"});
     var data=await response.json();
     if(!response.ok)throw new Error(data.detail||data.message||("HTTP "+response.status));
-    if(ind)ind.textContent="Termination requested";
+    if(ind)ind.textContent=t("Termination requested");
     await loadRuns();
     if(liveIsVisible())await loadLiveRuns();
-  }catch(ex){if(ind)ind.textContent="Terminate failed: "+ex.message}
+  }catch(ex){if(ind)ind.textContent=t("Terminate failed: {error}",{error:ex.message})}
 }
 async function rereviewRun(runId){
   if(!runId)return;
-  if(!window.confirm("Start a re-review of this run against the current configuration?"))return;
+  if(!window.confirm(t("Start a re-review of this run against the current configuration?")))return;
   var ind=document.getElementById("runs-loading");
   try{
     var r=await apiFetch("api/admin/runs/"+encodeURIComponent(runId)+"/rereview",{method:"POST"});
     var data={};
     try{data=await r.json()}catch(_parseError){}
     if(!r.ok&&r.status!==202)throw new Error(data.message||data.detail||("HTTP "+r.status));
-    if(ind)ind.textContent="Re-review started (run "+String(data.runId||"").slice(0,8)+"…)";
+    if(ind)ind.textContent=t("Re-review started (run {id}…)",{id:String(data.runId||"").slice(0,8)});
     loadRuns();
   }catch(ex){
-    if(ind)ind.textContent="Re-review failed: "+ex.message;
+    if(ind)ind.textContent=t("Re-review failed: {error}",{error:ex.message});
   }
 }
 
@@ -1332,13 +1374,13 @@ function renderProjectTable(data){
   var el=document.getElementById("project-table");
   var src=data||projectStatsData;
   if(!src||src.length===0){
-    el.innerHTML='<tr><td colspan="14" style="text-align:center;color:var(--muted)">No project data</td></tr>';
+    el.innerHTML='<tr><td colspan="14" style="text-align:center;color:var(--muted)">'+htmlText("No project data")+'</td></tr>';
     return;
   }
   el.innerHTML=src.map(function(p){
     var name=esc(p.displayName||p.workspaceId+" / "+p.triggerName);
     var sub=esc(p.repoRef||"");
-    var badge=p.isActive===false?' <span class="badge badge-skip" style="margin-left:0.25rem">inactive</span>':"";
+    var badge=p.isActive===false?' <span class="badge badge-skip" style="margin-left:0.25rem">'+htmlText("inactive")+'</span>':"";
     return "<tr><td><div><strong>"+name+badge+"</strong></div><div style=\"font-size:0.75rem;color:var(--muted)\">"+sub+"</div></td>"+
       '<td style="text-align:right">'+formatNumber(p.reviewCount)+"</td>"+
       '<td style="text-align:right">'+formatNumber(p.successCount)+"</td>"+
@@ -1364,6 +1406,7 @@ function esc(s){
 }
 
 function initDashboard(){
+  globalThis.aicrDashboardI18n?.bind(onDashboardLanguageChange);
   if(!dashboardEnabled){
     configureDisabledDashboard();
     return;

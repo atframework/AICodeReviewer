@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -18,6 +19,8 @@ import { executeTgrepSearch } from "@aicr/mcp-output";
 import { closeStoreDb, createSearchSnapshotLeaseStore, createStoreDb } from "@aicr/store";
 import { buildTgrepGuidance, TgrepIndexManager } from "../src/tgrep-index.js";
 import { measureTgrepCacheRoots } from "../src/tgrep-cache-footprint.js";
+import type { TgrepIncrementalHost } from "../src/tgrep-incremental-builder.js";
+import { reconcileTgrep } from "../src/tgrep-reconcile-runner.js";
 
 const exec = promisify(execFile);
 const testTgrep = process.env.AICR_TGREP_TEST_EXECUTABLE;
@@ -43,7 +46,7 @@ const fakeIndex = `
   const { mkdirSync, writeFileSync } = require("node:fs");
   const { join } = require("node:path");
   const [index, checkout] = process.argv.slice(1);
-  mkdirSync(index);
+  mkdirSync(index, { recursive: true });
   for (const file of ["files.bin", "files-extra.bin", "index.bin", "lookup.bin"]) {
     writeFileSync(join(index, file), "fixture");
   }
@@ -551,6 +554,124 @@ describe("TgrepIndexManager", () => {
       expect(result.stderr).toContain("Query plan:");
     },
   );
+
+  it("quarantines corrupted sealed generations once and preserves existing leases", async () => {
+    const input = prepareInput();
+    const observe = vi.fn();
+    const manager = new TgrepIndexManager({
+      config: { ...resolveSearchTgrepConfig(undefined), incremental: true },
+      spawnProcess: spawnIndexer as typeof spawn, now: () => now, observe,
+    });
+    const faultCases = [
+      async (handle: Awaited<ReturnType<typeof manager.prepare>>) => rm(join(handle.indexDir, "lookup.bin")),
+      async (handle: Awaited<ReturnType<typeof manager.prepare>>) => writeFile(join(handle.indexDir, "index.bin"), "damaged"),
+      async (handle: Awaited<ReturnType<typeof manager.prepare>>) => writeFile(join(handle.indexDir, "meta.json"),
+        JSON.stringify({ complete: true, root_path: join(root, "wrong-checkout") })),
+      async (handle: Awaited<ReturnType<typeof manager.prepare>>) => {
+        const file = join(handle.cacheRoot, "seal.json");
+        const seal = JSON.parse(await readFile(file, "utf8"));
+        seal.ready.revision = "f".repeat(40);
+        await writeFile(file, JSON.stringify(seal));
+      },
+    ];
+    let handle = await manager.prepare(input);
+    for (const inject of faultCases) {
+      expect(handle.state).toBe("ready");
+      await inject(handle);
+      const next = await manager.prepare(input);
+      expect(next.state).toBe("ready");
+      expect(next.cacheRoot).not.toBe(handle.cacheRoot);
+      expect(await readFile(join(handle.checkoutDir, "app.ts"), "utf8")).toBe("first.revision\n");
+      await handle.release?.();
+      handle = next;
+    }
+    const again = await manager.prepare(input);
+    expect(again.cacheRoot).toBe(handle.cacheRoot);
+    expect(observe.mock.calls.map(([event]) => event).filter(event => event.kind === "quarantine")).toHaveLength(faultCases.length);
+    expect(manager.statistics().evaluation.validation.lookup).toMatchObject({
+      missing: 1, content: 1, binding: 2, completed: 5, required: 5, detectionRate: 0.8, coverage: 1,
+    });
+    await again.release?.();
+    await handle.release?.();
+  });
+
+  it("falls back once after an interrupted reconciliation and cannot reuse the dirty builder", async () => {
+    const modes: string[] = [];
+    const host: TgrepIncrementalHost = {
+      lock: async () => ({ release: async () => {} }), probe: async () => true,
+      update: async (mode, checkout, index) => {
+        modes.push(mode);
+        if (mode === "reconcile") throw new Error("interrupted");
+        await exec(process.execPath, ["-e", fakeIndex, index, checkout]);
+      },
+    };
+    const spawnProcess = vi.fn(spawnIndexer);
+    const manager = new TgrepIndexManager({
+      config: { ...resolveSearchTgrepConfig(undefined), incremental: true },
+      spawnProcess: spawnProcess as unknown as typeof spawn, incrementalHost: host,
+    });
+    const a = await manager.prepare(prepareInput());
+    const b = await manager.prepare(prepareInput(await commit("second.revision\n")));
+    const c = await manager.prepare(prepareInput(await commit("third.revision\n")));
+    expect([a.state, b.state, c.state]).toEqual(["ready", "ready", "ready"]);
+    expect(modes).toEqual(["seed", "reconcile", "seed"]);
+    expect(spawnProcess.mock.calls.filter(([name, args]) => name === "tgrep" && args[0] === "index")).toHaveLength(1);
+    expect(await readFile(join(a.checkoutDir, "app.ts"), "utf8")).toBe("first.revision\n");
+    expect(await readFile(join(b.checkoutDir, "app.ts"), "utf8")).toBe("second.revision\n");
+    expect(manager.statistics().evaluation.incremental).toMatchObject({
+      requested: 3, attempts: 1, successRate: 0, seeded: 2, fallback_ready: 1,
+    });
+    await Promise.all([a.release?.(), b.release?.(), c.release?.()]);
+  });
+
+  it.skipIf(!testTgrep)("reuses a real private index across changed archives and preserves old readers", async () => {
+    const exe = testTgrep!;
+    const spawnProcess = ((command: string, args: string[], opts: SpawnOptions) =>
+      spawn(command === "tgrep" ? exe : command, args, opts)) as typeof spawn;
+    const update = vi.fn<TgrepIncrementalHost["update"]>(async (mode, checkout, index, _lock, signal) => {
+      if (mode === "reconcile") await reconcileTgrep(exe, checkout, index, signal);
+      else await exec(exe, ["index", "--no-ignore", "--hidden", "--index-path", index, checkout], { signal });
+    });
+    const host: TgrepIncrementalHost = { lock: async () => ({ release: async () => {} }), probe: async () => true, update };
+    const manager = new TgrepIndexManager({
+      config: { ...resolveSearchTgrepConfig(undefined), incremental: true },
+      spawnProcess, incrementalHost: host, logger: () => {},
+    });
+    await writeFile(join(sourceRoot, ".gitattributes"), "excluded.txt export-ignore\nexpand.txt export-subst\n");
+    await writeFile(join(sourceRoot, "excluded.txt"), "excluded-token\n");
+    await writeFile(join(sourceRoot, "expand.txt"), "hash:$Format:%H$\n");
+    await writeFile(join(sourceRoot, "old.txt"), "rename-token\n");
+    await writeFile(join(sourceRoot, "drop.txt"), "deleted-token\n");
+    await runGit(["add", "-A"]);
+    const a = await commit("equal-older\n");
+    const original = await manager.prepare(prepareInput(a));
+    await rename(join(sourceRoot, "old.txt"), join(sourceRoot, "new.txt"));
+    await rm(join(sourceRoot, "drop.txt"));
+    await writeFile(join(sourceRoot, ".hidden.txt"), "hidden-token\n");
+    await runGit(["add", "-A"]);
+    const b = await commit("equal-newer\n");
+    const next = await manager.prepare(prepareInput(b));
+    expect([original.state, next.state]).toEqual(["ready", "ready"]);
+    const actual = (handle: typeof original, pattern: string) => executeTgrepSearch({ pattern, literal: true }, {
+      sourceDir: handle.checkoutDir, indexDir: handle.indexDir, spawnProcess,
+    });
+    for (const pattern of ["equal-older", "equal-newer", "excluded-token", "deleted-token", "rename-token", "hidden-token", b]) {
+      const plain = await exec(exe, ["--no-index", "--no-ignore", "--no-heading", "--line-number", "--with-filename",
+        "--path-separator", "/", "--hidden", "--fixed-strings", "--", pattern, "."], { cwd: next.checkoutDir })
+        .then(value => value.stdout.trimEnd(), (error: { code: number; stdout: string }) => {
+          if (error.code !== 1 || error.stdout) throw error;
+          return "(no matches)";
+        });
+      expect(await actual(next, pattern), pattern).toBe(plain);
+    }
+    expect(await actual(original, "equal-older")).toContain("app.ts:1:equal-older");
+    expect((await manager.prepare(prepareInput(a))).cacheRoot).toBe(original.cacheRoot);
+    expect(update.mock.calls.map(([mode]) => mode)).toEqual(["seed", "reconcile"]);
+    expect(manager.statistics().evaluation.incremental).toMatchObject({ requested: 2, published: 1, seeded: 1, attempts: 1,
+      coverage: 0.5, successRate: 1 });
+    await original.release?.();
+    await next.release?.();
+  }, 30_000);
 });
 
 describe("buildTgrepGuidance", () => {

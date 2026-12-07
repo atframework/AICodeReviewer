@@ -575,9 +575,10 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `search.tgrep.enabled` | boolean | `true` | 安装 tgrep 时启用索引搜索。 |
+| `search.tgrep.incremental` | boolean | `false` | 启用 Git 跨版本索引更新。要求 tgrep 1.2.7、Linux 用户与网络命名空间、Landlock 和受支持的本地文件系统。条件不足时执行全量构建。重启服务后生效。 |
 | `search.tgrep.data_dir` | string | `<instanceRoot>/.tgrep-cache` | 可选的服务端本地缓存根目录。相对路径以配置基准目录为准。 |
 | `search.tgrep.index_ttl_seconds` | int > 0 | `86400` | 快照可复用的最长时间。到期后下一次评审该 revision 时重新构建。 |
-| `search.tgrep.cleanup_after_days` | int > 0 | `7` | 每个仓库最近使用的快照可闲置保留的天数。在途评审继续持有原快照。 |
+| `search.tgrep.cleanup_after_days` | int > 0 | `7` | 最近使用的快照和私有构建缓存可闲置保留的天数。在途评审继续持有原快照。 |
 | `search.tgrep.build_timeout_seconds` | int > 0 | `600` | 一次 Git 归档与 tgrep 索引构建的时限。索引失败时用 VCS 上下文继续评审。 |
 
 ## `review`
@@ -593,8 +594,9 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.routing.strategy_name` | string | `tiered-review` | 随每次评审选路保存的名称，用于管理端统计。 |
 | `review.routing.classifier_model_chain` | string | — | 宿主规则无法直接选定复杂档时，用此非空 `llm.model_chain` 组进行无工具分类。启用分层时必填。 |
 | `review.routing.simple_model_chain` | string | — | 用于证据完整且判为简单的变更的非空模型组。启用分层时必填。 |
-| `review.routing.evaluation.enabled` | boolean | `false` | 保存带版本的抽样决定，接收内置 Agent 在初派复杂档中的内联回判。后台对照支持固定版本 Git Webhook 的内置评审。 |
-| `review.routing.evaluation.simple_shadow_rate` | number | `0` | 初派简单评审进入复杂链对照的抽样概率，范围为 0–1。 |
+| `review.routing.evaluation.enabled` | boolean | 启用分层选路时为 `true` | 保存带版本的抽样决定，接收内置 Agent 对已抽中初派复杂评审的内联回判。 |
+| `review.routing.evaluation.sample_rate` | number | `1` | 两档主评估的抽样概率，范围为 0–1，例如 0.25 表示抽样 25%。 |
+| `review.routing.evaluation.simple_shadow_rate` | number | 继承 `sample_rate` | 可单独覆盖初派简单评审进入复杂链对照的抽样概率，范围为 0–1。 |
 | `review.routing.evaluation.complex_simple_replay_rate` | number | `0` | 初派复杂评审进入简单链对照的独立抽样概率，范围为 0–1。 |
 | `review.routing.evaluation.min_effective_samples_per_tier` | integer | `30` | 有流量的初派档各自达到该有效样本数后，管理页才显示点估计。 |
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | 每个工作区的 UTC 日预算，单位为美元，两个对照方向共用。设为零仍保留内联回判，后台对照调用次数为零。 |

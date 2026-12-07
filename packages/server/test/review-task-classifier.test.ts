@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import { loadSystemPromptTemplate } from "@aicr/core";
+import { loadSystemPromptTemplate, type ReviewRoutingConfig } from "@aicr/core";
 import {
   createOpenAICompatibleChatClient, createResilientChatClient, LlmBudgetExceededError,
   type LlmGatewayChatClient, type ModelSpec,
@@ -172,6 +172,45 @@ describe("review task classifier", () => {
       expect(JSON.parse(row.decision_json)).toMatchObject({ strategyName: "Evidence triage", classification: { tier: "complex", reason }, evaluation: {
         classifierTier: null, primary: { selected: true }, complexReplay: { selected: true },
       } });
+    } finally {
+      await closeStoreDb(db);
+    }
+  });
+
+  const samplingCases: readonly {
+    name: string;
+    tier: "simple" | "complex";
+    settings?: ReviewRoutingConfig["evaluation"];
+    probability: number | null;
+    selected?: boolean;
+  }[] = [
+    { name: "defaults to full sampling", tier: "simple", probability: 1, selected: true },
+    { name: "defaults to full sampling", tier: "complex", probability: 1, selected: true },
+    { name: "allows a zero sample rate", tier: "simple", settings: { sample_rate: 0 }, probability: 0, selected: false },
+    { name: "allows a zero sample rate", tier: "complex", settings: { sample_rate: 0 }, probability: 0, selected: false },
+    { name: "honors the simple-tier override", tier: "simple", settings: { sample_rate: 1, simple_shadow_rate: 0 }, probability: 0, selected: false },
+    { name: "honors an explicit opt-out", tier: "complex", settings: { enabled: false }, probability: null },
+  ];
+  it.each(samplingCases)("$tier evaluation $name", async ({ tier, settings, probability, selected }) => {
+    const db = createStoreDb(":memory:");
+    const store = createReviewRouteDecisionStore(db, "routing-tests");
+    const select = createReviewRouteSelector({
+      routing: { enabled: true, classifier_model_chain: "classifier", simple_model_chain: "light",
+        ...(settings === undefined ? {} : { evaluation: settings }) },
+      defaultChain: "heavy", configurationIdentity: "fixed-config", systemPrompt: "classifier",
+      classifier: { llm: clientReturning(docsOnly), model }, store,
+    });
+    const path = "README.md";
+    try {
+      const result = await select({ runId: "review", workspaceId: "fixture", sourceIdentity: ["base", "head"],
+        changedPaths: [path], diff: parseUnifiedDiff(change(path, "old", "new")),
+        forceComplex: tier === "complex", persistDecision: true });
+      expect(result?.classification.tier).toBe(tier);
+      expect(result?.inlineAssessment !== undefined).toBe(tier === "complex" && selected === true);
+      const row = db.sqlite.prepare("SELECT decision_json FROM review_route_decisions").get() as { decision_json: string };
+      const decision = JSON.parse(row.decision_json);
+      if (probability === null) expect(decision).not.toHaveProperty("evaluation");
+      else expect(decision.evaluation.primary).toEqual({ probability, selected });
     } finally {
       await closeStoreDb(db);
     }

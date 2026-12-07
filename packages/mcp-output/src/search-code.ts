@@ -59,6 +59,7 @@ export interface TgrepQueryObservation {
   readonly truncated: boolean;
   /** Absent when query-plan collection was not sampled. */
   readonly plan?: TgrepQueryPlan;
+  readonly indexCheck?: "valid" | "invalid" | "incomplete";
 }
 
 export type SearchCodeHandler = (input: SearchCodeInput) => Promise<string>;
@@ -154,6 +155,10 @@ function parseTgrepQueryPlan(stderr: string): TgrepQueryPlan {
     diagnostics[0]!.endsWith("(no index narrowing)") };
 }
 
+// Pinned ordinary tgrep warnings from search.rs. A legitimate MatchAll plan
+// can also scan, without emitting any of these structural diagnostics.
+const invalidIndexDiagnostic = /^warning: (?:no index at .+ - scanning every file|index coverage metadata unavailable |index lacks complete hidden-file coverage |atomic index visibility unavailable |index visibility, coverage, and path table differ |index root unavailable or unrelated |cannot (?:stat|read) indexed file )/mu;
+
 /**
  * Execute one bounded tgrep query. Returns the raw matches, a "(no matches)"
  * marker, or a degraded guidance string when tgrep/index is unavailable.
@@ -200,10 +205,13 @@ export async function executeTgrepSearch(
         clearTimeout(timer);
         options.signal?.removeEventListener("abort", cancel);
         if (queryId && options.observe) {
+          const stderr = Buffer.concat(diagnostics).toString("utf8");
+          const indexCheck = invalidIndexDiagnostic.test(stderr) ? "invalid"
+            : (!truncated && !planOverflow && (outcome === "matched" || outcome === "empty") ? "valid" : "incomplete");
           const plan = options.samplePlan ?
             (truncated || planOverflow || (outcome !== "matched" && outcome !== "empty") ? { kind: "unknown" } as const :
-              parseTgrepQueryPlan(Buffer.concat(diagnostics).toString("utf8"))) : undefined;
-          try { options.observe({ queryId, outcome, durationMs: performance.now() - startedAt, truncated,
+              parseTgrepQueryPlan(stderr)) : undefined;
+          try { options.observe({ queryId, outcome, durationMs: performance.now() - startedAt, truncated, indexCheck,
             ...(plan ? { plan } : {}) }); } catch { /* Observation failures cannot change a tool result. */ }
         }
         resolve(text);
@@ -224,7 +232,7 @@ export async function executeTgrepSearch(
     try {
       child = (options.spawnProcess ?? spawn)("tgrep", args, {
         cwd: options.sourceDir,
-        stdio: ["ignore", "pipe", options.samplePlan ? "pipe" : "ignore"],
+        stdio: ["ignore", "pipe", "pipe"],
       });
     } catch {
       finish("error",
@@ -233,10 +241,11 @@ export async function executeTgrepSearch(
       return;
     }
     child.stderr?.on("data", (chunk: Buffer) => {
-      if (settled || planOverflow || !options.samplePlan) return;
-      if (planBytes + chunk.length > MAX_PLAN_BYTES) { planOverflow = true; return; }
-      planBytes += chunk.length;
-      diagnostics.push(chunk);
+      if (settled || planOverflow) return;
+      const bounded = chunk.subarray(0, MAX_PLAN_BYTES - planBytes);
+      if (bounded.length !== chunk.length) planOverflow = true;
+      planBytes += bounded.length;
+      diagnostics.push(bounded);
     });
     child.stdout?.on("data", (chunk: Buffer) => {
       if (settled || truncated) return;
@@ -267,6 +276,10 @@ export async function executeTgrepSearch(
       );
     });
     child.on("close", (code) => {
+      if (invalidIndexDiagnostic.test(Buffer.concat(diagnostics).toString("utf8")) || planOverflow) {
+        finish("error", "tgrep index could not be verified. Use read-only search on the materialized files or aicr.fetch_more_context.");
+        return;
+      }
       const stdout = new TextDecoder()
         .decode(Buffer.concat(chunks), { stream: truncated })
         .trimEnd();

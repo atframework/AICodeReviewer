@@ -1688,8 +1688,11 @@ M21/M22；复审修复见 [M23](milestones/M23.md)，指定旧版本兼容、CLI
 - 默认缓存位于 `<instanceRoot>/.tgrep-cache/`，可将 `search.tgrep.data_dir` 指向
   其他服务端本地目录。按仓库与 revision 复用未过 TTL 的快照。新 revision 或 TTL
   到期会建立独立快照，索引完成后才发布。在途评审保留原快照直至沙箱退出，
-  每小时清理无在途评审的旧快照。每个仓库保留最近使用的一代，超过
+  每小时清理无在途评审的旧快照。默认保留最近使用的一代，超过
   `cleanup_after_days` 后也会清理该快照。
+- `search.tgrep.incremental` 默认关闭。支持的 Linux 环境将新 archive 的内容差异
+  同步到私有构建目录，等待固定版 tgrep 完成校验，再封存独立评审快照。启用时每个
+  兼容范围最多保留最近三代，失效代停止发放，已有租约释放后回收。
 - 外部 Agent 的 MCP 子进程收到 `AICR_TGREP_INDEX_DIR` 与 `AICR_TGREP_SOURCE_DIR`。
   Native 沙箱使用宿主路径，Docker/Podman 分别只读挂载 checkout 和索引到
   `/workspace/tgrep-cache/checkout` 与 `/workspace/tgrep-cache/index`。
@@ -1702,6 +1705,9 @@ M21/M22；复审修复见 [M23](milestones/M23.md)，指定旧版本兼容、CLI
   有 shell 的 Agent 可查物化文件，各路径均可按需请求 VCS 上下文。
 - `search.tgrep` 可选字段及默认值由 `resolveSearchTgrepConfig` 定义。省略整段时，
   规范化配置维持原有形状，避免改变旧快照的 hash。
+
+[增量索引与回收设计](tgrep-incremental-index.md)
+记录了私有构建目录、发布边界和验收条件。
 
 ## 4. 默认评审 Prompt 规范
 

@@ -37,14 +37,15 @@ function decodeReceipt(raw: unknown, from: number, to: number): Receipt | undefi
   const frame = readObject(raw);
   const observation = readObject(frame?.observation);
   if (!frame || !nat(frame.observedAt) || frame.observedAt < from || frame.observedAt > to || !observation) return undefined;
-  const { queryId, durationMs, outcome, truncated } = observation;
+  const { queryId, durationMs, outcome, truncated, indexCheck } = observation;
   if (typeof queryId !== "string" || !queryIdPattern.test(queryId) || typeof durationMs !== "number" ||
     !Number.isFinite(durationMs) || durationMs < 0 || durationMs > 300_000 ||
     !outcomes.includes(outcome as TgrepQueryOutcome) || typeof truncated !== "boolean") return undefined;
   const plan = decodePlan(observation.plan);
   if (observation.plan !== undefined && !plan) return undefined;
+  if (indexCheck !== undefined && indexCheck !== "valid" && indexCheck !== "invalid" && indexCheck !== "incomplete") return undefined;
   return { observedAt: frame.observedAt, observation: { queryId, durationMs, outcome: outcome as TgrepQueryOutcome,
-    truncated, ...(plan ? { plan } : {}) } };
+    truncated, ...(plan ? { plan } : {}), ...(indexCheck ? { indexCheck } : {}) } };
 }
 
 /** Only the host creates the receipt file in the per-invocation agent directory. */

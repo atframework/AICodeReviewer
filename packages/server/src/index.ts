@@ -2435,8 +2435,8 @@ function registerDashboardRoutes(app: Hono, options: ServerAppOptions): void {
     "Content-Type": "image/svg+xml; charset=utf-8",
     "Cache-Control": "public, max-age=3600",
   }));
-  app.get("/dashboard/client/:name", (c) => {
-    const asset = getDashboardClientAsset(c.req.param("name"));
+  app.on("GET", ["/dashboard/i18n.js", "/dashboard/client/:name"], (c) => {
+    const asset = getDashboardClientAsset(c.req.param("name") ?? "i18n.js");
     if (asset === null) return c.json({ error: "not_found" }, 404);
     return c.body(asset.content, 200, { "Content-Type": asset.contentType, "Cache-Control": "no-store" });
   });

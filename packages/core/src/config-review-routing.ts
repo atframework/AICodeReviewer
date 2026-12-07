@@ -48,8 +48,10 @@ export function selectOrchestrationModel(tiers: NonNullable<OrchestrationConfig[
   return ordered.findLast(tier => tier.min_score <= score) ?? ordered[0];
 }
 export const DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES = 30;
+export const DEFAULT_REVIEW_ROUTING_SAMPLE_RATE = 1;
 export const reviewRoutingEvaluationFields = {
   enabled: z.boolean(),
+  sample_rate: z.number().min(0).max(1),
   simple_shadow_rate: z.number().min(0).max(1),
   complex_simple_replay_rate: z.number().min(0).max(1),
   min_effective_samples_per_tier: z.number().int().min(1),
@@ -65,9 +67,12 @@ export type ReviewRoutingConfig = z.infer<typeof reviewRoutingSchema>;
 export function mergeReviewRouting(layers: readonly (ReviewRoutingConfig | undefined)[]): ReviewRoutingConfig {
   const merged = Object.assign({}, ...layers);
   const evaluationLayers = layers.flatMap(layer => layer?.evaluation ? [layer.evaluation] : []);
+  const evaluationDefaults = merged.enabled === true
+    ? { enabled: true, sample_rate: DEFAULT_REVIEW_ROUTING_SAMPLE_RATE }
+    : undefined;
   const orchestrationLayers = layers.flatMap(layer => layer?.orchestration ? [layer.orchestration] : []);
   return { ...merged,
-    ...(evaluationLayers.length ? { evaluation: Object.assign({}, ...evaluationLayers) } : {}),
+    ...(evaluationDefaults || evaluationLayers.length ? { evaluation: Object.assign({}, evaluationDefaults, ...evaluationLayers) } : {}),
     ...(orchestrationLayers.length ? { orchestration: {
       ...Object.assign({}, ...orchestrationLayers),
       stages: Object.assign({}, ...orchestrationLayers.map(layer => layer.stages)),

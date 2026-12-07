@@ -948,7 +948,7 @@ const REVIEW_TREE_EXPANDED: readonly (readonly [
   ["routing.orchestration.memory.enabled", "ZodBoolean", { ...AGENT_ORCHESTRATION_META, ui: "toggle" }],
   ["routing.orchestration.memory.ttl_days", "ZodNumber", { ...AGENT_ORCHESTRATION_META, ui: "number" }],
   ["routing.evaluation.enabled", "ZodBoolean", { ...ROUTING_EVALUATION_META, ui: "toggle" }],
-  ...["simple_shadow_rate", "complex_simple_replay_rate"].map(
+  ...["sample_rate", "simple_shadow_rate", "complex_simple_replay_rate"].map(
     field => [`routing.evaluation.${field}`, "ZodNumber", { ...ROUTING_EVALUATION_META, ui: "number" }] as const),
   ["routing.evaluation.min_effective_samples_per_tier", "ZodNumber", { ...ROUTING_EVALUATION_META,
     con: "packages/server/src/routing-route.ts:createRoutingStatsReader", ui: "number" }],
@@ -1889,6 +1889,14 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     t: "ZodBoolean",
     d: true,
     own: "bootstrap",
+    con: "packages/server/src/tgrep-index.ts",
+    wir: true,
+    ui: "toggle",
+  }),
+  g("search.tgrep.incremental", {
+    t: "ZodBoolean",
+    own: "bootstrap",
+    cap: "Defaults to off. Requires isolated Linux tgrep; unavailable hosts use full builds.",
     con: "packages/server/src/tgrep-index.ts",
     wir: true,
     ui: "toggle",

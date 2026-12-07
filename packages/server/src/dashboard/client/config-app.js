@@ -164,6 +164,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
 
   function button(className, label, onClick) {
     const node = el("button", className, label);
+    globalThis.aicrDashboardI18n?.localize(node, label);
     node.type = "button";
     node.addEventListener("click", onClick);
     return node;
@@ -331,6 +332,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
     clearChildren(els.nav);
     for (const page of state.spec.pages) {
       const item = el("button", "cfg-nav-item", page.label);
+      globalThis.aicrDashboardI18n?.localize(item, page.label);
       item.type = "button";
       if (page.id === state.pageId) {
         item.classList.add("cfg-active");
@@ -1410,11 +1412,14 @@ function createApp({ root, api, runtime, formState, schedule }) {
     const routing = drawer.record?.reviewRoutingOverrides;
     if (!Array.isArray(routing?.fields) || !Array.isArray(routing.modelGroups)) return null;
     const section = el("section", "cfg-panel");
-    section.append(el("h3", "cfg-subtitle", "Workspace review routing"));
+    const title = el("h3", "cfg-subtitle", "Workspace review routing");
+    globalThis.aicrDashboardI18n?.localize(title, "Workspace review routing");
+    section.append(title);
     const labels = { enabled: "Tiered review", strategy_name: "Review routing strategy",
       "orchestration.strategy_name": "Task planning strategy", classifier_model_chain: "Classifier model group",
       simple_model_chain: "Simple review model group", complex_model_chain: "Complex review model group",
-      "evaluation.enabled": "Routing evaluation sampling", "evaluation.simple_shadow_rate": "Simple shadow sampling rate",
+      "evaluation.enabled": "Routing quality evaluation", "evaluation.sample_rate": "Evaluation sampling rate (0–1)",
+      "evaluation.simple_shadow_rate": "Simple shadow sampling rate",
       "evaluation.complex_simple_replay_rate": "Complex replay sampling rate",
       "evaluation.min_effective_samples_per_tier": "Minimum effective routing samples per tier",
       "evaluation.shadow_daily_budget_usd": "Daily shadow budget (USD)",
@@ -1423,6 +1428,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
       if (!Object.hasOwn(labels, field.key)) continue;
       const row = el("div", "cfg-field");
       const label = el("label", "cfg-field-label", labels[field.key]);
+      globalThis.aicrDashboardI18n?.localize(label, labels[field.key]);
       const toggle = field.key === "enabled" || field.key.endsWith(".enabled");
       const samplingRate = field.key.endsWith("_rate");
       const minimumSamples = field.key === "evaluation.min_effective_samples_per_tier";

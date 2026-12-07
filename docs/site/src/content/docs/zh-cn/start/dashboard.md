@@ -39,7 +39,13 @@ session TTL 字段是 `session_ttl_seconds`（默认 `86400` = 24 小时）。`s
 
 ## 导航 dashboard
 
-浏览器标题和页面标题为 **AICodeReviewer Admin**。配置编辑器只显示在当前页面。
+英文界面的浏览器标题和页面标题为 **AICodeReviewer Admin**。管理面板按浏览器的
+语言偏好顺序选择第一个支持的语言，均不支持时使用英语。登录前后均可通过 **语言**
+切换，选项保存在当前浏览器中。选择 **跟随浏览器** 可恢复自动选择。界面支持英语、
+简体中文、繁体中文、日语、韩语、西班牙语、法语、德语和巴西葡萄牙语。配置字段
+说明和服务端诊断可能以英文显示。
+
+配置编辑器只显示在当前页面。
 切换 Config 子页面会关闭未修改或只读面板；有未保存修改时，可放弃修改或取消切换。
 切换顶层标签会隐藏编辑器并保留草稿。明文凭据使用密码输入框：不编辑即保留，输入
 新值即替换，点击 **Clear stored value** 清除。搜索凭据条目可选择环境变量或明文值。
@@ -126,15 +132,19 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 管理员重试自动提交批次时沿用原 run ID，并使用当前配置。配置换代后会重新分类，
 上次因预算耗尽而失败的批次也可以在重试时再次分类。
 先保存必需的分类组和简单组，再启用。清除工作区覆盖后恢复该字段的文件值或上层继承值。
-同一分区可启用持久抽样并为两类对照分别设置 0–1 的概率。抽样在派发前记录。内置 Agent 在初派复杂档的评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略点估计。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
+启用分层选路后默认开启质量评估。`review.routing.evaluation.sample_rate` 控制两档的主评估抽样，默认 `1`（100%），可用 `simple_shadow_rate` 单独覆盖简单档。抽样在派发前记录。内置 Agent 在已抽中的初派复杂档评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略点估计。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
 
 同一页面按保存的策略名称统计评审选路和已接收的 v2 任务，抽样关闭时仍显示这些计数。可在配置文件或工作区的 **Workspace review routing** 面板设置 `review.routing.strategy_name` 和 `review.routing.orchestration.strategy_name`。
+可设 `review.routing.evaluation.enabled: false` 关闭评估。关闭期间记录的决策仍计入策略使用量，历史质量样本不会补录。
 `storage.retention.recent_runs.max_age_months` 控制选路决策和关联影子作业的保留期。
 领取中的分类、未到期的待处理影子作业和计入当日影子预算的记录继续保留。
 
 工作区选路面板可覆盖每日影子预算及影子作业的并发上限。
 
 打开 **Code search** 可查看快照命中率、miss 率、查询结果、耗时与计划覆盖。选择时间窗口并按需输入 workspace ID，可读取业务数据库中的活动记录，并查看该范围内当前缓存容量、未完成和过期的盘点数。展开 **Hourly cache inventory** 可查看每小时容量、完整采样的根数和最新样本未完成的根数。选择 **This server process** 可查看最近一次本地缓存盘点。容量以逻辑字节计，同一缓存根内的硬链接只算一次。通过 **Config → Review → Code search index** 设置 `observability.review_metrics.retention_days` 和 `observability.review_metrics.query_plan_sample_rate`，分别控制活动及容量历史保留期和查询诊断采样，默认 30 天及关闭采样。
+
+增量构建覆盖率和成功率同时展示分子与分母。关闭查询计划采样后，仍记录快照校验、
+运行时索引警告及隔离次数。
 
 共享物理缓存的服务副本需要使用同一业务数据库和 namespace。清理保留有活跃评审租约的快照。进程视图的活跃租约数只统计当前进程。
 

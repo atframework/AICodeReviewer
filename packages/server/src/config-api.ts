@@ -33,6 +33,7 @@ import {
   CONFIG_ENTITY_COLLECTIONS,
   CONFIG_FIELD_INVENTORY,
   CONFIG_WORKSPACE_OVERRIDE_FORMAT,
+  DEFAULT_REVIEW_ROUTING_SAMPLE_RATE,
   DATABASE_ENTITY_COLLECTION_KEYS,
   DATABASE_KIND_COLLECTION,
   DATABASE_PRIORITY_PREFIXES,
@@ -643,13 +644,15 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
           const stored = view.database.workspaceOverrides?.[name]?.review?.routing;
           const fields = ["enabled", "strategy_name", "orchestration.strategy_name",
             "classifier_model_chain", "simple_model_chain", "complex_model_chain",
-            "evaluation.enabled", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
+            "evaluation.enabled", "evaluation.sample_rate", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
             "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency"];
           return {
             modelGroups: Object.entries(view.effective.llm.model_chain).filter(([, entries]) => entries.length > 0).map(([group]) => group),
             fields: fields.map(key => {
               const path = key.split(".");
-              return { key, value: getPathValue(selected, path),
+              const sampleRate = key === "evaluation.sample_rate" || key === "evaluation.simple_shadow_rate"
+                ? selected.evaluation?.sample_rate ?? DEFAULT_REVIEW_ROUTING_SAMPLE_RATE : undefined;
+              return { key, value: getPathValue(selected, path) ?? sampleRate,
                 fileValue: getPathValue(options.fileConfig, ["workspaces", "instances", name, "review", "routing", ...path]),
                 overridden: getPathValue(stored, path) !== undefined };
             }),

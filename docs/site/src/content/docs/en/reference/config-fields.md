@@ -613,9 +613,10 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `search.tgrep.enabled` | boolean | `true` | Enable indexed code search when tgrep is installed. |
+| `search.tgrep.incremental` | boolean | `false` | Opt in to cross-revision Git index updates. Requires tgrep 1.2.7, Linux user and network namespaces, Landlock, and a supported local filesystem. AICR uses a full build when these requirements are unavailable. Restart the service to apply the value. |
 | `search.tgrep.data_dir` | string | `<instanceRoot>/.tgrep-cache` | Optional server-local cache root. Relative paths resolve from the configuration base directory. |
 | `search.tgrep.index_ttl_seconds` | int > 0 | `86400` | Maximum age for reusing a snapshot. The next review of that revision builds a fresh snapshot. |
-| `search.tgrep.cleanup_after_days` | int > 0 | `7` | Idle retention for the most recently used snapshot per repository. Active reviews keep their snapshots. |
+| `search.tgrep.cleanup_after_days` | int > 0 | `7` | Idle retention for recent snapshots and the private build cache. Active reviews keep their snapshots. |
 | `search.tgrep.build_timeout_seconds` | int > 0 | `600` | Time limit for one Git archive and tgrep index build. Reviews continue with VCS context when indexing fails. |
 
 ## `review`
@@ -631,8 +632,9 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.routing.strategy_name` | string | `tiered-review` | Name saved with each review routing decision for Admin statistics. |
 | `review.routing.classifier_model_chain` | string | — | Nonempty `llm.model_chain` group for tool-free classification when host rules cannot already select the complex tier. Required when routing is enabled. |
 | `review.routing.simple_model_chain` | string | — | Nonempty model group for changes classified as simple with complete evidence. Required when routing is enabled. |
-| `review.routing.evaluation.enabled` | boolean | `false` | Store a versioned sampling decision and accept inline assessments from initially complex built-in reviews. Background comparisons support built-in Git webhook reviews with fixed revisions. |
-| `review.routing.evaluation.simple_shadow_rate` | number | `0` | Probability from 0 to 1 of selecting an initially simple review for a complex-chain comparison. |
+| `review.routing.evaluation.enabled` | boolean | `true` when tiered routing is enabled | Store a versioned sampling decision and accept inline assessments from sampled, initially complex built-in reviews. |
+| `review.routing.evaluation.sample_rate` | number | `1` | Primary evaluation probability for both initial tiers. Use a value from 0 to 1. For example, 0.25 samples 25%. |
+| `review.routing.evaluation.simple_shadow_rate` | number | Inherits `sample_rate` | Optional override for sampling initially simple reviews for a complex-chain comparison. Range 0–1. |
 | `review.routing.evaluation.complex_simple_replay_rate` | number | `0` | Independent probability from 0 to 1 of selecting an initially complex review for a simple-chain comparison. |
 | `review.routing.evaluation.min_effective_samples_per_tier` | integer | `30` | Minimum effective sample size in each initially assigned tier with traffic before the dashboard shows a point estimate. |
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | UTC daily comparison budget in USD per workspace, shared by both comparison directions. Zero keeps inline assessments available with zero comparison requests. |

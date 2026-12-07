@@ -24,6 +24,8 @@ describe.each(["sqlite", "postgres"] as const)("stored search observations (%s)"
         { id: "hit", workspace: "alpha", occurredAt: 100, kind: "lookup", outcome: "hit", durationMs: 50 },
         { id: "miss", workspace: "beta", occurredAt: 105, kind: "lookup", outcome: "miss", durationMs: 50.1 },
         { id: "end", workspace: "alpha", occurredAt: 110, kind: "lookup", outcome: "hit" },
+        { id: "updated", workspace: "alpha", occurredAt: 111, kind: "incremental", outcome: "published", durationMs: 230 },
+        { id: "broken", workspace: "alpha", occurredAt: 112, kind: "validation", outcome: "lookup:content" },
       ];
       await writer.append(events);
       await writer.append(events);
@@ -38,6 +40,10 @@ describe.each(["sqlite", "postgres"] as const)("stored search observations (%s)"
         expect(rows.map(row => [row.outcome, Number(row.events), row.duration_bucket]).sort()).toEqual([["hit", 1, 1], ["miss", 1, 2]]);
         expect(await reader.workspaces(window)).toEqual({ ids: ["alpha", "beta"], truncated: false });
         expect(await reader.read({ ...window, workspace: "beta" })).toHaveLength(1);
+        expect((await reader.read({ from: 111, to: 113, workspace: "alpha" }))
+          .map(row => [row.kind, row.outcome, Number(row.events)]).sort()).toEqual([
+          ["incremental", "published", 1], ["validation", "lookup:content", 1],
+        ]);
         expect((await reader.readExportWindow(window.from, window.to, ["alpha"])).map(row => [row.workspace_id ?? "global", row.outcome]).sort())
           .toEqual([["alpha", "hit"], ["global", "hit"], ["global", "miss"]]);
         await reader.purgeBefore(105);

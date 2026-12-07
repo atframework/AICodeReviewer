@@ -1,7 +1,8 @@
 import type { TgrepQueryObservation, TgrepQueryOutcome, TgrepQueryPlan } from "@aicr/mcp-output";
-import { SEARCH_DURATION_SECONDS as searchSeconds } from "@aicr/store";
+import { SEARCH_DURATION_SECONDS as searchSeconds, type SearchCacheAssessment } from "@aicr/store";
 import { formatReviewMetricsPrometheus, metricPoint, type ReviewMetricLabels, type ReviewMetricSeries } from "./review-metric-series.js";
 import type { TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
+import { createCacheEvaluation } from "./tgrep-cache-evaluation.js";
 
 export interface AicrMetrics {
   reviewsTotal: number;
@@ -22,6 +23,7 @@ function searchHistogram() {
 }
 
 export function createTgrepIndexMetrics() {
+  const evaluation = createCacheEvaluation();
   const lookups: Record<TgrepSnapshotOutcome, number> = { hit: 0, miss: 0, error: 0, bypass: 0 };
   const builds = { ready: searchHistogram(), failed: searchHistogram() };
   const waits = searchHistogram();
@@ -65,6 +67,7 @@ export function createTgrepIndexMetrics() {
     const partial = inventory?.footprint.incomplete === true;
     const discoveredQueries = Object.entries(queries);
     return [
+      ...evaluation.series(),
       { type: "counter", name: "aicr_tgrep_snapshot_lookups_total", unit: "{lookup}",
         help: "Search snapshot preparation outcomes.", points: lookupPoints(lookups, "outcome") },
       { type: "histogram", name: "aicr_tgrep_build_duration_seconds", unit: "s",
@@ -97,6 +100,9 @@ export function createTgrepIndexMetrics() {
     ];
   }
   return {
+    assess(assessment: SearchCacheAssessment): void {
+      evaluation.add(assessment.kind, assessment.outcome, 1);
+    },
     lookup(outcome: TgrepSnapshotOutcome, waitedMs?: number): void {
       lookups[outcome]++;
       if (waitedMs !== undefined) observe(waits, waitedMs);
@@ -125,6 +131,7 @@ export function createTgrepIndexMetrics() {
       const knownPlans = plans.indexed + plans.scan + plans.mixed;
       const footprint = inventory?.footprint;
       return {
+        evaluation: evaluation.stats(),
         scope: "process" as const,
         lookups: { ...lookups },
         snapshotHitRate: ratio(lookups.hit, lookupDecisions), snapshotMissRate: ratio(lookups.miss, lookupDecisions),

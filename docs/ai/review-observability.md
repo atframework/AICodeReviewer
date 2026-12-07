@@ -23,10 +23,13 @@
 | `aicr_tgrep_query_plans_total{plan}` | 仅采样受管查询，按 v1.2.7 `stderr` 的 `Query plan:` 行精确映射：`MatchAll (full scan)` 映射 `scan`；含 `MatchAll` 子支的 `OR(...)` 映射 `mixed`；其余 `AND(...)`/`OR(...)` 映射 `indexed`（若 `raw == total` 出现 `(no index narrowing)` 则同时单列零缩窄计数，不谎报为无索引扫描）；无索引路径、提前 `SIGKILL` 截断或字段缺失记 `unknown`。纯索引占比 = indexed/(indexed+scan+mixed)，同时展示已知计划覆盖率、零缩窄比例和采样率。候选文件比例按同批有效诊断的 Σcandidates/Σtotal 计算。shell 任意运行的 rg/tgrep 只在有受管调用证据时计数。 |
 | `aicr_tgrep_query_duration_seconds`、`aicr_tgrep_build_duration_seconds` | 直方图给出 p50/p95，按查询结果或构建成功/失败分组。单列 build、降级、实际 fallback 调用、eviction、等待和截断次数。收到“建议用 rg”的提示仅计降级；确实调用回退工具才记 fallback。 |
 | `aicr_tgrep_cache_bytes`、`aicr_tgrep_snapshots`、`aicr_tgrep_active_leases` | gauge 显示 checkout、索引数据与元数据、构建中/残留空间；同时显示 ready 快照数、当前租约数、最近采样时刻。完整样本为 `aicr_tgrep_cache_inventory_complete=1`；达到条目上限或超时的部分样本为 `0`，字节使用 `accounting="logical_unique_partial"`，快照使用 `accounting="partial"`，不得冒充完整容量。容量曲线取当前值/窗口峰值；计数才用时间窗口增量。 |
+| `aicr_tgrep_incremental_preparations_total{outcome}` | 启用增量且需要构建时按最终结果记一次。覆盖率为 `published / requested`。成功率分母为 `published + fallback_ready + fallback_failed`。首次已验证前驱记 `seeded`，取消单列。 |
+| `aicr_tgrep_index_checks_total{stage,outcome}` | 区分准入、巡检、运行时诊断和确认。检出占比使用已完成校验为分母。校验完成数加未完成数得到应执行数。MCP 诊断需经宿主复核后才隔离。 |
+| `aicr_tgrep_quarantined_snapshots_total{stage}`、`aicr_tgrep_cache_skips_total{outcome}` | 每个物理快照仅首次隔离记数。TTL、范围变化和正常保留策略回收分别记录。 |
 
 容量盘点用文件系统实际分配块（支持时）与唯一文件身份去重，hard link 的 host/sandbox postings 只占一次；真实复制计两份。按确定顺序把共享文件归属一个类别。无可靠块数或稳定 file ID 的平台报告 logical bytes/估算标记，物理占用显示不可用。盘点只走 AICR 管理的缓存根，不跟随符号链接，限制并发和耗时，按周期及构建/清理后更新。上报扫描中、权限错误、已释放、最后成功时间，缺数据不能显示为零。每个独立存储卷/根一个采集者；多个副本共享同一卷按稳定 volume/root 身份选主，同一数据只汇总一次。不同节点本地副本的磁盘用量分别计入集群。
 
-埋点在查找分支、构建完成、lease/release、sweep 和 query 的唯一 finish 处。为查询增加内部结构化观测回调，保持给模型的工具文本原样；只在实际执行宿主或 MCP 子进程之一产生 query_id。MCP 用受管事件帧交回宿主，不写进工具响应。采样开启时才把 `search-code.ts` 的 `stderr` 设为有字节上限（如 8 KiB）的管道并传 `--stats`；由于 `tgrep` 仅在 `flush_before_stats` 后写出 `Query plan:`，达到 `maxResults` 或 `MAX_OUTPUT_BYTES` 触发 `SIGKILL` 的截断查询必然缺少尾部统计行，统一记 `plan=unknown`，禁止为补采计划二次执行用户查询。镜像升级 `TGREP_VERSION`（如 v1.2.8+）前必须复跑 stderr 解析回归夹具。生产采样前比较开关两种模式的输出、计时开销和候选数。记录 collector 自身的丢弃数和队列积压。
+埋点在查找分支、构建完成、lease/release、sweep 和 query 的唯一 finish 处。宿主或 MCP 执行进程生成唯一的 query ID。MCP 以受管事件帧交回宿主。每次查询捕获有上限的 stderr。确认索引结构异常后，工具改为提示读取固定版本的文件或 VCS 上下文。只有抽样查询传入 `--stats`。tgrep 在 `flush_before_stats` 后写出 `Query plan:`，提前终止的截断查询记 `plan=unknown`。升级 `TGREP_VERSION` 前重跑 stderr 回归。生产采样前比较两种模式的输出、耗时和候选数。监控 collector 的丢弃数和积压。
 
 ## 选路质量
 
@@ -42,8 +45,8 @@ A06 的业务决策表记录首次分档和一次跨文件取证升级。O02.1 �
 
 | 首次实际派发 | 自动取证 | 观测解释 |
 | --- | --- | --- |
-| 复杂档 | 评估启用时覆盖全部初派复杂的任务（p=1）。让实际执行的复杂模型在最后一个有效结果中附带回判，同次响应完成。 | 回判 simple 表示疑似过度派发。记录母数、有效回判数及缺失原因。没有双档执行证据时，便宜模型能否交付仍未知。 |
-| 简单档 | 在得知简单模型结果前，以固定概率抽取（建议试点 5%）。正式任务正常执行，异步启动同一 workspace 的复杂链做隔离评审，使用同一回判规则。 | 回判 complex 表示疑似漏派。抽中的两个结果还能用于核实廉价链是否漏掉缺陷。自然升级、投诉、超时等定向诊断另计。 |
+| 复杂档 | 按 `sample_rate` 抽取，缺省全量。抽中的任务让实际执行的复杂模型在最后一个有效结果中附带回判，同次响应完成。 | 回判 simple 表示疑似过度派发。记录母数、有效回判数及缺失原因。没有双档执行证据时，便宜模型能否交付仍未知。 |
+| 简单档 | 在得知简单模型结果前，以相同的主评估比例抽取，可通过 `simple_shadow_rate` 单独覆盖。正式任务正常执行，预算允许时异步启动同一 workspace 的复杂链做隔离评审，使用同一回判规则。 | 回判 complex 表示疑似漏派。抽中的两个结果还能用于核实廉价链是否漏掉缺陷。自然升级、投诉、超时等定向诊断另计。 |
 
 **回判输出。** 对正式复杂评审与影子复杂评审使用同版本 rubric，询问“要可靠地完成这项任务，最低需要哪一档？请给出可核对的依据”。对长程任务以同一入场目标、步骤和成功条件为单位。返回 `routing_assessment: {required_tier, signals, evidence_refs, visibility}`。tier 限 simple/complex/uncertain，signals 沿用分类器枚举；最多三条引用指向固定 revision 的代码/调用关系或本任务已验证的步骤。visibility 区分初派材料已见、执行后才可见和证据不足。复杂度依据是完成核验需要的工作；无发现、耗时或模型自报信心均不能单独确定档位。宿主校验 schema、引用归属与证据可解析性，不能判定时记 unknown。初始材料不足但后续才发现的风险计入初派适配度，在分类器诊断中单列，避免误归因为初判忽略了已知信息。
 
@@ -81,14 +84,14 @@ Q1 的隔离数值探针用超几何分布的两侧尾概率反演整数边界�
 
 给回判模型的 rubric 只列任务复杂度条件，派发档位由宿主保存。线上将模型回判作为估计信号。留出样本用可执行断言校准，并单列意见一致与真实通过的结果。模型裁判研究记录了位置、详略和自我偏好。程序化 grader 可对固定任务条件独立验算。[裁判偏差研究](https://proceedings.neurips.cc/paper_files/paper/2023/file/91f18a1287b398d378ef22505bf41832-Paper-Datasets_and_Benchmarks.pdf) · [Agent 评估方法](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
 
-全局与 workspace 通过文件或控制台配置 `review.routing.evaluation`。评估缺省关闭，两个抽样比例缺省为 0，取值范围为 0–1。开启后初派复杂任务全量记为内联回判候选，简单档按配置抽取。
+全局与 workspace 通过文件或控制台配置 `review.routing.evaluation`。启用分层选路后，质量评估默认开启，两档主评估的 `sample_rate` 默认 `1`（100%）。设置为 `0.25` 即抽取 25%。初派简单档可通过 `simple_shadow_rate` 覆盖，复杂档反向对照的独立抽样比例仍默认 `0`。
 
 ```yaml
 review:
   routing:
     evaluation:
       enabled: true
-      simple_shadow_rate: 0.05
+      sample_rate: 0.25
       complex_simple_replay_rate: 0.01
       shadow_daily_budget_usd: 0
       shadow_max_concurrency: 1
@@ -117,6 +120,17 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 SQLite 和 PostgreSQL 以 namespace 与事件 ID 去重，同一业务库汇总多个写入者。入队上限 2,048 条，一次写入至多 128 条。热路径不等待遥测持久化。`aicr_tgrep_observation_*` 报告本进程待发送、明确丢弃、可能已提交以及写入失败。SQLite 遥测在独立的零锁等待连接上完成并立即释放。PostgreSQL 使用独立的有界连接池。优雅关闭尝试排空已入队观测。无持久库时进程视图仍可用，窗口视图返回 503。`observability.review_metrics.retention_days` 支持文件或控制台，默认 30 天，范围 1–365。查询立即遵守当前保留期，旧记录随启动和每小时缓存维护分批清理。
 
 Admin **Code search** 展示快照命中率、查询匹配率、计划覆盖率与候选占比。进程视图中的缓存容量按去重后的逻辑字节展示，并标明采样时间及完整性。窗口视图附当前已登记缓存根的容量，支持按工作区筛选。缓存根的标识随目录保留，同一根在同一 namespace 通过带期限的持有记录提交一份盘点。较新的部分样本保留此前完整容量，页面分别显示未完成、过期及超过根数上限的状态。耗时分位值使用直方图桶上界。
+
+窗口 API 及共享导出同时提供增量准备、校验阶段、隔离和正常退出的有限枚举。Admin 展示增量覆盖率、成功率、准入检出占比及其分母。样本数为零时显示无数据。独立全扫描抽检仍是试点验收项。[增量索引验收](tgrep-incremental-index.md#指标与验收)
+定义待实现的增量构建覆盖率、异常失效检出占比、故障注入拦截率和独立全扫描抽检，
+并记录跨版本耗时及回收计数的口径。
+
+Admin 客户端从浏览器语言列表选择界面语言，手动偏好保存在当前浏览器。添加界面文案时同步维护
+`packages/server/src/dashboard/client/i18n.js` 的词条，并保留插值参数。配置字段路径、策略名和统计 API 中的枚举是协议数据，界面按需翻译其显示标签。
+
+排查 **Routing quality** 无样本时，先核对所选时间窗口、工作区生效的 `review.routing.evaluation.enabled`，
+以及决策记录里的 `evaluation.decisionId`。选路和 v2 规划活动本身只说明执行了策略。
+有符合条件的决策后，再按抽样率、参考评估结果及两档有效样本数定位误派率缺失。
 
 窗口视图的 `capacityHistory` 按 UTC 小时显示容量。每小时、每根最多使用一份完整盘点，另计最后一次未完成的样本。
 

@@ -31,7 +31,8 @@
 
 内置 Agent 后续继续校准节点评分、核对预算等待和局部恢复，并在留出集衡量独立复核的作用。[执行计划](../../Plan.md#内置-agent-编排实施) · [编排设计](builtin-agent-whitepaper.md#分批实现与回滚)
 
-A07 至 A09 的公网观察集中登记在[执行计划](../../Plan.md#公网运行观察)。HTTP 入口的跨主机 Git 对象留存与恢复待公网样本。Prometheus 和 OTLP 后续补齐影子评估细分指标和联合故障验收。[机器触发接口](review-trigger-api.md) · [发布里程碑](milestones/M43.md)
+A07 至 A09 的公网观察集中登记在[执行计划](../../Plan.md#公网运行观察)。选路质量的公网验收需核对生效的评估开关、符合条件的决策及参考样本。[管理面板和观测](review-observability.md)记录排查入口。
+HTTP 入口的跨主机 Git 对象留存与恢复待公网样本。Prometheus 和 OTLP 后续补齐影子评估细分指标和联合故障验收。[机器触发接口](review-trigger-api.md) · [发布里程碑](milestones/M43.md)
 
 动态配置后续需在多副本滚动重启时验收文件同步、接收快照分离及旧队列续跑。手动改文件
 不需要发布数据库修订，稳定约定见[架构 §3.16](architecture.md#316-运行时配置-generation-与管理-apiruntime-config--config-api)。
@@ -82,11 +83,12 @@ IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 - 完成受管 MCP 查询事件回传、共享根容量盘点和对外导出，按[观测验收表](review-observability.md#验收样例)核对工作区时间窗口、容量和接收平台。
 - 在公网内置 v2 评审中核对 MCP 调用、真实仓库首次归档、Docker/Podman
   内的索引命中和连续 revision 评审。用 `tgrep --stats` 确认查询使用索引。
-- 记录大仓库冷启动索引耗时、并发快照数量和磁盘峰值，再评估跨 revision 复用。
-  缓存行为见[架构 §3.17](architecture.md#317-tgrep-代码搜索缓存)。
+- 按 [tgrep 跨版本增量索引](tgrep-incremental-index.md)验证默认关闭的 Linux 构建路径，补齐代表性仓库性能、实际容量预算和试点查询抽检。
+  先核对语料和固定版本结果，再对照冷建与跨 revision 更新的耗时和磁盘峰值。
+  当前缓存行为见[架构 §3.17](architecture.md#317-tgrep-代码搜索缓存)。
 - 单独评估 TypeScript 7 的编译与 ESLint 生态迁移，覆盖运行时包和文档站；
   typescript-eslint 8.74.0 与 `@astrojs/check` 的 peer 范围目前仍不含 7.x。
-- 镜像工具 jaq v3.2.0、tgrep v1.2.8 已发布，当前仍钉 v3.1.2 / v1.2.7。升级 tgrep 前需在
+- 镜像工具 jaq v3.2.0、tgrep v1.3.0 已发布，当前仍钉 v3.1.2 / v1.2.7。升级 tgrep 前需在
   真实索引与 `--stats` 下验证，并同步 `tgrep-index` 相关测试与来源记录。
 - `packageManager` 仍钉 pnpm 10.20.0（10.x 线最新为 10.34.9）；升级前按本机 store
   约定单独验证，避免 `ERR_PNPM_UNEXPECTED_STORE`。
