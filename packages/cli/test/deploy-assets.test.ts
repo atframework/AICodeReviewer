@@ -120,6 +120,12 @@ describe("deploy assets", () => {
     expect(dockerfile).toContain("apt-get install -y --no-install-recommends \\\n  apt-transport-https \\\n  ca-certificates \\\n  curl \\\n  gnupg; \\");
   });
 
+  it("ships operational server scripts in the runtime image", () => {
+    const dockerfile = readRepoFile("deploy/Dockerfile");
+
+    expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/server/scripts ./packages/server/scripts");
+  });
+
   it("copies sandbox and eval workspace dependencies into the runtime image", () => {
     const dockerfile = readRepoFile("deploy/Dockerfile");
 

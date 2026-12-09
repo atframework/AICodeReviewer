@@ -121,6 +121,7 @@ node packages/server/scripts/evaluate-tgrep-strategy.mjs \
 ```
 
 默认查询用于本仓库，其他仓库用 `--query` 和 `--query-expect` 指定能验证索引命中的固定文本。
+运行时镜像同时包含 `packages/server/scripts`，可直接在 AICR 容器内执行该评估器。
 每个仓库写一份不超过 1 MiB 的 JSON，最多合并 16 份、30 天内的报告。报告只含仓库哈希、revision、
 条目和字节数、交错耗时、回退数及查询一致性，不含绝对路径、查询文本、源码或模型正文。
 

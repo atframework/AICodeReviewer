@@ -417,6 +417,7 @@ COPY --from=build --chown=node:node /app/packages/eval/package.json ./packages/e
 COPY --from=build --chown=node:node /app/packages/cli/dist ./packages/cli/dist
 COPY --from=build --chown=node:node /app/packages/core/dist ./packages/core/dist
 COPY --from=build --chown=node:node /app/packages/server/dist ./packages/server/dist
+COPY --from=build --chown=node:node /app/packages/server/scripts ./packages/server/scripts
 COPY --from=build --chown=node:node /app/packages/llm/dist ./packages/llm/dist
 COPY --from=build --chown=node:node /app/packages/llm/assets ./packages/llm/assets
 COPY --from=build --chown=node:node /app/packages/vcs/dist ./packages/vcs/dist
