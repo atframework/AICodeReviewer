@@ -5,6 +5,7 @@ import { contentHashOf, scrubText } from "@aicr/core";
 import { MAX_DIFF_SUMMARY_REQUESTS, type LlmGatewayChatClient } from "@aicr/llm";
 import { issueResolved, type AgentImprovementFinding, type AgentRun, type createAgentOrchestrationStore, type createReviewModelRequestStore, type ModelRequestPhase } from "@aicr/store";
 import { z } from "zod";
+import type { TgrepStrategyEvaluation } from "./tgrep-strategy-evaluation.js";
 import { budgetedTaskJournal, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 
 type Queue = ReturnType<typeof createAgentOrchestrationStore>;
@@ -144,6 +145,16 @@ function collectSignals(run: AgentRun, requests: ModelRequests) {
   return { evidence: [...signals.values()].slice(0, 16), omitted: Math.max(0, signals.size - 16),
     requests: execution.length, completed_requests: execution.filter(row => row.receipt?.state === "completed").length,
     ...(review ? { review_request_usage: review.phases } : {}) };
+}
+
+export function withTgrepStrategyEvaluation<T extends ReturnType<typeof collectSignals>>(collected: T,
+  evaluation: TgrepStrategyEvaluation | undefined, incrementalEnabled: boolean): T {
+  const code = evaluation?.decision === "candidate_enable" && !incrementalEnabled ? "search_incremental_candidate"
+    : evaluation?.decision === "keep_disabled" && incrementalEnabled ? "search_incremental_regression" : undefined;
+  if (!evaluation || !code) return collected;
+  const evidence = JSON.stringify({ kind: "tgrep_strategy_evaluation", decision: evaluation.decision,
+    reasons: evaluation.reasons, repositories: evaluation.cases.length });
+  return { ...collected, evidence: [...collected.evidence, signalFor("tool", "search_index", code, evidence, evaluation.decision)] };
 }
 
 function safeText(input: string) {
@@ -358,6 +369,8 @@ export async function executeAgentImprovement(options: {
   chain: TaskModelChain & { gateway: LlmGatewayChatClient }; authorized: () => Promise<boolean>;
   capacityMib: () => Promise<number>;
   stopping: AbortSignal; budgetMicros?: number;
+  searchEvaluation?: () => Promise<TgrepStrategyEvaluation | undefined>;
+  incrementalEnabled?: () => boolean;
 }) {
   const { queue, ledger, run, lease, chain, stopping } = options;
   const signal = AbortSignal.any([stopping, AbortSignal.timeout(60_000)]);
@@ -371,7 +384,8 @@ export async function executeAgentImprovement(options: {
   const libraryId = run.improvement!.library;
   const root = resolve(options.root, libraryId);
   if (run.improvementJob?.status !== "applied") {
-    const collected = collectSignals(run, await ledger.readRun(run));
+    const collected = withTgrepStrategyEvaluation(collectSignals(run, await ledger.readRun(run)),
+      options.searchEvaluation ? await options.searchEvaluation() : undefined, options.incrementalEnabled?.() ?? false);
     const signalIds = ({ id, relatedIds }: Signal) => [id, ...relatedIds ?? []];
     const issueIds = collected.evidence.flatMap(signalIds);
     let matches = await queue.readImprovementMatches(libraryId, issueIds);

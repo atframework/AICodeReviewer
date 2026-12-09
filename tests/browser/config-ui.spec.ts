@@ -119,6 +119,10 @@ test("routing quality filters workspace and distinguishes incomplete coverage", 
     const alpha = workspace === "alpha";
     return route.fulfill({ json: { strata: [{ workspace: "alpha" }, { workspace: "beta" }],
       eligible: alpha ? 800 : 1000, selected: alpha ? 40 : 240, decisive: alpha ? 36 : 240, unknown: alpha ? 4 : 0,
+      minEffectivePerTier: 30,
+      simple: { eligible: 800, selected: 40, decisive: 36, unknown: 4, effectiveSampleSize: 36 },
+      complex: { eligible: 200, selected: 200, decisive: 200, unknown: 0, effectiveSampleSize: 200 },
+      simpleSampleMissRate: 2 / 36, complexSampleOveruseRate: 0.1, unknownByReason: alpha ? { uncertain: 4 } : {},
       misrouteRate: alpha ? null : 0.06, misrouteInterval: { lower: 0.026, upper: alpha ? 0.255 : 0.153 },
       rawCounts: { tn: 38, fn: 2, fp: 20, tp: 180 } } });
   });
@@ -126,10 +130,14 @@ test("routing quality filters workspace and distinguishes incomplete coverage", 
   await page.locator(".tab[data-tab='routing']").click();
   const panel = page.locator("#tab-routing");
   await expect(panel.getByRole("row", { name: /Estimated misrouting/ })).toContainText("6%");
+  await expect(panel.getByRole("row", { name: /Sampled over-routing/ })).toContainText("20 / 200 (10%)");
+  await expect(panel.getByRole("row", { name: /Effective complex samples/ })).toContainText("200 / 30");
   await panel.getByLabel("Workspace").selectOption("alpha");
   await expect(panel.getByRole("row", { name: /Estimated misrouting/ })).toContainText("Unavailable");
   await expect(panel.getByRole("row", { name: /Unknown sample outcomes/ })).toContainText("4");
-  await expect(panel.getByRole("status")).toContainText("too few usable reference assessments");
+  await expect(panel.getByRole("row", { name: /Unknown outcomes by reason/ })).toContainText("uncertain: 4");
+  await expect(panel.getByRole("row", { name: /Sampled under-routing/ })).toContainText("2 / 36 (5.56%)");
+  await expect(panel.getByRole("status")).toContainText("4 sampled outcomes are unknown");
 });
 
 test("config lazy loading requests only active page values and document assets", async ({ page }) => {
@@ -1214,10 +1222,10 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(minimumRoutingSamples).toHaveValue("42");
     await save("Clear override for Minimum effective routing samples per tier");
     await expect(minimumRoutingSamples).toHaveValue("30");
-    const shadowBudget = drawer.getByLabel("Daily shadow budget (USD)", { exact: true });
+    const shadowBudget = drawer.getByLabel("Daily shadow budget (USD; 0 disables background comparisons)", { exact: true });
     await expect(shadowBudget).toHaveValue("0");
     await shadowBudget.fill("2.5");
-    await save("Save Daily shadow budget (USD)");
+    await save("Save Daily shadow budget (USD; 0 disables background comparisons)");
     await expect(shadowBudget).toHaveValue("2.5");
     const shadowConcurrency = drawer.getByLabel("Maximum concurrent shadow jobs", { exact: true });
     await expect(shadowConcurrency).toHaveValue("1");
@@ -1226,7 +1234,7 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(shadowConcurrency).toHaveValue("2");
     await save("Clear override for Maximum concurrent shadow jobs");
     await expect(shadowConcurrency).toHaveValue("1");
-    await save("Clear override for Daily shadow budget (USD)");
+    await save("Clear override for Daily shadow budget (USD; 0 disables background comparisons)");
     await expect(shadowBudget).toHaveValue("0");
     await save("Clear override for Simple shadow sampling rate");
     await expect(drawer.getByLabel("Simple shadow sampling rate", { exact: true })).toHaveValue("1");

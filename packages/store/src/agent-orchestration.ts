@@ -94,12 +94,19 @@ export interface AgentImprovementCard extends Omit<AgentImprovementFinding, "rel
   readonly reopenedAt?: number;
 }
 
-interface AgentImprovementLibrary {
+export interface AgentImprovementLibrary {
   readonly edition: number;
   readonly cards: readonly AgentImprovementCard[];
   readonly overflow: number;
   readonly reviewNeeded?: number;
   readonly withdrawn?: readonly string[];
+}
+
+export interface AgentImprovementLibraryRecord {
+  readonly libraryId: string;
+  readonly edition: number;
+  readonly bytes: number;
+  readonly library: AgentImprovementLibrary;
 }
 
 type ImprovementMatches = {
@@ -108,9 +115,11 @@ type ImprovementMatches = {
   readonly withdrawn?: readonly string[];
 };
 
-type ImprovementOutcome = "no_issue" | "insufficient_evidence" | "failed" | "skipped" | "preview" | "exported";
+export type ImprovementOutcome = "no_issue" | "insufficient_evidence" | "failed" | "skipped" | "preview" | "exported";
+export type ImprovementJobStatus = "pending" | "applied" | ImprovementOutcome;
+export type ImprovementEntryOwner = "review_api" | "im_command" | "auto_commit" | "review_run" | "orchestration";
 type ImprovementJob = {
-  status: "pending" | "applied" | ImprovementOutcome;
+  status: ImprovementJobStatus;
   readyAt: number | null;
   expires: number;
   lease?: string;
@@ -118,6 +127,56 @@ type ImprovementJob = {
   preview?: readonly AgentImprovementFinding[];
   reason?: string;
 };
+
+export interface ImprovementActionTask {
+  readonly taskId: string;
+  readonly workspaceId: string;
+}
+
+export interface ImprovementLibraryActivity {
+  readonly libraryId: string;
+  readonly workspaceIds: readonly string[];
+  readonly repoRefs: readonly string[];
+  readonly latestRunAt: number | null;
+  readonly totalJobs: number;
+  readonly statusCounts: Readonly<Record<ImprovementJobStatus, number>>;
+  readonly reasonCounts: Readonly<Record<string, number>>;
+  readonly oldestBacklogAt: number | null;
+  readonly actionTask: ImprovementActionTask | null;
+}
+
+export interface ImprovementRecentJob {
+  readonly taskId: string;
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly libraryId: string;
+  readonly entryOwner: ImprovementEntryOwner;
+  readonly mode: "shadow" | "execute";
+  readonly runStatus: RunStatus;
+  readonly stopReason: string | null;
+  readonly jobStatus: ImprovementJobStatus;
+  readonly jobReason: string | null;
+  readonly requests: number;
+  readonly createdAt: number;
+  readonly finishedAt: number | null;
+  readonly readyAt: number | null;
+  readonly previewCount: number;
+  readonly preview: readonly AgentImprovementFinding[];
+  readonly repoRef: string | null;
+}
+
+export interface ImprovementActivitySummary {
+  readonly nowMs: number;
+  readonly scannedRuns: number;
+  readonly truncated: boolean;
+  readonly totalJobs: number;
+  readonly backlogCount: number;
+  readonly statusCounts: Readonly<Record<ImprovementJobStatus, number>>;
+  readonly reasonCounts: Readonly<Record<string, number>>;
+  readonly oldestBacklogAt: number | null;
+  readonly libraries: readonly ImprovementLibraryActivity[];
+  readonly recentJobs: readonly ImprovementRecentJob[];
+}
 
 export type AgentDiagnosticSignal = "invalid_plan" | "source_read_failed" | "invalid_node_output" | "unverified_citation" | "unsupported_review_tool";
 
@@ -194,7 +253,38 @@ const terminal = new Set<RunStatus>(["planned", "succeeded", "skipped", "failed"
 const maxPlanningRounds = 3;
 const maxAttempts = 96;
 const maxNodeAttempts = 2;
-const maxImprovementLibraries = 128;
+export const MAX_IMPROVEMENT_LIBRARIES = 128;
+const IMPROVEMENT_JOB_TTL_MS = 7 * 86_400_000;
+const IMPROVEMENT_JOB_STATUSES: readonly ImprovementJobStatus[] = [
+  "pending", "applied", "exported", "no_issue", "insufficient_evidence", "failed", "skipped", "preview",
+];
+
+function emptyImprovementStatusCounts(): Record<ImprovementJobStatus, number> {
+  return {
+    pending: 0, applied: 0, exported: 0, no_issue: 0,
+    insufficient_evidence: 0, failed: 0, skipped: 0, preview: 0,
+  };
+}
+
+function isImprovementJobStatus(value: unknown): value is ImprovementJobStatus {
+  return typeof value === "string" && (IMPROVEMENT_JOB_STATUSES as readonly string[]).includes(value);
+}
+
+function parseImprovementJob(value: unknown): ImprovementJob | null {
+  if (!value) return null;
+  const decoded = typeof value === "string" ? (() => { try { return JSON.parse(value) as unknown; } catch { return null; } })() : value;
+  if (!decoded || typeof decoded !== "object") return null;
+  const candidate = decoded as Partial<ImprovementJob>;
+  if (!isImprovementJobStatus(candidate.status)) return null;
+  return {
+    status: candidate.status,
+    readyAt: typeof candidate.readyAt === "number" ? candidate.readyAt : null,
+    expires: typeof candidate.expires === "number" ? candidate.expires : 0,
+    requests: typeof candidate.requests === "number" ? candidate.requests : 0,
+    ...(typeof candidate.reason === "string" && candidate.reason ? { reason: candidate.reason } : {}),
+    ...(Array.isArray(candidate.preview) ? { preview: candidate.preview } : {}),
+  };
+}
 
 export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
   const now = db.kind === "postgres" ? "FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::BIGINT"
@@ -221,8 +311,41 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     OR ((existing_bytes > 0 OR library_count < ?)
       AND (? <= existing_bytes OR used_bytes - existing_bytes + ? <= ?))`;
   const capacityArgs = (library: string, bytes: number, keepExisting: boolean, maxMib: number) => [
-    library, namespace, Number(keepExisting), maxImprovementLibraries, bytes, bytes, maxMib * 1024 * 1024,
+    library, namespace, Number(keepExisting), MAX_IMPROVEMENT_LIBRARIES, bytes, bytes, maxMib * 1024 * 1024,
   ];
+  const improvementLibraryExpr = db.kind === "sqlite"
+    ? "json_extract(run.payload_json, '$.improvement.library')"
+    : "run.payload_json::jsonb->'improvement'->>'library'";
+  const runModeExpr = db.kind === "sqlite"
+    ? "json_extract(run.payload_json, '$.mode')"
+    : "run.payload_json::jsonb->>'mode'";
+  const runStopReasonExpr = db.kind === "sqlite"
+    ? "json_extract(run.payload_json, '$.stopReason')"
+    : "run.payload_json::jsonb->>'stopReason'";
+  const runHostedOwnerExpr = db.kind === "sqlite"
+    ? "json_extract(run.payload_json, '$.hostedReview.owner')"
+    : "run.payload_json::jsonb->'hostedReview'->>'owner'";
+  const runSourceRunIdExpr = db.kind === "sqlite"
+    ? "json_extract(run.payload_json, '$.source.runId')"
+    : "run.payload_json::jsonb->'source'->>'runId'";
+  const runFinishedAtExpr = db.kind === "sqlite"
+    ? "json_extract(run.payload_json, '$.finishedAt')"
+    : "run.payload_json::jsonb->>'finishedAt'";
+  const runImprovementJobExpr = db.kind === "sqlite"
+    ? "json_extract(run.payload_json, '$.improvementJob')"
+    : "run.payload_json::jsonb->>'improvementJob'";
+  const jobStatusExpr = db.kind === "sqlite"
+    ? "json_extract(payload_json, '$.improvementJob.status')"
+    : "payload_json::jsonb->'improvementJob'->>'status'";
+  const jobExpiresExpr = db.kind === "sqlite"
+    ? "CAST(json_extract(payload_json, '$.improvementJob.expires') AS INTEGER)"
+    : "(payload_json::jsonb->'improvementJob'->>'expires')::bigint";
+  const libraryFieldExpr = db.kind === "sqlite"
+    ? "json_extract(payload_json, '$.improvement.library')"
+    : "payload_json::jsonb->'improvement'->>'library'";
+  const modeFieldExpr = db.kind === "sqlite"
+    ? "json_extract(payload_json, '$.mode')"
+    : "payload_json::jsonb->>'mode'";
   async function readImprovementLibrary(library: string): Promise<AgentImprovementLibrary> {
     const [row] = await query<{ edition: number; payload_json: string }>(
       `SELECT edition, payload_json FROM agent_improvement_libraries WHERE ${libraryWhere}`, [namespace, library]);
@@ -338,7 +461,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
       if (result === undefined) return undefined;
       if (!wasTerminal && terminal.has(run.status)) run.finishedAt ??= clock;
       if (run.improvement && !run.improvementJob && terminal.has(run.status) && run.attemptsStarted > 0) {
-        run.improvementJob = { status: "pending", readyAt: clock, expires: clock + 7 * 86_400_000, requests: 0 };
+        run.improvementJob = { status: "pending", readyAt: clock, expires: clock + IMPROVEMENT_JOB_TTL_MS, requests: 0 };
       }
       const hostedGrant = !hosted ? "" : hosted.owner === "review_api" ? ` AND EXISTS (SELECT 1 FROM review_api_requests
         WHERE namespace = ? AND request_id = ? AND definition_id = ? AND run_id = ? AND fence = ?
@@ -708,6 +831,181 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     },
     readImprovementLibrary,
     readImprovementMatches,
+    async readImprovementLibraryRecord(libraryId: string): Promise<AgentImprovementLibraryRecord | undefined> {
+      const [row] = await query<{ edition: number | string; bytes: number | string; payload_json: string }>(
+        `SELECT edition, octet_length(payload_json) AS bytes, payload_json
+         FROM agent_improvement_libraries WHERE ${libraryWhere}`, [namespace, libraryId]);
+      if (!row) return undefined;
+      const edition = Number(row.edition);
+      return {
+        libraryId,
+        edition,
+        bytes: Number(row.bytes),
+        library: { ...JSON.parse(row.payload_json) as Omit<AgentImprovementLibrary, "edition">, edition },
+      };
+    },
+    async listImprovementLibraries(): Promise<AgentImprovementLibraryRecord[]> {
+      const rows = await query<{ library_id: string; edition: number | string; bytes: number | string; payload_json: string }>(
+        `SELECT library_id, edition, octet_length(payload_json) AS bytes, payload_json
+         FROM agent_improvement_libraries WHERE namespace = ? ORDER BY library_id`, [namespace]);
+      return rows.map(row => {
+        const edition = Number(row.edition);
+        return {
+          libraryId: row.library_id,
+          edition,
+          bytes: Number(row.bytes),
+          library: { ...JSON.parse(row.payload_json) as Omit<AgentImprovementLibrary, "edition">, edition },
+        };
+      });
+    },
+    async findExportedImprovementTask(libraryId: string): Promise<ImprovementActionTask | undefined> {
+      const [row] = await query<{ operation_id: string; workspace_id: string }>(
+        `SELECT operation_id, workspace_id FROM agent_orchestration_runs
+         WHERE namespace = ? AND ${libraryFieldExpr} = ? AND ${modeFieldExpr} = 'execute' AND ${jobStatusExpr} = 'exported'
+         ORDER BY created_at DESC LIMIT 1`, [namespace, libraryId]);
+      return row ? { taskId: row.operation_id, workspaceId: row.workspace_id } : undefined;
+    },
+    async summarizeImprovementActivity(options?: {
+      readonly recentLimit?: number;
+      readonly scanLimit?: number;
+      readonly libraryId?: string;
+      readonly workspaceId?: string;
+    }): Promise<ImprovementActivitySummary> {
+      const recentLimit = Math.min(Math.max(Math.trunc(options?.recentLimit ?? 30), 0), 100);
+      const scanLimit = Math.min(Math.max(Math.trunc(options?.scanLimit ?? 2000), 1), 5000);
+      const [backlogRow] = await query<{ min_expires: number | string | null; backlog_count: number | string; now_ms: number | string }>(
+        `SELECT MIN(${jobExpiresExpr}) AS min_expires, COUNT(*) AS backlog_count, (SELECT ${now}) AS now_ms
+         FROM agent_orchestration_runs WHERE namespace = ? AND improvement_ready_at IS NOT NULL`, [namespace]);
+      const nowMs = Number(backlogRow?.now_ms ?? Date.now());
+      const backlogCount = Number(backlogRow?.backlog_count ?? 0);
+      const oldestBacklogAt = backlogCount > 0 && backlogRow?.min_expires !== null && backlogRow?.min_expires !== undefined
+        ? Math.max(0, Number(backlogRow.min_expires) - IMPROVEMENT_JOB_TTL_MS)
+        : null;
+      const rows = await query<{
+        workspace_id: string;
+        operation_id: string;
+        run_id: string;
+        created_at: number | string;
+        state: RunStatus;
+        improvement_ready_at: number | string | null;
+        library_id: string;
+        mode: "shadow" | "execute" | null;
+        stop_reason: string | null;
+        hosted_owner: HostedOwner | null;
+        finished_at: number | string | null;
+        job_json: unknown;
+        repo_ref: string | null;
+      }>(`SELECT run.workspace_id, run.operation_id, run.run_id, run.created_at, run.state, run.improvement_ready_at,
+          ${improvementLibraryExpr} AS library_id, ${runModeExpr} AS mode, ${runStopReasonExpr} AS stop_reason,
+          ${runHostedOwnerExpr} AS hosted_owner, ${runFinishedAtExpr} AS finished_at, ${runImprovementJobExpr} AS job_json,
+          project.repo_ref
+        FROM agent_orchestration_runs AS run
+        LEFT JOIN review_runs AS review ON review.id = ${runSourceRunIdExpr} AND review.workspace_id = run.workspace_id
+        LEFT JOIN projects AS project ON project.id = review.project_id
+        WHERE run.namespace = ? AND ${improvementLibraryExpr} IS NOT NULL
+        ORDER BY run.created_at DESC LIMIT ?`, [namespace, scanLimit + 1]);
+      const truncated = rows.length > scanLimit;
+      const scanned = truncated ? rows.slice(0, scanLimit) : rows;
+      const statusCounts = emptyImprovementStatusCounts();
+      const reasonCounts: Record<string, number> = {};
+      let totalJobs = 0;
+      const recentJobs: ImprovementRecentJob[] = [];
+      const libraries = new Map<string, {
+        workspaceIds: Set<string>;
+        repoRefs: Set<string>;
+        latestRunAt: number | null;
+        totalJobs: number;
+        statusCounts: Record<ImprovementJobStatus, number>;
+        reasonCounts: Record<string, number>;
+        oldestBacklogAt: number | null;
+        actionTask: ImprovementActionTask | null;
+      }>();
+      for (const row of scanned) {
+        const createdAt = Number(row.created_at);
+        const finishedAt = row.finished_at === null || row.finished_at === undefined ? null : Number(row.finished_at);
+        let entry = libraries.get(row.library_id);
+        if (!entry) {
+          entry = {
+            workspaceIds: new Set<string>(),
+            repoRefs: new Set<string>(),
+            latestRunAt: null,
+            totalJobs: 0,
+            statusCounts: emptyImprovementStatusCounts(),
+            reasonCounts: {},
+            oldestBacklogAt: null,
+            actionTask: null,
+          };
+          libraries.set(row.library_id, entry);
+        }
+        entry.workspaceIds.add(row.workspace_id);
+        if (row.repo_ref) entry.repoRefs.add(row.repo_ref);
+        const stamp = finishedAt ?? createdAt;
+        if (entry.latestRunAt === null || stamp > entry.latestRunAt) entry.latestRunAt = stamp;
+        const job = parseImprovementJob(row.job_json);
+        if (!job) continue;
+        totalJobs++;
+        statusCounts[job.status]++;
+        entry.totalJobs++;
+        entry.statusCounts[job.status]++;
+        if (job.reason) {
+          reasonCounts[job.reason] = (reasonCounts[job.reason] ?? 0) + 1;
+          entry.reasonCounts[job.reason] = (entry.reasonCounts[job.reason] ?? 0) + 1;
+        }
+        const mode: "shadow" | "execute" = row.mode === "shadow" ? "shadow" : "execute";
+        if (!entry.actionTask && mode === "execute" && job.status === "exported") {
+          entry.actionTask = { taskId: row.operation_id, workspaceId: row.workspace_id };
+        }
+        if (row.improvement_ready_at !== null && job.expires > 0) {
+          const enqueuedAt = Math.max(0, job.expires - IMPROVEMENT_JOB_TTL_MS);
+          if (entry.oldestBacklogAt === null || enqueuedAt < entry.oldestBacklogAt) entry.oldestBacklogAt = enqueuedAt;
+        }
+        const matchesLibrary = !options?.libraryId || row.library_id === options.libraryId;
+        const matchesWorkspace = !options?.workspaceId || row.workspace_id === options.workspaceId;
+        if (recentJobs.length < recentLimit && matchesLibrary && matchesWorkspace) {
+          recentJobs.push({
+            taskId: row.operation_id,
+            runId: row.run_id,
+            workspaceId: row.workspace_id,
+            libraryId: row.library_id,
+            entryOwner: row.hosted_owner ?? "orchestration",
+            mode,
+            runStatus: row.state,
+            stopReason: row.stop_reason,
+            jobStatus: job.status,
+            jobReason: job.reason ?? null,
+            requests: job.requests,
+            createdAt,
+            finishedAt,
+            readyAt: job.readyAt,
+            previewCount: job.preview?.length ?? 0,
+            preview: job.preview ?? [],
+            repoRef: row.repo_ref,
+          });
+        }
+      }
+      return {
+        nowMs,
+        scannedRuns: scanned.length,
+        truncated,
+        totalJobs,
+        backlogCount,
+        statusCounts,
+        reasonCounts,
+        oldestBacklogAt,
+        libraries: [...libraries.entries()].map(([libraryId, value]) => ({
+          libraryId,
+          workspaceIds: [...value.workspaceIds],
+          repoRefs: [...value.repoRefs],
+          latestRunAt: value.latestRunAt,
+          totalJobs: value.totalJobs,
+          statusCounts: value.statusCounts,
+          reasonCounts: value.reasonCounts,
+          oldestBacklogAt: value.oldestBacklogAt,
+          actionTask: value.actionTask,
+        })),
+        recentJobs,
+      };
+    },
     async listImprovementLibraryIds() {
       const rows = await query<{ library_id: string }>(`SELECT library_id FROM agent_improvement_libraries
         WHERE namespace = ? ORDER BY library_id`, [namespace]);
@@ -817,7 +1115,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
           if (!job || job.status !== "exported" || active.improvement?.library !== run.improvement?.library) return undefined;
           job.status = "applied";
           job.readyAt = clock;
-          job.expires = clock + 7 * 86_400_000;
+          job.expires = clock + IMPROVEMENT_JOB_TTL_MS;
           return true;
         }, undefined, { library: { value, maxMib } });
         return updated ? { edition: value.edition } : "conflict" as const;

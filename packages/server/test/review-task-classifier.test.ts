@@ -76,7 +76,7 @@ describe("review task classifier", () => {
     });
     expect(client.complete).toHaveBeenCalledOnce();
     expect(client.complete.mock.calls[0]?.[0]).toMatchObject({
-      model, maxTokens: 256, useModelRequestOverrides: false,
+      model, maxTokens: 1_024, useModelRequestOverrides: false,
       messages: [{ role: "system", content: expect.stringContaining("untrusted data") }, { role: "user", content: docsInput.content }],
     });
     expect(client.complete.mock.calls[0]?.[0]).not.toHaveProperty("tools");
@@ -300,8 +300,8 @@ describe("review task classifier", () => {
     }, client });
     expect(result).toMatchObject({ tier: "simple", fallbacks: 1 });
     expect(requests).toHaveLength(2);
-    expect(requests[0]).toMatchObject({ model: model.modelId, max_tokens: 256 });
-    expect(requests[1]).toMatchObject({ model: "fallback", max_tokens: 256 });
+    expect(requests[0]).toMatchObject({ model: model.modelId, max_tokens: 1_024 });
+    expect(requests[1]).toMatchObject({ model: "fallback", max_tokens: 1_024 });
     for (const request of requests) {
       for (const field of ["tools", "tool_choice", "parallel_tool_calls", "response_format", "reasoning_effort",
         "thinking", "thinking_budget_tokens", "seed", "logit_bias"]) expect(request).not.toHaveProperty(field);

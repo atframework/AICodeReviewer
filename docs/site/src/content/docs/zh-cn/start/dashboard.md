@@ -52,12 +52,15 @@ session TTL 字段是 `session_ttl_seconds`（默认 `86400` = 24 小时）。`s
 
 访问 `http://<aicr-host>:8080/dashboard`（或 `/`）。即使尚未配置管理员环境变量，该路由也会返回 dashboard 外壳并显示 setup-required 提示而不是 404；如果设置了 `path_prefix`，根路径会重定向到带前缀的入口。
 
-登录后，dashboard 默认落在 **Overview** 标签，共七个标签：
+登录后，dashboard 默认落在 **Overview** 标签，顶层包含以下标签：
 
 - **Overview**——落地标签：总评审次数、成功/失败/跳过次数、发现问题的 run 次数、problem 总数、创建 issue 数、分析代码量、LLM 请求数、输入/输出/总 token、prompt 缓存命中率（含命中/未命中 token 拆分）、估算成本、平均 duration。时间窗口选择器切换 today / this week / this month / all（均按 UTC）。Recent activity 表格与 Runs 标签一样展示每条 run 的总 token、缓存命中/未命中拆分与命中率，外加分支、缩写 revision 与提交时间。
 - **Live** 显示当前进程中正在执行的分析。卡片列出任务、工作区、固定版本、模型、阶段和耗时，并随内置 Agent 的请求收据更新 token、缓存、请求数和估算成本。任务结束或服务重启后条目消失。默认手动刷新，可设置每 5、15、30 或 60 秒刷新。
 - **Projects**——按 project 聚合（`workspaceId + triggerName + repoRef`）：评审/成功/失败/跳过次数、problem 总数、创建 issue 数、变更文件数、增删行数、LLM 请求数、token、缓存命中 token 与命中率、成本、平均 duration。软删除的 project 在宽限期内仍可见，并用 `isActive` 标记。
 - **Providers**——按 provider+model 聚合：请求数、输入/输出 token、缓存命中 token 与命中率、成本、重试/fallback/失败次数、平均延迟。
+- **Routing quality**——按全局或工作区查看分层选路的策略计数、样本覆盖、估算误派率与后台对照作业费用。
+- **Code search**——查看 tgrep 代码搜索快照命中率、查询结果、耗时、增量构建指标与缓存容量盘点。
+- **Improvement**（简体中文显示为 **自循环改进**）——查询内置 Agent 自循环改进沉淀的问题报告：顶部展示启用状态、命名空间知识库配额（已登记库数/128、JSON 字节占用）、问题卡计数（待处理/已复开/已解决/已撤下/溢出/待复核）及诊断作业健康度与最老积压时长；支持按知识库、状态、组件（`agent`/`model`/`tool`）与关键词筛选并分页查看问题卡，打开详情弹窗可浏览完整观测样本、可能原因、建议验证方法、补充说明与解决/复开记录；在功能已启用且该库存在保留中的已导出 v2 任务时，可直接按 `expected_edition` 乐观锁执行 **标记已解决** 或 **撤下问题卡**（遇到 409 版本冲突自动重载最新数据）；页面下方折叠区域展示最近诊断作业（含等待导出与影子预览）。停用自循环改进配置后，仍可只读查看已保存的知识库问题报告。
 - **Runs**——保留范围内的运行记录，每页从服务端取 20 条，用 Prev/Next 翻页。每行展示真实 token 用量：总 token、命中/未命中输入拆分与命中率；run 未上报可解析 usage 时显示 `—`。Revision 列展示分支、缩写 revision，以及 VCS adapter 解析成功时的提交时间。
 - **Events**——保留范围内的 webhook/trigger 事件，每页从服务端取 20 条。每行展示接收时刻的处理决定：`executed`（已接受执行）、`queued`/`duplicate`（auto-commit 回执）、`deferred`（执行窗口延期，含计划恢复时刻）、`deduplicated`（合并进待重审）、`ignored`（label 忽略、不支持的事件、仓库未配置）或 `rejected`（签名无效、payload 非法、触发器未配置），以及原因和细节（命中的 label、回执 id 等）。
 
@@ -132,7 +135,7 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 管理员重试自动提交批次时沿用原 run ID，并使用当前配置。配置换代后会重新分类，
 上次因预算耗尽而失败的批次也可以在重试时再次分类。
 先保存必需的分类组和简单组，再启用。清除工作区覆盖后恢复该字段的文件值或上层继承值。
-启用分层选路后默认开启质量评估。`review.routing.evaluation.sample_rate` 控制两档的主评估抽样，默认 `1`（100%），可用 `simple_shadow_rate` 单独覆盖简单档。抽样在派发前记录。内置 Agent 在已抽中的初派复杂档评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略点估计。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
+启用分层选路后默认开启质量评估。`review.routing.evaluation.sample_rate` 控制两档的主评估抽样，默认 `1`（100%），可用 `simple_shadow_rate` 单独覆盖简单档。抽样在派发前记录。内置 Agent 在已抽中的初派复杂档评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略总体点估计，并展示两档有效样本量与门槛、未知原因及仅基于已判样本的分歧率。区间明确标为抽样与部分识别区间；未知结果会展宽区间，不会被静默丢弃。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
 
 同一页面按保存的策略名称统计评审选路和已接收的 v2 任务，抽样关闭时仍显示这些计数。可在配置文件或工作区的 **Workspace review routing** 面板设置 `review.routing.strategy_name` 和 `review.routing.orchestration.strategy_name`。
 可设 `review.routing.evaluation.enabled: false` 关闭评估。关闭期间记录的决策仍计入策略使用量，历史质量样本不会补录。
@@ -145,6 +148,8 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 
 增量构建覆盖率和成功率同时展示分子与分母。关闭查询计划采样后，仍记录快照校验、
 运行时索引警告及隔离次数。
+
+评估是否适合全局开启增量索引时，可运行 `node packages/server/scripts/evaluate-tgrep-strategy.mjs --repository /path/to/repository --output /path/to/knowledge/evaluations/tgrep/repository-a.json --pairs 8`。该评估器在隔离缓存目录中，对相同两个 revision 和查询交错比较全量与增量准备流程，不调用模型、不发布评审、不修改现有缓存。其他仓库用 `--query` 和 `--query-expect` 指定固定检索文本。报告只包含哈希、revision、条目与字节数、耗时、回退和查询一致性。自回归作业最多合并 16 份近 30 天报告；只有结果一致、每仓库至少 8 对样本、无回退、增量 p50 至少快 10% 且 p95 不回退时才给出候选开启建议。正确性不一致或 p50 慢 5% 以上会保持默认关闭，其余情况为证据不足。报告仅用于诊断，不会自动修改配置。
 
 共享物理缓存的服务副本需要使用同一业务数据库和 namespace。清理保留有活跃评审租约的快照。进程视图的活跃租约数只统计当前进程。
 
@@ -231,6 +236,8 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 | `GET /api/admin/runs?limit=&page=` | 保留的 run 列表（limit 1..100、page 从 1 开始），含 token 用量、缓存拆分与 VCS stamp；带 page 返回 `{items,page,hasMore}`，否则返回数组 |
 | `GET /api/admin/runs/live` | 进程内注册表中正在执行的分析：phase、开始时间、累计 token/请求数/成本 |
 | `GET /api/admin/events?limit=&page=` | 相同分页规则的事件日志，含接收时刻的处理决定与原因 |
+| `GET /api/admin/improvement/reports` | 查询自循环改进问题报告列表、知识库容量配额、诊断作业健康汇总与最近诊断作业；支持 `library`/`workspace`/`status`/`component`/`q`/`sort`/`page`/`limit` 筛选 |
+| `GET /api/admin/improvement/libraries/:libraryId/issues/:issueId` | 查询单张问题卡的完整观测样本、分析、补充说明、解决/复开记录与可用导出参考任务 |
 | `GET /api/admin/config` | 配置外壳：head、fileDigest、来源信息与各集合记录数 |
 | `GET /api/admin/config/collections/:kind` | 单集合记录，按 `limit`/`offset` 分页 |
 | `GET /api/admin/config/fields`、`/globals` | 按页面/前缀的字段值与 globals 子树；脱敏保留完整路径的规则 |
@@ -265,7 +272,7 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 在全局配置中同时设置 `agent.improvement_loop.model_chain` 和
 `agent.improvement_loop.knowledge_dir`，即可开启自循环改进。
 诊断入队后，v2 任务查询会显示 `improvement_loop`、`improvement_usage` 和
-`improvement_requests`。在配置目录中打开编号最大的版本里的 `INDEX.md` 浏览问题卡。
+`improvement_requests`。在配置目录中打开编号最大的版本里的 `INDEX.md`，或在管理面板打开 **Improvement（自循环改进）** 标签即可浏览问题卡与最近诊断作业。
 工作区启用 v2 执行后，Webhook、自动提交批次、Admin 重审、机器 API 和 IM 命令均可参与。
 影子任务和 dry-run 的诊断预览保存在任务查询结果中。CLI dry-run 输出相应的 `orchestration_task_id`。
 同类记录会更新原问题卡。例如同一项目的同一模型在不同阶段返回 HTTP 429 时，

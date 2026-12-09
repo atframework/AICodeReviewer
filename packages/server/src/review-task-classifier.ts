@@ -14,7 +14,8 @@ import type { ParsedDiff, ParsedDiffFile, ParsedDiffLine } from "@aicr/vcs";
 const INPUT_BYTES = 3_200;
 const MAX_FILES = 64;
 const MAX_LINE_BYTES = 800;
-const MAX_OUTPUT_TOKENS = 256;
+// Reasoning models can consume the whole small response budget before emitting JSON.
+const MAX_OUTPUT_TOKENS = 1_024;
 const CLASSIFICATION_TIMEOUT_MS = 15_000;
 const documents = /\.(?:md|mdx|rst|adoc)$/iu;
 const riskyPath = /(?:^|[/.\-_])(?:auth|authorization|security|migrations?|pricing|billing|schemas?|permissions?|transactions?)(?:[/.\-_]|$)/iu;

@@ -25,8 +25,8 @@
 | [A04 Provider 与用量](docs/ai/review-refactor-implementation.md#a04) | 用获准账户核对其余身份和计费，完成 U1–U4 的分类、直连、宿主节点和跨进程对账。 |
 | [A05 插件、搜索与压缩](docs/ai/review-refactor-implementation.md#a05) | 补 Git 和本地插件制品登记、分发及后台委派接管。比较多文件合并摘要与逐文件摘要的送审 token、行号和关键缺陷覆盖。 |
 | [A06 分层选路与长任务](docs/ai/review-refactor-implementation.md#a06) | 发布策略名称统计时应用 `033_agent_orchestration_window`。补 R1–R6 剩余组合，验证评审续取上下文、节点内切链、长任务满载时的记忆写入和快照释放。 |
-| [O01 tgrep 跨版本增量索引](docs/ai/tgrep-incremental-index.md#实施与回滚) | 增量构建、发布校验、隔离及 Admin 指标已接入。本地固定版验证通过。当前仓库样本的增量 p50 高于全量，保留默认关闭。继续验证代表性大仓库及共享盘、磁盘峰值和[独立抽检](docs/ai/tgrep-incremental-index.md#指标与验收)。 |
-| [O02 自动回判与选路评估](docs/ai/review-refactor-implementation.md#o02) | 核对公网开启评估后自然流量中的新样本，补各入口配对采集、真实样本回判与 Q1–Q3 联验。核对恢复和保留期清理时的影子预算收据。 |
+| [O01 tgrep 跨版本增量索引](docs/ai/tgrep-incremental-index.md#实施与回滚) | 有界并发哈希和前驱元数据核验已接入，私有前驱篡改回退测试通过。2026-12-09 基准中小仓库增量更新由 3.68s 降至 3.02s，合成大样本由 5.80s 降至 3.10s，但全量仍更快，保留默认关闭。新增受控 A/B 评估器及自回归证据接入，按查询一致性、p50/p95 和回退决定是否进入开启试点；继续评估 managed view/blob 复用、常驻构建器和按仓库历史成本自适应选择。 |
+| [O02 自动回判与选路评估](docs/ai/review-refactor-implementation.md#o02) | 复验分类输出预算与结构化回判修复后的公网自然样本，确认 `missing`、`invalid`、`unverified_evidence` 下降且简单链产生有效对照；补各入口配对采集、真实样本回判与 Q1–Q3 联验。核对恢复和保留期清理时的影子预算收据。 |
 | [O03 管理面板与观测导出](docs/ai/review-refactor-implementation.md#o03) | 用真实影子明细和联合故障场景核对 Admin、Prometheus、OTLP 的数据。 |
 
 ### 内置 Agent 编排实施

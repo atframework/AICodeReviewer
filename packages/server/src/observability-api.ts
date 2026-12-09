@@ -34,6 +34,7 @@ import type { ReviewCancellationService } from "./review-cancellation.js";
 import { longTaskSubmission, type createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
 import { agentOrchestrationSubmission, type createAgentOrchestrationRuntime } from "./agent-orchestration-runtime.js";
 import { resolveImprovementIssueInput, withdrawImprovementIssueInput } from "./agent-improvement-loop.js";
+import type { createImprovementReportsReader } from "./improvement-route.js";
 
 export interface ObservabilityApiOptions {
   /**
@@ -44,6 +45,7 @@ export interface ObservabilityApiOptions {
    */
   readonly store?: StoreDb;
   readonly routingStats?: (context: Context) => Promise<Response>;
+  readonly improvementReports?: ReturnType<typeof createImprovementReportsReader>;
   readonly searchStats?: () => ReturnType<TgrepIndexManager["statistics"]>;
   readonly searchWindow?: (context: Context) => Promise<Response>;
   readonly reviewMetrics?: ReturnType<typeof createReviewMetricsRuntime>;
@@ -231,6 +233,10 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
     } catch { return statsUnavailable(c); }
   });
   api.get("/stats/routing", authMiddleware, options.routingStats ?? ((c) => statsUnavailable(c)));
+  api.get("/improvement/reports", authMiddleware, (c) =>
+    options.improvementReports ? options.improvementReports.listReports(c) : statsUnavailable(c));
+  api.get("/improvement/libraries/:libraryId/issues/:issueId", authMiddleware, (c) =>
+    options.improvementReports ? options.improvementReports.getIssue(c) : statsUnavailable(c));
   api.get("/stats/search", authMiddleware, (c) => {
     c.header("Cache-Control", "no-store");
     const mode = c.req.query("mode");

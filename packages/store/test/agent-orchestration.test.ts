@@ -8,6 +8,7 @@ import { closeStoreDb, createStoreDb } from "../src/database.js";
 import { createAgentOrchestrationStore } from "../src/agent-orchestration.js";
 import { acceptImDelivery, claimImReviewRequestById, finishImReviewRequest, updateImReviewRequest } from "../src/im-store.js";
 import { createReviewApiRequestStore } from "../src/review-api-requests.js";
+import { insertReviewRun } from "../src/stats.js";
 
 const pgUrl = process.env.AICR_PG_TEST_URL;
 const node = { kind: "execute" as const, score: 20, signals: ["local_read" as const],
@@ -372,6 +373,108 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     await queue.reconcileHostedReviews();
     expect(await queue.listImprovementJobs()).toMatchObject([{ ...key, runId, status: "failed", stopReason: "publication_partial",
       attemptsStarted: 2, diagnosticSignals: { unsupported_review_tool: 2 }, improvementJob: { status: "pending" } }]);
+  } finally {
+    if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await closeStoreDb(db);
+  }
+});
+
+it.skipIf(backend === "postgres" && !pgUrl)("lists improvement libraries, activity status counts, backlog age and exported tasks", async () => {
+  const schema = `aicr_agent_${randomUUID().replaceAll("-", "")}`;
+  const db = backend === "sqlite" ? createStoreDb(":memory:") : await createStoreDb({ kind: "postgres", url: pgUrl!, schema });
+  const queue = createAgentOrchestrationStore(db, "test");
+  const otherNs = createAgentOrchestrationStore(db, "other");
+  const libA = contentHashOf(["test", "lib-a"]);
+  const libB = contentHashOf(["test", "lib-b"]);
+  const cardIdA = contentHashOf(["card-a"]);
+  const cardIdB = contentHashOf(["card-b"]);
+  try {
+    await otherNs.restoreImprovementLibrary(libA, { edition: 9, cards: [], overflow: 0 });
+    const exportedRun = await startImprovementJob(queue, libA);
+    await insertReviewRun(db, {
+      id: exportedRun.run.source.runId,
+      eventId: "evt-1",
+      workspaceId: exportedRun.run.workspaceId,
+      triggerName: "gitea-main",
+      repoRef: "acme/service-a",
+      status: "failed",
+      startedAt: new Date(Date.now() - 5_000),
+      finishedAt: new Date(),
+    });
+    expect(await queue.applyImprovement(exportedRun.run, exportedRun.lease!, [{
+      id: cardIdA, component: "agent", stage: "task", code: "plan_not_submitted",
+      analysis: "Planner omitted submit_plan.", check: "Replay planner fixture.", evidence: "v2 reported plan_not_submitted.",
+    }])).toBe(true);
+    expect(await queue.finishImprovement(exportedRun.run, exportedRun.lease!, "exported")).toBe(true);
+
+    // Shadow preview run in libA must not replace exported execute actionTask.
+    const shadowKey = { workspaceId: libA, taskId: randomUUID() };
+    await queue.submit({ ...shadowKey, runId: randomUUID(), snapshot: "pinned",
+      source: { requestId: randomUUID(), runId: randomUUID(), revision: "fixed" }, digest: "shadow",
+      mode: "shadow", budgetMicros: 100, deadline: Date.now() + 60_000, objective: "Preview.",
+      acceptance: [{ id: "unit", criterion: "ok" }], maxParallel: 1, promptDigest: "p",
+      improvement: { library: libA, promptDigest: "d" } });
+    const shadowClaim = await queue.claim(shadowKey, 0, 30_000, () => 10);
+    await queue.settle(shadowKey, shadowClaim!.attempt.id, 0, 0);
+    const shadowLease = (await queue.claimImprovement(shadowKey, 30_000))!;
+    await queue.finishImprovement(shadowLease.run, shadowLease.lease!, "preview", undefined, [{
+      id: cardIdA, component: "agent", stage: "task", code: "plan_not_submitted",
+      analysis: "Shadow preview.", check: "Verify shadow.", evidence: "Shadow evidence.",
+    }]);
+
+    // Pending backlog run in libB and failed run in libB.
+    const failedJob = await startImprovementJob(queue, libB);
+    await queue.finishImprovement(failedJob.run, failedJob.lease!, "failed", "model_or_output_unavailable");
+    const pendingKey = { workspaceId: libB, taskId: randomUUID() };
+    await queue.submit({ ...pendingKey, runId: randomUUID(), snapshot: "pinned",
+      source: { requestId: randomUUID(), runId: randomUUID(), revision: "fixed" }, digest: "pending",
+      mode: "execute", budgetMicros: 100, deadline: Date.now() + 60_000, objective: "Pending.",
+      acceptance: [{ id: "unit", criterion: "ok" }], maxParallel: 1, promptDigest: "p",
+      improvement: { library: libB, promptDigest: "d" } });
+    const pendingClaim = await queue.claim(pendingKey, 0, 30_000, () => 10);
+    await queue.settle(pendingKey, pendingClaim!.attempt.id, 0, 0);
+
+    await queue.restoreImprovementLibrary(libB, {
+      edition: 2, overflow: 1, reviewNeeded: 3, withdrawn: [contentHashOf(["withdrawn-1"])],
+      cards: [{
+        id: cardIdB, component: "model", stage: "request", code: "rejected_http_429",
+        analysis: "Upstream rate limit.", check: "Inspect provider quota.", evidence: "429 response.",
+        count: 4, firstAt: 1000, lastAt: 2000, firstRunId: randomUUID(), lastRunId: randomUUID(),
+        samples: ["429 response."],
+      }],
+    });
+
+    const libraries = await queue.listImprovementLibraries();
+    expect(libraries.map(item => item.libraryId)).toEqual([libA, libB].sort());
+    const recA = await queue.readImprovementLibraryRecord(libA);
+    expect(recA).toMatchObject({ libraryId: libA, edition: 1 });
+    expect(recA!.bytes).toBeGreaterThan(0);
+    expect(recA!.library.cards).toHaveLength(1);
+    expect(await queue.readImprovementLibraryRecord(contentHashOf(["missing"]))).toBeUndefined();
+
+    expect(await queue.findExportedImprovementTask(libA)).toEqual({
+      taskId: exportedRun.run.taskId,
+      workspaceId: exportedRun.run.workspaceId,
+    });
+    expect(await queue.findExportedImprovementTask(libB)).toBeUndefined();
+
+    const summary = await queue.summarizeImprovementActivity({ recentLimit: 10 });
+    expect(summary.totalJobs).toBe(4);
+    expect(summary.backlogCount).toBe(1);
+    expect(summary.oldestBacklogAt).not.toBeNull();
+    expect(summary.statusCounts).toMatchObject({ exported: 1, preview: 1, failed: 1, pending: 1, applied: 0 });
+    expect(summary.reasonCounts).toEqual({ model_or_output_unavailable: 1 });
+    const libActivityA = summary.libraries.find(item => item.libraryId === libA);
+    expect(libActivityA).toMatchObject({
+      workspaceIds: [libA],
+      repoRefs: ["acme/service-a"],
+      actionTask: { taskId: exportedRun.run.taskId, workspaceId: exportedRun.run.workspaceId },
+      statusCounts: { exported: 1, preview: 1 },
+    });
+    const filtered = await queue.summarizeImprovementActivity({ libraryId: libA, recentLimit: 10 });
+    expect(filtered.recentJobs).toHaveLength(2);
+    expect(filtered.recentJobs.every(job => job.libraryId === libA)).toBe(true);
+    expect(filtered.recentJobs.find(job => job.mode === "shadow")?.previewCount).toBe(1);
   } finally {
     if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
     await closeStoreDb(db);

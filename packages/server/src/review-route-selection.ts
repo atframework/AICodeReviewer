@@ -4,7 +4,7 @@ import type { createReviewRouteDecisionStore, createReviewRouteShadowStore, Revi
 import type { ParsedDiff } from "@aicr/vcs";
 
 import type { ReviewRunMetrics } from "./review-orchestrator.js";
-import { classifierAssessmentEvidence, createRoutingAssessmentEvidence, ROUTING_ASSESSMENT_VERSION,
+import { classifierAssessmentEvidence, createRoutingAssessmentEvidence, loadReviewRouteAssessmentInstruction, ROUTING_ASSESSMENT_VERSION,
   type RoutingAssessment } from "./review-route-assessment.js";
 import { buildReviewClassificationInput, classifyReviewTask, type ReviewClassification } from "./review-task-classifier.js";
 import type { ShadowSourceReceipt } from "./review-route-shadow-runtime.js";
@@ -32,6 +32,7 @@ export interface ReviewRouteSelection {
   readonly recovered: boolean;
   readonly promotion?: ReviewRoutePromotion;
   readonly inlineAssessment?: {
+    readonly instruction?: string;
     readonly validate: (value: unknown) => RoutingAssessment;
     readonly record: (assessment: RoutingAssessment, model: { readonly providerId: string; readonly modelId: string }) => Promise<void>;
   };
@@ -94,6 +95,7 @@ export function createReviewRouteSelector(options: {
   readonly configurationIdentity: string;
   readonly store: ReturnType<typeof createReviewRouteDecisionStore>;
   readonly systemPrompt: string;
+  readonly assessmentPrompt?: string;
   readonly classifier: { readonly llm: LlmGatewayChatClient; readonly model: ModelSpec };
   readonly budgetLimitUsd?: number | undefined;
   readonly shadow?: { readonly queue: ReturnType<typeof createReviewRouteShadowStore>; readonly notify: () => void };
@@ -187,6 +189,7 @@ export function createReviewRouteSelector(options: {
     } : undefined;
     const inlineAssessment: ReviewRouteSelection["inlineAssessment"] = input.persistDecision && evaluation?.eligible &&
       evaluation.primary.selected && decision.classification.tier === "complex" ? {
+        instruction: options.assessmentPrompt ?? await loadReviewRouteAssessmentInstruction(),
         validate: createRoutingAssessmentEvidence(input.diff, classifierAssessmentEvidence(evidence.content)),
         record: (assessment, model) => store.recordInlineAssessment(key, { assessment, source: "inline", model,
           decisionId: evaluation.decisionId, rubricVersion: ROUTING_ASSESSMENT_VERSION, observedAt: Date.now() }),

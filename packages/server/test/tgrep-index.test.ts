@@ -19,7 +19,7 @@ import { executeTgrepSearch } from "@aicr/mcp-output";
 import { closeStoreDb, createSearchSnapshotLeaseStore, createStoreDb } from "@aicr/store";
 import { buildTgrepGuidance, TgrepIndexManager } from "../src/tgrep-index.js";
 import { measureTgrepCacheRoots } from "../src/tgrep-cache-footprint.js";
-import type { TgrepIncrementalHost } from "../src/tgrep-incremental-builder.js";
+import { builderDirectory, type TgrepIncrementalHost } from "../src/tgrep-incremental-builder.js";
 import { reconcileTgrep } from "../src/tgrep-reconcile-runner.js";
 
 const exec = promisify(execFile);
@@ -621,6 +621,30 @@ describe("TgrepIndexManager", () => {
     expect(manager.statistics().evaluation.incremental).toMatchObject({
       requested: 3, attempts: 1, successRate: 0, seeded: 2, fallback_ready: 1,
     });
+    await Promise.all([a.release?.(), b.release?.(), c.release?.()]);
+  });
+
+  it("rejects a modified private predecessor instead of reusing its verified manifest", async () => {
+    const modes: string[] = [];
+    const host: TgrepIncrementalHost = {
+      lock: async () => ({ release: async () => {} }), probe: async () => true,
+      update: async (mode, checkout, index) => {
+        modes.push(mode);
+        await exec(process.execPath, ["-e", fakeIndex, index, checkout]);
+      },
+    };
+    const manager = new TgrepIndexManager({
+      config: { ...resolveSearchTgrepConfig(undefined), incremental: true },
+      spawnProcess: spawnIndexer as typeof spawn, incrementalHost: host, logger: () => {},
+    });
+    const a = await manager.prepare(prepareInput());
+    const b = await manager.prepare(prepareInput(await commit("second.revision\n")));
+    expect(modes).toEqual(["seed", "reconcile"]);
+    await writeFile(join(a.cacheRoot, "..", builderDirectory, "checkout", "app.ts"), "corrupted-private-predecessor\n");
+    const c = await manager.prepare(prepareInput(await commit("third.revision\n")));
+    expect([a.state, b.state, c.state]).toEqual(["ready", "ready", "ready"]);
+    expect(modes).toEqual(["seed", "reconcile", "seed"]);
+    expect(await readFile(join(c.checkoutDir, "app.ts"), "utf8")).toBe("third.revision\n");
     await Promise.all([a.release?.(), b.release?.(), c.release?.()]);
   });
 

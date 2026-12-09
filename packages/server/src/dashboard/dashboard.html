@@ -113,6 +113,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <div class="tab" data-tab="providers" onclick="switchTab('providers')" data-i18n>LLM Providers</div>
 <div class="tab" data-tab="routing" onclick="switchTab('routing')" data-i18n>Routing quality</div>
 <div class="tab" data-tab="search" onclick="switchTab('search')" data-i18n>Code search</div>
+<div class="tab" data-tab="improvement" onclick="switchTab('improvement')" data-i18n>Improvement</div>
 <div class="tab" data-tab="runs" onclick="switchTab('runs')" data-i18n>Recent Runs</div>
 <div class="tab" data-tab="events" onclick="switchTab('events')" data-i18n>Events</div>
 <div class="tab" data-tab="queue" onclick="switchTab('queue')" data-i18n>Queue</div>
@@ -176,6 +177,11 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <tbody id="search-capacity-history-data"></tbody>
 </table></div>
 </details>
+</div>
+
+<div id="tab-improvement" class="tab-content">
+<div id="improvement-root"></div>
+<dialog id="improvement-detail-dialog" aria-labelledby="improvement-detail-title"></dialog>
 </div>
 
 <div id="tab-routing" class="tab-content">
@@ -368,6 +374,7 @@ function onDashboardLanguageChange(){
   if(active==="routing")loadRoutingStats();
   if(active==="search")loadCodeSearchStats();
   if(active==="queue")loadQueue();
+  if(globalThis.__aicrImprovementApp)globalThis.__aicrImprovementApp.then(function(m){m.default.onLanguageChange();}).catch(function(){});
 }
 function $(s){return document.querySelector(s)}
 function $$(s){return document.querySelectorAll(s)}
@@ -501,6 +508,11 @@ function logout(){
   document.getElementById("routing-strategy-data").textContent="";
   document.getElementById("routing-strategies").hidden=true;
   document.getElementById("routing-status").textContent="";
+  if(globalThis.__aicrImprovementApp)globalThis.__aicrImprovementApp.then(function(m){m.default.reset();}).catch(function(){});
+  var impRoot=document.getElementById("improvement-root");
+  if(impRoot)impRoot.textContent="";
+  var impDialog=document.getElementById("improvement-detail-dialog");
+  if(impDialog&&impDialog.open&&typeof impDialog.close==="function")impDialog.close();
   runsData=null;eventsData=null;queueData=null;
   runsPage=1;eventsPage=1;queuePage=1;
   runsHasMore=false;eventsHasMore=false;queueHasMore=false;
@@ -520,6 +532,9 @@ async function refreshStats(){
   if(liveIsVisible())loadLiveRuns();
   if(document.getElementById("tab-routing").classList.contains("active"))loadRoutingStats();
   if(document.getElementById("tab-search").classList.contains("active"))loadCodeSearchStats();
+  if(document.getElementById("tab-improvement").classList.contains("active")&&globalThis.__aicrImprovementApp){
+    globalThis.__aicrImprovementApp.then(function(m){return m.default.refresh();}).catch(function(){});
+  }
   var ind=document.getElementById("refresh-indicator");
   ind.textContent=t("Loading...");
   try{
@@ -560,6 +575,18 @@ function switchTab(t){
   else routingRequest++;
   if(t==="search")loadCodeSearchStats();
   else searchRequest++;
+  if(t==="improvement"){
+    if(!globalThis.__aicrImprovementApp)globalThis.__aicrImprovementApp=import("./dashboard/client/improvement-app.js");
+    globalThis.__aicrImprovementApp.then(function(m){if(authToken&&document.getElementById("tab-improvement").classList.contains("active"))return m.default.show();}).catch(function(){
+      globalThis.__aicrImprovementApp=null;
+      var root=document.getElementById("improvement-root");
+      if(root){
+        root.textContent="";
+        root.appendChild(document.createTextNode(globalThis.aicrDashboardI18n?.text("Failed to load improvement reports.")??"Failed to load improvement reports."));
+      }
+    });
+  }
+  if(t!=="improvement"&&globalThis.__aicrImprovementApp)globalThis.__aicrImprovementApp.then(function(m){if(!document.getElementById("tab-improvement").classList.contains("active"))m.default.hide();}).catch(function(){});
   if(t==="live"){loadLiveRuns();startLiveTicker();}
   else {stopLiveTicker();stopLiveRefresh();}
 }
@@ -601,22 +628,28 @@ async function loadRoutingStats(){
     fillMetricRows(strategyRows,Array.from(namedCounts),false);
     strategies.hidden=!namedCounts.size;
     if(!stats.eligible){status.textContent=t("No eligible routing decisions in this window.");return;}
-    status.textContent=stats.misrouteRate==null?t("There are too few usable reference assessments for an estimate."):
-      t("Estimates compare the initial route with the automated reference assessment.");
+    if(stats.misrouteRate==null){
+      status.textContent=stats.unknown>0?t("Overall estimate withheld: {count} sampled outcomes are unknown. The interval includes their possible outcomes.",{count:stats.unknown}):
+        t("Overall estimate withheld: sampling coverage or effective sample size is below the required threshold.");
+    }else status.textContent=t("Estimates compare the initial route with the automated reference assessment.");
     var percent=new Intl.NumberFormat(locale(),{style:"percent",maximumFractionDigits:2});
     var interval=stats.misrouteInterval;
     var rows=[
       ["Estimated misrouting",stats.misrouteRate==null?t("Unavailable"):percent.format(stats.misrouteRate)],
-      ["95% uncertainty interval",interval?percent.format(interval.lower)+" – "+percent.format(interval.upper):t("Unavailable")],
+      ["95% sampling / partial-identification interval",interval?percent.format(interval.lower)+" – "+percent.format(interval.upper):t("Unavailable")],
       ["Eligible decisions",stats.eligible],
       ["Sampled decisions",stats.selected],
       ["Decisive assessments",stats.decisive],
       ["Unknown sample outcomes",stats.unknown],
-      ["Sampled under-routing",stats.rawCounts.fn],
-      ["Sampled over-routing",stats.rawCounts.fp],
+      ["Effective simple samples / required",formatNumber(stats.simple?.effectiveSampleSize??0)+" / "+formatNumber(stats.minEffectivePerTier??0)],
+      ["Effective complex samples / required",formatNumber(stats.complex?.effectiveSampleSize??0)+" / "+formatNumber(stats.minEffectivePerTier??0)],
+      ["Sampled under-routing",stats.rawCounts.fn+(stats.simpleSampleMissRate==null?"":" / "+(stats.simple?.decisive??0)+" ("+percent.format(stats.simpleSampleMissRate)+")")],
+      ["Sampled over-routing",stats.rawCounts.fp+(stats.complexSampleOveruseRate==null?"":" / "+(stats.complex?.decisive??0)+" ("+percent.format(stats.complexSampleOveruseRate)+")")],
       ["Sampled simple assignments confirmed",stats.rawCounts.tn],
       ["Sampled complex assignments confirmed",stats.rawCounts.tp],
     ];
+    var unknownReasons=Object.entries(stats.unknownByReason??{}).map(function(entry){return entry[0]+": "+entry[1]}).join(", ");
+    if(unknownReasons)rows.push(["Unknown outcomes by reason",unknownReasons]);
     var dollars=new Intl.NumberFormat(locale(),{style:"currency",currency:"USD",maximumFractionDigits:6});
     (stats.referenceJobs||[]).forEach(function(job){
       var reverse=job.phase==="reverse_shadow";

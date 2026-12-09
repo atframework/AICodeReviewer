@@ -1422,7 +1422,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
       "evaluation.simple_shadow_rate": "Simple shadow sampling rate",
       "evaluation.complex_simple_replay_rate": "Complex replay sampling rate",
       "evaluation.min_effective_samples_per_tier": "Minimum effective routing samples per tier",
-      "evaluation.shadow_daily_budget_usd": "Daily shadow budget (USD)",
+      "evaluation.shadow_daily_budget_usd": "Daily shadow budget (USD; 0 disables background comparisons)",
       "evaluation.shadow_max_concurrency": "Maximum concurrent shadow jobs" };
     for (const field of routing.fields) {
       if (!Object.hasOwn(labels, field.key)) continue;

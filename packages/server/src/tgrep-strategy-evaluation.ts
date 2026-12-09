@@ -1,0 +1,89 @@
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+
+const hex64 = z.string().regex(/^[a-f0-9]{64}$/u);
+const revision = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u);
+const nonNegative = z.number().finite().nonnegative();
+const pairSchema = z.strictObject({
+  fullFirstMs: nonNegative,
+  fullUpdateMs: nonNegative,
+  incrementalFirstMs: nonNegative,
+  incrementalUpdateMs: nonNegative,
+  queryEqual: z.boolean(),
+  indexBytes: z.int().nonnegative(),
+});
+const caseSchema = z.strictObject({
+  generatedAt: z.iso.datetime(),
+  repositoryHash: hex64,
+  revisionA: revision,
+  revisionB: revision,
+  entries: z.int().positive(),
+  blobBytes: z.int().nonnegative(),
+  fallbacks: z.int().nonnegative(),
+  pairs: z.array(pairSchema).min(1).max(64),
+});
+const reportSchema = z.strictObject({ schemaVersion: z.literal(1), case: caseSchema });
+
+export type TgrepStrategyPair = z.infer<typeof pairSchema>;
+export type TgrepStrategyCase = z.infer<typeof caseSchema>;
+export type TgrepStrategyDecision = "candidate_enable" | "keep_disabled" | "inconclusive";
+export interface TgrepStrategyEvaluation {
+  readonly decision: TgrepStrategyDecision;
+  readonly reasons: readonly string[];
+  readonly cases: readonly TgrepStrategyCase[];
+}
+
+function percentile(values: readonly number[], fraction: number): number {
+  const ordered = [...values].sort((a, b) => a - b);
+  return ordered[Math.max(0, Math.ceil(ordered.length * fraction) - 1)]!;
+}
+
+export function evaluateTgrepStrategy(cases: readonly TgrepStrategyCase[], minimumPairs = 8): TgrepStrategyEvaluation {
+  const reasons = new Set<string>();
+  if (!cases.length) reasons.add("no_cases");
+  if (cases.some(item => item.pairs.length < minimumPairs)) reasons.add("insufficient_samples");
+  if (cases.some(item => item.pairs.some(pair => !pair.queryEqual))) reasons.add("query_mismatch");
+  if (cases.some(item => item.fallbacks > 0)) reasons.add("fallback_observed");
+  if (cases.some(item => {
+    const incremental = percentile(item.pairs.map(pair => pair.incrementalUpdateMs), 0.5);
+    return incremental > percentile(item.pairs.map(pair => pair.fullUpdateMs), 0.5) * 1.05;
+  })) reasons.add("incremental_update_regression");
+  if (cases.some(item => {
+    const incremental = percentile(item.pairs.map(pair => pair.incrementalUpdateMs), 0.95);
+    return incremental > percentile(item.pairs.map(pair => pair.fullUpdateMs), 0.95) * 1.05;
+  })) reasons.add("tail_regression");
+  const candidate = cases.length > 0 && cases.every(item => item.pairs.length >= minimumPairs && item.fallbacks === 0 &&
+    percentile(item.pairs.map(pair => pair.incrementalUpdateMs), 0.5) <= percentile(item.pairs.map(pair => pair.fullUpdateMs), 0.5) * 0.9 &&
+    percentile(item.pairs.map(pair => pair.incrementalUpdateMs), 0.95) <= percentile(item.pairs.map(pair => pair.fullUpdateMs), 0.95));
+  const decision = reasons.has("query_mismatch") || reasons.has("incremental_update_regression") ? "keep_disabled"
+    : candidate && !reasons.has("fallback_observed") && !reasons.has("tail_regression") ? "candidate_enable" : "inconclusive";
+  if (decision === "inconclusive" && !reasons.size) reasons.add("insufficient_advantage");
+  return { decision, reasons: [...reasons], cases };
+}
+
+const MAX_REPORTS = 16;
+const MAX_REPORT_BYTES = 1_048_576;
+const MAX_REPORT_AGE_MS = 30 * 86_400_000;
+
+/** Read only bounded operator-produced A/B reports and recompute the decision locally. */
+export async function loadTgrepStrategyEvaluation(root: string, now = Date.now()): Promise<TgrepStrategyEvaluation | undefined> {
+  const directory = resolve(root, "evaluations", "tgrep");
+  const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  const cases: TgrepStrategyCase[] = [];
+  let examined = 0;
+  for (const entry of entries.filter(item => item.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (examined >= MAX_REPORTS) break;
+    examined++;
+    const path = join(directory, entry.name);
+    const stat = await lstat(path);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_REPORT_BYTES) throw new Error("Invalid tgrep strategy evaluation report.");
+    const report = reportSchema.parse(JSON.parse(await readFile(path, "utf8")));
+    const generatedAt = Date.parse(report.case.generatedAt);
+    if (now - generatedAt >= 0 && now - generatedAt <= MAX_REPORT_AGE_MS) cases.push(report.case);
+  }
+  return cases.length ? evaluateTgrepStrategy(cases) : undefined;
+}

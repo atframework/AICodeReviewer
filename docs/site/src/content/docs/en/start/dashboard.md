@@ -69,7 +69,7 @@ configured, the route returns the dashboard shell with a setup-required
 prompt instead of a 404; if `path_prefix` is set, the root paths redirect to
 the prefixed entry.
 
-After logging in, the dashboard lands on the **Overview** tab and has seven tabs:
+After logging in, the dashboard lands on the **Overview** tab and provides these top-level tabs:
 
 - **Overview** — the landing tab: total reviews, success/failure/skip counts, runs that found
   problems, total problems, issues created, code analyzed, LLM requests,
@@ -104,6 +104,9 @@ After logging in, the dashboard lands on the **Overview** tab and has seven tabs
 - **Providers** — per-provider+model aggregates: request count, input/output
   tokens, cache-hit tokens and hit rate, cost, retry/fallback/failure counts,
   average latency.
+- **Routing quality** — deployment-wide or per-workspace strategy counts, sample coverage, misrouting estimates, and background comparison costs.
+- **Code search** — tgrep snapshot hit/miss rates, query outcomes, latency, incremental build metrics, and cache inventory.
+- **Improvement** — query issue reports produced by the built-in Agent Improvement Loop. Summary cards show whether the loop is enabled, namespace knowledge quota (registered libraries out of 128 and JSON bytes used), issue card counts (open, reopened, resolved, withdrawn, overflow, and review-needed), and diagnostic job health with oldest backlog age. Filter and paginate issue cards by library, status, component (`agent`/`model`/`tool`), sort order, or search query. Open **Details** to inspect observations, possible cause, suggested check, other explanations, and resolution/reopen history; when the loop is enabled and the library has a retained exported v2 task, you can resolve or withdraw cards in place using `expected_edition` optimistic locking (a 409 conflict reloads the latest edition). A collapsible **Recent diagnostic jobs** section lists recent runs, waiting-export jobs, failure/skip reasons, and shadow/dry-run previews. Saved libraries remain readable when the improvement loop is disabled.
 - **Runs** — retained run details, fetched 20 at a time with Prev/Next. Each row
   shows real token usage when captured: total tokens with the cache-hit and
   non-cached input split and the hit rate; `—` when the run reported no
@@ -223,15 +226,19 @@ Quality evaluation is enabled by default when tiered routing is enabled. Set
 `review.routing.evaluation.sample_rate` to control the primary sample for both
 initial tiers. The default is 1 (100%). Set `simple_shadow_rate` to override
 the simple tier. The system records the sampling decision before dispatch.
-Sampled reviews initially assigned to the complex tier can include an internal
-assessment in the built-in agent's existing review response. Open **Routing quality** to see sample coverage,
+Sampled reviews initially assigned to the complex tier are asked to provide an
+internal assessment in the built-in agent's existing review response. Open **Routing quality** to see sample coverage,
 misrouting estimates and sampling intervals across all workspaces or one workspace.
 The same view counts review routing decisions and admitted v2 tasks by recorded
 strategy name, including when evaluation sampling is disabled. Set
 `review.routing.strategy_name` or `review.routing.orchestration.strategy_name`
 in the configuration or the workspace's **Workspace review routing** panel.
-The view omits a point estimate when reference coverage is incomplete or the
-effective sample size is below the configured minimum. Set `shadow_daily_budget_usd`
+The view omits the overall point estimate when reference coverage is incomplete
+or the effective sample size is below the configured minimum. In that case it
+shows each tier's effective and required sample sizes, unknown-outcome reasons,
+and rates computed only from decisive samples. The interval is explicitly marked
+as a sampling and partial-identification interval; unknown outcomes widen it
+rather than being dropped silently. Set `shadow_daily_budget_usd`
 and the sampling rates to enable background comparisons for built-in reviews
 from fixed-revision Git webhooks or machine API requests on Git, SVN, or Perforce.
 The workspace panel also lets you override the daily shadow budget and maximum
@@ -249,6 +256,17 @@ Open **Code search** for snapshot hit and miss rates, query outcomes, latency,
 and plan coverage. Incremental build coverage and success rates show both
 counts used in each percentage. Snapshot checks, runtime index warnings, and
 quarantines are recorded even when query-plan sampling is off.
+
+For a controlled default-policy evaluation, run
+`node packages/server/scripts/evaluate-tgrep-strategy.mjs --repository /path/to/repository --output /path/to/knowledge/evaluations/tgrep/repository-a.json --pairs 8`.
+It compares full and incremental preparation on the same two revisions and query in isolated cache directories,
+without model calls, review publication, or changes to existing caches. Use `--query` and `--query-expect` for repositories
+that need a different fixed search term. Reports contain only hashes, revisions, entry/byte counts, timings,
+fallbacks, and query equality. The improvement loop merges up to 16 fresh reports and requires consistent results,
+at least 8 pairs per repository, no fallback, at least 10% p50 improvement, and no p95 regression before it suggests
+an enable candidate. Correctness mismatches or a p50 regression above 5% keeps the default disabled; other outcomes
+are inconclusive. Reports guide diagnosis only and never change configuration automatically.
+
 Choose a time window and optionally enter a workspace ID
 to read activity from the business database. The window view also shows current
 recorded cache capacity for the selected scope, with incomplete and stale roots
@@ -379,6 +397,8 @@ All endpoints except `/login` require `Authorization: Bearer <token>`.
 | `GET /api/admin/runs?limit=&page=` | Retained runs (limit 1..100, page from 1), with token usage, cache split and VCS stamp; page requests return `{items,page,hasMore}`, otherwise an array |
 | `GET /api/admin/runs/live` | Currently running analyses from the in-process registry: phase, elapsed start time, cumulative tokens/requests/cost |
 | `GET /api/admin/events?limit=&page=` | Received events with the same paging contract, receipt-time decision and reason |
+| `GET /api/admin/improvement/reports` | Agent Improvement Loop issue reports, library quota, diagnostic job summary, and recent jobs; supports `library`, `workspace`, `status`, `component`, `q`, `sort`, `page`, and `limit` |
+| `GET /api/admin/improvement/libraries/:libraryId/issues/:issueId` | Full issue card details (observations, analysis, suggested check, notes, resolution/reopen history) and its reference exported task |
 | `GET /api/admin/config` | Configuration shell: head, `fileDigest`, provenance, per-collection counts |
 | `GET /api/admin/config/collections/:kind` | One collection's records, paginated with `limit`/`offset` |
 | `GET /api/admin/config/fields`, `/globals` | Page/prefix-scoped field values and globals subtrees; redaction preserves full path ancestry |
@@ -421,7 +441,7 @@ To enable the Agent Improvement Loop, set both `agent.improvement_loop.model_cha
 and `agent.improvement_loop.knowledge_dir` in the global configuration.
 The v2 task response shows `improvement_loop`, `improvement_usage`, and
 `improvement_requests` after diagnosis is queued. In the configured directory,
-open the latest numbered edition's `INDEX.md` to browse issue cards. Webhook
+open the latest numbered edition's `INDEX.md`, or open the **Improvement** tab in the dashboard, to browse issue cards and recent diagnostic jobs. Webhook
 reviews, automatic commit batches, Admin re-reviews, machine API requests, and
 IM commands participate when their workspace uses v2 execution. Shadow tasks
 and dry-runs keep their preview in the task response. A CLI dry-run prints the

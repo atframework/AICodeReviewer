@@ -193,6 +193,15 @@ describe("dashboard routes", () => {
     expect(html).toContain('id="live-table"');
     expect(html).toContain("api/admin/runs/live");
     expect(html).toContain("Off (manual)");
+    expect(html).toContain('data-tab="improvement"');
+    expect(html).toContain('id="tab-improvement"');
+    expect(html).toContain('id="improvement-root"');
+    expect(html).toContain('id="improvement-detail-dialog"');
+    expect(html).toContain("./dashboard/client/improvement-app.js");
+    const clientRes = await app.request("http://localhost/dashboard/client/improvement-app.js");
+    expect(clientRes.status).toBe(200);
+    expect(clientRes.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
+    expect(await clientRes.text()).toContain("api/admin/improvement/reports");
   });
 
   it("lands on the Overview tab instead of the live worker view", async () => {

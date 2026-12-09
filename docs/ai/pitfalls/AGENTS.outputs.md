@@ -34,6 +34,11 @@ Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`
   empty-result suppression. `dryRun: false` must not become `dry_run` just because
   no publisher exists; bootstrap must not force dry-run when outputs are configured.
 - PR dispatch buffers `publishProblem`, then flushes once in `publishSummary`.
+  Hosted v2 delivery must settle that buffer only when a later result for the
+  same channel is genuinely published (not merely locally collected). An early
+  failed dispatch is never hidden by a later summary (`review-run-dag.test.ts`).
+  Text output accepts `aicr.*`, direct `aicr_*`, and prefixed `*_aicr_*` aliases;
+  unknown names remain rejected instead of widening the registered tool set.
   Keep line-comments-only flushing and summary-only `allProblems` fallback.
   Multiple summaries cannot republish the same buffered set. Configured review
   mode/event must flow through bootstrap; preserve review API → issue-comment

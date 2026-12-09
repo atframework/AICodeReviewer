@@ -1692,7 +1692,8 @@ M21/M22；复审修复见 [M23](milestones/M23.md)，指定旧版本兼容、CLI
   `cleanup_after_days` 后也会清理该快照。
 - `search.tgrep.incremental` 默认关闭。支持的 Linux 环境将新 archive 的内容差异
   同步到私有构建目录，等待固定版 tgrep 完成校验，再封存独立评审快照。启用时每个
-  兼容范围最多保留最近三代，失效代停止发放，已有租约释放后回收。
+  兼容范围最多保留最近三代，失效代停止发放，已有租约释放后回收。文件哈希使用有界并发，
+  进程内前驱清单经 `inode/size/mtime/ctime/mode` 核验后复用；不一致时完整重扫，不以缓存代替内容校验。
 - 外部 Agent 的 MCP 子进程收到 `AICR_TGREP_INDEX_DIR` 与 `AICR_TGREP_SOURCE_DIR`。
   Native 沙箱使用宿主路径，Docker/Podman 分别只读挂载 checkout 和索引到
   `/workspace/tgrep-cache/checkout` 与 `/workspace/tgrep-cache/index`。

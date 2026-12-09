@@ -398,6 +398,11 @@ as one Markdown reply body. This also applies when the PR review channel is only
 configured under `outputs.routes.*.line_comments`; the summary flush is still
 called so buffered problems are not dropped. Code reference snippets are grouped
 inside the same reply body instead of being split across per-problem comments.
+Hosted v2 delivery applies the same lifecycle: an intermediate buffered result
+is settled only by a later genuinely published result for that channel, not by
+local collection alone. Earlier failures remain visible for partial/rejected
+accounting. Structured text output accepts dotted `aicr.*`, direct underscore
+`aicr_*`, and prefixed `*_aicr_*` aliases; unregistered names are still rejected.
 
 Comment commands can trigger a manual re-review on PR/MR threads:
 

@@ -23,6 +23,8 @@ export { createSearchObservationStore, SEARCH_DURATION_SECONDS, SEARCH_OBSERVATI
   searchIncrementalOutcomes, type SearchCacheAssessment, type SearchValidationStage,
   type SearchObservation, type SearchObservationWindow } from "./search-observations.js";
 export { createSearchSnapshotLeaseStore, type SearchSnapshotLease, type SearchSnapshotLeases } from "./search-snapshot-leases.js";
-export { createAgentOrchestrationStore, issueResolved, type AgentAttempt, type AgentDiagnosticSignal, type AgentImprovementFinding,
-  type AgentNodeResult, type AgentRun } from "./agent-orchestration.js";
+export { createAgentOrchestrationStore, issueResolved, MAX_IMPROVEMENT_LIBRARIES, type AgentAttempt, type AgentDiagnosticSignal,
+  type AgentImprovementCard, type AgentImprovementFinding, type AgentImprovementLibrary, type AgentImprovementLibraryRecord,
+  type AgentNodeResult, type AgentRun, type ImprovementActionTask, type ImprovementActivitySummary, type ImprovementEntryOwner,
+  type ImprovementJobStatus, type ImprovementLibraryActivity, type ImprovementRecentJob } from "./agent-orchestration.js";
 export type { ModelRequestPhase } from "./review-model-requests.js";

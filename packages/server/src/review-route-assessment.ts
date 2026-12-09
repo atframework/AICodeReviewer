@@ -1,24 +1,58 @@
-import { isPlainObject, scrubText } from "@aicr/core";
+import { fileURLToPath } from "node:url";
+
+import { isPlainObject, loadSystemPromptTemplate, scrubText } from "@aicr/core";
 import type { ParsedDiff } from "@aicr/vcs";
 
 import { parseReviewRoutingLabel } from "./review-task-classifier.js";
 
 export const ROUTING_ASSESSMENT_VERSION = 1;
 
-export const ROUTING_ASSESSMENT_INSTRUCTION = [
-  "In the final publish_summary or skip call, optionally include internal routing_assessment metadata. Keep it out of the review text.",
-  'Pass routing_assessment as a JSON object with exactly four keys. The shape is {"required_tier":"simple","signals":["docs_only"],"evidence_refs":[{"path":"example.md","side":"head","line":1}],"visibility":"at_dispatch"}. Replace the example values with evidence from the net patch.',
-  "The minimum tier needed for reliable verification is simple for comments_only, docs_only, or literal_only and complex for business_rule, contract, concurrency, security, state, cross_module, or external_effect.",
-  "Use one to three evidence_refs with {path, side, line}. Cite exact repository-relative paths and positive line numbers from the net patch. Side is base for removed lines or head for added lines.",
-  "Use visibility at_dispatch for patch evidence. If you could only determine the tier after further investigation, use after_execution. If evidence is insufficient, use required_tier uncertain, signals [\"insufficient_context\"], evidence_refs [], visibility insufficient.",
-  "Assess the verification work required even when there are no findings. Elapsed time and confidence do not establish complexity. Continue the ordinary review if you cannot assess it.",
-].join(" ");
+let assessmentInstruction: Promise<string> | undefined;
+export function loadReviewRouteAssessmentInstruction(): Promise<string> {
+  assessmentInstruction ??= loadSystemPromptTemplate(fileURLToPath(
+    new URL("../../../prompts/system/review-route-assessment.system.md", import.meta.url),
+  ));
+  return assessmentInstruction;
+}
 
 interface EvidenceRef {
   readonly path: string;
   readonly side: "base" | "head";
   readonly line: number;
 }
+
+export const ROUTING_ASSESSMENT_INPUT_SCHEMA = {
+  anyOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["required_tier", "signals", "evidence_refs", "visibility"],
+      properties: {
+        required_tier: { type: "string", enum: ["simple", "complex", "uncertain"] },
+        signals: {
+          type: "array", minItems: 1, maxItems: 4, uniqueItems: true,
+          items: { type: "string", enum: ["comments_only", "docs_only", "literal_only", "business_rule", "contract", "concurrency",
+            "security", "state", "cross_module", "external_effect", "insufficient_context"] },
+        },
+        evidence_refs: {
+          type: "array", maxItems: 3,
+          items: {
+            type: "object", additionalProperties: false, required: ["path", "side", "line"],
+            properties: {
+              path: { type: "string", minLength: 1 },
+              side: { type: "string", enum: ["base", "head"] },
+              line: { type: "integer", minimum: 1 },
+            },
+          },
+        },
+        visibility: { type: "string", enum: ["at_dispatch", "after_execution", "insufficient"] },
+      },
+    },
+    // Keep legacy encoded responses and invalid labels on the host validation path.
+    { type: "string", maxLength: 8_192 },
+    {},
+  ],
+} as const;
 
 export type RoutingAssessment =
   | { readonly state: "unknown"; readonly reason: "missing" | "invalid" | "unverified_evidence" | "uncertain" | "unsupported_runtime" }

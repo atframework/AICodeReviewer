@@ -11,6 +11,7 @@ import { contentHashOf } from "@aicr/core";
 import { createReviewMetricsRuntime } from "./review-metrics-runtime.js";
 import { createSharedReviewSeries } from "./review-metrics-shared.js";
 import { createRoutingStatsReader } from "./routing-route.js";
+import { createImprovementReportsReader } from "./improvement-route.js";
 import { OBSERVABILITY_DAY_MS } from "./observability-window.js";
 import { createSearchWindowReader } from "./search-observation-route.js";
 import { createSearchObservationCollector } from "./search-observation-collector.js";
@@ -5902,9 +5903,20 @@ async function bootstrapServerAppCore(
     };
     const routingStats = store ? createRoutingStatsReader({ store, namespace: configSources.database.namespace,
       minimumEffectiveSamples: minimumRoutingSamples }) : undefined;
+    const improvementReports = store ? createImprovementReportsReader({
+      store,
+      namespace: configSources.database.namespace,
+      baseDir,
+      currentConfig: () => runtimeConfig.admission().then(
+        (generation) => generation.config,
+        () => runtimeConfig.withoutGeneration(() => runtimeConfig.current().config),
+      ),
+      actionsEnabled: () => Boolean(observability?.agentOrchestration),
+    }) : undefined;
     observability = {
       ...(store ? { store } : {}),
       ...(routingStats ? { routingStats } : {}),
+      ...(improvementReports ? { improvementReports } : {}),
       searchStats: () => tgrepIndexManager.statistics(),
       ...(searchObservations ? { searchWindow: createSearchWindowReader(searchObservations, searchRetentionDays) } : {}),
       adminAuth: adminAuthConfig,

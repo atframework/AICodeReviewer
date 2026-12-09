@@ -161,15 +161,16 @@ describe("runReviewOrchestration", () => {
     }
   }, 15_000);
 
-  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens", "assessment", "assessment-encoded", "assessment-invalid", "assessment-missing"] as const)(
+  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens", "assessment", "assessment-encoded", "assessment-invalid", "assessment-invalid-object", "assessment-missing", "assessment-repeated"] as const)(
     "runs the bundled Pi SDK with pinned model, VCS and report tools (%s)", async (provider) => {
     await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join(process.cwd(), "build/tmp/builtin-review-"));
     const requests: Array<{ endpoint: string | undefined; headers: IncomingHttpHeaders; body: Record<string, unknown> }> = [];
     const resumes = provider === "resume";
     const lens = provider === "lens";
-    const validAssessment = provider === "assessment" || provider === "assessment-encoded";
-    const assess = validAssessment || provider === "assessment-invalid" || provider === "assessment-missing";
+    const repeatedAssessment = provider === "assessment-repeated";
+    const validAssessment = provider === "assessment" || provider === "assessment-encoded" || repeatedAssessment;
+    const assess = validAssessment || provider === "assessment-invalid" || provider === "assessment-invalid-object" || provider === "assessment-missing";
     const routingAssessment = { required_tier: "complex", signals: ["state"],
       evidence_refs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" };
     const recordAssessment = vi.fn(async () => {});
@@ -192,10 +193,14 @@ describe("runReviewOrchestration", () => {
           ["aicr_read_structure", { path: "../private.ts", line: 1 }],
           ["ast_grep_replace", { path: "src/app.ts" }],
         ] as const : []),
-        ["aicr_publish_summary", { markdown: "Verified by the embedded worker.",
+        ...(repeatedAssessment ? [
+          ["aicr_publish_summary", { markdown: "Verified by the embedded worker.", routing_assessment: routingAssessment }],
+          ["aicr_publish_summary", { markdown: "Verified by the embedded worker." }],
+        ] : [["aicr_publish_summary", { markdown: "Verified by the embedded worker.",
           ...(validAssessment ? { routing_assessment: provider === "assessment-encoded" ? JSON.stringify(routingAssessment) : routingAssessment }
-            : provider === "assessment-invalid" ? { routing_assessment: "malformed-internal-assessment" } : {}),
-        }],
+            : provider === "assessment-invalid" ? { routing_assessment: "malformed-internal-assessment" }
+            : provider === "assessment-invalid-object" ? { routing_assessment: { required_tier: "complex" } } : {}),
+        }]]),
       ] as const;
       const call = calls[requests.length - (resumes ? 2 : 1)];
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -276,7 +281,7 @@ describe("runReviewOrchestration", () => {
         return;
       }
       const result = await run;
-      const turns = lens ? 7 : resumes ? 4 : 3;
+      const turns = lens ? 7 : resumes ? 4 : repeatedAssessment ? 4 : 3;
       expect(requests).toHaveLength(turns);
       expect(beforeAgentCall).toHaveBeenCalledTimes(turns);
       expect(charged).toBe(37 * turns);
@@ -318,16 +323,34 @@ describe("runReviewOrchestration", () => {
       expect(JSON.stringify(conversations)).toContain("head_revision");
       expect(JSON.stringify(conversations)).toContain("owent/example");
       expect(result).toMatchObject({ requestCount: turns, llmResult: { usage: { promptTokens: 37 * turns, completionTokens: 8 * turns, totalTokens: 45 * turns } } });
-      expect(result.outputState.summaries).toEqual([expect.objectContaining({ markdown: "Verified by the embedded worker." })]);
-      expect(publishSummary).toHaveBeenCalledTimes(1);
+      expect(result.outputState.summaries).toEqual(Array.from({ length: repeatedAssessment ? 2 : 1 },
+        () => expect.objectContaining({ markdown: "Verified by the embedded worker." })));
+      expect(publishSummary).toHaveBeenCalledTimes(repeatedAssessment ? 2 : 1);
       expect(result.agentResult?.stdout).not.toContain("fixture-host-key");
       expect(toolSchema.includes("routing_assessment")).toBe(assess);
+      if (assess) {
+        const parameters = (requests[0]?.body.tools as { function: { name: string; parameters: { properties: Record<string, unknown> } } }[])
+          .find(tool => tool.function.name.endsWith("publish_summary"))?.function.parameters;
+        const schema = parameters?.properties.routing_assessment as { anyOf?: Record<string, unknown>[] } | undefined;
+        expect(schema?.anyOf?.[0]).toMatchObject({
+          type: "object", additionalProperties: false,
+          required: ["required_tier", "signals", "evidence_refs", "visibility"],
+          properties: {
+            required_tier: { type: "string", enum: ["simple", "complex", "uncertain"] },
+            signals: { type: "array", minItems: 1, maxItems: 4, uniqueItems: true },
+            evidence_refs: { type: "array", maxItems: 3 },
+            visibility: { type: "string", enum: ["at_dispatch", "after_execution", "insufficient"] },
+          },
+        });
+        expect(schema?.anyOf?.[1]).toEqual({ type: "string", maxLength: 8_192 });
+        expect(schema?.anyOf?.[2]).toEqual({});
+      }
       expect(JSON.stringify(publishSummary.mock.calls)).not.toContain("routing_assessment");
       if (assess) {
         expect(recordAssessment).toHaveBeenCalledExactlyOnceWith(
           validAssessment ? { state: "decisive", requiredTier: "complex", signals: ["state"],
             evidenceRefs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" }
-            : { state: "unknown", reason: provider === "assessment-invalid" ? "invalid" : "missing" },
+            : { state: "unknown", reason: provider === "assessment-invalid" || provider === "assessment-invalid-object" ? "invalid" : "missing" },
           { providerId: "openai-prod", modelId: "gpt-test" },
         );
       }
@@ -6408,6 +6431,34 @@ describe("runReviewOrchestration error paths", () => {
           },
         ),
       ).rejects.toThrow(/Unsupported AICR tool name/u);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts direct underscore aliases for built-in output tools", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-tool-alias-"));
+    try {
+      await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
+      const llm: ChatCompletionClient = {
+        async complete(input) {
+          return {
+            providerId: input.model.providerId,
+            modelId: input.model.modelId,
+            content: JSON.stringify({ toolCalls: [
+              { name: "aicr_publish_summary", input: { markdown: "Alias summary" } },
+              { name: "aicr_skip", input: { reason: "lgtm" } },
+            ] }),
+            raw: {},
+          };
+        },
+      };
+      const result = await runReviewOrchestration(
+        { reviewEvent: createReviewEventFixture(), payload: {}, provider: "gitea", eventName: "pull_request" },
+        { baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>", sourceRootResolver: () => tempDir, vcs: createVcs(tempDir), llm, model },
+      );
+      expect(result.status).toBe("skipped");
+      expect(result.outputState.summaries).toEqual([expect.objectContaining({ markdown: "Alias summary" })]);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

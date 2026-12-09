@@ -68,7 +68,7 @@ import { createReviewDataHandler } from "./review-data.js";
 import type { ReviewModelRequestJournal } from "@aicr/store";
 import { BuiltinPackageStartupError, runBuiltinAgentProcess } from "./builtin-agent-process.js";
 import { createBuiltinLensSnapshot } from "./builtin-lens-snapshot.js";
-import { ROUTING_ASSESSMENT_INSTRUCTION, type RoutingAssessment } from "./review-route-assessment.js";
+import { loadReviewRouteAssessmentInstruction, ROUTING_ASSESSMENT_INPUT_SCHEMA, type RoutingAssessment } from "./review-route-assessment.js";
 import { shadowSourceFingerprint, type ReviewRouteInput, type ReviewRoutePromotion, type ReviewRouteSelection } from "./review-route-selection.js";
 import type { RuntimePiPackage } from "./pi-package-service.js";
 import type {
@@ -2587,6 +2587,7 @@ async function runAgentReviewInDirs(
     if (builtinCollector) {
       const staged = new Map(createAicrOutputToolRegistry(builtinCollector).map(tool => [tool.name, tool]));
       const inline = bundleContext?.inlineAssessment;
+      const assessmentInstruction = inline ? inline.instruction ?? await loadReviewRouteAssessmentInstruction() : "";
       const hostTools = (bundleContext?.hostTools ?? []).map(tool => {
         const output = staged.get(tool.name);
         if (!output) return tool;
@@ -2595,13 +2596,13 @@ async function runAgentReviewInDirs(
         if (!inline) return output;
         return {
           ...output,
-          description: `${output.description} ${ROUTING_ASSESSMENT_INSTRUCTION}`,
+          description: `${output.description} ${assessmentInstruction}`,
           inputSchema: { ...output.inputSchema, properties: { ...output.inputSchema.properties as object,
-            routing_assessment: { description: "Optional internal complexity assessment. Pass an object using the shape in the tool description." },
+            routing_assessment: ROUTING_ASSESSMENT_INPUT_SCHEMA,
           } },
           async call(input: unknown) {
             const result = await output.call(input);
-            routingAssessment = inline.validate(isPlainObject(input) ? input.routing_assessment : undefined);
+            routingAssessment ??= inline.validate(isPlainObject(input) ? input.routing_assessment : undefined);
             return result;
           },
         };
@@ -3198,7 +3199,7 @@ function extractJsonPayload(content: string): unknown {
   );
 }
 
-const KILO_MCP_TOOL_NAME_RE = /^(?:[a-z0-9_-]+)_aicr[_]([a-z_]+)$/iu;
+const KILO_MCP_TOOL_NAME_RE = /^(?:(?:[a-z0-9_-]+)_)?aicr[_]([a-z_]+)$/iu;
 
 class UnsupportedAicrToolNameError extends TypeError {}
 

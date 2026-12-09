@@ -12,8 +12,13 @@ import {
 } from "./review-orchestrator.js";
 import type { RuntimeConfigGeneration, RuntimeConfigManager } from "./runtime-config.js";
 
-function deliveryOutcome(result: ReviewOrchestrationResult) {
-  const failures = result.dispatchResults.filter(dispatch => dispatch.status !== "published");
+export function reviewRunDeliveryOutcome(result: ReviewOrchestrationResult) {
+  const failures = result.dispatchResults.filter((dispatch, index) => {
+    if (dispatch.status === "published") return false;
+    if (dispatch.status !== "buffered") return true;
+    return !result.dispatchResults.slice(index + 1).some(later => later.channel === dispatch.channel &&
+      later.status === "published" && (later.raw as { readonly collected?: unknown } | undefined)?.collected !== true);
+  });
   if (failures.some(dispatch => receiptStatusForDispatch(dispatch, "summary")?.status !== "failed")) return "publication_unknown";
   const published = result.dispatchResults.some(dispatch => dispatch.status === "published");
   if (failures.length) return published ? "publication_partial" : "publication_rejected";
@@ -73,7 +78,7 @@ export function createReviewRunDag(options: {
             return { ...configured, ...dag.optionsFor(configured) };
           },
         });
-        await recordDelivery(deliveryOutcome(result));
+        await recordDelivery(reviewRunDeliveryOutcome(result));
         if (preview) await persistReviewRunToStore(options.store, runId, event,
           summarizeReviewOrchestrationForWebhook(result), Date.now() - started, started, { strict: true });
         return { ...result, orchestrationTaskId: runId };

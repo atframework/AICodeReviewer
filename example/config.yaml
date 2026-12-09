@@ -981,7 +981,7 @@ review:
   #     simple_shadow_rate: 1  # Optional override. Inherits sample_rate when omitted.
   #     complex_simple_replay_rate: 0
   #     min_effective_samples_per_tier: 30
-  #     shadow_daily_budget_usd: 0      # Both comparison directions share the UTC daily workspace budget.
+  #     shadow_daily_budget_usd: 0      # Shared UTC workspace budget; 0 keeps inline assessments and disables background comparisons.
   #     shadow_max_concurrency: 1       # Per workspace across replicas using the same business database.
   languages_auto_detect: true
   # Path globs: * stays within one directory; ** spans zero or more directories.

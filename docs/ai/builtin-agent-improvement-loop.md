@@ -78,6 +78,8 @@ v2 编排使用 SQLite 或 PostgreSQL，通过迁移 031 保存诊断待办和�
 
 普通评审的诊断输入分别统计 `diff_summary`（评审前摘要）、`review_session`（正式评审及续审）和 `session_compaction`（会话内压缩）的成功请求数。只汇总已报告的 token，并附上实际有用量的请求数。已存 `compaction` 收据仍可读，在诊断中单独计数。一次评审前摘要超过 16 次成功请求时记录上限异常；不同轮的摘要分别检查。正式评审及续审合计超过 64 次成功请求时，诊断会收到一条需要核对重复工作的信号。64 次是诊断参考值，评审可继续执行。该信号允许模型根据本次证据给出待查建议，原因仍需验证。同项目同阶段的问题按稳定 ID 归并。[当前信号采集](../../packages/server/src/agent-improvement-loop.ts)
 
+tgrep 全局策略评估另由 `packages/server/scripts/evaluate-tgrep-strategy.mjs` 产出同 revision、同查询的全量/增量对照报告。诊断作业合并 `<knowledge_dir>/evaluations/tgrep/` 中最多 16 份、30 天内的有界报告，重新计算 `candidate_enable`、`keep_disabled` 或 `inconclusive`。只有候选开启且当前关闭、或应保持关闭且当前开启时才附加结构化证据；性能门槛、查询一致性和回退由确定性逻辑判定，诊断模型不凭快照命中率推断全局开关。[评估流程](tgrep-incremental-index.md#全局开启评估与自回归证据)
+
 拟议 `DiagnosisEnvelope` 只含受控字段，如 `schemaVersion, rootKey, outcome, stages, evidence[], candidates[], truncated`。证据用本次局部 ID，例如 `E2 = {phase: primary, kind: request_rejected, http: 429}`。原始 prompt、模型思考、完整 transcript、代码或 diff、工具参数/返回正文、堆栈、URL、凭据均在白名单之外。宿主先定型、裁剪和脱敏，再交给模型；入库与向模型发送各自校验。正文和外部文本是数据，不能成为下一次的系统指令。部署服务账户持有目录写权，评审沙箱不挂载知识库。规范化并检查真实目录、符号链接和 Windows junction，文件名只能由宿主生成。
 
 拟议诊断提示词由宿主维护，输出版本化 JSON。主评审的 rubric、四个占位符以及 `aicr.publish_summary` 继续服务代码评审。诊断模型没有 shell、VCS、文件写入、MCP 发布或递归委派能力。专用模板应要求：
@@ -108,7 +110,12 @@ v2 编排使用 SQLite 或 PostgreSQL，通过迁移 031 保存诊断待办和�
 
 打开编号最大的目录中的 `INDEX.md`，查看问题代码、发生环节、受影响任务数和正文链接。问题卡记录首次与最近的任务及时间、代表记录、可能原因和验证方法。模型只会收到本次命中的少量既有问题摘要。下表列出后续的近似检索和人工复核安排。
 
-验证修复后，由维护者使用同项目已导出诊断的 v2 任务 ID 和问题卡文件名中的 ID，通过 Admin
+维护者也可直接在管理面板的 **Improvement（自循环改进）** 标签或通过以下受管理员鉴权的只读接口直接查询数据库中的问题报告与诊断积压（停用配置后仍支持只读复核；不返回宿主 `knowledge_dir` 绝对路径）：
+
+- `GET /api/admin/improvement/reports`：返回启用状态、命名空间容量配额（库数/128、JSON 字节/配额）、问题卡统计（待处理/复开/已解决/已撤下/溢出/待复核）、诊断作业状态与最老积压时长、库列表、支持按 `library`/`workspace`/`status`/`component`/`q`/`sort` 筛选和 `page`/`limit` 分页的问题卡，以及最近诊断作业列表（含等待导出 `applied` 与影子预览）。库标签按「当前生效配置静态工作区哈希反查 → 保留期 `agent_orchestration_runs` 与 `review_runs`/`projects` 关联 → 未匹配/归档库」三层解析，无需新增数据库迁移。
+- `GET /api/admin/improvement/libraries/{library_id}/issues/{issue_id}`：返回单张问题卡的完整观测样本、可能原因、建议验证方法、补充说明、解决/复开记录，以及该库当前可用作重导出触发的已导出 v2 任务（若无保留中的已导出任务、正在等待导出或功能已停用，界面禁用写入并展示原因）。
+
+验证修复后，由维护者使用同项目已导出诊断的 v2 任务 ID 和问题卡文件名中的 ID，通过 Admin（或上述详情弹窗中的表单）
 `POST /api/admin/review-long-tasks/v2/{task_id}/improvement/issues/{issue_id}/resolve?workspace_id=…`
 提交 `expected_edition`、`fix` 和 `verification`。三项分别是刚查看的索引版本、修复标识和验证结果。版本已变更时返回 409。成功后后台更新索引，问题标为 `resolved`。修复记录以后结束的任务再次触发同一问题时，标为 `reopened`，保留修复记录和原有计数。
 

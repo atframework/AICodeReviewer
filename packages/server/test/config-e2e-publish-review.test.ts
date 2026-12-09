@@ -637,7 +637,7 @@ describe("config publication → review execution e2e", () => {
       "classifier", "simple-review", "complex-review", "classifier", "fresh-review", "complex-review",
     ]);
     expect(bodyField(models[0], "tools")).toBeUndefined();
-    expect(bodyField(models[0], "max_tokens")).toBe(256);
+    expect(bodyField(models[0], "max_tokens")).toBe(1_024);
     expect(JSON.stringify(bodyField(models[5], "messages"))).toContain("extra context");
     expect(JSON.stringify(bodyField(models[5], "messages"))).not.toContain("PROVISIONAL ROUTE REPORT");
     const publications = captured.filter(request => request.url.endsWith("/reviews"));
