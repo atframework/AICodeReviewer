@@ -2,7 +2,7 @@
 
 ## 整体进度
 
-公网 29 个工作区已切换内置 v2 DAG。项目库配额、索引和临时目录回收随 032 版本发布。12 月 11 日的部署记录已确认选路终态回判修复和 Admin 状态布局生效。新版自循环收据与复开规则已通过本地验收，待发布。[发布与验证记录](docs/ai/milestones/M43.md#2026-12-11-选路与自循环复验)
+公网 29 个工作区已切换内置 v2 DAG。项目库配额、索引和临时目录回收随 032 发布。12 月 11 日公网升级到 v0.7.0，已应用 034。选路质量、代码搜索和自循环改进的 Admin 接口均已通过上线复查。[发布与验证记录](docs/ai/milestones/M43.md#2026-12-11-v070-公网发布)
 
 本地已完成 Redis 过期作业接管、选路分类原因统计和 033/034 备份恢复演练。下一轮从独立业务样本和获准模型建立 D05 对照，并在新版发布后核对真实影子作业、导出故障和原时间桶回填。[本地验收记录](docs/ai/milestones/M43.md#2026-12-11-队列恢复和升级演练)
 
@@ -26,10 +26,10 @@
 | [A03 内置 worker 与恢复](docs/ai/review-refactor-implementation.md#a03) | 补非 API 入口的持久恢复、跨宿主会话读取和交互模式，核对快照、租约及发布收据。 |
 | [A04 Provider 与用量](docs/ai/review-refactor-implementation.md#a04) | 用获准账户核对其余身份和计费，完成 U1–U4 的分类、直连、宿主节点和跨进程对账。 |
 | [A05 插件、搜索与压缩](docs/ai/review-refactor-implementation.md#a05) | 补 Git 和本地插件制品登记、分发及后台委派接管。沿用已有摘要调用量基线，对照多文件合并与逐文件摘要的关键缺陷、行号和送审 token。 |
-| [A06 分层选路与长任务](docs/ai/review-refactor-implementation.md#a06) | `033_agent_orchestration_window` 已实现，本地通过旧库升级回归，待核对公网迁移账本。补 R1–R6 剩余组合，验证评审续取上下文、节点内切链、长任务满载时的记忆写入和快照释放。 |
+| [A06 分层选路与长任务](docs/ai/review-refactor-implementation.md#a06) | 公网已核对 `033_agent_orchestration_window`。补 R1–R6 剩余组合，验证评审续取上下文、节点内切链、长任务满载时的记忆写入和快照释放。 |
 | [O01 tgrep 跨版本增量索引](docs/ai/tgrep-incremental-index.md#实施与回滚) | 12 月 9 日基准的全量构建更快，增量默认关闭。用现有 A/B 评估器补代表性仓库和共享盘样本，核对查询一致性、p50/p95、回退和磁盘峰值。评估 managed view/blob 复用、常驻构建器及按仓库历史成本自适应选择。 |
-| [O02 自动回判与选路评估](docs/ai/review-refactor-implementation.md#o02) | 已复核 1 条上线后的复杂档有效回判。分类输入不完整的原因统计已在本地接入 Admin 和观测客户端。上线后继续核对未知回判、分类原因和简单档影子覆盖，做各入口配对采集和 Q1–Q3 联验。核对恢复和保留期清理时的影子预算收据。 |
-| [O03 管理面板与观测导出](docs/ai/review-refactor-implementation.md#o03) | 034 持久分钟与小时桶、SQLite/PostgreSQL 合成旧库的升级和备份恢复已通过本地验收。发布前以正式备份副本和发布镜像复演。上线后核对真实影子作业与 Prometheus、OTLP 接收端的联合故障。[本地指标缓存](docs/ai/review-observability.md#本地指标缓存) |
+| [O02 自动回判与选路评估](docs/ai/review-refactor-implementation.md#o02) | 分类输入不完整的原因已在公网 Admin 显示。按切换时间继续核对未知回判、分类原因和简单档影子覆盖，做各入口配对采集和 Q1–Q3 联验。核对恢复和保留期清理时的影子预算收据。 |
+| [O03 管理面板与观测导出](docs/ai/review-refactor-implementation.md#o03) | 034 已通过正式库副本的升级、二次启动和备份恢复演练，公网已确认选路与搜索的持久指标入库。继续核对真实影子作业与 Prometheus、OTLP 接收端的联合故障。[本地指标缓存](docs/ai/review-observability.md#本地指标缓存) |
 
 ### 内置 Agent 编排实施
 
@@ -52,7 +52,7 @@
 | 任务 | 待核对 | 验收出口 |
 | --- | --- | --- |
 | IM-11、IM-17 | 真实重启时的授权、目录与按钮动作。 | A08、X01、X03 |
-| IM-14 | SQLite 和 Redis 已通过本地跨进程接管。Redis 领取后退出可在锁过期后恢复，长任务续锁至完成，每个请求仅执行一次。部署后按 A08 核对实际中断和接管。 | R10–R13 |
+| IM-14 | SQLite 和 Redis 已通过本地跨进程接管。Redis 领取后退出可在锁过期后恢复，长任务续锁至完成，每个请求仅执行一次。按 A08 在对应队列后端核对实际中断和接管。 | R10–R13 |
 | IM-13、IM-19 | 本地已核对提交作者与聊天操作者隔离。补真实重启、多连接竞争和验收映射，其他 VCS 取源按公网样本核对，跳过 SVN 专项。 | V03、R05、R16、X01–X10 |
 | IM-20、IM-22 | 为其余验收断言补齐源码、测试和执行证据的对应关系，完成适用门禁。 | [IM 验收矩阵](docs/design/im-acceptance.md) |
 

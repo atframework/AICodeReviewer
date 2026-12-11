@@ -11,6 +11,7 @@ import { createAgentFileMemory } from "../src/agent-file-memory.js";
 import { createAgentOrchestrationRuntime } from "../src/agent-orchestration-runtime.js";
 import * as processBridge from "../src/builtin-agent-process.js";
 import { createObservabilityApi } from "../src/observability-api.js";
+import * as tgrepStrategy from "../src/tgrep-strategy-evaluation.js";
 
 const model: ModelSpec = { providerId: "fixture", modelId: "reader", providerKind: "openai_compatible",
   contextWindow: 2048, maxOutputTokens: 128, costInputPerMTok: 1, costOutputPerMTok: 1 };
@@ -38,6 +39,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
   const diagnosticCalls: string[] = [];
   const diagnosticCandidates: { id: string; code: string; count: number; analysis: string }[][] = [];
   const libraryRead = vi.spyOn(queue, "readImprovementLibrary");
+  const strategyRead = vi.spyOn(tgrepStrategy, "loadTgrepStrategyEvaluation");
   let fabricateEvidence = false;
   const gateway = createResilientChatClient({
     providers: [{ id: model.providerId, kind: "openai_compatible" }],
@@ -293,6 +295,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     await vi.waitFor(async () => expect(await get(invalid)).toMatchObject({
       improvement_loop: { status: "failed", reason: "library_path_invalid" }, improvement_requests: [],
     }), { timeout: 5_000 });
+    expect(strategyRead).not.toHaveBeenCalledWith(invalidPath);
 
     const recoveryLibrary = join(scratchRoot, "export-recovery");
     generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: recoveryLibrary };
@@ -441,6 +444,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     unblockPlanners.resolve();
     await runtime.close();
     spy.mockRestore();
+    strategyRead.mockRestore();
     await closeStoreDb(database);
     await rm(scratchRoot, { recursive: true, force: true });
   }

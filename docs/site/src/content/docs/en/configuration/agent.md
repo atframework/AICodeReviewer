@@ -111,6 +111,7 @@ workspace and tool permissions before starting the review.
 Enable `agent.improvement_loop` in the example to analyze finished v2 tasks.
 Set `model_chain` to an existing group in `llm.model_chain` with model limits
 and pricing metadata. Set `knowledge_dir` to a persistent directory.
+If the configured path passes through a regular file, the task reports `library_path_invalid`.
 The example's container path maps to the deployment's `data/db/agent-improvement`
 when using `deploy.sh`. Keep the runtime owner's permissions on that directory.
 Open `INDEX.md` in the newest numbered directory to review recurring issues and

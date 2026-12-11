@@ -487,6 +487,7 @@ export async function executeAgentImprovement(options: {
   const libraryId = run.improvement!.library;
   const root = resolve(options.root, libraryId);
   if (run.improvementJob?.status !== "applied") {
+    const hasLocalLibrary = await directory(root, false);
     const collected = withTgrepStrategyEvaluation(collectSignals(run, await ledger.readRun(run)),
       options.searchEvaluation ? await options.searchEvaluation() : undefined, options.incrementalEnabled?.() ?? false);
     const signalIds = ({ id, relatedIds }: Signal) => [id, ...relatedIds ?? []];
@@ -496,7 +497,6 @@ export async function executeAgentImprovement(options: {
       await finish("skipped", "knowledge_capacity_reached");
       return;
     }
-    const hasLocalLibrary = await directory(root, false);
     if (matches.edition === 0 && hasLocalLibrary) {
       const existing = await latestPublishedEdition(root);
       if (existing) {
