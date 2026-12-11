@@ -101,15 +101,20 @@ test("routing statistics display named review and planning strategies without an
       { workspace: "review-ws", kind: "review_routing", strategyName: "证据选路", count: 3 },
       { workspace: "planning-ws", kind: "task_planning", strategyName: "分档规划", count: 2 },
     ].filter(row => !workspace || workspace === row.workspace);
-    return route.fulfill({ json: { strata: [], eligible: 0, strategyUsage } });
+    return route.fulfill({ json: { strata: [], eligible: 0, strategyUsage,
+      classifierInput: workspace === "planning-ws" ? { incomplete: 0, byReason: {} }
+        : { incomplete: 3, byReason: { file_limit: 2, input_budget: 1 } } } });
   });
   await page.locator(".tab[data-tab='routing']").click();
   const strategies = page.locator("#routing-strategies");
   await expect(strategies.getByRole("row", { name: "Review routing · 证据选路 3" })).toBeVisible();
   await expect(strategies.getByRole("row", { name: "Task planning · 分档规划 2" })).toBeVisible();
+  const routing = page.locator("#tab-routing");
+  await expect(routing.getByRole("row", { name: /Classifier input omissions by reason/ })).toContainText("file_limit: 2, input_budget: 1");
   await page.locator("#routing-workspace").selectOption("planning-ws");
   await expect(strategies.getByRole("row", { name: "Task planning · 分档规划 2" })).toBeVisible();
   await expect(strategies.getByText("证据选路")).toHaveCount(0);
+  await expect(routing.getByRole("row", { name: /Classifier input omissions by reason/ })).toHaveCount(0);
 });
 
 test("routing quality filters workspace and distinguishes incomplete coverage", async ({ page }) => {

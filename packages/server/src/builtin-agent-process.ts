@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { PassThrough } from "node:stream";
 import { isPlainObject } from "@aicr/core";
@@ -30,13 +31,14 @@ type BuiltinHostTool = Omit<AicrOutputToolDefinition, "name"> & {
 
 export class BuiltinPackageStartupError extends Error {}
 class BuiltinModelResponseLimitError extends Error {}
+class BuiltinModelReadError extends Error {}
 
 async function streamModelResponse(body: ReadableStream<Uint8Array>, limit: number, write: (chunk: Uint8Array) => Promise<void>): Promise<void> {
   const reader = body.getReader();
   let bytes = 0;
   try {
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch(cause => { throw new BuiltinModelReadError("Could not read the upstream response.", { cause }); });
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
       if (bytes > limit) throw new BuiltinModelResponseLimitError("Model response exceeds the built-in agent transport limit.");
@@ -146,10 +148,12 @@ export async function runBuiltinAgentProcess(input: {
     return stdin.write(encodeBuiltinFrame(frame));
   };
   let requestCount = 0;
+  let failedRequest: { readonly fingerprint: string; readonly turn: number } | undefined;
   let lastRequest = 0;
   let content: string | undefined;
   let checkpoint: BuiltinSessionCheckpoint | undefined;
   let failure: Error | undefined;
+  let workerExited = false;
   let modelFailure: LlmProviderError | LlmBudgetExceededError | undefined;
   let priorRequest = Promise.resolve();
   let compacting = false;
@@ -173,6 +177,12 @@ export async function runBuiltinAgentProcess(input: {
     });
   };
   const usage: Partial<Record<keyof ChatCompletionUsage, number>> = {};
+  const interrupt = (fallback: NonNullable<ReviewModelRequestReceipt["interruptionReason"]>) => {
+    if (spawn.signal?.aborted) return "host_cancel";
+    if (deadline.aborted) return "deadline";
+    if (workerExited || stdin.destroyed || stdin.writableEnded) return "worker_exit";
+    return fallback;
+  };
   const reader = createBuiltinFrameReader(frame => {
     if (frame.type === "session-control-reply") {
       const answer = frame.disposition;
@@ -229,9 +239,14 @@ export async function runBuiltinAgentProcess(input: {
       await input.beforeRequest?.(model);
       signal.throwIfAborted();
       let commit: ((receipt: ReviewModelRequestReceipt) => Promise<void>) | undefined;
+      const fingerprint = input.modelRequestJournal ? createHash("sha256").update(phase).update("\0").update(frame.body).digest("hex") : undefined;
+      const retryOfTurn = fingerprint !== undefined && failedRequest?.fingerprint === fingerprint ? failedRequest.turn : undefined;
       async function settle(receipt: ReviewModelRequestReceipt): Promise<void> {
         try {
-          await commit?.(receipt);
+          await commit?.({ ...receipt, ...(retryOfTurn === undefined ? {} : { retryOfTurn }) });
+          if (receipt.state !== "not_sent") {
+            failedRequest = receipt.state !== "completed" && fingerprint !== undefined ? { fingerprint, turn: requestCount } : undefined;
+          }
         } catch {
           failure = new Error("Could not commit the built-in model request receipt.");
           abort.abort(failure);
@@ -261,7 +276,7 @@ export async function runBuiltinAgentProcess(input: {
         else if (model.providerKind === "bedrock") response = await forwardBuiltinBedrockRequest(model, frame.body, start.maxTokens, signal, dispatch);
         else response = await forwardBuiltinChatRequest(model, frame.body, signal, sendHttp);
       } catch (error) {
-        if (commit) await settle({ state: dispatched ? "interrupted" : "not_sent" });
+        if (commit) await settle(dispatched ? { state: "interrupted", interruptionReason: interrupt("upstream_connection") } : { state: "not_sent" });
         throw error;
       }
       if (!response.ok) {
@@ -275,12 +290,12 @@ export async function runBuiltinAgentProcess(input: {
         throw modelFailure;
       }
       if (!response.body) {
-        if (commit) await settle({ state: "interrupted", status: response.status });
+        if (commit) await settle({ state: "interrupted", status: response.status, interruptionReason: "missing_body" });
         throw new Error("Model response has no body.");
       }
       const accounting = createBuiltinModelUsageReader(model.providerKind);
-      send({ type: "model-head", id, status: response.status,
-        contentType: response.headers.get("content-type") ?? "text/event-stream" });
+      const contentType = response.headers.get("content-type") ?? "text/event-stream";
+      send({ type: "model-head", id, status: response.status, contentType });
       let completed = false;
       let interruptionReason: ReviewModelRequestReceipt["interruptionReason"];
       try {
@@ -293,11 +308,12 @@ export async function runBuiltinAgentProcess(input: {
         });
         completed = true;
       } catch (error) {
-        if (error instanceof BuiltinModelResponseLimitError) interruptionReason = "response_limit";
+        interruptionReason = error instanceof BuiltinModelResponseLimitError ? "response_limit" :
+          interrupt(error instanceof BuiltinModelReadError ? "upstream_read" : "worker_transport");
         // The provider may have reported usage before an interrupted stream.
         if (!signal.aborted) {
           console.warn(JSON.stringify({ level: "warn", msg: "Built-in model response stream interrupted", phase,
-            status: response.status, reason: interruptionReason ?? "stream_interrupted",
+            status: response.status, reason: interruptionReason,
             limitBytes: responseByteLimit }));
         }
       }
@@ -309,6 +325,7 @@ export async function runBuiltinAgentProcess(input: {
           : pricing.costInputPerMTok === undefined || pricing.costOutputPerMTok === undefined ? "catalog_partial" : "catalog";
         await settle({ state: completed ? "completed" : "interrupted", status: response.status,
           ...(interruptionReason ? { interruptionReason } : {}),
+          ...(contentType.toLowerCase().includes("text/event-stream") ? { terminalEvent: accounting.terminalObserved ? "observed" : "missing" } : {}),
           ...(bill && cost !== undefined ? { usage: bill, estimatedCostUsd: cost, pricing: source } : {}) });
       }
       if (!completed) {
@@ -348,6 +365,7 @@ export async function runBuiltinAgentProcess(input: {
         catch (error) { failure = error instanceof Error ? error : new Error("Invalid built-in agent output."); abort.abort(failure); }
       },
     });
+    workerExited = true;
     spawn.signal?.throwIfAborted();
     reader.finish();
     if (result.timedOut || deadline.aborted) throw new Error(`Built-in agent timed out after ${result.durationMs}ms.`);
@@ -361,6 +379,7 @@ export async function runBuiltinAgentProcess(input: {
     return { result: { ...result, stdout: events.join(""), stderr: "" }, content, requestCount, checkpoint,
       ...(Object.keys(usage).length ? { usage } : {}) };
   } finally {
+    workerExited = true;
     abort.abort();
     detachControls?.();
     for (const finish of pendingControls.values()) finish("unknown");

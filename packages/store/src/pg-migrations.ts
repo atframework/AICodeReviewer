@@ -25,6 +25,7 @@ import type {
 import { REVIEW_API_EXECUTION_SQL, REVIEW_API_REQUEST_SQL } from "./review-api-request-schema.js";
 import { REVIEW_ROUTE_DECISIONS_SQL, REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL, REVIEW_ROUTE_PROMOTIONS_SQL } from "./review-route-decisions.js";
 import { PLANNING_WINDOW_INDEX_SQL, ROUTING_WINDOW_INDEX_SQL } from "./routing-strata.js";
+import { reviewMetricRollupSql } from "./review-metric-rollup-schema.js";
 import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
 import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
 import { REVIEW_API_SESSION_CHECKPOINTS_SQL } from "./review-api-session-checkpoints.js";
@@ -561,10 +562,11 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("031_agent_improvement", 30, 31, AGENT_IMPROVEMENT_SQL),
   pgSqlStep("032_agent_improvement_index", 31, 32, PG_AGENT_IMPROVEMENT_INDEX_SQL),
   pgSqlStep("033_agent_orchestration_window", 32, 33, PLANNING_WINDOW_INDEX_SQL),
+  pgSqlStep("034_review_metric_rollups", 33, 34, reviewMetricRollupSql("postgres")),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 33,
+  targetVersion: 34,
   steps: STORE_MIGRATION_STEPS,
 };

@@ -227,7 +227,10 @@ Quality evaluation is enabled by default when tiered routing is enabled. Set
 initial tiers. The default is 1 (100%). Set `simple_shadow_rate` to override
 the simple tier. The system records the sampling decision before dispatch.
 Sampled reviews initially assigned to the complex tier are asked to provide an
-internal assessment in the built-in agent's existing review response. Open **Routing quality** to see sample coverage,
+internal assessment in the built-in agent's final review response, including
+when it reports no findings. The host reads the assessment from the final tool
+call or its structured text fallback. Missing or invalid assessments remain
+unknown, and review publication continues. Open **Routing quality** to see sample coverage,
 misrouting estimates and sampling intervals across all workspaces or one workspace.
 The same view counts review routing decisions and admitted v2 tasks by recorded
 strategy name, including when evaluation sampling is disabled. Set
@@ -248,6 +251,21 @@ To disable evaluation, set `review.routing.evaluation.enabled: false`.
 Decisions recorded while evaluation was disabled still count toward strategy use.
 Review reports publish independently of comparison jobs. The routing export family
 includes rolling job counts and recorded costs in millionths of a US dollar.
+
+**Decisions with incomplete classifier input** counts decisions that went straight to the
+complex tier because the classifier could not use a complete diff. A decision
+can count under more than one reason, such as `file_limit`, `input_budget`, or
+`incomplete_hunk`. Older decisions without recorded reasons appear as
+`unrecorded`. These counts are available with evaluation sampling disabled.
+
+The routing and code search panels read the deployment's configured database.
+They can display stored windows without a Prometheus or OTLP connection. Code
+search also offers a separate live view of the current server process.
+Stored windows reuse complete UTC hour buckets and, for recent window edges,
+minute buckets. Partial buckets are read from the original records. Late
+assessments and reference costs update the original decision window. Hourly
+rollups follow `observability.review_metrics.retention_days` and recent minute
+buckets are retained for 48 hours.
 `storage.retention.recent_runs.max_age_months` sets the retention age for route
 decisions and their shadow jobs. In-progress classifications, live shadow jobs
 and records that still count against the current day's shadow budget are kept.
@@ -450,11 +468,33 @@ Repeated observations update the same card. For example, HTTP 429 rejections
 from the same model in one project share a card with observations from each
 affected phase.
 
+When available, `diagnostic_evidence` shows per-attempt evidence reads and
+delivery outcomes by opaque channel ID. The request ledger shows the host's
+interruption reason, whether the stream's terminal event arrived, and any
+confirmed link to a retried request. A card's suggested check lists missing
+evidence, fields to inspect, and the pass condition. Runs with sufficient
+receipts and no abnormal signal can complete diagnosis without a model call.
+
 After verifying a fix, resolve its issue card via
 `POST /api/admin/review-long-tasks/v2/{task_id}/improvement/issues/{issue_id}/resolve?workspace_id=…`.
 Use an execution-mode task that exported a diagnosis for the same project.
 Send the index's `expected_edition`, a `fix` identifier, and a short
-`verification` result. A subsequent occurrence reopens the card.
+`verification` result. The current build and configuration snapshot define
+the default verification scope. To record a separately verified scope, send
+`verified_scope` with its `build` fingerprint and optional `snapshot`.
+A verified run exposes those values as `diagnostic_build` and `diagnostic_snapshot`.
+A subsequent occurrence in the verified scope can reopen the card.
+
+If the original task's configuration snapshot has expired, an administrator can
+use `POST /api/admin/improvement/libraries/{library_id}/issues/{issue_id}/resolve`
+with the same fields. When the evidence is insufficient, use `/close` on the
+same library and issue with `expected_edition` and `reason`. Closed cards retain
+their evidence, appear under **Closed**, and reopen when a new occurrence of
+the same issue carries supporting host evidence. Late receipts from runs
+started before the card was closed or resolved contribute to history.
+The library must already be published and have a retained exported task to
+queue the updated files. Check the issue details for export completion.
+
 To withdraw a card, use the `/withdraw` suffix with `expected_edition`. Once
 the export finishes, the index and retained editions omit that card.
 

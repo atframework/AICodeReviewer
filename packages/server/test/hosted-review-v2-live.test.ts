@@ -86,9 +86,10 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
       }));
       return;
     }
-    const sequence = ((modelInputs.push(body) - 1) % 3) + 1;
-    const tool = sequence === 1 ? { name: "aicr_get_review_context", arguments: "{}" }
-      : sequence === 2 ? { name: "aicr_publish_summary", arguments: '{"markdown":"Reviewed the fixed input."}' } : undefined;
+    const readCount = owner === "auto_commit" ? 2 : 1;
+    const sequence = ((modelInputs.push(body) - 1) % (readCount + 2)) + 1;
+    const tool = sequence <= readCount ? { name: "aicr_get_review_context", arguments: "{}" }
+      : sequence === readCount + 1 ? { name: "aicr_publish_summary", arguments: '{"markdown":"Reviewed the fixed input."}' } : undefined;
     const send = (delta: object, finish: string | null, usage?: object) => response.write(`data: ${JSON.stringify({
       id: "im-review-fixture", model: "fixture", object: "chat.completion.chunk",
       choices: usage ? [] : [{ index: 0, delta, finish_reason: finish }], ...(usage ? { usage } : {}),
@@ -226,7 +227,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
     expect(diagnostics).toHaveLength(0);
     const executing = (await queue.read(key))!;
     const originalRequests = await ledger.readRun(executing);
-    expect(originalRequests).toHaveLength(3);
+    expect(originalRequests).toHaveLength(owner === "auto_commit" ? 4 : 3);
     expect(originalRequests.every(row => row.attempt?.nodeId === "review")).toBe(true);
     const seedCompleted = async (phase: ModelRequestPhase, count: number) => {
       const journal = ledger.journal(executing, originalRequests[0]!.attempt);
@@ -239,7 +240,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
     if (owner === "auto_commit") {
       await seedCompleted("compaction", 126);
       await seedCompleted("diff_summary", 17);
-      await seedCompleted("follow_up", 64);
+      await seedCompleted("follow_up", 63);
       await seedCompleted("session_compaction", 1);
     } else if (owner === "im_command") {
       await seedCompleted("diff_summary", 16);
@@ -249,25 +250,30 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
     deliveryHeld.resolve();
     await vi.waitFor(async () => expect(await queue.read(key)).toMatchObject({ status: "succeeded",
       completed: { "1:review": { evidence: { request_state: "succeeded" } } },
-      improvementJob: { status: owner === "auto_commit" ? "exported" : "no_issue", requests: 1 },
+      improvementJob: { status: owner === "auto_commit" ? "exported" : "no_issue" },
     }), { timeout: 5000 });
     const root = (await queue.read(key))!;
     const requests = await ledger.readRun(root);
-    expect(requests.filter(row => row.phase === "improvement_loop")).toHaveLength(1);
+    expect(requests.filter(row => row.phase === "improvement_loop")).toHaveLength(owner === "auto_commit" ? 1 : 0);
+    expect(root.diagnosticBuild).toMatch(/^[a-f0-9]{64}$/u);
+    expect(root.hostedEvidence).toMatchObject([{ reads: { review_context: {
+      calls: owner === "auto_commit" ? 2 : 1, repeatedEvidence: owner === "auto_commit" ? 1 : 0,
+    } }, publication: [{ channel: contentHashOf("report"), phase: "summary", confirmed: 1 }] }]);
+    expect(originalRequests.every(request => request.receipt?.terminalEvent === "observed")).toBe(true);
     expect(modelInputs.join("\n")).toContain("private fixture marker");
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).not.toMatch(/private fixture marker|fixture-user|fixture-corp/u);
-    const diagnosticRequest = JSON.parse(diagnostics[0]!) as { messages: { content: string }[] };
-    const diagnosisInput: unknown = JSON.parse(diagnosticRequest.messages.at(-1)!.content);
+    expect(diagnostics).toHaveLength(owner === "auto_commit" ? 1 : 0);
     if (owner === "auto_commit") {
+      expect(diagnostics[0]).not.toMatch(/private fixture marker|fixture-user|fixture-corp/u);
+      const diagnosticRequest = JSON.parse(diagnostics[0]!) as { messages: { content: string }[] };
+      const diagnosisInput: unknown = JSON.parse(diagnosticRequest.messages.at(-1)!.content);
       expect(diagnosisInput).toMatchObject({ result: "succeeded", requests: 211, completed_requests: 211,
         review_request_usage: {
           diff_summary: { completed: 17, with_token_usage: 16, reported_total_tokens: 160 },
           review_session: { completed: 67 }, session_compaction: { completed: 1, with_token_usage: 0, reported_total_tokens: 0 },
           legacy_compaction: { completed: 126 },
         },
-        evidence: [{ code: usageSignalCodes[0], evidence: expect.stringContaining("17 model requests") },
-          { code: usageSignalCodes[1], evidence: expect.stringContaining("67 primary or follow-up") }],
+        evidence: [{ code: usageSignalCodes[0], evidence: expect.stringContaining("17 requests") },
+          { code: usageSignalCodes[1], evidence: expect.stringContaining("Repeated successful reads: 1 (review_context)") }],
       });
       const folder = join(dir, "improvement", root.improvement!.library, "0000000001");
       const files = await readdir(join(folder, "issues"));
@@ -275,10 +281,6 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
       expect(cards).toHaveLength(2);
       expect(cards.join("\n").replaceAll("\\_", "_")).toContain(usageSignalCodes[0]);
       expect(cards.join("\n").replaceAll("\\_", "_")).toContain(usageSignalCodes[1]);
-    } else if (owner === "im_command") {
-      expect(diagnosisInput).toMatchObject({ evidence: [], review_request_usage: {
-        diff_summary: { completed: 32 }, review_session: { completed: 64 },
-      } });
     }
     expect(deliveries).toHaveLength(1);
     if (owner === "im_command") {
@@ -308,7 +310,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
       expect(adopted.improvementJob).toBeUndefined();
       expect(await ledger.readRun(adopted)).toEqual([]);
       expect(modelInputs).toHaveLength(3);
-      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics).toHaveLength(0);
       expect(deliveries).toHaveLength(2);
       expect(deliveries[1]).toContain("Recovered previously saved review.");
     }
@@ -332,10 +334,10 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
       expect(response.status).toBe(202);
       const rerun = await response.json() as { runId: string };
       await vi.waitFor(async () => expect(await queue.read({ ...key, taskId: rerun.runId })).toMatchObject({
-        status: "succeeded", hostedReview: { owner: "review_run" }, improvementJob: { status: "no_issue", requests: 1 },
+        status: "succeeded", hostedReview: { owner: "review_run" }, improvementJob: { status: "no_issue" },
       }), { timeout: 10_000 });
       expect(deliveries).toHaveLength(2);
-      expect(diagnostics).toHaveLength(2);
+      expect(diagnostics).toHaveLength(0);
 
       await closeServerApp(app);
       app = undefined;
@@ -358,7 +360,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
         orchestration_task_id: expect.any(String), improvement_loop: { status: "no_issue" }, reviewRun: { status: "dry_run" },
       });
       expect(deliveries).toHaveLength(2);
-      expect(diagnostics).toHaveLength(3);
+      expect(diagnostics).toHaveLength(0);
     }
   } finally {
     deliveryHeld.resolve();

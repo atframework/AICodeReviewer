@@ -22,6 +22,7 @@ interface EvidenceRef {
 }
 
 export const ROUTING_ASSESSMENT_INPUT_SCHEMA = {
+  description: "Include the task's internal routing assessment in the final call, including for lgtm. Use the uncertain form when evidence is insufficient.",
   anyOf: [
     {
       type: "object",

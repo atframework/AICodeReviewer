@@ -1,8 +1,9 @@
 # Review routing assessment
 
-In the final `publish_summary` or `skip` call, include internal
-`routing_assessment` metadata for this sampled execution. Keep it out of the
-review text.
+Include `routing_assessment` in the final `aicr_publish_summary` or `aicr_skip`
+call, including `aicr_skip` with `reason: "lgtm"`. Keep it out of the review
+text. If you return a structured JSON review in text, put `routing_assessment`
+alongside `summary` or `skipReason`.
 
 Pass `routing_assessment` as a JSON object with exactly four keys. The shape is
 `{"required_tier":"simple","signals":["docs_only"],"evidence_refs":[{"path":"example.md","side":"head","line":1}],"visibility":"at_dispatch"}`.
@@ -27,5 +28,5 @@ insufficient, use `required_tier: "uncertain"`, `signals:
 "insufficient"`.
 
 Assess the verification work required even when there are no findings. Elapsed
-time and confidence do not establish complexity. Continue the ordinary review
-if you cannot assess it.
+time and confidence do not establish complexity. If you cannot assess the tier,
+complete the ordinary review with the `uncertain` form above.

@@ -189,6 +189,13 @@ bootstrap, core auto-commit stores, scheduler and real-backend conformance tests
   converts nested empty arrays to objects on every batch save. The shared
   `auto-commit-store-conformance.ts` tests check round trips through lease recovery
   against memory, SQLite and real Redis, including nested empty objects/arrays.
+- Manual BullMQ polling with `getNextJob` needs a stalled-job scan on consumers
+  and lock renewal until each active job settles. Without the scan, an expired
+  claim stays active after a crash. Without renewal, a long job can be picked up
+  again while it is still running. Settle with the original token so a stale
+  result cannot overwrite a newer claim. The Redis case of
+  `im-queue-process.test.ts` covers forced process exit after the claim and a
+  job running longer than its initial lock. [BullMQ manual processing](https://docs.bullmq.io/patterns/manually-fetching-jobs)
 - When routing receipts cross Redis Lua/cjson, an empty array round-trips as an
   empty object. Normalize only declared array fields at the read boundary;
   preserve null (unresolved) versus [] (resolved without scopes). Exercise

@@ -156,7 +156,8 @@ async function review(directory: string, source: SourceFixture): Promise<void> {
             expect(row && JSON.parse(row.payload_json)).toMatchObject({
               status: "succeeded", attemptsStarted: 1, hostedReview: { owner: "review_api" },
               completed: { "1:review": { evidence: { request_state: "succeeded" } } },
-              improvementJob: { status: "no_issue", requests: 1 },
+              improvementJob: { status: "no_issue", requests: 0 },
+              hostedEvidence: [{ reads: { review_context: { calls: 1, withEvidence: 1, repeatedEvidence: 0 } } }],
             });
             const requests = database.sqlite.prepare("SELECT attempt_json FROM review_model_requests WHERE run_id = ? AND phase <> ?")
               .all(row!.run_id, "improvement_loop");
@@ -173,8 +174,7 @@ async function review(directory: string, source: SourceFixture): Promise<void> {
       await closeServerApp(restarted);
     }
     expect(prompts).toHaveLength(3);
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0]).not.toMatch(/admitted source|later source|sibling scope/u);
+    expect(diagnostics).toHaveLength(0);
     expect(prompts.join("\n")).toContain("admitted source");
     expect(prompts.join("\n")).not.toContain("later source");
     expect(prompts.join("\n")).not.toContain("sibling scope");

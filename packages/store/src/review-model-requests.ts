@@ -29,10 +29,15 @@ type NodeAttemptRef = { readonly version: number; readonly nodeId: string; reado
 const TOKEN_FIELDS = ["promptTokens", "completionTokens", "totalTokens", "cachedPromptTokens", "cacheCreationTokens"] as const;
 type Usage = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
 
+const INTERRUPTION_REASONS = ["response_limit", "upstream_connection", "upstream_read", "missing_body",
+  "host_cancel", "deadline", "worker_exit", "worker_transport"] as const;
+
 export interface ReviewModelRequestReceipt {
   readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
   readonly status?: number;
-  readonly interruptionReason?: "response_limit";
+  readonly interruptionReason?: (typeof INTERRUPTION_REASONS)[number];
+  readonly terminalEvent?: "observed" | "missing";
+  readonly retryOfTurn?: number;
   readonly usage?: Usage;
   readonly estimatedCostUsd?: number;
   readonly pricing?: "catalog" | "catalog_partial" | "fallback";
@@ -47,8 +52,8 @@ type ReadRow = {
   receipt_json: string | null; attempt_json: string | null;
 };
 
-function encodeReceipt(receipt: ReviewModelRequestReceipt): string {
-  const { state, status, interruptionReason, estimatedCostUsd, pricing } = receipt;
+function encodeReceipt(receipt: ReviewModelRequestReceipt, turn: number): string {
+  const { state, status, interruptionReason, terminalEvent, retryOfTurn, estimatedCostUsd, pricing } = receipt;
   const usage: Usage = {};
   for (const field of TOKEN_FIELDS) {
     const tokens = receipt.usage?.[field];
@@ -56,8 +61,11 @@ function encodeReceipt(receipt: ReviewModelRequestReceipt): string {
   }
   const hasUsage = Object.keys(usage).length > 0;
   const hasPrice = hasUsage && estimatedCostUsd !== undefined && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0;
-  return JSON.stringify({ state, status, interruptionReason: state === "interrupted" && interruptionReason === "response_limit"
-    ? interruptionReason : undefined, usage: hasUsage ? usage : undefined,
+  return JSON.stringify({ state, status, interruptionReason: state === "interrupted" && interruptionReason && INTERRUPTION_REASONS.includes(interruptionReason)
+    ? interruptionReason : undefined,
+    terminalEvent: (state === "completed" || state === "interrupted") && (terminalEvent === "observed" || terminalEvent === "missing") ? terminalEvent : undefined,
+    retryOfTurn: state !== "not_sent" && retryOfTurn !== undefined && Number.isSafeInteger(retryOfTurn) && retryOfTurn > 0 && retryOfTurn < turn ? retryOfTurn : undefined,
+    usage: hasUsage ? usage : undefined,
     estimatedCostUsd: hasPrice ? estimatedCostUsd : undefined, pricing: hasPrice ? pricing : undefined });
 }
 
@@ -84,7 +92,7 @@ export function createReviewModelRequestStore(store: StoreDb, namespace: string)
           if (!inserted) throw new Error("The built-in model request was already reserved.");
 
           return async receipt => {
-            const encoded = encodeReceipt(receipt);
+            const encoded = encodeReceipt(receipt, turn);
             const [settled] = await query(`UPDATE review_model_requests SET receipt_json = ?
               WHERE namespace = ? AND workspace_id = ? AND run_id = ? AND invocation_id = ? AND model_turn = ?
                 AND (receipt_json IS NULL OR receipt_json = ?) RETURNING model_turn`,

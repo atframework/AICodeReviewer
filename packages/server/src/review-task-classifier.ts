@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { scrubText } from "@aicr/core";
+import { REVIEW_CLASSIFICATION_INCOMPLETE_REASONS, scrubText, type ReviewClassificationIncompleteReason } from "@aicr/core";
 import {
   LlmBudgetExceededError,
   type ChatCompletionInput,
@@ -38,6 +38,7 @@ interface ReviewClassificationInput {
   readonly content: string;
   readonly digest: string;
   readonly incomplete: boolean;
+  readonly incompleteReasons: readonly ReviewClassificationIncompleteReason[];
   readonly highRisk: boolean;
   readonly onlyDocuments: boolean;
 }
@@ -46,6 +47,7 @@ export interface ReviewClassification {
   readonly tier: "simple" | "complex";
   readonly label?: ClassifierLabel;
   readonly reason: "classified" | "uncertain" | "incomplete" | "host_guard" | "malformed" | "timeout" | "classifier_unavailable" | "budget_exceeded" | "interrupted";
+  readonly incompleteReasons?: readonly ReviewClassificationIncompleteReason[];
   readonly usage?: ChatCompletionUsage;
   readonly model?: { readonly providerId: string; readonly modelId: string };
   readonly costUsd?: number;
@@ -85,7 +87,9 @@ export function buildReviewClassificationInput(
   const files = diff?.files ?? [];
   const evidence: FileEvidence[] = [];
   const readers: { readonly path: string; readonly lines: Generator<ParsedDiffLine, boolean>; readonly sample: FileEvidence }[] = [];
-  let incomplete = changedPaths.length > MAX_FILES || files.length > MAX_FILES;
+  const issues = new Set<ReviewClassificationIncompleteReason>();
+  if (!diff) issues.add("diff_unavailable");
+  if (changedPaths.length > MAX_FILES || files.length > MAX_FILES) issues.add("file_limit");
   let highRisk = false;
   let onlyDocuments = true;
   // Reserve room for the envelope and both omission flags. Count the exact JSON encoding of each row.
@@ -96,11 +100,11 @@ export function buildReviewClassificationInput(
     const selected = newPath !== undefined && pendingPaths.delete(newPath);
     const oldSelected = oldPath !== undefined && pendingPaths.delete(oldPath);
     if (!path || (!selected && !oldSelected)) {
-      incomplete = true;
+      issues.add("unmatched_file");
       continue;
     }
     if ([oldPath, newPath].some((value) => value !== undefined && Buffer.byteLength(value) > MAX_LINE_BYTES)) {
-      incomplete = true;
+      issues.add("path_limit");
       continue;
     }
     onlyDocuments &&= documents.test(path);
@@ -112,7 +116,7 @@ export function buildReviewClassificationInput(
     };
     const rowBytes = Buffer.byteLength(JSON.stringify(sample)) + 1;
     if (usedBytes + rowBytes > INPUT_BYTES) {
-      incomplete = true;
+      issues.add("input_budget");
       continue;
     }
     usedBytes += rowBytes;
@@ -120,7 +124,7 @@ export function buildReviewClassificationInput(
     readers.push({ path, lines: changedLines(file), sample });
     if (file.status === "renamed" || file.status === "deleted" || file.status === "copied" || riskyPath.test(path)) highRisk = true;
     if (file.hunks.length === 0 || file.rawHeaders.some((header) => /^(?:Binary files|GIT binary patch|old mode|new mode|Property changes)/u.test(header))) {
-      incomplete = true;
+      issues.add("unsupported_diff");
     }
   }
 
@@ -130,12 +134,12 @@ export function buildReviewClassificationInput(
     activeReaders = activeReaders.filter(({ path, lines, sample }) => {
       const next = lines.next();
       if (next.done) {
-        if (!next.value) incomplete = true;
+        if (!next.value) issues.add("incomplete_hunk");
         return false;
       }
       const { kind, content, oldLine, newLine } = next.value;
       if (Buffer.byteLength(content) > MAX_LINE_BYTES) {
-        incomplete = true;
+        issues.add("line_limit");
         return false;
       }
       const scrubbed = scrubText(content);
@@ -145,7 +149,7 @@ export function buildReviewClassificationInput(
       const row = [side, (side === "add" ? newLine : oldLine) ?? null, scrubbed.text] as const;
       const rowBytes = Buffer.byteLength(JSON.stringify(row)) + 1;
       if (usedBytes + rowBytes > INPUT_BYTES) {
-        incomplete = true;
+        issues.add("input_budget");
         return false;
       }
       usedBytes += rowBytes;
@@ -153,9 +157,13 @@ export function buildReviewClassificationInput(
       return true;
     });
   }
-  incomplete ||= pendingPaths.size > 0 || activeReaders.length > 0 || evidence.some((file) => file.lines.length === 0);
+  if (diff && pendingPaths.size > 0) issues.add("missing_file");
+  if (activeReaders.length > 0) issues.add("input_budget");
+  if (evidence.some(file => file.lines.length === 0)) issues.add("empty_evidence");
+  const incompleteReasons = REVIEW_CLASSIFICATION_INCOMPLETE_REASONS.filter(reason => issues.has(reason));
+  const incomplete = incompleteReasons.length > 0;
   const content = JSON.stringify({ version: 1, fileCount: changedPaths.length, incomplete, highRisk, files: evidence });
-  return { content, digest: createHash("sha256").update(content).digest("hex"), incomplete, highRisk, onlyDocuments };
+  return { content, digest: createHash("sha256").update(content).digest("hex"), incomplete, incompleteReasons, highRisk, onlyDocuments };
 }
 
 function parseLabel(content: string): ClassifierLabel | undefined {
@@ -197,7 +205,7 @@ export async function classifyReviewTask(options: {
 }): Promise<ReviewClassification> {
   options.signal?.throwIfAborted();
   if (options.forceComplex || options.input.highRisk) return { tier: "complex", reason: "host_guard" };
-  if (options.input.incomplete) return { tier: "complex", reason: "incomplete" };
+  if (options.input.incomplete) return { tier: "complex", reason: "incomplete", incompleteReasons: options.input.incompleteReasons };
 
   const timeout = AbortSignal.timeout(options.timeoutMs ?? CLASSIFICATION_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;

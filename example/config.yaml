@@ -782,6 +782,7 @@ queue:
   #   lock_ttl_seconds: 300       # stale-running reclaim TTL (default 300)
 
   # Redis queue and automatic batch store preserve TLS and ACL credentials.
+  # Queue consumers renew running-job locks and reclaim expired claims.
   # Set AICR_REDIS_URL to rediss://username:password@host:port/db;
   # percent-encode credentials. A private CA uses NODE_EXTRA_CA_CERTS (PEM).
   # redis:
@@ -847,7 +848,8 @@ agent:
   default: builtin
   # Set model_chain and knowledge_dir to enable the Agent Improvement Loop. The chain
   # must already be defined in llm.model_chain. The container stores the
-  # knowledge files on its persistent data mount.
+  # knowledge files on its persistent data mount. Healthy runs with sufficient
+  # receipts finish diagnosis without using the configured model chain.
   # improvement_loop:
   #   model_chain: default
   #   knowledge_dir: /app/data/agent-improvement
@@ -938,7 +940,8 @@ agent:
 
 # observability:
 #   review_metrics:
-#     retention_days: 30       # Retain recorded code search activity in the business store.
+#     Routing quality and code search windows query the business store without an external exporter.
+#     retention_days: 30       # Retain recorded search activity and local hourly metric rollups in the business store.
 #     cache_scan_interval_seconds: 3600
 #     routing_window_hours: 24
 #     prometheus:
@@ -978,6 +981,7 @@ review:
   #   evaluation:
   #     enabled: true  # Default for tiered reviews. Persist sampling decisions before dispatch.
   #     sample_rate: 1  # Primary sampling in both tiers. 0.25 samples 25%.
+  #     Sampled complex reviews return an internal assessment with the existing final response.
   #     simple_shadow_rate: 1  # Optional override. Inherits sample_rate when omitted.
   #     complex_simple_replay_rate: 0
   #     min_effective_samples_per_tier: 30

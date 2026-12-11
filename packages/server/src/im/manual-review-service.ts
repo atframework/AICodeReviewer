@@ -111,6 +111,11 @@ export interface ImReviewDispatch {
   readonly execute: () => Promise<void>;
 }
 
+export async function executeImReviewDispatch(handoff: ImReviewDispatch, permits: { run(workspaceId: string, task: () => Promise<void>): Promise<void> }) {
+  if (handoff.permitHeld) await handoff.execute();
+  else await permits.run(handoff.workspaceId, handoff.execute);
+}
+
 /** Per-phase attempt counters persisted in `attempts_by_phase_json` (spec §5). */
 type PhaseAttempts = { readonly validating?: number; readonly analysis?: number; readonly publication?: number };
 

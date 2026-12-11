@@ -2,6 +2,7 @@ import { contentHashOf, fixedReviewPlanningStrategyName, type AgentPlan, type Re
 import type { AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
 import type { ServerReviewOrchestrationOptions } from "./review-orchestrator.js";
 import type { RuntimeConfigGeneration } from "./runtime-config.js";
+import { improvementBuild } from "./improvement-build.js";
 
 const acceptance = [{ id: "report", criterion: "Reach a review result for the fixed source and record the publication outcome." }];
 const plan: AgentPlan = { base_version: 0, idempotency_key: "fixed_review", root_score: 40, root_signals: ["bounded_compare"],
@@ -37,9 +38,10 @@ export function createHostedReviewDag(options: {
     const digest = contentHashOf([input.admissionId, snapshot, input.fixedSource, plan]);
     await authorize();
     const existing = await options.queue.read(key);
+    let improvement = existing?.improvement;
     if (!existing) {
       // Adopt the saved delivery into v2 without diagnosing the earlier review execution.
-      const improvement = input.resumePublication ? undefined : await options.improvement(generation, event).catch(() => {
+      improvement = input.resumePublication ? undefined : await options.improvement(generation, event).catch(() => {
         console.warn(JSON.stringify({ level: "warn", msg: "Could not prepare the v2 review diagnosis." }));
         return undefined;
       });
@@ -52,10 +54,11 @@ export function createHostedReviewDag(options: {
         hostedReview: { owner }, ...(improvement ? { improvement } : {}) },
       { version: 1, attemptId: "host", receiptId: requestId, digest: planDigest, plan, routes: { review: "configured_review_route" } });
     }
+    const build = improvement ? await improvementBuild().catch(() => undefined) : undefined;
     const claimed = input.owner === "auto_commit"
-      ? await options.queue.claimHostedBatch(key, digest, contentHashOf(input.lease))
-      : input.owner === "review_run" ? await options.queue.claimHostedReviewRun(key, digest, input.attempt)
-        : await options.queue.claimHostedReview(key, digest, input.fence, input.owner);
+      ? await options.queue.claimHostedBatch(key, digest, contentHashOf(input.lease), build)
+      : input.owner === "review_run" ? await options.queue.claimHostedReviewRun(key, digest, input.attempt, build)
+        : await options.queue.claimHostedReview(key, digest, input.fence, input.owner, build);
     if (!claimed) throw new Error("The v2 review node is already owned or its fixed input changed.");
     const attemptId = claimed;
     await authorize();
@@ -79,6 +82,10 @@ export function createHostedReviewDag(options: {
             console.warn(JSON.stringify({ level: "warn", msg: "Could not store the v2 review output diagnostic." }));
           }
         },
+        ...(improvement ? { async onReviewDiagnosticEvidence(evidence) {
+          await authorize();
+          await options.queue.recordHostedEvidence(key, attemptId, evidence);
+        } } : {}),
         builtinModelRequestJournal: () => options.ledger.journal({ workspaceId: key.workspaceId, runId },
           { version: 1, nodeId: "review", attemptId }),
       };

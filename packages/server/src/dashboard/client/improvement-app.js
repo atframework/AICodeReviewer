@@ -19,6 +19,7 @@ const STYLES = `
 .imp-status-line{font-size:0.8125rem;color:var(--muted);min-height:1.25rem;margin-bottom:0.5rem}
 .imp-analysis{max-width:28rem;overflow-wrap:anywhere}
 .imp-code-cell{min-width:12rem;overflow-wrap:anywhere}
+.imp-table-status{white-space:nowrap}
 .imp-num{text-align:right;white-space:nowrap}
 .imp-details{margin-top:1.25rem;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:0.75rem 1rem}
 .imp-details summary{cursor:pointer;font-weight:600;font-size:0.9375rem}
@@ -94,11 +95,13 @@ function issueStatusLabel(status) {
   if (status === "open") return translate("Open");
   if (status === "reopened") return translate("Reopened");
   if (status === "resolved") return translate("Resolved");
+  if (status === "closed") return translate("Closed");
   return String(status);
 }
 
 function issueBadgeClass(status) {
   if (status === "resolved") return "badge badge-success";
+  if (status === "closed") return "badge";
   if (status === "reopened") return "badge badge-failure";
   return "badge badge-analyzing";
 }
@@ -467,10 +470,11 @@ export function createImprovementApp(deps) {
       {
         label: translate("Active issue cards"),
         value: fmtNumber(activeCount),
-        sub: translate("Open {open} · Reopened {reopened} · Resolved {resolved} · Withdrawn {withdrawn}", {
+        sub: translate("Open {open} · Reopened {reopened} · Resolved {resolved} · Closed {closed} · Withdrawn {withdrawn}", {
           open: fmtNumber(cards.open),
           reopened: fmtNumber(cards.reopened),
           resolved: fmtNumber(cards.resolved),
+          closed: fmtNumber(cards.closed ?? 0),
           withdrawn: fmtNumber(cards.withdrawn),
         }),
         extra: (cards.overflow > 0 || cards.reviewNeeded > 0)
@@ -539,6 +543,7 @@ export function createImprovementApp(deps) {
       createEl(doc, "option", { value: "open", text: translate("Open") }),
       createEl(doc, "option", { value: "reopened", text: translate("Reopened") }),
       createEl(doc, "option", { value: "resolved", text: translate("Resolved") }),
+      createEl(doc, "option", { value: "closed", text: translate("Closed") }),
     );
     statusSelect.value = filters.status;
 
@@ -694,7 +699,7 @@ export function createImprovementApp(deps) {
             createEl(doc, "div", { className: "mono", text: item.code }),
             createEl(doc, "div", { className: "cell-sub", text: `${item.stage} · ${item.id.slice(0, 10)}` }),
           ),
-          createEl(doc, "td", null,
+          createEl(doc, "td", { className: "imp-table-status" },
             createEl(doc, "span", { className: issueBadgeClass(item.status), text: issueStatusLabel(item.status) }),
           ),
           createEl(doc, "td", { className: "mono", text: item.component }),
@@ -718,7 +723,7 @@ export function createImprovementApp(deps) {
         createEl(doc, "thead", null,
           createEl(doc, "tr", null,
             createEl(doc, "th", { scope: "col", text: translate("Issue") }),
-            createEl(doc, "th", { scope: "col", text: translate("Status") }),
+            createEl(doc, "th", { scope: "col", className: "imp-table-status", text: translate("Status") }),
             createEl(doc, "th", { scope: "col", text: translate("Component") }),
             createEl(doc, "th", { scope: "col", text: translate("Library") }),
             createEl(doc, "th", { scope: "col", className: "imp-num", text: translate("Affected tasks") }),
@@ -809,7 +814,7 @@ export function createImprovementApp(deps) {
             createEl(doc, "div", { className: "mono", title: job.taskId, text: job.taskId.slice(0, 12) }),
             createEl(doc, "div", { className: "cell-sub", text: job.stopReason ? `${job.runStatus} (${job.stopReason})` : job.runStatus }),
           ),
-          createEl(doc, "td", null,
+          createEl(doc, "td", { className: "imp-table-status" },
             createEl(doc, "span", { className: jobBadgeClass(job.jobStatus), text: jobStatusLabel(job.jobStatus) }),
           ),
           createEl(doc, "td", { className: "mono", text: reasonParts.join(" · ") || "—" }),
@@ -826,7 +831,7 @@ export function createImprovementApp(deps) {
             createEl(doc, "th", { scope: "col", text: translate("Library") }),
             createEl(doc, "th", { scope: "col", text: translate("Source") }),
             createEl(doc, "th", { scope: "col", text: translate("Task") }),
-            createEl(doc, "th", { scope: "col", text: translate("Diagnosis status") }),
+            createEl(doc, "th", { scope: "col", className: "imp-table-status", text: translate("Diagnosis status") }),
             createEl(doc, "th", { scope: "col", text: translate("Reason / Preview") }),
             createEl(doc, "th", { scope: "col", className: "imp-num", text: translate("Requests") }),
           ),
@@ -992,9 +997,9 @@ export function createImprovementApp(deps) {
 
     if (issue.resolution) {
       fragment.append(createEl(doc, "section", { className: "imp-dialog-section" },
-        createEl(doc, "h3", { text: translate("Resolution") }),
-        createEl(doc, "p", { text: `${translate("Fix")}: ${issue.resolution.fix}` }),
-        createEl(doc, "p", { text: `${translate("Verification")}: ${issue.resolution.verification}` }),
+        createEl(doc, "h3", { text: translate(issue.closureReason ? "Closed" : "Resolution") }),
+        issue.closureReason ? null : createEl(doc, "p", { text: `${translate("Fix")}: ${issue.resolution.fix}` }),
+        createEl(doc, "p", { text: `${translate(issue.closureReason ? "Reason" : "Verification")}: ${issue.closureReason ?? issue.resolution.verification}` }),
         createEl(doc, "p", { className: "cell-sub", text: `${translate("Recorded")}: ${fmtTime(issue.resolution.at)}` }),
         issue.status === "reopened" && issue.reopenedAt
           ? createEl(doc, "p", { className: "cell-sub", text: `${translate("Reopened")}: ${fmtTime(issue.reopenedAt)}` })

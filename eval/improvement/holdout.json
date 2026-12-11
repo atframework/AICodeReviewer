@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "normal-distinct-context",
+      "project": "sample-app",
+      "owner": "review_run",
+      "status": "succeeded",
+      "completed": 6,
+      "read": { "calls": 5, "withEvidence": 5, "repeatedEvidence": 0 },
+      "expected": []
+    },
+    {
+      "id": "large-diff-distinct-context",
+      "project": "sample-engine",
+      "owner": "auto_commit",
+      "status": "succeeded",
+      "completed": 70,
+      "read": { "calls": 65, "withEvidence": 60, "repeatedEvidence": 0 },
+      "expected": []
+    },
+    {
+      "id": "redundant-context-loop",
+      "project": "sample-app",
+      "owner": "review_api",
+      "status": "succeeded",
+      "completed": 14,
+      "read": { "calls": 10, "withEvidence": 10, "repeatedEvidence": 8 },
+      "expected": ["review_evidence_read_repeated"]
+    },
+    {
+      "id": "recovered-stream",
+      "project": "sample-service",
+      "owner": "review_run",
+      "status": "succeeded",
+      "completed": 0,
+      "transport": "recovered",
+      "expected": ["interrupted"]
+    },
+    {
+      "id": "intentional-cancellation",
+      "project": "sample-service",
+      "owner": "im_command",
+      "status": "cancelled",
+      "stopReason": "cancelled",
+      "completed": 0,
+      "transport": "cancelled",
+      "expected": []
+    },
+    {
+      "id": "partial-publication",
+      "project": "sample-engine",
+      "owner": "auto_commit",
+      "status": "failed",
+      "stopReason": "publication_partial",
+      "completed": 4,
+      "publication": [{ "name": "summary", "result": "confirmed" }, { "name": "issue", "result": "rejected" }],
+      "expected": ["publication_partial"]
+    },
+    {
+      "id": "completed-publication",
+      "project": "sample-service",
+      "owner": "im_command",
+      "status": "succeeded",
+      "completed": 4,
+      "publication": [{ "name": "summary", "result": "confirmed" }],
+      "expected": []
+    },
+    {
+      "id": "unclassified-legacy-stream",
+      "project": "sample-app",
+      "owner": "review_api",
+      "status": "succeeded",
+      "completed": 1,
+      "transport": "legacy_interruption",
+      "expected": []
+    },
+    {
+      "id": "missing-execution-record",
+      "project": "sample-engine",
+      "owner": "review_run",
+      "status": "succeeded",
+      "completed": 0,
+      "expected": []
+    }
+  ]
+}

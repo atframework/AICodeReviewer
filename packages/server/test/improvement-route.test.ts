@@ -348,6 +348,7 @@ describe("admin improvement reports API", () => {
     const generation = { snapshotId: "snap-1", config } as Parameters<typeof createAgentOrchestrationRuntime>[0]["config"] extends { admission(): Promise<infer G> } ? G : never;
     const sourceRequestId = randomUUID();
     const sourceRunId = randomUUID();
+    let originalSnapshotAvailable = true;
 
     const runtime = createAgentOrchestrationRuntime({
       queue,
@@ -355,7 +356,10 @@ describe("admin improvement reports API", () => {
       scratchRoot,
       config: {
         admission: async () => generation,
-        resolveGeneration: async () => generation,
+        resolveGeneration: async () => {
+          if (!originalSnapshotAvailable) throw new Error("expired snapshot");
+          return generation;
+        },
         withAdmissionPin: async (_id: string | null, fn: () => Promise<void>) => fn(),
       } as Parameters<typeof createAgentOrchestrationRuntime>[0]["config"],
       source: async () => ({
@@ -460,10 +464,28 @@ describe("admin improvement reports API", () => {
     expect(issue.status).toBe("open");
     expect(issue.actionTask).toEqual({ taskId, workspaceId: "fixture" });
 
+    originalSnapshotAvailable = false;
+    const libraryIssue = `/improvement/libraries/${issue.libraryId}/issues/${issue.id}`;
+    const closeRequest = { method: "POST", headers, body: JSON.stringify({ expected_edition: issue.edition,
+      reason: "The retained receipts cannot identify the cause." }) };
+    expect((await api.request(`${libraryIssue}/close`, { ...closeRequest, headers: { "Content-Type": "application/json" } })).status).toBe(401);
+    expect((await api.request(`${libraryIssue}/close`, closeRequest)).status).toBe(202);
+    await vi.waitFor(async () => {
+      const detail = await (await api.request(libraryIssue, { headers })).json();
+      expect(detail).toMatchObject({ issue: { status: "closed", closureReason: "The retained receipts cannot identify the cause." },
+        library: { edition: issue.edition + 1, pendingExport: false } });
+      const edition = String(issue.edition + 1).padStart(10, "0");
+      expect(await readFile(resolve(dir, knowledgeDir, libId, edition, "INDEX.md"), "utf8")).toContain("· closed");
+    }, { timeout: 5_000 });
+    const active = await (await api.request("/improvement/reports?status=active", { headers })).json();
+    expect(active).toMatchObject({ items: [], summary: { cards: { closed: 1, resolved: 0 } } });
+    expect((await api.request(`${libraryIssue}/close`, closeRequest)).status).toBe(202);
+    originalSnapshotAvailable = true;
+
     // Resolve using the exact actionTask + edition discovered from the reports endpoint.
     const resolveRes = await api.request(
       `/review-long-tasks/v2/${issue.actionTask.taskId}/improvement/issues/${issue.id}/resolve?workspace_id=${issue.actionTask.workspaceId}`,
-      { method: "POST", headers, body: JSON.stringify({ expected_edition: issue.edition, fix: "PR-42", verification: "Verified via replay." }) },
+      { method: "POST", headers, body: JSON.stringify({ expected_edition: issue.edition + 1, fix: "PR-42", verification: "Verified via replay." }) },
     );
     expect(resolveRes.status).toBe(202);
 
@@ -475,14 +497,14 @@ describe("admin improvement reports API", () => {
       };
       expect(detail.issue.status).toBe("resolved");
       expect(detail.issue.resolution?.fix).toBe("PR-42");
-      expect(detail.library.edition).toBe(issue.edition + 1);
+      expect(detail.library.edition).toBe(issue.edition + 2);
       expect(detail.library.actionTask).toEqual({ taskId, workspaceId: "fixture" });
     }, { timeout: 5_000 });
 
     // Withdraw the card and confirm it disappears from items and increments withdrawn count.
     const withdrawRes = await api.request(
       `/review-long-tasks/v2/${taskId}/improvement/issues/${issue.id}/withdraw?workspace_id=fixture`,
-      { method: "POST", headers, body: JSON.stringify({ expected_edition: issue.edition + 1 }) },
+      { method: "POST", headers, body: JSON.stringify({ expected_edition: issue.edition + 2 }) },
     );
     expect(withdrawRes.status).toBe(202);
     const afterWithdraw = await (await api.request("/improvement/reports", { headers })).json() as {

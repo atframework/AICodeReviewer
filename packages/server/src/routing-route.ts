@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 
-import { createReviewRouteShadowStore, readRoutingEvaluationStrata, readRoutingStrategyUsage, type StoreDb } from "@aicr/store";
+import { readMetricPlanning, readRoutingMetrics, summarizeMetricClassifierInputs, summarizeMetricReferences,
+  summarizeMetricStrategies, type StoreDb } from "@aicr/store";
 
 import { summarizeRoutingStrata } from "./review-routing-summary.js";
 import { readObservabilityWindow } from "./observability-window.js";
@@ -9,8 +10,8 @@ export function createRoutingStatsReader(options: {
   readonly store: StoreDb;
   readonly namespace: string;
   readonly minimumEffectiveSamples: (workspace?: string) => number;
+  readonly retentionDays?: () => number;
 }) {
-  const queue = createReviewRouteShadowStore(options.store, options.namespace);
   return async (c: Context) => {
     c.header("Cache-Control", "no-store");
     const scope = readObservabilityWindow(c);
@@ -18,11 +19,14 @@ export function createRoutingStatsReader(options: {
       return c.json({ error: "bad_request", message: "Supply an increasing UTC window up to 31 days and an optional workspace." }, 400);
     }
     try {
-      const [rows, referenceJobs, strategyUsage] = await Promise.all([
-        readRoutingEvaluationStrata(options.store, options.namespace, scope), queue.statistics(scope),
-        readRoutingStrategyUsage(options.store, options.namespace, scope),
+      const days = options.retentionDays?.() ?? 30;
+      const [routing, planning] = await Promise.all([
+        readRoutingMetrics(options.store, options.namespace, scope, days), readMetricPlanning(options.store, options.namespace, scope, days),
       ]);
-      return c.json({ ...summarizeRoutingStrata(rows, scope, options.minimumEffectiveSamples(scope.workspace)), referenceJobs, strategyUsage });
+      const strategyUsage = [...summarizeMetricStrategies(routing.strategy, "review_routing"), ...summarizeMetricStrategies(planning, "task_planning")];
+      return c.json({ ...summarizeRoutingStrata(routing.evaluation, scope, options.minimumEffectiveSamples(scope.workspace)),
+        classifierInput: summarizeMetricClassifierInputs(routing.classifierInputs),
+        referenceJobs: summarizeMetricReferences(routing.references), strategyUsage });
     } catch {
       return c.json({ error: "stats_unavailable", message: "Routing statistics are unavailable for this request." }, 503);
     }

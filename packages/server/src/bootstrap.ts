@@ -294,7 +294,7 @@ import {
 import { ImAuthorizationDirectory } from "./im/authorization-directory.js";
 import { ImQueryService } from "./im/query-service.js";
 import { ImReplyService } from "./im/reply-service.js";
-import { imReviewEvent, ManualReviewService } from "./im/manual-review-service.js";
+import { executeImReviewDispatch, imReviewEvent, ManualReviewService } from "./im/manual-review-service.js";
 import { createImReviewExecutor } from "./im/review-execution.js";
 import {
   MemberDirectoryService,
@@ -5902,7 +5902,7 @@ async function bootstrapServerAppCore(
       await closeSessions();
     };
     const routingStats = store ? createRoutingStatsReader({ store, namespace: configSources.database.namespace,
-      minimumEffectiveSamples: minimumRoutingSamples }) : undefined;
+      minimumEffectiveSamples: minimumRoutingSamples, retentionDays: searchRetentionDays }) : undefined;
     const improvementReports = store ? createImprovementReportsReader({
       store,
       namespace: configSources.database.namespace,
@@ -7134,7 +7134,7 @@ async function bootstrapServerAppCore(
   scheduleTgrepSweep(true);
 
   const shareReviewMetrics = searchObservations
-    ? createSharedReviewSeries(searchObservations, configSources.database.namespace, minimumRoutingSamples, shadowQueue) : async () => [];
+    ? createSharedReviewSeries(searchObservations, configSources.database.namespace, minimumRoutingSamples, searchRetentionDays) : async () => [];
   const reviewMetrics = createReviewMetricsRuntime({ namespace: configSources.database.namespace,
     config: () => currentConfig().observability?.review_metrics,
     readCurrentConfig: () => runtimeConfig.withoutGeneration(async () => (await runtimeConfig.admission()).config.observability?.review_metrics),
@@ -7374,9 +7374,7 @@ async function bootstrapServerAppCore(
         }
         // R13: exactly one shared permit per execution — the queue worker
         // branch already holds it, the timer scan acquires it here.
-        if (handoff.permitHeld) await handoff.execute();
-        else
-          await executionConcurrency.run(handoff.workspaceId, handoff.execute);
+        await executeImReviewDispatch(handoff, executionConcurrency);
       },
       executeReview: createImReviewExecutor({ store, orchestrationOptions,
         async prepareDag({ event, request, resume, signal }, checkGrant) {

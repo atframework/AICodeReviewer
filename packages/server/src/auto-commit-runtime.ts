@@ -11,7 +11,6 @@ import {
   type AutoCommitVcsKind,
   type BatchExecutionCheckpoint,
   type PublicationReceipt,
-  type PublicationReceiptStatus,
   type ReceiptCoverage,
   type ResolvedAutoCommitPolicy,
   type ReviewEvent,
@@ -23,6 +22,7 @@ import type { AicrOutputState } from "@aicr/mcp-output";
 import { PublicationJournal, validateRemotePublicationOperations, type DispatchResult } from "@aicr/outputs";
 import type { BatchExecutionContext } from "./auto-commit-scheduler.js";
 import type { HostedReviewAttachment } from "./hosted-review-dag.js";
+import { receiptStatusForDispatch } from "./publication-receipt.js";
 import {
   runReviewOrchestration,
   summarizeReviewOrchestrationForWebhook,
@@ -30,6 +30,8 @@ import {
   type ReviewAnalysisSnapshot,
   type ServerReviewOrchestrationOptions,
 } from "./review-orchestrator.js";
+
+export { receiptStatusForDispatch } from "./publication-receipt.js";
 
 /**
  * Automatic-commit receive path (design §7.1). The HTTP handler keeps only
@@ -425,38 +427,6 @@ export function readResumePublication(
     summaries: summaries as AicrOutputState["summaries"],
     ...(typeof skipReason === "string" ? { skipReason } : {}),
     ...(analysis !== undefined ? { analysis: analysis as ReviewAnalysisSnapshot } : {}),
-  };
-}
-
-/**
- * Client rejections are failed; transport errors, timeouts and server/gateway
- * failures leave the write outcome unknown (a response is not a rollback).
- * `buffered` results and local problem collection remain pending because
- * nothing reached the remote yet. Shared with the IM request executor.
- */
-export function receiptStatusForDispatch(
-  result: DispatchResult,
-  phase: "problem" | "summary",
-): { readonly status: PublicationReceiptStatus; readonly lastError?: string } | undefined {
-  if (result.status === "published") {
-    const raw = result.raw as { readonly collected?: unknown; readonly kind?: unknown; readonly details?: readonly { readonly kind?: unknown }[] } | undefined;
-    if (raw?.collected === true) {
-      return { status: "pending" };
-    }
-    if (phase === "problem") return { status: "unknown" };
-    return { status: "published", ...(raw?.kind === "partial" || Array.isArray(raw?.details) && raw.details.some(part => part.kind === "partial") ? { lastError: "recipient_partial" } : {}) };
-  }
-  if (result.status === "buffered") {
-    return { status: "pending" };
-  }
-  const detail = result.raw as { readonly failure?: unknown } | undefined;
-  const raw = (detail?.failure ?? result.raw) as { readonly status?: unknown; readonly error?: unknown; readonly kind?: unknown } | undefined;
-  if (raw?.kind === "rejected") {
-    return { status: "failed" };
-  }
-  return {
-    status: typeof raw?.status === "number" && raw.status >= 400 && raw.status < 500 && raw.status !== 408 ? "failed" : "unknown",
-    ...(typeof raw?.error === "string" ? { lastError: raw.error } : {}),
   };
 }
 

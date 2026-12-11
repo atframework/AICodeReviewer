@@ -39,6 +39,8 @@ describe("review task classifier", () => {
     const input = buildReviewClassificationInput(paths, diff)!;
     expect(Buffer.byteLength(input.content)).toBeLessThanOrEqual(3_200);
     expect(input).toMatchObject({ incomplete: true, digest: /^[a-f0-9]{64}$/u });
+    expect(input.incompleteReasons).toContain("line_limit");
+    expect(input.content).not.toContain("incompleteReasons");
     expect(input.content).toContain("peer after");
     expect(input.content).not.toContain("长");
     expect(buildReviewClassificationInput(paths, diff)?.digest).toBe(input.digest);
@@ -51,17 +53,18 @@ describe("review task classifier", () => {
     const input = buildReviewClassificationInput(paths, diff)!;
     expect(Buffer.byteLength(input.content)).toBeLessThanOrEqual(3_200);
     expect(input.incomplete).toBe(true);
+    expect(input.incompleteReasons).toContain("input_budget");
     expect(input.content).toContain("docs/file-0.md");
     expect(input.content).toContain("docs/file-11.md");
   });
 
   it("skips empty changes and marks partial hunks, binary changes and missing files incomplete", () => {
     expect(buildReviewClassificationInput([], undefined)).toBeUndefined();
-    expect(buildReviewClassificationInput(["README.md"], undefined)?.incomplete).toBe(true);
+    expect(buildReviewClassificationInput(["README.md"], undefined)?.incompleteReasons).toEqual(["diff_unavailable"]);
     const partial = parseUnifiedDiff(change("README.md", "old", "new").replace("@@ -1 +1 @@", "@@ -1,2 +1,2 @@"));
-    expect(buildReviewClassificationInput(["README.md"], partial)?.incomplete).toBe(true);
+    expect(buildReviewClassificationInput(["README.md"], partial)?.incompleteReasons).toContain("incomplete_hunk");
     const binary = parseUnifiedDiff("diff --git a/image.png b/image.png\nBinary files a/image.png and b/image.png differ\n");
-    expect(buildReviewClassificationInput(["image.png"], binary)?.incomplete).toBe(true);
+    expect(buildReviewClassificationInput(["image.png"], binary)?.incompleteReasons).toContain("unsupported_diff");
   });
 
   it("uses the dedicated prompt and preserves only the gateway's billing and model metadata", async () => {
@@ -164,7 +167,8 @@ describe("review task classifier", () => {
       const route = await select()(input);
       expect(route).toMatchObject({ chain: "heavy", strategyName: "Evidence triage", recovered: false, classification: { tier: "complex", reason },
         inlineAssessment: { record: expect.any(Function) } });
-      expect(route?.classification).toEqual({ tier: "complex", reason });
+      expect(route?.classification).toEqual({ tier: "complex", reason,
+        ...(reason === "incomplete" ? { incompleteReasons: ["diff_unavailable"] } : {}) });
       await expect(select("Renamed triage")(input)).resolves.toMatchObject({ recovered: true, strategyName: "Evidence triage" });
       expect(client.complete).not.toHaveBeenCalled();
       expect(await ledger.readRun(input)).toEqual([]);

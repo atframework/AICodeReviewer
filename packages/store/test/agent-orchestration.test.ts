@@ -2,13 +2,17 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { contentHashOf, type AgentPlan } from "@aicr/core";
+import { contentHashOf, MigrationRunner, type AgentPlan } from "@aicr/core";
+import Database from "better-sqlite3";
+import pg from "pg";
 import { describe, expect, it } from "vitest";
 import { closeStoreDb, createStoreDb } from "../src/database.js";
-import { createAgentOrchestrationStore } from "../src/agent-orchestration.js";
+import { createAgentOrchestrationStore, improvementCardStatus, IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE } from "../src/agent-orchestration.js";
 import { acceptImDelivery, claimImReviewRequestById, finishImReviewRequest, updateImReviewRequest } from "../src/im-store.js";
 import { createReviewApiRequestStore } from "../src/review-api-requests.js";
 import { insertReviewRun } from "../src/stats.js";
+import { createPgMigrationStore, STORE_MIGRATION_PLAN } from "../src/pg-migrations.js";
+import { createSqliteApplicationMigrationStore, SQLITE_STORE_MIGRATION_PLAN } from "../src/sqlite-migrations.js";
 
 const pgUrl = process.env.AICR_PG_TEST_URL;
 const node = { kind: "execute" as const, score: 20, signals: ["local_read" as const],
@@ -152,12 +156,73 @@ it.skipIf(backend === "postgres" && !pgUrl)("recovers improvement leases and mer
   }
 });
 
+it.skipIf(backend === "postgres" && !pgUrl)("reopens only when the recurrence supplies the required evidence and applies to the verified scope", async () => {
+  const schema = `aicr_agent_${randomUUID().replaceAll("-", "")}`;
+  const db = backend === "sqlite" ? createStoreDb(":memory:") : await createStoreDb({ kind: "postgres", url: pgUrl!, schema });
+  const queue = createAgentOrchestrationStore(db, "test");
+  const library = "recurrence";
+  const verifiedScope = { build: "build-current", snapshot: "snapshot-current" };
+  const findings = ["closed", "resolved"].map(id => ({ id, component: "model" as const, stage: "primary", code: "interrupted",
+    evidence: "HTTP 200 recorded.", analysis: "The stream may have stopped.", check: "Read the receipt." }));
+  async function start(build = verifiedScope.build, snapshot = verifiedScope.snapshot) {
+    const key = { workspaceId: "workspace", taskId: randomUUID() };
+    await queue.submit({ ...key, runId: randomUUID(), snapshot, source: { requestId: randomUUID(), runId: randomUUID(), revision: "fixed" },
+      digest: "input", mode: "execute", budgetMicros: 100, deadline: Date.now() + 60_000, objective: "Verify source.",
+      acceptance: [], maxParallel: 1, promptDigest: "p", improvement: { library, promptDigest: "d" } });
+    const claim = await queue.claim(key, 0, 30_000, () => 10, build);
+    return async (verifiedEvidence: boolean) => {
+      await queue.settle(key, claim!.attempt.id, 0, 0);
+      const job = (await queue.claimImprovement(key, 30_000))!;
+      const recurrences = findings.map(finding => verifiedEvidence ?
+        { ...finding, evidence: "A physical upstream read failed.", check: "Verify the linked retry.", verifiedEvidence } : finding);
+      expect(await queue.applyImprovement(job.run, job.lease!, recurrences)).toBe(true);
+      await queue.finishImprovement(key, job.lease!, "exported");
+      return job.run;
+    };
+  }
+  const cards = async () => (await queue.readImprovementLibrary(library)).cards.map(card => ({
+    id: card.id, count: card.count, status: improvementCardStatus(card), check: card.check,
+  }));
+  try {
+    const source = await (await start())(false);
+    const late = await start();
+    expect(await queue.updateImprovementIssue(source, "closed", 1, {
+      fix: IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, verification: "Only the HTTP status survived.",
+    })).toEqual({ edition: 2 });
+    const closeExport = (await queue.claimImprovement(source, 30_000))!;
+    await queue.finishImprovement(source, closeExport.lease!, "exported");
+    expect(await queue.updateImprovementIssue(source, "resolved", 2, {
+      fix: "verified-fix", verification: "Verified with a working stream.", verifiedScope,
+    })).toEqual({ edition: 3 });
+
+    await delay(10);
+    await late(true);
+    await (await start("old-build"))(false);
+    await (await start(verifiedScope.build, "old-config"))(false);
+    expect(await cards()).toEqual([
+      { id: "closed", count: 4, status: "closed", check: "Read the receipt." },
+      { id: "resolved", count: 4, status: "resolved", check: "Read the receipt." },
+    ]);
+    await (await start("old-build"))(true);
+    expect(await cards()).toEqual([
+      { id: "closed", count: 5, status: "reopened", check: "Verify the linked retry." },
+      { id: "resolved", count: 5, status: "resolved", check: "Read the receipt." },
+    ]);
+    await (await start())(true);
+    expect((await cards())[1]).toMatchObject({ count: 6, status: "reopened" });
+  } finally {
+    if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await closeStoreDb(db);
+  }
+});
+
 it.skipIf(backend === "postgres" && !pgUrl)("indexes existing issue fingerprints and withdrawals when upgrading from schema 31", async () => {
   await mkdir("build/tmp", { recursive: true });
   const folder = await mkdtemp("build/tmp/improvement-index-");
   const schema = `aicr_improvement_index_${randomUUID().replaceAll("-", "")}`;
   const open = () => createStoreDb(backend === "sqlite" ? join(folder, "store.sqlite") : { kind: "postgres", url: pgUrl!, schema });
-  const previous = await open();
+  const sqlite = backend === "sqlite" ? new Database(join(folder, "store.sqlite")) : undefined;
+  const pool = backend === "postgres" ? new pg.Pool({ connectionString: pgUrl!, max: 1, options: `-c search_path=${schema}` }) : undefined;
   const namespace = "migration-fixture";
   const library = "project";
   const edition = 4;
@@ -166,16 +231,21 @@ it.skipIf(backend === "postgres" && !pgUrl)("indexes existing issue fingerprints
   const snapshot = (issue: string) => JSON.stringify({ edition, cards: [{ id: issue, code: "plan_not_submitted", count, analysis },
     { id: "unrelated", code: "no_progress", count: 1, analysis: "Not part of the current evidence." }], overflow: 0, withdrawn: ["old"] });
   try {
-    // Strip only the newly added schema from this test database to model a v31 store with live data.
-    if (previous.kind === "sqlite") {
-      previous.sqlite.exec("DROP TABLE agent_improvement_issue_index; DROP INDEX idx_agent_orchestration_window; DELETE FROM _migrations WHERE name >= '032_agent_improvement_index'");
-      const insert = previous.sqlite.prepare("INSERT INTO agent_improvement_libraries VALUES (?, ?, ?, ?)");
+    if (sqlite) {
+      await new MigrationRunner(createSqliteApplicationMigrationStore(sqlite), [{ ...SQLITE_STORE_MIGRATION_PLAN,
+        targetVersion: 31, steps: SQLITE_STORE_MIGRATION_PLAN.steps.slice(0, 31) }]).apply();
+      const insert = sqlite.prepare("INSERT INTO agent_improvement_libraries VALUES (?, ?, ?, ?)");
       insert.run(namespace, library, edition, snapshot("matched"));
       insert.run(namespace, "other-project", edition, snapshot("different"));
       insert.run("other-namespace", library, edition, snapshot("different"));
     } else {
-      await previous.pool.query("DROP TABLE agent_improvement_issue_index; DROP INDEX idx_agent_orchestration_window; DELETE FROM schema_migrations WHERE namespace = 'store' AND to_version >= 32");
-      await previous.pool.query(`INSERT INTO agent_improvement_libraries VALUES ($1, $2, $3, $4), ($1, 'other-project', $3, $5),
+      await pool!.query(`CREATE SCHEMA "${schema}"`);
+      const client = await pool!.connect();
+      try {
+        await new MigrationRunner(createPgMigrationStore(client), [{ ...STORE_MIGRATION_PLAN,
+          targetVersion: 31, steps: STORE_MIGRATION_PLAN.steps.slice(0, 31) }]).apply();
+      } finally { client.release(); }
+      await pool!.query(`INSERT INTO agent_improvement_libraries VALUES ($1, $2, $3, $4), ($1, 'other-project', $3, $5),
         ('other-namespace', $2, $3, $5)`, [namespace, library, edition, snapshot("matched"), snapshot("different")]);
     }
     const upgraded = await open();
@@ -190,8 +260,11 @@ it.skipIf(backend === "postgres" && !pgUrl)("indexes existing issue fingerprints
       await closeStoreDb(upgraded);
     }
   } finally {
-    if (previous.kind === "postgres") await previous.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
-    await closeStoreDb(previous);
+    if (pool) {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await pool.end();
+    }
+    sqlite?.close();
     await rm(folder, { recursive: true, force: true });
   }
 });
@@ -357,6 +430,8 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     const attempt = await queue.claimHostedReview(key, "input", first!.fence, "im_command");
     expect(attempt).toBeTypeOf("string");
     expect(await queue.recordHostedDiagnostic(key, attempt!, "unsupported_review_tool")).toBe(true);
+    const evidence = { reads: { context: { calls: 2, withEvidence: 2, repeatedEvidence: 1 } } };
+    expect(await queue.recordHostedEvidence(key, attempt!, evidence)).toBe(true);
     await updateImReviewRequest(db, { requestId, fence: first!.fence, state: "publishing", releaseLease: true, now });
     const second = await claimImReviewRequestById(db, { namespace: "test", requestId, owner: "second", now, leaseMs: 60_000 });
     expect(await queue.claimHostedReview(key, "input", first!.fence, "im_command")).toBeUndefined();
@@ -365,6 +440,8 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     expect(takeover).not.toBe(attempt);
     expect(await queue.recordHostedDiagnostic(key, attempt!, "unsupported_review_tool")).toBeUndefined();
     expect(await queue.recordHostedDiagnostic(key, takeover!, "unsupported_review_tool")).toBe(true);
+    expect(await queue.recordHostedEvidence(key, attempt!, evidence)).toBeUndefined();
+    expect(await queue.recordHostedEvidence(key, takeover!, { publication: [] })).toBe(true);
     expect(await queue.read(key)).toMatchObject({ status: "executing", attemptsStarted: 2, runId });
     await queue.reconcileHostedReviews();
     expect(await queue.listImprovementJobs()).toEqual([]);
@@ -372,7 +449,8 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     await queue.reconcileHostedReviews();
     await queue.reconcileHostedReviews();
     expect(await queue.listImprovementJobs()).toMatchObject([{ ...key, runId, status: "failed", stopReason: "publication_partial",
-      attemptsStarted: 2, diagnosticSignals: { unsupported_review_tool: 2 }, improvementJob: { status: "pending" } }]);
+      attemptsStarted: 2, diagnosticSignals: { unsupported_review_tool: 2 }, improvementJob: { status: "pending" },
+      hostedEvidence: [{ attemptId: attempt, ...evidence }, { attemptId: takeover, publication: [] }] }]);
   } finally {
     if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
     await closeStoreDb(db);

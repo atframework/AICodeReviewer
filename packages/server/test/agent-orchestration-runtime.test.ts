@@ -270,12 +270,13 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     }, { timeout: 5_000 });
     const afterWithdrawal = randomUUID();
     libraryRead.mockClear();
+    const callsBeforeWithdrawal = diagnosticCalls.length;
     expect((await submit("Missing tool call", afterWithdrawal)).status).toBe(202);
     await vi.waitFor(async () => expect(await get(afterWithdrawal)).toMatchObject({
       improvement_loop: { status: "no_issue" },
     }), { timeout: 5_000 });
     expect(libraryRead).not.toHaveBeenCalled();
-    expect(diagnosticCandidates.at(-1)).toEqual([]);
+    expect(diagnosticCalls).toHaveLength(callsBeforeWithdrawal);
     await appendFile(join(directory, "0000000006", "INDEX.md"), "\nchanged outside the writer\n");
     database.sqlite.prepare("DELETE FROM agent_improvement_libraries WHERE library_id = ?").run(scope);
     const corrupted = randomUUID();

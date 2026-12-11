@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 
 import { dirname, join, resolve } from "node:path";
 import { contentHashOf, scrubText } from "@aicr/core";
 import { MAX_DIFF_SUMMARY_REQUESTS, type LlmGatewayChatClient } from "@aicr/llm";
-import { issueResolved, type AgentImprovementFinding, type AgentRun, type createAgentOrchestrationStore, type createReviewModelRequestStore, type ModelRequestPhase } from "@aicr/store";
+import { improvementCardStatus, IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, issueResolved, type AgentImprovementFinding, type AgentRun, type createAgentOrchestrationStore, type createReviewModelRequestStore, type ModelRequestPhase } from "@aicr/store";
 import { z } from "zod";
 import type { TgrepStrategyEvaluation } from "./tgrep-strategy-evaluation.js";
 import { budgetedTaskJournal, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
@@ -12,7 +12,7 @@ type Queue = ReturnType<typeof createAgentOrchestrationStore>;
 type Ledger = ReturnType<typeof createReviewModelRequestStore>;
 type ModelRequests = Awaited<ReturnType<Ledger["readRun"]>>;
 type Library = Awaited<ReturnType<Queue["readImprovementLibrary"]>>;
-type Signal = Omit<AgentImprovementFinding, "analysis" | "check">;
+type Signal = Omit<AgentImprovementFinding, "analysis">;
 
 const legacyModelPhases: readonly ModelRequestPhase[] = ["primary", "follow_up", "compaction", "diff_summary", "session_compaction", "classifier", "subagent",
   "long_task_step", "long_task_verify", "planner", "replan", "execute", "verify", "review", "summary", "memory_extraction"];
@@ -23,6 +23,7 @@ const maxOutputTokens = 2048;
 const cardId = z.string().regex(/^[a-f0-9]{64}$/u);
 const cardDate = z.int().min(0).max(8_640_000_000_000_000);
 const cardText = z.string().max(512).refine(value => safeText(value) !== undefined);
+const verificationScope = z.strictObject({ build: cardId, snapshot: z.string().regex(/^[a-zA-Z0-9_.:-]{1,128}$/u).optional() });
 const fileCard = z.strictObject({
   id: cardId, component: z.enum(["agent", "model", "tool"]),
   stage: z.string().regex(/^[a-z0-9_]{1,40}$/u), code: z.string().regex(/^[a-z0-9_]{1,96}$/u),
@@ -30,7 +31,7 @@ const fileCard = z.strictObject({
   firstAt: cardDate, lastAt: cardDate, firstRunId: z.uuid(), lastRunId: z.uuid(),
   samples: z.array(cardText).max(6),
   notes: z.array(z.strictObject({ analysis: cardText, check: cardText })).max(3).optional(),
-  resolution: z.strictObject({ at: cardDate, fix: cardText, verification: cardText }).optional(),
+  resolution: z.strictObject({ at: cardDate, fix: cardText, verification: cardText, verifiedScope: verificationScope.optional() }).optional(),
   reopenedAt: cardDate.optional(),
 }).refine(card => card.firstAt <= card.lastAt);
 const fileLibrary = z.strictObject({
@@ -45,10 +46,19 @@ const manifestName = "LIBRARY.json";
 export const improvementLeaseMs = 120_000;
 export const resolveImprovementIssueInput = z.strictObject({
   expected_edition: z.int().positive(),
-  fix: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/u),
+  fix: z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/u).refine(value => value !== IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE),
   verification: z.string().trim().min(1).max(256).refine(value => safeText(value) !== undefined),
+  verified_scope: verificationScope.optional(),
 });
+
+export function improvementResolution({ fix, verification, verified_scope }: z.infer<typeof resolveImprovementIssueInput>) {
+  return { fix, verification, ...(verified_scope ? { verifiedScope: { build: verified_scope.build,
+    ...(verified_scope.snapshot !== undefined ? { snapshot: verified_scope.snapshot } : {}) } } : {}) };
+}
 export const withdrawImprovementIssueInput = resolveImprovementIssueInput.pick({ expected_edition: true });
+export const closeImprovementIssueInput = resolveImprovementIssueInput.pick({ expected_edition: true }).extend({
+  reason: resolveImprovementIssueInput.shape.verification,
+});
 const outcomeSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("no_issue") }),
   z.strictObject({ outcome: z.literal("insufficient_evidence") }),
@@ -59,8 +69,42 @@ const outcomeSchema = z.discriminatedUnion("outcome", [
   })).min(1).max(4) }),
 ]);
 
-function signalFor(component: Signal["component"], stage: string, code: string, evidence: string, variant?: string): Signal {
-  return { id: contentHashOf([1, component, stage, code, variant]), component, stage, code, evidence };
+function signalFor(component: Signal["component"], stage: string, code: string, evidence: string, check: string,
+  variant?: string, verifiedEvidence = false): Signal {
+  return { id: contentHashOf([1, component, stage, code, variant]), component, stage, code, evidence, check, verifiedEvidence };
+}
+
+function summarizeHostedEvidence(run: AgentRun) {
+  const snapshots = run.hostedEvidence ?? [];
+  const reads = snapshots.flatMap(attempt => Object.entries(attempt.reads ?? {}));
+  const duplicates = reads.filter(([, counts]) => counts.repeatedEvidence > 0);
+  const outcomes = snapshots.flatMap(attempt => attempt.publication ?? []);
+  const problemChannels = outcomes.filter(channel => channel.unknown || channel.rejected || channel.partial);
+  const readCoverage = snapshots.some(attempt => attempt.reads) ?
+    (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.readKeysTruncated) ? "bounded" : "observed") : "missing";
+  const publicationCoverage = snapshots.some(attempt => attempt.publication) ?
+    (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.publicationTruncated) ? "bounded" : "observed") : "missing";
+  return { duplicates, problemChannels, readCoverage, publicationCoverage };
+}
+
+function publicationSignal(code: string, channels: ReturnType<typeof summarizeHostedEvidence>["problemChannels"]) {
+  const details = channels.slice(0, 2).map(item =>
+    `${item.channel.slice(0, 10)}/${item.phase}: unknown=${item.unknown}, rejected=${item.rejected}, partial=${item.partial}`);
+  return signalFor("tool", "publishing", code, `Publication signal ${code}. ${details.length
+    ? `Affected channel receipts (${channels.length} observations): ${details.join("; ")}.` : "No affected channel receipt was retained."}`,
+  `Missing: ${channels.length ? "recipient acceptance for affected deliveries" : "channel outcome receipt"}. Inspect: publication phase and confirmed/rejected/unknown/partial counts. Pass: every intended delivery has a confirmed receipt.`,
+    undefined, channels.some(channel => channel.rejected || channel.partial));
+}
+
+function modelSignal(row: ModelRequests[number], retry: ModelRequests[number] | undefined, code: string, variant: string) {
+  const receipt = row.receipt;
+  const evidence = [`state=${receipt?.state ?? "unknown"}`, `http=${receipt?.status ?? "unrecorded"}`,
+    `interruption=${receipt?.interruptionReason ?? "unrecorded"}`, `terminal=${receipt?.terminalEvent ?? "unrecorded"}`,
+    `linked_retry=${retry?.receipt?.state ?? (retry ? "unknown" : "unrecorded")}`].join(", ");
+  const missing = receipt?.interruptionReason ? "upstream or worker cause for the recorded event" : "transport interruption reason";
+  return signalFor("model", row.phase, code, `${row.phase} (model ${variant.slice(0, 12)}): ${evidence}.`,
+    `Missing: ${missing}. Inspect: interruptionReason, terminalEvent and retryOfTurn. Pass: the repeat request reaches a terminal event and completes.`,
+    variant, Boolean(receipt?.interruptionReason || receipt?.state === "rejected" && receipt.status !== undefined));
 }
 
 function summarizeHostedReviewRequests(requests: ModelRequests) {
@@ -88,41 +132,64 @@ function summarizeHostedReviewRequests(requests: ModelRequests) {
   return { phases, largestSummaryPass };
 }
 
-function collectSignals(run: AgentRun, requests: ModelRequests) {
+export function collectSignals(run: AgentRun, requests: ModelRequests) {
   const signals = new Map<string, Signal>();
   const model429 = new Map<string, Set<ModelRequestPhase>>();
   const responseLimitPhases = new Set<ModelRequestPhase>();
   function add(signal: Signal) { signals.set(signal.id, signal); }
+  const hosted = run.hostedReview && summarizeHostedEvidence(run);
+  const affectedChannels = hosted ? hosted.problemChannels : [];
   if (run.stopReason && run.stopReason !== "cancelled") {
     const agent = ["plan_not_submitted", "no_progress", "replan_limit"].includes(run.stopReason);
-    const stage = run.stopReason.startsWith("publication_") ? "publishing" : "task";
-    add(signalFor(agent ? "agent" : "tool", stage, run.stopReason, `v2 reported ${run.stopReason}.`));
+    const code = run.stopReason;
+    add(code.startsWith("publication_") ? publicationSignal(code, affectedChannels)
+      : signalFor(agent ? "agent" : "tool", "task", code, `v2 reported ${code}.`,
+        agent ? "Missing: accepted plan or node progress. Inspect: stopReason and the plan and node receipts. Pass: the task submits a valid plan and satisfies the acceptance checks."
+          : "Missing: successful task receipt. Inspect: stopReason and the failed stage receipt. Pass: the same stage completes with an accepted receipt."));
+  } else if (affectedChannels.some(channel => channel.rejected || channel.partial)) {
+    const code = affectedChannels.some(channel => channel.partial) ? "publication_partial" : "publication_rejected";
+    add(publicationSignal(code, affectedChannels));
   }
   for (const [code, count] of Object.entries(run.diagnosticSignals ?? {})) {
-    add(signalFor(code === "source_read_failed" ? "tool" : "agent", "execution", code, `${code} occurred ${count} time(s).`));
+    add(signalFor(code === "source_read_failed" ? "tool" : "agent", "execution", code, `${code} occurred ${count} time(s).`,
+      "Missing: an accepted result for the affected operation. Inspect: the fixed diagnostic code and stage receipt. Pass: replay completes without the same diagnostic code."));
   }
   const execution = requests.filter(row => row.phase !== "improvement_loop");
   const review = run.hostedReview && summarizeHostedReviewRequests(execution);
   if (review) {
     if (review.largestSummaryPass > MAX_DIFF_SUMMARY_REQUESTS) {
       add(signalFor("tool", "diff_summary", "diff_summary_request_limit_exceeded",
-        `A single diff-summary pass completed ${review.largestSummaryPass} model requests. The per-pass limit is ${MAX_DIFF_SUMMARY_REQUESTS}, including retries and model switches.`));
+        `A single diff-summary pass completed ${review.largestSummaryPass} requests. Limit: ${MAX_DIFF_SUMMARY_REQUESTS}, including retries and model switches.`,
+        `Missing: a pass within budget. Inspect: diff_summary requests grouped by invocation. Pass: a pass uses at most ${MAX_DIFF_SUMMARY_REQUESTS} requests.`, undefined, true));
     }
     const count = review.phases.review_session.completed;
-    if (count > reviewRequestReference) {
-      add(signalFor("agent", "review_session", "review_request_count_high",
-        `The review completed ${count} primary or follow-up model requests. This exceeds the diagnostic reference of ${reviewRequestReference}. Check for repeated work in the review session.`));
+    const duplicates = hosted ? hosted.duplicates : [];
+    if (count > reviewRequestReference || duplicates.length) {
+      const repeated = duplicates.reduce((sum, [, value]) => sum + value.repeatedEvidence, 0);
+      const code = count > reviewRequestReference ? "review_request_count_high" : "review_evidence_read_repeated";
+      add(signalFor("agent", "review_session", code,
+        `${count} completed review requests (reference ${reviewRequestReference}). Repeated successful reads: ${repeated}${duplicates.length
+          ? ` (${[...new Set(duplicates.map(([kind]) => kind))].join(", ")})` : ""}. Read coverage: ${hosted && hosted.readCoverage}.`,
+        "Missing: proof the repeated reads added evidence. Inspect: diagnostic_evidence reads.repeatedEvidence and review coverage. Pass: the same review reaches equivalent evidence with fewer redundant reads.", undefined, repeated > 0));
     }
+  }
+  const retries = new Map<string, ModelRequests[number]>();
+  for (const row of execution) {
+    if (row.receipt?.retryOfTurn === undefined) continue;
+    const key = `${row.invocationId}:${row.receipt.retryOfTurn}`;
+    if (!retries.has(key) || row.receipt.state === "completed") retries.set(key, row);
   }
   for (const row of execution) {
     const state = row.receipt?.state ?? "unknown_receipt";
-    if (state === "not_sent" || state === "completed") continue;
+    if (state === "not_sent" || state === "completed" &&
+      (row.receipt?.terminalEvent !== "missing" || !run.stopReason || run.stopReason === "cancelled")) continue;
+    if (run.stopReason === "cancelled" && row.receipt?.interruptionReason === "host_cancel") continue;
     if (state === "interrupted" && row.receipt?.interruptionReason === "response_limit") {
       responseLimitPhases.add(row.phase);
       continue;
     }
     const http = row.receipt?.status;
-    const code = http && http >= 400 ? `${state}_http_${http}` : state;
+    const code = state === "completed" ? "stream_terminal_missing" : http && http >= 400 ? `${state}_http_${http}` : state;
     const variant = contentHashOf([row.providerId, row.modelId]);
     if (state === "rejected" && http === 429) {
       const phases = model429.get(variant) ?? new Set<ModelRequestPhase>();
@@ -130,31 +197,48 @@ function collectSignals(run: AgentRun, requests: ModelRequests) {
       model429.set(variant, phases);
       continue;
     }
-    add(signalFor("model", row.phase, code, `${row.phase}: ${code} (model ${variant.slice(0, 12)}).`, variant));
+    const signal = modelSignal(row, retries.get(`${row.invocationId}:${row.turn}`), code, variant);
+    if (!signals.get(signal.id)?.verifiedEvidence || signal.verifiedEvidence) add(signal);
   }
   if (responseLimitPhases.size) {
     const phases = [...responseLimitPhases].sort().join(", ");
-    add(signalFor("tool", "request", "response_limit", `The built-in host reached its response byte limit in: ${phases}.`));
+    add(signalFor("tool", "request", "response_limit", `The built-in host reached its response byte limit in: ${phases}.`,
+      "Missing: complete response within the host byte limit. Inspect: response_limit and the affected model window. Pass: replay reaches the terminal event within the limit.", undefined, true));
   }
   for (const [variant, phases] of model429) {
     const code = "rejected_http_429";
     const signal = signalFor("model", "request", code,
-      `${[...phases].sort().join(", ")}: ${code} (model ${variant.slice(0, 12)}).`, variant);
+      `${[...phases].sort().join(", ")}: ${code} (model ${variant.slice(0, 12)}).`,
+      "Missing: the provider's limit or quota reason. Inspect: provider limit records for each recorded phase. Pass: requests complete at the expected concurrency and budget.", variant, true);
     add({ ...signal, relatedIds: legacyModelPhases.map(phase => contentHashOf([1, "model", phase, code, variant])) });
   }
-  return { evidence: [...signals.values()].slice(0, 16), omitted: Math.max(0, signals.size - 16),
+  const ordered = [...signals.values()].sort((a, b) => Number(b.verifiedEvidence) - Number(a.verifiedEvidence));
+  return { evidence: ordered.slice(0, 16), omitted: Math.max(0, signals.size - 16),
     requests: execution.length, completed_requests: execution.filter(row => row.receipt?.state === "completed").length,
+    coverage: { missingModelReceipts: execution.filter(row => !row.receipt).length,
+      ...(hosted ? { reads: hosted.readCoverage, publication: hosted.publicationCoverage } : {}) },
     ...(review ? { review_request_usage: review.phases } : {}) };
 }
 
-export function withTgrepStrategyEvaluation<T extends ReturnType<typeof collectSignals>>(collected: T,
+export function withTgrepStrategyEvaluation<T extends { evidence: Signal[] }>(collected: T,
   evaluation: TgrepStrategyEvaluation | undefined, incrementalEnabled: boolean): T {
   const code = evaluation?.decision === "candidate_enable" && !incrementalEnabled ? "search_incremental_candidate"
     : evaluation?.decision === "keep_disabled" && incrementalEnabled ? "search_incremental_regression" : undefined;
   if (!evaluation || !code) return collected;
   const evidence = JSON.stringify({ kind: "tgrep_strategy_evaluation", decision: evaluation.decision,
     reasons: evaluation.reasons, repositories: evaluation.cases.length });
-  return { ...collected, evidence: [...collected.evidence, signalFor("tool", "search_index", code, evidence, evaluation.decision)] };
+  return { ...collected, evidence: [...collected.evidence, signalFor("tool", "search_index", code, evidence,
+    "Missing: independent replay under equivalent hardware and revisions. Inspect: search strategy evaluation and cache outcomes. Pass: incremental reads preserve search accuracy and improve the measured latency.",
+    evaluation.decision, true)] };
+}
+
+export function diagnoseWithReceiptRules(run: AgentRun, collected: ReturnType<typeof collectSignals>, hasCandidates: boolean) {
+  if (hasCandidates) return "model";
+  if (collected.evidence.length || run.status === "skipped" || run.stopReason === "cancelled") return "no_issue";
+  if (run.status !== "succeeded" || collected.completed_requests === 0 && collected.coverage.reads !== "observed") {
+    return "insufficient_evidence";
+  }
+  return "no_issue";
 }
 
 function safeText(input: string) {
@@ -162,7 +246,7 @@ function safeText(input: string) {
   return input;
 }
 
-function parseFindings(content: string, evidence: readonly Signal[]) {
+export function parseFindings(content: string, evidence: readonly Signal[]) {
   if (Buffer.byteLength(content) > 8192) throw new Error("Improvement output exceeds its size limit.");
   const output = outcomeSchema.parse(JSON.parse(content));
   if (output.outcome !== "findings") return output;
@@ -175,7 +259,7 @@ function parseFindings(content: string, evidence: readonly Signal[]) {
       throw new Error("Invalid improvement evidence.");
     }
     used.add(signal.id);
-    return { ...signal, analysis, check };
+    return { ...signal, analysis };
   });
   return { outcome: output.outcome, findings };
 }
@@ -335,14 +419,18 @@ async function publish(root: string, libraryId: string, library: Library, author
         ];
         if (card.notes?.length) body.push("## Other explanations to verify", "",
           ...card.notes.map(note => `- ${markdown(note.analysis)} Check: ${markdown(note.check)}`), "");
-        if (card.resolution) body.push("## Resolution", "", `Fix: ${markdown(card.resolution.fix)}`,
-          `Verified: ${markdown(card.resolution.verification)}`, `Recorded: ${new Date(card.resolution.at).toISOString()}`, "",
+        if (card.resolution) body.push(...(card.resolution.fix === IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE
+          ? ["## Closed with insufficient evidence", "", markdown(card.resolution.verification)]
+          : ["## Resolution", "", `Fix: ${markdown(card.resolution.fix)}`, `Verified: ${markdown(card.resolution.verification)}`]),
+        `Recorded: ${new Date(card.resolution.at).toISOString()}`, "",
+          ...(card.resolution.verifiedScope ? [`Verified build: ${markdown(card.resolution.verifiedScope.build)}`,
+            ...(card.resolution.verifiedScope.snapshot === undefined ? [] : [`Verified snapshot: ${markdown(card.resolution.verifiedScope.snapshot)}`]), ""] : []),
           ...(issueResolved(card) || !card.reopenedAt ? [] : [`Reopened: ${new Date(card.reopenedAt).toISOString()}`, ""]));
         await write(`issues/${card.id}.md`, body.join("\n"));
       }
       const index = ["# Agent Improvement Loop", "", `Edition: ${library.edition}`, `Findings above capacity: ${library.overflow}`,
         `Findings with more than one matching card: ${library.reviewNeeded ?? 0}`, "",
-        ...cards.map(card => `- [${markdown(card.code)}](issues/${card.id}.md) · ${card.component}/${card.stage} · ${card.count} task(s) · ${issueResolved(card) ? "resolved" : card.reopenedAt ? "reopened" : "open"}`), ""];
+        ...cards.map(card => `- [${markdown(card.code)}](issues/${card.id}.md) · ${card.component}/${card.stage} · ${card.count} task(s) · ${improvementCardStatus(card)}`), ""];
       await write("INDEX.md", index.join("\n"));
       const payload = { version: 1, id: libraryId, ...library, files, publishedAt: Date.now() };
       await writeFile(join(stage, manifestName), JSON.stringify({ library: payload, digest: contentHashOf(payload) }),
@@ -362,6 +450,21 @@ async function publish(root: string, libraryId: string, library: Library, author
   if (!await authorized()) return false;
   await pruneImprovementExports(root, libraryId, verified);
   return true;
+}
+
+export async function hasPublishedImprovementLibrary(root: string, libraryId: string) {
+  if (!cardId.safeParse(libraryId).success) return false;
+  const folder = join(root, libraryId);
+  if (!await directory(folder, false)) return false;
+  const edition = await latestPublishedEdition(folder);
+  if (!edition) return false;
+  await readPublishedOrNewer(folder, libraryId, edition);
+  return true;
+}
+
+export async function publishImprovementLibrary(queue: Queue, libraryId: string, root: string, authorized: () => Promise<boolean>) {
+  const library = await queue.readImprovementLibrary(libraryId);
+  return await authorized() && await publish(join(root, libraryId), libraryId, library, authorized);
 }
 
 export async function executeAgentImprovement(options: {
@@ -415,11 +518,23 @@ export async function executeAgentImprovement(options: {
     }
     const withdrawn = new Set(matches.withdrawn);
     const evidence = collected.evidence.filter(item => !signalIds(item).some(id => withdrawn.has(id)));
+    const decision = diagnoseWithReceiptRules(run, collected, evidence.length > 0);
+    if (decision !== "model") {
+      await finish(decision, decision === "insufficient_evidence" ? "execution_receipts_unavailable" : undefined);
+      return;
+    }
     const candidateIds = new Set(evidence.flatMap(signalIds));
     const candidates = matches.cards.filter(card => candidateIds.has(card.id)).slice(0, 5)
       .map(({ id, code, count, analysis }) => ({ id, code, count, analysis: analysis.slice(0, 96) }));
-    const input = JSON.stringify({ result: run.status, plans: run.activeVersion, attempts: run.attemptsStarted,
-      ...collected, evidence: evidence.map(({ id, component, stage, code, evidence }) => ({ id, component, stage, code, evidence })), candidates });
+    const observations = evidence.map(({ id, component, stage, code, evidence, check }) => ({ id, component, stage, code, evidence, check }));
+    const modelInput = { ...collected, result: run.status, plans: run.activeVersion, attempts: run.attemptsStarted,
+      evidence: observations, candidates };
+    let input = JSON.stringify(modelInput);
+    while (Buffer.byteLength(input) > 8192 && observations.length > 1) {
+      observations.pop();
+      modelInput.omitted++;
+      input = JSON.stringify(modelInput);
+    }
     const model = chain.members[0];
     const ceiling = taskRequestCeiling(chain, maxRequests);
     if (!model || ceiling === undefined || Buffer.byteLength(input) > 8192) {
@@ -443,7 +558,7 @@ export async function executeAgentImprovement(options: {
         },
       });
       if (reply.budgetExceeded) throw new Error("Improvement budget exceeded.");
-      output = parseFindings(reply.content, evidence);
+      output = parseFindings(reply.content, evidence.slice(0, observations.length));
     } catch {
       if (!stopping.aborted) await finish("failed", signal.aborted ? "timeout" : "model_or_output_unavailable");
       return;
@@ -467,8 +582,7 @@ export async function executeAgentImprovement(options: {
     }
     if (!applied) return;
   }
-  const library = await queue.readImprovementLibrary(libraryId);
-  if (await authorized() && await publish(root, libraryId, library, authorized)) {
+  if (await publishImprovementLibrary(queue, libraryId, options.root, authorized)) {
     await finish("exported");
   } else if (!stopping.aborted) {
     await finish("skipped", "source_or_configuration_unavailable");

@@ -4,6 +4,13 @@ export const tieredReviewStrategyName = "tiered-review";
 export const scoreBasedPlanningStrategyName = "score-based-dag";
 export const fixedReviewPlanningStrategyName = "fixed-review-dag";
 
+export const REVIEW_CLASSIFICATION_INCOMPLETE_REASONS = [
+  "diff_unavailable", "file_limit", "missing_file", "unmatched_file", "path_limit",
+  "input_budget", "unsupported_diff", "incomplete_hunk", "line_limit", "empty_evidence",
+] as const;
+
+export type ReviewClassificationIncompleteReason = typeof REVIEW_CLASSIFICATION_INCOMPLETE_REASONS[number];
+
 const strategyNameSchema = z.string().min(1).max(64)
   .regex(/^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._-]*$/u)
   .refine(name => name === name.trim(), { message: "Strategy names must not have trailing whitespace." });

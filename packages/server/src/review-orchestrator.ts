@@ -65,7 +65,8 @@ import {
 import type { BuiltinReviewSessionRecovery } from "./builtin-review-session.js";
 import { prepareBuiltinSessionFork } from "./builtin-session-navigation.js";
 import { createReviewDataHandler } from "./review-data.js";
-import type { ReviewModelRequestJournal } from "@aicr/store";
+import type { HostedReviewEvidence, ReviewModelRequestJournal } from "@aicr/store";
+import { createReviewDiagnosticEvidence } from "./review-diagnostic-evidence.js";
 import { BuiltinPackageStartupError, runBuiltinAgentProcess } from "./builtin-agent-process.js";
 import { createBuiltinLensSnapshot } from "./builtin-lens-snapshot.js";
 import { loadReviewRouteAssessmentInstruction, ROUTING_ASSESSMENT_INPUT_SCHEMA, type RoutingAssessment } from "./review-route-assessment.js";
@@ -325,6 +326,7 @@ export interface ServerReviewOrchestrationOptions {
   readonly beforeAgentCall?: (model: ModelSpec) => Promise<void>;
   readonly onAgentCost?: (costUsd: number) => void;
   readonly onUnsupportedAgentReviewTool?: () => Promise<void>;
+  readonly onReviewDiagnosticEvidence?: (evidence: HostedReviewEvidence) => Promise<void>;
   readonly allowDirectFallback?: boolean;
   readonly hostedReviewDag?: boolean;
   /** Resolve once per run; all model-dependent options belong to that workspace. */
@@ -609,6 +611,7 @@ interface ToolCallExecutionResult {
   readonly invalidContextRequestCount: number;
   readonly invalidReviewOutputCount: number;
   readonly invalidReviewOutputs: readonly InvalidToolCallResponse[];
+  readonly routingAssessment?: RoutingAssessment;
 }
 
 interface ParseToolCallOptions {
@@ -632,6 +635,27 @@ interface ReviewCompletionResult {
   readonly requestCount?: number;
   /** Number of ordered model-chain transitions made for this completion. */
   readonly fallbackCount?: number;
+}
+
+function captureReviewRoutingAssessment(inline: NonNullable<ReviewRouteSelection["inlineAssessment"]>, initial?: RoutingAssessment) {
+  let assessment = initial;
+  return {
+    wrap(output: AicrOutputToolDefinition): AicrOutputToolDefinition {
+      if (output.name !== "aicr.publish_summary" && output.name !== "aicr.skip") return output;
+      return {
+        ...output,
+        async call(input: unknown) {
+          const result = await output.call(input);
+          if (assessment?.state !== "decisive") {
+            const candidate = inline.validate(isPlainObject(input) ? input.routing_assessment : undefined);
+            if (candidate.state === "decisive" || !assessment || assessment.reason === "missing") assessment = candidate;
+          }
+          return result;
+        },
+      };
+    },
+    result: (): RoutingAssessment => assessment ?? { state: "unknown", reason: "missing" },
+  };
 }
 
 type ConcreteReviewUsageSource = Exclude<
@@ -2355,7 +2379,8 @@ async function runAgentReviewInDirs(
   let hostAgentDir: string | undefined;
   let builtinRun: Awaited<ReturnType<typeof runBuiltinAgentProcess>> | undefined;
   const builtinCollector = agentAdapter.kind === "builtin" ? new AicrOutputCollector() : undefined;
-  let routingAssessment: RoutingAssessment | undefined;
+  const inline = builtinCollector ? bundleContext?.inlineAssessment : undefined;
+  const routingAssessment = inline && captureReviewRoutingAssessment(inline);
   let searchSpool: { readonly host: string; readonly sandbox: string; readonly from: number } | undefined;
   const builtinPackages = builtinCollector && ["docker", "podman", "docker_socket"].includes(sandbox.kind)
     ? bundleContext?.builtinPackages ?? [] : [];
@@ -2586,29 +2611,24 @@ async function runAgentReviewInDirs(
     };
     if (builtinCollector) {
       const staged = new Map(createAicrOutputToolRegistry(builtinCollector).map(tool => [tool.name, tool]));
-      const inline = bundleContext?.inlineAssessment;
       const assessmentInstruction = inline ? inline.instruction ?? await loadReviewRouteAssessmentInstruction() : "";
       const hostTools = (bundleContext?.hostTools ?? []).map(tool => {
         const output = staged.get(tool.name);
         if (!output) return tool;
         if (tool.name === "aicr.report_problem") return output;
         if (tool.name !== "aicr.publish_summary" && tool.name !== "aicr.skip") return tool;
-        if (!inline) return output;
+        if (!routingAssessment) return output;
         return {
-          ...output,
-          description: `${output.description} ${assessmentInstruction}`,
+          ...routingAssessment.wrap(output),
+          description: `${output.description} Include routing_assessment as specified in the review task.`,
           inputSchema: { ...output.inputSchema, properties: { ...output.inputSchema.properties as object,
             routing_assessment: ROUTING_ASSESSMENT_INPUT_SCHEMA,
           } },
-          async call(input: unknown) {
-            const result = await output.call(input);
-            routingAssessment ??= inline.validate(isPlainObject(input) ? input.routing_assessment : undefined);
-            return result;
-          },
         };
       });
       const modelRequestJournal = bundleContext?.openBuiltinModelJournal?.();
-      const commonBuiltinOptions = { sandbox, spawn: spawnOptions, task, model: options.model, tools: hostTools,
+      const builtinTask = inline ? `${task}\n\n${assessmentInstruction}` : task;
+      const commonBuiltinOptions = { sandbox, spawn: spawnOptions, task: builtinTask, model: options.model, tools: hostTools,
         ...(bundleContext?.attachControls ? { attachControls: bundleContext.attachControls } : {}),
         ...(modelRequestJournal ? { modelRequestJournal } : {}),
         ...(bundleContext?.builtinFollowUp ? { followUp: true } : {}),
@@ -2939,9 +2959,7 @@ async function runAgentReviewInDirs(
       : {}),
     ...(agentStepCount > 0 ? { requestCount: agentStepCount } : {}),
     ...(mcpState ? { mcpState } : {}),
-    ...(builtinCollector && bundleContext?.inlineAssessment ? {
-      routingAssessment: routingAssessment ?? { state: "unknown", reason: "missing" },
-    } : {}),
+    ...(routingAssessment ? { routingAssessment: routingAssessment.result() } : {}),
     ...(kiloToolCalls.length > 0 ? { toolCallEvents: kiloToolCalls } : {}),
   };
 }
@@ -3297,6 +3315,7 @@ function structuredPayloadToToolCalls(payload: Record<string, unknown>): {
   }
 
   const hasProblemsField = "problems" in payload;
+  const assessment = "routing_assessment" in payload ? { routing_assessment: payload.routing_assessment } : {};
   const calls: ToolCallEnvelope[] = [];
   if (Array.isArray(payload.problems)) {
     calls.push(
@@ -3310,7 +3329,7 @@ function structuredPayloadToToolCalls(payload: Record<string, unknown>): {
   if (typeof payload.summary === "string" && payload.summary.trim()) {
     calls.push({
       name: "aicr.publish_summary",
-      input: { markdown: payload.summary },
+      input: { markdown: payload.summary, ...assessment },
     });
   } else if (
     isPlainObject(payload.summary) &&
@@ -3322,12 +3341,13 @@ function structuredPayloadToToolCalls(payload: Record<string, unknown>): {
       input: {
         markdown: payload.summary.markdown,
         ...("title" in payload.summary ? { title: payload.summary.title } : {}),
+        ...assessment,
       },
     });
   }
 
   if (typeof payload.skipReason === "string" && payload.skipReason.trim()) {
-    calls.push({ name: "aicr.skip", input: { reason: payload.skipReason } });
+    calls.push({ name: "aicr.skip", input: { reason: payload.skipReason, ...assessment } });
   }
 
   return {
@@ -3583,6 +3603,7 @@ async function collectCompletionOutputs(
   tools: readonly AicrOutputToolDefinition[],
   collector: AicrOutputCollector,
   onUnsupportedTool: ServerReviewOrchestrationOptions["onUnsupportedAgentReviewTool"],
+  inlineAssessment: ReviewRouteSelection["inlineAssessment"],
 ): Promise<ToolCallExecutionResult> {
   const executions: ToolCallExecutionResult[] = [];
 
@@ -3636,8 +3657,11 @@ async function collectCompletionOutputs(
 
   // Fall back to text-based parsing only when no structured output was collected
   // via MCP state or stream tool-call events.
+  const assessment = completion.routingAssessment;
+  const capture = inlineAssessment && assessment?.state === "unknown"
+    ? captureReviewRoutingAssessment(inlineAssessment, assessment) : undefined;
   try {
-    executions.push(await callAicrTools(completion.llmResult.content, tools, {
+    executions.push(await callAicrTools(completion.llmResult.content, capture ? tools.map(capture.wrap) : tools, {
       allowNaturalLanguageSummary: completion.agentResult === undefined,
     }));
   } catch (error) {
@@ -3645,7 +3669,7 @@ async function collectCompletionOutputs(
     console.warn(JSON.stringify({ level: "warn", msg: "Agent text output named an unsupported review tool." }));
     await onUnsupportedTool?.();
   }
-  return mergeToolExecutionResults(...executions);
+  return { ...mergeToolExecutionResults(...executions), ...(capture ? { routingAssessment: capture.result() } : {}) };
 }
 
 function hasFinalReviewOutput(state: AicrOutputState): boolean {
@@ -4302,6 +4326,25 @@ async function executeReviewOrchestration(
   options: ServerReviewOrchestrationOptions,
   liveRun?: LiveRunHandle,
 ): Promise<ReviewOrchestrationResult> {
+  const record = options.onReviewDiagnosticEvidence;
+  const diagnostics = record ? createReviewDiagnosticEvidence() : undefined;
+  try {
+    return await executeReview(context, options, liveRun, diagnostics);
+  } finally {
+    const evidence = diagnostics?.snapshot();
+    if (record && evidence) {
+      try { await record(evidence); }
+      catch { console.warn(JSON.stringify({ level: "warn", msg: "Could not store v2 review diagnostic evidence." })); }
+    }
+  }
+}
+
+async function executeReview(
+  context: ReviewOrchestrationContext,
+  options: ServerReviewOrchestrationOptions,
+  liveRun?: LiveRunHandle,
+  diagnostics?: ReturnType<typeof createReviewDiagnosticEvidence>,
+): Promise<ReviewOrchestrationResult> {
   const runtimeDirs = options.runtimeDirsResolver?.(context.reviewEvent);
   const sourceRoot =
     runtimeDirs?.sourceRoot ?? options.sourceRootResolver(context.reviewEvent);
@@ -4395,6 +4438,7 @@ async function executeReviewOrchestration(
       runtimeDirs,
       liveRun,
       (handle) => { releaseTgrep = handle.release; },
+      diagnostics,
     );
   } finally {
     try {
@@ -4435,6 +4479,7 @@ async function executeReviewInRunDirs(
   runtimeDirs: WorkspaceLayout | undefined,
   liveRun: LiveRunHandle | undefined,
   onTgrepHandle: (handle: TgrepSearchHandle) => void,
+  diagnostics: ReturnType<typeof createReviewDiagnosticEvidence> | undefined,
 ): Promise<ReviewOrchestrationResult> {
   const runId = context.runId ?? basename(runDirs.root);
 
@@ -4718,6 +4763,7 @@ async function executeReviewInRunDirs(
     return finalizeReviewRun({
       context,
       options,
+      diagnostics,
       materializeSourceFile,
       liveRun,
       runMetricsAccumulator: createReviewRunMetricsAccumulator(),
@@ -5053,12 +5099,16 @@ async function executeReviewInRunDirs(
   const changedPathSet = new Set(changedPaths.map(normalizePath));
   const queryPlanSampleRate = options.tgrepQueryPlanSampleRate ?? 0;
   let evidence: { readonly ref: ReviewRoutePromotion; readonly content: string } | undefined;
+  diagnostics?.enableReads();
+  const readReviewData = createReviewDataHandler(vcs, context.reviewEvent, range, changedPaths, policy?.commit_strategy);
   const tools = createAicrOutputToolRegistry(
     collector,
     async (request) => {
       const parsed = toExtraContextRequest(request, range.headRevision);
-      const content = await fetchContext(parsed.path, parsed.startLine, parsed.endLine);
       const path = normalizePath(parsed.path);
+      const read = () => fetchContext(parsed.path, parsed.startLine, parsed.endLine);
+      const content = await (diagnostics ? diagnostics.read("context", [path, parsed.startLine, parsed.endLine], read,
+        value => value.trim().length > 0) : read());
       if (promoteRoute && !evidence && content.trim() && !changedPathSet.has(path)) {
         evidence = { content, ref: { reason: "cross_file_context", path,
           ...(parsed.startLine !== undefined ? { startLine: parsed.startLine } : {}),
@@ -5071,27 +5121,30 @@ async function executeReviewInRunDirs(
         return { path: request.path, status: "not_found", entries: [] };
       }
 
-      return vcs.fetchAttribution(
-        toAttributionRequest(request, range.headRevision),
-        workspaceRef,
-      );
+      const parsed = toAttributionRequest(request, range.headRevision);
+      const fetch = vcs.fetchAttribution.bind(vcs);
+      const read = () => fetch(parsed, workspaceRef);
+      return diagnostics ? diagnostics.read("attribution", [normalizePath(parsed.path), parsed.startLine, parsed.endLine], read,
+        value => value.entries.length > 0) : read();
     },
-    createReviewDataHandler(
-      vcs,
-      context.reviewEvent,
-      range,
-      changedPaths,
-      policy?.commit_strategy,
-    ),
+    request => diagnostics ? diagnostics.read(request.name === "aicr.get_review_commits" ? "commits" : "review_context",
+      request.input, () => readReviewData(request), value => value.status !== "unavailable" &&
+        (request.name === "aicr.get_review_context" || Array.isArray(value.commits) && value.commits.length > 0)) : readReviewData(request),
     tgrepHandle?.state === "ready"
-      ? (input) =>
-          executeTgrepSearch(input, {
+      ? (input) => {
+          let matched = false;
+          const read = () => executeTgrepSearch(input, {
             indexDir: tgrepHandle.indexDir,
             sourceDir: tgrepHandle.checkoutDir,
             signal: context.signal,
             samplePlan: queryPlanSampleRate > 0 && Math.random() < queryPlanSampleRate,
-            ...(tgrepHandle.observeQuery ? { observe: tgrepHandle.observeQuery } : {}),
-          })
+            ...(tgrepHandle.observeQuery || diagnostics ? { observe: receipt => {
+              matched = receipt.outcome === "matched";
+              tgrepHandle.observeQuery?.(receipt);
+            } } : {}),
+          });
+          return diagnostics ? diagnostics.read("search", input, read, () => matched) : read();
+        }
       : undefined,
   );
   const prepareLens = () => options.agentAdapter?.kind === "builtin" && options.builtinLensEnabled &&
@@ -5226,7 +5279,7 @@ async function executeReviewInRunDirs(
   );
   accumulateCompletion(completion);
   let lastAgentResult = completion.agentResult;
-  let execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool);
+  let execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool, inlineAssessment);
   let outputState = collector.snapshot();
   let agentFollowUps = restored?.nextAgentFollowUp ?? 0;
   let directAttempts = completion.agentResult ? 0 : 1;
@@ -5262,7 +5315,7 @@ async function executeReviewInRunDirs(
       agentFollowUps = 0;
       directAttempts = completion.agentResult ? 0 : 1;
       usedDirectFallback = false;
-      execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool);
+      execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool, inlineAssessment);
       outputState = collector.snapshot();
     }
     const summaryOnlyProblemClaim =
@@ -5415,13 +5468,13 @@ async function executeReviewInRunDirs(
     }
     accumulateCompletion(completion);
     if (completion.agentResult) lastAgentResult = completion.agentResult;
-    execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool);
+    execution = await collectCompletionOutputs(completion, tools, collector, options.onUnsupportedAgentReviewTool, inlineAssessment);
     outputState = collector.snapshot();
   }
 
   if (inlineAssessment && !context.signal?.aborted) {
     const { providerId, modelId } = completion.llmResult;
-    const assessment = completion.routingAssessment ?? { state: "unknown", reason: "unsupported_runtime" };
+    const assessment = execution.routingAssessment ?? completion.routingAssessment ?? { state: "unknown", reason: "unsupported_runtime" };
     try {
       await inlineAssessment.record(assessment, { providerId, modelId });
     } catch {
@@ -5444,6 +5497,7 @@ async function executeReviewInRunDirs(
   return finalizeReviewRun({
     context,
     options,
+    diagnostics,
     materializeSourceFile,
     liveRun,
     runMetricsAccumulator,
@@ -5669,6 +5723,7 @@ interface FinalizeReviewRunParams {
   readonly materializeSourceFile: (file: string) => Promise<void>;
   readonly context: ReviewOrchestrationContext;
   readonly options: ServerReviewOrchestrationOptions;
+  readonly diagnostics: ReturnType<typeof createReviewDiagnosticEvidence> | undefined;
   readonly liveRun: LiveRunHandle | undefined;
   readonly runMetricsAccumulator: ReviewRunMetricsAccumulator;
   readonly completion: ReviewCompletionResult;
@@ -5698,6 +5753,7 @@ async function finalizeReviewRun(
   const {
     context,
     options,
+    diagnostics,
     materializeSourceFile,
     liveRun,
     runMetricsAccumulator,
@@ -5739,6 +5795,11 @@ async function finalizeReviewRun(
     }),
   };
   const dispatchResults: DispatchResult[] = [];
+  const recordDispatch = (phase: "problem" | "summary", result: ReviewDispatchResult) => {
+    const offset = dispatchResults.length;
+    appendDispatchResults(dispatchResults, result);
+    diagnostics?.dispatch(phase, dispatchResults.slice(offset));
+  };
   // A worker that lost its lease must never start publication afterwards.
   context.signal?.throwIfAborted();
   if (!options.resumePublication) {
@@ -5757,6 +5818,7 @@ async function finalizeReviewRun(
     }));
 
   if (!options.dryRun && outputPublisher) {
+    diagnostics?.beginPublication();
     const resolver = outputPublisher.handlesRendering
       ? undefined
       : (options.templateResolver ??
@@ -5910,16 +5972,11 @@ async function finalizeReviewRun(
         reviewProblems.push(preparedProblem);
         if (publishesProblems(outputPublisher)) {
           try {
-            appendDispatchResults(
-              dispatchResults,
-              await publishProblem(outputPublisher, preparedProblem),
-            );
+            recordDispatch("problem", await publishProblem(outputPublisher, preparedProblem));
           } catch (error) {
             context.signal?.throwIfAborted();
             logDispatchFailure("output", "problem", error);
-            dispatchResults.push(
-              createFailedDispatchResult("output", "problem", error),
-            );
+            recordDispatch("problem", createFailedDispatchResult("output", "problem", error));
           }
         }
         continue;
@@ -5929,16 +5986,11 @@ async function finalizeReviewRun(
       reviewProblems.push(preparedProblem);
       if (publishesProblems(outputPublisher)) {
         try {
-          appendDispatchResults(
-            dispatchResults,
-            await publishProblem(outputPublisher, preparedProblem),
-          );
+          recordDispatch("problem", await publishProblem(outputPublisher, preparedProblem));
         } catch (error) {
           context.signal?.throwIfAborted();
           logDispatchFailure("output", "problem", error);
-          dispatchResults.push(
-            createFailedDispatchResult("output", "problem", error),
-          );
+          recordDispatch("problem", createFailedDispatchResult("output", "problem", error));
         }
       }
     }
@@ -6008,8 +6060,8 @@ async function finalizeReviewRun(
             );
           }
           try {
-            appendDispatchResults(
-              dispatchResults,
+            recordDispatch(
+              "summary",
               await outputPublisher.publishSummary(
                 renderedSummary,
                 reviewProblems,
@@ -6032,9 +6084,7 @@ async function finalizeReviewRun(
           } catch (error) {
             context.signal?.throwIfAborted();
             logDispatchFailure("output", "summary", error);
-            dispatchResults.push(
-              createFailedDispatchResult("output", "summary", error),
-            );
+            recordDispatch("summary", createFailedDispatchResult("output", "summary", error));
           }
         }
       }

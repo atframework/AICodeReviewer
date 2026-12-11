@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0]
+
+### Added
+
+- The Admin routing and code-search panels use persistent minute and hour rollups on SQLite and PostgreSQL. Prometheus and OTLP can export from the same source.
+- Routing quality shows why classifier input was incomplete, including when evaluation sampling is disabled.
+- The Agent Improvement Loop records model interruptions, repeated evidence retrieval and per-channel publication outcomes. Resolved items can reopen when verified evidence shows recurrence in the applicable scope.
+
+### Fixed
+
+- Redis workers renew locks during long jobs and recover expired claims when a worker exits. IM reviews reuse the durable request when another process takes over.
+- Built-in review routing preserves valid terminal assessments. Admin issue status badges fit on one line in the Chinese narrow layout.
+
 ## [0.6.0]
 
 ### Added
@@ -156,10 +169,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v0.7.0...HEAD
 [0.1.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.1.0
 [0.2.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.2.0
 [0.3.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.3.0
 [0.4.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.4.0
 [0.5.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.5.0
 [0.6.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.6.0
+[0.7.0]: https://github.com/atframework/AICodeReviewer/compare/v0.6.0...v0.7.0

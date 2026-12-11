@@ -13,6 +13,7 @@ import {
   getProviderModelStats,
   getRecentRuns,
   getRecentWebhookEvents,
+  IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE,
   type TimeWindowStats,
   type ProjectStats,
   type ProviderModelStats,
@@ -33,7 +34,7 @@ import type { TgrepIndexManager } from "./tgrep-index.js";
 import type { ReviewCancellationService } from "./review-cancellation.js";
 import { longTaskSubmission, type createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
 import { agentOrchestrationSubmission, type createAgentOrchestrationRuntime } from "./agent-orchestration-runtime.js";
-import { resolveImprovementIssueInput, withdrawImprovementIssueInput } from "./agent-improvement-loop.js";
+import { closeImprovementIssueInput, improvementResolution, resolveImprovementIssueInput, withdrawImprovementIssueInput } from "./agent-improvement-loop.js";
 import type { createImprovementReportsReader } from "./improvement-route.js";
 
 export interface ObservabilityApiOptions {
@@ -354,6 +355,20 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
 
   if (options.agentOrchestration) {
     const tasks = options.agentOrchestration;
+    api.post("/improvement/libraries/:libraryId/issues/:issueId/:operation", authMiddleware,
+      bodyLimit({ maxSize: 4096, onError: c => c.json({ error: "request_too_large" }, 413) }), async c => {
+        const { libraryId, issueId, operation } = c.req.param();
+        if (operation !== "close" && operation !== "resolve") return c.json({ error: "not_found" }, 404);
+        if (![libraryId, issueId].every(id => /^[a-f0-9]{64}$/u.test(id))) return c.json({ error: "invalid_request" }, 400);
+        const body = await c.req.json().catch(() => undefined);
+        const input = (operation === "close" ? closeImprovementIssueInput : resolveImprovementIssueInput).safeParse(body);
+        if (!input.success) return c.json({ error: "invalid_request" }, 400);
+        const resolution = "reason" in input.data ? { fix: IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, verification: input.data.reason }
+          : improvementResolution(input.data);
+        const result = await tasks.maintainLibraryIssue(libraryId, issueId, input.data.expected_edition, resolution);
+        if (typeof result === "string") return c.json({ error: result }, result === "not_found" ? 404 : 409);
+        return c.json(result, 202);
+      });
     const key = z.strictObject({ taskId: z.uuid(), workspaceId: z.string().min(1).max(128) });
     api.post("/review-long-tasks/v2", authMiddleware,
       bodyLimit({ maxSize: 64 * 1024, onError: c => c.json({ error: "request_too_large" }, 413) }), async c => {
@@ -392,7 +407,7 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
         const input = resolution ?? withdrawImprovementIssueInput.safeParse(body);
         if (!task.success || !input.success || !/^[a-f0-9]{64}$/u.test(issue)) return c.json({ error: "invalid_request" }, 400);
         const result = await tasks.updateIssue(task.data, issue, input.data.expected_edition,
-          resolution?.success ? resolution.data : undefined);
+          resolution?.success ? improvementResolution(resolution.data) : undefined);
         if (typeof result === "string") return c.json({ error: result }, result === "not_found" ? 404 : 409);
         return c.json(result, 202);
       });

@@ -627,7 +627,19 @@ async function loadRoutingStats(){
     });
     fillMetricRows(strategyRows,Array.from(namedCounts),false);
     strategies.hidden=!namedCounts.size;
-    if(!stats.eligible){status.textContent=t("No eligible routing decisions in this window.");return;}
+    var omitted=stats.classifierInput;
+    var classifierRows=[];
+    if(omitted?.incomplete){
+      classifierRows.push(["Decisions with incomplete classifier input",omitted.incomplete]);
+      classifierRows.push(["Classifier input omissions by reason",Object.entries(omitted.byReason??{}).map(function(entry){
+        return entry[0]+": "+formatNumber(entry[1]);
+      }).join(", ")]);
+    }
+    if(!stats.eligible){
+      status.textContent=t("No eligible routing decisions in this window.");
+      fillMetricRows(tbody,classifierRows);
+      return;
+    }
     if(stats.misrouteRate==null){
       status.textContent=stats.unknown>0?t("Overall estimate withheld: {count} sampled outcomes are unknown. The interval includes their possible outcomes.",{count:stats.unknown}):
         t("Overall estimate withheld: sampling coverage or effective sample size is below the required threshold.");
@@ -650,6 +662,7 @@ async function loadRoutingStats(){
     ];
     var unknownReasons=Object.entries(stats.unknownByReason??{}).map(function(entry){return entry[0]+": "+entry[1]}).join(", ");
     if(unknownReasons)rows.push(["Unknown outcomes by reason",unknownReasons]);
+    rows.push(...classifierRows);
     var dollars=new Intl.NumberFormat(locale(),{style:"currency",currency:"USD",maximumFractionDigits:6});
     (stats.referenceJobs||[]).forEach(function(job){
       var reverse=job.phase==="reverse_shadow";

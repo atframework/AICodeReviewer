@@ -7,7 +7,9 @@ import { capacityHistorySample, capacityHistoryUpsertSql, pruneCapacityHistorySq
   summarizeCapacityHistory, type CapacityHistoryRow } from "./search-capacity-history.js";
 import { claimRoot, MAX_CAPACITY_ROOTS, purgeCapacity, settleRoot, readCapacity } from "./search-capacity.js";
 
-import { MAX_ROUTING_GROUPED_ROWS, routingStrataQuery, type RoutingGroupRow } from "./routing-strata.js";
+import { readRoutingMetrics } from "./review-metric-routing.js";
+import { metricBucket } from "./review-metric-rollup-schema.js";
+import { purgeMetricRollups, readMetricRollups } from "./review-metric-rollups.js";
 
 export const REVIEW_METRICS_PUBLISHER_SQL = `CREATE TABLE review_metrics_publishers (
   namespace TEXT PRIMARY KEY, next_due BIGINT NOT NULL
@@ -86,6 +88,26 @@ interface SearchObservationRow {
   readonly latest_at: string | number;
 }
 
+type WorkspaceObservationRow = SearchObservationRow & { workspace_id: string; bucket_at?: number | string | null };
+
+function mergeObservationRows(rows: readonly SearchObservationRow[]): SearchObservationRow[] {
+  const grouped = new Map<string, SearchObservationRow>();
+  const total = (a: string | number | null, b: string | number | null) => a === null && b === null ? null : Number(a) + Number(b);
+  for (const row of rows) {
+    const { kind, outcome, duration_bucket, plan } = row;
+    const key = JSON.stringify([kind, outcome, duration_bucket, plan]);
+    const prior = grouped.get(key);
+    grouped.set(key, { kind, outcome, duration_bucket, plan,
+      events: Number(row.events) + Number(prior?.events ?? 0),
+      truncated: total(prior?.truncated ?? null, row.truncated),
+      no_narrowing: total(prior?.no_narrowing ?? null, row.no_narrowing),
+      candidates: total(prior?.candidates ?? null, row.candidates), total_files: total(prior?.total_files ?? null, row.total_files),
+      latest_at: Math.max(Number(prior?.latest_at ?? -Infinity), Number(row.latest_at)),
+    });
+  }
+  return [...grouped.values()];
+}
+
 const observationColumns = {
   event_id: "text", workspace_id: "text", occurred_at: "bigint", kind: "text", outcome: "text",
   duration_bucket: "integer", truncated: "integer", plan: "text", no_narrowing: "integer", candidates: "bigint", total_files: "bigint",
@@ -140,6 +162,22 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
     return pool ? (await pool.query<T>(sql, params)).rows : useSqlite(connection => connection.prepare(sql).all(...params) as T[]);
   }
 
+  const queryRollup = <T extends object>(sql: string, params: (string | number)[]) => readRows<T>(dialectSql(sql), params);
+  function readObservations(window: SearchObservationWindow, retentionDays?: number) {
+    const readRaw = (scope: SearchObservationWindow, width?: number) => {
+      const bucket = width === undefined ? "" : `${metricBucket("occurred_at", width)} AS bucket_at, `;
+      return queryRollup<WorkspaceObservationRow>(`SELECT workspace_id, ${bucket}kind, outcome, duration_bucket, plan, COUNT(*) AS events,
+          SUM(truncated) AS truncated, SUM(no_narrowing) AS no_narrowing, SUM(candidates) AS candidates,
+          SUM(total_files) AS total_files, MAX(occurred_at) AS latest_at
+        FROM review_search_observations WHERE namespace = ? AND occurred_at >= ? AND occurred_at < ?${
+          scope.workspace === undefined ? "" : " AND workspace_id = ?"}
+        GROUP BY workspace_id, ${width === undefined ? "" : "bucket_at, "}kind, outcome, duration_bucket, plan`,
+      [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])]);
+    };
+    return readMetricRollups({ kind: store.kind, query: queryRollup, namespace, family: "search", window, readRaw,
+      ...(retentionDays === undefined ? {} : { retentionDays }) });
+  }
+
   async function capacityQuery<T extends object>(statement: ReturnType<typeof readCapacity>): Promise<T[]> {
     return pool ? (await pool.query<T>(statement.text, [...statement.params])).rows
       : useSqlite(connection => connection.prepare(statement.text).all(statement.sqliteParams ?? {}) as T[]);
@@ -182,12 +220,9 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
         WHERE review_metrics_publishers.next_due <= ${dbNow} RETURNING next_due`);
       return (await readRows(sql, [namespace, periodMs])).length > 0;
     },
-    async readRouting(scope: { readonly from: number; readonly to: number }) {
+    async readRouting(scope: { readonly from: number; readonly to: number }, retentionDays = 30) {
       if (closed) throw new Error("Search observation store is closed.");
-      const { sql, params } = routingStrataQuery(store.kind, namespace, scope);
-      const rows = await readRows<RoutingGroupRow>(sql, params);
-      if (rows.length > MAX_ROUTING_GROUPED_ROWS) throw new RangeError("Routing statistics window has too many distinct strata.");
-      return rows;
+      return readRoutingMetrics(store, namespace, scope, retentionDays, readRows);
     },
     async capacityHistory(window: SearchObservationWindow) {
       if (closed) throw new Error("Search observation store is closed.");
@@ -211,30 +246,22 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
       if (pool) await pool.query(insertSql, [namespace, payload]);
       else useSqlite(connection => connection.prepare(insertSql).run(namespace, payload));
     },
-    async read(window: SearchObservationWindow): Promise<readonly SearchObservationRow[]> {
+    async read(window: SearchObservationWindow, retentionDays?: number): Promise<readonly SearchObservationRow[]> {
       if (closed) throw new Error("Search observation store is closed.");
-      const sql = dialectSql(`SELECT kind, outcome, duration_bucket, plan, COUNT(*) AS events,
-          SUM(truncated) AS truncated, SUM(no_narrowing) AS no_narrowing, SUM(candidates) AS candidates,
-          SUM(total_files) AS total_files, MAX(occurred_at) AS latest_at
-        FROM review_search_observations WHERE namespace = ? AND occurred_at >= ? AND occurred_at < ?${
-          window.workspace === undefined ? "" : " AND workspace_id = ?"}
-        GROUP BY kind, outcome, duration_bucket, plan`);
-      const params = [namespace, window.from, window.to, ...(window.workspace === undefined ? [] : [window.workspace])];
-      return readRows<SearchObservationRow>(sql, params);
+      return mergeObservationRows(await readObservations(window, retentionDays));
     },
-    async readExportWindow(from: number, to: number, workspaces: readonly string[]) {
+    async readForWindow(window: SearchObservationWindow, retentionDays: number) {
+      if (closed) throw new Error("Search observation store is closed.");
+      const rows = await readObservations(window, retentionDays);
+      const ids = window.workspace === undefined ? [...new Set(rows.map(row => row.workspace_id))].sort() : [];
+      return { rows: mergeObservationRows(rows), workspaces: { ids: ids.slice(0, 200), truncated: ids.length > 200 } };
+    },
+    async readExportWindow(from: number, to: number, workspaces: readonly string[], retentionDays = 30) {
       if (closed) throw new Error("Search observation store is closed.");
       if (workspaces.length > 16) throw new RangeError("Too many metrics export workspaces.");
-      const grouped = `kind, outcome, duration_bucket, plan, COUNT(*) AS events,
-          SUM(truncated) AS truncated, SUM(no_narrowing) AS no_narrowing, SUM(candidates) AS candidates,
-          SUM(total_files) AS total_files, MAX(occurred_at) AS latest_at`;
-      const scoped = workspaces.length ? `UNION ALL
-        SELECT workspace_id, ${grouped} FROM events WHERE workspace_id IN (${workspaces.map(() => "?").join(", ")})
-        GROUP BY workspace_id, kind, outcome, duration_bucket, plan` : "";
-      return readRows<SearchObservationRow & { readonly workspace_id: string | null }>(dialectSql(`
-        WITH events AS (SELECT * FROM review_search_observations WHERE namespace = ? AND occurred_at >= ? AND occurred_at < ?)
-        SELECT CAST(NULL AS TEXT) AS workspace_id, ${grouped} FROM events GROUP BY kind, outcome, duration_bucket, plan
-        ${scoped}`), [namespace, from, to, ...workspaces]);
+      const rows = await readObservations({ from: Math.max(from, to - retentionDays * 86_400_000), to }, retentionDays);
+      return [null, ...new Set(workspaces)].flatMap(workspace => mergeObservationRows(workspace === null ? rows :
+        rows.filter(row => row.workspace_id === workspace)).map(row => ({ ...row, workspace_id: workspace })));
     },
     async workspaces(window: SearchObservationWindow) {
       if (closed) throw new Error("Search observation store is closed.");
@@ -266,6 +293,7 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
           connection.prepare(purge.text).run(purge.sqliteParams ?? {});
           connection.prepare(pruneCapacityHistorySql).run(namespace, cutoff);
         });
+        await purgeMetricRollups(queryRollup, namespace, cutoff);
       }
     },
     async close(): Promise<void> {

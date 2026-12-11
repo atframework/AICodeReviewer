@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { closeStoreDb, createStoreDb } from "../src/database.js";
 import { createSearchObservationStore, type SearchObservation } from "../src/search-observations.js";
+import { readMetricRollups } from "../src/review-metric-rollups.js";
 
 const pgUrl = process.env.AICR_PG_TEST_URL;
 
@@ -69,6 +70,57 @@ describe.each(["sqlite", "postgres"] as const)("stored search observations (%s)"
             roots: [{ checkout_bytes: "9007199254740993", attempt_complete: 0 }] });
           expect(await reader.currentCapacity(0, "beta")).toEqual({ truncated: false, roots: [] });
           expect(await separate.currentCapacity(0)).toEqual({ truncated: false, roots: [] });
+
+          const hour = 3_600_000;
+          const start = Math.floor(Date.now() / hour) * hour - hour;
+          const whole = { from: start, to: start + hour };
+          const partial = { from: start + 59_999, to: start + 120_000, workspace: "alpha" };
+          await peer.append([
+            { id: "before", workspace: "alpha", occurredAt: partial.from - 1, kind: "lookup", outcome: "miss", durationMs: 15 },
+            { id: "inside", workspace: "alpha", occurredAt: partial.from, kind: "lookup", outcome: "hit", durationMs: 20 },
+            { id: "other", workspace: "beta", occurredAt: start + 70_000, kind: "lookup", outcome: "hit", durationMs: 20 },
+            { id: "after", workspace: "alpha", occurredAt: partial.to, kind: "lookup", outcome: "hit", durationMs: 20 },
+          ]);
+          const getCache = async () => {
+            const select = "SELECT hourly, minutely, revision FROM review_metric_rollups WHERE namespace = ";
+            return primary.kind === "sqlite"
+              ? primary.sqlite.prepare(select + "? AND family='search' AND hour_at=?").get("primary", start) as { revision: string } | undefined
+              : (await primary.pool.query<{ revision: string }>(select + "$1 AND family='search' AND hour_at=$2", ["primary", start])).rows[0];
+          };
+          expect((await reader.read(partial)).map(row => [row.outcome, Number(row.events)])).toEqual([["hit", 1]]);
+          expect((await reader.read(whole)).map(row => [row.outcome, Number(row.events)]).sort()).toEqual([["hit", 3], ["miss", 1]]);
+          const before = await getCache();
+          expect(before).toMatchObject({ hourly: expect.any(String), minutely: expect.any(String) });
+          const late = { id: "late", workspace: "alpha", occurredAt: start + 65_000, kind: "lookup", outcome: "hit", durationMs: 20 } as const;
+          await peer.append([late, late]);
+          const invalidated = await getCache();
+          expect(invalidated).toMatchObject({ hourly: null, minutely: null });
+          expect(invalidated?.revision).not.toBe(before?.revision);
+          const rollupRows = async <T extends object>(sql: string, params: (string | number)[]) => {
+            if (primary.kind === "sqlite") return primary.sqlite.prepare(sql).all(...params) as T[];
+            let index = 0;
+            return (await primary.pool.query<T>(sql.replace(/\?/gu, () => `$${++index}`), params)).rows;
+          };
+          // A rebuild that was reading the old version cannot replace an invalidation from the peer.
+          await readMetricRollups({ kind, query: rollupRows, namespace: "primary", family: "search", window: whole,
+            readRaw: async () => {
+              await peer.append([{ ...late, id: "racing", workspace: "beta" }]);
+              return [{ workspace_id: "alpha", bucket_at: start }];
+            } });
+          expect(await getCache()).toMatchObject({ hourly: null, minutely: null });
+          const fresh = createSearchObservationStore(replica, "primary");
+          try {
+            expect((await fresh.read(partial)).map(row => [row.outcome, Number(row.events)])).toEqual([["hit", 2]]);
+            expect((await fresh.readExportWindow(whole.from, whole.to, ["alpha"])).map(row => [row.workspace_id, row.outcome, Number(row.events)]))
+              .toEqual(expect.arrayContaining([[null, "hit", 5], ["alpha", "hit", 3], ["alpha", "miss", 1]]));
+            expect(await getCache()).toMatchObject({ hourly: expect.any(String), minutely: expect.any(String) });
+            const persisted = await readMetricRollups({ kind, query: rollupRows, namespace: "primary", family: "search", window: whole,
+              readRaw: async () => { throw new Error("Expected a persisted hourly cache hit."); } });
+            expect(persisted).toEqual(expect.arrayContaining([expect.objectContaining({ workspace_id: "alpha", outcome: "hit" })]));
+            await fresh.purgeBefore(whole.to);
+            expect(await getCache()).toBeUndefined();
+            expect(await fresh.read(whole)).toEqual([]);
+          } finally { await fresh.close(); }
         } finally {
           await peer.close();
         }

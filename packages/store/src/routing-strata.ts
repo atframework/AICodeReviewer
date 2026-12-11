@@ -1,4 +1,5 @@
 import type { StoreDb } from "./database.js";
+import { metricBucket } from "./review-metric-rollup-schema.js";
 
 type Dialect = "sqlite" | "postgres";
 
@@ -17,6 +18,7 @@ export interface RoutingGroupRow {
   readonly outcome: string;
   readonly observations: number | string;
   readonly latest_decision: number | string;
+  readonly bucket_at?: number | string | null;
 }
 
 interface RoutingWindow {
@@ -47,13 +49,14 @@ async function readGroupedRows<T extends object>(store: StoreDb, sql: string, pa
 }
 
 /** SQL returns only sums over fixed strata. It does not return run IDs, source or model payloads. */
-export function routingStrataQuery(kind: Dialect, namespace: string, scope: RoutingWindow) {
+export function routingStrataQuery(kind: Dialect, namespace: string, scope: RoutingWindow, width?: number) {
   const field = (column: string, path: readonly string[]) => jsonField(kind, column, path);
   const sampling = (...path: readonly string[]) => field("decisions.decision_json", ["evaluation", ...path]);
   const assessment = (...path: readonly string[]) => field("COALESCE(shadow.assessment_json, decisions.inline_assessment_json)", path);
   const literalTrue = kind === "postgres" ? "'true'" : "1";
   const reason = assessment("assessment", "reason");
   const workspaceClause = scope.workspace === undefined ? "" : " AND decisions.workspace_id = ?";
+  const bucket = width === undefined ? "" : `${metricBucket("created_at", width)} AS bucket_at, `;
   const sql = `WITH projected AS (
     SELECT decisions.workspace_id, decisions.created_at, ${sampling("stratum", "taskKind")} AS task_kind,
       ${sampling("stratum", "policy")} AS policy, ${field("decisions.decision_json", ["strategyName"])} AS strategy_name,
@@ -76,13 +79,49 @@ export function routingStrataQuery(kind: Dialect, namespace: string, scope: Rout
     WHERE decisions.namespace = ? AND decisions.created_at >= ? AND decisions.created_at < ?${workspaceClause}
       AND decisions.decision_json IS NOT NULL AND ${sampling("decisionId")} IS NOT NULL
   )
-  SELECT workspace_id, task_kind, policy, strategy_name, assigned, sampling_version, probability, eligible, outcome,
+  SELECT ${bucket}workspace_id, task_kind, policy, strategy_name, assigned, sampling_version, probability, eligible, outcome,
     count(*) AS observations, max(created_at) AS latest_decision
-  FROM projected GROUP BY workspace_id, task_kind, policy, strategy_name, assigned, sampling_version, probability, eligible, outcome
+  FROM projected GROUP BY ${width === undefined ? "" : "bucket_at, "}workspace_id, task_kind, policy, strategy_name, assigned, sampling_version, probability, eligible, outcome
   ORDER BY workspace_id, task_kind, policy, assigned, sampling_version, probability, eligible, outcome
   LIMIT ${MAX_ROUTING_GROUPED_ROWS + 1}`;
   return { sql: dialectSql(kind, sql),
     params: [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])] };
+}
+
+export interface RoutingStrategyRow {
+  readonly workspace_id: string;
+  readonly strategy_name: string | null;
+  readonly observations: string | number;
+  readonly bucket_at?: number | string | null;
+}
+
+export interface RoutingInputCoverageRow {
+  readonly workspace_id: string;
+  readonly reasons_json: string | null;
+  readonly observations: string | number;
+  readonly bucket_at?: number | string | null;
+}
+
+export function routingInputCoverageQuery(kind: Dialect, namespace: string, scope: RoutingWindow, width?: number) {
+  const bucket = width === undefined ? "" : `${metricBucket("created_at", width)} AS bucket_at, `;
+  const sql = `SELECT ${bucket}workspace_id,
+    ${jsonField(kind, "decision_json", ["classification", "incompleteReasons"])} AS reasons_json, COUNT(*) AS observations
+    FROM review_route_decisions WHERE namespace = ? AND created_at >= ? AND created_at < ?
+    AND ${jsonField(kind, "decision_json", ["classification", "reason"])} = 'incomplete'
+    ${scope.workspace === undefined ? "" : "AND workspace_id = ?"}
+    GROUP BY ${width === undefined ? "" : "bucket_at, "}workspace_id, reasons_json LIMIT ${MAX_ROUTING_GROUPED_ROWS + 1}`;
+  return { sql: dialectSql(kind, sql), params: [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])] };
+}
+
+export function routingStrategyQuery(kind: Dialect, namespace: string, scope: RoutingWindow, source: "routing" | "planning", width?: number) {
+  const [table, column, field] = source === "routing" ? ["review_route_decisions", "decision_json", "strategyName"]
+    : ["agent_orchestration_runs", "payload_json", "planningStrategy"];
+  const bucket = width === undefined ? "" : `${metricBucket("created_at", width)} AS bucket_at, `;
+  const sql = `SELECT ${bucket}workspace_id, ${jsonField(kind, column, [field])} AS strategy_name, COUNT(*) AS observations
+    FROM ${table} WHERE namespace = ? AND created_at >= ? AND created_at < ? AND ${column} IS NOT NULL
+    ${scope.workspace === undefined ? "" : "AND workspace_id = ?"}
+    GROUP BY ${width === undefined ? "" : "bucket_at, "}workspace_id, strategy_name LIMIT ${MAX_ROUTING_GROUPED_ROWS + 1}`;
+  return { sql: dialectSql(kind, sql), params: [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])] };
 }
 
 export async function readRoutingEvaluationStrata(store: StoreDb, namespace: string, scope: RoutingWindow) {

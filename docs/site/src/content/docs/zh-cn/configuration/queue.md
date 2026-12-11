@@ -209,6 +209,9 @@ Redis 队列的连接字段以透传方式接受：
 | `tls` | bool | `false` | 使用 TLS 连接。 |
 | `key_prefix` | string | `"aicr:"` | 队列键前缀。共享 Redis 时请按环境取唯一值。 |
 
+Redis worker 会在作业执行期间续锁。领取作业的进程退出后，其他 worker
+可在锁到期并扫描停滞作业后接管。恢复 IM 评审时复用已保存的请求和执行租约，避免重复分析。
+
 ## `queue.workers`
 
 | 字段 | 类型 | 默认 | 说明 |

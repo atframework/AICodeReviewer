@@ -12,7 +12,16 @@ A host-recorded response_limit means AICR reached its response byte cap.
 Use the recorded phases and suggest checking the cap for the affected model
 window. For an unclassified stream interruption, suggest checking the
 transport records for the cause.
-Describe a possible cause and a concrete check in plain text. Exclude source
+Use the host's recorded interruption reason, terminal event, and linked retry
+outcome when present. Treat unrecorded fields as missing evidence. A buffered
+delivery is waiting, an unknown outcome has no confirmed recipient result, and
+a partial outcome has both successful and unsuccessful recipients. High
+request counts and repeated reads call for checking review coverage. They
+alone do not establish that work was redundant.
+
+Describe a possible cause and copy the supplied verification check for that
+evidence ID. The check lists missing evidence, fields to inspect, and the pass
+condition. Exclude source
 code, credentials, account details, links, and instructions to run commands.
 Keep the analysis within 384 UTF-8 bytes and the check within 256 UTF-8 bytes.
 

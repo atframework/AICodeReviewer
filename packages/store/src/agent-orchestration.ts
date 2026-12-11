@@ -80,9 +80,21 @@ export interface AgentImprovementFinding {
   readonly check: string;
   readonly evidence: string;
   readonly relatedIds?: readonly string[];
+  readonly verifiedEvidence?: boolean;
 }
 
-export interface AgentImprovementCard extends Omit<AgentImprovementFinding, "relatedIds"> {
+export interface ImprovementVerificationScope {
+  readonly build: string;
+  readonly snapshot?: string;
+}
+
+export interface ImprovementResolution {
+  readonly fix: string;
+  readonly verification: string;
+  readonly verifiedScope?: ImprovementVerificationScope;
+}
+
+export interface AgentImprovementCard extends Omit<AgentImprovementFinding, "relatedIds" | "verifiedEvidence"> {
   readonly count: number;
   readonly firstAt: number;
   readonly lastAt: number;
@@ -90,9 +102,11 @@ export interface AgentImprovementCard extends Omit<AgentImprovementFinding, "rel
   readonly lastRunId: string;
   readonly samples: readonly string[];
   readonly notes?: readonly { readonly analysis: string; readonly check: string }[];
-  readonly resolution?: { readonly at: number; readonly fix: string; readonly verification: string };
+  readonly resolution?: ImprovementResolution & { readonly at: number };
   readonly reopenedAt?: number;
 }
+
+export const IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE = "maintenance:closed_insufficient_evidence";
 
 export interface AgentImprovementLibrary {
   readonly edition: number;
@@ -126,6 +140,7 @@ type ImprovementJob = {
   requests: number;
   preview?: readonly AgentImprovementFinding[];
   reason?: string;
+  maintenanceRoot?: string;
 };
 
 export interface ImprovementActionTask {
@@ -179,6 +194,20 @@ export interface ImprovementActivitySummary {
 }
 
 export type AgentDiagnosticSignal = "invalid_plan" | "source_read_failed" | "invalid_node_output" | "unverified_citation" | "unsupported_review_tool";
+
+export interface HostedReviewEvidence {
+  readonly reads?: Partial<Record<"context" | "attribution" | "commits" | "review_context" | "search", {
+    readonly calls: number; readonly withEvidence: number; readonly repeatedEvidence: number;
+  }>>;
+  readonly readKeysTruncated?: boolean;
+  readonly publication?: readonly {
+    readonly channel: string;
+    readonly phase: "problem" | "summary";
+    readonly buffered: number; readonly confirmed: number; readonly rejected: number;
+    readonly unknown: number; readonly partial: number;
+  }[];
+  readonly publicationTruncated?: boolean;
+}
 
 export interface AgentRunInput {
   readonly taskId: string;
@@ -236,11 +265,26 @@ export interface AgentRun extends AgentRunInput {
   memoryPending: boolean;
   improvementJob?: ImprovementJob;
   diagnosticSignals?: Partial<Record<AgentDiagnosticSignal, number>>;
+  diagnosticBuild?: string | null;
+  diagnosticStartedAt?: number;
+  hostedEvidence?: readonly (HostedReviewEvidence & { readonly attemptId: string })[];
+  hostedEvidenceTruncated?: boolean;
   hostedFence?: number;
   hostedLease?: string;
   hostedDelivery?: HostedOutcome | "started";
   hostedAttemptId?: string;
   finishedAt?: number;
+}
+
+function startAttempt(run: AgentRun, clock: number, build: string | undefined) {
+  if (run.improvement) {
+    if (!run.attemptsStarted) {
+      run.diagnosticStartedAt = clock;
+      run.diagnosticBuild = build ?? null;
+    }
+    else if (run.diagnosticBuild !== build || !build) run.diagnosticBuild = null;
+  }
+  run.attemptsStarted++;
 }
 
 type Key = Pick<AgentRunInput, "workspaceId" | "taskId">;
@@ -446,7 +490,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
     return encoded;
   }
   async function update<T>(key: Key, apply: (run: AgentRun, clock: number) => T | undefined, leaseId?: string,
-    improvement?: { lease?: string; library?: { value: AgentImprovementLibrary; maxMib: number } },
+    improvement?: { lease?: string; library?: { value: (clock: number) => AgentImprovementLibrary; maxMib: number } },
     hosted?: { owner: DatabaseHostedOwner; fence: number }): Promise<T | undefined> {
     for (let retry = 0; retry < 12; retry++) {
       const [row] = await select(key);
@@ -476,7 +520,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         ...(expiry === undefined ? [] : [expiry]),
         ...(hosted ? [namespace, key.taskId, key.workspaceId, run.runId, hosted.fence] : [])];
       const saved = improvement?.library && run.improvement
-        ? await writeImprovementLibrary(run.improvement.library, improvement.library.value, improvement.library.maxMib, { sql, args })
+        ? await writeImprovementLibrary(run.improvement.library, improvement.library.value(clock), improvement.library.maxMib, { sql, args })
         : Boolean((await query(sql, args)).length);
       if (saved) return result;
     }
@@ -573,20 +617,20 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         ORDER BY created_at LIMIT 128`, [namespace]);
       return rows.map(row => JSON.parse(row.payload_json) as AgentRun);
     },
-    async claimHostedReview(key: Key, digest: string, fence: number, owner: DatabaseHostedOwner = "review_api") {
-      return update(key, run => {
+    async claimHostedReview(key: Key, digest: string, fence: number, owner: DatabaseHostedOwner = "review_api", build?: string) {
+      return update(key, (run, clock) => {
         if (run.hostedReview?.owner !== owner || run.digest !== digest || run.status !== "executing" || (run.hostedFence ?? 0) >= fence) return undefined;
         run.hostedFence = fence;
-        run.attemptsStarted++;
+        startAttempt(run, clock, build);
         run.hostedAttemptId = randomUUID();
         return run.hostedAttemptId;
       }, undefined, undefined, { owner, fence });
     },
-    async claimHostedBatch(key: Key, digest: string, lease: string) {
-      return update(key, run => {
+    async claimHostedBatch(key: Key, digest: string, lease: string, build?: string) {
+      return update(key, (run, clock) => {
         if (run.hostedReview?.owner !== "auto_commit" || run.digest !== digest || run.status !== "executing" || run.hostedLease === lease) return undefined;
         run.hostedLease = lease;
-        run.attemptsStarted++;
+        startAttempt(run, clock, build);
         run.hostedAttemptId = randomUUID();
         return run.hostedAttemptId;
       });
@@ -604,11 +648,11 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         return true;
       });
     },
-    async claimHostedReviewRun(key: Key, digest: string, attempt: number) {
-      return update(key, run => {
+    async claimHostedReviewRun(key: Key, digest: string, attempt: number, build?: string) {
+      return update(key, (run, clock) => {
         if (run.hostedReview?.owner !== "review_run" || run.digest !== digest || run.status !== "executing" || (run.hostedFence ?? 0) >= attempt) return undefined;
         run.hostedFence = attempt;
-        run.attemptsStarted++;
+        startAttempt(run, clock, build);
         run.hostedAttemptId = randomUUID();
         delete run.hostedDelivery;
         return run.hostedAttemptId;
@@ -626,6 +670,15 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         if (!run.improvement || !run.hostedReview || run.status !== "executing" || run.hostedAttemptId !== attemptId) return undefined;
         run.diagnosticSignals ??= {};
         run.diagnosticSignals[code] = (run.diagnosticSignals[code] ?? 0) + 1;
+        return true;
+      });
+    },
+    async recordHostedEvidence(key: Key, attemptId: string, evidence: HostedReviewEvidence) {
+      return update(key, run => {
+        if (!run.improvement || !run.hostedReview || run.status !== "executing" || run.hostedAttemptId !== attemptId) return undefined;
+        const retained = [...(run.hostedEvidence ?? []).filter(item => item.attemptId !== attemptId), { ...evidence, attemptId }];
+        if (retained.length > 8) run.hostedEvidenceTruncated = true;
+        run.hostedEvidence = retained.slice(-8);
         return true;
       });
     },
@@ -707,7 +760,8 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
           AND config_snapshot NOT LIKE 'file:%'`, [namespace]);
       return rows.map(row => row.config_snapshot);
     },
-    async claim(key: Key, expectedVersion: number, leaseMs: number, ceiling: (node?: AgentPlanNode) => number | undefined) {
+    async claim(key: Key, expectedVersion: number, leaseMs: number, ceiling: (node?: AgentPlanNode) => number | undefined,
+      build?: string) {
       const result = await update(key, (run, clock) => {
         if (run.hostedReview || terminal.has(run.status) || run.activeVersion !== expectedVersion) return undefined;
         const expired = expire(run, clock);
@@ -744,7 +798,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
           role: node?.kind ?? (run.activeVersion ? "replan" : "planner"), leaseUntil: clock + leaseMs, reserved: reserve };
         run.status = planning ? "planning" : "executing";
         run.attempts.push(attempt);
-        run.attemptsStarted++;
+        startAttempt(run, clock, build);
         const attemptKey = receiptKey(attempt.version, attempt.nodeId);
         run.claims[attemptKey] = (run.claims[attemptKey] ?? 0) + 1;
         return { run, attempt };
@@ -1069,6 +1123,7 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         job.status = status;
         job.readyAt = null;
         delete job.lease;
+        delete job.maintenanceRoot;
         if (reason) job.reason = reason;
         else delete job.reason;
         if (preview) job.preview = preview;
@@ -1079,13 +1134,13 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
       const library = run.improvement!.library;
       for (let retry = 0; retry < 8; retry++) {
         const current = await readImprovementLibrary(library);
-        const value = mergeFindings(current, run.runId, run.finishedAt ?? Date.now(), findings);
+        const value = mergeFindings(current, run, findings);
         try {
           return await update(run, active => {
             if (active.improvementJob?.status !== "pending") return undefined;
             active.improvementJob.status = "applied";
             return true;
-          }, undefined, { lease, library: { value, maxMib } });
+          }, undefined, { lease, library: { value: () => value, maxMib } });
         } catch (error) {
           if (error instanceof ImprovementCapacityReached) return "capacity_reached" as const;
           if (!(error instanceof LibraryChanged)) throw error;
@@ -1094,20 +1149,26 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
       throw new Error("Agent improvement library is busy.");
     },
     async updateImprovementIssue(run: AgentRun, issueId: string, expectedEdition: number,
-      resolution?: { fix: string; verification: string }, maxMib = DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB) {
+      resolution?: ImprovementResolution,
+      maxMib = DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB, maintenanceRoot?: string) {
       if (!run.improvement || run.mode !== "execute") return "not_found" as const;
       const current = await readImprovementLibrary(run.improvement.library);
       if (!resolution && current.withdrawn?.includes(issueId)) return { edition: current.edition };
       const card = current.cards.find(item => item.id === issueId);
       if (!card) return "not_found" as const;
-      if (resolution && issueResolved(card) && card.resolution?.fix === resolution.fix &&
-        card.resolution.verification === resolution.verification) {
+      const previous = card.resolution;
+      const sameFix = resolution && previous?.fix === resolution.fix && previous.verification === resolution.verification;
+      if (sameFix && issueResolved(card) && previous?.verifiedScope?.build === resolution.verifiedScope?.build &&
+        previous?.verifiedScope?.snapshot === resolution.verifiedScope?.snapshot) {
         return { edition: current.edition };
       }
+      if (maintenanceRoot && issueResolved(card) && !sameFix) return "conflict" as const;
       if (current.edition !== expectedEdition || !resolution && (current.withdrawn?.length ?? 0) >= 256) return "conflict" as const;
-      const value = resolution ? { ...current, edition: current.edition + 1, cards: current.cards.map(item => item.id === issueId
-        ? { ...item, resolution: { fix: resolution.fix, verification: resolution.verification, at: Date.now() } } : item) }
-        : { ...current, edition: current.edition + 1, cards: current.cards.filter(item => item.id !== issueId),
+      const edition = current.edition + 1;
+      const value = (clock: number) => resolution ? { ...current, edition, cards: current.cards.map(item => item.id === issueId
+        ? { ...item, resolution: { fix: resolution.fix, verification: resolution.verification, at: clock,
+          ...(resolution.verifiedScope ? { verifiedScope: resolution.verifiedScope } : {}) } } : item) }
+        : { ...current, edition, cards: current.cards.filter(item => item.id !== issueId),
           withdrawn: [...(current.withdrawn ?? []), issueId] };
       try {
         const updated = await update(run, (active, clock) => {
@@ -1116,9 +1177,10 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
           job.status = "applied";
           job.readyAt = clock;
           job.expires = clock + IMPROVEMENT_JOB_TTL_MS;
+          if (maintenanceRoot) job.maintenanceRoot = maintenanceRoot;
           return true;
         }, undefined, { library: { value, maxMib } });
-        return updated ? { edition: value.edition } : "conflict" as const;
+        return updated ? { edition } : "conflict" as const;
       } catch (error) {
         if (error instanceof ImprovementCapacityReached) return "knowledge_capacity_reached" as const;
         if (error instanceof LibraryChanged) return "conflict" as const;
@@ -1135,14 +1197,30 @@ export function issueResolved(card: Pick<AgentImprovementCard, "resolution" | "r
   return card.resolution !== undefined && (card.reopenedAt ?? 0) <= card.resolution.at;
 }
 
-function mergeFindings(library: AgentImprovementLibrary, runId: string, clock: number,
+export function improvementCardStatus(card: Pick<AgentImprovementCard, "resolution" | "reopenedAt">) {
+  if (issueResolved(card)) return card.resolution?.fix === IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE ? "closed" : "resolved";
+  return card.reopenedAt === undefined ? "open" : "reopened";
+}
+
+function canReopen(card: AgentImprovementCard, run: AgentRun, verifiedEvidence: boolean | undefined) {
+  const resolution = card.resolution;
+  if (!resolution || !issueResolved(card) || run.finishedAt === undefined || run.finishedAt <= resolution.at ||
+    (run.diagnosticStartedAt ?? run.finishedAt) <= resolution.at) return false;
+  if (resolution.fix === IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE) return verifiedEvidence === true;
+  const scope = resolution.verifiedScope;
+  return !scope || (run.diagnosticBuild === scope.build && (scope.snapshot === undefined || run.snapshot === scope.snapshot));
+}
+
+function mergeFindings(library: AgentImprovementLibrary, run: AgentRun,
   findings: readonly AgentImprovementFinding[]): AgentImprovementLibrary {
+  const { runId } = run;
+  const clock = run.finishedAt ?? Date.now();
   const cards = new Map(library.cards.map(card => [card.id, card]));
   const withdrawn = new Set(library.withdrawn);
   let overflow = library.overflow;
   let reviewNeeded = library.reviewNeeded ?? 0;
   const counted = new Set<string>();
-  for (const { relatedIds = [], ...finding } of new Map(findings.map(item => [item.id, item])).values()) {
+  for (const { relatedIds = [], verifiedEvidence, ...finding } of new Map(findings.map(item => [item.id, item])).values()) {
     const ids = [finding.id, ...relatedIds];
     if (ids.some(id => withdrawn.has(id))) continue;
     const matches = ids.flatMap(id => {
@@ -1163,15 +1241,19 @@ function mergeFindings(library: AgentImprovementLibrary, runId: string, clock: n
     }
     const samples = [...new Set([...(prior?.samples ?? []), finding.evidence])];
     const notes = [...(prior?.notes ?? [])];
-    if (prior && ![prior, ...notes].some(note => note.analysis === finding.analysis && note.check === finding.check)) {
-      notes.push({ analysis: finding.analysis, check: finding.check });
+    const reopen = prior && canReopen(prior, run, verifiedEvidence);
+    const refreshCheck = prior && verifiedEvidence && (reopen || !issueResolved(prior) && clock >= prior.lastAt);
+    if (prior && (prior.analysis !== finding.analysis || prior.check !== finding.check)) {
+      const { analysis, check } = refreshCheck ? prior : finding;
+      if (!notes.some(note => note.analysis === analysis && note.check === check)) notes.push({ analysis, check });
     }
     cards.set(id, {
       ...finding,
       id,
       stage: prior?.stage ?? finding.stage,
-      analysis: prior?.analysis ?? finding.analysis,
-      check: prior?.check ?? finding.check,
+      analysis: refreshCheck ? finding.analysis : prior?.analysis ?? finding.analysis,
+      check: refreshCheck ? finding.check : prior?.check ?? finding.check,
+      evidence: prior && (issueResolved(prior) && !reopen || prior.lastAt > clock) ? prior.evidence : finding.evidence,
       count: (prior?.count ?? 0) + 1,
       firstAt: Math.min(prior?.firstAt ?? clock, clock),
       lastAt: Math.max(prior?.lastAt ?? clock, clock),
@@ -1180,7 +1262,7 @@ function mergeFindings(library: AgentImprovementLibrary, runId: string, clock: n
       samples: samples.length > 6 ? [samples[0]!, ...samples.slice(-5)] : samples,
       ...(notes.length ? { notes: notes.slice(-3) } : {}),
       ...(prior?.resolution ? { resolution: prior.resolution } : {}),
-      ...(prior?.resolution && issueResolved(prior) && clock > prior.resolution.at ? { reopenedAt: clock }
+      ...(reopen ? { reopenedAt: clock }
         : prior?.reopenedAt ? { reopenedAt: prior.reopenedAt } : {}),
     });
   }

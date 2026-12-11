@@ -645,21 +645,27 @@ function extractUsage(raw: unknown): ChatCompletionUsage | undefined {
 	};
 }
 
-/** Read billable counters from a single upstream SSE response. */
+/** Read billable counters and observe protocol terminal markers in one upstream SSE response. */
 export function createBuiltinModelUsageReader(kind: ModelProviderKind) {
 	const decoder = new TextDecoder();
 	let line = "";
 	let data: string[] = [];
 	let usage: ChatCompletionUsage | undefined;
 	let anthropicUsage: Record<string, unknown> = {};
+	let terminalObserved = false;
 	const consume = () => {
 		const encoded = data.join("\n");
 		data = [];
-		if (!encoded || encoded === "[DONE]") return;
+		if (!encoded) return;
+		if (encoded === "[DONE]") { terminalObserved = true; return; }
 		let event: unknown;
 		try { event = JSON.parse(encoded); }
 		catch { return; }
 		if (!isRecord(event)) return;
+		terminalObserved ||= event.type === "message_stop" || event.type === "response.completed" ||
+			event.type === "response.failed" || event.type === "response.incomplete" || isRecord(event.messageStop) ||
+			(Array.isArray(event.choices) && event.choices.some(choice => isRecord(choice) && typeof choice.finish_reason === "string")) ||
+			(Array.isArray(event.candidates) && event.candidates.some(candidate => isRecord(candidate) && typeof candidate.finishReason === "string"));
 		if (kind === "anthropic" || (kind === "copilot" && (event.type === "message_start" || event.type === "message_delta"))) {
 			const counters = event.type === "message_start" && isRecord(event.message) ? event.message.usage : event.usage;
 			if (isRecord(counters)) anthropicUsage = { ...anthropicUsage, ...counters };
@@ -689,6 +695,7 @@ export function createBuiltinModelUsageReader(kind: ModelProviderKind) {
 	};
 	return {
 		push(chunk: Uint8Array) { push(decoder.decode(chunk, { stream: true })); },
+		get terminalObserved() { return terminalObserved; },
 		finish(): ChatCompletionUsage | undefined {
 			push(decoder.decode() + "\n\n");
 			if (kind !== "anthropic" && (kind !== "copilot" || Object.keys(anthropicUsage).length === 0)) return usage;

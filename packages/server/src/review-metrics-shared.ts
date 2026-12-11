@@ -1,4 +1,4 @@
-import { type createReviewRouteShadowStore, type createSearchObservationStore } from "@aicr/store";
+import { summarizeMetricClassifierInputs, summarizeMetricReferences, type createSearchObservationStore } from "@aicr/store";
 import { metricPoint, type ReviewMetricLabels, type ReviewMetricSeries } from "./review-metric-series.js";
 import { routingMetricSeries } from "./review-routing-metric-series.js";
 import { summarizeRoutingStrata } from "./review-routing-summary.js";
@@ -14,7 +14,7 @@ export function createSharedReviewSeries(
   store: ReturnType<typeof createSearchObservationStore>,
   namespace: string,
   minimumEffectiveSamples: (workspace?: string) => number,
-  shadowQueue?: ReturnType<typeof createReviewRouteShadowStore>,
+  retentionDays: () => number,
 ) {
   return async (input: { readonly now: number; readonly families: readonly ("routing" | "tgrep")[];
     readonly workspaces: readonly string[]; readonly routingWindowHours: number }): Promise<ReviewMetricSeries[]> => {
@@ -22,15 +22,22 @@ export function createSharedReviewSeries(
     const workspaces = [undefined, ...input.workspaces];
     if (input.families.includes("routing")) {
       const window = { from: input.now - input.routingWindowHours * 3_600_000, to: input.now };
-      const [rows, references] = await Promise.all([
-        store.readRouting(window), shadowQueue?.exportStatistics(window, input.workspaces) ?? [],
-      ]);
+      const { evaluation: rows, references, classifierInputs } = await store.readRouting(window, retentionDays());
       results.push(...routingMetricSeries(workspaces.map(workspace => summarizeRoutingStrata(
         workspace === undefined ? rows : rows.filter(row => row.workspace_id === workspace),
         workspace === undefined ? window : { ...window, workspace }, minimumEffectiveSamples(workspace),
       ))));
-      const scoped = references.map(row => ({ row, labels: { ...scopeLabels(row.workspace ?? undefined), direction: row.phase } }));
+      const scoped = workspaces.flatMap(workspace => summarizeMetricReferences(references, workspace)
+        .map(row => ({ row, labels: { ...scopeLabels(workspace), direction: row.phase } })));
+      const inputs = workspaces.map(workspace => ({ ...summarizeMetricClassifierInputs(classifierInputs, workspace), labels: scopeLabels(workspace) }));
       results.push(
+        { type: "gauge", name: "aicr_routing_classifier_incomplete", unit: "{decision}",
+          help: "Routing decisions that went to the complex tier due to incomplete classifier input.",
+          points: inputs.map(({ incomplete, labels }) => metricPoint(incomplete, labels)) },
+        { type: "gauge", name: "aicr_routing_classifier_incomplete_by_reason", unit: "{decision}",
+          help: "Classifier input omissions by reason. Multiple reasons can occur in one decision.",
+          points: inputs.flatMap(({ byReason, labels }) => Object.entries(byReason)
+            .map(([reason, count]) => metricPoint(count, { ...labels, reason }))) },
         { type: "gauge", name: "aicr_routing_reference_jobs", unit: "{job}",
           help: "Routing reference jobs created in the rolling decision window, by comparison direction.",
           points: scoped.flatMap(({ row, labels }) => [
@@ -43,7 +50,7 @@ export function createSharedReviewSeries(
       );
     }
     if (input.families.includes("tgrep")) {
-      const activity = await store.readExportWindow(input.now - OBSERVABILITY_DAY_MS, input.now, input.workspaces);
+      const activity = await store.readExportWindow(input.now - OBSERVABILITY_DAY_MS, input.now, input.workspaces, retentionDays());
       const windows = workspaces.map(workspace => {
         const labels = scopeLabels(workspace);
         const evaluation = createCacheEvaluation();

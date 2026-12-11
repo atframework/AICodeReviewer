@@ -242,9 +242,9 @@ IM store、队列或迁移修改须启用专用 PG/Redis 后端；管理页面�
 
 ## 12. 完成判定
 
-R10–R12 和 R14–R15 的本地证据来自 [运行测试](../../packages/server/test/im-review-runtime.test.ts)和[发布执行测试](../../packages/server/test/im-review-execution.test.ts)。[组合测试](../../packages/server/test/im-combined.test.ts)另核对命令、评审状态和通知失败后的查询。多进程队列和共享许可仍需联合验证。[执行记录](../ai/milestones/M43.md#知识库导出与-im-恢复复验)
+R10–R12 和 R14–R15 的本地证据来自 [运行测试](../../packages/server/test/im-review-runtime.test.ts)和[发布执行测试](../../packages/server/test/im-review-execution.test.ts)。[组合测试](../../packages/server/test/im-combined.test.ts)另核对命令、评审状态和通知失败后的查询。独立进程测试在 SQLite 和 Redis 上验证跨进程接管、重复唤醒及 R13 单进程许可复用。Redis 用例在领取后结束进程，验证过期接管、任务超初始锁期后的正常完成，以及每个请求只分析一次。[独立进程测试](../../packages/server/test/im-queue-process.test.ts)
 
-IM-19 之前逐行建立 C/D/O/S/A/V/R/X 的实现映射；IM-20 汇总门禁，IM-21 补 L 组证据。
+IM-19 逐行建立 C/D/O/S/A/V/R/X 的实现映射，IM-20 汇总门禁。IM-21 的 L 组真实平台验证已由用户确认关闭，见 [M38](../ai/milestones/M38.md)。
 一组只验证正常路径、不含对应故障断言，或测试被 skip，均不能勾选相关任务。
 发现当前源码与计划不符时先更新明确约定及受影响编号，再修实现和测试；不要删编号以消除失败。
 计划退役前保留稳定协议、来源和证据索引，未完成项继续留在 Plan/路线图。

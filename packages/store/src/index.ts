@@ -17,14 +17,18 @@ export { createReviewApiSessionCheckpointStore, MAX_REVIEW_API_SESSION_CAPSULE_B
 export { createReviewModelRequestStore, type ReviewModelRequestJournal, type ReviewModelRequestReceipt } from "./review-model-requests.js";
 export { createReviewRouteDecisionStore, type ReviewRouteDecisionKey } from "./review-route-decisions.js";
 export { createReviewRouteShadowStore, type ReviewRouteShadowJob, type ReviewRouteShadowPhase } from "./review-route-shadow-jobs.js";
+export { readMetricPlanning, readRoutingMetrics, summarizeMetricClassifierInputs, summarizeMetricReferences, summarizeMetricStrategies } from "./review-metric-routing.js";
 export { createReviewLongTaskStore, type ReviewLongTaskCompletedStep, type ReviewLongTaskPlan, type ReviewLongTaskStep } from "./review-long-tasks.js";
 export { readRoutingEvaluationStrata, readRoutingStrategyUsage, type RoutingGroupRow } from "./routing-strata.js";
 export { createSearchObservationStore, SEARCH_DURATION_SECONDS, SEARCH_OBSERVATION_BATCH_SIZE,
   searchIncrementalOutcomes, type SearchCacheAssessment, type SearchValidationStage,
   type SearchObservation, type SearchObservationWindow } from "./search-observations.js";
 export { createSearchSnapshotLeaseStore, type SearchSnapshotLease, type SearchSnapshotLeases } from "./search-snapshot-leases.js";
-export { createAgentOrchestrationStore, issueResolved, MAX_IMPROVEMENT_LIBRARIES, type AgentAttempt, type AgentDiagnosticSignal,
+export { createAgentOrchestrationStore, improvementCardStatus, IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, issueResolved,
+  MAX_IMPROVEMENT_LIBRARIES, type AgentAttempt, type AgentDiagnosticSignal,
   type AgentImprovementCard, type AgentImprovementFinding, type AgentImprovementLibrary, type AgentImprovementLibraryRecord,
+  type HostedReviewEvidence,
   type AgentNodeResult, type AgentRun, type ImprovementActionTask, type ImprovementActivitySummary, type ImprovementEntryOwner,
-  type ImprovementJobStatus, type ImprovementLibraryActivity, type ImprovementRecentJob } from "./agent-orchestration.js";
+  type ImprovementJobStatus, type ImprovementLibraryActivity, type ImprovementRecentJob, type ImprovementResolution,
+  type ImprovementVerificationScope } from "./agent-orchestration.js";
 export type { ModelRequestPhase } from "./review-model-requests.js";

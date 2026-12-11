@@ -3,7 +3,8 @@ import type { Context } from "hono";
 import { contentHashOf, DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB, type AppConfig } from "@aicr/core";
 import {
   createAgentOrchestrationStore,
-  issueResolved,
+  improvementCardStatus,
+  IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE,
   MAX_IMPROVEMENT_LIBRARIES,
   type AgentImprovementCard,
   type AgentImprovementLibraryRecord,
@@ -13,7 +14,7 @@ import {
   type StoreDb,
 } from "@aicr/store";
 
-export type ImprovementIssueStatus = "open" | "reopened" | "resolved";
+export type ImprovementIssueStatus = ReturnType<typeof improvementCardStatus>;
 export type ImprovementLibraryLabelSource = "active_config" | "run_history" | "unmatched";
 export type ImprovementActionUnavailableReason =
   | "orchestration_unavailable"
@@ -30,13 +31,12 @@ export interface ImprovementReportsReaderOptions {
 }
 
 const HEX_64_PATTERN = /^[a-f0-9]{64}$/u;
-const ALLOWED_STATUSES = new Set(["all", "active", "open", "reopened", "resolved"]);
+const ALLOWED_STATUSES = new Set(["all", "active", "open", "reopened", "resolved", "closed"]);
 const ALLOWED_COMPONENTS = new Set(["all", "agent", "model", "tool"]);
 const ALLOWED_SORTS = new Set(["default", "count", "last_seen", "first_seen"]);
 
-export function cardStatus(card: Pick<AgentImprovementCard, "resolution" | "reopenedAt">): ImprovementIssueStatus {
-  if (issueResolved(card)) return "resolved";
-  return card.reopenedAt !== undefined ? "reopened" : "open";
+function isActiveStatus(status: ImprovementIssueStatus) {
+  return status === "open" || status === "reopened";
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number, max: number): number | null {
@@ -87,13 +87,15 @@ function summarizeCardStatuses(cards: readonly AgentImprovementCard[]) {
   let open = 0;
   let reopened = 0;
   let resolved = 0;
+  let closed = 0;
   for (const card of cards) {
-    const status = cardStatus(card);
+    const status = improvementCardStatus(card);
     if (status === "resolved") resolved++;
+    else if (status === "closed") closed++;
     else if (status === "reopened") reopened++;
     else open++;
   }
-  return { total: cards.length, open, reopened, resolved };
+  return { total: cards.length, open, reopened, resolved, closed };
 }
 
 function actionAvailability(options: {
@@ -144,7 +146,7 @@ function compareCards(
   if (sort === "first_seen") {
     return b.firstAt - a.firstAt || b.count - a.count || a.id.localeCompare(b.id) || a.libraryId.localeCompare(b.libraryId);
   }
-  return Number(a.status === "resolved") - Number(b.status === "resolved")
+  return Number(isActiveStatus(b.status)) - Number(isActiveStatus(a.status))
     || b.count - a.count
     || b.lastAt - a.lastAt
     || a.id.localeCompare(b.id)
@@ -172,7 +174,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
       return c.json({ error: "bad_request", message: "workspace must be at most 128 characters." }, 400);
     }
     if (!ALLOWED_STATUSES.has(statusParam)) {
-      return c.json({ error: "bad_request", message: "status must be one of all, active, open, reopened, or resolved." }, 400);
+      return c.json({ error: "bad_request", message: "status must be one of all, active, open, reopened, resolved, or closed." }, 400);
     }
     if (!ALLOWED_COMPONENTS.has(componentParam)) {
       return c.json({ error: "bad_request", message: "component must be one of all, agent, model, or tool." }, 400);
@@ -252,7 +254,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
       });
 
       const scopedCardsSummary = {
-        total: 0, open: 0, reopened: 0, resolved: 0, withdrawn: 0, overflow: 0, reviewNeeded: 0,
+        total: 0, open: 0, reopened: 0, resolved: 0, closed: 0, withdrawn: 0, overflow: 0, reviewNeeded: 0,
       };
       const needle = queryParam.toLowerCase();
       const matchedItems = [];
@@ -261,13 +263,14 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
         scopedCardsSummary.open += entry.summary.cardCounts.open;
         scopedCardsSummary.reopened += entry.summary.cardCounts.reopened;
         scopedCardsSummary.resolved += entry.summary.cardCounts.resolved;
+        scopedCardsSummary.closed += entry.summary.cardCounts.closed;
         scopedCardsSummary.withdrawn += entry.summary.withdrawnCount;
         scopedCardsSummary.overflow += entry.summary.overflow;
         scopedCardsSummary.reviewNeeded += entry.summary.reviewNeeded;
 
         for (const card of entry.record.library.cards) {
-          const status = cardStatus(card);
-          if (statusParam === "active" && status === "resolved") continue;
+          const status = improvementCardStatus(card);
+          if (statusParam === "active" && !isActiveStatus(status)) continue;
           if (statusParam !== "all" && statusParam !== "active" && status !== statusParam) continue;
           if (componentParam !== "all" && card.component !== componentParam) continue;
           if (needle) {
@@ -458,7 +461,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
         },
         issue: {
           id: card.id,
-          status: cardStatus(card),
+          status: improvementCardStatus(card),
           component: card.component,
           stage: card.stage,
           code: card.code,
@@ -473,6 +476,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
           check: card.check,
           notes: card.notes ?? [],
           resolution: card.resolution ?? null,
+          ...(card.resolution?.fix === IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE ? { closureReason: card.resolution.verification } : {}),
           reopenedAt: card.reopenedAt ?? null,
         },
       });

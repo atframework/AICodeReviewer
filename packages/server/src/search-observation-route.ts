@@ -76,17 +76,17 @@ export function createSearchWindowReader(store: ObservationStore, retentionDays:
     const now = Date.now();
     const window = readObservabilityWindow(context, now);
     if (!window) return context.json({ error: "bad_request", message: "Supply an increasing UTC window up to 31 days and an optional workspace." }, 400);
-    const retainedFrom = now - retentionDays() * OBSERVABILITY_DAY_MS;
+    const retention = retentionDays();
+    const retainedFrom = now - retention * OBSERVABILITY_DAY_MS;
     try {
       const retained = { ...window, from: Math.max(window.from, retainedFrom) };
       const available = retained.from < retained.to;
-      const rows = available ? await store.read(retained) : [];
-      const workspaces = window.workspace !== undefined ? undefined : available
-        ? await store.workspaces(retained) : { ids: [], truncated: false };
+      const activity = available ? await store.readForWindow(retained, retention) : { rows: [], workspaces: { ids: [], truncated: false } };
+      const workspaces = window.workspace === undefined ? activity.workspaces : undefined;
       const { roots, truncated } = await store.currentCapacity(now - 2 * OBSERVABILITY_DAY_MS, window.workspace);
       const cache = summarizeCurrentSearchCapacity({ roots, truncated }, now);
       const capacityHistory = available ? await store.capacityHistory(retained) : undefined;
-      return context.json({ scope: "window", window, retainedFrom, collection: "best_effort", workspaces, currentCache: cache, capacityHistory, ...summarizeSearch(rows) });
+      return context.json({ scope: "window", window, retainedFrom, collection: "best_effort", workspaces, currentCache: cache, capacityHistory, ...summarizeSearch(activity.rows) });
     } catch {
       return context.json({ error: "stats_unavailable", message: "Stored code search statistics are unavailable for this request." }, 503);
     }

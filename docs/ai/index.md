@@ -31,7 +31,8 @@
 
 内置 Agent 后续继续校准节点评分、核对预算等待和局部恢复，并在留出集衡量独立复核的作用。[执行计划](../../Plan.md#内置-agent-编排实施) · [编排设计](builtin-agent-whitepaper.md#分批实现与回滚)
 
-A07 至 A09 的公网观察集中登记在[执行计划](../../Plan.md#公网运行观察)。选路质量的公网验收需核对生效的评估开关、符合条件的决策及参考样本，并在本轮分类输出预算与结构化回判修复后复查未知原因和双档覆盖。[管理面板和观测](review-observability.md)记录排查入口。
+A07 至 A09 的公网观察集中登记在[执行计划](../../Plan.md#公网运行观察)。选路质量按部署切换时间核对终态回判的未知原因，并检查分类输入不完整的比例及简单档影子覆盖。[管理面板和观测](review-observability.md)记录排查入口。
+选路和代码搜索默认从本地业务库读取。持久分钟与小时桶待在生产流量和实际接收端复核。[本地指标缓存](review-observability.md#本地指标缓存) 自循环诊断待核对新收据的生产覆盖率，并在独立业务样本对照规则和真实模型。[离线回放](builtin-agent-improvement-loop.md#诊断质量离线回放)
 HTTP 入口的跨主机 Git 对象留存与恢复待公网样本。Prometheus 和 OTLP 后续补齐影子评估细分指标和联合故障验收。[机器触发接口](review-trigger-api.md) · [发布里程碑](milestones/M43.md)
 
 动态配置后续需在多副本滚动重启时验收文件同步、接收快照分离及旧队列续跑。手动改文件
@@ -49,17 +50,15 @@ HTTP 入口的跨主机 Git 对象留存与恢复待公网样本。Prometheus �
 以及企微正文与手机提醒的独立回执和跨重启恢复。单次人工修复和健康检查不能
 替代自然流量验收；规则见[输出规范](../output-channels.md)。
 
-Slack、Discord、Telegram 的真实平台验收已由用户确认完成。范围见[验收矩阵](../design/slack-discord-telegram-acceptance.md)，
-平台配置及恢复规则见[接入规范](../design/slack-discord-telegram.md)和[官方来源记录](sources/slack-discord-telegram.md)。
+企业微信、飞书及 Slack、Discord、Telegram 的既定真实平台验收已由用户确认完成。[企业微信与飞书记录](milestones/M38.md) · [Slack、Discord 和 Telegram 记录](milestones/M39.md#用户确认的真实平台验收)
 
 IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 [IM 实施规范](../design/im-implementation-spec.md)，外部协议见[来源记录](sources/im-integrations.md)。
-飞书与企业微信待补真实客户端验收，核对仓库链接、工单与 PR/MR 简报、无有效链接时的全文回退，
-以及发布恢复后的 GitLab 评论锚点。默认模式见[输出规范](../output-channels.md)。
+后续对通知变更单独核对仓库链接、工单与 PR/MR 简报、无有效链接时的全文回退，以及发布恢复后的 GitLab 评论锚点。[输出规范](../output-channels.md)
 主要未完成项：
 
 - IM-11、IM-17：补原平台动作/范围目录在真实重启组合中的授权证据；命令持久 readiness 和当前授权复查已有实现。
-- IM-14：补队列多进程交接与共享并发许可的组合证据；queued ID 复用、忙 workspace 排除、执行窗口和阶段次数/IO 退避已有本地断言。
+- IM-14：SQLite 和 Redis 已通过本地独立进程接管验证，含 Redis 领取后退出的过期作业恢复和长任务续锁。部署后按 A08 核对实际中断和接管。[验证记录](milestones/M43.md#2026-12-11-队列恢复和升级演练)
 - IM-13、IM-19、IM-20：补真实重启、多连接竞争和逐项验收证据。后续 VCS 核对见[公网运行观察](../../Plan.md#公网运行观察)。
 
 ## 路线图：运行控制与队列治理（RUN，2026-10）
@@ -80,7 +79,7 @@ IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 
 ## 路线图：搜索索引与工具链维护（M41 之后）
 
-- 完成受管 MCP 查询事件回传、共享根容量盘点和对外导出，按[观测验收表](review-observability.md#验收样例)核对工作区时间窗口、容量和接收平台。
+- 按[观测验收表](review-observability.md#验收样例)核对持久指标汇总、真实影子作业、迟到结算及导出故障。
 - 在公网内置 v2 评审中核对 MCP 调用、真实仓库首次归档、Docker/Podman
   内的索引命中和连续 revision 评审。用 `tgrep --stats` 确认查询使用索引。
 - 有界并发哈希与前驱元数据核验已降低增量开销，但 2026-12-09 基准中全量仍更快，保留默认关闭。

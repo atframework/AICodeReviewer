@@ -27,6 +27,7 @@ const fakeBullMq = vi.hoisted(() => {
     readonly timestamp: number;
     attemptsMade = 0;
     failedReason?: string;
+    deferredFailure?: string;
     state: FakeJobState = "waiting";
     token?: string;
 
@@ -114,7 +115,10 @@ const fakeBullMq = vi.hoisted(() => {
 
   class FakeWorker {
     constructor(_name: string, _processor: unknown, options: { connection: Record<string, unknown> }) { api.connections.push(options.connection); }
+    on(): void {}
     async close(): Promise<void> { api.closed.push("worker"); }
+    async startStalledCheckTimer(): Promise<void> {}
+    async extendJobLocks(): Promise<string[]> { return []; }
     async getNextJob(token: string): Promise<FakeJob | undefined> {
       const job = api.waiting.shift();
       if (!job) return undefined;
@@ -131,6 +135,7 @@ const fakeBullMq = vi.hoisted(() => {
 vi.mock("bullmq", () => ({
   Queue: fakeBullMq.Queue,
   Worker: fakeBullMq.Worker,
+  UnrecoverableError: Error,
 }));
 
 import { createRedisQueue } from "../src/redis-queue.js";
@@ -204,5 +209,16 @@ describe("createRedisQueue", () => {
 
     expect(await queue.purgeDead()).toBe(1);
     expect(await queue.getJob(enqueued.id)).toBeUndefined();
+  });
+
+  it("settles a job that exhausted stalled recovery without dispatching it", async () => {
+    const queue = await createRedisQueue({ connection: {} });
+    try {
+      const job = await queue.enqueue({}, { workspaceId: "ws", triggerName: "t", maxAttempts: 3 });
+      fakeBullMq.jobs.get(job.id)!.deferredFailure = "job stalled more than allowable limit";
+      expect(await queue.dequeue("worker")).toBeUndefined();
+      expect(await queue.getDeadJobs()).toMatchObject([{ id: job.id, status: "dead" }]);
+      expect(await queue.purgeDead()).toBe(1);
+    } finally { await queue.close?.(); }
   });
 });

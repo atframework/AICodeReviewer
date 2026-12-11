@@ -5,7 +5,7 @@ const ISSUE_ID = "b".repeat(64);
 const TASK_ID = "11111111-2222-4333-8444-555555555555";
 const RUN_ID = "22222222-3333-4444-8555-666666666666";
 
-function makeReportsPayload(overrides: { edition?: number; status?: "open" | "resolved"; withdrawn?: boolean } = {}) {
+function makeReportsPayload(overrides: { edition?: number; status?: "open" | "resolved" | "closed"; withdrawn?: boolean } = {}) {
   const edition = overrides.edition ?? 4;
   const status = overrides.status ?? "open";
   const withdrawn = overrides.withdrawn ?? false;
@@ -45,6 +45,7 @@ function makeReportsPayload(overrides: { edition?: number; status?: "open" | "re
         open: status === "open" && !withdrawn ? 1 : 0,
         reopened: 0,
         resolved: status === "resolved" && !withdrawn ? 1 : 0,
+        closed: status === "closed" && !withdrawn ? 1 : 0,
         withdrawn: withdrawn ? 1 : 0,
         overflow: 0,
         reviewNeeded: 0,
@@ -74,6 +75,7 @@ function makeReportsPayload(overrides: { edition?: number; status?: "open" | "re
         open: status === "open" && !withdrawn ? 1 : 0,
         reopened: 0,
         resolved: status === "resolved" && !withdrawn ? 1 : 0,
+        closed: status === "closed" && !withdrawn ? 1 : 0,
       },
       withdrawnCount: withdrawn ? 1 : 0,
       overflow: 0,
@@ -132,6 +134,43 @@ function makeReportsPayload(overrides: { edition?: number; status?: "open" | "re
     ],
   };
 }
+
+test("improvement status badges stay on one line in the Chinese narrow viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 800 });
+  const report = makeReportsPayload({ status: "resolved" });
+  const closed = makeReportsPayload({ status: "closed" });
+  report.items.push({ ...closed.items[0]!, id: "c".repeat(64), code: "interrupted" });
+  report.total = report.summary.cards.total = 2;
+  report.summary.cards.closed = 1;
+  await page.route("**/api/admin/improvement/reports*", route => route.fulfill({ json: report }));
+
+  await page.goto("/dashboard");
+  await page.fill("#username", "admin");
+  await page.fill("#password", "browser-test-password");
+  await page.click("#login-form button[type=submit]");
+  await page.locator("#dashboard-language").selectOption("zh-CN");
+  await page.click(".tab[data-tab='improvement']");
+  const issues = page.locator("#improvement-table");
+  await expect(issues.locator("tr")).toHaveCount(2);
+  await page.locator("#improvement-recent-jobs summary").click();
+
+  const jobs = page.locator("#improvement-jobs-table");
+  for (const badge of [issues.getByText("已解决", { exact: true }), issues.getByText("已关闭", { exact: true }),
+    jobs.getByText("等待导出", { exact: true })]) {
+    await expect(badge).toBeVisible();
+    const lines = await badge.evaluate(element => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      return new Set(Array.from(text.getClientRects(), rect => rect.top)).size;
+    });
+    expect(lines).toBe(1);
+  }
+  const canScroll = await issues.evaluate(element => {
+    const wrapper = element.closest(".table-scroll")!;
+    return wrapper.scrollWidth > wrapper.clientWidth;
+  });
+  expect(canScroll).toBe(true);
+});
 
 test("operators browse improvement issue reports, escape text, resolve with conflict reload, withdraw, and switch language", async ({ page }) => {
   let edition = 4;

@@ -1,0 +1,59 @@
+import { contentHashOf } from "@aicr/core";
+import type { DispatchResult } from "@aicr/outputs";
+import type { HostedReviewEvidence } from "@aicr/store";
+import { receiptStatusForDispatch } from "./publication-receipt.js";
+
+type ReadKind = keyof NonNullable<HostedReviewEvidence["reads"]>;
+type ReadCounts = { calls: number; withEvidence: number; repeatedEvidence: number };
+type PublicationCounts = { channel: string; phase: "problem" | "summary"; buffered: number; confirmed: number;
+  rejected: number; unknown: number; partial: number };
+
+/** Keep request fingerprints in memory only. Persist bounded counts and opaque channel IDs. */
+export function createReviewDiagnosticEvidence() {
+  let reads: Partial<Record<ReadKind, ReadCounts>> | undefined;
+  const keys = new Set<string>();
+  let readKeysTruncated = false;
+  const publication = new Map<string, PublicationCounts>();
+  let publicationStarted = false;
+  let publicationTruncated = false;
+  return {
+    enableReads() { reads ??= {}; },
+    async read<T>(kind: ReadKind, key: unknown, operation: () => Promise<T>, hasEvidence: (value: T) => boolean): Promise<T> {
+      const counts = ((reads ??= {})[kind] ??= { calls: 0, withEvidence: 0, repeatedEvidence: 0 });
+      counts.calls++;
+      const value = await operation();
+      if (!hasEvidence(value)) return value;
+      counts.withEvidence++;
+      const fingerprint = contentHashOf([kind, key]);
+      if (keys.has(fingerprint)) counts.repeatedEvidence++;
+      else if (keys.size < 512) keys.add(fingerprint);
+      else readKeysTruncated = true;
+      return value;
+    },
+    beginPublication() { publicationStarted = true; },
+    dispatch(phase: "problem" | "summary", results: readonly DispatchResult[]) {
+      for (const result of results) {
+        const channel = contentHashOf(result.channel);
+        const key = `${phase}:${channel}`;
+        let counts = publication.get(key);
+        if (!counts) {
+          if (publication.size >= 32) { publicationTruncated = true; continue; }
+          counts = { channel, phase, buffered: 0, confirmed: 0, rejected: 0, unknown: 0, partial: 0 };
+          publication.set(key, counts);
+        }
+        const receipt = receiptStatusForDispatch(result, phase);
+        if (receipt?.status === "pending") counts.buffered++;
+        else if (receipt?.lastError === "recipient_partial" && receipt.status === "published") counts.partial++;
+        else if (receipt?.status === "published") counts.confirmed++;
+        else if (receipt?.status === "failed") counts.rejected++;
+        else counts.unknown++;
+      }
+    },
+    snapshot(): HostedReviewEvidence | undefined {
+      if (!reads && !publicationStarted) return undefined;
+      return { ...(reads ? { reads } : {}), ...(readKeysTruncated ? { readKeysTruncated: true } : {}),
+        ...(publicationStarted ? { publication: [...publication.values()] } : {}),
+        ...(publicationTruncated ? { publicationTruncated: true } : {}) };
+    },
+  };
+}

@@ -138,6 +138,14 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 启用分层选路后默认开启质量评估。`review.routing.evaluation.sample_rate` 控制两档的主评估抽样，默认 `1`（100%），可用 `simple_shadow_rate` 单独覆盖简单档。抽样在派发前记录。内置 Agent 在已抽中的初派复杂档评审响应中附带内部回判。打开 **Routing quality**，按全局或工作区查看样本覆盖、疑似误派率和抽样区间。样本覆盖不足或有效样本数低于设置时，页面省略总体点估计，并展示两档有效样本量与门槛、未知原因及仅基于已判样本的分歧率。区间明确标为抽样与部分识别区间；未知结果会展宽区间，不会被静默丢弃。设置 `shadow_daily_budget_usd` 和抽样概率后，固定版本 Git Webhook 及 Git、SVN 或 Perforce 的机器 API 正式评审可执行后台对照。页面列出两个对照方向各自的完成数和已记费用，正式报告独立发布。选路导出家族包含窗口内的作业数量和以百万分之一美元计的已知费用。
 
 同一页面按保存的策略名称统计评审选路和已接收的 v2 任务，抽样关闭时仍显示这些计数。可在配置文件或工作区的 **Workspace review routing** 面板设置 `review.routing.strategy_name` 和 `review.routing.orchestration.strategy_name`。
+采样评审即使没有发现问题，也会在终态附上内部回判。宿主从终态工具调用或其结构化文本回退读取回判。缺填或非法回判计为未知，评审照常发布。
+
+**分类输入不完整的决策**统计因无法取得完整分类输入而直接进入复杂档的决策。同一条决策可记入多个原因，例如文件数超限（`file_limit`）、输入预算不足（`input_budget`）或变更块截断（`incomplete_hunk`）。未保存原因的历史决策显示为 `unrecorded`。关闭评估抽样后仍可查询这些计数。
+
+选路质量和代码搜索面板从部署配置的业务库读取记录。未接入 Prometheus 或 OTLP 时，仍可查询已有时间窗。代码搜索另提供当前服务进程的实时视图。
+
+历史窗口复用完整的 UTC 小时桶，近期窗口的边缘可复用完整分钟桶，不足整桶的部分读取原始记录。迟到回判和参考作业费用归入原决策窗口。小时汇总按 `observability.review_metrics.retention_days` 保留，分钟桶保留 48 小时。
+
 可设 `review.routing.evaluation.enabled: false` 关闭评估。关闭期间记录的决策仍计入策略使用量，历史质量样本不会补录。
 `storage.retention.recent_runs.max_age_months` 控制选路决策和关联影子作业的保留期。
 领取中的分类、未到期的待处理影子作业和计入当日影子预算的记录继续保留。
@@ -278,11 +286,17 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 同类记录会更新原问题卡。例如同一项目的同一模型在不同阶段返回 HTTP 429 时，
 这些记录会合入一张卡，各阶段仍可在卡片中查看。
 
+有收据时，`diagnostic_evidence` 按尝试显示取证次数及匿名通道的发布结果。
+请求账本显示宿主记录的中断环节、流终止事件及已关联的重试。问题卡的建议验证列出缺失证据、待核对字段和通过条件。收据齐全且没有异常信号时，宿主可直接完成诊断。
+
 验证修复后，通过
 `POST /api/admin/review-long-tasks/v2/{task_id}/improvement/issues/{issue_id}/resolve?workspace_id=…`
 将问题标为已解决。使用同项目已导出诊断结果的执行任务 ID，提交索引版本
 `expected_edition`、修复标识 `fix` 和简短验证结果 `verification`。
-同类问题再次出现时，原问题卡重新打开。
+默认以当前构建指纹和配置快照作为验证范围。若已单独验证其他范围，提交 `verified_scope`，包含 `build` 和可选的 `snapshot`，可从验证任务的 `diagnostic_build` 和 `diagnostic_snapshot` 取得。同类问题在验证范围内再次出现时可复开。
+
+原任务的配置快照过期时，管理员可通过 `POST /api/admin/improvement/libraries/{library_id}/issues/{issue_id}/resolve` 提交相同字段。证据不足时，改用同一知识库和问题卡地址的 `/close` 操作，提交 `expected_edition` 和 `reason`。已关闭的卡保留证据，可以按「已关闭」筛选。当同类问题带来宿主确认的新证据时，原卡可复开。关闭或解决前启动的任务，其迟到收据只增加历史计数。知识库须已发布，并保留至少一个已导出任务以安排文件重导出。导出完成后在问题详情中复核。
+
 要撤下问题卡，改用 `/withdraw` 后缀并提交 `expected_edition`。导出完成后，索引和保留的旧版本会清除该卡。
 
 验证上线配置时，在启用了 v2 `shadow` 的工作区通过机器 API 提交 `dry_run: true`。

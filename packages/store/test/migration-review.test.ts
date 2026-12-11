@@ -108,7 +108,9 @@ describe.skipIf(!process.env.AICR_PG_TEST_URL)("PostgreSQL migration review", ()
       try {
         const ledger = await readLedger();
         expect(ledger.slice(0, 31)).toEqual(released);
-        expect(ledger.slice(31).map(row => row.id)).toEqual(["032_agent_improvement_index", "033_agent_orchestration_window"]);
+        expect(ledger.slice(31).map(row => row.id)).toEqual([
+          "032_agent_improvement_index", "033_agent_orchestration_window", "034_review_metric_rollups",
+        ]);
         const store = createAgentOrchestrationStore(upgraded, namespace);
         expect(await store.readImprovementMatches("project", ["finding", "removed"])).toEqual({
           edition: 1, cards: library.cards, withdrawn: library.withdrawn,

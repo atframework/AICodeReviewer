@@ -161,7 +161,7 @@ describe("runReviewOrchestration", () => {
     }
   }, 15_000);
 
-  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens", "assessment", "assessment-encoded", "assessment-invalid", "assessment-invalid-object", "assessment-missing", "assessment-repeated"] as const)(
+  it.each(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "interrupted", "resume", "budget", "lens", "assessment", "assessment-encoded", "assessment-invalid", "assessment-invalid-object", "assessment-missing", "assessment-repeated", "assessment-text"] as const)(
     "runs the bundled Pi SDK with pinned model, VCS and report tools (%s)", async (provider) => {
     await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join(process.cwd(), "build/tmp/builtin-review-"));
@@ -169,7 +169,8 @@ describe("runReviewOrchestration", () => {
     const resumes = provider === "resume";
     const lens = provider === "lens";
     const repeatedAssessment = provider === "assessment-repeated";
-    const validAssessment = provider === "assessment" || provider === "assessment-encoded" || repeatedAssessment;
+    const textAssessment = provider === "assessment-text";
+    const validAssessment = provider === "assessment" || provider === "assessment-encoded" || repeatedAssessment || textAssessment;
     const assess = validAssessment || provider === "assessment-invalid" || provider === "assessment-invalid-object" || provider === "assessment-missing";
     const routingAssessment = { required_tier: "complex", signals: ["state"],
       evidence_refs: [{ path: "src/app.ts", side: "head", line: 2 }], visibility: "at_dispatch" };
@@ -193,7 +194,9 @@ describe("runReviewOrchestration", () => {
           ["aicr_read_structure", { path: "../private.ts", line: 1 }],
           ["ast_grep_replace", { path: "src/app.ts" }],
         ] as const : []),
-        ...(repeatedAssessment ? [
+        ...(textAssessment ? [] : repeatedAssessment ? [
+          ["aicr_publish_summary", { markdown: "Verified by the embedded worker." }],
+          ["aicr_publish_summary", { markdown: "Verified by the embedded worker.", routing_assessment: { required_tier: "complex" } }],
           ["aicr_publish_summary", { markdown: "Verified by the embedded worker.", routing_assessment: routingAssessment }],
           ["aicr_publish_summary", { markdown: "Verified by the embedded worker." }],
         ] : [["aicr_publish_summary", { markdown: "Verified by the embedded worker.",
@@ -230,7 +233,8 @@ describe("runReviewOrchestration", () => {
       };
       chunk(call ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${requests.length}`, type: "function",
         function: { name: call[0], arguments: JSON.stringify(call[1]) } }] } : { role: "assistant",
-          content: resumes && requests.length === 1 ? "Incomplete text from previous worker." : "Review completed." }, null);
+          content: textAssessment ? JSON.stringify({ summary: "Verified by the embedded worker.", routing_assessment: routingAssessment })
+            : resumes && requests.length === 1 ? "Incomplete text from previous worker." : "Review completed." }, null);
       chunk({}, call ? "tool_calls" : "stop");
       chunk({}, null, { prompt_tokens: 37, completion_tokens: 8, total_tokens: 45 });
       res.end("data: [DONE]\n\n");
@@ -281,7 +285,7 @@ describe("runReviewOrchestration", () => {
         return;
       }
       const result = await run;
-      const turns = lens ? 7 : resumes ? 4 : repeatedAssessment ? 4 : 3;
+      const turns = lens ? 7 : resumes ? 4 : repeatedAssessment ? 6 : textAssessment ? 2 : 3;
       expect(requests).toHaveLength(turns);
       expect(beforeAgentCall).toHaveBeenCalledTimes(turns);
       expect(charged).toBe(37 * turns);
@@ -323,12 +327,13 @@ describe("runReviewOrchestration", () => {
       expect(JSON.stringify(conversations)).toContain("head_revision");
       expect(JSON.stringify(conversations)).toContain("owent/example");
       expect(result).toMatchObject({ requestCount: turns, llmResult: { usage: { promptTokens: 37 * turns, completionTokens: 8 * turns, totalTokens: 45 * turns } } });
-      expect(result.outputState.summaries).toEqual(Array.from({ length: repeatedAssessment ? 2 : 1 },
+      expect(result.outputState.summaries).toEqual(Array.from({ length: repeatedAssessment ? 4 : 1 },
         () => expect.objectContaining({ markdown: "Verified by the embedded worker." })));
-      expect(publishSummary).toHaveBeenCalledTimes(repeatedAssessment ? 2 : 1);
+      expect(publishSummary).toHaveBeenCalledTimes(repeatedAssessment ? 4 : 1);
       expect(result.agentResult?.stdout).not.toContain("fixture-host-key");
       expect(toolSchema.includes("routing_assessment")).toBe(assess);
       if (assess) {
+        expect(JSON.stringify(requests[0]?.body.messages)).toContain("including `aicr_skip`");
         const parameters = (requests[0]?.body.tools as { function: { name: string; parameters: { properties: Record<string, unknown> } } }[])
           .find(tool => tool.function.name.endsWith("publish_summary"))?.function.parameters;
         const schema = parameters?.properties.routing_assessment as { anyOf?: Record<string, unknown>[] } | undefined;

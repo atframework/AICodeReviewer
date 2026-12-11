@@ -248,6 +248,11 @@ Redis queue connection fields are accepted as passthrough keys:
 | `tls` | bool | `false` | Connect over TLS. |
 | `key_prefix` | string | `"aicr:"` | Key prefix for the queue. Use a unique value per environment when sharing Redis. |
 
+Redis workers renew locks while jobs run. If a worker exits after claiming a
+job, another worker can pick it up once the lock expires and the stalled-job
+scan runs. For IM reviews, recovery uses the saved request and its execution
+lease to avoid a duplicate analysis.
+
 ## `queue.workers`
 
 | Field | Type | Default | Description |

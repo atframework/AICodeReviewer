@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { StoreDb } from "./database.js";
+import { metricBucket } from "./review-metric-rollup-schema.js";
 import type { ReviewRouteDecisionKey } from "./review-route-decisions.js";
 
 interface RoutingShadowWindow {
@@ -76,6 +77,25 @@ type ShadowRow = {
 type ShadowStatisticsRow = { phase: ReviewRouteShadowPhase; total: string | number; settled: string | number;
   spent: string; unknown_cost: string | number };
 
+export type WorkspaceShadowStatisticsRow = ShadowStatisticsRow & { workspace_id: string; bucket_at?: number | string | null };
+
+const windowSource = `FROM review_route_shadow_jobs jobs JOIN review_route_decisions decisions ON decisions.namespace = jobs.namespace
+  AND decisions.run_id = jobs.run_id AND decisions.workspace_id = jobs.workspace_id
+  WHERE jobs.namespace = ? AND decisions.created_at >= ? AND decisions.created_at < ?`;
+const statisticsColumns = (prefix = "") => `count(*) AS total, sum(CASE WHEN ${prefix}state = 'settled' THEN 1 ELSE 0 END) AS settled,
+  CAST(sum(COALESCE(${prefix}cost_micros, 0)) AS TEXT) AS spent,
+  sum(CASE WHEN ${prefix}reserved_micros IS NOT NULL AND ${prefix}cost_micros IS NULL THEN 1 ELSE 0 END) AS unknown_cost`;
+
+export function shadowStatisticsQuery(kind: StoreDb["kind"], namespace: string, scope: RoutingShadowWindow, width?: number) {
+  const bucket = width === undefined ? "" : `${metricBucket("decisions.created_at", width)} AS bucket_at, `;
+  const sql = `SELECT ${bucket}jobs.workspace_id, jobs.phase, ${statisticsColumns("jobs.")} ${windowSource}
+    ${scope.workspace === undefined ? "" : "AND jobs.workspace_id = ?"}
+    GROUP BY ${width === undefined ? "" : "bucket_at, "}jobs.workspace_id, jobs.phase`;
+  let index = 0;
+  return { sql: kind === "postgres" ? sql.replace(/\?/gu, () => `$${++index}`) : sql,
+    params: [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])] };
+}
+
 function summarizeShadowJobs(row: ShadowStatisticsRow) {
   return { phase: row.phase, total: Number(row.total), settled: Number(row.settled),
     costMicros: row.spent, unknownCostCount: Number(row.unknown_cost) };
@@ -103,12 +123,6 @@ export function createReviewRouteShadowStore(store: StoreDb, namespace: string) 
   const literalTrue = store.kind === "postgres" ? "'true'" : "1";
   const owned = `namespace = ? AND run_id = ? AND phase = ? AND lease_token = ? AND claimed_until > ${now} AND deadline > ${now}`;
   const fence = (job: ReviewRouteShadowJob) => [namespace, job.runId, job.phase, job.fence];
-  const windowSource = `FROM review_route_shadow_jobs jobs JOIN review_route_decisions decisions ON decisions.namespace = jobs.namespace
-    AND decisions.run_id = jobs.run_id AND decisions.workspace_id = jobs.workspace_id
-    WHERE jobs.namespace = ? AND decisions.created_at >= ? AND decisions.created_at < ?`;
-  const statisticsColumns = (prefix = "") => `count(*) AS total, sum(CASE WHEN ${prefix}state = 'settled' THEN 1 ELSE 0 END) AS settled,
-    CAST(sum(COALESCE(${prefix}cost_micros, 0)) AS TEXT) AS spent,
-    sum(CASE WHEN ${prefix}reserved_micros IS NOT NULL AND ${prefix}cost_micros IS NULL THEN 1 ELSE 0 END) AS unknown_cost`;
   async function query<Row extends object>(sql: string, params: readonly (string | number | null)[]): Promise<Row[]> {
     if (store.kind === "sqlite") return store.sqlite.prepare(sql).all(...params) as Row[];
     let index = 0;

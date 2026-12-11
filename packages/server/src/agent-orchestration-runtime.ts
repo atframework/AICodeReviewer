@@ -7,9 +7,11 @@ import { agentCriterion, agentPlanSubmission, agentRubricVersion, agentScoreWeig
   type AgentPlanNode, type OrchestrationConfig, type ReviewEvent } from "@aicr/core";
 import { LlmProviderError, type LlmGatewayChatClient, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
-import type { AgentAttempt, AgentDiagnosticSignal, AgentNodeResult, AgentRun, createAgentOrchestrationStore, createReviewModelRequestStore } from "@aicr/store";
+import { IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, type AgentAttempt, type AgentDiagnosticSignal, type AgentNodeResult, type AgentRun,
+  type createAgentOrchestrationStore, type createReviewModelRequestStore, type ImprovementResolution } from "@aicr/store";
 import { z } from "zod";
-import { cleanImprovementExports, executeAgentImprovement, improvementLeaseMs, InvalidImprovementLibrary } from "./agent-improvement-loop.js";
+import { cleanImprovementExports, executeAgentImprovement, hasPublishedImprovementLibrary, improvementLeaseMs,
+  InvalidImprovementLibrary, publishImprovementLibrary } from "./agent-improvement-loop.js";
 import { loadTgrepStrategyEvaluation } from "./tgrep-strategy-evaluation.js";
 import { budgetedTaskJournal, longTaskEvidence, readRange, readRangeJson, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 import { runBuiltinTaskSession } from "./builtin-task-session.js";
@@ -19,6 +21,7 @@ import type { createReviewRunDag } from "./review-run-dag.js";
 import type { createReviewApiRuntime } from "./review-api-runtime.js";
 import { summarizeLongTaskUsage } from "./review-long-task-runtime.js";
 import type { RuntimeConfigGeneration, RuntimeConfigManager } from "./runtime-config.js";
+import { improvementBuild } from "./improvement-build.js";
 
 type Queue = ReturnType<typeof createAgentOrchestrationStore>;
 type Source = ReturnType<typeof createReviewApiRuntime>["prepareFixedWork"];
@@ -46,6 +49,11 @@ const runKey = (run: AgentRun) => ({ taskId: run.taskId, workspaceId: run.worksp
 
 function snapshot(generation: RuntimeConfigGeneration) {
   return generation.snapshotId ?? `file:${generation.fileDigest ?? contentHashOf(generation.config)}`;
+}
+
+async function verifiedResolution(generation: RuntimeConfigGeneration, resolution: ImprovementResolution) {
+  if (resolution.fix === IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE || resolution.verifiedScope) return resolution;
+  return { ...resolution, verifiedScope: { build: await improvementBuild(), snapshot: snapshot(generation) } };
 }
 
 function nodeChain(policy: OrchestrationConfig, node: AgentPlanNode) {
@@ -129,6 +137,19 @@ export function createAgentOrchestrationRuntime(options: {
       if (!claimed?.lease) continue;
       const { run, lease } = claimed;
       try {
+        if (run.improvementJob?.status === "applied" && run.improvementJob.maintenanceRoot && run.improvement) {
+          const policy = improvementPolicy(await config.admission());
+          const authorized = async () => !stopping.signal.aborted &&
+            contentHashOf(improvementPolicy(await config.admission())?.root ?? null) === run.improvementJob?.maintenanceRoot &&
+            await queue.ownsImprovement(run, lease);
+          if (policy && contentHashOf(policy.root) === run.improvementJob.maintenanceRoot &&
+            await publishImprovementLibrary(queue, run.improvement.library, policy.root, authorized)) {
+            await queue.finishImprovement(run, lease, "exported");
+          } else if (!stopping.signal.aborted) {
+            await queue.finishImprovement(run, lease, "skipped", "source_or_configuration_unavailable");
+          }
+          continue;
+        }
         const bound = await bindImprovement(run, stopping.signal);
         const policy = bound && improvementPolicy(bound.generation);
         const prompt = policy && await service.prompt();
@@ -409,10 +430,11 @@ export function createAgentOrchestrationRuntime(options: {
         chains.set(name, resolved);
         return resolved;
       }
+      const build = run.improvement ? await improvementBuild().catch(() => undefined) : undefined;
       const claim = await queue.claim(runKey(run), run.activeVersion, leaseMs, (node) => {
         const chain = chainFor(node ? plan?.routes[node.id] : planner);
         return chain && taskRequestCeiling(chain, node ? nodeRequests : planRequests);
-      });
+      }, build);
       if (!claim) continue;
       const chain = chainFor(claim.attempt.nodeId === "@plan" ? planner : plan?.routes[claim.attempt.nodeId]);
       if (!chain) continue;
@@ -491,6 +513,8 @@ export function createAgentOrchestrationRuntime(options: {
       const improvement = receipts.filter(receipt => receipt.phase === "improvement_loop");
       return { ...view(run), usage: summarizeLongTaskUsage(execution), model_requests: execution,
         ...(run.improvementJob ? { improvement_usage: summarizeLongTaskUsage(improvement), improvement_requests: improvement } : {}),
+        ...(run.diagnosticBuild !== undefined ? { diagnostic_build: run.diagnosticBuild, diagnostic_snapshot: run.snapshot } : {}),
+        ...(run.hostedEvidence ? { diagnostic_evidence: run.hostedEvidence, diagnostic_evidence_truncated: run.hostedEvidenceTruncated ?? false } : {}),
       };
     },
     async previewForLocalReview(key: Parameters<Queue["read"]>[0]) {
@@ -518,7 +542,7 @@ export function createAgentOrchestrationRuntime(options: {
       await options.memory.revoke(run.memory.scope, entryId);
       return true;
     },
-    async updateIssue(key: Parameters<Queue["read"]>[0], issueId: string, edition: number, resolution?: { fix: string; verification: string }) {
+    async updateIssue(key: Parameters<Queue["read"]>[0], issueId: string, edition: number, resolution?: ImprovementResolution) {
       const run = await queue.read(key);
       const service = options.improvement;
       if (!run?.improvement || !service || stopping.signal.aborted) return "not_found" as const;
@@ -530,7 +554,29 @@ export function createAgentOrchestrationRuntime(options: {
         contentHashOf([service.namespace, current.root, bound.scope]) !== run.improvement.library || !await bound.allowed()) {
         return "not_found" as const;
       }
-      const result = await queue.updateImprovementIssue(run, issueId, edition, resolution, improvementCapacityMib(generation));
+      const verified = resolution && await verifiedResolution(generation, resolution);
+      const result = await queue.updateImprovementIssue(run, issueId, edition, verified, improvementCapacityMib(generation));
+      wake();
+      return result;
+    },
+    async maintainLibraryIssue(libraryId: string, issueId: string, edition: number, resolution: ImprovementResolution) {
+      if (stopping.signal.aborted) return "unavailable" as const;
+      const generation = await config.admission();
+      const policy = improvementPolicy(generation);
+      if (!policy) return "unavailable" as const;
+      let published: boolean;
+      try { published = await hasPublishedImprovementLibrary(policy.root, libraryId); }
+      catch (error) {
+        if (error instanceof InvalidImprovementLibrary) return error.reason;
+        throw error;
+      }
+      if (!published) return "not_found" as const;
+      const task = await queue.findExportedImprovementTask(libraryId);
+      if (!task) return "no_exported_task" as const;
+      const run = await queue.read(task);
+      if (!run || run.improvement?.library !== libraryId) return "not_found" as const;
+      const result = await queue.updateImprovementIssue(run, issueId, edition, await verifiedResolution(generation, resolution),
+        improvementCapacityMib(generation), contentHashOf(policy.root));
       wake();
       return result;
     },

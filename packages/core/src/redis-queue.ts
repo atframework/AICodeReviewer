@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type {
   QueueBackoffConfig,
   QueueDequeueOptions,
@@ -18,6 +20,7 @@ export interface RedisQueueOptions {
     readonly tls?: boolean;
   };
   readonly keyPrefix?: string;
+  readonly lockDurationMs?: number;
 }
 
 interface BullMqJobData {
@@ -37,6 +40,7 @@ interface ActiveBullMqJob {
     moveToWait(token?: string): Promise<unknown>;
   };
   readonly token: string;
+  lost?: boolean;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -83,14 +87,11 @@ function convertBullMqStatus(status: string): QueueJobStatus {
   }
 }
 
-function createWorkerToken(workerId: string): string {
-  return `${workerId}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
-
 export async function createRedisQueue(options: RedisQueueOptions): Promise<ReviewQueue> {
   const bullMq = await loadBullMq();
   const connection = buildRedisConnection(options.connection);
   const keyPrefix = options.keyPrefix ?? "aicr:";
+  const lockDuration = options.lockDurationMs ?? 30_000;
 
   const queue = new bullMq.Queue("review-jobs", {
     connection,
@@ -109,15 +110,61 @@ export async function createRedisQueue(options: RedisQueueOptions): Promise<Revi
     connection,
     prefix: keyPrefix,
     autorun: false,
+    lockDuration,
+    stalledInterval: Math.min(lockDuration, 30_000),
   });
   const activeJobs = new Map<string, ActiveBullMqJob>();
+  let fetching = 0;
   let closing: Promise<void> | undefined;
+  let stalledCheck: Promise<void> | undefined;
+  let renewalTimer: ReturnType<typeof setTimeout> | undefined;
+  let renewing: Promise<void> | undefined;
+
+  worker.on("error", () => console.warn(JSON.stringify({ msg: "redis_queue_worker_error" })));
+
+  async function renewLocks() {
+    const jobs = [...activeJobs].filter(([, active]) => !active.lost);
+    if (!jobs.length) return;
+    try {
+      const failed = new Set<string>(await worker.extendJobLocks(jobs.map(([id]) => id), jobs.map(([, active]) => active.token), lockDuration));
+      for (const [id, active] of jobs) {
+        if (failed.has(id) && activeJobs.get(id) === active) active.lost = true;
+      }
+    } catch {
+      console.warn(JSON.stringify({ msg: "redis_queue_lock_renewal_failed" }));
+    }
+  }
+
+  function scheduleRenewal() {
+    if (closing || renewalTimer || renewing || !activeJobs.size) return;
+    renewalTimer = setTimeout(() => {
+      renewalTimer = undefined;
+      renewing = renewLocks().finally(() => {
+        renewing = undefined;
+        scheduleRenewal();
+      });
+    }, Math.max(1, Math.floor(lockDuration / 3)));
+    renewalTimer.unref();
+  }
+
+  async function settle(jobId: string, complete: (active: ActiveBullMqJob) => Promise<unknown>) {
+    const active = activeJobs.get(jobId);
+    if (!active) return;
+    try { await complete(active); }
+    finally {
+      if (activeJobs.get(jobId) === active) activeJobs.delete(jobId);
+      if (!activeJobs.size && renewalTimer) {
+        clearTimeout(renewalTimer);
+        renewalTimer = undefined;
+      }
+    }
+  }
 
   return {
     kind: "redis",
 
     close(): Promise<void> {
-      if (activeJobs.size > 0) return Promise.reject(new Error("Redis queue still has active jobs; drain its worker before closing."));
+      if (activeJobs.size > 0 || fetching > 0) return Promise.reject(new Error("Redis queue still has active jobs; drain its worker before closing."));
       closing ??= (async () => {
         try { await worker.close(); } finally { await queue.close(); }
       })();
@@ -165,44 +212,55 @@ export async function createRedisQueue(options: RedisQueueOptions): Promise<Revi
       _concurrencyLimit?: number,
       options?: QueueDequeueOptions,
     ): Promise<QueueJob | undefined> {
-      const token = createWorkerToken(workerId);
-      const bullJob = await worker.getNextJob(token, { block: false });
-      if (!bullJob) return undefined;
+      if (closing) throw new Error("Redis queue is closed.");
+      fetching++;
+      try {
+        // A manually polled BullMQ worker does not start stalled recovery on its own.
+        stalledCheck ??= worker.startStalledCheckTimer().catch((error: unknown) => {
+          stalledCheck = undefined;
+          throw error;
+        });
+        await stalledCheck;
+        const token = `${workerId}-${randomUUID()}`;
+        const bullJob = await worker.getNextJob(token, { block: false });
+        if (!bullJob) return undefined;
+        const id = String(bullJob.id);
+        const jobData = bullJob.data as BullMqJobData;
+        // A local executor may still be unwinding after losing its lease.
+        if (activeJobs.has(id) || options?.excludedWorkspaceIds?.includes(jobData.workspaceId)) {
+          await bullJob.moveToWait(token);
+          return undefined;
+        }
+        // Match BullMQ's processor path when the stalled-retry limit has been exceeded.
+        if (bullJob.deferredFailure) {
+          await bullJob.moveToFailed(new bullMq.UnrecoverableError(bullJob.deferredFailure), token, false);
+          return undefined;
+        }
 
-      const jobData = bullJob.data as BullMqJobData;
-      if (options?.excludedWorkspaceIds?.includes(jobData.workspaceId)) {
-        await bullJob.moveToWait(token);
-        return undefined;
+        activeJobs.set(id, { job: bullJob, token });
+        scheduleRenewal();
+        return {
+          id,
+          workspaceId: jobData.workspaceId,
+          triggerName: jobData.triggerName,
+          data: jobData.data,
+          attempt: bullJob.attemptsMade + 1,
+          maxAttempts: jobData.maxAttempts,
+          status: "running",
+          enqueuedAt: jobData.enqueuedAt,
+          startedAt: Date.now(),
+        };
+      } finally {
+        fetching--;
       }
-
-      activeJobs.set(String(bullJob.id), { job: bullJob, token });
-      return {
-        id: String(bullJob.id),
-        workspaceId: jobData.workspaceId,
-        triggerName: jobData.triggerName,
-        data: jobData.data,
-        attempt: bullJob.attemptsMade + 1,
-        maxAttempts: jobData.maxAttempts,
-        status: "running",
-        enqueuedAt: jobData.enqueuedAt,
-        startedAt: Date.now(),
-      };
     },
 
     async complete(jobId: string): Promise<void> {
-      const active = activeJobs.get(jobId);
-      if (active) {
-        await active.job.moveToCompleted(undefined, active.token, false);
-        activeJobs.delete(jobId);
-      }
+      await settle(jobId, active => active.job.moveToCompleted(undefined, active.token, false));
     },
 
     async fail(jobId: string, error: Error): Promise<void> {
-      const active = activeJobs.get(jobId);
-      if (active) {
-        await active.job.moveToFailed(error, active.token, false);
-        activeJobs.delete(jobId);
-      }
+      await settle(jobId, active => active.job.moveToFailed(error, active.token, false));
     },
 
     async getStats(): Promise<QueueStats> {
@@ -244,24 +302,20 @@ export async function createRedisQueue(options: RedisQueueOptions): Promise<Revi
 
     async getDeadJobs(): Promise<readonly QueueJob[]> {
       const failed = await queue.getFailed(0, -1);
-      return failed
-        .filter((j: { attemptsMade: number; opts: { attempts?: number } }) =>
-          j.attemptsMade >= (j.opts.attempts ?? 3),
-        )
-        .map((bullJob: { id: string | number; data: BullMqJobData; attemptsMade: number; failedReason?: string }) => {
-          const jobData = bullJob.data;
-          return {
-            id: String(bullJob.id),
-            workspaceId: jobData.workspaceId,
-            triggerName: jobData.triggerName,
-            data: jobData.data,
-            attempt: bullJob.attemptsMade,
-            maxAttempts: jobData.maxAttempts,
-            status: "dead" as QueueJobStatus,
-            enqueuedAt: jobData.enqueuedAt,
-            ...(bullJob.failedReason ? { lastError: bullJob.failedReason } : {}),
-          };
-        });
+      return failed.map((bullJob: { id: string | number; data: BullMqJobData; attemptsMade: number; failedReason?: string }) => {
+        const jobData = bullJob.data;
+        return {
+          id: String(bullJob.id),
+          workspaceId: jobData.workspaceId,
+          triggerName: jobData.triggerName,
+          data: jobData.data,
+          attempt: bullJob.attemptsMade,
+          maxAttempts: jobData.maxAttempts,
+          status: "dead" as QueueJobStatus,
+          enqueuedAt: jobData.enqueuedAt,
+          ...(bullJob.failedReason ? { lastError: bullJob.failedReason } : {}),
+        };
+      });
     },
 
     async requeueDead(jobId: string): Promise<QueueJob | undefined> {
@@ -292,8 +346,6 @@ export async function createRedisQueue(options: RedisQueueOptions): Promise<Revi
       const now = Date.now();
 
       for (const bullJob of failed) {
-        if (bullJob.attemptsMade < (bullJob.opts.attempts ?? 3)) continue;
-
         const jobData = bullJob.data as BullMqJobData;
         if (maxAgeMs !== undefined && (now - jobData.enqueuedAt) <= maxAgeMs) continue;
 
