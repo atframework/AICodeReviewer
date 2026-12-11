@@ -20,9 +20,11 @@ function createHistogram() {
   };
   return {
     add(bucket: number | null, count: number) {
-      if (bucket !== null && counts[bucket] !== undefined) counts[bucket] += count;
+      // Earlier writers encoded durations above the last finite boundary as -1.
+      const index = bucket === -1 ? counts.length - 1 : bucket;
+      if (index !== null && counts[index] !== undefined) counts[index] += count;
     },
-    latency: () => ({ p50Ms: upper(0.5), p95Ms: upper(0.95) }),
+    latency: () => ({ p50Ms: upper(0.5), p95Ms: upper(0.95), samples: counts.reduce((total, count) => total + count, 0) }),
   };
 }
 

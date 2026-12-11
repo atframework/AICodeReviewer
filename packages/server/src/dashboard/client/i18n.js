@@ -544,5 +544,79 @@ An export is currently in progress for this library. Refresh shortly to update i
 No retained exported v2 task is available for this library to trigger a re-export.	该知识库在保留期内没有已导出的 v2 任务，无法通过面板触发重新导出。	此知識庫在保留期內沒有已匯出的 v2 任務，無法透過面板觸發重新匯出。	このライブラリには再エクスポートを起動できる保持中の出力済み v2 タスクがありません。	이 라이브러리에 다시 내보내기를 실행할 보존된 내보내기 완료 v2 작업이 없습니다.	No hay ninguna tarea v2 exportada retenida en esta biblioteca para iniciar una nueva exportación.	Aucune tâche v2 exportée conservée n’est disponible pour cette bibliothèque afin de relancer l’export.	Für diese Bibliothek ist keine aufbewahrte exportierte v2-Aufgabe zum erneuten Export vorhanden.	Não há nenhuma tarefa v2 exportada retida nesta biblioteca para acionar uma nova exportação.
 v2 orchestration runtime is not active on this server.	当前服务未启用 v2 编排运行时，无法通过面板修改问题卡。	目前服務未啟用 v2 編排執行階段，無法透過面板修改問題卡。	このサーバーでは v2 オーケストレーションランタイムが有効ではありません。	이 서버에서 v2 오케스트레이션 런타임이 활성화되어 있지 않습니다.	El entorno de orquestación v2 no está activo en este servidor.	Le moteur d’orchestration v2 n’est pas actif sur ce serveur.	Die v2-Orchestrierungslaufzeit ist auf diesem Server nicht aktiv.	O runtime de orquestração v2 não está ativo neste servidor.
 Issue updates are currently unavailable.	当前无法更新问题卡。	目前無法更新問題卡。	現在、問題カードを更新できません。	현재 문제 카드를 업데이트할 수 없습니다.	Las actualizaciones de problemas no están disponibles actualmente.	Les mises à jour des problèmes sont actuellement indisponibles.	Problemaktualisierungen sind derzeit nicht verfügbar.	As atualizações de problemas não estão disponíveis no momento.
+Trends	趋势	趨勢	推移	추이	Tendencias	Tendances	Verlauf	Tendências
+Metrics	指标	指標	指標	지표	Métricas	Indicateurs	Kennzahlen	Métricas
+Granularity	时间粒度	時間粒度	集計間隔	집계 간격	Granularidad	Intervalle	Zeitauflösung	Granularidade
+Last 6 hours	最近 6 小时	最近 6 小時	過去 6 時間	최근 6시간	Últimas 6 horas	6 dernières heures	Letzte 6 Stunden	Últimas 6 horas
+Custom time range	自定义时间范围	自訂時間範圍	カスタム期間	사용자 지정 기간	Intervalo personalizado	Période personnalisée	Eigener Zeitraum	Período personalizado
+From (local time)	起点（本地时间）	起點（本地時間）	開始（現地時刻）	시작(현지 시간)	Desde (hora local)	Début (heure locale)	Von (Ortszeit)	De (hora local)
+To (local time)	终点（本地时间）	終點（本地時間）	終了（現地時刻）	종료(현지 시간)	Hasta (hora local)	Fin (heure locale)	Bis (Ortszeit)	Até (hora local)
+Apply time range	应用时间范围	套用時間範圍	期間を適用	기간 적용	Aplicar intervalo	Appliquer la période	Zeitraum anwenden	Aplicar período
+Selected time bucket	选中的时间段	選取的時間段	選択した時間帯	선택한 시간 구간	Intervalo seleccionado	Intervalle sélectionné	Ausgewähltes Intervall	Intervalo selecionado
+Zoom to this bucket	放大到此时间段	放大至此時間段	この時間帯に拡大	이 구간 확대	Ampliar este intervalo	Agrandir cet intervalle	Dieses Intervall vergrößern	Ampliar este intervalo
+Choose an increasing time range of up to 31 days.	请选择起点早于终点、最长 31 天的时间范围。	請選擇起點早於終點、最長 31 天的時間範圍。	開始が終了より前で、31 日以内の期間を選んでください。	시작이 종료보다 앞서는 최대 31일의 기간을 선택하세요.	Elige un intervalo ascendente de hasta 31 días.	Choisissez une période croissante de 31 jours maximum.	Wählen Sie einen aufsteigenden Zeitraum von höchstens 31 Tagen.	Escolha um período crescente de até 31 dias.
+Misrouting and sample coverage	误派率和样本覆盖	誤派率和樣本涵蓋	誤振り分け率とサンプル網羅率	라우팅 오류와 표본 범위	Enrutamiento erróneo y cobertura	Erreurs de routage et couverture	Fehlzuordnung und Stichprobenabdeckung	Erros de roteamento e cobertura
+Sample coverage by tier	按档位看样本覆盖	按級別查看樣本涵蓋	段階別サンプル網羅率	등급별 표본 범위	Cobertura por nivel	Couverture par niveau	Abdeckung nach Stufe	Cobertura por nível
+Effective sample size	有效样本量	有效樣本數	有効サンプル数	유효 표본 크기	Tamaño efectivo de muestra	Taille effective de l’échantillon	Effektive Stichprobengröße	Tamanho efetivo da amostra
+Sample disagreements	回判分歧	複判分歧	判定の不一致	판정 불일치	Discrepancias de evaluación	Désaccords d’évaluation	Bewertungsabweichungen	Divergências de avaliação
+Shadow jobs and costs	影子作业和费用	影子作業和費用	シャドウジョブと費用	섀도 작업 및 비용	Tareas en sombra y costes	Tâches parallèles et coûts	Schattenläufe und Kosten	Tarefas sombra e custos
+Review routing strategies	评审选路策略	審查選路策略	レビュー振り分け戦略	검토 라우팅 전략	Estrategias de enrutamiento	Stratégies de routage	Routingstrategien	Estratégias de roteamento
+Task planning strategies	任务规划策略	任務規劃策略	タスク計画戦略	작업 계획 전략	Estrategias de planificación	Stratégies de planification	Planungsstrategien	Estratégias de planejamento
+Cache hit rates and latency	快照命中率和耗时	快照命中率和耗時	キャッシュヒット率と遅延	캐시 적중률 및 지연	Aciertos de caché y latencia	Taux de réussite du cache et latence	Cache-Trefferquote und Latenz	Taxas de acerto do cache e latência
+Snapshot lookups	快照查找	快照查找	スナップショット検索	스냅샷 조회	Búsqueda de instantáneas	Recherche d’instantanés	Snapshot-Suchen	Consultas de snapshots
+Snapshot builds	快照构建	快照建置	スナップショット構築	스냅샷 생성	Creación de instantáneas	Création d’instantanés	Snapshot-Erstellung	Criação de snapshots
+Query results	查询结果	查詢結果	クエリ結果	쿼리 결과	Resultados de consulta	Résultats des requêtes	Abfrageergebnisse	Resultados de consultas
+Search latency	搜索耗时	搜尋耗時	検索遅延	검색 지연	Latencia de búsqueda	Latence de recherche	Suchlatenz	Latência de busca
+Search plans	搜索计划	搜尋計畫	検索プラン	검색 계획	Planes de búsqueda	Plans de recherche	Suchpläne	Planos de busca
+Incremental builds	增量构建	增量建置	増分ビルド	증분 빌드	Compilaciones incrementales	Constructions incrémentales	Inkrementelle Builds	Compilações incrementais
+Index validation	索引校验	索引驗證	インデックス検証	인덱스 검증	Validación de índices	Validation d’index	Indexvalidierung	Validação de índices
+Automatic	自动	自動	自動	자동	Automático	Automatique	Automatisch	Automático
+5 minutes	5 分钟	5 分鐘	5 分	5분	5 minutos	5 minutes	5 Minuten	5 minutos
+15 minutes	15 分钟	15 分鐘	15 分	15분	15 minutos	15 minutes	15 Minuten	15 minutos
+1 hour	1 小时	1 小時	1 時間	1시간	1 hora	1 heure	1 Stunde	1 hora
+6 hours	6 小时	6 小時	6 時間	6시간	6 horas	6 heures	6 Stunden	6 horas
+1 day	1 天	1 天	1 日	1일	1 día	1 jour	1 Tag	1 dia
+Rates	比例	比例	比率	비율	Tasas	Taux	Quoten	Taxas
+Counts	计数	計數	件数	건수	Totales	Comptages	Anzahlen	Contagens
+Latency	耗时	耗時	遅延	지연	Latencia	Latence	Latenz	Latência
+Logical capacity	逻辑容量	邏輯容量	論理容量	논리 용량	Capacidad lógica	Capacité logique	Logische Kapazität	Capacidade lógica
+Known costs	已知费用	已知費用	既知の費用	확인된 비용	Costes conocidos	Coûts connus	Bekannte Kosten	Custos conhecidos
+No recorded activity	没有已记录的活动	沒有已記錄的活動	記録されたアクティビティなし	기록된 활동 없음	Sin actividad registrada	Aucune activité enregistrée	Keine aufgezeichnete Aktivität	Nenhuma atividade registrada
+Outside retention	超出保留期	超出保留期	保存期間外	보존 기간 외	Fuera de la retención	Hors conservation	Außerhalb der Aufbewahrungszeit	Fora da retenção
+Partial data	部分数据	部分資料	一部のデータのみ	부분 데이터	Datos parciales	Données partielles	Teildaten	Dados parciais
+No samples	没有样本	沒有樣本	サンプルなし	표본 없음	Sin muestras	Aucun échantillon	Keine Stichproben	Sem amostras
+Above the largest latency bucket	超过最大耗时分桶上界	超過最大耗時分桶上限	最大遅延区間を超過	최대 지연 구간 초과	Supera el intervalo máximo de latencia	Au-delà de l’intervalle maximal de latence	Über dem größten Latenzintervall	Acima do maior intervalo de latência
+Insufficient routing assessment coverage	选路回判覆盖不足	選路複判涵蓋不足	振り分け評価の網羅率が不足	라우팅 평가 범위 부족	Cobertura de evaluación insuficiente	Couverture d’évaluation insuffisante	Unzureichende Bewertungsabdeckung	Cobertura de avaliação insuficiente
+95% interval	95% 区间	95% 區間	95% 区間	95% 구간	Intervalo del 95 %	Intervalle à 95 %	95-%-Intervall	Intervalo de 95%
+Samples: {count}	样本数 {count}	樣本數 {count}	サンプル数 {count}	표본 {count}개	Muestras: {count}	Échantillons : {count}	Stichproben: {count}	Amostras: {count}
+Partial time bucket	时间段未完整覆盖	時間段未完整涵蓋	部分時間帯	부분 시간 구간	Intervalo parcial	Intervalle partiel	Teilintervall	Intervalo parcial
+Inventory hour	盘点小时	盤點小時	計測時間帯	인벤토리 시간	Hora del inventario	Heure de l’inventaire	Inventurstunde	Hora do inventário
+Use arrow keys to explore and Enter to open details.	用方向键浏览，按 Enter 查看明细。	用方向鍵瀏覽，按 Enter 查看明細。	矢印キーで移動し、Enter で詳細を開きます。	방향키로 탐색하고 Enter 키로 세부 정보를 여세요.	Usa las flechas y pulsa Intro para abrir los detalles.	Utilisez les flèches et Entrée pour ouvrir les détails.	Mit den Pfeiltasten erkunden und mit der Eingabetaste Details öffnen.	Use as setas e Enter para abrir os detalhes.
+Loading trends…	正在加载趋势…	正在載入趨勢…	推移を読み込み中…	추이 로딩 중…	Cargando tendencias…	Chargement des tendances…	Verlauf wird geladen…	Carregando tendências…
+Resolution: {step}	粒度 {step}	粒度 {step}	間隔 {step}	간격: {step}	Resolución: {step}	Intervalle : {step}	Zeitauflösung: {step}	Granularidade: {step}
+Only recorded search activity is included.	仅统计已记录的搜索活动。	僅統計已記錄的搜尋活動。	記録された検索のみを集計します。	기록된 검색만 집계합니다.	Solo se incluye la actividad de búsqueda registrada.	Seule l’activité de recherche enregistrée est incluse.	Nur aufgezeichnete Suchaktivität wird berücksichtigt.	Apenas atividades de busca registradas são incluídas.
+Only recorded routing activity is included.	仅统计已记录的选路活动。	僅統計已記錄的選路活動。	記録された振り分けのみを集計します。	기록된 라우팅만 집계합니다.	Solo se incluye la actividad de enrutamiento registrada.	Seule l’activité de routage enregistrée est incluse.	Nur aufgezeichnete Routingaktivität wird berücksichtigt.	Apenas atividades de roteamento registradas são incluídas.
+Use {step} buckets	使用 {step} 粒度	使用 {step} 粒度	{step}間隔を使う	{step} 간격 사용	Usar intervalos de {step}	Utiliser des intervalles de {step}	Intervalle von {step} verwenden	Usar intervalos de {step}
+Trend data is unavailable.	趋势数据暂不可用。	趨勢資料暫時無法使用。	推移データを利用できません。	추이 데이터를 사용할 수 없습니다.	Los datos de tendencias no están disponibles.	Les données de tendance sont indisponibles.	Verlaufsdaten sind nicht verfügbar.	Os dados de tendência estão indisponíveis.
+Simple tier	简单档	簡單級	簡易段階	간단 등급	Nivel simple	Niveau simple	Einfache Stufe	Nível simples
+Complex tier	复杂档	複雜級	複雑段階	복잡 등급	Nivel complejo	Niveau complexe	Komplexe Stufe	Nível complexo
+Effective simple samples	简单档有效样本	簡單級有效樣本	簡易段階の有効サンプル	간단 등급 유효 표본	Muestras simples efectivas	Échantillons simples effectifs	Effektive einfache Stichproben	Amostras simples efetivas
+Effective complex samples	复杂档有效样本	複雜級有效樣本	複雑段階の有効サンプル	복잡 등급 유효 표본	Muestras complejas efectivas	Échantillons complexes effectifs	Effektive komplexe Stichproben	Amostras complexas efetivas
+Required effective samples	所需有效样本	所需有效樣本	必要な有効サンプル	필요한 유효 표본	Muestras efectivas necesarias	Échantillons effectifs requis	Erforderliche effektive Stichproben	Amostras efetivas necessárias
+Other strategies	其他策略	其他策略	その他の戦略	기타 전략	Otras estrategias	Autres stratégies	Andere Strategien	Outras estratégias
+Simple-to-complex shadow	简单档到复杂档影子	簡單級到複雜級影子	簡易から複雑へのシャドウ	간단에서 복잡으로 섀도	Comparación de simple a complejo	Comparaison de simple à complexe	Schattenlauf von einfach zu komplex	Comparação de simples para complexo
+Complex-to-simple replay	复杂档到简单档回放	複雜級到簡單級重播	複雑から簡易への再実行	복잡에서 간단으로 재생	Repetición de complejo a simple	Rejeu de complexe à simple	Wiedergabe von komplex zu einfach	Repetição de complexo para simples
+Reference jobs	参考作业	參考作業	参照ジョブ	참조 작업	Tareas de referencia	Tâches de référence	Referenzläufe	Tarefas de referência
+Settled reference jobs	已结算参考作业	已結算參考作業	精算済み参照ジョブ	정산된 참조 작업	Tareas de referencia liquidadas	Tâches de référence réglées	Abgerechnete Referenzläufe	Tarefas de referência apuradas
+Jobs with unknown cost	费用未知作业	費用未知作業	費用不明のジョブ	비용 미확인 작업	Tareas de coste desconocido	Tâches au coût inconnu	Läufe mit unbekannten Kosten	Tarefas com custo desconhecido
+Known reference cost	已知参考费用	已知參考費用	既知の参照費用	확인된 참조 비용	Coste de referencia conocido	Coût de référence connu	Bekannte Referenzkosten	Custo de referência conhecido
+Query latency p50 (bucket upper bound)	查询耗时 p50（桶上界）	查詢耗時 p50（分桶上限）	クエリ遅延 p50（バケット上限）	쿼리 지연 p50(버킷 상한)	Latencia de consulta p50 (límite superior)	Latence de requête p50 (borne supérieure)	Abfragelatenz p50 (Intervallobergrenze)	Latência de consulta p50 (limite superior)
+Snapshot build latency p50 (bucket upper bound)	快照构建耗时 p50（桶上界）	快照建置耗時 p50（分桶上限）	スナップショット構築遅延 p50（バケット上限）	스냅샷 생성 지연 p50(버킷 상한)	Latencia de creación p50 (límite superior)	Latence de création p50 (borne supérieure)	Erstellungslatenz p50 (Intervallobergrenze)	Latência de criação p50 (limite superior)
+Snapshot wait p50 (bucket upper bound)	快照等待耗时 p50（桶上界）	快照等待耗時 p50（分桶上限）	スナップショット待機 p50（バケット上限）	스냅샷 대기 p50(버킷 상한)	Espera de instantánea p50 (límite superior)	Attente d’instantané p50 (borne supérieure)	Snapshot-Wartezeit p50 (Intervallobergrenze)	Espera de snapshot p50 (limite superior)
+Indexed plans	索引计划	索引計畫	インデックスプラン	인덱스 계획	Planes indexados	Plans indexés	Indexpläne	Planos indexados
+Scan plans	扫描计划	掃描計畫	スキャンプラン	스캔 계획	Planes de escaneo	Plans de parcours	Scanpläne	Planos de varredura
+Mixed plans	混合计划	混合計畫	混合プラン	혼합 계획	Planes mixtos	Plans mixtes	Gemischte Pläne	Planos mistos
+Unknown plans	未知计划	未知計畫	不明なプラン	알 수 없는 계획	Planes desconocidos	Plans inconnus	Unbekannte Pläne	Planos desconhecidos
+Failed full builds after an incremental failure	增量失败后全量构建失败	增量失敗後全量建置失敗	増分失敗後の全体構築失敗	증분 실패 후 전체 빌드 실패	Compilaciones completas fallidas tras un fallo incremental	Reconstructions complètes échouées après un échec incrémental	Fehlgeschlagene Vollbuilds nach inkrementellem Fehler	Compilações completas malsucedidas após falha incremental
 `;
 }

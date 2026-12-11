@@ -8,7 +8,7 @@ type Row = { workspace_id: string; bucket_at?: string | number | null };
 type Span = { from: number; to: number };
 type CacheRow = { hour_at: string | number; revision: string; format: number; hourly: string | null; minutely: string | null; oversized: number };
 type Rebuilt = { hour_at: number; revision: string | null; hourly?: string; minutely?: string };
-const formats: Readonly<Record<Family, number>> = { search: 1, routing: 2, planning: 1 };
+const formats: Readonly<Record<Family, number>> = { search: 1, routing: 3, planning: 1 };
 const hotAge = 48 * hour;
 const maxPayloadBytes = 1024 * 1024;
 const maxWindowChars = 2 * 1024 * 1024;
@@ -16,7 +16,7 @@ const batchSize = 32;
 const floor = (value: number, width: Width) => Math.floor(value / width) * width;
 const ceil = (value: number, width: Width) => Math.ceil(value / width) * width;
 
-function planWindow(window: Window, now: number, retentionDays: number) {
+function planWindow(window: Window, now: number, retentionDays: number, resolution?: number) {
   const hours: number[] = [];
   const minutes: Span[] = [];
   const raw: Span[] = [];
@@ -30,7 +30,7 @@ function planWindow(window: Window, now: number, retentionDays: number) {
     const lo = Math.max(start, from);
     const hi = Math.min(start + hour, to);
     if (hi <= lo) break;
-    if (lo === start && hi === start + hour) {
+    if (lo === start && hi === start + hour && (resolution === undefined || resolution >= hour)) {
       hours.push(start);
     } else if (lo < now - hotAge || ceil(lo, minute) >= floor(hi, minute)) {
       pushRaw(lo, hi);
@@ -106,17 +106,18 @@ async function saveBuckets(query: Query, kind: "sqlite" | "postgres", namespace:
  */
 export async function readMetricRollups<T extends Row>(options: {
   kind: "sqlite" | "postgres"; query: Query; namespace: string; family: Family; window: Window;
-  readRaw: (window: Window, width?: Width) => Promise<T[]>; retentionDays?: number; now?: number;
+  readRaw: (window: Window, width?: number) => Promise<T[]>; retentionDays?: number; now?: number; resolution?: number;
 }): Promise<T[]> {
-  const { kind, query, namespace, family, window, readRaw, now = Date.now(), retentionDays = 30 } = options;
-  if (window.to <= window.from || window.to - window.from > 31 * 24 * hour) return readRaw(window);
-  const { hours, minutes, raw } = planWindow(window, now, retentionDays);
+  const { kind, query, namespace, family, window, readRaw, now = Date.now(), retentionDays = 30, resolution } = options;
+  const fallback = () => readRaw(window, resolution);
+  if (window.to <= window.from || window.to - window.from > 31 * 24 * hour) return fallback();
+  const { hours, minutes, raw } = planWindow(window, now, retentionDays, resolution);
   const minuteHours = minutes.map(span => floor(span.from, hour));
   const keys = [...hours, ...minuteHours];
-  if (!keys.length) return readRaw(window);
+  if (!keys.length) return fallback();
   try {
     const states = await query<CacheRow>(`WITH requested AS (
-      SELECT hour_at, revision, format, hourly, CASE WHEN hour_at IN (?, ?) THEN minutely END AS minutely
+      SELECT hour_at, revision, format, hourly, CASE WHEN ? = 1 OR hour_at IN (?, ?) THEN minutely END AS minutely
       FROM review_metric_rollups WHERE namespace = ? AND family = ? AND hour_at >= ? AND hour_at <= ?
     ), sized AS (
       SELECT *, SUM(COALESCE(length(hourly), 0) + COALESCE(length(minutely), 0)) OVER () AS chars FROM requested
@@ -124,8 +125,9 @@ export async function readMetricRollups<T extends Row>(options: {
     SELECT hour_at, revision, format, CASE WHEN chars <= ${maxWindowChars} THEN hourly END AS hourly,
       CASE WHEN chars <= ${maxWindowChars} THEN minutely END AS minutely,
       CASE WHEN chars > ${maxWindowChars} THEN 1 ELSE 0 END AS oversized FROM sized`,
-    [minuteHours[0] ?? -1, minuteHours[1] ?? -1, namespace, family, Math.min(...keys), Math.max(...keys)]);
-    if (states[0]?.oversized) return readRaw(window);
+    [resolution !== undefined && resolution < hour ? 1 : 0, minuteHours[0] ?? -1, minuteHours[1] ?? -1,
+      namespace, family, Math.min(...keys), Math.max(...keys)]);
+    if (states[0]?.oversized) return fallback();
     const cached = new Map(states.map(state => [Number(state.hour_at), state]));
     const rebuilt: Rebuilt[] = [];
     const result: T[] = [];
@@ -150,25 +152,40 @@ export async function readMetricRollups<T extends Row>(options: {
         }
       }
     }
+    const minuteRows = new Map<number, T[]>();
+    const missingMinutes = minuteHours.filter(start => {
+      const state = cached.get(start);
+      const rows = deserialize<T>(state?.format === formats[family] ? state.minutely : null, start, minute);
+      if (rows) minuteRows.set(start, rows);
+      return !rows;
+    });
+    for (const span of contiguousHours(missingMinutes)) {
+      const rows = await readRaw(span, minute);
+      for (const row of rows) {
+        const start = floor(Number(row.bucket_at), hour);
+        const group = minuteRows.get(start);
+        if (group) group.push(row);
+        else minuteRows.set(start, [row]);
+      }
+    }
+    const refillMinutes = new Set(missingMinutes);
     for (const span of minutes) {
       const start = floor(span.from, hour);
-      const state = cached.get(start);
-      const saved = deserialize<T>(state?.format === formats[family] ? state.minutely : null, start, minute);
-      const rows = saved ?? await readRaw({ from: start, to: start + hour }, minute);
+      const rows = minuteRows.get(start) ?? [];
       collect(rows.filter(row => Number(row.bucket_at) >= span.from && Number(row.bucket_at) < span.to));
-      if (!saved) {
+      if (refillMinutes.has(start)) {
         const payload = JSON.stringify(rows);
         if (Buffer.byteLength(payload) <= maxPayloadBytes) {
-          rebuilt.push({ hour_at: start, revision: state?.revision ?? null, minutely: payload });
+          rebuilt.push({ hour_at: start, revision: cached.get(start)?.revision ?? null, minutely: payload });
         }
       }
     }
-    for (const span of raw) collect(await readRaw({ ...window, ...span }));
+    for (const span of raw) collect(await readRaw({ ...window, ...span }, resolution));
     // Losing the cache write (lock, peer invalidation or shutdown) does not lose the raw result.
     await saveBuckets(query, kind, namespace, family, rebuilt).catch(() => {});
     return result;
   } catch {
-    return readRaw(window);
+    return fallback();
   }
 }
 

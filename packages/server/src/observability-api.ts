@@ -46,9 +46,11 @@ export interface ObservabilityApiOptions {
    */
   readonly store?: StoreDb;
   readonly routingStats?: (context: Context) => Promise<Response>;
+  readonly routingSeries?: (context: Context) => Promise<Response>;
   readonly improvementReports?: ReturnType<typeof createImprovementReportsReader>;
   readonly searchStats?: () => ReturnType<TgrepIndexManager["statistics"]>;
   readonly searchWindow?: (context: Context) => Promise<Response>;
+  readonly searchSeries?: (context: Context) => Promise<Response>;
   readonly reviewMetrics?: ReturnType<typeof createReviewMetricsRuntime>;
   readonly adminAuth: AdminAuthConfig;
   /** Durable admin sessions (P2): sha256-hashed, TTL-bound, multi-process. */
@@ -234,6 +236,8 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
     } catch { return statsUnavailable(c); }
   });
   api.get("/stats/routing", authMiddleware, options.routingStats ?? ((c) => statsUnavailable(c)));
+  api.get("/stats/routing/series", authMiddleware, options.routingSeries ?? ((c) => statsUnavailable(c)));
+  api.get("/stats/search/series", authMiddleware, options.searchSeries ?? ((c) => statsUnavailable(c)));
   api.get("/improvement/reports", authMiddleware, (c) =>
     options.improvementReports ? options.improvementReports.listReports(c) : statsUnavailable(c));
   api.get("/improvement/libraries/:libraryId/issues/:issueId", authMiddleware, (c) =>

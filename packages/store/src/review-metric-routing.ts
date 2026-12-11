@@ -21,8 +21,8 @@ function rollupQuery(kind: StoreDb["kind"], execute: BoundQuery) {
   };
 }
 
-export async function readRoutingMetrics(store: StoreDb, namespace: string, window: Window, retentionDays: number,
-  execute: BoundQuery = (sql, params) => run(store, sql, params)) {
+export async function readRoutingMetricRows(store: StoreDb, namespace: string, window: Window, retentionDays: number,
+  resolution?: number, execute: BoundQuery = (sql, params) => run(store, sql, params)) {
   const kind = store.kind;
   const read = <T extends object>({ sql, params }: ReturnType<typeof routingStrataQuery>) => execute<T>(sql, params);
   const readRaw = async (scope: Window, width?: number): Promise<RoutingRow[]> => {
@@ -39,7 +39,12 @@ export async function readRoutingMetrics(store: StoreDb, namespace: string, wind
       ...reference.map(row => ({ ...row, kind: "reference" as const })),
       ...strategy.map(row => ({ ...row, kind: "strategy" as const })), ...input.map(row => ({ ...row, kind: "input" as const }))];
   };
-  const res = await readMetricRollups({ kind, namespace, family: "routing", window, query: rollupQuery(kind, execute), readRaw, retentionDays });
+  return readMetricRollups({ kind, namespace, family: "routing", window, query: rollupQuery(kind, execute), readRaw, retentionDays,
+    ...(resolution === undefined ? {} : { resolution }) });
+}
+
+export async function readRoutingMetrics(store: StoreDb, namespace: string, window: Window, retentionDays: number, execute?: BoundQuery) {
+  const res = await readRoutingMetricRows(store, namespace, window, retentionDays, undefined, execute);
   const evaluation = new Map<string, RoutingGroupRow>();
   for (const row of res) {
     if (row.kind !== "evaluation") continue;
@@ -96,7 +101,7 @@ export function summarizeMetricReferences(rows: readonly WorkspaceShadowStatisti
     .map(({ cost, ...row }) => ({ ...row, costMicros: String(cost) }));
 }
 
-export async function readMetricPlanning(store: StoreDb, namespace: string, window: Window, retentionDays: number) {
+export async function readMetricPlanning(store: StoreDb, namespace: string, window: Window, retentionDays: number, resolution?: number) {
   const readRaw = async (scope: Window, width?: number) => {
     const { sql, params } = routingStrategyQuery(store.kind, namespace, scope, "planning", width);
     const rows = await run<RoutingStrategyRow>(store, sql, params);
@@ -104,7 +109,8 @@ export async function readMetricPlanning(store: StoreDb, namespace: string, wind
     return rows;
   };
   return readMetricRollups({ kind: store.kind, namespace, family: "planning", window, retentionDays, readRaw,
-    query: rollupQuery(store.kind, (sql, params) => run(store, sql, params)) });
+    query: rollupQuery(store.kind, (sql, params) => run(store, sql, params)),
+    ...(resolution === undefined ? {} : { resolution }) });
 }
 
 export function summarizeMetricStrategies(rows: readonly RoutingStrategyRow[], kind: "review_routing" | "task_planning") {

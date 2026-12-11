@@ -62,6 +62,7 @@ test("code search statistics from the real Admin endpoint declare process scope"
   await page.locator(".tab[data-tab='search']").click();
   expect((await response).status()).toBe(200);
   const panel = page.locator("#tab-search");
+  await panel.getByLabel("Window").selectOption("process");
   await expect(panel.getByRole("status")).toContainText("since this server process started");
   await expect(panel.getByRole("row", { name: /Snapshot hit rate/ })).toBeVisible();
   await expect(panel.getByRole("row", { name: /Snapshot miss rate/ })).toBeVisible();
@@ -69,7 +70,7 @@ test("code search statistics from the real Admin endpoint declare process scope"
   const storedResponse = page.waitForResponse(resp => new URL(resp.url()).searchParams.get("mode") === "window");
   await panel.getByLabel("Window").selectOption("1");
   expect((await storedResponse).status()).toBe(200);
-  await expect(panel.getByRole("status")).toContainText("No stored code search activity");
+  await expect(panel.getByRole("status")).toContainText("Recorded activity");
   await expect(panel.getByRole("row", { name: /Current cache inventory/ })).toContainText("Unavailable");
   const workspaceResponse = page.waitForResponse(resp => new URL(resp.url()).searchParams.get("workspace") === "default-project");
   await panel.getByLabel("Workspace").fill("default-project");
@@ -91,6 +92,70 @@ test("code search statistics from the real Admin endpoint declare process scope"
   await expect(history.getByRole("cell", { name: "1 / 2" })).toBeVisible();
   await panel.getByLabel("Window").selectOption("process");
   await expect(history).toBeHidden();
+});
+
+test("Admin trends plot stored search and routing data and support a keyboard drilldown", async ({ page }) => {
+  await page.setViewportSize({ width: 410, height: 900 });
+  await login(page);
+  const search = page.locator("#tab-search");
+  const first = page.waitForResponse(response => new URL(response.url()).pathname === "/api/admin/stats/search/series");
+  await page.locator(".tab[data-tab='search']").click();
+  expect((await first).status()).toBe(200);
+  await expect(search.getByLabel("Window")).toHaveValue("1");
+  await expect(search.locator("[data-trend-status]")).toContainText("15 minutes");
+  await expect(search.locator("canvas")).toHaveCount(2);
+  const workspace = search.getByLabel("Workspace");
+  await workspace.fill("trend-fixture");
+  await workspace.blur();
+  await expect(search.locator("canvas")).toHaveCount(2);
+  const hourly = page.waitForResponse(response => new URL(response.url()).searchParams.get("step") === "1h");
+  await search.getByLabel("Granularity").selectOption("1h");
+  const data = await (await hourly).json() as { buckets: { values: { snapshotHitRate: { value: number | null } } }[] };
+  const measured = data.buckets.findIndex(bucket => bucket.values.snapshotHitRate.value === 0.5);
+  expect(measured).toBeGreaterThanOrEqual(0);
+  const canvas = search.locator("canvas").first();
+  await canvas.focus();
+  await canvas.press("End");
+  for (let index = data.buckets.length - 1; index > measured; index--) await canvas.press("ArrowLeft");
+  await canvas.press("Enter");
+  const details = search.locator("[data-trend-details]");
+  await expect(details.getByRole("row", { name: /Snapshot hit rate/ })).toContainText("50%");
+  await expect(details.getByRole("row", { name: /Snapshot hit rate/ })).toContainText("1 / 2");
+  await details.getByRole("button", { name: "Zoom to this bucket" }).click();
+  await expect(search.getByLabel("Window")).toHaveValue("custom");
+  await expect(search.locator("[data-trend-status]")).toContainText("1 hour");
+  await search.getByLabel("Window").selectOption("process");
+  await expect(search.locator("#search-trends")).toBeHidden();
+
+  const routing = page.locator("#tab-routing");
+  await page.locator(".tab[data-tab='routing']").click();
+  await expect(routing.locator("canvas")).toHaveCount(2);
+  await routing.getByLabel("Workspace").selectOption("trend-fixture");
+  await routing.getByLabel("Metrics").selectOption("classifier");
+  await expect(routing.getByRole("button", { name: "input_budget", exact: true })).toBeVisible();
+  await routing.getByRole("button", { name: "input_budget", exact: true }).click();
+  await expect(routing.getByRole("button", { name: "input_budget", exact: true })).toHaveAttribute("aria-pressed", "false");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(410);
+
+  let releaseOld!: () => void;
+  const oldRequest = new Promise<void>(resolve => { releaseOld = resolve; });
+  await page.route("**/api/admin/stats/routing/series?*", async route => {
+    const current = new URL(route.request().url()).searchParams.get("group");
+    if (current === "references") {
+      await oldRequest;
+      await route.fulfill({ status: 503 }).catch(() => {});
+    } else if (current === "unknown") await route.fulfill({ status: 503 });
+    else await route.continue();
+  });
+  const slow = page.waitForRequest(request => new URL(request.url()).searchParams.get("group") === "references");
+  await routing.getByLabel("Metrics").selectOption("references");
+  await slow;
+  await routing.getByLabel("Metrics").selectOption("effective");
+  await expect(routing.getByRole("button", { name: "Required effective samples" })).toBeVisible();
+  releaseOld();
+  await routing.getByLabel("Metrics").selectOption("unknown");
+  await expect(routing.locator("[data-trend-status]")).toHaveText("Trend data is unavailable.");
+  await expect(routing.getByRole("row", { name: /Eligible decisions/ })).toBeVisible();
 });
 
 test("routing statistics display named review and planning strategies without an evaluation sample", async ({ page }) => {

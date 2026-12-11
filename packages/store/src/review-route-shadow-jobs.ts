@@ -77,7 +77,8 @@ type ShadowRow = {
 type ShadowStatisticsRow = { phase: ReviewRouteShadowPhase; total: string | number; settled: string | number;
   spent: string; unknown_cost: string | number };
 
-export type WorkspaceShadowStatisticsRow = ShadowStatisticsRow & { workspace_id: string; bucket_at?: number | string | null };
+export type WorkspaceShadowStatisticsRow = ShadowStatisticsRow & { workspace_id: string; bucket_at?: number | string | null;
+  known_cost: string | number };
 
 const windowSource = `FROM review_route_shadow_jobs jobs JOIN review_route_decisions decisions ON decisions.namespace = jobs.namespace
   AND decisions.run_id = jobs.run_id AND decisions.workspace_id = jobs.workspace_id
@@ -88,7 +89,8 @@ const statisticsColumns = (prefix = "") => `count(*) AS total, sum(CASE WHEN ${p
 
 export function shadowStatisticsQuery(kind: StoreDb["kind"], namespace: string, scope: RoutingShadowWindow, width?: number) {
   const bucket = width === undefined ? "" : `${metricBucket("decisions.created_at", width)} AS bucket_at, `;
-  const sql = `SELECT ${bucket}jobs.workspace_id, jobs.phase, ${statisticsColumns("jobs.")} ${windowSource}
+  const sql = `SELECT ${bucket}jobs.workspace_id, jobs.phase, ${statisticsColumns("jobs.")},
+    count(jobs.cost_micros) AS known_cost ${windowSource}
     ${scope.workspace === undefined ? "" : "AND jobs.workspace_id = ?"}
     GROUP BY ${width === undefined ? "" : "bucket_at, "}jobs.workspace_id, jobs.phase`;
   let index = 0;

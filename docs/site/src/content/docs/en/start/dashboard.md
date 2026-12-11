@@ -261,6 +261,17 @@ can count under more than one reason, such as `file_limit`, `input_budget`, or
 The routing and code search panels read the deployment's configured database.
 They can display stored windows without a Prometheus or OTLP connection. Code
 search also offers a separate live view of the current server process.
+Both panels open to **Trends** for the last 24 hours. Choose a workspace, a
+time range, a metric group, or a granularity. Hover over a point to inspect
+its time bucket and sample counts. Use the arrow keys and Enter to open the
+same details from the keyboard. **Zoom to this bucket** uses that period for
+the charts and summary. The summary describes the full selected window.
+
+Routing trends show an interval where the available samples support one.
+Buckets with insufficient coverage leave a gap in the estimated misrouting
+line. Switch to hourly or daily buckets to see whether a larger sample supports
+an estimate. Unknown assessment reasons and incomplete classifier inputs have
+separate metric groups.
 Stored windows reuse complete UTC hour buckets and, for recent window edges,
 minute buckets. Partial buckets are read from the original records. Late
 assessments and reference costs update the original decision window. Hourly
@@ -274,6 +285,10 @@ Open **Code search** for snapshot hit and miss rates, query outcomes, latency,
 and plan coverage. Incremental build coverage and success rates show both
 counts used in each percentage. Snapshot checks, runtime index warnings, and
 quarantines are recorded even when query-plan sampling is off.
+Select **Hourly cache inventory** in the metric selector to chart capacity,
+ready snapshots, and measured roots. Gaps mark hours without a completed
+measurement. Coarser capacity points show the latest measured hour in each
+interval, whose timestamp is visible in the details.
 
 For a controlled default-policy evaluation, run
 `node packages/server/scripts/evaluate-tgrep-strategy.mjs --repository /path/to/repository --output /path/to/knowledge/evaluations/tgrep/repository-a.json --pairs 8`.

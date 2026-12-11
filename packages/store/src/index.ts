@@ -17,7 +17,7 @@ export { createReviewApiSessionCheckpointStore, MAX_REVIEW_API_SESSION_CAPSULE_B
 export { createReviewModelRequestStore, type ReviewModelRequestJournal, type ReviewModelRequestReceipt } from "./review-model-requests.js";
 export { createReviewRouteDecisionStore, type ReviewRouteDecisionKey } from "./review-route-decisions.js";
 export { createReviewRouteShadowStore, type ReviewRouteShadowJob, type ReviewRouteShadowPhase } from "./review-route-shadow-jobs.js";
-export { readMetricPlanning, readRoutingMetrics, summarizeMetricClassifierInputs, summarizeMetricReferences, summarizeMetricStrategies } from "./review-metric-routing.js";
+export { readMetricPlanning, readRoutingMetricRows, readRoutingMetrics, summarizeMetricClassifierInputs, summarizeMetricReferences, summarizeMetricStrategies } from "./review-metric-routing.js";
 export { createReviewLongTaskStore, type ReviewLongTaskCompletedStep, type ReviewLongTaskPlan, type ReviewLongTaskStep } from "./review-long-tasks.js";
 export { readRoutingEvaluationStrata, readRoutingStrategyUsage, type RoutingGroupRow } from "./routing-strata.js";
 export { createSearchObservationStore, SEARCH_DURATION_SECONDS, SEARCH_OBSERVATION_BATCH_SIZE,

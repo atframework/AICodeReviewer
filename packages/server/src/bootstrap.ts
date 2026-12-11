@@ -14,6 +14,8 @@ import { createRoutingStatsReader } from "./routing-route.js";
 import { createImprovementReportsReader } from "./improvement-route.js";
 import { OBSERVABILITY_DAY_MS } from "./observability-window.js";
 import { createSearchWindowReader } from "./search-observation-route.js";
+import { createRoutingSeriesReader } from "./routing-series-route.js";
+import { createSearchSeriesReader } from "./search-series-route.js";
 import { createSearchObservationCollector } from "./search-observation-collector.js";
 import { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES } from "@aicr/core";
 
@@ -5901,8 +5903,8 @@ async function bootstrapServerAppCore(
       clearInterval(sessionSweep);
       await closeSessions();
     };
-    const routingStats = store ? createRoutingStatsReader({ store, namespace: configSources.database.namespace,
-      minimumEffectiveSamples: minimumRoutingSamples, retentionDays: searchRetentionDays }) : undefined;
+    const routingOptions = store ? { store, namespace: configSources.database.namespace,
+      minimumEffectiveSamples: minimumRoutingSamples, retentionDays: searchRetentionDays } : undefined;
     const improvementReports = store ? createImprovementReportsReader({
       store,
       namespace: configSources.database.namespace,
@@ -5915,10 +5917,11 @@ async function bootstrapServerAppCore(
     }) : undefined;
     observability = {
       ...(store ? { store } : {}),
-      ...(routingStats ? { routingStats } : {}),
+      ...(routingOptions ? { routingStats: createRoutingStatsReader(routingOptions), routingSeries: createRoutingSeriesReader(routingOptions) } : {}),
       ...(improvementReports ? { improvementReports } : {}),
       searchStats: () => tgrepIndexManager.statistics(),
-      ...(searchObservations ? { searchWindow: createSearchWindowReader(searchObservations, searchRetentionDays) } : {}),
+      ...(searchObservations ? { searchWindow: createSearchWindowReader(searchObservations, searchRetentionDays),
+        searchSeries: createSearchSeriesReader(searchObservations, searchRetentionDays) } : {}),
       adminAuth: adminAuthConfig,
       sessionStore,
       liveRuns: liveRunRegistry,

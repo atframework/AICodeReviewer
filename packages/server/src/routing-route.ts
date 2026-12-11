@@ -6,12 +6,14 @@ import { readMetricPlanning, readRoutingMetrics, summarizeMetricClassifierInputs
 import { summarizeRoutingStrata } from "./review-routing-summary.js";
 import { readObservabilityWindow } from "./observability-window.js";
 
-export function createRoutingStatsReader(options: {
+export interface RoutingStatsOptions {
   readonly store: StoreDb;
   readonly namespace: string;
   readonly minimumEffectiveSamples: (workspace?: string) => number;
   readonly retentionDays?: () => number;
-}) {
+}
+
+export function createRoutingStatsReader(options: RoutingStatsOptions) {
   return async (c: Context) => {
     c.header("Cache-Control", "no-store");
     const scope = readObservabilityWindow(c);

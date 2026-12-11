@@ -29,7 +29,7 @@
 | [A06 分层选路与长任务](docs/ai/review-refactor-implementation.md#a06) | 公网已核对 `033_agent_orchestration_window`。补 R1–R6 剩余组合，验证评审续取上下文、节点内切链、长任务满载时的记忆写入和快照释放。 |
 | [O01 tgrep 跨版本增量索引](docs/ai/tgrep-incremental-index.md#实施与回滚) | 12 月 9 日基准的全量构建更快，增量默认关闭。用现有 A/B 评估器补代表性仓库和共享盘样本，核对查询一致性、p50/p95、回退和磁盘峰值。评估 managed view/blob 复用、常驻构建器及按仓库历史成本自适应选择。 |
 | [O02 自动回判与选路评估](docs/ai/review-refactor-implementation.md#o02) | 分类输入不完整的原因已在公网 Admin 显示。按切换时间继续核对未知回判、分类原因和简单档影子覆盖，做各入口配对采集和 Q1–Q3 联验。核对恢复和保留期清理时的影子预算收据。 |
-| [O03 管理面板与观测导出](docs/ai/review-refactor-implementation.md#o03) | 034 已通过正式库副本的升级、二次启动和备份恢复演练，公网已确认选路与搜索的持久指标入库。继续核对真实影子作业与 Prometheus、OTLP 接收端的联合故障。[本地指标缓存](docs/ai/review-observability.md#本地指标缓存) |
+| [O03 管理面板与观测导出](docs/ai/review-refactor-implementation.md#o03) | 公网已确认 034 的选路与搜索持久指标入库。工作区已实现按时间桶查询和逐指标曲线，待发布后核对自然流量。继续核对真实影子作业与 Prometheus、OTLP 接收端的联合故障。[Admin 历史曲线方案](docs/ai/review-observability.md#admin-历史曲线方案) |
 
 ### 内置 Agent 编排实施
 

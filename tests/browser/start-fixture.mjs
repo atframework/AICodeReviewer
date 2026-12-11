@@ -9,6 +9,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { closeStoreDb, createReviewRouteDecisionStore, createSearchObservationStore, createStoreDb } from "../../packages/store/dist/index.js";
 
 import { startStubServices } from "./stub-services.mjs";
 
@@ -54,6 +55,29 @@ git(["commit", "-m", "head commit"]);
 const headSha = git(["rev-parse", "HEAD"]);
 git(["remote", "add", "origin", "http://127.0.0.1:9399/acme/app.git"]);
 writeFileSync(join(tmpDir, "fixture-shas.json"), `${JSON.stringify({ baseSha, headSha }, null, 2)}\n`, "utf8");
+
+const statsDb = createStoreDb(join(tmpDir, "aicr.sqlite"));
+const observations = createSearchObservationStore(statsDb, "browser-test");
+const routing = createReviewRouteDecisionStore(statsDb, "browser-test");
+const workspace = "trend-fixture";
+const hour = 3_600_000;
+const lastHour = Math.floor(Date.now() / hour) * hour - hour;
+try {
+  await observations.append([
+    { id: "trend-hit", workspace, occurredAt: lastHour + 60_000, kind: "lookup", outcome: "hit" },
+    { id: "trend-miss", workspace, occurredAt: lastHour + 960_000, kind: "lookup", outcome: "miss" },
+    { id: "trend-query", workspace, occurredAt: lastHour + 960_000, kind: "query", outcome: "matched", durationMs: 200, truncated: false },
+  ]);
+  const decision = { runId: "trend-decision", workspaceId: workspace, identity: "browser" };
+  await routing.claim(decision, {});
+  await routing.settle(decision, { strategyName: "Browser fixture", classification: { reason: "incomplete", incompleteReasons: ["input_budget"] },
+    evaluation: { decisionId: decision.runId, eligible: true, samplingVersion: 1,
+      stratum: { policy: "browser", taskKind: "code_review", initialTier: "complex" }, primary: { selected: true, probability: 1 } } });
+  statsDb.sqlite.prepare("UPDATE review_route_decisions SET created_at = ? WHERE run_id = ?").run(lastHour + 60_000, decision.runId);
+} finally {
+  await observations.close();
+  await closeStoreDb(statsDb);
+}
 
 // Stub gitea services must accept connections before the server child's first
 // VCS fetch or channel POST.

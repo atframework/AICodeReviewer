@@ -77,6 +77,24 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 .tabs{overflow-x:auto;white-space:nowrap}
 #config-status{margin-bottom:0.75rem;font-size:0.8125rem;color:var(--muted);min-height:1.25rem}
 #config-main{min-width:0}
+.trends{margin-bottom:1rem;min-width:0}
+.trends h3{font-size:1rem;margin-bottom:.5rem}
+.trend-toolbar{margin-bottom:.25rem}
+.trend-custom[hidden]{display:none}
+.trend-custom input{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:.35rem;color-scheme:dark;max-width:100%}
+.trend-plots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:.75rem;margin-top:.5rem}
+.trend-card{min-width:0;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:.65rem}
+.trend-card h4,.trend-details h4{font-size:.875rem}
+.trend-card canvas{display:block;width:100%;height:180px;cursor:crosshair}
+.trend-card canvas:focus-visible,.trend-legend button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.trend-legend{display:flex;gap:.25rem;flex-wrap:wrap;margin:.3rem 0}
+.trend-legend button{font-size:.75rem;display:inline-flex;gap:.25rem;align-items:center;max-width:100%;overflow-wrap:anywhere}
+.trend-legend button[aria-pressed=false]{opacity:.58}
+.trend-swatch{width:.75rem;flex:none;border-top:2px solid currentColor}
+.trend-preview{display:flex;flex-wrap:wrap;gap:.25rem .65rem;min-height:1.5rem}
+.trend-preview strong{font-weight:600;color:var(--text)}
+.trend-details{margin:.5rem 0}
+.trend-details .toolbar{margin-bottom:.25rem}
 @media(max-width:640px){.header{flex-wrap:wrap;gap:0.5rem}.content{padding:0.75rem}.header-actions{flex-wrap:wrap}}
 </style>
 </head>
@@ -156,14 +174,39 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <div class="toolbar">
 <label for="search-window" data-i18n>Window</label>
 <select id="search-window" onchange="changeSearchWindow()">
-<option value="process" data-i18n>This server process</option><option value="1" data-i18n>Last 24 hours</option>
+<option value="process" data-i18n>This server process</option><option value="0.25" data-i18n>Last 6 hours</option><option value="1" selected data-i18n>Last 24 hours</option>
 <option value="7" data-i18n>Last 7 days</option><option value="30" data-i18n>Last 30 days</option>
+<option value="custom" data-i18n>Custom time range</option>
 </select>
 <label for="search-workspace" data-i18n>Workspace</label>
-<input id="search-workspace" list="search-workspaces" placeholder="All workspaces" data-i18n-placeholder maxlength="512" disabled onchange="loadCodeSearchStats()">
+<input id="search-workspace" list="search-workspaces" placeholder="All workspaces" data-i18n-placeholder maxlength="512" onchange="loadCodeSearchStats()">
 <datalist id="search-workspaces"></datalist>
 <button class="btn btn-sm btn-ghost" onclick="loadCodeSearchStats()" data-i18n>Refresh code search</button>
 </div>
+<div id="search-custom-window" class="toolbar trend-custom" hidden>
+<label for="search-from" data-i18n>From (local time)</label><input id="search-from" type="datetime-local" step="0.001">
+<label for="search-to" data-i18n>To (local time)</label><input id="search-to" type="datetime-local" step="0.001">
+<button class="btn btn-sm btn-ghost" type="button" onclick="refreshTrendWindow('search')" data-i18n>Apply time range</button>
+</div>
+<section id="search-trends" class="trends" aria-labelledby="search-trends-title" hidden>
+<h3 id="search-trends-title" data-i18n>Trends</h3>
+<div class="toolbar trend-toolbar">
+<label for="search-trend-group" data-i18n>Metrics</label><select id="search-trend-group" data-trend-group></select>
+<label for="search-trend-step" data-i18n>Granularity</label><select id="search-trend-step" data-trend-step></select>
+<button class="btn btn-sm btn-ghost" type="button" data-trend-coarse hidden></button>
+</div>
+<p class="cell-sub" data-trend-status aria-live="polite"></p>
+<div class="trend-plots" data-trend-plots></div>
+<div class="trend-preview cell-sub" data-trend-preview aria-live="polite"></div>
+<div class="trend-details" data-trend-details hidden>
+<div class="toolbar"><h4 data-i18n>Selected time bucket</h4>
+<button class="btn btn-sm btn-ghost" type="button" data-trend-zoom data-i18n>Zoom to this bucket</button></div>
+<p class="cell-sub" data-trend-details-time></p>
+<div class="table-scroll"><table aria-label="Selected time bucket" data-i18n-aria-label>
+<thead><tr><th scope="col" data-i18n>Measure</th><th scope="col" data-i18n>Result</th></tr></thead>
+<tbody data-trend-rows></tbody></table></div>
+</div>
+</section>
 <p id="search-status" class="cell-sub" role="status" aria-live="polite"></p>
 <div class="table-scroll"><table>
 <thead><tr><th scope="col" data-i18n>Measure</th><th scope="col" data-i18n>Result</th></tr></thead>
@@ -190,10 +233,36 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <select id="routing-workspace" onchange="loadRoutingStats()"><option value="" data-i18n>All workspaces</option></select>
 <label for="routing-window" data-i18n>Window</label>
 <select id="routing-window" onchange="loadRoutingStats()">
-<option value="1" data-i18n>Last 24 hours</option><option value="7" data-i18n>Last 7 days</option><option value="30" data-i18n>Last 30 days</option>
+<option value="0.25" data-i18n>Last 6 hours</option><option value="1" selected data-i18n>Last 24 hours</option>
+<option value="7" data-i18n>Last 7 days</option><option value="30" data-i18n>Last 30 days</option>
+<option value="custom" data-i18n>Custom time range</option>
 </select>
 <button class="btn btn-sm btn-ghost" onclick="loadRoutingStats()" data-i18n>Refresh routing</button>
 </div>
+<div id="routing-custom-window" class="toolbar trend-custom" hidden>
+<label for="routing-from" data-i18n>From (local time)</label><input id="routing-from" type="datetime-local" step="0.001">
+<label for="routing-to" data-i18n>To (local time)</label><input id="routing-to" type="datetime-local" step="0.001">
+<button class="btn btn-sm btn-ghost" type="button" onclick="refreshTrendWindow('routing')" data-i18n>Apply time range</button>
+</div>
+<section id="routing-trends" class="trends" aria-labelledby="routing-trends-title" hidden>
+<h3 id="routing-trends-title" data-i18n>Trends</h3>
+<div class="toolbar trend-toolbar">
+<label for="routing-trend-group" data-i18n>Metrics</label><select id="routing-trend-group" data-trend-group></select>
+<label for="routing-trend-step" data-i18n>Granularity</label><select id="routing-trend-step" data-trend-step></select>
+<button class="btn btn-sm btn-ghost" type="button" data-trend-coarse hidden></button>
+</div>
+<p class="cell-sub" data-trend-status aria-live="polite"></p>
+<div class="trend-plots" data-trend-plots></div>
+<div class="trend-preview cell-sub" data-trend-preview aria-live="polite"></div>
+<div class="trend-details" data-trend-details hidden>
+<div class="toolbar"><h4 data-i18n>Selected time bucket</h4>
+<button class="btn btn-sm btn-ghost" type="button" data-trend-zoom data-i18n>Zoom to this bucket</button></div>
+<p class="cell-sub" data-trend-details-time></p>
+<div class="table-scroll"><table aria-label="Selected time bucket" data-i18n-aria-label>
+<thead><tr><th scope="col" data-i18n>Measure</th><th scope="col" data-i18n>Result</th></tr></thead>
+<tbody data-trend-rows></tbody></table></div>
+</div>
+</section>
 <div id="routing-strategies" class="table-scroll" hidden><table>
 <thead><tr><th scope="col" data-i18n>Strategy</th><th scope="col" data-i18n>Count</th></tr></thead>
 <tbody id="routing-strategy-data"></tbody>
@@ -350,6 +419,9 @@ var liveAutoTimer=null;
 var liveTickTimer=null;
 var liveRequest=null;
 var liveGeneration=0;
+var metricsModule;
+var trendViews={};
+var trendGenerations={routing:0,search:0};
 
 function t(message,values){
   return globalThis.aicrDashboardI18n?.text(message,values)??message.replace(/\{(\w+)\}/g,function(placeholder,name){
@@ -357,6 +429,61 @@ function t(message,values){
   });
 }
 function locale(){return globalThis.aicrDashboardI18n?.language}
+function toLocalInput(time){
+  var date=new Date(time);
+  return new Date(time-date.getTimezoneOffset()*60000).toISOString().slice(0,23);
+}
+function refreshTrendWindow(family){
+  if(family==="routing")void loadRoutingStats();
+  else void loadCodeSearchStats();
+}
+function zoomTrendWindow(family,from,to){
+  document.getElementById(family+"-window").value="custom";
+  document.getElementById(family+"-from").value=toLocalInput(from);
+  document.getElementById(family+"-to").value=toLocalInput(to);
+  refreshTrendWindow(family);
+}
+function trendWindowParams(family){
+  var mode=document.getElementById(family+"-window").value;
+  document.getElementById(family+"-custom-window").hidden=mode!=="custom";
+  if(mode==="process")return null;
+  var now=Date.now();
+  var from=now-Number(mode)*86400000;
+  var to=now;
+  if(mode==="custom"){
+    var fromInput=document.getElementById(family+"-from");
+    var toInput=document.getElementById(family+"-to");
+    if(!fromInput.value&&!toInput.value){
+      fromInput.value=toLocalInput(now-86400000);
+      toInput.value=toLocalInput(now);
+    }
+    from=Date.parse(fromInput.value);
+    to=Math.min(Date.parse(toInput.value),now);
+  }
+  if(!Number.isFinite(from)||!Number.isFinite(to)||from>=to||to-from>31*86400000)return null;
+  return new URLSearchParams({from:new Date(from).toISOString(),to:new Date(to).toISOString()});
+}
+function cancelMetricTrend(family,reset){
+  trendGenerations[family]++;
+  if(reset)trendViews[family]?.reset();
+  else trendViews[family]?.hide();
+  document.getElementById(family+"-trends").hidden=true;
+}
+function showMetricTrend(family,query){
+  var generation=++trendGenerations[family];
+  var root=document.getElementById(family+"-trends");
+  root.hidden=false;
+  if(!metricsModule)metricsModule=import("./dashboard/client/metric-trends.js");
+  metricsModule.then(function(module){
+    if(!authToken||generation!==trendGenerations[family])return;
+    trendViews[family]??=module.createMetricTrends(root,family,{apiFetch:apiFetch,t:t,locale:locale,
+      zoom:function(from,to){zoomTrendWindow(family,from,to)}});
+    trendViews[family].show(query);
+  }).catch(function(){
+    metricsModule=null;
+    if(generation===trendGenerations[family])root.querySelector("[data-trend-status]").textContent=t("Trend data is unavailable.");
+  });
+}
 function htmlText(message,values){return esc(t(message,values))}
 function formatClock(){return new Date().toLocaleTimeString(locale())}
 function onDashboardLanguageChange(){
@@ -496,13 +623,20 @@ function showDashboard(){
 function logout(){
   authToken=null;
   runsRequest++;eventsRequest++;queueRequest++;routingRequest++;searchRequest++;
+  cancelMetricTrend("routing",true);
+  cancelMetricTrend("search",true);
+  ["routing","search"].forEach(function(family){
+    document.getElementById(family+"-custom-window").hidden=true;
+    document.getElementById(family+"-from").value="";
+    document.getElementById(family+"-to").value="";
+    document.getElementById(family+"-window").value="1";
+  });
   document.getElementById("search-data").textContent="";
   document.getElementById("search-capacity-history").hidden=true;
   document.getElementById("search-capacity-history-data").textContent="";
   document.getElementById("search-status").textContent="";
   document.getElementById("search-workspace").value="";
   document.getElementById("search-workspaces").textContent="";
-  document.getElementById("search-window").value="process";
   document.getElementById("routing-workspace").innerHTML='<option value="">'+htmlText("All workspaces")+'</option>';
   document.getElementById("routing-data").textContent="";
   document.getElementById("routing-strategy-data").textContent="";
@@ -572,9 +706,9 @@ function switchTab(t){
   if(t==="events"&&!eventsData)loadEvents();
   if(t==="queue")loadQueue();
   if(t==="routing")loadRoutingStats();
-  else routingRequest++;
+  else {routingRequest++;cancelMetricTrend("routing");}
   if(t==="search")loadCodeSearchStats();
-  else searchRequest++;
+  else {searchRequest++;cancelMetricTrend("search");}
   if(t==="improvement"){
     if(!globalThis.__aicrImprovementApp)globalThis.__aicrImprovementApp=import("./dashboard/client/improvement-app.js");
     globalThis.__aicrImprovementApp.then(function(m){if(authToken&&document.getElementById("tab-improvement").classList.contains("active"))return m.default.show();}).catch(function(){
@@ -596,10 +730,7 @@ async function loadRoutingStats(){
   var request=++routingRequest;
   var workspaceSelect=document.getElementById("routing-workspace");
   var workspace=workspaceSelect.value;
-  var days=Number(document.getElementById("routing-window").value);
-  var now=new Date();
-  var query=new URLSearchParams({from:new Date(now.getTime()-days*86400000).toISOString(),to:now.toISOString()});
-  if(workspace)query.set("workspace",workspace);
+  var query=trendWindowParams("routing");
   var status=document.getElementById("routing-status");
   var tbody=document.getElementById("routing-data");
   var strategies=document.getElementById("routing-strategies");
@@ -608,6 +739,13 @@ async function loadRoutingStats(){
   tbody.replaceChildren();
   strategyRows.replaceChildren();
   strategies.hidden=true;
+  if(!query){
+    cancelMetricTrend("routing");
+    status.textContent=t("Choose an increasing time range of up to 31 days.");
+    return;
+  }
+  if(workspace)query.set("workspace",workspace);
+  showMetricTrend("routing",query);
   try{
     var response=await apiFetch("api/admin/stats/routing?"+query);
     if(!response.ok)throw new Error("Routing statistics request failed");
@@ -707,14 +845,21 @@ async function loadCodeSearchStats(){
   var days=document.getElementById("search-window").value;
   workspaceInput.disabled=days==="process";
   var url="api/admin/stats/search";
-  if(days!=="process"){
-    var now=new Date();
-    var query=new URLSearchParams({mode:"window",from:new Date(now.getTime()-Number(days)*86400000).toISOString(),to:now.toISOString()});
-    if(workspaceInput.value)query.set("workspace",workspaceInput.value);
-    url+="?"+query;
-  }
-  status.textContent=t("Loading code search statistics…");
+  var query=trendWindowParams("search");
   tbody.replaceChildren();
+  if(days!=="process"){
+    if(!query){
+      cancelMetricTrend("search");
+      status.textContent=t("Choose an increasing time range of up to 31 days.");
+      return;
+    }
+    if(workspaceInput.value)query.set("workspace",workspaceInput.value);
+    showMetricTrend("search",query);
+    var summaryQuery=new URLSearchParams(query);
+    summaryQuery.set("mode","window");
+    url+="?"+summaryQuery;
+  }else cancelMetricTrend("search");
+  status.textContent=t("Loading code search statistics…");
   try{
     var response=await apiFetch(url);
     if(!response.ok)throw new Error("Code search statistics request failed");

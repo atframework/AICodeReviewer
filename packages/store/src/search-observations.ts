@@ -39,7 +39,7 @@ export const REVIEW_SEARCH_OBSERVATIONS_SQL = `
 
 export const SEARCH_DURATION_SECONDS = ["0.01", "0.05", "0.1", "0.5", "1", "2.5", "5", "10", "30", "60", "120", "300", "+Inf"] as const;
 export const SEARCH_OBSERVATION_BATCH_SIZE = 128;
-const durationsMs = SEARCH_DURATION_SECONDS.map(seconds => Number(seconds) * 1000);
+const durationsMs = SEARCH_DURATION_SECONDS.map(seconds => seconds === "+Inf" ? Infinity : Number(seconds) * 1000);
 const purgeLimit = 4096;
 const purgeBatches = 16;
 
@@ -123,7 +123,8 @@ function serializeObservations(entries: readonly SearchObservation[]): string {
     return {
       event_id: entry.id, workspace_id: entry.workspace, occurred_at: entry.occurredAt,
       kind: entry.kind, outcome: entry.outcome,
-      duration_bucket: duration === undefined ? null : durationsMs.findIndex(boundary => duration <= boundary),
+      duration_bucket: duration === undefined || !Number.isFinite(duration) || duration < 0 ? null
+        : durationsMs.findIndex(boundary => duration <= boundary),
       truncated: query ? Number(query.truncated) : null,
       plan: plan?.kind ?? null, no_narrowing: knownPlan ? Number(knownPlan.noNarrowing) : null,
       candidates: knownPlan?.candidates ?? null, total_files: knownPlan?.total ?? null,
@@ -163,19 +164,22 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
   }
 
   const queryRollup = <T extends object>(sql: string, params: (string | number)[]) => readRows<T>(dialectSql(sql), params);
-  function readObservations(window: SearchObservationWindow, retentionDays?: number) {
-    const readRaw = (scope: SearchObservationWindow, width?: number) => {
+  function readObservations(window: SearchObservationWindow, retentionDays?: number, resolution?: number) {
+    const readRaw = async (scope: SearchObservationWindow, width?: number) => {
       const bucket = width === undefined ? "" : `${metricBucket("occurred_at", width)} AS bucket_at, `;
-      return queryRollup<WorkspaceObservationRow>(`SELECT workspace_id, ${bucket}kind, outcome, duration_bucket, plan, COUNT(*) AS events,
+      const rows = await queryRollup<WorkspaceObservationRow>(`SELECT workspace_id, ${bucket}kind, outcome, duration_bucket, plan, COUNT(*) AS events,
           SUM(truncated) AS truncated, SUM(no_narrowing) AS no_narrowing, SUM(candidates) AS candidates,
           SUM(total_files) AS total_files, MAX(occurred_at) AS latest_at
         FROM review_search_observations WHERE namespace = ? AND occurred_at >= ? AND occurred_at < ?${
           scope.workspace === undefined ? "" : " AND workspace_id = ?"}
-        GROUP BY workspace_id, ${width === undefined ? "" : "bucket_at, "}kind, outcome, duration_bucket, plan`,
+        GROUP BY workspace_id, ${width === undefined ? "" : "bucket_at, "}kind, outcome, duration_bucket, plan
+        ${resolution === undefined ? "" : "LIMIT 32769"}`,
       [namespace, scope.from, scope.to, ...(scope.workspace === undefined ? [] : [scope.workspace])]);
+      if (resolution !== undefined && rows.length > 32_768) throw new RangeError("Search trend has too many distinct groups.");
+      return rows;
     };
     return readMetricRollups({ kind: store.kind, query: queryRollup, namespace, family: "search", window, readRaw,
-      ...(retentionDays === undefined ? {} : { retentionDays }) });
+      ...(retentionDays === undefined ? {} : { retentionDays }), ...(resolution === undefined ? {} : { resolution }) });
   }
 
   async function capacityQuery<T extends object>(statement: ReturnType<typeof readCapacity>): Promise<T[]> {
@@ -249,6 +253,10 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
     async read(window: SearchObservationWindow, retentionDays?: number): Promise<readonly SearchObservationRow[]> {
       if (closed) throw new Error("Search observation store is closed.");
       return mergeObservationRows(await readObservations(window, retentionDays));
+    },
+    async readSeries(window: SearchObservationWindow, retentionDays: number, resolution: number) {
+      if (closed) throw new Error("Search observation store is closed.");
+      return readObservations(window, retentionDays, resolution);
     },
     async readForWindow(window: SearchObservationWindow, retentionDays: number) {
       if (closed) throw new Error("Search observation store is closed.");
