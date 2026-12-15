@@ -149,6 +149,8 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 
 在源码根目录运行 `aicr eval --eval-dir eval/quality/cases --quality-manifest` 核对指纹，再运行 `aicr eval --eval-dir eval/quality/cases --quality-pilot eval/quality/pilot.json`。两条命令不调用模型。示例比较主审、追加独立核验和再追加专项发现，使用合成数据。先看高危损失、费用、p95 和 `blockers`。成功执行不会开启正式过滤。
 
+清单同时输出与样本名无关的补丁摘要。重复补丁会被拒绝。登记留出集时，在 `holdout.calibration` 的每项填写 `project`、`family` 和 `patch`。`holdout.samples` 每项还需填写 `exampleId`、完整 Git `base` 和 `head`、匿名复核人列表 `reviewers`。两组的项目、问题家族和补丁不能重叠。缺少登记或高风险变更复核人少于两名时，`blockers` 包含 `holdout`。分别查看 `losses.completed` 和 `losses.interrupted`，区分正常完成后的命中损失和未交付的损失。仅凭计数无法确定漏检原因。
+
 `verification.results` 用从零开始的 `sample` 和 `candidate` 对应主报告的样本和主审问题顺序。复核者只看补丁，对缺陷与建议分别判断。只有证伪、历史既有及有明确保留目标的重复项从模拟列表移除。无法定位到新增行、输入敏感或过长、证据不足、超时和超额的候选仍保留。检查 `verification.lostMatches` 中的命中损失，并比较 `verification.simulatedQuality` 和原 `quality`。原评分和退出码不受影响。
 
 Fixture 位于 `eval/*.json`。根 CI 流水线在每次变更时运行 `pnpm eval:validate`

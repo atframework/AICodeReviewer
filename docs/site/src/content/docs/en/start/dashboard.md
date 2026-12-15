@@ -262,6 +262,8 @@ Enable `specialist_extended` to add access, deployment, concurrency, compatibili
 
 **Review quality** requires migration `041_review_quality`. Select a feedback-enabled workspace and filter by PR or the last 7, 30 or 90 days. The view covers at most 100 recent confirmed reports with scope and date metadata. Each reported occurrence counts separately. Expand the daily trend for denominators by report date. A dash means no denominator. Shadow costs cover only retained candidate and specialist jobs linked to these reports.
 
+Choose **Export summary** to download `review-quality.json`. The server recalculates the last applied workspace, PR and day range, ignoring pagination and the local status filter. The file includes daily UTC counts, truncation, stale decisions and separate candidate and specialist costs. Unknown costs are counted separately. It omits workspace names, PR numbers, accounts, references and text.
+
 Compare feedback and model suggestions, then save or withdraw separate defect and fix decisions. Compare two references to record whether they describe the same defect. Refresh and recheck if evidence changes. Withdrawals recalculate the original report date without editing published comments.
 
 **Decisions with incomplete classifier input** counts decisions that went straight to the
@@ -442,7 +444,7 @@ All endpoints except `/login` require `Authorization: Bearer <token>`.
 | `GET /api/admin/runs?limit=&page=` | Retained runs (limit 1..100, page from 1), with token usage, cache split and VCS stamp; page requests return `{items,page,hasMore}`, otherwise an array |
 | `GET /api/admin/runs/live` | Currently running analyses from the in-process registry: phase, elapsed start time, cumulative tokens/requests/cost |
 | `GET /api/admin/events?limit=&page=` | Received events with the same paging contract, receipt-time decision and reason |
-| `GET /api/admin/quality` | List workspaces or filter by `workspace`, `days` and `pull`. Add `previous` and `current` to compare versions. |
+| `GET /api/admin/quality` | List workspaces or filter by `workspace`, `days` and `pull`. Add `previous` and `current` to compare versions. Use `format=summary` without a comparison to export totals. |
 | `POST /api/admin/quality` | Record or withdraw a decision using an expected revision and operation ID. Conflicts return 409. |
 | `GET /api/admin/improvement/reports` | Agent Improvement Loop issue reports, library quota, diagnostic job summary, and recent jobs; supports `library`, `workspace`, `status`, `component`, `q`, `sort`, `page`, and `limit` |
 | `GET /api/admin/improvement/libraries/:libraryId/issues/:issueId` | Full issue card details (observations, analysis, suggested check, notes, resolution/reopen history) and its reference exported task |

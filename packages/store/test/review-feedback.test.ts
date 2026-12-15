@@ -99,6 +99,13 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       const im = { scope: other, version: 1, operation: "record" as const, messageKey: "a".repeat(64),
         statement: "fixed" as const, imGrant: "b".repeat(64), principals: [project, other], references: [entry.reference] };
       await Promise.all([a.receiveIm(im), b.receiveIm(im)]);
+      expect(await b.imParent(im.messageKey)).toEqual({ scope: other, grant: im.imGrant, reference: entry.reference });
+      const reply = { ...im, messageKey: "7".repeat(64) };
+      await b.receiveIm({ ...reply, principals: [scope, other] }, im.messageKey);
+      await a.receiveIm({ ...reply, principals: [project, scope] }, im.messageKey);
+      await b.receiveIm({ ...reply, imGrant: scope }, im.messageKey);
+      await a.receiveIm({ ...reply, scope }, im.messageKey);
+      expect(await a.imParent(reply.messageKey)).toBeUndefined();
       await a.receiveIm({ ...im, scope });
       expect(await b.events(other)).toEqual([im]);
       const otherActor = { ...im, messageKey: "c".repeat(64), principals: [scope, other] };
@@ -111,8 +118,12 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       expect(await a.events(other)).toEqual([otherActor, otherChat]);
       const fresh = { ...im, messageKey: "f".repeat(64) };
       await a.receiveIm(fresh);
+      await b.receiveIm(reply, im.messageKey);
+      expect(await a.imParent(reply.messageKey)).toBeUndefined();
       await a.receiveIm(remove);
       expect(await b.events(other)).toEqual([otherActor, otherChat, fresh]);
+      await Promise.all([b.receiveIm(reply, fresh.messageKey), a.receiveIm(reply, fresh.messageKey)]);
+      expect(await b.events(other)).toHaveLength(4);
       expect(await b.confirm(scope, version, "777")).toBe(true);
       expect(await b.confirm(scope, version, "778")).toBe(false);
       expect(await b.reserve(scope, version, [entry])).toEqual({ remoteId: "777" });

@@ -192,6 +192,8 @@ export function buildFeishuEvent(payload: Record<string, unknown>, connection: {
       : { kind: "app_direct" },
     occurredAt: createTime > 0 ? createTime : Date.now(),
     messageId: isCardAction ? cardMessageId : messageId,
+    ...(eventType === "im.message.receive_v1" && typeof message?.parent_id === "string" &&
+      message.parent_id && message.parent_id.length <= 256 ? { parentMessageId: message.parent_id } : {}),
     eventId,
     actionId: isCardAction ? actionId : undefined,
     taskId: undefined,

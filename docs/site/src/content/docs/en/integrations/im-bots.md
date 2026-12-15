@@ -749,7 +749,7 @@ developer console.
 ## Feedback on a PR summary
 
 Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
-and migrate persistent storage through `036_im_feedback`. Use a separate
+and migrate persistent storage through `041_review_quality`. Use a separate
 `im.command_bindings` entry with `commands: [feedback]`. Specify exact typed
 actors, the permitted conversations and 1–32 repository aliases. Each alias
 must match the static workspace, trigger and full repository name. Scope
@@ -768,8 +768,12 @@ Send `aicr feedback F-0123456789ABCDEF withdraw` with the actual reference in th
 The receiver only records a statement if one confirmed reference matches
 within the authorized repositories. It starts no review and calls no model.
 Discord acknowledges privately without confirming a match. Revoking a binding
-hides earlier statements on subsequent host reads. Native replies, edits and
-deletions in IM are outside this command.
+hides earlier statements on subsequent host reads.
+
+In Feishu, reply directly to your own active feedback in the same conversation
+with `aicr feedback fixed` or `aicr feedback withdraw`. The same grant must still
+authorize the original reference. Forwarded text and thread roots cannot identify
+the parent. Platform edits and deletions are not synchronized.
 
 ## Common fields
 

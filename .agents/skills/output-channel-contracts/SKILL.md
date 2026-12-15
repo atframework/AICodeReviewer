@@ -171,6 +171,10 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   test an old short reference after a PR summary update. Check exact actor,
   conversation, repository and grant expiry again on read. Count review jobs,
   replies and model calls separately. A transport ACK cannot prove insertion.
+  For Feishu replies without a short code, use the verified immediate parent,
+  check the same grant, account and chat, then fence concurrent withdrawals
+  in the store. Test both transports and replay after withdrawal. Thread roots
+  and quoted text cannot supply the parent identity.
   On publication recovery, reuse the journaled card action id and await the
   send-side binding; a new opaque id changes the request and can duplicate a
   confirmed card. Reject malformed/oversized checkpoints before remote writes

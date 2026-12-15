@@ -33,6 +33,10 @@ test("review quality separates reports, manual decisions and paired comparisons"
     const empty = query.get("workspace") === "empty";
     const summary = { decided: revision === 1 ? 1 : 0, findings: empty ? 0 : 2, confirmed: revision === 1 ? 1 : 0,
       falsePositive: 0, harmful: 0, suggestions: 0, withFeedback: empty ? 0 : 1 };
+    if (query.get("format") === "summary") {
+      expect(query.get("workspace")).toBe("ws");
+      return route.fulfill({ json: { summary, trend: [], truncated: false } });
+    }
     return route.fulfill({ json: { workspace: "ws", summary, trend: [{ ...summary, date: "2026-01-01" }],
       costs: { jobs: 1, knownMicros: 0, unknown: 1, partial: 1, refuted: 0, specialistConfirmed: 0 },
       rows: empty ? [] : [{ ...row, revision, verdict: revision === 1 ? "confirmed" : null }, old] } });
@@ -58,6 +62,15 @@ test("review quality separates reports, manual decisions and paired comparisons"
   await expect(view).toContainText("Review changed");
   await entry.getByRole("button", { name: "Save" }).click();
   await expect(view.locator(".stat-card").first()).toContainText("50.0%");
+  const download = page.waitForEvent("download");
+  await view.getByRole("button", { name: "Export summary" }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("review-quality.json");
+  const chunks: Buffer[] = [];
+  for await (const chunk of await file.createReadStream()) chunks.push(chunk);
+  const snapshot = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  expect(snapshot.summary).toMatchObject({ findings: 2, confirmed: 1 });
+  expect(snapshot).not.toHaveProperty("rows");
   await view.locator("summary").first().click();
   await expect(view.locator("details").first()).toContainText("2026-01-01");
   await page.setViewportSize({ width: 390, height: 844 });

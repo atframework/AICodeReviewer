@@ -33,6 +33,7 @@ export interface ImFeedbackMessage {
   readonly connectionName: string;
   readonly text: string;
   readonly deliveryKey: string;
+  readonly parentMessageId?: string;
   readonly actor: ImPrincipal | undefined;
   readonly conversation: ImConversation | undefined;
   readonly signal?: AbortSignal;
@@ -50,7 +51,7 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
           b.commands.includes("feedback"))) return false;
     if (!actor || !conversation || !deliveryKey || /^(?:sha256|payload|body):/u.test(deliveryKey) || text.length > 128 ||
         /[\r\n\u2028\u2029]/u.test(text)) return true;
-    const match = /^aicr[ \t]+feedback[ \t]+(F-[0-9A-F]{16})[ \t]+([a-z_]+)$/u.exec(text.trim());
+    const match = /^aicr[ \t]+feedback[ \t]+(?:(F-[0-9A-F]{16})[ \t]+)?([a-z_]+)$/u.exec(text.trim());
     const statement = feedbackLabels.find(label => label !== "needs_review" && label === match?.[2]);
     if (!match || (!statement && match[2] !== "withdraw")) return true;
     const request = { config, connectionName, actor, conversation, command: { kind: "feedback" as const } };
@@ -60,21 +61,26 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
     if (!binding) return true;
     const imGrant = grant(store.namespace, config, binding[0], auth.binding);
     if (!imGrant) return true;
-    const reference = match[1]!;
+    const connection = config.im!.connections![connectionName]!;
+    const identity = storedConnectionIdentity(connection, store.namespace);
+    const parentKey = !match[1] && connection.kind === "feishu_app" && input.parentMessageId &&
+      input.parentMessageId !== deliveryKey ? contentHashOf(["im", identity, input.parentMessageId]) : undefined;
+    const parent = parentKey ? await store.imParent(parentKey) : undefined;
+    const reference = match[1] ?? parent?.reference;
+    if (!reference || (parent && parent.grant !== imGrant)) return true;
     const report = await store.lookup(projects(config, store.namespace, auth.binding), reference);
-    if (!report || config !== await current()) return true;
+    if (!report || (parent && report.scope !== parent.scope) || config !== await current()) return true;
     const latest = authorizeImCommand(request);
     if (latest.kind !== "authorized" || latest.binding !== auth.binding) return true;
     input.signal?.throwIfAborted();
     if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) throw new Error("Feedback admission timed out");
     const { scope } = report;
-    const identity = storedConnectionIdentity(config.im!.connections![connectionName]!, store.namespace);
     await store.receiveIm({
       scope, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(),
       operation: statement ? "record" : "withdraw",
       ...(statement ? { statement } : {}), references: [reference], imGrant,
       principals: [contentHashOf([scope, actor.type, actor.id]), contentHashOf([scope, conversation])],
-    });
+    }, parentKey);
     return true;
   };
 }

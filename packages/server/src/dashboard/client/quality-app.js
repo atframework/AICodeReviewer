@@ -81,9 +81,22 @@ export function createQualityView(root, apiFetch) {
     try {
       const data = await request(endpoint + "?" + args);
       if (generation !== ticket) return;
-      response = data;
+      response = { ...data, query: args.toString() };
       offset = 0;
       render();
+    } catch (error) { failed(error, ticket); }
+  }
+  async function download() {
+    const ticket = generation;
+    try {
+      const data = await request(endpoint + "?" + response.query + "&format=summary");
+      if (generation !== ticket || data.rows || data.workspace) return;
+      const file = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
+      const link = node("a");
+      link.href = URL.createObjectURL(file);
+      link.download = "review-quality.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } catch (error) { failed(error, ticket); }
   }
   async function submit(row, verdict, suggestion, actions) {
@@ -184,6 +197,7 @@ export function createQualityView(root, apiFetch) {
       (costs.jobs > costs.unknown ? (costs.knownMicros / 1e6).toFixed(6) : "—") + "   /   " + t("Unknown cost") + " " +
       costs.unknown + "   /   " + t("Refuted by verifier") + " " + costs.refuted + "   /   " +
       t("Specialist confirmations") + " " + costs.specialistConfirmed + "   /   " + t("Partial checks") + " " + costs.partial));
+    content.append(button("Export summary", download));
     if (!rows.length) return;
     const details = node("details");
     details.append(node("summary", t("Daily trend (UTC)"), "section-title"));

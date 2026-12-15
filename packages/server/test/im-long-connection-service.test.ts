@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { appConfigSchema, brandVerifiedImEvent, type AppConfig } from "@aicr/core";
 
 import { ImLongConnectionService } from "../src/im/long-connection-service.js";
+import { buildFeishuEvent } from "../src/im/protocol-feishu.js";
 import { WecomAibotLongConnection } from "../src/im/wecom-long-connection.js";
 
 function config(secret: string, enabled = true): AppConfig {
@@ -13,6 +14,35 @@ function config(secret: string, enabled = true): AppConfig {
 }
 
 describe("IM long-connection reconciliation", () => {
+  it("passes the direct Feishu reply identity without inferring a parent from the thread", async () => {
+    const app = appConfigSchema.parse({ im: { connections: {
+      bot: { kind: "feishu_app", app_id: "cli_test", app_secret: "test-only", tenant_key: "t" },
+    } }, outputs: { channels: [] } });
+    const received: (string | undefined)[] = [];
+    let push: ((parent?: string) => Promise<void>) | undefined;
+    const service = new ImLongConnectionService({
+      getConfig: () => app, env: () => undefined, namespace: "test",
+      receiveFeedback: async (_, message) => { received.push(message.parentMessageId); return true; },
+      onAdmitMessage: async () => { throw new Error("Unexpected review command"); },
+      createFeishu: options => {
+        push = parent => options.onMessage(buildFeishuEvent({
+          header: { event_type: "im.message.receive_v1" },
+          event: { sender: { sender_type: "user", sender_id: { open_id: "user" } },
+            message: { message_id: "child", parent_id: parent, root_id: "thread", chat_type: "group", chat_id: "chat",
+              message_type: "text", content: JSON.stringify({ text: "aicr feedback fixed" }) } },
+        }, { name: "bot", identity: { kind: "feishu_app", namespace: "test", platformId: "cli_test",
+          corpId: undefined, tenantKey: "t" } }), async () => { throw new Error("Unexpected reply"); });
+        return { connect: async () => undefined, dispose: () => undefined };
+      },
+    });
+    try {
+      await service.reconcile();
+      await push!("parent");
+      await push!();
+      expect(received).toEqual(["parent", undefined]);
+    } finally { service.dispose(); }
+  });
+
   it("fails proactive delivery while disconnected so the outbox can retry", async () => {
     const client = new WecomAibotLongConnection({
       botId: "bot-1", secret: "secret", connectionName: "bot", namespace: "test",

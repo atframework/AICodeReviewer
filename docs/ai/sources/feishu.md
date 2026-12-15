@@ -1,8 +1,10 @@
 # Feishu application API
 
-- last_checked: 2026-09-21 (authentication, send, directory); 2026-09-22 (recall, UUID deduplication)
+- last_checked: 2026-09-21 (authentication, send, directory); 2026-09-22 (recall, UUID deduplication), 2026-12-15 (reply identity)
 - next_review: before changing authentication, message or directory contracts
 - update_trigger: API errors, permission changes, card rendering changes, SDK model changes
+
+The [message resource](https://open.larksuite.com/document/server-docs/im-v1/message/intro) distinguishes the immediate `parent_id` from the thread's `root_id`. The installed Node SDK exposes both as optional fields on `im.message.receive_v1`. For a reply without a short code, use only the direct parent in the authenticated event. Verify the original grant and current authorization in [feedback admission](../../../packages/server/src/im/feedback.ts).
 
 Official documentation entrypoints:
 

@@ -372,6 +372,9 @@ The `always_new` mode has no feedback mapping.
 
 An authorized sender can use `aicr feedback F-0123456789ABCDEF withdraw`
 to retract earlier IM statements for that reference in the same conversation.
+In Feishu, reply directly to your own active feedback with `aicr feedback fixed`
+or `aicr feedback withdraw`. The server resolves the immediate parent under
+the same grant, account and conversation and rechecks the reference.
 Neither withdrawal nor an [Admin decision](ai/review-observability.md#评审质量与裁决)
 changes a published comment or closes a finding.
 

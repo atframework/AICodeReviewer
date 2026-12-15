@@ -44,6 +44,7 @@ import {
   compareRoutingHoldout,
   compareQualityPilot,
   qualityFingerprint,
+  qualityPatchId,
   parseRoutingHoldoutCaptures,
   problemMatchesExpected,
   routingHoldoutFingerprint,
@@ -937,7 +938,7 @@ export async function runCli(
 
       if (manifest) {
         stdout.write(JSON.stringify(fixtureLoad.examples.map(example =>
-          ({ exampleId: example.id, fingerprint: qualityFingerprint(example) })), null, 2) + "\n");
+          ({ exampleId: example.id, fingerprint: qualityFingerprint(example), patch: qualityPatchId(example) })), null, 2) + "\n");
         return 0;
       }
       if (pilot) {

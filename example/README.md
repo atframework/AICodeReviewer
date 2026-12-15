@@ -138,7 +138,7 @@ the verifier may reuse cited caller lines. Both options default to false.
 
 ## IM feedback on a published PR
 
-After migration `036_im_feedback`, enable the signed trigger above and
+After migration `041_review_quality`, enable the signed trigger above and
 publish a managed PR summary. Merge this example into your existing
 `im` configuration. Replace the Feishu app, tenant, actor, workspace,
 trigger and repository with the exact values in your deployment. If the
@@ -178,6 +178,10 @@ See the [feedback contract](../docs/design/review-feedback.md#im-单行反馈与
 Use `aicr feedback F-0123456789ABCDEF withdraw` in the same chat to retract
 your earlier statements on that reference. Open **Review quality** in Admin
 to compare versions and record separate defect and fix decisions.
+
+In Feishu, reply to your own earlier feedback with `aicr feedback fixed`
+or `aicr feedback withdraw`. The original feedback must still be active
+in the same chat under the same grant. Forwarded text cannot supply a reference.
 
 ## Review metadata queries
 

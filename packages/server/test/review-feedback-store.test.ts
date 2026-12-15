@@ -126,12 +126,13 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     await deliver(old, 2, 2, 13, 777);
     expect(await read(target)).toHaveLength(2);
     expect((await read(target)).filter(row => row.findingId)).toHaveLength(1);
-    const postIm = (id: string, text: string, user = "ou-dev", chat = "oc-team", valid = true, tenant = "tk-1") => {
+    const postIm = (id: string, text: string, user = "ou-dev", chat = "oc-team", valid = true, tenant = "tk-1", parent?: string) => {
       const timestamp = String(Math.floor(Date.now() / 1000));
       const raw = JSON.stringify({ schema: "2.0", header: { event_type: "im.message.receive_v1", event_id: "ev-" + id,
         token: "vtoken", app_id: "cli_test", tenant_key: tenant, create_time: timestamp + "000" },
       event: { sender: { sender_type: "user", sender_id: { open_id: user } },
-        message: { message_id: id, chat_id: chat, chat_type: "group", message_type: "text", content: JSON.stringify({ text }) } } });
+        message: { message_id: id, parent_id: parent, root_id: parent ? "again" : undefined,
+          chat_id: chat, chat_type: "group", message_type: "text", content: JSON.stringify({ text }) } } });
       const signature = createHash("sha256").update(timestamp + "testekey" + raw).digest("hex");
       return app.request("/callbacks/im/feedback", { method: "POST", body: raw, headers: { "content-type": "application/json",
         "x-lark-request-timestamp": timestamp, "x-lark-request-nonce": "test", "x-lark-signature": valid ? signature : "0".repeat(64) } });
@@ -182,6 +183,17 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     expect((await write(submit)).status).toBe(200);
     expect((await write({ ...submit, operationId: randomUUID() })).status).toBe(409);
     expect(await quality()).toMatchObject({ summary: { coverage: 0.5, confirmedRate: 1, harmfulRate: 1 } });
+    const summary = async () => {
+      const res = await get("?workspace=ws&pull=11&format=summary");
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      const value = await res.json();
+      expect(JSON.stringify(value)).not.toMatch(/workspace|pull|rows|reference|F-|ou-dev|oc-team|org\/example|[a-f0-9]{64}/u);
+      return value;
+    };
+    expect(await summary()).toMatchObject({ summary: { pending: 1, confirmed: 1, stale: 0 },
+      trend: [{ confirmed: 1 }], shadow: { candidate: { jobs: 0 }, specialist: { jobs: 0 } } });
+    expect((await get("?format=summary")).status).toBe(400);
+    expect((await get("?workspace=ws&format=summary&previous=" + old)).status).toBe(400);
     expect(methods).toEqual(["POST", "PATCH"]);
     loseResponse = true;
     expect(await publish("lost", "ab")).toMatchObject([{ status: "failed" }]);
@@ -256,6 +268,7 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     const row = changed.rows.find(item => item.reference === old)!;
     expect(row).toMatchObject({ stale: true, revision: 1, verdict: null, disputed: false, messages: 1 });
     expect(changed).toMatchObject({ summary: { confirmedRate: null, harmfulRate: null } });
+    expect(await summary()).toMatchObject({ summary: { confirmed: 0, stale: 1, harmfulRate: null } });
     const undo = { ...submit, revision: 1, verdict: "withdraw", suggestion: "unverified", operationId: randomUUID() };
     expect((await write(undo)).status).toBe(409);
     expect((await write({ ...undo, evidence: row.evidence })).status).toBe(200);
@@ -263,6 +276,22 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     await postIm("withdraw", withdraw);
     expect((await read(target)).filter(item => item.event.imGrant)).toHaveLength(1);
     expect((await quality()).rows.find(item => item.reference === old)).toMatchObject({ revision: 2, verdict: null });
+    const reply = (id: string, parent: string, label = "fixed") =>
+      postIm(id, "aicr feedback " + label, "ou-dev", "oc-team", true, "tk-1", parent);
+    const visibleIm = async () => (await read(target)).filter(item => item.event.imGrant);
+    await reply("old-parent", "ok");
+    await reply("no-parent", "not-a-message");
+    await postIm("no-reply", "aicr feedback fixed");
+    expect(await visibleIm()).toHaveLength(1);
+    await reply("follow-up", "again");
+    await reply("follow-up", "again");
+    expect(await visibleIm()).toHaveLength(2);
+    expect(await visibleIm()).toContainEqual(expect.objectContaining({ reportVersion: im.reportVersion,
+      event: expect.objectContaining({ statement: "fixed", references: [old] }) }));
+    await reply("retract", "follow-up", "withdraw");
+    await reply("too-late", "again");
+    expect(await visibleIm()).toHaveLength(0);
+    expect(db.sqlite.prepare("SELECT * FROM im_review_requests").all()).toEqual([]);
     expect(JSON.stringify(db.sqlite.prepare("SELECT occurrences_json FROM review_feedback_reports").all()))
       .not.toMatch(/save\(item\)|f\.ts|lost write|org\/example/u);
   } finally {

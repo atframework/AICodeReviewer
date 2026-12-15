@@ -41,6 +41,43 @@ export function qualityFingerprint(example: EvalExample) {
     example.expectedProblems?.map(p => [p.file, p.line, p.lineEnd, p.severity, p.category, p.messagePattern?.toString()])])).digest("hex");
 }
 
+/** Independent of fixture names, order of the file list and later changes to the gold labels. */
+export function qualityPatchId(example: EvalExample) {
+  return createHash("sha256").update(example.diff.replace(/\r\n?/gu, "\n").trimEnd()).digest("hex");
+}
+
+function checkHoldout(value: unknown, cases: { id: string; project: string; family: string; patch: string; high: string[] }[]) {
+  if (value === undefined) return { registered: false, doubleReviewed: 0 };
+  const input = record(value, ["calibration", "samples"]);
+  check(Array.isArray(input.samples) && input.samples.length === cases.length &&
+    Array.isArray(input.calibration) && input.calibration.length <= 8192);
+  const byId = new Map(cases.map(row => [row.id, row]));
+  const projects = new Set(cases.map(row => row.project.toLowerCase()));
+  const families = new Set(cases.map(row => row.family.toLowerCase()));
+  const patches = new Set(cases.map(row => row.patch));
+  for (const entry of input.calibration) {
+    const row = record(entry, ["project", "family", "patch"]);
+    check(!projects.has(label(row.project).toLowerCase()) && !families.has(label(row.family).toLowerCase()) &&
+      /^[a-f0-9]{64}$/u.test(label(row.patch)) && !patches.has(label(row.patch)));
+  }
+  let doubleReviewed = 0;
+  const revisions = new Set<string>();
+  for (const sample of input.samples) {
+    const row = record(sample, ["exampleId", "project", "family", "patch", "base", "head", "reviewers"]);
+    const item = byId.get(label(row.exampleId));
+    check(item && row.project === item.project && row.family === item.family && row.patch === item.patch);
+    const base = label(row.base), head = label(row.head);
+    check(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(base) && /^[a-f0-9]+$/u.test(head) &&
+      head.length === base.length && base !== head && !revisions.has(head));
+    revisions.add(head);
+    check(Array.isArray(row.reviewers) && row.reviewers.length >= 1 && row.reviewers.length <= 16);
+    unique(row.reviewers.map(key => label(key).toLowerCase()));
+    if (item.high.length && row.reviewers.length >= 2) doubleReviewed++;
+    byId.delete(item.id);
+  }
+  return { registered: true, doubleReviewed };
+}
+
 // Only independently adjudicated mechanism IDs count. Never infer a miss, duplicate or false positive from prose.
 function score(raw: unknown, fingerprint: string, manifest: Record<string, unknown>, mechanisms: string[]) {
   const arm = record(raw, ["fingerprint", "model", "tools", "strategy", "status", "costMicros", "durationMs",
@@ -79,7 +116,8 @@ function score(raw: unknown, fingerprint: string, manifest: Record<string, unkno
 /** Fixed-output A/B/C comparison. This report is deliberately unable to change release settings. */
 export function compareQualityPilot(fixtures: readonly EvalExample[], raw: unknown) {
   const manifest = record(raw, ["version", "model", "tools", "budgetMicros", "maxP95Ms", "minimumChanges",
-    "minimumHighRisk", "toleranceBps", "safety", "recovery", "results"]);
+    "minimumHighRisk", "toleranceBps", "safety", "recovery", "results",
+    ...(raw && typeof raw === "object" && Object.hasOwn(raw, "holdout") ? ["holdout"] : [])]);
   const version = label(manifest.version);
   const model = label(manifest.model), tools = label(manifest.tools);
   const budget = count(manifest.budgetMicros), maxP95 = count(manifest.maxP95Ms, 1);
@@ -99,15 +137,19 @@ export function compareQualityPilot(fixtures: readonly EvalExample[], raw: unkno
     const high = mechanisms.filter((_, i) => ["critical", "high"].includes(example.expectedProblems![i]!.severity));
     const fingerprint = qualityFingerprint(example);
     const read = (arm: Arm) => score(row[arm], fingerprint, manifest, mechanisms);
-    return { id, family: label(row.family), project: label(row.project), high, mechanisms, expectedSkip: example.expectedSkip,
+    return { id, family: label(row.family), project: label(row.project), high, mechanisms, patch: qualityPatchId(example),
+      expectedSkip: example.expectedSkip,
       A: read("A"), B: read("B"), C: read("C") };
   }).sort((a, b) => a.id < b.id ? -1 : 1);
   unique(cases.map(row => row.id));
-  unique(cases.map(row => row.family));
+  unique(cases.map(row => row.family.toLowerCase()));
+  unique(cases.map(row => row.patch));
+  const holdout = checkHoldout(manifest.holdout, cases);
+  const highRiskChanges = cases.filter(row => row.high.length > 0).length;
   const sum = (value: (item: typeof cases[number]) => number) => cases.reduce((acc, row) => acc + value(row), 0);
   const gold = sum(row => row.mechanisms.length);
   const highRisk = sum(row => row.high.length);
-  const projects = new Set(cases.map(row => row.project)).size;
+  const projects = new Set(cases.map(row => row.project.toLowerCase())).size;
   function summarize(key: Arm) {
     const rows = cases.map(row => row[key]);
     const strategy = rows[0]!.strategy;
@@ -120,7 +162,7 @@ export function compareQualityPilot(fixtures: readonly EvalExample[], raw: unkno
       falsePositive: sum(row => row[key].falsePositive), harmful: sum(row => row[key].harmful),
       duplicates: sum(row => row[key].duplicate), unknown: sum(row => row[key].unknown),
       interrupted: rows.filter(row => ["timeout", "failed"].includes(row.status)).length,
-      skipMismatch: cases.filter(row => row.expectedSkip !== undefined && row.expectedSkip !== (row[key].status === "skipped")).length,
+      skipMismatch: cases.filter(row => (row.expectedSkip ?? false) !== (row[key].status === "skipped")).length,
       costMicros: total(rows.map(row => row.cost)), requests: total(rows.map(row => row.requests)), p95Ms,
       reviewSeconds: total(rows.map(row => row.review)) };
   }
@@ -139,6 +181,7 @@ export function compareQualityPilot(fixtures: readonly EvalExample[], raw: unkno
     const interval95 = delta === null ? null : { lower: Math.max(-1, delta - margin), upper: Math.min(1, delta + margin) };
     const blockers: string[] = [];
     if (manifest.safety !== "passed" || manifest.recovery !== "passed") blockers.push("safety_or_recovery");
+    if (!holdout.registered || holdout.doubleReviewed !== highRiskChanges) blockers.push("holdout");
     if (cases.length < minimum || highRisk < highFloor || projects < 2) blockers.push("sample");
     if (!interval95 || interval95.lower < -tolerance) blockers.push("uncertainty");
     if (b.hits < results.A.hits || b.hits < a.hits) blockers.push("recall");
@@ -153,8 +196,14 @@ export function compareQualityPilot(fixtures: readonly EvalExample[], raw: unkno
       if (r.p95Ms === null || r.p95Ms > maxP95) blockers.push(key + "_latency");
       if (r.reviewSeconds === null || r.unknown || r.interrupted || r.skipMismatch) blockers.push(key + "_incomplete");
     }
-    return { delta, interval95, changes, blockers };
+    const byStatus = new Map(cases.map(row => [row.id, row[right].status]));
+    const lost = changes.filter(change => change.change === "loss");
+    const interrupted = lost.filter(change => byStatus.get(change.example) !== "completed").length;
+    return { delta, interval95, changes, blockers, losses: { baselineHits: a.hits, total: lost.length,
+      highRisk: lost.filter(change => change.high).length, interrupted, completed: lost.length - interrupted,
+      rate: a.hits ? lost.length / a.hits : null } };
   }
-  return { version, model, tools, samples: cases.length, projects, gold, highRisk, results, filtering: compare("A", "B"),
+  return { version, model, tools, samples: cases.length, projects, gold, highRisk, highRiskChanges, holdout,
+    results, filtering: compare("A", "B"),
     specialists: compare("B", "C"), automaticRelease: false };
 }

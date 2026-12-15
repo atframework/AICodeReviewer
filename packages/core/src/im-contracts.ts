@@ -127,6 +127,8 @@ export interface VerifiedImEventData {
   /** Epoch milliseconds as delivered by the platform envelope. */
   readonly occurredAt: number;
   readonly messageId: string | undefined;
+  /** Immediate reply target, supplied by the authenticated platform event. */
+  readonly parentMessageId?: string;
   readonly eventId: string | undefined;
   readonly actionId: string | undefined;
   /** WeCom template-card TaskId (W5): the card's send-side task identity. */

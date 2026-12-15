@@ -141,7 +141,8 @@ export class ImLongConnectionService {
   private async admit(
     connectionName: string,
     platform: "wecom_aibot" | "feishu_app",
-    event: { content: ImEventContent; actor: ImPrincipal | undefined; conversation: ImConversation | undefined; connectionIdentity: ImConnectionIdentity; deliveryKey: string; payloadDigest: string },
+    event: { content: ImEventContent; actor: ImPrincipal | undefined; conversation: ImConversation | undefined;
+      connectionIdentity: ImConnectionIdentity; deliveryKey: string; payloadDigest: string; parentMessageId?: string },
     reply: (text: string) => Promise<void>,
     connection: ImConnectionConfig,
   ): Promise<void> {
@@ -151,6 +152,7 @@ export class ImLongConnectionService {
       const config = await this.options.getConfig();
       if (!this.connections.has(connectionName) || !isDeepStrictEqual(config.im?.connections?.[connectionName], connection)) return;
       if (await this.options.receiveFeedback(config, { connectionName, text, deliveryKey: event.deliveryKey,
+        ...(platform === "feishu_app" && event.parentMessageId ? { parentMessageId: event.parentMessageId } : {}),
         actor: event.actor, conversation: event.conversation })) return;
     }
     await this.options.onAdmitMessage({

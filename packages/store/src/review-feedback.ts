@@ -170,21 +170,47 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
       if (encodeSnapshot(snapshot, entries.length) !== row.occurrences_json) return;
       return { ...snapshot, entries, version };
     },
-    async receiveIm(event: ReviewFeedbackEvent) {
+    async imParent(key: string) {
+      if (!hash.test(key)) return;
+      const [row] = await query<{ scope: string; payload_json: string }>(
+        "SELECT scope,payload_json FROM review_feedback_events WHERE namespace=? AND im_key=? AND operation='record'",
+        [namespace, key]);
+      if (!row) return;
+      const event = JSON.parse(row.payload_json) as ReviewFeedbackEvent;
+      return { scope: row.scope, grant: event.imGrant, reference: event.references[0] };
+    },
+    async receiveIm(event: ReviewFeedbackEvent, parentKey?: string) {
       if (event.operation === "delete" || !event.imGrant || !hash.test(event.imGrant) || !event.principals ||
           event.principals.length !== 2 || !event.principals.every(key => hash.test(key)) || !ref.test(event.references[0] ?? "") ||
           !hash.test(event.messageKey) || !hash.test(event.scope) || event.references.length !== 1 ||
           !Number.isSafeInteger(event.version)) throw new Error("Invalid IM receipt");
-      const payload = event.operation === "record" ? encodePayload(event) :
-        JSON.stringify({ references: event.references, principals: event.principals, imGrant: event.imGrant });
+      const withdrawal = JSON.stringify({ references: event.references, principals: event.principals, imGrant: event.imGrant });
+      const payload = event.operation === "record" ? encodePayload(event) : withdrawal;
       // Order by accepted delivery, even across replicas with skewed clocks. Retry sequence collisions only.
       for (let retry = 0; retry < 8; retry++) {
+        let sequence: number | undefined;
+        if (parentKey !== undefined) {
+          if (!hash.test(parentKey) || parentKey === event.messageKey) return;
+          // Pin the scope sequence. A concurrent withdrawal wins the same next slot or forces a recheck.
+          const [parent] = await query<{ payload_json: string; last_sequence: number | string }>(
+            `SELECT p.payload_json, (SELECT MAX(im_sequence) FROM review_feedback_events
+              WHERE namespace=p.namespace AND scope=p.scope) AS last_sequence
+             FROM review_feedback_events p WHERE p.namespace=? AND p.scope=? AND p.im_key=? AND p.operation='record'
+             AND NOT EXISTS (SELECT 1 FROM review_feedback_events w WHERE w.namespace=p.namespace AND w.scope=p.scope
+               AND w.operation='withdraw' AND w.im_sequence>p.im_sequence AND w.payload_json=?)`,
+            [namespace, event.scope, parentKey, withdrawal]);
+          if (!parent) return;
+          const source = JSON.parse(parent.payload_json) as ReviewFeedbackEvent;
+          if (source.imGrant !== event.imGrant || source.references[0] !== event.references[0] ||
+              source.principals?.[0] !== event.principals[0] || source.principals?.[1] !== event.principals[1]) return;
+          sequence = Number(parent.last_sequence) + 1;
+        }
         const inserted = await query(`INSERT INTO review_feedback_events
           (namespace, scope, message_key, version, operation, payload_json, im_key, im_sequence)
-          VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(im_sequence),0)+1 FROM review_feedback_events
-            WHERE namespace=? AND scope=?)) ON CONFLICT DO NOTHING RETURNING version`,
+          VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(im_sequence),0)+1 FROM review_feedback_events
+            WHERE namespace=? AND scope=?))) ON CONFLICT DO NOTHING RETURNING version`,
         [namespace, event.scope, event.messageKey, event.version, event.operation, payload,
-          event.messageKey, namespace, event.scope]);
+          event.messageKey, sequence ?? null, namespace, event.scope]);
         if (inserted.length || (await query(`SELECT 1 FROM review_feedback_events WHERE namespace=? AND im_key=?`,
           [namespace, event.messageKey])).length) return;
       }

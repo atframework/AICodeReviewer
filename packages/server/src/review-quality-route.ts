@@ -19,6 +19,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const filter = z.strictObject({
   workspace: z.string().min(1).max(256), pull: z.coerce.number().int().positive().safe().optional(),
   days: z.enum(["7", "30", "90"]).default("30"),
+  format: z.literal("summary").optional(),
   previous: ref.optional(), current: ref.optional(),
 });
 const relation = z.strictObject({
@@ -52,7 +53,7 @@ function summarizeShadow(job: { state: string | null; cost: string | number | nu
   };
 }
 
-function summarize(rows: { verdict: string | null; suggestion: string | null; disputed: boolean; messages: number }[]) {
+function summarize(rows: { verdict: string | null; suggestion: string | null; disputed: boolean; messages: number; stale: boolean }[]) {
   const decided = rows.filter(row => row.verdict && row.verdict !== "unknown");
   const confirmed = decided.filter(row => row.verdict === "confirmed").length;
   const falsePositive = decided.filter(row => row.verdict === "false_positive").length;
@@ -60,6 +61,9 @@ function summarize(rows: { verdict: string | null; suggestion: string | null; di
   const suggestions = rows.filter(row => row.suggestion === "harmful" || row.suggestion === "supported").length;
   return {
     findings: rows.length, decided: decided.length, confirmed, falsePositive, harmful, suggestions,
+    stale: rows.filter(row => row.stale).length, pending: rows.length - decided.length,
+    byDesign: decided.filter(row => row.verdict === "by_design").length,
+    acceptedRisk: decided.filter(row => row.verdict === "accepted_risk").length,
     withFeedback: rows.filter(row => row.messages > 0).length, disputed: rows.filter(row => row.disputed).length,
     coverage: rows.length ? decided.length / rows.length : null,
     falsePositiveRate: decided.length ? falsePositive / decided.length : null,
@@ -89,12 +93,13 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
     });
     const conflict = () => c.json({ error: "quality_changed" }, 409);
     if (!writing && !c.req.query("workspace")) {
+      if (c.req.query("format") !== undefined) return c.json({ error: "invalid_filter" }, 400);
       return await active() ? c.json({ workspaces: workspaces.map(item => item.workspace) }) : conflict();
     }
     const parsed = filter.safeParse(change ? { workspace: change.workspace, pull: change.pull, days: "90",
       ...("relation" in change ? { previous: change.previous, current: change.current } : {}) } : c.req.query());
     if (!parsed.success) return c.json({ error: "invalid_filter" }, 400);
-    const { workspace, pull, days, previous, current } = parsed.data;
+    const { workspace, pull, days, previous, current, format } = parsed.data;
     const selected = workspaces.find(item => item.workspace === workspace);
     if (!selected) return c.json({ error: "not_found" }, 404);
     const { trigger, source, project, repositoryId } = selected;
@@ -102,7 +107,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
     const scope = pull && targetScope(trigger, source, target(pull));
     if (pull && !scope) return c.json({ error: "not_found" }, 404);
     if (previous || current) {
-      if (!scope || !pull || !previous || !current) return c.json({ error: "invalid_comparison" }, 400);
+      if (format || !scope || !pull || !previous || !current) return c.json({ error: "invalid_comparison" }, 400);
       const comparison = await readFindingComparison(store, trigger, source, target(pull), previous, current);
       if (!comparison) return c.json({ error: "unavailable" }, 404);
       const pairKey = contentHashOf([[comparison.previousVersion, previous], [comparison.currentVersion, current]]
@@ -114,13 +119,16 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
       }
       return c.json({ ...comparison, pair });
     }
-    const since = Date.now() - Number(days) * 86_400_000;
+    const asOf = Date.now();
+    const since = asOf - Number(days) * 86_400_000;
     const { reports, truncated } = await store.qualityReports(project, workspace, since, scope || undefined);
     const decisions = await store.decisions(reports.map(report => report.version));
     const byRef = new Map(decisions.map(row => [row.scope + row.version + row.reference, row]));
     const messages = new Map<number, ReviewRows>();
     const seen = new Set<string>();
     const costs = { jobs: 0, knownMicros: 0, unknown: 0, partial: 0, refuted: 0, specialistConfirmed: 0 };
+    const charges = () => ({ jobs: 0, knownMicros: 0, unknown: 0, pending: 0 });
+    const shadow = { candidate: charges(), specialist: charges() };
     const rows = [];
     for (const report of reports) {
       if (targetScope(trigger, source, target(report.pull)) !== report.scope) continue;
@@ -134,8 +142,12 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
       const specialist = summarizeShadow(report.specialist);
       if (!seen.has(report.run)) {
         seen.add(report.run);
-        for (const job of [candidate, specialist]) {
+        for (const [job, account] of [[candidate, shadow.candidate], [specialist, shadow.specialist]] as const) {
           if (!job) continue;
+          account.jobs++;
+          if (job.state === "pending") account.pending++;
+          if (job.costMicros === null) account.unknown++;
+          else account.knownMicros += job.costMicros;
           costs.jobs++;
           if (job.costMicros === null) costs.unknown++;
           else costs.knownMicros += job.costMicros;
@@ -160,7 +172,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
         const currentDecision = stored && stored.verdict !== "withdraw" && !stale ? stored : undefined;
         const statements = [...new Set(feedback.map(row => row.event.statement ?? "needs_review"))].sort();
         const suggested = new Set<string>();
-        if (analysis && trigger.review_feedback?.analysis?.mode === "shadow") {
+        if (!format && analysis && trigger.review_feedback?.analysis?.mode === "shadow") {
           for (const { event } of feedback) {
             if (!event.analysisDigest) continue;
             const result = signals.safeParse((await analysis.read(workspace, analysisKey(event)))?.assessment);
@@ -183,6 +195,8 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
       buckets.get(date)!.push(row);
     }
     const trend = [...buckets].map(([date, values]) => ({ date, ...summarize(values) }));
-    return c.json({ workspace, truncated, costs, summary: summarize(rows), trend, rows });
+    const aggregate = { since, asOf, truncated, costs, shadow, summary: summarize(rows), trend };
+    if (format === "summary") return c.json(aggregate);
+    return c.json({ ...aggregate, workspace, rows });
   };
 }

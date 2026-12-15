@@ -134,6 +134,7 @@ Renamed file	文件改名	檔案改名	ファイル名変更	파일 이름 변�
 Additional specialist reviews	扩展专项评审	擴充專項評審	追加の専門レビュー	추가 전문 검토	Revisiones especializadas adicionales	Analyses spécialisées supplémentaires	Weitere Fachprüfungen	Revisões especializadas adicionais
 Reuse cited lines for verification	复核时复用已引用的源码行	複核時重用已引用的原始碼行	検証時に引用行を再利用	검증 시 인용한 줄 재사용	Reutilizar líneas citadas en la verificación	Réutiliser les lignes citées pour la vérification	Zitierte Zeilen zur Prüfung wiederverwenden	Reutilizar linhas citadas na verificação
 Review quality	评审质量	評審品質	レビュー品質	리뷰 품질	Calidad de revisión	Qualité des revues	Reviewqualität	Qualidade da revisão
+Export summary	导出汇总	匯出摘要	集計をエクスポート	요약 내보내기	Exportar resumen	Exporter le récapitulatif	Zusammenfassung exportieren	Exportar resumo
 Decision coverage	人工裁决覆盖率	人工裁決覆蓋率	判定率	판정 비율	Cobertura de decisiones	Taux de décision	Entscheidungsquote	Cobertura de decisões
 Feedback coverage	反馈覆盖率	回饋覆蓋率	フィードバック率	피드백 비율	Cobertura de comentarios	Taux de retour	Feedbackquote	Cobertura de feedback
 Confirmed defect	确认缺陷	確認缺陷	確認済みの不具合	확인된 결함	Defecto confirmado	Défaut confirmé	Bestätigter Fehler	Defeito confirmado

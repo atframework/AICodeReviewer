@@ -281,6 +281,7 @@ export function registerImCallbackRoutes(app: Hono, options: ImCallbackRoutesOpt
       try {
         if (feishuText && await options.receiveFeedback?.(config, {
           connectionName: name, text: feishuText, deliveryKey: feishuResult.event.messageId ?? "",
+          ...(feishuResult.event.parentMessageId ? { parentMessageId: feishuResult.event.parentMessageId } : {}),
           actor: feishuResult.event.actor, conversation: feishuResult.event.conversation,
         })) return response("", 200, { "content-type": "text/plain; charset=utf-8" });
       } catch {

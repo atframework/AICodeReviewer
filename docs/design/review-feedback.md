@@ -1,6 +1,6 @@
 # 开发者反馈接入与分析
 
-当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。支持显式撤回命令和[人工裁决](../ai/review-observability.md#评审质量与裁决)。IM 原生引用、平台编辑与删除事件及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
+当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。支持显式撤回命令和[人工裁决](../ai/review-observability.md#评审质量与裁决)。飞书支持回复本人的反馈。引用机器人原报告、其他 IM 原生回复、平台编辑与删除事件及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
 
 允许开发者向 IM 机器人发消息，也允许在已授权的 GitHub、Gitea 等仓库中提及 AICR、回复其评论或引用其报告。目标是把一条意见还原到当时的评审和源码，让维护者能按问题、根因、模型版本整理反馈并选择回归样本。首版只收集和分析，默认不公开回复、不自动重评、不关单、不改提示词。
 
@@ -38,7 +38,7 @@
 
 ### IM 单行反馈与按问题汇总
 
-先把业务库升级至 `036_im_feedback`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
+先把业务库升级至 `041_review_quality`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
 
 1. [IM 回调](../../packages/server/src/im/callback-routes.ts)、[社交平台入口](../../packages/server/src/im/social-callback.ts)与长连接在平台认证后接收 `aicr feedback F-0123456789ABCDEF false_positive`。命令须独占一行。可用陈述为 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。本阶段每条命令只针对一个已有问题。
 2. [接收器](../../packages/server/src/im/feedback.ts)检查单独的 `feedback` 授权、连接身份、精确账号、会话、有效期和 1 至 32 个显式仓库别名。项目身份包含命名空间、工作区、触发器、实例、机器人、仓库 ID 与全名。只读取授权项目中命中该短码且已确认的版本。没有命中或命中多份都不写陈述。平台确认响应不表示已写入。Discord 仅私密确认收到请求。
@@ -46,6 +46,8 @@
 4. 将同一目标的查询结果交给 `summarizeReviewFeedback(rows)`。输出消息数、未绑定数、独立问题数、各问题的报告版本、来源计数和陈述集合。对同时出现 `confirmed` 和 `false_positive` 的问题标记 `disputed`，供人工核对。不同来源不能据此推断是同一个人。
 
 在同一会话发送 `aicr feedback F-0123456789ABCDEF withdraw` 会撤回本授权、发送人及短码此前已接收的 IM 陈述。双库按作用域内的入库顺序处理，跨副本不比较机器时钟。重复投递的旧撤回不会影响后来提交的陈述。另一人、另一会话及 VCS 陈述保持不变。无法撤回尚未送达的消息。
+
+飞书 HTTP 回调和长连接支持直接回复自己的反馈。例如，发送带短码的陈述后，直接回复该消息并输入 `aicr feedback fixed` 或 `aicr feedback withdraw`。省略短码时只认[直接父消息](../ai/sources/feishu.md)，不读取话题根、引用正文或其他历史。父消息须在相同连接、授权、账号、会话和作用域下有效，原引用仍须唯一。写入时检查撤回记录并竞争同一个接收序号。并发冲突后重新检查。转发、父消息未到达或已撤回都不推断目标。显式短码仍按原命令独立解析。
 
 回归覆盖[签名飞书与 PR 更新](../../packages/server/test/review-feedback-store.test.ts)、[企业微信回调](../../packages/server/test/im-callback-routes.test.ts)、[社交平台重投与撤权](../../packages/server/test/social-im-callbacks.test.ts)和[长连接更换](../../packages/server/test/im-long-connection-service.test.ts)。真实账号与平台版本仍待验收。
 
