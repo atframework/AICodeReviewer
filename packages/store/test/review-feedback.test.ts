@@ -3,7 +3,7 @@ import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { closeStoreDb, createStoreDb } from "../src/database.js";
-import { createReviewFeedbackStore } from "../src/index.js";
+import { createCandidateShadowStore, createFeedbackAnalysisStore, createReviewFeedbackStore } from "../src/index.js";
 
 const pg = process.env.AICR_PG_TEST_URL;
 describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", kind => {
@@ -18,6 +18,23 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
     try {
       const a = createReviewFeedbackStore(one, "test");
       const b = createReviewFeedbackStore(two, "test");
+      const jobs = createFeedbackAnalysisStore(one, "test");
+      const peer = createFeedbackAnalysisStore(two, "test");
+      const independent = createCandidateShadowStore(two, "test");
+      expect((await Promise.all([jobs, peer].map(queue => queue.enqueue("v1", "ws", "digest", "snapshot", "sealed"))))
+        .filter(Boolean)).toHaveLength(1);
+      expect(await independent.claim()).toBeUndefined();
+      const job = (await peer.claim())!;
+      const budget = { costMicros: 60, dailyBudgetMicros: 100, maxConcurrent: 1 };
+      expect(await jobs.start(job, budget)).toBe("started");
+      expect(await peer.enqueue("v2", "ws", "digest", "snapshot", "sealed")).toBe(true);
+      const next = (await jobs.claim())!;
+      expect(await peer.start(next, budget)).toBe("busy");
+      expect(await jobs.settle(job, { state: "unknown" }, null)).toBe(true);
+      expect(await peer.start(next, budget)).toBe("budget");
+      expect(await peer.settle(next, { state: "unknown" }, 0)).toBe(true);
+      expect(await independent.enqueue("v1", "ws", "digest", "snapshot", "sealed")).toBe(true);
+      expect(await independent.start((await independent.claim())!, budget)).toBe("started");
       const scope = "1".repeat(64);
       const version = "2".repeat(64);
       const entry = { findingId: "3".repeat(64), reference: "F-1234567890ABCDEF", fingerprint: "4".repeat(64) };
@@ -31,6 +48,17 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       expect(await b.lookup([project], entry.reference)).toEqual({ scope, version });
       expect(await b.lookup(["7".repeat(64)], entry.reference)).toBeUndefined();
       const other = "8".repeat(64);
+      const free = { scope: "9".repeat(64), messageKey: "d".repeat(64), version: 200, operation: "record" as const,
+        statement: "needs_review" as const, references: [entry.reference] };
+      expect(await a.receive({ ...free, analysisDigest: "1".repeat(64) })).toBe(true);
+      expect(await b.receive(free)).toBe(false);
+      expect(await b.events(free.scope)).toEqual([{ ...free, analysisDigest: "1".repeat(64) }]);
+      await b.receive({ ...free, analysisDigest: "2".repeat(64) });
+      expect(await a.events(free.scope)).toEqual([{ scope: free.scope, messageKey: free.messageKey, version: 200,
+        operation: "withdraw", references: [] }]);
+      expect(await a.receive({ ...free, version: 201 })).toBe(true);
+      expect(await b.receive({ ...free, version: 201, analysisDigest: "3".repeat(64) })).toBe(false);
+      expect(await b.events(free.scope)).toEqual([{ ...free, version: 201 }]);
       await b.reserve(other, version, [entry]);
       await b.confirm(other, version, "778", project);
       expect(await a.lookup([project], entry.reference)).toBeUndefined();

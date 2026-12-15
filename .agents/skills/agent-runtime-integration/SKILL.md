@@ -64,6 +64,8 @@ runtime rejects an old Agent choice before saving the revision.
 | Prompt discovery, instruction precedence, MCP replay/repair, sandbox processes | [Review runtime](../../../docs/ai/pitfalls/AGENTS.review-runtime.md); prompt-manager, runtime-bundle, mcp-output tests |
 | Embedded Pi worker, plugin store/locks, tiered routing, dual-threshold compaction | [Pi runtime](../../../docs/ai/builtin-agent-runtime.md), [plugin store](../../../docs/ai/pi-plugin-store.md), [routing](../../../docs/ai/builtin-agent-routing.md); [upstream sources](../../../docs/ai/sources/builtin-agent.md) |
 | Model catalog, workspace groups, quota fallback, live and final usage | [Config and state](../../../docs/ai/pitfalls/AGENTS.config-and-state.md); catalog-service and orchestration tests |
+| Hosted candidate verification | [Worker and budget](../../../docs/ai/review-observability.md#候选复核作业) and [dual-store tests](../../../packages/server/test/candidate-shadow.test.ts). Check source pinning, revocation before dispatch, distinct ledger IDs, lease expiry, ciphertext removal and unchanged publication. |
+| Eval candidate verifier | [Shadow comparison](../../../docs/ai/builtin-agent-whitepaper.md#候选复核的影子对照) and [verifier tests](../../../packages/server/test/candidate-verification.test.ts). Keep labels and primary scores out of the request. Test the retry cap at physical dispatch and simulate a lost match without changing primary results. |
 
 For MCP schema changes, update server/client tests and prompt guidance together;
 verify host VCS execution and follow-up replay as well as tool discovery.

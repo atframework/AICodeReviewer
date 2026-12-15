@@ -320,6 +320,9 @@ test("kind-specific sections hide in file views, database drafts and channel vie
     await expect(feedback).toBeVisible();
     if (await feedback.getAttribute("open") === null) await feedback.locator("summary").first().click();
     await expect(feedback.locator('[data-field-id="trigger:review_feedback.allowed_user_ids"]')).toBeVisible();
+    for (const field of ["mode", "model_chain", "daily_budget_usd"]) {
+      await expect(feedback.locator(`[data-field-id="trigger:review_feedback.analysis.${field}"]`)).toBeVisible();
+    }
   }
   await drawer.locator("#cfg-drawer-kind").selectOption("p4");
   for (const field of ["trigger:app.app_id", "trigger:base_url", "trigger:repository_url", "trigger:review_feedback.enabled"]) {
@@ -1299,6 +1302,14 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(minimumRoutingSamples).toHaveValue("42");
     await save("Clear override for Minimum effective routing samples per tier");
     await expect(minimumRoutingSamples).toHaveValue("30");
+    const candidateLabel = "Daily candidate verification budget (USD, 0 disables verification)";
+    const candidateBudget = drawer.getByLabel(candidateLabel, { exact: true });
+    await expect(candidateBudget).toHaveValue("0");
+    await candidateBudget.fill("0.5");
+    await save(`Save ${candidateLabel}`);
+    await expect(candidateBudget).toHaveValue("0.5");
+    await save(`Clear override for ${candidateLabel}`);
+    await expect(candidateBudget).toHaveValue("0");
     const shadowBudget = drawer.getByLabel("Daily shadow budget (USD; 0 disables background comparisons)", { exact: true });
     await expect(shadowBudget).toHaveValue("0");
     await shadowBudget.fill("2.5");

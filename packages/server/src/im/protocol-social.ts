@@ -7,6 +7,9 @@ import {
 } from "node:crypto";
 import { isImFeedbackText, type ImConversation, type ImPrincipal } from "@aicr/core";
 import type { SocialImConnection } from "@aicr/outputs";
+import { parseUniqueJson } from "../unique-json.js";
+
+export { parseUniqueJson };
 
 export type SocialProtocolResult =
   | {
@@ -41,50 +44,6 @@ const equal = (a: string, b: string): boolean => {
 };
 const utf8 = (raw: Uint8Array): string =>
   new TextDecoder("utf-8", { fatal: true }).decode(raw);
-
-/** Reject duplicate keys including escaped spellings, without changing signed bytes. JSON.parse validates syntax. */
-export function parseUniqueJson(text: string): unknown {
-  const value: unknown = JSON.parse(text);
-  const tokens =
-    text.match(
-      /"(?:[^"\\]|\\.)*"|[{}[\]:,]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/gu,
-    ) ?? [];
-  const stack: (
-    { object: true; keys: Set<string>; key: boolean } | { object: false }
-  )[] = [];
-  for (const token of tokens) {
-    const parent = stack.at(-1);
-    if (token === "{") {
-      stack.push({ object: true, keys: new Set(), key: true });
-      continue;
-    }
-    if (token === "[") {
-      stack.push({ object: false });
-      continue;
-    }
-    if (token === "}" || token === "]") {
-      stack.pop();
-      continue;
-    }
-    if (parent?.object === true) {
-      if (token === ",") {
-        parent.key = true;
-        continue;
-      }
-      if (token === ":") {
-        parent.key = false;
-        continue;
-      }
-      if (parent.key && token.startsWith('"')) {
-        const key = JSON.parse(token) as string;
-        if (parent.keys.has(key)) throw new Error("Duplicate JSON field.");
-        parent.keys.add(key);
-        parent.key = false;
-      }
-    }
-  }
-  return value;
-}
 
 export function verifySlackCommand(input: {
   readonly raw: Uint8Array;

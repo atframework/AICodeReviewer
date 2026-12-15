@@ -252,6 +252,8 @@ Decisions recorded while evaluation was disabled still count toward strategy use
 Review reports publish independently of comparison jobs. The routing export family
 includes rolling job counts and recorded costs in millionths of a US dollar.
 
+**Candidate verification** has a separate workspace limit under `review.routing.evaluation.candidate_daily_budget_usd`. Leave it at zero to keep verification off. To opt in, enable evaluation, configure the same `AICR_CONFIG_SECRETS_KEY` on each replica and migrate persistent storage through `037_candidate_shadow`. Use a priced model with token limits. For eligible GitHub and Gitea PR webhooks, the service queues one finding from the fixed patch and checks it independently. The worker removes encrypted input on settlement or expiry. Results leave published comments unchanged and are excluded from routing statistics.
+
 **Decisions with incomplete classifier input** counts decisions that went straight to the
 complex tier because the classifier could not use a complete diff. A decision
 can count under more than one reason, such as `file_limit`, `input_budget`, or

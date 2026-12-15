@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { createReviewRouteSelector, type ReviewRoutePromotion } from "./review-route-selection.js";
 import { executeShadowReview, maxModelRequestMicros, shadowSourceSchema } from "./review-route-shadow-runtime.js";
 import { createReviewRouteShadowWorker } from "./review-route-shadow-worker.js";
+import { enqueueCandidateShadow, prepareCandidateShadow } from "./candidate-shadow.js";
+import { analysisKey, enqueueFeedbackAnalysis, prepareFeedbackAnalysis } from "./feedback-analysis.js";
 import { createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
 import { createAgentOrchestrationRuntime } from "./agent-orchestration-runtime.js";
 import { createAgentFileMemory } from "./agent-file-memory.js";
@@ -148,6 +150,8 @@ import {
   createSearchObservationStore,
   createSearchSnapshotLeaseStore,
   createReviewRouteShadowStore,
+  createCandidateShadowStore,
+  createFeedbackAnalysisStore,
   getReviewRunById,
   hardDeleteExpiredProjects,
   markWebhookEventsTimedOut,
@@ -5200,6 +5204,8 @@ interface BootstrapOpenedResources {
   closeSearch?: () => Promise<void>;
   closeReviewMetrics?: () => Promise<void>;
   closeReviewShadow?: () => Promise<void>;
+  closeCandidateShadow?: () => Promise<void>;
+  closeFeedbackAnalysis?: () => Promise<void>;
   closeLongTasks?: () => Promise<void>;
   sessionStore: ConfigStore | undefined;
   configStore: ConfigStore | undefined;
@@ -5275,6 +5281,8 @@ export async function bootstrapServerApp(
     }
     await opened.closeReviewMetrics?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewMetrics", closeError));
     await opened.closeReviewShadow?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewShadow", closeError));
+    await opened.closeCandidateShadow?.().catch((closeError: unknown) => logBootstrapCloseFailure("candidateShadow", closeError));
+    await opened.closeFeedbackAnalysis?.().catch((closeError: unknown) => logBootstrapCloseFailure("feedbackAnalysis", closeError));
     await opened.closeLongTasks?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewLongTasks", closeError));
     await opened.closeSearch?.().catch((closeError: unknown) => logBootstrapCloseFailure("searchObservations", closeError));
     if (opened.store !== undefined) {
@@ -5457,7 +5465,16 @@ async function bootstrapServerAppCore(
       const trigger = generation.config.triggers.find(entry => entry.name === webhook.triggerName);
       if (!trigger?.review_feedback?.enabled) return webhook;
       if (!feedbackStore || !webhook.webhookSecret?.trim()) throw new Error("Review feedback requires storage and webhook verification");
-      return bindReviewFeedback(trigger, webhook, feedbackStore, async () => generation === await runtimeConfig.admission());
+      const current = async () => generation === await runtimeConfig.admission();
+      const snapshot = generation.snapshotId ?? (generation.fileDigest ? `file:${generation.fileDigest}` : undefined);
+      return bindReviewFeedback(trigger, webhook, feedbackStore, current,
+        analysisQueue && configSecretSealing && snapshot ? async (target, event, text) => {
+          const rows = await readReviewFeedback(feedbackStore, trigger, bindReviewFeedback(trigger, webhook, feedbackStore), target);
+          if (!rows.some(row => row.findingId && row.reportVersion && analysisKey(row.event) === analysisKey(event)) ||
+              !await current()) return;
+          if (await enqueueFeedbackAnalysis(analysisQueue, feedbackStore.namespace, configSecretSealing,
+            snapshot, target, event, text)) notifyAnalysis();
+        } : undefined);
     };
     if (kind === "gitea")
       return resolveGiteaLikeWebhookConfigs(
@@ -5612,6 +5629,10 @@ async function bootstrapServerAppCore(
   const shadowQueue = store && (store.kind === "postgres" || !store.sqlite.memory)
     ? createReviewRouteShadowStore(store, configSources.database.namespace) : undefined;
   let notifyShadow = () => {};
+  const candidateQueue = store && shadowQueue ? createCandidateShadowStore(store, configSources.database.namespace) : undefined;
+  let notifyCandidate = () => {};
+  const analysisQueue = store && feedbackStore ? createFeedbackAnalysisStore(store, feedbackStore.namespace) : undefined;
+  let notifyAnalysis = () => {};
   const reviewApiRequests = store ? createReviewApiRequestStore(store) : undefined;
   let classifierSystemPrompt: Promise<string> | undefined;
 
@@ -6144,6 +6165,12 @@ async function bootstrapServerAppCore(
     return {
       ...route,
       llm: runClient,
+      ...(candidateQueue && configSecretSealing && selectedAgentAdapter?.kind === "builtin" &&
+        analysis.reviewRouting.evaluation?.enabled && (analysis.reviewRouting.evaluation.candidate_daily_budget_usd ?? 0) > 0 ? {
+          async scheduleCandidateShadow(input) {
+            if (await enqueueCandidateShadow(candidateQueue, configSecretSealing, route.model, input)) notifyCandidate();
+          },
+        } : {}),
       ...(selectReviewRoute ? { selectReviewRoute } : {}),
       ...(route.summarizeModel ? { summarizeClient: runClient } : {}),
       beforeAgentCall: async (model) => {
@@ -6882,7 +6909,11 @@ async function bootstrapServerAppCore(
   const historyMaintenance = createHistoryMaintenance({
     store,
     ...(modelRequestStore ? { purgeModelRequests: modelRequestStore.purgeBefore } : {}),
-    ...(routeDecisionStore ? { purgeReviewRoutes: routeDecisionStore.purgeBefore } : {}),
+    ...(routeDecisionStore ? { purgeReviewRoutes: async (cutoff: number) => {
+      await routeDecisionStore.purgeBefore(cutoff);
+      await candidateQueue?.purgeBefore(cutoff);
+      await analysisQueue?.purgeBefore(cutoff);
+    } } : {}),
     ...(agentQueue ? { purgeCompletedLongTasks: async (before: number) => {
       await longTaskQueue?.purgeTerminalBefore(before);
       await agentQueue.purgeTerminalBefore(before);
@@ -7200,6 +7231,65 @@ async function bootstrapServerAppCore(
   });
   let slackSockets: SlackSocketModeService | undefined;
   if (store) socialReadiness.start();
+  function allowsGitShadow(active: RuntimeConfigGeneration, event: ReviewEvent) {
+    try {
+      const authorized = active.workspaceRuntime.resolveForSource(event.triggerName,
+        { vcs: "git", repo_ref: event.repoRef, branch: event.branch ?? null, ref: null },
+        { target_kind: event.targetKind, base_branch: event.targetBranch ?? null,
+          head_branch: event.targetKind === "pull_request" ? event.branch ?? null : null },
+        { workspaceId: event.workspaceId });
+      return authorized.kind === "match" || authorized.kind === "legacy_binding";
+    } catch { return false; }
+  }
+  if (analysisQueue && modelRequestStore && feedbackStore) {
+    const worker = createReviewRouteShadowWorker({
+      queue: analysisQueue,
+      log: () => { console.warn(JSON.stringify({ level: "warn", msg: "Could not process feedback analysis." })); },
+      prepare: job => prepareFeedbackAnalysis(job, feedbackStore.namespace, configSecretSealing,
+        modelRequestStore.journal({ workspaceId: job.workspaceId, runId: job.executionId }), async target => {
+          const generation = await runtimeConfig.withoutGeneration(() => runtimeConfig.admission());
+          if ((generation.snapshotId ?? `file:${generation.fileDigest}`) !== job.configSnapshotId) return undefined;
+          const current = generation.config;
+          const trigger = current.triggers.find(entry => entry.name === target.triggerName);
+          const policy = trigger?.review_feedback?.analysis;
+          if (!trigger?.review_feedback?.enabled || !triggerAdmitsNewWork(current, trigger) ||
+              policy?.mode !== "shadow" || !policy.model_chain || !policy.daily_budget_usd) return undefined;
+          const webhook = buildWebhookConfigFromTrigger(current, trigger, undefined, generation.workspaceRuntime);
+          const rows = await readReviewFeedback(feedbackStore, trigger, bindReviewFeedback(trigger, webhook, feedbackStore), target);
+          const row = rows.find(entry => entry.event.analysisDigest && analysisKey(entry.event) === job.runId);
+          if (!row?.findingId || !row.reportVersion || generation !== await runtimeConfig.admission()) return undefined;
+          const { model, llm } = getModelRouteFor(generation, policy.model_chain, `feedback-analysis:${job.workspaceId}`);
+          return { budgetMicros: Math.floor(policy.daily_budget_usd * 1_000_000), model, llm,
+            findingId: row.findingId, reportVersion: row.reportVersion };
+        }),
+    });
+    opened.closeFeedbackAnalysis = worker.close;
+    notifyAnalysis = worker.wake;
+    worker.wake();
+  }
+  if (candidateQueue && modelRequestStore) {
+    const worker = createReviewRouteShadowWorker({
+      queue: candidateQueue,
+      log: msg => { console.warn(JSON.stringify({ level: "warn", msg })); },
+      prepare: job => prepareCandidateShadow(job, configSecretSealing,
+        modelRequestStore.journal({ workspaceId: job.workspaceId, runId: job.executionId }),
+        async (event, snapshot) => {
+          const active = await runtimeConfig.withoutGeneration(() => runtimeConfig.admission());
+          if ((active.snapshotId ?? `file:${active.fileDigest}`) !== snapshot ||
+              !active.config.triggers.some(trigger => trigger.name === event.triggerName && trigger.kind === event.provider && trigger.enabled !== false) ||
+              !allowsGitShadow(active, event)) return undefined;
+          const analysis = resolveAnalysisSelection(active.config, job.workspaceId, executionRoute(active.config, event));
+          const evaluation = analysis.reviewRouting.evaluation;
+          const budgetMicros = Math.floor((evaluation?.candidate_daily_budget_usd ?? 0) * 1_000_000);
+          if (!evaluation?.enabled || budgetMicros < 1) return undefined;
+          const { model, llm } = getModelRouteFor(active, analysis.modelChain, `candidate-verification:${job.workspaceId}`);
+          return { model, llm, budgetMicros };
+        }),
+    });
+    opened.closeCandidateShadow = worker.close;
+    notifyCandidate = worker.wake;
+    worker.wake();
+  }
   if (shadowQueue) {
     const worker = createReviewRouteShadowWorker({
       queue: shadowQueue,
@@ -7211,16 +7301,7 @@ async function bootstrapServerAppCore(
         const event = source.event;
         const active = await runtimeConfig.admission();
         if (!active.config.triggers.some(trigger => trigger.name === event.triggerName && trigger.enabled !== false)) return "disabled";
-        if (!source.apiRequestId) {
-          try {
-            const authorized = active.workspaceRuntime.resolveForSource(event.triggerName,
-              { vcs: "git", repo_ref: event.repoRef, branch: event.branch ?? null, ref: null },
-              { target_kind: event.targetKind, base_branch: event.targetBranch ?? null,
-                head_branch: event.targetKind === "pull_request" ? event.branch ?? null : null },
-              { workspaceId: event.workspaceId });
-            if (authorized.kind !== "match" && authorized.kind !== "legacy_binding") return "disabled";
-          } catch { return "disabled"; }
-        }
+        if (!source.apiRequestId && !allowsGitShadow(active, event)) return "disabled";
 
         const fileOnly = job.configSnapshotId.startsWith("file:");
         const generation = fileOnly
@@ -7286,6 +7367,8 @@ async function bootstrapServerAppCore(
       run.controller.abort(new ReviewCancelledError());
     draining = Promise.all([
       opened.closeReviewShadow?.(),
+      opened.closeCandidateShadow?.(),
+      opened.closeFeedbackAnalysis?.(),
       opened.closeLongTasks?.(),
       slackSockets?.stop(),
       sweepRunning,

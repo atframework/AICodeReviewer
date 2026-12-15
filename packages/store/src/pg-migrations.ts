@@ -34,7 +34,7 @@ import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
 import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
 import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
-import { REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
+import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
 import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, PG_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
 import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
@@ -566,10 +566,12 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("034_review_metric_rollups", 33, 34, reviewMetricRollupSql("postgres")),
   pgSqlStep("035_review_feedback", 34, 35, REVIEW_FEEDBACK_SQL),
   pgSqlStep("036_im_feedback", 35, 36, IM_FEEDBACK_SQL),
+  pgSqlStep("037_candidate_shadow", 36, 37, CANDIDATE_SHADOW_SQL),
+  pgSqlStep("038_feedback_analysis", 37, 38, FEEDBACK_ANALYSIS_SQL),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 36,
+  targetVersion: 38,
   steps: STORE_MIGRATION_STEPS,
 };

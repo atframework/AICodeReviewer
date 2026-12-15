@@ -22,10 +22,14 @@
 
 | 批次 | 当前可验证结果 | 后续验收 |
 | --- | --- | --- |
-| RQ01、RQ07 | 普通评测按一对一匹配统计总体及高危召回，无分母返回空值 | 跨项目真实留出、机制评分和人工裁决 |
+| RQ01 | 普通评测按一对一匹配统计总体及高危召回，无分母返回空值 | 跨项目真实留出、机制评分和人工裁决 |
 | RQ02 | 签名事件、固定 Git 基线规则、HTTP MCP 与 JSON 的证据引用和逐条范围核对 | 非 Git 来源、跨入口恢复与真实压缩对照 |
-| RQ03 至 RQ05 | [单仓库反馈](../design/review-feedback.md#当前可用接口)支持双库持久化、托管 PR 摘要对账、VCS 修订、IM 单行反馈、查询时复查授权和按问题汇总 | 移行匹配、其他渠道回执、真实账号验收、IM 原生引用与撤回、模型链及运营页面 |
-| RQ06、RQ08 | 真实 Pi 子进程可按角色独立核对一项主张，主审可继续其他检查 | 多个独立专项、候选级影子作业、错误抑制对照 |
+| RQ03 | 双库保留托管 PR 摘要回执并支持对账 | 移行匹配、其他渠道回执、跨轮复发和覆盖验证 |
+| RQ04 | [单仓库反馈](../design/review-feedback.md#当前可用接口)覆盖 GitHub、Gitea、IM 单行反馈与 VCS 修订 | 真实账号验收、IM 原生引用与撤回、其他平台及补收 |
+| RQ05 | 规则汇总、待核对列表和[独立影子分析](../design/review-feedback.md#单仓库影子分析) | 真实样本对照、全局预算、人工裁决及运营页面 |
+| RQ06 | [CLI 模拟过滤](builtin-agent-whitepaper.md#候选复核的影子对照)和[服务端单候选作业](builtin-agent-whitepaper.md#服务端候选复核)支持独立判定、建议核查与持久化去重 | 真实授权试点、补丁外取证、误抑制对照和放行后的正式裁决 |
+| RQ07 | CLI 可对照模拟过滤前后的召回和命中损失 | 留出集版本管理、质量面板、撤回与重算 |
+| RQ08 | Pi 子进程按角色核对单项主张 | 业务风险分级、多个独立专项、无主审发现时的主动检查 |
 | RQ09 | 保留现有发布路径 | 固定预算配对、真实工作区灰度、恢复演练 |
 
 ## RQ01 评测基线
@@ -98,7 +102,7 @@
 
 ## RQ05 反馈分析
 
-已提供规则汇总。用同一短码分别发送 VCS 确认与 IM 误报陈述，预期两条有效消息、一个独立问题、争议标志为真。另投递一个父 ID 与摘要冲突的行评，预期未绑定数增加一。见[集成回归](../../packages/server/test/review-feedback-store.test.ts)。后续仍需独立的人工队列和分析链对照。
+已提供规则汇总。用同一短码分别发送 VCS 确认与 IM 误报陈述，预期两条有效消息、一个独立问题、争议标志为真。另投递一个父 ID 与摘要冲突的行评，预期未绑定数增加一。见[集成回归](../../packages/server/test/review-feedback-store.test.ts)。对[中英文合成样本](../../eval/feedback/holdout.json)执行[分析链回归](../../packages/server/test/feedback-analysis.test.ts)，校验目标、证据字节区间、去重、撤权和账本。再用获准的留出集对照真实链。当前只实现按触发器明确授权的影子模式。
 
 1. 先交付规则模式与人工队列。按[模型链设计](../design/review-feedback.md#反馈模型链)增加可选链引用和独立用量阶段。贯通 strict schema、workspace 合并、文件与数据库覆盖、配置预览、热加载、Admin 和模型请求账本。未启用、未配置链、无价格和超额都应有明确结果。
 2. 建立反馈留出集。纳入“不是误报”、反讽、多目标、跨语言、仅询问、拒绝建议但认可问题、已修复但版本不明、漏报和注入指令。标注消息目标、意图、理由片段与是否需要人工。明确标签、重复投递、无关消息、撤回和规则模式必须零模型请求。
@@ -106,6 +110,10 @@
 4. 开放维护者纠正目标、裁决、撤回和生成摘要。按工作区汇总同类原因、待处理量和典型反例，保持返回原报告的授权校验。对明确误报、漏报和有害建议，补最小复现与修复后对照，再进入 RQ07。运行时中断或工具故障转交现有 [D05 诊断流程](builtin-agent-improvement-loop.md)，分别统计。
 
 ## RQ06 新问题复核
+
+先运行下方定向测试，检查模拟误删高危问题时主评分、退出码和原问题不变。确认默认不追加请求，重试、回退、超时与额度耗尽都有记录。获得模型调用授权后，再对同一批固定夹具执行 `aicr eval --verify-candidates 8`，逐条核对 `verification.results` 的证据来源与 `lostMatches`。
+
+服务端首轮按[候选复核作业](review-observability.md#候选复核作业)配置一个试点工作区。先以零预算验证无新增请求，再固定同一 PR 检查已启用路径。重复投递同一运行 ID，核对密文清理、独立账本、费用和原发布内容。分别在领取前、领取后和派发后停止进程，确认只接管尚未开始的作业。再撤权、切换模型和清零预算，验证旧作业不能派发。后续仍需以下完整验收。
 
 普通评审目前使用[固定 review 节点](../../packages/server/src/hosted-review-dag.ts)。[长任务验证](../../packages/server/src/agent-orchestration-runtime.ts)已有独立取证路径，[选路影子任务](../../packages/server/src/review-route-shadow-runtime.ts)用于回判所需分析档位。三者的结果不能互相充当缺陷正确性标签。
 
@@ -177,6 +185,8 @@
 
 ```powershell
 node node_modules/vitest/vitest.mjs run packages/eval/test/index.test.ts packages/core/test/prompt-manager.test.ts
+node node_modules/vitest/vitest.mjs run packages/server/test/candidate-verification.test.ts packages/cli/test/review-runtime-options.test.ts
+node node_modules/vitest/vitest.mjs run packages/server/test/candidate-shadow.test.ts packages/store/test/review-route-shadow-jobs.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/comment-command.test.ts packages/server/test/gitea-webhook.test.ts packages/server/test/branch-filtering.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/im-command-service.test.ts packages/server/test/im-callback-routes.test.ts packages/server/test/social-im-callbacks.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/problem-resolution.test.ts packages/outputs/test/managed-issue-recurrence.test.ts packages/server/test/review-orchestrator.test.ts

@@ -91,7 +91,13 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 
 在 GitHub 或 Gitea 触发器设置 [`triggers[].review_feedback`](/zh-cn/reference/config-fields/)。触发器须配置验签密钥，只绑定一个静态 `source_repo` 工作区，Gitea 还需指定实例地址。使用持久化 SQLite 或 PostgreSQL，并让 `update_existing` PR 渠道使用同一仓库和机器人。数字 ID 需加引号，发送者和评论原作者都须在允许名单中。
 
-复制未解决问题旁的引用，另发一条评论，例如 `@aicr F-0123456789ABCDEF false_positive`，将账号替换为实际机器人登录名。摘要更新后，旧引用仍指向原版本。缺少唯一回执时反馈保持未绑定。反馈表只保存规范化陈述，不保存评论正文。服务不会因此发回复或调用模型。省略整个配置块时关闭收集。嵌入式服务仍可向 `createServerApp` 传入自定义 `feedback` 绑定。
+复制未解决问题旁的引用，另发一条评论，例如 `@aicr F-0123456789ABCDEF false_positive`，将账号替换为实际机器人登录名。摘要更新后，旧引用仍指向原版本。缺少唯一回执时反馈保持未绑定。反馈表只保存规范化陈述，不保存评论正文。默认不调用模型，也不自动回复。省略整个配置块时关闭收集。嵌入式服务仍可向 `createServerApp` 传入自定义 `feedback` 绑定。
+
+### 可选的反馈分类
+
+完成 `038_feedback_analysis` 迁移，在所有副本配置相同的 `AICR_CONFIG_SECRETS_KEY`。在触发器的 `review_feedback` 下设置 `analysis.mode: shadow`，用 `analysis.model_chain` 指定获准处理反馈的非空模型组，并通过 `analysis.daily_budget_usd` 设置工作区每日正数预算。模型需具备价格和 token 上限。改回 `rules_only` 后停止新调用。
+
+例如发送单行评论 `@aicr F-0123456789ABCDEF 调用方已经有保护。`。系统核对唯一引用和授权后，可将这句话和临时目标编号交给指定模型。队列临时加密保存输入，在结算或过期处理时清除。每个消息版本最多一次请求。显式标签和 IM 反馈继续只走规则。模型结果不会覆盖原始陈述或触发回复。
 
 ## 自循环改进
 

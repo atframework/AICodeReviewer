@@ -645,7 +645,8 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
           const fields = ["enabled", "strategy_name", "orchestration.strategy_name",
             "classifier_model_chain", "simple_model_chain", "complex_model_chain",
             "evaluation.enabled", "evaluation.sample_rate", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
-            "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency"];
+            "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency",
+            "evaluation.candidate_daily_budget_usd"];
           return {
             modelGroups: Object.entries(view.effective.llm.model_chain).filter(([, entries]) => entries.length > 0).map(([group]) => group),
             fields: fields.map(key => {

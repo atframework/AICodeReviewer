@@ -37,6 +37,8 @@ import {
   runReviewOrchestration,
   serveAsync,
   summarizeReviewOrchestrationForWebhook,
+  verifyReviewCandidates,
+  type VerificationSample,
 } from "@aicr/server";
 import {
   compareRoutingHoldout,
@@ -105,6 +107,7 @@ Options:
   --template-kind <kind>  Template kind: summary or problem (lint command)
   --channel-kind <kind>   Output channel kind for lint sample context
   --eval-dir <path>       Directory containing eval JSON fixtures (eval command)
+  --verify-candidates <n> Shadow-check findings after eval (1-100 extra model requests in total)
   --routing-captures <file> Compare recorded routing runs with fixed evaluation fixtures
   --validate-only         Validate eval fixtures without loading config or LLM (eval command)
   --status                Read-only schema ledger report (migrate command)
@@ -312,6 +315,7 @@ export async function runCli(
           "template-kind": { type: "string" },
           "channel-kind": { type: "string" },
           "eval-dir": { type: "string" },
+          "verify-candidates": { type: "string" },
           "routing-captures": { type: "string" },
           "validate-only": { type: "boolean" },
           status: { type: "boolean" },
@@ -343,6 +347,13 @@ export async function runCli(
   if (values.help || command === undefined || command === "help") {
     printHelp(stdout);
     return 0;
+  }
+
+  const verifyLimit = values["verify-candidates"];
+  if (verifyLimit !== undefined && (command !== "eval" || !/^(?:[1-9]\d?|100)$/u.test(verifyLimit) ||
+      values["validate-only"] || values["routing-captures"] !== undefined)) {
+    stderr.write("--verify-candidates requires eval and a limit of 1-100 without --validate-only or --routing-captures.\n");
+    return 1;
   }
 
   if (command === "doctor") {
@@ -965,6 +976,8 @@ export async function runCli(
         const { runtimeDirsResolver: _runtimeDirs, reviewPolicyResolver: _reviewPolicy, ...evalOrchestration } = orchestration;
 
         const examples = fixtureLoad.examples;
+        const samples: VerificationSample[] = [];
+        const originals = new Map<EvalExample, { index: number; output: EvalReviewOutput }>();
 
         const reviewFn = async (example: EvalExample): Promise<EvalReviewOutput> => {
           const revision = contentHashOf([example.id, example.diff]);
@@ -1013,7 +1026,7 @@ export async function runCli(
             },
           );
 
-          return {
+          const output: EvalReviewOutput = {
             problems: result.outputState.problems.map((p) => ({
               file: p.file,
               line: p.line,
@@ -1024,10 +1037,36 @@ export async function runCli(
             ...(result.outputState.skipReason ? { skipReason: result.outputState.skipReason } : {}),
             ...(result.outputState.summaries[0]?.markdown ? { summary: result.outputState.summaries[0].markdown } : {}),
           };
+          if (verifyLimit) {
+            originals.set(example, { index: samples.length, output });
+            samples.push({ diff: example.diff, revision, problems: result.outputState.problems });
+          }
+          return output;
         };
 
         const summary = await runEval({ examples, reviewFn });
-        stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+        let verification;
+        if (verifyLimit) {
+          try {
+            const route = orchestration.modelOptionsResolver?.("eval") ?? orchestration;
+            const shadow = await verifyReviewCandidates(samples, route, Number(verifyLimit));
+            const excluded = new Set(shadow.results
+              .filter(row => ["refuted", "pre_existing", "duplicate"].includes(row.verdict))
+              .map(row => `${row.sample}:${row.candidate}`));
+            const simulated = await runEval({ examples, reviewFn: async example => {
+              const { index, output } = originals.get(example)!;
+              return { ...output, problems: output.problems.filter((_, i) => !excluded.has(`${index}:${i}`)) };
+            } });
+            const lostMatches = simulated.results.flatMap((row, sample) => {
+              const count = row.missingProblems.length - summary.results[sample]!.missingProblems.length;
+              return count > 0 ? [{ sample, count }] : [];
+            });
+            verification = { ...shadow, simulatedQuality: simulated.quality, lostMatches };
+          } catch {
+            verification = { error: "verification_unavailable" };
+          }
+        }
+        stdout.write(`${JSON.stringify({ ...summary, verification }, null, 2)}\n`);
         return summary.failed > 0 ? 1 : 0;
       } finally {
         await closeServerApp(serverOptions);

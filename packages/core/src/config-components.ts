@@ -952,6 +952,8 @@ const REVIEW_TREE_EXPANDED: readonly (readonly [
     field => [`routing.evaluation.${field}`, "ZodNumber", { ...ROUTING_EVALUATION_META, ui: "number" }] as const),
   ["routing.evaluation.min_effective_samples_per_tier", "ZodNumber", { ...ROUTING_EVALUATION_META,
     con: "packages/server/src/routing-route.ts:createRoutingStatsReader", ui: "number" }],
+  ["routing.evaluation.candidate_daily_budget_usd", "ZodNumber", { ...ROUTING_EVALUATION_META,
+    con: "packages/server/src/candidate-shadow.ts", ui: "number" }],
   ...["shadow_daily_budget_usd", "shadow_max_concurrency"].map(
     field => [`routing.evaluation.${field}`, "ZodNumber", { ...ROUTING_EVALUATION_META,
       con: "packages/server/src/review-route-shadow-worker.ts", ui: "number" }] as const),
@@ -2592,6 +2594,13 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     wir: true,
     ui: "path-template",
   }),
+  ...(["mode", "model_chain", "daily_budget_usd"] as const).map(field =>
+    g(`triggers[].review_feedback.analysis.${field}`, {
+      t: field === "mode" ? "ZodEnum" : field === "model_chain" ? "ZodString" : "ZodNumber",
+      own: "entity", ent: "trigger", cap: "github or gitea with a static workspace",
+      con: "packages/server/src/feedback-analysis.ts", wir: true,
+      ui: field === "mode" ? "select" : field === "model_chain" ? "text" : "number",
+    })),
   g("triggers[].review_feedback.enabled", {
     t: "ZodBoolean",
     own: "entity",

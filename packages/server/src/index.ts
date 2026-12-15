@@ -52,7 +52,8 @@ import {
   verifyWebhookSignature,
 } from "./webhook-translator.js";
 import { interceptReviewFeedback, type readReviewFeedback, type ReviewFeedbackTarget } from "./review-feedback.js";
-export { parseFeedbackText, projectReviewFeedback, summarizeReviewFeedback, type ReviewFeedbackBinding, type ReviewFeedbackEvent } from "./review-feedback.js";
+export { verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
+export { parseFeedbackText, projectReviewFeedback, reviewFeedbackQueue, summarizeReviewFeedback, type ReviewFeedbackBinding, type ReviewFeedbackEvent } from "./review-feedback.js";
 import { describeWebhookSource } from "./source-descriptors.js";
 import {
   buildP4RoutingEnvelope,

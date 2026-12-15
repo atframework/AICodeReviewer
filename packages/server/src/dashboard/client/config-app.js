@@ -1423,6 +1423,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
       "evaluation.complex_simple_replay_rate": "Complex replay sampling rate",
       "evaluation.min_effective_samples_per_tier": "Minimum effective routing samples per tier",
       "evaluation.shadow_daily_budget_usd": "Daily shadow budget (USD; 0 disables background comparisons)",
+      "evaluation.candidate_daily_budget_usd": "Daily candidate verification budget (USD, 0 disables verification)",
       "evaluation.shadow_max_concurrency": "Maximum concurrent shadow jobs" };
     for (const field of routing.fields) {
       if (!Object.hasOwn(labels, field.key)) continue;
@@ -1432,7 +1433,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
       const toggle = field.key === "enabled" || field.key.endsWith(".enabled");
       const samplingRate = field.key.endsWith("_rate");
       const minimumSamples = field.key === "evaluation.min_effective_samples_per_tier";
-      const budget = field.key === "evaluation.shadow_daily_budget_usd";
+      const budget = field.key === "evaluation.shadow_daily_budget_usd" || field.key === "evaluation.candidate_daily_budget_usd";
       const concurrency = field.key === "evaluation.shadow_max_concurrency";
       const integer = minimumSamples || concurrency;
       const numeric = samplingRate || budget || integer;

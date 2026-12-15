@@ -115,14 +115,12 @@ function boundedJson(value: object, limit: number): string {
   return json;
 }
 
-export function createReviewRouteShadowStore(store: StoreDb, namespace: string) {
+type SealedJobTable = "candidate_shadow_jobs" | "feedback_analysis_jobs";
+function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route_shadow_jobs" | SealedJobTable) {
   const now = store.kind === "sqlite" ? "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
     : "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
   const statementNow = store.kind === "postgres" ? "FLOOR(EXTRACT(EPOCH FROM statement_timestamp()) * 1000)::BIGINT" : now;
   const selectLock = store.kind === "postgres" ? "FOR UPDATE SKIP LOCKED" : "";
-  const field = (...path: readonly string[]) => store.kind === "postgres" ? `(decision_json::jsonb #>> '{${path.join(",")}}')`
-    : `json_extract(decision_json, '$.${path.join(".")}')`;
-  const literalTrue = store.kind === "postgres" ? "'true'" : "1";
   const owned = `namespace = ? AND run_id = ? AND phase = ? AND lease_token = ? AND claimed_until > ${now} AND deadline > ${now}`;
   const fence = (job: ReviewRouteShadowJob) => [namespace, job.runId, job.phase, job.fence];
   async function query<Row extends object>(sql: string, params: readonly (string | number | null)[]): Promise<Row[]> {
@@ -131,27 +129,13 @@ export function createReviewRouteShadowStore(store: StoreDb, namespace: string) 
     return (await store.pool.query<Row>(sql.replace(/\?/gu, () => `$${++index}`), [...params])).rows;
   }
 
-  return {
-    async enqueue(key: ReviewRouteDecisionKey, decisionId: string, phase: ReviewRouteShadowPhase, input: ReviewRouteShadowSource): Promise<boolean> {
-      const source = boundedJson(input.source, maxInput);
-      const tier = phase === "shadow" ? "simple" : "complex";
-      const sample = phase === "shadow" ? "primary" : "complexReplay";
-      const rows = await query(`INSERT INTO review_route_shadow_jobs
-        (namespace, run_id, workspace_id, decision_id, phase, execution_id, state, enqueued_at, deadline, source_json, config_snapshot_id)
-        SELECT namespace, run_id, workspace_id, ?, ?, ?, 'queued', ${statementNow}, ${statementNow} + ?, ?, ? FROM review_route_decisions
-        WHERE namespace = ? AND run_id = ? AND workspace_id = ? AND input_identity = ? AND decision_json IS NOT NULL
-          AND ${field("evaluation", "decisionId")} = ? AND ${field("evaluation", "eligible")} = ${literalTrue}
-          AND ${field("evaluation", "stratum", "initialTier")} = '${tier}' AND ${field("evaluation", sample, "selected")} = ${literalTrue}
-        ON CONFLICT (namespace, run_id, phase) DO NOTHING RETURNING run_id`,
-      [decisionId, phase, randomUUID(), taskMs, source, input.configSnapshotId, namespace, key.runId, key.workspaceId, key.identity, decisionId]);
-      return rows.length === 1;
-    },
+  const lifecycle = {
     async claim(): Promise<ReviewRouteShadowJob | undefined> {
       const rows = await query<ShadowRow>(`WITH candidate AS (
-        SELECT run_id, phase FROM review_route_shadow_jobs WHERE namespace = ? AND deadline > ${now}
+        SELECT run_id, phase FROM ${table} WHERE namespace = ? AND deadline > ${now}
         AND (state = 'queued' OR (state = 'claimed' AND claimed_until <= ${now}))
         ORDER BY enqueued_at, run_id, phase LIMIT 1 ${selectLock}
-      ) UPDATE review_route_shadow_jobs SET state = 'claimed', lease_token = ?, claimed_until = ${now} + ?
+      ) UPDATE ${table} SET state = 'claimed', lease_token = ?, claimed_until = ${now} + ?
         WHERE namespace = ? AND (run_id, phase) IN (SELECT run_id, phase FROM candidate)
         AND (state = 'queued' OR (state = 'claimed' AND claimed_until <= ${now}))
         RETURNING run_id, workspace_id, decision_id, phase, execution_id, deadline, deadline - ${statementNow} AS remaining_ms,
@@ -168,11 +152,11 @@ export function createReviewRouteShadowStore(store: StoreDb, namespace: string) 
       const { costMicros, dailyBudgetMicros, maxConcurrent } = reservation;
       if (![costMicros, dailyBudgetMicros, maxConcurrent].every(n => Number.isSafeInteger(n) && n > 0)) return "budget";
       const day = `(${statementNow} / ${dayMs})`;
-      const countActive = `SELECT count(*) AS n FROM review_route_shadow_jobs WHERE namespace = ? AND workspace_id = ?
+      const countActive = `SELECT count(*) AS n FROM ${table} WHERE namespace = ? AND workspace_id = ?
         AND state = 'started' AND deadline > ${statementNow}`;
-      const reserve = `UPDATE review_route_shadow_jobs SET state = 'started', claimed_until = deadline,
+      const reserve = `UPDATE ${table} SET state = 'started', claimed_until = deadline,
           budget_day = ${day}, reserved_micros = ? WHERE ${owned} AND state = 'claimed'
-        AND ? + COALESCE((SELECT SUM(COALESCE(cost_micros, reserved_micros)) FROM review_route_shadow_jobs
+        AND ? + COALESCE((SELECT SUM(COALESCE(cost_micros, reserved_micros)) FROM ${table}
           WHERE namespace = ? AND workspace_id = ? AND budget_day = ${day}), 0) <= ? RETURNING run_id`;
       const scope = [namespace, job.workspaceId];
       const params = [costMicros, ...fence(job), costMicros, ...scope, dailyBudgetMicros];
@@ -189,8 +173,10 @@ export function createReviewRouteShadowStore(store: StoreDb, namespace: string) 
       try {
         await client.query("BEGIN");
         await client.query("SET LOCAL lock_timeout = '500ms'");
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(["review-shadow-budget", namespace, job.workspaceId])]);
-        const [count] = (await client.query<Counter>("SELECT count(*) AS n FROM review_route_shadow_jobs WHERE namespace = $1 AND workspace_id = $2 AND state = 'started' AND deadline > " + statementNow, scope)).rows;
+        const lock = table === "review_route_shadow_jobs" ? "review-shadow-budget" :
+          table === "candidate_shadow_jobs" ? "candidate-budget" : "feedback-budget";
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify([lock, namespace, job.workspaceId])]);
+        const [count] = (await client.query<Counter>(`SELECT count(*) AS n FROM ${table} WHERE namespace = $1 AND workspace_id = $2 AND state = 'started' AND deadline > ${statementNow}`, scope)).rows;
         const busy = Number(count?.n ?? 0) >= maxConcurrent;
         let index = 0;
         const { rows } = busy ? { rows: [] } : await client.query(reserve.replace(/\?/gu, () => `$${++index}`), params);
@@ -205,20 +191,45 @@ export function createReviewRouteShadowStore(store: StoreDb, namespace: string) 
     },
     async settle(job: ReviewRouteShadowJob, assessment: object, costMicros: number | null): Promise<boolean> {
       if (costMicros !== null && (!Number.isSafeInteger(costMicros) || costMicros < 0)) throw new RangeError("Invalid review shadow cost.");
-      const rows = await query(`UPDATE review_route_shadow_jobs SET state = 'settled', assessment_json = ?, cost_micros = ?,
+      const rows = await query(`UPDATE ${table} SET state = 'settled', assessment_json = ?, cost_micros = ?,
           source_json = NULL, config_snapshot_id = NULL, lease_token = NULL, claimed_until = NULL
         WHERE ${owned} AND state IN ('claimed', 'started') RETURNING run_id`,
       [boundedJson(assessment, maxAssessment), costMicros, ...fence(job)]);
       return rows.length === 1;
     },
     async expire(): Promise<void> {
-      await query(`UPDATE review_route_shadow_jobs SET state = 'settled', config_snapshot_id = NULL, source_json = NULL,
+      await query(`UPDATE ${table} SET state = 'settled', config_snapshot_id = NULL, source_json = NULL,
         claimed_until = NULL, lease_token = NULL, assessment_json = CASE WHEN state = 'started' THEN ? ELSE ? END
-        WHERE namespace = ? AND (run_id, phase) IN (SELECT run_id, phase FROM review_route_shadow_jobs
+        WHERE namespace = ? AND (run_id, phase) IN (SELECT run_id, phase FROM ${table}
           WHERE namespace = ? AND deadline <= ${now} AND state <> 'settled' ORDER BY deadline LIMIT 256)
           AND deadline <= ${now} AND state <> 'settled' RETURNING run_id`,
       [boundedJson({ assessment: { state: "unknown", reason: "shadow_interrupted" } }, maxAssessment),
         boundedJson({ assessment: { state: "unknown", reason: "shadow_expired" } }, maxAssessment), namespace, namespace]);
+    },
+  };
+  return { lifecycle, query, now, statementNow };
+}
+
+export function createReviewRouteShadowStore(store: StoreDb, namespace: string) {
+  const { lifecycle, query, now, statementNow } = shadowLifecycle(store, namespace, "review_route_shadow_jobs");
+  const field = (...path: readonly string[]) => store.kind === "postgres" ? `(decision_json::jsonb #>> '{${path.join(",")}}')`
+    : `json_extract(decision_json, '$.${path.join(".")}')`;
+  const literalTrue = store.kind === "postgres" ? "'true'" : "1";
+  return {
+    ...lifecycle,
+    async enqueue(key: ReviewRouteDecisionKey, decisionId: string, phase: ReviewRouteShadowPhase, input: ReviewRouteShadowSource): Promise<boolean> {
+      const source = boundedJson(input.source, maxInput);
+      const tier = phase === "shadow" ? "simple" : "complex";
+      const sample = phase === "shadow" ? "primary" : "complexReplay";
+      const rows = await query(`INSERT INTO review_route_shadow_jobs
+        (namespace, run_id, workspace_id, decision_id, phase, execution_id, state, enqueued_at, deadline, source_json, config_snapshot_id)
+        SELECT namespace, run_id, workspace_id, ?, ?, ?, 'queued', ${statementNow}, ${statementNow} + ?, ?, ? FROM review_route_decisions
+        WHERE namespace = ? AND run_id = ? AND workspace_id = ? AND input_identity = ? AND decision_json IS NOT NULL
+          AND ${field("evaluation", "decisionId")} = ? AND ${field("evaluation", "eligible")} = ${literalTrue}
+          AND ${field("evaluation", "stratum", "initialTier")} = '${tier}' AND ${field("evaluation", sample, "selected")} = ${literalTrue}
+        ON CONFLICT (namespace, run_id, phase) DO NOTHING RETURNING run_id`,
+      [decisionId, phase, randomUUID(), taskMs, source, input.configSnapshotId, namespace, key.runId, key.workspaceId, key.identity, decisionId]);
+      return rows.length === 1;
     },
     async statistics(scope: RoutingShadowWindow) {
       const rows = await query<ShadowStatisticsRow>(`SELECT jobs.phase, ${statisticsColumns("jobs.")} ${windowSource}
@@ -242,6 +253,61 @@ export function createReviewRouteShadowStore(store: StoreDb, namespace: string) 
       ) SELECT workspace_id, phase, ${statisticsColumns()} FROM exported GROUP BY workspace_id, phase ORDER BY workspace_id, phase`,
       [namespace, window.from, window.to, ...workspaces]);
       return rows.map(row => ({ ...summarizeShadowJobs(row), workspace: row.workspace_id }));
+    },
+  };
+}
+
+export const CANDIDATE_SHADOW_SQL = `
+  CREATE TABLE candidate_shadow_jobs (
+    namespace TEXT NOT NULL, run_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
+    decision_id TEXT NOT NULL, phase TEXT NOT NULL CHECK (phase = 'shadow'), execution_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('queued', 'claimed', 'started', 'settled')),
+    enqueued_at BIGINT NOT NULL, deadline BIGINT NOT NULL, claimed_until BIGINT, lease_token TEXT,
+    source_json TEXT, config_snapshot_id TEXT, assessment_json TEXT,
+    budget_day BIGINT, reserved_micros BIGINT, cost_micros BIGINT,
+    PRIMARY KEY (namespace, run_id)
+  );
+  CREATE INDEX idx_candidate_shadow_ready ON candidate_shadow_jobs(namespace, state, enqueued_at);
+  CREATE INDEX idx_candidate_shadow_budget ON candidate_shadow_jobs(namespace, budget_day, workspace_id);
+`;
+
+export const FEEDBACK_ANALYSIS_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_shadow", "feedback_analysis") + `
+  ALTER TABLE review_feedback_events ADD COLUMN analysis_digest TEXT;
+`;
+
+export function createCandidateShadowStore(store: StoreDb, namespace: string) {
+  return sealedJobs(store, namespace, "candidate_shadow_jobs");
+}
+
+export function createFeedbackAnalysisStore(store: StoreDb, namespace: string) {
+  return sealedJobs(store, namespace, "feedback_analysis_jobs");
+}
+
+function sealedJobs(store: StoreDb, namespace: string, table: SealedJobTable) {
+  const { lifecycle, query, statementNow } = shadowLifecycle(store, namespace, table);
+  return {
+    ...lifecycle,
+    async enqueue(runId: string, workspaceId: string, digest: string, configSnapshotId: string, sealed: string) {
+      const rows = await query(`INSERT INTO ${table}
+        (namespace, run_id, workspace_id, decision_id, phase, execution_id, state, enqueued_at, deadline, source_json, config_snapshot_id)
+        VALUES (?, ?, ?, ?, 'shadow', ?, 'queued', ${statementNow}, ${statementNow} + ?, ?, ?)
+        ON CONFLICT (namespace, run_id) DO NOTHING RETURNING run_id`,
+      [namespace, runId, workspaceId, digest, randomUUID(), taskMs, boundedJson({ sealed }, 192 * 1024), configSnapshotId]);
+      return rows.length === 1;
+    },
+    async read(workspaceId: string, runId: string) {
+      const [row] = await query<{ state: string; decision_id: string; assessment_json: string | null }>(
+        `SELECT state, decision_id, assessment_json FROM ${table} WHERE namespace = ? AND workspace_id = ? AND run_id = ?`,
+        [namespace, workspaceId, runId]);
+      return row && { state: row.state, digest: row.decision_id,
+        assessment: row.assessment_json ? JSON.parse(row.assessment_json) as object : null };
+    },
+    async purgeBefore(cutoff: number) {
+      const rows = await query(`DELETE FROM ${table} WHERE namespace = ? AND run_id IN (
+        SELECT run_id FROM ${table} WHERE namespace = ? AND state = 'settled'
+        AND enqueued_at < ? AND enqueued_at < ${statementNow} - ${dayMs} ORDER BY enqueued_at LIMIT 500
+      ) RETURNING run_id`, [namespace, namespace, cutoff]);
+      return rows.length;
     },
   };
 }

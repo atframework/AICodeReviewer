@@ -72,6 +72,10 @@ review_feedback:
   bot_id: "2002"
   bot_login: aicr
   allowed_user_ids: ["3003", "4004"]
+  analysis:
+    mode: rules_only
+    # model_chain: feedback-small
+    # daily_budget_usd: 2
 ```
 
 After enabling it, copy a reference from an open issue in the PR summary
@@ -89,6 +93,15 @@ const rows = await options.readReviewFeedback?.({
 
 Removing an author or sender from the allowlist hides their statements
 on subsequent reads. This leaves the stored records intact.
+
+Use `reviewFeedbackQueue(rows ?? [])` from `@aicr/server` on this authorized
+projection to find conflicts, unbound messages and claims requiring review.
+For an optional [shadow trial](../docs/design/review-feedback.md#单仓库影子分析),
+apply migration `038_feedback_analysis`, configure `AICR_CONFIG_SECRETS_KEY`,
+define an approved, priced model group, set both commented fields above
+and switch to `shadow`. A new single-line comment such as
+`@aicr F-0123456789ABCDEF This is guarded by the caller.` can then send
+the sentence to that group. Explicit labels and IM commands stay on rules.
 
 ## IM feedback on a published PR
 
@@ -1417,6 +1430,10 @@ node packages/cli/dist/index.js review \
   --source-root . \
   --dry-run
 ```
+
+### Check findings on evaluation fixtures
+
+With an authorized model chain, run `node packages/cli/dist/index.js eval --config example/config.yaml --eval-dir eval --verify-candidates 8` to allow up to eight extra requests after scoring. Check `verification.lostMatches` for regressions and `verification.results` for separate defect and fix verdicts. Omit the flag to skip verification. Use `eval --validate-only` for a local fixture check without model calls.
 
 ---
 

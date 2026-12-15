@@ -1,12 +1,12 @@
 # 开发者反馈接入与分析
 
-当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。原生引用、IM 编辑撤回、补扫和独立模型分析仍为设计提案。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
+当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。IM 原生引用、编辑撤回及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
 
 允许开发者向 IM 机器人发消息，也允许在已授权的 GitHub、Gitea 等仓库中提及 AICR、回复其评论或引用其报告。目标是把一条意见还原到当时的评审和源码，让维护者能按问题、根因、模型版本整理反馈并选择回归样本。首版只收集和分析，默认不公开回复、不自动重评、不关单、不改提示词。
 
 ## 当前可用接口
 
-标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `035_review_feedback`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
+标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `038_feedback_analysis`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
 
 同仓库、同实例的 `update_existing` PR 渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人摘要。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
 
@@ -15,7 +15,7 @@
 1. [HTTP 入口](../../packages/server/src/index.ts)先验签并选择触发器。[接收器](../../packages/server/src/review-feedback.ts)检查仓库和发送者。只处理普通评论、评审正文和行评。新评论里的真实重评命令继续走原路径，编辑、删除和隐藏命令不会触发重评。
 2. 宿主提供 `authorize` 回调核对操作者、原作者、工作区、目标和回复父项。未授权不转交。通过后 `receive` 收到作用域和消息摘要键、时间版本、操作、短引用、可用的父评论 ID 与受控陈述，不含正文。宿主需在返回前完成幂等持久化。HTTP 202 仅表示请求已处理，不能作为反馈成功写入的凭据。
 3. `projectReviewFeedback` 在授权域内折叠多个版本。较新编辑替换旧陈述，同一时间的冲突撤下贡献，删除后迟到的重投不能恢复消息。只有已确认且唯一的报告版本才能绑定。多候选、跨仓库或矛盾引用保留为未绑定。报告列表由调用方提供，不能将消息自身当作发布凭据。
-4. `parseFeedbackText` 解析自由文本时可返回 `needs_review`。IM 命令只接受下节列出的显式陈述。反馈处理不调用模型，也不会自动重评或改写问题状态。
+4. `parseFeedbackText` 解析自由文本时可返回 `needs_review`。IM 命令只接受下节列出的显式陈述。默认不调用模型。影子分析也不会自动重评或改写问题状态。
 
 复验使用[签名与乱序回放](../../packages/server/test/review-feedback.test.ts)、[服务启动、发布与恢复](../../packages/server/test/review-feedback-store.test.ts)和[双库并发与重启](../../packages/store/test/review-feedback.test.ts)。上线前还需核对真实平台的事件形态、分页、授权撤销与消息清理。仅有评审正文、缺少稳定消息 ID 的载荷不会入库。
 
@@ -99,7 +99,7 @@ GitHub 和 Gitea 为首批。其他平台逐一通过等价测试再开放。平
 
 ## 反馈模型链
 
-建议为反馈分析单独设置可选链引用 `review.feedback.analysis.model_chain`，使用现有 `llm.model_chain` 命名组。允许显式复用已有低成本组，独立设置请求用途、提示词、权限、并发、预算及用量。反馈语义分类无需完整代码、工具或 Agent 会话。直接继承主评审链会把消息发送给可能未经反馈授权的服务，还会与在线任务争用预算。
+当前在 `triggers[].review_feedback.analysis.model_chain` 显式选择 `llm.model_chain` 命名组，按单仓库触发器授权。下文保留后续跨来源配置提案。允许显式复用已有低成本组，独立设置请求用途、提示词、权限、并发、预算及用量。反馈语义分类无需完整代码、工具或 Agent 会话。直接继承主评审链会把消息发送给可能未经反馈授权的服务，还会与在线任务争用预算。
 
 | 用途 | 输入和输出 | 模型选择 |
 | --- | --- | --- |
@@ -107,6 +107,17 @@ GitHub 和 Gitea 为首批。其他平台逐一通过等价测试再开放。平
 | 新问题复核 | 候选缺陷及固定源码 → 确认、证伪或证据不足 | 独立取证会话，单独验收 |
 | 已修复问题确认 | 原始缺陷和当前源码 → 是否已修复 | 沿用 [triage_model_chain](../../packages/server/src/problem-resolution.ts) |
 | 运行时诊断 | 工具、请求及发布收据 → 诊断卡片 | 沿用 [agent.improvement_loop](../ai/builtin-agent-improvement-loop.md) |
+
+### 单仓库影子分析
+
+使用 `038_feedback_analysis` 迁移和持久化业务库。默认仅按规则收集陈述。先为所有副本配置同一 `AICR_CONFIG_SECRETS_KEY`，在 `llm.model_chain` 定义允许处理此仓库反馈的模型组，确认首个模型有价格及输入输出上限。在[示例触发器](../../example/README.md#signed-feedback-for-one-repository)的 `review_feedback` 内设置 `analysis.mode: shadow`、`analysis.model_chain: feedback-small` 和 `analysis.daily_budget_usd: 2`。组名和预算仅为示例。可以在 Admin 的触发器配置中修改，切回 `rules_only` 停止派发。未设置密钥时只保留规则结果。
+
+1. 先让 GitHub 或 Gitea 机器人发布带短码的托管摘要。用获准账号发送 `@aicr F-0123456789ABCDEF 问题成立，但建议会破坏顺序。`，替换登录名和短码。只处理一行、一个已确认目标的直接提及。IM 单行命令、显式标签、重复投递、撤回、无匹配目标、其他提及、链接、常见致谢、敏感内容或超过 4096 个 UTF-8 字节的片段均不送模。不截断正文，也不补发历史反馈。
+2. 宿主先写规则记录，再尝试入队。规则表只保存规范化陈述和可选消息摘要。独立作业临时密封目标与片段，按命名空间、工作区、消息版本、配置及提示词摘要验签。入队失败保留原记录，待人工核对。领取后和实际请求前重新检查最新配置、操作者与原作者、消息版本和唯一报告。输入只含临时目标 `t1` 与片段，不附用户身份、仓库、代码或历史对话。
+3. 每个工作区使用独立 UTC 日预算和一个并发名额，按最大请求费用预留。提示词和输入共限 8192 字节，最多输出 512 个 token，超时 15 秒。每个消息版本最多派发一次，禁止改用主审链或备用模型。未定价、超额、无响应和无效输出均不改变陈述。费用不明时保留预留。通过 `feedback_analysis_jobs.execution_id` 关联 `review_model_requests` 的 `feedback_analysis` 阶段。结算或过期处理清除密文，结算记录沿用近期评审保留策略并至少保存 24 小时。
+4. 读取者通过工作区鉴权后，对 `readReviewFeedback` 的最新结果调用 `reviewFeedbackQueue(rows)`。该函数列出未绑定、争议、待确认、误报、修复声明、漏报和建议风险。撤权或删除后重新查询。实验表只供授权对照，不能将历史结论当成当前有效反馈。模型结果不进入投票或正式评审，人工审定和撤销界面仍待实现。
+
+测试见[影子分析回归](../../packages/server/test/feedback-analysis.test.ts)和[双库去重与费用隔离](../../packages/store/test/review-feedback.test.ts)。[合成样本](../../eval/feedback/holdout.json)用于检查契约。真实分类质量、跨工作区总费用上限和消息与入队的事务一致性仍需验收。
 
 ### 配置提案
 

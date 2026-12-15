@@ -1,4 +1,4 @@
-import { contentHashOf, type AppConfig, type ReviewEvent } from "@aicr/core";
+import { contentHashOf, scrubText, type AppConfig, type ReviewEvent } from "@aicr/core";
 import { computeProblemFingerprint, type ManagedReviewFeedback } from "@aicr/outputs";
 import { feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
 export type { ReviewFeedbackEvent } from "@aicr/store";
@@ -20,7 +20,7 @@ const envelope = z.object({
 });
 type Statement = typeof feedbackLabels[number];
 
-/** Embedded hosts supply authorization and durable storage. No message bodies enter this interface. */
+/** The durable receipt excludes text. A separate opt-in callback accepts eligible excerpts only. */
 export interface ReviewFeedbackBinding {
   readonly namespace: string;
   readonly instance: string;
@@ -30,7 +30,9 @@ export interface ReviewFeedbackBinding {
   readonly authorize: (input: {
     actor: string; author: string; target: string; workspace: string; scope: string; parent?: string;
   }) => Promise<boolean>;
-  readonly receive: (event: ReviewFeedbackEvent) => Promise<void>;
+  readonly receive: (event: ReviewFeedbackEvent) => Promise<void | boolean>;
+  /** Optional, separately authorized analysis of a new single-reference mention. */
+  readonly analyze?: (target: ReviewFeedbackTarget, event: ReviewFeedbackEvent, text: string) => Promise<void>;
 }
 
 type Trigger = AppConfig["triggers"][number];
@@ -48,7 +50,7 @@ function feedbackScope(binding: ReviewFeedbackBinding, config: VcsWebhookConfig,
 }
 
 export function bindReviewFeedback(trigger: Trigger, config: VcsWebhookConfig, store: ReviewFeedbackStore,
-  current: () => boolean | Promise<boolean> = () => true): VcsWebhookConfig {
+  current: () => boolean | Promise<boolean> = () => true, analyze?: ReviewFeedbackBinding["analyze"]): VcsWebhookConfig {
   const policy = trigger.review_feedback;
   if (!policy?.enabled || !config.webhookSecret?.trim() || !config.repoRef || config.resolveWorkspace ||
       config.repoMappings?.length || trigger.name !== config.triggerName || trigger.enabled === false ||
@@ -59,6 +61,7 @@ export function bindReviewFeedback(trigger: Trigger, config: VcsWebhookConfig, s
     repositoryId: policy.repository_id, botId: policy.bot_id, botLogin: policy.bot_login,
     authorize: async ({ actor, author }) => allowed.has(actor) && allowed.has(author) && await current(),
     receive: store.receive,
+    ...(analyze && policy.analysis?.mode === "shadow" ? { analyze } : {}),
   } };
 }
 
@@ -139,6 +142,18 @@ export function parseFeedbackText(body: string, login: string, reply = false, ch
   return { kind: "feedback", references, statement } as const;
 }
 
+function analysisText(body: string, login: string, reference: string) {
+  const line = body.trim();
+  if (line !== visibleText(body) || /[\r\n]/u.test(line)) return undefined;
+  const match = /^(\S+)\s+(\S+)\s+(.+)$/u.exec(line);
+  if (!match || match[1]!.toLowerCase() !== "@" + login.toLowerCase() || match[2] !== reference) return undefined;
+  const text = match[3]!;
+  if (feedbackLabels.some(label => label === text) || /@|https?:\/\/|\bF-[A-Z0-9]{6,16}\b/iu.test(text) ||
+      !/\p{L}/u.test(text) || /^(?:thanks?|thank you|谢谢|多谢|收到|ok|lgtm)[\s\p{P}]*$/iu.test(text) ||
+      Buffer.byteLength(text) > 4096 || scrubText(text).matches.length) return undefined;
+  return text;
+}
+
 /** Called only after the HTTP entrypoint has checked the original request signature. */
 export async function interceptReviewFeedback(provider: string, name: string, payload: unknown,
   config: VcsWebhookConfig): Promise<boolean> {
@@ -168,11 +183,25 @@ export async function interceptReviewFeedback(provider: string, name: string, pa
     ...(item.in_reply_to_id ? { parent: item.in_reply_to_id } : {}),
   })) return true;
   const common = { scope, messageKey: contentHashOf([scope, name, item.id]), version: Date.parse(timestamp) };
-  await binding.receive(deleted || text.kind !== "feedback"
-    ? { ...common, operation: deleted ? "delete" : "withdraw", references: [] }
-    : { ...common, operation: "record", statement: text.statement, references: text.references,
-      principals: [row.sender.id, item.user.id].map(id => contentHashOf([scope, id])),
-      ...(item.in_reply_to_id ? { parent: item.in_reply_to_id } : {}) });
+  if (deleted || text.kind !== "feedback") {
+    await binding.receive({ ...common, operation: deleted ? "delete" : "withdraw", references: [] });
+    return true;
+  }
+  const excerpt = binding.analyze && text.statement === "needs_review" && text.references.length === 1 && !item.in_reply_to_id
+    ? analysisText(item.body ?? "", binding.botLogin, text.references[0]!) : undefined;
+  const event: ReviewFeedbackEvent = { ...common, operation: "record", statement: text.statement, references: text.references,
+    principals: [row.sender.id, item.user.id].map(id => contentHashOf([scope, id])),
+    ...(excerpt ? { analysisDigest: contentHashOf([common, excerpt]) } : {}),
+    ...(item.in_reply_to_id ? { parent: item.in_reply_to_id } : {}) };
+  const changed = await binding.receive(event);
+  if (changed === true && excerpt && binding.analyze) {
+    try {
+      await binding.analyze({ triggerName: config.triggerName, workspaceId: config.workspaceId,
+        repositoryId: binding.repositoryId, pullNumber: Number(targetId) }, event, excerpt);
+    } catch {
+      console.warn(JSON.stringify({ level: "warn", msg: "Could not queue feedback analysis." }));
+    }
+  }
   return true;
 }
 
@@ -244,4 +273,18 @@ export function summarizeReviewFeedback(rows: ReturnType<typeof projectReviewFee
       disputed: statements.has("false_positive") && statements.has("confirmed"),
     })),
   };
+}
+
+/** Build a fresh work list from authorized rows. Model output never determines the queue or the vote count. */
+export function reviewFeedbackQueue(rows: ReturnType<typeof projectReviewFeedback>) {
+  const disputed = new Set(summarizeReviewFeedback(rows).findings.filter(row => row.disputed).map(row => row.findingId));
+  return rows.flatMap(({ event, findingId, reportVersion }) => {
+    const reasons: string[] = [];
+    if (!findingId || !reportVersion) reasons.push("unbound");
+    else if (disputed.has(findingId)) reasons.push("disputed");
+    if (event.statement !== "confirmed") reasons.push(event.statement ?? "needs_review");
+    if (!reasons.length) return [];
+    return [{ messageKey: event.messageKey, version: event.version, source: event.imGrant ? "im" : "vcs",
+      findingId, reportVersion, reasons }];
+  });
 }

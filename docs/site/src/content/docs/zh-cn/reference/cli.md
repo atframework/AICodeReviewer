@@ -131,6 +131,8 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 | 参数 | 说明 |
 | --- | --- |
 | `--eval-dir <path>` | 包含 eval JSON fixture 的目录 |
+| `--verify-candidates <n>` | 主审评分后复核候选，整批最多追加 1 到 100 次模型请求 |
+| `--base-prompt <path>` | 基础 system prompt 模板路径 |
 | `--routing-captures <file>` | 将已记录的选路结果与固定夹具的预期比较 |
 | `--validate-only` | 仅校验 fixture，不加载 config 或 LLM |
 
@@ -140,7 +142,10 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 以及已采集的 `assigned`、`assessed` 和 `reviews`。`reviews` 可记录 `simple`、`complex`
 与 `routed` 三路的 `modelIdentity`、`status`、`problems`，以及可用的 `requests`、
 `costUsd`、`durationMs`。输出按全局和工作区分别统计初派、参考回判、可比较的质量样例及证据覆盖。
-| `--base-prompt <path>` | 基础 system prompt 模板路径 |
+
+使用 `aicr eval --verify-candidates 8` 可检查模拟过滤会漏掉哪些问题。默认关闭。该选项会调用 `eval` 工作区的模型链，重试和备用模型共用八次额度。不能与 `--validate-only` 或 `--routing-captures` 同用。只向已获准处理样本内容的模型发送补丁与候选。
+
+`verification.results` 用从零开始的 `sample` 和 `candidate` 对应主报告的样本和主审问题顺序。复核者只看补丁，对缺陷与建议分别判断。只有证伪、历史既有及有明确保留目标的重复项从模拟列表移除。无法定位到新增行、输入敏感或过长、证据不足、超时和超额的候选仍保留。检查 `verification.lostMatches` 中的命中损失，并比较 `verification.simulatedQuality` 和原 `quality`。原评分和退出码不受影响。
 
 Fixture 位于 `eval/*.json`。根 CI 流水线在每次变更时运行 `pnpm eval:validate`
 （即 `eval --validate-only`）。

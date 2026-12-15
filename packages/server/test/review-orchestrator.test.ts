@@ -109,6 +109,40 @@ function createVcs(sourceRoot: string): DiffCapableVcsAdapter {
 }
 
 describe("runReviewOrchestration", () => {
+  it("snapshots only pinned hosted webhook candidates and isolates queue failures from publication", async () => {
+    const parent = join("build", "tmp", "review-quality");
+    await mkdir(parent, { recursive: true });
+    const root = await mkdtemp(join(parent, "candidate-orchestration-"));
+    try {
+      const headSha = "a".repeat(40);
+      const baseSha = "b".repeat(40);
+      const problem = { file: "src/app.ts", line: 2, severity: "high", category: "logic", message: "Duplicate writes" };
+      const scheduleCandidateShadow = vi.fn(async () => { throw new Error("offline"); });
+      const publishProblem = vi.fn(async () => []);
+      const execute = (dryRun: boolean, runSource: "webhook" | "admin_rereview", base = baseSha) =>
+        runReviewOrchestration({ hostedDag: true, runSource, reviewEvent: { ...createReviewEventFixture(), headSha, baseSha: base },
+          provider: "gitea", eventName: "pull_request", payload: {} }, {
+          baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, dryRun, model,
+          configVersion: { configSnapshotId: "snapshot", databaseRevision: 1, fileDigest: "digest" },
+          vcs: { ...createVcs(root), async listChanges() {
+            return { baseRevision: baseSha, headRevision: headSha, files: [problem.file] };
+          } },
+          llm: { async complete() { return { providerId: model.providerId, modelId: model.modelId, raw: {},
+            content: JSON.stringify({ problems: [problem], summary: "Duplicate writes" }) }; } },
+          outputPublisher: { publishProblem, publishSummary: async () => [] }, scheduleCandidateShadow,
+        });
+      const baseline = await execute(false, "admin_rereview");
+      await execute(true, "webhook");
+      await execute(false, "webhook", "c".repeat(40));
+      expect(scheduleCandidateShadow).not.toHaveBeenCalled();
+      const observed = await execute(false, "webhook");
+      expect(scheduleCandidateShadow).toHaveBeenCalledWith(expect.objectContaining({ snapshotId: "snapshot",
+        problems: [expect.objectContaining(problem)] }));
+      expect(observed.outputState).toEqual(baseline.outputState);
+      expect(publishProblem).toHaveBeenCalledTimes(3);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("records evidence receipts only for delivered current lines without changing the published findings", async () => {
     const root = await mkdtemp(join(tmpdir(), "aicr-references-"));
     try {

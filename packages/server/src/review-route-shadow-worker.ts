@@ -20,7 +20,7 @@ function unknown(job: ReviewRouteShadowJob, reason: ShadowOutcome) {
 }
 
 export function createReviewRouteShadowWorker(options: {
-  readonly queue: ReturnType<typeof createReviewRouteShadowStore>;
+  readonly queue: Pick<ReturnType<typeof createReviewRouteShadowStore>, "claim" | "start" | "settle" | "expire">;
   readonly prepare: (job: ReviewRouteShadowJob, signal: AbortSignal) => Promise<ShadowExecutable | ShadowOutcome>;
   readonly log: (message: string) => void;
   readonly pollMs?: number;

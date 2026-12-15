@@ -344,6 +344,11 @@ export const githubAppAuthSchema = z
 
 const feedbackId = z.string().regex(/^[1-9]\d{0,19}$/u);
 const reviewFeedbackSchema = z.strictObject({
+  analysis: z.strictObject({
+    mode: z.enum(["rules_only", "shadow"]),
+    model_chain: modelChainReferenceSchema.optional(),
+    daily_budget_usd: z.number().min(0).max(1_000_000).optional(),
+  }).optional(),
   enabled: z.boolean(),
   repository_id: feedbackId,
   bot_id: feedbackId,
@@ -2012,6 +2017,17 @@ const appConfigRefinement = (
     const hasTokenEnv = typeof tokenEnv === "string" && tokenEnv.length > 0;
     const appConfig = trigger.app;
     const hasApp = isPlainObject(appConfig);
+    const analysis = trigger.review_feedback?.analysis;
+    if (analysis?.mode === "shadow") {
+      const path = ["triggers", index, "review_feedback", "analysis"];
+      if (!analysis.model_chain || !Object.hasOwn(config.llm.model_chain, analysis.model_chain) ||
+          !config.llm.model_chain[analysis.model_chain]?.length) {
+        ctx.addIssue({ code: "custom", path: [...path, "model_chain"], message: "Feedback analysis requires an explicit nonempty model chain." });
+      }
+      if ((analysis.daily_budget_usd ?? 0) < 0.000001) {
+        ctx.addIssue({ code: "custom", path: [...path, "daily_budget_usd"], message: "Feedback analysis requires a positive daily budget of at least one microdollar." });
+      }
+    }
     if (trigger.review_feedback?.enabled) {
       const workspaces = Object.values(config.workspaces.instances);
       const pinned = workspaces.filter(workspace => workspace.source_repo?.trigger === trigger.name);

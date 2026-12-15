@@ -63,6 +63,7 @@ export const reviewRoutingEvaluationFields = {
   complex_simple_replay_rate: z.number().min(0).max(1),
   min_effective_samples_per_tier: z.number().int().min(1),
   shadow_daily_budget_usd: z.number().min(0).max(1_000_000),
+  candidate_daily_budget_usd: z.number().min(0).max(1_000_000),
   shadow_max_concurrency: z.number().int().min(1).max(32),
 };
 export const reviewRoutingFields = { enabled: z.boolean(), strategy_name: strategyNameSchema, ...reviewRoutingModelFields,

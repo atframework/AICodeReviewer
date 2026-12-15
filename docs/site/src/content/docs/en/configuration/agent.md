@@ -114,7 +114,13 @@ In the admin dashboard, open **Triggers** and expand **PR review feedback** for 
 
 To collect feedback, set [`triggers[].review_feedback`](/en/reference/config-fields/) on a signed GitHub or Gitea trigger with one static `source_repo` workspace. Use persistent SQLite or PostgreSQL and the same repository and bot for the `update_existing` PR channel. Configure the webhook secret and, for Gitea, the instance base URL. Quote all numeric IDs. Both the sender and the comment author must be on the allowlist.
 
-Copy the reference from the open issues list into a new comment, for example `@aicr F-0123456789ABCDEF false_positive`. Use your bot's login. A later edit to the summary preserves the original mapping. A missing or ambiguous receipt leaves feedback unbound. The service stores normalized statements without comment text. It sends no reply and calls no model. Omit the block to keep collection off. Embedded hosts can supply their own `feedback` binding to `createServerApp`.
+Copy the reference from the open issues list into a new comment, for example `@aicr F-0123456789ABCDEF false_positive`. Use your bot's login. A later edit to the summary preserves the original mapping. A missing or ambiguous receipt leaves feedback unbound. The service stores normalized statements without comment text. It sends no reply. Model analysis is off by default. Omit the block to keep collection off. Embedded hosts can supply their own `feedback` binding to `createServerApp`.
+
+### Optional feedback classification
+
+After migration `038_feedback_analysis`, configure the same `AICR_CONFIG_SECRETS_KEY` on each replica. Under the trigger's `review_feedback`, set `analysis.mode` to `shadow`, name an approved group in `analysis.model_chain`, and set a positive `analysis.daily_budget_usd` per workspace. Use a priced model with token limits. Choose `rules_only` to stop new calls.
+
+For a new single-line comment such as `@aicr F-0123456789ABCDEF This is already guarded.`, the worker can send the sentence and a temporary target ID to that model after validating the reference and permissions. The queue encrypts the temporary input and removes it on settlement or expiry. Each message version allows one request. Explicit labels and IM feedback use rules. Classification never changes the original statement or posts a reply.
 
 ## Agent Improvement Loop
 

@@ -24,7 +24,7 @@ import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
 import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
 import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
-import { REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
+import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
 import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, SQLITE_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
 import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
@@ -649,4 +649,6 @@ export const STORE_SQLITE_MIGRATIONS = [
   { name: "034_review_metric_rollups", sql: reviewMetricRollupSql("sqlite") },
   { name: "035_review_feedback", sql: REVIEW_FEEDBACK_SQL },
   { name: "036_im_feedback", sql: IM_FEEDBACK_SQL },
+  { name: "037_candidate_shadow", sql: CANDIDATE_SHADOW_SQL },
+  { name: "038_feedback_analysis", sql: FEEDBACK_ANALYSIS_SQL },
 ];

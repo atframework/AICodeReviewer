@@ -108,6 +108,14 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 `aicr_routing_reference_cost_microdollars` 给出已知费用，单位为百万分之一美元。匿名抓取只提供全局汇总，
 工作区标签由对应出口的允许列表控制。两种出口均排除请求 ID、路径及回判正文。
 
+## 候选复核作业
+
+迁移至 `037_candidate_shadow` 后，在一个已授权的工作区设置 `review.routing.evaluation.enabled: true` 和正数 `candidate_daily_budget_usd`。每个副本配置相同的 `AICR_CONFIG_SECRETS_KEY`，使用持久化 SQLite 或 PostgreSQL。预算默认零，按工作区和 UTC 日期独立核算，与选路抽样和预算分开。复核所用普通评审模型必须提供价格、输入与输出上限。未定价或单次最大费用超过余额时不派发。每个工作区最多同时执行一个作业。
+
+[执行流程](builtin-agent-whitepaper.md#服务端候选复核)使用最长 15 分钟的作业期限和 60 秒领取租约，单次模型请求限制 25 秒。原始解析补丁和复核用户消息分别限制 64 KiB，加密前整个快照限制 128 KiB。配置改变或工作区失去授权时，旧任务无法继续派发。将预算归零可停用新任务，已发出的调用仍需结算。密文在结算或过期处理时清除，服务停机期间由恢复后的工作进程处理。结算记录按近期评审保留策略清理，至少保留 24 小时以核算当日预算。
+
+维护者在已授权的工作区内按命名空间、工作区和主审 ID 查询 `candidate_shadow_jobs`。用 `execution_id` 查 `review_model_requests` 的独立账本，避免把复核费用并入主审。`assessment_json` 记录从零开始的候选序号、补丁行编号、判定和建议状态，准入失败或过期记录未决原因。`cost_micros` 为空且存在预留时费用未知。只持久化编号和摘要，不从未知费用推断零支出。当前选路面板不汇总候选结论。
+
 ## 存储与管理面板
 
 1. 在 `packages/store` 为 SQLite/PostgreSQL 增加采集事件或有唯一回执的分钟增量（source_id、event_id）、容量采样（root_id、时间）、决策、标签历史及按 workspace/时间聚合的计数与直方图桶。写入批处理、有限队列、幂等 upsert；查询按 namespace、binding、UTC 时间建索引。只保存归因所需的有限枚举与数值，排除搜索串、路径、diff、prompt 和密钥。复核证据按已有 run 访问边界引用。

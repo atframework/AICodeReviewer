@@ -155,6 +155,10 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   unverified (see the roadmap in [AI docs](../../../docs/ai/index.md)).
   Keep mention identity separate from callback authorization; distinguish
   webhook bots, applications and API bots before selecting protocol behavior.
+  For [feedback analysis](../../../docs/design/review-feedback.md#单仓库影子分析),
+  verify a signed mention against a confirmed receipt. Check revocation
+  before dispatch, UTF-8 evidence boundaries and one physical request per
+  message version. Keep shadow labels separate from the manual queue.
   For [IM feedback](../../../docs/design/review-feedback.md#im-单行反馈与按问题汇总),
   test an old short reference after a PR summary update. Check exact actor,
   conversation, repository and grant expiry again on read. Count review jobs,

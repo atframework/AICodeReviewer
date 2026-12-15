@@ -42,6 +42,7 @@ export interface ReviewFeedbackEvent {
   readonly parent?: string;
   readonly principals?: readonly string[];
   readonly imGrant?: string;
+  readonly analysisDigest?: string;
 }
 
 const hash = /^[a-f0-9]{64}$/u;
@@ -58,11 +59,14 @@ function encodeEntries(entries: readonly ReviewFeedbackEntry[]) {
   }));
 }
 
-function encodePayload({ operation, statement, references, parent, principals, imGrant }: ReviewFeedbackEvent) {
+function encodePayload({ operation, statement, references, parent, principals, imGrant, analysisDigest }: ReviewFeedbackEvent) {
   if (operation !== "record") return "{}";
   if (!statement || !feedbackLabels.includes(statement) || references.some(value => !ref.test(value)) ||
       (principals && (principals.length !== 2 || principals.some(key => !hash.test(key)))) ||
       (parent !== undefined && !remote.test(parent))) throw new Error("Invalid feedback payload");
+  if (analysisDigest !== undefined && (!hash.test(analysisDigest) || imGrant || statement !== "needs_review")) {
+    throw new Error("Invalid feedback analysis digest");
+  }
   return JSON.stringify({ statement, references: [...new Set(references)].sort(), parent, principals, imGrant });
 }
 
@@ -140,25 +144,30 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
         throw new Error("Invalid feedback identity");
       }
       // A conflicting edit in the same timestamp bucket withdraws the claim until a newer revision arrives.
-      await query(`INSERT INTO review_feedback_events (namespace, scope, message_key, version, operation, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (namespace, scope, message_key) DO UPDATE SET
+      // A mode change alone must not turn a duplicate delivery into a conflicting edit.
+      const changed = await query(`INSERT INTO review_feedback_events (namespace, scope, message_key, version, operation, payload_json, analysis_digest)
+        VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, '')) ON CONFLICT (namespace, scope, message_key) DO UPDATE SET
         version=excluded.version,
+        analysis_digest=CASE WHEN excluded.version=review_feedback_events.version THEN NULL ELSE excluded.analysis_digest END,
         operation=CASE WHEN excluded.operation='delete' THEN 'delete'
           WHEN excluded.version=review_feedback_events.version THEN 'withdraw' ELSE excluded.operation END,
         payload_json=CASE WHEN excluded.version=review_feedback_events.version THEN '{}' ELSE excluded.payload_json END
         WHERE review_feedback_events.im_key IS NULL AND review_feedback_events.operation <> 'delete' AND (excluded.operation='delete'
           OR excluded.version > review_feedback_events.version OR (excluded.version=review_feedback_events.version
-          AND excluded.payload_json <> review_feedback_events.payload_json)) RETURNING version`,
-      [namespace, scope, messageKey, version, operation, encodePayload(event)]);
+          AND (excluded.payload_json <> review_feedback_events.payload_json
+            OR excluded.analysis_digest <> review_feedback_events.analysis_digest))) RETURNING version`,
+      [namespace, scope, messageKey, version, operation, encodePayload(event), operation === "record" ? event.analysisDigest ?? "" : ""]);
+      return changed.length === 1;
     },
     async events(scope: string): Promise<ReviewFeedbackEvent[]> {
       const rows = await query<{ message_key: string; version: string | number;
-        operation: ReviewFeedbackEvent["operation"]; payload_json: string }>(
-        `SELECT message_key, version, operation, payload_json FROM review_feedback_events
+        operation: ReviewFeedbackEvent["operation"]; payload_json: string; analysis_digest: string | null }>(
+        `SELECT message_key, version, operation, payload_json, analysis_digest FROM review_feedback_events
          WHERE namespace=? AND scope=? ORDER BY message_key`, [namespace, scope]);
       return rows.map(row => ({
         scope, messageKey: row.message_key, version: Number(row.version), operation: row.operation,
         references: [], ...JSON.parse(row.payload_json) as Partial<ReviewFeedbackEvent>,
+        ...(row.analysis_digest ? { analysisDigest: row.analysis_digest } : {}),
       }));
     },
   };

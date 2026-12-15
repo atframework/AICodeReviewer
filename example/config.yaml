@@ -986,6 +986,7 @@ review:
   #     complex_simple_replay_rate: 0
   #     min_effective_samples_per_tier: 30
   #     shadow_daily_budget_usd: 0      # Shared UTC workspace budget; 0 keeps inline assessments and disables background comparisons.
+  #     candidate_daily_budget_usd: 0   # Independent UTC workspace budget for one candidate per hosted GitHub/Gitea PR review. Requires AICR_CONFIG_SECRETS_KEY.
   #     shadow_max_concurrency: 1       # Per workspace across replicas using the same business database.
   languages_auto_detect: true
   # Path globs: * stays within one directory; ** spans zero or more directories.

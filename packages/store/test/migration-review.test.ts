@@ -112,6 +112,8 @@ describe.skipIf(!process.env.AICR_PG_TEST_URL)("PostgreSQL migration review", ()
           "032_agent_improvement_index", "033_agent_orchestration_window", "034_review_metric_rollups",
           "035_review_feedback",
           "036_im_feedback",
+          "037_candidate_shadow",
+          "038_feedback_analysis",
         ]);
         const store = createAgentOrchestrationStore(upgraded, namespace);
         expect(await store.readImprovementMatches("project", ["finding", "removed"])).toEqual({

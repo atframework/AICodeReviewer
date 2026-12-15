@@ -63,6 +63,7 @@ import {
   BUILTIN_AGENT_DIR_NAME,
 } from "@aicr/agents";
 import type { BuiltinReviewSessionRecovery } from "./builtin-review-session.js";
+import type { CandidateSnapshot } from "./candidate-shadow.js";
 import { prepareBuiltinSessionFork } from "./builtin-session-navigation.js";
 import { createReviewDataHandler } from "./review-data.js";
 import type { HostedReviewEvidence, ReviewModelRequestJournal } from "@aicr/store";
@@ -263,6 +264,7 @@ export interface ReviewOrchestrationContext {
 }
 
 export interface ServerReviewOrchestrationOptions {
+  readonly scheduleCandidateShadow?: (input: CandidateSnapshot) => Promise<void>;
   readonly runWithReviewDag?: ((context: ReviewOrchestrationContext, options: ServerReviewOrchestrationOptions) =>
     Promise<ReviewOrchestrationResult>) | undefined;
   readonly signal?: AbortSignal | undefined;
@@ -5541,6 +5543,18 @@ async function executeReviewInRunDirs(
   }
   const fileDigest = options.configVersion?.fileDigest;
   const snapshotId = options.configVersion?.configSnapshotId ?? (fileDigest ? `file:${fileDigest}` : undefined);
+  if (options.scheduleCandidateShadow && snapshotId && !options.dryRun && !context.signal?.aborted &&
+      context.hostedDag && (context.runSource ?? "webhook") === "webhook" && !event.requestOrigin &&
+      event.targetKind === "pull_request" && (event.provider === "github" || event.provider === "gitea") &&
+      pinnedHead && range.headRevision === event.headSha && range.baseRevision === event.baseSha &&
+      /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(event.baseSha ?? "") && diff && outputState.problems.length &&
+      !options.taskContextBuilder && !compressed && llmSystemPrompt.includes(patchText)) {
+    try {
+      await options.scheduleCandidateShadow({ event, runId, snapshotId, diff, problems: outputState.problems });
+    } catch {
+      console.warn(JSON.stringify({ level: "warn", msg: "Could not queue a candidate verification." }));
+    }
+  }
   if (replay && snapshotId && !context.signal?.aborted) {
     const { providerId, modelId } = completion.llmResult;
     try {

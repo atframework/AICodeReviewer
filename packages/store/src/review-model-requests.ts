@@ -20,7 +20,7 @@ export const REVIEW_MODEL_REQUESTS_SQL = `
 `;
 
 export type ModelRequestPhase = "primary" | "follow_up" | "diff_summary" | "session_compaction" | "compaction" | "classifier"
-  | "subagent" | "long_task_step" | "long_task_verify"
+  | "subagent" | "long_task_step" | "long_task_verify" | "candidate_verify" | "feedback_analysis"
   | "planner" | "replan" | "execute" | "verify" | "review" | "summary" | "memory_extraction" | "improvement_loop";
 type ModelIdentity = { readonly providerId: string; readonly modelId: string };
 type RunIdentity = { readonly workspaceId: string; readonly runId: string };

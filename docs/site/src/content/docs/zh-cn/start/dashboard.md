@@ -150,6 +150,8 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 
 历史窗口复用完整的 UTC 小时桶，近期窗口的边缘可复用完整分钟桶，不足整桶的部分读取原始记录。迟到回判和参考作业费用归入原决策窗口。小时汇总按 `observability.review_metrics.retention_days` 保留，分钟桶保留 48 小时。
 
+**候选复核**使用工作区独立预算 `review.routing.evaluation.candidate_daily_budget_usd`，默认为零。启用前开启评估，将持久化存储迁移到 `037_candidate_shadow`，在所有副本配置相同的 `AICR_CONFIG_SECRETS_KEY`，并为模型设置价格和 token 上限。对符合条件的 GitHub、Gitea PR Webhook，服务从固定补丁中选取一条候选独立复核。工作进程在结算或过期处理时清除加密输入。结论不改变正式评论，也不计入选路统计。将预算归零可停用。
+
 可设 `review.routing.evaluation.enabled: false` 关闭评估。关闭期间记录的决策仍计入策略使用量，历史质量样本不会补录。
 `storage.retention.recent_runs.max_age_months` 控制选路决策和关联影子作业的保留期。
 领取中的分类、未到期的待处理影子作业和计入当日影子预算的记录继续保留。
