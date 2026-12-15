@@ -140,6 +140,7 @@ Narrative: [VCS providers](/en/integrations/vcs-providers/).
 | `triggers[].review_feedback.analysis.mode` | enum | `rules_only` | Omit analysis to keep rule parsing. Choose `shadow` for a separate, non-publishing classification pass. |
 | `triggers[].review_feedback.analysis.model_chain` | string | — | Required in shadow mode. Name an approved nonempty group under `llm.model_chain`. |
 | `triggers[].review_feedback.analysis.daily_budget_usd` | number | — | Independent UTC daily limit per workspace. Shadow mode requires at least 0.000001 USD. |
+| `triggers[].review_feedback.analysis.global_daily_budget_usd` | number | — | All feedback analysis in a namespace shares the lowest explicit UTC daily limit across enabled shadow triggers. Zero pauses calls. |
 | `triggers[].user` | string | — | Literal P4 user (identifier, not sealed); mutually exclusive with `user_env` |
 | `triggers[].ticket` | string | — | Literal P4 ticket; mutually exclusive with `ticket_env`; sealed when published to the database |
 | `triggers[].password` | string | — | Literal P4/SVN password; mutually exclusive with `password_env`; sealed when published to the database |
@@ -648,6 +649,10 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.routing.evaluation.min_effective_samples_per_tier` | integer | `30` | Minimum effective sample size in each initially assigned tier with traffic before the dashboard shows a point estimate. |
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | UTC daily comparison budget in USD per workspace, shared by both comparison directions. Zero keeps inline assessments available with zero comparison requests. |
 | `review.routing.evaluation.candidate_daily_budget_usd` | number | `0` | Separate UTC daily budget per workspace for candidate verification. Zero disables it. Requires evaluation, persistent storage and `AICR_CONFIG_SECRETS_KEY`. |
+| `review.routing.evaluation.specialist_daily_budget_usd` | number | `0` | Independent UTC daily budget per workspace for data integrity checks and verification. Zero disables them. Requires evaluation, persistent storage and `AICR_CONFIG_SECRETS_KEY`. |
+| `review.routing.evaluation.specialist_extended` | boolean | `false` | Allow access, deployment, concurrency, compatibility, configuration and performance under the same specialist budget. Two roles total. |
+| `review.routing.evaluation.candidate_context_enabled` | boolean | `false` | Let verification reuse explicitly cited lines already read in the current session. |
+| `review.routing.evaluation.specialist_data_paths` | string[] | `[]` | Additional files or directories for recovery checks. Enter repository-relative paths without globs or trailing slashes. Up to 32 per layer, 256 characters each. Inherited paths remain active. |
 | `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | Concurrent comparisons per workspace across replicas sharing the business database. Range 1–32. |
 | `review.routing.complex_model_chain` | string | effective primary model group | Model group for complex changes and classification fallbacks. |
 | `review.routing.orchestration.enabled` | boolean | `false` | Admit read-only v2 long tasks from a fixed machine API source. |

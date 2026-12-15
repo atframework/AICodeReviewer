@@ -1,6 +1,7 @@
 import { isRoutingHoldoutExpectation, matchFindings, type RoutingHoldoutExpectation } from "./routing-holdout-calibration.js";
 export { compareRoutingHoldout, parseRoutingHoldoutCaptures, routingHoldoutFingerprint } from "./routing-holdout-calibration.js";
 
+export { compareQualityPilot, qualityFingerprint } from "./quality-pilot.js";
 export const evalPackageName = "@aicr/eval";
 
 const EVAL_SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;

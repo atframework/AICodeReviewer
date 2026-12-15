@@ -141,6 +141,8 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 | --- | --- |
 | `--eval-dir <path>` | Directory containing eval JSON fixtures |
 | `--verify-candidates <n>` | Check findings after scoring, with a total limit of 1 to 100 extra model requests |
+| `--quality-manifest` | Print fixture IDs and fingerprints for a quality pilot |
+| `--quality-pilot <file>` | Compare three adjudicated runs on identical fixtures offline |
 | `--base-prompt <path>` | Path to base system prompt template |
 | `--routing-captures <file>` | Compare previously recorded routing runs with the fixed fixture expectations |
 | `--validate-only` | Validate fixtures without loading config or LLM |
@@ -156,6 +158,8 @@ report shows separate routing and reference scores, comparable quality outcomes,
 and evidence coverage for each workspace and the full set.
 
 Run `aicr eval --verify-candidates 8` to see which matches a filter would lose. This optional pass uses the model chain for workspace `eval`. Retries and fallback models share the eight requests. Use models authorized to receive the patches and findings. Omit this flag with `--validate-only` or `--routing-captures`.
+
+From the source tree, run `aicr eval --eval-dir eval/quality/cases --quality-manifest` to check fingerprints, then `aicr eval --eval-dir eval/quality/cases --quality-pilot eval/quality/pilot.json`. Neither command calls a model. Synthetic captures compare the primary review, added verification and added specialist discovery. Check high-risk losses, costs, p95 and `blockers`. A successful run never enables filtering.
 
 In `verification.results`, zero-based `sample` and `candidate` indices follow fixture and finding order. The verifier sees only patch evidence and one claim. It evaluates the defect and the proposed fix separately. The simulation removes refuted and pre-existing findings and exact duplicates with a confirmed target. It keeps uncertain findings, invalid anchors, sensitive or oversized inputs, timeouts and over-budget cases. Inspect `verification.lostMatches` and compare `verification.simulatedQuality` with the original `quality`. The original score and exit code stay unchanged.
 

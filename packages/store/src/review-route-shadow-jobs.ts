@@ -54,6 +54,7 @@ export interface ReviewRouteShadowJob extends ReviewRouteShadowSource {
 }
 
 interface ShadowReservation {
+  readonly globalBudgetMicros?: number;
   readonly costMicros: number;
   readonly dailyBudgetMicros: number;
   readonly maxConcurrent: number;
@@ -115,7 +116,7 @@ function boundedJson(value: object, limit: number): string {
   return json;
 }
 
-type SealedJobTable = "candidate_shadow_jobs" | "feedback_analysis_jobs";
+type SealedJobTable = "candidate_shadow_jobs" | "feedback_analysis_jobs" | "specialist_shadow_jobs";
 function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route_shadow_jobs" | SealedJobTable) {
   const now = store.kind === "sqlite" ? "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
     : "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
@@ -150,6 +151,8 @@ function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route
     },
     async start(job: ReviewRouteShadowJob, reservation: ShadowReservation): Promise<ShadowAdmission> {
       const { costMicros, dailyBudgetMicros, maxConcurrent } = reservation;
+      const cap = reservation.globalBudgetMicros;
+      if (cap !== undefined && (!Number.isSafeInteger(cap) || cap < costMicros || table !== "feedback_analysis_jobs")) return "budget";
       if (![costMicros, dailyBudgetMicros, maxConcurrent].every(n => Number.isSafeInteger(n) && n > 0)) return "budget";
       const day = `(${statementNow} / ${dayMs})`;
       const countActive = `SELECT count(*) AS n FROM ${table} WHERE namespace = ? AND workspace_id = ?
@@ -157,9 +160,12 @@ function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route
       const reserve = `UPDATE ${table} SET state = 'started', claimed_until = deadline,
           budget_day = ${day}, reserved_micros = ? WHERE ${owned} AND state = 'claimed'
         AND ? + COALESCE((SELECT SUM(COALESCE(cost_micros, reserved_micros)) FROM ${table}
-          WHERE namespace = ? AND workspace_id = ? AND budget_day = ${day}), 0) <= ? RETURNING run_id`;
+          WHERE namespace = ? AND workspace_id = ? AND budget_day = ${day}), 0) <= ?
+        ${cap === undefined ? "" : `AND ? + COALESCE((SELECT SUM(COALESCE(cost_micros, reserved_micros)) FROM ${table}
+          WHERE namespace = ? AND budget_day = ${day}), 0) <= ?`} RETURNING run_id`;
       const scope = [namespace, job.workspaceId];
       const params = [costMicros, ...fence(job), costMicros, ...scope, dailyBudgetMicros];
+      if (cap !== undefined) params.push(costMicros, namespace, cap);
       type Counter = { readonly n: string | number };
       if (store.kind === "sqlite") {
         const sqlite = store.sqlite;
@@ -174,8 +180,10 @@ function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route
         await client.query("BEGIN");
         await client.query("SET LOCAL lock_timeout = '500ms'");
         const lock = table === "review_route_shadow_jobs" ? "review-shadow-budget" :
-          table === "candidate_shadow_jobs" ? "candidate-budget" : "feedback-budget";
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify([lock, namespace, job.workspaceId])]);
+          table === "candidate_shadow_jobs" ? "candidate-budget" :
+          table === "specialist_shadow_jobs" ? "specialist-budget" : "feedback-budget";
+        const lockScope = table === "feedback_analysis_jobs" ? [lock, namespace] : [lock, namespace, job.workspaceId];
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(lockScope)]);
         const [count] = (await client.query<Counter>(`SELECT count(*) AS n FROM ${table} WHERE namespace = $1 AND workspace_id = $2 AND state = 'started' AND deadline > ${statementNow}`, scope)).rows;
         const busy = Number(count?.n ?? 0) >= maxConcurrent;
         let index = 0;
@@ -274,6 +282,12 @@ export const CANDIDATE_SHADOW_SQL = `
 export const FEEDBACK_ANALYSIS_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_shadow", "feedback_analysis") + `
   ALTER TABLE review_feedback_events ADD COLUMN analysis_digest TEXT;
 `;
+
+export const SPECIALIST_SHADOW_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_shadow", "specialist_shadow");
+
+export function createSpecialistShadowStore(store: StoreDb, namespace: string) {
+  return sealedJobs(store, namespace, "specialist_shadow_jobs");
+}
 
 export function createCandidateShadowStore(store: StoreDb, namespace: string) {
   return sealedJobs(store, namespace, "candidate_shadow_jobs");

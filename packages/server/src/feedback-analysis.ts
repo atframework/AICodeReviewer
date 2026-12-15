@@ -1,4 +1,4 @@
-import { contentHashOf, type ConfigSecretSealing } from "@aicr/core";
+import { contentHashOf, type AppConfig, type ConfigSecretSealing } from "@aicr/core";
 import type { ChatCompletionClient, DirectModelRequestReceipt, ModelSpec } from "@aicr/llm";
 import type { createFeedbackAnalysisStore, ReviewFeedbackEvent, ReviewModelRequestJournal, ReviewRouteShadowJob } from "@aicr/store";
 import { z } from "zod";
@@ -57,7 +57,18 @@ export async function enqueueFeedbackAnalysis(queue: Queue, namespace: string, s
   return queue.enqueue(key, target.workspaceId, promptDigest, snapshot, sealed);
 }
 
+export function feedbackBudget(config: AppConfig) {
+  const caps = config.triggers.flatMap(trigger => {
+    const policy = trigger.review_feedback;
+    const cap = policy?.analysis?.global_daily_budget_usd;
+    return trigger.enabled !== false && policy?.enabled && policy.analysis?.mode === "shadow" && cap !== undefined
+      ? [Math.floor(cap * 1_000_000)] : [];
+  });
+  return caps.length ? { globalBudgetMicros: Math.min(...caps) } : {};
+}
+
 interface Admission {
+  readonly globalBudgetMicros?: number;
   readonly budgetMicros: number;
   readonly model: ModelSpec;
   readonly llm: ChatCompletionClient;
@@ -77,11 +88,12 @@ export async function prepareFeedbackAnalysis(job: ReviewRouteShadowJob, namespa
   const bound = maxModelRequestMicros(grant.model);
   if (bound === undefined) return "unpriced_model" as const;
   const reservationMicros = Math.max(1, bound);
-  if (reservationMicros > grant.budgetMicros) return "shadow_budget" as const;
+  if (reservationMicros > Math.min(grant.budgetMicros, grant.globalBudgetMicros ?? Infinity)) return "shadow_budget" as const;
   const content = JSON.stringify({ targetRef: "t1", text });
   if (Buffer.byteLength(content) + Buffer.byteLength(prompt) > 8192) return "unavailable_source" as const;
   return {
     reservationMicros, budgetMicros: grant.budgetMicros, maxConcurrent: 1,
+    ...(grant.globalBudgetMicros !== undefined ? { globalBudgetMicros: grant.globalBudgetMicros } : {}),
     async execute(signal: AbortSignal) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
       let requested = false;
@@ -101,6 +113,7 @@ export async function prepareFeedbackAnalysis(job: ReviewRouteShadowJob, namespa
             const current = await authorize(target);
             deadline.throwIfAborted();
             if (!current || current.findingId !== grant.findingId || current.reportVersion !== grant.reportVersion ||
+                current.globalBudgetMicros !== grant.globalBudgetMicros ||
                 current.budgetMicros < reservationMicros || current.model.providerId !== model.providerId ||
                 current.model.modelId !== model.modelId || requested) throw new Error("Feedback grant changed");
             requested = true;

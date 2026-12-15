@@ -49,7 +49,7 @@
 
 ## 评审质量与开发者反馈
 
-RQ01、RQ07 已有一对一评分、跳过预期和分严重度召回统计。RQ02 已接入意图快照、基线路径规则、重复取证复用与证据核对。RQ03 至 RQ05 已支持 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的双库回执、IM 单行反馈和按问题汇总。[单仓库反馈影子分析](docs/design/review-feedback.md#单仓库影子分析)与待核对列表已接入。移行匹配、其他渠道回执、IM 原生引用与撤回及人工裁决仍待实施。RQ06、RQ08 已支持主审按风险选择一个专项复核者，CLI 评测可[独立复核候选并统计模拟过滤损失](docs/ai/builtin-agent-whitepaper.md#候选复核的影子对照)。[服务端单候选影子作业](docs/ai/builtin-agent-whitepaper.md#服务端候选复核)已接入，默认关闭。授权试点、多专项并行、自动裁决、质量面板与 RQ09 真实配对放行仍待实施。
+当前可按[离线配对回放](docs/ai/review-quality-plan.md#离线配对回放)验收 RQ01 至 RQ09。主审支持按路径取证，候选核验和八类专项均为可选影子作业。签名 VCS 反馈、IM 陈述与撤回、独立分析、两轮比较和[质量页裁决](docs/ai/review-observability.md#评审质量与裁决)已接通。下一步用授权的跨项目真实样本验证误抑制、漏检、复发、配对成本和恢复。补齐其他渠道回执、IM 原生引用和同步、扩展平台、真实 CI 接入与人工提示。正式过滤和自动归并须分别通过试点放行。
 
 [评审流程与角色](docs/ai/builtin-agent-whitepaper.md#普通评审的执行流程) · [分步实施与验收](docs/ai/review-quality-plan.md) · [反馈来源、引用与模型链](docs/design/review-feedback.md)
 

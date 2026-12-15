@@ -16,7 +16,8 @@ import { REVIEW_API_EXECUTION_SQL, REVIEW_API_REQUEST_SQL } from "./review-api-r
 import { REVIEW_ROUTE_DECISIONS_SQL, REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL, REVIEW_ROUTE_PROMOTIONS_SQL } from "./review-route-decisions.js";
 import { PLANNING_WINDOW_INDEX_SQL, ROUTING_WINDOW_INDEX_SQL } from "./routing-strata.js";
 import { reviewMetricRollupSql } from "./review-metric-rollup-schema.js";
-import { IM_FEEDBACK_SQL, REVIEW_FEEDBACK_SQL } from "./review-feedback.js";
+import { REVIEW_QUALITY_SQL } from "./review-quality.js";
+import { FEEDBACK_OCCURRENCES_SQL, IM_FEEDBACK_SQL, REVIEW_FEEDBACK_SQL } from "./review-feedback.js";
 import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
 import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
 import { REVIEW_API_SESSION_CHECKPOINTS_SQL } from "./review-api-session-checkpoints.js";
@@ -24,7 +25,7 @@ import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
 import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
 import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
-import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL } from "./review-route-shadow-jobs.js";
+import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
 import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, SQLITE_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
 import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
@@ -651,4 +652,7 @@ export const STORE_SQLITE_MIGRATIONS = [
   { name: "036_im_feedback", sql: IM_FEEDBACK_SQL },
   { name: "037_candidate_shadow", sql: CANDIDATE_SHADOW_SQL },
   { name: "038_feedback_analysis", sql: FEEDBACK_ANALYSIS_SQL },
+  { name: "039_specialist_shadow", sql: SPECIALIST_SHADOW_SQL },
+  { name: "040_feedback_occurrences", sql: FEEDBACK_OCCURRENCES_SQL },
+  { name: "041_review_quality", sql: REVIEW_QUALITY_SQL },
 ];

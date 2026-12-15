@@ -1,4 +1,5 @@
 import type { StoreDb } from "./database.js";
+import { qualityLedger } from "./review-quality.js";
 
 export const REVIEW_FEEDBACK_SQL = `
   CREATE TABLE review_feedback_reports (
@@ -25,6 +26,26 @@ export const IM_FEEDBACK_SQL = `
   CREATE UNIQUE INDEX review_feedback_im_key ON review_feedback_events(namespace, im_key) WHERE im_key IS NOT NULL;
 `;
 
+export const FEEDBACK_OCCURRENCES_SQL = `
+  ALTER TABLE review_feedback_reports ADD COLUMN occurrences_json TEXT;
+`;
+
+export interface FindingOccurrence {
+  readonly path: string;
+  readonly anchor: string;
+  readonly evidence?: string;
+  readonly first: number;
+  readonly last: number;
+  readonly repeated: boolean;
+}
+
+export interface FindingSnapshot {
+  readonly baseline: string;
+  readonly head: string;
+  /** Indexed by the immutable report order. Null denotes missing source evidence. */
+  readonly rows: readonly (FindingOccurrence | null)[];
+}
+
 export interface ReviewFeedbackEntry {
   readonly findingId: string;
   readonly reference: string;
@@ -49,6 +70,18 @@ const hash = /^[a-f0-9]{64}$/u;
 const remote = /^[1-9]\d{0,19}$/u;
 const ref = /^F-[A-Z0-9]{6,16}$/u;
 
+function encodeSnapshot(snapshot: FindingSnapshot | undefined, count: number) {
+  if (!snapshot || !hash.test(snapshot.baseline) || !hash.test(snapshot.head) ||
+      snapshot.rows.length !== count || count > 256) return null;
+  const rows = snapshot.rows.map(row => {
+    if (!row || !hash.test(row.path) || !hash.test(row.anchor) || typeof row.repeated !== "boolean" ||
+        !Number.isSafeInteger(row.first) || !Number.isSafeInteger(row.last) || row.first < 1 || row.last < row.first) return null;
+    const { path, anchor, first, last, repeated } = row;
+    return { path, anchor, first, last, repeated, ...(row.evidence && hash.test(row.evidence) ? { evidence: row.evidence } : {}) };
+  });
+  return JSON.stringify({ baseline: snapshot.baseline, head: snapshot.head, rows });
+}
+
 function encodeEntries(entries: readonly ReviewFeedbackEntry[]) {
   if (!entries.length || new Set(entries.map(entry => entry.reference)).size !== entries.length) {
     throw new Error("Expected distinct feedback references");
@@ -72,7 +105,7 @@ function encodePayload({ operation, statement, references, parent, principals, i
 
 export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
   if (!namespace.trim()) throw new Error("Expected feedback namespace");
-  async function query<Row extends object>(sql: string, params: readonly (string | number)[]): Promise<Row[]> {
+  async function query<Row extends object>(sql: string, params: readonly (string | number | null)[]): Promise<Row[]> {
     if (store.kind === "sqlite") return store.sqlite.prepare(sql).all(...params) as Row[];
     let index = 0;
     const request = { text: sql.replace(/\?/gu, () => `$${++index}`), values: [...params], query_timeout: 5000 };
@@ -81,12 +114,17 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
 
   return {
     namespace,
-    async reserve(scope: string, version: string, entries: readonly ReviewFeedbackEntry[]) {
+    ...qualityLedger(namespace, query),
+    async reserve(scope: string, version: string, entries: readonly ReviewFeedbackEntry[], snapshot?: FindingSnapshot,
+      report?: { pull: number; run: string }) {
       if (!hash.test(scope) || !hash.test(version)) throw new Error("Invalid feedback report identity");
       const encoded = encodeEntries(entries);
       const key = [namespace, scope, version];
-      const inserted = await query(`INSERT INTO review_feedback_reports (namespace, scope, version, entries_json)
-        VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING version`, [...key, encoded]);
+      // Freeze optional evidence on first reservation. Retries use the original publication identity.
+      const inserted = await query(`INSERT INTO review_feedback_reports
+        (namespace, scope, version, entries_json, occurrences_json, recorded_at, pull_number, run_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING version`,
+      [...key, encoded, encodeSnapshot(snapshot, entries.length), Date.now(), report?.pull ?? null, report?.run ?? null]);
       if (inserted.length) return "reserved" as const;
       const [previous] = await query<{ entries_json: string; remote_id: string | null }>(
         "SELECT entries_json, remote_id FROM review_feedback_reports WHERE namespace=? AND scope=? AND version=?", key);
@@ -121,14 +159,36 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
          AND r.remote_id IS NOT NULL LIMIT 2`, [namespace, reference, ...projects]);
       return rows.length === 1 ? rows[0] : undefined;
     },
+    async occurrences(scope: string, version: string) {
+      const [row] = await query<{ entries_json: string; occurrences_json: string }>(
+        `SELECT entries_json, occurrences_json FROM review_feedback_reports
+         WHERE namespace=? AND scope=? AND version=? AND remote_id IS NOT NULL AND occurrences_json IS NOT NULL`,
+        [namespace, scope, version]);
+      if (!row) return;
+      const entries = JSON.parse(row.entries_json) as ReviewFeedbackEntry[];
+      const snapshot = JSON.parse(row.occurrences_json) as FindingSnapshot;
+      if (encodeSnapshot(snapshot, entries.length) !== row.occurrences_json) return;
+      return { ...snapshot, entries, version };
+    },
     async receiveIm(event: ReviewFeedbackEvent) {
-      if (event.operation !== "record" || !event.imGrant || !hash.test(event.imGrant) || !event.principals ||
+      if (event.operation === "delete" || !event.imGrant || !hash.test(event.imGrant) || !event.principals ||
+          event.principals.length !== 2 || !event.principals.every(key => hash.test(key)) || !ref.test(event.references[0] ?? "") ||
           !hash.test(event.messageKey) || !hash.test(event.scope) || event.references.length !== 1 ||
           !Number.isSafeInteger(event.version)) throw new Error("Invalid IM receipt");
-      // One authenticated platform delivery cannot be replayed against a different PR.
-      await query(`INSERT INTO review_feedback_events (namespace, scope, message_key, version, operation, payload_json, im_key)
-        VALUES (?, ?, ?, ?, 'record', ?, ?) ON CONFLICT DO NOTHING RETURNING version`,
-      [namespace, event.scope, event.messageKey, event.version, encodePayload(event), event.messageKey]);
+      const payload = event.operation === "record" ? encodePayload(event) :
+        JSON.stringify({ references: event.references, principals: event.principals, imGrant: event.imGrant });
+      // Order by accepted delivery, even across replicas with skewed clocks. Retry sequence collisions only.
+      for (let retry = 0; retry < 8; retry++) {
+        const inserted = await query(`INSERT INTO review_feedback_events
+          (namespace, scope, message_key, version, operation, payload_json, im_key, im_sequence)
+          VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(im_sequence),0)+1 FROM review_feedback_events
+            WHERE namespace=? AND scope=?)) ON CONFLICT DO NOTHING RETURNING version`,
+        [namespace, event.scope, event.messageKey, event.version, event.operation, payload,
+          event.messageKey, namespace, event.scope]);
+        if (inserted.length || (await query(`SELECT 1 FROM review_feedback_events WHERE namespace=? AND im_key=?`,
+          [namespace, event.messageKey])).length) return;
+      }
+      throw new Error("IM receipt contention");
     },
     async reports(scope: string) {
       const rows = await query<{ version: string; entries_json: string; remote_id: string }>(
@@ -160,15 +220,23 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
       return changed.length === 1;
     },
     async events(scope: string): Promise<ReviewFeedbackEvent[]> {
-      const rows = await query<{ message_key: string; version: string | number;
+      const rows = await query<{ message_key: string; version: string | number; im_sequence: string | number | null;
         operation: ReviewFeedbackEvent["operation"]; payload_json: string; analysis_digest: string | null }>(
-        `SELECT message_key, version, operation, payload_json, analysis_digest FROM review_feedback_events
+        `SELECT message_key, version, operation, payload_json, analysis_digest, im_sequence FROM review_feedback_events
          WHERE namespace=? AND scope=? ORDER BY message_key`, [namespace, scope]);
-      return rows.map(row => ({
+      const events = rows.map((row): ReviewFeedbackEvent => ({
         scope, messageKey: row.message_key, version: Number(row.version), operation: row.operation,
         references: [], ...JSON.parse(row.payload_json) as Partial<ReviewFeedbackEvent>,
         ...(row.analysis_digest ? { analysisDigest: row.analysis_digest } : {}),
       }));
+      const key = (event: ReviewFeedbackEvent) => JSON.stringify([event.imGrant, event.principals, event.references]);
+      const withdrawn = new Map<string, number>();
+      events.forEach((event, index) => {
+        if (event.imGrant && event.operation === "withdraw") withdrawn.set(key(event),
+          Math.max(withdrawn.get(key(event)) ?? 0, Number(rows[index]!.im_sequence)));
+      });
+      return events.filter((event, index) => !event.imGrant || (event.operation === "record" &&
+        Number(rows[index]!.im_sequence) > (withdrawn.get(key(event)) ?? -1)));
     },
   };
 }

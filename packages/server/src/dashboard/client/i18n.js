@@ -124,6 +124,43 @@
 // Each message stays on one line and uses tabs to separate translations.
 function messageRows() {
   return `
+Compare findings	对比两轮问题	比較兩輪問題	指摘を比較	결과 비교	Comparar hallazgos	Comparer les constats	Befunde vergleichen	Comparar achados
+Same defect	同一缺陷	同一缺陷	同じ不具合	동일한 결함	Mismo defecto	Même défaut	Gleicher Fehler	Mesmo defeito
+Different defects	不同缺陷	不同缺陷	別の不具合	다른 결함	Defectos distintos	Défauts distincts	Verschiedene Fehler	Defeitos diferentes
+Possible rewrite	可能改写	可能改寫	表現変更の可能性	표현 변경 가능성	Posible reformulación	Reformulation possible	Mögliche Umformulierung	Possível reformulação
+Exact match	精确匹配	精確符合	完全一致	정확히 일치	Coincidencia exacta	Correspondance exacte	Exakte Übereinstimmung	Correspondência exata
+Moved lines	行号变化	行號變化	行移動	행 이동	Líneas movidas	Lignes déplacées	Verschobene Zeilen	Linhas movidas
+Renamed file	文件改名	檔案改名	ファイル名変更	파일 이름 변경	Archivo renombrado	Fichier renommé	Umbenannte Datei	Arquivo renomeado
+Additional specialist reviews	扩展专项评审	擴充專項評審	追加の専門レビュー	추가 전문 검토	Revisiones especializadas adicionales	Analyses spécialisées supplémentaires	Weitere Fachprüfungen	Revisões especializadas adicionais
+Reuse cited lines for verification	复核时复用已引用的源码行	複核時重用已引用的原始碼行	検証時に引用行を再利用	검증 시 인용한 줄 재사용	Reutilizar líneas citadas en la verificación	Réutiliser les lignes citées pour la vérification	Zitierte Zeilen zur Prüfung wiederverwenden	Reutilizar linhas citadas na verificação
+Review quality	评审质量	評審品質	レビュー品質	리뷰 품질	Calidad de revisión	Qualité des revues	Reviewqualität	Qualidade da revisão
+Decision coverage	人工裁决覆盖率	人工裁決覆蓋率	判定率	판정 비율	Cobertura de decisiones	Taux de décision	Entscheidungsquote	Cobertura de decisões
+Feedback coverage	反馈覆盖率	回饋覆蓋率	フィードバック率	피드백 비율	Cobertura de comentarios	Taux de retour	Feedbackquote	Cobertura de feedback
+Confirmed defect	确认缺陷	確認缺陷	確認済みの不具合	확인된 결함	Defecto confirmado	Défaut confirmé	Bestätigter Fehler	Defeito confirmado
+False positive	误报	誤報	誤検出	오탐	Falso positivo	Faux positif	Fehlalarm	Falso positivo
+By design	符合设计	符合設計	仕様通り	의도된 동작	Según diseño	Conforme à la conception	Beabsichtigt	Conforme projetado
+Accepted risk	已接受风险	已接受風險	受容済みリスク	수용한 위험	Riesgo aceptado	Risque accepté	Akzeptiertes Risiko	Risco aceito
+Undecided	暂无法判断	暫無法判斷	未決定	미결정	Sin decidir	Indéterminé	Unentschieden	Indefinido
+Supported fix	建议可用	建議可用	有効な修正	유효한 수정	Corrección válida	Correction valide	Geeignete Korrektur	Correção válida
+Harmful fix	有害建议	有害建議	有害な修正	유해한 수정	Corrección perjudicial	Correction nuisible	Schädliche Korrektur	Correção prejudicial
+Unverified fix	建议未核实	建議未核實	未検証の修正	미검증 수정	Corrección sin verificar	Correction non vérifiée	Ungeprüfte Korrektur	Correção não verificada
+Reported fixed	反馈已修复	回報已修復	修正報告あり	수정 보고	Corrección reportada	Correction signalée	Als behoben gemeldet	Correção relatada
+Reported miss	反馈漏报	回報漏報	見逃し報告	누락 보고	Omisión reportada	Omission signalée	Auslassung gemeldet	Omissão relatada
+Needs review	需复核	需複核	要確認	검토 필요	Requiere revisión	À vérifier	Prüfung nötig	Revisão necessária
+Disputed	存在争议	有爭議	意見の相違	의견 불일치	En disputa	Contesté	Strittig	Em disputa
+Defect verdict	缺陷裁决	缺陷裁決	不具合の判定	결함 판정	Decisión sobre defecto	Décision sur le défaut	Fehlerbewertung	Decisão sobre defeito
+Fix verdict	修复建议裁决	修復建議裁決	修正の判定	수정 판정	Decisión sobre corrección	Décision sur la correction	Korrekturbewertung	Decisão sobre correção
+Withdraw verdict	撤销裁决	撤銷裁決	判定を撤回	판정 철회	Retirar decisión	Retirer la décision	Entscheidung widerrufen	Retirar decisão
+Manual decision	人工裁决	人工裁決	手動判定	수동 판정	Decisión manual	Décision manuelle	Manuelle Entscheidung	Decisão manual
+Feedback	开发者反馈	開發者回饋	フィードバック	피드백	Comentarios	Avis	Feedback	Feedback
+Shadow jobs	影子作业	影子作業	シャドージョブ	섀도 작업	Trabajos en sombra	Tâches en parallèle	Schattenaufträge	Tarefas em paralelo
+Unknown cost	费用未知	費用未知	費用不明	비용 미상	Coste desconocido	Coût inconnu	Kosten unbekannt	Custo desconhecido
+Refuted by verifier	复核证伪	複核證偽	反証済み	반증됨	Refutado	Réfuté	Widerlegt	Refutado
+Specialist confirmations	专项核验确认	專項核驗確認	専門検証で確認	전문 검증 확인	Confirmaciones especializadas	Confirmations spécialisées	Fachlich bestätigt	Confirmações especializadas
+Partial checks	部分覆盖	部分覆蓋	一部確認	부분 확인	Revisión parcial	Contrôles partiels	Teilprüfungen	Verificações parciais
+Daily trend (UTC)	每日趋势（UTC）	每日趨勢（UTC）	日別推移（UTC）	일별 추세 (UTC)	Tendencia diaria (UTC)	Tendance quotidienne (UTC)	Tagesverlauf (UTC)	Tendência diária (UTC)
+Showing the latest 100 reports	仅显示最近 100 份报告	僅顯示最近 100 份報告	最新100件のみ表示	최근 보고서 100개만 표시	Últimos 100 informes	100 derniers rapports	Letzte 100 Berichte	Últimos 100 relatórios
+Review changed. Refresh before saving.	评审记录已变化，请刷新后再保存。	評審記錄已變更，請重新整理後再儲存。	更新してから保存してください。	새로 고친 후 저장하세요.	Actualice antes de guardar.	Actualisez avant d’enregistrer.	Vor dem Speichern aktualisieren.	Atualize antes de salvar.
 AICodeReviewer Admin	AICodeReviewer 管理面板	AICodeReviewer 管理面板	AICodeReviewer 管理画面	AICodeReviewer 관리 콘솔	Administración de AICodeReviewer	Administration d’AICodeReviewer	AICodeReviewer-Verwaltung	Administração do AICodeReviewer
 Language	语言	語言	言語	언어	Idioma	Langue	Sprache	Idioma
 Browser language	跟随浏览器	跟隨瀏覽器	ブラウザーの言語	브라우저 언어	Idioma del navegador	Langue du navigateur	Browsersprache	Idioma do navegador
@@ -431,6 +468,8 @@ Simple shadow sampling rate	简单档影子对照抽样率	簡單檔影子對照
 Complex replay sampling rate	复杂档反向对照抽样率	複雜檔反向對照抽樣率	複雑ルートの逆比較サンプリング率	복잡 경로 역방향 비교 표본 추출 비율	Tasa de muestreo para comparar rutas complejas	Taux d’échantillonnage des comparaisons de routes complexes	Stichprobenrate für Vergleich komplexer Routen	Taxa de amostragem para comparar rotas complexas
 Minimum effective routing samples per tier	各档最小有效样本数	各檔最小有效樣本數	各ルートの最小有効サンプル数	등급별 최소 유효 표본 수	Mínimo de muestras efectivas por nivel	Nombre minimal d’échantillons effectifs par niveau	Mindestzahl wirksamer Stichproben je Stufe	Mínimo de amostras efetivas por nível
 Daily shadow budget (USD; 0 disables background comparisons)	影子对照日预算（美元；0 禁用后台对照）	影子對照日預算（美元；0 禁用背景對照）	シャドー比較の日次予算（USD、0でバックグラウンド比較を無効化）	섀도 비교 일일 예산 (USD, 0이면 백그라운드 비교 비활성화)	Presupuesto diario de comparaciones (USD; 0 desactiva las comparaciones en segundo plano)	Budget quotidien des comparaisons (USD ; 0 désactive les comparaisons en arrière-plan)	Tagesbudget für Vergleichsläufe (USD; 0 deaktiviert Hintergrundvergleiche)	Orçamento diário de comparações (USD; 0 desativa comparações em segundo plano)
+Additional data paths (one per line)	附加数据路径（每行一个）	附加資料路徑（每行一個）	追加のデータパス（1 行に 1 件）	추가 데이터 경로 (한 줄에 하나씩)	Rutas de datos adicionales (una por línea)	Chemins de données supplémentaires (un par ligne)	Zusätzliche Datenpfade (einer pro Zeile)	Caminhos de dados adicionais (um por linha)
+Daily specialist review budget (USD, 0 disables review)	专项评审每日预算（美元，0 停用）	專項評審每日預算（美元，0 停用）	専門レビューの日次予算（米ドル、0 で無効）	전문 검토 일일 예산(USD, 0은 사용 안 함)	Presupuesto diario de revisiones especializadas (USD, 0 desactiva)	Budget quotidien des analyses spécialisées (USD, 0 désactive)	Tagesbudget für Fachprüfungen (USD, 0 deaktiviert)	Orçamento diário de revisões especializadas (USD, 0 desativa)
 Daily candidate verification budget (USD, 0 disables verification)	候选复核日预算（美元，0 停用）	候選複核日預算（美元，0 停用）	候補検証の日次予算（USD、0 で無効）	후보 검증 일일 예산 (USD, 0이면 비활성화)	Presupuesto diario de verificación de candidatos (USD, 0 para desactivar)	Budget quotidien de vérification des candidats (USD, 0 pour désactiver)	Tagesbudget für Kandidatenprüfung (USD, 0 deaktiviert die Prüfung)	Orçamento diário de verificação de candidatos (USD, 0 para desativar)
 Maximum concurrent shadow jobs	最大并发影子对照数	最大並行影子對照數	シャドー比較の最大同時実行数	최대 동시 섀도 작업 수	Máximo de comparaciones simultáneas	Nombre maximal de comparaisons simultanées	Maximal gleichzeitige Vergleichsläufe	Máximo de comparações simultâneas
 Committed {time}	提交于 {time}	提交於 {time}	コミット {time}	커밋 {time}	Commit del {time}	Commit du {time}	Commit vom {time}	Commit em {time}

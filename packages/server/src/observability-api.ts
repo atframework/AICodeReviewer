@@ -48,6 +48,7 @@ export interface ObservabilityApiOptions {
   readonly routingStats?: (context: Context) => Promise<Response>;
   readonly routingSeries?: (context: Context) => Promise<Response>;
   readonly improvementReports?: ReturnType<typeof createImprovementReportsReader>;
+  readonly quality?: (context: Context) => Promise<Response>;
   readonly searchStats?: () => ReturnType<TgrepIndexManager["statistics"]>;
   readonly searchWindow?: (context: Context) => Promise<Response>;
   readonly searchSeries?: (context: Context) => Promise<Response>;
@@ -235,6 +236,9 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
       return c.json(result, result.state === "rate_limited" ? 429 : 200);
     } catch { return statsUnavailable(c); }
   });
+  api.get("/quality", authMiddleware, options.quality ?? ((c) => statsUnavailable(c)));
+  api.post("/quality", authMiddleware, bodyLimit({ maxSize: 4096, onError: c => c.json({ error: "request_too_large" }, 413) }),
+    options.quality ?? ((c) => statsUnavailable(c)));
   api.get("/stats/routing", authMiddleware, options.routingStats ?? ((c) => statsUnavailable(c)));
   api.get("/stats/routing/series", authMiddleware, options.routingSeries ?? ((c) => statsUnavailable(c)));
   api.get("/stats/search/series", authMiddleware, options.searchSeries ?? ((c) => statsUnavailable(c)));

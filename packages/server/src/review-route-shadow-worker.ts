@@ -9,6 +9,7 @@ interface ShadowAssessment {
 }
 
 interface ShadowExecutable {
+  readonly globalBudgetMicros?: number;
   readonly reservationMicros: number;
   readonly budgetMicros: number;
   readonly maxConcurrent: number;
@@ -47,6 +48,7 @@ export function createReviewRouteShadowWorker(options: {
         return true;
       }
       const admission = await queue.start(job, { costMicros: plan.reservationMicros,
+        ...(plan.globalBudgetMicros !== undefined ? { globalBudgetMicros: plan.globalBudgetMicros } : {}),
         dailyBudgetMicros: plan.budgetMicros, maxConcurrent: plan.maxConcurrent });
       if (admission === "busy") return true;
       started = admission === "started";

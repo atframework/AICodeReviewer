@@ -320,7 +320,7 @@ test("kind-specific sections hide in file views, database drafts and channel vie
     await expect(feedback).toBeVisible();
     if (await feedback.getAttribute("open") === null) await feedback.locator("summary").first().click();
     await expect(feedback.locator('[data-field-id="trigger:review_feedback.allowed_user_ids"]')).toBeVisible();
-    for (const field of ["mode", "model_chain", "daily_budget_usd"]) {
+    for (const field of ["mode", "model_chain", "daily_budget_usd", "global_daily_budget_usd"]) {
       await expect(feedback.locator(`[data-field-id="trigger:review_feedback.analysis.${field}"]`)).toBeVisible();
     }
   }
@@ -1310,6 +1310,29 @@ test.describe.serial("config management UI (P6 browser gate)", () => {
     await expect(candidateBudget).toHaveValue("0.5");
     await save(`Clear override for ${candidateLabel}`);
     await expect(candidateBudget).toHaveValue("0");
+    const specialistLabel = "Daily specialist review budget (USD, 0 disables review)";
+    const specialistBudget = drawer.getByLabel(specialistLabel, { exact: true });
+    await expect(specialistBudget).toHaveValue("0");
+    await specialistBudget.fill("1.25");
+    await save(`Save ${specialistLabel}`);
+    await expect(specialistBudget).toHaveValue("1.25");
+    await save(`Clear override for ${specialistLabel}`);
+    await expect(specialistBudget).toHaveValue("0");
+    const dataPaths = drawer.getByLabel("Additional data paths (one per line)", { exact: true });
+    const expanded = drawer.getByLabel("Additional specialist reviews", { exact: true });
+    await expect(drawer.getByLabel("Reuse cited lines for verification", { exact: true })).toHaveValue("false");
+    await expect(expanded).toHaveValue("false");
+    await expanded.selectOption("true");
+    await save("Save Additional specialist reviews");
+    await expect(expanded).toHaveValue("true");
+    await save("Clear override for Additional specialist reviews");
+    await expect(expanded).toHaveValue("false");
+    await expect(dataPaths).toHaveValue("");
+    await dataPaths.fill("db/ledger\n\nsrc/payments.ts");
+    await save("Save Additional data paths (one per line)");
+    await expect(dataPaths).toHaveValue("db/ledger\nsrc/payments.ts");
+    await save("Clear override for Additional data paths (one per line)");
+    await expect(dataPaths).toHaveValue("");
     const shadowBudget = drawer.getByLabel("Daily shadow budget (USD; 0 disables background comparisons)", { exact: true });
     await expect(shadowBudget).toHaveValue("0");
     await shadowBudget.fill("2.5");

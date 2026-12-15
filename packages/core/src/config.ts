@@ -348,6 +348,7 @@ const reviewFeedbackSchema = z.strictObject({
     mode: z.enum(["rules_only", "shadow"]),
     model_chain: modelChainReferenceSchema.optional(),
     daily_budget_usd: z.number().min(0).max(1_000_000).optional(),
+    global_daily_budget_usd: z.number().min(0).max(1_000_000).optional(),
   }).optional(),
   enabled: z.boolean(),
   repository_id: feedbackId,

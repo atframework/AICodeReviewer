@@ -64,6 +64,13 @@ export const reviewRoutingEvaluationFields = {
   min_effective_samples_per_tier: z.number().int().min(1),
   shadow_daily_budget_usd: z.number().min(0).max(1_000_000),
   candidate_daily_budget_usd: z.number().min(0).max(1_000_000),
+  specialist_daily_budget_usd: z.number().min(0).max(1_000_000),
+  specialist_extended: z.boolean(),
+  candidate_context_enabled: z.boolean(),
+  specialist_data_paths: z.array(z.string().min(1).max(256).refine(path =>
+    path === path.trim() && !/[\\:*?\r\n]/u.test(path) &&
+    path.split("/").every(part => part !== "" && part !== "." && part !== ".."),
+  "Use a relative file or directory path without globs or trailing slash.")).max(32),
   shadow_max_concurrency: z.number().int().min(1).max(32),
 };
 export const reviewRoutingFields = { enabled: z.boolean(), strategy_name: strategyNameSchema, ...reviewRoutingModelFields,
@@ -75,12 +82,14 @@ export type ReviewRoutingConfig = z.infer<typeof reviewRoutingSchema>;
 export function mergeReviewRouting(layers: readonly (ReviewRoutingConfig | undefined)[]): ReviewRoutingConfig {
   const merged = Object.assign({}, ...layers);
   const evaluationLayers = layers.flatMap(layer => layer?.evaluation ? [layer.evaluation] : []);
+  const dataPaths = new Set(evaluationLayers.flatMap(layer => layer.specialist_data_paths ?? []));
   const evaluationDefaults = merged.enabled === true
     ? { enabled: true, sample_rate: DEFAULT_REVIEW_ROUTING_SAMPLE_RATE }
     : undefined;
   const orchestrationLayers = layers.flatMap(layer => layer?.orchestration ? [layer.orchestration] : []);
   return { ...merged,
-    ...(evaluationDefaults || evaluationLayers.length ? { evaluation: Object.assign({}, evaluationDefaults, ...evaluationLayers) } : {}),
+    ...(evaluationDefaults || evaluationLayers.length ? { evaluation: Object.assign({}, evaluationDefaults, ...evaluationLayers,
+      dataPaths.size ? { specialist_data_paths: [...dataPaths] } : {}) } : {}),
     ...(orchestrationLayers.length ? { orchestration: {
       ...Object.assign({}, ...orchestrationLayers),
       stages: Object.assign({}, ...orchestrationLayers.map(layer => layer.stages)),

@@ -1,0 +1,188 @@
+import { contentHashOf, type AppConfig } from "@aicr/core";
+import { qualitySuggestions, qualityVerdicts, type ReviewFeedbackStore, type createFeedbackAnalysisStore } from "@aicr/store";
+import type { Context } from "hono";
+import { z } from "zod";
+import { analysisKey } from "./feedback-analysis.js";
+import { feedbackProject } from "./im/feedback.js";
+import { readFindingComparison, readReviewFeedback, targetScope } from "./review-feedback.js";
+import type { VcsWebhookConfig } from "./webhook-common.js";
+
+type Trigger = AppConfig["triggers"][number];
+interface Access {
+  config: AppConfig;
+  webhook: (trigger: Trigger) => VcsWebhookConfig | undefined;
+  active: () => Promise<boolean>;
+}
+
+const ref = z.string().regex(/^F-[A-F0-9]{16}$/u);
+const digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const filter = z.strictObject({
+  workspace: z.string().min(1).max(256), pull: z.coerce.number().int().positive().safe().optional(),
+  days: z.enum(["7", "30", "90"]).default("30"),
+  previous: ref.optional(), current: ref.optional(),
+});
+const relation = z.strictObject({
+  workspace: filter.shape.workspace, pull: z.int().positive(), previous: ref, current: ref,
+  revision: z.int().min(0).max(2147483646), operationId: z.uuid(), relation: z.enum(["same", "different", "unknown"]),
+});
+const decision = z.strictObject({
+  workspace: filter.shape.workspace, pull: z.int().positive(), version: digest, reference: ref,
+  revision: z.int().min(0).max(2147483646), evidence: digest, operationId: z.uuid(),
+  verdict: z.enum(qualityVerdicts), suggestion: z.enum(qualitySuggestions),
+}).refine(value => value.verdict !== "withdraw" || value.suggestion === "unverified");
+
+type ReviewRows = Awaited<ReturnType<typeof readReviewFeedback>>;
+const signals = z.object({ state: z.literal("suggested"), items: z.array(z.object({
+  label: z.enum(["confirmed", "false_positive", "fixed", "missed", "harmful_suggestion", "question", "unknown"]),
+})) });
+const shadowResult = z.object({
+  state: z.enum(["partial", "completed", "unknown"]).optional(),
+  verdict: z.enum(["confirmed", "refuted", "pre_existing", "insufficient", "unknown"]).optional(),
+  checks: z.array(z.object({ verdict: z.string().optional() })).optional(),
+});
+
+function summarizeShadow(job: { state: string | null; cost: string | number | null; result: string | null }) {
+  if (!job.state) return;
+  const result = shadowResult.safeParse(job.result ? JSON.parse(job.result) : {});
+  const assessment = result.success ? result.data : undefined;
+  return {
+    state: job.state === "settled" ? assessment?.verdict ?? assessment?.state ?? "unknown" : "pending",
+    confirmed: assessment?.checks?.filter(check => check.verdict === "confirmed").length ?? 0,
+    costMicros: job.cost === null ? null : Number(job.cost),
+  };
+}
+
+function summarize(rows: { verdict: string | null; suggestion: string | null; disputed: boolean; messages: number }[]) {
+  const decided = rows.filter(row => row.verdict && row.verdict !== "unknown");
+  const confirmed = decided.filter(row => row.verdict === "confirmed").length;
+  const falsePositive = decided.filter(row => row.verdict === "false_positive").length;
+  const harmful = rows.filter(row => row.suggestion === "harmful").length;
+  const suggestions = rows.filter(row => row.suggestion === "harmful" || row.suggestion === "supported").length;
+  return {
+    findings: rows.length, decided: decided.length, confirmed, falsePositive, harmful, suggestions,
+    withFeedback: rows.filter(row => row.messages > 0).length, disputed: rows.filter(row => row.disputed).length,
+    coverage: rows.length ? decided.length / rows.length : null,
+    falsePositiveRate: decided.length ? falsePositive / decided.length : null,
+    confirmedRate: decided.length ? confirmed / decided.length : null,
+    harmfulRate: suggestions ? harmful / suggestions : null,
+  };
+}
+
+export function createQualityReader(store: ReviewFeedbackStore, access: () => Promise<Access>,
+  operator: string, analysis?: ReturnType<typeof createFeedbackAnalysisStore>) {
+  const actor = contentHashOf([store.namespace, "admin", operator]);
+  return async (c: Context) => {
+    c.header("Cache-Control", "no-store");
+    const writing = c.req.method === "POST";
+    const action = writing ? z.union([decision, relation]).safeParse(await c.req.json().catch(() => null)) : undefined;
+    if (writing && !action?.success) return c.json({ error: "invalid_decision" }, 400);
+    const change = action?.data;
+    const input = change && "verdict" in change ? change : undefined;
+    const { config, webhook, active } = await access();
+    const workspaces = Object.entries(config.workspaces.instances).flatMap(([workspace, instance]) => {
+      const trigger = config.triggers.find(entry => entry.name === instance.source_repo?.trigger);
+      if (!trigger?.review_feedback?.enabled || instance.enabled === false) return [];
+      const source = webhook(trigger);
+      if (!source?.feedback || source.workspaceId !== workspace || !source.repoRef) return [];
+      const project = feedbackProject(store.namespace, workspace, trigger, source.repoRef);
+      return [{ workspace, trigger, source, project, repositoryId: source.feedback.repositoryId }];
+    });
+    const conflict = () => c.json({ error: "quality_changed" }, 409);
+    if (!writing && !c.req.query("workspace")) {
+      return await active() ? c.json({ workspaces: workspaces.map(item => item.workspace) }) : conflict();
+    }
+    const parsed = filter.safeParse(change ? { workspace: change.workspace, pull: change.pull, days: "90",
+      ...("relation" in change ? { previous: change.previous, current: change.current } : {}) } : c.req.query());
+    if (!parsed.success) return c.json({ error: "invalid_filter" }, 400);
+    const { workspace, pull, days, previous, current } = parsed.data;
+    const selected = workspaces.find(item => item.workspace === workspace);
+    if (!selected) return c.json({ error: "not_found" }, 404);
+    const { trigger, source, project, repositoryId } = selected;
+    const target = (pullNumber: number) => ({ triggerName: trigger.name, workspaceId: workspace, repositoryId, pullNumber });
+    const scope = pull && targetScope(trigger, source, target(pull));
+    if (pull && !scope) return c.json({ error: "not_found" }, 404);
+    if (previous || current) {
+      if (!scope || !pull || !previous || !current) return c.json({ error: "invalid_comparison" }, 400);
+      const comparison = await readFindingComparison(store, trigger, source, target(pull), previous, current);
+      if (!comparison) return c.json({ error: "unavailable" }, 404);
+      const pairKey = contentHashOf([[comparison.previousVersion, previous], [comparison.currentVersion, current]]
+        .sort(([a], [b]) => a! < b! ? -1 : 1));
+      const pair = await store.pair(scope, pairKey);
+      if (!await active()) return conflict();
+      if (change && "relation" in change) {
+        return await store.judgePair(scope, pairKey, actor, change) ? c.json({ revision: change.revision + 1 }) : conflict();
+      }
+      return c.json({ ...comparison, pair });
+    }
+    const since = Date.now() - Number(days) * 86_400_000;
+    const { reports, truncated } = await store.qualityReports(project, workspace, since, scope || undefined);
+    const decisions = await store.decisions(reports.map(report => report.version));
+    const byRef = new Map(decisions.map(row => [row.scope + row.version + row.reference, row]));
+    const messages = new Map<number, ReviewRows>();
+    const seen = new Set<string>();
+    const costs = { jobs: 0, knownMicros: 0, unknown: 0, partial: 0, refuted: 0, specialistConfirmed: 0 };
+    const rows = [];
+    for (const report of reports) {
+      if (targetScope(trigger, source, target(report.pull)) !== report.scope) continue;
+      if (input && report.version !== input.version) continue;
+      let visible = messages.get(report.pull);
+      if (!visible) {
+        visible = await readReviewFeedback(store, trigger, source, target(report.pull), config);
+        messages.set(report.pull, visible);
+      }
+      const candidate = summarizeShadow(report.candidate);
+      const specialist = summarizeShadow(report.specialist);
+      if (!seen.has(report.run)) {
+        seen.add(report.run);
+        for (const job of [candidate, specialist]) {
+          if (!job) continue;
+          costs.jobs++;
+          if (job.costMicros === null) costs.unknown++;
+          else costs.knownMicros += job.costMicros;
+          if (job.state === "partial") costs.partial++;
+          if (job.state === "refuted") costs.refuted++;
+          costs.specialistConfirmed += job.confirmed;
+        }
+      }
+      for (const entry of report.entries) {
+        const { reference } = entry;
+        if (input && reference !== input.reference) continue;
+        const feedback = visible.filter(row => row.reportVersion === report.version &&
+          row.findingId === entry.findingId && row.event.references[0] === reference);
+        const evidence = contentHashOf([report.scope, report.version, reference, feedback.map(row => contentHashOf(row.event)).sort()]);
+        if (input) {
+          if (input.evidence !== evidence || !await active()) return conflict();
+          const ok = await store.decide({ ...input, scope: report.scope, actor });
+          return ok ? c.json({ revision: input.revision + 1 }) : conflict();
+        }
+        const stored = byRef.get(report.scope + report.version + reference);
+        const stale = !!stored && stored.verdict !== "withdraw" && stored.evidence !== evidence;
+        const currentDecision = stored && stored.verdict !== "withdraw" && !stale ? stored : undefined;
+        const statements = [...new Set(feedback.map(row => row.event.statement ?? "needs_review"))].sort();
+        const suggested = new Set<string>();
+        if (analysis && trigger.review_feedback?.analysis?.mode === "shadow") {
+          for (const { event } of feedback) {
+            if (!event.analysisDigest) continue;
+            const result = signals.safeParse((await analysis.read(workspace, analysisKey(event)))?.assessment);
+            if (result.success) for (const item of result.data.items) suggested.add(item.label);
+          }
+        }
+        rows.push({ pull: report.pull, version: report.version, reference, at: report.at, evidence,
+          candidate: candidate?.state, specialist: specialist?.state,
+          statements, suggested: [...suggested], messages: feedback.length, im: feedback.filter(row => row.event.imGrant).length,
+          disputed: statements.includes("confirmed") && statements.includes("false_positive"),
+          revision: stored?.revision ?? 0, stale, verdict: currentDecision?.verdict ?? null,
+          suggestion: currentDecision?.suggestion ?? null });
+      }
+    }
+    if (input || !await active()) return conflict();
+    const buckets = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const date = new Date(row.at).toISOString().slice(0, 10);
+      if (!buckets.has(date)) buckets.set(date, []);
+      buckets.get(date)!.push(row);
+    }
+    const trend = [...buckets].map(([date, values]) => ({ date, ...summarize(values) }));
+    return c.json({ workspace, truncated, costs, summary: summarize(rows), trend, rows });
+  };
+}

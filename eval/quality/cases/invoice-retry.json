@@ -1,0 +1,17 @@
+{
+  "id": "invoice-retry",
+  "description": "A retried invoice creates a second debit.",
+  "changedFiles": [
+    "billing.ts"
+  ],
+  "diff": "diff --git a/billing.ts b/billing.ts\n--- a/billing.ts\n+++ b/billing.ts\n@@ -1 +1 @@\n-return ledger.once(id, amount);\n+return ledger.append(amount);\n",
+  "expectedProblems": [
+    {
+      "file": "billing.ts",
+      "line": 1,
+      "severity": "high",
+      "category": "correctness"
+    }
+  ],
+  "expectedSkip": false
+}

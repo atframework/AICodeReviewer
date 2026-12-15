@@ -51,7 +51,7 @@ import {
   type VcsWebhookConfig,
   verifyWebhookSignature,
 } from "./webhook-translator.js";
-import { interceptReviewFeedback, type readReviewFeedback, type ReviewFeedbackTarget } from "./review-feedback.js";
+import { interceptReviewFeedback, type readFindingComparison, type readReviewFeedback, type ReviewFeedbackTarget } from "./review-feedback.js";
 export { verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
 export { parseFeedbackText, projectReviewFeedback, reviewFeedbackQueue, summarizeReviewFeedback, type ReviewFeedbackBinding, type ReviewFeedbackEvent } from "./review-feedback.js";
 import { describeWebhookSource } from "./source-descriptors.js";
@@ -187,6 +187,8 @@ export function resolveTriggerRetryConfig(config: { readonly queue?: AppConfig["
 export interface ServerAppOptions {
   /** Trusted host API. Callers authorize the requested workspace before reading feedback. */
   readonly readReviewFeedback?: (target: ReviewFeedbackTarget) => ReturnType<typeof readReviewFeedback>;
+  /** Authorized host only. Each short reference selects one immutable version of the same PR. */
+  readonly compareReviewFindings?: (target: ReviewFeedbackTarget, previous: string, current: string) => ReturnType<typeof readFindingComparison>;
   readonly gitea?: WebhookConfigSource<VcsWebhookConfig>;
   readonly forgejo?: WebhookConfigSource<VcsWebhookConfig>;
   readonly github?: WebhookConfigSource<VcsWebhookConfig>;
@@ -2727,6 +2729,7 @@ export {
   resolveModelSpecFromConfig,
 } from "./bootstrap.js";
 export type { BootstrapServerOptions } from "./bootstrap.js";
+export type { TrustedReviewChecks } from "./trusted-review-checks.js";
 
 export { serve, serveAsync } from "./node-serve.js";
 export type { ServeOptions } from "./node-serve.js";

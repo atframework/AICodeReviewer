@@ -1,19 +1,21 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createReviewEvent, parseEffectiveConfig, triggerSchema } from "@aicr/core";
 import { closeStoreDb, createReviewFeedbackStore } from "@aicr/store";
+import { parseUnifiedDiff } from "@aicr/vcs";
 import { afterEach, expect, it, vi } from "vitest";
 import { bootstrapServerApp } from "../src/bootstrap.js";
 import { createServerApp, summarizeReviewFeedback } from "../src/index.js";
 import { bindReviewFeedback, readReviewFeedback } from "../src/review-feedback.js";
+import { runReviewOrchestration } from "../src/review-orchestrator.js";
 
 const policy = { enabled: true, repository_id: "4", bot_id: "9", bot_login: "aicr", allowed_user_ids: ["2"] };
 const trigger = { name: "git", kind: "github", webhook_secret: "test-only", review_feedback: policy };
 const repository = { id: 4, full_name: "org/example" };
 const problem = { file: "f.ts", line: 9, category: "logic", severity: "warning" as const, message: "lost write" };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it("rejects ambiguous feedback grants before serving requests", () => {
   for (const change of [{ kind: "gitlab" }, { webhook_secret: undefined }, { repos: [] },
@@ -33,7 +35,11 @@ it("refuses enabled feedback with volatile storage", async () => {
 it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST and PATCH versions", async provider => {
   await mkdir("build/tmp", { recursive: true });
   const baseDir = await mkdtemp("build/tmp/feedback-server-");
+  const login = { username: "reviewer", password: "test-only" };
+  vi.stubEnv("AICR_ADMIN_USERNAME", login.username);
+  vi.stubEnv("AICR_ADMIN_PASSWORD", login.password);
   const config = parseEffectiveConfig({
+    admin: { username_env: "AICR_ADMIN_USERNAME", password_env: "AICR_ADMIN_PASSWORD" },
     storage: { database: { kind: "sqlite", sqlite: { path: join(baseDir, "store.db") } } },
     llm: { model_catalog: { enabled: false }, providers: [{ id: "test", kind: "openai_compatible",
       base_url: "https://llm.example.test", api_key_env: "TEST_API_KEY" }],
@@ -151,6 +157,31 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     });
     expect(db.sqlite.prepare("SELECT * FROM im_review_requests").all()).toEqual([]);
     expect((await postIm("ok", claim.replace("false_positive", "fixed"))).status).toBe(409);
+    const url = "/api/admin/quality";
+    expect((await app.request(url)).status).toBe(401);
+    const session = await app.request("/api/admin/login", { method: "POST", body: JSON.stringify(login),
+      headers: { "content-type": "application/json" } });
+    const { token } = await session.json() as { token: string };
+    const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
+    const get = (query = "") => app.request(url + query, { headers });
+    const write = (data: object) => app.request(url, { method: "POST", headers, body: JSON.stringify(data) });
+    expect(await (await get()).json()).toEqual({ workspaces: ["ws"] });
+    expect((await get("?workspace=other")).status).toBe(404);
+    expect((await get("?workspace=ws&days=2")).status).toBe(400);
+    expect(await (await get("?workspace=ws&pull=12")).json()).toMatchObject({ rows: [], summary: { coverage: null } });
+    const quality = async () => (await get("?workspace=ws&pull=11")).json() as Promise<{
+      rows: { reference: string; evidence: string; revision: number }[] }>;
+    const data = await quality();
+    expect(data).toMatchObject({ summary: { findings: 2, withFeedback: 1, disputed: 1, confirmedRate: null } });
+    expect(JSON.stringify(data)).not.toMatch(/ou-dev|oc-team|reviewer|lost write|org\/example/u);
+    const evidence = data.rows.find(row => row.reference === old)!.evidence;
+    const submit = { workspace: "ws", pull: 11, version: im.reportVersion, reference: old, revision: 0,
+      verdict: "confirmed", suggestion: "harmful", operationId: randomUUID(), evidence };
+    expect((await write({ ...submit, actor: "x" })).status).toBe(400);
+    expect((await write(submit)).status).toBe(200);
+    expect((await write(submit)).status).toBe(200);
+    expect((await write({ ...submit, operationId: randomUUID() })).status).toBe(409);
+    expect(await quality()).toMatchObject({ summary: { coverage: 0.5, confirmedRate: 1, harmfulRate: 1 } });
     expect(methods).toEqual(["POST", "PATCH"]);
     loseResponse = true;
     expect(await publish("lost", "ab")).toMatchObject([{ status: "failed" }]);
@@ -163,6 +194,77 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     await publish("three", "cc");
     expect(methods).toEqual(["POST", "PATCH", "PATCH", "POST"]);
     expect(await store.reports(scope)).toHaveLength(3);
+    bot = 9;
+    body = "";
+    const review = async (line: number, head: string, base = "c") => {
+      const headSha = head.repeat(40);
+      const baseSha = base.repeat(40);
+      const result = await runReviewOrchestration({
+        provider, eventName: "pull_request", runId: "pinned-" + head, payload: { pull_request: { number: 11 }, repository },
+        reviewEvent: createReviewEvent({ triggerName: "git", provider, workspaceId: "ws", targetKind: "pull_request",
+          repoRef: repository.full_name, sourceRepoRef: repository.full_name, headSha, baseSha, author: {}, reason: "review" }),
+      }, {
+        model: { providerId: "test", modelId: "test", providerKind: "openai_compatible" },
+        baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => baseDir,
+        outputPublisherResolver: options.reviewOrchestration!.outputPublisherResolver!,
+        vcs: {
+          kind: "git",
+          async listChanges() { return { headRevision: headSha, baseRevision: "c".repeat(40), files: [problem.file] }; },
+          async fetchScoped(range, ws) { return { workspaceId: ws.id, rootDir: baseDir, fetchedFiles: [...range.files] }; },
+          async fetchExtraContext(req) { return { path: req.path, content: "" }; },
+          async diff() { return parseUnifiedDiff("diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n" +
+            "@@ -8,0 +9," + (line - 8) + " @@\n" + (line === 10 ? "+note();\n" : "") + "+save(item);\n"); },
+        },
+        llm: { async complete() { return { providerId: "test", modelId: "test", raw: {},
+          content: JSON.stringify({ problems: [{ ...problem, line, severity: "high" }], summary: "Check writes" }) }; } },
+      });
+      expect(result.outputState.problems).toHaveLength(1);
+      const current = await store.reports(scope);
+      return current.find(row => !known.has(row.reference))?.reference;
+    };
+    const known = new Set((await store.reports(scope)).map(row => row.reference));
+    const first = (await review(9, "a"))!;
+    expect(first).toMatch(/^F-/u);
+    known.add(first);
+    const second = (await review(10, "b"))!;
+    expect(second).toMatch(/^F-/u);
+    known.add(second);
+    const compare = options.compareReviewFindings!;
+    expect(await compare(target, first, second)).toMatchObject({ sameHead: false,
+      matches: [{ previous: first, current: second, kind: "moved" }], ambiguous: [] });
+    expect(await compare(target, old, second)).toBeUndefined();
+    expect(await compare({ ...target, pullNumber: 12 }, first, second)).toBeUndefined();
+    expect(await compare(target, first, first)).toBeUndefined();
+    expect(await (await get("?workspace=ws&pull=11&previous=" + first + "&current=" + second)).json())
+      .toMatchObject({ matches: [{ previous: first, current: second, kind: "moved" }] });
+    const pair = { workspace: "ws", pull: 11, previous: first, current: second, revision: 0,
+      operationId: randomUUID(), relation: "different" };
+    expect((await write({ ...pair, pull: 12 })).status).toBe(404);
+    expect((await write(pair)).status).toBe(200);
+    expect((await write({ ...pair, operationId: randomUUID() })).status).toBe(409);
+    expect(await (await get("?workspace=ws&pull=11&previous=" + second + "&current=" + first)).json())
+      .toMatchObject({ pair: { revision: 1, verdict: "different" } });
+    const mismatch = (await review(10, "d", "e"))!;
+    expect(mismatch).toMatch(/^F-/u);
+    expect(await compare(target, second, mismatch)).toBeUndefined();
+    expect(methods.slice(4)).toEqual(["POST", "PATCH", "PATCH"]);
+    expect((await read(target)).find(row => row.event.imGrant)?.reportVersion).toBe(im.reportVersion);
+    const withdraw = "aicr feedback " + old + " withdraw";
+    await postIm("withdraw", withdraw);
+    expect((await read(target)).some(row => row.event.imGrant)).toBe(false);
+    const changed = await quality();
+    const row = changed.rows.find(item => item.reference === old)!;
+    expect(row).toMatchObject({ stale: true, revision: 1, verdict: null, disputed: false, messages: 1 });
+    expect(changed).toMatchObject({ summary: { confirmedRate: null, harmfulRate: null } });
+    const undo = { ...submit, revision: 1, verdict: "withdraw", suggestion: "unverified", operationId: randomUUID() };
+    expect((await write(undo)).status).toBe(409);
+    expect((await write({ ...undo, evidence: row.evidence })).status).toBe(200);
+    await postIm("again", claim);
+    await postIm("withdraw", withdraw);
+    expect((await read(target)).filter(item => item.event.imGrant)).toHaveLength(1);
+    expect((await quality()).rows.find(item => item.reference === old)).toMatchObject({ revision: 2, verdict: null });
+    expect(JSON.stringify(db.sqlite.prepare("SELECT occurrences_json FROM review_feedback_reports").all()))
+      .not.toMatch(/save\(item\)|f\.ts|lost write|org\/example/u);
   } finally {
     await options.closeAutoCommit?.();
     await options.sessionStore?.close();

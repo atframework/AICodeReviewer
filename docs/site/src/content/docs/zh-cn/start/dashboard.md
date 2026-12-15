@@ -152,6 +152,16 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 
 **候选复核**使用工作区独立预算 `review.routing.evaluation.candidate_daily_budget_usd`，默认为零。启用前开启评估，将持久化存储迁移到 `037_candidate_shadow`，在所有副本配置相同的 `AICR_CONFIG_SECRETS_KEY`，并为模型设置价格和 token 上限。对符合条件的 GitHub、Gitea PR Webhook，服务从固定补丁中选取一条候选独立复核。工作进程在结算或过期处理时清除加密输入。结论不改变正式评论，也不计入选路统计。将预算归零可停用。
 
+**数据完整性专项检查**在主审没有发现时也能运行。将存储迁移到 `039_specialist_shadow`，沿用上文的密钥、评估和模型定价要求。为工作区单独设置正数 `review.routing.evaluation.specialist_daily_budget_usd`，候选复核预算可以保持为零。在「附加数据路径」中每行填写一个仓库相对文件或目录，如 `db/ledger`，上层配置的路径仍然生效。
+
+符合条件的 GitHub、Gitea PR 使用内置评审时，迁移或破坏性数据操作会并行触发迁移和恢复检查，事务或附加数据路径会触发恢复检查。每批连同独立核验最多预留四次请求。结果只供内部对照，不改变正式评论。将预算归零可停用新调用。
+
+可选的 `specialist_extended` 在迁移和恢复之外按风险选择权限、部署、并发、兼容性、配置或性能检查，合计不超过两个角色。嵌入式宿主可以用 `trustedReviewChecks` 提供固定版本的 CI 状态。可选的 `candidate_context_enabled` 允许复核者使用主审已读且明确引用的行，最多 64 行和 8 KiB。两项配置默认关闭。
+
+**评审质量**需要迁移到 `041_review_quality`。选择已启用反馈的工作区，可按 PR、近 7、30 或 90 天筛选。页面最多显示最新 100 份可定位的已确认报告。每次问题出现独立计数。展开每日趋势查看报告日期对应的样本分母。空分母显示横线。所列影子作业仅涵盖仍能关联的候选和专项检查。
+
+对照反馈与模型建议，分别判定缺陷和修复建议，保存或撤销。两轮对比可以记录同一问题或不同问题。若证据变化，请刷新并重新核对。撤回反馈和撤销裁决会重新计算原报告日的统计，不会修改已发布评论。
+
 可设 `review.routing.evaluation.enabled: false` 关闭评估。关闭期间记录的决策仍计入策略使用量，历史质量样本不会补录。
 `storage.retention.recent_runs.max_age_months` 控制选路决策和关联影子作业的保留期。
 领取中的分类、未到期的待处理影子作业和计入当日影子预算的记录继续保留。
@@ -252,6 +262,8 @@ Workspace 路径补全以 `{{` 开始，插入 `segment` 表达式，为可空�
 | `GET /api/admin/runs?limit=&page=` | 保留的 run 列表（limit 1..100、page 从 1 开始），含 token 用量、缓存拆分与 VCS stamp；带 page 返回 `{items,page,hasMore}`，否则返回数组 |
 | `GET /api/admin/runs/live` | 进程内注册表中正在执行的分析：phase、开始时间、累计 token/请求数/成本 |
 | `GET /api/admin/events?limit=&page=` | 相同分页规则的事件日志，含接收时刻的处理决定与原因 |
+| `GET /api/admin/quality` | 列举工作区，按 `workspace`、`days`、`pull` 查询。两轮比较还需 `previous` 和 `current`。 |
+| `POST /api/admin/quality` | 按预期版本和操作 ID 保存或撤销人工裁决。冲突返回 409。 |
 | `GET /api/admin/improvement/reports` | 查询自循环改进问题报告列表、知识库容量配额、诊断作业健康汇总与最近诊断作业；支持 `library`/`workspace`/`status`/`component`/`q`/`sort`/`page`/`limit` 筛选 |
 | `GET /api/admin/improvement/libraries/:libraryId/issues/:issueId` | 查询单张问题卡的完整观测样本、分析、补充说明、解决/复开记录与可用导出参考任务 |
 | `GET /api/admin/config` | 配置外壳：head、fileDigest、来源信息与各集合记录数 |

@@ -52,7 +52,7 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
         /[\r\n\u2028\u2029]/u.test(text)) return true;
     const match = /^aicr[ \t]+feedback[ \t]+(F-[0-9A-F]{16})[ \t]+([a-z_]+)$/u.exec(text.trim());
     const statement = feedbackLabels.find(label => label !== "needs_review" && label === match?.[2]);
-    if (!match || !statement) return true;
+    if (!match || (!statement && match[2] !== "withdraw")) return true;
     const request = { config, connectionName, actor, conversation, command: { kind: "feedback" as const } };
     const auth = authorizeImCommand(request);
     if (auth.kind !== "authorized") return true;
@@ -70,8 +70,9 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
     const { scope } = report;
     const identity = storedConnectionIdentity(config.im!.connections![connectionName]!, store.namespace);
     await store.receiveIm({
-      scope, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(), operation: "record",
-      statement, references: [reference], imGrant,
+      scope, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(),
+      operation: statement ? "record" : "withdraw",
+      ...(statement ? { statement } : {}), references: [reference], imGrant,
       principals: [contentHashOf([scope, actor.type, actor.id]), contentHashOf([scope, conversation])],
     });
     return true;

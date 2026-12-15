@@ -6,6 +6,7 @@ export * from "./sqlite-migrations.js";
 export * from "./stats.js";
 export * from "./webhook-events.js";
 export * from "./review-feedback.js";
+export { qualityVerdicts, qualitySuggestions, type QualityDecision } from "./review-quality.js";
 export * from "./history-retention.js";
 export * from "./review-deferrals.js";
 export * from "./im-store.js";
@@ -17,7 +18,7 @@ export { createReviewApiGitArtifactStore, REVIEW_API_GIT_ARTIFACT_LIMIT } from "
 export { createReviewApiSessionCheckpointStore, MAX_REVIEW_API_SESSION_CAPSULE_BYTES } from "./review-api-session-checkpoints.js";
 export { createReviewModelRequestStore, type ReviewModelRequestJournal, type ReviewModelRequestReceipt } from "./review-model-requests.js";
 export { createReviewRouteDecisionStore, type ReviewRouteDecisionKey } from "./review-route-decisions.js";
-export { createCandidateShadowStore, createFeedbackAnalysisStore, createReviewRouteShadowStore, type ReviewRouteShadowJob, type ReviewRouteShadowPhase } from "./review-route-shadow-jobs.js";
+export { createCandidateShadowStore, createFeedbackAnalysisStore, createReviewRouteShadowStore, createSpecialistShadowStore, type ReviewRouteShadowJob, type ReviewRouteShadowPhase } from "./review-route-shadow-jobs.js";
 export { readMetricPlanning, readRoutingMetricRows, readRoutingMetrics, summarizeMetricClassifierInputs, summarizeMetricReferences, summarizeMetricStrategies } from "./review-metric-routing.js";
 export { createReviewLongTaskStore, type ReviewLongTaskCompletedStep, type ReviewLongTaskPlan, type ReviewLongTaskStep } from "./review-long-tasks.js";
 export { readRoutingEvaluationStrata, readRoutingStrategyUsage, type RoutingGroupRow } from "./routing-strata.js";

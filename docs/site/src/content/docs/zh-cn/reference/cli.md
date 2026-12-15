@@ -132,6 +132,8 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 | --- | --- |
 | `--eval-dir <path>` | 包含 eval JSON fixture 的目录 |
 | `--verify-candidates <n>` | 主审评分后复核候选，整批最多追加 1 到 100 次模型请求 |
+| `--quality-manifest` | 输出质量试点所用的样本 ID 和指纹 |
+| `--quality-pilot <file>` | 离线比较同一批样本的三组人工标注结果 |
 | `--base-prompt <path>` | 基础 system prompt 模板路径 |
 | `--routing-captures <file>` | 将已记录的选路结果与固定夹具的预期比较 |
 | `--validate-only` | 仅校验 fixture，不加载 config 或 LLM |
@@ -144,6 +146,8 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 `costUsd`、`durationMs`。输出按全局和工作区分别统计初派、参考回判、可比较的质量样例及证据覆盖。
 
 使用 `aicr eval --verify-candidates 8` 可检查模拟过滤会漏掉哪些问题。默认关闭。该选项会调用 `eval` 工作区的模型链，重试和备用模型共用八次额度。不能与 `--validate-only` 或 `--routing-captures` 同用。只向已获准处理样本内容的模型发送补丁与候选。
+
+在源码根目录运行 `aicr eval --eval-dir eval/quality/cases --quality-manifest` 核对指纹，再运行 `aicr eval --eval-dir eval/quality/cases --quality-pilot eval/quality/pilot.json`。两条命令不调用模型。示例比较主审、追加独立核验和再追加专项发现，使用合成数据。先看高危损失、费用、p95 和 `blockers`。成功执行不会开启正式过滤。
 
 `verification.results` 用从零开始的 `sample` 和 `candidate` 对应主报告的样本和主审问题顺序。复核者只看补丁，对缺陷与建议分别判断。只有证伪、历史既有及有明确保留目标的重复项从模拟列表移除。无法定位到新增行、输入敏感或过长、证据不足、超时和超额的候选仍保留。检查 `verification.lostMatches` 中的命中损失，并比较 `verification.simulatedQuality` 和原 `quality`。原评分和退出码不受影响。
 

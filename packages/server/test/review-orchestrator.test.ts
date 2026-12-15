@@ -118,8 +118,9 @@ describe("runReviewOrchestration", () => {
       const baseSha = "b".repeat(40);
       const problem = { file: "src/app.ts", line: 2, severity: "high", category: "logic", message: "Duplicate writes" };
       const scheduleCandidateShadow = vi.fn(async () => { throw new Error("offline"); });
+      const scheduleSpecialistShadow = vi.fn<(snapshot: object) => Promise<void>>().mockRejectedValue(new Error("offline"));
       const publishProblem = vi.fn(async () => []);
-      const execute = (dryRun: boolean, runSource: "webhook" | "admin_rereview", base = baseSha) =>
+      const execute = (dryRun: boolean, runSource: "webhook" | "admin_rereview", base = baseSha, clean = false) =>
         runReviewOrchestration({ hostedDag: true, runSource, reviewEvent: { ...createReviewEventFixture(), headSha, baseSha: base },
           provider: "gitea", eventName: "pull_request", payload: {} }, {
           baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, dryRun, model,
@@ -128,25 +129,32 @@ describe("runReviewOrchestration", () => {
             return { baseRevision: baseSha, headRevision: headSha, files: [problem.file] };
           } },
           llm: { async complete() { return { providerId: model.providerId, modelId: model.modelId, raw: {},
-            content: JSON.stringify({ problems: [problem], summary: "Duplicate writes" }) }; } },
-          outputPublisher: { publishProblem, publishSummary: async () => [] }, scheduleCandidateShadow,
+            content: JSON.stringify(clean ? { skipReason: "lgtm" } : { problems: [problem], summary: "Duplicate writes" }) }; } },
+          outputPublisher: { publishProblem, publishSummary: async () => [] }, scheduleCandidateShadow, scheduleSpecialistShadow,
         });
       const baseline = await execute(false, "admin_rereview");
       await execute(true, "webhook");
       await execute(false, "webhook", "c".repeat(40));
       expect(scheduleCandidateShadow).not.toHaveBeenCalled();
+      expect(scheduleSpecialistShadow).not.toHaveBeenCalled();
       const observed = await execute(false, "webhook");
       expect(scheduleCandidateShadow).toHaveBeenCalledWith(expect.objectContaining({ snapshotId: "snapshot",
         problems: [expect.objectContaining(problem)] }));
       expect(observed.outputState).toEqual(baseline.outputState);
+      expect(scheduleSpecialistShadow).toHaveBeenCalledOnce();
+      const clean = await execute(false, "webhook", baseSha, true);
+      expect(clean.outputState.skipReason).toBe("lgtm");
+      expect(scheduleCandidateShadow).toHaveBeenCalledOnce();
+      expect(scheduleSpecialistShadow).toHaveBeenCalledTimes(2);
+      for (const [snapshot] of scheduleSpecialistShadow.mock.calls) expect(snapshot).not.toHaveProperty("problems");
       expect(publishProblem).toHaveBeenCalledTimes(3);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it("records evidence receipts only for delivered current lines without changing the published findings", async () => {
+  it.each(["git", "svn", "p4", "unpinned"] as const)("records only delivered current evidence for %s", async kind => {
     const root = await mkdtemp(join(tmpdir(), "aicr-references-"));
     try {
-      const headSha = "a".repeat(40);
+      const headSha = kind === "git" ? "a".repeat(40) : "123";
       const ref = { revision: headSha, path: "src/app.ts", start_line: 2, end_line: 2, purpose: "problem" };
       const caller = { ...ref, path: "src/caller.ts", start_line: 5, end_line: 5, purpose: "suggestion" };
       const support = { trigger: "retry", impact: "double write", references: [
@@ -154,6 +162,8 @@ describe("runReviewOrchestration", () => {
         { ...caller, end_line: 6 }, { ...ref, end_line: 99 },
       ] };
       const vcs: DiffCapableVcsAdapter = { ...createVcs(root),
+        kind: kind === "unpinned" ? "svn" : kind,
+        ...(kind === "p4" || kind === "svn" ? { fixedEvidenceRevision: headSha } : {}),
         async listChanges() { return { baseRevision: "base", headRevision: headSha, files: [ref.path] }; } };
       let calls = 0;
       const result = await runReviewOrchestration({
@@ -169,7 +179,7 @@ describe("runReviewOrchestration", () => {
       });
       expect(calls).toBe(2);
       expect(result.outputState.problems[0]?.support).toEqual(support);
-      expect(result.outputState.evidenceChecks?.map(entry => entry.source)).toEqual([
+      expect(result.outputState.evidenceChecks?.map(entry => entry.source)).toEqual(kind === "unpinned" ? Array(6).fill("unverified") : [
         "patch", "context", "unverified", "unverified", "unverified", "unverified",
       ]);
       expect(result.dispatchCount).toBe(0);

@@ -76,6 +76,7 @@ describe.skipIf(!svn)("SVN local repository metadata and batch diff", () => {
       if (!authorized) throw new Error("grant revoked");
     });
     const range = await fixed.listChanges(event);
+    expect(fixed.fixedEvidenceRevision).toBe(target.head);
     expect(await fixed.fetchScoped({ ...range, headRevision: "4", files: [...range.files, "trunk/a file.txt"] }, workspace))
       .toMatchObject({ fetchedFiles: ["branches/stable/a file.txt"] });
     expect(await readFile(join(workspace.sourceDir, range.files[0]!), "utf8")).toBe("base text\n");

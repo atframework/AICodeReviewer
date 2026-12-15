@@ -42,6 +42,8 @@ import {
 } from "@aicr/server";
 import {
   compareRoutingHoldout,
+  compareQualityPilot,
+  qualityFingerprint,
   parseRoutingHoldoutCaptures,
   problemMatchesExpected,
   routingHoldoutFingerprint,
@@ -109,6 +111,8 @@ Options:
   --eval-dir <path>       Directory containing eval JSON fixtures (eval command)
   --verify-candidates <n> Shadow-check findings after eval (1-100 extra model requests in total)
   --routing-captures <file> Compare recorded routing runs with fixed evaluation fixtures
+  --quality-pilot <file> Compare adjudicated A/B/C captures without loading models
+  --quality-manifest      List fixture fingerprints for a quality pilot
   --validate-only         Validate eval fixtures without loading config or LLM (eval command)
   --status                Read-only schema ledger report (migrate command)
   --check                 Read-only ledger gate: exit 0 clean, 1 pending, 2 unsafe (migrate command)
@@ -317,6 +321,8 @@ export async function runCli(
           "eval-dir": { type: "string" },
           "verify-candidates": { type: "string" },
           "routing-captures": { type: "string" },
+          "quality-pilot": { type: "string" },
+          "quality-manifest": { type: "boolean" },
           "validate-only": { type: "boolean" },
           status: { type: "boolean" },
           check: { type: "boolean" },
@@ -350,6 +356,13 @@ export async function runCli(
   }
 
   const verifyLimit = values["verify-candidates"];
+  const pilot = values["quality-pilot"];
+  const manifest = values["quality-manifest"];
+  if ((pilot !== undefined || manifest) && (command !== "eval" || verifyLimit !== undefined ||
+      values["routing-captures"] !== undefined || (pilot !== undefined && (manifest || !pilot.trim())))) {
+    stderr.write("Use a single offline quality option with eval.\n");
+    return 1;
+  }
   if (verifyLimit !== undefined && (command !== "eval" || !/^(?:[1-9]\d?|100)$/u.test(verifyLimit) ||
       values["validate-only"] || values["routing-captures"] !== undefined)) {
     stderr.write("--verify-candidates requires eval and a limit of 1-100 without --validate-only or --routing-captures.\n");
@@ -922,6 +935,23 @@ export async function runCli(
         return 1;
       }
 
+      if (manifest) {
+        stdout.write(JSON.stringify(fixtureLoad.examples.map(example =>
+          ({ exampleId: example.id, fingerprint: qualityFingerprint(example) })), null, 2) + "\n");
+        return 0;
+      }
+      if (pilot) {
+        const path = resolve(cwd, pilot);
+        const stat = statSync(path);
+        if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new TypeError("Quality pilot must be a JSON file up to 8 MiB.");
+        let captures: unknown;
+        try { captures = JSON.parse(readFileSync(path, "utf8")); }
+        catch { throw new TypeError("Quality pilot contains invalid JSON."); }
+        const report = compareQualityPilot(fixtureLoad.examples, captures);
+        stdout.write(JSON.stringify(values["validate-only"] ? { ok: true, fixtureCount: report.samples,
+          version: report.version } : report, null, 2) + "\n");
+        return 0;
+      }
       if (values["routing-captures"]) {
         const path = resolve(cwd, values["routing-captures"]);
         const stat = statSync(path);

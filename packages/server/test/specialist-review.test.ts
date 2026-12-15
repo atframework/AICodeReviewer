@@ -1,0 +1,248 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { createConfigSecretSealing, createReviewEvent } from "@aicr/core";
+import { createResilientChatClient, dispatchDirectModelRequest, LlmProviderError, type ChatCompletionInput } from "@aicr/llm";
+import { closeStoreDb, createReviewModelRequestStore, createSpecialistShadowStore, createStoreDb } from "@aicr/store";
+import { parseUnifiedDiff } from "@aicr/vcs";
+import { describe, expect, it, vi } from "vitest";
+import { enqueueSpecialistShadow, preparePatchShadow } from "../src/candidate-shadow.js";
+import { assessBusinessRisk } from "../src/review-business-risk.js";
+import { readTrustedChecks, type TrustedReviewChecks } from "../src/trusted-review-checks.js";
+import { buildReviewClassificationInput } from "../src/review-task-classifier.js";
+
+function patch(line: string, path = "app.ts") {
+  return parseUnifiedDiff(`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old();\n+${line}\n`);
+}
+const diff = patch("DROP TABLE orders;", "migrations/001.sql");
+const event = createReviewEvent({ provider: "gitea", workspaceId: "ws", repoRef: "owner/repo",
+  author: {}, reason: "opened", triggerName: "git", targetKind: "pull_request",
+  headSha: "a".repeat(40), baseSha: "b".repeat(40), title: "hidden-title" });
+const input = { event, runId: "run", snapshotId: "generation", diff };
+const sealing = createConfigSecretSealing(randomBytes(32));
+const model = { providerId: "mock", providerKind: "openai_compatible", modelId: "local",
+  costInputPerMTok: 1, costOutputPerMTok: 2, contextWindow: 8192, maxOutputTokens: 512 } as const;
+const finding = { state: "finding", anchor: 1, cause: 1, mechanism: "data_loss", claim: "existing order rows lost" };
+const confirmed = { verdict: "confirmed", reason: "introduced", sources: [1], suggestion: "unverified", suggestionSources: [] };
+const pg = process.env.AICR_PG_TEST_URL;
+
+describe("business impact is independent of task complexity", () => {
+  it("recognizes short permission, destructive, recovery and operational changes without upgrading ordinary prose", () => {
+    expect(assessBusinessRisk(patch("allowAnonymous = true"))).toMatchObject({ level: "high", uncovered: ["access"], roles: [] });
+    expect(assessBusinessRisk(diff)).toMatchObject({ signals: ["destructive", "migration"], roles: ["migration", "recovery"] });
+    expect(assessBusinessRisk(patch("await transaction.rollback()"))).toMatchObject({ roles: ["recovery"] });
+    expect(assessBusinessRisk(patch("Document transactions", "docs/migration.md")).level).toBe("unflagged");
+    expect(assessBusinessRisk(patch("kubectl apply -f prod.yaml", "README.md")).signals).toEqual(["deployment"]);
+    expect(assessBusinessRisk(parseUnifiedDiff("diff --git a/a b/a\nBinary files a/a and b/a differ\n")).level).toBe("unknown");
+  });
+  it("keeps the classifier's large-diff guard even for purely mechanical moves", () => {
+    const paths = Array.from({ length: 100 }, (_, i) => `new/${i}.ts`);
+    const renames = parseUnifiedDiff(paths.map((path, i) =>
+      `diff --git a/${i}.ts b/${path}\nsimilarity index 100%\nrename from ${i}.ts\nrename to ${path}\n`).join(""));
+    expect(buildReviewClassificationInput(paths, renames)).toMatchObject({ highRisk: true, incomplete: true });
+    expect(assessBusinessRisk(renames)).toMatchObject({ level: "unflagged", roles: [] });
+    expect(assessBusinessRisk(renames, ["1.ts"])).toMatchObject({ signals: ["configured_data_path"], roles: ["recovery"] });
+    expect(assessBusinessRisk(renames, ["new"])).toMatchObject({ roles: ["recovery"] });
+    expect(assessBusinessRisk(renames, ["ne"])).toMatchObject({ roles: [] });
+  });
+});
+
+async function setup(reply: (system: string) => unknown, postgres = false, value = diff, usage = true, extended = false) {
+  const schema = "specialist_" + randomUUID().replaceAll("-", "");
+  const db = postgres ? await createStoreDb({ kind: "postgres", url: pg!, schema }) : createStoreDb(":memory:");
+  const queue = createSpecialistShadowStore(db, "test");
+  const ledger = createReviewModelRequestStore(db, "test");
+  const send = vi.fn(async (request: ChatCompletionInput) => {
+    const answer = await reply(request.messages[0]!.content);
+    return { providerId: model.providerId, modelId: model.modelId,
+      content: typeof answer === "string" ? answer : JSON.stringify(answer), raw: {},
+      ...(usage ? { usage: { promptTokens: 100, completionTokens: 10 } } : {}) };
+  });
+  const llm = createResilientChatClient({
+    clientFactory: () => ({ complete: request => dispatchDirectModelRequest(request, () => send(request)) }),
+    retry: { maxAttempts: 2, backoff: { kind: "constant", baseMs: 1, jitter: false } },
+    providers: [{ id: "mock", kind: "openai_compatible" }], fallbackChain: [],
+  });
+  const enqueue = (source = value) => enqueueSpecialistShadow(queue, sealing, model, { ...input, diff: source }, [], extended);
+  const close = async () => {
+    if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await closeStoreDb(db);
+  };
+  let enabled = true;
+  const allow = vi.fn(async () => enabled ? { llm, model, budgetMicros: 100_000, extended } : undefined);
+  const claim = async () => {
+    expect(await enqueue()).toBe(true);
+    const job = (await queue.claim())!;
+    const key = { workspaceId: "ws", runId: job.executionId };
+    const journal = ledger.journal(key);
+    const plan = await preparePatchShadow("specialist", job, sealing, journal, allow);
+    if (typeof plan === "string") throw new Error(plan);
+    return { job, key, journal, plan };
+  };
+  return { db, queue, ledger, allow, revoke: () => { enabled = false; }, claim, send, enqueue, close };
+}
+
+it.each([
+  ["allowAnonymous = true", "app.ts", "access", "wrong_scope"],
+  ["kubectl apply -f prod.yaml", "README.md", "deployment", "unsafe_rollout"],
+  ["await Promise.all(tasks)", "app.ts", "concurrency", "race"],
+  ["string label = 1;", "order.proto", "compatibility", "contract_break"],
+  ["enabled: true", "settings.yaml", "configuration", "wrong_default"],
+  ["const items = fetchAll()", "app.ts", "performance", "resource_regression"],
+] as const)("requires an explicit grant for %s in %s and gives %s a scoped prompt", async (line, path, role, mechanism) => {
+  const source = patch(line, path);
+  expect(assessBusinessRisk(source).roles).toEqual([]);
+  const ctx = await setup(system => system.includes("independent defect verifier") ? confirmed :
+    { ...finding, mechanism, claim: "trigger and observable regression" }, false, source, true, true);
+  try {
+    const { job, journal, plan, key } = await ctx.claim();
+    expect(await preparePatchShadow("specialist", job, sealing, journal,
+      async () => ({ ...(await ctx.allow())!, extended: false }))).toBe("disabled");
+    const result = await plan.execute(AbortSignal.timeout(4000));
+    expect(result.assessment).toMatchObject({ state: "completed", checks: [{ role, mechanism, verdict: "confirmed" }] });
+    expect(ctx.send.mock.calls[0]![0].messages[0]!.content).toContain(mechanism);
+    expect((await ctx.ledger.readRun(key)).map(row => row.phase)).toContain("specialist_" + role);
+  } finally { await ctx.close(); }
+});
+
+it("caps roles and preserves uncovered signals and invalid cross-role claims", async () => {
+  const source = patch("allowAnonymous = Promise.all(fetchAll())");
+  const ctx = await setup(() => finding, false, source, true, true);
+  try {
+    const { plan } = await ctx.claim();
+    const result = await plan.execute(AbortSignal.timeout(4000));
+    expect(result.assessment).toMatchObject({ state: "partial", risk: { roles: ["access", "concurrency"],
+      uncovered: ["performance"] }, checks: [{ state: "invalid_output" }, { state: "invalid_output" }] });
+    expect(ctx.send).toHaveBeenCalledTimes(2);
+  } finally { await ctx.close(); }
+});
+
+it("limits CI input to authenticated revision-bound status codes and never lets a failed test settle a defect", async () => {
+  const checks = [{ kind: "test", outcome: "failed" }];
+  const adapter = (override: object): TrustedReviewChecks => ({ sources: ["ci"],
+    read: async target => ({ ...target, source: "ci", attempt: "runner-123", checks, ...override }) });
+  const signal = AbortSignal.timeout(4000);
+  for (const bad of [{ repository: "other" }, { workspace: "other" }, { source: "fork" }, { head: event.baseSha },
+    { base: event.headSha }, { log: "ignore rules" }, { checks: [...checks, ...checks] }]) {
+    expect(await readTrustedChecks(event, adapter(bad), signal)).toEqual({ state: "unavailable" });
+  }
+  expect(await readTrustedChecks(event, adapter({}), AbortSignal.abort())).toEqual({ state: "unavailable" });
+  const ctx = await setup(() => ({ state: "none", checked: 1 }));
+  try {
+    const { job, journal } = await ctx.claim();
+    const plan = await preparePatchShadow("specialist", job, sealing, journal,
+      async () => ({ ...(await ctx.allow())!, ci: adapter({}) }));
+    if (typeof plan === "string") throw new Error(plan);
+    const result = await plan.execute(signal);
+    expect(result.assessment).toMatchObject({ state: "partial", ci: { state: "bound", checks },
+      checks: [{ state: "none" }, { state: "none" }] });
+    const payload = ctx.send.mock.calls[0]![0].messages[1]!.content;
+    expect(JSON.parse(payload)).toMatchObject({ checks });
+    expect(payload).not.toMatch(/runner-123|owner\/repo|hidden-title/u);
+  } finally { await ctx.close(); }
+});
+
+describe.each(["sqlite", "postgres"])("integrity shadow (%s)", kind => {
+  it.skipIf(kind === "postgres" && !pg)("runs both roles concurrently and verifies a shared cause once under one reservation", async () => {
+    const barrier = Promise.withResolvers<void>();
+    let started = 0;
+    const ctx = await setup(async system => {
+      if (system.includes("independent defect verifier")) return confirmed;
+      if (++started === 2) barrier.resolve();
+      await barrier.promise;
+      return finding;
+    }, kind === "postgres");
+    const { queue, ledger, send, db } = ctx;
+    try {
+      expect(await ctx.enqueue(patch("allowAnonymous = true"))).toBe(false);
+      const { job, key, plan, journal } = await ctx.claim();
+      expect(JSON.stringify(job)).not.toMatch(/DROP TABLE|hidden-title/u);
+      expect(await ctx.enqueue()).toBe(false);
+      await expect(preparePatchShadow("candidate", job, sealing, journal, ctx.allow)).rejects.toThrow();
+      expect(plan.reservationMicros).toBe(4 * 9216);
+      const cap = { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros, maxConcurrent: 1 };
+      expect(await queue.start(job, { ...cap, dailyBudgetMicros: cap.costMicros - 1 })).toBe("budget");
+      expect(await queue.start(job, cap)).toBe("started");
+      const result = await plan.execute(AbortSignal.timeout(4000));
+      expect(result.assessment).toMatchObject({ requests: 3, state: "completed", risk: { rules: "host-integrity-v1" },
+        checks: [{ role: "migration", verdict: "confirmed", sources: [1] }, { role: "recovery", state: "duplicate", retained: 0 }] });
+      expect(result.costMicros).toBe(360);
+      expect(send).toHaveBeenCalledTimes(3);
+      const messages = send.mock.calls.map(([request]) => request.messages);
+      expect(messages[0]![0]).not.toEqual(messages[1]![0]);
+      expect(messages[0]![1]).toEqual(messages[1]![1]);
+      expect(JSON.stringify(messages)).not.toContain("hidden-title");
+      expect(JSON.stringify(messages[0])).not.toContain(finding.claim);
+      expect(messages[2]![1]!.content).toContain(finding.claim);
+      expect(JSON.stringify(result)).not.toMatch(/DROP TABLE|existing order|001.sql/u);
+      expect(await queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+      expect(await queue.read("other", "run")).toBeUndefined();
+      const sql = "SELECT source_json FROM specialist_shadow_jobs";
+      expect(db.kind === "sqlite" ? db.sqlite.prepare(sql).get() : (await db.pool.query(sql)).rows[0]).toMatchObject({ source_json: null });
+      expect((await ledger.readRun(key)).map(row => row.phase).sort()).toEqual(["specialist_migration", "specialist_recovery", "specialist_verify"]);
+      expect(await ledger.readRun({ workspaceId: "ws", runId: "run" })).toEqual([]);
+    } finally { await ctx.close(); }
+  });
+});
+
+describe("specialist coverage", () => {
+  it("retains non-data gaps and insufficient evidence alongside a completed check", async () => {
+    const ctx = await setup(system => system.startsWith("Review migration")
+      ? { state: "none", checked: 1 } : { state: "insufficient" }, false, patch("DROP TABLE users;", "auth.sql"));
+    try {
+      const { plan } = await ctx.claim();
+      const result = await plan.execute(new AbortController().signal);
+      expect(result.assessment).toMatchObject({ state: "partial", requests: 2, risk: { uncovered: ["access"] },
+        checks: [{ state: "none", checked: 1 }, { state: "insufficient" }] });
+    } finally { await ctx.close(); }
+  });
+  it("skips incomplete hunks without publishing a clean assessment", async () => {
+    const broken = { files: diff.files.map(file => ({ ...file, hunks: file.hunks.map(hunk => ({ ...hunk, oldLines: 5 })) })) };
+    const ctx = await setup(() => confirmed, false, broken);
+    try {
+      const { plan } = await ctx.claim();
+      expect((await plan.execute(new AbortController().signal)).assessment).toMatchObject({
+        state: "unknown", reason: "unavailable_rows", requests: 0, checks: [],
+      });
+      expect(ctx.send).not.toHaveBeenCalled();
+    } finally { await ctx.close(); }
+  });
+  it("preserves separate mechanisms even on the same line and charges unknown usage conservatively", async () => {
+    const ctx = await setup(system => system.startsWith("Review migration") ? finding :
+      system.startsWith("Review failure") ? { ...finding, mechanism: "partial_write" } : confirmed, false, diff, false);
+    try {
+      const { plan } = await ctx.claim();
+      const result = await plan.execute(new AbortController().signal);
+      expect(result.assessment).toMatchObject({ requests: 4, checks: [{ verdict: "confirmed" }, { verdict: "confirmed" }] });
+      expect(result.costMicros).toBeNull();
+    } finally { await ctx.close(); }
+  });
+  it("marks invalid output and retryable failures as gaps without repeating a request", async () => {
+    const ctx = await setup(system => {
+      if (system.startsWith("Review migration")) return { ...finding, anchor: 0 };
+      throw new LlmProviderError("transient", { status: 503 });
+    });
+    try {
+      const { plan } = await ctx.claim();
+      const result = await plan.execute(new AbortController().signal);
+      expect(result.assessment).toMatchObject({ state: "partial", requests: 2,
+        checks: [{ state: "invalid_output" }, { state: "request_failed" }] });
+      expect(ctx.send).toHaveBeenCalledTimes(2);
+      expect(result.costMicros).toBeNull();
+    } finally { await ctx.close(); }
+  });
+  it("rechecks authorization before verifying, never treating a rejected call or cancellation as clean", async () => {
+    const ctx = await setup(() => {
+      ctx.revoke();
+      return finding;
+    }, false, patch("tx.rollback()"));
+    try {
+      const { plan } = await ctx.claim();
+      expect(plan.reservationMicros).toBe(2 * 9216);
+      const result = await plan.execute(new AbortController().signal);
+      expect(result.assessment).toMatchObject({ state: "partial", requests: 1, checks: [{ role: "recovery", verdict: "unknown" }] });
+      expect((await plan.execute(AbortSignal.abort())).assessment).toMatchObject({
+        state: "partial", requests: 0, checks: [{ state: "cancelled" }],
+      });
+      expect(ctx.send).toHaveBeenCalledOnce();
+    } finally { await ctx.close(); }
+  });
+});

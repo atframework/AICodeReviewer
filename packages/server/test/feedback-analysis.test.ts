@@ -8,7 +8,7 @@ import { afterAll, expect, it, vi } from "vitest";
 
 vi.hoisted(() => { vi.stubEnv("AICR_CONFIG_SECRETS_KEY", "ab".repeat(32)); });
 import { bootstrapServerApp, closeServerApp, createServerApp, reviewFeedbackQueue } from "../src/index.js";
-import { enqueueFeedbackAnalysis, prepareFeedbackAnalysis, validateFeedbackAnalysis } from "../src/feedback-analysis.js";
+import { enqueueFeedbackAnalysis, feedbackBudget, prepareFeedbackAnalysis, validateFeedbackAnalysis } from "../src/feedback-analysis.js";
 
 afterAll(() => vi.unstubAllEnvs());
 
@@ -19,6 +19,14 @@ const policy = { enabled: true, repository_id: "4", bot_id: "9", bot_login: "aic
 const trigger = { name: "git", kind: "github", webhook_secret: "test-only", review_feedback: policy };
 const workspaces = { instances: { ws: { source_repo: { trigger: "git", repo: "org/example" } } } };
 const reference = "F-ABC123";
+it("applies the strictest active analysis cap to the namespace, including an explicit pause", () => {
+  const config = parseEffectiveConfig({ workspaces, triggers: [trigger] });
+  expect(feedbackBudget(config)).toEqual({});
+  const entry = (cap: number, enabled = true) => ({ ...config.triggers[0]!, enabled,
+    review_feedback: { ...policy, analysis: { mode: "shadow" as const, global_daily_budget_usd: cap } } });
+  expect(feedbackBudget({ ...config, triggers: [entry(1), entry(0.25), entry(0, false)] })).toEqual({ globalBudgetMicros: 250000 });
+  expect(feedbackBudget({ ...config, triggers: [entry(1), entry(0)] })).toEqual({ globalBudgetMicros: 0 });
+});
 function labels(entry: typeof cases[number]) {
   return entry.items!.map(([label, reasonCode, excerpt]) => {
     const pos = entry.text.indexOf(excerpt);

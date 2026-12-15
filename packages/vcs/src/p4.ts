@@ -1016,6 +1016,7 @@ export class P4VcsAdapter implements VcsAdapter {
     };
     return {
       kind: "p4",
+      fixedEvidenceRevision: target.head,
       listChanges: () => read(async () => range),
       diff: selected => read(() => this.diffFixedReviewFiles(select(selected))),
       fetchScoped: (selected, workspace) => read(async () => {

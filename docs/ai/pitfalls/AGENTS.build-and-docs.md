@@ -102,6 +102,13 @@ Sources: root/package manifests, `pnpm-workspace.yaml`, `tsconfig.json`,
   `packages/server/test/fixtures/loopback-port.ts` and the post-migration/replica
   process tests; a probe is not a reservation, so child readiness must still fail
   visibly if another process wins the port.
+- A timed-out setup hook can outlive cleanup of its nested Git repository.
+  A remaining source directory without its metadata lets Git discover the
+  parent checkout. Bind fixture commands to an explicit Git directory and
+  work tree captured before awaiting, including fast-import. Materialize just
+  the fixture paths. The missing-metadata regression in
+  [tgrep-index.test.ts](../../../packages/server/test/tgrep-index.test.ts)
+  checks that the parent repository cannot be selected.
 - Full live-service coverage can exceed a small fixture's PostgreSQL connection
   budget (`53300`, too many clients), while overlapping cold TypeScript child
   imports miss readiness deadlines. Retain the failure log and inspect capacity

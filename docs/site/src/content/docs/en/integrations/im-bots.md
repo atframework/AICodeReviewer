@@ -763,6 +763,8 @@ In Telegram groups use `/aicr@YourBot feedback F-0123456789ABCDEF fixed`.
 Replace the reference and bot name. Supported statements are `confirmed`,
 `false_positive`, `fixed`, `missed` and `harmful_suggestion`.
 
+Send `aicr feedback F-0123456789ABCDEF withdraw` with the actual reference in the same conversation. It withdraws earlier IM statements from the same account and grant. Replaying this withdrawal preserves subsequent feedback.
+
 The receiver only records a statement if one confirmed reference matches
 within the authorized repositories. It starts no review and calls no model.
 Discord acknowledges privately without confirming a match. Revoking a binding

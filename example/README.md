@@ -76,6 +76,7 @@ review_feedback:
     mode: rules_only
     # model_chain: feedback-small
     # daily_budget_usd: 2
+    # global_daily_budget_usd: 8  # Optional shared daily limit across feedback workspaces.
 ```
 
 After enabling it, copy a reference from an open issue in the PR summary
@@ -86,9 +87,26 @@ After checking workspace access, a trusted host can read the signed
 statements with the options returned by `bootstrapServerApp`.
 
 ```ts
-const rows = await options.readReviewFeedback?.({
+const target = {
   triggerName: "github-main", workspaceId: "project", repositoryId: "1001", pullNumber: 17,
-});
+};
+const rows = await options.readReviewFeedback?.(target);
+```
+
+After migration `041_review_quality`, use one confirmed reference
+from each version of the same PR summary. The authorized host can
+[compare reports](../docs/design/review-feedback.md#按版本比较问题)
+without changing publication or feedback. Use actual short references
+in place of these sample values. A missing snapshot returns `undefined`.
+
+```ts
+const comparison = await options.compareReviewFindings?.(
+  target, "F-0123456789ABCDEF", "F-FEDCBA9876543210",
+);
+if (comparison) {
+  const { matches, ambiguous, unmatched, unavailable } = comparison;
+  console.log(matches.length, ambiguous.length, unmatched.current.length, unavailable.current.length);
+}
 ```
 
 Removing an author or sender from the allowlist hides their statements
@@ -102,6 +120,21 @@ define an approved, priced model group, set both commented fields above
 and switch to `shadow`. A new single-line comment such as
 `@aicr F-0123456789ABCDEF This is guarded by the caller.` can then send
 the sentence to that group. Explicit labels and IM commands stay on rules.
+
+## Data integrity shadow reviews
+
+For hosted GitHub or Gitea PR reviews, apply migration `039_specialist_shadow`
+and configure the same `AICR_CONFIG_SECRETS_KEY` on each replica. Use a persistent
+store and a priced built-in review model with token limits. In an approved
+workspace set `review.routing.evaluation.enabled` to true and set a positive
+`specialist_daily_budget_usd` under that section. Zero stops new requests.
+Optional `specialist_data_paths` extend recovery checks to specific files or
+directories. See [job accounting](../docs/ai/review-observability.md#数据完整性专项作业).
+
+Set `specialist_extended: true` to include up to two concurrent roles in total.
+Data checks take priority over access, deployment, concurrency, compatibility,
+configuration and performance. Set `candidate_context_enabled: true` only when
+the verifier may reuse cited caller lines. Both options default to false.
 
 ## IM feedback on a published PR
 
@@ -141,6 +174,10 @@ the actual reference. Check the authorized rows from the preceding example
 with `summarizeReviewFeedback(rows ?? [])` from `@aicr/server`. An IM and a
 VCS statement about the same finding count as two messages and one finding.
 See the [feedback contract](../docs/design/review-feedback.md#im-单行反馈与按问题汇总).
+
+Use `aicr feedback F-0123456789ABCDEF withdraw` in the same chat to retract
+your earlier statements on that reference. Open **Review quality** in Admin
+to compare versions and record separate defect and fix decisions.
 
 ## Review metadata queries
 

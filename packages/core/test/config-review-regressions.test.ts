@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseEffectiveConfig } from "../src/config.js";
 import { compileExecutionGraph, resolveAnalysisSelection } from "../src/config-compiler.js";
+import { mergeReviewRouting, reviewRoutingSchema } from "../src/config-review-routing.js";
 import { diagnoseConfigReadiness, previewConfigChangeset, previewConfigRoute } from "../src/config-preview.js";
 import { prepareConfigPublication, prepareConfigRestore, publishConfig, type ConfigPublishInput } from "../src/config-publish.js";
 import { contentHashOf, createMemoryConfigStore } from "../src/config-store.js";
@@ -10,6 +11,19 @@ function publication(overrides: Partial<ConfigPublishInput> = {}): ConfigPublish
   return { namespace: "one", baseRevision: null, operationId: "first", actor: "test",
     file: { review: { output_language: "en" } }, fileDigest: "a".repeat(64), current: {}, operations: [], ...overrides };
 }
+
+describe("data integrity shadow settings", () => {
+  it("adds paths across layers while the budget can be disabled per workspace", () => {
+    const base = reviewRoutingSchema.parse({ evaluation: { specialist_daily_budget_usd: 1, specialist_data_paths: ["db"] } });
+    const workspace = reviewRoutingSchema.parse({ evaluation: { specialist_daily_budget_usd: 0, specialist_data_paths: ["db", "src/pay.ts"] } });
+    expect(mergeReviewRouting([base, workspace, { evaluation: { specialist_data_paths: [] } }]).evaluation)
+      .toMatchObject({ specialist_daily_budget_usd: 0, specialist_data_paths: ["db", "src/pay.ts"] });
+    expect(reviewRoutingSchema.safeParse({ evaluation: { specialist_daily_budget_usd: -1 } }).success).toBe(false);
+    for (const path of ["", "/src", "C:/src", "../src", "db//orders", "db/*", "db/", "db\\foo"]) {
+      expect(reviewRoutingSchema.safeParse({ evaluation: { specialist_data_paths: [path] } }).success).toBe(false);
+    }
+  });
+});
 
 describe("publication identity and recovery", () => {
   it("reports activation pending when the post-commit head lookup fails", async () => {

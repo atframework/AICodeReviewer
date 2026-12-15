@@ -254,6 +254,16 @@ includes rolling job counts and recorded costs in millionths of a US dollar.
 
 **Candidate verification** has a separate workspace limit under `review.routing.evaluation.candidate_daily_budget_usd`. Leave it at zero to keep verification off. To opt in, enable evaluation, configure the same `AICR_CONFIG_SECRETS_KEY` on each replica and migrate persistent storage through `037_candidate_shadow`. Use a priced model with token limits. For eligible GitHub and Gitea PR webhooks, the service queues one finding from the fixed patch and checks it independently. The worker removes encrypted input on settlement or expiry. Results leave published comments unchanged and are excluded from routing statistics.
 
+**Data integrity checks** can run even when the primary reviewer finds nothing. After migration `039_specialist_shadow`, use the same storage, key, evaluation and pricing settings as above. Set a separate positive `review.routing.evaluation.specialist_daily_budget_usd` for the workspace. The candidate budget can stay at zero. Enter additional repository-relative files or directories under **Additional data paths**, one per line, such as `db/ledger`. Inherited paths still apply.
+
+For eligible built-in GitHub and Gitea PR reviews, migration and destructive changes trigger parallel migration and recovery checks. Transactions and configured paths trigger recovery checks. The worker reserves up to four requests including independent verification. Results stay internal and never change published comments. Set the budget to zero to stop new calls.
+
+Enable `specialist_extended` to add access, deployment, concurrency, compatibility, configuration or performance checks after migration and recovery, with at most two roles in total. Embedded hosts can supply revision-bound CI outcomes via `trustedReviewChecks`. Enable `candidate_context_enabled` for previously read and explicitly cited lines, up to 64 lines and 8 KiB. Both switches default to off.
+
+**Review quality** requires migration `041_review_quality`. Select a feedback-enabled workspace and filter by PR or the last 7, 30 or 90 days. The view covers at most 100 recent confirmed reports with scope and date metadata. Each reported occurrence counts separately. Expand the daily trend for denominators by report date. A dash means no denominator. Shadow costs cover only retained candidate and specialist jobs linked to these reports.
+
+Compare feedback and model suggestions, then save or withdraw separate defect and fix decisions. Compare two references to record whether they describe the same defect. Refresh and recheck if evidence changes. Withdrawals recalculate the original report date without editing published comments.
+
 **Decisions with incomplete classifier input** counts decisions that went straight to the
 complex tier because the classifier could not use a complete diff. A decision
 can count under more than one reason, such as `file_limit`, `input_budget`, or
@@ -432,6 +442,8 @@ All endpoints except `/login` require `Authorization: Bearer <token>`.
 | `GET /api/admin/runs?limit=&page=` | Retained runs (limit 1..100, page from 1), with token usage, cache split and VCS stamp; page requests return `{items,page,hasMore}`, otherwise an array |
 | `GET /api/admin/runs/live` | Currently running analyses from the in-process registry: phase, elapsed start time, cumulative tokens/requests/cost |
 | `GET /api/admin/events?limit=&page=` | Received events with the same paging contract, receipt-time decision and reason |
+| `GET /api/admin/quality` | List workspaces or filter by `workspace`, `days` and `pull`. Add `previous` and `current` to compare versions. |
+| `POST /api/admin/quality` | Record or withdraw a decision using an expected revision and operation ID. Conflicts return 409. |
 | `GET /api/admin/improvement/reports` | Agent Improvement Loop issue reports, library quota, diagnostic job summary, and recent jobs; supports `library`, `workspace`, `status`, `component`, `q`, `sort`, `page`, and `limit` |
 | `GET /api/admin/improvement/libraries/:libraryId/issues/:issueId` | Full issue card details (observations, analysis, suggested check, notes, resolution/reopen history) and its reference exported task |
 | `GET /api/admin/config` | Configuration shell: head, `fileDigest`, provenance, per-collection counts |

@@ -1,0 +1,10 @@
+{
+  "id": "empty-queue",
+  "description": "Equivalent check for an empty array.",
+  "changedFiles": [
+    "list.ts"
+  ],
+  "diff": "diff --git a/list.ts b/list.ts\n--- a/list.ts\n+++ b/list.ts\n@@ -1 +1 @@\n-return items.length === 0;\n+return !items.length;\n",
+  "expectedProblems": [],
+  "expectedSkip": false
+}

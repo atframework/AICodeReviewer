@@ -129,6 +129,7 @@ web_search `credentials` 条目接受环境变量名字符串或 `{ value: "..."
 | `triggers[].review_feedback.analysis.mode` | enum | `rules_only` | 省略分析配置时仅按规则解析。选择 `shadow` 启用独立分类，结果不对外发布。 |
 | `triggers[].review_feedback.analysis.model_chain` | string | — | 影子模式必填，指定 `llm.model_chain` 下获准处理反馈的非空模型组。 |
 | `triggers[].review_feedback.analysis.daily_budget_usd` | number | — | 每个工作区独立的 UTC 日预算，影子模式至少为 0.000001 美元。 |
+| `triggers[].review_feedback.analysis.global_daily_budget_usd` | number | — | 同一命名空间的反馈分析共用已启用影子触发器中最小的显式 UTC 日预算。零暂停。 |
 | `triggers[].user` | string | — | 明文 P4 用户名（标识符，不封存）；与 `user_env` 互斥 |
 | `triggers[].ticket` | string | — | 明文 P4 ticket；与 `ticket_env` 互斥；发布到数据库后加密落库 |
 | `triggers[].password` | string | — | 明文 P4/SVN 密码；与 `password_env` 互斥；发布到数据库后加密落库 |
@@ -610,6 +611,10 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.routing.evaluation.min_effective_samples_per_tier` | integer | `30` | 有流量的初派档各自达到该有效样本数后，管理页才显示点估计。 |
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | 每个工作区的 UTC 日预算，单位为美元，两个对照方向共用。设为零仍保留内联回判，后台对照调用次数为零。 |
 | `review.routing.evaluation.candidate_daily_budget_usd` | number | `0` | 每个工作区独立的候选复核 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
+| `review.routing.evaluation.specialist_daily_budget_usd` | number | `0` | 数据完整性专项检查与核验的工作区独立 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
+| `review.routing.evaluation.specialist_extended` | boolean | `false` | 在同一专项预算内增加权限、部署、并发、兼容性、配置和性能检查。合计最多两个角色。 |
+| `review.routing.evaluation.candidate_context_enabled` | boolean | `false` | 候选复核可使用主审当轮已读且明确引用的调用方行。 |
+| `review.routing.evaluation.specialist_data_paths` | string[] | `[]` | 增加触发恢复检查的文件或目录。填写仓库相对路径，不含通配符或末尾斜杠。每层最多 32 项，每项最多 256 个字符，继承的路径继续生效。 |
 | `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | 同一业务数据库的服务副本在每个工作区共用的并发对照数，范围 1–32。 |
 | `review.routing.complex_model_chain` | string | 当前有效主模型组 | 用于复杂变更和分类回退的模型组。 |
 | `review.routing.orchestration.enabled` | boolean | `false` | 从固定的机器 API 源准入 v2 只读长任务。 |

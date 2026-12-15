@@ -1,6 +1,9 @@
 import { createResilientChatClient, dispatchDirectModelRequest, LlmProviderError, type ChatCompletionInput } from "@aicr/llm";
 import { describe, expect, it, vi } from "vitest";
 import { verifyReviewCandidates } from "../src/candidate-verification.js";
+import { selectCitedLines } from "../src/candidate-shadow.js";
+import { createReviewEvent } from "@aicr/core";
+import { parseUnifiedDiff } from "@aicr/vcs";
 
 const diff = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n if (!item) return;\n-old(item);\n+save(item);\n";
 const problem = { file: "a.ts", line: 2, severity: "critical", category: "logic", message: "Null item",
@@ -25,6 +28,24 @@ function route(reply: (input: ChatCompletionInput) => unknown) {
 }
 
 describe("candidate verification shadow", () => {
+  it("uses only the cited caller range and keeps the anchor on an actual addition", async () => {
+    const caller = { revision: "head", path: "caller.ts", purpose: "problem" as const, start_line: 5, end_line: 5 };
+    const supported = { ...problem, support: { trigger: "retry", impact: "duplicate", references: [caller] } };
+    const event = createReviewEvent({ provider: "github", workspaceId: "ws", repoRef: "o/r", author: {},
+      reason: "opened", triggerName: "gh", targetKind: "pull_request", headSha: "head" });
+    const input = { event, runId: "r", snapshotId: "s", diff: parseUnifiedDiff(diff), problems: [supported],
+      citedReads: [{ path: "caller.ts", first: 4, lines: ["privateBefore", "invoke();", "privateAfter"] }] };
+    const context = selectCitedLines(input, supported);
+    expect(context).toEqual([{ file: "caller.ts", newLine: 5, content: "invoke();" }]);
+    expect(selectCitedLines({ ...input, citedReads: [...input.citedReads,
+      { path: "caller.ts", first: 5, lines: ["different"] }] }, supported)).toEqual([]);
+    const client = route(() => ({ ...answer, sources: [2, 3] }));
+    const result = await verifyReviewCandidates([{ ...sample, context,
+      problems: [supported, { ...supported, file: "caller.ts", line: 5 }] }], client, 1);
+    expect(result.results).toMatchObject([{ verdict: "confirmed", sources: [{ id: 2 }, { id: 3, newLine: 5 }] },
+      { reason: "invalid_anchor" }]);
+    expect(client.send.mock.calls[0]![0].messages[1]!.content).not.toContain("private");
+  });
   it("separates defect and suggestion evidence, blinds the verifier and retains a confirmed target", async () => {
     const client = route(() => answer);
     const original = structuredClone(problem);

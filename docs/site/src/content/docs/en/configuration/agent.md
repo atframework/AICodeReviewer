@@ -116,9 +116,19 @@ To collect feedback, set [`triggers[].review_feedback`](/en/reference/config-fie
 
 Copy the reference from the open issues list into a new comment, for example `@aicr F-0123456789ABCDEF false_positive`. Use your bot's login. A later edit to the summary preserves the original mapping. A missing or ambiguous receipt leaves feedback unbound. The service stores normalized statements without comment text. It sends no reply. Model analysis is off by default. Omit the block to keep collection off. Embedded hosts can supply their own `feedback` binding to `createServerApp`.
 
+### Compare two PR summaries
+
+After database migration `041_review_quality`, a trusted host with workspace access can call `options.compareReviewFindings?.(target, previousRef, currentRef)`. Choose one confirmed short reference from each of two managed summaries on the same PR, repository, channel and Git base. The comparison covers both reports and can identify moved lines or Git renames when the code and diagnostic still match. Repeated code and gaps in evidence are listed separately.
+
+This comparison uses the existing signed feedback settings. It makes no model calls and leaves comments, feedback links and issue status unchanged. Missing snapshots, including older reports, return `undefined`.
+
+In **Review quality**, select one reference from each version of the same PR. Review moved lines, renames and potential rewrites. Confirming, rejecting or undoing a pair leaves comments, feedback and issue state unchanged.
+
 ### Optional feedback classification
 
 After migration `038_feedback_analysis`, configure the same `AICR_CONFIG_SECRETS_KEY` on each replica. Under the trigger's `review_feedback`, set `analysis.mode` to `shadow`, name an approved group in `analysis.model_chain`, and set a positive `analysis.daily_budget_usd` per workspace. Use a priced model with token limits. Choose `rules_only` to stop new calls.
+
+Optionally set `analysis.global_daily_budget_usd` to cap feedback analysis across workspaces in the same storage namespace. The smallest explicit limit across enabled shadow triggers applies. Zero pauses analysis. With no shared limit, only workspace budgets apply.
 
 For a new single-line comment such as `@aicr F-0123456789ABCDEF This is already guarded.`, the worker can send the sentence and a temporary target ID to that model after validating the reference and permissions. The queue encrypts the temporary input and removes it on settlement or expiry. Each message version allows one request. Explicit labels and IM feedback use rules. Classification never changes the original statement or posts a reply.
 

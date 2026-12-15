@@ -1424,24 +1424,32 @@ function createApp({ root, api, runtime, formState, schedule }) {
       "evaluation.min_effective_samples_per_tier": "Minimum effective routing samples per tier",
       "evaluation.shadow_daily_budget_usd": "Daily shadow budget (USD; 0 disables background comparisons)",
       "evaluation.candidate_daily_budget_usd": "Daily candidate verification budget (USD, 0 disables verification)",
+      "evaluation.specialist_daily_budget_usd": "Daily specialist review budget (USD, 0 disables review)",
+      "evaluation.specialist_data_paths": "Additional data paths (one per line)",
+      "evaluation.specialist_extended": "Additional specialist reviews",
+      "evaluation.candidate_context_enabled": "Reuse cited lines for verification",
       "evaluation.shadow_max_concurrency": "Maximum concurrent shadow jobs" };
     for (const field of routing.fields) {
       if (!Object.hasOwn(labels, field.key)) continue;
       const row = el("div", "cfg-field");
       const label = el("label", "cfg-field-label", labels[field.key]);
       globalThis.aicrDashboardI18n?.localize(label, labels[field.key]);
-      const toggle = field.key === "enabled" || field.key.endsWith(".enabled");
+      const toggle = field.key === "enabled" || field.key.endsWith(".enabled") ||
+        ["evaluation.specialist_extended", "evaluation.candidate_context_enabled"].includes(field.key);
       const samplingRate = field.key.endsWith("_rate");
       const minimumSamples = field.key === "evaluation.min_effective_samples_per_tier";
-      const budget = field.key === "evaluation.shadow_daily_budget_usd" || field.key === "evaluation.candidate_daily_budget_usd";
+      const budget = field.key.endsWith("_daily_budget_usd");
       const concurrency = field.key === "evaluation.shadow_max_concurrency";
       const integer = minimumSamples || concurrency;
       const numeric = samplingRate || budget || integer;
       const strategyName = field.key === "strategy_name" || field.key === "orchestration.strategy_name";
-      const input = el(numeric || strategyName ? "input" : "select", "cfg-input");
+      const dataPaths = field.key === "evaluation.specialist_data_paths";
+      const input = el(dataPaths ? "textarea" : numeric || strategyName ? "input" : "select", "cfg-input");
       input.id = `cfg-workspace-review-routing-${field.key}`;
       label.htmlFor = input.id;
-      if (strategyName && input instanceof HTMLInputElement) {
+      if (dataPaths) {
+        input.rows = 3;
+      } else if (strategyName && input instanceof HTMLInputElement) {
         input.type = "text";
         input.maxLength = 64;
       } else if (input instanceof HTMLInputElement) {
@@ -1460,14 +1468,16 @@ function createApp({ root, api, runtime, formState, schedule }) {
           input.append(option);
         }
       }
-      input.value = String(field.value ?? (toggle ? false : samplingRate || budget ? 0 : minimumSamples ? 30 : concurrency ? 1 : ""));
-      input.required = true;
+      input.value = dataPaths ? (field.value ?? []).join("\n")
+        : String(field.value ?? (toggle ? false : samplingRate || budget ? 0 : minimumSamples ? 30 : concurrency ? 1 : ""));
+      input.required = !dataPaths;
       const suffix = ["routing", ...field.key.split(".")];
       const origin = field.overridden ? "Database override" : field.fileValue !== undefined ? "Configuration file" : "Inherited";
       row.append(label, input, el("div", "cfg-field-note", origin),
         button("cfg-btn cfg-btn-primary", `Save ${labels[field.key]}`, () => {
           if (!input.reportValidity()) return;
-          const value = toggle ? input.value === "true" : numeric ? Number(input.value) : input.value;
+          const value = dataPaths ? input.value.split("\n").map(line => line.trim()).filter(Boolean)
+            : toggle ? input.value === "true" : numeric ? Number(input.value) : input.value;
           publishWorkspaceOverride(drawer, suffix, value, "review");
         }));
       if (field.overridden) row.append(button("cfg-btn cfg-btn-ghost", `Clear override for ${labels[field.key]}`,

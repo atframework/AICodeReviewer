@@ -159,6 +159,14 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   verify a signed mention against a confirmed receipt. Check revocation
   before dispatch, UTF-8 evidence boundaries and one physical request per
   message version. Keep shadow labels separate from the manual queue.
+  For [cross-version comparisons](../../../docs/design/review-feedback.md#按版本比较问题),
+  use two confirmed references from the same PR and verify pinned base and head.
+  Exercise a shifted line, rename, duplicate insertion and lost response.
+  Check [manual decisions](../../../docs/ai/review-observability.md#评审质量与裁决)
+  with competing revisions, stale evidence, withdrawal and reversed pairs.
+  Replay IM withdrawal after a fresh claim. Preserve other grants, actors,
+  conversations and VCS statements.
+  Keep shadow matches out of publication, resolution and feedback rebinding.
   For [IM feedback](../../../docs/design/review-feedback.md#im-单行反馈与按问题汇总),
   test an old short reference after a PR summary update. Check exact actor,
   conversation, repository and grant expiry again on read. Count review jobs,

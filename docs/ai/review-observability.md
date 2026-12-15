@@ -116,6 +116,34 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 维护者在已授权的工作区内按命名空间、工作区和主审 ID 查询 `candidate_shadow_jobs`。用 `execution_id` 查 `review_model_requests` 的独立账本，避免把复核费用并入主审。`assessment_json` 记录从零开始的候选序号、补丁行编号、判定和建议状态，准入失败或过期记录未决原因。`cost_micros` 为空且存在预留时费用未知。只持久化编号和摘要，不从未知费用推断零支出。当前选路面板不汇总候选结论。
 
+可选的 `candidate_context_enabled` 允许复用本轮已引用的调用方行。缺省关闭。派发前重新核对开关，旧配置的作业不能在撤权后继续。
+
+## 数据完整性专项作业
+
+完成 `039_specialist_shadow` 迁移，沿用[候选复核](#候选复核作业)的密钥、存储、定价和超时要求。在获准工作区的 `review.routing.evaluation` 开启 `enabled` 并设置正数 `specialist_daily_budget_usd`。默认零，独立于候选复核开关和选路抽样。预算归零后不再派发新请求。可在 `specialist_data_paths` 中逐项添加仓库相对文件或目录，匹配新旧路径，目录按完整路径段匹配。全局、默认工作区、当前工作区和路由规则配置累加去重，界面仅编辑本层路径。每层最多 32 项，每项最多 256 个字符。
+
+[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)在每个工作区同时运行至多一个作业。恢复检查预留两次请求，迁移与恢复并行时预留四次，含各自可能需要的核验。按工作区 UTC 日预算原子预留，已知费用按实际结算。任一已派发请求缺完整费用时整批保留预留。每个角色和每条独立核验各允许一次物理请求，重试或切换模型不能突破上限。
+
+在授权范围按 `namespace`、`workspace_id`、`run_id` 查 `specialist_shadow_jobs`，用 `execution_id` 对照独立账本中的 `specialist_migration`、`specialist_recovery` 和 `specialist_verify`。结算或过期清除密文。结果保留规则版本、信号、提示词和输入摘要、角色、行编号、机制与核验码，不保留补丁、文件名或主张正文。
+
+开启 `specialist_extended` 时仍最多预留四次请求。扩展角色分别以 `specialist_access`、`specialist_deployment`、`specialist_concurrency`、`specialist_compatibility`、`specialist_configuration` 和 `specialist_performance` 入账。对照 `risk.uncovered` 和 `checks` 查看省略或失败的角色。可选的 CI 状态仅由受信宿主提供。
+
+## 评审质量与裁决
+
+业务库升级到 `041_review_quality` 后，在 Admin 打开评审质量。选择已开启反馈的静态工作区，可按 PR 和近 7、30、90 天筛选。每次最多读取最新 100 份已确认且具有时间和项目索引的托管报告。旧记录没有可证明的时间，不回填。每行对应报告中的一次问题，跨轮不去重。每日趋势使用报告预留时的 UTC 日期。空分母显示横线。反馈覆盖只计能绑定的可见反馈。无反馈与未裁决不等于正确。
+
+- 缺陷确认、误报以有明确判断的问题为分母，设计允许和接受风险保留独立标签。建议有害率只使用已判为有害或有依据的建议。
+- 候选与专项作业按工作区和运行 ID 关联，已知部分费用与未知作业数分列。未发布问题的运行、已清理作业及反馈链费用不在这里，不能据此核对全站账单。
+- 登录后使用 `GET /api/admin/quality` 列举工作区，附 `workspace`、`days` 和可选 `pull` 查询。两轮比较额外传 `previous`、`current` 和 PR 号。授权变化后重新查询。响应不含消息正文、账号或补丁。
+- 使用页面保存或撤销，`POST /api/admin/quality` 要求操作 UUID、预期版本、目标和当前证据摘要。两轮关系使用独立版本。重复操作幂等，冲突返回 409。刷新再核对。变更反馈后旧结论失效，按原时间桶重新统计。裁决只追加，操作身份来自 Admin 账号摘要，使用共享账号无法区分实际操作人。
+
+| 观察 | 解释 |
+| --- | --- |
+| 没有作业 | 未启用、不符合来源限制、敏感或超限、未命中数据规则或入队失败。不能推断已检查 |
+| `completed` | 预定检查结束。逐项看 `checks` 中的发现和核验结论，可能含已确认缺陷 |
+| `partial` | 存在未覆盖的风险、超时、错误或证据不足。保留成功角色的结论 |
+| `unknown` | 输入或执行条件不足、过期或中断。查对应原因码 |
+
 ## 存储与管理面板
 
 1. 在 `packages/store` 为 SQLite/PostgreSQL 增加采集事件或有唯一回执的分钟增量（source_id、event_id）、容量采样（root_id、时间）、决策、标签历史及按 workspace/时间聚合的计数与直方图桶。写入批处理、有限队列、幂等 upsert；查询按 namespace、binding、UTC 时间建索引。只保存归因所需的有限枚举与数值，排除搜索串、路径、diff、prompt 和密钥。复核证据按已有 run 访问边界引用。

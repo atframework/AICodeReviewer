@@ -22,15 +22,15 @@
 
 | 批次 | 当前可验证结果 | 后续验收 |
 | --- | --- | --- |
-| RQ01 | 普通评测按一对一匹配统计总体及高危召回，无分母返回空值 | 跨项目真实留出、机制评分和人工裁决 |
-| RQ02 | 签名事件、固定 Git 基线规则、HTTP MCP 与 JSON 的证据引用和逐条范围核对 | 非 Git 来源、跨入口恢复与真实压缩对照 |
-| RQ03 | 双库保留托管 PR 摘要回执并支持对账 | 移行匹配、其他渠道回执、跨轮复发和覆盖验证 |
-| RQ04 | [单仓库反馈](../design/review-feedback.md#当前可用接口)覆盖 GitHub、Gitea、IM 单行反馈与 VCS 修订 | 真实账号验收、IM 原生引用与撤回、其他平台及补收 |
-| RQ05 | 规则汇总、待核对列表和[独立影子分析](../design/review-feedback.md#单仓库影子分析) | 真实样本对照、全局预算、人工裁决及运营页面 |
-| RQ06 | [CLI 模拟过滤](builtin-agent-whitepaper.md#候选复核的影子对照)和[服务端单候选作业](builtin-agent-whitepaper.md#服务端候选复核)支持独立判定、建议核查与持久化去重 | 真实授权试点、补丁外取证、误抑制对照和放行后的正式裁决 |
-| RQ07 | CLI 可对照模拟过滤前后的召回和命中损失 | 留出集版本管理、质量面板、撤回与重算 |
-| RQ08 | Pi 子进程按角色核对单项主张 | 业务风险分级、多个独立专项、无主审发现时的主动检查 |
-| RQ09 | 保留现有发布路径 | 固定预算配对、真实工作区灰度、恢复演练 |
+| RQ01 | 一对一位置评分和按人工标注机制 ID 的配对评分，独立合成夹具 | 跨项目真实留出、标注复核和源码归档 |
+| RQ02 | 作者意图、基线路径规则、Git、固定 SVN 与 P4 的范围回执 | 跨入口和压缩恢复对照、真实 P4 验收 |
+| RQ03 | 托管 PR 双库回执、[移行与改写候选](../design/review-feedback.md#按版本比较问题)、人工确认或撤销问题对 | 其他渠道回执、跨轮复发、增量覆盖和误合并抽查 |
+| RQ04 | 签名 GitHub、Gitea 单仓库反馈、VCS 修订及 IM 单行反馈和主动撤回 | 真实账号验收、IM 原生引用、编辑和删除事件、其他平台及补收 |
+| RQ05 | 规则汇总、[独立影子分析](../design/review-feedback.md#单仓库影子分析)、全局与工作区费用预留、人工裁决 | 真实链的盲审对照和处理时间 |
+| RQ06 | [CLI 模拟过滤](builtin-agent-whitepaper.md#候选复核的影子对照)和[服务端单候选作业](builtin-agent-whitepaper.md#服务端候选复核)支持独立判定、建议核查、持久化去重与可选的引用行复用 | 真实授权试点、误抑制对照和放行后的正式裁决 |
+| RQ07 | [质量面板](review-observability.md#评审质量与裁决)、撤回重算、按日趋势、配对回放 | 真实留出版本归档、跨轮重复和复发统计、长期费用核对 |
+| RQ08 | [八类专项](builtin-agent-whitepaper.md#数据完整性专项检查)按预算最多选两个，宿主可注入可信 CI 结果 | 真实 CI 连接、人工提示与配对验收 |
+| RQ09 | [固定预算配对](#离线配对回放)、高危损失、区间估计及放行阻碍清单 | 真实工作区试点、恢复演练和放行审批 |
 
 ## RQ01 评测基线
 
@@ -74,6 +74,8 @@
 3. 在发布前固定短引用及报告版本，成功回执后绑定远端 ID。覆盖合并摘要、行评、Issue、IM、PATCH、403/422 降级、部分发布和重启续发。没有远端确认时保持待对账，不能生成成功映射。引用到旧报告的反馈始终解析到当时版本。
 
 ### 复审策略
+
+首批可在同一固定基线上比较两版已确认的托管 PR 摘要。用新增日志导致的移行、Git 标记的重命名、同一插入点重复代码和不同诊断验证候选，再核对旧短码、重试及数据库重开后的证据。比较只返回候选，尚未按符号或语义匹配改写，不能据此推进增量基线或关闭问题。
 
 1. 先精确匹配，再按变更行映射、重命名、所属符号、触发条件和缺陷机制提出候选。处理一对多拆分、多对一合并及同一函数多个缺陷。歧义先并列，记录人工改绑。影子期不影响发布，误合并和漏合并分别计数。
 2. 首轮评完整净变更。后续保留原 base 到当前 head 的任务身份，以最近成功且已覆盖的 head 到当前 head 为重点，补旧问题、受影响调用方和契约。失败或仅部分覆盖的轮次不得推进完成基线。force push、目标基线或关键规则变化、缺失祖先关系、覆盖不明和显式全量请求恢复完整评审。
@@ -148,12 +150,30 @@
 
 ## RQ08 风险与专项评审
 
+当前可在获准工作区按[专项作业说明](review-observability.md#数据完整性专项作业)配置影子检查。固定补丁命中迁移或破坏性数据操作时并行检查迁移与恢复，事务或自定义数据路径单独命中时检查恢复。以下为完整验收范围。扩展专项需显式开启，CI 状态由受信宿主提供。专项角色不能自行读取调用方或外部规则。
+
+试点先用主审无发现的删表样本检查两个角色是否共享输入摘要，核对一次重复投递、两角色同根因、单侧超时和派发前撤权。确认没有新增对外发布、没有主审账本污染、同根因只有一次核验。再用相同预算和样本比较 B、C 组。仅凭角色完成次数不能推断召回收益。
+
 1. 保留[分析复杂度分类](../../packages/server/src/review-task-classifier.ts)和已有升级守卫。新增独立风险判断，考虑变更影响范围、可逆性、权限、数据和工作区敏感路径。复杂度控制模型和分析预算，业务风险控制专项核验及人工提示。仓库策略只能提高必要校验，未知风险不降低保护。
 2. 用修改一个权限默认值、大型机械重命名、迁移与事务恢复、普通文档和包含部署命令的文档验证两维决策。保存规则来源和实际执行的检查。高风险且无主审发现的变更也抽取专项检查，避免只复核已有问题。
 3. 先在一类高风险变更试行独立安全或数据完整性检查。复用 v2 的固定输入、只读工具、并发、总预算和取消，按需扩展并发、兼容性、配置和性能。按根因归并，再走 RQ06。专项失败要显示未覆盖项，不得升格为通过。
 4. 对接可信 CI 的固定 revision、测试、构建和静态检查结果。校验仓库、head 和检查来源，旧结果失效。不自动执行 PR 提供的任意脚本。对外只输出风险、已验证范围、缺口和建议人工复查的理由，沿用配置的发布方式。线上审批仍由仓库策略控制。
 
 ## RQ09 试点放行
+
+### 离线配对回放
+
+先构建项目。以下命令只读取本地文件，独立于根目录七个普通样本。示例中的两个项目、三个独立变更和所有费用均为合成数据。
+
+```sh
+node packages/cli/dist/index.js eval --eval-dir eval/quality/cases --quality-manifest
+node packages/cli/dist/index.js eval --eval-dir eval/quality/cases --quality-pilot eval/quality/pilot.json
+```
+
+1. 固定基线、主审和工具版本。登记总预算、p95 上限、最低变更和高风险缺陷数、可接受退化的基点数。每个问题家族只选一个独立变更。用第一条命令提取样本指纹，改动源码补丁、文件列表、跳过预期或金标后重新采集三组。
+2. 按[示例](../../eval/quality/pilot.json)填写脱敏记录。每例的 `mechanisms` 按金标顺序列出独立缺陷 ID。维护者盲审后为每条输出填写判定、修复判定和命中的 ID。新发现要先独立核实并更新金标。一个缺陷多次命中只计一次。缺失费用、请求数、耗时或人工秒数填 `null`，保留失败及超时。各组都计入前段全部成本。
+3. 第二条命令输出各组的召回、重复、误报、有害建议、未知、成本及延迟。示例中 B 减少一条误报，C 新增一次高风险命中。调换行序应得出相同结果，改动任一组指纹、工具、模型或重复家族应拒绝。见[CLI 回归](../../packages/cli/test/quality-pilot.test.ts)。
+4. [评分器](../../packages/eval/src/quality-pilot.ts)按独立变更配对，以每个变更的金标数量为权重，用 Hoeffding 界报告召回差异的保守 95% 区间。无金标时不计算。检查两组 `blockers`、逐例得失和下方额外条件。命令成功仅指完成计算，`automaticRelease` 恒为假。真实样本、版本登记和演练记录由试点负责人核实。
 
 ### 实验设计
 
@@ -187,6 +207,8 @@
 node node_modules/vitest/vitest.mjs run packages/eval/test/index.test.ts packages/core/test/prompt-manager.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/candidate-verification.test.ts packages/cli/test/review-runtime-options.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/candidate-shadow.test.ts packages/store/test/review-route-shadow-jobs.test.ts
+node node_modules/vitest/vitest.mjs run packages/server/test/specialist-review.test.ts packages/core/test/config-review-regressions.test.ts
+node node_modules/vitest/vitest.mjs run packages/server/test/finding-continuity.test.ts packages/server/test/review-feedback-store.test.ts packages/store/test/review-feedback.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/comment-command.test.ts packages/server/test/gitea-webhook.test.ts packages/server/test/branch-filtering.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/im-command-service.test.ts packages/server/test/im-callback-routes.test.ts packages/server/test/social-im-callbacks.test.ts
 node node_modules/vitest/vitest.mjs run packages/server/test/problem-resolution.test.ts packages/outputs/test/managed-issue-recurrence.test.ts packages/server/test/review-orchestrator.test.ts

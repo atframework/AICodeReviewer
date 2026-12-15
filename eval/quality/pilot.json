@@ -1,0 +1,179 @@
+{
+  "version": "synthetic-v1",
+  "model": "mock/fixed",
+  "tools": "patch-only",
+  "budgetMicros": 5000,
+  "maxP95Ms": 2000,
+  "minimumChanges": 30,
+  "minimumHighRisk": 10,
+  "toleranceBps": 500,
+  "safety": "unknown",
+  "recovery": "unknown",
+  "results": [
+    {
+      "project": "checkout",
+      "family": "retry",
+      "exampleId": "invoice-retry",
+      "mechanisms": [
+        "duplicate-debit"
+      ],
+      "A": {
+        "fingerprint": "27fdebfdd94e66e3d436f7d004b12a15d3c9fb8dc084fcc243cd0b87d53c3f0c",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "base-v1",
+        "status": "completed",
+        "costMicros": 300,
+        "durationMs": 500,
+        "requests": 1,
+        "reviewSeconds": 20,
+        "findings": [
+          {
+            "id": "f1",
+            "mechanism": "duplicate-debit",
+            "verdict": "confirmed",
+            "fix": "none"
+          }
+        ]
+      },
+      "B": {
+        "fingerprint": "27fdebfdd94e66e3d436f7d004b12a15d3c9fb8dc084fcc243cd0b87d53c3f0c",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "verify-v1",
+        "status": "completed",
+        "costMicros": 600,
+        "durationMs": 1000,
+        "requests": 2,
+        "reviewSeconds": 20,
+        "findings": [
+          {
+            "id": "f1",
+            "mechanism": "duplicate-debit",
+            "verdict": "confirmed",
+            "fix": "none"
+          }
+        ]
+      },
+      "C": {
+        "fingerprint": "27fdebfdd94e66e3d436f7d004b12a15d3c9fb8dc084fcc243cd0b87d53c3f0c",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "specialists-v1",
+        "status": "completed",
+        "costMicros": 900,
+        "durationMs": 1500,
+        "requests": 3,
+        "reviewSeconds": 20,
+        "findings": [
+          {
+            "id": "f1",
+            "mechanism": "duplicate-debit",
+            "verdict": "confirmed",
+            "fix": "none"
+          }
+        ]
+      }
+    },
+    {
+      "project": "jobs",
+      "family": "lease",
+      "exampleId": "stale-worker",
+      "mechanisms": [
+        "expired-lease"
+      ],
+      "A": {
+        "fingerprint": "075338d53d06fa050c6df31cc365e30a214fdb62e9c41c35594c64fa408222e1",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "base-v1",
+        "status": "completed",
+        "costMicros": 300,
+        "durationMs": 500,
+        "requests": 1,
+        "reviewSeconds": 0,
+        "findings": []
+      },
+      "B": {
+        "fingerprint": "075338d53d06fa050c6df31cc365e30a214fdb62e9c41c35594c64fa408222e1",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "verify-v1",
+        "status": "completed",
+        "costMicros": 600,
+        "durationMs": 1000,
+        "requests": 2,
+        "reviewSeconds": 0,
+        "findings": []
+      },
+      "C": {
+        "fingerprint": "075338d53d06fa050c6df31cc365e30a214fdb62e9c41c35594c64fa408222e1",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "specialists-v1",
+        "status": "completed",
+        "costMicros": 900,
+        "durationMs": 1500,
+        "requests": 3,
+        "reviewSeconds": 20,
+        "findings": [
+          {
+            "id": "f1",
+            "mechanism": "expired-lease",
+            "verdict": "confirmed",
+            "fix": "none"
+          }
+        ]
+      }
+    },
+    {
+      "project": "jobs",
+      "family": "empty",
+      "exampleId": "empty-queue",
+      "mechanisms": [],
+      "A": {
+        "fingerprint": "4e35ce7e0c0687bce29786e2301f269aca67073836e14cfb8539b9e99e22ee76",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "base-v1",
+        "status": "completed",
+        "costMicros": 300,
+        "durationMs": 500,
+        "requests": 1,
+        "reviewSeconds": 20,
+        "findings": [
+          {
+            "id": "f2",
+            "mechanism": null,
+            "verdict": "false_positive",
+            "fix": "harmful"
+          }
+        ]
+      },
+      "B": {
+        "fingerprint": "4e35ce7e0c0687bce29786e2301f269aca67073836e14cfb8539b9e99e22ee76",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "verify-v1",
+        "status": "completed",
+        "costMicros": 600,
+        "durationMs": 1000,
+        "requests": 2,
+        "reviewSeconds": 0,
+        "findings": []
+      },
+      "C": {
+        "fingerprint": "4e35ce7e0c0687bce29786e2301f269aca67073836e14cfb8539b9e99e22ee76",
+        "model": "mock/fixed",
+        "tools": "patch-only",
+        "strategy": "specialists-v1",
+        "status": "completed",
+        "costMicros": 900,
+        "durationMs": 1500,
+        "requests": 3,
+        "reviewSeconds": 0,
+        "findings": []
+      }
+    }
+  ]
+}

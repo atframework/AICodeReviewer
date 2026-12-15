@@ -1,12 +1,12 @@
 # 开发者反馈接入与分析
 
-当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。IM 原生引用、编辑撤回及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
+当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。支持显式撤回命令和[人工裁决](../ai/review-observability.md#评审质量与裁决)。IM 原生引用、平台编辑与删除事件及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
 
 允许开发者向 IM 机器人发消息，也允许在已授权的 GitHub、Gitea 等仓库中提及 AICR、回复其评论或引用其报告。目标是把一条意见还原到当时的评审和源码，让维护者能按问题、根因、模型版本整理反馈并选择回归样本。首版只收集和分析，默认不公开回复、不自动重评、不关单、不改提示词。
 
 ## 当前可用接口
 
-标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `038_feedback_analysis`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
+标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `041_review_quality`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
 
 同仓库、同实例的 `update_existing` PR 渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人摘要。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
 
@@ -19,6 +19,23 @@
 
 复验使用[签名与乱序回放](../../packages/server/test/review-feedback.test.ts)、[服务启动、发布与恢复](../../packages/server/test/review-feedback-store.test.ts)和[双库并发与重启](../../packages/store/test/review-feedback.test.ts)。上线前还需核对真实平台的事件形态、分页、授权撤销与消息清理。仅有评审正文、缺少稳定消息 ID 的载荷不会入库。
 
+### 按版本比较问题
+
+业务库升级至 `040_feedback_occurrences` 后，启用签名反馈的 GitHub、Gitea 托管 PR 摘要会在首次预留时记录可用的定位证据。宿主先核对读取者的工作区权限，再调用 `options.compareReviewFindings?.(target, previousRef, currentRef)`。目标结构同 `readReviewFeedback`。前后各提供一条已确认的短码，用于选取两个报告版本。比较覆盖两版报告中的全部问题，顺序由调用者指定。见[示例](../../example/README.md#signed-feedback-for-one-repository)。
+
+查询复查当前触发器、静态绑定和配置版本。两个版本必须属于同一授权范围、PR、来源仓库、发布渠道和固定 Git 基线。跨仓库、版本相同、待对账、旧报告无快照、补丁版本不符或短码不唯一时返回 `undefined`。同一 head 的不同报告标注 `sameHead`。管理员可用 [HTTP 质量接口](../ai/review-observability.md#评审质量与裁决)查询并裁决选中的一对短码。
+
+| 结果字段 | 含义 |
+| --- | --- |
+| `matches` | 证据一致的唯一配对，区分 `exact`、`moved` 和 `renamed`。重命名同时移行归在 `renamed` |
+| `ambiguous` | 重复代码、拆分或合并等有歧义的短码组，不按顺序强配 |
+| `unmatched` | 只在一侧出现的可比较问题，保留两侧短码列表 |
+| `unavailable` | 位置超出补丁、跨片段、复制文件、行数不符或无法验证的范围 |
+
+按[移行规则](../ai/builtin-agent-whitepaper.md#跨轮问题的移行与重命名)比较。每个版本最多 256 个问题，补丁最多 1024 个文件，涉及问题的解析文件合计最多 1 MiB。超限时不保存比较快照。单个问题最多 64 行。新增的 `occurrences_json` 只保存摘要、行号及重复标志，按预留顺序配对，重试不能改写。发布回执和旧版反馈读取不依赖该列的内容。比较不修改指纹、短码、反馈和问题生命周期。
+
+若类别和代码证据一致而描述变化，`rewrites` 在两端唯一时提供改写候选。两条引用仍在 `unmatched`。质量页可独立标记一对引用的关系，颠倒查询顺序仍读同一判断。人工判断不改原始匹配和反馈。
+
 ### IM 单行反馈与按问题汇总
 
 先把业务库升级至 `036_im_feedback`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
@@ -27,6 +44,8 @@
 2. [接收器](../../packages/server/src/im/feedback.ts)检查单独的 `feedback` 授权、连接身份、精确账号、会话、有效期和 1 至 32 个显式仓库别名。项目身份包含命名空间、工作区、触发器、实例、机器人、仓库 ID 与全名。只读取授权项目中命中该短码且已确认的版本。没有命中或命中多份都不写陈述。平台确认响应不表示已写入。Discord 仅私密确认收到请求。
 3. 结算前复查配置代次和有效授权。每个连接身份的同一投递键最多插入一次，重投不会把记录转到另一个 PR。宿主查询重新核对当前绑定，移除账号、会话、仓库或过期均会隐藏陈述。VCS 用户名单与 IM 账号授权独立。
 4. 将同一目标的查询结果交给 `summarizeReviewFeedback(rows)`。输出消息数、未绑定数、独立问题数、各问题的报告版本、来源计数和陈述集合。对同时出现 `confirmed` 和 `false_positive` 的问题标记 `disputed`，供人工核对。不同来源不能据此推断是同一个人。
+
+在同一会话发送 `aicr feedback F-0123456789ABCDEF withdraw` 会撤回本授权、发送人及短码此前已接收的 IM 陈述。双库按作用域内的入库顺序处理，跨副本不比较机器时钟。重复投递的旧撤回不会影响后来提交的陈述。另一人、另一会话及 VCS 陈述保持不变。无法撤回尚未送达的消息。
 
 回归覆盖[签名飞书与 PR 更新](../../packages/server/test/review-feedback-store.test.ts)、[企业微信回调](../../packages/server/test/im-callback-routes.test.ts)、[社交平台重投与撤权](../../packages/server/test/social-im-callbacks.test.ts)和[长连接更换](../../packages/server/test/im-long-connection-service.test.ts)。真实账号与平台版本仍待验收。
 
@@ -110,14 +129,16 @@ GitHub 和 Gitea 为首批。其他平台逐一通过等价测试再开放。平
 
 ### 单仓库影子分析
 
+在 `review_feedback.analysis` 可选设 `global_daily_budget_usd`。同一存储命名空间内，所有已启用的影子反馈触发器共用其中最小的显式上限，零暂停分析，全部省略只检查工作区额度。跨工作区原子预留，未知费用继续占用预算。修改配置后核对有效上限，停用设有最低额度的触发器也会改变上限。
+
 使用 `038_feedback_analysis` 迁移和持久化业务库。默认仅按规则收集陈述。先为所有副本配置同一 `AICR_CONFIG_SECRETS_KEY`，在 `llm.model_chain` 定义允许处理此仓库反馈的模型组，确认首个模型有价格及输入输出上限。在[示例触发器](../../example/README.md#signed-feedback-for-one-repository)的 `review_feedback` 内设置 `analysis.mode: shadow`、`analysis.model_chain: feedback-small` 和 `analysis.daily_budget_usd: 2`。组名和预算仅为示例。可以在 Admin 的触发器配置中修改，切回 `rules_only` 停止派发。未设置密钥时只保留规则结果。
 
 1. 先让 GitHub 或 Gitea 机器人发布带短码的托管摘要。用获准账号发送 `@aicr F-0123456789ABCDEF 问题成立，但建议会破坏顺序。`，替换登录名和短码。只处理一行、一个已确认目标的直接提及。IM 单行命令、显式标签、重复投递、撤回、无匹配目标、其他提及、链接、常见致谢、敏感内容或超过 4096 个 UTF-8 字节的片段均不送模。不截断正文，也不补发历史反馈。
 2. 宿主先写规则记录，再尝试入队。规则表只保存规范化陈述和可选消息摘要。独立作业临时密封目标与片段，按命名空间、工作区、消息版本、配置及提示词摘要验签。入队失败保留原记录，待人工核对。领取后和实际请求前重新检查最新配置、操作者与原作者、消息版本和唯一报告。输入只含临时目标 `t1` 与片段，不附用户身份、仓库、代码或历史对话。
 3. 每个工作区使用独立 UTC 日预算和一个并发名额，按最大请求费用预留。提示词和输入共限 8192 字节，最多输出 512 个 token，超时 15 秒。每个消息版本最多派发一次，禁止改用主审链或备用模型。未定价、超额、无响应和无效输出均不改变陈述。费用不明时保留预留。通过 `feedback_analysis_jobs.execution_id` 关联 `review_model_requests` 的 `feedback_analysis` 阶段。结算或过期处理清除密文，结算记录沿用近期评审保留策略并至少保存 24 小时。
-4. 读取者通过工作区鉴权后，对 `readReviewFeedback` 的最新结果调用 `reviewFeedbackQueue(rows)`。该函数列出未绑定、争议、待确认、误报、修复声明、漏报和建议风险。撤权或删除后重新查询。实验表只供授权对照，不能将历史结论当成当前有效反馈。模型结果不进入投票或正式评审，人工审定和撤销界面仍待实现。
+4. 读取者通过工作区鉴权后，对 `readReviewFeedback` 的最新结果调用 `reviewFeedbackQueue(rows)`。该函数列出未绑定、争议、待确认、误报、修复声明、漏报和建议风险。撤权或删除后重新查询。实验表只供授权对照，不能将历史结论当成当前有效反馈。模型结果不进入投票或正式评审，管理员可在评审质量页单独审定并撤销。
 
-测试见[影子分析回归](../../packages/server/test/feedback-analysis.test.ts)和[双库去重与费用隔离](../../packages/store/test/review-feedback.test.ts)。[合成样本](../../eval/feedback/holdout.json)用于检查契约。真实分类质量、跨工作区总费用上限和消息与入队的事务一致性仍需验收。
+测试见[影子分析回归](../../packages/server/test/feedback-analysis.test.ts)和[双库去重与费用隔离](../../packages/store/test/review-feedback.test.ts)。[合成样本](../../eval/feedback/holdout.json)用于检查契约。跨工作区总费用上限已有双库并发回归，真实分类质量与消息和入队的事务一致性仍需验收。
 
 ### 配置提案
 

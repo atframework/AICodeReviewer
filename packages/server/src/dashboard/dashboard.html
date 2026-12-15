@@ -131,6 +131,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <div class="tab" data-tab="providers" onclick="switchTab('providers')" data-i18n>LLM Providers</div>
 <div class="tab" data-tab="routing" onclick="switchTab('routing')" data-i18n>Routing quality</div>
 <div class="tab" data-tab="search" onclick="switchTab('search')" data-i18n>Code search</div>
+<div class="tab" data-tab="quality" onclick="switchTab('quality')" data-i18n>Review quality</div>
 <div class="tab" data-tab="improvement" onclick="switchTab('improvement')" data-i18n>Improvement</div>
 <div class="tab" data-tab="runs" onclick="switchTab('runs')" data-i18n>Recent Runs</div>
 <div class="tab" data-tab="events" onclick="switchTab('events')" data-i18n>Events</div>
@@ -222,6 +223,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 </details>
 </div>
 
+<div id="tab-quality" class="tab-content"><div id="quality-root"></div></div>
 <div id="tab-improvement" class="tab-content">
 <div id="improvement-root"></div>
 <dialog id="improvement-detail-dialog" aria-labelledby="improvement-detail-title"></dialog>
@@ -643,6 +645,7 @@ function logout(){
   document.getElementById("routing-strategies").hidden=true;
   document.getElementById("routing-status").textContent="";
   if(globalThis.__aicrImprovementApp)globalThis.__aicrImprovementApp.then(function(m){m.default.reset();}).catch(function(){});
+  globalThis.__qualityView?.reset();
   var impRoot=document.getElementById("improvement-root");
   if(impRoot)impRoot.textContent="";
   var impDialog=document.getElementById("improvement-detail-dialog");
@@ -709,6 +712,13 @@ function switchTab(t){
   else {routingRequest++;cancelMetricTrend("routing");}
   if(t==="search")loadCodeSearchStats();
   else {searchRequest++;cancelMetricTrend("search");}
+  if(t==="quality"){
+    import("./dashboard/client/quality-app.js").then(function(m){
+      if(!authToken||!document.getElementById("tab-quality").classList.contains("active"))return;
+      globalThis.__qualityView??=m.createQualityView(document.getElementById("quality-root"),apiFetch);
+      return globalThis.__qualityView.show();
+    }).catch(function(){document.getElementById("quality-root").textContent=globalThis.aicrDashboardI18n.text("Unavailable");});
+  }else globalThis.__qualityView?.reset();
   if(t==="improvement"){
     if(!globalThis.__aicrImprovementApp)globalThis.__aicrImprovementApp=import("./dashboard/client/improvement-app.js");
     globalThis.__aicrImprovementApp.then(function(m){if(authToken&&document.getElementById("tab-improvement").classList.contains("active"))return m.default.show();}).catch(function(){

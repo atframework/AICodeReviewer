@@ -104,6 +104,7 @@ describe.skipIf(!p4d)("P4 local server metadata and endpoint diff", () => {
         repoRef: "//depot", targetKind: "commit", author: {}, reason: "fixed" });
       const workspace = { id: "fixture", sourceDir: join(root, "fixed-tree") };
       const fixed = adapter.forFixedReviewTarget(tip);
+      expect(fixed.fixedEvidenceRevision).toBe(tip.head);
       const range = await fixed.listChanges(event);
       expect(await fixed.fetchScoped({ ...range, headRevision: "5", files: [...range.files, "a.txt"] }, workspace))
         .toMatchObject({ fetchedFiles: ["main/a file.txt"] });

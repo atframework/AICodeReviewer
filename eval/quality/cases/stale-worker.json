@@ -1,0 +1,17 @@
+{
+  "id": "stale-worker",
+  "description": "An expired worker can finish a reassigned task.",
+  "changedFiles": [
+    "worker.ts"
+  ],
+  "diff": "diff --git a/worker.ts b/worker.ts\n--- a/worker.ts\n+++ b/worker.ts\n@@ -1 +1 @@\n-return queue.finish(id, lease);\n+return queue.finish(id);\n",
+  "expectedProblems": [
+    {
+      "file": "worker.ts",
+      "line": 1,
+      "severity": "critical",
+      "category": "correctness"
+    }
+  ],
+  "expectedSkip": false
+}

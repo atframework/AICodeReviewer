@@ -646,14 +646,18 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
             "classifier_model_chain", "simple_model_chain", "complex_model_chain",
             "evaluation.enabled", "evaluation.sample_rate", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
             "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency",
-            "evaluation.candidate_daily_budget_usd"];
+            "evaluation.candidate_daily_budget_usd", "evaluation.specialist_daily_budget_usd", "evaluation.specialist_extended",
+            "evaluation.specialist_data_paths", "evaluation.candidate_context_enabled"];
           return {
             modelGroups: Object.entries(view.effective.llm.model_chain).filter(([, entries]) => entries.length > 0).map(([group]) => group),
             fields: fields.map(key => {
               const path = key.split(".");
               const sampleRate = key === "evaluation.sample_rate" || key === "evaluation.simple_shadow_rate"
                 ? selected.evaluation?.sample_rate ?? DEFAULT_REVIEW_ROUTING_SAMPLE_RATE : undefined;
-              return { key, value: getPathValue(selected, path) ?? sampleRate,
+              // The editor owns only this layer's additions. Never copy inherited paths into an override.
+              const layer = key === "evaluation.specialist_data_paths"
+                ? view.effective.workspaces.instances[name]?.review?.routing : selected;
+              return { key, value: getPathValue(layer, path) ?? sampleRate,
                 fileValue: getPathValue(options.fileConfig, ["workspaces", "instances", name, "review", "routing", ...path]),
                 overridden: getPathValue(stored, path) !== undefined };
             }),

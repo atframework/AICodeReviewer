@@ -2,6 +2,8 @@ import { contentHashOf, scrubText, type AppConfig, type ReviewEvent } from "@aic
 import { computeProblemFingerprint, type ManagedReviewFeedback } from "@aicr/outputs";
 import { feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
 export type { ReviewFeedbackEvent } from "@aicr/store";
+import type { ParsedDiff } from "@aicr/vcs";
+import { compareFindings, snapshotFindings } from "./finding-continuity.js";
 import { z } from "zod";
 import { containsReviewCommand, type VcsWebhookConfig } from "./webhook-common.js";
 import { feedbackProject, imFeedbackAccess } from "./im/feedback.js";
@@ -69,7 +71,7 @@ const receipt = z.object({ id: positiveId, user: author, body: z.string() });
 const source = z.object({ repository: z.object({ id: positiveId, full_name: z.string() }) });
 
 export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
-  payload: unknown, runId: string, channel: string, pullNumber: number, trigger: Trigger): ManagedReviewFeedback | undefined {
+  payload: unknown, runId: string, channel: string, pullNumber: number, trigger: Trigger, diff?: ParsedDiff): ManagedReviewFeedback | undefined {
   const binding = config.feedback;
   const parsed = source.safeParse(payload);
   if (!binding || !runId || !parsed.success || parsed.data.repository.id !== binding.repositoryId ||
@@ -90,7 +92,8 @@ export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWeb
         const reference = "F-" + contentHashOf([version, findingId, index]).slice(0, 16).toUpperCase();
         return { findingId, reference, fingerprint: contentHashOf(problem.fingerprint ?? computeProblemFingerprint(problem)) };
       });
-      const reservation = await store.reserve(scope, version, entries);
+      const snapshot = diff && snapshotFindings(event, channel, diff, problems);
+      const reservation = await store.reserve(scope, version, entries, snapshot, { pull: pullNumber, run: runId });
       const hasReferences = (body: string) => {
         const lines = new Set(body.split(/\r?\n/u).filter(line => line.includes('<span id="aicr-open-'))
           .map(line => line.trimEnd().split(" ").at(-1)));
@@ -235,13 +238,33 @@ export function projectReviewFeedback(events: readonly ReviewFeedbackEvent[], re
   });
 }
 
-export async function readReviewFeedback(store: ReviewFeedbackStore, trigger: Trigger, config: VcsWebhookConfig,
-  target: ReviewFeedbackTarget, active?: AppConfig) {
+export function targetScope(trigger: Trigger, config: VcsWebhookConfig, target: ReviewFeedbackTarget) {
   const binding = config.feedback;
   if (!binding || !trigger.review_feedback?.enabled || target.triggerName !== config.triggerName ||
       target.workspaceId !== config.workspaceId || target.repositoryId !== binding.repositoryId ||
-      !Number.isSafeInteger(target.pullNumber) || target.pullNumber < 1) return [];
-  const scope = feedbackScope(binding, config, trigger.kind, String(target.pullNumber));
+      !Number.isSafeInteger(target.pullNumber) || target.pullNumber < 1) return;
+  return feedbackScope(binding, config, trigger.kind, String(target.pullNumber));
+}
+
+export async function readFindingComparison(store: ReviewFeedbackStore, trigger: Trigger, config: VcsWebhookConfig,
+  target: ReviewFeedbackTarget, previous: string, current: string) {
+  const scope = targetScope(trigger, config, target);
+  if (!scope || !config.repoRef) return;
+  const project = feedbackProject(store.namespace, config.workspaceId, trigger, config.repoRef);
+  const read = async (reference: string) => {
+    const hit = await store.lookup([project], reference);
+    if (hit?.scope !== scope) return;
+    const report = await store.occurrences(scope, hit.version);
+    if (report?.entries.some(entry => entry.reference === reference)) return report;
+  };
+  const [before, after] = await Promise.all([read(previous), read(current)]);
+  return before && after ? compareFindings(before, after) : undefined;
+}
+
+export async function readReviewFeedback(store: ReviewFeedbackStore, trigger: Trigger, config: VcsWebhookConfig,
+  target: ReviewFeedbackTarget, active?: AppConfig) {
+  const scope = targetScope(trigger, config, target);
+  if (!scope || !trigger.review_feedback) return [];
   const allowed = new Set(trigger.review_feedback.allowed_user_ids.map(id => contentHashOf([scope, id])));
   const [events, reports] = await Promise.all([store.events(scope), store.reports(scope)]);
   const imAccess = active && config.repoRef ? imFeedbackAccess(active, store.namespace,

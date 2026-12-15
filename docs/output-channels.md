@@ -370,6 +370,17 @@ run only reads back matching bot comments. An ambiguous result stays pending.
 Earlier references remain bound to their own versions after a PATCH.
 The `always_new` mode has no feedback mapping.
 
+An authorized sender can use `aicr feedback F-0123456789ABCDEF withdraw`
+to retract earlier IM statements for that reference in the same conversation.
+Neither withdrawal nor an [Admin decision](ai/review-observability.md#评审质量与裁决)
+changes a published comment or closes a finding.
+
+For [cross-version comparisons](design/review-feedback.md#按版本比较问题),
+the first reservation also freezes location evidence when both Git revisions
+match the admitted PR. Confirmed versions can be compared by short reference.
+Possible moves and renames do not alter the fingerprint, the original
+feedback binding or the managed issue lifecycle.
+
 Managed summary comments always include these hidden markers:
 
 - `<!-- aicr:managed=pr-review -->` identifies comments owned by AICR.

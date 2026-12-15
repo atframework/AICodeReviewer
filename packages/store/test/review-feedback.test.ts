@@ -33,18 +33,51 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       expect(await jobs.settle(job, { state: "unknown" }, null)).toBe(true);
       expect(await peer.start(next, budget)).toBe("budget");
       expect(await peer.settle(next, { state: "unknown" }, 0)).toBe(true);
+      await jobs.enqueue("v3", "second", "digest", "snapshot", "sealed");
+      await jobs.enqueue("v4", "third", "digest", "snapshot", "sealed");
+      const left = (await jobs.claim())!;
+      const right = (await peer.claim())!;
+      const capped = { ...budget, costMicros: 30, globalBudgetMicros: 100 };
+      expect((await Promise.all([jobs.start(left, capped), peer.start(right, capped)])).sort()).toEqual(["budget", "started"]);
       expect(await independent.enqueue("v1", "ws", "digest", "snapshot", "sealed")).toBe(true);
       expect(await independent.start((await independent.claim())!, budget)).toBe("started");
       const scope = "1".repeat(64);
       const version = "2".repeat(64);
       const entry = { findingId: "3".repeat(64), reference: "F-1234567890ABCDEF", fingerprint: "4".repeat(64) };
-      expect((await Promise.all([a.reserve(scope, version, [entry]), b.reserve(scope, version, [entry])])).sort())
+      const snapshot = { baseline: "1".repeat(64), head: "2".repeat(64),
+        rows: [{ path: "3".repeat(64), anchor: "4".repeat(64), first: 12, last: 14, repeated: false }] };
+      const metadata = { pull: 11, run: "run" };
+      expect((await Promise.all([a, b].map(db => db.reserve(scope, version, [entry], snapshot, metadata)))).sort())
         .toEqual(["pending", "reserved"]);
+      expect(await b.occurrences(scope, version)).toBeUndefined();
       expect(await b.reports(scope)).toEqual([]);
       await expect(b.reserve(scope, version, [{ ...entry, reference: "F-ABCDEF" }])).rejects.toThrow();
       const project = "6".repeat(64);
       expect(await a.lookup([project], entry.reference)).toBeUndefined();
       expect(await a.confirm(scope, version, "777", project)).toBe(true);
+      expect((await b.qualityReports(project, "ws", 0)).reports).toMatchObject([{ scope, version, ...metadata }]);
+      expect((await b.qualityReports("7".repeat(64), "ws", 0)).reports).toEqual([]);
+      expect((await b.qualityReports(project, "ws", Date.now() + 1000)).reports).toEqual([]);
+      const decision = { scope, version, reference: entry.reference, revision: 0, actor: project, evidence: scope,
+        verdict: "confirmed" as const, suggestion: "unverified" as const, operationId: randomUUID() };
+      const actions = [decision, { ...decision, operationId: randomUUID(), verdict: "false_positive" as const }];
+      const results = await Promise.all([a.decide(actions[0]!), b.decide(actions[1]!)]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      const winner = actions[results.indexOf(true)]!;
+      expect(await b.decide(winner)).toBe(true);
+      expect(await b.decide({ ...winner, actor: scope })).toBe(false);
+      expect(await b.decide({ ...winner, revision: 1, operationId: randomUUID(), verdict: "withdraw" })).toBe(true);
+      const history = await a.decisions([version]);
+      expect(history).toMatchObject([{ scope, version, revision: 2, verdict: "withdraw" }]);
+      expect(history[0]).not.toHaveProperty("actor");
+      const relation = { relation: "same" as const, operationId: randomUUID(), revision: 0 };
+      expect(await b.judgePair(scope, version, project, relation)).toBe(true);
+      expect(await a.judgePair(scope, version, project, relation)).toBe(true);
+      expect(await a.judgePair(scope, version, project, { ...relation, relation: "different" })).toBe(false);
+      expect(await a.pair(scope, version)).toEqual({ revision: 1, verdict: "same" });
+      expect(await b.reserve(scope, version, [entry], { ...snapshot, rows: [null] })).toEqual({ remoteId: "777" });
+      expect(await b.occurrences(scope, version)).toEqual({ ...snapshot, version, entries: [entry] });
+      expect(await createReviewFeedbackStore(two, "other").occurrences(scope, version)).toBeUndefined();
       expect(await b.lookup([project], entry.reference)).toEqual({ scope, version });
       expect(await b.lookup(["7".repeat(64)], entry.reference)).toBeUndefined();
       const other = "8".repeat(64);
@@ -61,12 +94,25 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       expect(await b.events(free.scope)).toEqual([{ ...free, version: 201 }]);
       await b.reserve(other, version, [entry]);
       await b.confirm(other, version, "778", project);
+      expect(await b.occurrences(other, version)).toBeUndefined();
       expect(await a.lookup([project], entry.reference)).toBeUndefined();
       const im = { scope: other, version: 1, operation: "record" as const, messageKey: "a".repeat(64),
         statement: "fixed" as const, imGrant: "b".repeat(64), principals: [project, other], references: [entry.reference] };
       await Promise.all([a.receiveIm(im), b.receiveIm(im)]);
       await a.receiveIm({ ...im, scope });
       expect(await b.events(other)).toEqual([im]);
+      const otherActor = { ...im, messageKey: "c".repeat(64), principals: [scope, other] };
+      const otherChat = { ...im, messageKey: "d".repeat(64), principals: [project, scope] };
+      await Promise.all([a.receiveIm(otherActor), b.receiveIm(otherChat)]);
+      const remove = { scope: other, version: 1, imGrant: im.imGrant, principals: im.principals,
+        references: im.references, messageKey: "e".repeat(64), operation: "withdraw" as const };
+      await b.receiveIm(remove);
+      await b.receiveIm(im);
+      expect(await a.events(other)).toEqual([otherActor, otherChat]);
+      const fresh = { ...im, messageKey: "f".repeat(64) };
+      await a.receiveIm(fresh);
+      await a.receiveIm(remove);
+      expect(await b.events(other)).toEqual([otherActor, otherChat, fresh]);
       expect(await b.confirm(scope, version, "777")).toBe(true);
       expect(await b.confirm(scope, version, "778")).toBe(false);
       expect(await b.reserve(scope, version, [entry])).toEqual({ remoteId: "777" });
@@ -87,6 +133,7 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
         expect(await reopened.events(scope)).toEqual([{ scope, messageKey: event.messageKey,
           version: 100, operation: "delete", references: [] }]);
         expect(await reopened.reports(scope)).toHaveLength(1);
+        expect(await reopened.occurrences(scope, version)).toEqual({ ...snapshot, version, entries: [entry] });
       } finally { await closeStoreDb(third); }
     } finally {
       await closeStoreDb(two);

@@ -1,8 +1,11 @@
 import { contentHashOf, scrubText, type ConfigSecretSealing, type ReviewEvent } from "@aicr/core";
-import type { ChatCompletionClient, ModelSpec } from "@aicr/llm";
+import type { ChatCompletionClient, DirectModelRequestReceipt, ModelSpec } from "@aicr/llm";
 import type { createCandidateShadowStore, ReviewModelRequestJournal, ReviewRouteShadowJob } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
 import { candidatePromptDigest, verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
+import { assessBusinessRisk } from "./review-business-risk.js";
+import { executeSpecialists, specialistPromptDigest } from "./specialist-review.js";
+import { readTrustedChecks, type TrustedReviewChecks } from "./trusted-review-checks.js";
 import { maxModelRequestMicros } from "./review-route-shadow-runtime.js";
 
 export interface CandidateSnapshot {
@@ -11,9 +14,17 @@ export interface CandidateSnapshot {
   readonly snapshotId: string;
   readonly diff: ParsedDiff;
   readonly problems: VerificationSample["problems"];
+  readonly citedReads?: readonly { path: string; first: number; lines: readonly string[] }[];
 }
 
 type Queue = ReturnType<typeof createCandidateShadowStore>;
+type Kind = "candidate" | "specialist";
+interface SpecialistSource {
+  event: ReviewEvent;
+  sample: { diff: ParsedDiff; revision: string; risk: ReturnType<typeof assessBusinessRisk> };
+  modelDigest: string;
+  promptDigest: string;
+}
 interface CandidateSource {
   event: ReviewEvent;
   candidate: number;
@@ -26,40 +37,85 @@ const priority = ["critical", "high", "medium", "low", "info"];
 function modelDigest(model: ModelSpec) {
   return contentHashOf([model.providerKind, model.providerId, model.modelId, maxModelRequestMicros(model)]);
 }
-function field(workspace: string, run: string, config: string, digest: string) {
-  return JSON.stringify(["candidate-shadow-v1", workspace, run, config, digest]);
+function field(kind: Kind, workspace: string, run: string, config: string, digest: string) {
+  return JSON.stringify([`${kind}-shadow-v1`, workspace, run, config, digest]);
+}
+
+function eligible({ event, diff }: Omit<CandidateSnapshot, "problems">) {
+  return event.headSha && event.baseSha && !event.requestOrigin && event.targetKind === "pull_request" &&
+    (event.provider === "github" || event.provider === "gitea") && Buffer.byteLength(JSON.stringify(diff)) <= 65536;
+}
+
+function enqueue(queue: Queue, sealing: ConfigSecretSealing, runId: string, snapshotId: string,
+  source: CandidateSource | SpecialistSource) {
+  const serialized = JSON.stringify(source);
+  if (Buffer.byteLength(serialized) > 128 * 1024) return false;
+  const digest = contentHashOf(serialized);
+  const kind = "candidate" in source ? "candidate" : "specialist";
+  const workspace = source.event.workspaceId;
+  const sealed = sealing.seal(serialized, field(kind, workspace, runId, snapshotId, digest));
+  return queue.enqueue(runId, workspace, digest, snapshotId, sealed);
+}
+
+export async function enqueueSpecialistShadow(
+  queue: Queue, sealing: ConfigSecretSealing, model: ModelSpec, input: Omit<CandidateSnapshot, "problems">,
+  dataPaths?: readonly string[], extended = false,
+) {
+  const { event, runId, snapshotId, diff } = input;
+  if (!eligible(input) || !event.headSha || scrubText(JSON.stringify(diff)).matches.length) return false;
+  const risk = assessBusinessRisk(diff, dataPaths, extended);
+  if (!risk.roles.length) return false;
+  return enqueue(queue, sealing, runId, snapshotId, { event, sample: { diff, revision: event.headSha, risk },
+    modelDigest: modelDigest(model), promptDigest: specialistPromptDigest });
+}
+
+export function selectCitedLines(input: CandidateSnapshot, problem: CandidateSnapshot["problems"][number]) {
+  const context = new Map<string, { file: string; newLine: number; content: string }>();
+  for (const ref of problem.support?.references ?? []) {
+    if (ref.revision !== input.event.headSha || ref.path.includes("\\") || ref.path.split("/").some(part =>
+      !part || part === "." || part === "..") || ref.end_line - ref.start_line >= 64) return [];
+    const reads = input.citedReads?.filter(read => read.path === ref.path && read.first <= ref.start_line &&
+      read.first + read.lines.length > ref.end_line);
+    if (!reads?.length) continue;
+    for (let line = ref.start_line; line <= ref.end_line; line++) {
+      const content = reads[0]!.lines[line - reads[0]!.first]!;
+      if (reads.some(read => read.lines[line - read.first] !== content)) return [];
+      context.set(JSON.stringify([ref.path, line]), { file: ref.path, newLine: line, content });
+      if (context.size > 64) return [];
+    }
+  }
+  const rows = [...context.values()];
+  return Buffer.byteLength(JSON.stringify(rows)) <= 8192 ? rows : [];
 }
 
 export async function enqueueCandidateShadow(
-  queue: Queue, sealing: ConfigSecretSealing, model: ModelSpec, input: CandidateSnapshot,
+  queue: Queue, sealing: ConfigSecretSealing, model: ModelSpec, input: CandidateSnapshot, allowContext = false,
 ) {
   const { event, runId, snapshotId, diff, problems } = input;
-  if (!event.headSha || !event.baseSha || event.requestOrigin || event.targetKind !== "pull_request" ||
-      (event.provider !== "github" && event.provider !== "gitea") || Buffer.byteLength(JSON.stringify(diff)) > 65536) return false;
+  if (!eligible(input) || !event.headSha) return false;
   const candidate = problems.map((problem, index) => ({ problem, index }))
     .sort((a, b) => priority.indexOf(a.problem.severity) - priority.indexOf(b.problem.severity))
     .find(({ problem }) => diff.files.some(file => file.newPath === problem.file &&
       file.hunks.some(hunk => hunk.lines.some(line => line.kind === "add" && line.newLine === problem.line))));
   if (!candidate) return false;
-  const sample = { diff, revision: event.headSha, problems: [candidate.problem] };
+  const context = allowContext ? selectCitedLines(input, candidate.problem) : [];
+  const sample = { diff, revision: event.headSha, problems: [candidate.problem], ...(context.length ? { context } : {}) };
   if (scrubText(JSON.stringify(sample)).matches.length || scrubText(candidate.problem.message).matches.length ||
       scrubText(candidate.problem.suggestion ?? "").matches.length) return false;
-  const source: CandidateSource = { event, candidate: candidate.index, sample,
-    modelDigest: modelDigest(model), promptDigest: candidatePromptDigest };
-  const serialized = JSON.stringify(source);
-  if (Buffer.byteLength(serialized) > 128 * 1024) return false;
-  const digest = contentHashOf(serialized);
-  const sealed = sealing.seal(serialized, field(event.workspaceId, runId, snapshotId, digest));
-  return queue.enqueue(runId, event.workspaceId, digest, snapshotId, sealed);
+  return enqueue(queue, sealing, runId, snapshotId, { event, candidate: candidate.index, sample,
+    modelDigest: modelDigest(model), promptDigest: candidatePromptDigest });
 }
 
 interface Admission {
+  readonly ci?: TrustedReviewChecks;
+  readonly allowContext?: boolean;
+  readonly extended?: boolean;
   readonly budgetMicros: number;
   readonly model: ModelSpec;
   readonly llm: ChatCompletionClient;
 }
 
-export async function prepareCandidateShadow(
+export async function preparePatchShadow(kind: Kind,
   job: ReviewRouteShadowJob, sealing: ConfigSecretSealing | undefined,
   journal: ReviewModelRequestJournal,
   authorize: (event: ReviewEvent, snapshot: string) => Promise<Admission | undefined>,
@@ -67,54 +123,79 @@ export async function prepareCandidateShadow(
   const sealed = "sealed" in job.source ? job.source.sealed : undefined;
   if (!sealing || !sealing.isSealed(sealed)) return "unavailable_source" as const;
   const { workspaceId, runId, configSnapshotId, decisionId } = job;
-  const raw = sealing.open(sealed, field(workspaceId, runId, configSnapshotId, decisionId));
+  const raw = sealing.open(sealed, field(kind, workspaceId, runId, configSnapshotId, decisionId));
   if (contentHashOf(raw) !== decisionId) return "unavailable_source" as const;
-  // The authenticated envelope is created only by enqueueCandidateShadow.
-  const source = JSON.parse(raw) as CandidateSource;
+  // Queue-specific authenticated data prevents replay between candidate and specialist jobs.
+  const source = JSON.parse(raw) as CandidateSource | SpecialistSource;
+  const expected = kind === "candidate" ? candidatePromptDigest : specialistPromptDigest;
   if (source.event.workspaceId !== workspaceId || source.event.headSha !== source.sample.revision ||
-      source.promptDigest !== candidatePromptDigest) return "unavailable_source" as const;
+      source.promptDigest !== expected) return "unavailable_source" as const;
   const active = await authorize(source.event, configSnapshotId);
-  if (!active || modelDigest(active.model) !== source.modelDigest) return "disabled" as const;
+  const needsExtended = "risk" in source.sample && source.sample.risk.rules === "host-extended-v1";
+  const hasContext = "candidate" in source && !!source.sample.context?.length;
+  if (hasContext && !active?.allowContext) return "disabled" as const;
+  if (!active || (needsExtended && !active.extended) || modelDigest(active.model) !== source.modelDigest) return "disabled" as const;
   const bound = maxModelRequestMicros(active.model);
   if (bound === undefined) return "unpriced_model" as const;
-  const reservationMicros = Math.max(1, bound);
-  if (reservationMicros > active.budgetMicros) return "shadow_budget" as const;
+  const limit = "candidate" in source ? 1 : source.sample.risk.roles.length * 2;
+  const reservationMicros = Math.max(1, bound) * limit;
+  if (!Number.isSafeInteger(reservationMicros) || reservationMicros > active.budgetMicros) return "shadow_budget" as const;
   return {
     reservationMicros, budgetMicros: active.budgetMicros, maxConcurrent: 1,
     async execute(signal: AbortSignal) {
-      const llm: ChatCompletionClient = {
+      const costs = new Map<number, number | null>();
+      function costMicros() {
+        let total = 0;
+        for (const cost of costs.values()) {
+          if (cost === null) return null;
+          total += cost;
+        }
+        return total;
+      }
+      const client = (turn: number, phase: Parameters<ReviewModelRequestJournal["begin"]>[1]): ChatCompletionClient => ({
         complete: input => active.llm.complete({
           ...input,
           async beginModelRequest(model) {
             const current = await authorize(source.event, configSnapshotId);
             signal.throwIfAborted();
-            if (!current || current.budgetMicros < reservationMicros ||
+            input.signal?.throwIfAborted();
+            if (!current || (hasContext && !current.allowContext) || (needsExtended && !current.extended) ||
+                current.budgetMicros < reservationMicros ||
+                costs.has(turn) || costs.size >= limit ||
                 modelDigest(current.model) !== source.modelDigest || modelDigest(model) !== source.modelDigest) {
-              throw new Error("Candidate verification grant changed.");
+              throw new Error("Patch review grant changed or request limit reached.");
             }
+            // Reserve synchronously before awaiting the journal, including concurrent retries.
+            costs.set(turn, null);
             const record = await input.beginModelRequest!(model);
-            const settle = await journal.begin(1, "candidate_verify", model);
-            return async receipt => {
+            const settle = await journal.begin(turn, phase, model);
+            return async (receipt: DirectModelRequestReceipt) => {
               await settle(receipt);
               await record(receipt);
+              if (receipt.state === "completed" && receipt.pricing === "catalog" && receipt.estimatedCostUsd !== undefined &&
+                  receipt.usage?.promptTokens !== undefined && receipt.usage.completionTokens !== undefined) {
+                costs.set(turn, Math.ceil(receipt.estimatedCostUsd * 1_000_000));
+              }
             };
           },
         }),
-      };
+      });
+      if (!("candidate" in source)) {
+        const ci = active.ci ? await readTrustedChecks(source.event, active.ci, signal) : undefined;
+        const assessment = await executeSpecialists(source.sample, active.model, client, signal, ci);
+        return { assessment: { ...assessment, requests: costs.size }, costMicros: costMicros() };
+      }
+      const llm = client(1, "candidate_verify");
       const report = await verifyReviewCandidates([source.sample], { llm, model: active.model }, 1, signal);
       const result = report.results[0]!;
       const receipt = result.receipts[0];
-      const costMicros = report.requests === 0 ? 0 :
-        receipt?.state === "completed" && receipt.pricing === "catalog" && receipt.estimatedCostUsd !== undefined &&
-        receipt.usage?.promptTokens !== undefined && receipt.usage.completionTokens !== undefined
-          ? Math.ceil(receipt.estimatedCostUsd * 1_000_000) : null;
       const assessment = {
         candidate: source.candidate, promptDigest: report.promptDigest, inputDigest: result.inputDigest,
         requests: report.requests, receipt, verdict: result.verdict, reason: result.reason,
         ...("sources" in result ? { sources: result.sources.map(row => row.id), suggestion: result.suggestion,
           suggestionSources: result.suggestionSources.map(row => row.id) } : {}),
       };
-      return { assessment, costMicros };
+      return { assessment, costMicros: costMicros() };
     },
   };
 }

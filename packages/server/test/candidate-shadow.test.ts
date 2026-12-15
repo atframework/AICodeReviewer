@@ -6,7 +6,9 @@ import { createResilientChatClient, dispatchDirectModelRequest, type ModelSpec }
 import { closeStoreDb, createCandidateShadowStore, createReviewModelRequestStore, createStoreDb } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { describe, expect, it, vi } from "vitest";
-import { enqueueCandidateShadow, prepareCandidateShadow } from "../src/candidate-shadow.js";
+import { enqueueCandidateShadow, preparePatchShadow } from "../src/candidate-shadow.js";
+
+const prepareCandidateShadow = preparePatchShadow.bind(null, "candidate");
 
 const model: ModelSpec = { providerId: "mock", providerKind: "openai_compatible", modelId: "local",
   costInputPerMTok: 1, costOutputPerMTok: 2, contextWindow: 8192, maxOutputTokens: 512 };

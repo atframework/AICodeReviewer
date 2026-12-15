@@ -62,7 +62,7 @@ interface FileEvidence {
   readonly lines: (readonly ["add" | "delete", number | null, string])[];
 }
 
-function* changedLines(file: ParsedDiffFile): Generator<ParsedDiffLine, boolean> {
+export function* changedLines(file: ParsedDiffFile): Generator<ParsedDiffLine, boolean> {
   for (const hunk of file.hunks) {
     let oldLines = 0;
     let newLines = 0;

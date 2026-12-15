@@ -60,8 +60,10 @@ describe("TgrepIndexManager", () => {
   let sourceRoot: string;
   let now: number;
   let revision: string;
-  const runGit = async (args: string[]) =>
-    (await exec("git", args, { cwd: sourceRoot })).stdout.trim();
+  // A timed-out hook may continue while its fixture is being removed. Never discover an ancestor repository.
+  const fixtureGit = (cwd: string, args: string[]) => ["--git-dir", join(cwd, ".git"), "--work-tree", cwd, ...args];
+  const runGit = async (args: string[], cwd = sourceRoot) =>
+    (await exec("git", fixtureGit(cwd, args), { cwd })).stdout.trim();
 
   async function commit(contents: string): Promise<string> {
     await writeFile(join(sourceRoot, "app.ts"), contents);
@@ -101,21 +103,31 @@ describe("TgrepIndexManager", () => {
   beforeEach(async () => {
     await mkdir(cacheDirectory, { recursive: true });
     root = await mkdtemp(join(cacheDirectory, "aicr-tgrep-"));
-    sourceRoot = join(root, "source");
-    await mkdir(sourceRoot);
-    await runGit(["init", "-q", "-b", "main"]);
-    await runGit(["config", "core.autocrlf", "false"]);
+    const fixture = join(root, "source");
+    sourceRoot = fixture;
+    await mkdir(fixture);
+    await runGit(["init", "-q", "-b", "main"], fixture);
+    await runGit(["config", "core.autocrlf", "false"], fixture);
     const initial = "first.revision\n";
     const commands = ["commit refs/heads/main", "mark :1", "committer Fixture <fixture@example.com> 946684800 +0000",
       "data 8", "fixture", "M 100644 inline app.ts", `data ${Buffer.byteLength(initial)}`, initial,
       "get-mark :1", "done", ""].join("\n");
-    revision = execFileSync("git", ["fast-import", "--quiet"], { cwd: sourceRoot, input: commands, encoding: "utf8" }).trim();
-    await runGit(["reset", "--hard", "--quiet", "HEAD"]);
+    const imported = execFileSync("git", fixtureGit(fixture, ["fast-import", "--quiet"]),
+      { cwd: fixture, input: commands, encoding: "utf8" }).trim();
+    await runGit(["checkout", "--quiet", "HEAD", "--", "app.ts"], fixture);
+    if (sourceRoot !== fixture) throw new Error("Index fixture changed during setup");
+    revision = imported;
     now = Date.now();
   });
 
   afterEach(async () => {
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  });
+
+  it("does not fall back to an ancestor repository when fixture metadata disappears", async () => {
+    expect(await runGit(["rev-parse", "HEAD"])).toBe(revision);
+    await rename(join(sourceRoot, ".git"), join(root, "detached-fixture-metadata"));
+    await expect(runGit(["rev-parse", "HEAD"])).rejects.toThrow();
   });
 
   for (const kind of ["sqlite", "postgres"] as const) {
