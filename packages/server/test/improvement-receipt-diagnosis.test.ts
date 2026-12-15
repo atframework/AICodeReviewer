@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { AgentRun } from "@aicr/store";
 import { expect, it } from "vitest";
 
-import { collectSignals, diagnoseWithReceiptRules } from "../src/agent-improvement-loop.js";
+import { collectSignals, diagnoseWithReceiptRules, parseFindings } from "../src/agent-improvement-loop.js";
 import { createReviewDiagnosticEvidence } from "../src/review-diagnostic-evidence.js";
 import { evaluateImprovementHoldout } from "../src/improvement-holdout.js";
 
@@ -15,6 +15,24 @@ const referenceRun: AgentRun = {
   attemptsStarted: 1, claims: {}, completed: {}, spent: 0, unknown: 0, memoryPending: false,
   hostedReview: { owner: "review_run" },
 };
+
+it("separates a deadline from a failed upstream read on the same model, retaining the host check", () => {
+  const rows = (["deadline", "upstream_read", "deadline", undefined] as const).map((reason, i) => ({
+    invocationId: "review", turn: i + 1, phase: "primary" as const, providerId: "fixture", modelId: "fixture",
+    receipt: { state: "interrupted" as const, status: 200, ...(reason ? { interruptionReason: reason } : {}) },
+  }));
+  const { evidence } = collectSignals(referenceRun, rows);
+  expect(new Set(evidence.map(item => item.id)).size).toBe(3);
+  expect(evidence.map(item => item.evidence)).toEqual([
+    expect.stringContaining("interruption=deadline"), expect.stringContaining("interruption=upstream_read"),
+    expect.stringContaining("interruption=unrecorded"),
+  ]);
+  const id = evidence[0]!.id;
+  const finding = { id, analysis: "Check the invocation deadline." };
+  expect(parseFindings(JSON.stringify({ outcome: "findings", findings: [finding] }), evidence))
+    .toMatchObject({ findings: [{ id, check: evidence[0]!.check }] });
+  expect(() => parseFindings(JSON.stringify({ outcome: "findings", findings: [finding, finding] }), evidence)).toThrow();
+});
 
 it.each([
   { label: "independent reads", repeated: false, expected: [], decision: "no_issue" },

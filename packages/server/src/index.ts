@@ -51,6 +51,8 @@ import {
   type VcsWebhookConfig,
   verifyWebhookSignature,
 } from "./webhook-translator.js";
+import { interceptReviewFeedback, type readReviewFeedback, type ReviewFeedbackTarget } from "./review-feedback.js";
+export { parseFeedbackText, projectReviewFeedback, summarizeReviewFeedback, type ReviewFeedbackBinding, type ReviewFeedbackEvent } from "./review-feedback.js";
 import { describeWebhookSource } from "./source-descriptors.js";
 import {
   buildP4RoutingEnvelope,
@@ -182,6 +184,8 @@ export function resolveTriggerRetryConfig(config: { readonly queue?: AppConfig["
 }
 
 export interface ServerAppOptions {
+  /** Trusted host API. Callers authorize the requested workspace before reading feedback. */
+  readonly readReviewFeedback?: (target: ReviewFeedbackTarget) => ReturnType<typeof readReviewFeedback>;
   readonly gitea?: WebhookConfigSource<VcsWebhookConfig>;
   readonly forgejo?: WebhookConfigSource<VcsWebhookConfig>;
   readonly github?: WebhookConfigSource<VcsWebhookConfig>;
@@ -427,6 +431,9 @@ function registerGiteaLikeWebhook(
 
     let reviewEvent;
     try {
+      if (await interceptReviewFeedback(provider, eventName, decoded, selectedConfig)) {
+        return c.json({ accepted: true, provider, eventName }, 202);
+      }
       reviewEvent = await translateWebhookToReviewEvent(provider, eventName, decoded, selectedConfig);
     } catch (error) {
       const resolutionResponse = mapWorkspaceResolutionError(c, error, provider, eventName, store);
@@ -1146,6 +1153,9 @@ function registerGenericWebhook(
 
     let reviewEvent;
     try {
+      if (await interceptReviewFeedback(provider, eventName, decoded, webhookConfig)) {
+        return c.json({ accepted: true, provider, eventName }, 202);
+      }
       reviewEvent = await translateWebhookToReviewEvent(provider, eventName, decoded, webhookConfig);
     } catch (error) {
       const resolutionResponse = mapWorkspaceResolutionError(c, error, provider, eventName, store);

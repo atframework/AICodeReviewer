@@ -143,6 +143,8 @@ import {
   createAgentOrchestrationStore,
   findImReviewRequest,
   createReviewRouteDecisionStore,
+  createReviewFeedbackStore,
+  type ReviewFeedbackStore,
   createSearchObservationStore,
   createSearchSnapshotLeaseStore,
   createReviewRouteShadowStore,
@@ -167,6 +169,8 @@ import {
 } from "@aicr/core";
 
 import type { VcsWebhookConfig } from "./webhook-common.js";
+import { bindReviewFeedback, managedReviewFeedback, readReviewFeedback } from "./review-feedback.js";
+import { createImFeedbackReceiver } from "./im/feedback.js";
 import { RoutingReceiptResolver } from "./routing-resolver.js";
 import {
   createWorkspaceRuntime,
@@ -1631,6 +1635,7 @@ export interface CardActionIssuerOptions {
 }
 
 export interface OutputPublisherConfigOptions {
+  readonly feedbackStore?: ReviewFeedbackStore;
   readonly authorGuesserFactory?: (
     context: ReviewOrchestrationContext,
   ) => ChannelAuthorGuesser;
@@ -2661,6 +2666,7 @@ export function createOutputPublisherFromConfig(
   resolutionAnalyzer?: ProblemResolutionAnalyzer,
   authorGuesser?: ChannelAuthorGuesser,
   cardActionIssuer?: CardActionIssuerOptions,
+  feedbackContext?: { store: ReviewFeedbackStore; runId: string; payload: unknown },
 ): ReviewOutputPublisher | undefined {
   const channels = config.outputs.channels;
   if (channels.length === 0) {
@@ -2866,6 +2872,13 @@ export function createOutputPublisherFromConfig(
     "reviewUpdateStrategy",
   ) as "always_new" | "update_existing" | undefined;
   const headSha = reviewEvent?.headSha;
+  const feedback = feedbackContext && trigger?.review_feedback?.enabled && reviewEvent &&
+    trigger.kind === reviewEvent.provider && channel.kind === trigger.kind + "_pr_review" &&
+    channelReviewUpdateStrategy !== "always_new" && baseUrl === triggerConfig.base_url &&
+    workspaceRepoRef === `${owner}/${repo}` && pullNumber !== undefined
+    ? managedReviewFeedback(feedbackContext.store, bindReviewFeedback(trigger,
+      buildWebhookConfigFromTrigger(config, trigger), feedbackContext.store),
+    reviewEvent, feedbackContext.payload, feedbackContext.runId, channel.name, pullNumber, trigger) : undefined;
 
   if (
     channel.kind === "slack_app" ||
@@ -3022,6 +3035,7 @@ export function createOutputPublisherFromConfig(
     }
 
     const dispatcher = createGiteaPullRequestReviewDispatcher({
+      ...(feedback ? { feedback } : {}),
       baseUrl,
       ...(resolvedToken ? { token: resolvedToken } : {}),
       owner,
@@ -3086,6 +3100,7 @@ export function createOutputPublisherFromConfig(
     }
 
     const dispatcher = createGithubPullRequestReviewDispatcher({
+      ...(feedback ? { feedback } : {}),
       ...(githubApiBaseUrl ? { baseUrl: githubApiBaseUrl } : {}),
       ...(resolvedToken ? { token: resolvedToken } : {}),
       owner,
@@ -4653,6 +4668,8 @@ export function createOutputPublisherResolverFromConfig(
         createConfiguredAuthorGuesser(config, context.reviewEvent.workspaceId);
       return identityGuesser(input, users);
     };
+    const feedbackContext = options.feedbackStore ? { store: options.feedbackStore,
+      runId: runtime?.runId ?? context.runId ?? "", payload: context.payload } : undefined;
     const linePublishers = (
       await Promise.all(
         resolveOutputChannelNames(config, context, "line_comments").map(
@@ -4668,6 +4685,7 @@ export function createOutputPublisherResolverFromConfig(
               resolutionAnalyzer,
               authorGuesser,
               options.cardActionIssuer,
+              feedbackContext,
             );
             return publisher
               ? {
@@ -4696,6 +4714,7 @@ export function createOutputPublisherResolverFromConfig(
               resolutionAnalyzer,
               authorGuesser,
               options.cardActionIssuer,
+              feedbackContext,
             );
             return publisher
               ? {
@@ -5434,6 +5453,12 @@ async function bootstrapServerAppCore(
   ): Promise<readonly VcsWebhookConfig[]> => {
     const generation = runtimeConfig.current();
     const tokenServices = await appTokenServicesFor(generation);
+    const withFeedback = (webhook: VcsWebhookConfig) => {
+      const trigger = generation.config.triggers.find(entry => entry.name === webhook.triggerName);
+      if (!trigger?.review_feedback?.enabled) return webhook;
+      if (!feedbackStore || !webhook.webhookSecret?.trim()) throw new Error("Review feedback requires storage and webhook verification");
+      return bindReviewFeedback(trigger, webhook, feedbackStore, async () => generation === await runtimeConfig.admission());
+    };
     if (kind === "gitea")
       return resolveGiteaLikeWebhookConfigs(
         generation.config,
@@ -5441,7 +5466,7 @@ async function bootstrapServerAppCore(
         undefined,
         tokenServices,
         generation.workspaceRuntime,
-      );
+      ).map(withFeedback);
     if (kind === "forgejo")
       return resolveGiteaLikeWebhookConfigs(
         generation.config,
@@ -5457,7 +5482,7 @@ async function bootstrapServerAppCore(
         undefined,
         tokenServices,
         generation.workspaceRuntime,
-      );
+      ).map(withFeedback);
     return resolveGenericWebhookConfigs(
       generation.config,
       "gitlab",
@@ -5501,7 +5526,9 @@ async function bootstrapServerAppCore(
     ...Object.values(initialConfig.workspaces.instances).map(workspace => workspace.review?.routing),
     ...(initialConfig.routing?.rules ?? []).filter(rule => rule.enabled).map(rule => rule.analysis?.review?.routing),
   ].some(routing => routing?.enabled === true || routing?.orchestration?.enabled === true);
+  const feedbackNeedsStore = initialConfig.triggers.some(trigger => trigger.enabled !== false && trigger.review_feedback?.enabled);
   const needsStore =
+    feedbackNeedsStore ||
     !!adminAuthConfig ||
     catalogNeedsStore ||
     reflectionNeedsStore ||
@@ -5547,7 +5574,7 @@ async function bootstrapServerAppCore(
         });
       }
     } catch (error) {
-      if (needsStore && (!runtimeConfigStore || catalogNeedsStore || reflectionNeedsStore || routingNeedsStore))
+      if (needsStore && (!runtimeConfigStore || catalogNeedsStore || reflectionNeedsStore || routingNeedsStore || feedbackNeedsStore))
         throw error;
       console.warn(
         JSON.stringify({
@@ -5559,6 +5586,10 @@ async function bootstrapServerAppCore(
     }
   }
   opened.store = store;
+  const feedbackStore = store && (store.kind === "postgres" || !store.sqlite.memory)
+    ? createReviewFeedbackStore(store, configSources.database.namespace) : undefined;
+  const receiveFeedback = feedbackStore
+    ? createImFeedbackReceiver(feedbackStore, async () => (await runtimeConfig.admission()).config) : undefined;
   const searchObservations = store && (store.kind === "postgres" || !store.sqlite.memory)
     ? createSearchObservationStore(store, configSources.database.namespace) : undefined;
   const searchCollector = searchObservations ? createSearchObservationCollector(searchObservations.append) : undefined;
@@ -5592,6 +5623,13 @@ async function bootstrapServerAppCore(
   let catalogBackendToClose: ModelCatalogBackend | undefined;
   await runtimeConfig.setGenerationPreparer(async (generation) => {
     const config = generation.config;
+    for (const trigger of config.triggers) {
+      if (trigger.enabled === false || !trigger.review_feedback?.enabled) continue;
+      if (!feedbackStore) throw new Error("Review feedback requires persistent storage");
+      if (!resolveSecretField(trigger, "webhook_secret", "webhook_secret_env")?.trim()) {
+        throw new Error("Review feedback requires a resolved webhook secret");
+      }
+    }
     const catalogConfig = config.llm.model_catalog;
     if (!catalogConfig?.enabled) return;
     let backendPromise = catalogBackends.get(catalogConfig.cache.backend);
@@ -6188,6 +6226,7 @@ async function bootstrapServerAppCore(
         executionConfig,
         {
           baseDir,
+          ...(feedbackStore ? { feedbackStore } : {}),
           appTokenServices: tokenServices,
           ...(store !== undefined
             ? {
@@ -6388,6 +6427,7 @@ async function bootstrapServerAppCore(
     // pinned generation per task instead.
     outputPublisherResolver: createOutputPublisherResolverFromConfig(config, {
       baseDir,
+      ...(feedbackStore ? { feedbackStore } : {}),
       ...(store !== undefined
         ? {
             cardActionIssuer: {
@@ -7625,6 +7665,7 @@ async function bootstrapServerAppCore(
       },
       env: resolveEnv,
       socialClient: (config, name) => socialReadiness.client(config, name),
+      ...(receiveFeedback ? { receiveFeedback } : {}),
       reviewReady: () =>
         !draining &&
         runtimeConfig.mode === "database" &&
@@ -7650,6 +7691,17 @@ async function bootstrapServerAppCore(
     gitea: giteaConfigs,
     forgejo: forgejoConfigs,
     github: githubConfigs,
+    ...(feedbackStore ? {
+      async readReviewFeedback(target) {
+        const generation = await runtimeConfig.admission();
+        const current = generation.config;
+        const trigger = current.triggers.find(entry => entry.name === target.triggerName);
+        if (!trigger?.review_feedback?.enabled || !triggerAdmitsNewWork(current, trigger)) return [];
+        const webhook = buildWebhookConfigFromTrigger(current, trigger, undefined, generation.workspaceRuntime);
+        const rows = await readReviewFeedback(feedbackStore, trigger, bindReviewFeedback(trigger, webhook, feedbackStore), target, current);
+        return generation === await runtimeConfig.admission() ? rows : [];
+      },
+    } : {}),
     gitlab: gitlabConfigs,
     p4: p4Configs,
     svn: svnConfigs,
@@ -7807,6 +7859,7 @@ async function bootstrapServerAppCore(
             ? { closeImReplies: () => imReplyService!.stop() }
             : {}),
           imCallbacks: {
+            ...(receiveFeedback ? { receiveFeedback } : {}),
             store,
             namespace: configSources.database.namespace,
             getConfig: currentConfig,
@@ -7840,6 +7893,7 @@ async function bootstrapServerAppCore(
       ? {
           startImLongConnections: async () => {
             const service = new ImLongConnectionService({
+              ...(receiveFeedback ? { receiveFeedback } : {}),
               getConfig: currentConfig,
               env: (name: string) => resolveEnv(name),
               namespace: configSources.database.namespace,

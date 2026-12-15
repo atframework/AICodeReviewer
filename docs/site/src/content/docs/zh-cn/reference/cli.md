@@ -145,6 +145,12 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 Fixture 位于 `eval/*.json`。根 CI 流水线在每次变更时运行 `pnpm eval:validate`
 （即 `eval --validate-only`）。
 
+CLI 在加载模型前检查统一补丁中的文件是否列入 `changedFiles`、每个 hunk 的新旧行数，以及预期问题的行段是否落在同一个 hunk 内。删除整个文件时按旧版本定位，其余按新版本定位。旧版纯文本样本仍可使用。校验失败时按输出的文件名和 JSON 路径修正样本。
+
+普通评测将报告问题与预期一对一配对。重复报告计入多报，一个报告无法满足两个预期。设置 `expectedSkip: true` 时必须返回非空跳过原因，设置为 `false` 时不得跳过。省略该字段则不检查是否跳过。差异记录在 `skipMismatch`。
+
+`quality` 给出匹配数、预期数、严格召回率和 `highOrCriticalRecall`。分母为零时返回 `null`。多报需要独立复核后才能认定为误报。
+
 ## replay
 
 回放已存储的评审 run 脚手架——用于从已捕获的输入复现历史 run，无需重新从 VCS 拉取。

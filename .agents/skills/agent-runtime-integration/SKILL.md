@@ -38,6 +38,21 @@ Test repeated model failures with both matching and different host evidence.
 When editing response transport, verify that the request receipt preserves a
 confirmed host byte-limit failure. Exercise the same failure in different phases
 and ensure an interruption without a recorded cause gets a separate card.
+Replay a deadline and a read failure on the same model and phase. Verify
+separate evidence IDs and host-owned checks with both old and new replies.
+When changing review context, repeat a successful read at a pinned Git
+revision and compare it with a moving revision. Check adapter calls, bytes
+delivered, provisional output clearing and the final prompt separately.
+For changes to delegation roles, build the worker and run the foreground Pi
+fixture in `review-orchestrator.test.ts`. Assert the child's actual prompt,
+empty tool list and parent request total. The native child loads compiled code.
+For evidence citations, check HTTP MCP and text JSON against the same schema,
+including an incomplete range and a different revision.
+For PR feedback, exercise both line buffering and summary delivery. Verify
+the bot's identity, old references after PATCH and read-only recovery after
+a lost response. Run the [signed integration test](../../../packages/server/test/review-feedback-store.test.ts)
+and the [ledger tests](../../../packages/store/test/review-feedback.test.ts) on both databases.
+Keep feedback bodies out of review prompts.
 For a v2-only rollout, check the mounted file and current database revision as
 separate sources. Exercise a configuration publication and confirm that the
 runtime rejects an old Agent choice before saving the revision.

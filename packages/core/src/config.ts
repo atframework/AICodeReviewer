@@ -342,6 +342,15 @@ export const githubAppAuthSchema = z
     }
   });
 
+const feedbackId = z.string().regex(/^[1-9]\d{0,19}$/u);
+const reviewFeedbackSchema = z.strictObject({
+  enabled: z.boolean(),
+  repository_id: feedbackId,
+  bot_id: feedbackId,
+  bot_login: z.string().regex(/^[\w.-]{1,100}(?:\[bot\])?$/u),
+  allowed_user_ids: z.array(feedbackId).min(1).max(256),
+});
+
 /** Unrefined trigger object; config-ui-spec reads `.shape` off this base. */
 export const triggerObjectSchema = z
   .object({
@@ -364,6 +373,7 @@ export const triggerObjectSchema = z
     revision_url_template: z.string().min(1).optional(),
     change_url_template: z.string().min(1).optional(),
     app: githubAppAuthSchema.optional(),
+    review_feedback: reviewFeedbackSchema.optional(),
     // Literal credential forms of the passthrough *_env references (declared
     // for documentation/mutex; the env twins stay passthrough).
     token: z.string().min(1).optional(),
@@ -375,7 +385,7 @@ export const triggerObjectSchema = z
   })
   .passthrough();
 
-export const triggerSchema = triggerObjectSchema.superRefine((trigger, ctx) =>
+export const triggerSchema = triggerObjectSchema.superRefine((trigger, ctx) => {
   addSecretMutexIssues(ctx, trigger, [
     ["token", "token_env"],
     ["webhook_secret", "webhook_secret_env"],
@@ -383,8 +393,20 @@ export const triggerSchema = triggerObjectSchema.superRefine((trigger, ctx) =>
     ["ticket", "ticket_env"],
     ["password", "password_env"],
     ["username", "username_env"],
-  ]),
-);
+  ]);
+  const feedback = trigger.review_feedback;
+  if (!feedback) return;
+  if (!["github", "gitea"].includes(trigger.kind)) {
+    ctx.addIssue({ code: "custom", path: ["review_feedback"], message: "Review feedback requires GitHub or Gitea." });
+  }
+  if (feedback.enabled && ((!trigger.webhook_secret?.trim() &&
+      !(typeof trigger.webhook_secret_env === "string" && trigger.webhook_secret_env.trim())) ||
+      (trigger.kind === "gitea" && !(typeof trigger.base_url === "string" && trigger.base_url.trim())) ||
+      trigger.repos !== undefined || feedback.allowed_user_ids.includes(feedback.bot_id))) {
+    ctx.addIssue({ code: "custom", path: ["review_feedback"],
+      message: "Feedback requires a signed single-repository trigger, a Gitea base URL for Gitea and non-bot users." });
+  }
+});
 
 export const noProblemsPolicySchema = z
   .object({
@@ -1990,6 +2012,15 @@ const appConfigRefinement = (
     const hasTokenEnv = typeof tokenEnv === "string" && tokenEnv.length > 0;
     const appConfig = trigger.app;
     const hasApp = isPlainObject(appConfig);
+    if (trigger.review_feedback?.enabled) {
+      const workspaces = Object.values(config.workspaces.instances);
+      const pinned = workspaces.filter(workspace => workspace.source_repo?.trigger === trigger.name);
+      if (pinned.length !== 1 || !pinned[0]?.source_repo?.repo ||
+          workspaces.some(workspace => workspace.match?.some(rule => !rule.triggers || rule.triggers.includes(trigger.name)))) {
+        ctx.addIssue({ code: "custom", path: ["triggers", index, "review_feedback"],
+          message: "Feedback requires one static workspace source_repo binding." });
+      }
+    }
 
     if (trigger.kind !== "github") {
       if (hasApp) {

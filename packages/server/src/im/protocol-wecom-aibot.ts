@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { brandVerifiedImEvent, type ImConnectionIdentity, type VerifiedImEventData } from "@aicr/core";
+import { brandVerifiedImEvent, isImFeedbackText, type ImConnectionIdentity, type VerifiedImEventData } from "@aicr/core";
 
 import {
   decryptWecomMessage,
@@ -134,7 +134,8 @@ function buildEvent(payload: Record<string, unknown>, connection: { identity: Im
     deliveryKey: msgid ?? `sha256:${digest(plaintext)}`,
     payloadDigest: `json:sha256:${digest(plaintext)}`,
     actor: senderId !== undefined ? { type: senderType, id: senderId } : undefined,
-    conversation: chatid !== undefined ? { kind: "group", id: chatid } : { kind: "bot_direct" },
+    conversation: text && isImFeedbackText(text) && payload.chattype === "group" && !chatid
+      ? undefined : chatid !== undefined ? { kind: "group", id: chatid } : { kind: "bot_direct" },
     occurredAt: Number(payload.timestamp ?? 0) * 1000 || 0,
     messageId: msgid,
     eventId: undefined,

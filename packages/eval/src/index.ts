@@ -1,4 +1,4 @@
-import { isRoutingHoldoutExpectation, type RoutingHoldoutExpectation } from "./routing-holdout-calibration.js";
+import { isRoutingHoldoutExpectation, matchFindings, type RoutingHoldoutExpectation } from "./routing-holdout-calibration.js";
 export { compareRoutingHoldout, parseRoutingHoldoutCaptures, routingHoldoutFingerprint } from "./routing-holdout-calibration.js";
 
 export const evalPackageName = "@aicr/eval";
@@ -52,6 +52,7 @@ export interface EvalResult {
   readonly expectedProblems: number;
   readonly missingProblems: readonly EvalExpectedProblem[];
   readonly unexpectedProblems: readonly EvalUnexpectedProblem[];
+  readonly skipMismatch?: { readonly expected: boolean; readonly actual: boolean };
   readonly durationMs: number;
 }
 
@@ -76,6 +77,16 @@ export interface EvalReviewOutput {
 }
 
 export interface EvalRunSummary {
+  readonly quality: {
+    readonly matched: number;
+    readonly expected: number;
+    readonly recall: number | null;
+    readonly highOrCriticalMatched: number;
+    readonly highOrCriticalExpected: number;
+    readonly highOrCriticalRecall: number | null;
+    readonly unexpected: number;
+    readonly skipMismatches: number;
+  };
   readonly total: number;
   readonly passed: number;
   readonly failed: number;
@@ -264,6 +275,10 @@ export function problemMatchesExpected(
 export async function runEval(options: EvalRunOptions): Promise<EvalRunSummary> {
   const start = Date.now();
   const results: EvalResult[] = [];
+  let expectedCount = 0;
+  let hits = 0;
+  let criticalCount = 0;
+  let criticalHits = 0;
 
   for (const example of options.examples) {
     const exampleStart = Date.now();
@@ -273,24 +288,20 @@ export async function runEval(options: EvalRunOptions): Promise<EvalRunSummary> 
     const expected = example.expectedProblems ?? [];
     const found = output.problems;
 
-    const missing: EvalExpectedProblem[] = [];
-    const unexpected: EvalUnexpectedProblem[] = [];
-
-    for (const exp of expected) {
-      const matched = found.some((p) => problemMatchesExpected(p, exp));
-      if (!matched) {
-        missing.push(exp);
-      }
+    const matched = matchFindings(expected, found, problemMatchesExpected);
+    expectedCount += expected.length;
+    hits += matched.expected.size;
+    for (const [index, target] of expected.entries()) {
+      if (target.severity !== "high" && target.severity !== "critical") continue;
+      criticalCount++;
+      if (matched.expected.has(index)) criticalHits++;
     }
-
-    for (const prob of found) {
-      const matched = expected.some((e) => problemMatchesExpected(prob, e));
-      if (!matched) {
-        unexpected.push(prob);
-      }
-    }
-
-    const passed = missing.length === 0 && unexpected.length === 0;
+    const missing = expected.filter((_, index) => !matched.expected.has(index));
+    const unexpected = found.filter((_, index) => !matched.actual.has(index));
+    const skipped = Boolean(output.skipReason?.trim());
+    const skipMismatch = example.expectedSkip !== undefined && example.expectedSkip !== skipped
+      ? { expected: example.expectedSkip, actual: skipped } : undefined;
+    const passed = missing.length === 0 && unexpected.length === 0 && !skipMismatch;
 
     results.push({
       exampleId: example.id,
@@ -299,6 +310,7 @@ export async function runEval(options: EvalRunOptions): Promise<EvalRunSummary> 
       expectedProblems: expected.length,
       missingProblems: missing,
       unexpectedProblems: unexpected,
+      ...(skipMismatch ? { skipMismatch } : {}),
       durationMs,
     });
   }
@@ -307,6 +319,13 @@ export async function runEval(options: EvalRunOptions): Promise<EvalRunSummary> 
 
   return {
     total: options.examples.length,
+    quality: {
+      matched: hits, expected: expectedCount, recall: expectedCount ? hits / expectedCount : null,
+      highOrCriticalMatched: criticalHits, highOrCriticalExpected: criticalCount,
+      highOrCriticalRecall: criticalCount ? criticalHits / criticalCount : null,
+      unexpected: results.reduce((sum, result) => sum + result.unexpectedProblems.length, 0),
+      skipMismatches: results.filter(result => result.skipMismatch).length,
+    },
     passed: passedCount,
     failed: options.examples.length - passedCount,
     results,

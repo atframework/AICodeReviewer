@@ -13,6 +13,9 @@ import {
   type SqliteStoreDb,
 } from "@aicr/store";
 import { registerImCallbackRoutes } from "../src/im/callback-routes.js";
+import { createReviewFeedbackStore } from "@aicr/store";
+import { parseEffectiveConfig } from "@aicr/core";
+import { createImFeedbackReceiver, feedbackProject, imFeedbackAccess } from "../src/im/feedback.js";
 import { ImReplyService } from "../src/im/reply-service.js";
 import {
   platforms,
@@ -63,6 +66,58 @@ afterEach(async () => {
   await closeStoreDb(store);
   rmSync(dir, { recursive: true, force: true });
 });
+it.each(platforms)("records one authorized %s statement without creating a review or reply", async platform => {
+  const { connection, actor, conversation } = fixture(platform);
+  const config = parseEffectiveConfig({
+    triggers: [{ name: "git", kind: "github", webhook_secret: "test", review_feedback: {
+      enabled: true, repository_id: "1", bot_id: "2", bot_login: "test", allowed_user_ids: ["3"] } }],
+    workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: "org/demo" } } } },
+    im: { connections: { bot: connection }, command_bindings: { team: {
+      enabled: true, connection: "bot", actors: [actor], conversations: [conversation], commands: ["feedback"],
+      repositories: { demo: { workspace: "ws", source_trigger: "git", repo_ref: "org/demo" } },
+    } } },
+  });
+  const client = await readyClient(platform);
+  const ledger = createReviewFeedbackStore(store, "social");
+  const app = new Hono();
+  let current = config;
+  const receiver = createImFeedbackReceiver(ledger, async () => current);
+  registerImCallbackRoutes(app, { store, namespace: "social", getConfig: () => config, env: () => undefined,
+    now: () => NOW, socialClient: () => client, receiveFeedback: receiver });
+  const scope = "1".repeat(64);
+  const version = "2".repeat(64);
+  const reference = "F-0123456789ABCDEF";
+  const project = feedbackProject("social", "ws", config.triggers[0]!, "org/demo");
+  await ledger.reserve(scope, version, [{ reference, findingId: "3".repeat(64), fingerprint: "4".repeat(64) }]);
+  const send = (id: number) => app.fetch(callbackRequest(platform, "feedback " + reference + " fixed", id, undefined, "id-" + id));
+  await send(900);
+  expect(await ledger.events(scope)).toEqual([]);
+  await ledger.confirm(scope, version, "777", project);
+  current = { ...config, im: { ...config.im, command_bindings: {} } };
+  await send(901);
+  expect(await ledger.events(scope)).toEqual([]);
+  const revoked = current;
+  current = config;
+  if (platform === "telegram") {
+    const forwarded = callbackRequest(platform, "feedback " + reference + " confirmed", 999);
+    const data = await forwarded.json() as { message: Record<string, unknown> };
+    data.message.forward_origin = { type: "user" };
+    await app.fetch(new Request(forwarded.url, { method: "POST", headers: forwarded.headers, body: JSON.stringify(data) }));
+    expect(await ledger.events(scope)).toEqual([]);
+  }
+  for (let i = 0; i < 2; i++) {
+    const response = await send(902);
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain(reference);
+  }
+  const events = await ledger.events(scope);
+  expect(events).toMatchObject([{ statement: "fixed", references: [reference] }]);
+  expect(events.filter(imFeedbackAccess(config, "social", project, scope))).toHaveLength(1);
+  expect(events.filter(imFeedbackAccess(revoked, "social", project, scope))).toHaveLength(0);
+  expect(store.db.select().from(imReviewRequests).all()).toEqual([]);
+  expect(await claimDueImReplyNotifications(store, { now: new Date(), owner: "check", limit: 2 })).toEqual([]);
+});
+
 it.each(
   platforms.flatMap((platform) => [
     [platform, "generation"] as const,

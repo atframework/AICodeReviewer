@@ -314,8 +314,15 @@ test("kind-specific sections hide in file views, database drafts and channel vie
   }
   await drawer.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: "New trigger", exact: true }).click();
+  for (const kind of ["github", "gitea"]) {
+    await drawer.locator("#cfg-drawer-kind").selectOption(kind);
+    const feedback = drawer.locator("details.cfg-section", { has: page.locator('[data-field-id="trigger:review_feedback.enabled"]') });
+    await expect(feedback).toBeVisible();
+    if (await feedback.getAttribute("open") === null) await feedback.locator("summary").first().click();
+    await expect(feedback.locator('[data-field-id="trigger:review_feedback.allowed_user_ids"]')).toBeVisible();
+  }
   await drawer.locator("#cfg-drawer-kind").selectOption("p4");
-  for (const field of ["trigger:app.app_id", "trigger:base_url", "trigger:repository_url"]) {
+  for (const field of ["trigger:app.app_id", "trigger:base_url", "trigger:repository_url", "trigger:review_feedback.enabled"]) {
     const hiddenField = drawer.locator(`[data-field-id="${field}"]`);
     await expect(hiddenField).toHaveCount(1);
     await expect(hiddenField).toBeHidden();

@@ -205,8 +205,14 @@ export const IM_COMMAND_NAMES = [
   "prdetail",
   "queue",
   "running",
+  "feedback",
 ] as const;
 export type ImCommandName = (typeof IM_COMMAND_NAMES)[number];
+
+/** Classify before generic command parsing, including malformed feedback that must never launch a review. */
+export function isImFeedbackText(text: string): boolean {
+  return /^\s*aicr[ \t]+feedback(?:\s|$)/u.test(text);
+}
 
 export type ImCommand =
   | { readonly kind: "help" }

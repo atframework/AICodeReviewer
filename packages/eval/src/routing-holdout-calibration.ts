@@ -102,7 +102,7 @@ function quantified(values: readonly (number | undefined)[]) {
     p95: full ? observed[Math.ceil(observed.length * 0.95) - 1] : null };
 }
 
-function matchFindings(expected: readonly EvalExpectedProblem[], actual: readonly EvalUnexpectedProblem[],
+export function matchFindings(expected: readonly EvalExpectedProblem[], actual: readonly EvalUnexpectedProblem[],
   matches: (problem: EvalUnexpectedProblem, target: EvalExpectedProblem) => boolean) {
   const candidates = expected.map(target => actual.flatMap((problem, index) => matches(problem, target) ? [index] : []));
   const assigned = new Map<number, number>();
@@ -119,7 +119,7 @@ function matchFindings(expected: readonly EvalExpectedProblem[], actual: readonl
     return false;
   }
   expected.forEach((_target, index) => match(index, new Set()));
-  return new Set(assigned.values());
+  return { actual: assigned, expected: new Set(assigned.values()) };
 }
 
 /** Reference tiers are predetermined by fixture mechanisms. Matching a model's assessment measures that reference only. */
@@ -148,7 +148,7 @@ export function compareRoutingHoldout(input: {
     const delivered = policies.map(policy => {
       const review = result?.reviews[policy];
       const valid = fixture.replayable && expectedProblems !== undefined && review?.status === "completed";
-      const matched = valid ? matchFindings(targets, review.problems, input.matchesProblem) : new Set<number>();
+      const matched = valid ? matchFindings(targets, review.problems, input.matchesProblem).expected : new Set<number>();
       const hits = new Set([...matched].filter(index => index < critical.length));
       const unexpected = valid ? review.problems.length - matched.size : null;
       return { policy, valid, hits, unexpected, review };

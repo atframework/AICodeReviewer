@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import WebSocket from "ws";
 
-import { brandVerifiedImEvent, type ImConnectionIdentity, type VerifiedImEventData } from "@aicr/core";
+import { brandVerifiedImEvent, isImFeedbackText, type ImConnectionIdentity, type VerifiedImEventData } from "@aicr/core";
 
 /**
  * WeCom aibot long-connection client (W8, path/101463): standard WebSocket
@@ -196,7 +196,7 @@ export class WecomAibotLongConnection {
       deliveryKey: msgid,
       payloadDigest: `ws:${bodyDigest}`,
       actor: senderId !== undefined ? { type: senderType, id: senderId } : undefined,
-      conversation: chatid !== undefined && chatType === "group"
+      conversation: text && isImFeedbackText(text) && chatType === "group" && !chatid ? undefined : chatid !== undefined && chatType === "group"
         ? { kind: "group", id: chatid }
         : { kind: "bot_direct" },
       occurredAt: Date.now(),

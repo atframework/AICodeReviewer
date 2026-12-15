@@ -209,6 +209,7 @@ export const TRIGGER_KIND_FIELDS: Readonly<Record<string, FieldMap>> = {
 export const TRIGGER_DECLARED_KIND_FIELDS: Readonly<Record<string, readonly string[]>> = {
   // app is declared on triggerSchema; only the github kind consumes it.
   app: ["github"],
+  review_feedback: ["github", "gitea"],
   // File filters are declared for every kind but only p4/svn read them.
   watch_path: ["p4", "svn"],
   include_cr_file: ["p4", "svn"],

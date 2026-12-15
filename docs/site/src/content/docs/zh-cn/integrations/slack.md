@@ -3,7 +3,9 @@ title: Slack
 description: 通过 Slack 发送审查报告和执行授权的审查命令。
 ---
 
-AICR 支持 `slack_app`，每次发布一条聚合报告，通过 HTTP 或 Socket Mode 接收 `help`、`chat-id`、`review`、`status` 四种命令。
+AICR 支持 `slack_app`，每次发布一条聚合报告，通过 HTTP 或 Socket Mode 接收 `help`、`chat-id`、`review`、`status`、`feedback` 五种命令。
+
+单独授权及精确账号要求见 [PR 反馈](/zh-cn/integrations/im-bots/#对-pr-摘要提交反馈)。
 按钮和自然语言请求未纳入此实现。
 
 ## 创建和安装
@@ -205,7 +207,7 @@ node scripts/register-social-im.mjs --platform slack --slack-mode socket
 
 工具输出 `settings.socket_mode_enabled: true`，slash command 无需 Request URL。
 先部署接收器，再在 Slack 控制台启用 **Socket Mode → Enable Socket Mode**；
-它是应用级切换，事件和交互也会改走 WebSocket。本接收器仅执行四种 slash 命令，
+它是应用级切换，事件和交互也会改走 WebSocket。本接收器仅执行五种 slash 命令，
 其他 envelope 只 ACK，不处理 App Agent、mentions 或按钮；已有这些功能的应用须另行规划其接收器。
 保留原 HTTP URL 和 signing secret，以便回切。
 

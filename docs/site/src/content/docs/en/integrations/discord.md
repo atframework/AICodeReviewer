@@ -3,7 +3,9 @@ title: Discord
 description: Send review reports and run authorized review commands through Discord.
 ---
 
-AICR supports `discord_bot` for an aggregated report and four HTTP commands: `help`, `chat-id`, `review`, `status`.
+AICR supports `discord_bot` for an aggregated report and the HTTP commands `help`, `chat-id`, `review`, `status` and `feedback`.
+
+See [PR feedback](/en/integrations/im-bots/#feedback-on-a-pr-summary) for the separate binding and exact actor requirements.
 Buttons and natural-language requests are outside this implementation.
 
 ## Create and install

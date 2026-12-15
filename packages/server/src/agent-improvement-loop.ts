@@ -65,7 +65,7 @@ const outcomeSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("findings"), findings: z.array(z.strictObject({
     id: cardId,
     analysis: z.string().trim().min(1).max(384),
-    check: z.string().trim().min(1).max(256),
+    check: z.string().trim().min(1).max(256).optional(),
   })).min(1).max(4) }),
 ]);
 
@@ -102,9 +102,11 @@ function modelSignal(row: ModelRequests[number], retry: ModelRequests[number] | 
     `interruption=${receipt?.interruptionReason ?? "unrecorded"}`, `terminal=${receipt?.terminalEvent ?? "unrecorded"}`,
     `linked_retry=${retry?.receipt?.state ?? (retry ? "unknown" : "unrecorded")}`].join(", ");
   const missing = receipt?.interruptionReason ? "upstream or worker cause for the recorded event" : "transport interruption reason";
+  // Keep unclassified interruptions separate from host-confirmed, distinct causes on the same model.
+  const identity = receipt?.interruptionReason ? contentHashOf([variant, receipt.interruptionReason]) : variant;
   return signalFor("model", row.phase, code, `${row.phase} (model ${variant.slice(0, 12)}): ${evidence}.`,
     `Missing: ${missing}. Inspect: interruptionReason, terminalEvent and retryOfTurn. Pass: the repeat request reaches a terminal event and completes.`,
-    variant, Boolean(receipt?.interruptionReason || receipt?.state === "rejected" && receipt.status !== undefined));
+    identity, Boolean(receipt?.interruptionReason || receipt?.state === "rejected" && receipt.status !== undefined));
 }
 
 function summarizeHostedReviewRequests(requests: ModelRequests) {
@@ -254,8 +256,9 @@ export function parseFindings(content: string, evidence: readonly Signal[]) {
   const findings = output.findings.map(finding => {
     const signal = evidence.find(candidate => candidate.id === finding.id);
     const analysis = safeText(finding.analysis);
-    const check = safeText(finding.check);
-    if (!signal || used.has(signal.id) || !analysis || !check || Buffer.byteLength(analysis) > 384 || Buffer.byteLength(check) > 256) {
+    // Legacy replies can echo the check. Only the host's verification procedure is ever published.
+    const invalidCheck = finding.check !== undefined && (!safeText(finding.check) || Buffer.byteLength(finding.check) > 256);
+    if (!signal || used.has(signal.id) || !analysis || invalidCheck || Buffer.byteLength(analysis) > 384) {
       throw new Error("Invalid improvement evidence.");
     }
     used.add(signal.id);
@@ -545,6 +548,7 @@ export async function executeAgentImprovement(options: {
     const capacity = Math.max(0, Math.min(ceiling, options.budgetMicros ?? ceiling) - priorRequests * (ceiling / maxRequests));
     const journal = budgetedTaskJournal(ledger, run, chain, capacity, maxRequests).open("improvement_loop");
     let output: ReturnType<typeof parseFindings>;
+    let failure = "model_unavailable";
     try {
       const reply = await chain.gateway.complete({
         model, signal, maxTokens: maxOutputTokens, useModelRequestOverrides: false,
@@ -557,10 +561,14 @@ export async function executeAgentImprovement(options: {
           return journal.begin(turn, "improvement_loop", candidate);
         },
       });
-      if (reply.budgetExceeded) throw new Error("Improvement budget exceeded.");
+      if (reply.budgetExceeded) {
+        failure = "model_budget_exceeded";
+        throw new Error("Improvement budget exceeded.");
+      }
+      failure = "invalid_model_output";
       output = parseFindings(reply.content, evidence.slice(0, observations.length));
     } catch {
-      if (!stopping.aborted) await finish("failed", signal.aborted ? "timeout" : "model_or_output_unavailable");
+      if (!stopping.aborted) await finish("failed", signal.aborted ? "timeout" : failure);
       return;
     }
     if (!await authorized()) {

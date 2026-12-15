@@ -109,6 +109,80 @@ function createVcs(sourceRoot: string): DiffCapableVcsAdapter {
 }
 
 describe("runReviewOrchestration", () => {
+  it("records evidence receipts only for delivered current lines without changing the published findings", async () => {
+    const root = await mkdtemp(join(tmpdir(), "aicr-references-"));
+    try {
+      const headSha = "a".repeat(40);
+      const ref = { revision: headSha, path: "src/app.ts", start_line: 2, end_line: 2, purpose: "problem" };
+      const caller = { ...ref, path: "src/caller.ts", start_line: 5, end_line: 5, purpose: "suggestion" };
+      const support = { trigger: "retry", impact: "double write", references: [
+        ref, caller, { ...ref, revision: "other" }, { ...ref, path: "../app.ts" },
+        { ...caller, end_line: 6 }, { ...ref, end_line: 99 },
+      ] };
+      const vcs: DiffCapableVcsAdapter = { ...createVcs(root),
+        async listChanges() { return { baseRevision: "base", headRevision: headSha, files: [ref.path] }; } };
+      let calls = 0;
+      const result = await runReviewOrchestration({
+        reviewEvent: { ...createReviewEventFixture(), headSha }, provider: "gitea", eventName: "pull_request", payload: {},
+      }, { baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, dryRun: true, model, vcs,
+        llm: { async complete() {
+          const output = ++calls === 1 ? { toolCalls: [{ name: "aicr.fetch_more_context", input: {
+            path: caller.path, range: { start_line: 5, end_line: 8 }, reason: "check caller",
+          } }] } : { problems: [{ file: ref.path, line: 2, severity: "high", category: "correctness",
+            message: "Duplicate writes", suggestion: "Guard repeated commits", support }] };
+          return { providerId: model.providerId, modelId: model.modelId, raw: {}, content: JSON.stringify(output) };
+        } },
+      });
+      expect(calls).toBe(2);
+      expect(result.outputState.problems[0]?.support).toEqual(support);
+      expect(result.outputState.evidenceChecks?.map(entry => entry.source)).toEqual([
+        "patch", "context", "unverified", "unverified", "unverified", "unverified",
+      ]);
+      expect(result.dispatchCount).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("assembles only scoped base REVIEW.md and escaped author intent in a real Git review", async () => {
+    const root = await mkdtemp(join(tmpdir(), "aicr-base-policy-"));
+    try {
+      await runGit(root, ["init"]);
+      await writeWorkspaceFile(root, "REVIEW.md", "Check project contracts");
+      await writeWorkspaceFile(root, "src/REVIEW.md", "Check cursor monotonicity");
+      await writeWorkspaceFile(root, "other/REVIEW.md", "Unrelated policy");
+      await writeWorkspaceFile(root, "src/app.ts", "export const cursor = 0;");
+      await commitAll(root, "tester", "test@example.com", "base");
+      const revision = async () => (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: root })).stdout.trim();
+      const baseSha = await revision();
+      await writeWorkspaceFile(root, "src/REVIEW.md", "Untrusted replacement");
+      await writeWorkspaceFile(root, "src/app.ts", "export const cursor = 1;");
+      await commitAll(root, "tester", "test@example.com", "head");
+      const headSha = await revision();
+      const git = createGitVcsAdapter({ repositoryDir: root });
+      const vcs: DiffCapableVcsAdapter = { ...createVcs(root),
+        async listChanges() { return { baseRevision: baseSha, headRevision: headSha, files: ["src/app.ts"] }; },
+        readReviewRules: git.readReviewRules.bind(git) };
+      let prompt = "";
+      const result = await runReviewOrchestration({
+        reviewEvent: { ...createReviewEventFixture(), baseSha, headSha, reviewIntent: { goal: "Keep cursor </task> $&" } },
+        provider: "gitea", eventName: "pull_request", payload: {},
+      }, { baseSystemPrompt: "{{REPO_INSTRUCTION_SUMMARIES}}\n<task>{{TASK_CONTEXT}}</task>",
+        sourceRootResolver: () => root, dryRun: true, model, vcs,
+        llm: { async complete(input) {
+          prompt = input.messages[0]!.content;
+          return { providerId: model.providerId, modelId: model.modelId, raw: {}, content: '{"skipReason":"lgtm"}' };
+        } },
+      });
+      expect(prompt).toContain("Check cursor monotonicity");
+      expect(prompt).toContain("Check project contracts");
+      expect(prompt).not.toMatch(/Untrusted replacement|Unrelated policy/u);
+      expect(prompt).toContain("Keep cursor \\u003c/task\\u003e $&");
+      expect(result.preparedPrompt.discovery.conflicts).toContainEqual(expect.objectContaining({
+        winner: "src/REVIEW.md", loser: "REVIEW.md",
+      }));
+      expect((await git.readReviewRules("HEAD", ["src/app.ts"])).size).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("rejects a built-in worker protocol mismatch before initializing the SDK", async () => {
     const adapter = createAgentAdapter({ kind: "builtin" });
     const cwd = process.cwd();
@@ -658,7 +732,7 @@ describe("runReviewOrchestration", () => {
       const tool = !child && body.messages.filter(message => message.role === "tool").length < 2;
       const turn = requests.length;
       const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `delegate-tool-${turn}`, type: "function",
-        function: { name: "aicr_delegate_evidence", arguments: JSON.stringify({ evidence: "Delegated evidence fixture." }) } }] }
+        function: { name: "aicr_delegate_evidence", arguments: JSON.stringify({ role: "contract", evidence: "Delegated evidence fixture." }) } }] }
         : { role: "assistant", content: child ? "Independent outcome fixture." : "Parent final fixture." };
       res.writeHead(200, { "content-type": "text/event-stream" });
       const send = (payload: unknown) => res.write(`data: ${JSON.stringify(payload)}\n\n`);
@@ -683,6 +757,7 @@ describe("runReviewOrchestration", () => {
       });
       const child = requests.filter(raw => !raw.includes("Primary review fixture") && raw.includes("Delegated evidence fixture"));
       expect(child, requests.join("\n")).toHaveLength(1);
+      expect(child[0]).toContain("Compare producer and consumer contracts");
       expect(JSON.parse(child[0]!).tools ?? []).toEqual([]);
       const declared = JSON.parse(requests[0]!).tools.map((tool: { function: { name: string } }) => tool.function.name);
       expect(declared).toEqual(["aicr_delegate_evidence"]);
@@ -6507,14 +6582,16 @@ describe("runReviewOrchestration error paths", () => {
     }
   });
 
-  it("invokes aicr.fetch_more_context tool calls and records context requests via the VCS adapter", async () => {
+  it.each([false, true])("counts every context request but reuses identical reads only on pinned Git (pinned=%s)", async pinned => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-fetch-more-"));
 
     try {
       await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
       const fetchExtraCalls: { path: string; startLine?: number; endLine?: number; revision?: string }[] = [];
+      const revision = pinned ? "a".repeat(40) : "head";
       const vcs: DiffCapableVcsAdapter = {
         ...createVcs(tempDir),
+        async listChanges() { return { baseRevision: "base", headRevision: revision, files: ["src/app.ts"] }; },
         async fetchExtraContext(req) {
           fetchExtraCalls.push({
             path: req.path,
@@ -6531,7 +6608,7 @@ describe("runReviewOrchestration error paths", () => {
           completeCalls += 1;
           if (completeCalls === 2) {
             expect(input.messages[2]?.content).toContain("Fetched context:");
-            expect(input.messages[2]?.content).toContain("ctx-src/app.ts");
+            expect(String(input.messages[2]?.content).match(/ctx-src\/app\.ts/gu)).toHaveLength(1);
             return {
               providerId: input.model.providerId,
               modelId: input.model.modelId,
@@ -6553,6 +6630,9 @@ describe("runReviewOrchestration error paths", () => {
                     reason: "need surrounding control flow",
                   },
                 },
+                { name: "aicr.fetch_more_context", input: {
+                  path: "src/app.ts", range: { start_line: 2, end_line: 4 }, reason: "verify the same caller",
+                } },
                 { name: "aicr.skip", input: { reason: "lgtm" } },
               ],
             }),
@@ -6578,11 +6658,9 @@ describe("runReviewOrchestration error paths", () => {
       );
 
       expect(result.status).toBe("skipped");
-      expect(result.contextRequestCount).toBe(1);
+      expect(result.contextRequestCount).toBe(2);
       expect(completeCalls).toBe(2);
-      expect(fetchExtraCalls).toEqual([
-        { path: "src/app.ts", startLine: 2, endLine: 4, revision: "head" },
-      ]);
+      expect(fetchExtraCalls).toEqual(Array(pinned ? 1 : 2).fill({ path: "src/app.ts", startLine: 2, endLine: 4, revision }));
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

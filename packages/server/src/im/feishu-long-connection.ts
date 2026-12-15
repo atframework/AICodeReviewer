@@ -1,6 +1,6 @@
 import { EventDispatcher, LoggerLevel, WSClient } from "@larksuiteoapi/node-sdk";
 
-import type { brandVerifiedImEvent, ImConnectionIdentity } from "@aicr/core";
+import { isImFeedbackText, type brandVerifiedImEvent, type ImConnectionIdentity } from "@aicr/core";
 
 import { sendFeishuReply } from "./inline-reply.js";
 import { buildFeishuEvent } from "./protocol-feishu.js";
@@ -14,6 +14,7 @@ import { buildFeishuEvent } from "./protocol-feishu.js";
  */
 
 export interface FeishuLongConnectionOptions {
+  readonly tenantKey?: string;
   readonly appId: string;
   readonly appSecret: string;
   readonly connectionName: string;
@@ -54,7 +55,7 @@ export class FeishuAppLongConnection {
           const sender = typeof data.sender === "object" && data.sender !== null ? data.sender as Record<string, unknown> : undefined;
           const event = buildFeishuEvent({
             header: {
-              event_type: typeof data.event_type === "string" ? data.event_type : "unknown",
+              event_type: "im.message.receive_v1",
               event_id: typeof data.event_id === "string" ? data.event_id : undefined,
               message_id: typeof message?.message_id === "string" ? message.message_id : undefined,
               create_time: Number(data.create_time ?? 0),
@@ -62,6 +63,8 @@ export class FeishuAppLongConnection {
             event: { sender, message },
           }, connection);
           if (event.content.kind !== "message") return;
+          if (isImFeedbackText(event.content.text) &&
+              (!event.messageId || (this.options.tenantKey && data.tenant_key !== this.options.tenantKey))) return;
           const chatId = event.conversation?.kind === "group" ? event.conversation.id : undefined;
           const actorId = event.actor?.id;
           const receiveId = chatId ?? actorId ?? "";

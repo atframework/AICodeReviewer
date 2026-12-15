@@ -344,6 +344,15 @@ export const imCommandBindingSchema = z
   })
   .strict()
   .superRefine((binding, ctx) => {
+    if (binding.commands.includes("feedback")) {
+      const count = Object.keys(binding.repositories ?? {}).length;
+      if (!count || count > 32 || binding.allow_all_repositories === true) {
+        ctx.addIssue({ code: "custom", path: ["repositories"], message: "Feedback requires 1–32 explicit repository aliases." });
+      }
+      if (binding.actors.some(actor => "kind" in actor)) {
+        ctx.addIssue({ code: "custom", path: ["actors"], message: "Feedback requires exact typed actor IDs." });
+      }
+    }
     if (binding.commands.includes("review") && binding.allow_all_repositories !== true
       && (binding.repositories === undefined || Object.keys(binding.repositories).length === 0)) {
       ctx.addIssue({
@@ -444,7 +453,7 @@ export const imConfigSchema = z
       if (connection !== undefined && isSocialImKind(connection.kind)) {
         if (binding.allow_all_repositories === true) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...basePath, "allow_all_repositories"], message: "social IM requires explicit repository mappings." });
         binding.commands.forEach((command, index) => {
-          if (!["help", "chat-id", "review", "status"].includes(command)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...basePath, "commands", index], message: "social IM supports help/chat-id/review/status only." });
+          if (!["help", "chat-id", "review", "status", "feedback"].includes(command)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...basePath, "commands", index], message: "social IM supports help/chat-id/review/status/feedback only." });
         });
         binding.actors.forEach((actor, index) => {
           if ("kind" in actor && actor.kind !== "conversation_users") ctx.addIssue({ code: z.ZodIssueCode.custom, path: [...basePath, "actors", index], message: "social IM requires exact typed actors or conversation_users." });

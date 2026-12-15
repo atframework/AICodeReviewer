@@ -87,7 +87,10 @@ export function getHighestSeverity(problems: readonly ReviewProblem[]): ProblemS
 	return best;
 }
 
+const feedbackRef = Symbol("managed feedback reference");
+
 export interface ReviewProblem {
+	readonly [feedbackRef]?: string;
 	readonly file: string;
 	readonly line: number;
 	readonly endLine?: number;
@@ -544,7 +547,7 @@ function buildReviewSummarySections(
 			const fp = problem.fingerprint ?? computeProblemFingerprint(problem);
 			const anchor = buildProblemAnchorId(fp);
 			const location = buildProblemLocation(problem);
-			parts.push(`<span id="${anchor}"></span><span id="aicr-open-${idx}"></span>${idx}. [**[${problem.severity.toUpperCase()}] ${problem.category}** — \`${location}\`](#${anchor})`);
+			parts.push(`<span id="${anchor}"></span><span id="aicr-open-${idx}"></span>${idx}. [**[${problem.severity.toUpperCase()}] ${problem.category}** — \`${location}\`](#${anchor})${problem[feedbackRef] ? " " + problem[feedbackRef] : ""}`);
 			idx += 1;
 		}
 		for (const problem of categorized.newProblems) {
@@ -552,7 +555,7 @@ function buildReviewSummarySections(
 			const anchor = buildProblemAnchorId(fp);
 			const location = buildProblemLocation(problem);
 			const commitTag = headSha ? ` *(new in \`${headSha.slice(0, 7)}\`)*` : " *(new)*";
-			parts.push(`<span id="${anchor}"></span><span id="aicr-open-${idx}"></span>${idx}. [**[${problem.severity.toUpperCase()}] ${problem.category}** — \`${location}\`](#${anchor})${commitTag}`);
+			parts.push(`<span id="${anchor}"></span><span id="aicr-open-${idx}"></span>${idx}. [**[${problem.severity.toUpperCase()}] ${problem.category}** — \`${location}\`](#${anchor})${commitTag}${problem[feedbackRef] ? " " + problem[feedbackRef] : ""}`);
 			idx += 1;
 		}
 		for (const problem of categorized.retainedProblems) {
@@ -706,7 +709,34 @@ interface ManagedReviewComment {
 	readonly scope?: string;
 }
 
-function parseManagedReviewComments(raw: unknown): readonly ManagedReviewComment[] {
+export interface ManagedReviewFeedback {
+	readonly botId: string;
+	publish(problems: readonly ReviewProblem[], send: (references: readonly string[]) => Promise<DispatchResult>,
+		lookup: () => Promise<readonly ManagedReviewComment[]>): Promise<DispatchResult>;
+}
+
+async function publishManagedReview(
+	options: GithubPullRequestReviewOptions | GiteaPullRequestReviewOptions,
+	channel: string, summary: string, problems: readonly ReviewProblem[], reviewedFiles: readonly string[] | undefined,
+	lookup: () => Promise<readonly ManagedReviewComment[]>,
+	post: (body: string) => Promise<DispatchResult>,
+	patch: (id: number, body: string) => Promise<DispatchResult>,
+): Promise<DispatchResult> {
+	const send = async (current: readonly ReviewProblem[]) => {
+		const comments = await lookup();
+		const latest = comments.filter(comment => comment.scope === channel).at(-1)
+			?? comments.filter(comment => comment.scope === undefined).at(-1);
+		if (!latest) return post(buildReviewSummaryCommentBody(summary, current, new Set(), channel, options.headSha));
+		return patch(latest.id, await updateReviewSummaryBody(
+			latest.body, summary, current, channel, options.headSha, reviewedFiles, options.resolutionAnalyzer,
+		));
+	};
+	if (!options.feedback || !problems.length) return send(problems);
+	return options.feedback.publish(problems, references =>
+		send(problems.map((problem, index) => ({ ...problem, [feedbackRef]: references[index]! }))), lookup);
+}
+
+function parseManagedReviewComments(raw: unknown, botId?: string): readonly ManagedReviewComment[] {
 	if (!Array.isArray(raw)) {
 		return [];
 	}
@@ -718,6 +748,8 @@ function parseManagedReviewComments(raw: unknown): readonly ManagedReviewComment
 		}
 		const obj = entry as Record<string, unknown>;
 		const id = obj.id;
+		if (botId && (String((obj.user as { id?: unknown } | undefined)?.id) !== botId ||
+			!Number.isSafeInteger(Number(id)) || Number(id) <= 0)) continue;
 		const body = String(obj.body ?? "");
 		if ((typeof id === "number" || typeof id === "string") && hasManagedReviewSummaryMarker(body)) {
 			const scope = extractReviewSummaryScope(body);
@@ -744,6 +776,7 @@ export interface GiteaPullRequestReviewOptions {
 	readonly reviewMode?: ReviewMode;
 	readonly reviewEvent?: ReviewEvent;
 	readonly reviewUpdateStrategy?: ReviewUpdateStrategy;
+	readonly feedback?: ManagedReviewFeedback;
 	readonly headSha?: string;
 	readonly resolutionAnalyzer?: ProblemResolutionAnalyzer;
 }
@@ -773,7 +806,7 @@ export class OutputDispatchError extends Error {
 	}
 }
 
-function defaultFetch(): FetchLike {
+function defaultFetch(managedFeedback = false): FetchLike {
 	const candidate = globalThis.fetch;
 	if (!candidate) {
 		throw new TypeError("No global fetch implementation is available.");
@@ -783,7 +816,9 @@ function defaultFetch(): FetchLike {
 	return (url, init) => {
 		const attempts = 3;
 		const method = (init?.method ?? "GET").toUpperCase();
-		const idempotentMethod = method === "GET" || method === "HEAD" || (!hasPublicationJournal() && method !== "POST");
+		// A blind PATCH retry could overwrite a newer report before the feedback ledger reconciles it.
+		const idempotentMethod = method === "GET" || method === "HEAD" ||
+			(!hasPublicationJournal() && method !== "POST" && !(managedFeedback && method === "PATCH"));
 		return withTransientIoRetry(
 			async (attempt) => {
 				const response = await baseFetch(url, init);
@@ -979,7 +1014,7 @@ async function flushBufferedReviewProblems(
 export function createGiteaPullRequestReviewDispatcher(
 	options: GiteaPullRequestReviewOptions,
 ): GiteaPullRequestReviewDispatcher {
-	const fetchImpl = publicationFetch(options.fetch ?? defaultFetch(), "gitea");
+	const fetchImpl = publicationFetch(options.fetch ?? defaultFetch(!!options.feedback), "gitea");
 	const baseUrl = options.baseUrl.replace(/\/+$/u, "");
 	const channel = options.channelName ?? "gitea_pr_review";
 	const reviewMode = options.reviewMode ?? "auto";
@@ -1066,7 +1101,7 @@ export function createGiteaPullRequestReviewDispatcher(
 				return [];
 			}
 			const raw = await response.json();
-			return parseManagedReviewComments(raw);
+			return parseManagedReviewComments(raw, options.feedback?.botId);
 		} catch {
 			return [];
 		}
@@ -1137,26 +1172,8 @@ export function createGiteaPullRequestReviewDispatcher(
 			}
 
 			if (updateStrategy === "update_existing") {
-				const existingComments = await listManagedReviewComments();
-				const scopedComments = existingComments.filter((comment) => comment.scope === channel);
-				const legacyComments = existingComments.filter((comment) => comment.scope === undefined);
-				const latest = scopedComments.at(-1) ?? legacyComments.at(-1);
-
-				if (latest) {
-					const updatedBody = await updateReviewSummaryBody(
-						latest.body,
-						trimmed,
-						allProblems,
-						channel,
-						options.headSha,
-						publishOptions?.reviewedFiles,
-						options.resolutionAnalyzer,
-					);
-					result = await patchComment(latest.id, updatedBody);
-				} else {
-					const newBody = buildReviewSummaryCommentBody(trimmed, allProblems, new Set(), channel, options.headSha);
-					result = await postComment(newBody);
-				}
+				result = await publishManagedReview(options, channel, trimmed, allProblems, publishOptions?.reviewedFiles,
+					listManagedReviewComments, postComment, patchComment);
 			} else if (trimmed.length > 0 && result === undefined) {
 				if (reviewMode === "comment") {
 					result = await postComment(trimmed);
@@ -1298,6 +1315,7 @@ export interface GithubPullRequestReviewOptions {
 	readonly reviewMode?: ReviewMode;
 	readonly reviewEvent?: ReviewEvent;
 	readonly reviewUpdateStrategy?: ReviewUpdateStrategy;
+	readonly feedback?: ManagedReviewFeedback;
 	readonly headSha?: string;
 	readonly resolutionAnalyzer?: ProblemResolutionAnalyzer;
 }
@@ -1310,7 +1328,7 @@ export interface GithubPullRequestReviewDispatcher {
 export function createGithubPullRequestReviewDispatcher(
 	options: GithubPullRequestReviewOptions,
 ): GithubPullRequestReviewDispatcher {
-	const fetchImpl = publicationFetch(options.fetch ?? defaultFetch(), "github");
+	const fetchImpl = publicationFetch(options.fetch ?? defaultFetch(!!options.feedback), "github");
 	const baseUrl = (options.baseUrl ?? "https://api.github.com").replace(/\/+$/u, "");
 	const channel = options.channelName ?? "github_pr_review";
 	const reviewMode = options.reviewMode ?? "auto";
@@ -1399,7 +1417,7 @@ export function createGithubPullRequestReviewDispatcher(
 				return [];
 			}
 			const raw = await response.json();
-			return parseManagedReviewComments(raw);
+			return parseManagedReviewComments(raw, options.feedback?.botId);
 		} catch {
 			return [];
 		}
@@ -1470,26 +1488,8 @@ export function createGithubPullRequestReviewDispatcher(
 			}
 
 			if (updateStrategy === "update_existing") {
-				const existingComments = await listManagedReviewComments();
-				const scopedComments = existingComments.filter((comment) => comment.scope === channel);
-				const legacyComments = existingComments.filter((comment) => comment.scope === undefined);
-				const latest = scopedComments.at(-1) ?? legacyComments.at(-1);
-
-				if (latest) {
-					const updatedBody = await updateReviewSummaryBody(
-						latest.body,
-						trimmed,
-						allProblems,
-						channel,
-						options.headSha,
-						publishOptions?.reviewedFiles,
-						options.resolutionAnalyzer,
-					);
-					result = await patchComment(latest.id, updatedBody);
-				} else {
-					const newBody = buildReviewSummaryCommentBody(trimmed, allProblems, new Set(), channel, options.headSha);
-					result = await postComment(newBody);
-				}
+				result = await publishManagedReview(options, channel, trimmed, allProblems, publishOptions?.reviewedFiles,
+					listManagedReviewComments, postComment, patchComment);
 			} else if (trimmed.length > 0 && result === undefined) {
 				if (reviewMode === "comment") {
 					result = await postComment(trimmed);

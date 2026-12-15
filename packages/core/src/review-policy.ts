@@ -18,8 +18,11 @@ export const REVIEW_DEFAULT_MAX_PATCH_BYTES = 20 * 1_024 * 1_024;
 export function createReviewContextFetcher(
   policy: ReviewConfig["fetch_extra"],
   fetch: (path: string, startLine?: number, endLine?: number) => Promise<string>,
+  pinned = false,
 ): (path: string, startLine?: number, endLine?: number) => Promise<string> {
   let usedBytes = 0;
+  const cache = new Map<string, string>();
+  let cacheBytes = 0;
   const files = new Set<string>();
   let tail: Promise<unknown> = Promise.resolve();
   return (path, startLine, endLine) => {
@@ -36,9 +39,17 @@ export function createReviewContextFetcher(
       }
       if (usedBytes >= (policy?.max_bytes ?? Infinity)) throw new Error("review.fetch_extra.max_bytes exceeded.");
       files.add(normalized);
-      const content = await fetch(normalized, startLine, endLine);
-      usedBytes += Buffer.byteLength(content, "utf8");
+      // Reuse exact ranges only within this fixed source. Every delivery still consumes the caller's budget.
+      const key = JSON.stringify([normalized, startLine, endLine]);
+      const saved = cache.get(key);
+      const content = saved ?? await fetch(normalized, startLine, endLine);
+      const bytes = Buffer.byteLength(content, "utf8");
+      usedBytes += bytes;
       if (usedBytes > (policy?.max_bytes ?? Infinity)) throw new Error("review.fetch_extra.max_bytes exceeded.");
+      if (pinned && saved === undefined && cache.size < 128 && cacheBytes + bytes <= 4 * 1024 * 1024 && content.trim()) {
+        cache.set(key, content);
+        cacheBytes += bytes;
+      }
       return content;
     });
     tail = run.catch(() => {});

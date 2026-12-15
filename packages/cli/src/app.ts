@@ -192,6 +192,39 @@ function formatJsonParseMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function checkEvalPatch(example: EvalExample, file: string, issues: EvalValidationIssue[]): void {
+  // Legacy synthetic fixtures can provide plain text. Unified patches must be internally consistent.
+  if (!/^(?:diff --git |--- |@@ )/mu.test(example.diff)) return;
+  const { files } = parseUnifiedDiff(example.diff);
+  const diffError = (message: string) => issues.push({ path: `${file}:$.diff`, message });
+  const changed = new Set(example.changedFiles);
+  let hunks = 0;
+  for (const entry of files) {
+    const target = entry.newPath ?? entry.oldPath;
+    if (!target || !changed.has(target)) diffError(`file missing from changedFiles: ${target ?? "(unknown)"}`);
+    for (const hunk of entry.hunks) {
+      hunks++;
+      if (hunk.lines.filter(line => line.oldLine !== undefined).length !== hunk.oldLines ||
+          hunk.lines.filter(line => line.newLine !== undefined).length !== hunk.newLines) {
+        diffError(`incorrect hunk lengths in ${target} at -${hunk.oldStart} +${hunk.newStart}`);
+      }
+    }
+  }
+  if (!files.length || hunks !== (example.diff.match(/^@@ /gmu)?.length ?? 0)) diffError("malformed unified patch");
+  for (const [index, problem] of (example.expectedProblems ?? []).entries()) {
+    const valid = files.some(entry => {
+      const base = entry.status === "deleted";
+      if ((base ? entry.oldPath : entry.newPath) !== problem.file) return false;
+      return entry.hunks.some(hunk => {
+        const start = base ? hunk.oldStart : hunk.newStart;
+        const count = base ? hunk.oldLines : hunk.newLines;
+        return start <= problem.line && (problem.lineEnd ?? problem.line) < start + count;
+      });
+    });
+    if (!valid) issues.push({ path: `${file}:$.expectedProblems[${index}].line`, message: "range outside the patch" });
+  }
+}
+
 function loadEvalFixtures(
   evalDir: string,
   exampleFiles: readonly string[],
@@ -215,6 +248,7 @@ function loadEvalFixtures(
       continue;
     }
 
+    checkEvalPatch(raw as EvalExample, file, issues);
     examples.push(raw as EvalExample);
   }
 

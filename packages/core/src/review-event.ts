@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { scrubText } from "./secret-scrubber.js";
 
 import type { WorkspaceBinding } from "./config-workspace.js";
 import type { PathTemplateVariables } from "./config-path-template.js";
@@ -42,6 +43,48 @@ export const reviewActorSchema = z
   })
   .passthrough();
 
+const intentText = z.string().min(1).refine(value => Buffer.byteLength(value) <= 1024);
+const reviewIntentSchema = z.strictObject({
+  goal: intentText.optional(), acceptance: intentText.optional(),
+  tests: intentText.optional(), rollback: intentText.optional(), omitted: z.literal(true).optional(),
+});
+
+/** Capture only explicit sections at admission. Never refetch a description on retry. */
+export function reviewIntentFields(body: unknown): Pick<ReviewEvent, "reviewIntent"> {
+  if (typeof body !== "string" || !body.trim()) return {};
+  if (Buffer.byteLength(body) > 65536) return { reviewIntent: { omitted: true } };
+  const headings = new Map([
+    ["goal", "goal"], ["summary", "goal"], ["motivation", "goal"], ["目标", "goal"], ["变更目的", "goal"],
+    ["acceptance criteria", "acceptance"], ["验收条件", "acceptance"], ["验收标准", "acceptance"],
+    ["tests", "tests"], ["testing", "tests"], ["test plan", "tests"], ["测试", "tests"], ["测试计划", "tests"],
+    ["rollback", "rollback"], ["rollback plan", "rollback"], ["回滚", "rollback"], ["回退方案", "rollback"],
+  ] as const);
+  const fields: z.infer<typeof reviewIntentSchema> = {};
+  const sections = new Map<string, string[]>();
+  let active: string[] | undefined;
+  let fence: string | undefined;
+  for (const line of body.replace(/<!--[\s\S]*?(?:-->|$)/gu, "").split(/\r?\n/u)) {
+    const delimiter = /^\s*(```+|~~~+)/u.exec(line)?.[1];
+    if (fence) {
+      if (line.trim().startsWith(fence) && /^(`+|~+)$/u.test(line.trim())) fence = undefined;
+    } else if (delimiter) {
+      fence = delimiter;
+    } else if (/^\s*#{1,6}\s/u.test(line)) {
+      const name = line.replace(/^\s*#{1,6}\s+/u, "").trim().replace(/[:：]$/u, "").toLowerCase();
+      active = sections.get(name) ?? [];
+      sections.set(name, active);
+    } else active?.push(line);
+  }
+  for (const [name, key] of headings) {
+    const value = sections.get(name)?.join("\n").trim();
+    if (!value) continue;
+    const cleaned = scrubText(value).text;
+    if (fields[key] || !intentText.safeParse(cleaned).success) fields.omitted = true;
+    else fields[key] = cleaned;
+  }
+  return Object.keys(fields).length ? { reviewIntent: fields } : {};
+}
+
 export const reviewEventSchema = z
   .object({
     triggerName: z.string().min(1),
@@ -57,6 +100,7 @@ export const reviewEventSchema = z
     changedFiles: z.array(z.string().min(1)).optional(),
     author: reviewActorSchema,
     title: z.string().min(1).optional(),
+    reviewIntent: reviewIntentSchema.optional(),
     url: z.string().url().optional(),
     reason: z.string().min(1),
     labels: z.array(z.string().min(1)).optional(),

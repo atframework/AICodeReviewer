@@ -47,6 +47,12 @@
 
 [技术设计与验收](docs/ai/builtin-agent-improvement-loop.md)记录容量、索引和问题卡格式。
 
+## 评审质量与开发者反馈
+
+RQ01、RQ07 已有一对一评分、跳过预期和分严重度召回统计。RQ02 已接入意图快照、基线路径规则、重复取证复用与证据核对。RQ03 至 RQ05 已支持 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的双库回执、IM 单行反馈和按问题汇总。移行匹配、其他渠道回执、IM 原生引用与撤回、分析链仍待实施。RQ06、RQ08 已支持主审按风险选择一个专项复核者。多专项并行、自动裁决、质量面板与 RQ09 真实配对放行仍待实施。
+
+[评审流程与角色](docs/ai/builtin-agent-whitepaper.md#普通评审的执行流程) · [分步实施与验收](docs/ai/review-quality-plan.md) · [反馈来源、引用与模型链](docs/design/review-feedback.md)
+
 ## IM 剩余验收
 
 | 任务 | 待核对 | 验收出口 |

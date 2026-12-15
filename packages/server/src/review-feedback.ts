@@ -1,0 +1,247 @@
+import { contentHashOf, type AppConfig, type ReviewEvent } from "@aicr/core";
+import { computeProblemFingerprint, type ManagedReviewFeedback } from "@aicr/outputs";
+import { feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
+export type { ReviewFeedbackEvent } from "@aicr/store";
+import { z } from "zod";
+import { containsReviewCommand, type VcsWebhookConfig } from "./webhook-common.js";
+import { feedbackProject, imFeedbackAccess } from "./im/feedback.js";
+
+const positiveId = z.union([z.int().positive(), z.string().regex(/^[1-9]\d{0,19}$/u)]).transform(String);
+const author = z.object({ id: positiveId, type: z.string().optional(), login: z.string().optional() });
+const message = z.object({
+  id: positiveId, body: z.string().max(65536).nullish(), user: author,
+  created_at: z.iso.datetime({ offset: true }).optional(), updated_at: z.iso.datetime({ offset: true }).optional(),
+  submitted_at: z.iso.datetime({ offset: true }).optional(), in_reply_to_id: positiveId.optional(),
+});
+const target = z.object({ number: positiveId });
+const envelope = z.object({
+  repository: z.object({ id: positiveId, full_name: z.string() }), sender: author, action: z.string(),
+  issue: target.optional(), pull_request: target.optional(), comment: message.optional(), review: message.optional(),
+});
+type Statement = typeof feedbackLabels[number];
+
+/** Embedded hosts supply authorization and durable storage. No message bodies enter this interface. */
+export interface ReviewFeedbackBinding {
+  readonly namespace: string;
+  readonly instance: string;
+  readonly repositoryId: string;
+  readonly botId: string;
+  readonly botLogin: string;
+  readonly authorize: (input: {
+    actor: string; author: string; target: string; workspace: string; scope: string; parent?: string;
+  }) => Promise<boolean>;
+  readonly receive: (event: ReviewFeedbackEvent) => Promise<void>;
+}
+
+type Trigger = AppConfig["triggers"][number];
+
+export interface ReviewFeedbackTarget {
+  readonly triggerName: string;
+  readonly workspaceId: string;
+  readonly repositoryId: string;
+  readonly pullNumber: number;
+}
+
+function feedbackScope(binding: ReviewFeedbackBinding, config: VcsWebhookConfig, provider: string, targetId: string) {
+  return contentHashOf([binding.namespace, config.workspaceId, config.triggerName, provider,
+    binding.instance, binding.repositoryId, targetId]);
+}
+
+export function bindReviewFeedback(trigger: Trigger, config: VcsWebhookConfig, store: ReviewFeedbackStore,
+  current: () => boolean | Promise<boolean> = () => true): VcsWebhookConfig {
+  const policy = trigger.review_feedback;
+  if (!policy?.enabled || !config.webhookSecret?.trim() || !config.repoRef || config.resolveWorkspace ||
+      config.repoMappings?.length || trigger.name !== config.triggerName || trigger.enabled === false ||
+      config.isWorkspaceEnabled?.(config.workspaceId) === false) return config;
+  const allowed = new Set(policy.allowed_user_ids);
+  return { ...config, feedback: {
+    namespace: store.namespace, instance: contentHashOf([config.baseUrl ?? "https://github.com", policy.bot_id]),
+    repositoryId: policy.repository_id, botId: policy.bot_id, botLogin: policy.bot_login,
+    authorize: async ({ actor, author }) => allowed.has(actor) && allowed.has(author) && await current(),
+    receive: store.receive,
+  } };
+}
+
+const receipt = z.object({ id: positiveId, user: author, body: z.string() });
+const source = z.object({ repository: z.object({ id: positiveId, full_name: z.string() }) });
+
+export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
+  payload: unknown, runId: string, channel: string, pullNumber: number, trigger: Trigger): ManagedReviewFeedback | undefined {
+  const binding = config.feedback;
+  const parsed = source.safeParse(payload);
+  if (!binding || !runId || !parsed.success || parsed.data.repository.id !== binding.repositoryId ||
+      parsed.data.repository.full_name !== config.repoRef || !Number.isSafeInteger(pullNumber) || pullNumber <= 0 ||
+      event.targetKind !== "pull_request" || event.repoRef !== config.repoRef || event.triggerName !== config.triggerName ||
+      event.workspaceId !== config.workspaceId || (event.targetRepoRef && event.targetRepoRef !== event.repoRef)) return;
+  const scope = feedbackScope(binding, config, event.provider, String(pullNumber));
+  const project = feedbackProject(store.namespace, event.workspaceId, trigger, event.repoRef);
+  let ordinal = 0;
+  return {
+    botId: binding.botId,
+    async publish(problems, send, lookup) {
+      const version = contentHashOf([scope, runId, channel, event.headSha, ordinal++]);
+      const entries = problems.map((problem, index) => {
+        // A missing source cannot establish continuity across runs.
+        const findingId = contentHashOf([scope, event.sourceRepoRef ?? version,
+          problem.file, problem.line, problem.category, problem.message]);
+        const reference = "F-" + contentHashOf([version, findingId, index]).slice(0, 16).toUpperCase();
+        return { findingId, reference, fingerprint: contentHashOf(problem.fingerprint ?? computeProblemFingerprint(problem)) };
+      });
+      const reservation = await store.reserve(scope, version, entries);
+      const hasReferences = (body: string) => {
+        const lines = new Set(body.split(/\r?\n/u).filter(line => line.includes('<span id="aicr-open-'))
+          .map(line => line.trimEnd().split(" ").at(-1)));
+        return entries.every(entry => lines.has(entry.reference));
+      };
+      if (reservation === "pending") {
+        // The earlier writer may still be running. Never issue a second POST or PATCH here.
+        const matches = (await lookup()).filter(comment => comment.scope === channel && hasReferences(comment.body));
+        const id = matches.length === 1 ? String(matches[0]!.id) : undefined;
+        if (!id || !await store.confirm(scope, version, id, project)) throw new Error("Review feedback publication needs reconciliation");
+        return { channel, status: "published", externalId: id };
+      }
+      if (reservation !== "reserved") return { channel, status: "published", externalId: reservation.remoteId };
+      const result = await send(entries.map(entry => entry.reference));
+      const raw = z.object({ action: z.literal("updated"), comment: receipt }).safeParse(result.raw);
+      const confirmed = raw.success ? raw.data.comment : receipt.safeParse(result.raw).data;
+      if (result.status !== "published" || !confirmed || confirmed.id !== result.externalId ||
+          confirmed.user.id !== binding.botId || !hasReferences(confirmed.body) ||
+          !await store.confirm(scope, version, confirmed.id, project)) {
+        throw new Error("Review feedback publication lacks a verified receipt");
+      }
+      return result;
+    },
+  };
+}
+
+function visibleText(body: string): string {
+  return body.replace(/<!--[\s\S]*?(?:-->|$)/gu, " ")
+    .replace(/^[ \t]*(```+|~~~+)[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|(?![\s\S]))/gmu, " ")
+    .replace(/^(?:\s*>| {4}|\t).*$/gmu, " ").replace(/`+[^`]*`+/gu, " ").trim();
+}
+
+/** Explicit statements are claims from the author, never correctness labels. */
+export function parseFeedbackText(body: string, login: string, reply = false, channel: "im" | "vcs" = "im") {
+  if (body.length > 65536) return { kind: "ignore" } as const;
+  const text = visibleText(body);
+  if (containsReviewCommand(text)) return { kind: "command" } as const;
+  const names = [...text.matchAll(/(?:^|[^\p{L}\p{N}_.+@-])@([\w.-]+(?:\[bot\])?)(?![\p{L}\p{N}_-])/gu)];
+  const mentioned = names.some(match => match[1]!.toLowerCase() === login.toLowerCase());
+  const explicit = channel === "im" && /^aicr\s+feedback\s+/iu.test(text);
+  if (!text || (!mentioned && !reply && !explicit)) return { kind: "ignore" } as const;
+  const references = [...new Set(text.match(/\bF-[A-Z0-9]{6,16}\b/gu) ?? [])];
+  const tokens = text.split(/\s+/u);
+  if (explicit) tokens.splice(0, 2);
+  else if (tokens[0]?.toLowerCase() === "@" + login.toLowerCase()) tokens.shift();
+  if (references.length === 1 && tokens[0] === references[0]) tokens.shift();
+  const statement: Statement = tokens.length === 1 && references.length <= 1
+    ? feedbackLabels.find(label => label === tokens[0]) ?? "needs_review" : "needs_review";
+  return { kind: "feedback", references, statement } as const;
+}
+
+/** Called only after the HTTP entrypoint has checked the original request signature. */
+export async function interceptReviewFeedback(provider: string, name: string, payload: unknown,
+  config: VcsWebhookConfig): Promise<boolean> {
+  const binding = config.feedback;
+  if (!binding || (provider !== "github" && provider !== "gitea") ||
+    !["issue_comment", "pull_request_review_comment", "pull_request_review"].includes(name)) return false;
+  const result = envelope.safeParse(payload);
+  if (!result.success || !config.webhookSecret || !config.repoRef || !binding.namespace || !binding.instance ||
+    !binding.botId || !binding.botLogin || !config.workspaceId || config.resolveWorkspace || config.repoMappings?.length ||
+    config.isWorkspaceEnabled?.(config.workspaceId) === false) return true;
+  const row = result.data;
+  const item = name === "pull_request_review" ? row.review : row.comment;
+  const targetId = (name === "issue_comment" ? row.issue : row.pull_request)?.number;
+  if (!item || !targetId || row.repository.id !== binding.repositoryId || row.repository.full_name !== config.repoRef ||
+    [row.sender, item.user].some(actor => actor.id === binding.botId || actor.type?.toLowerCase() === "bot" ||
+      actor.login?.toLowerCase() === binding.botLogin.toLowerCase())) return true;
+  const deleted = row.action === "deleted" || row.action === "dismissed";
+  const created = row.action === "created" || row.action === "submitted";
+  if (!deleted && !created && row.action !== "edited") return true;
+  const text = parseFeedbackText(item.body ?? "", binding.botLogin, !!item.in_reply_to_id, "vcs");
+  if (created && text.kind === "command" && name === "issue_comment") return false;
+  if (created && text.kind !== "feedback") return true;
+  const timestamp = item.updated_at ?? item.submitted_at ?? item.created_at;
+  const scope = feedbackScope(binding, config, provider, targetId);
+  if (!timestamp || !Number.isFinite(Date.parse(timestamp)) || !await binding.authorize({
+    actor: row.sender.id, author: item.user.id, target: targetId, workspace: config.workspaceId, scope,
+    ...(item.in_reply_to_id ? { parent: item.in_reply_to_id } : {}),
+  })) return true;
+  const common = { scope, messageKey: contentHashOf([scope, name, item.id]), version: Date.parse(timestamp) };
+  await binding.receive(deleted || text.kind !== "feedback"
+    ? { ...common, operation: deleted ? "delete" : "withdraw", references: [] }
+    : { ...common, operation: "record", statement: text.statement, references: text.references,
+      principals: [row.sender.id, item.user.id].map(id => contentHashOf([scope, id])),
+      ...(item.in_reply_to_id ? { parent: item.in_reply_to_id } : {}) });
+  return true;
+}
+
+/** Fold normalized receipts in any delivery order. Deletions are terminal for immutable message IDs. */
+export function projectReviewFeedback(events: readonly ReviewFeedbackEvent[], reports: readonly {
+  scope: string; remoteId: string; version: string; reference: string; findingId: string; confirmed: boolean;
+  kind?: "issue_comment" | "review_comment";
+}[]) {
+  const latest = new Map<string, ReviewFeedbackEvent>();
+  for (const event of events) {
+    const key = contentHashOf([event.scope, event.messageKey]);
+    const old = latest.get(key);
+    if (old?.operation === "delete") continue;
+    if (old && event.operation !== "delete") {
+      if (event.version < old.version) continue;
+      if (event.version === old.version && contentHashOf(event) !== contentHashOf(old)) {
+        latest.set(key, { scope: event.scope, messageKey: event.messageKey, version: event.version,
+          operation: "withdraw", references: [] });
+        continue;
+      }
+    }
+    latest.set(key, event);
+  }
+  return [...latest.values()].filter(event => event.operation === "record").map(event => {
+    const candidates = reports.filter(report => report.confirmed && report.scope === event.scope &&
+      (!event.parent || (report.kind !== "issue_comment" && report.remoteId === event.parent)) &&
+      (event.references.length === 1 ? report.reference === event.references[0] :
+        event.references.length === 0 && !!event.parent));
+    const match = candidates.length === 1 ? candidates[0] : undefined;
+    return { event, ...(match ? { findingId: match.findingId, reportVersion: match.version } : {}) };
+  });
+}
+
+export async function readReviewFeedback(store: ReviewFeedbackStore, trigger: Trigger, config: VcsWebhookConfig,
+  target: ReviewFeedbackTarget, active?: AppConfig) {
+  const binding = config.feedback;
+  if (!binding || !trigger.review_feedback?.enabled || target.triggerName !== config.triggerName ||
+      target.workspaceId !== config.workspaceId || target.repositoryId !== binding.repositoryId ||
+      !Number.isSafeInteger(target.pullNumber) || target.pullNumber < 1) return [];
+  const scope = feedbackScope(binding, config, trigger.kind, String(target.pullNumber));
+  const allowed = new Set(trigger.review_feedback.allowed_user_ids.map(id => contentHashOf([scope, id])));
+  const [events, reports] = await Promise.all([store.events(scope), store.reports(scope)]);
+  const imAccess = active && config.repoRef ? imFeedbackAccess(active, store.namespace,
+    feedbackProject(store.namespace, config.workspaceId, trigger, config.repoRef), scope) : undefined;
+  const visible = events.filter(event => event.imGrant ? imAccess?.(event) :
+    event.principals?.length === 2 && event.principals.every(key => allowed.has(key)));
+  return projectReviewFeedback(visible, reports.map(report => ({ ...report, kind: "issue_comment" as const })));
+}
+
+/** Summarize an authorized projection without publishing actor IDs or turning claims into labels. */
+export function summarizeReviewFeedback(rows: ReturnType<typeof projectReviewFeedback>) {
+  const findings = new Map<string, { versions: Set<string>; statements: Set<Statement>; im: number; vcs: number }>();
+  let unbound = 0;
+  for (const { event, findingId, reportVersion } of rows) {
+    if (!findingId || !reportVersion) { unbound++; continue; }
+    const group = findings.get(findingId) ?? {
+      versions: new Set<string>(), statements: new Set<Statement>(), im: 0, vcs: 0,
+    };
+    group.versions.add(reportVersion);
+    group.statements.add(event.statement ?? "needs_review");
+    if (event.imGrant) group.im++;
+    else group.vcs++;
+    findings.set(findingId, group);
+  }
+  return {
+    messages: rows.length, unbound, distinctFindings: findings.size,
+    findings: [...findings].map(([findingId, { versions, statements, im, vcs }]) => ({
+      findingId, versions: [...versions].sort(), statements: [...statements].sort(), im, vcs,
+      disputed: statements.has("false_positive") && statements.has("confirmed"),
+    })),
+  };
+}

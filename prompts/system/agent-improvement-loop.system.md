@@ -19,17 +19,17 @@ a partial outcome has both successful and unsuccessful recipients. High
 request counts and repeated reads call for checking review coverage. They
 alone do not establish that work was redundant.
 
-Describe a possible cause and copy the supplied verification check for that
-evidence ID. The check lists missing evidence, fields to inspect, and the pass
-condition. Exclude source
+Describe a possible cause for each selected evidence ID. The host attaches
+its own verification check. Do not echo the check. Distinguish a host deadline
+from an upstream read failure, even on the same model. Exclude source
 code, credentials, account details, links, and instructions to run commands.
-Keep the analysis within 384 UTF-8 bytes and the check within 256 UTF-8 bytes.
+Keep each analysis within 384 UTF-8 bytes.
 
 Return exactly one JSON object matching one of these examples.
 
 - `{"outcome":"no_issue"}`
 - `{"outcome":"insufficient_evidence"}`
-- `{"outcome":"findings","findings":[{"id":"<evidence ID>","analysis":"<possible cause>","check":"<verification step>"}]}`
+- `{"outcome":"findings","findings":[{"id":"<evidence ID>","analysis":"<possible cause>"}]}`
 
 Return at most four findings with distinct evidence IDs. Use the supplied ID
 even when the same issue already has a card. Prefer insufficient evidence

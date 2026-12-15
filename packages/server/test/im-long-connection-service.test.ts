@@ -81,6 +81,35 @@ describe("IM long-connection reconciliation", () => {
     }
   });
 
+  it("isolates feedback from ordinary replies and drops messages from a replaced connection", async () => {
+    const received: string[] = [];
+    let push: (() => Promise<void>) | undefined;
+    let current = config("first");
+    const service = new ImLongConnectionService({
+      getConfig: () => current, env: () => undefined, namespace: "test",
+      receiveFeedback: async (_, message) => { received.push(message.deliveryKey); return true; },
+      onAdmitMessage: async () => { throw new Error("Unexpected command"); },
+      createWecom: options => {
+        push = () => options.onMessage(brandVerifiedImEvent({
+          connectionIdentity: { kind: "wecom_aibot", namespace: "test", corpId: "ww", platformId: "bot-1", tenantKey: undefined },
+          connectionName: "bot", protocol: "wecom_aibot", deliveryKind: "message",
+          deliveryKey: "feedback-1", payloadDigest: "sha256:body-1",
+          actor: { type: "wecom_userid", id: "alice" }, conversation: { kind: "bot_direct" },
+          occurredAt: 1, messageId: "feedback-1", eventId: undefined, actionId: undefined,
+          content: { kind: "message", text: "aicr feedback F-0123456789ABCDEF fixed" },
+        }), async () => { throw new Error("Unexpected reply"); });
+        return { connect: async () => undefined, dispose: () => undefined };
+      },
+    });
+    try {
+      await service.reconcile();
+      await push!();
+      current = config("second");
+      await push!();
+      expect(received).toEqual(["feedback-1"]);
+    } finally { service.dispose(); }
+  });
+
   it("forwards the platform delivery identity for retry deduplication", async () => {
     const received: string[] = [];
     let push: (() => Promise<void>) | undefined;

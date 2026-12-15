@@ -102,6 +102,8 @@ commit 评审的来源与目标为同一仓库和分支；PR/MR 则保留请求�
 
 ## `aicr.report_problem`
 
+可选的 `support` 对象包含 `trigger`、`impact`（各限 512 个字符）以及一至八条 `references`。每条引用提供 `purpose`（`problem` 或 `suggestion`）、`revision`、`path`、`start_line`、`end_line`。宿主在 `outputState.evidenceChecks` 中标记 `patch`、`context` 或 `unverified`。引用位置有效仍需核实缺陷是否成立。
+
 报告一个锚定到变更行的可操作代码评审问题。
 
 | 字段 | 必填 | 类型 | 描述 |
@@ -179,6 +181,12 @@ commit 评审的来源与目标为同一仓库和分支；PR/MR 则保留请求�
 当不应分派任何可操作结果时使用 `aicr.skip`，包括空变更或无可评审代码。当 agent 修复尝试只返回“无可操作问题”或“无可评审代码”语义的散文时，AICR 会归一化为 `skipReason="lgtm"` 或 `skipReason="no_reviewable_code"`，让 IM channel 保持安静。
 
 ## `aicr.fetch_more_context`
+
+PR 或 MR 正文中明确用 Markdown 标题标出的目标、验收条件、测试与回滚说明作为不可信陈述。正文超过 64 KiB 或单项超过 1,024 个 UTF-8 字节时省略对应内容。固定 Git 基线匹配时，沿变更路径从基线树读取 `REVIEW.md`，最多 32 个路径，每份最多 8 KiB，合计最多 16 KiB。本次提交不能替换自身评审使用的规则。
+
+评审事件携带的 PR/MR 标题只提供意图线索。系统先脱敏再放入任务上下文，超过 1,024 个 UTF-8 字节则整条省略并标记。判断问题仍需核对源码。
+
+当 Git 评审固定到完整提交哈希时，同一读取器可复用相同路径和行段的成功非空结果，最多 128 项、合计 4 MiB。每次返回仍计入读取字节预算。后续轮次复用已有结果，只请求缺失的范围。空结果和失败可以重试。
 
 请求某个变更文件或窄范围相关仓库文件的源码上下文。
 

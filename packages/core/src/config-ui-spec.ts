@@ -749,6 +749,13 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         collapsed: true,
       },
       {
+        id: "review-feedback",
+        label: "PR review feedback",
+        scope: "entity",
+        match: ["review_feedback"],
+        collapsed: true,
+      },
+      {
         id: "git",
         label: "Git servers",
         scope: "entity",

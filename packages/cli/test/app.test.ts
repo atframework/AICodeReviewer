@@ -639,6 +639,36 @@ describe("runCli", () => {
       }
     });
 
+    it("checks hunk counts and current anchors before loading a model", async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "aicr-eval-patch-"));
+      try {
+        await mkdir(join(cwd, "eval"));
+        const file = join(cwd, "eval", "patch.json");
+        const check = async (count: number, line: number) => {
+          const stderr = new MemoryWriter();
+          await writeFile(file, JSON.stringify({ id: "patch", description: "counts", changedFiles: ["new.ts"],
+            diff: `diff --git a/old.ts b/new.ts\n--- a/old.ts\n+++ b/new.ts\n@@ -1 +1,${count} @@\n-old\n+new\n@@ -8 +8 @@\n-x\n+y\n\\ No newline at end of file\n`,
+            expectedProblems: [{ file: "new.ts", line, severity: "high", category: "correctness" }] }));
+          const code = await runCli(["eval", "--validate-only"], { cwd, stdout: new MemoryWriter(), stderr });
+          return { code, error: stderr.output };
+        };
+        expect(await check(1, 8)).toEqual({ code: 0, error: "" });
+        expect((await check(2, 8)).error).toContain("patch.json:$.diff");
+        expect((await check(1, 4)).error).toContain("patch.json:$.expectedProblems[0].line");
+        const deletion = { id: "delete", description: "removed check", changedFiles: ["old.ts"],
+          diff: "diff --git a/old.ts b/old.ts\ndeleted file mode 100644\n--- a/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-guard();\n",
+          expectedProblems: [{ file: "old.ts", line: 1, severity: "high", category: "correctness" }] };
+        await writeFile(file, JSON.stringify(deletion));
+        expect(await runCli(["eval", "--validate-only"], { cwd, stdout: new MemoryWriter(), stderr: new MemoryWriter() })).toBe(0);
+        await writeFile(file, JSON.stringify({ ...deletion, changedFiles: ["unrelated.ts"] }));
+        const stderr = new MemoryWriter();
+        expect(await runCli(["eval", "--validate-only"], { cwd, stdout: new MemoryWriter(), stderr })).toBe(1);
+        expect(stderr.output).toContain("file missing from changedFiles: old.ts");
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+
     it("returns eval fixture validation errors before loading config", async () => {
       const tempDir = await mkdtemp(join(tmpdir(), "aicr-cli-eval-invalid-"));
       try {

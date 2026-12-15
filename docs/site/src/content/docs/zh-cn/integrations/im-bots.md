@@ -621,6 +621,14 @@ v2 节点执行新评审。启用自循环改进后，诊断会等待 IM 请求�
 （各自有自己的 bot_id/凭据），可以并存；飞书的回调与长连接在平台侧互斥，
 按开发者后台选择的事件接收方式配置对应连接。
 
+## 对 PR 摘要提交反馈
+
+先启用[签名 PR 反馈](/zh-cn/configuration/agent/#对-pr-摘要提供反馈)，将持久化业务库迁移至 `036_im_feedback`。在 `im.command_bindings` 单独添加一条 `commands: [feedback]` 绑定。明确账号类型和 ID、允许的会话及 1 至 32 个仓库别名。每个别名须匹配静态工作区、触发器和仓库全名。此命令不支持范围匹配器和 `allow_all_repositories: true`。
+
+从新发布的托管 PR 摘要中复制未解决问题的短码。飞书或企业微信发送单行 `aicr feedback F-0123456789ABCDEF fixed`。Slack 使用 `/aicr feedback F-0123456789ABCDEF fixed`。Discord 在命令参数中输入 `feedback F-0123456789ABCDEF fixed`。Telegram 群内使用 `/aicr@YourBot feedback F-0123456789ABCDEF fixed`。请替换实际短码和机器人名。支持 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。
+
+授权仓库内仅有一个已确认引用匹配时才记录陈述。反馈不会触发评审或模型调用。Discord 私密确认收到请求，不透露匹配结果。撤销绑定后，宿主后续读取会隐藏历史陈述。此命令暂不处理 IM 原生回复、编辑和删除。
+
 ## 公共字段
 
 IM channel 类型共享[输出通道配置](/zh-cn/configuration/outputs/)中记录的通用输出 channel 字段。

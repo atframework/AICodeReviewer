@@ -3,7 +3,9 @@ title: Slack
 description: Send review reports and run authorized review commands through Slack.
 ---
 
-AICR supports `slack_app` for one aggregated report per publication and four commands over HTTP or Socket Mode: `help`, `chat-id`, `review` and `status`. Report destinations and command conversations can be different. Buttons and natural-language requests are outside this implementation.
+AICR supports `slack_app` for one aggregated report per publication and these commands over HTTP or Socket Mode `help`, `chat-id`, `review`, `status` and `feedback`. Report destinations and command conversations can be different. Buttons and natural-language requests are outside this implementation.
+
+See [PR feedback](/en/integrations/im-bots/#feedback-on-a-pr-summary) for the separate binding and exact actor requirements.
 
 ## Create and install
 
@@ -202,7 +204,7 @@ node scripts/register-social-im.mjs --platform slack --slack-mode socket
 The tool sets `settings.socket_mode_enabled: true`; the slash command needs no Request URL.
 Deploy the receiver, then enable **Socket Mode → Enable Socket Mode** in Slack's console.
 This app-wide switch also moves events and interactions to WebSocket. The receiver executes
-only the four slash commands. Other envelopes are ACKed without handling App Agent events,
+only the five slash commands. Other envelopes are ACKed without handling App Agent events,
 mentions or buttons; plan receivers for any existing use of those features separately.
 Keep the HTTP URL and signing secret for rollback.
 

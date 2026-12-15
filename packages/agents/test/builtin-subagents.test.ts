@@ -10,7 +10,7 @@ import { prepareBuiltinDelegation } from "../src/builtin-subagents.js";
 
 type Listener = (value: unknown) => void;
 type Context = { cwd: string; sessionManager: { getSessionId(): string } };
-type Tool = { execute(id: string, args: { action?: string; evidence?: string }, signal: AbortSignal | undefined,
+type Tool = { execute(id: string, args: { action?: string; evidence?: string; role?: string }, signal: AbortSignal | undefined,
   update: undefined, ctx: Context): Promise<{ content: Array<{ text: string }> }> };
 
 it("dispatches one background check, collects the exact outcome and cancels a pending check on shutdown", async () => {
@@ -44,9 +44,12 @@ it("dispatches one background check, collects the exact outcome and cancels a pe
     };
     const first = await start(() => "background-first");
     try {
-      const launch = await first.call({ action: "background", evidence: "exact source evidence" });
+      await expect(first.call({ role: "unregistered", evidence: "input" })).rejects.toThrow("unavailable");
+      const launch = await first.call({ action: "background", role: "state", evidence: "exact source evidence" });
       expect(launch.content[0]?.text).toContain("started");
       const request = requests[0]!;
+      expect(request).toMatchObject({ agent: "aicr-state-checker", nodeId: "verify-state" });
+      await expect(first.call({ action: "collect", role: "fix" })).rejects.toThrow("Collect");
       expect(request).toMatchObject({ task: "exact source evidence", context: "fresh", artifacts: false, skill: false });
       await expect(first.call({ action: "background", evidence: "other" })).rejects.toThrow("single available");
       const pending = first.call({ action: "collect" });
@@ -60,6 +63,7 @@ it("dispatches one background check, collects the exact outcome and cancels a pe
     const other = await start(() => "background-other");
     try {
       await other.call({ action: "background", evidence: "pending evidence" });
+      expect(requests[1]?.agent).toBe("aicr-evidence-checker");
       const pending = other.call({ action: "collect" });
       other.close();
       expect((await pending).content[0]?.text).toContain("did not complete");

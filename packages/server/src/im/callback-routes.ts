@@ -14,6 +14,7 @@ import { consumeCardAction } from "./action-service.js";
 import type { FeishuCallbackCredentials } from "./protocol-feishu.js";
 import type { SocialImClient } from "@aicr/outputs";
 import { handleSocialCallback } from "./social-callback.js";
+import type { ImFeedbackReceiver } from "./feedback.js";
 
 /**
  * IM callback routes (design §5, IM-12): `GET/POST /callbacks/im/:connection`
@@ -26,6 +27,7 @@ import { handleSocialCallback } from "./social-callback.js";
  */
 
 export interface ImCallbackRoutesOptions {
+  readonly receiveFeedback?: ImFeedbackReceiver;
   readonly store: StoreDb;
   readonly namespace: string;
   /** Resolves the live effective config for the connection table. */
@@ -276,6 +278,14 @@ export function registerImCallbackRoutes(app: Hono, options: ImCallbackRoutesOpt
         return response("", 200, { "content-type": "text/plain; charset=utf-8" });
       }
       const feishuText = feishuResult.event.content.kind === "message" ? feishuResult.event.content.text : undefined;
+      try {
+        if (feishuText && await options.receiveFeedback?.(config, {
+          connectionName: name, text: feishuText, deliveryKey: feishuResult.event.messageId ?? "",
+          actor: feishuResult.event.actor, conversation: feishuResult.event.conversation,
+        })) return response("", 200, { "content-type": "text/plain; charset=utf-8" });
+      } catch {
+        return unavailable();
+      }
       const parsed = parseImCommand(stripImMentionPrefix(feishuText ?? ""));
       if (parsed.kind === "command" || parsed.kind === "invalid") {
         const feishuCreds = resolved.credentials as FeishuCallbackCredentials & { appSecret: string };
@@ -354,6 +364,14 @@ export function registerImCallbackRoutes(app: Hono, options: ImCallbackRoutesOpt
     }
     // A redelivered callback must not re-execute write commands (cancel).
     const deliveryDuplicate = outcome.kind === "duplicate";
+    try {
+      if (result.event.content.kind === "message" && await options.receiveFeedback?.(config, {
+        connectionName: name, text: result.event.content.text, deliveryKey: result.event.messageId ?? "",
+        actor: result.event.actor, conversation: result.event.conversation,
+      })) return response("success", 200, { "content-type": "text/plain; charset=utf-8" });
+    } catch {
+      return unavailable();
+    }
     // WeCom template-card button click (IM-15): consume the opaque action id
     // against this card's send-side TaskId. Storage failures surface as 5xx
     // so the platform retries — never a fake success answer.

@@ -2,6 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 
 import { parse as parseYaml } from "yaml";
+import { scrubText } from "./secret-scrubber.js";
 
 import { isPlainObject, normalizeChangedPath, normalizePath } from "./utils.js";
 
@@ -63,6 +64,8 @@ export interface RepoPromptDiscovery {
 }
 
 export interface DiscoverRepoPromptAssetsOptions {
+  /** Only the host can supply rules from the authenticated base commit. */
+  baseReviewRules?: ReadonlyMap<string, string | null>;
   sourceRoot: string;
   changedPaths: string[];
   forceSkills?: readonly string[];
@@ -424,9 +427,9 @@ function renderList(items: string[]): string {
 }
 
 function renderPromptTemplate(template: string, sections: Record<string, string>): string {
-  return Object.entries(sections).reduce((result, [placeholder, value]) => {
-    return result.replaceAll(`{{${placeholder}}}`, value);
-  }, template);
+  // Values may contain other slot names and JavaScript replacement patterns.
+  return template.replace(/\{\{([^{}]+)\}\}/gu, (match, name: string) =>
+    Object.hasOwn(sections, name) ? sections[name]! : match);
 }
 
 export async function discoverRepoPromptAssets(
@@ -516,6 +519,24 @@ export async function discoverRepoPromptAssets(
         specificity: 0,
       });
     }
+  }
+
+  for (const [path, source] of options.baseReviewRules ?? []) {
+    if (!/^(?:[^/]+\/)*REVIEW\.md$/u.test(path)) continue;
+    const prefix = path.slice(0, -"REVIEW.md".length);
+    const matchedPaths = changedPaths.filter(file => file.startsWith(prefix));
+    if (!matchedPaths.length) continue;
+    if (!source?.trim() || Buffer.byteLength(source) > 8192 || source.includes("\0")) {
+      droppedRefs.push(createDroppedRef("path_instruction", path, "base review rule unavailable or outside budget", { path }));
+      continue;
+    }
+    const specificity = path.split("/").length;
+    const content = scrubText(source).text;
+    instructions.push({
+      ...createLoadedRef("path_instruction", "Base review focus", summarizeMarkdown(content),
+        "REVIEW.md from fixed PR base", instructionBasePriority.path_instruction + Math.min(50, specificity),
+        { path, matchedPaths }), path, content, specificity,
+    });
   }
 
   const copilotInstructionsPath = ".github/copilot-instructions.md";

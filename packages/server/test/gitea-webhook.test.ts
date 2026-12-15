@@ -292,6 +292,7 @@ describe("createServerApp", () => {
         login: "maintainer",
       },
       pull_request: {
+        body: "## Goal\nKeep sessions live.\n## Tests\nReplay logout.\n## Notes\nDo not copy this.",
         html_url: "https://gitea.internal.corp/owent/example/pulls/42",
         base: { sha: "base-sha" },
         head: { sha: "head-sha", ref: "feature/auth" },
@@ -326,6 +327,7 @@ describe("createServerApp", () => {
     expect(body.reviewEvent).toMatchObject({
       rawEventName: "pull_request_review_request",
       reason: "gitea:review_requested",
+      reviewIntent: { goal: "Keep sessions live.", tests: "Replay logout." },
       targetKind: "pull_request",
       branch: "feature/auth",
     });
@@ -1538,6 +1540,7 @@ describe("createServerApp", () => {
       object_attributes: {
         iid: 77,
         action: "open",
+        description: "## 验收标准\n不能丢失游标\n## 回滚\n恢复旧配置",
         source_branch: "feature/aicr",
         target_branch: "main",
         diff_refs: {
@@ -1582,6 +1585,7 @@ describe("createServerApp", () => {
       targetKind: "pull_request",
       baseSha: "base-sha-gitlab",
       headSha: "head-sha-gitlab",
+      reviewIntent: { acceptance: "不能丢失游标", rollback: "恢复旧配置" },
       branch: "feature/aicr",
       targetBranch: "main",
       url: "https://gitlab.example.com/owent/example/-/merge_requests/77",

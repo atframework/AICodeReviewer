@@ -1,4 +1,6 @@
-import type { AppConfig, ImConnectionIdentity, ImConversation, ImEventContent, ImPrincipal } from "@aicr/core";
+import { isImFeedbackText, type AppConfig, type ImConnectionConfig, type ImConnectionIdentity, type ImConversation, type ImEventContent, type ImPrincipal } from "@aicr/core";
+import { isDeepStrictEqual } from "node:util";
+import type { ImFeedbackReceiver } from "./feedback.js";
 
 import { FeishuAppLongConnection, type FeishuLongConnectionOptions } from "./feishu-long-connection.js";
 import { WecomAibotLongConnection, type WecomLongConnectionOptions } from "./wecom-long-connection.js";
@@ -32,6 +34,7 @@ interface ManagedConnection {
 }
 
 export interface LongConnectionServiceOptions {
+  readonly receiveFeedback?: ImFeedbackReceiver;
   readonly getConfig: () => Promise<AppConfig> | AppConfig;
   readonly env: (name: string) => string | undefined;
   readonly namespace: string;
@@ -85,12 +88,12 @@ export class ImLongConnectionService {
         const secret = connection.secret ?? (connection.secret_env !== undefined ? this.options.env(connection.secret_env) : undefined) ?? "";
         const botId = connection.aibot_id ?? "";
         if (!secret || !botId) continue;
-        desired.set(name, { kind: "wecom_aibot", key: JSON.stringify(["wecom_aibot", botId, secret, this.options.namespace]), create: () => (this.options.createWecom ?? (options => new WecomAibotLongConnection(options)))({
+        desired.set(name, { kind: "wecom_aibot", key: JSON.stringify(["wecom_aibot", botId, secret, this.options.namespace, connection.corp_id]), create: () => (this.options.createWecom ?? (options => new WecomAibotLongConnection(options)))({
           botId,
           secret,
           connectionName: name,
           namespace: this.options.namespace,
-          onMessage: (event, reply) => this.admit(name, "wecom_aibot", event, reply),
+          onMessage: (event, reply) => this.admit(name, "wecom_aibot", event, reply, connection),
           onStatusChange: (status) => {
             console.log(JSON.stringify({ msg: "im_long_connection_status", connection: name, platform: "wecom_aibot", status }));
           },
@@ -102,12 +105,13 @@ export class ImLongConnectionService {
           ?? (connection.app_secret_env !== undefined ? this.options.env(connection.app_secret_env) : undefined)
           ?? "";
         if (!connection.app_id || !appSecret) continue;
-        desired.set(name, { kind: "feishu_app", key: JSON.stringify(["feishu_app", connection.app_id, appSecret, this.options.namespace]), create: () => (this.options.createFeishu ?? (options => new FeishuAppLongConnection(options)))({
+        desired.set(name, { kind: "feishu_app", key: JSON.stringify(["feishu_app", connection.app_id, appSecret, this.options.namespace, connection.tenant_key]), create: () => (this.options.createFeishu ?? (options => new FeishuAppLongConnection(options)))({
           appId: connection.app_id,
+          ...(connection.tenant_key ? { tenantKey: connection.tenant_key } : {}),
           appSecret,
           connectionName: name,
           namespace: this.options.namespace,
-          onMessage: (event, reply) => this.admit(name, "feishu_app", event, reply),
+          onMessage: (event, reply) => this.admit(name, "feishu_app", event, reply, connection),
           onStatusChange: (status) => {
             console.log(JSON.stringify({ msg: "im_long_connection_status", connection: name, platform: "feishu_app", status }));
           },
@@ -139,9 +143,16 @@ export class ImLongConnectionService {
     platform: "wecom_aibot" | "feishu_app",
     event: { content: ImEventContent; actor: ImPrincipal | undefined; conversation: ImConversation | undefined; connectionIdentity: ImConnectionIdentity; deliveryKey: string; payloadDigest: string },
     reply: (text: string) => Promise<void>,
+    connection: ImConnectionConfig,
   ): Promise<void> {
     if (event.content.kind !== "message" || event.actor === undefined || event.actor.id === "" || event.conversation === undefined) return;
     const text = event.content.text;
+    if (this.options.receiveFeedback && isImFeedbackText(text)) {
+      const config = await this.options.getConfig();
+      if (!this.connections.has(connectionName) || !isDeepStrictEqual(config.im?.connections?.[connectionName], connection)) return;
+      if (await this.options.receiveFeedback(config, { connectionName, text, deliveryKey: event.deliveryKey,
+        actor: event.actor, conversation: event.conversation })) return;
+    }
     await this.options.onAdmitMessage({
       connectionName,
       platform,

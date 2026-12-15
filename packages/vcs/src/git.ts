@@ -1013,6 +1013,43 @@ export class GitVcsAdapter implements VcsAdapter {
     return parseUnifiedDiff(result.stdout);
   }
 
+  /** Never read review policy from the materialized PR tree, including symlinks. */
+  async readReviewRules(base: string, files: readonly string[]): Promise<ReadonlyMap<string, string | null>> {
+    const rules = new Map<string, string | null>();
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(base) || !files.length) return rules;
+    const paths = new Set(["REVIEW.md"]);
+    for (const file of files) {
+      if (paths.size >= 32) break;
+      const parts = file.split("/");
+      if (parts.some(part => !part || part === "." || part === ".." || /[\\\p{Cc}]/u.test(part))) continue;
+      parts.pop();
+      while (parts.length && paths.size < 32) {
+        const name = parts.join("/") + "/REVIEW.md";
+        if (Buffer.byteLength(name) <= 512) paths.add(name);
+        parts.pop();
+      }
+    }
+    const git = (...args: string[]) => this.runGit(["-C", this.repositoryDir, "--literal-pathspecs", ...args]);
+    try {
+      const tree = await git("ls-tree", "-lz", base, "--", ...paths);
+      let remaining = 16384;
+      for (const entry of tree.stdout.split("\0")) {
+        const [metadata, path] = entry.split("\t");
+        if (!path || !paths.has(path)) continue;
+        const [mode, kind, oid, size] = metadata!.trim().split(/\s+/u);
+        rules.set(path, null);
+        if (kind !== "blob" || (mode !== "100644" && mode !== "100755") || !oid ||
+          !Number.isSafeInteger(Number(size)) || Number(size) > Math.min(8192, remaining)) continue;
+        remaining -= Number(size);
+        rules.set(path, (await git("cat-file", "blob", oid)).stdout);
+      }
+    } catch {
+      // An unavailable base must never cause a fallback to PR-controlled rules.
+      if (!rules.size) rules.set("REVIEW.md", null);
+    }
+    return rules;
+  }
+
   /** Freeze a ref before the review reads its files, patches or metadata. */
   async resolveReviewRevision(revision: string): Promise<string> {
     if (revision.startsWith("-")) throw new RangeError("Invalid review revision.");

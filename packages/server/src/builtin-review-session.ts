@@ -29,6 +29,7 @@ const checkpointSchema = z.object({
     estimatedCostUsd: z.number().nonnegative().optional(), requestCount: count, retryCount: count, fallbackCount: count,
   }),
   fetchedContext: z.array(z.object({ path: z.string().optional(), content: z.string().optional(), error: z.string().optional() })).max(64),
+  sourceReads: z.array(z.strictObject({ path: z.string(), first: z.int().positive(), last: z.int().positive() })).max(256).optional(),
   collector: z.object({
     contextRequests: z.array(contextRequest).max(256),
     attributionRequests: z.array(contextRequest).max(256).optional(),
@@ -44,6 +45,7 @@ type Identity = Parameters<Store["recover"]>[0];
 type Capture = {
   readonly nextAgentFollowUp: number;
   readonly prompt: string;
+  readonly sourceReads?: readonly { path: string; first: number; last: number }[];
   readonly metrics: ReviewRunMetrics;
   readonly fetchedContext: readonly { readonly path?: string; readonly content?: string; readonly error?: string }[];
   readonly collector: Pick<AicrOutputState, "contextRequests" | "attributionRequests" | "reviewDataRequests">;

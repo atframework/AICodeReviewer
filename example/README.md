@@ -6,6 +6,18 @@ The [built-in Agent routing proposal](builtin-agent-orchestration.md) shows
 the proposed light, complex and hardest tiers and a worked dispatch example.
 The deployable routing settings are documented in [config.yaml](config.yaml).
 
+After building, run `node packages/cli/dist/index.js eval --validate-only` from
+the repository root. Compare the [missing guard](../eval/correctness-null-deref.json)
+and [restored guard](../eval/correctness-null-guard-restored.json) fixtures.
+The command checks patch lengths and finding locations offline. A model run
+is required to measure whether the reviewer distinguishes the two cases.
+
+For a PR review, commit a short rule such as “Check cursor compatibility”
+in the base branch's `src/REVIEW.md`. In a later PR, change a file under
+`src/` and include a `## Goal` section in the description. The review prompt
+should include both the base rule and the author's stated goal. For an
+embedded feedback receiver, see the [signed requests and callback example](../packages/server/test/review-feedback.test.ts).
+
 Managed issue verification fetches missing candidate files at the reviewed VCS
 revision. WeCom bot reports and mobile reminders retain separate publication
 receipts during recovery. These behaviors require no additional configuration.
@@ -45,6 +57,77 @@ containers and data after the checks.
 > and published from `main` doc changes to the `gh-pages` branch by
 > `.github/workflows/docs.yml`; local preview still uses `pnpm docs:dev`. This
 > README remains the copy-paste deployment reference.
+
+## Signed feedback for one repository
+
+Merge this block into an existing GitHub or Gitea trigger with a webhook
+secret, a single static workspace and a persistent database. Replace the
+IDs and login with those from that instance before enabling collection.
+Keep the publishing account and repository identical on the managed PR channel.
+
+```yaml
+review_feedback:
+  enabled: false
+  repository_id: "1001"
+  bot_id: "2002"
+  bot_login: aicr
+  allowed_user_ids: ["3003", "4004"]
+```
+
+After enabling it, copy a reference from an open issue in the PR summary
+and send a comment such as `@aicr F-0123456789ABCDEF fixed`. The
+[integration test](../packages/server/test/review-feedback-store.test.ts)
+shows how to verify the original version after a summary update.
+After checking workspace access, a trusted host can read the signed
+statements with the options returned by `bootstrapServerApp`.
+
+```ts
+const rows = await options.readReviewFeedback?.({
+  triggerName: "github-main", workspaceId: "project", repositoryId: "1001", pullNumber: 17,
+});
+```
+
+Removing an author or sender from the allowlist hides their statements
+on subsequent reads. This leaves the stored records intact.
+
+## IM feedback on a published PR
+
+After migration `036_im_feedback`, enable the signed trigger above and
+publish a managed PR summary. Merge this example into your existing
+`im` configuration. Replace the Feishu app, tenant, actor, workspace,
+trigger and repository with the exact values in your deployment. If the
+connection already exists, reuse its name and add only the binding.
+
+```yaml
+im:
+  connections:
+    feishu-team:
+      kind: feishu_app
+      app_id: cli_example
+      tenant_key: tenant-example
+      app_secret_env: AICR_FEISHU_APP_SECRET
+      callback:
+        enabled: true
+        verification_token_env: AICR_FEISHU_VERIFICATION_TOKEN
+        encrypt_key_env: AICR_FEISHU_ENCRYPT_KEY
+  command_bindings:
+    feedback_team:
+      enabled: true
+      connection: feishu-team
+      actors:
+        - {type: feishu_open_id, id: ou_example}
+      conversations:
+        - {kind: app_direct}
+      commands: [feedback]
+      repositories:
+        service: {workspace: project, source_trigger: github-main, repo_ref: org/service}
+```
+
+Send `aicr feedback F-0123456789ABCDEF false_positive` as one line with
+the actual reference. Check the authorized rows from the preceding example
+with `summarizeReviewFeedback(rows ?? [])` from `@aicr/server`. An IM and a
+VCS statement about the same finding count as two messages and one finding.
+See the [feedback contract](../docs/design/review-feedback.md#im-单行反馈与按问题汇总).
 
 ## Review metadata queries
 

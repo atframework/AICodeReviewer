@@ -157,6 +157,12 @@ and evidence coverage for each workspace and the full set.
 Fixtures live under `eval/*.json`. The root CI pipeline runs
 `pnpm eval:validate` (= `eval --validate-only`) on every change.
 
+Before loading a model, the CLI checks that each file in a unified patch appears in `changedFiles`, that old and new hunk lengths match the patch, and that each expected range fits in one hunk. Use the old revision for deleted files and the new revision otherwise. Legacy plain text fixtures still work. Validation errors identify the file and JSON path.
+
+Ordinary evaluation pairs findings with expectations one to one. Duplicate reports count as unexpected. A single report cannot satisfy two expectations. Set `expectedSkip` to `true` to require a nonempty skip reason, or `false` to forbid skipping. Omit it to leave skipping unchecked. A mismatch appears in `skipMismatch`.
+
+The `quality` object reports matches, expected counts, strict recall and `highOrCriticalRecall`. A zero denominator yields `null`. Review unmatched findings separately before treating them as false positives.
+
 ## replay
 
 Replay a stored review run scaffold — useful for reproducing a past run from

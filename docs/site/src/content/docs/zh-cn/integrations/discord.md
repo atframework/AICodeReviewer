@@ -3,7 +3,9 @@ title: Discord
 description: 通过 Discord 发送审查报告和执行授权的审查命令。
 ---
 
-AICR 支持 `discord_bot`，每次发布一条聚合报告，通过 HTTP 接收 `help`、`chat-id`、`review`、`status` 四种命令。
+AICR 支持 `discord_bot`，每次发布一条聚合报告，通过 HTTP 接收 `help`、`chat-id`、`review`、`status`、`feedback` 五种命令。
+
+单独授权及精确账号要求见 [PR 反馈](/zh-cn/integrations/im-bots/#对-pr-摘要提交反馈)。
 按钮和自然语言请求未纳入此实现。
 
 ## 创建和安装

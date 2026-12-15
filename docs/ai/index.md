@@ -10,6 +10,7 @@
 | 内置 Agent 与外部调用设计 | [Pi 运行时](builtin-agent-runtime.md)、[官方插件商店、作用域与更新](pi-plugin-store.md)、[模型选路与提示词](builtin-agent-routing.md)、[触发 API](review-trigger-api.md)、[调研来源](sources/builtin-agent.md) |
 | 内置 Agent 任务规划与计量提案 | [技术白皮书](builtin-agent-whitepaper.md)、[三档选链示例](../../example/builtin-agent-orchestration.md) |
 | 内置 Agent 自循环改进提案 | [技术白皮书、研究依据与知识库格式](builtin-agent-improvement-loop.md)、[分步执行与验收](../../Plan.md#内置-agent-自循环改进) |
+| 评审质量、跨轮复审与开发者反馈提案 | [评测、独立复核与放行](review-quality-plan.md)、[IM 和 VCS 提及、回复、引用与反馈分析](../design/review-feedback.md) |
 | 本轮全部功能的实施与最终验收 | [按功能查实施顺序、源码与测试](review-refactor-implementation.md)、[按同一功能查通过条件、证据与放行检查](review-refactor-acceptance.md)、[功能域与批次入口](../../Plan.md#全功能手册) |
 | 本轮重构的管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
 | Config / workspace / model groups | `packages/core/src/config.ts`、server bootstrap；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
@@ -26,6 +27,8 @@
 | 部署 / 用户示例 | [部署 skill](../../.agents/skills/remote-deployment/SKILL.md)、[Podman](../podman.md)、[示例](../../example/README.md) |
 
 ## 路线图
+
+评审质量改进优先补齐跨文件留出集、移行匹配、其他渠道的发布回执、IM 原生引用与撤回。后续验证 IM 与 VCS 真实接收、独立分析链和多专项并行评审的收益。[评审流程与角色](builtin-agent-whitepaper.md#普通评审的执行流程) · [执行计划](../../Plan.md#评审质量与开发者反馈)
 
 公网新任务使用内置 v2 DAG。自循环改进继续核对同类问题复发时的归并、独立样本质量、导出总字节与闲置库回收。[执行计划](../../Plan.md#内置-agent-自循环改进)
 

@@ -230,7 +230,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     const bad = randomUUID();
     expect((await submit("Missing tool call", bad)).status).toBe(202);
     await vi.waitFor(async () => expect(await get(bad)).toMatchObject({
-      improvement_loop: { status: "failed", reason: "model_or_output_unavailable" },
+      improvement_loop: { status: "failed", reason: "invalid_model_output" },
     }), { timeout: 5_000 });
     expect((await readdir(directory)).sort()).toEqual(editions);
     fabricateEvidence = false;

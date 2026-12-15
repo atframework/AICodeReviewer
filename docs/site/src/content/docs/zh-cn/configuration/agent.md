@@ -73,6 +73,8 @@ SearXNG 可以使用 Bearer token、Basic 用户名和密码，或匿名端点�
 父任务可以等待结果，也可以先启动后台复核，再在本次执行中收集结果。子任务仅接收所提供的证据，
 使用同一个固定模型和预算。宿主在同一个账本标记子任务请求，并在父任务退出时取消未完成的复核。
 
+`aicr_delegate_evidence` 工具接受可选的 `role`。默认的 `evidence` 检查反证，`contract` 核对调用方契约，`state` 核对时序与恢复，`fix` 核对修复建议。每次会话共用一次复核机会。收取后台结果时无需再传角色。
+
 在全局或工作区设置 `agent.plugins.pi-lens.enabled: true`，可为固定 Git 提交的评审启用
 `aicr_read_structure`。工具可以读取符合条件的变更文件里的指定符号或指定行的包围块。
 worker 使用大小受限的源码副本，每次返回有限长度的片段。运行时关闭语言服务安装和后台扫描，
@@ -82,6 +84,14 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 宿主在启动评审前核对工作区和工具权限。
 
 [配置字段参考](/zh-cn/reference/config-fields/)。
+
+## 对 PR 摘要提供反馈
+
+在管理后台的 **Triggers** 页面，展开 GitHub 或 Gitea 触发器的 **PR review feedback** 分组。把发送者或原作者移出允许名单后，宿主的后续查询将隐藏相应陈述。存量记录会保留，重新授权后可见。
+
+在 GitHub 或 Gitea 触发器设置 [`triggers[].review_feedback`](/zh-cn/reference/config-fields/)。触发器须配置验签密钥，只绑定一个静态 `source_repo` 工作区，Gitea 还需指定实例地址。使用持久化 SQLite 或 PostgreSQL，并让 `update_existing` PR 渠道使用同一仓库和机器人。数字 ID 需加引号，发送者和评论原作者都须在允许名单中。
+
+复制未解决问题旁的引用，另发一条评论，例如 `@aicr F-0123456789ABCDEF false_positive`，将账号替换为实际机器人登录名。摘要更新后，旧引用仍指向原版本。缺少唯一回执时反馈保持未绑定。反馈表只保存规范化陈述，不保存评论正文。服务不会因此发回复或调用模型。省略整个配置块时关闭收集。嵌入式服务仍可向 `createServerApp` 传入自定义 `feedback` 绑定。
 
 ## 自循环改进
 
@@ -108,6 +118,9 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 目录无效或导出文件损坏时，本次诊断以 `library_path_invalid` 或 `library_validation_failed` 结束。
 暂时的存储故障可在问题卡入库后重试导出。
 [查看分析状态](/zh-cn/start/dashboard/#v2-长任务)。
+
+同一阶段、同一模型的中断按已知原因分别归并。原因不明的旧记录保留原归类。诊断模型只需引用证据并给出可能原因，宿主附上验证步骤。
+诊断失败时，`model_unavailable` 表示调用异常，`model_budget_exceeded` 表示网关返回预算耗尽，`invalid_model_output` 表示回复未通过校验，`timeout` 表示超时。历史 `model_or_output_unavailable` 无法区分这些情况。诊断失败不会重发评审。
 
 ## `agent.timeout_seconds` —— 单次运行的硬上限
 

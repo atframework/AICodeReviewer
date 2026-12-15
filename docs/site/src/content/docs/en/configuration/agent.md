@@ -93,6 +93,8 @@ later in the same execution. The child receives only the supplied evidence and
 uses the same pinned model and budget. The host identifies child requests in
 the same ledger and cancels pending checks when the parent exits.
 
+The `aicr_delegate_evidence` tool accepts an optional `role`. Choose `evidence` for a counterexample (default), `contract` for caller compatibility, `state` for ordering and recovery, or `fix` for a proposed fix. The roles share one check per session. Collect background results without passing another role.
+
 Set `agent.plugins.pi-lens.enabled: true` globally or in a workspace to offer
 `aicr_read_structure` on explicitly enabled reviews of a fixed Git commit. It
 reads a named symbol or the structure around a line in eligible changed files.
@@ -105,6 +107,14 @@ workspace defaults, instance, and route analysis. The host checks the selected
 workspace and tool permissions before starting the review.
 
 [Configuration field reference](/en/reference/config-fields/).
+
+## Feedback on PR summaries
+
+In the admin dashboard, open **Triggers** and expand **PR review feedback** for a GitHub or Gitea trigger. Removing a sender or author from the allowlist hides their statements on subsequent host queries. Stored records remain available if access is restored.
+
+To collect feedback, set [`triggers[].review_feedback`](/en/reference/config-fields/) on a signed GitHub or Gitea trigger with one static `source_repo` workspace. Use persistent SQLite or PostgreSQL and the same repository and bot for the `update_existing` PR channel. Configure the webhook secret and, for Gitea, the instance base URL. Quote all numeric IDs. Both the sender and the comment author must be on the allowlist.
+
+Copy the reference from the open issues list into a new comment, for example `@aicr F-0123456789ABCDEF false_positive`. Use your bot's login. A later edit to the summary preserves the original mapping. A missing or ambiguous receipt leaves feedback unbound. The service stores normalized statements without comment text. It sends no reply and calls no model. Omit the block to keep collection off. Embedded hosts can supply their own `feedback` binding to `createServerApp`.
 
 ## Agent Improvement Loop
 
@@ -144,6 +154,10 @@ An invalid directory or a damaged export ends the affected diagnosis with
 `library_path_invalid` or `library_validation_failed`. A temporary storage error
 can retry the export after the finding has been committed.
 [Inspect diagnosis status](/en/start/dashboard/#v2-long-tasks).
+
+The host groups interruptions for the same phase and model by recorded cause. Unclassified events keep their original grouping. The diagnostic model cites evidence and suggests a possible cause. The host supplies the verification steps.
+
+Check the diagnosis reason for a failed call (`model_unavailable`), an exhausted budget reported by the gateway (`model_budget_exceeded`), an invalid reply (`invalid_model_output`), or a timeout (`timeout`). Historical `model_or_output_unavailable` records cannot distinguish these causes. A failed diagnosis never resends a review.
 
 ## `agent.timeout_seconds` — hard per-run cap
 

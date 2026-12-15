@@ -23,6 +23,21 @@ Sources: `packages/core/src/prompt-manager.ts`,
 
 ## Structured output and context follow-up
 
+- Sequential template replacement can expand slot names or dollar patterns
+  embedded in author text. Use a single callback replacement and check literal
+  output in [prompt-manager tests](../../../packages/core/test/prompt-manager.test.ts).
+- A source-only subagent test can pass while the native Pi worker rejects a new
+  role as an unknown field. Compile the worker before testing real delegation.
+
+- A repeated successful context read can duplicate source across passes.
+  Reuse exact ranges only at a fixed revision, keep charging delivered bytes
+  and invalidate provisional output even on a cache hit. Exercise both paths
+  in [review orchestration](../../../packages/server/test/review-orchestrator.test.ts).
+- A phase and model alone can merge a deadline with an upstream read failure.
+  Include the recorded reason in the evidence ID, keep unclassified receipts
+  separate and preserve the host's verification procedure. See the
+  [interruption cases](../../../packages/server/test/improvement-receipt-diagnosis.test.ts).
+
 - CLI `review --dry-run` must strip `liveRuns`, `onExecutionStart` and
   `postRunCallback` before invoking orchestration. The publisher's own dry-run
   gate does not prevent durable `analyzing` markers or reflection-memory writes.
@@ -117,3 +132,8 @@ Sources: `packages/sandbox/src/types.ts`, `native.ts`, `docker.ts`,
   publication in `publication_unknown` until remote identity can be reconciled.
   The local worker path is covered by `im-review-runtime.test.ts` and
   `im-combined.test.ts`; mocked worker tests alone do not prove startup wiring.
+- A lost PR summary response can trigger a second PATCH inside the HTTP
+  transport before the outer publication code sees an error. For feedback
+  receipts, keep PATCH retries out of that layer. Count actual writes and
+  require a matching bot, channel and references on readback. See
+  [feedback recovery](../../../packages/server/test/review-feedback-store.test.ts).

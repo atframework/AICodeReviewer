@@ -746,6 +746,29 @@ callback and long-connection modes are mutually exclusive on the platform side
 — configure the connection to match the event-receive method chosen in the
 developer console.
 
+## Feedback on a PR summary
+
+Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
+and migrate persistent storage through `036_im_feedback`. Use a separate
+`im.command_bindings` entry with `commands: [feedback]`. Specify exact typed
+actors, the permitted conversations and 1–32 repository aliases. Each alias
+must match the static workspace, trigger and full repository name. Scope
+matchers and `allow_all_repositories: true` are unavailable for this command.
+
+Copy a short reference from an open issue in a newly published managed PR
+summary. In Feishu or WeCom, send `aicr feedback F-0123456789ABCDEF fixed`
+on one line. In Slack use `/aicr feedback F-0123456789ABCDEF fixed`. In
+Discord enter `feedback F-0123456789ABCDEF fixed` in the command option.
+In Telegram groups use `/aicr@YourBot feedback F-0123456789ABCDEF fixed`.
+Replace the reference and bot name. Supported statements are `confirmed`,
+`false_positive`, `fixed`, `missed` and `harmful_suggestion`.
+
+The receiver only records a statement if one confirmed reference matches
+within the authorized repositories. It starts no review and calls no model.
+Discord acknowledges privately without confirming a match. Revoking a binding
+hides earlier statements on subsequent host reads. Native replies, edits and
+deletions in IM are outside this command.
+
 ## Common fields
 
 The IM channel kinds share the common output-channel fields documented in

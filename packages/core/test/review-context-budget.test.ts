@@ -2,6 +2,43 @@ import { describe, expect, it, vi } from "vitest";
 import { createReviewContextFetcher } from "../src/review-policy.js";
 
 describe("review context budget", () => {
+  it("reuses successful pinned reads within one run without bypassing the byte budget", async () => {
+    const read = vi.fn(async () => "中");
+    const fetch = createReviewContextFetcher({ max_bytes: 9 }, read, true);
+    expect(await Promise.all([fetch("src\\a", 1, 2), fetch("src/a", 1, 2)])).toEqual(["中", "中"]);
+    await fetch("src/a", 2, 3);
+    await expect(fetch("src/a", 1, 2)).rejects.toThrow("max_bytes");
+    expect(read).toHaveBeenCalledTimes(2);
+    await createReviewContextFetcher(undefined, read, true)("src/a", 1, 2);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+  it("stops caching new entries when either per-reader limit is reached", async () => {
+    const read = vi.fn(async (path: string) => path === "large" ? "x".repeat(4 * 1024 * 1024) : "x");
+    const bySize = createReviewContextFetcher(undefined, read, true);
+    await bySize("large");
+    await bySize("small");
+    await bySize("small");
+    await bySize("large");
+    expect(read).toHaveBeenCalledTimes(3);
+    read.mockClear();
+    const byCount = createReviewContextFetcher(undefined, read, true);
+    for (let i = 0; i < 129; i++) await byCount("a", i + 1, i + 1);
+    await byCount("a", 128, 128);
+    await byCount("a", 129, 129);
+    expect(read).toHaveBeenCalledTimes(130);
+  });
+
+  it("does not reuse errors, empty results or mutable reads", async () => {
+    const read = vi.fn().mockRejectedValueOnce(new Error("missing")).mockResolvedValueOnce("").mockResolvedValue("ok");
+    const fetch = createReviewContextFetcher(undefined, read, true);
+    await expect(fetch("a")).rejects.toThrow("missing");
+    expect(await fetch("a")).toBe("");
+    expect(await fetch("a")).toBe("ok");
+    const mutable = createReviewContextFetcher(undefined, read);
+    await mutable("a");
+    await mutable("a");
+    expect(read).toHaveBeenCalledTimes(5);
+  });
   it("checks allow paths and traversal before VCS reads", async () => {
     const read = vi.fn(async () => "code");
     const fetch = createReviewContextFetcher({ allow_paths: ["src/**"] }, read);

@@ -795,6 +795,11 @@ describe("estimatePromptTokens", () => {
 });
 
 describe("renderPromptTemplate", () => {
+  it("inserts task and rule text literally in one pass", () => {
+    const rule = "check {{TASK_CONTEXT}} $& $' $$";
+    expect(renderPromptTemplate("{{RULE}} / {{TASK_CONTEXT}}", { RULE: rule, TASK_CONTEXT: "$&" }))
+      .toBe(rule + " / $&");
+  });
   it("replaces all placeholders in the template", () => {
     const template = "<task>\n{{TASK_CONTEXT}}\n</task>\n<repo>\n{{REPO_INSTRUCTION_SUMMARIES}}\n</repo>";
     const result = renderPromptTemplate(template, {

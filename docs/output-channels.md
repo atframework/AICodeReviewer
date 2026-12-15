@@ -361,6 +361,15 @@ PR/MR review channels (`gitea_pr_review` and `github_pr_review`) support
 - `always_new`: AICR preserves the original behavior and creates a new
   review/comment for each summary publish.
 
+With [signed feedback](../example/README.md#signed-feedback-for-one-repository)
+enabled on a matching trigger, the managed PR summary lists a short reference
+for each current problem. A buffered problem cannot confirm publication.
+The service checks the returned comment ID, author and references before
+binding that version. When a write loses its response, retrying the same
+run only reads back matching bot comments. An ambiguous result stays pending.
+Earlier references remain bound to their own versions after a PATCH.
+The `always_new` mode has no feedback mapping.
+
 Managed summary comments always include these hidden markers:
 
 - `<!-- aicr:managed=pr-review -->` identifies comments owned by AICR.

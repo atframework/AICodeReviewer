@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import {
   ConfigError,
   createReviewEvent,
+  reviewIntentFields,
   projectEventResolution,
   triggerKindToVcs,
   workspaceAmbiguityError,
@@ -16,8 +17,10 @@ import {
 import { z } from "zod";
 
 import { branchFromGitRef, describeWebhookSource } from "./source-descriptors.js";
+import type { ReviewFeedbackBinding } from "./review-feedback.js";
 
 export interface VcsWebhookConfig {
+  readonly feedback?: ReviewFeedbackBinding;
   readonly routingEnabled?: boolean;
   readonly isWorkspaceEnabled?: (workspaceId: string) => boolean;
   readonly triggerName: string;
@@ -189,6 +192,7 @@ export type PushPayload = z.infer<typeof pushPayloadSchema>;
 export type IssuePayload = z.infer<typeof issuePayloadSchema>;
 
 export interface PullRequestDetails {
+  readonly body?: string | null;
   readonly head?: { readonly sha?: string; readonly ref?: string; readonly repo?: { readonly full_name?: string } | null };
   readonly base?: { readonly sha?: string; readonly ref?: string; readonly repo?: { readonly full_name?: string } | null };
   readonly title?: string;
@@ -480,6 +484,7 @@ export function createPullRequestReviewEvent(
     headSha: parsed.pull_request.head.sha,
     author: normalizeActor(parsed.pull_request.user ?? parsed.sender),
     title: parsed.pull_request.title,
+    ...reviewIntentFields(parsed.pull_request.body),
     url: parsed.pull_request.html_url,
     reason: `${provider}:${parsed.action ?? "pull_request"}`,
     rawEventName: eventName,
@@ -619,6 +624,7 @@ export async function translateIssueCommentReviewCommand(
   let headSha: string | undefined;
   let baseSha: string | undefined;
   let title = parsed.issue?.title;
+  let description = parsed.issue?.body;
   let url = prInfo.html_url ?? prInfo.url;
   let author = normalizeActor(parsed.comment?.user ?? parsed.sender);
   let branch: string | undefined;
@@ -633,6 +639,7 @@ export async function translateIssueCommentReviewCommand(
       headSha = prDetails.head?.sha;
       baseSha = prDetails.base?.sha;
       title = prDetails.title ?? title;
+      if (prDetails.body !== undefined) description = prDetails.body;
       url = prDetails.html_url ?? url;
       if (prDetails.user) {
         author = normalizeActor(prDetails.user);
@@ -663,6 +670,7 @@ export async function translateIssueCommentReviewCommand(
     ...(headSha ? { headSha } : {}),
     author,
     ...(title ? { title } : {}),
+    ...reviewIntentFields(description),
     ...(url ? { url } : {}),
     reason: `${provider}:comment_review`,
     rawEventName: eventName,

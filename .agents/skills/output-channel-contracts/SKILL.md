@@ -155,6 +155,10 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   unverified (see the roadmap in [AI docs](../../../docs/ai/index.md)).
   Keep mention identity separate from callback authorization; distinguish
   webhook bots, applications and API bots before selecting protocol behavior.
+  For [IM feedback](../../../docs/design/review-feedback.md#im-单行反馈与按问题汇总),
+  test an old short reference after a PR summary update. Check exact actor,
+  conversation, repository and grant expiry again on read. Count review jobs,
+  replies and model calls separately. A transport ACK cannot prove insertion.
   On publication recovery, reuse the journaled card action id and await the
   send-side binding; a new opaque id changes the request and can duplicate a
   confirmed card. Reject malformed/oversized checkpoints before remote writes

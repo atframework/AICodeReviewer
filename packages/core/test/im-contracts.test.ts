@@ -95,6 +95,7 @@ describe("im-contracts: command and state vocabularies", () => {
     expect([...IM_COMMAND_NAMES]).toEqual([
       "help", "chat-id", "review", "status", "cancel",
       "projects", "reviews", "commits", "prs", "detail", "prdetail", "queue", "running",
+      "feedback",
     ]);
   });
 

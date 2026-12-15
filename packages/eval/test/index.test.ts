@@ -208,4 +208,29 @@ describe("@aicr/eval", () => {
     const minorReport = { ...minor, message: "minor issue" };
     expect(compare([report, other, report, minorReport, minorReport])).toMatchObject({ matchedCritical: 2, unexpected: 2 });
   });
+
+  it("counts each report once in ordinary evaluation and distinguishes skip from empty", async () => {
+    const first = { file: "x", line: 1, lineEnd: 3, severity: "high", category: "correctness" } as const;
+    const report = { ...first, line: 2, message: "missing guard" };
+    const base = { description: "check", changedFiles: ["x"], diff: "diff" };
+    const summary = await runEval({ examples: [
+      { ...base, id: "overlap", expectedProblems: [first, { ...first, line: 2, messagePattern: "guard" }] },
+      { ...base, id: "duplicate", expectedProblems: [first] },
+      { ...base, id: "empty", expectedSkip: true },
+      { ...base, id: "skip", expectedSkip: false },
+      { ...base, id: "expected", expectedSkip: true },
+    ], reviewFn: async ({ id }) => {
+      if (id === "overlap") return { problems: [report] };
+      if (id === "duplicate") return { problems: [report, { ...report, message: "same guard" }] };
+      return id === "empty" ? { problems: [] } : { problems: [], skipReason: "lgtm" };
+    } });
+    expect(summary.passed).toBe(1);
+    expect(summary.results[0]!.missingProblems).toHaveLength(1);
+    expect(summary.results[1]!.unexpectedProblems).toHaveLength(1);
+    expect(summary.results.slice(2).map(entry => entry.passed)).toEqual([false, false, true]);
+    expect(summary.quality).toEqual({ matched: 2, expected: 3, recall: 2 / 3, highOrCriticalMatched: 2,
+      highOrCriticalExpected: 3, highOrCriticalRecall: 2 / 3, unexpected: 1, skipMismatches: 2 });
+    const clean = await runEval({ examples: [{ ...base, id: "clean" }], reviewFn: async () => ({ problems: [] }) });
+    expect(clean.quality).toMatchObject({ recall: null, highOrCriticalRecall: null });
+  });
 });

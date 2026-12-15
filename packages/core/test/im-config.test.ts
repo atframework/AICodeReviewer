@@ -163,6 +163,16 @@ describe("C02: the three protocols, both targets and both directory sources pars
 });
 
 describe("C03: credential, identity and wiring mistakes fail at exact paths", () => {
+  it("requires a bounded repository list and exact principals for feedback", () => {
+    const feedback = { ...binding, commands: ["feedback"] };
+    expect(imCommandBindingSchema.safeParse(feedback).success).toBe(true);
+    for (const change of [{ allow_all_repositories: true }, { repositories: {} },
+      { actors: [{ kind: "any" }] }, { repositories: Object.fromEntries(Array.from({ length: 33 },
+        (_, i) => ["alias" + i, binding.repositories.service])) }]) {
+      expect(imCommandBindingSchema.safeParse({ ...feedback, ...change }).success).toBe(false);
+    }
+  });
+
   it("rejects literal/env overlap and missing credentials", () => {
     expect(imConfigSchema.safeParse({ connections: { a: { ...connections["corp-review"]!, app_secret: "both" } } }).success).toBe(false);
     expect(imConfigSchema.safeParse({ connections: { a: { kind: "wecom_app", corp_id: "ww", agent_id: 2 } } }).success).toBe(false);

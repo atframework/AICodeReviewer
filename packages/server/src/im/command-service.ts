@@ -230,7 +230,7 @@ export function authorizeImCommand(options: {
   readonly connectionName: string;
   readonly actor: ImPrincipal;
   readonly conversation: ImConversation;
-  readonly command: ImCommand;
+  readonly command: ImCommand | { readonly kind: "feedback" };
   /** Directory facts for scope matchers; missing sections fail closed. */
   readonly actorScopes?: ImActorScopes | undefined;
   readonly now?: Date;

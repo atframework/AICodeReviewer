@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 
-import { brandVerifiedImEvent, type ImConnectionIdentity, type VerifiedImEventData } from "@aicr/core";
+import { brandVerifiedImEvent, isImFeedbackText, type ImConnectionIdentity, type VerifiedImEventData } from "@aicr/core";
 
 /**
  * Feishu event callback protocol (F5/F6): SHA-256 signature over
@@ -124,7 +124,16 @@ export function verifyFeishuCallback(input: {
     return { kind: "rejected", code: "bad_token" };
   }
 
-  return { kind: "verified", event: buildFeishuEvent(parsed, input.connection) };
+  const event = buildFeishuEvent(parsed, input.connection);
+  if (event.content.kind === "message" && isImFeedbackText(event.content.text)) {
+    const header = parsed.header as Record<string, unknown> | undefined;
+    if (!input.credentials.encryptKey || !input.credentials.verificationToken ||
+        header?.token !== input.credentials.verificationToken || header.app_id !== input.credentials.appId ||
+        (input.connection.identity.tenantKey && header.tenant_key !== input.connection.identity.tenantKey)) {
+      return { kind: "rejected", code: "bad_token" };
+    }
+  }
+  return { kind: "verified", event };
 }
 
 /** Normalizes a decrypted Feishu event v2 payload ({schema, header, event}) into the verified IM event shape. */
@@ -186,7 +195,11 @@ export function buildFeishuEvent(payload: Record<string, unknown>, connection: {
     eventId,
     actionId: isCardAction ? actionId : undefined,
     taskId: undefined,
-    content: text !== undefined
+    content: text !== undefined && isImFeedbackText(text) &&
+        (eventType !== "im.message.receive_v1" || sender?.sender_type !== "user" ||
+          message?.message_type !== "text" || !chatId || !["p2p", "group"].includes(chatType ?? ""))
+      ? { kind: "unknown_type", type: eventType }
+      : text !== undefined
       ? { kind: "message", text }
       : isCardAction
         ? { kind: "card_action", actionId }

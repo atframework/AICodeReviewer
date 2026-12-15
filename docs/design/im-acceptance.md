@@ -109,6 +109,7 @@ fixture 放 `packages/server/test/fixtures/im/`。协议 fixture 不依赖真实
 | 编号 | 输入或故障 | 必须观察到的结果 |
 | --- | --- | --- |
 | A01 | help/chat-id/review/status、额外参数/换行/shell 字符 | 固定 grammar，非法拒绝；无 shell/LLM 自然语言执行；error 不泄露仓库存在性 |
+| A01f | 单行 feedback、旧版短码、跨会话、过期授权、重复投递和转发 | 唯一授权引用只记录一次，撤权后查询隐藏，不发起评审、模型调用或公开回复 |
 | A02 | 配对合法 actor 与同名跨租户/应用 ID | 只精确 typed principal 命中；目录成员、别名和模型猜测不能授权 |
 | A03 | 单聊、允许群、未知群、未 @当前机器人 | 仅 binding 命中且群 @条件通过可 review；会话发现不创建 binding |
 | A04 | alias、workspace、trigger、repo 不一致/路径/URL 输入 | 只接受预注册 alias 和可信绑定；消息不提供 clone URL、工作区路径或凭据 |

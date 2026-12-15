@@ -444,6 +444,11 @@ describe("kinds applicability", () => {
 
   it("scopes trigger kind-conditional fields", () => {
     expect(findField("triggers", "trigger:app.app_id").kinds).toEqual(["github"]);
+    for (const key of ["enabled", "repository_id", "bot_id", "bot_login", "allowed_user_ids"]) {
+      const field = findField("triggers", "trigger:review_feedback." + key);
+      expect(field.kinds).toEqual(["github", "gitea"]);
+      expect(field.section).toBe("review-feedback");
+    }
     expect(findField("triggers", "trigger:app.private_key_env").kinds).toEqual(["github"]);
     expect(findField("triggers", "trigger:watch_path").kinds).toEqual(["p4", "svn"]);
     expect(findField("triggers", "trigger:port").kinds).toEqual(["p4"]);

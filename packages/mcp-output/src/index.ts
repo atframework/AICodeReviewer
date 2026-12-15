@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import {
   parseReviewDataRequest,
   reviewCommitsInputSchema,
@@ -47,7 +48,20 @@ export const AICR_OUTPUT_TOOL_DESCRIPTIONS: Readonly<
 
 export type ProblemSeverity = "info" | "low" | "medium" | "high" | "critical";
 
+export const problemSupport = z.strictObject({
+  trigger: z.string().trim().min(1).max(512),
+  impact: z.string().trim().min(1).max(512),
+  references: z.array(z.strictObject({
+    purpose: z.enum(["problem", "suggestion"]),
+    revision: z.string().min(1).max(128),
+    path: z.string().min(1).max(512),
+    start_line: z.int().positive(),
+    end_line: z.int().positive(),
+  }).refine(ref => ref.start_line <= ref.end_line, "Invalid evidence range")).min(1).max(8),
+});
+
 export interface ReportProblemInput {
+  readonly support?: z.infer<typeof problemSupport>;
   readonly file: string;
   readonly line: number;
   readonly end_line?: number;
@@ -102,6 +116,12 @@ export interface TryBlameResult {
 }
 
 export interface AicrOutputState {
+  /** Host-only delivery receipts. A matching location does not prove a defect. */
+  readonly evidenceChecks?: readonly {
+    readonly problem: number;
+    readonly reference: number;
+    readonly source: "patch" | "context" | "unverified";
+  }[];
   readonly problems: readonly ReportProblemInput[];
   readonly summaries: readonly PublishSummaryInput[];
   readonly contextRequests: readonly FetchMoreContextInput[];
@@ -147,7 +167,7 @@ function requirePositiveInteger(value: unknown, label: string): number {
   return Number(value);
 }
 
-function parseProblem(input: unknown): ReportProblemInput {
+export function parseProblem(input: unknown): ReportProblemInput {
   assertPlainObject(input, "report_problem input");
   const severity = requireString(input.severity, "severity");
   if (!["info", "low", "medium", "high", "critical"].includes(severity)) {
@@ -158,6 +178,7 @@ function parseProblem(input: unknown): ReportProblemInput {
 
   return {
     file: requireString(input.file, "file"),
+    ...(input.support !== undefined ? { support: problemSupport.parse(input.support) } : {}),
     line: requirePositiveInteger(input.line, "line"),
     ...(input.end_line !== undefined
       ? { end_line: requirePositiveInteger(input.end_line, "end_line") }
@@ -345,6 +366,7 @@ const problemInputSchema = {
     category: { type: "string" },
     message: { type: "string" },
     suggestion: { type: "string" },
+    support: z.toJSONSchema(problemSupport, { target: "draft-7" }),
     fingerprint: { type: "string" },
   },
 } as const;

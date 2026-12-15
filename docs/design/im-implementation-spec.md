@@ -19,7 +19,7 @@ Slack/Discord/Telegram 的 Bot API 输出、HTTP 四命令和新增 outbox 协�
 | 项目 | 首期固定选择 |
 | --- | --- |
 | 接收 transport | HTTP 回调或平台支持的长连接，复用认证后事件和命令接收流程；配置见[消息接收说明](../site/src/content/docs/zh-cn/integrations/im-bots.md#接收消息命令回调与长连接) |
-| 命令 | help、chat-id、review、status；watch 表示消息监听，长期 watch/unwatch 不实施 |
+| 命令 | help、chat-id、review、status、feedback，watch 表示消息监听，长期 watch/unwatch 不实施 |
 | 评审目标 | 每条命令一个已配置仓库、一个固定 revision；Git、P4、SVN 按总体设计语义 |
 | 可执行命令的存储 | `StoreDb` 为 SQLite 或 PostgreSQL，且 `config_sources.database.enabled: true`，得到非空持久 snapshot ID |
 | 文件配置模式 | 应用推送与文件目录可使用；没有持久 snapshot 的实例拒绝启用 review 命令，不降级内存接收 |
@@ -59,7 +59,8 @@ Slack/Discord/Telegram 的 Bot API 输出、HTTP 四命令和新增 outbox 协�
 | binding `connection` | 必填命名引用；禁用/不存在/协议不支持时拒绝启用 |
 | binding `actors` | 非空匹配器数组，任一命中即授权。两种形态：精确 principal `{type,id}`（type 为 wecom_userid/wecom_encrypted_userid/feishu_open_id）；scope 匹配器（判别键 `kind`）`any`、`wecom_department`（`recursive` 缺省 true 含子部门）、`wecom_tag`（企微标签，承载"角色/用户组"语义）、`wecom_position`、`wecom_extattr`（name+value 自定义字段）、`feishu_chat`（chat_id 群成员）、`feishu_department`、`feishu_job_title`。每个条目可选 `expires_at`（RFC 3339；过期等同不存在，即临时授权）。命名空间继承 connection；scope 匹配器按连接平台适配（企微匹配器只用于企微连接，飞书同理）。目录事实由服务端 authorization directory 解析：企微取 enabled `wecom_app` 连接快照（部门/职位/extattr 来自 user/list、标签来自 tag/list+tag/get；aibot 的加密 open_userid 经 batch/openuserid_to_userid path/101521 转换后匹配）；飞书取本应用的群成员与用户档案。快照后台刷新（TTL 300s）、身份转换/档案 TTL 缓存；目录不可用或身份不可解析时该维度 fail-closed——精确 principal 与未过期 `any` 不受影响（验收 A14a–c） |
 | binding `conversations` | 非空数组：app_direct、bot_direct，或 group + 非空 id；各类型必须匹配 connection 协议 |
-| binding `commands` | help/chat-id/review/status/cancel + 查询命令 projects/reviews/commits/prs/detail/prdetail/queue/running 的非空去重数组；未知命令拒绝配置；cancel 为写操作，支持 `<repo> <revision>` / `<repo> before <时间>` / `before <时间>`，时间为相对时长或带时区 ISO 时间；数字修订精确匹配，显式别名即使在 wildcard 绑定下也只取消对应 workspace/trigger/repoRef；先持久化终态再中止执行 |
+| binding `commands` | help/chat-id/review/status/cancel/feedback + 查询命令 projects/reviews/commits/prs/detail/prdetail/queue/running 的非空去重数组。未知命令拒绝配置。cancel 为写操作，支持 `<repo> <revision>` / `<repo> before <时间>` / `before <时间>`，时间为相对时长或带时区 ISO 时间。数字修订精确匹配，显式别名即使在 wildcard 绑定下也只取消对应 workspace/trigger/repoRef。先持久化终态再中止执行 |
+| 反馈分流 | [单行反馈](review-feedback.md#im-单行反馈与按问题汇总)在平台验签后、普通命令处理前执行。仅允许精确账号和显式仓库别名。写入反馈记录，不创建评审请求或回复作业 |
 | binding `allow_all_repositories` | 缺省 false；开启后别名解析顺序为 repositories 注册表 → projects 表（workspace id 或 repo 全名精确匹配，A15d），对查询与 review 命令一致生效 |
 | binding `repositories` | repo-alias → workspace/source_trigger/repo_ref；review 启用时非空；三者经现有 routing/VCS 范围校验 |
 | binding `report_policy` | 首期仅 workspace_routes，运行时缺省此值；拒绝其他值 |

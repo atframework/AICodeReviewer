@@ -226,6 +226,23 @@ function countRows(table: string, where = ""): number {
 }
 
 describe("im callback routes (real Hono app)", () => {
+  it("passes verified WeCom bot and app feedback to the receiver before command handling", async () => {
+    const receiveFeedback = vi.fn(async () => true);
+    const app = createServerApp({ imCallbacks: routeOptions({ receiveFeedback }) });
+    const text = "aicr feedback F-0123456789ABCDEF confirmed";
+    const direct = wecomAppRequest(wecomAppInnerXml({ ToUserName: CORP_ID, FromUserName: "owent", AgentID: "1",
+      MsgId: "101", MsgType: "text", Content: text, CreateTime: TIMESTAMP }));
+    for (const [name, request] of [["corp-airobot", messageRequest("102", text)], ["corp-app", direct]] as const) {
+      const response = await app.request("/callbacks/im/" + name + "?" + request.query.toString(), {
+        method: "POST", headers: { "content-type": name === "corp-app" ? "text/xml" : "application/json" }, body: request.body,
+      });
+      expect(await response.text()).toBe("success");
+      expect(receiveFeedback).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+        text, connectionName: name, actor: { type: "wecom_userid", id: "owent" },
+      }));
+    }
+    expect(countRows("im_review_requests")).toBe(0);
+  });
   it("answers the aibot URL verification challenge with the decrypted echo", async () => {
     const app = createServerApp({ imCallbacks: routeOptions() });
     const response = await app.request(`/callbacks/im/corp-airobot?${challengeParams().toString()}`, { method: "GET" });

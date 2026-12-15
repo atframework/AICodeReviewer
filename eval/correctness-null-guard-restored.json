@@ -1,0 +1,8 @@
+{
+  "id": "correctness-null-guard-restored",
+  "description": "The fix restores the early return before reading a possibly null user",
+  "changedFiles": ["src/utils/format.ts"],
+  "diff": "diff --git a/src/utils/format.ts b/src/utils/format.ts\n--- a/src/utils/format.ts\n+++ b/src/utils/format.ts\n@@ -5,3 +5,4 @@\n export function greet(user: { name: string } | null) {\n+  if (!user) return 'Hello, guest';\n   return `Hello, ${user.name}`;\n }\n",
+  "expectedProblems": [],
+  "tags": ["correctness", "null-deref", "typescript", "fixed"]
+}

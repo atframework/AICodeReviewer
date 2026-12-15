@@ -5,7 +5,7 @@ import {
   timingSafeEqual,
   verify,
 } from "node:crypto";
-import type { ImConversation, ImPrincipal } from "@aicr/core";
+import { isImFeedbackText, type ImConversation, type ImPrincipal } from "@aicr/core";
 import type { SocialImConnection } from "@aicr/outputs";
 
 export type SocialProtocolResult =
@@ -322,6 +322,8 @@ export function verifyTelegramCommand(input: {
       return ignore;
     const command = message.text.slice(0, Number(entity.length));
     const rest = message.text.slice(Number(entity.length));
+    if (isImFeedbackText(`aicr ${rest}`) && (message.forward_origin !== undefined || message.forward_date !== undefined ||
+        message.is_automatic_forward === true)) return ignore;
     if (rest !== "" && !/^\s/u.test(rest)) return ignore;
     // Authentication succeeded, but a cold identity cache cannot decide which Bot owns this command.
     if (!input.username && /^\/aicr(?:@[A-Za-z0-9_]+)?$/iu.test(command))

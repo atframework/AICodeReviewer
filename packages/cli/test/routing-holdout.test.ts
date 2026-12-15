@@ -44,7 +44,7 @@ describe("offline routing holdout calibration", () => {
       expect(JSON.parse(report.stdout)).toMatchObject({ global: { assignments: { fn: 1 }, assessments: { tp: 1 }, qualityRecovery: 0 },
         byWorkspace: { billing: { qualityCases: 1 } } });
       expect(report.stdout).not.toContain("incremented twice");
-      await writeFile(file, JSON.stringify({ ...example, diff: example.diff + "\n" }));
+      await writeFile(file, JSON.stringify({ ...example, diff: example.diff.replace("count + 2", "count + 3") }));
       const changed = await call();
       expect(changed.code).toBe(1);
       expect(changed.stderr).toContain("Calibration source identity mismatch");

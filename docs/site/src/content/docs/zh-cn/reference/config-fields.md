@@ -120,6 +120,12 @@ web_search `credentials` 条目接受环境变量名字符串或 `{ value: "..."
 | `triggers[].app.installation_id` | string \| int | — | 固定 installation id；缺省时按 `owner/repo` 动态解析 |
 | `triggers[].token` | string | — | 明文出站 VCS token（git 系）；与 `token_env` 和 `app` 互斥；发布到数据库后加密落库 |
 | `triggers[].webhook_secret` | string | — | 明文入站 webhook 密钥（git 系）；与 `webhook_secret_env` 互斥；发布到数据库后加密落库 |
+| `triggers[].review_feedback` | object | — | 可选的 GitHub 或 Gitea 签名反馈，仅限单一静态工作区，以下五项需一并填写 |
+| `triggers[].review_feedback.enabled` | boolean | — | 启用回执跟踪与反馈收集，省略整个配置块时关闭 |
+| `triggers[].review_feedback.repository_id` | string | — | 仓库的正整数 ID，需加引号 |
+| `triggers[].review_feedback.bot_id` | string | — | 实际发布评审的机器人数字 ID，需加引号 |
+| `triggers[].review_feedback.bot_login` | string | — | 机器人登录名，省略开头的 @ |
+| `triggers[].review_feedback.allowed_user_ids` | string[] | — | 1 至 256 个带引号的用户数字 ID，操作者和原作者均需在内 |
 | `triggers[].user` | string | — | 明文 P4 用户名（标识符，不封存）；与 `user_env` 互斥 |
 | `triggers[].ticket` | string | — | 明文 P4 ticket；与 `ticket_env` 互斥；发布到数据库后加密落库 |
 | `triggers[].password` | string | — | 明文 P4/SVN 密码；与 `password_env` 互斥；发布到数据库后加密落库 |
@@ -443,7 +449,7 @@ IM 连接与命令绑定（[IM 机器人指南](/zh-cn/integrations/im-bots/)）
 | `im.command_bindings.<id>.conversations[].kind` | enum | — | `app_direct`、`bot_direct`、`group` 或 `channel`；Slack/Discord 使用 `channel`，Telegram 使用 `bot_direct` 或 `group` |
 | `im.command_bindings.<id>.conversations[].id` | string | — | 精确群/频道 ID；`group` 和 `channel` 必填，私聊形态不填写 |
 | `im.command_bindings.<id>.allow_all_repositories` | boolean | — | 运行时默认 false；开启后仓库别名在 `repositories` 注册表之外还可按 workspace id 或仓库全名精确匹配已观测的项目（projects 表），对查询与 review 命令生效 |
-| `im.command_bindings.<id>.commands` | enum[] | — | `help`、`chat-id`、`review`、`status`、`cancel` 与查询命令 `projects`、`reviews`、`commits`、`prs`、`detail`、`prdetail`、`queue`、`running` 的去重子集 |
+| `im.command_bindings.<id>.commands` | enum[] | — | `help`、`chat-id`、`review`、`status`、`cancel`、`feedback` 与查询命令 `projects`、`reviews`、`commits`、`prs`、`detail`、`prdetail`、`queue`、`running` 的去重子集 |
 | `im.command_bindings.<id>.repositories.<id>.workspace` | string | — | 仓库别名目标：workspace id；发布时按路由/VCS 范围校验 |
 | `im.command_bindings.<id>.repositories.<id>.source_trigger` | string | — | 仓库别名目标：来源触发器名；发布时按路由/VCS 范围校验 |
 | `im.command_bindings.<id>.repositories.<id>.repo_ref` | string | — | 仓库别名目标：仓库引用；发布时按路由/VCS 范围校验 |
@@ -456,7 +462,7 @@ IM 连接与命令绑定（[IM 机器人指南](/zh-cn/integrations/im-bots/)）
 [Telegram](/zh-cn/integrations/telegram/) 指南。准确 principal 类型为
 `slack_user_id`、`discord_user_id`、`telegram_user_id`；会话使用
 `channel`（Slack/Discord）、`group` 或 `bot_direct`（Telegram）。
-只接受 `help`、`chat-id`、`review`、`status` 与显式仓库 alias，拒绝 scope actor 和 `allow_all_repositories: true`。
+支持 `help`、`chat-id`、`review`、`status` 和 `feedback`，使用显式仓库别名，拒绝范围匹配器和 `allow_all_repositories: true`。
 
 | 字段 | 类型 | 默认值 | 描述 |
 | --- | --- | --- | --- |

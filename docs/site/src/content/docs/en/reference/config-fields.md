@@ -131,6 +131,12 @@ Narrative: [VCS providers](/en/integrations/vcs-providers/).
 | `triggers[].app.installation_id` | string \| int | — | Fixed installation id; resolved per `owner/repo` when omitted |
 | `triggers[].token` | string | — | Literal outbound VCS token (git kinds); mutually exclusive with `token_env` and `app`; sealed when published to the database |
 | `triggers[].webhook_secret` | string | — | Literal inbound webhook secret (git kinds); mutually exclusive with `webhook_secret_env`; sealed when published to the database |
+| `triggers[].review_feedback` | object | — | Optional signed GitHub or Gitea feedback for one static workspace. Supply all five fields together |
+| `triggers[].review_feedback.enabled` | boolean | — | Enable receipt tracking and feedback collection. Omit the block to disable |
+| `triggers[].review_feedback.repository_id` | string | — | Quoted positive numeric repository ID |
+| `triggers[].review_feedback.bot_id` | string | — | Quoted numeric ID of the account publishing the review |
+| `triggers[].review_feedback.bot_login` | string | — | Bot login without the leading @ |
+| `triggers[].review_feedback.allowed_user_ids` | string[] | — | 1–256 quoted numeric user IDs. Include both the actor and original author |
 | `triggers[].user` | string | — | Literal P4 user (identifier, not sealed); mutually exclusive with `user_env` |
 | `triggers[].ticket` | string | — | Literal P4 ticket; mutually exclusive with `ticket_env`; sealed when published to the database |
 | `triggers[].password` | string | — | Literal P4/SVN password; mutually exclusive with `password_env`; sealed when published to the database |
@@ -477,7 +483,7 @@ platforms use HTTP callbacks; their identities and credentials are listed below.
 | `im.command_bindings.<id>.conversations[].kind` | enum | — | `app_direct`, `bot_direct`, `group` or `channel`; Slack/Discord use `channel`, Telegram uses `bot_direct` or `group` |
 | `im.command_bindings.<id>.conversations[].id` | string | — | Exact group/channel ID; required for `group` and `channel`, absent for direct conversations |
 | `im.command_bindings.<id>.allow_all_repositories` | boolean | — | Runtime default false; when enabled, repo aliases additionally resolve by exact workspace id or full repo name against observed projects (the projects table), applying to query and review commands |
-| `im.command_bindings.<id>.commands` | enum[] | — | Unique subset of `help`, `chat-id`, `review`, `status`, `cancel` plus the query commands `projects`, `reviews`, `commits`, `prs`, `detail`, `prdetail`, `queue`, `running` |
+| `im.command_bindings.<id>.commands` | enum[] | — | Unique subset of `help`, `chat-id`, `review`, `status`, `cancel`, `feedback` plus the query commands `projects`, `reviews`, `commits`, `prs`, `detail`, `prdetail`, `queue`, `running` |
 | `im.command_bindings.<id>.repositories.<id>.workspace` | string | — | Repo alias target: workspace id, validated against routing/VCS scope at publish |
 | `im.command_bindings.<id>.repositories.<id>.source_trigger` | string | — | Repo alias target: source trigger name, validated against routing/VCS scope at publish |
 | `im.command_bindings.<id>.repositories.<id>.repo_ref` | string | — | Repo alias target: repository reference, validated against routing/VCS scope at publish |
@@ -490,8 +496,8 @@ These kinds use Bot API output and HTTP callbacks; Slack also supports Socket Mo
 [Telegram](/en/integrations/telegram/) guides. Exact principal types are
 `slack_user_id`, `discord_user_id`, `telegram_user_id`; conversation kinds are
 `channel` (Slack/Discord), `group` or `bot_direct` (Telegram).
-Only `help`, `chat-id`, `review`, `status` and explicit repository aliases are accepted;
-scope actors and `allow_all_repositories: true` are rejected.
+Supported commands are `help`, `chat-id`, `review`, `status` and `feedback`. Use explicit repository aliases.
+Scope actors and `allow_all_repositories: true` are rejected.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |

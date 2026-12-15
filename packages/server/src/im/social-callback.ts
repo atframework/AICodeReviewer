@@ -178,6 +178,12 @@ export async function processVerifiedSocialCommand(
       : verified.actor.id;
   if (!client?.isReady(destination))
     return response({ error: "destination_not_ready" }, 503);
+  if (await options.receiveFeedback?.(config, { ...verified, connectionName: name, signal, deadlineAt })) {
+    // Discord interactions require an initial response. Do not disclose whether the reference exists.
+    return connection.kind === "discord_bot"
+      ? response({ type: 4, data: { content: "Feedback request received.", flags: 64,
+        allowed_mentions: { parse: [], replied_user: false } } }) : response({});
+  }
   const parsed = parseImCommand(verified.text);
   let text = "Use /aicr help.";
   if (parsed.kind === "command") {

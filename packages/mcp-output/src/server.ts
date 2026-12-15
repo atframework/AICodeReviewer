@@ -32,7 +32,8 @@ import {
   AicrOutputCollector,
   type AicrOutputState,
   type FetchMoreContextInput,
-  type ProblemSeverity,
+  parseProblem,
+  problemSupport,
   type TryBlameInput,
 } from "./index.js";
 
@@ -239,6 +240,7 @@ const reportProblemShape = {
   category: z.string().min(1),
   message: z.string().min(1),
   suggestion: z.string().optional(),
+  support: problemSupport.optional(),
   fingerprint: z.string().optional(),
 };
 
@@ -327,26 +329,7 @@ export function createAicrMcpServer(
       inputSchema: reportProblemShape,
     },
     async (args: unknown) => {
-      const a = args as {
-        file: string;
-        line: number;
-        end_line: number | undefined;
-        severity: ProblemSeverity;
-        category: string;
-        message: string;
-        suggestion: string | undefined;
-        fingerprint: string | undefined;
-      };
-      const result = collector.reportProblem({
-        file: a.file,
-        line: a.line,
-        ...(a.end_line !== undefined ? { end_line: a.end_line } : {}),
-        severity: a.severity,
-        category: a.category,
-        message: a.message,
-        ...(a.suggestion !== undefined ? { suggestion: a.suggestion } : {}),
-        ...(a.fingerprint !== undefined ? { fingerprint: a.fingerprint } : {}),
-      });
+      const result = collector.reportProblem(parseProblem(args));
       writeState(collector.snapshot(), outputStatePath);
       return {
         content: [{ type: "text" as const, text: JSON.stringify(result) }],

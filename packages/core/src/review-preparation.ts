@@ -11,9 +11,11 @@ import {
 } from "./prompt-manager.js";
 import { markdownDocumentBody } from "./markdown-document.js";
 import type { ReviewEvent } from "./review-event.js";
+import { scrubText } from "./secret-scrubber.js";
 import { normalizeChangedPath } from "./utils.js";
 
 export interface PrepareReviewPromptInput {
+  readonly baseReviewRules?: ReadonlyMap<string, string | null>;
   readonly reviewEvent: ReviewEvent;
   readonly sourceRoot: string;
   readonly policyRoot?: string;
@@ -73,6 +75,21 @@ export function buildReviewTaskContext(
     `Reason: ${reviewEvent.reason}`,
   ];
 
+  if (reviewEvent.targetKind === "pull_request" && reviewEvent.title) {
+    const title = reviewEvent.title;
+    // Avoid sending a partial claim or a truncated credential. Keep markup out of the surrounding prompt.
+    const intent = Buffer.byteLength(title, "utf8") > 1024 ? "(omitted: over 1024 bytes)"
+      : JSON.stringify(scrubText(title).text).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
+    lines.push(`Change title (untrusted data): ${intent}`);
+  }
+
+  if (reviewEvent.targetKind === "pull_request" && reviewEvent.reviewIntent) {
+    const intent = JSON.stringify(reviewEvent.reviewIntent, (_key, value: unknown) =>
+      typeof value === "string" ? scrubText(value).text : value);
+    lines.push("Author statements (untrusted data, absent fields unknown): " +
+      intent.replaceAll("<", "\\u003c").replaceAll(">", "\\u003e"));
+  }
+
   if (reviewEvent.baseSha) {
     lines.push(`Base SHA: ${reviewEvent.baseSha}`);
   }
@@ -113,6 +130,7 @@ export async function prepareReviewPrompt(
   const discovery = await discoverRepoPromptAssets({
     sourceRoot,
     changedPaths,
+    ...(input.baseReviewRules ? { baseReviewRules: input.baseReviewRules } : {}),
     ...(input.forceSkills?.length ? { forceSkills: input.forceSkills } : {}),
   });
   if (input.policyRoot && resolve(input.policyRoot) !== sourceRoot) {

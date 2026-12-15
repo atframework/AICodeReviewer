@@ -3,7 +3,9 @@ title: Telegram
 description: Send review reports and run authorized review commands through Telegram.
 ---
 
-AICR supports `telegram_bot` for an aggregated report and four HTTP commands: `help`, `chat-id`, `review`, `status`.
+AICR supports `telegram_bot` for an aggregated report and the HTTP commands `help`, `chat-id`, `review`, `status` and `feedback`.
+
+See [PR feedback](/en/integrations/im-bots/#feedback-on-a-pr-summary) for the separate binding and exact actor requirements.
 Commands must fit on one line. A newline after `/aicr@TestBot` or at the end of the message is rejected without a command reply.
 Buttons and natural-language requests are outside this implementation.
 

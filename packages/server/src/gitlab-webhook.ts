@@ -1,4 +1,4 @@
-import { createReviewEvent, type ReviewEvent, type ReviewProvider } from "@aicr/core";
+import { createReviewEvent, reviewIntentFields, type ReviewEvent, type ReviewProvider } from "@aicr/core";
 import { z } from "zod";
 
 import {
@@ -162,6 +162,7 @@ export async function translateGitlabWebhookToReviewEvent(
       headSha: mr.diff_refs?.head_sha ?? mr.source_branch,
       author: normalizeActor(parsed.user),
       title: mr.title,
+      ...reviewIntentFields(mr.description),
       reason: `${provider}:comment_review`,
       rawEventName: eventName,
       ...(mrLabels.length > 0 ? { labels: mrLabels } : {}),
@@ -185,6 +186,7 @@ export async function translateGitlabWebhookToReviewEvent(
       headSha: parsed.object_attributes.diff_refs?.head_sha ?? parsed.object_attributes.last_commit?.id ?? parsed.object_attributes.source_branch,
       author: normalizeActor(parsed.user),
       title: parsed.object_attributes.title,
+      ...reviewIntentFields(parsed.object_attributes.description),
       url: parsed.object_attributes.url,
       reason: `${provider}:${parsed.object_attributes.action ?? "merge_request"}`,
       rawEventName: eventName,
