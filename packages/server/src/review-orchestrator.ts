@@ -4763,7 +4763,7 @@ async function executeReviewInRunDirs(
     context.signal?.throwIfAborted();
   };
   const feedbackDiff = vcsKind === "git" && event.targetKind === "pull_request" && !event.requestOrigin &&
-    (event.provider === "github" || event.provider === "gitea") && event.sourceRepoRef === event.repoRef &&
+    ["github", "gitea", "forgejo", "gitlab"].includes(event.provider) && event.sourceRepoRef === event.repoRef &&
     event.baseSha && event.headSha && event.baseSha === range.baseRevision && event.headSha === range.headRevision
     ? diff : undefined;
   if (options.resumePublication) {

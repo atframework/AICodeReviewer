@@ -19,6 +19,35 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
     try {
       const a = createReviewFeedbackStore(one, "test");
       const b = createReviewFeedbackStore(two, "test");
+      const receipt = "a".repeat(64);
+      const isolated = createReviewFeedbackStore(one, "receipt");
+      const projectKey = "b".repeat(64);
+      const firstEntry = { reference: "F-ABCDEF0123456789", findingId: receipt, fingerprint: projectKey };
+      const reportVersion = "c".repeat(64);
+      await isolated.confirmImReport(receipt, projectKey, receipt, "firstEntry", projectKey);
+      await isolated.reserve(receipt, reportVersion, [firstEntry], undefined, { pull: 11, run: "firstEntry" });
+      expect(await isolated.imReport(receipt, [projectKey])).toBeUndefined();
+      await isolated.confirm(receipt, reportVersion, "78", projectKey);
+      await isolated.confirmImReport(receipt, projectKey, receipt, "firstEntry", projectKey);
+      expect(await isolated.imReport(receipt, [projectKey])).toEqual({ scope: receipt, version: reportVersion, reference: firstEntry.reference });
+      expect(await isolated.imReport(receipt, [reportVersion])).toBeUndefined();
+      expect(await b.imReport(receipt, [projectKey])).toBeUndefined();
+      await isolated.confirmImReport(receipt, projectKey, receipt, "different", projectKey);
+      expect(await isolated.imReport(receipt, [projectKey])).toBeUndefined();
+      await isolated.confirmImReport(projectKey, projectKey, receipt, "many", projectKey);
+      await isolated.reserve(receipt, receipt, [firstEntry, { ...firstEntry, reference: "F-0000000000001234" }], undefined, { pull: 11, run: "many" });
+      await isolated.confirm(receipt, receipt, "79", projectKey);
+      expect(await isolated.imReport(projectKey, [projectKey])).toBeUndefined();
+      const deferred = { date: 100, update: 1, target: receipt, statement: "fixed" as const };
+      await Promise.all([a.deferImEdit(receipt, deferred, 1000), b.deferImEdit(receipt, { ...deferred, update: 2 }, 1000)]);
+      await a.clearImEdit(receipt, 100, 1);
+      expect(await b.deferredImEdit(receipt, 1001)).toEqual({ ...deferred, update: 2 });
+      expect(await b.deferredImEdit(receipt, 86401000)).toBeUndefined();
+      expect(await isolated.deferredImEdit(receipt, 1001)).toBeUndefined();
+      expect((await Promise.all([a, b].map(s => s.advanceFeedbackCursor(receipt, 0, 1)))).sort()).toEqual([false, true]);
+      expect(await b.advanceFeedbackCursor(receipt, 1, 3)).toBe(true);
+      expect(await a.advanceFeedbackCursor(receipt, 1, 4)).toBe(false);
+      expect(await a.feedbackCursor(receipt)).toBe(3);
       const jobs = createFeedbackAnalysisStore(one, "test");
       const peer = createFeedbackAnalysisStore(two, "test");
       const independent = createCandidateShadowStore(two, "test");
@@ -172,6 +201,7 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
         expect(await reopened.reports(scope)).toHaveLength(1);
         expect(await reopened.imSource(source)).toMatchObject({ active: false });
         expect(await reopened.events(telegram.scope)).toEqual([]);
+        expect(await reopened.feedbackCursor(receipt)).toBe(3);
         expect(await reopened.occurrences(scope, version)).toEqual({ ...snapshot, version, entries: [entry] });
       } finally { await closeStoreDb(third); }
     } finally {

@@ -209,6 +209,8 @@ describe("R10–R16: worker scan→validate→dispatch→execute→finish", () =
     expect(executed).toHaveLength(1);
     const event = executed[0] as { requestOrigin?: { kind: string; requestId: string } };
     expect(event.requestOrigin).toMatchObject({ kind: "im_command", requestId });
+    expect(event.targetKind).toBe("commit");
+    expect(event.reviewIntent).toBeUndefined();
 
     const final = await findImReviewRequest(store, "ns-w", requestId);
     expect(final?.state).toBe("succeeded");

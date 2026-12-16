@@ -402,15 +402,15 @@ export const triggerSchema = triggerObjectSchema.superRefine((trigger, ctx) => {
   ]);
   const feedback = trigger.review_feedback;
   if (!feedback) return;
-  if (!["github", "gitea"].includes(trigger.kind)) {
-    ctx.addIssue({ code: "custom", path: ["review_feedback"], message: "Review feedback requires GitHub or Gitea." });
+  if (!["github", "gitea", "forgejo", "gitlab"].includes(trigger.kind)) {
+    ctx.addIssue({ code: "custom", path: ["review_feedback"], message: "Review feedback requires GitHub, Gitea, Forgejo or GitLab." });
   }
   if (feedback.enabled && ((!trigger.webhook_secret?.trim() &&
       !(typeof trigger.webhook_secret_env === "string" && trigger.webhook_secret_env.trim())) ||
-      (trigger.kind === "gitea" && !(typeof trigger.base_url === "string" && trigger.base_url.trim())) ||
+      (trigger.kind !== "github" && !(typeof trigger.base_url === "string" && trigger.base_url.trim())) ||
       trigger.repos !== undefined || feedback.allowed_user_ids.includes(feedback.bot_id))) {
     ctx.addIssue({ code: "custom", path: ["review_feedback"],
-      message: "Feedback requires a signed single-repository trigger, a Gitea base URL for Gitea and non-bot users." });
+      message: "Feedback requires an authenticated single-repository trigger, a base URL outside GitHub and non-bot users." });
   }
 });
 

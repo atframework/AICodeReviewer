@@ -87,9 +87,11 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 
 ## 对 PR 摘要提供反馈
 
-在管理后台的 **Triggers** 页面，展开 GitHub 或 Gitea 触发器的 **PR review feedback** 分组。把发送者或原作者移出允许名单后，宿主的后续查询将隐藏相应陈述。存量记录会保留，重新授权后可见。
+在管理后台的 **Triggers** 页面，展开 GitHub、Gitea、Forgejo 或 GitLab 触发器的 **PR review feedback** 分组。把发送者或原作者移出允许名单后，宿主的后续查询将隐藏相应陈述。存量记录会保留，重新授权后可见。
 
-在 GitHub 或 Gitea 触发器设置 [`triggers[].review_feedback`](/zh-cn/reference/config-fields/)。触发器须配置验签密钥，只绑定一个静态 `source_repo` 工作区，Gitea 还需指定实例地址。使用持久化 SQLite 或 PostgreSQL，并让 `update_existing` PR 渠道使用同一仓库和机器人。数字 ID 需加引号，发送者和评论原作者都须在允许名单中。
+在触发器设置 [`triggers[].review_feedback`](/zh-cn/reference/config-fields/)。使用持久化 SQLite 或 PostgreSQL，配置 Webhook 密钥并绑定一个静态 `source_repo` 工作区。除 GitHub 外须指定 `base_url`。数字 ID 需加引号。发送者和评论原作者都须在允许名单中。
+
+`update_existing` PR 渠道和触发器须指向同一仓库并使用同一机器人。Forgejo 仅支持兼容 Gitea 的签名和事件。GitLab 使用 `gitlab_mr_review` 渠道，填写项目数字 ID，订阅 MR 评论的 `Note Hook`。每轮摘要生成一条新评论。请保留短码，讨论串 ID 无法唯一定位问题。
 
 也可以在 GitHub 或 Gitea 的评论里引用原摘要的一行，保留行末唯一的短码，再单独一段写 `@aicr fixed`。引文只能提供短码，不能代替本人提及和明确陈述。引用与正文的短码冲突时，需人工核对。
 
@@ -97,7 +99,7 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 
 ### 比较两版 PR 摘要
 
-完成数据库迁移 `043_im_message_revisions` 后，可信宿主先核验工作区读取权限，再调用 `options.compareReviewFindings?.(target, previousRef, currentRef)`。从同一仓库、PR、渠道和 Git 基线的两版托管摘要中各选一个已确认短码。系统比较两版报告的全部问题，在代码和诊断一致时识别移行或 Git 标记的重命名。重复代码与证据不足的情况单独列出。
+完成数据库迁移 `044_im_feedback_receipts` 后，可信宿主先核验工作区读取权限，再调用 `options.compareReviewFindings?.(target, previousRef, currentRef)`。从同一仓库、PR、渠道和 Git 基线的两版托管摘要中各选一个已确认短码。系统比较两版报告的全部问题，在代码和诊断一致时识别移行或 Git 标记的重命名。重复代码与证据不足的情况单独列出。
 
 比较沿用签名反馈配置，不调用模型，也不更改评论、反馈绑定或问题状态。旧报告等缺少定位快照时返回 `undefined`。
 

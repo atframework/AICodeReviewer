@@ -1,14 +1,14 @@
 # 开发者反馈接入与分析
 
-当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。支持显式撤回命令和[人工裁决](../ai/review-observability.md#评审质量与裁决)。飞书和 Telegram 支持回复本人的反馈，Telegram 还可同步已登记反馈的编辑。引用机器人原报告、其他 IM 原生回复、其他平台的编辑、删除事件及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
+AICR 可收集 GitHub、Gitea、兼容 Gitea 事件的 Forgejo 以及 GitLab MR 的反馈。IM 支持短码和显式撤回，飞书与 Telegram 还能回复本人的反馈或只有一个问题的机器人报告。Telegram 可选同步编辑。下文区分已实现接口和待验证的场景。[执行计划](../ai/review-quality-plan.md)列出验收条件。
 
 允许开发者向 IM 机器人发消息，也允许在已授权的 GitHub、Gitea 等仓库中提及 AICR、回复其评论或引用其报告。目标是把一条意见还原到当时的评审和源码，让维护者能按问题、根因、模型版本整理反馈并选择回归样本。首版只收集和分析，默认不公开回复、不自动重评、不关单、不改提示词。
 
 ## 当前可用接口
 
-标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `043_im_message_revisions`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
+标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `044_im_feedback_receipts`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 且能验证签名或令牌的触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
 
-同仓库、同实例的 `update_existing` PR 渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人摘要。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
+同仓库、同实例的 `update_existing` PR 渠道及 GitLab MR 摘要渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人摘要。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
 
 可信宿主先检查读取者的工作区权限，再调用 `bootstrapServerApp` 返回的 `options.readReviewFeedback?.({ triggerName, workspaceId, repositoryId, pullNumber })`。查询只返回当前允许名单内的最新有效陈述及能唯一绑定的版本。消息以作用域内的账号摘要标识操作者和原作者。摘要属于普通评论，行评的父 ID 与摘要 ID 即使数值相同也不能互认。此接口未开放 HTTP 路由。关闭开关保留既有表，移出允许名单会隐藏相应陈述，重新授权可恢复可见性。历史清理和保留期限尚未实现。
 
@@ -19,11 +19,17 @@
 
 GitHub 和 Gitea 支持在一行 Markdown 引文中保留摘要行末的唯一短码，下一段单独写 `@aicr fixed` 等显式陈述。只读取引文末尾的 16 位十六进制短码。引用内容不能提供命令、身份、裁决或版本，仍由已确认的同一 PR 报告回执决定绑定。正文另写不同短码时保留多个引用，等待人工处理。无正文提及、嵌套引文、多行引用和仅有序号时不从引文推断目标。带平台父评论 ID 的回复继续按原有父项规则处理。
 
-复验使用[签名与乱序回放](../../packages/server/test/review-feedback.test.ts)、[服务启动、发布与恢复](../../packages/server/test/review-feedback-store.test.ts)和[双库并发与重启](../../packages/store/test/review-feedback.test.ts)。上线前还需核对真实平台的事件形态、分页、授权撤销与消息清理。仅有评审正文、缺少稳定消息 ID 的载荷不会入库。
+复验使用[签名与乱序回放](../../packages/server/test/review-feedback.test.ts)、[服务启动、发布与恢复](../../packages/server/test/review-feedback-store.test.ts)和[双库并发与重启](../../packages/store/test/review-feedback.test.ts)。使用授权测试账号核对真实平台的事件形态、分页、授权撤销与消息清理。仅有评审正文、缺少稳定消息 ID 的载荷不会入库。
+
+### GitLab、Forgejo 与补收
+
+GitLab 为每轮 MR 摘要创建一条 Note。指定实例地址和项目 ID，核对 MR 的目标项目、内部编号、机器人账号以及全部短码。创建响应丢失时，重试只读[评论列表](https://docs.gitlab.com/api/notes/#list-all-merge-request-notes)，每页 100 条，最多 10 页。遇到重复 ID、结果不唯一或分页不完整，保留待对账状态。接收 `Note Hook` 时只处理可验证的 MR 评论。讨论串 ID 不能证明直接父项。Forgejo 入口只接收与 Gitea 兼容的签名、事件头和正文，按[实例版本](https://forgejo.org/docs/latest/user/webhooks/)验收。
+
+可信宿主核对工作区、仓库与 PR 读取权限后，可用[补收入口](../../packages/server/src/feedback-backfill.ts)按序传入归档的原始 Webhook。每次最多四页，每页 50 条，正文合计不超过 2 MiB，读取限时 10 秒。每页先复验凭据、顺序和 JSON，再按实时消息身份处理。只在整页处理完、授权仍有效时比较并更新游标。重试从上个完整页开始。补收不派发命令、不调用模型，不保存凭据和原文。宿主负责归档可用性，服务不会轮询平台。
 
 ### 按版本比较问题
 
-业务库升级至 `040_feedback_occurrences` 后，启用签名反馈的 GitHub、Gitea 托管 PR 摘要会在首次预留时记录可用的定位证据。宿主先核对读取者的工作区权限，再调用 `options.compareReviewFindings?.(target, previousRef, currentRef)`。目标结构同 `readReviewFeedback`。前后各提供一条已确认的短码，用于选取两个报告版本。比较覆盖两版报告中的全部问题，顺序由调用者指定。见[示例](../../example/README.md#signed-feedback-for-one-repository)。
+业务库升级至 `040_feedback_occurrences` 后，启用反馈并取得回执的托管 PR 或 MR 摘要会在首次预留时记录可用的定位证据。宿主先核对读取者的工作区权限，再调用 `options.compareReviewFindings?.(target, previousRef, currentRef)`。目标结构同 `readReviewFeedback`。前后各提供一条已确认的短码，用于选取两个报告版本。比较覆盖两版报告中的全部问题，顺序由调用者指定。见[示例](../../example/README.md#signed-feedback-for-one-repository)。
 
 查询复查当前触发器、静态绑定和配置版本。两个版本必须属于同一授权范围、PR、来源仓库、发布渠道和固定 Git 基线。跨仓库、版本相同、待对账、旧报告无快照、补丁版本不符或短码不唯一时返回 `undefined`。同一 head 的不同报告标注 `sameHead`。管理员可用 [HTTP 质量接口](../ai/review-observability.md#评审质量与裁决)查询并裁决选中的一对短码。
 
@@ -52,7 +58,7 @@ GitHub 和 Gitea 支持在一行 Markdown 引文中保留摘要行末的唯一�
 
 ### IM 单行反馈与按问题汇总
 
-先把业务库升级至 `043_im_message_revisions`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
+先把业务库升级至 `044_im_feedback_receipts`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
 
 1. [IM 回调](../../packages/server/src/im/callback-routes.ts)、[社交平台入口](../../packages/server/src/im/social-callback.ts)与长连接在平台认证后接收 `aicr feedback F-0123456789ABCDEF false_positive`。命令须独占一行。可用陈述为 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。本阶段每条命令只针对一个已有问题。
 2. [接收器](../../packages/server/src/im/feedback.ts)检查单独的 `feedback` 授权、连接身份、精确账号、会话、有效期和 1 至 32 个显式仓库别名。项目身份包含命名空间、工作区、触发器、实例、机器人、仓库 ID 与全名。只读取授权项目中命中该短码且已确认的版本。没有命中或命中多份都不写陈述。平台确认响应不表示已写入。Discord 仅私密确认收到请求。
@@ -65,11 +71,13 @@ GitHub 和 Gitea 支持在一行 Markdown 引文中保留摘要行末的唯一�
 
 回归覆盖[签名飞书与 PR 更新](../../packages/server/test/review-feedback-store.test.ts)、[企业微信回调](../../packages/server/test/im-callback-routes.test.ts)、[社交平台重投与撤权](../../packages/server/test/social-im-callbacks.test.ts)和[长连接更换](../../packages/server/test/im-long-connection-service.test.ts)。真实账号与平台版本仍待验收。
 
-Telegram 群内可直接回复自己的有效反馈，输入 `/aicr@YourBot feedback fixed`，私聊使用 `/aicr feedback fixed`。经认证的 `reply_to_message` 必须来自本人、同一会话，且能定位仍在原授权下的有效陈述。系统忽略父消息正文。外部引用、转发、匿名代发和话题消息不能提供目标。显式短码独立解析。
+Telegram 群内可直接回复自己的有效反馈，输入 `/aicr@YourBot feedback fixed`，私聊使用 `/aicr feedback fixed`。经认证的 `reply_to_message` 须能识别本人及同一会话，且能定位仍在原授权下的有效陈述。系统忽略父消息正文。外部引用、转发、匿名代发和话题消息不能提供目标。显式短码独立解析。
+
+也可直接回复同一机器人的单问题报告。飞书应用使用 `chat_id`，Telegram 使用绑定的机器人连接。发送成功后记录连接、会话和消息 ID 的摘要，按同一轮已确认的 PR 或 MR 回执核对问题指纹。接收时重查当前绑定。多问题、缺少回执、跨会话或消息 ID 对应多个目标时，请显式填写短码。保存映射失败不会重发通知。
 
 启用[编辑订阅](slack-discord-telegram.md#telegram-反馈修订)后，按以下顺序核对。
 
-1. 仅对已入库并能重新通过当前授权的消息处理编辑。用连接身份、账号、会话和消息编号生成摘要，原投递键保持不变。旧版无消息摘要、编辑先于原消息抵达或查不到原记录时忽略该次编辑，不缓存聊天正文。需要时另发一条明确反馈。
+1. 用连接身份、授权、项目、账号、会话和消息编号识别原消息。若编辑先到，只保留定位摘要、顺序及受控标签或失效标记，最长 24 小时，每个命名空间最多 1024 条。原消息到达后重新核对授权和短码，合并最新编辑后才记录首条陈述。过期或被淘汰的编辑不再生效。
 2. 先比较 `edit_date`，同一秒再比较 `update_id`。数据库按原作用域、消息、授权、账号、会话和短码原子更新，拒绝过期和重复事件。陈述相同只更新排序字段。更改标签后，原来的证据摘要过期。
 3. 改到其他短码、删掉命令文本或改成其他指令，只移除这一条陈述的贡献。后来的有效编辑可以在原短码上恢复陈述。若已另发 `withdraw`，旧消息的后续编辑不能越过撤回。编辑本身不能撤回其他陈述。普通消息删除没有对应的通用回调，需另发撤回命令。
 
@@ -119,7 +127,7 @@ IM 首版提供单行命令和报告回复，支持交互的渠道再加卡片�
 | --- | --- | --- |
 | GitHub | [事件定义](https://docs.github.com/en/webhooks/webhook-events-and-payloads)中的 `issue_comment` 覆盖 Issue 和 PR 普通评论，另接 `pull_request_review_comment` 行评及 `pull_request_review` 评审正文。区分 comment、review 和 PR 的 ID。按事件分别检查 Issues、Pull requests 读取权限 | [行评回复](https://docs.github.com/en/rest/pulls/comments)可用 `in_reply_to_id`。普通评论按[评论资源](https://docs.github.com/en/rest/issues/comments)和原报告定位。按[验签说明](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)验证原文。按[投递约定](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)处理重投复用 delivery ID |
 | Gitea 1.25.4 | 同时保留 [X-Gitea-Event 和 X-Gitea-Event-Type](https://github.com/go-gitea/gitea/blob/v1.25.4/services/webhook/deliver.go#L124-L127)。按[事件映射](https://github.com/go-gitea/gitea/blob/v1.25.4/modules/webhook/type.go#L74-L89)，普通 PR 评论的两值为 `issue_comment` 和 `pull_request_comment`，Review 评论为 `pull_request_comment` 和 `pull_request_review_comment`。按[载荷](https://github.com/go-gitea/gitea/blob/v1.25.4/services/webhook/notifier.go#L688-L725)区分 `comment.body` 与 `review.content` | 该版本 [ReviewPayload](https://github.com/go-gitea/gitea/blob/v1.25.4/modules/structs/hook.go#L427-L432) 只有类型和正文。需要时按 PR 查[评审和行评](https://github.com/go-gitea/gitea/blob/v1.25.4/routers/api/v1/repo/pull_review.go)或[普通评论](https://github.com/go-gitea/gitea/blob/v1.25.4/routers/api/v1/repo/issue_comment.go)。无法唯一反查时保留未绑定记录。Forgejo 逐版本另验 |
-| GitLab | 复用 `Note Hook`，读取 [Comment events](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) 的 `object_attributes.note`、`noteable_type` 和目标，先限 MR 与 Issue。按实例支持的[认证方式](https://docs.gitlab.com/user/project/integrations/webhooks/)接入 | 用[讨论串](https://docs.gitlab.com/api/discussions/)核对 project、目标 iid、discussion 和 note。对无删除通知的平台提供主动撤回和有界对账 |
+| GitLab | 复用 `Note Hook`，按[评论事件](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events)核对项目、MR、作者、操作者和 `create` 或 `update`。忽略系统和内部评论 | [讨论串](https://docs.gitlab.com/api/discussions/)内的评论仍须携带可验证引用。暂不从讨论串推断父评论，不覆盖 Issue 或没有投递的删除事件 |
 
 GitHub 和 Gitea 为首批。其他平台逐一通过等价测试再开放。平台原生订阅可多于采集范围，处理器应丢弃无关正文。授权的补扫任务只读已有报告及明确绑定的讨论，按实例、仓库、资源种类分开保存游标。更新时间重叠读取、按资源 ID 去重，整页落库后才推进游标。限页数、时间窗、请求速率和并发，遇限流按平台提示退避。缺页、无权、找不到或正文缺失均标记未知，不能据此推断撤回。补扫无法覆盖无报告关联的所有遗漏提及，单独显示覆盖范围和积压。
 

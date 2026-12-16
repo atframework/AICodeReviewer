@@ -713,6 +713,7 @@ interface ManagedReviewComment {
 
 export interface ManagedReviewFeedback {
 	readonly botId: string;
+	readonly repositoryId?: string;
 	publish(problems: readonly ReviewProblem[], send: (references: readonly string[]) => Promise<DispatchResult>,
 		lookup: () => Promise<readonly ManagedReviewComment[]>): Promise<DispatchResult>;
 }
@@ -2723,6 +2724,7 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 }
 
 export interface GitlabMergeRequestReviewOptions {
+	readonly feedback?: ManagedReviewFeedback | undefined;
 	readonly baseUrl?: string;
 	readonly token?: string;
 	readonly projectId: string | number;
@@ -2791,6 +2793,40 @@ export function createGitlabMergeRequestReviewDispatcher(
 	}
 
 	const notesEndpoint = `${mrPath}/notes`;
+	function verifiedNote(data: unknown): Record<string, unknown> | undefined {
+		if (!data || typeof data !== "object" || !options.feedback?.repositoryId) return;
+		const note = data as Record<string, unknown>;
+		const user = note.author as { id?: unknown } | undefined;
+		if (String(user?.id) !== options.feedback.botId || String(note.project_id) !== options.feedback.repositoryId ||
+			note.noteable_type !== "MergeRequest" || String(note.noteable_iid) !== String(options.mergeRequestIid) ||
+			note.system !== false || note.internal === true || note.confidential === true || typeof note.body !== "string") return;
+		return { ...note, user };
+	}
+	async function findFeedbackNotes(): Promise<ManagedReviewComment[]> {
+		const comments: ManagedReviewComment[] = [];
+		const ids = new Set<number>();
+		// Reconcile an uncertain POST only on a complete, bounded read. Never post a second copy.
+		for (let page = 1; page <= 10; page++) {
+			const response = await fetchImpl(`${notesEndpoint}?order_by=created_at&sort=asc&per_page=100&page=${page}`,
+				{ method: "GET", headers });
+			if (!response.ok) throw new Error("Unable to verify GitLab note receipts");
+			const notes: unknown = await response.json();
+			if (!Array.isArray(notes) || notes.length > 100) throw new Error("Invalid GitLab notes page");
+			for (const note of notes) {
+				if (!Number.isSafeInteger(note?.id) || ids.has(note.id)) throw new Error("Ambiguous GitLab note page");
+				ids.add(note.id);
+				const verified = verifiedNote(note);
+				if (verified) comments.push(...parseManagedReviewComments([verified], options.feedback?.botId));
+			}
+			const next = response.headers?.get("x-next-page")?.trim();
+			const linked = /\brel\s*=\s*"?next\b/iu.test(response.headers?.get("link") ?? "");
+			if ((next && next !== String(page + 1)) || (!notes.length && (next || linked))) {
+				throw new Error("Incomplete GitLab note page");
+			}
+			if (!next && !linked && notes.length < 100) return comments;
+		}
+		throw new Error("GitLab notes page limit reached");
+	}
 	let attachSummaryLabels: (problems?: readonly ReviewProblem[]) => Promise<void> = () => Promise.resolve();
 
 	const dispatcher: GitlabMergeRequestReviewDispatcher = {
@@ -2841,9 +2877,17 @@ export function createGitlabMergeRequestReviewDispatcher(
 			};
 		},
 		async publishSummary(summary: string, problems?: readonly ReviewProblem[]): Promise<DispatchResult> {
-			const result = summary.trim().length > 0
-				? await post(notesEndpoint, { body: summary }, "GitLab merge request note API")
-				: undefined;
+			let result: DispatchResult | undefined;
+			if (summary.trim() && options.feedback && problems?.length) {
+				result = await options.feedback.publish(problems, async references => {
+					const body = buildReviewSummaryCommentBody(summary, problems.map((p, i) =>
+						({ ...p, [feedbackRef]: references[i]! })), new Set(), channel, options.headSha);
+					const sent = await post(notesEndpoint, { body }, "GitLab merge request note API");
+					return { ...sent, raw: verifiedNote(sent.raw) };
+				}, findFeedbackNotes);
+			} else if (summary.trim()) {
+				result = await post(notesEndpoint, { body: summary }, "GitLab merge request note API");
+			}
 			await attachSummaryLabels(problems);
 
 			return result ?? { channel, status: "published", raw: {} };

@@ -1,6 +1,7 @@
 import { contentHashOf } from "@aicr/core";
 import type { StoreDb } from "./database.js";
 import { qualityLedger } from "./review-quality.js";
+import { imFeedbackReceipts } from "./im-feedback-receipts.js";
 
 export const REVIEW_FEEDBACK_SQL = `
   CREATE TABLE review_feedback_reports (
@@ -144,6 +145,7 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
   return {
     namespace,
     ...qualityLedger(namespace, query, readSnapshot),
+    ...imFeedbackReceipts(namespace, query),
     async reserve(scope: string, version: string, entries: readonly ReviewFeedbackEntry[], snapshot?: FindingSnapshot,
       report?: { pull: number; run: string }) {
       if (!hash.test(scope) || !hash.test(version)) throw new Error("Invalid feedback report identity");
@@ -236,11 +238,19 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
         event.messageKey, source, contentHashOf(subject), editDate, update, subject]);
       return changed.length === 1;
     },
-    async receiveIm(event: ReviewFeedbackEvent, parentKey?: string, message?: { source: string; replySource?: string }) {
+    async receiveIm(event: ReviewFeedbackEvent, parentKey?: string, message?: {
+      source: string; replySource?: string; reportReply?: boolean;
+      prior?: { date: number; update: number; statement?: ReviewFeedbackEvent["statement"] };
+    }) {
       const withdrawal = imSubject(event);
       if (event.operation === "delete" || !event.principals || (message && (!hash.test(message.source) ||
-            (message.replySource !== undefined && (!parentKey || !hash.test(message.replySource)))))) throw new Error("Invalid IM receipt");
-      const payload = event.operation === "record" ? encodePayload(event) : withdrawal;
+            (message.replySource !== undefined && ((!parentKey && !message.reportReply) || !hash.test(message.replySource)))))) {
+        throw new Error("Invalid IM receipt");
+      }
+      // An early edit is folded into the first visible row, never into a separate claim or withdrawal.
+      const prior = event.operation === "record" ? message?.prior : undefined;
+      const operation = prior && !prior.statement ? "delete" : event.operation;
+      const payload = operation === "record" ? encodePayload(prior?.statement ? { ...event, statement: prior.statement } : event) : withdrawal;
       // Order by accepted delivery, even across replicas with skewed clocks. Retry sequence collisions only.
       for (let retry = 0; retry < 8; retry++) {
         let sequence: number | undefined;
@@ -261,15 +271,16 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
           sequence = Number(parent.last_sequence) + 1;
         }
         const inserted = await query(`INSERT INTO review_feedback_events
-          (namespace, scope, message_key, version, operation, payload_json, im_key, im_sequence, im_source, im_reply_source, im_subject)
+          (namespace, scope, message_key, version, operation, payload_json, im_key, im_sequence, im_source, im_reply_source, im_subject,
+           im_edit_date, im_edit_update)
           SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(im_sequence),0)+1 FROM review_feedback_events
-            WHERE namespace=? AND scope=?)), ?, ?, ?
+            WHERE namespace=? AND scope=?)), ?, ?, ?, ?, ?
           ${parentKey ? `WHERE EXISTS (SELECT 1 FROM review_feedback_events WHERE namespace=? AND scope=?
             AND im_key=? AND operation='record')` : ""}
           ON CONFLICT DO NOTHING RETURNING version`,
-        [namespace, event.scope, event.messageKey, event.version, event.operation, payload,
+        [namespace, event.scope, event.messageKey, event.version, operation, payload,
           event.messageKey, sequence ?? null, namespace, event.scope, message?.source ?? null, message?.replySource ?? null,
-          message ? contentHashOf(withdrawal) : null,
+          message ? contentHashOf(withdrawal) : null, prior?.date ?? null, prior?.update ?? null,
           ...(parentKey ? [namespace, event.scope, parentKey] : [])]);
         if (inserted.length || (await query(`SELECT 1 FROM review_feedback_events WHERE namespace=?
           AND (im_key=? OR im_source=?)`, [namespace, event.messageKey, message?.source ?? null])).length) return;

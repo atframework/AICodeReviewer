@@ -17,6 +17,7 @@ interface SocialMessage {
   readonly deliveryKey: string;
   readonly text: string;
   readonly parentMessageId?: string;
+  readonly parentBotId?: string;
 }
 
 export type SocialProtocolResult =
@@ -304,7 +305,8 @@ export function verifyTelegramCommand(input: {
     const direct = feedback && messageId && parentId && Number(parentId) > 0 && parentId !== messageId &&
       message.external_reply === undefined && !telegramForwarded(parent) && parent.sender_chat === undefined &&
       parent.message_thread_id === undefined && parent.is_topic_message !== true && parent.business_connection_id === undefined &&
-      author.is_bot === false && id(author.id) === actorId && id(sameChat.id) === chatId && sameChat.type === chat.type;
+      id(sameChat.id) === chatId && sameChat.type === chat.type;
+    const botId = author.is_bot === true ? id(author.id) : undefined;
     const common: SocialMessage = {
       actor: { type: "telegram_user_id", id: actorId },
       conversation:
@@ -313,7 +315,8 @@ export function verifyTelegramCommand(input: {
           : { kind: "group", id: chatId },
       deliveryKey: String(raw.update_id),
       text: text ?? "",
-      ...(direct ? { parentMessageId: parentId } : {}),
+      ...(direct && author.is_bot === false && id(author.id) === actorId ? { parentMessageId: parentId } : {}),
+      ...(direct && botId ? { parentMessageId: parentId, parentBotId: botId } : {}),
     };
     if (editing) {
       const editDate = Number(message.edit_date);

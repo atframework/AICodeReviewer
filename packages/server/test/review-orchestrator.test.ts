@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { once } from "node:events";
 import { createServer, type IncomingHttpHeaders } from "node:http";
@@ -7,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
+import { executeShadowReview, shadowSourceSchema, type ShadowSourceReceipt } from "../src/review-route-shadow-runtime.js";
 
 import type { AgentAdapter } from "@aicr/agents";
 import { createAgentAdapter, createBuiltinFrameReader, encodeBuiltinFrame, materializeRuntimeBundle } from "@aicr/agents";
@@ -1206,6 +1208,46 @@ describe("runReviewOrchestration", () => {
       });
       expect(result.status).toBe("skipped");
       expect(complete).toHaveBeenCalledOnce();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  it("replays only the admitted PR intent and source snapshot without a second publication", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const root = await mkdtemp(join(process.cwd(), "build/tmp/intent-replay-"));
+    const vcs = createVcs(root);
+    const primary = vi.fn(async () => ({ providerId: model.providerId, modelId: model.modelId, content: '{"skipReason":"lgtm"}', raw: null }));
+    const receipts: ShadowSourceReceipt[] = [];
+    try {
+      for (const goal of ["preserve cursor", "reset cursor"]) {
+        const reviewEvent = { ...createReviewEventFixture(), title: "paging", reviewIntent: { goal } };
+        await runReviewOrchestration({ reviewEvent, provider: "gitea", eventName: "pull_request", payload: {} }, {
+          baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, vcs, model, llm: { complete: primary },
+          configVersion: { configSnapshotId: "test", databaseRevision: 1, fileDigest: "fixture" },
+          selectReviewRoute: async () => ({ modelOptions: { model, llm: { complete: primary } },
+            selection: { chain: "main", classification: { tier: "simple", reason: "classified" },
+              strategyName: null, recovered: false, scheduleShadow: async row => { receipts.push(row); } } }),
+        });
+      }
+      expect(receipts).toHaveLength(2);
+      expect(receipts[0]!.fingerprint).not.toBe(receipts[1]!.fingerprint);
+      const { configSnapshotId, ...saved } = receipts[0]!;
+      const source = shadowSourceSchema.parse(JSON.parse(JSON.stringify({ ...saved, chain: "reference" })));
+      const replay = vi.fn(async (_input: { messages: readonly { content: unknown }[] }) =>
+        ({ providerId: "fixture", modelId: "shadow", content: '{"skipReason":"lgtm"}', raw: null }));
+      const publish = vi.fn();
+      const run = (changed: typeof source) => executeShadowReview({ workspaceId: "ws", runId: "first", decisionId: "decision",
+        executionId: randomUUID(), configSnapshotId, phase: "shadow", remainingMs: 20000, deadline: Date.now() + 20000,
+        fence: "test", source: {} }, changed, {
+        model: { ...model, providerId: "fixture", modelId: "shadow", costInputPerMTok: 0, costOutputPerMTok: 0,
+          maxInputTokens: 100000, maxOutputTokens: 6000 }, llm: { complete: replay }, vcs,
+        sourceRootResolver: () => root, baseSystemPrompt: "{{TASK_CONTEXT}}", outputPublisherResolver: publish,
+      }, 1000, async () => {}, new AbortController().signal);
+      await run(source);
+      expect(replay).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(replay.mock.calls[0])).toContain("preserve cursor");
+      expect(await run({ ...source, event: receipts[1]!.event })).toMatchObject({
+        assessment: { assessment: { state: "unknown", reason: "unavailable_source" } }, costMicros: 0 });
+      expect(replay).toHaveBeenCalledTimes(1);
+      expect(publish).not.toHaveBeenCalled();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
   it.each([false, true])("passes full-file policy, intent and pinned version to the reviewer (compression %s)", async compressed => {

@@ -255,11 +255,13 @@ describe("persistent review deferrals", () => {
     };
     const pendingEvent = {
       ...baseEvent,
+      reviewIntent: { goal: "preserve cursors", tests: "resume from page 2" },
       url: "https://gitea.internal.corp/owent/example/pulls/42",
       branch: "feature-42",
     };
     const claimedEvent = {
       ...baseEvent,
+      reviewIntent: { goal: "reset cursors" },
       url: "https://gitea.internal.corp/owent/example/pulls/43",
       branch: "feature-43",
     };
@@ -318,6 +320,10 @@ describe("persistent review deferrals", () => {
       await vi.runOnlyPendingTimersAsync();
 
       expect(seen.sort()).toEqual(["feature-42", "feature-43"]);
+      expect(sourceRootResolver.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ branch: "feature-42", reviewIntent: pendingEvent.reviewIntent }),
+        expect.objectContaining({ branch: "feature-43", reviewIntent: claimedEvent.reviewIntent }),
+      ]));
       expect((await listPendingReviewDeferrals(store))).toHaveLength(0);
     } finally {
       vi.clearAllTimers();

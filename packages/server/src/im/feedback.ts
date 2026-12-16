@@ -34,6 +34,7 @@ export interface ImFeedbackMessage {
   readonly text: string;
   readonly deliveryKey: string;
   readonly parentMessageId?: string;
+  readonly parentBotId?: string;
   readonly telegramMessageId?: string;
   readonly editDate?: number;
   readonly destinationReady?: () => boolean;
@@ -44,6 +45,10 @@ export interface ImFeedbackMessage {
 }
 
 export type ImFeedbackReceiver = (config: AppConfig, input: ImFeedbackMessage) => Promise<boolean>;
+
+export function imReportKey(identity: string, chat: string, message: string) {
+  return contentHashOf(["im-report", identity, chat, message]);
+}
 
 /** Runs after platform verification. Never fall through to commands on an invalid feedback line. */
 export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: () => Promise<AppConfig>): ImFeedbackReceiver {
@@ -70,24 +75,47 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
     const sourceKey = (id: string | undefined) => connection.kind === "telegram_bot" && id && /^[1-9]\d*$/u.test(id)
       ? contentHashOf(["telegram-message", identity, actor, conversation, id]) : undefined;
     const source = sourceKey(input.telegramMessageId);
-    const replySource = source && !match?.[1] ? sourceKey(input.parentMessageId) : undefined;
-    const original = editing && source ? await store.imSource(source) : undefined;
-    if (editing && (!original || original.grant !== imGrant)) return true;
+    const permitted = projects(config, store.namespace, auth.binding);
+    if (!permitted.length) return true;
+    const parentId = !match?.[1] && input.parentMessageId;
+    const botReply = parentId && ((connection.kind === "telegram_bot" && input.parentBotId === connection.bot_id) ||
+      (connection.kind === "feishu_app" && conversation.kind === "group" && parentId !== deliveryKey));
+    const reportKey = botReply ? imReportKey(identity, "id" in conversation ? conversation.id : actor.id, parentId) : undefined;
+    const replySource = source && parentId ? (input.parentBotId ? reportKey : sourceKey(parentId)) : undefined;
+    const pendingKey = source && contentHashOf(["pending-edit", source, imGrant, permitted.sort()]);
+    const authorized = async () => {
+      if (config !== await current()) return false;
+      const latest = authorizeImCommand(request);
+      if (latest.kind !== "authorized" || latest.binding !== auth.binding) return false;
+      input.signal?.throwIfAborted();
+      if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) throw new Error("Feedback admission timed out");
+      return true;
+    };
+    let original = editing && source ? await store.imSource(source) : undefined;
+    if (editing && original && original.grant !== imGrant) return true;
     if (editing && input.destinationReady && !input.destinationReady()) throw new Error("Feedback destination unavailable");
+    if (input.editDate !== undefined && !original && source && pendingKey) {
+      if (!await authorized()) return true;
+      await store.deferImEdit(pendingKey, { date: input.editDate, update: Number(deliveryKey),
+        target: contentHashOf(match?.[1] ?? replySource ?? ""), statement });
+      // If the original raced the insert, both workers reconcile using the same ordered revision.
+      original = await store.imSource(source);
+    }
+    if (editing && (!original || original.grant !== imGrant)) return true;
     const replied = !editing && replySource ? await store.imSource(replySource) : undefined;
     const parentKey = !match?.[1] && connection.kind === "feishu_app" && input.parentMessageId &&
       input.parentMessageId !== deliveryKey ? contentHashOf(["im", identity, input.parentMessageId]) :
       replied?.active ? replied.key : undefined;
     const parent = parentKey ? await store.imParent(parentKey) : undefined;
-    const reference = original?.reference ?? match?.[1] ?? parent?.reference;
+    const bot = !editing && reportKey ? await store.imReport(reportKey, permitted) : undefined;
+    if (bot && parent) return true;
+    const reference = original?.reference ?? match?.[1] ?? parent?.reference ?? bot?.reference;
     if (!reference || (parent && parent.grant !== imGrant)) return true;
-    const report = await store.lookup(projects(config, store.namespace, auth.binding), reference);
+    const report = await store.lookup(permitted, reference);
     if (!report || (parent && report.scope !== parent.scope) || (original && original.scope !== report.scope) ||
-        config !== await current()) return true;
-    const latest = authorizeImCommand(request);
-    if (latest.kind !== "authorized" || latest.binding !== auth.binding) return true;
-    input.signal?.throwIfAborted();
-    if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) throw new Error("Feedback admission timed out");
+        (bot && (bot.scope !== report.scope || bot.version !== report.version))) return true;
+    const pending = pendingKey ? await store.deferredImEdit(pendingKey) : undefined;
+    if (!await authorized()) return true;
     const { scope } = report;
     const subject = { scope, references: [reference], imGrant,
       principals: [contentHashOf([scope, actor.type, actor.id]), contentHashOf([scope, conversation])] };
@@ -96,13 +124,27 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
       await store.reviseIm({ ...subject, messageKey: original.key, version: Date.now(),
         ...(same && statement ? { operation: "record", statement } : { operation: "delete" }) },
       source, input.editDate, Number(deliveryKey));
-      return true;
+    } else {
+      const matches = pending && (pending.target === contentHashOf(reference) ||
+        (replySource && pending.target === contentHashOf(replySource)));
+      await store.receiveIm({
+        ...subject, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(),
+        operation: statement ? "record" : "withdraw",
+        ...(statement ? { statement } : {}),
+      }, bot ? undefined : parentKey, source ? { source, ...(replySource ? { replySource } : {}), reportReply: !!bot,
+        ...(pending ? { prior: { ...pending, statement: matches ? pending.statement : undefined } } : {}) } : undefined);
     }
-    await store.receiveIm({
-      ...subject, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(),
-      operation: statement ? "record" : "withdraw",
-      ...(statement ? { statement } : {}),
-    }, parentKey, source ? { source, ...(replySource ? { replySource } : {}) } : undefined);
+    if (source && pendingKey) {
+      const latest = await store.deferredImEdit(pendingKey);
+      if (!latest) return true;
+      const row = await store.imSource(source);
+      if (row?.grant !== imGrant || row.scope !== scope || row.reference !== reference || !await authorized()) return true;
+      const same = latest.target === contentHashOf(reference) || (row.replySource && latest.target === contentHashOf(row.replySource));
+      await store.reviseIm({ ...subject, messageKey: row.key, version: Date.now(),
+        ...(same && latest.statement ? { operation: "record", statement: latest.statement } : { operation: "delete" }) },
+      source, latest.date, latest.update);
+      await store.clearImEdit(pendingKey, latest.date, latest.update);
+    }
     return true;
   };
 }

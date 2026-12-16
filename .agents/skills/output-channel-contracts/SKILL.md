@@ -174,13 +174,21 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   For a quoted GitHub or Gitea summary, replay the actual rendered line after
   a PATCH. Require a separate mention and label, then verify the original
   report version. A quote cannot authorize a command or resolve conflicting codes.
+  For GitLab MR notes, verify instance, project, MR IID, author and editor.
+  Exercise a lost response with paginated recovery and ambiguous matches.
+  A discussion ID cannot identify a parent. Check Forgejo against the actual
+  signature and event headers. For [archive replay](../../../docs/design/review-feedback.md#gitlabforgejo-与补收),
+  interrupt a page and replay a live event. Check the cursor, command count,
+  model calls and absence of stored credentials.
   For Feishu and Telegram replies without a short code, use the verified immediate parent,
   check the same grant, account and chat, then fence concurrent withdrawals
   in the store. Test both Feishu transports and replay after withdrawal.
   Thread roots and quoted text cannot supply the parent identity.
+  For a bot report require exactly one confirmed finding and matching IM and
+  PR receipts. Test a stale report, reused message ID and cross-chat reply.
   For [Telegram edits](../../../docs/design/slack-discord-telegram.md#telegram-反馈修订),
   distinguish the delivery ID from the chat-scoped message ID. Exercise
-  out-of-order edits, an edited review command and a later withdrawal in
+  edits before the original, conflicting targets, expiry and a later withdrawal in
   `social-im-callbacks.test.ts`. Keep edit subscriptions opt-in.
   On publication recovery, reuse the journaled card action id and await the
   send-side binding; a new opaque id changes the request and can duplicate a

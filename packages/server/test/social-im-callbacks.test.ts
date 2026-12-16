@@ -14,11 +14,15 @@ import {
 } from "@aicr/store";
 import { registerImCallbackRoutes } from "../src/im/callback-routes.js";
 import { createReviewFeedbackStore } from "@aicr/store";
-import { parseEffectiveConfig } from "@aicr/core";
+import { contentHashOf, createReviewEvent, parseEffectiveConfig } from "@aicr/core";
+import { computeProblemFingerprint } from "@aicr/outputs";
+import { createOutputPublisherFromConfig } from "../src/bootstrap.js";
+import { bindReviewFeedback, targetScope } from "../src/review-feedback.js";
 import { createImFeedbackReceiver, feedbackProject, imFeedbackAccess } from "../src/im/feedback.js";
 import { ImReplyService } from "../src/im/reply-service.js";
 import {
   platforms,
+  apiFixture,
   fixture,
   readyClient,
   callbackRequest,
@@ -121,6 +125,7 @@ it.each(platforms)("records one authorized %s statement without creating a revie
 it("binds Telegram replies to the sender's original receipt and edits one immutable message without dispatch", async () => {
   const { connection, actor, conversation } = fixture("telegram");
   const config = parseEffectiveConfig({
+    outputs: { channels: [{ name: "tg", kind: "telegram_bot", connection: "bot", chat_id: "-1001234567890" }] },
     triggers: [{ name: "git", kind: "github", webhook_secret: "test", review_feedback: {
       enabled: true, repository_id: "1", bot_id: "2", bot_login: "test", allowed_user_ids: ["3"] } }],
     workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: "org/demo" } } } },
@@ -204,6 +209,47 @@ it("binds Telegram replies to the sender's original receipt and edits one immuta
   const raw = store.sqlite.prepare("SELECT * FROM review_feedback_events").all();
   expect(raw).toHaveLength(3);
   expect(JSON.stringify(raw)).not.toMatch(/private replacement|234567891|1001234567890|untrusted|TestBot/u);
+  // Webhook workers can receive a correction before the original, including a same-second older edit.
+  await send(27, 30, changed, 110);
+  await send(26, 30, record, 110);
+  await send(28, 31, "review demo " + SHA, 111);
+  await send(29, 32, "feedback " + other + " fixed", 112);
+  expect(await labels()).toEqual([]);
+  await send(24, 30, record);
+  await send(25, 31, record);
+  await send(23, 32, record);
+  expect(await labels()).toEqual(["false_positive"]);
+  await send(24, 30, record);
+  await send(30, 30, record, 109);
+  expect(await labels()).toEqual(["false_positive"]);
+  await send(33, 34, "feedback missed", 113, { reply_to_message: { ...parent, message_id: 30 } });
+  await send(32, 34, "feedback fixed", undefined, { reply_to_message: { ...parent, message_id: 30 } });
+  expect(await labels()).toEqual(["false_positive", "missed"]);
+  const trigger = config.triggers[0]!;
+  const target = { triggerName: "git", workspaceId: "ws", repositoryId: "1", pullNumber: 17 };
+  const webhook = bindReviewFeedback(trigger, { ...target, webhookSecret: "test", repoRef: "org/demo" }, ledger);
+  const ownScope = targetScope(trigger, webhook, target)!;
+  const finding = { file: "a.ts", line: 1, category: "logic", severity: "warning" as const, message: "example" };
+  const event = createReviewEvent({ triggerName: "git", provider: "github", workspaceId: "ws",
+    targetKind: "pull_request", repoRef: "org/demo", headSha: SHA, author: {}, reason: "review" });
+  const publisher = createOutputPublisherFromConfig(config, "tg", 17, "ws", event, dir, undefined, undefined, undefined,
+    undefined, { store: ledger, runId: "one", payload: { repository: { id: 1, full_name: "org/demo" } } });
+  vi.stubGlobal("fetch", apiFixture("telegram"));
+  try {
+    expect(await publisher!.publishSummary!("Summary", [finding])).toMatchObject({ status: "published", externalId: "123" });
+  } finally { vi.unstubAllGlobals(); }
+  const report = { ...parent, message_id: 123, from: { id: 123456789, is_bot: true } };
+  await send(35, 50, "feedback fixed", undefined, { reply_to_message: report });
+  const code = "F-0123456789ABCDE0";
+  await ledger.reserve(ownScope, version, [{ reference: code, findingId: version,
+    fingerprint: contentHashOf(computeProblemFingerprint(finding)) }], undefined, { pull: 17, run: "one" });
+  await ledger.confirm(ownScope, version, "321", project);
+  await send(36, 51, "feedback missed", undefined, { reply_to_message: { ...report, from: { ...report.from, id: 999 } } });
+  await send(37, 52, "feedback fixed", undefined, { reply_to_message: { ...report, forward_origin: {} } });
+  expect(await ledger.events(ownScope)).toEqual([]);
+  await send(38, 53, "feedback fixed", undefined, { reply_to_message: report });
+  await send(39, 53, "feedback missed", 150, { reply_to_message: report });
+  expect(await ledger.events(ownScope)).toMatchObject([{ statement: "missed", references: [code] }]);
   expect(store.db.select().from(imReviewRequests).all()).toEqual([]);
   expect(await claimDueImReplyNotifications(store, { now: new Date(), owner: "check", limit: 2 })).toEqual([]);
 });

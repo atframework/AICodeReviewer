@@ -214,7 +214,7 @@ apply 先检查 `getMe` 和 `getWebhookInfo`，拒绝覆盖其他 webhook URL。
 
 先按 [IM 反馈说明](/zh-cn/integrations/im-bots/)为具体用户、会话和仓库启用 `feedback`。群里发送 `/aicr@YourBot feedback F-0123456789ABCDEF confirmed`，替换机器人名和短码。直接回复自己的有效反馈时，可省略短码，发送 `/aicr@YourBot feedback fixed`。私聊使用 `/aicr feedback fixed`。转发、跨会话引用和话题消息不能提供短码。
 
-需要同步编辑时，在上面的注册命令追加 `--telegram-feedback-edits`，核对预览包含 `["message", "edited_message"]`，再按原流程应用。服务不会自动修改订阅。只更新已登记的原消息。改到其他短码或改成普通文本会移除该条陈述，编辑成命令不会触发评审。早于原消息到达的编辑会忽略，需要时请重新发送反馈。
+需要同步编辑时，在上面的注册命令追加 `--telegram-feedback-edits`，核对预览包含 `["message", "edited_message"]`，再按原流程应用。服务不会自动修改订阅。改到其他短码或改成普通文本会移除该条陈述，编辑成命令不会触发评审。如果编辑先到，系统最多保留 24 小时的修订信息，每个命名空间上限 1024 条，不缓存聊天正文。原消息到达并通过授权后才应用最新修订。
 
 删除普通聊天消息不会自动撤回反馈。请在原会话另发 `/aicr@YourBot feedback F-0123456789ABCDEF withdraw`，撤回自己在同一授权下对该短码的历史陈述。
 

@@ -177,7 +177,8 @@ import {
 } from "@aicr/core";
 
 import type { VcsWebhookConfig } from "./webhook-common.js";
-import { bindReviewFeedback, managedReviewFeedback, readFindingComparison, readReviewFeedback } from "./review-feedback.js";
+import { bindReviewFeedback, imReportRecorder, managedReviewFeedback, readFindingComparison, readReviewFeedback } from "./review-feedback.js";
+import { backfillReviewFeedback } from "./feedback-backfill.js";
 import { createImFeedbackReceiver } from "./im/feedback.js";
 import { RoutingReceiptResolver } from "./routing-resolver.js";
 import {
@@ -2882,12 +2883,18 @@ export function createOutputPublisherFromConfig(
   ) as "always_new" | "update_existing" | undefined;
   const headSha = reviewEvent?.headSha;
   const feedback = feedbackContext && trigger?.review_feedback?.enabled && reviewEvent &&
-    trigger.kind === reviewEvent.provider && channel.kind === trigger.kind + "_pr_review" &&
+    trigger.kind === reviewEvent.provider && channel.kind === (trigger.kind === "forgejo" ? "gitea" : trigger.kind) + "_pr_review" &&
     channelReviewUpdateStrategy !== "always_new" && baseUrl === triggerConfig.base_url &&
     workspaceRepoRef === `${owner}/${repo}` && pullNumber !== undefined
     ? managedReviewFeedback(feedbackContext.store, bindReviewFeedback(trigger,
       buildWebhookConfigFromTrigger(config, trigger), feedbackContext.store),
     reviewEvent, feedbackContext.payload, feedbackContext.runId, channel.name, pullNumber, trigger, feedbackContext.diff) : undefined;
+  const recordReport = feedbackContext && sourceTrigger?.review_feedback?.enabled && reviewEvent &&
+    sourceTrigger.kind === reviewEvent.provider && pullNumber !== undefined &&
+    (channel.kind === "telegram_bot" || channel.kind === "feishu_app")
+    ? imReportRecorder(config, feedbackContext.store, bindReviewFeedback(sourceTrigger,
+      buildWebhookConfigFromTrigger(config, sourceTrigger), feedbackContext.store), reviewEvent, feedbackContext.payload,
+    feedbackContext.runId, pullNumber, sourceTrigger, channel) : undefined;
 
   if (
     channel.kind === "slack_app" ||
@@ -3015,6 +3022,7 @@ export function createOutputPublisherFromConfig(
                     : {}),
                 };
           const result = await client.sendMessage(destination, message);
+          if (result.kind === "delivered") await recordReport?.(result.receipt.messageId, summaryProblems ?? problems);
           return result.kind === "delivered"
             ? {
                 channel: channel.name,
@@ -3383,6 +3391,12 @@ export function createOutputPublisherFromConfig(
     }
 
     const dispatcher = createGitlabMergeRequestReviewDispatcher({
+      ...(feedbackContext && trigger?.review_feedback?.enabled && reviewEvent?.provider === "gitlab" &&
+        trigger.kind === "gitlab" && pullNumber === mergeRequestIid && baseUrl === trigger.base_url &&
+        (projectId === workspaceRepoRef || String(projectId) === trigger.review_feedback.repository_id)
+        ? { feedback: managedReviewFeedback(feedbackContext.store, bindReviewFeedback(trigger,
+          buildWebhookConfigFromTrigger(config, trigger), feedbackContext.store), reviewEvent, feedbackContext.payload,
+        feedbackContext.runId, channel.name, mergeRequestIid, trigger, feedbackContext.diff) } : {}),
       ...(baseUrl ? { baseUrl } : {}),
       ...(resolvedToken ? { token: resolvedToken } : {}),
       projectId,
@@ -3981,6 +3995,9 @@ export function createOutputPublisherFromConfig(
           aggregated,
           cardActionId,
         );
+        if (result.status === "published" && result.externalId) {
+          await recordReport?.(result.externalId, summaryProblems ?? problems);
+        }
         if (
           cardActionIssuer !== undefined &&
           cardActionId !== undefined &&
@@ -5499,7 +5516,7 @@ async function bootstrapServerAppCore(
         undefined,
         tokenServices,
         generation.workspaceRuntime,
-      );
+      ).map(withFeedback);
     if (kind === "github")
       return resolveGenericWebhookConfigs(
         generation.config,
@@ -5514,7 +5531,7 @@ async function bootstrapServerAppCore(
       undefined,
       undefined,
       generation.workspaceRuntime,
-    );
+    ).map(withFeedback);
   };
   const giteaConfigs = () => gitWebhookConfigs("gitea");
   const forgejoConfigs = () => gitWebhookConfigs("forgejo");
@@ -7816,6 +7833,14 @@ async function bootstrapServerAppCore(
     forgejo: forgejoConfigs,
     github: githubConfigs,
     ...(feedbackStore ? {
+      async backfillReviewFeedback(target, archive, signal) {
+        const generation = await runtimeConfig.admission();
+        const trigger = generation.config.triggers.find(entry => entry.name === target.triggerName);
+        if (!trigger?.review_feedback?.enabled || !triggerAdmitsNewWork(generation.config, trigger)) return;
+        const webhook = buildWebhookConfigFromTrigger(generation.config, trigger, undefined, generation.workspaceRuntime);
+        return backfillReviewFeedback(feedbackStore, trigger, webhook, target, archive,
+          async () => generation === await runtimeConfig.admission(), signal);
+      },
       async compareReviewFindings(target, previous, current) {
         const generation = await runtimeConfig.admission();
         const trigger = generation.config.triggers.find(entry => entry.name === target.triggerName);

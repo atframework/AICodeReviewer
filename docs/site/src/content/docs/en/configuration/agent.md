@@ -110,9 +110,11 @@ workspace and tool permissions before starting the review.
 
 ## Feedback on PR summaries
 
-In the admin dashboard, open **Triggers** and expand **PR review feedback** for a GitHub or Gitea trigger. Removing a sender or author from the allowlist hides their statements on subsequent host queries. Stored records remain available if access is restored.
+In the admin dashboard, open **Triggers** and expand **PR review feedback** for a GitHub, Gitea, Forgejo or GitLab trigger. Removing a sender or author from the allowlist hides their statements on subsequent host queries. Stored records remain available if access is restored.
 
-To collect feedback, set [`triggers[].review_feedback`](/en/reference/config-fields/) on a signed GitHub or Gitea trigger with one static `source_repo` workspace. Use persistent SQLite or PostgreSQL and the same repository and bot for the `update_existing` PR channel. Configure the webhook secret and, for Gitea, the instance base URL. Quote all numeric IDs. Both the sender and the comment author must be on the allowlist.
+Set [`triggers[].review_feedback`](/en/reference/config-fields/) on a trigger with a webhook secret and one static `source_repo` workspace. Use persistent SQLite or PostgreSQL. Set `base_url` for every provider except GitHub. Quote all numeric IDs. Both the sender and the comment author must be on the allowlist.
+
+Use the same repository and bot on the `update_existing` PR channel. Forgejo requires Gitea-compatible signatures and events. For GitLab, use the `gitlab_mr_review` channel, set the numeric project ID and subscribe to `Note Hook` for MR comments. Each review creates a new summary note. Include the short code even in discussions because the thread ID alone cannot identify a finding.
 
 In a GitHub or Gitea comment, quote one line from the original summary with its single short code at the end. Write `@aicr fixed` in a separate paragraph. The quote supplies only the code. A conflicting code in the new statement leaves the target unresolved.
 
@@ -120,7 +122,7 @@ Copy the reference from the open issues list into a new comment, for example `@a
 
 ### Compare two PR summaries
 
-After database migration `043_im_message_revisions`, a trusted host with workspace access can call `options.compareReviewFindings?.(target, previousRef, currentRef)`. Choose one confirmed short reference from each of two managed summaries on the same PR, repository, channel and Git base. The comparison covers both reports and can identify moved lines or Git renames when the code and diagnostic still match. Repeated code and gaps in evidence are listed separately.
+After database migration `044_im_feedback_receipts`, a trusted host with workspace access can call `options.compareReviewFindings?.(target, previousRef, currentRef)`. Choose one confirmed short reference from each of two managed summaries on the same PR, repository, channel and Git base. The comparison covers both reports and can identify moved lines or Git renames when the code and diagnostic still match. Repeated code and gaps in evidence are listed separately.
 
 This comparison uses the existing signed feedback settings. It makes no model calls and leaves comments, feedback links and issue status unchanged. Missing snapshots, including older reports, return `undefined`.
 

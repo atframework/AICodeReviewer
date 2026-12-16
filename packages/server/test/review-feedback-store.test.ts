@@ -5,7 +5,7 @@ import { createReviewEvent, parseEffectiveConfig, triggerSchema } from "@aicr/co
 import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { afterEach, expect, it, vi } from "vitest";
-import { bootstrapServerApp } from "../src/bootstrap.js";
+import { bootstrapServerApp, createOutputPublisherFromConfig } from "../src/bootstrap.js";
 import { createServerApp, summarizeReviewFeedback } from "../src/index.js";
 import { bindReviewFeedback, readReviewFeedback } from "../src/review-feedback.js";
 import { runReviewOrchestration } from "../src/review-orchestrator.js";
@@ -18,7 +18,7 @@ const problem = { file: "f.ts", line: 9, category: "logic", severity: "warning" 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it("rejects ambiguous feedback grants before serving requests", () => {
-  for (const change of [{ kind: "gitlab" }, { webhook_secret: undefined }, { repos: [] },
+  for (const change of [{ kind: "gitlab" }, { kind: "svn" }, { webhook_secret: undefined }, { repos: [] },
     { review_feedback: { ...policy, allowed_user_ids: ["9"] } }, { review_feedback: { ...policy, typo: true } }]) {
     expect(triggerSchema.safeParse({ ...trigger, ...change }).success).toBe(false);
   }
@@ -32,7 +32,98 @@ it("refuses enabled feedback with volatile storage", async () => {
   await expect(bootstrapServerApp({ config, baseSystemPrompt: "test" })).rejects.toThrow(/persistent storage/u);
 });
 
-it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST and PATCH versions", async provider => {
+it("binds authenticated GitLab MR notes and discussion updates to verified summary receipts", async () => {
+  await mkdir("build/tmp", { recursive: true });
+  const baseDir = await mkdtemp("build/tmp/feedback-gitlab-");
+  const repo = "org/group/example";
+  const config = parseEffectiveConfig({
+    storage: { database: { kind: "sqlite", sqlite: { path: join(baseDir, "store.db") } } },
+    llm: { model_catalog: { enabled: false }, providers: [{ id: "test", kind: "openai_compatible",
+      base_url: "https://llm.example.test", api_key_env: "TEST_API_KEY" }],
+      default_model_chain: "main", model_chain: { main: [{ provider: "test", model: "model", role: "heavy" }] } },
+    triggers: [{ ...trigger, kind: "gitlab", base_url: "https://git.example.test" }],
+    outputs: { channels: [{ kind: "gitlab_mr_review", name: "mr", trigger: "git" }],
+      routes: { default: { line_comments: ["mr"], summary: ["mr"] } } },
+    workspaces: { instances: { ws: { source_repo: { trigger: "git", repo } } } },
+  });
+  const options = await bootstrapServerApp({ config, baseDir, baseSystemPrompt: "test" });
+  try {
+    const app = createServerApp(options);
+    const project = { id: 4, path_with_namespace: repo };
+    const mr = { iid: 11, id: 712, target_project_id: 4 };
+    const reviewEvent = createReviewEvent({ triggerName: "git", provider: "gitlab", workspaceId: "ws",
+      targetKind: "pull_request", repoRef: repo, headSha: "a".repeat(40), author: {}, reason: "review" });
+    const notes: object[] = [];
+    let lose = false;
+    let wrong = false;
+    let duplicate = false;
+    const pages: number[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      expect(String(url)).toContain("/merge_requests/11/notes");
+      if (init.method === "GET") {
+        const page = Number(new URL(url).searchParams.get("page"));
+        pages.push(page);
+        if (page === 1) return Response.json(notes.slice(0, 1), { headers: { "x-next-page": "2" } });
+        if (page === 2) return Response.json(notes.slice(1), { headers: { link: '<ignored>; rel="next"' } });
+        return Response.json(duplicate ? [notes[1]] : []);
+      }
+      expect(init.method).toBe("POST");
+      const note = { id: 100 + notes.length, author: { id: wrong ? 10 : 9 }, project_id: 4, noteable_iid: 11,
+        noteable_type: "MergeRequest", system: false, body: JSON.parse(String(init.body)).body };
+      notes.push(note);
+      if (lose) throw new Error("Lost response");
+      return Response.json(note);
+    });
+    const publish = async (runId: string) => {
+      const publisher = await options.reviewOrchestration!.outputPublisherResolver!({
+        provider: "gitlab", eventName: "Merge Request Hook", runId,
+        payload: { object_kind: "merge_request", project, object_attributes: mr }, reviewEvent,
+      });
+      return publisher!.publishSummary!("summary", [problem]);
+    };
+    expect(await publish("first")).toMatchObject([{ status: "published", externalId: "100" }]);
+    const code = JSON.stringify(notes).match(/F-[0-9A-F]{16}/u)?.[0];
+    expect(code).toHaveLength(18);
+    const send = (attrs: object, fields: object = {}, token = "test-only") => app.request("/webhooks/gitlab", {
+      method: "POST", headers: { "content-type": "application/json", "x-gitlab-event": "Note Hook", "x-gitlab-token": token },
+      body: JSON.stringify({ object_kind: "note", project, project_id: 4, merge_request: mr,
+        user: { id: 2, username: "developer" }, object_attributes: { note: "@aicr " + code + " confirmed",
+          id: 130, author_id: 2, system: false, internal: false, project_id: 4, noteable_id: 712,
+          noteable_type: "MergeRequest", action: "create", updated_at: "2026-01-01T12:01:01Z", ...attrs }, ...fields }),
+    });
+    const read = () => options.readReviewFeedback!({ triggerName: "git", workspaceId: "ws", repositoryId: "4", pullNumber: 11 });
+    expect((await send({}, {}, "bad")).status).toBe(401);
+    for (const invalid of [{ internal: true }, { system: true }, { author_id: 88 }, { project_id: 77 },
+      { noteable_id: 11 }, { noteable_type: "Issue" }]) await send(invalid);
+    await send({}, { user: { id: 42, username: "other" } });
+    expect(await read()).toEqual([]);
+    expect((await send({})).status).toBe(202);
+    await send({});
+    expect(await read()).toMatchObject([{ findingId: expect.any(String), event: { statement: "confirmed", references: [code] } }]);
+    await send({ discussion_id: "thread", action: "update", note: "@aicr " + code + " fixed", updated_at: "2026-01-01T12:01:02Z" });
+    await send({});
+    expect(await read()).toMatchObject([{ event: { statement: "fixed" } }]);
+    await send({ action: "update", note: "withdrawn", updated_at: "2026-01-01T12:01:03Z" });
+    expect(await read()).toEqual([]);
+    lose = true;
+    expect(await publish("lost")).toMatchObject([{ status: "failed" }]);
+    lose = false;
+    duplicate = true;
+    expect(await publish("lost")).toMatchObject([{ status: "failed" }]);
+    expect(pages).toEqual([1, 2, 3]);
+    duplicate = false;
+    expect(await publish("lost")).toMatchObject([{ status: "published", externalId: "101" }]);
+    wrong = true;
+    expect(await publish("other")).toMatchObject([{ status: "failed" }]);
+    expect(await publish("other")).toMatchObject([{ status: "failed" }]);
+    expect(notes).toHaveLength(3);
+  } finally {
+    await options.closeAutoCommit?.();
+    await closeStoreDb(options.store!);
+  }
+});
+
+it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to verified POST and PATCH versions", async provider => {
   await mkdir("build/tmp", { recursive: true });
   const baseDir = await mkdtemp("build/tmp/feedback-server-");
   const login = { username: "reviewer", password: "test-only" };
@@ -52,7 +143,8 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
         actors: [{ type: "feishu_open_id", id: "ou-dev" }], conversations: [{ kind: "group", id: "oc-team" }],
         repositories: { example: { workspace: "ws", source_trigger: "git", repo_ref: repository.full_name } } } },
     },
-    outputs: { channels: [{ kind: provider + "_pr_review", name: "pr", trigger: "git" }],
+    outputs: { channels: [{ kind: (provider === "forgejo" ? "gitea" : provider) + "_pr_review", name: "pr", trigger: "git" },
+      { kind: "feishu_app", name: "team-card", app_id: "cli_test", app_secret: "test-app", receive_id: "oc-team" }],
       routes: { default: { line_comments: ["pr"], summary: ["pr"] } } },
     workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: repository.full_name } } } },
   });
@@ -345,6 +437,53 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     expect(db.sqlite.prepare("SELECT * FROM im_review_requests").all()).toEqual([]);
     expect(JSON.stringify(db.sqlite.prepare("SELECT occurrences_json FROM review_feedback_reports").all()))
       .not.toMatch(/save\(item\)|f\.ts|lost write|org\/example/u);
+    const event = createReviewEvent({ triggerName: "git", provider, workspaceId: "ws", targetKind: "pull_request",
+      repoRef: repository.full_name, headSha: "aa", author: {}, reason: "review" });
+    const card = createOutputPublisherFromConfig(config, "team-card", 11, "ws", event, baseDir,
+      undefined, undefined, undefined, undefined, { store, runId: "one", payload: { repository } });
+    vi.stubGlobal("fetch", async (url: string) => Response.json(url.includes("tenant_access_token")
+      ? { code: 0, tenant_access_token: "t", expire: 7200 } : { code: 0, data: { message_id: "om_report" } }));
+    expect(await card!.publishSummary!("Summary", [problem])).toMatchObject({ status: "published", externalId: "om_report" });
+    await reply("missing-receipt", "om_unknown");
+    await reply("report-reply", "om_report");
+    await reply("report-reply", "om_report");
+    expect(await visibleIm()).toMatchObject([{ reportVersion: im.reportVersion, event: { statement: "fixed", references: [old] } }]);
+    expect(JSON.stringify(db.sqlite.prepare("SELECT * FROM review_feedback_im_reports").all())).not.toMatch(/om_report|oc-team|lost write/u);
+    const packet = (position: number, id: number, number = 11, text = "@aicr " + old + " confirmed") => {
+      const body = JSON.stringify({ action: "created", repository, sender: { id: 2 }, issue: { number },
+        comment: { id, user: { id: 2 }, body: text, updated_at: "2026-01-01T00:00:00Z" } });
+      return { position, name: "issue_comment", body, credential: createHmac("sha256", "test-only").update(body).digest("hex") };
+    };
+    const replay = options.backfillReviewFeedback!;
+    const before = (await read(target)).length;
+    const requests = methods.length;
+    const history = { id: "verified", read: async (cursor: number) => {
+      if (cursor === 4) throw new Error("private upstream error");
+      return { deliveries: [packet(1, 12), packet(2, 801), packet(3, 802, 12), packet(4, 803, 11, "/aicr review")], more: true };
+    } };
+    expect(await replay(target, history)).toEqual({ state: "interrupted", pages: 1, cursor: 4 });
+    expect(await read(target)).toHaveLength(before + 1);
+    expect(await read({ ...target, pullNumber: 12 })).toEqual([]);
+    await deliver(old, 2, 2, 801);
+    expect(await read(target)).toHaveLength(before + 1);
+    for (const deliveries of [[packet(4, 804)], [packet(5, 804), { ...packet(6, 805), credential: "bad" }], []]) {
+      expect(await replay(target, { id: "verified", read: async () => ({ deliveries, more: true }) }))
+        .toEqual({ state: "interrupted", pages: 0, cursor: 4 });
+    }
+    expect(await read(target)).toHaveLength(before + 1);
+    const abort = new AbortController();
+    expect(await replay(target, { id: "verified", read: async () => {
+      abort.abort();
+      return { deliveries: [packet(5, 804)], more: false };
+    } }, abort.signal)).toEqual({ state: "interrupted", pages: 0, cursor: 4 });
+    expect(await replay(target, { id: "verified", read: async cursor => ({
+      deliveries: [packet(cursor + 1, 804)], more: false,
+    }) })).toEqual({ state: "complete", pages: 1, cursor: 5 });
+    expect(await read(target)).toHaveLength(before + 2);
+    expect(await replay(target, { id: "verified", read: async cursor => ({
+      deliveries: [packet(cursor + 1, 804)], more: true,
+    }) })).toEqual({ state: "more", pages: 4, cursor: 9 });
+    expect(methods).toHaveLength(requests);
   } finally {
     await options.closeAutoCommit?.();
     await options.sessionStore?.close();

@@ -126,10 +126,13 @@ Use `build`, `test` or `static_analysis` once each, with outcome `passed`, `fail
 
 ## Signed feedback for one repository
 
-Merge this block into an existing GitHub or Gitea trigger with a webhook
+Merge this block into an existing GitHub, Gitea, Forgejo or GitLab trigger with a webhook
 secret, a single static workspace and a persistent database. Replace the
 IDs and login with those from that instance before enabling collection.
 Keep the publishing account and repository identical on the managed PR channel.
+Set `base_url` outside GitHub. Forgejo must send Gitea-compatible events.
+For GitLab use the numeric project ID, `gitlab_mr_review` and MR Note Hooks.
+Set `pullNumber` to the MR IID. Each new report creates a separate note.
 
 ```yaml
 review_feedback:
@@ -159,7 +162,16 @@ const target = {
 const rows = await options.readReviewFeedback?.(target);
 ```
 
-After migration `043_im_message_revisions`, use one confirmed reference
+To backfill a target, an authorized host can call
+`options.backfillReviewFeedback?.(target, archive, signal)`. Give the archive
+a stable `id`. Implement `read(after, limit, signal)` to return
+`{ deliveries, more }` in strictly increasing order. Each delivery needs a
+positive integer `position`, event `name`, original JSON string `body` and
+`credential` (signature or GitLab token). Keep these in memory during replay.
+On `more`, call again. On `interrupted`, check permissions and the source
+before retrying from the saved cursor. Replay cannot dispatch commands.
+
+After migration `044_im_feedback_receipts`, use one confirmed reference
 from each version of the same PR summary. The authorized host can
 [compare reports](../docs/design/review-feedback.md#按版本比较问题)
 without changing publication or feedback. Use actual short references
@@ -210,7 +222,7 @@ the verifier may reuse cited caller lines. Both options default to false.
 
 ## IM feedback on a published PR
 
-After migration `043_im_message_revisions`, enable the signed trigger above and
+After migration `044_im_feedback_receipts`, enable the signed trigger above and
 publish a managed PR summary. Merge this example into your existing
 `im` configuration. Replace the Feishu app, tenant, actor, workspace,
 trigger and repository with the exact values in your deployment. If the
@@ -256,7 +268,10 @@ or `aicr feedback withdraw`. The original feedback must still be active
 in the same chat under the same grant. Forwarded text cannot supply a reference.
 
 In Telegram groups, reply to your own active feedback with
-`/aicr@YourBot feedback fixed`. The optional `--telegram-feedback-edits`
+`/aicr@YourBot feedback fixed`. You can also reply to a single-finding bot report
+in that chat when the PR and IM receipts match. Feishu app channels need
+`receive_id_type: chat_id`. Use a short code for ambiguous reports.
+The optional `--telegram-feedback-edits`
 registration flag adds `edited_message` to the default `message` subscription.
 Check the [Telegram setup](../docs/site/src/content/docs/en/integrations/telegram.md#reply-to-feedback-and-edit-a-statement)
 before applying a change. Use a separate withdrawal command for deleted messages.

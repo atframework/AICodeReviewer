@@ -10,7 +10,7 @@
 | 内置 Agent 与外部调用设计 | [Pi 运行时](builtin-agent-runtime.md)、[官方插件商店、作用域与更新](pi-plugin-store.md)、[模型选路与提示词](builtin-agent-routing.md)、[触发 API](review-trigger-api.md)、[调研来源](sources/builtin-agent.md) |
 | 内置 Agent 任务规划与计量提案 | [技术白皮书](builtin-agent-whitepaper.md)、[三档选链示例](../../example/builtin-agent-orchestration.md) |
 | 内置 Agent 自循环改进提案 | [技术白皮书、研究依据与知识库格式](builtin-agent-improvement-loop.md)、[分步执行与验收](../../Plan.md#内置-agent-自循环改进) |
-| 评审质量、跨轮复审与开发者反馈提案 | [评测、独立复核与放行](review-quality-plan.md)、[IM 和 VCS 提及、回复、引用与反馈分析](../design/review-feedback.md) |
+| 评审质量、跨轮复审与开发者反馈提案 | [评测、独立复核与质量验收](review-quality-plan.md)、[IM 和 VCS 提及、回复、引用与反馈分析](../design/review-feedback.md) |
 | 本轮全部功能的实施与最终验收 | [按功能查实施顺序、源码与测试](review-refactor-implementation.md)、[按同一功能查通过条件、证据与放行检查](review-refactor-acceptance.md)、[功能域与批次入口](../../Plan.md#全功能手册) |
 | 本轮重构的管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
 | Config / workspace / model groups | `packages/core/src/config.ts`、server bootstrap；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
@@ -28,7 +28,7 @@
 
 ## 路线图
 
-评审质量改进优先完成[真实留出与配对验收](review-quality-plan.md#离线配对回放)、[人工裁决](review-observability.md#评审质量与裁决)抽查。用真实通知核对跨轮发布标注、重复率和复发计数，记录缺少快照和未标注的样本。核对真实固定 Git 源码和候选快照，完成[反馈链盲审](review-quality-plan.md#反馈链离线对照)。补齐多渠道回执、IM 机器人报告引用、Telegram 编辑的真实账号验收和其他 IM 的编辑与删除同步、其他平台和[生产 CI 写入端](review-observability.md#宿主提供的-ci-结果)，验证[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)在真实负载下的召回、成本和回退。[评审流程与角色](builtin-agent-whitepaper.md#普通评审的执行流程) · [执行计划](../../Plan.md#评审质量与开发者反馈)
+评审质量改进优先完成[真实留出与配对验收](review-quality-plan.md#离线配对回放)、[人工裁决](review-observability.md#评审质量与裁决)抽查。用授权测试仓库的通知回执核对跨轮发布标注、重复率和复发计数，记录缺少快照和未标注的样本。核对固定 Git 源码和候选快照，完成[反馈链盲审](review-quality-plan.md#反馈链离线对照)。用真实账号验收 GitLab MR、Forgejo、单问题 IM 报告引用、Telegram 乱序编辑及[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)。补齐行评和工单回执、其他 IM 的编辑与删除同步。按固定预算比较[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)的召回、成本和时延。[评审流程与角色](builtin-agent-whitepaper.md#普通评审的执行流程) · [执行计划](../../Plan.md#评审质量与开发者反馈)
 
 公网新任务使用内置 v2 DAG。自循环改进继续核对同类问题复发时的归并、独立样本质量、导出总字节与闲置库回收。[执行计划](../../Plan.md#内置-agent-自循环改进)
 

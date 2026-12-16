@@ -52,6 +52,7 @@ import {
   verifyWebhookSignature,
 } from "./webhook-translator.js";
 import { interceptReviewFeedback, type readFindingComparison, type readReviewFeedback, type ReviewFeedbackTarget } from "./review-feedback.js";
+import type { FeedbackArchive, backfillReviewFeedback } from "./feedback-backfill.js";
 export { verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
 export { parseFeedbackText, projectReviewFeedback, reviewFeedbackQueue, summarizeReviewFeedback, type ReviewFeedbackBinding, type ReviewFeedbackEvent } from "./review-feedback.js";
 export { feedbackPilot } from "./feedback-pilot.js";
@@ -186,6 +187,9 @@ export function resolveTriggerRetryConfig(config: { readonly queue?: AppConfig["
 }
 
 export interface ServerAppOptions {
+  /** Host-only replay. The caller must authorize the archive and target, never forward arbitrary UI input. */
+  readonly backfillReviewFeedback?: (target: ReviewFeedbackTarget, archive: FeedbackArchive,
+    signal?: AbortSignal) => ReturnType<typeof backfillReviewFeedback>;
   /** Trusted host API. Callers authorize the requested workspace before reading feedback. */
   readonly readReviewFeedback?: (target: ReviewFeedbackTarget) => ReturnType<typeof readReviewFeedback>;
   /** Authorized host only. Each short reference selects one immutable version of the same PR. */

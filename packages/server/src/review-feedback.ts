@@ -1,12 +1,13 @@
 import { contentHashOf, scrubText, type AppConfig, type ReviewEvent } from "@aicr/core";
-import { computeProblemFingerprint, type ManagedReviewFeedback } from "@aicr/outputs";
+import { computeProblemFingerprint, type ManagedReviewFeedback, type ReviewProblem } from "@aicr/outputs";
 import { feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
 export type { ReviewFeedbackEvent } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
 import { compareFindings, snapshotFindings } from "./finding-continuity.js";
 import { z } from "zod";
 import { containsReviewCommand, type VcsWebhookConfig } from "./webhook-common.js";
-import { feedbackProject, imFeedbackAccess } from "./im/feedback.js";
+import { feedbackProject, imFeedbackAccess, imReportKey } from "./im/feedback.js";
+import { storedConnectionIdentity } from "./im/social-identity.js";
 
 const positiveId = z.union([z.int().positive(), z.string().regex(/^[1-9]\d{0,19}$/u)]).transform(String);
 const author = z.object({ id: positiveId, type: z.string().optional(), login: z.string().optional() });
@@ -69,20 +70,76 @@ export function bindReviewFeedback(trigger: Trigger, config: VcsWebhookConfig, s
 
 const receipt = z.object({ id: positiveId, user: author, body: z.string() });
 const source = z.object({ repository: z.object({ id: positiveId, full_name: z.string() }) });
+const gitlabProject = z.object({ id: positiveId, path_with_namespace: z.string().min(1) });
+const gitlabTarget = z.object({ iid: positiveId, target_project_id: positiveId });
+const gitlabSource = z.object({ project: gitlabProject, object_kind: z.enum(["merge_request", "note"]),
+  merge_request: gitlabTarget.optional(), object_attributes: z.unknown() });
 
-export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
-  payload: unknown, runId: string, channel: string, pullNumber: number, trigger: Trigger, diff?: ParsedDiff): ManagedReviewFeedback | undefined {
+function reportIdentity(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
+  payload: unknown, runId: string, pullNumber: number, trigger: Trigger) {
   const binding = config.feedback;
-  const parsed = source.safeParse(payload);
+  let origin = payload;
+  if (event.provider === "gitlab") {
+    const hook = gitlabSource.safeParse(payload);
+    if (!hook.success) return;
+    const { project, object_kind, object_attributes, merge_request } = hook.data;
+    const mr = object_kind === "merge_request" ? gitlabTarget.safeParse(object_attributes).data : merge_request;
+    if (!mr || mr.iid !== String(pullNumber) || mr.target_project_id !== project.id) return;
+    origin = { repository: { id: project.id, full_name: project.path_with_namespace } };
+  }
+  const parsed = source.safeParse(origin);
   if (!binding || !runId || !parsed.success || parsed.data.repository.id !== binding.repositoryId ||
       parsed.data.repository.full_name !== config.repoRef || !Number.isSafeInteger(pullNumber) || pullNumber <= 0 ||
       event.targetKind !== "pull_request" || event.repoRef !== config.repoRef || event.triggerName !== config.triggerName ||
       event.workspaceId !== config.workspaceId || (event.targetRepoRef && event.targetRepoRef !== event.repoRef)) return;
   const scope = feedbackScope(binding, config, event.provider, String(pullNumber));
   const project = feedbackProject(store.namespace, event.workspaceId, trigger, event.repoRef);
+  return { binding, scope, project };
+}
+
+/** Only a confirmed single-finding summary can become a reply target. The PR receipt is checked again on read. */
+export function imReportRecorder(config: AppConfig, store: ReviewFeedbackStore, webhook: VcsWebhookConfig,
+  event: ReviewEvent, payload: unknown, runId: string, pullNumber: number, trigger: Trigger,
+  channel: AppConfig["outputs"]["channels"][number]) {
+  const report = reportIdentity(store, webhook, event, payload, runId, pullNumber, trigger);
+  if (!report) return;
+  const destination = channel.kind === "telegram_bot" ? channel.chat_id :
+    channel.kind === "feishu_app" && (channel.receive_id_type ?? "chat_id") === "chat_id" ? channel.receive_id : undefined;
+  if (!destination) return;
+  const matches = Object.entries(config.im?.connections ?? {}).filter(([name, connection]) =>
+    connection.enabled !== false && ((channel.kind === "telegram_bot" && connection.kind === "telegram_bot" &&
+      name === channel.connection) || (channel.kind === "feishu_app" && connection.kind === "feishu_app" &&
+      channel.app_id === connection.app_id)) &&
+    Object.values(config.im?.command_bindings ?? {}).some(binding =>
+      binding.enabled && binding.connection === name && binding.commands.includes("feedback") &&
+      binding.conversations.some(chat => ("id" in chat && chat.id === destination) ||
+        (chat.kind === "bot_direct" && connection.kind === "telegram_bot" &&
+          binding.actors.some(actor => "id" in actor && actor.id === destination))) &&
+      Object.values(binding.repositories ?? {}).some(repo => repo.workspace === event.workspaceId &&
+        repo.source_trigger === trigger.name && repo.repo_ref === event.repoRef)));
+  if (matches.length !== 1) return;
+  const identity = storedConnectionIdentity(matches[0]![1], store.namespace);
+  return async (id: string, problems: readonly ReviewProblem[]) => {
+    if (!id || id.length > 256 || problems.length !== 1) return;
+    const problem = problems[0]!;
+    try {
+      await store.confirmImReport(imReportKey(identity, destination, id), report.project, report.scope, runId,
+        contentHashOf(problem.fingerprint ?? computeProblemFingerprint(problem)));
+    } catch {
+      // The message has already been delivered. Never retry a send to repair a missing local mapping.
+      console.warn("[feedback] IM receipt unavailable for direct replies");
+    }
+  };
+}
+
+export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
+  payload: unknown, runId: string, channel: string, pullNumber: number, trigger: Trigger, diff?: ParsedDiff): ManagedReviewFeedback | undefined {
+  const report = reportIdentity(store, config, event, payload, runId, pullNumber, trigger);
+  if (!report) return;
+  const { binding, scope, project } = report;
   let ordinal = 0;
   return {
-    botId: binding.botId,
+    botId: binding.botId, repositoryId: binding.repositoryId,
     async publish(problems, send, lookup) {
       const version = contentHashOf([scope, runId, channel, event.headSha, ordinal++]);
       const entries = problems.map((problem, index) => {
@@ -172,12 +229,42 @@ function analysisText(body: string, login: string, reference: string) {
   return text;
 }
 
-/** Called only after the HTTP entrypoint has checked the original request signature. */
+const gitlabNote = z.object({
+  object_kind: z.literal("note"), project: gitlabProject, project_id: positiveId.optional(),
+  merge_request: gitlabTarget.extend({ id: positiveId }),
+  user: z.object({ id: positiveId, username: z.string(), bot: z.literal(false).optional() }),
+  object_attributes: z.object({
+    id: positiveId, noteable_type: z.literal("MergeRequest"), noteable_id: positiveId,
+    project_id: positiveId, author_id: positiveId, action: z.enum(["create", "update"]),
+    system: z.literal(false), internal: z.literal(false).optional(), confidential: z.literal(false).optional(),
+    note: z.string().max(65536), updated_at: z.iso.datetime({ offset: true }),
+  }),
+});
+
+/** A discussion id does not establish a parent note. Require a mention and resolve only verified short codes. */
+function gitlabComment(payload: unknown) {
+  const parsed = gitlabNote.safeParse(payload);
+  if (!parsed.success) return;
+  const { project, project_id, merge_request: mr, object_attributes: note, user } = parsed.data;
+  if ((project_id && project_id !== project.id) || note.project_id !== project.id ||
+      mr.target_project_id !== project.id || mr.id !== note.noteable_id) return;
+  return { action: note.action === "create" ? "created" : "edited",
+    repository: { id: project.id, full_name: project.path_with_namespace }, issue: { number: mr.iid },
+    sender: { id: user.id, login: user.username },
+    comment: { id: note.id, user: { id: note.author_id }, body: note.note, updated_at: note.updated_at } };
+}
+
+/** Called only after the HTTP entrypoint has checked the original request authentication. */
 export async function interceptReviewFeedback(provider: string, name: string, payload: unknown,
   config: VcsWebhookConfig): Promise<boolean> {
   const binding = config.feedback;
-  if (!binding || (provider !== "github" && provider !== "gitea") ||
-    !["issue_comment", "pull_request_review_comment", "pull_request_review"].includes(name)) return false;
+  if (!binding) return false;
+  if (provider === "gitlab") {
+    if (name !== "Note Hook" && name !== "note") return false;
+    payload = gitlabComment(payload);
+    name = "issue_comment";
+  } else if ((provider !== "github" && provider !== "gitea" && provider !== "forgejo") ||
+      !["issue_comment", "pull_request_review_comment", "pull_request_review"].includes(name)) return false;
   const result = envelope.safeParse(payload);
   if (!result.success || !config.webhookSecret || !config.repoRef || !binding.namespace || !binding.instance ||
     !binding.botId || !binding.botLogin || !config.workspaceId || config.resolveWorkspace || config.repoMappings?.length ||
