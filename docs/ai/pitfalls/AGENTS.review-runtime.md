@@ -23,6 +23,12 @@ Sources: `packages/core/src/prompt-manager.ts`,
 
 ## Structured output and context follow-up
 
+- When diff compression triggers during full-file review, rebuilding the task
+  from the compact diff alone drops already fetched files, language hints and
+  the clean-review policy. Reuse the host policy block once, without a second
+  source read. Compare the actual model input on both paths in the
+  [full-file policy regression](../../../packages/server/test/review-orchestrator.test.ts).
+
 - Sequential template replacement can expand slot names or dollar patterns
   embedded in author text. Use a single callback replacement and check literal
   output in [prompt-manager tests](../../../packages/core/test/prompt-manager.test.ts).

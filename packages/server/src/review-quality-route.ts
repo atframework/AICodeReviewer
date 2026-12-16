@@ -48,17 +48,28 @@ const shadowResult = z.object({
   state: z.enum(["partial", "completed", "unknown"]).optional(),
   verdict: z.enum(["confirmed", "refuted", "pre_existing", "insufficient", "unknown"]).optional(),
   checks: z.array(z.object({ verdict: z.string().optional() })).optional(),
+  ci: z.discriminatedUnion("state", [
+    z.object({ state: z.literal("unavailable") }),
+    z.object({ state: z.literal("bound"), checks: z.array(z.object({
+      outcome: z.enum(["passed", "failed", "skipped", "pending"]),
+    })).min(1).max(3) }),
+  ]).optional(),
 });
 
 function summarizeShadow(job: { state: string | null; cost: string | number | null; result: string | null }) {
   if (!job.state) return;
   const result = shadowResult.safeParse(job.result ? JSON.parse(job.result) : {});
   const assessment = result.success ? result.data : undefined;
+  const ci = job.state === "settled" ? assessment?.ci : undefined;
+  const status = !ci ? undefined : ci.state === "unavailable" ? "unavailable" :
+    ci.checks.some(check => check.outcome === "failed") ? "failed" :
+    ci.checks.some(check => check.outcome !== "passed") ? "incomplete" : "passed";
   return {
+    ci: status,
     state: job.state === "settled" ? assessment?.verdict ?? assessment?.state ?? "unknown" : "pending",
     confirmed: assessment?.checks?.filter(check => check.verdict === "confirmed").length ?? 0,
     costMicros: job.cost === null ? null : Number(job.cost),
-  };
+  } as const;
 }
 
 function summarize(rows: { verdict: string | null; suggestion: string | null; disputed: boolean; messages: number; stale: boolean;
@@ -160,6 +171,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
     const costs = { jobs: 0, knownMicros: 0, unknown: 0, partial: 0, refuted: 0, specialistConfirmed: 0 };
     const charges = () => ({ jobs: 0, knownMicros: 0, unknown: 0, pending: 0 });
     const shadow = { candidate: charges(), specialist: charges() };
+    const ci = { passed: 0, failed: 0, incomplete: 0, unavailable: 0 };
     const rows = [];
     for (const report of reports) {
       if (input && report.version !== input.version) continue;
@@ -173,6 +185,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
       const specialist = summarizeShadow(report.specialist);
       if (!seen.has(report.run)) {
         seen.add(report.run);
+        if (specialist?.ci) ci[specialist.ci]++;
         for (const [job, account] of [[candidate, shadow.candidate], [specialist, shadow.specialist]] as const) {
           if (!job) continue;
           account.jobs++;
@@ -217,7 +230,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
           publication: { revision: classification?.revision ?? 0, stale: !!classification?.stale,
             previous: classification?.previous_ref || undefined,
             kind: classification && !classification.stale && classification.kind !== "withdraw" ? classification.kind : null },
-          candidate: candidate?.state, specialist: specialist?.state,
+          candidate: candidate?.state, specialist: specialist?.state, ci: specialist?.ci,
           statements, suggested: [...suggested], messages: feedback.length, im: feedback.filter(row => row.event.imGrant).length,
           disputed: statements.includes("confirmed") && statements.includes("false_positive"),
           revision: stored?.revision ?? 0, stale, verdict: currentDecision?.verdict ?? null,
@@ -232,7 +245,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
       buckets.get(date)!.push(row);
     }
     const trend = [...buckets].map(([date, values]) => ({ date, ...summarize(values) }));
-    const aggregate = { since, asOf, truncated: page.truncated, costs, shadow, rounds: reportRounds(reports), summary: summarize(rows), trend };
+    const aggregate = { since, asOf, truncated: page.truncated, costs, shadow, ci, rounds: reportRounds(reports), summary: summarize(rows), trend };
     if (format === "summary") return c.json(aggregate);
     return c.json({ ...aggregate, workspace, rows });
   };

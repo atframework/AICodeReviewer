@@ -52,7 +52,8 @@ test("review quality separates reports, manual decisions and paired comparisons"
     return route.fulfill({ json: { workspace: "ws", summary, trend: [{ ...summary, date: "2026-01-01" }],
       rounds: { distinctHeads: empty ? 0 : 2, repeatedHeadReports: 0, missing: 0 },
       costs: { jobs: 1, knownMicros: 0, unknown: 1, partial: 1, refuted: 0, specialistConfirmed: 0 },
-      rows: empty ? [] : [{ ...row, revision, verdict: revision === 1 ? "confirmed" : null,
+      ci: { passed: 0, failed: 1, unavailable: 0, incomplete: 0 },
+      rows: empty ? [] : [{ ...row, revision, ci: "failed", specialist: "partial", verdict: revision === 1 ? "confirmed" : null,
         prior: { previous: old.reference, kind: "rewrite" }, publication: { revision: publicationRevision,
           ...(duplicate ? { kind: "duplicate", previous: old.reference } : {}) } }, old] } });
   });
@@ -65,6 +66,8 @@ test("review quality separates reports, manual decisions and paired comparisons"
   const view = page.locator("#quality-root");
   const entry = view.locator("tr").filter({ hasText: row.reference });
   await expect(entry).toBeVisible();
+  await expect(entry).toContainText("CI failed");
+  await expect(entry).toContainText("Check specialist coverage");
   const rate = view.locator(".stat-card").filter({ hasText: "Cross-round duplicate rate" });
   await expect(rate).toContainText("—");
   await entry.getByRole("button", { name: "Possible rewrite" }).click();
@@ -78,6 +81,8 @@ test("review quality separates reports, manual decisions and paired comparisons"
   await expect(pair).toContainText("v1");
   await pair.getByLabel("Publication type").selectOption("duplicate");
   await page.locator("#dashboard-language").selectOption("zh-CN");
+  await expect(entry).toContainText("CI 检查失败");
+  await expect(entry).toContainText("请核对专项检查的覆盖范围");
   await expect(view.locator(".stat-card").filter({ hasText: "跨轮重复率" })).toContainText("—");
   await expect(pair.getByLabel("发布类型")).toHaveValue("duplicate");
   await expect(pair.getByLabel("发布类型").locator("option:checked")).toHaveText("无新证据的重复报告");

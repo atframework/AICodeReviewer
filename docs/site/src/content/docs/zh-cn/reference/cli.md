@@ -38,6 +38,8 @@ node packages/cli/dist/index.js <command> [options]
 
 ## serve
 
+可选参数 `--trusted-ci <file>` 在已启用的专项作业执行时读取宿主提供的只读文件。路径相对于启动目录。只允许受信 CI 写入端更新文件，放在被评仓库之外。见[质量面板](/zh-cn/start/dashboard/)。
+
 启动接收 webhook 和 trigger 事件的 HTTP 服务。
 
 ```bash
@@ -132,6 +134,9 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 | --- | --- |
 | `--eval-dir <path>` | 包含 eval JSON fixture 的目录 |
 | `--verify-candidates <n>` | 主审评分后复核候选，整批最多追加 1 到 100 次模型请求 |
+| `--quality-sources <file>` | 与清单或试点命令同用，核验本机 Git 对象和完整补丁 |
+| `--feedback-holdout <file>` | 离线生成消息指纹和跳过标记 |
+| `--feedback-pilot <file>` | 配合上一项，比较规则、低成本链和高能力链的已采集结果 |
 | `--quality-manifest` | 输出质量试点所用的样本 ID 和指纹 |
 | `--quality-pilot <file>` | 离线比较同一批样本的三组人工标注结果 |
 | `--base-prompt <path>` | 基础 system prompt 模板路径 |
@@ -161,6 +166,12 @@ CLI 在加载模型前检查统一补丁中的文件是否列入 `changedFiles`�
 普通评测将报告问题与预期一对一配对。重复报告计入多报，一个报告无法满足两个预期。设置 `expectedSkip: true` 时必须返回非空跳过原因，设置为 `false` 时不得跳过。省略该字段则不检查是否跳过。差异记录在 `skipMismatch`。
 
 `quality` 给出匹配数、预期数、严格召回率和 `highOrCriticalRecall`。分母为零时返回 `null`。多报需要独立复核后才能认定为误报。
+
+### 固定源码和反馈对照
+
+生成质量清单与复算试点时使用同一份 `--quality-sources`。JSON 数组的每项包含 `exampleId`、`project`、`repository`、`base` 和 `head`。仓库路径相对于该文件，版本为完整提交 ID。新指纹绑定两棵 Git 树，不能直接沿用未绑定的结果。检查 `verifiedSources`、`filtering.audit` 和两组放行阻碍。只有登记候选快照时才区分误删与其他漏检。
+
+另行运行 `aicr eval --feedback-holdout eval/feedback/holdout.json`。按指纹配对后追加 `--feedback-pilot captures.json`，核对分类、证据、目标误绑、人工裁决得失和每百条费用与节省时间。两条反馈命令均不调用模型。未测量的费用或时间填 `null`。不要与普通代码样本或复核参数混用。
 
 ## replay
 

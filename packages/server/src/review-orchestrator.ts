@@ -4961,6 +4961,9 @@ async function executeReviewInRunDirs(
       );
     }
   }
+  // Compression only replaces patch evidence. Keep the already fetched full files
+  // and host policy identical across review, compression and route promotion.
+  const policyText = policyContext.join("\n\n");
   const rawTaskContext =
     (options.taskContextBuilder?.(context.reviewEvent, changedPaths, diff) ??
       buildTaskContext(
@@ -4970,7 +4973,7 @@ async function executeReviewInRunDirs(
         options.outputLanguage,
         contextReposSection,
       )) +
-    (policyContext.length ? `\n\n${policyContext.join("\n\n")}` : "") +
+    (policyText ? `\n\n${policyText}` : "") +
     `\n\n${tgrepGuidance}`;
 
   let compressed = false;
@@ -5012,12 +5015,12 @@ async function executeReviewInRunDirs(
       if (compressionResult.compressed) {
         compressed = true;
         originalTokenEstimate = compressionResult.originalTokenEstimate;
-        compressedTokenEstimate = compressionResult.compressedTokenEstimate;
         const compactLines = [
           buildReviewTaskContext(context.reviewEvent, changedPaths),
           "",
           compressionResult.compactDiff,
           ...(contextReposSection ? ["", contextReposSection] : []),
+          ...(policyText ? ["", policyText] : []),
           "",
           tgrepGuidance,
           "",
@@ -5027,6 +5030,7 @@ async function executeReviewInRunDirs(
           compactLines.push("", `Output language: ${options.outputLanguage}`);
         }
         taskContext = compactLines.join("\n");
+        compressedTokenEstimate = estimatePromptTokenCount(taskContext);
       }
     }
   }

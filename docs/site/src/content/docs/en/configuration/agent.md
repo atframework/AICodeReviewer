@@ -114,6 +114,8 @@ In the admin dashboard, open **Triggers** and expand **PR review feedback** for 
 
 To collect feedback, set [`triggers[].review_feedback`](/en/reference/config-fields/) on a signed GitHub or Gitea trigger with one static `source_repo` workspace. Use persistent SQLite or PostgreSQL and the same repository and bot for the `update_existing` PR channel. Configure the webhook secret and, for Gitea, the instance base URL. Quote all numeric IDs. Both the sender and the comment author must be on the allowlist.
 
+In a GitHub or Gitea comment, quote one line from the original summary with its single short code at the end. Write `@aicr fixed` in a separate paragraph. The quote supplies only the code. A conflicting code in the new statement leaves the target unresolved.
+
 Copy the reference from the open issues list into a new comment, for example `@aicr F-0123456789ABCDEF false_positive`. Use your bot's login. A later edit to the summary preserves the original mapping. A missing or ambiguous receipt leaves feedback unbound. The service stores normalized statements without comment text. It sends no reply. Model analysis is off by default. Omit the block to keep collection off. Embedded hosts can supply their own `feedback` binding to `createServerApp`.
 
 ### Compare two PR summaries

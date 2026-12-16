@@ -39,3 +39,9 @@ user-invocable: false
 
 Report each material gap with its source, fix or remaining work, and validation.
 Do not require one test file per source file; test observable behavior and risks.
+
+For [review quality](../../../docs/ai/review-quality-plan.md), check the Git
+source manifest and candidate trace before attributing a missed finding to
+filtering. Report paired human decisions separately from model suggestions.
+An offline score cannot establish blinding, source retention or production
+readiness. Exercise the host CI file with stale and mismatched revisions.

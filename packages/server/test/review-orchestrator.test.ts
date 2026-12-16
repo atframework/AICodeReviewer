@@ -1208,18 +1208,27 @@ describe("runReviewOrchestration", () => {
       expect(complete).toHaveBeenCalledOnce();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
-  it("passes full-file policy, language hints and pinned version through the real prompt and result", async () => {
+  it.each([false, true])("passes full-file policy, intent and pinned version to the reviewer (compression %s)", async compressed => {
     await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join(process.cwd(), "build/tmp/review-policy-"));
     const vcs = createVcs(root);
     const read = vi.spyOn(vcs, "fetchExtraContext");
-    const complete = vi.fn(async () => ({ providerId: model.providerId, modelId: model.modelId, content: '{"skipReason":"lgtm"}', raw: null }));
+    const complete = vi.fn(async (_input: { messages: readonly { content: string }[] }) =>
+      ({ providerId: model.providerId, modelId: model.modelId, content: '{"skipReason":"lgtm"}', raw: null }));
+    const summarize = vi.fn(async () => ({ providerId: model.providerId, modelId: model.modelId, content: "Changed app", raw: null }));
     const configVersion = { configSnapshotId: "cfg-sentinel", databaseRevision: 12, fileDigest: "f".repeat(64), routeId: "review-route" };
     try {
-      const result = await runReviewOrchestration({ reviewEvent: createReviewEventFixture(), provider: "gitea", eventName: "pull_request", payload: {} }, {
-        baseSystemPrompt: "Review", sourceRootResolver: () => root, vcs, model, llm: { complete }, configVersion,
+      const reviewEvent = { ...createReviewEventFixture(), title: "Pinned title", reviewIntent: { goal: "Avoid cursor loss" } };
+      const result = await runReviewOrchestration({ reviewEvent, provider: "gitea", eventName: "pull_request", payload: {} }, {
+        baseSystemPrompt: "Review\n{{TASK_CONTEXT}}", sourceRootResolver: () => root, vcs, model, llm: { complete }, configVersion,
+        ...(compressed ? { compression: { triggerTokens: 160 }, summarizeModel: model, summarizeClient: { complete: summarize } } : {}),
         reviewConfig: { incremental: false, languages_auto_detect: true, skip_lgtm: false, max_patch_bytes: 2000 },
       });
+      expect(result.compressed ?? false).toBe(compressed);
+      const prompt = complete.mock.calls[0]![0].messages[0]!.content;
+      for (const field of ["Pinned title", "Avoid cursor loss", "extra context", "provide a concise review summary",
+        "Source languages inferred from file extensions: ts"]) expect(prompt.split(field), field).toHaveLength(2);
+      expect(read).toHaveBeenCalledTimes(1);
       expect(read).toHaveBeenCalledWith(expect.objectContaining({ path: "src/app.ts", revision: "head" }), expect.anything());
       expect(result.preparedPrompt.taskContext).toContain("extra context");
       expect(result.preparedPrompt.taskContext).toContain("Source languages inferred from file extensions: ts");

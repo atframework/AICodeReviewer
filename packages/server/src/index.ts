@@ -54,6 +54,7 @@ import {
 import { interceptReviewFeedback, type readFindingComparison, type readReviewFeedback, type ReviewFeedbackTarget } from "./review-feedback.js";
 export { verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
 export { parseFeedbackText, projectReviewFeedback, reviewFeedbackQueue, summarizeReviewFeedback, type ReviewFeedbackBinding, type ReviewFeedbackEvent } from "./review-feedback.js";
+export { feedbackPilot } from "./feedback-pilot.js";
 import { describeWebhookSource } from "./source-descriptors.js";
 import {
   buildP4RoutingEnvelope,
@@ -2729,7 +2730,7 @@ export {
   resolveModelSpecFromConfig,
 } from "./bootstrap.js";
 export type { BootstrapServerOptions } from "./bootstrap.js";
-export type { TrustedReviewChecks } from "./trusted-review-checks.js";
+export { trustedCheckFile, type TrustedReviewChecks } from "./trusted-review-checks.js";
 
 export { serve, serveAsync } from "./node-serve.js";
 export type { ServeOptions } from "./node-serve.js";

@@ -36,6 +36,13 @@ describe("confirmed finding continuity", () => {
     expect([...priorCandidates(reports, newer)]).toEqual([["new0", { previous: "old0", kind: "moved" }]]);
     expect(priorCandidates([...reports, row({ ...before, version: "tied" }, 2)], newer).size).toBe(0);
     expect(priorCandidates(reports, row(undefined, 5)).size).toBe(0);
+    const third = row(report(shifted, [moved], "third", "d"), 8);
+    const history = [third, newer, row(before, 2)];
+    expect(priorCandidates(history, third).get("third0")).toEqual({ previous: "new0", kind: "exact", threeHeads: true });
+    for (const gap of [row(undefined, 5), row(before, 2), row(report(prior, [], "absent", "a"), 4),
+      row(report(prior, [problem], "rerun", "d"), 4)]) {
+      expect(priorCandidates([third, newer, gap, row(before, 2)], third).get("third0")?.threeHeads).toBeUndefined();
+    }
     expect(priorCandidates(reports, row(report(shifted, [{ ...moved, message: "new wording" }]), 8)).get("new0"))
       .toEqual({ previous: "old0", kind: "rewrite" });
   });

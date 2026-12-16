@@ -93,3 +93,19 @@ it("handles explicit IM statements and ignores quoted, hidden and unrelated ment
   }
   expect(parseFeedbackText("@aicr 不是误报", "aicr")).toMatchObject({ statement: "needs_review" });
 });
+
+it("requires a separate explicit VCS label for a single quoted short code and keeps conflicts unbound", () => {
+  const code = "F-0123456789ABCDEF";
+  const parse = (text: string) => parseFeedbackText(text, "aicr", false, "vcs");
+  const line = "> 1. previous summary " + code;
+  expect(parse(line + "\r\n\r\n@aicr fixed")).toMatchObject({ references: [code], statement: "fixed" });
+  expect(parse(line + "\n@aicr F-1111111111111111 confirmed")).toMatchObject({
+    references: ["F-1111111111111111", code], statement: "needs_review" });
+  for (const quote of [line + " " + code, line + "\n" + line, "> " + line, line + " trailing"]) {
+    expect(parse(quote + "\n@aicr fixed")).toMatchObject({ references: [] });
+  }
+  expect(parse("> <!-- " + code + "\n@aicr fixed").kind).toBe("ignore");
+  expect(parse(line + "\n@aicr explain this")).toMatchObject({ references: [] });
+  expect(parse(line + "\n> @aicr fixed").kind).toBe("ignore");
+  expect(parseFeedbackText(line + "\n@aicr fixed", "aicr")).toMatchObject({ references: [] });
+});

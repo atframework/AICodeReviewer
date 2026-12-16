@@ -128,6 +128,14 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 开启 `specialist_extended` 时仍最多预留四次请求。扩展角色分别以 `specialist_access`、`specialist_deployment`、`specialist_concurrency`、`specialist_compatibility`、`specialist_configuration` 和 `specialist_performance` 入账。对照 `risk.uncovered` 和 `checks` 查看省略或失败的角色。可选的 CI 状态仅由受信宿主提供。
 
+### 宿主提供的 CI 结果
+
+`aicr serve --trusted-ci <file>` 把[本机文件适配器](../../packages/server/src/trusted-review-checks.ts)传给标准服务。路径相对于启动目录。仅在专项作业执行时读取。文件由受信 CI 写入端原子替换，挂载为只读，置于被评工作区之外。写入端须核对流水线身份、仓库、实际测试的版本与最新尝试。普通 PR 任务不能写入该目录。文件里的 `source` 是协议标记，文件写权限决定谁能提供证据。
+
+- 使用[示例格式](../../example/README.md#host-ci-file)。单个普通文件不超过 256 KiB，最多 256 条。必须明确同仓来源，并且仅有一条记录同时匹配工作区、触发器、平台、仓库、base 和 head。每个检查类型最多一个状态。收到未来时间或超过 15 分钟的结果时记为不可用。不要为旧结果刷新时间。
+- 嵌入式宿主可沿用自有 `trustedReviewChecks` 认证、时效和重试策略。两种路径都只向模型发送检查类型和结果。失败或缺失的 CI 保留覆盖缺口，普通评审和发布策略不变。
+- 在已确认报告的查询窗口内，质量页与汇总的 `ci` 按运行去重。每次运行优先计失败，其次为等待或跳过，再计全部已上报项通过。读取失败另计不可用。未配置、无专项结果或尚未结算不计。缺少托管报告的运行不在此查询范围。部分覆盖或未知时提示核对。CI 状态不能裁决单条缺陷。
+
 ## 评审质量与裁决
 
 业务库升级到 `043_im_message_revisions` 后，在 Admin 打开评审质量。选择已开启反馈的静态工作区，可按 PR 和近 7、30、90 天筛选。每次最多读取最新 100 份已确认且具有时间和项目索引的托管报告。旧记录没有可证明的时间，不回填。每行对应报告中的一次问题，跨轮不去重。每日趋势使用报告预留时的 UTC 日期。空分母显示横线。反馈覆盖只计能绑定的可见反馈。无反馈与未裁决不等于正确。

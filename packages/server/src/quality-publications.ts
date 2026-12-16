@@ -7,7 +7,7 @@ export type Publication = { kind: Kind | null; stale: boolean };
 
 /** A shortcut to the last comparable report, never a publication verdict. */
 export function priorCandidates(reports: Report[], report: Report) {
-  const candidates = new Map<string, { previous: string; kind: string }>();
+  const candidates = new Map<string, { previous: string; kind: string; threeHeads?: true }>();
   const current = report.snapshot;
   if (!current) return candidates;
   const eligible = reports.filter(other => other.scope === report.scope && other.at < report.at &&
@@ -15,7 +15,23 @@ export function priorCandidates(reports: Report[], report: Report) {
   const prior = eligible[0];
   if (!prior?.snapshot || prior.at === eligible[1]?.at) return candidates;
   const comparison = compareFindings(prior.snapshot, current);
-  for (const pair of comparison?.matches ?? []) candidates.set(pair.current, { previous: pair.previous, kind: pair.kind });
+  // Limit the design-review hint to consecutive comparable snapshots. A missing or
+  // tied round, a second replay of an older head, or a rewrite breaks the chain.
+  const recent = reports.filter(row => row.scope === report.scope && row.at <= report.at);
+  const series: typeof current[] = [];
+  for (const [index, row] of recent.entries()) {
+    const snapshot = row.snapshot;
+    if (row.at <= (recent[index + 1]?.at ?? -Infinity) || snapshot?.baseline !== current.baseline) break;
+    if (series.at(-1)?.head === snapshot.head) continue;
+    if (series.some(item => item.head === snapshot.head)) break;
+    series.push(snapshot);
+    if (series.length === 3) break;
+  }
+  const third = series[2];
+  const continued = new Set(third && series[0] === current && series[1] === prior.snapshot
+    ? compareFindings(third, prior.snapshot)?.matches.map(pair => pair.current) : []);
+  for (const pair of comparison?.matches ?? []) candidates.set(pair.current, { previous: pair.previous, kind: pair.kind,
+    ...(continued.has(pair.previous) ? { threeHeads: true } : {}) });
   for (const pair of comparison?.rewrites ?? []) candidates.set(pair.current, { previous: pair.previous, kind: "rewrite" });
   return candidates;
 }

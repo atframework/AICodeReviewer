@@ -258,6 +258,10 @@ includes rolling job counts and recorded costs in millionths of a US dollar.
 
 For eligible built-in GitHub and Gitea PR reviews, migration and destructive changes trigger parallel migration and recovery checks. Transactions and configured paths trigger recovery checks. The worker reserves up to four requests including independent verification. Results stay internal and never change published comments. Set the budget to zero to stop new calls.
 
+A unique match across three consecutive distinct heads on the same PR and baseline prompts a design review. The hint leaves human labels and issue status unchanged.
+
+With `serve --trusted-ci <file>`, the quality page counts reported checks by run as passed, failed, pending or skipped, or unavailable. Each record contains `workspace`, `trigger`, `provider`, `repository`, `base`, `head`, `source` (always `host-ci`), `attempt`, `issuedAt` (with time zone) and `checks`. Use a JSON array of up to 256 records and 256 KiB. Each check has a `kind` of `build`, `test` or `static_analysis` and an `outcome` of `passed`, `failed`, `pending` or `skipped`. Keep only the latest attempt per target and one entry per kind. Future results, results older than 15 minutes, forks and revision mismatches are unavailable. Review any gaps in specialist coverage.
+
 Enable `specialist_extended` to add access, deployment, concurrency, compatibility, configuration or performance checks after migration and recovery, with at most two roles in total. Embedded hosts can supply revision-bound CI outcomes via `trustedReviewChecks`. Enable `candidate_context_enabled` for previously read and explicitly cited lines, up to 64 lines and 8 KiB. Both switches default to off.
 
 **Review quality** requires migration `043_im_message_revisions`. Select a feedback-enabled workspace and filter by PR or the last 7, 30 or 90 days. The view covers at most 100 recent confirmed reports with scope and date metadata. Each reported occurrence counts separately. Expand the daily trend for denominators by report date. A dash means no denominator. Shadow costs cover only retained candidate and specialist jobs linked to these reports.

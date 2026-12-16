@@ -58,6 +58,72 @@ containers and data after the checks.
 > `.github/workflows/docs.yml`; local preview still uses `pnpm docs:dev`. This
 > README remains the copy-paste deployment reference.
 
+## Source and candidate evidence
+
+Build the CLI and keep the source manifest outside the fixture directory. Each entry points to a trusted local checkout relative to that manifest. Replace the placeholders with full Git commit IDs and use one entry per case.
+
+```json
+[{"exampleId":"first","project":"payments","repository":"../checkout","base":"<full-base>","head":"<full-head>"}]
+```
+
+```sh
+node packages/cli/dist/index.js eval --eval-dir cases --quality-manifest --quality-sources sources.json
+node packages/cli/dist/index.js eval --eval-dir cases --quality-pilot pilot.json --quality-sources sources.json
+```
+
+Generate patches with `git diff --abbrev=7 --no-ext-diff --no-textconv --no-color BASE HEAD --`. The first command verifies the complete patch and file set, then binds the fingerprint to the project, commits and trees. Record that fingerprint in all three arms. Use the same project, base, head and patch in `holdout.samples`. Keep authorized Git objects available for later replay. The service never reads repository paths from an adjudication file.
+
+For matched A and B snapshots add a `candidateAudit` array inside each result in [the pilot](../eval/quality/pilot.json). This example keeps a confirmed finding, removes a second report of that mechanism and filters a false positive.
+
+```json
+[
+  {"id":"f1","verdict":"confirmed","retained":null},
+  {"id":"f2","verdict":"duplicate","retained":"f1"},
+  {"id":"f3","verdict":"refuted","retained":null}
+]
+```
+
+Use every original ID once. Surviving findings in B keep their IDs and independent defect labels. Only `duplicate` needs a retained ID. Filtering `confirmed`, `insufficient` or `unknown` has no support. Check `refuted` and `pre_existing` against the independent labels. Omit the array for an unpaired rerun. Such a run can show recall loss but cannot establish which candidates a verifier removed.
+
+## Offline feedback comparison
+
+```sh
+node packages/cli/dist/index.js eval --feedback-holdout eval/feedback/holdout.json
+node packages/cli/dist/index.js eval --feedback-holdout eval/feedback/holdout.json --feedback-pilot captures.json
+```
+
+Use the first command to get fingerprints in input order. The example contains eight eligible messages and four controls. Keep the gold labels away from reviewers and model requests. Record `blinded` as a boolean, `budgetMicrosPer100` in micro-USD and three objects named `rules`, `light` and `strong`. Each object contains a distinct `identity` and a `rows` array with one entry per fingerprint. The following row shows a completed response for the first message. Use the original response string including its half-open UTF-8 byte offsets.
+
+```json
+{
+  "fingerprint": "<fingerprint>",
+  "binding": "correct",
+  "decision": ["confirmed"],
+  "reviewSeconds": 35,
+  "requests": 1,
+  "costMicros": 25,
+  "status": "completed",
+  "response": "{\"items\":[{\"targetRef\":\"t1\",\"label\":\"confirmed\",\"reasonCode\":\"accepts_defect\",\"start\":0,\"end\":12}]}"
+}
+```
+
+The independent reviewer records the final labels in `decision` and assesses the target as `correct`, `wrong` or `unbound`. For rules use `manual` with zero requests and cost. For controls use `skipped`, `unbound`, an empty decision, zero requests and zero cost in every arm. Keep `failed` and `timeout` attempts. Set `response` to null unless completed. Use null for unknown measurements. Inspect [the executable example](../packages/cli/test/feedback-pilot.test.ts) for all three arms. No command sends feedback to a model.
+
+## Host CI file
+
+Use `aicr serve --trusted-ci /run/aicr/ci.json` with an operator-owned, read-only mount outside the reviewed repository. Only a trusted CI publisher may replace the file. Publish the latest attempt for each exact target, with the actual time of observation. This example uses a historical timestamp and will expire.
+
+```json
+[{
+  "workspace":"ws","trigger":"git","provider":"github","repository":"org/repo",
+  "base":"1111111111111111111111111111111111111111","head":"2222222222222222222222222222222222222222",
+  "source":"host-ci","attempt":"ci-42-1","issuedAt":"2026-01-01T00:00:00Z",
+  "checks":[{"kind":"build","outcome":"passed"},{"kind":"test","outcome":"failed"}]
+}]
+```
+
+Use `build`, `test` or `static_analysis` once each, with outcome `passed`, `failed`, `pending` or `skipped`. Do not include logs or commands. Missing, ambiguous and stale checks leave a coverage gap. The switch only supplies evidence to an already enabled specialist job.
+
 ## Signed feedback for one repository
 
 Merge this block into an existing GitHub or Gitea trigger with a webhook

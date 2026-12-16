@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createConfigSecretSealing, createReviewEvent } from "@aicr/core";
 import { createResilientChatClient, dispatchDirectModelRequest, LlmProviderError, type ChatCompletionInput } from "@aicr/llm";
 import { closeStoreDb, createReviewModelRequestStore, createSpecialistShadowStore, createStoreDb } from "@aicr/store";
@@ -6,14 +8,14 @@ import { parseUnifiedDiff } from "@aicr/vcs";
 import { describe, expect, it, vi } from "vitest";
 import { enqueueSpecialistShadow, preparePatchShadow } from "../src/candidate-shadow.js";
 import { assessBusinessRisk } from "../src/review-business-risk.js";
-import { readTrustedChecks, type TrustedReviewChecks } from "../src/trusted-review-checks.js";
+import { readTrustedChecks, trustedCheckFile, type TrustedReviewChecks } from "../src/trusted-review-checks.js";
 import { buildReviewClassificationInput } from "../src/review-task-classifier.js";
 
 function patch(line: string, path = "app.ts") {
   return parseUnifiedDiff(`diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old();\n+${line}\n`);
 }
 const diff = patch("DROP TABLE orders;", "migrations/001.sql");
-const event = createReviewEvent({ provider: "gitea", workspaceId: "ws", repoRef: "owner/repo",
+const event = createReviewEvent({ provider: "gitea", workspaceId: "ws", repoRef: "owner/repo", sourceRepoRef: "owner/repo",
   author: {}, reason: "opened", triggerName: "git", targetKind: "pull_request",
   headSha: "a".repeat(40), baseSha: "b".repeat(40), title: "hidden-title" });
 const input = { event, runId: "run", snapshotId: "generation", diff };
@@ -112,6 +114,43 @@ it("caps roles and preserves uncovered signals and invalid cross-role claims", a
     expect(result.assessment).toMatchObject({ state: "partial", risk: { roles: ["access", "concurrency"],
       uncovered: ["performance"] }, checks: [{ state: "invalid_output" }, { state: "invalid_output" }] });
     expect(ctx.send).toHaveBeenCalledTimes(2);
+  } finally { await ctx.close(); }
+});
+
+it("reads fresh operator CI receipts at dispatch and excludes stale, ambiguous and untrusted results", async () => {
+  await mkdir("build/tmp", { recursive: true });
+  const path = join(await mkdtemp("build/tmp/ci-receipt-"), "latest.json");
+  const ci = trustedCheckFile(path);
+  const checks = [{ kind: "build", outcome: "passed" }, { kind: "static_analysis", outcome: "failed" }];
+  const row = { workspace: "ws", trigger: "git", provider: "gitea", repository: "owner/repo", head: event.headSha,
+    base: event.baseSha, source: "host-ci", attempt: "private-id", issuedAt: new Date().toISOString(), checks };
+  const signal = AbortSignal.timeout(5000);
+  const read = (input = event) => readTrustedChecks(input, ci, signal);
+  expect(await read()).toEqual({ state: "unavailable" });
+  for (const data of [[row, row], [{ ...row, issuedAt: new Date(Date.now() - 901000).toISOString() }],
+    [{ ...row, issuedAt: new Date(Date.now() + 90000).toISOString() }], [{ ...row, source: "pr" }],
+    [{ ...row, logs: "extra" }], [{ ...row, base: row.head }], [{ ...row, checks: [checks[0], checks[0]] }]]) {
+    await writeFile(path, JSON.stringify(data));
+    expect(await read()).toEqual({ state: "unavailable" });
+  }
+  await writeFile(path, JSON.stringify([row]).replace('"attempt"', '"attempt":"other","attempt"'));
+  expect(await read()).toEqual({ state: "unavailable" });
+  await writeFile(path, " ".repeat(262145));
+  expect(await read()).toEqual({ state: "unavailable" });
+  const ctx = await setup(() => ({ state: "none", checked: 1 }));
+  try {
+    const { job, journal } = await ctx.claim();
+    const plan = await preparePatchShadow("specialist", job, sealing, journal, async () => ({ ...(await ctx.allow())!, ci }));
+    if (typeof plan === "string") throw new Error(plan);
+    await writeFile(path, JSON.stringify([{ ...row, workspace: "other" }, row]));
+    expect(await read({ ...event, sourceRepoRef: "other/repo" })).toEqual({ state: "unavailable" });
+    const result = await plan.execute(signal);
+    expect(result.assessment).toMatchObject({ state: "partial", ci: { state: "bound", checks } });
+    expect(ctx.send).toHaveBeenCalledTimes(2);
+    for (const [request] of ctx.send.mock.calls) {
+      expect(JSON.parse(request.messages[1]!.content)).toMatchObject({ checks });
+      expect(request.messages[1]!.content).not.toMatch(/private-id|issuedAt|host-ci|owner\/repo/u);
+    }
   } finally { await ctx.close(); }
 });
 

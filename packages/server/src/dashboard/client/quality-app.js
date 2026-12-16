@@ -10,6 +10,7 @@ const publicationLabels = {
   retained: "Retained in summary", mirror: "Channel mirror", withdraw: "Withdraw classification",
 };
 const matchLabels = { exact: "Exact match", moved: "Moved lines", renamed: "Renamed file", rewrite: "Possible rewrite" };
+const ciLabels = { failed: "CI failed", incomplete: "CI pending or skipped", unavailable: "CI unavailable" };
 function node(tag, text, cls) {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -274,6 +275,10 @@ export function createQualityView(root, apiFetch) {
       ["Specialist confirmations", costs.specialistConfirmed], ["Partial checks", costs.partial],
     ]));
     const { rounds } = response;
+    if (response.ci && Object.values(response.ci).some(Boolean)) {
+      content.append(counts([["Reported CI checks passed", response.ci.passed],
+        ...Object.entries(ciLabels).map(([key, title]) => [title, response.ci[key]])]));
+    }
     content.append(counts([
       ["Distinct PR heads", rounds.distinctHeads], ["Same-head reports", rounds.repeatedHeadReports],
       ["Missing snapshots", rounds.missing], ["Reintroduced after a fix", p.recurrence],
@@ -320,7 +325,14 @@ export function createQualityView(root, apiFetch) {
       messages.append(node("small", "   VCS " + (row.messages - row.im) + " · IM " + row.im));
       if (row.disputed) messages.append(translated("div", "Disputed"));
       if (row.stale) messages.append(translated("div", "Needs review"));
+      if (row.ci && ciLabels[row.ci]) messages.append(translated("div", ciLabels[row.ci]));
+      if (row.specialist === "partial" || row.specialist === "unknown") {
+        messages.append(translated("div", "Check specialist coverage"));
+      }
       const publication = publicationEditor(row);
+      if (row.prior?.threeHeads && !row.publication.kind) {
+        publication.append(translated("div", "Similar finding on three heads. Recheck the design."));
+      }
       const previous = row.publication.previous ?? row.prior?.previous;
       if (compare && previous && rows.some(item => item.reference === previous)) {
         publication.append(button(row.publication.previous ? "Compare findings" : matchLabels[row.prior.kind],

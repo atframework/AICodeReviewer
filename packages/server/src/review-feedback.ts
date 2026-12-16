@@ -142,6 +142,21 @@ export function parseFeedbackText(body: string, login: string, reply = false, ch
   if (references.length === 1 && tokens[0] === references[0]) tokens.shift();
   const statement: Statement = tokens.length === 1 && references.length <= 1
     ? feedbackLabels.find(label => label === tokens[0]) ?? "needs_review" : "needs_review";
+  // A copied summary line supplies only a short code. The signed actor must state the label
+  // outside the quote. Matching still requires a unique confirmed receipt for this exact PR.
+  if (channel === "vcs" && !reply && mentioned && statement !== "needs_review") {
+    const quoted = /^ {0,3}>[ \t]+([^> \t\r\n][^\r\n]*)\r?\n(?:[ \t]*\r?\n)?([^\r\n]+)$/u.exec(body.trimEnd());
+    if (quoted && quoted[2]!.trim() === text && text.toLowerCase().startsWith("@" + login.toLowerCase() + " ")) {
+      const line = quoted[1]!.trimEnd();
+      const codes = line.match(/\bF-[A-Z0-9]{6,16}\b/gu) ?? [];
+      if (codes.length === 1 && /^F-[A-F0-9]{16}$/u.test(codes[0]!) && line.endsWith(codes[0]!) &&
+          !/<!--|-->|~~~|```/u.test(line)) {
+        const combined = [...new Set([...references, codes[0]!])];
+        return { kind: "feedback", references: combined,
+          statement: combined.length === 1 ? statement : "needs_review" } as const;
+      }
+    }
+  }
   return { kind: "feedback", references, statement } as const;
 }
 

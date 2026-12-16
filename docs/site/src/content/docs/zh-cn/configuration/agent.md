@@ -91,6 +91,8 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 
 在 GitHub 或 Gitea 触发器设置 [`triggers[].review_feedback`](/zh-cn/reference/config-fields/)。触发器须配置验签密钥，只绑定一个静态 `source_repo` 工作区，Gitea 还需指定实例地址。使用持久化 SQLite 或 PostgreSQL，并让 `update_existing` PR 渠道使用同一仓库和机器人。数字 ID 需加引号，发送者和评论原作者都须在允许名单中。
 
+也可以在 GitHub 或 Gitea 的评论里引用原摘要的一行，保留行末唯一的短码，再单独一段写 `@aicr fixed`。引文只能提供短码，不能代替本人提及和明确陈述。引用与正文的短码冲突时，需人工核对。
+
 复制未解决问题旁的引用，另发一条评论，例如 `@aicr F-0123456789ABCDEF false_positive`，将账号替换为实际机器人登录名。摘要更新后，旧引用仍指向原版本。缺少唯一回执时反馈保持未绑定。反馈表只保存规范化陈述，不保存评论正文。默认不调用模型，也不自动回复。省略整个配置块时关闭收集。嵌入式服务仍可向 `createServerApp` 传入自定义 `feedback` 绑定。
 
 ### 比较两版 PR 摘要

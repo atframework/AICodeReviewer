@@ -156,6 +156,10 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 
 符合条件的 GitHub、Gitea PR 使用内置评审时，迁移或破坏性数据操作会并行触发迁移和恢复检查，事务或附加数据路径会触发恢复检查。每批连同独立核验最多预留四次请求。结果只供内部对照，不改变正式评论。将预算归零可停用新调用。
 
+同一 PR 和基线下连续三个不同版本出现唯一匹配时，质量页提示复查设计。它不会改写人工标注或关闭问题。
+
+使用 `serve --trusted-ci <file>` 时，质量页按运行统计已上报的检查通过、失败、等待或跳过以及不可用。每条记录包含 `workspace`、`trigger`、`provider`、`repository`、`base`、`head`、`source`（固定为 `host-ci`）、`attempt`、`issuedAt`（含时区）和 `checks`。单个文件为 JSON 数组，最多 256 条、256 KiB。检查项的 `kind` 可为 `build`、`test`、`static_analysis`，`outcome` 可为 `passed`、`failed`、`pending`、`skipped`。每个目标只保留最新一次尝试，每类只列一次。超过 15 分钟、未来时间、跨仓库或版本不符的结果不可用。专项结果不完整时请复查覆盖范围。
+
 可选的 `specialist_extended` 在迁移和恢复之外按风险选择权限、部署、并发、兼容性、配置或性能检查，合计不超过两个角色。嵌入式宿主可以用 `trustedReviewChecks` 提供固定版本的 CI 状态。可选的 `candidate_context_enabled` 允许复核者使用主审已读且明确引用的行，最多 64 行和 8 KiB。两项配置默认关闭。
 
 **评审质量**需要迁移到 `043_im_message_revisions`。选择已启用反馈的工作区，可按 PR、近 7、30 或 90 天筛选。页面最多显示最新 100 份可定位的已确认报告。每次问题出现独立计数。展开每日趋势查看报告日期对应的样本分母。空分母显示横线。所列影子作业仅涵盖仍能关联的候选和专项检查。

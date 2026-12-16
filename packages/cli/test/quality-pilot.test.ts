@@ -55,6 +55,7 @@ it("checks held-out revisions and independent high-risk annotations without expo
   const verified = compareQualityPilot(fixtures, pilot);
   expect(verified.holdout).toEqual({ registered: true, doubleReviewed: 2 });
   expect(verified.filtering.blockers).not.toContain("holdout");
+  expect(verified.filtering.blockers).toEqual(expect.arrayContaining(["source_unverified", "candidate_evidence"]));
   expect(JSON.stringify(verified)).not.toContain("reader-1");
   const first = samples[0]!;
   for (const row of [{ project: first.project.toUpperCase() }, { family: first.family }, { patch: first.patch }]) {
@@ -69,6 +70,32 @@ it("checks held-out revisions and independent high-risk annotations without expo
   first.reviewers.pop();
   first.head = samples[1]!.head;
   expect(() => compareQualityPilot(fixtures, pilot)).toThrow();
+});
+
+it("separates verified duplicates, withdrawn advice, unjustified filtering and false suppression", () => {
+  const pilot = input();
+  const [invoice, worker, empty] = pilot.results;
+  invoice.A.findings[0].fix = "harmful";
+  invoice.A.findings.push({ ...invoice.A.findings[0], id: "copy" });
+  invoice.candidateAudit = [{ id: "f1", verdict: "confirmed", retained: null },
+    { id: "copy", verdict: "duplicate", retained: "f1" }];
+  worker.candidateAudit = [];
+  empty.candidateAudit = [{ id: "f2", verdict: "refuted", retained: null }];
+  const report = () => compareQualityPilot(fixtures, pilot);
+  expect(report().filtering.audit).toMatchObject({ candidates: 3, traced: 3, suppressed: 2,
+    duplicates: 1, falsePositives: 1, harmfulFixesRemoved: 1, wrongRate: 0 });
+  invoice.candidateAudit[1].retained = "missing";
+  expect(report).toThrow();
+  invoice.A.findings.pop();
+  invoice.candidateAudit.pop();
+  invoice.candidateAudit[0].verdict = "insufficient";
+  invoice.B.findings = [];
+  expect(report().filtering.audit).toMatchObject({ wrong: 1, highRisk: 1, unsupported: 1, wrongRate: 0.5 });
+  expect(report().filtering.blockers).toEqual(expect.arrayContaining(["unsupported_suppression", "wrong_suppression"]));
+  delete invoice.candidateAudit;
+  expect(report().filtering.blockers).toContain("candidate_evidence");
+  expect(report().filtering.audit.wrong).toBe(0);
+  expect(report().filtering.losses.highRisk).toBe(1);
 });
 
 it("rejects a repeated patch even after renaming the sample, family and project", () => {

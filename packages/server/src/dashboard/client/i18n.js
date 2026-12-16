@@ -175,6 +175,12 @@ Unknown cost	费用未知	費用未知	費用不明	비용 미상	Coste desconoc
 Refuted by verifier	复核证伪	複核證偽	反証済み	반증됨	Refutado	Réfuté	Widerlegt	Refutado
 Specialist confirmations	专项核验确认	專項核驗確認	専門検証で確認	전문 검증 확인	Confirmaciones especializadas	Confirmations spécialisées	Fachlich bestätigt	Confirmações especializadas
 Partial checks	部分覆盖	部分覆蓋	一部確認	부분 확인	Revisión parcial	Contrôles partiels	Teilprüfungen	Verificações parciais
+CI failed	CI 检查失败	CI 檢查失敗	CI 失敗	CI 실패	CI fallida	Échec CI	CI fehlgeschlagen	Falha na CI
+Reported CI checks passed	已上报的 CI 检查通过	已回報的 CI 檢查通過	報告された CI 検査に合格	보고된 CI 검사 통과	Comprobaciones de CI informadas superadas	Contrôles CI signalés réussis	Gemeldete CI-Prüfungen bestanden	Verificações de CI informadas aprovadas
+CI pending or skipped	CI 等待中或已跳过	CI 等待中或已略過	CI 保留またはスキップ	CI 대기 또는 건너뜀	CI pendiente u omitida	CI en attente ou ignorée	CI ausstehend oder übersprungen	CI pendente ou ignorada
+CI unavailable	CI 结果不可用	CI 結果不可用	CI 結果なし	CI 결과 없음	CI no disponible	CI indisponible	CI nicht verfügbar	CI indisponível
+Check specialist coverage	请核对专项检查的覆盖范围	請核對專項檢查的涵蓋範圍	専門検証の範囲を確認	전문 검토 범위 확인	Revisar cobertura especializada	Vérifier la couverture spécialisée	Umfang der Fachprüfung prüfen	Verifique a cobertura especializada
+Similar finding on three heads. Recheck the design.	连续三个提交版本出现相似问题，请复查设计。	連續三個提交版本出現相似問題，請複查設計。	3 版連続で類似の指摘があります。設計を再確認してください。	세 버전 연속 유사한 문제가 있습니다. 설계를 확인하세요.	Hallazgo similar en tres versiones. Revisar el diseño.	Constat similaire sur trois versions. Revoir la conception.	Ähnlicher Befund in drei Versionen. Entwurf prüfen.	Problema semelhante em três versões. Revise o projeto.
 Daily trend (UTC)	每日趋势（UTC）	每日趨勢（UTC）	日別推移（UTC）	일별 추세 (UTC)	Tendencia diaria (UTC)	Tendance quotidienne (UTC)	Tagesverlauf (UTC)	Tendência diária (UTC)
 Showing the latest 100 reports	仅显示最近 100 份报告	僅顯示最近 100 份報告	最新100件のみ表示	최근 보고서 100개만 표시	Últimos 100 informes	100 derniers rapports	Letzte 100 Berichte	Últimos 100 relatórios
 Review changed. Refresh before saving.	评审记录已变化，请刷新后再保存。	評審記錄已變更，請重新整理後再儲存。	更新してから保存してください。	새로 고친 후 저장하세요.	Actualice antes de guardar.	Actualisez avant d’enregistrer.	Vor dem Speichern aktualisieren.	Atualize antes de salvar.

@@ -171,6 +171,9 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   test an old short reference after a PR summary update. Check exact actor,
   conversation, repository and grant expiry again on read. Count review jobs,
   replies and model calls separately. A transport ACK cannot prove insertion.
+  For a quoted GitHub or Gitea summary, replay the actual rendered line after
+  a PATCH. Require a separate mention and label, then verify the original
+  report version. A quote cannot authorize a command or resolve conflicting codes.
   For Feishu and Telegram replies without a short code, use the verified immediate parent,
   check the same grant, account and chat, then fence concurrent withdrawals
   in the store. Test both Feishu transports and replay after withdrawal.

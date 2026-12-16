@@ -40,6 +40,8 @@ way. Show help at any time with `--help` / `-h`.
 
 ## serve
 
+Use `--trusted-ci <file>` to read a host-owned snapshot at specialist execution time. Relative paths start at the launch directory. Mount the file read-only outside the reviewed repository and restrict updates to the trusted CI publisher. See the [quality dashboard](/en/start/dashboard/).
+
 Start the HTTP server that receives webhooks and trigger events.
 
 ```bash
@@ -141,6 +143,9 @@ node packages/cli/dist/index.js eval --eval-dir eval/
 | --- | --- |
 | `--eval-dir <path>` | Directory containing eval JSON fixtures |
 | `--verify-candidates <n>` | Check findings after scoring, with a total limit of 1 to 100 extra model requests |
+| `--quality-sources <file>` | Verify local Git objects and complete patches for a manifest or pilot |
+| `--feedback-holdout <file>` | Print message fingerprints and skip flags offline |
+| `--feedback-pilot <file>` | Use with the previous option to compare rule, light and strong captures |
 | `--quality-manifest` | Print fixture IDs and fingerprints for a quality pilot |
 | `--quality-pilot <file>` | Compare three adjudicated runs on identical fixtures offline |
 | `--base-prompt <path>` | Path to base system prompt template |
@@ -173,6 +178,12 @@ Before loading a model, the CLI checks that each file in a unified patch appears
 Ordinary evaluation pairs findings with expectations one to one. Duplicate reports count as unexpected. A single report cannot satisfy two expectations. Set `expectedSkip` to `true` to require a nonempty skip reason, or `false` to forbid skipping. Omit it to leave skipping unchecked. A mismatch appears in `skipMismatch`.
 
 The `quality` object reports matches, expected counts, strict recall and `highOrCriticalRecall`. A zero denominator yields `null`. Review unmatched findings separately before treating them as false positives.
+
+### Fixed sources and feedback comparison
+
+Use the same `--quality-sources` file for manifest generation and pilot replay. Each JSON array entry contains `exampleId`, `project`, `repository`, `base` and `head`. Supply a local checkout relative to that file and full commit IDs. Fingerprints now include both Git trees. Collect fresh results and inspect `verifiedSources`, `filtering.audit` and both lists of blockers. Attributing a lost finding to filtering requires the original candidate snapshot.
+
+Run `aicr eval --feedback-holdout eval/feedback/holdout.json` separately. Pair the rows by fingerprint and add `--feedback-pilot captures.json` to compare classification, evidence, target errors, changes in human decisions, cost and time saved per hundred eligible messages. Both feedback commands work offline. Use `null` for unknown costs or time. Keep these commands separate from code fixtures and candidate verification.
 
 ## replay
 

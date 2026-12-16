@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createReviewEvent, parseEffectiveConfig, triggerSchema } from "@aicr/core";
-import { closeStoreDb, createReviewFeedbackStore } from "@aicr/store";
+import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { afterEach, expect, it, vi } from "vitest";
 import { bootstrapServerApp } from "../src/bootstrap.js";
@@ -87,11 +87,12 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
       await publisher!.publishProblem(problem);
       return publisher!.publishSummary!("Summary", [problem]);
     };
-    const deliver = async (ref: string, actor: number, author = 2, id = 12, parent?: number) => {
+    const deliver = async (ref: string, actor: number, author = 2, id = 12, parent?: number,
+      text = "@aicr " + ref + " confirmed") => {
       const name = parent ? "pull_request_review_comment" : "issue_comment";
       const raw = JSON.stringify({ action: "created", repository, sender: { id: actor },
         issue: { number: 11 }, pull_request: { number: 11 }, comment: { id, user: { id: author },
-          in_reply_to_id: parent, body: "@aicr " + ref + " confirmed", updated_at: "2026-01-01T00:00:00Z" } });
+          in_reply_to_id: parent, body: text, updated_at: "2026-01-01T00:00:00Z" } });
       const signature = createHmac("sha256", "test-only").update(raw).digest("hex");
       const headers = provider === "github" ? { "x-github-event": name, "x-hub-signature-256": "sha256=" + signature }
         : { "x-gitea-event": name, "x-gitea-event-type": name, "x-gitea-signature": signature };
@@ -100,6 +101,7 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     const reference = () => body.match(/F-[A-F0-9]{16}/u)?.[0] ?? "";
     expect(await publish("one", "aa")).toMatchObject([{ status: "published", externalId: "777" }]);
     const old = reference();
+    const quoted = body.split("\n").find(line => line.includes("aicr-open-") && line.endsWith(old))!;
     expect(old).toHaveLength(18);
     await publish("one", "aa");
     await publish("two", "bb");
@@ -323,6 +325,23 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     await reply("retract", "follow-up", "withdraw");
     await reply("too-late", "again");
     expect(await visibleIm()).toHaveLength(0);
+    expect(quoted).toContain(old);
+    const cite = "> " + quoted + "\n\n@aicr fixed";
+    const deliveries = methods.length;
+    await deliver("", 2, 2, 1101, undefined, cite);
+    await deliver("", 2, 2, 1101, undefined, cite);
+    const cited = (await read(target)).filter(row => row.event.statement === "fixed");
+    expect(cited).toHaveLength(1);
+    expect(cited[0]).toMatchObject({ reportVersion: reports.find(r => r.reference === old)!.version,
+      event: { references: [old] } });
+    expect(methods).toHaveLength(deliveries);
+    const queue = createSpecialistShadowStore(db, "default");
+    expect(await queue.enqueue("one", "ws", "digest", "snapshot", "sealed")).toBe(true);
+    const job = (await queue.claim())!;
+    expect(await queue.settle(job, { state: "partial", ci: { state: "bound", digest: "a".repeat(64),
+      checks: [{ kind: "build", outcome: "pending" }, { kind: "test", outcome: "failed" }] } }, 1)).toBe(true);
+    expect((await quality()).rows.find(item => item.reference === old)).toMatchObject({ ci: "failed", specialist: "partial" });
+    expect(await summary()).toMatchObject({ ci: { failed: 1, incomplete: 0, unavailable: 0, passed: 0 } });
     expect(db.sqlite.prepare("SELECT * FROM im_review_requests").all()).toEqual([]);
     expect(JSON.stringify(db.sqlite.prepare("SELECT occurrences_json FROM review_feedback_reports").all()))
       .not.toMatch(/save\(item\)|f\.ts|lost write|org\/example/u);

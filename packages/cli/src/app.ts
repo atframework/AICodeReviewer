@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { verifyQualitySources } from "./quality-sources.js";
 
 import { isBuiltinSessionCheckpoint } from "@aicr/agents";
 import {
@@ -29,6 +30,8 @@ import {
 import {
   assertV2RuntimePolicy,
   bootstrapServerApp,
+  trustedCheckFile,
+  feedbackPilot,
   createServerApp,
   closeServerApp,
   createWorkspaceRuntime,
@@ -102,6 +105,7 @@ Options:
   --from-leaf <id>        Earlier committed leaf to fork, defaults to --session-leaf
   --session-output <dir>  Destination directory for a new session fork
   --port <number>         HTTP listen port (serve command, default: 8080)
+  --trusted-ci <file>     Read revision-bound specialist checks from a host-owned JSON file (serve only)
   --max-prompt-tokens <n> Maximum prompt token budget
   --run-id <id>           Run ID for replay command
   --scope <scope>         Memory clear scope (false-positives, recurring-issues, etc.)
@@ -114,6 +118,9 @@ Options:
   --routing-captures <file> Compare recorded routing runs with fixed evaluation fixtures
   --quality-pilot <file> Compare adjudicated A/B/C captures without loading models
   --quality-manifest      List fixture fingerprints for a quality pilot
+  --quality-sources <file> Verify local Git revisions for a quality manifest or pilot
+  --feedback-holdout <file> List anonymized feedback fingerprints offline
+  --feedback-pilot <file> Compare rule, light and strong captures for --feedback-holdout
   --validate-only         Validate eval fixtures without loading config or LLM (eval command)
   --status                Read-only schema ledger report (migrate command)
   --check                 Read-only ledger gate: exit 0 clean, 1 pending, 2 unsafe (migrate command)
@@ -313,6 +320,7 @@ export async function runCli(
           "from-leaf": { type: "string" },
           "session-output": { type: "string" },
           port: { type: "string" },
+          "trusted-ci": { type: "string" },
           "run-id": { type: "string" },
           scope: { type: "string" },
           all: { type: "boolean" },
@@ -324,6 +332,9 @@ export async function runCli(
           "routing-captures": { type: "string" },
           "quality-pilot": { type: "string" },
           "quality-manifest": { type: "boolean" },
+          "quality-sources": { type: "string" },
+          "feedback-holdout": { type: "string" },
+          "feedback-pilot": { type: "string" },
           "validate-only": { type: "boolean" },
           status: { type: "boolean" },
           check: { type: "boolean" },
@@ -357,8 +368,41 @@ export async function runCli(
   }
 
   const verifyLimit = values["verify-candidates"];
+  const trustedCi = values["trusted-ci"];
+  if (trustedCi !== undefined && (command !== "serve" || !trustedCi.trim())) {
+    stderr.write("--trusted-ci requires serve and a host-owned file path.\n");
+    return 1;
+  }
   const pilot = values["quality-pilot"];
   const manifest = values["quality-manifest"];
+  const sourceFile = values["quality-sources"];
+  const feedbackFile = values["feedback-holdout"];
+  const feedbackResults = values["feedback-pilot"];
+  if (feedbackFile !== undefined || feedbackResults !== undefined) {
+    if (command !== "eval" || !feedbackFile?.trim() || (feedbackResults !== undefined && !feedbackResults.trim()) ||
+        sourceFile !== undefined || pilot !== undefined || manifest || verifyLimit !== undefined ||
+        values["routing-captures"] !== undefined || values["eval-dir"] !== undefined || values["validate-only"]) {
+      stderr.write("Use eval --feedback-holdout <file> with optional --feedback-pilot <file> only.\n");
+      return 1;
+    }
+    try {
+      const read = (file: string) => {
+        const path = resolve(cwd, file);
+        const stat = statSync(path);
+        if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new TypeError("Invalid feedback capture.");
+        return readFileSync(path, "utf8");
+      };
+      stdout.write(JSON.stringify(feedbackPilot(read(feedbackFile), feedbackResults ? read(feedbackResults) : undefined), null, 2) + "\n");
+      return 0;
+    } catch {
+      stderr.write("Invalid feedback pilot. Check input files, sample fingerprints, eligibility and captures.\n");
+      return 1;
+    }
+  }
+  if (sourceFile !== undefined && (!sourceFile.trim() || (!pilot && !manifest))) {
+    stderr.write("--quality-sources requires --quality-manifest or --quality-pilot.\n");
+    return 1;
+  }
   if ((pilot !== undefined || manifest) && (command !== "eval" || verifyLimit !== undefined ||
       values["routing-captures"] !== undefined || (pilot !== undefined && (manifest || !pilot.trim())))) {
     stderr.write("Use a single offline quality option with eval.\n");
@@ -411,6 +455,7 @@ export async function runCli(
         baseDir: cwd,
         requireV2: true,
         maintainImprovementExports: true,
+        ...(trustedCi ? { trustedReviewChecks: trustedCheckFile(resolve(cwd, trustedCi)) } : {}),
         configDocument: { document: loaded.document, digest: loaded.digest },
       });
       const app = createServerApp(serverOptions);
@@ -936,9 +981,11 @@ export async function runCli(
         return 1;
       }
 
+      const sources = sourceFile ? verifyQualitySources(resolve(cwd, sourceFile), fixtureLoad.examples) : undefined;
       if (manifest) {
         stdout.write(JSON.stringify(fixtureLoad.examples.map(example =>
-          ({ exampleId: example.id, fingerprint: qualityFingerprint(example), patch: qualityPatchId(example) })), null, 2) + "\n");
+          ({ exampleId: example.id, fingerprint: qualityFingerprint(example, sources?.get(example.id)), patch: qualityPatchId(example),
+            ...(sources ? { source: sources.get(example.id)!.digest } : {}) })), null, 2) + "\n");
         return 0;
       }
       if (pilot) {
@@ -948,7 +995,7 @@ export async function runCli(
         let captures: unknown;
         try { captures = JSON.parse(readFileSync(path, "utf8")); }
         catch { throw new TypeError("Quality pilot contains invalid JSON."); }
-        const report = compareQualityPilot(fixtureLoad.examples, captures);
+        const report = compareQualityPilot(fixtureLoad.examples, captures, sources);
         stdout.write(JSON.stringify(values["validate-only"] ? { ok: true, fixtureCount: report.samples,
           version: report.version } : report, null, 2) + "\n");
         return 0;
