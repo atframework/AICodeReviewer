@@ -82,6 +82,16 @@ function encodeSnapshot(snapshot: FindingSnapshot | undefined, count: number) {
   return JSON.stringify({ baseline: snapshot.baseline, head: snapshot.head, rows });
 }
 
+function readSnapshot(raw: string | null, entries: ReviewFeedbackEntry[], version: string) {
+  if (!raw) return;
+  try {
+    const snapshot = JSON.parse(raw) as FindingSnapshot;
+    if (encodeSnapshot(snapshot, entries.length) === raw) return { ...snapshot, entries, version };
+  } catch {
+    // Optional, legacy comparison evidence must not break receipt and feedback reads.
+  }
+}
+
 function encodeEntries(entries: readonly ReviewFeedbackEntry[]) {
   if (!entries.length || new Set(entries.map(entry => entry.reference)).size !== entries.length) {
     throw new Error("Expected distinct feedback references");
@@ -114,7 +124,7 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
 
   return {
     namespace,
-    ...qualityLedger(namespace, query),
+    ...qualityLedger(namespace, query, readSnapshot),
     async reserve(scope: string, version: string, entries: readonly ReviewFeedbackEntry[], snapshot?: FindingSnapshot,
       report?: { pull: number; run: string }) {
       if (!hash.test(scope) || !hash.test(version)) throw new Error("Invalid feedback report identity");
@@ -166,9 +176,7 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
         [namespace, scope, version]);
       if (!row) return;
       const entries = JSON.parse(row.entries_json) as ReviewFeedbackEntry[];
-      const snapshot = JSON.parse(row.occurrences_json) as FindingSnapshot;
-      if (encodeSnapshot(snapshot, entries.length) !== row.occurrences_json) return;
-      return { ...snapshot, entries, version };
+      return readSnapshot(row.occurrences_json, entries, version);
     },
     async imParent(key: string) {
       if (!hash.test(key)) return;

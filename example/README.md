@@ -93,7 +93,7 @@ const target = {
 const rows = await options.readReviewFeedback?.(target);
 ```
 
-After migration `041_review_quality`, use one confirmed reference
+After migration `042_review_publications`, use one confirmed reference
 from each version of the same PR summary. The authorized host can
 [compare reports](../docs/design/review-feedback.md#按版本比较问题)
 without changing publication or feedback. Use actual short references
@@ -108,6 +108,12 @@ if (comparison) {
   console.log(matches.length, ambiguous.length, unmatched.current.length, unavailable.current.length);
 }
 ```
+
+On the [quality dashboard](../docs/ai/review-observability.md#评审质量与裁决),
+confirm the pair before classifying a repeat or recurrence. For example,
+one new finding, one repeat without new evidence and one recurrence
+give a duplicate rate of 1/3. Keeping a finding in the next summary
+leaves that rate unchanged.
 
 Removing an author or sender from the allowlist hides their statements
 on subsequent reads. This leaves the stored records intact.
@@ -138,7 +144,7 @@ the verifier may reuse cited caller lines. Both options default to false.
 
 ## IM feedback on a published PR
 
-After migration `041_review_quality`, enable the signed trigger above and
+After migration `042_review_publications`, enable the signed trigger above and
 publish a managed PR summary. Merge this example into your existing
 `im` configuration. Replace the Feishu app, tenant, actor, workspace,
 trigger and repository with the exact values in your deployment. If the

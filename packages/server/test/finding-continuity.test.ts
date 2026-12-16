@@ -3,6 +3,7 @@ import type { ReviewProblem } from "@aicr/outputs";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { describe, expect, it } from "vitest";
 import { compareFindings, snapshotFindings } from "../src/finding-continuity.js";
+import { priorCandidates, publicationStats, reportRounds } from "../src/quality-publications.js";
 
 const event = createReviewEvent({ triggerName: "git", provider: "github", workspaceId: "ws", targetKind: "pull_request",
   repoRef: "o/r", sourceRepoRef: "o/r", baseSha: "a".repeat(40), headSha: "b".repeat(40), author: {}, reason: "review" });
@@ -22,6 +23,31 @@ function report(patch: string, problems: readonly ReviewProblem[], version = "ne
 
 describe("confirmed finding continuity", () => {
   const before = report(prior, [problem], "old", "b");
+  it("keeps missing snapshots, tied reservations, different scopes and same-head replays out of shortcuts", () => {
+    const row = (snapshot: typeof before | undefined, at: number, scope = "pr1") => ({
+      scope, snapshot, at, pull: 1, version: snapshot?.version ?? "legacy", run: "run", entries: snapshot?.entries ?? [],
+      candidate: { state: null, result: null, cost: null }, specialist: { state: null, result: null, cost: null },
+    });
+    const after = report(shifted, [moved]);
+    const newer = row(after, 7);
+    const reports = [newer, row(undefined, 6), row({ ...after, version: "rerun" }, 5), row(before, 4, "pr2"),
+      row({ ...before, baseline: "different", version: "diff" }, 3), row(before, 2)];
+    expect(reportRounds(reports)).toEqual({ reports: 6, distinctHeads: 3, missing: 1, repeatedHeadReports: 2 });
+    expect([...priorCandidates(reports, newer)]).toEqual([["new0", { previous: "old0", kind: "moved" }]]);
+    expect(priorCandidates([...reports, row({ ...before, version: "tied" }, 2)], newer).size).toBe(0);
+    expect(priorCandidates(reports, row(undefined, 5)).size).toBe(0);
+    expect(priorCandidates(reports, row(report(shifted, [{ ...moved, message: "new wording" }]), 8)).get("new0"))
+      .toEqual({ previous: "old0", kind: "rewrite" });
+  });
+
+  it("uses only classified announcements as the duplicate denominator", () => {
+    const kinds = ["new", "duplicate", "recurrence", "mirror", "retained", "withdraw", null, "duplicate"] as const;
+    const rows = kinds.map((kind, index) => ({ publication: { kind, stale: index === 7 } }));
+    expect(publicationStats(rows)).toEqual({ classified: 5, coverage: 5 / 8, pending: 3, stale: 1,
+      new: 1, duplicate: 1, recurrence: 1, retained: 1, mirror: 1, announced: 3, duplicateRate: 1 / 3 });
+    expect(publicationStats(rows.slice(3))).toMatchObject({ announced: 0, duplicateRate: null });
+    expect(publicationStats([])).toMatchObject({ duplicateRate: null, coverage: null });
+  });
   it("separates exact same-head reviews from moved and renamed observations", () => {
     expect(compareFindings(before, report(prior, [problem], "repeat", "b"))).toMatchObject({
       sameHead: true, matches: [{ previous: "old0", current: "repeat0", kind: "exact" }],

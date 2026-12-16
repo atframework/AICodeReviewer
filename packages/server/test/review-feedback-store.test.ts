@@ -238,6 +238,8 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     const first = (await review(9, "a"))!;
     expect(first).toMatch(/^F-/u);
     known.add(first);
+    const earlier = Date.now() - 10 * 86_400_000;
+    db.sqlite.prepare("UPDATE review_feedback_reports SET recorded_at=? WHERE run_id=?").run(earlier, "pinned-a");
     const second = (await review(10, "b"))!;
     expect(second).toMatch(/^F-/u);
     known.add(second);
@@ -256,6 +258,36 @@ it.each(["gitea", "github"] as const)("binds signed %s mentions to verified POST
     expect((await write({ ...pair, operationId: randomUUID() })).status).toBe(409);
     expect(await (await get("?workspace=ws&pull=11&previous=" + second + "&current=" + first)).json())
       .toMatchObject({ pair: { revision: 1, verdict: "different" } });
+    const versions = await store.reports(scope);
+    const original = { workspace: "ws", pull: 11, reference: first, version: versions.find(r => r.reference === first)!.version,
+      revision: 0, kind: "new", operationId: randomUUID() };
+    const repeated = { ...original, reference: second, version: versions.find(r => r.reference === second)!.version,
+      kind: "duplicate", previous: first, pairRevision: 2, operationId: randomUUID() };
+    expect(await quality()).toMatchObject({ rounds: { reports: 5, distinctHeads: 2, missing: 3, repeatedHeadReports: 0 },
+      summary: { publications: { pending: 5, duplicateRate: null } },
+      rows: expect.arrayContaining([expect.objectContaining({ reference: second, prior: { previous: first, kind: "moved" } })]) });
+    expect((await write(original)).status).toBe(200);
+    expect((await write({ ...repeated, previous: undefined })).status).toBe(400);
+    expect((await write({ ...repeated, kind: "new" })).status).toBe(400);
+    expect((await write({ ...repeated, pull: 12 })).status).toBe(404);
+    expect((await write({ ...repeated, pairRevision: 1 })).status).toBe(409);
+    expect((await write({ ...pair, relation: "same", revision: 1, operationId: randomUUID() })).status).toBe(200);
+    expect((await write({ ...repeated, reference: first, previous: second, version: original.version,
+      revision: 1, operationId: randomUUID() })).status).toBe(409);
+    expect((await write(repeated)).status).toBe(200);
+    expect((await write(repeated)).status).toBe(200);
+    expect(await summary()).toMatchObject({ summary: { publications: { announced: 2, duplicate: 1, new: 1,
+      coverage: 0.4, duplicateRate: 0.5 } }, trend: expect.arrayContaining([
+      expect.objectContaining({ date: new Date(earlier).toISOString().slice(0, 10),
+        publications: expect.objectContaining({ new: 1, duplicateRate: 0 }) })]) });
+    expect(await (await get("?workspace=ws&days=7&format=summary")).json()).toMatchObject({
+      summary: { publications: { announced: 1, duplicateRate: 1 } } });
+    expect((await write({ ...repeated, revision: 1, operationId: randomUUID(), kind: "recurrence" })).status).toBe(200);
+    expect(await summary()).toMatchObject({ summary: { publications: { announced: 2, duplicateRate: 0, recurrence: 1 } } });
+    expect((await write({ ...pair, relation: "unknown", revision: 2, operationId: randomUUID() })).status).toBe(200);
+    expect(await summary()).toMatchObject({ summary: { publications: { announced: 1, stale: 1, recurrence: 0 } } });
+    expect((await write({ ...original, kind: "withdraw", revision: 1, operationId: randomUUID() })).status).toBe(200);
+    expect(await summary()).toMatchObject({ summary: { publications: { announced: 0, duplicateRate: null, pending: 5 } } });
     const mismatch = (await review(10, "d", "e"))!;
     expect(mismatch).toMatch(/^F-/u);
     expect(await compare(target, second, mismatch)).toBeUndefined();

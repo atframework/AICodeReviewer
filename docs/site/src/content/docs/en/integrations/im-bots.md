@@ -749,7 +749,7 @@ developer console.
 ## Feedback on a PR summary
 
 Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
-and migrate persistent storage through `041_review_quality`. Use a separate
+and migrate persistent storage through `042_review_publications`. Use a separate
 `im.command_bindings` entry with `commands: [feedback]`. Specify exact typed
 actors, the permitted conversations and 1–32 repository aliases. Each alias
 must match the static workspace, trigger and full repository name. Scope

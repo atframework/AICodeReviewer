@@ -5,22 +5,45 @@ const labels = {
   fixed: "Reported fixed", missed: "Reported miss", harmful_suggestion: "Harmful fix", needs_review: "Needs review",
   question: "Needs review", disputed: "Disputed", pending: "Pending",
 };
+const publicationLabels = {
+  new: "New finding", duplicate: "Repeat without new evidence", recurrence: "Reintroduced after a fix",
+  retained: "Retained in summary", mirror: "Channel mirror", withdraw: "Withdraw classification",
+};
+const matchLabels = { exact: "Exact match", moved: "Moved lines", renamed: "Renamed file", rewrite: "Possible rewrite" };
 function node(tag, text, cls) {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
   if (cls) el.className = cls;
   return el;
 }
+function translated(tag, label, cls) {
+  const el = node(tag, label, cls);
+  globalThis.aicrDashboardI18n.localize(el, label);
+  return el;
+}
+function counts(items) {
+  const line = node("p");
+  for (const [label, count] of items) {
+    if (line.childNodes.length) line.append(" · ");
+    line.append(translated("span", label), " " + count);
+  }
+  return line;
+}
 function button(label, handler) {
-  const el = node("button", t(label), "btn-sm");
+  const el = translated("button", label, "btn-sm");
   el.type = "button";
   el.onclick = handler;
   return el;
 }
-function select(label, options, value) {
+function select(label, options, value, literal = false) {
   const el = node("select");
+  el.dataset.i18nDynamicAria = label;
   el.setAttribute("aria-label", t(label));
-  for (const [key, title] of options) el.add(new Option(title, key));
+  for (const [key, title] of options) {
+    const option = new Option(title, key);
+    if (!literal) globalThis.aicrDashboardI18n.localize(option, title);
+    el.add(option);
+  }
   if (value != null) el.value = value;
   return el;
 }
@@ -29,7 +52,7 @@ function table(parent, headers) {
   box.style.overflowX = "auto";
   const el = node("table");
   const head = el.createTHead().insertRow();
-  for (const title of headers) head.append(node("th", t(title)));
+  for (const title of headers) head.append(translated("th", title));
   const body = el.createTBody();
   box.append(el);
   parent.append(box);
@@ -68,12 +91,12 @@ export function createQualityView(root, apiFetch) {
   }
   function failed(error, ticket) {
     if (generation !== ticket) return;
-    status.textContent = t(error.message === "Review changed. Refresh before saving." ? error.message : "Unavailable");
+    status.replaceChildren(translated("span", error.message === "Review changed. Refresh before saving." ? error.message : "Unavailable"));
   }
-  async function refresh() {
+  async function refresh(reopen) {
     if (!workspace?.value || !pull.reportValidity()) return;
     const ticket = ++generation;
-    status.textContent = t("Loading...");
+    status.replaceChildren(translated("span", "Loading..."));
     content.replaceChildren();
     response = undefined;
     const args = new URLSearchParams({ workspace: workspace.value, days: days.value });
@@ -83,7 +106,7 @@ export function createQualityView(root, apiFetch) {
       if (generation !== ticket) return;
       response = { ...data, query: args.toString() };
       offset = 0;
-      render();
+      render(reopen?.previous && reopen?.current ? reopen : undefined);
     } catch (error) { failed(error, ticket); }
   }
   async function download() {
@@ -118,8 +141,8 @@ export function createQualityView(root, apiFetch) {
   function editor(row) {
     const actions = node("fieldset");
     actions.style.cssText = "display:flex;flex-wrap:wrap;gap:.4rem;border:0;min-width:16rem";
-    const choices = values => values.map(key => [key, t(labels[key])]);
-    const verdict = select("Defect verdict", [["", t("Pending")], ...choices(
+    const choices = values => values.map(key => [key, labels[key]]);
+    const verdict = select("Defect verdict", [["", "Pending"], ...choices(
       ["confirmed", "false_positive", "by_design", "accepted_risk", "unknown"])], row.verdict);
     const fix = select("Fix verdict", choices(["unverified", "supported", "harmful"]), row.suggestion);
     const save = button("Save", () => submit(row, verdict.value, fix.value, actions));
@@ -130,11 +153,42 @@ export function createQualityView(root, apiFetch) {
       submit(row, "withdraw", "unverified", actions)));
     return actions;
   }
+  function publicationEditor(row, pair) {
+    const actions = node("fieldset");
+    actions.style.cssText = "display:flex;flex-wrap:wrap;gap:.4rem;border:0;min-width:13rem";
+    const { kind, stale, revision, previous } = row.publication;
+    const choices = pair ? ["duplicate", "recurrence", "retained"] : ["new", "mirror"];
+    if (!pair && (kind || stale)) choices.push("withdraw");
+    if (!pair) {
+      const caption = translated("small", stale ? "Needs review" : kind ? publicationLabels[kind] : "Pending");
+      if (previous) caption.append(" · " + previous);
+      actions.append(caption);
+    }
+    const category = select("Publication type", [["", "Publication type"],
+      ...choices.map(key => [key, publicationLabels[key]])]);
+    const apply = button("Classify", async () => {
+      const ticket = generation;
+      actions.disabled = true;
+      try {
+        await request(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspace: response.workspace, pull: row.pull, version: row.version, reference: row.reference,
+            revision, operationId: newOperationId(), kind: category.value, ...pair }) });
+        if (ticket === generation) await refresh();
+      } catch (error) {
+        actions.disabled = false;
+        failed(error, ticket);
+      }
+    });
+    apply.disabled = true;
+    category.onchange = () => { apply.disabled = !category.value || (category.value === kind && previous === pair?.previous); };
+    actions.append(category, apply);
+    return actions;
+  }
   function comparison(rows) {
     const details = node("details");
     const choices = rows.map(row => [row.reference, "#" + row.pull + " · " + row.reference]);
-    const left = select("Prev", choices, choices[1][0]);
-    const right = select("Next", choices);
+    const left = select("Prev", choices, choices[1][0], true);
+    const right = select("Next", choices, undefined, true);
     const result = node("div");
     const controls = node("div", undefined, "toolbar");
     controls.style.flexWrap = "wrap";
@@ -146,66 +200,100 @@ export function createQualityView(root, apiFetch) {
       const ticket = ++serial;
       const number = rows.find(row => row.reference === previous).pull;
       if (previous === current || !rows.some(row => row.reference === current && row.pull === number)) {
-        result.textContent = t("Unavailable");
+        result.replaceChildren(translated("span", "Unavailable"));
         return;
       }
       const payload = { workspace: response.workspace, pull: number, previous, current };
-      result.textContent = t("Loading...");
+      result.replaceChildren(translated("span", "Loading..."));
       try {
         const data = await request(endpoint + "?" + new URLSearchParams(payload));
         if (ticket !== serial || !details.isConnected) return;
         const selected = item => item.previous === previous && item.current === current;
         const kind = data.matches.find(selected)?.kind;
-        const title = ({ exact: "Exact match", moved: "Moved lines", renamed: "Renamed file" })[kind] ??
+        const title = matchLabels[kind] ??
           (data.rewrites.some(selected) ? "Possible rewrite" : "Needs review");
-        const relation = select("Manual decision", [["unknown", t("Undecided")], ["same", t("Same defect")],
-          ["different", t("Different defects")]], data.pair.verdict);
+        const relation = select("Manual decision", [["unknown", "Undecided"], ["same", "Same defect"],
+          ["different", "Different defects"]], data.pair.verdict);
         const save = button("Save", async () => {
           save.disabled = true;
           try {
             await request(endpoint, { method: "POST", headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ ...payload, relation: relation.value, operationId: newOperationId(),
                 revision: data.pair.revision }) });
-            if (ticket === serial && details.isConnected) await compare();
+            if (details.isConnected) await refresh(ticket === serial ? payload : undefined);
           } catch (error) {
-            if (ticket === serial) result.textContent = t(error.message === "Review changed. Refresh before saving."
-              ? error.message : "Unavailable");
+            if (ticket === serial) result.replaceChildren(translated("span",
+              error.message === "Review changed. Refresh before saving." ? error.message : "Unavailable"));
           }
         });
-        result.replaceChildren(node("span", t(title) + " · v" + data.pair.revision + " "), relation, save);
-      } catch { if (ticket === serial) result.textContent = t("Unavailable"); }
+        save.disabled = true;
+        relation.onchange = () => { save.disabled = relation.value === data.pair.verdict; };
+        result.replaceChildren(translated("span", title), " · v" + data.pair.revision + " ", relation, save);
+        const before = rows.find(row => row.reference === previous);
+        const after = rows.find(row => row.reference === current);
+        if (data.pair.verdict === "same" && !data.sameHead && before.at < after.at &&
+            !data.unavailable.previous.includes(previous) && !data.unavailable.current.includes(current)) {
+          const editor = publicationEditor(after, { previous, pairRevision: data.pair.revision });
+          relation.onchange = () => { save.disabled = relation.value === "same"; editor.disabled = !save.disabled; };
+          result.append(editor);
+        }
+      } catch { if (ticket === serial) result.replaceChildren(translated("span", "Unavailable")); }
     }
     controls.append(left, right, button("Compare findings", compare));
-    details.append(node("summary", t("Compare findings"), "section-title"), controls, result);
-    return details;
+    details.append(translated("summary", "Compare findings", "section-title"), controls, result);
+    function open(previous, current) {
+      if (!rows.some(row => row.reference === previous) || !rows.some(row => row.reference === current)) return;
+      left.value = previous;
+      right.value = current;
+      details.open = true;
+      details.scrollIntoView({ block: "nearest" });
+      void compare();
+    }
+    return { details, open };
   }
-  function render() {
+  function render(reopen) {
     if (!response) return;
     const { summary: s, trend, rows, costs } = response;
     content.replaceChildren();
-    status.textContent = response.truncated ? t("Showing the latest 100 reports") : rows.length ? "" : t("No data");
+    status.replaceChildren(response.truncated ? translated("span", "Showing the latest 100 reports") :
+      rows.length ? "" : translated("span", "No data"));
     const cards = node("div", undefined, "stats-grid");
+    const p = s.publications;
     for (const [title, n, d] of [["Decision coverage", s.decided, s.findings], ["Confirmed defect", s.confirmed, s.decided],
       ["False positive", s.falsePositive, s.decided], ["Harmful fix", s.harmful, s.suggestions],
-      ["Feedback coverage", s.withFeedback, s.findings]]) {
+      ["Feedback coverage", s.withFeedback, s.findings], ["Classified publications", p.classified, s.findings],
+      ["Cross-round duplicate rate", p.duplicate, p.announced]]) {
       const card = node("div", undefined, "stat-card");
-      card.append(node("div", t(title), "label"), node("div", d ? (100 * n / d).toFixed(1) + "%" : "—", "value"),
+      card.append(translated("div", title, "label"), node("div", d ? (100 * n / d).toFixed(1) + "%" : "—", "value"),
         node("div", n + " / " + d, "sub"));
       cards.append(card);
     }
-    content.append(cards, node("p", t("Shadow jobs") + " · " + costs.jobs + "   /   " + t("Cost (USD)") + " " +
-      (costs.jobs > costs.unknown ? (costs.knownMicros / 1e6).toFixed(6) : "—") + "   /   " + t("Unknown cost") + " " +
-      costs.unknown + "   /   " + t("Refuted by verifier") + " " + costs.refuted + "   /   " +
-      t("Specialist confirmations") + " " + costs.specialistConfirmed + "   /   " + t("Partial checks") + " " + costs.partial));
-    content.append(button("Export summary", download));
+    content.append(cards, counts([
+      ["Shadow jobs", costs.jobs], ["Cost (USD)", costs.jobs > costs.unknown ? (costs.knownMicros / 1e6).toFixed(6) : "—"],
+      ["Unknown cost", costs.unknown], ["Refuted by verifier", costs.refuted],
+      ["Specialist confirmations", costs.specialistConfirmed], ["Partial checks", costs.partial],
+    ]));
+    const { rounds } = response;
+    content.append(counts([
+      ["Distinct PR heads", rounds.distinctHeads], ["Same-head reports", rounds.repeatedHeadReports],
+      ["Missing snapshots", rounds.missing], ["Reintroduced after a fix", p.recurrence],
+      ["Retained in summary", p.retained], ["Channel mirror", p.mirror],
+    ]), button("Export summary", download));
     if (!rows.length) return;
     const details = node("details");
-    details.append(node("summary", t("Daily trend (UTC)"), "section-title"));
-    const day = table(details, ["UTC", "Decision coverage", "Confirmed defect", "False positive", "Harmful fix"]);
+    details.append(translated("summary", "Daily trend (UTC)", "section-title"));
+    const day = table(details, ["UTC", "Decision coverage", "Confirmed defect", "False positive", "Harmful fix",
+      "Classified publications", "Cross-round duplicate rate", "Reintroduced after a fix"]);
     for (const b of trend) day([b.date, proportion(b.decided, b.findings), proportion(b.confirmed, b.decided),
-      proportion(b.falsePositive, b.decided), proportion(b.harmful, b.suggestions)]);
+      proportion(b.falsePositive, b.decided), proportion(b.harmful, b.suggestions),
+      proportion(b.publications.classified, b.findings), proportion(b.publications.duplicate, b.publications.announced),
+      String(b.publications.recurrence)]);
     content.append(details);
-    if (rows.length > 1) content.append(comparison(rows));
+    const compare = rows.length > 1 ? comparison(rows) : undefined;
+    if (compare) {
+      content.append(compare.details);
+      if (reopen) compare.open(reopen.previous, reopen.current);
+    }
     const filtered = rows.filter(row => filter.value === "all" ||
       (filter.value === "disputed" ? row.disputed : !row.verdict || row.verdict === "unknown"));
     const page = filtered.slice(offset, offset + pageSize);
@@ -216,39 +304,53 @@ export function createQualityView(root, apiFetch) {
     const pager = node("div", undefined, "toolbar");
     pager.append(back, node("span", (page.length ? offset + 1 : 0) + "–" + (offset + page.length) + " / " + filtered.length), next);
     content.append(pager);
-    const add = table(content, ["PR", "UTC", "Feedback", "Model", "Manual decision"]);
-    const format = values => values.map(value => t(labels[value] ?? value)).join(" · ") || "—";
+    const add = table(content, ["PR", "UTC", "Feedback", "Model", "Manual decision", "Publication type"]);
+    const format = values => {
+      const list = node("div", values.length ? "" : "—");
+      for (const value of values) {
+        if (list.childNodes.length) list.append(" · ");
+        list.append(translated("span", labels[value] ?? value));
+      }
+      return list;
+    };
     for (const row of page) {
       const identity = node("div", "#" + row.pull);
       identity.append(node("div", row.reference), node("small", "v" + row.revision));
-      const messages = node("div", format(row.statements));
+      const messages = format(row.statements);
       messages.append(node("small", "   VCS " + (row.messages - row.im) + " · IM " + row.im));
-      if (row.disputed) messages.append(node("div", t("Disputed")));
-      if (row.stale) messages.append(node("div", t("Needs review")));
-      add([identity, new Date(row.at).toISOString().slice(0, 10), messages, format(row.suggested), editor(row)]);
+      if (row.disputed) messages.append(translated("div", "Disputed"));
+      if (row.stale) messages.append(translated("div", "Needs review"));
+      const publication = publicationEditor(row);
+      const previous = row.publication.previous ?? row.prior?.previous;
+      if (compare && previous && rows.some(item => item.reference === previous)) {
+        publication.append(button(row.publication.previous ? "Compare findings" : matchLabels[row.prior.kind],
+          () => compare.open(previous, row.reference)));
+      }
+      add([identity, new Date(row.at).toISOString().slice(0, 10), messages, format(row.suggested), editor(row), publication]);
     }
   }
   async function show() {
     reset();
     const ticket = generation;
-    status = node("div", t("Loading..."));
+    status = node("div");
+    status.append(translated("span", "Loading..."));
     status.setAttribute("role", "status");
     root.append(status);
     try {
       const data = await request(endpoint);
       if (generation !== ticket) return;
-      if (!data.workspaces.length) { status.textContent = t("No data"); return; }
+      if (!data.workspaces.length) { status.replaceChildren(translated("span", "No data")); return; }
       controls = node("div", undefined, "toolbar");
       controls.style.flexWrap = "wrap";
-      workspace = select("Workspace", data.workspaces.map(name => [name, name]));
-      days = select("Apply time range", [["7", t("Last 7 days")], ["30", t("Last 30 days")], ["90", t("Last 90 days")]], "30");
+      workspace = select("Workspace", data.workspaces.map(name => [name, name]), undefined, true);
+      days = select("Apply time range", [["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]], "30");
       pull = node("input");
       pull.type = "number";
       pull.min = "1";
       pull.placeholder = "PR #";
       pull.style.width = "7rem";
       pull.setAttribute("aria-label", "PR");
-      filter = select("Status", [["all", t("All statuses")], ["pending", t("Pending")], ["disputed", t("Disputed")]]);
+      filter = select("Status", [["all", "All statuses"], ["pending", "Pending"], ["disputed", "Disputed"]]);
       filter.onchange = () => { offset = 0; render(); };
       workspace.onchange = days.onchange = pull.onchange = refresh;
       controls.append(workspace, days, pull, filter, button("Refresh", refresh));

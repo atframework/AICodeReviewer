@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { closeStoreDb, createStoreDb } from "../src/database.js";
+import { findingPairKey } from "../src/review-quality.js";
 import { createCandidateShadowStore, createFeedbackAnalysisStore, createReviewFeedbackStore } from "../src/index.js";
 
 const pg = process.env.AICR_PG_TEST_URL;
@@ -145,6 +146,68 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
           version: 100, operation: "delete", references: [] }]);
         expect(await reopened.reports(scope)).toHaveLength(1);
         expect(await reopened.occurrences(scope, version)).toEqual({ ...snapshot, version, entries: [entry] });
+      } finally { await closeStoreDb(third); }
+    } finally {
+      await closeStoreDb(two);
+      if (one.kind === "postgres") await one.pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await closeStoreDb(one);
+    }
+  });
+
+  it.skipIf(kind === "postgres" && !pg)("fences cross-round labels against both revisions after reopening", async () => {
+    await mkdir("build/tmp", { recursive: true });
+    const folder = await mkdtemp("build/tmp/feedback-");
+    const schema = "feedback_" + randomUUID().replaceAll("-", "");
+    const open = async () => kind === "sqlite" ? createStoreDb(join(folder, "db.sqlite"))
+      : createStoreDb({ kind: "postgres", url: pg!, schema });
+    const one = await open();
+    const two = await open();
+    try {
+      const a = createReviewFeedbackStore(one, "test");
+      const b = createReviewFeedbackStore(two, "test");
+      const scope = "1".repeat(64);
+      const version = "2".repeat(64);
+      const entry = { findingId: "3".repeat(64), reference: "F-1234567890ABCDEF", fingerprint: "4".repeat(64) };
+      const snapshot = { baseline: "1".repeat(64), head: "2".repeat(64),
+        rows: [{ path: "3".repeat(64), anchor: "4".repeat(64), first: 12, last: 14, repeated: false }] };
+      const metadata = { pull: 11, run: "run" };
+      const project = "6".repeat(64);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 86_400_000);
+      try { await a.reserve(scope, version, [entry], snapshot, metadata); }
+      finally { clock.mockRestore(); }
+      await a.confirm(scope, version, "777", project);
+      const freshVersion = "b".repeat(64);
+      const later = { ...entry, reference: "F-ABCDEF0123456789" };
+      const first = { version, reference: entry.reference, revision: 1 };
+      const classify = { scope, version: freshVersion, actor: project, operationId: randomUUID(),
+        reference: later.reference, revision: 0, kind: "duplicate" as const, link: first };
+      const pair = findingPairKey(first, classify);
+      expect(pair).toBe(findingPairKey(classify, first));
+      expect(await a.judgePair(scope, pair, project, { relation: "same", revision: 0, operationId: randomUUID() })).toBe(true);
+      await b.reserve(scope, freshVersion, [later], { ...snapshot, head: freshVersion }, metadata);
+      expect(await a.classifyPublication(project, classify)).toBe(false);
+      await a.confirm(scope, freshVersion, "777", project);
+      expect(await b.classifyPublication(scope, classify)).toBe(false);
+      expect(await b.classifyPublication(project, { ...classify, link: { ...first, revision: 2 } })).toBe(false);
+      const rival = { ...classify, operationId: randomUUID(), kind: "recurrence" as const };
+      const classified = await Promise.all([a.classifyPublication(project, classify), b.classifyPublication(project, rival)]);
+      expect(classified.filter(Boolean)).toHaveLength(1);
+      const published = classified[0] ? classify : rival;
+      expect(await b.classifyPublication(project, published)).toBe(true);
+      expect(await b.classifyPublication(project, { ...published, actor: scope })).toBe(false);
+      expect(await a.publications([freshVersion])).toEqual([{ scope, version: freshVersion, reference: later.reference,
+        revision: 1, kind: published.kind, previous_ref: first.reference, stale: 0 }]);
+      expect(await createReviewFeedbackStore(two, "other").publications([freshVersion])).toEqual([]);
+      expect(await b.judgePair(scope, pair, project, { revision: 1, relation: "unknown", operationId: randomUUID() })).toBe(true);
+      expect(await a.judgePair(scope, pair, project, { revision: 2, relation: "same", operationId: randomUUID() })).toBe(true);
+      const third = await open();
+      try {
+        const reopened = createReviewFeedbackStore(third, "test");
+        expect(await reopened.publications([freshVersion])).toMatchObject([{ revision: 1, stale: 1 }]);
+        expect(await reopened.classifyPublication(project, { ...classify, revision: 1, operationId: randomUUID() })).toBe(false);
+        expect(await reopened.classifyPublication(project, { ...classify, revision: 1,
+          link: { ...first, revision: 3 }, operationId: randomUUID() })).toBe(true);
+        expect(await a.publications([freshVersion])).toMatchObject([{ revision: 2, stale: 0 }]);
       } finally { await closeStoreDb(third); }
     } finally {
       await closeStoreDb(two);

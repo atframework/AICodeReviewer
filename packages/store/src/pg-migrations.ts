@@ -26,7 +26,7 @@ import { REVIEW_API_EXECUTION_SQL, REVIEW_API_REQUEST_SQL } from "./review-api-r
 import { REVIEW_ROUTE_DECISIONS_SQL, REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL, REVIEW_ROUTE_PROMOTIONS_SQL } from "./review-route-decisions.js";
 import { PLANNING_WINDOW_INDEX_SQL, ROUTING_WINDOW_INDEX_SQL } from "./routing-strata.js";
 import { reviewMetricRollupSql } from "./review-metric-rollup-schema.js";
-import { REVIEW_QUALITY_SQL } from "./review-quality.js";
+import { REVIEW_PUBLICATIONS_SQL, REVIEW_QUALITY_SQL } from "./review-quality.js";
 import { FEEDBACK_OCCURRENCES_SQL, IM_FEEDBACK_SQL, REVIEW_FEEDBACK_SQL } from "./review-feedback.js";
 import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
 import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
@@ -572,10 +572,11 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("039_specialist_shadow", 38, 39, SPECIALIST_SHADOW_SQL),
   pgSqlStep("040_feedback_occurrences", 39, 40, FEEDBACK_OCCURRENCES_SQL),
   pgSqlStep("041_review_quality", 40, 41, REVIEW_QUALITY_SQL),
+  pgSqlStep("042_review_publications", 41, 42, REVIEW_PUBLICATIONS_SQL),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 41,
+  targetVersion: 42,
   steps: STORE_MIGRATION_STEPS,
 };

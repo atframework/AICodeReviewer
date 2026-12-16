@@ -3,7 +3,9 @@ import { expect, test } from "@playwright/test";
 test("review quality separates reports, manual decisions and paired comparisons", async ({ page }) => {
   const row = { reference: "F-1234567890ABCDEF", pull: 11, at: Date.now(), revision: 0, evidence: "1".repeat(64),
     version: "2".repeat(64), statements: ["confirmed", "false_positive"], disputed: true, im: 1, messages: 2, suggested: [] };
-  const old = { ...row, reference: "F-ABCDEF1234567890", version: "3".repeat(64), disputed: false, statements: [] };
+  const old = { ...row, reference: "F-ABCDEF1234567890", version: "3".repeat(64), disputed: false, statements: [],
+    at: row.at - 5000, publication: { kind: null, revision: 0 } };
+  let publicationRevision = 0;
   let revision = 0;
   let conflict = true;
   let paired = false;
@@ -12,6 +14,13 @@ test("review quality separates reports, manual decisions and paired comparisons"
     const query = new URL(request.url()).searchParams;
     if (request.method() === "POST") {
       const body = request.postDataJSON();
+      if (body.kind) {
+        expect(body).toMatchObject({ workspace: "ws", pull: 11, reference: row.reference, version: row.version,
+          revision: publicationRevision, kind: publicationRevision ? "withdraw" : "duplicate" });
+        if (!publicationRevision) expect(body).toMatchObject({ previous: old.reference, pairRevision: 1 });
+        else expect(body).not.toHaveProperty("previous");
+        return route.fulfill({ json: { revision: ++publicationRevision } });
+      }
       if (body.relation) {
         expect(body).toMatchObject({ workspace: "ws", pull: 11, previous: old.reference, current: row.reference, relation: "same" });
         paired = true;
@@ -28,18 +37,24 @@ test("review quality separates reports, manual decisions and paired comparisons"
     if (!query.has("workspace")) return route.fulfill({ json: { workspaces: ["ws", "empty"] } });
     if (query.has("previous")) return route.fulfill({ json: {
       pair: { revision: paired ? 1 : 0, verdict: paired ? "same" : "unknown" },
+      sameHead: false, unavailable: { previous: [], current: [] },
       matches: [], rewrites: [{ previous: old.reference, current: row.reference }],
     } });
     const empty = query.get("workspace") === "empty";
+    const duplicate = !empty && publicationRevision === 1 ? 1 : 0;
+    const publications = { classified: duplicate, announced: duplicate, duplicate, recurrence: 0, retained: 0, mirror: 0 };
     const summary = { decided: revision === 1 ? 1 : 0, findings: empty ? 0 : 2, confirmed: revision === 1 ? 1 : 0,
-      falsePositive: 0, harmful: 0, suggestions: 0, withFeedback: empty ? 0 : 1 };
+      falsePositive: 0, harmful: 0, suggestions: 0, withFeedback: empty ? 0 : 1, publications };
     if (query.get("format") === "summary") {
       expect(query.get("workspace")).toBe("ws");
       return route.fulfill({ json: { summary, trend: [], truncated: false } });
     }
     return route.fulfill({ json: { workspace: "ws", summary, trend: [{ ...summary, date: "2026-01-01" }],
+      rounds: { distinctHeads: empty ? 0 : 2, repeatedHeadReports: 0, missing: 0 },
       costs: { jobs: 1, knownMicros: 0, unknown: 1, partial: 1, refuted: 0, specialistConfirmed: 0 },
-      rows: empty ? [] : [{ ...row, revision, verdict: revision === 1 ? "confirmed" : null }, old] } });
+      rows: empty ? [] : [{ ...row, revision, verdict: revision === 1 ? "confirmed" : null,
+        prior: { previous: old.reference, kind: "rewrite" }, publication: { revision: publicationRevision,
+          ...(duplicate ? { kind: "duplicate", previous: old.reference } : {}) } }, old] } });
   });
   await page.goto("/dashboard");
   await page.fill("#username", "admin");
@@ -50,13 +65,28 @@ test("review quality separates reports, manual decisions and paired comparisons"
   const view = page.locator("#quality-root");
   const entry = view.locator("tr").filter({ hasText: row.reference });
   await expect(entry).toBeVisible();
-  await view.locator("summary").last().click();
+  const rate = view.locator(".stat-card").filter({ hasText: "Cross-round duplicate rate" });
+  await expect(rate).toContainText("—");
+  await entry.getByRole("button", { name: "Possible rewrite" }).click();
   const pair = view.locator("details").last();
+  await expect(pair).toContainText("Possible rewrite");
+  await expect(pair.getByLabel("Publication type")).toHaveCount(0);
   await pair.getByRole("button", { name: "Compare findings" }).click();
   await expect(pair).toContainText("Possible rewrite");
   await pair.getByLabel("Manual decision").selectOption("same");
   await pair.getByRole("button", { name: "Save" }).click();
   await expect(pair).toContainText("v1");
+  await pair.getByLabel("Publication type").selectOption("duplicate");
+  await page.locator("#dashboard-language").selectOption("zh-CN");
+  await expect(view.locator(".stat-card").filter({ hasText: "跨轮重复率" })).toContainText("—");
+  await expect(pair.getByLabel("发布类型")).toHaveValue("duplicate");
+  await expect(pair.getByLabel("发布类型").locator("option:checked")).toHaveText("无新证据的重复报告");
+  await expect(pair).toContainText(old.reference);
+  await page.locator("#dashboard-language").selectOption("en");
+  await expect(pair.getByLabel("Publication type")).toHaveValue("duplicate");
+  await pair.getByRole("button", { name: "Classify" }).click();
+  await expect(rate).toContainText("100.0%");
+  await expect(entry).toContainText("Repeat without new evidence");
   await entry.getByLabel("Defect verdict").selectOption("confirmed");
   await entry.getByRole("button", { name: "Save" }).click();
   await expect(view).toContainText("Review changed");
@@ -69,11 +99,14 @@ test("review quality separates reports, manual decisions and paired comparisons"
   const chunks: Buffer[] = [];
   for await (const chunk of await file.createReadStream()) chunks.push(chunk);
   const snapshot = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  expect(snapshot.summary).toMatchObject({ findings: 2, confirmed: 1 });
+  expect(snapshot.summary).toMatchObject({ findings: 2, confirmed: 1, publications: { duplicate: 1 } });
   expect(snapshot).not.toHaveProperty("rows");
   await view.locator("summary").first().click();
   await expect(view.locator("details").first()).toContainText("2026-01-01");
   await page.setViewportSize({ width: 390, height: 844 });
+  await entry.getByLabel("Publication type").selectOption("withdraw");
+  await entry.getByRole("button", { name: "Classify" }).click();
+  await expect(rate).toContainText("—");
   await entry.getByRole("button", { name: "Withdraw verdict" }).click();
   await expect(entry).toContainText("v2");
   await view.getByLabel("Workspace").selectOption("empty");

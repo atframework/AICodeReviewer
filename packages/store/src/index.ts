@@ -6,7 +6,8 @@ export * from "./sqlite-migrations.js";
 export * from "./stats.js";
 export * from "./webhook-events.js";
 export * from "./review-feedback.js";
-export { qualityVerdicts, qualitySuggestions, type QualityDecision } from "./review-quality.js";
+export { qualityVerdicts, qualitySuggestions, publicationKinds, findingPairKey,
+  type PublicationDecision, type QualityDecision } from "./review-quality.js";
 export * from "./history-retention.js";
 export * from "./review-deferrals.js";
 export * from "./im-store.js";

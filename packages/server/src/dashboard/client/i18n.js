@@ -103,6 +103,9 @@
         const entry = dynamicLabels.get(node);
         if (entry?.label.parentNode === node) entry.label.data = text(entry.source);
       }
+      for (const node of document.querySelectorAll("[data-i18n-dynamic-aria]")) {
+        node.setAttribute("aria-label", text(node.dataset.i18nDynamicAria));
+      }
       for (const select of selectors) {
         select.options[0].textContent = text("Browser language");
         select.value = preference;
@@ -125,6 +128,19 @@
 function messageRows() {
   return `
 Compare findings	对比两轮问题	比較兩輪問題	指摘を比較	결과 비교	Comparar hallazgos	Comparer les constats	Befunde vergleichen	Comparar achados
+Publication type	发布类型	發布類型	公開区分	게시 유형	Tipo de publicación	Type de publication	Veröffentlichungsart	Tipo de publicação
+Classify	标注	標註	分類する	분류	Clasificar	Classer	Klassifizieren	Classificar
+Withdraw classification	撤销标注	撤銷標註	分類を取り消す	분류 취소	Retirar clasificación	Annuler le classement	Klassifizierung zurückziehen	Retirar classificação
+New finding	新报问题	新報問題	新規の指摘	새 지적	Nuevo hallazgo	Nouveau constat	Neuer Befund	Novo achado
+Repeat without new evidence	无新证据的重复报告	無新證據的重複報告	新たな根拠のない再報告	새 근거 없는 반복 보고	Repetición sin pruebas nuevas	Répétition sans nouvel élément	Wiederholung ohne neue Belege	Repetição sem novas evidências
+Reintroduced after a fix	修复后复发	修復後復發	修正後の再発	수정 후 재발	Reaparición tras corregir	Réapparition après correction	Nach Behebung erneut aufgetreten	Reaparecimento após correção
+Retained in summary	摘要保留	摘要保留	要約に継続掲載	요약에 유지	Conservado en el resumen	Maintenu dans le résumé	In Zusammenfassung beibehalten	Mantido no resumo
+Channel mirror	跨渠道镜像	跨管道鏡像	別チャネルへの転載	다른 채널로 복제	Copia en otro canal	Copie sur un autre canal	Kopie in anderem Kanal	Cópia em outro canal
+Classified publications	发布标注覆盖率	發布標註涵蓋率	公開区分の分類率	게시 분류율	Publicaciones clasificadas	Publications classées	Klassifizierte Veröffentlichungen	Publicações classificadas
+Cross-round duplicate rate	跨轮重复率	跨輪重複率	レビュー間の重複率	회차 간 중복률	Duplicados entre rondas	Taux de doublons entre revues	Duplikatquote über Prüfrunden	Taxa de duplicação entre rodadas
+Distinct PR heads	不同 PR 提交数	不同 PR 提交數	PR の固有の先頭コミット数	고유 PR 헤드 수	Revisiones distintas de PR	Révisions de PR distinctes	Verschiedene PR-Stände	Revisões distintas de PR
+Same-head reports	同一提交的额外报告	同一提交的額外報告	同一コミットの追加レポート	동일 커밋의 추가 보고서	Informes adicionales del mismo commit	Rapports supplémentaires du même commit	Weitere Berichte zum selben Commit	Relatórios adicionais do mesmo commit
+Missing snapshots	缺少快照的报告	缺少快照的報告	スナップショットなし	스냅샷 누락	Informes sin instantánea	Rapports sans instantané	Berichte ohne Snapshot	Relatórios sem instantâneo
 Same defect	同一缺陷	同一缺陷	同じ不具合	동일한 결함	Mismo defecto	Même défaut	Gleicher Fehler	Mesmo defeito
 Different defects	不同缺陷	不同缺陷	別の不具合	다른 결함	Defectos distintos	Défauts distincts	Verschiedene Fehler	Defeitos diferentes
 Possible rewrite	可能改写	可能改寫	表現変更の可能性	표현 변경 가능성	Posible reformulación	Reformulation possible	Mögliche Umformulierung	Possível reformulação

@@ -8,6 +8,7 @@ import { createPgConfigStore, createSqliteConfigStore, MigrationRunner } from "@
 import { createAgentOrchestrationStore } from "../src/agent-orchestration.js";
 import { closeStoreDb, createStoreDb, STORE_SQLITE_MIGRATIONS } from "../src/database.js";
 import { createPgMigrationStore, STORE_MIGRATION_PLAN } from "../src/pg-migrations.js";
+import { createReviewFeedbackStore } from "../src/review-feedback.js";
 
 const root = resolve("build/tmp/p2p3-migration-tests");
 mkdirSync(root, { recursive: true });
@@ -56,6 +57,34 @@ describe("verify startup is read-only before accepting the database", () => {
     expect(store.sqlite.prepare("SELECT name FROM _migrations ORDER BY name").all())
       .toEqual(STORE_SQLITE_MIGRATIONS.map(step => ({ name: step.name })));
     await closeStoreDb(store);
+  });
+
+  it("preserves v41 receipt and pair history without inferring publication labels", async () => {
+    const path = join(directory, "before-publications.sqlite");
+    const legacy = new Database(path);
+    legacy.exec("CREATE TABLE _migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, applied_at INTEGER DEFAULT 0);");
+    for (const step of STORE_SQLITE_MIGRATIONS.slice(0, 41)) {
+      legacy.exec(step.sql);
+      legacy.prepare("INSERT INTO _migrations (name) VALUES (?)").run(step.name);
+    }
+    const entry = { reference: "F-1234567890123456", findingId: "1".repeat(64), fingerprint: "2".repeat(64) };
+    legacy.prepare(`INSERT INTO review_feedback_reports
+      (namespace,scope,version,entries_json,remote_id,recorded_at,pull_number,run_id,occurrences_json)
+      VALUES ('ns','scope','v',?,'77',1,3,'run','{')`).run(JSON.stringify([entry]));
+    legacy.exec(`INSERT INTO review_feedback_references VALUES ('ns','project','F-1234567890123456','scope','v');
+      INSERT INTO review_quality_pairs VALUES ('ns','scope','pair',1,'op','actor','same',1);`);
+    legacy.close();
+    expect(() => createStoreDb({ kind: "sqlite", path, migrationMode: "verify" })).toThrow();
+    const db = createStoreDb(path);
+    try {
+      const store = createReviewFeedbackStore(db, "ns");
+      expect(await store.pair("scope", "pair")).toEqual({ revision: 1, verdict: "same" });
+      expect(await store.publications(["v"])).toEqual([]);
+      expect((await store.qualityReports("project", "ws", 0)).reports).toMatchObject([
+        { snapshot: undefined, entries: [entry] },
+      ]);
+      expect(await store.occurrences("scope", "v")).toBeUndefined();
+    } finally { await closeStoreDb(db); }
   });
 
   it("upgrades the pre-orchestration production SQLite schema and retains review history", async () => {
@@ -117,6 +146,7 @@ describe.skipIf(!process.env.AICR_PG_TEST_URL)("PostgreSQL migration review", ()
           "039_specialist_shadow",
           "040_feedback_occurrences",
           "041_review_quality",
+          "042_review_publications",
         ]);
         const store = createAgentOrchestrationStore(upgraded, namespace);
         expect(await store.readImprovementMatches("project", ["finding", "removed"])).toEqual({

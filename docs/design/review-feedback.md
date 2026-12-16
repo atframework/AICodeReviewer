@@ -6,7 +6,7 @@
 
 ## 当前可用接口
 
-标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `041_review_quality`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
+标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `042_review_publications`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
 
 同仓库、同实例的 `update_existing` PR 渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人摘要。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
 
@@ -36,9 +36,21 @@
 
 若类别和代码证据一致而描述变化，`rewrites` 在两端唯一时提供改写候选。两条引用仍在 `unmatched`。质量页可独立标记一对引用的关系，颠倒查询顺序仍读同一判断。人工判断不改原始匹配和反馈。
 
+质量页在当前报告窗口内寻找预留时间更早、作用域与基线相同、head 不同的最近一份快照。时间并列或匹配有歧义时不推荐配对。管理员可以手选两轮。预留顺序只能确定统计方向，不能证明 Git 祖先关系或修复经过。标注前应核对实际提交和两次通知。
+
+将发布标注作为独立操作发往 `POST /api/admin/quality`。提交 `workspace`、`pull`、`version`、`reference`、当前 `publication.revision`（请求字段 `revision`）、`operationId` 和 `kind`。
+
+| 标注 | 所需证据 |
+| --- | --- |
+| `new`、`mirror` | 核实本轮新报问题或另一渠道的镜像。只提交当前目标 |
+| `duplicate`、`recurrence`、`retained` | 另交前一轮短码 `previous` 及同一缺陷裁决的版本 `pairRevision`。两端须有可用范围，属于同一基线的不同提交。分别核实无新证据重复发布、修复后再次引入或仅保留摘要 |
+| `withdraw` | 仅撤销当前发布标注，保留配对和缺陷裁决 |
+
+一个问题在一份报告中只取最新标注。改判或撤销配对后依赖旧版的标注失效，即使随后再次确认同一缺陷也需重新标注。见[跨轮统计口径](../ai/review-observability.md#评审质量与裁决)。
+
 ### IM 单行反馈与按问题汇总
 
-先把业务库升级至 `041_review_quality`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
+先把业务库升级至 `042_review_publications`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
 
 1. [IM 回调](../../packages/server/src/im/callback-routes.ts)、[社交平台入口](../../packages/server/src/im/social-callback.ts)与长连接在平台认证后接收 `aicr feedback F-0123456789ABCDEF false_positive`。命令须独占一行。可用陈述为 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。本阶段每条命令只针对一个已有问题。
 2. [接收器](../../packages/server/src/im/feedback.ts)检查单独的 `feedback` 授权、连接身份、精确账号、会话、有效期和 1 至 32 个显式仓库别名。项目身份包含命名空间、工作区、触发器、实例、机器人、仓库 ID 与全名。只读取授权项目中命中该短码且已确认的版本。没有命中或命中多份都不写陈述。平台确认响应不表示已写入。Discord 仅私密确认收到请求。

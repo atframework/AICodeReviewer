@@ -83,12 +83,20 @@ interface Candidate {
 function candidates(report: Report) {
   const available: Candidate[] = [];
   const unavailable: string[] = [];
+  const anchors = new Map<string, Candidate[]>();
+  const uniqueEvidence = new Map<string, Candidate | null>();
   for (const [index, entry] of report.entries.entries()) {
     const point = report.rows[index];
-    if (point) available.push({ reference: entry.reference, findingId: entry.findingId, point });
-    else unavailable.push(entry.reference);
+    if (!point) unavailable.push(entry.reference);
+    else {
+      const item = { reference: entry.reference, findingId: entry.findingId, point };
+      available.push(item);
+      if (!anchors.has(point.anchor)) anchors.set(point.anchor, []);
+      anchors.get(point.anchor)!.push(item);
+      if (point.evidence) uniqueEvidence.set(point.evidence, uniqueEvidence.has(point.evidence) ? null : item);
+    }
   }
-  return { available, unavailable };
+  return { available, unavailable, anchors, uniqueEvidence };
 }
 
 /** Shadow comparison of two explicitly selected, confirmed versions in the same authorized scope. */
@@ -101,10 +109,10 @@ export function compareFindings(previous: Report, current: Report) {
   const ambiguous: { previous: string[]; current: string[] }[] = [];
   const unmatched = { previous: [] as string[], current: [] as string[] };
   const ref = (item: Candidate) => item.reference;
-  const keys = new Set([...before.available, ...after.available].map(item => item.point.anchor));
+  const keys = new Set([...before.anchors.keys(), ...after.anchors.keys()]);
   for (const anchor of keys) {
-    const left = before.available.filter(item => item.point.anchor === anchor);
-    const right = after.available.filter(item => item.point.anchor === anchor);
+    const left = before.anchors.get(anchor) ?? [];
+    const right = after.anchors.get(anchor) ?? [];
     if (!left.length || !right.length) {
       unmatched.previous.push(...left.map(ref));
       unmatched.current.push(...right.map(ref));
@@ -123,13 +131,14 @@ export function compareFindings(previous: Report, current: Report) {
     else ambiguous.push({ previous: [a.reference], current: [b.reference] });
   }
   // Identical evidence may support different claims. Leave these in unmatched until explicitly reviewed.
+  const unmatchedBefore = new Set(unmatched.previous);
+  const unmatchedAfter = new Set(unmatched.current);
   const rewrites = before.available.flatMap(item => {
     const key = item.point.evidence;
-    if (!key || item.point.repeated || !unmatched.previous.includes(item.reference) ||
-        before.available.filter(row => row.point.evidence === key).length !== 1) return [];
-    const right = after.available.filter(row => row.point.evidence === key);
-    if (right.length !== 1 || right[0]!.point.repeated || !unmatched.current.includes(right[0]!.reference)) return [];
-    return [{ previous: item.reference, current: right[0]!.reference }];
+    if (!key || item.point.repeated || !unmatchedBefore.has(item.reference) || before.uniqueEvidence.get(key) !== item) return [];
+    const right = after.uniqueEvidence.get(key);
+    if (!right || right.point.repeated || !unmatchedAfter.has(right.reference)) return [];
+    return [{ previous: item.reference, current: right.reference }];
   });
   return { previousVersion: previous.version, currentVersion: current.version, sameHead, matches, ambiguous, unmatched, rewrites,
     unavailable: { previous: before.unavailable, current: after.unavailable } };

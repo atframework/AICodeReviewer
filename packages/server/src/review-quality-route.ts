@@ -1,9 +1,11 @@
 import { contentHashOf, type AppConfig } from "@aicr/core";
-import { qualitySuggestions, qualityVerdicts, type ReviewFeedbackStore, type createFeedbackAnalysisStore } from "@aicr/store";
+import { findingPairKey, publicationKinds, qualitySuggestions, qualityVerdicts,
+  type ReviewFeedbackStore, type createFeedbackAnalysisStore } from "@aicr/store";
 import type { Context } from "hono";
 import { z } from "zod";
 import { analysisKey } from "./feedback-analysis.js";
 import { feedbackProject } from "./im/feedback.js";
+import { priorCandidates, publicationStats, reportRounds, type Publication } from "./quality-publications.js";
 import { readFindingComparison, readReviewFeedback, targetScope } from "./review-feedback.js";
 import type { VcsWebhookConfig } from "./webhook-common.js";
 
@@ -26,6 +28,12 @@ const relation = z.strictObject({
   workspace: filter.shape.workspace, pull: z.int().positive(), previous: ref, current: ref,
   revision: z.int().min(0).max(2147483646), operationId: z.uuid(), relation: z.enum(["same", "different", "unknown"]),
 });
+const publication = z.strictObject({
+  workspace: filter.shape.workspace, pull: z.int().positive(), version: digest, reference: ref,
+  revision: z.int().min(0).max(2147483646), operationId: z.uuid(), kind: z.enum(publicationKinds),
+  previous: ref.optional(), pairRevision: z.int().positive().max(2147483647).optional(),
+}).refine(value => ["duplicate", "recurrence", "retained"].includes(value.kind)
+  ? !!value.previous && !!value.pairRevision : value.previous === undefined && value.pairRevision === undefined);
 const decision = z.strictObject({
   workspace: filter.shape.workspace, pull: z.int().positive(), version: digest, reference: ref,
   revision: z.int().min(0).max(2147483646), evidence: digest, operationId: z.uuid(),
@@ -53,7 +61,8 @@ function summarizeShadow(job: { state: string | null; cost: string | number | nu
   };
 }
 
-function summarize(rows: { verdict: string | null; suggestion: string | null; disputed: boolean; messages: number; stale: boolean }[]) {
+function summarize(rows: { verdict: string | null; suggestion: string | null; disputed: boolean; messages: number; stale: boolean;
+  publication: Publication }[]) {
   const decided = rows.filter(row => row.verdict && row.verdict !== "unknown");
   const confirmed = decided.filter(row => row.verdict === "confirmed").length;
   const falsePositive = decided.filter(row => row.verdict === "false_positive").length;
@@ -61,6 +70,7 @@ function summarize(rows: { verdict: string | null; suggestion: string | null; di
   const suggestions = rows.filter(row => row.suggestion === "harmful" || row.suggestion === "supported").length;
   return {
     findings: rows.length, decided: decided.length, confirmed, falsePositive, harmful, suggestions,
+    publications: publicationStats(rows),
     stale: rows.filter(row => row.stale).length, pending: rows.length - decided.length,
     byDesign: decided.filter(row => row.verdict === "by_design").length,
     acceptedRisk: decided.filter(row => row.verdict === "accepted_risk").length,
@@ -78,7 +88,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
   return async (c: Context) => {
     c.header("Cache-Control", "no-store");
     const writing = c.req.method === "POST";
-    const action = writing ? z.union([decision, relation]).safeParse(await c.req.json().catch(() => null)) : undefined;
+    const action = writing ? z.union([decision, relation, publication]).safeParse(await c.req.json().catch(() => null)) : undefined;
     if (writing && !action?.success) return c.json({ error: "invalid_decision" }, 400);
     const change = action?.data;
     const input = change && "verdict" in change ? change : undefined;
@@ -106,12 +116,29 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
     const target = (pullNumber: number) => ({ triggerName: trigger.name, workspaceId: workspace, repositoryId, pullNumber });
     const scope = pull && targetScope(trigger, source, target(pull));
     if (pull && !scope) return c.json({ error: "not_found" }, 404);
+    if (change && "kind" in change) {
+      if (!scope || !pull) return c.json({ error: "not_found" }, 404);
+      const hit = await store.lookup([project], change.reference);
+      if (hit?.scope !== scope || hit.version !== change.version) return c.json({ error: "unavailable" }, 404);
+      let link;
+      if (change.previous && change.pairRevision) {
+        const comparison = await readFindingComparison(store, trigger, source, target(pull), change.previous, change.reference);
+        if (!comparison || comparison.currentVersion !== change.version || comparison.sameHead ||
+            comparison.unavailable.current.includes(change.reference) || comparison.unavailable.previous.includes(change.previous)) {
+          return c.json({ error: "unavailable" }, 404);
+        }
+        link = { version: comparison.previousVersion, reference: change.previous, revision: change.pairRevision };
+      }
+      if (!await active()) return conflict();
+      const ok = await store.classifyPublication(project, { ...change, scope, actor, ...(link ? { link } : {}) });
+      return ok ? c.json({ revision: change.revision + 1 }) : conflict();
+    }
     if (previous || current) {
       if (format || !scope || !pull || !previous || !current) return c.json({ error: "invalid_comparison" }, 400);
       const comparison = await readFindingComparison(store, trigger, source, target(pull), previous, current);
       if (!comparison) return c.json({ error: "unavailable" }, 404);
-      const pairKey = contentHashOf([[comparison.previousVersion, previous], [comparison.currentVersion, current]]
-        .sort(([a], [b]) => a! < b! ? -1 : 1));
+      const pairKey = findingPairKey({ version: comparison.previousVersion, reference: previous },
+        { version: comparison.currentVersion, reference: current });
       const pair = await store.pair(scope, pairKey);
       if (!await active()) return conflict();
       if (change && "relation" in change) {
@@ -121,8 +148,12 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
     }
     const asOf = Date.now();
     const since = asOf - Number(days) * 86_400_000;
-    const { reports, truncated } = await store.qualityReports(project, workspace, since, scope || undefined);
-    const decisions = await store.decisions(reports.map(report => report.version));
+    const page = await store.qualityReports(project, workspace, since, scope || undefined);
+    const reports = page.reports.filter(report => targetScope(trigger, source, target(report.pull)) === report.scope);
+    const versions = reports.map(report => report.version);
+    const decisions = await store.decisions(versions);
+    const publications = input ? [] : await store.publications(versions);
+    const classified = new Map(publications.map(row => [row.scope + row.version + row.reference, row]));
     const byRef = new Map(decisions.map(row => [row.scope + row.version + row.reference, row]));
     const messages = new Map<number, ReviewRows>();
     const seen = new Set<string>();
@@ -131,8 +162,8 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
     const shadow = { candidate: charges(), specialist: charges() };
     const rows = [];
     for (const report of reports) {
-      if (targetScope(trigger, source, target(report.pull)) !== report.scope) continue;
       if (input && report.version !== input.version) continue;
+      const prior = format || input ? undefined : priorCandidates(reports, report);
       let visible = messages.get(report.pull);
       if (!visible) {
         visible = await readReviewFeedback(store, trigger, source, target(report.pull), config);
@@ -167,7 +198,9 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
           const ok = await store.decide({ ...input, scope: report.scope, actor });
           return ok ? c.json({ revision: input.revision + 1 }) : conflict();
         }
-        const stored = byRef.get(report.scope + report.version + reference);
+        const key = report.scope + report.version + reference;
+        const stored = byRef.get(key);
+        const classification = classified.get(key);
         const stale = !!stored && stored.verdict !== "withdraw" && stored.evidence !== evidence;
         const currentDecision = stored && stored.verdict !== "withdraw" && !stale ? stored : undefined;
         const statements = [...new Set(feedback.map(row => row.event.statement ?? "needs_review"))].sort();
@@ -180,6 +213,10 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
           }
         }
         rows.push({ pull: report.pull, version: report.version, reference, at: report.at, evidence,
+          prior: prior?.get(reference),
+          publication: { revision: classification?.revision ?? 0, stale: !!classification?.stale,
+            previous: classification?.previous_ref || undefined,
+            kind: classification && !classification.stale && classification.kind !== "withdraw" ? classification.kind : null },
           candidate: candidate?.state, specialist: specialist?.state,
           statements, suggested: [...suggested], messages: feedback.length, im: feedback.filter(row => row.event.imGrant).length,
           disputed: statements.includes("confirmed") && statements.includes("false_positive"),
@@ -195,7 +232,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
       buckets.get(date)!.push(row);
     }
     const trend = [...buckets].map(([date, values]) => ({ date, ...summarize(values) }));
-    const aggregate = { since, asOf, truncated, costs, shadow, summary: summarize(rows), trend };
+    const aggregate = { since, asOf, truncated: page.truncated, costs, shadow, rounds: reportRounds(reports), summary: summarize(rows), trend };
     if (format === "summary") return c.json(aggregate);
     return c.json({ ...aggregate, workspace, rows });
   };

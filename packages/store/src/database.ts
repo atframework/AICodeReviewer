@@ -16,7 +16,7 @@ import { REVIEW_API_EXECUTION_SQL, REVIEW_API_REQUEST_SQL } from "./review-api-r
 import { REVIEW_ROUTE_DECISIONS_SQL, REVIEW_ROUTE_INLINE_ASSESSMENTS_SQL, REVIEW_ROUTE_PROMOTIONS_SQL } from "./review-route-decisions.js";
 import { PLANNING_WINDOW_INDEX_SQL, ROUTING_WINDOW_INDEX_SQL } from "./routing-strata.js";
 import { reviewMetricRollupSql } from "./review-metric-rollup-schema.js";
-import { REVIEW_QUALITY_SQL } from "./review-quality.js";
+import { REVIEW_PUBLICATIONS_SQL, REVIEW_QUALITY_SQL } from "./review-quality.js";
 import { FEEDBACK_OCCURRENCES_SQL, IM_FEEDBACK_SQL, REVIEW_FEEDBACK_SQL } from "./review-feedback.js";
 import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
 import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
@@ -655,4 +655,5 @@ export const STORE_SQLITE_MIGRATIONS = [
   { name: "039_specialist_shadow", sql: SPECIALIST_SHADOW_SQL },
   { name: "040_feedback_occurrences", sql: FEEDBACK_OCCURRENCES_SQL },
   { name: "041_review_quality", sql: REVIEW_QUALITY_SQL },
+  { name: "042_review_publications", sql: REVIEW_PUBLICATIONS_SQL },
 ];
