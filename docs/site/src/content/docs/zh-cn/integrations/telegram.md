@@ -57,7 +57,7 @@ polling 和 webhook 不能同时使用。未知用户不能通过 `chat-id` 自�
 `getUpdates` 的 `allowed_updates: ["message", "my_chat_member"]`，从机器人的成员变更事件取得群 ID。
 请群管理员从 `getMe` 确认的机器人页面重新加入目标群；只读取该 Bot 与目标群的事件，核对 `my_chat_member.chat.id`。
 随后调用 `getChat` 核对群类型，并用 `getChatMember` 查询机器人自身的成员状态和发言权限。
-不要改用广播频道、猜测 ID 或为排障关闭 privacy mode。生产 webhook 注册仍使用 `["message"]`，不删除待投递更新。
+不要改用广播频道、猜测 ID 或为排障关闭 privacy mode。生产 webhook 默认订阅 `["message"]`，不删除待投递更新。
 依据：[getUpdates](https://core.telegram.org/bots/api#getupdates)、[Update](https://core.telegram.org/bots/api#update)、[getChatMember](https://core.telegram.org/bots/api#getchatmember)。
 
 ID 使用带引号的十进制字符串，取值范围为 `-9007199254740991` 至 `9007199254740991`；Bot 和用户 ID 为正数，群 ID 可以为负数。仅支持已建立的 private/group/supergroup；
@@ -205,10 +205,18 @@ node scripts/register-social-im.mjs --platform telegram --bot-id 123456789 --tok
 # 核对 dry-run 输出后，追加 --apply 执行。
 ```
 
-apply 先检查 `getMe` 和 `getWebhookInfo`，拒绝覆盖其他 webhook URL；`allowed_updates` 为 `["message"]`，
+apply 先检查 `getMe` 和 `getWebhookInfo`，拒绝覆盖其他 webhook URL。`allowed_updates` 默认为 `["message"]`，
 `drop_pending_updates` 保持 false。启动不会调用 `setWebhook`、`getUpdates` 或删除 webhook。
 回调 ACK 是空 JSON 对象；授权后的短回复与命令接收在同一事务中写入 outbox。
 依据：[webhook 方法](https://core.telegram.org/bots/api#setwebhook)。
+
+## 回复和修订反馈
+
+先按 [IM 反馈说明](/zh-cn/integrations/im-bots/)为具体用户、会话和仓库启用 `feedback`。群里发送 `/aicr@YourBot feedback F-0123456789ABCDEF confirmed`，替换机器人名和短码。直接回复自己的有效反馈时，可省略短码，发送 `/aicr@YourBot feedback fixed`。私聊使用 `/aicr feedback fixed`。转发、跨会话引用和话题消息不能提供短码。
+
+需要同步编辑时，在上面的注册命令追加 `--telegram-feedback-edits`，核对预览包含 `["message", "edited_message"]`，再按原流程应用。服务不会自动修改订阅。只更新已登记的原消息。改到其他短码或改成普通文本会移除该条陈述，编辑成命令不会触发评审。早于原消息到达的编辑会忽略，需要时请重新发送反馈。
+
+删除普通聊天消息不会自动撤回反馈。请在原会话另发 `/aicr@YourBot feedback F-0123456789ABCDEF withdraw`，撤回自己在同一授权下对该短码的历史陈述。
 
 ## 验证流程
 

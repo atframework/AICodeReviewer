@@ -95,7 +95,7 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 
 ### 比较两版 PR 摘要
 
-完成数据库迁移 `042_review_publications` 后，可信宿主先核验工作区读取权限，再调用 `options.compareReviewFindings?.(target, previousRef, currentRef)`。从同一仓库、PR、渠道和 Git 基线的两版托管摘要中各选一个已确认短码。系统比较两版报告的全部问题，在代码和诊断一致时识别移行或 Git 标记的重命名。重复代码与证据不足的情况单独列出。
+完成数据库迁移 `043_im_message_revisions` 后，可信宿主先核验工作区读取权限，再调用 `options.compareReviewFindings?.(target, previousRef, currentRef)`。从同一仓库、PR、渠道和 Git 基线的两版托管摘要中各选一个已确认短码。系统比较两版报告的全部问题，在代码和诊断一致时识别移行或 Git 标记的重命名。重复代码与证据不足的情况单独列出。
 
 比较沿用签名反馈配置，不调用模型，也不更改评论、反馈绑定或问题状态。旧报告等缺少定位快照时返回 `undefined`。
 

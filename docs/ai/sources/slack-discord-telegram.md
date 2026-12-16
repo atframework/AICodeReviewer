@@ -90,7 +90,9 @@ getChatAdministrators/getChatMember 不提供全员目录。管理员权限不�
 | T3 | [Bot API：sendMessage](https://core.telegram.org/bots/api#sendmessage) / [MessageEntity](https://core.telegram.org/bots/api#messageentity) | text 为解析实体后 1–4096 字符；实体 offset/length 使用 UTF-16 单元。返回 Message 才能核验 message_id/chat.id；不要将 webhook 响应中代发方法视为已确认送达 |
 | T4 | [ResponseParameters](https://core.telegram.org/bots/api#responseparameters) | retry_after 表示需等待秒数；migrate_to_chat_id 是目标迁移提示，不能自动扩大已授权群范围 |
 | T5 | [Bots FAQ](https://core.telegram.org/bots/faq) / [Bots introduction](https://core.telegram.org/bots#how-are-bots-different-from-users) | privacy mode 下显式 `/command@this_bot` 可送达；webhook 与 polling 互斥；单聊需要用户先建立与 Bot 的会话；常规发送需按群、会话、Bot 限流 |
-| T6 | [getUpdates](https://core.telegram.org/bots/api#getupdates) / [Update](https://core.telegram.org/bots/api#update) / [getChatMember](https://core.telegram.org/bots/api#getchatmember) | 设置 webhook 前可临时订阅 message/my_chat_member，通过 Bot 自身成员变更事件的 chat.id 核验群 ID；allowed_updates 不指定时沿用旧值。getChatMember 对其他用户只保证 Bot 管理员时可用，本流程只查自身；生产注册恢复 message，不丢弃 pending updates |
+| T6 | [getUpdates](https://core.telegram.org/bots/api#getupdates) / [Update](https://core.telegram.org/bots/api#update) / [getChatMember](https://core.telegram.org/bots/api#getchatmember) | 设置 webhook 前可临时订阅 message/my_chat_member，通过 Bot 自身成员变更事件的 chat.id 核验群 ID；allowed_updates 不指定时沿用旧值。getChatMember 对其他用户只保证 Bot 管理员时可用，本流程只查自身；生产注册默认恢复 message，不丢弃 pending updates |
+
+2026-12-16 复核了 [Update](https://core.telegram.org/bots/api#update)、[Message](https://core.telegram.org/bots/api#message) 和 [setWebhook](https://core.telegram.org/bots/api#setwebhook)。`edited_message` 可能仅表示其他字段变化。`message_id` 只在聊天内唯一，`edit_date` 按秒计。直接回复使用同一聊天和线程的 `reply_to_message`，跨会话的 `external_reply` 不作凭据。删除业务消息的事件不覆盖普通群聊或私聊。注册工具默认订阅 `message`，可显式追加编辑事件。
 
 本期不使用聊天历史查询、支付广播、Business/Guest/Rich Message 新接口、inline mode 或 callback buttons。
 Bot API 不提供本方案可依赖的 sendMessage 幂等键和丢失回执后的通用发送查询；未知结果停止自动发送。

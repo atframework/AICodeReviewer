@@ -1,3 +1,4 @@
+import { contentHashOf } from "@aicr/core";
 import type { StoreDb } from "./database.js";
 import { qualityLedger } from "./review-quality.js";
 
@@ -28,6 +29,16 @@ export const IM_FEEDBACK_SQL = `
 
 export const FEEDBACK_OCCURRENCES_SQL = `
   ALTER TABLE review_feedback_reports ADD COLUMN occurrences_json TEXT;
+`;
+
+export const IM_MESSAGE_REVISIONS_SQL = `
+  ALTER TABLE review_feedback_events ADD COLUMN im_source TEXT;
+  ALTER TABLE review_feedback_events ADD COLUMN im_subject TEXT;
+  ALTER TABLE review_feedback_events ADD COLUMN im_reply_source TEXT;
+  ALTER TABLE review_feedback_events ADD COLUMN im_edit_date BIGINT;
+  ALTER TABLE review_feedback_events ADD COLUMN im_edit_update BIGINT;
+  CREATE UNIQUE INDEX idx_feedback_im_source ON review_feedback_events(namespace, im_source)
+    WHERE im_source IS NOT NULL;
 `;
 
 export interface FindingOccurrence {
@@ -113,6 +124,14 @@ function encodePayload({ operation, statement, references, parent, principals, i
   return JSON.stringify({ statement, references: [...new Set(references)].sort(), parent, principals, imGrant });
 }
 
+function imSubject(event: ReviewFeedbackEvent) {
+  if (!event.imGrant || !hash.test(event.imGrant) || !event.principals || event.principals.length !== 2 ||
+      !event.principals.every(key => hash.test(key)) || !ref.test(event.references[0] ?? "") ||
+      !hash.test(event.messageKey) || !hash.test(event.scope) || event.references.length !== 1 ||
+      !Number.isSafeInteger(event.version)) throw new Error("Invalid IM receipt");
+  return JSON.stringify({ references: event.references, principals: event.principals, imGrant: event.imGrant });
+}
+
 export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
   if (!namespace.trim()) throw new Error("Expected feedback namespace");
   async function query<Row extends object>(sql: string, params: readonly (string | number | null)[]): Promise<Row[]> {
@@ -187,12 +206,40 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
       const event = JSON.parse(row.payload_json) as ReviewFeedbackEvent;
       return { scope: row.scope, grant: event.imGrant, reference: event.references[0] };
     },
-    async receiveIm(event: ReviewFeedbackEvent, parentKey?: string) {
-      if (event.operation === "delete" || !event.imGrant || !hash.test(event.imGrant) || !event.principals ||
-          event.principals.length !== 2 || !event.principals.every(key => hash.test(key)) || !ref.test(event.references[0] ?? "") ||
-          !hash.test(event.messageKey) || !hash.test(event.scope) || event.references.length !== 1 ||
-          !Number.isSafeInteger(event.version)) throw new Error("Invalid IM receipt");
-      const withdrawal = JSON.stringify({ references: event.references, principals: event.principals, imGrant: event.imGrant });
+    async imSource(source: string) {
+      if (!hash.test(source)) return;
+      const [row] = await query<{ scope: string; im_key: string; im_reply_source: string | null;
+        operation: string; payload_json: string }>(`SELECT scope,im_key,im_reply_source,operation,payload_json
+          FROM review_feedback_events WHERE namespace=? AND im_source=? AND operation IN ('record','delete')`,
+      [namespace, source]);
+      if (!row) return;
+      const record = JSON.parse(row.payload_json) as ReviewFeedbackEvent;
+      return { key: row.im_key, scope: row.scope, grant: record.imGrant, reference: record.references[0],
+        replySource: row.im_reply_source, active: row.operation === "record" };
+    },
+    async reviseIm(event: ReviewFeedbackEvent, source: string, editDate: number, update: number) {
+      const subject = imSubject(event);
+      if (!hash.test(source) || !Number.isSafeInteger(editDate) || editDate < 1 ||
+          !Number.isSafeInteger(update) || update < 0 || event.operation === "withdraw") throw new Error("Invalid IM edit");
+      const payload = event.operation === "record" ? encodePayload(event) : subject;
+      // An edit replaces only this claim, retaining the original sequence relative to explicit withdrawals.
+      // Equal delivery order is a replay. An unchanged label must not invalidate a quality decision.
+      const changed = await query(`UPDATE review_feedback_events SET im_edit_date=?, im_edit_update=?,
+        version=CASE WHEN payload_json=? AND operation=? THEN version ELSE version+1 END,
+        payload_json=?, operation=? WHERE namespace=? AND scope=? AND im_key=? AND im_source=?
+        AND im_subject=? AND operation IN ('record','delete')
+        AND (im_edit_date IS NULL OR (im_edit_date, im_edit_update)<(?,?))
+        AND NOT EXISTS (SELECT 1 FROM review_feedback_events w
+          WHERE w.namespace=review_feedback_events.namespace AND w.scope=review_feedback_events.scope
+          AND w.operation='withdraw' AND w.im_sequence>review_feedback_events.im_sequence AND w.payload_json=?)
+        RETURNING version`, [editDate, update, payload, event.operation, payload, event.operation, namespace, event.scope,
+        event.messageKey, source, contentHashOf(subject), editDate, update, subject]);
+      return changed.length === 1;
+    },
+    async receiveIm(event: ReviewFeedbackEvent, parentKey?: string, message?: { source: string; replySource?: string }) {
+      const withdrawal = imSubject(event);
+      if (event.operation === "delete" || !event.principals || (message && (!hash.test(message.source) ||
+            (message.replySource !== undefined && (!parentKey || !hash.test(message.replySource)))))) throw new Error("Invalid IM receipt");
       const payload = event.operation === "record" ? encodePayload(event) : withdrawal;
       // Order by accepted delivery, even across replicas with skewed clocks. Retry sequence collisions only.
       for (let retry = 0; retry < 8; retry++) {
@@ -214,13 +261,18 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
           sequence = Number(parent.last_sequence) + 1;
         }
         const inserted = await query(`INSERT INTO review_feedback_events
-          (namespace, scope, message_key, version, operation, payload_json, im_key, im_sequence)
-          VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(im_sequence),0)+1 FROM review_feedback_events
-            WHERE namespace=? AND scope=?))) ON CONFLICT DO NOTHING RETURNING version`,
+          (namespace, scope, message_key, version, operation, payload_json, im_key, im_sequence, im_source, im_reply_source, im_subject)
+          SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(?, (SELECT COALESCE(MAX(im_sequence),0)+1 FROM review_feedback_events
+            WHERE namespace=? AND scope=?)), ?, ?, ?
+          ${parentKey ? `WHERE EXISTS (SELECT 1 FROM review_feedback_events WHERE namespace=? AND scope=?
+            AND im_key=? AND operation='record')` : ""}
+          ON CONFLICT DO NOTHING RETURNING version`,
         [namespace, event.scope, event.messageKey, event.version, event.operation, payload,
-          event.messageKey, sequence ?? null, namespace, event.scope]);
-        if (inserted.length || (await query(`SELECT 1 FROM review_feedback_events WHERE namespace=? AND im_key=?`,
-          [namespace, event.messageKey])).length) return;
+          event.messageKey, sequence ?? null, namespace, event.scope, message?.source ?? null, message?.replySource ?? null,
+          message ? contentHashOf(withdrawal) : null,
+          ...(parentKey ? [namespace, event.scope, parentKey] : [])]);
+        if (inserted.length || (await query(`SELECT 1 FROM review_feedback_events WHERE namespace=?
+          AND (im_key=? OR im_source=?)`, [namespace, event.messageKey, message?.source ?? null])).length) return;
       }
       throw new Error("IM receipt contention");
     },

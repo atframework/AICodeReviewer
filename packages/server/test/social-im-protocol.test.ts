@@ -160,3 +160,30 @@ it("accepts Telegram directed group commands and ignores anonymous, topics and w
     }).kind,
   ).toBe("rejected");
 });
+
+it("uses a verified Telegram private reply and never interprets edited text as a new command", async () => {
+  const request = callbackRequest("telegram", "help");
+  const raw = JSON.parse(await request.text());
+  const parent = { ...raw.message, message_id: 200, chat: { id: raw.message.from.id, type: "private" } };
+  const message = { ...parent, message_id: 201, text: "/aicr feedback fixed", reply_to_message: parent,
+    entities: [{ type: "bot_command", offset: 0, length: 5 }] };
+  const verify = (fields: object) => verifyTelegramCommand({ raw: Buffer.from(JSON.stringify({ update_id: 91, ...fields })),
+    headers: request.headers, secretToken: "webhook-secret", username: "TestBot" });
+  expect(verify({ message })).toMatchObject({ kind: "command", deliveryKey: "91", telegramMessageId: "201",
+    parentMessageId: "200", conversation: { kind: "bot_direct" } });
+  for (const extra of [{ from: { id: 100, is_bot: false } }, { is_topic_message: true },
+    { message_id: 201 }, { message_id: 0 }, { sender_chat: {} }, { business_connection_id: "company" }]) {
+    expect(verify({ message: { ...message, reply_to_message: { ...parent, ...extra } } })).not.toHaveProperty("parentMessageId");
+  }
+  const edit = { ...message, edit_date: 1700000000 };
+  expect(verify({ message, edited_message: edit }).kind).toBe("rejected");
+  expect(verify({ edited_message: edit })).toMatchObject({ kind: "feedback_edit", editDate: edit.edit_date,
+    telegramMessageId: "201", parentMessageId: "200" });
+  for (const extra of [{ message_id: 0 }, { message_id: undefined }, { edit_date: null }, { edit_date: 1.1 },
+    { forward_origin: {} }, { message_thread_id: 9 }, { is_topic_message: true }]) {
+    expect(verify({ edited_message: { ...edit, ...extra } }).kind).toBe("ignored");
+  }
+  for (const text of ["/aicr review demo HEAD", "/aicr help", "ordinary replacement"]) {
+    expect(verify({ edited_message: { ...edit, text } })).toMatchObject({ kind: "feedback_edit", text: "" });
+  }
+});

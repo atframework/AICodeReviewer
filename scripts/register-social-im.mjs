@@ -21,6 +21,10 @@ function parse(argv) {
   const options = {};
   for (let i = 0; i < argv.length; i++) {
     const name = argv[i];
+    if (name === "--telegram-feedback-edits" && !options.feedbackEdits) {
+      options.feedbackEdits = true;
+      continue;
+    }
     if (name === "--apply") {
       options.apply = true;
       continue;
@@ -101,6 +105,9 @@ export async function registerSocialIm(
 ) {
   const opts = parse(argv);
   const platform = opts["--platform"];
+  if (opts.feedbackEdits && platform !== "telegram")
+    throw new Error("--telegram-feedback-edits requires --platform telegram.");
+  const updates = opts.feedbackEdits ? ["message", "edited_message"] : ["message"];
   if (!["slack", "discord", "telegram"].includes(platform))
     throw new Error("Choose --platform slack|discord|telegram.");
   if (platform === "slack") {
@@ -141,7 +148,7 @@ export async function registerSocialIm(
             bot_id: app,
             url,
             secret_env: secretEnv,
-            allowed_updates: ["message"],
+            allowed_updates: updates,
             drop_pending_updates: false,
           }),
     };
@@ -239,7 +246,7 @@ export async function registerSocialIm(
   const result = await request("/setWebhook", "POST", {
     url,
     secret_token: secret,
-    allowed_updates: ["message"],
+    allowed_updates: updates,
     drop_pending_updates: false,
   });
   if (result.result !== true)

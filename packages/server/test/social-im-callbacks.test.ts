@@ -118,6 +118,96 @@ it.each(platforms)("records one authorized %s statement without creating a revie
   expect(await claimDueImReplyNotifications(store, { now: new Date(), owner: "check", limit: 2 })).toEqual([]);
 });
 
+it("binds Telegram replies to the sender's original receipt and edits one immutable message without dispatch", async () => {
+  const { connection, actor, conversation } = fixture("telegram");
+  const config = parseEffectiveConfig({
+    triggers: [{ name: "git", kind: "github", webhook_secret: "test", review_feedback: {
+      enabled: true, repository_id: "1", bot_id: "2", bot_login: "test", allowed_user_ids: ["3"] } }],
+    workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: "org/demo" } } } },
+    im: { connections: { bot: connection }, command_bindings: { team: {
+      enabled: true, connection: "bot", actors: [actor, { ...actor, id: "234567899" }], conversations: [conversation],
+      commands: ["feedback", "review"], repositories: { demo: { workspace: "ws", source_trigger: "git", repo_ref: "org/demo" } },
+    } } },
+  });
+  const client = await readyClient("telegram");
+  const ledger = createReviewFeedbackStore(store, "social");
+  const app = new Hono();
+  let current = config;
+  registerImCallbackRoutes(app, { store, namespace: "social", getConfig: () => config, env: () => undefined,
+    now: () => NOW, socialClient: () => client, receiveFeedback: createImFeedbackReceiver(ledger, async () => current) });
+  const scope = "1".repeat(64);
+  const version = "2".repeat(64);
+  const reference = "F-0123456789ABCDEF";
+  const other = "F-1111111111111111";
+  const project = feedbackProject("social", "ws", config.triggers[0]!, "org/demo");
+  await ledger.reserve(scope, version, [reference, other].map(code =>
+    ({ reference: code, findingId: "3".repeat(64), fingerprint: "4".repeat(64) })));
+  await ledger.confirm(scope, version, "777", project);
+  const template = callbackRequest("telegram", "help", 900);
+  const sample = (await template.json() as { message: { from: { id: number }; chat: { id: number } } }).message;
+  const parent = { ...sample, message_id: 10, text: "untrusted " + other };
+  const send = async (update: number, id: number, text: string, edit?: number, extra: object = {}, valid = true) => {
+    const message = { ...sample, message_id: id, text: "/aicr@TestBot " + text,
+      ...(edit ? { edit_date: edit } : {}), ...extra };
+    const result = await app.fetch(new Request(template.url, {
+      method: "POST", headers: valid ? template.headers : {}, body: JSON.stringify({
+        update_id: update, [edit ? "edited_message" : "message"]: message,
+      }),
+    }));
+    expect(result.status).toBe(valid ? 200 : 401);
+    if (valid) expect(await result.json()).toEqual({});
+  };
+  const labels = async () => (await ledger.events(scope)).map(event => event.statement).sort();
+  const record = "feedback " + reference + " confirmed";
+  await send(1, 10, record);
+  await send(1, 10, record);
+  await send(2, 10, "feedback " + other + " missed");
+  await send(3, 11, "feedback fixed", undefined, { reply_to_message: { ...parent, chat: { ...sample.chat, id: -11 } } });
+  await send(4, 12, "feedback fixed", undefined, { reply_to_message: parent, external_reply: {} });
+  await send(5, 13, "feedback fixed", undefined, { reply_to_message: parent, from: { ...sample.from, id: 234567899 } });
+  await send(6, 14, "feedback fixed", undefined, { reply_to_message: { ...parent, forward_origin: {} } });
+  expect(await labels()).toEqual(["confirmed"]);
+  await send(7, 15, "feedback fixed", undefined, { reply_to_message: parent });
+  expect(await labels()).toEqual(["confirmed", "fixed"]);
+  expect((await ledger.events(scope)).every(event => event.references[0] === reference)).toBe(true);
+  const changed = "feedback " + reference + " false_positive";
+  await send(8, 10, changed, 100, {}, false);
+  await send(9, 10, changed, 100, { from: { ...sample.from, id: 234567899 } });
+  await send(10, 16, changed, 100);
+  current = { ...config, im: { ...config.im, command_bindings: {} } };
+  await send(11, 10, changed, 100);
+  current = config;
+  expect(await labels()).toEqual(["confirmed", "fixed"]);
+  await send(12, 10, changed, 100);
+  const edited = await ledger.events(scope);
+  await send(12, 10, changed, 100);
+  await send(11, 10, record, 100);
+  await send(13, 10, record, 99);
+  await send(1, 10, record);
+  expect(await ledger.events(scope)).toEqual(edited);
+  expect(await labels()).toEqual(["false_positive", "fixed"]);
+  await send(14, 15, "feedback missed", 101, { reply_to_message: parent });
+  expect(await labels()).toEqual(["false_positive", "missed"]);
+  await send(15, 10, "feedback " + other + " confirmed", 102);
+  await send(16, 17, "feedback confirmed", undefined, { reply_to_message: parent });
+  expect(await labels()).toEqual(["missed"]);
+  await send(17, 10, record, 103);
+  await send(18, 15, "review demo " + SHA, 104);
+  expect(await labels()).toEqual(["confirmed"]);
+  await send(19, 10, "", 105, { text: "private replacement", entities: undefined });
+  expect(await labels()).toEqual([]);
+  await send(20, 10, record, 106);
+  await send(21, 18, "feedback withdraw", undefined, { reply_to_message: parent });
+  await send(22, 10, changed, 107);
+  await send(23, 19, "feedback fixed", undefined, { reply_to_message: parent });
+  expect(await labels()).toEqual([]);
+  const raw = store.sqlite.prepare("SELECT * FROM review_feedback_events").all();
+  expect(raw).toHaveLength(3);
+  expect(JSON.stringify(raw)).not.toMatch(/private replacement|234567891|1001234567890|untrusted|TestBot/u);
+  expect(store.db.select().from(imReviewRequests).all()).toEqual([]);
+  expect(await claimDueImReplyNotifications(store, { now: new Date(), owner: "check", limit: 2 })).toEqual([]);
+});
+
 it.each(
   platforms.flatMap((platform) => [
     [platform, "generation"] as const,

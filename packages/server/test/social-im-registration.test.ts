@@ -88,6 +88,26 @@ it("updates only the guild aicr command and preserves unrelated commands", async
     calls.some((call) => call.method === "PUT" || call.method === "DELETE"),
   ).toBe(false);
 });
+it("subscribes to Telegram edits only on request, with the same plan in dry-run and apply", async () => {
+  const args = ["--platform", "telegram", "--bot-id", "123", "--token-env", "BOT_TOKEN", "--secret-env", "SECRET",
+    "--callback-url", "https://example.org/callbacks/im/bot"];
+  const writes: unknown[] = [];
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith("/getMe")) return reply({ ok: true, result: { id: 123, is_bot: true } });
+    if (url.endsWith("/getWebhookInfo")) return reply({ ok: true, result: { url: "" } });
+    writes.push(JSON.parse(String(init.body)));
+    return reply({ ok: true, result: true });
+  });
+  for (const enabled of [false, true]) {
+    const argv = enabled ? [...args, "--telegram-feedback-edits"] : args;
+    const expected = { allowed_updates: enabled ? ["message", "edited_message"] : ["message"], drop_pending_updates: false };
+    expect(await registerSocialIm(argv, { fetch })).toMatchObject(expected);
+    await registerSocialIm([...argv, "--apply"], { fetch, env: { BOT_TOKEN: "123:fixture", SECRET: "test-secret" } });
+    expect(writes.at(-1)).toMatchObject(expected);
+  }
+  await expect(registerSocialIm(["--platform", "slack", "--telegram-feedback-edits"])).rejects.toThrow(/requires/u);
+  expect(fetch).toHaveBeenCalledTimes(6);
+});
 it("rejects Telegram webhook ownership conflicts without any remote write", async () => {
   const fetch = vi.fn(async (url: string) =>
     reply(

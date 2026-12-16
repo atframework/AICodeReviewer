@@ -171,10 +171,14 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   test an old short reference after a PR summary update. Check exact actor,
   conversation, repository and grant expiry again on read. Count review jobs,
   replies and model calls separately. A transport ACK cannot prove insertion.
-  For Feishu replies without a short code, use the verified immediate parent,
+  For Feishu and Telegram replies without a short code, use the verified immediate parent,
   check the same grant, account and chat, then fence concurrent withdrawals
-  in the store. Test both transports and replay after withdrawal. Thread roots
-  and quoted text cannot supply the parent identity.
+  in the store. Test both Feishu transports and replay after withdrawal.
+  Thread roots and quoted text cannot supply the parent identity.
+  For [Telegram edits](../../../docs/design/slack-discord-telegram.md#telegram-反馈修订),
+  distinguish the delivery ID from the chat-scoped message ID. Exercise
+  out-of-order edits, an edited review command and a later withdrawal in
+  `social-im-callbacks.test.ts`. Keep edit subscriptions opt-in.
   On publication recovery, reuse the journaled card action id and await the
   send-side binding; a new opaque id changes the request and can duplicate a
   confirmed card. Reject malformed/oversized checkpoints before remote writes

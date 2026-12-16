@@ -93,7 +93,7 @@ const target = {
 const rows = await options.readReviewFeedback?.(target);
 ```
 
-After migration `042_review_publications`, use one confirmed reference
+After migration `043_im_message_revisions`, use one confirmed reference
 from each version of the same PR summary. The authorized host can
 [compare reports](../docs/design/review-feedback.md#按版本比较问题)
 without changing publication or feedback. Use actual short references
@@ -144,7 +144,7 @@ the verifier may reuse cited caller lines. Both options default to false.
 
 ## IM feedback on a published PR
 
-After migration `042_review_publications`, enable the signed trigger above and
+After migration `043_im_message_revisions`, enable the signed trigger above and
 publish a managed PR summary. Merge this example into your existing
 `im` configuration. Replace the Feishu app, tenant, actor, workspace,
 trigger and repository with the exact values in your deployment. If the
@@ -188,6 +188,12 @@ to compare versions and record separate defect and fix decisions.
 In Feishu, reply to your own earlier feedback with `aicr feedback fixed`
 or `aicr feedback withdraw`. The original feedback must still be active
 in the same chat under the same grant. Forwarded text cannot supply a reference.
+
+In Telegram groups, reply to your own active feedback with
+`/aicr@YourBot feedback fixed`. The optional `--telegram-feedback-edits`
+registration flag adds `edited_message` to the default `message` subscription.
+Check the [Telegram setup](../docs/site/src/content/docs/en/integrations/telegram.md#reply-to-feedback-and-edit-a-statement)
+before applying a change. Use a separate withdrawal command for deleted messages.
 
 ## Review metadata queries
 

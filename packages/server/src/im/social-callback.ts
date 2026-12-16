@@ -136,6 +136,12 @@ export async function handleSocialCallback(
     if (verified.kind === "unavailable")
       return response({ error: "destination_not_ready" }, 503);
     if (verified.kind === "ignored") return response({});
+    if (verified.kind === "feedback_edit") {
+      const chat = "id" in verified.conversation ? verified.conversation.id : verified.actor.id;
+      await options.receiveFeedback?.(config, { ...verified, connectionName: name, signal: abort.signal, deadlineAt,
+        destinationReady: () => !!client?.isReady(chat) });
+      return response({});
+    }
     return processVerifiedSocialCommand(
       verified,
       name,

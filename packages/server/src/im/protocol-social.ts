@@ -11,14 +11,17 @@ import { parseUniqueJson } from "../unique-json.js";
 
 export { parseUniqueJson };
 
+interface SocialMessage {
+  readonly actor: ImPrincipal;
+  readonly conversation: ImConversation;
+  readonly deliveryKey: string;
+  readonly text: string;
+  readonly parentMessageId?: string;
+}
+
 export type SocialProtocolResult =
-  | {
-      readonly kind: "command";
-      readonly actor: ImPrincipal;
-      readonly conversation: ImConversation;
-      readonly deliveryKey: string;
-      readonly text: string;
-    }
+  | (SocialMessage & { readonly kind: "command"; readonly telegramMessageId?: string })
+  | (SocialMessage & { readonly kind: "feedback_edit"; readonly telegramMessageId: string; readonly editDate: number })
   | { readonly kind: "ping" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "ignored" }
@@ -229,6 +232,23 @@ export function verifyDiscordCommand(input: {
   }
 }
 
+function telegramForwarded(message: Record<string, unknown>) {
+  return message.forward_origin !== undefined || message.forward_date !== undefined || message.is_automatic_forward === true;
+}
+
+function telegramCommandText(message: Record<string, unknown>, privateChat: boolean, username: string | undefined) {
+  if (typeof message.text !== "string" || !Array.isArray(message.entities)) return;
+  const entity = object(message.entities[0]);
+  if (entity.type !== "bot_command" || entity.offset !== 0 || !Number.isSafeInteger(entity.length) ||
+      Number(entity.length) <= 0 || Number(entity.length) > message.text.length) return;
+  const command = message.text.slice(0, Number(entity.length));
+  const rest = message.text.slice(Number(entity.length));
+  if (rest !== "" && !/^\s/u.test(rest)) return;
+  if (!username && /^\/aicr(?:@[A-Za-z0-9_]+)?$/iu.test(command)) return null;
+  if (!(privateChat && command === "/aicr") && (!username || command.toLowerCase() !== `/aicr@${username}`.toLowerCase())) return;
+  return `aicr ${rest}`;
+}
+
 export function verifyTelegramCommand(input: {
   readonly raw: Uint8Array;
   readonly headers: Headers;
@@ -247,12 +267,12 @@ export function verifyTelegramCommand(input: {
     const raw = object(parseUniqueJson(utf8(input.raw)));
     if (!Number.isSafeInteger(raw.update_id) || Number(raw.update_id) < 0)
       return reject;
-    const message = object(raw.message);
+    const editing = raw.edited_message !== undefined;
+    if (editing && raw.message !== undefined) return reject;
+    const message = object(editing ? raw.edited_message : raw.message);
     const chat = object(message.chat);
     const actor = object(message.from);
     if (
-      typeof message.text !== "string" ||
-      !Array.isArray(message.entities) ||
       actor.is_bot !== false ||
       message.sender_chat !== undefined ||
       message.message_thread_id !== undefined ||
@@ -270,41 +290,40 @@ export function verifyTelegramCommand(input: {
     )
       return ignore;
     if (chat.type === "private" && actorId !== chatId) return reject;
-    const entity = object(message.entities[0]);
-    if (
-      entity.type !== "bot_command" ||
-      entity.offset !== 0 ||
-      !Number.isSafeInteger(entity.length) ||
-      Number(entity.length) <= 0 ||
-      Number(entity.length) > message.text.length
-    )
-      return ignore;
-    const command = message.text.slice(0, Number(entity.length));
-    const rest = message.text.slice(Number(entity.length));
-    if (isImFeedbackText(`aicr ${rest}`) && (message.forward_origin !== undefined || message.forward_date !== undefined ||
-        message.is_automatic_forward === true)) return ignore;
-    if (rest !== "" && !/^\s/u.test(rest)) return ignore;
-    // Authentication succeeded, but a cold identity cache cannot decide which Bot owns this command.
-    if (!input.username && /^\/aicr(?:@[A-Za-z0-9_]+)?$/iu.test(command))
-      return { kind: "unavailable" };
-    const expected = input.username ? `/aicr@${input.username}` : undefined;
-    if (
-      chat.type === "private"
-        ? command !== "/aicr" &&
-          command.toLowerCase() !== expected?.toLowerCase()
-        : command.toLowerCase() !== expected?.toLowerCase()
-    )
-      return ignore;
-    return {
-      kind: "command",
+    const text = telegramCommandText(message, chat.type === "private", input.username);
+    if (text === null) return { kind: "unavailable" };
+    if (!editing && !text) return ignore;
+    const feedback = !!text && isImFeedbackText(text);
+    if ((editing || feedback) && telegramForwarded(message)) return ignore;
+    const messageId = id(message.message_id);
+    if (feedback && message.message_id !== undefined && (!messageId || Number(messageId) <= 0)) return ignore;
+    const parent = object(message.reply_to_message);
+    const parentId = id(parent.message_id);
+    const author = object(parent.from);
+    const sameChat = object(parent.chat);
+    const direct = feedback && messageId && parentId && Number(parentId) > 0 && parentId !== messageId &&
+      message.external_reply === undefined && !telegramForwarded(parent) && parent.sender_chat === undefined &&
+      parent.message_thread_id === undefined && parent.is_topic_message !== true && parent.business_connection_id === undefined &&
+      author.is_bot === false && id(author.id) === actorId && id(sameChat.id) === chatId && sameChat.type === chat.type;
+    const common: SocialMessage = {
       actor: { type: "telegram_user_id", id: actorId },
       conversation:
         chat.type === "private"
           ? { kind: "bot_direct" }
           : { kind: "group", id: chatId },
       deliveryKey: String(raw.update_id),
-      text: `aicr ${rest}`,
+      text: text ?? "",
+      ...(direct ? { parentMessageId: parentId } : {}),
     };
+    if (editing) {
+      const editDate = Number(message.edit_date);
+      if (!messageId || Number(messageId) <= 0 || !Number.isSafeInteger(message.edit_date) || editDate < 1 ||
+          typeof message.text !== "string") return ignore;
+      // Only the feedback receiver can consume an edit. Never send replacement chat text to command handling.
+      return { ...common, kind: "feedback_edit", telegramMessageId: messageId, editDate, text: feedback ? common.text : "" };
+    }
+    return { ...common, kind: "command",
+      ...(feedback && messageId && Number(messageId) > 0 ? { telegramMessageId: messageId } : {}) };
   } catch {
     return reject;
   }

@@ -140,6 +140,12 @@ Telegram 无平台签名 timestamp，不能套用 Slack 5 分钟规则误拒合�
 Telegram command reply 必须与 inbox 同事务登记；重复投递不能重复登记 reply。
 Slash command 是明确调用，不要求额外 @mention；不能照抄旧群消息前缀判断。
 
+### Telegram 反馈修订
+
+注册脚本默认订阅 `message`。仅在 Telegram 注册命令上增加 `--telegram-feedback-edits` 才会同时订阅 `edited_message`，保留待投递事件。服务启动不改 webhook。没有启用反馈绑定时，编辑不会进入命令队列。已验证的编辑有独立入口，不能创建评审、模型请求、命令回执或回复任务。
+
+原消息使用 `update_id` 去重，回复靠 `reply_to_message.message_id` 定位。平台字段和范围见[官方接口核查](../ai/sources/slack-discord-telegram.md#telegram)，存储和撤回规则见[反馈协议](review-feedback.md#im-单行反馈与按问题汇总)。只从当前事件取证，不请求聊天历史。
+
 ## 5. 输出与格式
 
 旧配置按仓库限制报告时，`outputs.routes.rules[].match.repo_ref` 精确、区分大小写地匹配事件 repoRef，

@@ -125,6 +125,31 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       expect(await b.events(other)).toEqual([otherActor, otherChat, fresh]);
       await Promise.all([b.receiveIm(reply, fresh.messageKey), a.receiveIm(reply, fresh.messageKey)]);
       expect(await b.events(other)).toHaveLength(4);
+      const source = "0".repeat(64);
+      const telegram = { ...im, scope: "3".repeat(64), messageKey: "8".repeat(64) };
+      await Promise.all([a, b].map(db => db.receiveIm(telegram, undefined, { source })));
+      await b.receiveIm({ ...telegram, messageKey: "7".repeat(64) }, undefined, { source });
+      expect(await a.events(telegram.scope)).toEqual([telegram]);
+      expect(await b.imSource(source)).toMatchObject({ active: true, key: telegram.messageKey, grant: im.imGrant });
+      const edit = { ...telegram, statement: "missed" as const };
+      expect(await b.reviseIm({ ...edit, references: ["F-FFFFFFFFFFFFFFFF"] }, source, 100, 1)).toBe(false);
+      expect(await a.reviseIm({ ...edit, principals: [scope, scope] }, source, 100, 1)).toBe(false);
+      expect(await b.reviseIm({ ...edit, imGrant: scope }, source, 100, 1)).toBe(false);
+      await Promise.all([a.reviseIm(telegram, source, 100, 1), b.reviseIm(edit, source, 100, 2)]);
+      const latest = await a.events(telegram.scope);
+      expect(latest).toEqual([{ ...edit, version: 2 }]);
+      expect(await b.reviseIm(telegram, source, 99, 3)).toBe(false);
+      expect(await a.reviseIm(edit, source, 101, 4)).toBe(true);
+      expect(await b.events(telegram.scope)).toEqual(latest);
+      const child = { ...telegram, messageKey: "0".repeat(64) };
+      await b.receiveIm(child, telegram.messageKey, { source: scope, replySource: source });
+      expect(await a.imSource(scope)).toMatchObject({ replySource: source });
+      await b.reviseIm({ ...edit, operation: "delete" }, source, 102, 5);
+      expect(await a.events(telegram.scope)).toEqual([child]);
+      expect(await a.imParent(telegram.messageKey)).toBeUndefined();
+      await a.receiveIm({ ...telegram, operation: "withdraw", messageKey: "9".repeat(64) });
+      expect(await b.reviseIm(telegram, source, 103, 6)).toBe(false);
+      expect(await a.events(telegram.scope)).toEqual([]);
       expect(await b.confirm(scope, version, "777")).toBe(true);
       expect(await b.confirm(scope, version, "778")).toBe(false);
       expect(await b.reserve(scope, version, [entry])).toEqual({ remoteId: "777" });
@@ -145,6 +170,8 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
         expect(await reopened.events(scope)).toEqual([{ scope, messageKey: event.messageKey,
           version: 100, operation: "delete", references: [] }]);
         expect(await reopened.reports(scope)).toHaveLength(1);
+        expect(await reopened.imSource(source)).toMatchObject({ active: false });
+        expect(await reopened.events(telegram.scope)).toEqual([]);
         expect(await reopened.occurrences(scope, version)).toEqual({ ...snapshot, version, entries: [entry] });
       } finally { await closeStoreDb(third); }
     } finally {

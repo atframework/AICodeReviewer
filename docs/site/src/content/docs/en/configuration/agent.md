@@ -118,7 +118,7 @@ Copy the reference from the open issues list into a new comment, for example `@a
 
 ### Compare two PR summaries
 
-After database migration `042_review_publications`, a trusted host with workspace access can call `options.compareReviewFindings?.(target, previousRef, currentRef)`. Choose one confirmed short reference from each of two managed summaries on the same PR, repository, channel and Git base. The comparison covers both reports and can identify moved lines or Git renames when the code and diagnostic still match. Repeated code and gaps in evidence are listed separately.
+After database migration `043_im_message_revisions`, a trusted host with workspace access can call `options.compareReviewFindings?.(target, previousRef, currentRef)`. Choose one confirmed short reference from each of two managed summaries on the same PR, repository, channel and Git base. The comparison covers both reports and can identify moved lines or Git renames when the code and diagnostic still match. Repeated code and gaps in evidence are listed separately.
 
 This comparison uses the existing signed feedback settings. It makes no model calls and leaves comments, feedback links and issue status unchanged. Missing snapshots, including older reports, return `undefined`.
 

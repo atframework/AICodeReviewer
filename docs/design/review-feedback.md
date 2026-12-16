@@ -1,12 +1,12 @@
 # 开发者反馈接入与分析
 
-当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。支持显式撤回命令和[人工裁决](../ai/review-observability.md#评审质量与裁决)。飞书支持回复本人的反馈。引用机器人原报告、其他 IM 原生回复、平台编辑与删除事件及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
+当前可用范围包括 GitHub、Gitea 单仓库签名反馈、托管 PR 摘要的版本回执、IM 单行反馈与按问题汇总。可按触发器启用[单仓库影子分析](#单仓库影子分析)。支持显式撤回命令和[人工裁决](../ai/review-observability.md#评审质量与裁决)。飞书和 Telegram 支持回复本人的反馈，Telegram 还可同步已登记反馈的编辑。引用机器人原报告、其他 IM 原生回复、其他平台的编辑、删除事件及补扫仍待实现。实施顺序和放行条件见[评审质量执行计划](../ai/review-quality-plan.md)。
 
 允许开发者向 IM 机器人发消息，也允许在已授权的 GitHub、Gitea 等仓库中提及 AICR、回复其评论或引用其报告。目标是把一条意见还原到当时的评审和源码，让维护者能按问题、根因、模型版本整理反馈并选择回归样本。首版只收集和分析，默认不公开回复、不自动重评、不关单、不改提示词。
 
 ## 当前可用接口
 
-标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `042_review_publications`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
+标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `043_im_message_revisions`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 的签名触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
 
 同仓库、同实例的 `update_existing` PR 渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人摘要。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
 
@@ -50,7 +50,7 @@
 
 ### IM 单行反馈与按问题汇总
 
-先把业务库升级至 `042_review_publications`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
+先把业务库升级至 `043_im_message_revisions`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
 
 1. [IM 回调](../../packages/server/src/im/callback-routes.ts)、[社交平台入口](../../packages/server/src/im/social-callback.ts)与长连接在平台认证后接收 `aicr feedback F-0123456789ABCDEF false_positive`。命令须独占一行。可用陈述为 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。本阶段每条命令只针对一个已有问题。
 2. [接收器](../../packages/server/src/im/feedback.ts)检查单独的 `feedback` 授权、连接身份、精确账号、会话、有效期和 1 至 32 个显式仓库别名。项目身份包含命名空间、工作区、触发器、实例、机器人、仓库 ID 与全名。只读取授权项目中命中该短码且已确认的版本。没有命中或命中多份都不写陈述。平台确认响应不表示已写入。Discord 仅私密确认收到请求。
@@ -62,6 +62,14 @@
 飞书 HTTP 回调和长连接支持直接回复自己的反馈。例如，发送带短码的陈述后，直接回复该消息并输入 `aicr feedback fixed` 或 `aicr feedback withdraw`。省略短码时只认[直接父消息](../ai/sources/feishu.md)，不读取话题根、引用正文或其他历史。父消息须在相同连接、授权、账号、会话和作用域下有效，原引用仍须唯一。写入时检查撤回记录并竞争同一个接收序号。并发冲突后重新检查。转发、父消息未到达或已撤回都不推断目标。显式短码仍按原命令独立解析。
 
 回归覆盖[签名飞书与 PR 更新](../../packages/server/test/review-feedback-store.test.ts)、[企业微信回调](../../packages/server/test/im-callback-routes.test.ts)、[社交平台重投与撤权](../../packages/server/test/social-im-callbacks.test.ts)和[长连接更换](../../packages/server/test/im-long-connection-service.test.ts)。真实账号与平台版本仍待验收。
+
+Telegram 群内可直接回复自己的有效反馈，输入 `/aicr@YourBot feedback fixed`，私聊使用 `/aicr feedback fixed`。经认证的 `reply_to_message` 必须来自本人、同一会话，且能定位仍在原授权下的有效陈述。系统忽略父消息正文。外部引用、转发、匿名代发和话题消息不能提供目标。显式短码独立解析。
+
+启用[编辑订阅](slack-discord-telegram.md#telegram-反馈修订)后，按以下顺序核对。
+
+1. 仅对已入库并能重新通过当前授权的消息处理编辑。用连接身份、账号、会话和消息编号生成摘要，原投递键保持不变。旧版无消息摘要、编辑先于原消息抵达或查不到原记录时忽略该次编辑，不缓存聊天正文。需要时另发一条明确反馈。
+2. 先比较 `edit_date`，同一秒再比较 `update_id`。数据库按原作用域、消息、授权、账号、会话和短码原子更新，拒绝过期和重复事件。陈述相同只更新排序字段。更改标签后，原来的证据摘要过期。
+3. 改到其他短码、删掉命令文本或改成其他指令，只移除这一条陈述的贡献。后来的有效编辑可以在原短码上恢复陈述。若已另发 `withdraw`，旧消息的后续编辑不能越过撤回。编辑本身不能撤回其他陈述。普通消息删除没有对应的通用回调，需另发撤回命令。
 
 ## 接入选择
 

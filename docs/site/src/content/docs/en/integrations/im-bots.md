@@ -749,7 +749,7 @@ developer console.
 ## Feedback on a PR summary
 
 Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
-and migrate persistent storage through `042_review_publications`. Use a separate
+and migrate persistent storage through `043_im_message_revisions`. Use a separate
 `im.command_bindings` entry with `commands: [feedback]`. Specify exact typed
 actors, the permitted conversations and 1–32 repository aliases. Each alias
 must match the static workspace, trigger and full repository name. Scope
@@ -773,7 +773,9 @@ hides earlier statements on subsequent host reads.
 In Feishu, reply directly to your own active feedback in the same conversation
 with `aicr feedback fixed` or `aicr feedback withdraw`. The same grant must still
 authorize the original reference. Forwarded text and thread roots cannot identify
-the parent. Platform edits and deletions are not synchronized.
+the parent.
+
+[Telegram](/en/integrations/telegram/#reply-to-feedback-and-edit-a-statement) also supports direct replies to your own active feedback and optional edit synchronization. Edits on other IM platforms and ordinary IM message deletions are not synchronized.
 
 ## Common fields
 

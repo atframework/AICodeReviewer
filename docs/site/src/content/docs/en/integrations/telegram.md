@@ -56,7 +56,7 @@ Ask the group administrator to add the Bot again from the profile verified by `g
 Read only events for that Bot and target group, then take the ID from `my_chat_member.chat.id`.
 Verify the chat type with `getChat` and the Bot's own membership and sending permissions with `getChatMember`.
 Do not substitute a broadcast channel, guess the ID or disable privacy mode for this check.
-Production webhook registration still uses `["message"]` and preserves pending updates.
+Production webhook registration defaults to `["message"]` and preserves pending updates.
 [getUpdates](https://core.telegram.org/bots/api#getupdates), [Update](https://core.telegram.org/bots/api#update), [getChatMember](https://core.telegram.org/bots/api#getchatmember).
 
 IDs are quoted decimal strings in the safe-integer range `-9007199254740991` to `9007199254740991`. Bot and user IDs are positive; group IDs can be negative. Only established private/group/supergroup chats are supported. Forum/topic, channel, business, anonymous `sender_chat`, bot-authored and edited updates do not trigger reviews. [Bot API](https://core.telegram.org/bots/api), [privacy mode](https://core.telegram.org/bots/features#privacy-mode).
@@ -208,7 +208,15 @@ node scripts/register-social-im.mjs --platform telegram --bot-id 123456789 --tok
 # After reviewing the dry-run output, repeat with --apply.
 ```
 
-Apply verifies `getMe`, then `getWebhookInfo`; it refuses to replace another webhook URL. `allowed_updates` is `["message"]` and `drop_pending_updates` stays false. Startup does not call `setWebhook`, `getUpdates` or delete a webhook. Callback ACK is an empty JSON object; authorized short replies are queued durably in the same transaction as command admission. [Webhook methods](https://core.telegram.org/bots/api#setwebhook).
+Apply verifies `getMe`, then `getWebhookInfo`. It refuses to replace another webhook URL. `allowed_updates` defaults to `["message"]` and `drop_pending_updates` stays false. Startup does not call `setWebhook`, `getUpdates` or delete a webhook. Callback ACK is an empty JSON object. Authorized short replies are queued durably in the same transaction as command admission. [Webhook methods](https://core.telegram.org/bots/api#setwebhook).
+
+## Reply to feedback and edit a statement
+
+Enable `feedback` for specific users, conversations and repositories following the [IM feedback guide](/en/integrations/im-bots/). In a group, send `/aicr@YourBot feedback F-0123456789ABCDEF confirmed` with the actual bot name and reference. In a direct reply to your own active feedback, you can omit the reference and send `/aicr@YourBot feedback fixed`. Use `/aicr feedback fixed` in a private chat. Forwards, cross-chat replies and topics cannot supply a reference.
+
+To synchronize edits, add `--telegram-feedback-edits` to the registration command above. Check that the preview includes `["message", "edited_message"]` before applying it. The service leaves existing subscriptions unchanged. Only previously recorded messages can be revised. Changing the reference or replacing the command with plain text removes just that statement. Editing a message into a command never starts a review. An edit that arrives ahead of its original is ignored. Send fresh feedback if needed.
+
+Deleting an ordinary chat message does not withdraw feedback. Send `/aicr@YourBot feedback F-0123456789ABCDEF withdraw` as a new message in the same chat to retract earlier statements on that reference under the same grant.
 
 ## Verify the flow
 

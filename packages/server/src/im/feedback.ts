@@ -34,6 +34,9 @@ export interface ImFeedbackMessage {
   readonly text: string;
   readonly deliveryKey: string;
   readonly parentMessageId?: string;
+  readonly telegramMessageId?: string;
+  readonly editDate?: number;
+  readonly destinationReady?: () => boolean;
   readonly actor: ImPrincipal | undefined;
   readonly conversation: ImConversation | undefined;
   readonly signal?: AbortSignal;
@@ -46,14 +49,15 @@ export type ImFeedbackReceiver = (config: AppConfig, input: ImFeedbackMessage) =
 export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: () => Promise<AppConfig>): ImFeedbackReceiver {
   return async (config, input) => {
     const { connectionName, text, deliveryKey, actor, conversation } = input;
-    if (!isImFeedbackText(text) ||
+    const editing = input.editDate !== undefined;
+    if ((!editing && !isImFeedbackText(text)) ||
         !Object.values(config.im?.command_bindings ?? {}).some(b => b.enabled && b.connection === connectionName &&
           b.commands.includes("feedback"))) return false;
-    if (!actor || !conversation || !deliveryKey || /^(?:sha256|payload|body):/u.test(deliveryKey) || text.length > 128 ||
-        /[\r\n\u2028\u2029]/u.test(text)) return true;
-    const match = /^aicr[ \t]+feedback[ \t]+(?:(F-[0-9A-F]{16})[ \t]+)?([a-z_]+)$/u.exec(text.trim());
+    if (!actor || !conversation || !deliveryKey || /^(?:sha256|payload|body):/u.test(deliveryKey)) return true;
+    const match = text.length <= 128 && !/[\r\n\u2028\u2029]/u.test(text)
+      ? /^aicr[ \t]+feedback[ \t]+(?:(F-[0-9A-F]{16})[ \t]+)?([a-z_]+)$/u.exec(text.trim()) : null;
     const statement = feedbackLabels.find(label => label !== "needs_review" && label === match?.[2]);
-    if (!match || (!statement && match[2] !== "withdraw")) return true;
+    if (!editing && (!match || (!statement && match[2] !== "withdraw"))) return true;
     const request = { config, connectionName, actor, conversation, command: { kind: "feedback" as const } };
     const auth = authorizeImCommand(request);
     if (auth.kind !== "authorized") return true;
@@ -63,24 +67,42 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
     if (!imGrant) return true;
     const connection = config.im!.connections![connectionName]!;
     const identity = storedConnectionIdentity(connection, store.namespace);
-    const parentKey = !match[1] && connection.kind === "feishu_app" && input.parentMessageId &&
-      input.parentMessageId !== deliveryKey ? contentHashOf(["im", identity, input.parentMessageId]) : undefined;
+    const sourceKey = (id: string | undefined) => connection.kind === "telegram_bot" && id && /^[1-9]\d*$/u.test(id)
+      ? contentHashOf(["telegram-message", identity, actor, conversation, id]) : undefined;
+    const source = sourceKey(input.telegramMessageId);
+    const replySource = source && !match?.[1] ? sourceKey(input.parentMessageId) : undefined;
+    const original = editing && source ? await store.imSource(source) : undefined;
+    if (editing && (!original || original.grant !== imGrant)) return true;
+    if (editing && input.destinationReady && !input.destinationReady()) throw new Error("Feedback destination unavailable");
+    const replied = !editing && replySource ? await store.imSource(replySource) : undefined;
+    const parentKey = !match?.[1] && connection.kind === "feishu_app" && input.parentMessageId &&
+      input.parentMessageId !== deliveryKey ? contentHashOf(["im", identity, input.parentMessageId]) :
+      replied?.active ? replied.key : undefined;
     const parent = parentKey ? await store.imParent(parentKey) : undefined;
-    const reference = match[1] ?? parent?.reference;
+    const reference = original?.reference ?? match?.[1] ?? parent?.reference;
     if (!reference || (parent && parent.grant !== imGrant)) return true;
     const report = await store.lookup(projects(config, store.namespace, auth.binding), reference);
-    if (!report || (parent && report.scope !== parent.scope) || config !== await current()) return true;
+    if (!report || (parent && report.scope !== parent.scope) || (original && original.scope !== report.scope) ||
+        config !== await current()) return true;
     const latest = authorizeImCommand(request);
     if (latest.kind !== "authorized" || latest.binding !== auth.binding) return true;
     input.signal?.throwIfAborted();
     if (input.deadlineAt !== undefined && Date.now() >= input.deadlineAt) throw new Error("Feedback admission timed out");
     const { scope } = report;
+    const subject = { scope, references: [reference], imGrant,
+      principals: [contentHashOf([scope, actor.type, actor.id]), contentHashOf([scope, conversation])] };
+    if (input.editDate !== undefined && original && source) {
+      const same = match?.[1] === reference || (replySource && replySource === original.replySource);
+      await store.reviseIm({ ...subject, messageKey: original.key, version: Date.now(),
+        ...(same && statement ? { operation: "record", statement } : { operation: "delete" }) },
+      source, input.editDate, Number(deliveryKey));
+      return true;
+    }
     await store.receiveIm({
-      scope, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(),
+      ...subject, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(),
       operation: statement ? "record" : "withdraw",
-      ...(statement ? { statement } : {}), references: [reference], imGrant,
-      principals: [contentHashOf([scope, actor.type, actor.id]), contentHashOf([scope, conversation])],
-    }, parentKey);
+      ...(statement ? { statement } : {}),
+    }, parentKey, source ? { source, ...(replySource ? { replySource } : {}) } : undefined);
     return true;
   };
 }
