@@ -370,6 +370,8 @@ run only reads back matching bot comments. An ambiguous result stays pending.
 Earlier references remain bound to their own versions after a PATCH.
 The `always_new` mode has no feedback mapping.
 
+On numbered changes, [managed issues](design/review-feedback.md#托管工单的反馈) publish their own feedback codes when the trigger has signed feedback enabled. The server confirms the bot, issue ID, number and codes before linking an issue comment to the original PR or MR. A retry with an uncertain write reads back the unique matching issue. Codes remain bound to their original versions across reopening. Use summary codes in IM.
+
 An authorized sender can use `aicr feedback F-0123456789ABCDEF withdraw`
 to retract earlier IM statements for that reference in the same conversation.
 In Feishu, reply directly to your own active feedback with `aicr feedback fixed`
@@ -868,5 +870,7 @@ When changing the tool contract, update the prompt, this document, `docs/ai/arch
 ## Slack Socket Mode 接收
 
 Slack 命令可选择 HTTP callback 或 socket_mode，二者互斥；Bot API 输出和回复恢复规则不变。
+
+Set `feedback_messages: true` on a Slack connection to receive [channel feedback](site/src/content/docs/en/integrations/slack.md#channel-feedback) over the selected transport. Only an authorized feedback binding admits statements. Channel edits and deletions update that message alone. Channel events cannot run review commands.
 App-Level Token 与 Bot OAuth token 分开，接收器核验 hello App ID 与命令 team，复用当前授权和持久审查流程。
 配置、应用级切换、代理及回切步骤见[Slack 指南](site/src/content/docs/zh-cn/integrations/slack.md#使用-socket-mode)。

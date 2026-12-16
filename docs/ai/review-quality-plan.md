@@ -24,8 +24,8 @@
 | --- | --- | --- |
 | RQ01 | 一对一位置评分和按人工标注机制 ID 的配对评分、[固定 Git 源码核验](#登记和复算留出集)、三个开源项目的 231 份未标注补丁归档、双份独立复核材料和离线复算 | 复核问题家族与时间隔离，独立标注并裁决 |
 | RQ02 | 作者意图、基线路径规则、范围回执、缓存授权复查、重复读取计数、压缩前后全文与策略对照、[SVN 和 P4 的 API 重启恢复](#固定版本与重启恢复)、[重排队](../../packages/server/test/deferral-manager.test.ts)与[影子回放](../../packages/server/test/review-orchestrator.test.ts)的意图隔离、IM 指定提交无虚构意图 | 在真实样本抽查意图与证据范围 |
-| RQ03 | 托管 PR、GitLab MR 行评与摘要、单问题 IM 回执、[移行与改写候选](../design/review-feedback.md#按版本比较问题)、三轮相似问题提示、跨指纹人工配对与发布标注、[三平台四轮回归](builtin-agent-whitepaper.md#托管问题的跨轮复审)、部分覆盖保护、已关闭报告精确复发及重启复验 | 原生行评投递抽查、工单反馈绑定、跨指纹复发的人工裁决、增量与误合并抽查 |
-| RQ04 | 单仓库鉴权、GitLab MR 评论、Forgejo 兼容事件、[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)、旧摘要引用、IM 显式撤回、飞书群聊原作者撤回、飞书与 Telegram 回复本人或单问题报告、[Telegram 乱序编辑](../design/slack-discord-telegram.md#telegram-反馈修订) | 真实账号和平台原生 Webhook 验收、其他平台可验证的原生修订事件、无投递记录的历史缺口 |
+| RQ03 | 托管 PR、GitLab MR 行评与摘要、单问题 IM 回执、[移行与改写候选](../design/review-feedback.md#按版本比较问题)、三轮相似问题提示、跨指纹人工配对与发布标注、[三平台四轮回归](builtin-agent-whitepaper.md#托管问题的跨轮复审)、部分覆盖保护、已关闭报告精确复发及重启复验、工单短码与原 PR/MR 的版本绑定 | 原生行评投递抽查、跨指纹复发的人工裁决、增量与误合并抽查 |
+| RQ04 | 单仓库鉴权、GitLab MR 评论、Forgejo 兼容事件、[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)、旧摘要与工单引用、[Slack 频道反馈](../design/slack-discord-telegram.md#slack-频道反馈)、IM 显式撤回、飞书群聊原作者撤回、飞书与 Telegram 回复本人或单问题报告、[Telegram 乱序编辑](../design/slack-discord-telegram.md#telegram-反馈修订) | 真实账号和已接入事件的投递抽查、无投递记录的历史缺口 |
 | RQ05 | 规则汇总、[独立影子分析](../design/review-feedback.md#单仓库影子分析)、全局与工作区费用预留、人工裁决和[反馈链配对评分](#反馈链离线对照) | 真实链的盲审对照和处理时间 |
 | RQ06 | [CLI 模拟过滤](builtin-agent-whitepaper.md#候选复核的影子对照)和[服务端单候选作业](builtin-agent-whitepaper.md#服务端候选复核)支持独立判定、建议核查、持久化去重、可选的引用行复用和[候选过滤审计](#候选过滤审计) | 用授权样本核对误抑制、建议撤回与人工裁决 |
 | RQ07 | [质量面板](review-observability.md#评审质量与裁决)、按 PR 区分提交、已标注样本的重复率及复发计数、撤回重算、按日趋势、分项费用、CI 与覆盖缺口提示、脱敏汇总导出与配对回放 | 真实留出版本归档、跨轮统计与通知回执抽查、费用账本核对 |
@@ -86,7 +86,7 @@ node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-grouping
 
 已实现 GitHub、Gitea 与兼容 Forgejo 的 `update_existing` 摘要、GitLab MR 行评与摘要 Note 以及飞书和 Telegram 的单问题通知回执。先运行[双连接测试](../../packages/store/test/review-feedback.test.ts)，再运行[签名及发布测试](../../packages/server/test/review-feedback-store.test.ts)，核对同轮重试写入次数、PATCH 后旧引用、伪造作者和丢失响应。让 GitLab 在同一轮先发行评后发摘要，再交换次序重试。分别对行评注入 403 和 422，确认每条降级评论保留独立短码，原讨论串 ID 不能绑定反馈。仍需在授权测试仓库验收原生事件投递和分页。
 
-隔离实例复验使用 [Gitea 1.25.4 与 GitLab CE 19.4.0](../testing-services.md) 和 [Forgejo 17.0.3](https://forgejo.org/docs/latest/admin/installation/docker/#using-rootless-image)。Gitea 和 Forgejo 分别创建真实 PR，发布摘要，同轮重试，再发布下一轮摘要。两个平台均只有一条托管评论，更新后 ID 不变。用真实评论内容在本机签名并重投两次，旧短码只关联原版一次。GitLab 在同一 MR 重试同一轮，核对 Note 作者、短码和远端 ID，只有一条摘要。GitLab 的评论回调使用模拟载荷。
+在[隔离 Gitea 与 GitLab](../testing-services.md) 发布真实 PR/MR 摘要和工单。Gitea 同轮重试与下轮 PATCH 后仍只有一条托管摘要，ID 不变。GitLab 同轮重试仍只有一条摘要 Note。两端都从工单正文提取短码，经本机构造的认证回调核对原变更编号、重复投递和复开后的旧版本。另用兼容事件样本覆盖 Forgejo 的 Gitea 协议路径。
 
 1. 保留 [fingerprint](../../packages/outputs/src/index.ts) 和所有已有发布幂等检查。默认指纹含文件、行、类别和消息，移行或改写会改变值。单独生成宿主拥有的 `findingId`，每轮记录 occurrence、原指纹、源码范围、报告版本及短引用。先在 SQLite 和 PostgreSQL 增加可回退的表和唯一约束，旧报告无映射时继续原流程。
 2. 身份范围包含 namespace、工作区绑定、trigger、平台实例、仓库、变更目标和来源仓库。PR/MR 按稳定编号跟踪，不按分支名合并。自动提交只按既有有效范围及祖先关系处理。SVN/P4、每提交独立发布和跨仓库 fork 不推断共享身份。
@@ -113,11 +113,13 @@ node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-grouping
 1. **数据和配置。** 实现反馈开关、来源与机器人绑定、发布映射查询、消息修订、目标和待处理作业。验收新库、旧库升级、并发唯一性、snapshot 释放、保留期、脱敏和越权查询。默认关闭时外部读请求、反馈记录和模型请求均为零。
 2. **IM 机器人。** 在[回调入口](../../packages/server/src/im/callback-routes.ts)和[社交平台入口](../../packages/server/src/im/social-callback.ts)接单行反馈、原生引用与支持的交互动作。保留现有命令语法和绑定范围。验证私聊、群内提及、转发、伪造动作、过期、撤权、跨会话和消息重投。
 3. **GitHub 和 Gitea。** 在已验证的 Webhook 入口分流普通评论、Review 正文与行评。先接提及，再接有回执的回复、引用及编辑撤回。使用[命令测试](../../packages/server/test/comment-command.test.ts)、[分支过滤](../../packages/server/test/branch-filtering.test.ts)和[Gitea HTTP 测试](../../packages/server/test/gitea-webhook.test.ts)扩充完整签名请求。专测 Gitea 两个事件头的交叉组合。
-4. **其他来源和补收。** 用 GitLab MR Note 的创建、编辑与讨论串评论验证项目、目标、作者及操作者。Forgejo 仅按 Gitea 兼容事件测试，另验实例版本。[补收](../../packages/server/src/feedback-backfill.ts)与实时投递共用消息身份，逐页复验签名或令牌。测试超时、分页中断、重复页、限流和权限撤销，核对游标停在最后的完整页，历史命令不再派发。
+4. **其他来源和补收。** 用 GitLab MR Note 的创建、编辑与讨论串评论验证项目、目标、作者及操作者。Forgejo 的范围限于 Gitea 兼容事件测试。[补收](../../packages/server/src/feedback-backfill.ts)与实时投递共用消息身份，逐页复验签名或令牌。测试超时、分页中断、重复页、限流和权限撤销，核对游标停在最后的完整页，历史命令不再派发。
 5. **恢复。** 在接收事务提交后、领取后、外部取数后和结算前分别停止进程，启动第二个进程，核对最终记录、实际外部调用、旧租约写入及费用未知状态。增加下面的跨入口验收，逐项保存预期与实测。
 
 | 输入序列 | 预期结果 |
 | --- | --- |
+| 同一 PR 下两张工单交换短码，另测工单与 MR 同号 | 两次错配都不得新建反馈。匹配时绑定原变更，重投或复开不改变旧引用 |
+| Slack 先编辑再收到原文，删除后又收到迟到编辑 | 仅记最新有效修订。删除后不恢复，不派发评审，不发频道回复 |
 | 同一提及接收两次，再由补扫读到 | 一条有效消息版本，一份作业，零重评、零公开回复 |
 | 提及一条已 PATCH 的旧报告，原版包含两条问题 | 使用原版映射，缺少依据则待确认，不按当前序号绑定 |
 | 直接回复本人有效的飞书或 Telegram 反馈，随后撤回并重投 | 原版绑定，撤回后贡献归零。跨授权、跨人、跨会话、仅有话题根和已撤回的父项均不接受 |

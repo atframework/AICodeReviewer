@@ -7,7 +7,7 @@ import { parseUnifiedDiff } from "@aicr/vcs";
 import { afterEach, expect, it, vi } from "vitest";
 import { bootstrapServerApp, createOutputPublisherFromConfig } from "../src/bootstrap.js";
 import { createServerApp, summarizeReviewFeedback } from "../src/index.js";
-import { bindReviewFeedback, readReviewFeedback } from "../src/review-feedback.js";
+import { bindReviewFeedback, interceptReviewFeedback, readReviewFeedback } from "../src/review-feedback.js";
 import { runReviewOrchestration } from "../src/review-orchestrator.js";
 
 const policy = { enabled: true, repository_id: "4", bot_id: "9", bot_login: "aicr", allowed_user_ids: ["2"] };
@@ -92,6 +92,146 @@ it.each(["github", "gitea", "forgejo", "gitlab"] as const)(
     expect(writes).toEqual(["POST /issues", gitlab ? "POST /issues/17/notes" : "POST /issues/17/comments", update, update]);
   },
 );
+
+it.each(["github", "gitea", "forgejo", "gitlab"] as const)(
+  "binds %s issue feedback only to its confirmed PR, including after an update and restart", async provider => {
+    await mkdir("build/tmp", { recursive: true });
+    const baseDir = await mkdtemp("build/tmp/issue-feedback-");
+    const file = join(baseDir, "receipts.db");
+    const gitlab = provider === "gitlab";
+    const config = parseEffectiveConfig({ triggers: [{ ...trigger, kind: provider, base_url: "https://git.example.test" }],
+      workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: repository.full_name } } } },
+      outputs: { channels: [{ kind: (provider === "forgejo" ? "gitea" : provider) + "_problem_issue", name: "issue",
+        trigger: "git", issue_mode: "consolidated", assign_committer: false }] } });
+    const project = { id: 4, path_with_namespace: repository.full_name };
+    const issue = { id: 700, iid: 17, project_id: 4, number: 17, state: gitlab ? "opened" : "open",
+      user: { id: 9 }, author: { id: 9 }, title: "", body: "", description: "" };
+    const text = () => gitlab ? issue.description : issue.body;
+    let writes = 0, lose = true;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path.includes("/compare/")) return Response.json({ status: "ahead" });
+      if (path.endsWith("/merge_base")) return Response.json({ id: new URL(url).searchParams.get("refs[]") });
+      if (init.method === "GET") return Response.json(path.endsWith("/issues") ? (writes ? [issue] : []) : issue);
+      writes++;
+      Object.assign(issue, JSON.parse(String(init.body)));
+      if (lose) throw new Error("Lost issue receipt");
+      return Response.json(issue);
+    });
+    const publish = async (sha: string) => {
+      const db = await createStoreDb(file);
+      try {
+        const event = createReviewEvent({ provider, triggerName: "git", targetKind: "pull_request",
+          workspaceId: "ws", repoRef: repository.full_name, headSha: sha.repeat(40), author: {}, reason: "review" });
+        const pub = createOutputPublisherFromConfig(config, "issue", 11, "ws", event, baseDir, undefined, undefined,
+          undefined, undefined, { store: createReviewFeedbackStore(db, "test"), runId: sha, payload: gitlab
+            ? { object_kind: "merge_request", project, object_attributes: { iid: 11, target_project_id: 4 } }
+            : { repository, pull_request: { number: 11 } } });
+        await pub!.publishSummary!("summary", [{ ...problem, severity: "high" }]);
+      } finally { await closeStoreDb(db); }
+    };
+    await expect(publish("a")).rejects.toThrow("Lost issue receipt");
+    const code = text().match(/F-[A-F0-9]{16}/u)?.[0];
+    expect(code).toHaveLength(18);
+    const db = await createStoreDb(file);
+    try {
+      const store = createReviewFeedbackStore(db, "test");
+      const source = config.triggers[0]!;
+      const webhook = bindReviewFeedback(source, { triggerName: "git", workspaceId: "ws", repoRef: repository.full_name,
+        baseUrl: "https://git.example.test", webhookSecret: "test-only" }, store);
+      const read = (pullNumber = 11) => readReviewFeedback(store, source, webhook,
+        { triggerName: "git", workspaceId: "ws", repositoryId: "4", pullNumber });
+      const comment = (body: string, id = 1, version = 0, issueId = 700, actor = 2) => {
+        const updated_at = new Date(1700000000000 + version * 1000).toISOString();
+        return interceptReviewFeedback(provider, gitlab ? "Note Hook" : "issue_comment", gitlab ? {
+          object_kind: "note", project, issue: { ...issue, id: issueId }, user: { id: actor, username: "writer" },
+          object_attributes: { id, project_id: 4, author_id: 2, action: version ? "update" : "create", note: body,
+            noteable_id: issueId, noteable_type: "Issue", system: false, updated_at },
+        } : { action: version ? "edited" : "created", repository, issue: { ...issue, id: issueId }, sender: { id: actor },
+          comment: { id, user: { id: 2 }, body, updated_at } }, webhook);
+      };
+      const fixed = "@aicr " + code + " fixed";
+      await comment(fixed);
+      expect(await read()).toEqual([]);
+      expect(await read(17)).toEqual([]);
+      lose = false;
+      issue.author.id = issue.user.id = 8;
+      await expect(publish("a")).rejects.toThrow();
+      issue.author.id = issue.user.id = 9;
+      const field = gitlab ? "description" : "body";
+      const valid = text();
+      issue[field] = valid.replace(code!, code + "0");
+      await expect(publish("a")).rejects.toThrow("Unverified issue feedback receipt");
+      issue[field] = valid;
+      await publish("a");
+      expect(writes).toBe(1);
+      await comment(fixed, 2, 0, 701);
+      await comment(fixed, 3, 0, 700, 5);
+      await comment("@aicr F-0123456789ABCDEF fixed", 4);
+      expect(await read()).toEqual([]);
+      await comment(fixed);
+      await comment(fixed);
+      const rows = await read();
+      expect(rows).toMatchObject([{ findingId: expect.any(String), event: { statement: "fixed" } }]);
+      await publish("b");
+      const next = text().match(/F-[A-F0-9]{16}/u)?.[0];
+      expect(next).toHaveLength(18);
+      expect(next).not.toBe(code);
+      await comment(fixed, 5);
+      expect((await read()).map(row => row.reportVersion)).toEqual([rows[0]!.reportVersion, rows[0]!.reportVersion]);
+      await comment("withdrawn", 1, 2);
+      await comment(fixed);
+      expect(await read()).toHaveLength(1);
+      await comment("@aicr " + next + " confirmed", 6);
+      expect(await read()).toHaveLength(2);
+      expect(await read(17)).toEqual([]);
+      expect(writes).toBe(2);
+    } finally { await closeStoreDb(db); }
+  },
+);
+
+it("keeps references isolated between two per-problem issues on the same PR across a retry", async () => {
+  await mkdir("build/tmp", { recursive: true });
+  const baseDir = await mkdtemp("build/tmp/per-problem-feedback-");
+  const db = await createStoreDb(join(baseDir, "receipts.db"));
+  try {
+    const store = createReviewFeedbackStore(db, "test");
+    const config = parseEffectiveConfig({ triggers: [trigger],
+      workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: repository.full_name } } } },
+      outputs: { channels: [{ kind: "github_problem_issue", name: "issue", trigger: "git",
+        issue_mode: "per_problem", assign_committer: false }] } });
+    const issues: { id: number; number: number; body: string }[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      if (init.method === "GET") return Response.json(issues);
+      const issue = { ...JSON.parse(String(init.body)), id: 700 + issues.length, number: 17 + issues.length,
+        state: "open", user: { id: 9 } };
+      issues.push(issue);
+      return Response.json(issue);
+    });
+    const event = createReviewEvent({ provider: "github", triggerName: "git", targetKind: "pull_request",
+      workspaceId: "ws", repoRef: repository.full_name, headSha: "a".repeat(40), author: {}, reason: "review" });
+    const publish = () => createOutputPublisherFromConfig(config, "issue", 11, "ws", event, baseDir, undefined,
+      undefined, undefined, undefined, { store, runId: "a", payload: { repository, pull_request: { number: 11 } } })!
+      .publishSummary!("summary", [9, 21].map(line => ({ ...problem, line, severity: "high" as const })));
+    await publish();
+    await publish();
+    expect(issues).toHaveLength(2);
+    const codes = issues.map(row => row.body.match(/F-[A-F0-9]{16}/u)?.[0]);
+    expect(new Set(codes).size).toBe(2);
+    const source = config.triggers[0]!;
+    const webhook = bindReviewFeedback(source, { triggerName: "git", workspaceId: "ws", repoRef: repository.full_name,
+      webhookSecret: "test-only" }, store);
+    const read = () => readReviewFeedback(store, source, webhook,
+      { triggerName: "git", workspaceId: "ws", repositoryId: "4", pullNumber: 11 });
+    const comment = (index: number) => interceptReviewFeedback("github", "issue_comment", {
+      action: "created", repository, issue: issues[0], sender: { id: 2 }, comment: { id: index + 1, user: { id: 2 },
+        body: "@aicr " + codes[index] + " fixed", updated_at: new Date().toISOString() } }, webhook);
+    await comment(1);
+    expect(await read()).toEqual([]);
+    await comment(0);
+    expect(await read()).toHaveLength(1);
+  } finally { await closeStoreDb(db); }
+});
 
 it("binds authenticated GitLab MR notes and discussion updates to verified summary receipts", async () => {
   await mkdir("build/tmp", { recursive: true });

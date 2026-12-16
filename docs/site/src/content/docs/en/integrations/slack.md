@@ -203,13 +203,13 @@ node scripts/register-social-im.mjs --platform slack --slack-mode socket
 
 The tool sets `settings.socket_mode_enabled: true`; the slash command needs no Request URL.
 Deploy the receiver, then enable **Socket Mode → Enable Socket Mode** in Slack's console.
-This app-wide switch also moves events and interactions to WebSocket. The receiver executes
-only the five slash commands. Other envelopes are ACKed without handling App Agent events,
-mentions or buttons; plan receivers for any existing use of those features separately.
+This app-wide switch also moves events and interactions to WebSocket. The receiver supports
+the five slash commands and optional channel feedback. It only acknowledges App Agent events,
+mentions and buttons. Plan receivers for any existing use of those features separately.
 Keep the HTTP URL and signing secret for rollback.
 
 The receiver verifies the hello App ID, command workspace and current authorization before durable admission.
-For slash commands, durable admission precedes the ACK; envelopes without response-payload support receive an empty ACK. Other envelopes are ACK-only.
+Commands and enabled channel feedback are acknowledged after durable admission. Channel events and envelopes without response-payload support receive an empty ACK.
 Deduplication hashes the trigger ID when present, or the envelope ID otherwise. Admission has a one-second budget. Missing readiness or durable runtime withholds ACK and creates no task, allowing platform redelivery.
 Startup, including the connection API call, WebSocket upgrade and verified hello, times out after 15 seconds; the stale transport stops before the bounded reconnect.
 The SDK handles heartbeats; the service retries after 1, 2, 4 seconds up to 30 seconds.
@@ -225,6 +225,14 @@ Check the `connected` status in `slack_socket_mode_status`; a connection alone d
 To return to HTTP, disable Socket Mode in Slack, disable `socket_mode.enabled`, enable the HTTP callback and check its saved Request URL.
 See [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) and
 [Node SDK](https://docs.slack.dev/tools/node-slack-sdk/socket-mode/).
+
+## Channel feedback
+
+This option defaults to off. Slash commands alone need no new subscriptions.
+
+1. Set `feedback_messages: true` on your Slack connection. Follow the [IM feedback guide](/en/integrations/im-bots/) to grant `feedback` to specific users, channels and repositories.
+2. In **Event Subscriptions**, subscribe to the Bot events you need. Use [message.channels](https://docs.slack.dev/reference/events/message.channels/) with `channels:history` for public channels and [message.groups](https://docs.slack.dev/reference/events/message.groups/) with `groups:history` for private ones. Reinstall the app after changing permissions. For HTTP, point the event URL to this connection's callback. AICR verifies the signature before answering the challenge. Account for any existing event handlers first. Socket Mode uses the authenticated connection.
+3. Send `aicr feedback F-0123456789ABCDEF fixed` as a single line in the authorized channel using a real summary code. Change the label to `confirmed`, verify the new statement, then delete the message and verify its withdrawal. Channel messages never trigger a review or a bot reply.
 
 ## Verify the flow
 
@@ -250,12 +258,12 @@ Another app can own the same command name. Merge
 other fields. See [command creation, invocation and name collisions](https://docs.slack.dev/interactivity/implementing-slash-commands/).
 
 If saving the URL reports `Your URL didn't respond with the value of the challenge parameter`,
-this is **Event Subscriptions** verifying an Events API endpoint. AICR handles
-Slash Commands form requests and does not handle that JSON challenge. Open
+this is **Event Subscriptions** verifying an Events API endpoint. AICR accepts
+the signed JSON challenge only when channel feedback is enabled. For commands, open
 **Features → Slash Commands → Create New Command**, set Command to `/aicr`, enter
 the callback address in that command's **Request URL**, and save. Edit the command
-if `/aicr` already exists. Preserve an existing App Agent event endpoint; this
-integration requires no new event subscription. See [Events API URL verification](https://docs.slack.dev/reference/events/url_verification/).
+if `/aicr` already exists. Preserve any existing App Agent event endpoint.
+Slash commands alone require no new event subscription. See [Events API URL verification](https://docs.slack.dev/reference/events/url_verification/).
 
 Keep the client's original error, command time and callback HTTP status.
 `operation_timeout` means Slack did not receive an ACK within three seconds.

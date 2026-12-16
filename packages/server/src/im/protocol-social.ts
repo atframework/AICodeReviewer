@@ -21,6 +21,10 @@ interface SocialMessage {
 }
 
 export type SocialProtocolResult =
+  | { readonly kind: "slack_feedback"; readonly actor: ImPrincipal | undefined;
+      readonly conversation: { kind: "channel"; id: string }; readonly deliveryKey: string;
+      readonly text: string; readonly editDate?: number; readonly slackDeleted?: boolean; readonly slackPreviousFeedback?: boolean }
+  | { readonly kind: "challenge"; readonly challenge: string }
   | (SocialMessage & { readonly kind: "command"; readonly telegramMessageId?: string })
   | (SocialMessage & { readonly kind: "feedback_edit"; readonly telegramMessageId: string; readonly editDate: number })
   | { readonly kind: "ping" }
@@ -49,6 +53,45 @@ const equal = (a: string, b: string): boolean => {
 const utf8 = (raw: Uint8Array): string =>
   new TextDecoder("utf-8", { fatal: true }).decode(raw);
 
+const slackTimestamp = (value: unknown): value is string =>
+  typeof value === "string" && /^[1-8]\d{9}\.\d{6}$/u.test(value);
+
+/** Only after HMAC or Socket Mode authentication. A channel event can never execute a command. */
+export function parseSlackFeedbackEvent(body: unknown,
+  connection: Extract<SocialImConnection, { kind: "slack_app" }>): SocialProtocolResult {
+  if (!connection.feedback_messages) return ignore;
+  const packet = object(body);
+  if (packet.type !== "event_callback" || packet.api_app_id !== connection.app_id ||
+      packet.team_id !== connection.team_id || typeof packet.event_id !== "string" ||
+      !/^Ev[A-Za-z0-9]{1,126}$/u.test(packet.event_id)) return reject;
+  const event = object(packet.event);
+  const channel = event.channel;
+  if (event.type !== "message" || !slackId(channel) || !/^[CG]/u.test(channel) ||
+      (event.team !== undefined && event.team !== connection.team_id) || event.bot_id || event.app_id) return ignore;
+  const editing = event.subtype === "message_changed";
+  const deleting = event.subtype === "message_deleted";
+  if (event.subtype !== undefined && !editing && !deleting) return ignore;
+  const message = editing ? object(event.message) : event;
+  const ts = deleting ? event.deleted_ts : message.ts;
+  if (!slackTimestamp(ts)) return ignore;
+  const common = { kind: "slack_feedback" as const, conversation: { kind: "channel" as const, id: channel },
+    deliveryKey: `slack-message:${channel}:${ts}` };
+  if (deleting) return { ...common, text: "", actor: undefined, slackDeleted: true };
+  const user = message.user;
+  if (!slackId(user) || user === connection.bot_user_id || message.subtype || message.bot_id || message.app_id ||
+      (message.team !== undefined && message.team !== connection.team_id) ||
+      (message.channel !== undefined && message.channel !== channel) || typeof message.text !== "string") return ignore;
+  const actor = { type: "slack_user_id" as const, id: user };
+  if (!editing) return !message.edited && isImFeedbackText(message.text)
+    ? { ...common, actor, text: message.text } : ignore;
+  const edited = object(message.edited);
+  if (edited.user !== user || !slackTimestamp(edited.ts) || edited.ts <= ts) return ignore;
+  const previous = object(event.previous_message);
+  return { ...common, actor, text: message.text, editDate: Number(edited.ts.replace(".", "")),
+    slackPreviousFeedback: previous.ts === ts && previous.user === user &&
+      typeof previous.text === "string" && isImFeedbackText(previous.text) };
+}
+
 export function verifySlackCommand(input: {
   readonly raw: Uint8Array;
   readonly headers: Headers;
@@ -69,6 +112,14 @@ export function verifySlackCommand(input: {
     const expected = `v0=${createHmac("sha256", input.signingSecret).update(`v0:${timestamp}:`).update(input.raw).digest("hex")}`;
     if (!equal(expected, signature)) return reject;
     const form = utf8(input.raw);
+    if (input.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() === "application/json") {
+      if (!input.connection.feedback_messages) return reject;
+      const body = object(parseUniqueJson(form));
+      if (body.type === "url_verification" && typeof body.challenge === "string" && body.challenge.length <= 256) {
+        return { kind: "challenge", challenge: body.challenge };
+      }
+      return parseSlackFeedbackEvent(body, input.connection);
+    }
     for (const field of form.split("&"))
       for (const component of field.split("="))
         decodeURIComponent(component.replaceAll("+", " "));

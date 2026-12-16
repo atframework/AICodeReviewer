@@ -541,6 +541,9 @@ describe("page and section sanity", () => {
     const token = findField("im-connections", "im_connection:token");
     expect(token.control).toBe("secret-value");
     expect(token.kinds).toEqual(["slack_app", "discord_bot", "telegram_bot"]);
+    expect(findField("im-connections", "im_connection:feedback_messages")).toMatchObject({
+      kinds: ["slack_app"], control: "toggle",
+    });
     expect(findField("im-connections", "im_connection:callback.signing_secret").kinds).toEqual(["slack_app"]);
     expect(findField("im-connections", "im_connection:callback.public_key").control).toBe("text");
     expect(findField("im-connections", "im_connection:callback.public_key").kinds).toEqual(["discord_bot"]);

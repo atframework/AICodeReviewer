@@ -241,7 +241,20 @@ a verified fix, then the same fingerprint in a later commit. Replaying the
 third review should leave one open issue with the original number. A change
 to the closed report invalidates the receipt. Keep manual matching separate.
 
+An issue published for a numbered change by the same bot and trigger has
+its own codes. Post `@aicr F-0123456789ABCDEF fixed` on that issue using
+the actual login and code. Enable issue comments on the webhook. For
+GitLab include issue notes. The server checks both issue ID and number
+before resolving the original PR or MR. Use a summary code for IM feedback.
+
 ## IM feedback on a published PR
+
+On an existing Slack connection, add `feedback_messages: true` only if
+you need [channel feedback](../docs/site/src/content/docs/en/integrations/slack.md#channel-feedback).
+Subscribe to message events and grant `feedback` to specific Slack users
+in that channel. Send `aicr feedback F-0123456789ABCDEF fixed` with the
+actual summary code. Edit the label, then delete the message and check
+that no statement remains. Ordinary messages cannot start reviews.
 
 For Feishu group feedback, subscribe to `im.message.recalled_v1` to process
 owner recalls. Keep `im.message.receive_v1` for the original feedback.

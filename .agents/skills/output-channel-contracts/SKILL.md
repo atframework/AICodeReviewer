@@ -51,9 +51,11 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   still requires an empty ACK after durable admission. Cover real SDK handshake,
   missing hello, identity rejection, hot reload, drain and reconnect with
   `slack-socket-mode.test.ts`. Connection logs do not prove command delivery.
-  A Slack challenge-parameter error belongs to Events API URL verification;
-  configure the command's Slash Commands URL and preserve existing App Agent
-  event endpoints. This callback accepts form commands, not Events API JSON.
+  Keep the Slash Commands URL separate from Events API setup.
+  With `feedback_messages` enabled, verify signed JSON challenges and
+  channel feedback over HTTP, then replay the same message over Socket Mode.
+  Check deletion before delivery, a late edit and a different channel.
+  Require the current explicit grant and verify zero commands and replies.
   For Discord, verify the app/guild command and Interactions Endpoint URL, then
   select its slash command and fill the `command` option. Both return initial replies inline
   (`social-callback.ts`), while Telegram uses the reply outbox. An absent inbox
@@ -184,8 +186,11 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   Exercise a lost response with paginated recovery and ambiguous matches.
   Replay a diff note and summary in reversed order, check 403 and 422 fallbacks,
   and verify note IDs, distinct short codes and a single review round.
-  A discussion ID cannot identify a parent. Check Forgejo against the actual
-  signature and event headers. For [archive replay](../../../docs/design/review-feedback.md#gitlabforgejo-与补收),
+  A discussion ID cannot identify a parent. Cover Forgejo with compatible
+  Gitea event fixtures. For managed issues, lose a write response and verify
+  a unique bot receipt before accepting a code. Swap codes between issues,
+  collide an issue and MR number, then replay a code after reopening.
+  For [archive replay](../../../docs/design/review-feedback.md#gitlabforgejo-与补收),
   interrupt a page and replay a live event. Check the cursor, command count,
   model calls and absence of stored credentials.
   For Feishu and Telegram replies without a short code, use the verified immediate parent,

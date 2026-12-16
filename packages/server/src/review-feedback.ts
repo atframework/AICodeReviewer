@@ -1,5 +1,5 @@
 import { contentHashOf, scrubText, type AppConfig, type ReviewEvent } from "@aicr/core";
-import { computeProblemFingerprint, type ManagedReviewFeedback, type ReviewProblem } from "@aicr/outputs";
+import { computeProblemFingerprint, type ManagedIssueFeedback, type ManagedReviewFeedback, type ReviewProblem } from "@aicr/outputs";
 import { feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
 export type { ReviewFeedbackEvent } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
@@ -19,7 +19,7 @@ const message = z.object({
 const target = z.object({ number: positiveId });
 const envelope = z.object({
   repository: z.object({ id: positiveId, full_name: z.string() }), sender: author, action: z.string(),
-  issue: target.optional(), pull_request: target.optional(), comment: message.optional(), review: message.optional(),
+  issue: target.extend({ id: positiveId.optional(), pull_request: z.object({}).nullish() }).optional(), pull_request: target.optional(), comment: message.optional(), review: message.optional(),
 });
 type Statement = typeof feedbackLabels[number];
 
@@ -33,6 +33,7 @@ export interface ReviewFeedbackBinding {
   readonly authorize: (input: {
     actor: string; author: string; target: string; workspace: string; scope: string; parent?: string;
   }) => Promise<boolean>;
+  readonly issueTarget?: (number: string, id: string, reference?: string) => Promise<{ scope: string; pull: number } | undefined>;
   readonly receive: (event: ReviewFeedbackEvent) => Promise<void | boolean>;
   /** Optional, separately authorized analysis of a new single-reference mention. */
   readonly analyze?: (target: ReviewFeedbackTarget, event: ReviewFeedbackEvent, text: string) => Promise<void>;
@@ -59,11 +60,13 @@ export function bindReviewFeedback(trigger: Trigger, config: VcsWebhookConfig, s
       config.repoMappings?.length || trigger.name !== config.triggerName || trigger.enabled === false ||
       config.isWorkspaceEnabled?.(config.workspaceId) === false) return config;
   const allowed = new Set(policy.allowed_user_ids);
+  const project = feedbackProject(store.namespace, config.workspaceId, trigger, config.repoRef);
   return { ...config, feedback: {
     namespace: store.namespace, instance: contentHashOf([config.baseUrl ?? "https://github.com", policy.bot_id]),
     repositoryId: policy.repository_id, botId: policy.bot_id, botLogin: policy.bot_login,
     authorize: async ({ actor, author }) => allowed.has(actor) && allowed.has(author) && await current(),
     receive: store.receive,
+    issueTarget: (number, id, reference) => store.issueTarget(issueAddress(project, number, id), reference),
     ...(analyze && policy.analysis?.mode === "shadow" ? { analyze } : {}),
   } };
 }
@@ -97,15 +100,53 @@ function reportIdentity(store: ReviewFeedbackStore, config: VcsWebhookConfig, ev
   return { binding, scope, project };
 }
 
-export function managedIssueClosures(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
-  payload: unknown, runId: string, pullNumber: number, trigger: Trigger, channel: string) {
+function issueAddress(project: string, number: string, id: string) {
+  return contentHashOf(["review-issue", project, number, id]);
+}
+
+export function managedIssueReceipts(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
+  payload: unknown, runId: string, pullNumber: number, trigger: Trigger, channel: string, reopen: boolean) {
   const report = reportIdentity(store, config, event, payload, runId, pullNumber, trigger);
-  if (!report) return;
+  if (!report) return {};
   if (event.provider !== "gitlab") {
     const pull = z.object({ pull_request: z.object({ number: positiveId }) }).safeParse(payload);
-    if (pull.data?.pull_request.number !== String(pullNumber)) return;
+    if (pull.data?.pull_request.number !== String(pullNumber)) return {};
   }
-  return store.issueClosures(contentHashOf([report.project, report.scope, channel]), report.binding.botId);
+  const { project, scope, binding } = report;
+  const issueFeedback: ManagedIssueFeedback = {
+    botId: binding.botId,
+    ticket(problems, perProblem) {
+      const fingerprints = problems.map(p => contentHashOf(p.fingerprint ?? computeProblemFingerprint(p)));
+      const version = contentHashOf(["issue", scope, runId, channel, event.headSha, perProblem ? fingerprints[0] : null]);
+      const entries = problems.map((p, i) => {
+        const findingId = contentHashOf([scope, event.sourceRepoRef ?? version, p.file, p.line, p.category, p.message]);
+        return { findingId, fingerprint: fingerprints[i]!,
+          reference: "F-" + contentHashOf([version, findingId, i]).slice(0, 16).toUpperCase() };
+      });
+      return {
+        references: entries.map(e => e.reference),
+        async state() {
+          const saved = await store.reportState(scope, version);
+          if (!saved) return "absent";
+          if (contentHashOf(saved.entries) !== contentHashOf(entries)) throw new Error("Issue feedback changed during retry");
+          return saved.remoteId ? "confirmed" : "pending";
+        },
+        async reserve() {
+          // Issue receipts have an independent address. They must not duplicate a summary in quality or IM joins.
+          if (await store.reserve(scope, version, entries, undefined, { pull: pullNumber }) !== "reserved") {
+            throw new Error("Concurrent issue feedback publication");
+          }
+        },
+        async confirm(number, id) {
+          if (!await store.confirm(scope, version, id, issueAddress(project, String(number), id))) {
+            throw new Error("Issue feedback publication needs reconciliation");
+          }
+        },
+      };
+    },
+  };
+  return { issueFeedback, ...(reopen ? { closureReceipts: store.issueClosures(
+    contentHashOf([project, scope, channel]), binding.botId) } : {}) };
 }
 
 /** Only a confirmed single-finding summary can become a reply target. The PR receipt is checked again on read. */
@@ -248,10 +289,11 @@ function analysisText(body: string, login: string, reference: string) {
 
 const gitlabNote = z.object({
   object_kind: z.literal("note"), project: gitlabProject, project_id: positiveId.optional(),
-  merge_request: gitlabTarget.extend({ id: positiveId }),
+  merge_request: gitlabTarget.extend({ id: positiveId }).optional(),
+  issue: z.object({ id: positiveId, iid: positiveId, project_id: positiveId, confidential: z.literal(false).optional() }).optional(),
   user: z.object({ id: positiveId, username: z.string(), bot: z.literal(false).optional() }),
   object_attributes: z.object({
-    id: positiveId, noteable_type: z.literal("MergeRequest"), noteable_id: positiveId,
+    id: positiveId, noteable_type: z.enum(["MergeRequest", "Issue"]), noteable_id: positiveId,
     project_id: positiveId, author_id: positiveId, action: z.enum(["create", "update"]),
     system: z.literal(false), internal: z.literal(false).optional(), confidential: z.literal(false).optional(),
     note: z.string().max(65536), updated_at: z.iso.datetime({ offset: true }),
@@ -262,11 +304,13 @@ const gitlabNote = z.object({
 function gitlabComment(payload: unknown) {
   const parsed = gitlabNote.safeParse(payload);
   if (!parsed.success) return;
-  const { project, project_id, merge_request: mr, object_attributes: note, user } = parsed.data;
-  if ((project_id && project_id !== project.id) || note.project_id !== project.id ||
-      mr.target_project_id !== project.id || mr.id !== note.noteable_id) return;
+  const { project, project_id, merge_request: mr, issue, object_attributes: note, user } = parsed.data;
+  if ((project_id && project_id !== project.id) || note.project_id !== project.id || !!mr === !!issue) return;
+  if (note.noteable_type === "MergeRequest"
+    ? !mr || mr.target_project_id !== project.id || mr.id !== note.noteable_id
+    : !issue || issue.project_id !== project.id || issue.id !== note.noteable_id) return;
   return { action: note.action === "create" ? "created" : "edited",
-    repository: { id: project.id, full_name: project.path_with_namespace }, issue: { number: mr.iid },
+    repository: { id: project.id, full_name: project.path_with_namespace }, issue: issue ? { number: issue.iid, id: issue.id } : { number: mr!.iid, pull_request: {} },
     sender: { id: user.id, login: user.username },
     comment: { id: note.id, user: { id: note.author_id }, body: note.note, updated_at: note.updated_at } };
 }
@@ -288,23 +332,39 @@ export async function interceptReviewFeedback(provider: string, name: string, pa
     config.isWorkspaceEnabled?.(config.workspaceId) === false) return true;
   const row = result.data;
   const item = name === "pull_request_review" ? row.review : row.comment;
-  const targetId = (name === "issue_comment" ? row.issue : row.pull_request)?.number;
+  let targetId = (name === "issue_comment" ? row.issue : row.pull_request)?.number;
   if (!item || !targetId || row.repository.id !== binding.repositoryId || row.repository.full_name !== config.repoRef ||
     [row.sender, item.user].some(actor => actor.id === binding.botId || actor.type?.toLowerCase() === "bot" ||
       actor.login?.toLowerCase() === binding.botLogin.toLowerCase())) return true;
   const deleted = row.action === "deleted" || row.action === "dismissed";
   const created = row.action === "created" || row.action === "submitted";
   if (!deleted && !created && row.action !== "edited") return true;
-  const text = parseFeedbackText(item.body ?? "", binding.botLogin, !!item.in_reply_to_id, "vcs");
+  let text = parseFeedbackText(item.body ?? "", binding.botLogin, !!item.in_reply_to_id, "vcs");
   if (created && text.kind === "command" && name === "issue_comment") return false;
   if (created && text.kind !== "feedback") return true;
+  const issue = name === "issue_comment" && !row.issue?.pull_request && !row.pull_request ? row.issue : undefined;
+  if (issue?.id) {
+    // Ordinary issues and merge requests can have the same IID. Resolve via the authenticated publication only.
+    const address = await binding.issueTarget?.(targetId, issue.id);
+    if (!address || !Number.isSafeInteger(address.pull) || address.pull < 1 ||
+        feedbackScope(binding, config, provider, String(address.pull)) !== address.scope) return true;
+    if (!deleted && text.kind === "feedback") {
+      const match = text.references.length === 1 && !item.in_reply_to_id
+        ? await binding.issueTarget?.(targetId, issue.id, text.references[0]) : undefined;
+      if (match?.scope !== address.scope) {
+        if (created) return true;
+        text = { kind: "ignore" };
+      }
+    }
+    targetId = String(address.pull);
+  }
   const timestamp = item.updated_at ?? item.submitted_at ?? item.created_at;
   const scope = feedbackScope(binding, config, provider, targetId);
   if (!timestamp || !Number.isFinite(Date.parse(timestamp)) || !await binding.authorize({
     actor: row.sender.id, author: item.user.id, target: targetId, workspace: config.workspaceId, scope,
     ...(item.in_reply_to_id ? { parent: item.in_reply_to_id } : {}),
   })) return true;
-  const common = { scope, messageKey: contentHashOf([scope, name, item.id]), version: Date.parse(timestamp) };
+  const common = { scope, messageKey: contentHashOf(issue?.id ? [scope, "issue", issue.id, item.id] : [scope, name, item.id]), version: Date.parse(timestamp) };
   if (deleted || text.kind !== "feedback") {
     await binding.receive({ ...common, operation: deleted ? "delete" : "withdraw", references: [] });
     return true;

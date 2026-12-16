@@ -1920,8 +1920,89 @@ async function postManagedIssue(
 	}
 }
 
+/** A delivery is scoped by the host to one run, channel and numbered change. */
+export interface ManagedIssueFeedback {
+	readonly botId: string;
+	ticket(problems: readonly ReviewProblem[], perProblem: boolean): {
+		references: readonly string[];
+		state(): Promise<"absent" | "pending" | "confirmed">;
+		reserve(): Promise<void>;
+		confirm(number: number, id: string): Promise<void>;
+	};
+}
+
+type IssueTicket = ReturnType<ManagedIssueFeedback["ticket"]>;
+
+function issueMarkers(problems: readonly ReviewProblem[], single: boolean) {
+	return problems.map(problem => `<!-- aicr:${single ? "fingerprint" : "fp"}=${problem.fingerprint ?? computeProblemFingerprint(problem)} -->`);
+}
+
+async function confirmIssueFeedback(feedback: ManagedIssueFeedback, ticket: IssueTicket, raw: unknown, gitlab: boolean,
+	markers: readonly string[], expectedNumber?: number) {
+	const issue = raw as Record<string, unknown> | undefined;
+	const actor = (gitlab ? issue?.author : issue?.user) as { id?: unknown } | undefined;
+	const number = gitlab ? issue?.iid : issue?.number;
+	const body = gitlab ? issue?.description : issue?.body;
+	if (!issue || issue.pull_request || !Number.isSafeInteger(issue.id) || Number(issue.id) <= 0 ||
+		typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 ||
+		(expectedNumber !== undefined && expectedNumber !== number) || String(actor?.id) !== feedback.botId ||
+		issue.state !== (gitlab ? "opened" : "open") || typeof body !== "string" ||
+		!markers.every((marker, i) => {
+			const parts = body.split(marker);
+			const code = " " + ticket.references[i];
+			return parts.length === 2 && parts[1]!.startsWith(code) && /^(?:\s|$)/u.test(parts[1]!.slice(code.length));
+		})) {
+		throw new Error("Unverified issue feedback receipt");
+	}
+	await ticket.confirm(number, String(issue.id));
+}
+
+async function publishFeedbackIssue(feedback: ManagedIssueFeedback | undefined, problems: readonly ReviewProblem[],
+	single: boolean, body: Record<string, unknown>, send: () => Promise<unknown>, expectedNumber?: number) {
+	if (!feedback || !problems.length) return send();
+	const field = typeof body.description === "string" ? "description" : "body";
+	let text = String(body[field]);
+	const ticket = feedback.ticket(problems, single);
+	const markers = issueMarkers(problems, single);
+	for (const [index, marker] of markers.entries()) {
+		if (text.split(marker).length !== 2) throw new Error("Ambiguous issue feedback marker");
+		text = text.replace(marker, marker + " " + ticket.references[index]);
+	}
+	body[field] = assertManagedIssueBodyBudget(text);
+	await ticket.reserve();
+	const raw = await send();
+	await confirmIssueFeedback(feedback, ticket, raw, field === "description", markers, expectedNumber);
+	return raw;
+}
+
+/** A lost response is recovered from a single matching bot issue, never by repeating its write. */
+async function recoverFeedbackIssues(feedback: ManagedIssueFeedback | undefined, problems: readonly ReviewProblem[],
+	single: boolean, list: () => Promise<readonly { number?: number; iid?: number; body: string }[]>,
+	request: ManagedIssueRequest, path: string) {
+	if (!feedback || !problems.length) return false;
+	const groups = single ? problems.map(problem => [problem]) : [problems];
+	let complete = true;
+	let issues: Awaited<ReturnType<typeof list>> | undefined;
+	for (const group of groups) {
+		const ticket = feedback.ticket(group, single);
+		const state = await ticket.state();
+		if (state === "absent") { complete = false; continue; }
+		if (state === "confirmed") continue;
+		issues ??= await list();
+		const markers = issueMarkers(group, single);
+		const matches = issues.filter(row => markers.every((m, i) => row.body.includes(m + " " + ticket.references[i])));
+		const number = matches[0]?.iid ?? matches[0]?.number;
+		if (!number || matches.length !== 1) throw new Error("Issue feedback publication needs reconciliation");
+		await confirmIssueFeedback(feedback, ticket, await request("GET", `${path}/issues/${number}`),
+			matches[0]!.iid !== undefined, markers, number);
+	}
+	// A retry must still reconcile unrelated resolved issues after individual creations.
+	return complete && !single;
+}
+
 export interface GithubProblemIssueOptions {
 	readonly closureReceipts?: IssueClosureReceipts;
+	readonly issueFeedback?: ManagedIssueFeedback;
 	readonly baseUrl?: string;
 	readonly token?: string;
 	readonly owner: string;
@@ -2353,7 +2434,8 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 			body.assignees = assignees;
 		}
 
-		const raw = await postManagedIssue(request, `${repoPath}/issues`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, [problem], true, body,
+			() => postManagedIssue(request, `${repoPath}/issues`, body));
 		const externalId = extractExternalId(raw);
 
 		const issueUrl = raw && typeof raw === "object"
@@ -2424,7 +2506,8 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 			body.assignees = allAssignees;
 		}
 
-		const raw = await postManagedIssue(request, `${repoPath}/issues`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, problems, false, body,
+			() => postManagedIssue(request, `${repoPath}/issues`, body));
 		const externalId = extractExternalId(raw);
 
 		const issueUrl = raw && typeof raw === "object"
@@ -2487,7 +2570,8 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 		}
 
 		if (context?.reopen) body.state = "open";
-		const raw = await request("PATCH", `${repoPath}/issues/${existing.number}`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, problems, false, body,
+			() => request("PATCH", `${repoPath}/issues/${existing.number}`, body), existing.number);
 		if (context?.reopen && !confirmedReopen(raw, existing.number, false)) throw new Error("Unconfirmed issue reopen");
 		return {
 			channel,
@@ -2562,6 +2646,8 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: ReconcileProblemsOptions): Promise<readonly DispatchResult[]> {
 			const reviewedFiles = reconcileOptions?.reviewedFiles;
 			const problems = dedupProblemsByFingerprint([...rawProblems]);
+			if (await recoverFeedbackIssues(options.issueFeedback, problems, issueMode === "per_problem",
+				listManagedOpenIssues, request, repoPath)) return [];
 			let owners: OwnersConfig | undefined;
 
 			if (addOwnersAsAssignees) {
@@ -3077,6 +3163,7 @@ export type GitlabProblemIssueResolvedAction = "none" | "close" | "mark_resolved
 
 export interface GitlabProblemIssueOptions {
 	readonly closureReceipts?: IssueClosureReceipts;
+	readonly issueFeedback?: ManagedIssueFeedback;
 	readonly baseUrl?: string;
 	readonly token?: string;
 	readonly projectId: string | number;
@@ -3520,7 +3607,8 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 			body.assignee_ids = assigneeIds;
 		}
 
-		const raw = await request("POST", `${projectPath}/issues`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, [problem], true, body,
+			() => request("POST", `${projectPath}/issues`, body));
 		const issueIid = raw && typeof raw === "object" ? (raw as Record<string, unknown>).iid : undefined;
 		const externalId = typeof issueIid === "number" ? String(issueIid) : extractExternalId(raw);
 
@@ -3605,7 +3693,8 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 			body.assignee_ids = allAssigneeIds;
 		}
 
-		const raw = await request("POST", `${projectPath}/issues`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, problems, false, body,
+			() => request("POST", `${projectPath}/issues`, body));
 		const issueIid = raw && typeof raw === "object" ? (raw as Record<string, unknown>).iid : undefined;
 		const externalId = typeof issueIid === "number" ? String(issueIid) : extractExternalId(raw);
 
@@ -3669,7 +3758,8 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 		}
 
 		if (context?.reopen) body.state_event = "reopen";
-		const raw = await request("PUT", `${projectPath}/issues/${existing.iid}`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, problems, false, body,
+			() => request("PUT", `${projectPath}/issues/${existing.iid}`, body), existing.iid);
 		if (context?.reopen && !confirmedReopen(raw, existing.iid, true)) throw new Error("Unconfirmed issue reopen");
 		return {
 			channel,
@@ -3744,6 +3834,8 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: ReconcileProblemsOptions): Promise<readonly DispatchResult[]> {
 			const reviewedFiles = reconcileOptions?.reviewedFiles;
 			const problems = dedupProblemsByFingerprint([...rawProblems]);
+			if (await recoverFeedbackIssues(options.issueFeedback, problems, issueMode === "per_problem",
+				listManagedOpenIssues, request, projectPath)) return [];
 			let owners: OwnersConfig | undefined;
 
 			if (addOwnersAsAssignees) {
@@ -4164,6 +4256,7 @@ export interface OwnersConfig {
 
 export interface GiteaProblemIssueOptions {
 	readonly closureReceipts?: IssueClosureReceipts;
+	readonly issueFeedback?: ManagedIssueFeedback;
 	readonly baseUrl: string;
 	readonly token?: string;
 	readonly owner: string;
@@ -4749,7 +4842,7 @@ function prepareSameHeadReview(
 	input: { channel: string; markerLabel: string; markerPrefix: string; scopeFingerprint: string;
 		headSha: string; summary: string | undefined },
 ): ConsolidatedIssueCategorization | "skip" | undefined {
-	const previousBody = existing.body.replace(/\r\n/gu, "\n").replace(/\n\n<!-- aicr:publication=[a-f0-9]{64} -->\s*$/u, "");
+	const previousBody = existing.body.replace(/(<!-- aicr:fp=[^\s>]+ -->) F-[A-F0-9]{16}(?=\r?\n|$)/gu, "$1").replace(/\r\n/gu, "\n").replace(/\n\n<!-- aicr:publication=[a-f0-9]{64} -->\s*$/u, "");
 	const stored = extractOpenProblemFingerprintsFromBody(previousBody);
 	const missing = new Set(stored);
 	for (const problem of problems) missing.delete(problem.fingerprint ?? computeProblemFingerprint(problem));
@@ -5604,7 +5697,8 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 			body.assignees = assignees;
 		}
 
-		const raw = await postManagedIssue(request, `${repoPath}/issues`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, [problem], true, body,
+			() => postManagedIssue(request, `${repoPath}/issues`, body));
 		const externalId = extractExternalId(raw);
 
 		const issueUrl = raw && typeof raw === "object"
@@ -5675,7 +5769,8 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 			body.assignees = allAssignees;
 		}
 
-		const raw = await postManagedIssue(request, `${repoPath}/issues`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, problems, false, body,
+			() => postManagedIssue(request, `${repoPath}/issues`, body));
 		const externalId = extractExternalId(raw);
 
 		const issueUrl = raw && typeof raw === "object"
@@ -5738,7 +5833,8 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 		}
 
 		if (context?.reopen) body.state = "open";
-		const raw = await request("PATCH", `${repoPath}/issues/${existing.number}`, body);
+		const raw = await publishFeedbackIssue(options.issueFeedback, problems, false, body,
+			() => request("PATCH", `${repoPath}/issues/${existing.number}`, body), existing.number);
 		if (context?.reopen && !confirmedReopen(raw, existing.number, false)) throw new Error("Unconfirmed issue reopen");
 		return {
 			channel,
@@ -5823,6 +5919,8 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: ReconcileProblemsOptions): Promise<readonly DispatchResult[]> {
 			const reviewedFiles = reconcileOptions?.reviewedFiles;
 			const problems = dedupProblemsByFingerprint([...rawProblems]);
+			if (await recoverFeedbackIssues(options.issueFeedback, problems, issueMode === "per_problem",
+				listManagedOpenIssues, request, repoPath)) return [];
 			let owners: OwnersConfig | undefined;
 
 			if (addOwnersAsAssignees) {

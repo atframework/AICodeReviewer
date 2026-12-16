@@ -260,6 +260,12 @@ Authorization、Slack response_url、Discord interaction token、Telegram `/bot<
 - 双语指南、可运行示例、输出规范和 AI 导航同步维护；主评审 prompt 无需平台操作规则，
   传输认证、当前授权与恢复由宿主实现。
 
+## Slack 频道反馈
+
+`slack_app.feedback_messages` 默认为关闭。开启后，HTTP 先用 signing secret 验证原始请求，再解析 JSON，按需返回签名请求中的 `url_verification` challenge。Socket Mode 从已认证连接取 `events_api` 载荷。两条路径都核对应用、工作区、事件 ID 和频道，要求启用的 `feedback` 绑定、明确账号、会话与仓库。目的频道未就绪时，HTTP 返回 503，Socket 不确认。配置见[Slack 指南](../site/src/content/docs/zh-cn/integrations/slack.md#频道反馈)。
+
+在授权频道发一行 `aicr feedback F-0123456789ABCDEF fixed`。只解析显式短码和受控标签。依据[消息事件定义](../ai/sources/slack-discord-telegram.md)，按连接、频道和消息 `ts` 去重。编辑必须来自原作者，按 `edited.ts` 排序。撤去标签或更换目标会撤回该条陈述。删除按 `deleted_ts` 定位，复查原授权。删除先到时暂存撤回记录，原文重投和迟到编辑都不能恢复该陈述。事件不执行命令，不生成公开回复，不把频道聊天交给模型。
+
 ## Slack Socket Mode
 
 `socket_mode.enabled` 与 HTTP callback 互斥，凭据为 `app_token`/`app_token_env`，不影响 Bot 输出 token。
@@ -269,6 +275,6 @@ hello 必须匹配 App ID，slash payload 必须匹配 team，随后复用 `proc
 接收限 256 KiB，拒绝重复 JSON 键；一秒接收预算包含配置读取，持久提交后 ACK，失败不 ACK。
 `accepts_response_payload: false` 的 slash envelope 同样接收后 ACK，但 ACK 不携带响应载荷。
 trigger_id 哈希与 HTTP 共享去重；缺失时使用 envelope_id 哈希。原始临时 URL、token 和 envelope 不持久化。
-SDK 处理 heartbeat，服务负责有界重连、30 秒配置轮询和排空断开。其他事件只 ACK，不实施 App Agent/mentions/按钮。
+SDK 处理 heartbeat，服务负责有界重连、30 秒配置轮询和排空断开。可选接收频道反馈，其余事件只 ACK。
 一个应用只启用一个命令接收实例；服务不会自动修改应用级 Socket Mode 开关。
 使用及回切步骤见双语 Slack 指南；测试见 `slack-socket-mode.test.ts`，真实平台验收单列。

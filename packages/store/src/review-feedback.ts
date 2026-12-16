@@ -174,8 +174,23 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
         },
       };
     },
+    async reportState(scope: string, version: string) {
+      const [row] = await query<{ remote_id: string | null; entries_json: string }>(
+        "SELECT remote_id,entries_json FROM review_feedback_reports WHERE namespace=? AND scope=? AND version=?",
+        [namespace, scope, version]);
+      return row && { remoteId: row.remote_id, entries: JSON.parse(row.entries_json) as ReviewFeedbackEntry[] };
+    },
+    async issueTarget(address: string, reference?: string) {
+      if (!hash.test(address) || (reference !== undefined && !ref.test(reference))) return;
+      const rows = await query<{ scope: string; pull_number: string | number }>(
+        `SELECT DISTINCT r.scope,r.pull_number FROM review_feedback_references f
+         JOIN review_feedback_reports r USING(namespace,scope,version)
+         WHERE f.namespace=? AND f.project=? AND r.remote_id IS NOT NULL AND r.pull_number IS NOT NULL
+         ${reference ? "AND f.reference=?" : ""} LIMIT 2`, [namespace, address, ...(reference ? [reference] : [])]);
+      if (rows.length === 1) return { scope: rows[0]!.scope, pull: Number(rows[0]!.pull_number) };
+    },
     async reserve(scope: string, version: string, entries: readonly ReviewFeedbackEntry[], snapshot?: FindingSnapshot,
-      report?: { pull: number; run: string }) {
+      report?: { pull: number; run?: string }) {
       if (!hash.test(scope) || !hash.test(version)) throw new Error("Invalid feedback report identity");
       const encoded = encodeEntries(entries);
       const key = [namespace, scope, version];

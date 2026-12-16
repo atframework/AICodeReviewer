@@ -38,6 +38,9 @@ export interface ImFeedbackMessage {
   readonly telegramMessageId?: string;
   readonly editDate?: number;
   readonly feishuRecallTime?: number;
+  readonly slackMessage?: boolean;
+  readonly slackPreviousFeedback?: boolean;
+  readonly slackDeleted?: boolean;
   readonly destinationReady?: () => boolean;
   readonly actor: ImPrincipal | undefined;
   readonly conversation: ImConversation | undefined;
@@ -51,25 +54,27 @@ export function imReportKey(identity: string, chat: string, message: string) {
   return contentHashOf(["im-report", identity, chat, message]);
 }
 
-// Feishu owner recalls contain no sender ID. The authenticated connection, group and
-// message identify the original. Only its stored, currently authorized author counts.
-function feishuGroupSource(identity: string, chat: string, message: string) {
-  return contentHashOf(["feishu-group-message", identity, chat, message]);
+// Both platforms can omit the sender on deletion. Recheck the recorded author's grant.
+function channelSource(identity: string, chat: string, message: string, slack: boolean) {
+  return contentHashOf([slack ? "slack-channel-message" : "feishu-group-message", identity, chat, message]);
 }
 
-async function recallFeishu(store: ReviewFeedbackStore, config: AppConfig, input: ImFeedbackMessage,
+async function recallMessage(store: ReviewFeedbackStore, config: AppConfig, input: ImFeedbackMessage,
   current: () => Promise<AppConfig>, time: number) {
   const { connectionName, conversation, deliveryKey } = input;
   const connection = config.im?.connections?.[connectionName];
-  if (connection?.kind !== "feishu_app" || connection.enabled === false || conversation?.kind !== "group" ||
+  const slack = input.slackDeleted === true;
+  if (!connection || connection.enabled === false || !conversation || !("id" in conversation) ||
+      (slack ? connection.kind !== "slack_app" || !connection.feedback_messages || conversation.kind !== "channel"
+        : connection.kind !== "feishu_app" || conversation.kind !== "group") ||
       !deliveryKey || !conversation.id || !Number.isSafeInteger(time) || time <= 0) return;
   const identity = storedConnectionIdentity(connection, store.namespace);
-  const source = feishuGroupSource(identity, conversation.id, deliveryKey);
+  const source = channelSource(identity, conversation.id, deliveryKey, slack);
   const key = contentHashOf(["im", identity, deliveryKey]);
   let row = await store.imSource(source);
   for (const [name, binding] of Object.entries(config.im?.command_bindings ?? {})) {
     if (binding.connection !== connectionName ||
-        !binding.conversations.some(chat => chat.kind === "group" && chat.id === conversation.id)) continue;
+        !binding.conversations.some(chat => chat.kind === conversation.kind && chat.id === conversation.id)) continue;
     const imGrant = grant(store.namespace, config, name, binding);
     if (!imGrant) continue;
     const permitted = projects(config, store.namespace, binding).sort();
@@ -79,15 +84,15 @@ async function recallFeishu(store: ReviewFeedbackStore, config: AppConfig, input
       await store.deferImEdit(pendingKey, { date: time, update: 0, target: source });
       row = await store.imSource(source);
     }
-    if (!row?.active || row.grant !== imGrant || row.key !== key || !row.reference ||
+    if (!row || (!slack && !row.active) || row.grant !== imGrant || row.key !== key || !row.reference ||
         !row.principals || row.principals[1] !== contentHashOf([row.scope, conversation])) continue;
     const author = row.principals[0];
     const { scope } = row;
-    if (!binding.actors.some(actor => !("kind" in actor) && actor.type === "feishu_open_id" &&
+    if (!binding.actors.some(actor => !("kind" in actor) && actor.type === (slack ? "slack_user_id" : "feishu_open_id") &&
         (!actor.expires_at || Date.parse(actor.expires_at) > Date.now()) &&
         contentHashOf([scope, actor.type, actor.id]) === author)) return;
     const report = await store.lookup(permitted, row.reference);
-    if (report?.scope !== row.scope || config !== await current()) return;
+    if (report?.scope !== row.scope || config !== await current() || input.signal?.aborted) return;
     await store.reviseIm({ scope: row.scope, references: [row.reference], principals: row.principals,
       imGrant, messageKey: key, version: Date.now(), operation: "delete" }, source, time, 0);
     await store.clearImEdit(pendingKey, time, 0);
@@ -99,8 +104,9 @@ async function recallFeishu(store: ReviewFeedbackStore, config: AppConfig, input
 export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: () => Promise<AppConfig>): ImFeedbackReceiver {
   return async (config, input) => {
     const { connectionName, text, deliveryKey, actor, conversation } = input;
-    if (input.feishuRecallTime !== undefined) {
-      await recallFeishu(store, config, input, current, input.feishuRecallTime);
+    if (input.slackDeleted || input.feishuRecallTime !== undefined) {
+      // A deleted Slack message cannot be edited again, even if an earlier edit arrives late.
+      await recallMessage(store, config, input, current, input.slackDeleted ? Number.MAX_SAFE_INTEGER : input.feishuRecallTime!);
       return true;
     }
     const editing = input.editDate !== undefined;
@@ -123,8 +129,12 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
     const identity = storedConnectionIdentity(connection, store.namespace);
     const sourceKey = (id: string | undefined) => connection.kind === "telegram_bot" && id && /^[1-9]\d*$/u.test(id)
       ? contentHashOf(["telegram-message", identity, actor, conversation, id]) : undefined;
-    const source = connection.kind === "feishu_app" && conversation.kind === "group"
-      ? feishuGroupSource(identity, conversation.id, deliveryKey) : sourceKey(input.telegramMessageId);
+    const slack = connection.kind === "slack_app" && connection.feedback_messages === true && input.slackMessage === true;
+    const source = slack && conversation.kind === "channel" ? channelSource(identity, conversation.id, deliveryKey, true)
+      : connection.kind === "feishu_app" && conversation.kind === "group"
+        ? channelSource(identity, conversation.id, deliveryKey, false) : sourceKey(input.telegramMessageId);
+    const editOrder = slack ? 0 : Number(deliveryKey);
+    const targetHash = (value: string) => contentHashOf(slack ? [actor, value] : value);
     const permitted = projects(config, store.namespace, auth.binding);
     if (!permitted.length) return true;
     const parentId = !match?.[1] && input.parentMessageId;
@@ -145,9 +155,10 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
     if (editing && original && original.grant !== imGrant) return true;
     if (editing && input.destinationReady && !input.destinationReady()) throw new Error("Feedback destination unavailable");
     if (input.editDate !== undefined && !original && source && pendingKey) {
+      if (slack && !input.slackPreviousFeedback && !isImFeedbackText(text)) return true;
       if (!await authorized()) return true;
-      await store.deferImEdit(pendingKey, { date: input.editDate, update: Number(deliveryKey),
-        target: contentHashOf(match?.[1] ?? replySource ?? ""), statement });
+      await store.deferImEdit(pendingKey, { date: input.editDate, update: editOrder,
+        target: targetHash(match?.[1] ?? replySource ?? ""), statement });
       // If the original raced the insert, both workers reconcile using the same ordered revision.
       original = await store.imSource(source);
     }
@@ -173,9 +184,9 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
       const same = match?.[1] === reference || (replySource && replySource === original.replySource);
       await store.reviseIm({ ...subject, messageKey: original.key, version: Date.now(),
         ...(same && statement ? { operation: "record", statement } : { operation: "delete" }) },
-      source, input.editDate, Number(deliveryKey));
+      source, input.editDate, editOrder);
     } else {
-      const matches = pending && (pending.target === contentHashOf(reference) ||
+      const matches = pending && (pending.target === targetHash(reference) ||
         (replySource && pending.target === contentHashOf(replySource)));
       await store.receiveIm({
         ...subject, messageKey: contentHashOf(["im", identity, deliveryKey]), version: Date.now(),
@@ -189,7 +200,7 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
       if (!latest) return true;
       const row = await store.imSource(source);
       if (row?.grant !== imGrant || row.scope !== scope || row.reference !== reference || !await authorized()) return true;
-      const same = latest.target === contentHashOf(reference) || (row.replySource && latest.target === contentHashOf(row.replySource));
+      const same = latest.target === targetHash(reference) || (row.replySource && latest.target === contentHashOf(row.replySource));
       await store.reviseIm({ ...subject, messageKey: row.key, version: Date.now(),
         ...(same && latest.statement ? { operation: "record", statement: latest.statement } : { operation: "delete" }) },
       source, latest.date, latest.update);

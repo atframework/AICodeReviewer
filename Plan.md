@@ -51,9 +51,9 @@
 
 RQ01 至 RQ09 覆盖评审、反馈处理和质量验收。主审支持按路径取证，候选核验和八类专项均为可选影子作业。已覆盖全文压缩、三轮复查提示、GitHub 和 Gitea 引用旧摘要行及宿主 CI 文件读取。已用三个托管平台的模拟回执验证四轮复发、同提交重投和旧提交迟到。[自动复开](example/README.md#reopen-a-confirmed-recurrence)默认关闭。部分覆盖时保留缺席项。
 
-签名 VCS 反馈、IM 陈述与撤回、独立分析、两轮比较和[质量页裁决](docs/ai/review-observability.md#评审质量与裁决)已接通。GitLab MR 和兼容 Gitea 的 Forgejo 支持反馈。可信宿主可分页补收归档事件。飞书和 Telegram 可回复本人原反馈或单问题机器人报告，飞书群聊支持原作者撤回，Telegram 可选同步乱序编辑。质量页支持跨轮发布标注、重复率及复发计数和脱敏导出。
+签名 VCS 反馈、IM 陈述与撤回、独立分析、两轮比较和[质量页裁决](docs/ai/review-observability.md#评审质量与裁决)已接通。托管工单的短码可定位原 PR 或 MR，工单复开后旧短码仍有效。GitLab 支持行评与摘要，Forgejo 沿用 Gitea 兼容事件。可信宿主可分页补收归档事件。飞书和 Telegram 支持回复本人原反馈或单问题机器人报告，飞书支持群内原作者撤回。Telegram 可选同步编辑，Slack 可选同步频道反馈、编辑和删除。质量页支持跨轮发布标注、重复率、复发计数和脱敏导出。
 
-后续抽查 GitLab 行评回执，补齐工单反馈绑定、具有可靠消息标识的其他 IM 修订同步，按授权测试仓库的通知回执抽查标注。用跨项目真实样本做[离线配对回放](docs/ai/review-quality-plan.md#离线配对回放)，核对固定 Git 源码、候选过滤、误抑制、漏检、复发、反馈链与专项评审成本。用隔离环境验证异常降级和恢复。
+后续在已授权测试仓库抽查 GitLab 行评、工单评论和通知回执，核对跨轮标注。用跨项目真实样本做[离线配对回放](docs/ai/review-quality-plan.md#离线配对回放)，核对固定 Git 源码、候选过滤、误抑制、漏检、复发、反馈链与专项评审成本。用隔离环境验证异常降级和恢复。
 
 [评审流程与角色](docs/ai/builtin-agent-whitepaper.md#普通评审的执行流程) · [分步实施与验收](docs/ai/review-quality-plan.md) · [反馈来源、引用与模型链](docs/design/review-feedback.md)
 

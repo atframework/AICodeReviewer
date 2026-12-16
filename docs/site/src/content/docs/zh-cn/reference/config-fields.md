@@ -120,7 +120,7 @@ web_search `credentials` 条目接受环境变量名字符串或 `{ value: "..."
 | `triggers[].app.installation_id` | string \| int | — | 固定 installation id；缺省时按 `owner/repo` 动态解析 |
 | `triggers[].token` | string | — | 明文出站 VCS token（git 系）；与 `token_env` 和 `app` 互斥；发布到数据库后加密落库 |
 | `triggers[].webhook_secret` | string | — | 明文入站 webhook 密钥（git 系）；与 `webhook_secret_env` 互斥；发布到数据库后加密落库 |
-| `triggers[].review_feedback` | object | — | 可选的 GitHub 或 Gitea 签名反馈，仅限单一静态工作区，以下五项需一并填写 |
+| `triggers[].review_feedback` | object | — | 可选的 GitHub、Gitea、兼容 Forgejo 或 GitLab 签名反馈，仅限单一静态工作区，以下五项需一并填写 |
 | `triggers[].review_feedback.enabled` | boolean | — | 启用回执跟踪与反馈收集，省略整个配置块时关闭 |
 | `triggers[].review_feedback.repository_id` | string | — | 仓库的正整数 ID，需加引号 |
 | `triggers[].review_feedback.bot_id` | string | — | 实际发布评审的机器人数字 ID，需加引号 |
@@ -473,6 +473,7 @@ IM 连接与命令绑定（[IM 机器人指南](/zh-cn/integrations/im-bots/)）
 | --- | --- | --- | --- |
 | `im.connections.<id>.team_id` | string | — | Slack workspace 身份 |
 | `im.connections.<id>.bot_user_id` | string | — | Slack Bot user 身份；还需 `app_id` |
+| `im.connections.<id>.feedback_messages` | boolean | `false` | Slack 频道反馈及修订，需订阅消息事件并授予 `feedback` |
 | `im.connections.<id>.application_id` | string | — | Discord application snowflake |
 | `im.connections.<id>.guild_id` | string | — | Discord guild snowflake |
 | `im.connections.<id>.bot_id` | string | — | Telegram Bot 正整数 ID，不超过 `9007199254740991` |

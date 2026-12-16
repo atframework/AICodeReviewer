@@ -131,7 +131,7 @@ Narrative: [VCS providers](/en/integrations/vcs-providers/).
 | `triggers[].app.installation_id` | string \| int | — | Fixed installation id; resolved per `owner/repo` when omitted |
 | `triggers[].token` | string | — | Literal outbound VCS token (git kinds); mutually exclusive with `token_env` and `app`; sealed when published to the database |
 | `triggers[].webhook_secret` | string | — | Literal inbound webhook secret (git kinds); mutually exclusive with `webhook_secret_env`; sealed when published to the database |
-| `triggers[].review_feedback` | object | — | Optional signed GitHub or Gitea feedback for one static workspace. Supply all five fields together |
+| `triggers[].review_feedback` | object | — | Optional signed GitHub, Gitea, compatible Forgejo or GitLab feedback for one static workspace. Supply all five fields together |
 | `triggers[].review_feedback.enabled` | boolean | — | Enable receipt tracking and feedback collection. Omit the block to disable |
 | `triggers[].review_feedback.repository_id` | string | — | Quoted positive numeric repository ID |
 | `triggers[].review_feedback.bot_id` | string | — | Quoted numeric ID of the account publishing the review |
@@ -508,6 +508,7 @@ Scope actors and `allow_all_repositories: true` are rejected.
 | --- | --- | --- | --- |
 | `im.connections.<id>.team_id` | string | — | Slack workspace identity |
 | `im.connections.<id>.bot_user_id` | string | — | Slack Bot user identity; Slack also requires `app_id` |
+| `im.connections.<id>.feedback_messages` | boolean | `false` | Slack channel feedback and revisions. Requires message events and a `feedback` grant |
 | `im.connections.<id>.application_id` | string | — | Discord application snowflake |
 | `im.connections.<id>.guild_id` | string | — | Discord guild snowflake |
 | `im.connections.<id>.bot_id` | string | — | Telegram Bot numeric ID; positive and no greater than `9007199254740991` |

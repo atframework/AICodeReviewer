@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +71,70 @@ afterEach(async () => {
   await closeStoreDb(store);
   rmSync(dir, { recursive: true, force: true });
 });
+it("uses signed Slack channel receipts for edits and terminal deletions without entering commands", async () => {
+  const { connection, actor, conversation } = fixture("slack");
+  const config = parseEffectiveConfig({
+    triggers: [{ name: "git", kind: "github", webhook_secret: "test", review_feedback: {
+      enabled: true, repository_id: "1", bot_id: "2", bot_login: "test", allowed_user_ids: ["3"] } }],
+    workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: "org/demo" } } } },
+    im: { connections: { bot: { ...connection, feedback_messages: true } }, command_bindings: { team: {
+      enabled: true, connection: "bot", actors: [actor, { type: "slack_user_id", id: "U456" }],
+      conversations: [conversation], commands: ["feedback", "review"],
+      repositories: { demo: { workspace: "ws", source_trigger: "git", repo_ref: "org/demo" } },
+    } } },
+  });
+  const client = await readyClient("slack");
+  let ready = false;
+  const ledger = createReviewFeedbackStore(store, "social");
+  const app = new Hono();
+  registerImCallbackRoutes(app, { store, namespace: "social", getConfig: () => config, env: () => undefined,
+    now: () => NOW, socialClient: () => ready ? client : undefined, receiveFeedback: createImFeedbackReceiver(ledger, async () => config) });
+  const scope = "1".repeat(64), version = "2".repeat(64), reference = "F-0123456789ABCDEF";
+  const project = feedbackProject("social", "ws", config.triggers[0]!, "org/demo");
+  await ledger.reserve(scope, version, [{ reference, findingId: "3".repeat(64), fingerprint: "4".repeat(64) }]);
+  await ledger.confirm(scope, version, "777", project);
+  const send = (event: object, extra: object = {}, bad = false) => {
+    const raw = JSON.stringify({ type: "event_callback", event_id: "Ev123", api_app_id: "A123", team_id: "T123",
+      event: { type: "message", channel: "C123", ...event }, ...extra });
+    const time = String(NOW / 1000);
+    const sig = createHmac("sha256", bad ? "bad" : "signing-secret").update("v0:" + time + ":" + raw).digest("hex");
+    return app.fetch(new Request(callbackRequest("slack", "help").url, { method: "POST", body: raw,
+      headers: { "content-type": "application/json", "x-slack-signature": "v0=" + sig, "x-slack-request-timestamp": time } }));
+  };
+  const original = { user: "U234", text: "aicr feedback " + reference + " confirmed", ts: "1759000000.000001" };
+  const edit = (label: string, revision: string, user = original.user) => send({ subtype: "message_changed", message: {
+    ...original, user, text: "aicr feedback " + reference + " " + label, edited: { user, ts: "1759000001." + revision },
+  } });
+  const remove = (ts: string, channel = "C123") => send({ subtype: "message_deleted", deleted_ts: ts, channel });
+  expect((await send({}, { type: "url_verification", challenge: "probe" }, true)).status).toBe(401);
+  expect(await (await send({}, { type: "url_verification", challenge: "probe" })).text()).toBe("probe");
+  expect((await send(original, { team_id: "T987" })).status).toBe(401);
+  expect((await send(original)).status).toBe(503);
+  expect(await ledger.events(scope)).toEqual([]);
+  ready = true;
+  await send({ ...original, bot_id: "B88" });
+  await send({ ...original, text: "aicr review demo " + SHA });
+  await edit("fixed", "000002");
+  expect(await ledger.events(scope)).toEqual([]);
+  await send(original);
+  await send(original);
+  await edit("missed", "000001");
+  await edit("missed", "000003", "U456");
+  await remove(original.ts, "C989");
+  expect(await ledger.events(scope)).toMatchObject([{ statement: "fixed", references: [reference] }]);
+  await edit("false_positive", "000004");
+  expect(await ledger.events(scope)).toMatchObject([{ statement: "false_positive" }]);
+  await remove(original.ts);
+  await edit("fixed", "000005");
+  await send(original);
+  const early = "1759000003.000002";
+  await remove(early);
+  await send({ ...original, ts: early });
+  expect(await ledger.events(scope)).toEqual([]);
+  expect(store.db.select().from(imReviewRequests).all()).toHaveLength(0);
+  expect(store.sqlite.prepare("SELECT count(*) AS n FROM im_reply_outbox").get()).toEqual({ n: 0 });
+});
+
 it.each(platforms)("records one authorized %s statement without creating a review or reply", async platform => {
   const { connection, actor, conversation } = fixture(platform);
   const config = parseEffectiveConfig({

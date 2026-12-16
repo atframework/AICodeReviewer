@@ -207,11 +207,11 @@ node scripts/register-social-im.mjs --platform slack --slack-mode socket
 
 工具输出 `settings.socket_mode_enabled: true`，slash command 无需 Request URL。
 先部署接收器，再在 Slack 控制台启用 **Socket Mode → Enable Socket Mode**；
-它是应用级切换，事件和交互也会改走 WebSocket。本接收器仅执行五种 slash 命令，
+它是应用级切换，事件和交互也会改走 WebSocket。接收器支持五种 slash 命令和可选的频道反馈。
 其他 envelope 只 ACK，不处理 App Agent、mentions 或按钮；已有这些功能的应用须另行规划其接收器。
 保留原 HTTP URL 和 signing secret，以便回切。
 
-服务核验 hello 中的 App ID、命令 workspace 和当前授权。slash 命令在持久接收后 ACK；不支持响应载荷的 envelope 收到空 ACK，其他 envelope 仅 ACK。
+服务核验 hello 中的 App ID、工作区和当前授权。命令与启用的频道反馈在持久接收后 ACK。频道事件和不支持响应载荷的命令收到空 ACK。
 去重优先使用 trigger ID 的哈希，无 trigger ID 时使用 envelope ID 的哈希。
 接收预算一秒；readiness 或持久执行不可用时不 ACK，不创建任务，留待平台重投。
 连接 API、WebSocket upgrade 和已验证 hello 的整体启动期限为 15 秒；旧 transport 停止后才按上限重连。
@@ -227,6 +227,14 @@ SDK 处理 heartbeat，服务按 1、2、4 秒递增至 30 秒重连；配置变
 回切时先在控制台关闭 Socket Mode，再停用 `socket_mode.enabled`、启用 HTTP callback，核验原 Request URL。
 依据：[Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/)、
 [Node SDK](https://docs.slack.dev/tools/node-slack-sdk/socket-mode/)。
+
+## 频道反馈
+
+此功能默认关闭。只使用 `/aicr` 时，无需增加订阅。
+
+1. 在现有 Slack 连接设置 `feedback_messages: true`。按 [IM 反馈说明](/zh-cn/integrations/im-bots/) 为具体账号、频道和仓库配置 `feedback` 授权。
+2. 在 **Event Subscriptions** 订阅所需的 Bot 事件。公开频道使用 [message.channels](https://docs.slack.dev/reference/events/message.channels/) 和 `channels:history`，私有频道使用 [message.groups](https://docs.slack.dev/reference/events/message.groups/) 和 `groups:history`。修改权限后重新安装应用。HTTP 模式将事件 URL 设为该连接的回调地址，服务会校验签名并响应 challenge。保留已有应用的其他事件接收安排。Socket Mode 使用已认证连接。
+3. 在授权频道单独发送 `aicr feedback F-0123456789ABCDEF fixed`，替换为实际摘要短码。将标签改为 `confirmed` 后核对最新陈述，再删除消息，确认该条陈述撤回。频道消息不会触发评审或机器人回复。
 
 ## 验证流程
 
@@ -253,10 +261,10 @@ Socket Mode 下隐藏 URL 是正常行为；核验 App-Level Token、连接状�
 依据：[命令创建、调用位置和同名规则](https://docs.slack.dev/interactivity/implementing-slash-commands/)。
 
 若保存 URL 时提示 `Your URL didn't respond with the value of the challenge parameter`，
-这是 **Event Subscriptions** 的 Events API 验证。AICR 当前接入处理 Slash Commands 的 form 请求，
-不处理该 JSON challenge。进入 **Features → Slash Commands → Create New Command**，
+这是 **Event Subscriptions** 的 Events API 验证。仅启用频道反馈时处理签名 JSON challenge。
+配置命令请进入 **Features → Slash Commands → Create New Command**，
 设置 Command 为 `/aicr`，把回调地址填在这条命令的 **Request URL** 并保存。
-若已有 `/aicr`，编辑该命令。已有 App Agent 的事件端点须保留；本接入无需新增事件订阅。
+若已有 `/aicr`，编辑该命令。仅使用命令时保留原有的 App Agent 事件端点。
 依据：[Events API URL 验证](https://docs.slack.dev/reference/events/url_verification/)。
 
 排障时保留客户端原始错误、命令时间及回调 HTTP 状态。`operation_timeout` 表示 Slack 未在三秒内收到 ACK。

@@ -4563,6 +4563,15 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     wir: true,
     ui: "text",
   }),
+  g("im.connections.*.feedback_messages", {
+    t: "ZodBoolean",
+    own: "entity",
+    ent: "im_connection",
+    cap: "slack_app only, default false. Accept signed channel feedback messages, edits and deletions",
+    con: "packages/server/src/im/protocol-social.ts:parseSlackFeedbackEvent",
+    wir: true,
+    ui: "toggle",
+  }),
   g("im.connections.*.bot_user_id", {
     t: "ZodString",
     own: "entity",

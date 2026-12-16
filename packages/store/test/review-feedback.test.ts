@@ -34,6 +34,18 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       await concurrent.forget(projectKey);
       expect(await closed.read()).toBeUndefined();
       const reportVersion = "c".repeat(64);
+      const address = "d".repeat(64);
+      const slot = "e".repeat(64);
+      await a.reserve(receipt, slot, [firstEntry], undefined, { pull: 14 });
+      expect((await b.reportState(receipt, slot))?.remoteId).toBeNull();
+      expect(await b.issueTarget(address)).toBeUndefined();
+      await a.confirm(receipt, slot, "881", address);
+      expect(await b.issueTarget(address, firstEntry.reference)).toEqual({ scope: receipt, pull: 14 });
+      expect(await isolated.issueTarget(address)).toBeUndefined();
+      expect(await b.issueTarget(address, "F-0000000000000001")).toBeUndefined();
+      await a.reserve(projectKey, slot, [firstEntry], undefined, { pull: 18 });
+      await a.confirm(projectKey, slot, "882", address);
+      expect(await b.issueTarget(address)).toBeUndefined();
       await isolated.confirmImReport(receipt, projectKey, receipt, "firstEntry", projectKey);
       await isolated.reserve(receipt, reportVersion, [firstEntry], undefined, { pull: 11, run: "firstEntry" });
       expect(await isolated.imReport(receipt, [projectKey])).toBeUndefined();

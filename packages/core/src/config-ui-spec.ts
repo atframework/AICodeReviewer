@@ -346,6 +346,7 @@ const IM_CONNECTION_FIELD_KINDS = buildFieldKindLookup(
       app_id: true,
       team_id: true,
       bot_user_id: true,
+      feedback_messages: true,
       "callback.signing_secret": true,
       "callback.signing_secret_env": true,
       "socket_mode.enabled": true,
@@ -1342,6 +1343,12 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         scope: "entity",
         match: ["callback"],
         collapsed: true,
+      },
+      {
+        id: "feedback",
+        label: "Channel feedback",
+        scope: "entity",
+        match: ["feedback_messages"],
       },
       {
         id: "socket-mode",

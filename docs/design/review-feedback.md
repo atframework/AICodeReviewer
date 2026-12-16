@@ -1,6 +1,6 @@
 # 开发者反馈接入与分析
 
-AICR 可收集 GitHub、Gitea、兼容 Gitea 事件的 Forgejo 以及 GitLab MR 的反馈。IM 支持短码和显式撤回，飞书与 Telegram 还能回复本人的反馈或只有一个问题的机器人报告。Telegram 可选同步编辑。下文区分已实现接口和待验证的场景。[执行计划](../ai/review-quality-plan.md)列出验收条件。
+AICR 可收集 GitHub、Gitea、兼容 Gitea 事件的 Forgejo 以及 GitLab MR 的反馈。IM 支持短码和显式撤回，飞书与 Telegram 还能回复本人的反馈或只有一个问题的机器人报告。Telegram 可选同步编辑，Slack 可选接收[频道反馈和修订](slack-discord-telegram.md#slack-频道反馈)。下文区分已实现接口和待验证的场景。[执行计划](../ai/review-quality-plan.md)列出验收条件。
 
 允许开发者向 IM 机器人发消息，也允许在已授权的 GitHub、Gitea 等仓库中提及 AICR、回复其评论或引用其报告。目标是把一条意见还原到当时的评审和源码，让维护者能按问题、根因、模型版本整理反馈并选择回归样本。首版只收集和分析，默认不公开回复、不自动重评、不关单、不改提示词。
 
@@ -21,11 +21,17 @@ GitHub 和 Gitea 支持在一行 Markdown 引文中保留摘要行末的唯一�
 
 复验使用[签名与乱序回放](../../packages/server/test/review-feedback.test.ts)、[服务启动、发布与恢复](../../packages/server/test/review-feedback-store.test.ts)和[双库并发与重启](../../packages/store/test/review-feedback.test.ts)。使用授权测试账号核对真实平台的事件形态、分页、授权撤销与消息清理。仅有评审正文、缺少稳定消息 ID 的载荷不会入库。
 
+### 托管工单的反馈
+
+启用 `review_feedback` 后，使用同一触发器和机器人为有编号的 PR 或 MR 发布 `*_problem_issue`。宿主给本轮问题分配独立短码。合并报告按轮次和渠道保留一个版本，逐问题建单还按指纹区分。创建或更新前预留映射，响应必须包含正确的机器人、开放状态、有效 ID 与编号，每个问题标记必须唯一，短码必须完整匹配。响应丢失时，重试查询开放工单并复读唯一候选。不能确认时停止写入，保留待对账记录。
+
+在工单内发送 `@aicr F-0123456789ABCDEF fixed`，替换登录名和短码。验签后按项目、工单编号、工单 ID 和短码反查原变更。GitLab 只接收可验证的非保密 Issue Note，工单与 MR 可以同号。其他工单上的短码、报告链接或关闭动作均不能新增陈述。编辑去掉有效引用会撤回该条反馈。工单复开后，旧短码仍指向原版本。IM 反馈请使用摘要短码。工单回执不增加摘要轮次。
+
 ### GitLab、Forgejo 与补收
 
 GitLab 行评使用[差异讨论](https://docs.gitlab.com/api/discussions/#create-a-merge-request-thread)中的单条 Note，核验机器人、项目、MR、正文及返回的行位置。定位信息不足或平台返回 403、422 时，普通评论沿用同一短码。回复必须明确提及机器人并带上短码。行评以本轮问题内容和位置区分，重排重试不会改变摘要序号。只有摘要参与评审轮次统计及单问题 IM 引用。
 
-GitLab 为每轮 MR 摘要创建一条 Note。指定实例地址和项目 ID，核对 MR 的目标项目、内部编号、机器人账号以及全部短码。创建响应丢失时，重试只读[评论列表](https://docs.gitlab.com/api/notes/#list-all-merge-request-notes)，每页 100 条，最多 10 页。遇到重复 ID、结果不唯一或分页不完整，保留待对账状态。接收 `Note Hook` 时只处理可验证的 MR 评论。讨论串 ID 不能证明直接父项。Forgejo 入口只接收与 Gitea 兼容的签名、事件头和正文，按[实例版本](https://forgejo.org/docs/latest/user/webhooks/)验收。
+GitLab 为每轮 MR 摘要创建一条 Note。指定实例地址和项目 ID，核对 MR 的目标项目、内部编号、机器人账号以及全部短码。创建响应丢失时，重试只读[评论列表](https://docs.gitlab.com/api/notes/#list-all-merge-request-notes)，每页 100 条，最多 10 页。遇到重复 ID、结果不唯一或分页不完整，保留待对账状态。接收 `Note Hook` 时区分 MR 和已确认的工单。讨论串 ID 不能证明直接父项。Forgejo 入口只接收与 Gitea 兼容的签名、事件头和正文。
 
 可信宿主核对工作区、仓库与 PR 读取权限后，可用[补收入口](../../packages/server/src/feedback-backfill.ts)按序传入归档的原始 Webhook。每次最多四页，每页 50 条，正文合计不超过 2 MiB，读取限时 10 秒。每页先复验凭据、顺序和 JSON，再按实时消息身份处理。只在整页处理完、授权仍有效时比较并更新游标。重试从上个完整页开始。补收不派发命令、不调用模型，不保存凭据和原文。宿主负责归档可用性，服务不会轮询平台。
 
@@ -110,7 +116,7 @@ Telegram 群内可直接回复自己的有效反馈，输入 `/aicr@YourBot feed
 | 群内引用机器人报告并说“第 2 条有保护，调用方做过检查” | 只在能恢复被引用的原版报告和序号时定位。缺少原版时待确认 |
 | PR 评论 `@aicr F-7K3M9Q 这个问题是真的，但建议的重试会造成重复扣款` | 分开记录缺陷有效与修复建议有害两个判断，待核实 |
 | GitHub 直接回复 AICR 行评“按设计允许为空”，没有 @ | 启用回复采集时，验证父评论作者和发布回执后关联 |
-| Gitea Issue 中贴出 AICR 报告链接并说“已在后续提交修复” | 核对报告归属和提交关系，生成修复待验项，保留原问题 |
+| Gitea Issue 中贴出 AICR 报告链接并说“已在后续提交修复” | 仅凭链接不绑定。请在该工单评论中提及机器人并附上对应短码和陈述 |
 | `@aicr 这次漏掉了迁移失败后的恢复路径` | 绑定 PR 和评审版本，创建漏报候选，允许没有现成的 findingId |
 | `@aicr 为什么这样建议？` 或“谢谢” | 作为问题咨询或无实质反馈，不纳入正确率 |
 | 只复制他人提及、代码块内含命令、自发消息、跨仓库链接 | 不创建反馈、不调用模型、不启动任务 |
@@ -132,7 +138,7 @@ IM 首版提供单行命令和报告回复，支持交互的渠道再加卡片�
 | 平台 | 主动订阅与解析 | 缺口和补偿 |
 | --- | --- | --- |
 | GitHub | [事件定义](https://docs.github.com/en/webhooks/webhook-events-and-payloads)中的 `issue_comment` 覆盖 Issue 和 PR 普通评论，另接 `pull_request_review_comment` 行评及 `pull_request_review` 评审正文。区分 comment、review 和 PR 的 ID。按事件分别检查 Issues、Pull requests 读取权限 | [行评回复](https://docs.github.com/en/rest/pulls/comments)可用 `in_reply_to_id`。普通评论按[评论资源](https://docs.github.com/en/rest/issues/comments)和原报告定位。按[验签说明](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)验证原文。按[投递约定](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)处理重投复用 delivery ID |
-| Gitea 1.25.4 | 同时保留 [X-Gitea-Event 和 X-Gitea-Event-Type](https://github.com/go-gitea/gitea/blob/v1.25.4/services/webhook/deliver.go#L124-L127)。按[事件映射](https://github.com/go-gitea/gitea/blob/v1.25.4/modules/webhook/type.go#L74-L89)，普通 PR 评论的两值为 `issue_comment` 和 `pull_request_comment`，Review 评论为 `pull_request_comment` 和 `pull_request_review_comment`。按[载荷](https://github.com/go-gitea/gitea/blob/v1.25.4/services/webhook/notifier.go#L688-L725)区分 `comment.body` 与 `review.content` | 该版本 [ReviewPayload](https://github.com/go-gitea/gitea/blob/v1.25.4/modules/structs/hook.go#L427-L432) 只有类型和正文。需要时按 PR 查[评审和行评](https://github.com/go-gitea/gitea/blob/v1.25.4/routers/api/v1/repo/pull_review.go)或[普通评论](https://github.com/go-gitea/gitea/blob/v1.25.4/routers/api/v1/repo/issue_comment.go)。无法唯一反查时保留未绑定记录。Forgejo 逐版本另验 |
+| Gitea 1.25.4 | 同时保留 [X-Gitea-Event 和 X-Gitea-Event-Type](https://github.com/go-gitea/gitea/blob/v1.25.4/services/webhook/deliver.go#L124-L127)。按[事件映射](https://github.com/go-gitea/gitea/blob/v1.25.4/modules/webhook/type.go#L74-L89)，普通 PR 评论的两值为 `issue_comment` 和 `pull_request_comment`，Review 评论为 `pull_request_comment` 和 `pull_request_review_comment`。按[载荷](https://github.com/go-gitea/gitea/blob/v1.25.4/services/webhook/notifier.go#L688-L725)区分 `comment.body` 与 `review.content` | 该版本 [ReviewPayload](https://github.com/go-gitea/gitea/blob/v1.25.4/modules/structs/hook.go#L427-L432) 只有类型和正文。需要时按 PR 查[评审和行评](https://github.com/go-gitea/gitea/blob/v1.25.4/routers/api/v1/repo/pull_review.go)或[普通评论](https://github.com/go-gitea/gitea/blob/v1.25.4/routers/api/v1/repo/issue_comment.go)。无法唯一反查时保留未绑定记录。Forgejo 仅覆盖兼容事件 |
 | GitLab | 复用 `Note Hook`，按[评论事件](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events)核对项目、MR、作者、操作者和 `create` 或 `update`。忽略系统和内部评论 | [讨论串](https://docs.gitlab.com/api/discussions/)内的评论仍须携带可验证引用。暂不从讨论串推断父评论，不覆盖 Issue 或没有投递的删除事件 |
 
 GitHub 和 Gitea 为首批。其他平台逐一通过等价测试再开放。平台原生订阅可多于采集范围，处理器应丢弃无关正文。授权的补扫任务只读已有报告及明确绑定的讨论，按实例、仓库、资源种类分开保存游标。更新时间重叠读取、按资源 ID 去重，整页落库后才推进游标。限页数、时间窗、请求速率和并发，遇限流按平台提示退避。缺页、无权、找不到或正文缺失均标记未知，不能据此推断撤回。补扫无法覆盖无报告关联的所有遗漏提及，单独显示覆盖范围和积压。

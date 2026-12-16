@@ -78,6 +78,7 @@ async function setup(cold = false, failStarts = false, pendingStarts = false, st
   const options = {
     store,
     namespace: "socket",
+    receiveFeedback: vi.fn(async () => false),
     getConfig: () => config,
     getConfigGeneration: () => ({
       config,
@@ -137,6 +138,37 @@ async function setup(cold = false, failStarts = false, pendingStarts = false, st
     config,
   };
 }
+it("routes only opted-in Slack channel events to feedback and acknowledges without a response payload", async () => {
+  const f = await setup();
+  const connection = f.config.im!.connections!.bot!;
+  if (connection.kind !== "slack_app") throw new Error("Wrong fixture");
+  Object.values(f.config.im!.command_bindings!)[0]!.commands.push("feedback");
+  const message = { type: "message", channel: "C123", user: "U234",
+    text: "aicr feedback F-0123456789ABCDEF fixed", ts: "1759000000.000001" };
+  const packet = { type: "event_callback", event_id: "Ev123", team_id: "T123", api_app_id: "A123" };
+  let seq = 0;
+  const deliver = async (event: object, team_id = "T123") => {
+    const ack = f.send({ ...packet, team_id, event }, "ev-" + ++seq, "events_api");
+    await vi.waitFor(() => expect(ack).toHaveBeenCalledWith());
+  };
+  await deliver(message);
+  connection.feedback_messages = true;
+  await deliver(message, "T999");
+  await deliver({ ...message, text: "aicr review demo " + SHA });
+  expect(f.options.receiveFeedback).not.toHaveBeenCalled();
+  await deliver(message);
+  await deliver({ type: "message", channel: message.channel, subtype: "message_changed",
+    message: { ...message, edited: { user: message.user, ts: "1759000001.000003" } } });
+  await deliver({ type: "message", channel: message.channel, subtype: "message_deleted", deleted_ts: message.ts });
+  const common = { slackMessage: true, deliveryKey: "slack-message:C123:" + message.ts };
+  expect(f.options.receiveFeedback).toHaveBeenCalledTimes(3);
+  expect(f.options.receiveFeedback).toHaveBeenNthCalledWith(2, f.config,
+    expect.objectContaining({ ...common, editDate: 1759000001000003 }));
+  expect(f.options.receiveFeedback).toHaveBeenNthCalledWith(3, f.config,
+    expect.objectContaining({ ...common, slackDeleted: true }));
+  expect(store.db.select().from(imReviewRequests).all()).toHaveLength(0);
+});
+
 it("authenticates optional-app-id envelopes, durably admits and replays a review", async () => {
   const f = await setup();
   const first = f.send(body("review demo " + SHA));

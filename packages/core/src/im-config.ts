@@ -174,6 +174,7 @@ const discordCallbackSchema = z.object({
 });
 const slackConnectionSchema = z.object({
   kind: z.literal("slack_app"), ...socialTokenFields,
+  feedback_messages: z.boolean().optional(),
   app_id: slackPlatformIdSchema, team_id: slackPlatformIdSchema, bot_user_id: slackPlatformIdSchema,
   callback: slackCallbackSchema.optional(),
   socket_mode: z.object({

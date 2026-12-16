@@ -132,6 +132,9 @@ export async function handleSocialCallback(
             });
     if (verified.kind === "rejected")
       return response({ error: "invalid_authentication" }, 401);
+    if (verified.kind === "challenge") return new Response(verified.challenge, { headers: { "content-type": "text/plain" } });
+    if (verified.kind === "slack_feedback")
+      return receiveSlackFeedback(verified, name, config, options, abort.signal, deadlineAt);
     if (verified.kind === "ping") return response({ type: 1 });
     if (verified.kind === "unavailable")
       return response({ error: "destination_not_ready" }, 503);
@@ -161,6 +164,19 @@ export async function handleSocialCallback(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function receiveSlackFeedback(verified: Extract<SocialProtocolResult, { kind: "slack_feedback" }>,
+  name: string, config: AppConfig, options: ImCallbackRoutesOptions, signal: AbortSignal, deadlineAt: number) {
+  const channel = verified.conversation.id;
+  if (!Object.values(config.im?.command_bindings ?? {}).some(binding => binding.enabled &&
+      binding.connection === name && binding.commands.includes("feedback") &&
+      binding.conversations.some(chat => chat.kind === "channel" && chat.id === channel))) return response({});
+  const client = options.socialClient?.(config, name);
+  if (!client?.isReady(channel) || !options.receiveFeedback) return response({ error: "destination_not_ready" }, 503);
+  await options.receiveFeedback(config, { ...verified, connectionName: name, signal, deadlineAt,
+    slackMessage: true, destinationReady: () => client.isReady(channel) });
+  return response({});
 }
 
 /** Shared admission after transport authentication; never expose as an unsigned HTTP route. */

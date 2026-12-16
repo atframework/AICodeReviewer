@@ -8,8 +8,8 @@ import { EnvHttpProxyAgent, fetch as proxyFetch } from "undici";
 import type { AppConfig } from "@aicr/core";
 import type { SocialImConnection } from "@aicr/outputs";
 import type { ImCallbackRoutesOptions } from "./callback-routes.js";
-import { parseSlackSocketCommand, parseUniqueJson } from "./protocol-social.js";
-import { processVerifiedSocialCommand } from "./social-callback.js";
+import { parseSlackFeedbackEvent, parseSlackSocketCommand, parseUniqueJson } from "./protocol-social.js";
+import { processVerifiedSocialCommand, receiveSlackFeedback } from "./social-callback.js";
 
 type SlackConnection = Extract<SocialImConnection, { kind: "slack_app" }>;
 export interface SlackSocketEnvelope {
@@ -377,7 +377,7 @@ export class SlackSocketModeService {
       !/^[A-Za-z0-9_-]{1,128}$/u.test(envelope.envelope_id)
     )
       return;
-    if (envelope.type !== "slash_commands") {
+    if (envelope.type !== "slash_commands" && envelope.type !== "events_api") {
       await envelope.ack();
       return;
     }
@@ -405,6 +405,11 @@ export class SlackSocketModeService {
           this.definition(connection)?.key !== entry.key
         )
           return;
+        if (envelope.type === "events_api") {
+          const event = parseSlackFeedbackEvent(envelope.body, connection);
+          if (event.kind !== "slack_feedback") return Response.json({});
+          return receiveSlackFeedback(event, name, config, this.options, signal, deadlineAt);
+        }
         const verified = parseSlackSocketCommand({
           body: envelope.body,
           envelopeId: envelope.envelope_id,
@@ -432,7 +437,7 @@ export class SlackSocketModeService {
         this.status(name, "admission_unavailable");
         return;
       }
-      if (envelope.accepts_response_payload === true) {
+      if (envelope.type === "slash_commands" && envelope.accepts_response_payload === true) {
         await envelope.ack((await response.json()) as Record<string, unknown>);
       } else {
         await envelope.ack();

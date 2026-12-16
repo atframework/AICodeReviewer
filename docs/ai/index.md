@@ -28,7 +28,7 @@
 
 ## 路线图
 
-评审质量改进优先完成[真实留出与配对验收](review-quality-plan.md#离线配对回放)、[人工裁决](review-observability.md#评审质量与裁决)抽查。用授权测试仓库的通知回执核对跨轮发布标注、重复率和复发计数，记录缺少快照和未标注的样本。核对固定 Git 源码和候选快照，完成[反馈链盲审](review-quality-plan.md#反馈链离线对照)。用真实账号验收 GitLab MR、Forgejo、单问题 IM 报告引用、Telegram 乱序编辑及[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)。核对[工单复开](../output-channels.md)回执与飞书原作者撤回。抽查 GitLab 行评回执，补齐工单反馈绑定、具有可靠消息标识的其他 IM 修订同步。按固定预算比较[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)的召回、成本和时延。[评审流程与角色](builtin-agent-whitepaper.md#普通评审的执行流程) · [执行计划](../../Plan.md#评审质量与开发者反馈)
+评审质量改进优先完成[真实留出与配对验收](review-quality-plan.md#离线配对回放)、[人工裁决](review-observability.md#评审质量与裁决)抽查。用授权测试仓库的通知回执核对跨轮发布标注、重复率和复发计数，记录缺少快照和未标注的样本。核对固定 Git 源码和候选快照，完成[反馈链盲审](review-quality-plan.md#反馈链离线对照)。用真实账号验收 GitLab MR、托管工单、单问题 IM 报告引用、Slack 频道反馈修订、Telegram 乱序编辑及[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)。核对[工单复开](../output-channels.md)回执与飞书原作者撤回。抽查 GitLab 行评和工单旧引用在跨轮更新后的归属。按固定预算比较[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)的召回、成本和时延。[评审流程与角色](builtin-agent-whitepaper.md#普通评审的执行流程) · [执行计划](../../Plan.md#评审质量与开发者反馈)
 
 公网新任务使用内置 v2 DAG。自循环改进继续核对同类问题复发时的归并、独立样本质量、导出总字节与闲置库回收。[执行计划](../../Plan.md#内置-agent-自循环改进)
 

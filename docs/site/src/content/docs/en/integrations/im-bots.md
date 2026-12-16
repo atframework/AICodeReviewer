@@ -777,7 +777,7 @@ the parent.
 
 For Feishu groups, subscribe to `im.message.recalled_v1` to retract an individual feedback statement when its author recalls the message. Both callbacks and long connections support this. Moderator recalls and private chats are excluded. If the recall arrives first, AICR can match the original for up to 24 hours within the shared limit of 1024 pending revisions per namespace. For older messages without a stored group identity, use the explicit withdrawal command.
 
-[Telegram](/en/integrations/telegram/#reply-to-feedback-and-edit-a-statement) also supports direct replies to your own active feedback and optional edit synchronization. Other edits and deletions are not synchronized.
+[Telegram](/en/integrations/telegram/#reply-to-feedback-and-edit-a-statement) also supports direct replies to your own active feedback and optional edit synchronization. [Slack](/en/integrations/slack/#channel-feedback) can also receive channel feedback, edits and deletions.
 
 In Feishu app chats (`chat_id`) and Telegram, you can also reply directly to a bot report containing one finding. Use the same command as for your own feedback. AICR checks both the report and delivery receipts. Include the short code when a receipt is missing, the report lists several findings or you switch chats.
 
