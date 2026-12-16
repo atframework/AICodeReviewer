@@ -233,6 +233,8 @@ review:
 
 ## 托管 problem issue 的生命周期上限
 
+按 PR 或 MR 编号汇总的 `consolidated` 报告在同一提交收到相同内容时跳过重写。重评可更新诊断，未再次列出的问题继续保留。空结果只有在确认新提交位于旧提交之后、且复核者确认问题已修复时才能关闭旧问题。旧提交迟到或无法确认先后关系时保留原报告。开放报告中已解决的指纹再次出现时恢复为开放状态。
+
 `gitea_problem_issue`、`github_problem_issue` 与 `gitlab_problem_issue` 通过仅列出最近的开放 issue 来
 回收陈旧的托管 issue。上限位于 `review.problem_issue`，可按 workspace 收紧。
 

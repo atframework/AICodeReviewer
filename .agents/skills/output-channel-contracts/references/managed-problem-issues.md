@@ -9,7 +9,7 @@ Read this when changing `gitea_problem_issue`, `github_problem_issue`, issue mod
   - `per_commit`: one independent issue per commit. Never run cross-scope cleanup for this mode.
   - `per_problem`: one issue per problem fingerprint.
 - Consolidated bodies carry commit, open-fingerprint, and per-problem fingerprint markers. Problem headings must parse both `file:line` and `file:start-end`; retained and resolved rendering must preserve `endLine` and enough of the original diagnostic for semantic verification.
-- Same-scope updates verify commit order: same-commit replay cannot resolve problems, older/diverged commits are skipped, and compare failure updates without classification.
+- For a numbered PR or MR in consolidated mode, replay four heads through a move, a confirmed fix, a rewrite and a recurrence. Check the actual number of writes. Repeating an unchanged report must preserve its publication marker. Same-head reassessments retain missing findings. Exercise a late empty review and an unknown comparison before confirming closure with a newer head and a successful analyzer. Other scopes keep their prior comparison fallback.
 - Cross-scope reconciliation is consolidated-only and fail-safe:
   - require both stored/current commits and an explicitly successful ancestry comparison;
   - filter current findings to fingerprints owned by the old issue, including its open and resolved markers; return only currently reported resolved fingerprints to the active set, leaving other resolved history outside missing-finding verification;

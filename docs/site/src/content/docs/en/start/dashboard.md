@@ -106,7 +106,7 @@ After logging in, the dashboard lands on the **Overview** tab and provides these
   average latency.
 - **Routing quality** — deployment-wide or per-workspace strategy counts, sample coverage, misrouting estimates, and background comparison costs.
 - **Code search** — tgrep snapshot hit/miss rates, query outcomes, latency, incremental build metrics, and cache inventory.
-- **Improvement** — query issue reports produced by the built-in Agent Improvement Loop. Summary cards show whether the loop is enabled, namespace knowledge quota (registered libraries out of 128 and JSON bytes used), issue card counts (open, reopened, resolved, withdrawn, overflow, and review-needed), and diagnostic job health with oldest backlog age. Filter and paginate issue cards by library, status, component (`agent`/`model`/`tool`), sort order, or search query. Open **Details** to inspect observations, possible cause, suggested check, other explanations, and resolution/reopen history; when the loop is enabled and the library has a retained exported v2 task, you can resolve or withdraw cards in place using `expected_edition` optimistic locking (a 409 conflict reloads the latest edition). A collapsible **Recent diagnostic jobs** section lists recent runs, waiting-export jobs, failure/skip reasons, and shadow/dry-run previews. Saved libraries remain readable when the improvement loop is disabled.
+- **Improvement** shows library capacity, separate counts for open, reopened, resolved, closed and withdrawn cards, and the diagnostic backlog. Filter by library, status, component or keyword. Open **Details** to inspect samples, causes, checks and prior decisions. With the loop enabled and a retained exported task, operators can mark a fix, close for insufficient evidence or withdraw a card. Saved reports remain readable when the loop is disabled.
 - **Runs** — retained run details, fetched 20 at a time with Prev/Next. Each row
   shows real token usage when captured: total tokens with the cache-hit and
   non-cached input split and the hit rate; `—` when the run reported no
@@ -515,6 +515,8 @@ the default verification scope. To record a separately verified scope, send
 `verified_scope` with its `build` fingerprint and optional `snapshot`.
 A verified run exposes those values as `diagnostic_build` and `diagnostic_snapshot`.
 A subsequent occurrence in the verified scope can reopen the card.
+
+For an open or reopened card, expand **Close for insufficient evidence** in **Details**. Describe the missing evidence in up to 256 characters, confirm, then check the **Closed** status and reason. A version conflict reloads the latest edition for review before resubmission. Closed and resolved totals are separate.
 
 If the original task's configuration snapshot has expired, an administrator can
 use `POST /api/admin/improvement/libraries/{library_id}/issues/{issue_id}/resolve`

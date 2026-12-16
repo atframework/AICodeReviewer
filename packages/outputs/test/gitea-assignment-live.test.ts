@@ -116,6 +116,43 @@ describe.skipIf(!enabled)("Gitea assignment with a disposable real service", () 
     return { calls, assignees: (issues[0]!.assignees ?? []).map((user) => user.login) };
   }
 
+  it("replays a numbered PR report across real commits without rewriting a retry or closing on a stale head", async () => {
+    const f = await fixture();
+    const writes: string[] = [];
+    const run = (headSha: string, problems: readonly ReviewProblem[]) => createGiteaProblemIssueDispatcher({
+      baseUrl: baseUrl!, token: owner.token, owner: owner.login, repo: f.repo, headSha,
+      targetKind: "pull_request", pullNumber: 7, assignCommitter: false,
+      resolutionAnalyzer: async candidates => new Set(candidates.map(item => item.fingerprint!)),
+      fetch: async (url, init) => {
+        if (init?.method && init.method !== "GET") writes.push(init.method);
+        return fetch(url, { ...init, signal: AbortSignal.timeout(10000) });
+      },
+    }).reconcileProblems(problems, "Local review", { reviewedFiles: [problem.file] });
+    const next = async (n: number) => {
+      const created = await (await api(`${f.path}/contents/round-${n}.txt`, "POST", {
+        content: Buffer.from("fixture").toString("base64"), message: `Round ${n}`,
+      }, owner.token)).json() as { commit: { sha: string } };
+      return created.commit.sha;
+    };
+    const a = { ...problem, fingerprint: "a" }, b = { ...problem, fingerprint: "b" }, c = { ...problem, fingerprint: "c" };
+    const moved = { ...a, line: 2 };
+    await run(f.headSha, [a, b]);
+    const second = await next(2);
+    await run(second, [moved]);
+    await run(await next(3), [{ ...moved, message: "Updated diagnostic" }, c]);
+    const fourth = await next(4);
+    await run(fourth, [b, c]);
+    expect(writes).toEqual(["POST", "PATCH", "PATCH", "PATCH"]);
+    await run(fourth, [b, c]);
+    await run(second, []);
+    expect(writes).toHaveLength(4);
+    const issues = await (await api(`${f.path}/issues?state=open&type=issues`, "GET", undefined, owner.token)).json() as { body: string }[];
+    expect(issues).toHaveLength(1);
+    expect(issues[0]!.body).toContain(`aicr:commit=${fourth}`);
+    expect(issues[0]!.body).toContain("aicr:open_problems=b,c");
+    expect(issues[0]!.body).toContain("aicr:resolved_problems=a");
+  }, 60_000);
+
   it.each(["consolidated", "per_commit", "per_problem"] as const)("assigns the linked commit author in %s mode", async (issueMode) => {
     const f = await fixture();
     const commit = await (await api(`${f.path}/git/commits/${f.headSha}`)).json() as { author: { login: string } };

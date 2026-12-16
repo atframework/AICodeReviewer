@@ -172,6 +172,65 @@ test("improvement status badges stay on one line in the Chinese narrow viewport"
   expect(canScroll).toBe(true);
 });
 
+test("a closure requires evidence gaps and the current library edition, independently of a fix", async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 800 });
+  const reason = "旧收据缺少中断原因";
+  let edition = 4;
+  let closed = false;
+  let attempts = 0;
+  const report = () => makeReportsPayload({ edition, status: closed ? "closed" : "open" });
+  await page.route("**/api/admin/improvement/reports*", route => route.fulfill({ json: report() }));
+  const path = `**/api/admin/improvement/libraries/${LIBRARY_ID}/issues/${ISSUE_ID}`;
+  await page.route(path, route => {
+    const item = report().items[0]!;
+    return route.fulfill({ json: {
+      library: { ...item, label: item.libraryLabel, labelSource: "active_config", bytes: 4096, pendingExport: false },
+      issue: { ...item, samples: [], notes: [], ...(closed ? { closureReason: reason,
+        resolution: { at: Date.now(), fix: "maintenance:closed_insufficient_evidence", verification: reason } } : {}) },
+    } });
+  });
+  await page.route(path + "/close", route => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ expected_edition: edition, reason });
+    edition++;
+    if (++attempts === 1) return route.fulfill({ status: 409, json: { error: "edition_conflict" } });
+    closed = true;
+    return route.fulfill({ status: 202, json: { edition } });
+  });
+  await page.goto("/dashboard");
+  await page.fill("#username", "admin");
+  await page.fill("#password", "browser-test-password");
+  await page.click("#login-form button[type=submit]");
+  await page.locator("#dashboard-language").selectOption("zh-CN");
+  await page.click(".tab[data-tab='improvement']");
+  await page.locator("#improvement-table").getByRole("button", { name: "详情" }).click();
+  const dialog = page.locator("#improvement-detail-dialog");
+  const toggle = dialog.locator("summary").filter({ hasText: "因证据不足关闭" });
+  const submit = dialog.locator("#improvement-close-submit");
+  const field = dialog.locator("#improvement-close-reason");
+  await toggle.click();
+  await field.fill("<secret>");
+  await submit.click();
+  await expect(dialog.locator("#improvement-action-status")).toContainText("256");
+  await field.fill(reason);
+  page.once("dialog", prompt => prompt.dismiss());
+  await submit.click();
+  expect(attempts).toBe(0);
+  page.on("dialog", prompt => { void prompt.accept(); });
+  await submit.click();
+  await expect(dialog.locator("#improvement-action-status")).toContainText("冲突");
+  await toggle.click();
+  await expect(field).toHaveValue("");
+  await field.fill(reason);
+  await submit.click();
+  await expect(dialog.locator("#improvement-action-status")).toContainText("已因证据不足关闭");
+  await expect(dialog).toContainText(reason);
+  await expect(dialog).not.toContainText("maintenance:closed_insufficient_evidence");
+  await expect(toggle).toHaveCount(0);
+  await expect(page.locator("#improvement-table")).toContainText("已关闭");
+  expect(attempts).toBe(2);
+});
+
 test("operators browse improvement issue reports, escape text, resolve with conflict reload, withdraw, and switch language", async ({ page }) => {
   let edition = 4;
   let status: "open" | "resolved" = "open";

@@ -508,7 +508,7 @@ comment. Visible diagnostics are truncated by grapheme.
 When updating a consolidated issue:
 
 - The body includes `<!-- aicr:commit={headSha} -->`, `<!-- aicr:open_problems=fp1,fp2 -->`, and `<!-- aicr:fp={fp} -->` markers. Stored headings parse both `file:line` and `file:start-end`.
-- Same-scope updates categorize an ahead commit, refuse resolution on the same commit, skip behind/diverged commits, and update without classification when compare fails.
+- For consolidated reports keyed by a PR or MR number, the publisher skips an unchanged replay at the same commit. A changed diagnosis can update that report while preserving missing findings. A later empty review needs a verified successor commit and successful resolution analysis. Older, divergent or unverifiable comparisons leave the report intact. A reported fingerprint from the resolved set becomes active again. Other scopes retain their existing update policy when the comparison is unavailable.
 - Cross-scope updates require both commits and a confirmed ancestry result. Compare failures skip the old scope.
 - Markerless bodies or entries without the original diagnostic cannot be verified and remain open when lifecycle analysis is active.
 

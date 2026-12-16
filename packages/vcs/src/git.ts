@@ -1220,6 +1220,7 @@ export class GitVcsAdapter implements VcsAdapter {
     };
     return {
       kind: "git",
+      ...(beforeRead ? { authorizeCachedContext: beforeRead } : {}),
       listChanges: () => read(async () => range(files)),
       diff: (selected, options) => read(async () => {
         const fixed = restrict(selected.files);

@@ -151,6 +151,9 @@ in-session compaction as `diff_summary` and `session_compaction`. The Loop
 checks completed request counts even when the review succeeds. For example,
 more than 64 primary and follow-up requests in a review flags it for diagnosis.
 The review can continue past this diagnostic reference.
+
+Within one review, AICR can reuse nonempty results for the same path and line range at a full Git commit or an adapter-bound SVN or P4 revision. Each delivery still checks access and consumes the `review.fetch_extra` budget. In `diagnostic_evidence`, `cacheHits` counts successful cache deliveries and `repeatedCacheHits` counts the subset that served repeat requests. If all repeats hit the cache, they do not trigger a separate repeated-read finding. Missing fields on older records mean cache status is unknown.
+
 For each diagnosis, the runtime looks up the current issue fingerprints in the
 project's index and sends summaries of up to five matching entries to the model.
 Each deployment namespace can register up to 128 project libraries. Set

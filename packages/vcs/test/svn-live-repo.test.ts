@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
-import { createReviewEvent } from "@aicr/core";
+import { createReviewContextFetcher, createReviewEvent } from "@aicr/core";
 
 import { SvnVcsAdapter } from "../src/svn.js";
 
@@ -83,7 +83,11 @@ describe.skipIf(!svn)("SVN local repository metadata and batch diff", () => {
     expect(await fixed.fetchAttribution!({ path: range.files[0]!, revision: "4" }, workspace))
       .toMatchObject({ status: "ok", entries: [{ line: 1 }] });
     await expect(fixed.fetchExtraContext({ path: "trunk/a file.txt" }, workspace)).rejects.toMatchObject({ code: "invalid_target" });
+    const fetch = createReviewContextFetcher(undefined, async path =>
+      (await fixed.fetchExtraContext({ path }, workspace)).content, true, fixed.authorizeCachedContext);
+    expect((await fetch(range.files[0]!)).trim()).toBe("base text");
     authorized = false;
+    await expect(fetch(range.files[0]!)).rejects.toThrow("grant revoked");
     await expect(fixed.fetchExtraContext({ path: range.files[0]! }, workspace)).rejects.toThrow("grant revoked");
     const deleted = scoped.forFixedReviewTarget(removal);
     expect(await deleted.fetchScoped(await deleted.listChanges(event), { ...workspace, sourceDir: join(root, "deleted-tree") }))

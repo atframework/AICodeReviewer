@@ -131,6 +131,7 @@ describe("fixed external Git review targets", () => {
       expect(await readFile(join(workspace.sourceDir, "release.ts"), "utf8")).toBe("release\n");
       await expect(reopened.fetchExtraContext({ path: "next.ts", revision: moved }, workspace)).rejects.toThrow();
       authorized = false;
+      await expect(reopened.authorizeCachedContext!()).rejects.toThrow("review authorization was revoked");
       await expect(reopened.fetchExtraContext({ path: "release.ts" }, workspace)).rejects.toThrow("review authorization was revoked");
     } finally { await repo.cleanup(); }
   }, 60_000);

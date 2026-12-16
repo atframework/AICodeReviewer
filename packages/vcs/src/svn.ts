@@ -575,6 +575,7 @@ export class SvnVcsAdapter implements VcsAdapter {
     return {
       kind: "svn",
       fixedEvidenceRevision: target.head,
+      ...(beforeRead ? { authorizeCachedContext: beforeRead } : {}),
       listChanges: () => read(async () => range),
       diff: selected => read(() => this.diffFixedReviewTarget({ ...target, files: selectedFiles(selected) })),
       fetchScoped: (selected, workspace) => read(async () => {

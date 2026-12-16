@@ -11,6 +11,24 @@
       "expected": []
     },
     {
+      "id": "pinned-context-cache-only",
+      "project": "sample-engine",
+      "owner": "review_api",
+      "status": "succeeded",
+      "completed": 6,
+      "read": { "calls": 5, "withEvidence": 5, "repeatedEvidence": 2, "cacheHits": 3, "repeatedCacheHits": 2 },
+      "expected": []
+    },
+    {
+      "id": "pinned-context-mixed",
+      "project": "sample-engine",
+      "owner": "review_api",
+      "status": "succeeded",
+      "completed": 6,
+      "read": { "calls": 5, "withEvidence": 5, "repeatedEvidence": 2, "cacheHits": 2, "repeatedCacheHits": 1 },
+      "expected": ["review_evidence_read_repeated"]
+    },
+    {
       "id": "large-diff-distinct-context",
       "project": "sample-engine",
       "owner": "auto_commit",

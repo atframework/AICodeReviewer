@@ -5137,7 +5137,8 @@ async function executeReviewInRunDirs(
       if (normalizePath(result.path) !== path) throw new Error("Review context returned an unexpected path.");
       return result.content;
     },
-    pinnedHead,
+    fixedSource,
+    vcs.authorizeCachedContext,
   );
   const changedPathSet = new Set(changedPaths.map(normalizePath));
   const queryPlanSampleRate = options.tgrepQueryPlanSampleRate ?? 0;
@@ -5149,7 +5150,7 @@ async function executeReviewInRunDirs(
     async (request) => {
       const parsed = toExtraContextRequest(request, range.headRevision);
       const path = normalizePath(parsed.path);
-      const read = () => fetchContext(parsed.path, parsed.startLine, parsed.endLine);
+      const read = (onReuse?: () => void) => fetchContext(parsed.path, parsed.startLine, parsed.endLine, onReuse);
       const content = await (diagnostics ? diagnostics.read("context", [path, parsed.startLine, parsed.endLine], read,
         value => value.trim().length > 0) : read());
       recordSourceRead(path, content, parsed.startLine, parsed.endLine);

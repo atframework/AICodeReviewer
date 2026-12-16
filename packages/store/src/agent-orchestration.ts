@@ -198,6 +198,8 @@ export type AgentDiagnosticSignal = "invalid_plan" | "source_read_failed" | "inv
 export interface HostedReviewEvidence {
   readonly reads?: Partial<Record<"context" | "attribution" | "commits" | "review_context" | "search", {
     readonly calls: number; readonly withEvidence: number; readonly repeatedEvidence: number;
+    /** Absent on older snapshots. A prior host read can warm the cache before the first tool request. */
+    readonly cacheHits?: number; readonly repeatedCacheHits?: number;
   }>>;
   readonly readKeysTruncated?: boolean;
   readonly publication?: readonly {

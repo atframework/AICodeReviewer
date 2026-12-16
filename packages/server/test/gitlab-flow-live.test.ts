@@ -166,6 +166,7 @@ describe.skipIf(!enabled)("GitLab serve end-to-end with a disposable real servic
       "    default:",
       "      - { provider: fake, model: fixture-model, role: any }",
       "  model_catalog:",
+      "    enabled: true",
       "    offline: true",
       "    cache: { backend: memory }",
       "    overrides:",

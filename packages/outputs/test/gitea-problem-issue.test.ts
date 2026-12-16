@@ -2313,12 +2313,14 @@ describe("managed issue resolution analysis", () => {
         if (url.includes("/issues?") && (!init?.method || init.method === "GET")) {
           return response([{ number: 32, title: "[AICR] old", body, state: "open" }]);
         }
+        if (url.endsWith("/compare/old-head...new-head")) return response({ status: "ahead" });
         return response({ id: 32, number: 32 });
       },
     });
 
     const results = await dispatcher.reconcileProblems([], undefined, { reviewedFiles: ["src/old.ts"] });
 
+    expect(calls.some(call => call.url.endsWith("/compare/old-head...new-head"))).toBe(true);
     expect(results[0]?.raw).toMatchObject({ action: "closed", issueNumber: 32 });
   });
 });

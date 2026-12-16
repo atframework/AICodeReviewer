@@ -78,13 +78,27 @@ function summarizeHostedEvidence(run: AgentRun) {
   const snapshots = run.hostedEvidence ?? [];
   const reads = snapshots.flatMap(attempt => Object.entries(attempt.reads ?? {}));
   const duplicates = reads.filter(([, counts]) => counts.repeatedEvidence > 0);
+  let cacheHits = 0, cachedRepeats = 0, misses = 0, unknown = 0;
+  for (const [kind, counts] of reads) {
+    if (kind !== "context") continue;
+    if (counts.repeatedCacheHits === undefined) {
+      unknown += counts.repeatedEvidence;
+      continue;
+    }
+    cacheHits += counts.cacheHits ?? 0;
+    cachedRepeats += counts.repeatedCacheHits;
+    misses += counts.repeatedEvidence - counts.repeatedCacheHits;
+  }
+  const cacheSummary = cacheHits + misses + unknown
+    ? ` Observed context cache hits: ${cacheHits}. Context repeats by cache status: hit=${cachedRepeats}, miss=${misses}, unknown=${unknown}.`
+    : "";
   const outcomes = snapshots.flatMap(attempt => attempt.publication ?? []);
   const problemChannels = outcomes.filter(channel => channel.unknown || channel.rejected || channel.partial);
   const readCoverage = snapshots.some(attempt => attempt.reads) ?
     (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.readKeysTruncated) ? "bounded" : "observed") : "missing";
   const publicationCoverage = snapshots.some(attempt => attempt.publication) ?
     (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.publicationTruncated) ? "bounded" : "observed") : "missing";
-  return { duplicates, problemChannels, readCoverage, publicationCoverage };
+  return { duplicates, cachedRepeats, cacheSummary, problemChannels, readCoverage, publicationCoverage };
 }
 
 function publicationSignal(code: string, channels: ReturnType<typeof summarizeHostedEvidence>["problemChannels"]) {
@@ -166,13 +180,15 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
     }
     const count = review.phases.review_session.completed;
     const duplicates = hosted ? hosted.duplicates : [];
-    if (count > reviewRequestReference || duplicates.length) {
-      const repeated = duplicates.reduce((sum, [, value]) => sum + value.repeatedEvidence, 0);
+    const repeated = duplicates.reduce((sum, [, value]) => sum + value.repeatedEvidence, 0);
+    // A delivery from the host cache spends budget but cannot by itself establish another source read.
+    const needsReadCheck = repeated > (hosted ? hosted.cachedRepeats : 0);
+    if (count > reviewRequestReference || needsReadCheck) {
       const code = count > reviewRequestReference ? "review_request_count_high" : "review_evidence_read_repeated";
       add(signalFor("agent", "review_session", code,
         `${count} completed review requests (reference ${reviewRequestReference}). Repeated successful reads: ${repeated}${duplicates.length
-          ? ` (${[...new Set(duplicates.map(([kind]) => kind))].join(", ")})` : ""}. Read coverage: ${hosted && hosted.readCoverage}.`,
-        "Missing: proof the repeated reads added evidence. Inspect: diagnostic_evidence reads.repeatedEvidence and review coverage. Pass: the same review reaches equivalent evidence with fewer redundant reads.", undefined, repeated > 0));
+          ? ` (${[...new Set(duplicates.map(([kind]) => kind))].join(", ")})` : ""}. Read coverage: ${hosted && hosted.readCoverage}.${hosted ? hosted.cacheSummary : ""}`,
+        "Missing: proof of redundant work. Inspect: request and delivery counts, cache status and coverage. Pass: equivalent evidence with fewer redundant requests or source reads.", undefined, needsReadCheck));
     }
   }
   const retries = new Map<string, ModelRequests[number]>();

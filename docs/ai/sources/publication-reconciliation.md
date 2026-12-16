@@ -1,10 +1,12 @@
 # Remote publication API contracts
 
-- last_checked: 2026-09-22
+- last_checked: 2026-12-16 (Gitea compare)
 - next_review: before changing publication markers, pagination or idempotency
 - update_trigger: platform response changes, new publishers, query permission failures
 
-Primary sources:
+## 平台契约
+
+2026-12-16 核对 Gitea 1.25.4 的[提交比较响应](https://github.com/go-gitea/gitea/blob/v1.25.4/routers/api/v1/repo/compare.go#L84-L87)和[父提交字段](https://github.com/go-gitea/gitea/blob/v1.25.4/modules/structs/repo_commit.go#L58-L70)。该响应给出 `total_commits` 和 `commits`。只有能从本轮完整 SHA 沿 `parents[].sha` 到达旧报告 SHA，才能用这批提交证明祖先关系。提交总数、孤立节点和不完整的链都不足以确认。用[隔离 Gitea 测试](../../../packages/outputs/test/gitea-assignment-live.test.ts)验证四轮写入、重投与迟到结果。
 
 2026-10-14 复核 [GitLab Issues API](https://docs.gitlab.com/api/issues/#new-issue)：
 issue 的浏览器链接字段为 `web_url`。AICR 从已确认回执中读取该字段，

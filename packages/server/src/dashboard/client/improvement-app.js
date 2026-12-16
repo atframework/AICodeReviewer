@@ -41,6 +41,8 @@ const STYLES = `
 .imp-form label{display:grid;gap:0.25rem;font-size:0.8125rem;color:var(--muted)}
 .imp-form input,.imp-form textarea{width:100%;padding:0.5rem;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:0.875rem}
 .imp-form-actions{display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin-top:0.25rem}
+.imp-form-actions button{white-space:normal}
+.imp-dialog-section>summary{cursor:pointer;font-weight:600;margin:0.75rem 0}
 .imp-btn-danger{background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);color:var(--red)}
 .imp-btn-danger:hover{opacity:0.9}
 .imp-inline-row{display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap}
@@ -223,7 +225,7 @@ export function createImprovementApp(deps) {
   let detailError = null;
   let detailActionStatus = "";
   let detailBusy = false;
-  let detailDraft = { fix: "", verification: "" };
+  let detailDraft = { fix: "", verification: "", reason: "" };
 
   const filters = {
     library: "",
@@ -304,7 +306,7 @@ export function createImprovementApp(deps) {
     detailError = null;
     detailActionStatus = "";
     detailBusy = false;
-    detailDraft = { fix: "", verification: "" };
+    detailDraft = { fix: "", verification: "", reason: "" };
     activeDetail = { libraryId, issueId, data: null };
     renderDialog();
     if (!dialog.open && typeof dialog.showModal === "function") dialog.showModal();
@@ -339,6 +341,11 @@ export function createImprovementApp(deps) {
     if (!library.actionTask) return;
     const fix = detailDraft.fix.trim();
     const verification = detailDraft.verification.trim();
+    if (fix === "maintenance:closed_insufficient_evidence") {
+      detailActionStatus = translate("The update was rejected because one or more fields were invalid.");
+      renderDialog();
+      return;
+    }
     if (!FIX_ID_PATTERN.test(fix)) {
       detailActionStatus = translate("Fix identifier must be 1–128 characters using letters, digits, or . _ : -.");
       renderDialog();
@@ -354,6 +361,21 @@ export function createImprovementApp(deps) {
       fix,
       verification,
     }, library.actionTask, issue.id);
+  }
+
+  async function submitInsufficientEvidence(event) {
+    event.preventDefault();
+    if (detailBusy || !activeDetail?.data) return;
+    const { library, issue } = activeDetail.data;
+    if (!library.actionTask || !["open", "reopened"].includes(issue.status)) return;
+    const reason = detailDraft.reason.trim();
+    if (!reason || reason.length > 256 || /[\p{Cc}<>]|https?:\/\//u.test(reason)) {
+      detailActionStatus = translate("The reason must be plain text up to 256 characters without angle brackets or URLs.");
+      renderDialog();
+      return;
+    }
+    if (!confirmFn(translate("Close for insufficient evidence? New observations may reopen this issue."))) return;
+    await runIssueMutation("close", { expected_edition: library.edition, reason }, library.actionTask, issue.id);
   }
 
   async function submitWithdraw() {
@@ -375,7 +397,9 @@ export function createImprovementApp(deps) {
     detailActionStatus = translate("Submitting update…");
     renderDialog();
     try {
-      const url = `api/admin/review-long-tasks/v2/${encodeURIComponent(task.taskId)}/improvement/issues/${encodeURIComponent(issueId)}/${operation}?workspace_id=${encodeURIComponent(task.workspaceId)}`;
+      const url = operation === "close"
+        ? `api/admin/improvement/libraries/${encodeURIComponent(targetLibraryId)}/issues/${encodeURIComponent(issueId)}/close`
+        : `api/admin/review-long-tasks/v2/${encodeURIComponent(task.taskId)}/improvement/issues/${encodeURIComponent(issueId)}/${operation}?workspace_id=${encodeURIComponent(task.workspaceId)}`;
       const res = await apiJson(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -386,11 +410,13 @@ export function createImprovementApp(deps) {
         const edition = res.body?.edition;
         const successMessage = operation === "withdraw"
           ? translate("Issue withdrawn (edition {edition}). Background export is queued.", { edition: fmtNumber(edition) })
-          : translate("Issue marked resolved (edition {edition}). Background export is queued.", { edition: fmtNumber(edition) });
-        detailDraft = { fix: "", verification: "" };
-        detailBusy = false;
+          : operation === "close"
+            ? translate("Closed for insufficient evidence (edition {edition}). Background export is queued.", { edition: fmtNumber(edition) })
+            : translate("Issue marked resolved (edition {edition}). Background export is queued.", { edition: fmtNumber(edition) });
         await loadReports();
         if (!isSameDetail()) return;
+        detailDraft = { fix: "", verification: "", reason: "" };
+        detailBusy = false;
         if (operation === "withdraw") {
           activeDetail = { ...activeDetail, withdrawn: true };
           detailActionStatus = successMessage;
@@ -1064,6 +1090,27 @@ export function createImprovementApp(deps) {
         ),
       );
       manage.append(form);
+      if (["open", "reopened"].includes(issue.status)) {
+        const title = translate("Close for insufficient evidence");
+        manage.append(createEl(doc, "details", { className: "imp-dialog-section", open: Boolean(detailDraft.reason) },
+          createEl(doc, "summary", { text: title }),
+          createEl(doc, "form", { className: "imp-form", onsubmit: submitInsufficientEvidence },
+            createEl(doc, "label", null, translate("Reason"),
+              createEl(doc, "textarea", {
+                id: "improvement-close-reason", rows: "3", maxlength: "256", required: "",
+                value: detailDraft.reason, disabled: detailBusy,
+                oninput: event => { detailDraft.reason = event.target.value; },
+              }),
+            ),
+            createEl(doc, "div", { className: "imp-form-actions" },
+              createEl(doc, "button", {
+                id: "improvement-close-submit", type: "submit", className: "btn btn-sm btn-ghost",
+                disabled: detailBusy, text: title,
+              }),
+            ),
+          ),
+        ));
+      }
     } else {
       manage.append(createEl(doc, "p", {
         className: "cell-sub",

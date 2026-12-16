@@ -40,9 +40,15 @@ confirmed host byte-limit failure. Exercise the same failure in different phases
 and ensure an interruption without a recorded cause gets a separate card.
 Replay a deadline and a read failure on the same model and phase. Verify
 separate evidence IDs and host-owned checks with both old and new replies.
-When changing review context, repeat a successful read at a pinned Git
-revision and compare it with a moving revision. Check adapter calls, bytes
-delivered, provisional output clearing and the final prompt separately.
+When changing review context, repeat an exact range at a full Git commit and
+adapter-bound SVN and P4 revisions. Compare with a moving workspace and a
+mismatched revision. Revoke the grant after warming the cache. Verify denied
+deliveries, byte limits, provisional output clearing and adapter calls.
+Check cacheHits separately from repeatedCacheHits. Replay older snapshots
+with missing counts and high request volume using the improvement holdout.
+For card maintenance, verify the current edition, evidence and scope before
+each change. Count resolved and closed separately by status. Check the
+exported edition and pendingExport after updating a card.
 For changes to delegation roles, build the worker and run the foreground Pi
 fixture in `review-orchestrator.test.ts`. Assert the child's actual prompt,
 empty tool list and parent request total. The native child loads compiled code.

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { describe, expect, it } from "vitest";
-import { createReviewEvent } from "@aicr/core";
+import { createReviewContextFetcher, createReviewEvent } from "@aicr/core";
 
 import { P4VcsAdapter } from "../src/p4.js";
 
@@ -103,7 +103,10 @@ describe.skipIf(!p4d)("P4 local server metadata and endpoint diff", () => {
       const event = createReviewEvent({ triggerName: "machine", provider: "p4", workspaceId: "fixture",
         repoRef: "//depot", targetKind: "commit", author: {}, reason: "fixed" });
       const workspace = { id: "fixture", sourceDir: join(root, "fixed-tree") };
-      const fixed = adapter.forFixedReviewTarget(tip);
+      let authorized = true;
+      const fixed = adapter.forFixedReviewTarget(tip, async () => {
+        if (!authorized) throw new Error("grant revoked");
+      });
       expect(fixed.fixedEvidenceRevision).toBe(tip.head);
       const range = await fixed.listChanges(event);
       expect(await fixed.fetchScoped({ ...range, headRevision: "5", files: [...range.files, "a.txt"] }, workspace))
@@ -112,6 +115,16 @@ describe.skipIf(!p4d)("P4 local server metadata and endpoint diff", () => {
       expect(await fixed.fetchAttribution!({ path: "main/a file.txt", revision: "5" }, workspace))
         .toMatchObject({ status: "ok", entries: [{ revision: "1" }] });
       await expect(fixed.fetchExtraContext({ path: "a.txt" }, workspace)).rejects.toMatchObject({ code: "invalid_target" });
+      let sourceReads = 0;
+      const fetch = createReviewContextFetcher(undefined, async path => {
+        sourceReads++;
+        return (await fixed.fetchExtraContext({ path }, workspace)).content;
+      }, true, fixed.authorizeCachedContext);
+      expect((await fetch("main/a file.txt")).trim()).toBe("first");
+      expect((await fetch("main/a file.txt")).trim()).toBe("first");
+      authorized = false;
+      await expect(fetch("main/a file.txt")).rejects.toThrow("grant revoked");
+      expect(sourceReads).toBe(1);
       const fixedRemoval = scoped.forFixedReviewTarget(removed);
       expect(await fixedRemoval.fetchScoped(await fixedRemoval.listChanges(event), workspace)).toMatchObject({ fetchedFiles: [] });
     } finally {

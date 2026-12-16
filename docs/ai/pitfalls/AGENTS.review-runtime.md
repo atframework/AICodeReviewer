@@ -28,10 +28,16 @@ Sources: `packages/core/src/prompt-manager.ts`,
   output in [prompt-manager tests](../../../packages/core/test/prompt-manager.test.ts).
 - A source-only subagent test can pass while the native Pi worker rejects a new
   role as an unknown field. Compile the worker before testing real delegation.
+- A webhook can return 202 while the built-in worker retries before the first
+  model request. If an offline fixture lacks model limits at runtime, check
+  `llm.model_catalog.enabled`. The [catalog](../../../packages/server/src/model-catalog-service.ts)
+  applies overrides only when enabled. Keep the fixture offline and confirm
+  delivery in [GitLab](../../../packages/server/test/gitlab-flow-live.test.ts).
 
 - A repeated successful context read can duplicate source across passes.
-  Reuse exact ranges only at a fixed revision, keep charging delivered bytes
-  and invalidate provisional output even on a cache hit. Exercise both paths
+  A cache hit bypasses the adapter's normal read, so recheck its current
+  grant before delivery. Require an exact range at a fixed revision, charge
+  every delivery and invalidate provisional output. Exercise both paths
   in [review orchestration](../../../packages/server/test/review-orchestrator.test.ts).
 - A phase and model alone can merge a deadline with an upstream read failure.
   Include the recorded reason in the evidence ID, keep unclassified receipts

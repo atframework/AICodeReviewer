@@ -246,6 +246,8 @@ All fields support the global → workspace-level override layering.
 
 ## Managed problem-issue lifecycle limit
 
+For a `consolidated` report keyed by PR or MR number, an identical replay at the same commit skips the write. A reassessment can update diagnostics while retaining missing findings. An empty result can close prior findings only after AICR verifies commit order and the analyzer confirms the fix. Older commits and inconclusive comparisons leave the report intact. A resolved fingerprint that reappears in an open report becomes active again.
+
 `gitea_problem_issue`, `github_problem_issue`, and `gitlab_problem_issue`
 reconcile stale managed
 issues by listing only the most recent open issues. The cap lives under

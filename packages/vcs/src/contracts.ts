@@ -207,6 +207,8 @@ export interface AttributionResult {
 export interface VcsAdapter {
   /** Set only by an adapter that binds both patch and extra reads to a verified immutable revision. */
   readonly fixedEvidenceRevision?: string;
+  /** Apply the adapter's current access check even when no additional VCS read is needed. */
+  readonly authorizeCachedContext?: () => Promise<void>;
   readonly kind: "git" | "svn" | "p4" | "github" | "gitlab" | "gitea" | "forgejo";
   listChanges(ev: ReviewEvent): Promise<ChangeRange>;
   /** Resolve movable Git refs once before reading the review's files or history. */

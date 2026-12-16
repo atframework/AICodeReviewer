@@ -425,6 +425,8 @@ function toResolutionCandidate(info: ResolutionProblemInfo): ReviewProblem | und
 	};
 }
 
+const retainUnverified: ProblemResolutionAnalyzer = async () => new Set<string>();
+
 async function confirmResolvedFingerprints(
 	deterministicResolved: ReadonlySet<string>,
 	previousDetails: ReadonlyMap<string, ResolutionProblemInfo>,
@@ -2508,18 +2510,21 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 
 				const results: DispatchResult[] = [];
 				const preparedProblems = problems.map(ensureProblemFingerprint);
+				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
 
 				if (preparedProblems.length === 0) {
 					if (resolvedAction === "none") return results;
+					if (numberedPull && !options.resolutionAnalyzer) return results;
 
 					for (const issue of existingIssues) {
 						if (!issue.scopeFingerprint) continue;
 						const isCurrentScope = issue.scopeFingerprint === scopeFingerprint;
-						if (!isCurrentScope) {
+						if (!isCurrentScope || numberedPull) {
 							if (issueMode !== "consolidated") continue;
-							if (!reviewedFiles || reviewedFiles.length === 0) continue;
+							if (!isCurrentScope && (!reviewedFiles || reviewedFiles.length === 0)) continue;
 							const storedCommit = extractCommitFromIssueBody(issue.body);
 							if (!storedCommit || !options.headSha) continue;
+							if (numberedPull && storedCommit === options.headSha) continue;
 							const isAtOrAfter = await verifyCommitAtOrAfter(request, repoPath, storedCommit, options.headSha);
 							if (isAtOrAfter !== true) continue;
 						}
@@ -2561,7 +2566,7 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 
 				if (existingConsolidated) {
 					const storedCommit = extractCommitFromIssueBody(existingConsolidated.body);
-					const storedFingerprints = extractOpenProblemFingerprintsFromBody(existingConsolidated.body);
+					const storedFingerprints = activeFingerprintsForReview(existingConsolidated.body, preparedProblems);
 					const resolvedDetails = parseConsolidatedBodyProblemInfo(existingConsolidated.body);
 
 					if (storedCommit && options.headSha && storedCommit !== options.headSha) {
@@ -2570,6 +2575,7 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 							return results;
 						}
 						if (isCurrentAtOrAfter === undefined) {
+							if (numberedPull) return results;
 							results.push(await updateConsolidatedIssue(existingConsolidated, preparedProblems, summary));
 							return results;
 						}
@@ -2577,7 +2583,13 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 
 					const isSameCommit = storedCommit && options.headSha && storedCommit === options.headSha;
 
-					if (storedFingerprints.size > 0 && !isSameCommit) {
+					if (numberedPull && isSameCommit && options.headSha) {
+						const replay = prepareSameHeadReview(existingConsolidated, preparedProblems, {
+							channel, markerLabel, markerPrefix, scopeFingerprint, headSha: options.headSha, summary,
+						});
+						if (replay === "skip") return results;
+						results.push(await updateConsolidatedIssue(existingConsolidated, preparedProblems, summary, replay));
+					} else if (storedFingerprints.size > 0 && !isSameCommit) {
 						const previousFilesByFingerprint = new Map<string, string>();
 						for (const [fp, info] of resolvedDetails) {
 							previousFilesByFingerprint.set(fp, info.file);
@@ -2589,7 +2601,7 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 						const confirmed = await confirmResolvedFingerprints(
 							categorized.resolvedFingerprints,
 							resolvedDetails,
-							options.resolutionAnalyzer,
+							options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
 						);
 						const retainedFingerprints = new Set([
 							...categorized.retainedFingerprints,
@@ -3633,18 +3645,21 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 
 				const results: DispatchResult[] = [];
 				const preparedProblems = problems.map(ensureProblemFingerprint);
+				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
 
 				if (preparedProblems.length === 0) {
 					if (resolvedAction === "none") return results;
+					if (numberedPull && !options.resolutionAnalyzer) return results;
 
 					for (const issue of existingIssues) {
 						if (!issue.scopeFingerprint) continue;
 						const isCurrentScope = issue.scopeFingerprint === scopeFingerprint;
-						if (!isCurrentScope) {
+						if (!isCurrentScope || numberedPull) {
 							if (issueMode !== "consolidated") continue;
-							if (!reviewedFiles || reviewedFiles.length === 0) continue;
+							if (!isCurrentScope && (!reviewedFiles || reviewedFiles.length === 0)) continue;
 							const storedCommit = extractCommitFromIssueBody(issue.body);
 							if (!storedCommit || !options.headSha) continue;
+							if (numberedPull && storedCommit === options.headSha) continue;
 							const isAtOrAfter = await verifyGitlabCommitAtOrAfter(request, projectPath, storedCommit, options.headSha);
 							if (isAtOrAfter !== true) continue;
 						}
@@ -3686,7 +3701,7 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 
 				if (existingConsolidated) {
 					const storedCommit = extractCommitFromIssueBody(existingConsolidated.body);
-					const storedFingerprints = extractOpenProblemFingerprintsFromBody(existingConsolidated.body);
+					const storedFingerprints = activeFingerprintsForReview(existingConsolidated.body, preparedProblems);
 					const resolvedDetails = parseConsolidatedBodyProblemInfo(existingConsolidated.body);
 
 					if (storedCommit && options.headSha && storedCommit !== options.headSha) {
@@ -3695,6 +3710,7 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 							return results;
 						}
 						if (isCurrentAtOrAfter === undefined) {
+							if (numberedPull) return results;
 							results.push(await updateConsolidatedIssue(existingConsolidated, preparedProblems, summary));
 							return results;
 						}
@@ -3702,7 +3718,13 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 
 					const isSameCommit = storedCommit && options.headSha && storedCommit === options.headSha;
 
-					if (storedFingerprints.size > 0 && !isSameCommit) {
+					if (numberedPull && isSameCommit && options.headSha) {
+						const replay = prepareSameHeadReview(existingConsolidated, preparedProblems, {
+							channel, markerLabel, markerPrefix, scopeFingerprint, headSha: options.headSha, summary,
+						});
+						if (replay === "skip") return results;
+						results.push(await updateConsolidatedIssue(existingConsolidated, preparedProblems, summary, replay));
+					} else if (storedFingerprints.size > 0 && !isSameCommit) {
 						const previousFilesByFingerprint = new Map<string, string>();
 						for (const [fp, info] of resolvedDetails) {
 							previousFilesByFingerprint.set(fp, info.file);
@@ -3714,7 +3736,7 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 						const confirmed = await confirmResolvedFingerprints(
 							categorized.resolvedFingerprints,
 							resolvedDetails,
-							options.resolutionAnalyzer,
+							options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
 						);
 						const retainedFingerprints = new Set([
 							...categorized.retainedFingerprints,
@@ -4239,6 +4261,16 @@ function extractResolvedProblemFingerprintsFromBody(body: string): ReadonlySet<s
 	return new Set(match[1].split(",").map((s) => s.trim()).filter((s) => s.length > 0));
 }
 
+function activeFingerprintsForReview(body: string, problems: readonly ReviewProblem[]): ReadonlySet<string> {
+	const active = new Set(extractOpenProblemFingerprintsFromBody(body));
+	const resolved = extractResolvedProblemFingerprintsFromBody(body);
+	for (const problem of problems) {
+		const fp = problem.fingerprint ?? computeProblemFingerprint(problem);
+		if (resolved.has(fp)) active.add(fp);
+	}
+	return active;
+}
+
 interface ParsedProblemInfo {
 	readonly fingerprint: string;
 	readonly severity: string;
@@ -4277,6 +4309,7 @@ function parseConsolidatedBodyProblemInfo(body: string): Map<string, ParsedProbl
 				) {
 					break;
 				}
+				if (/^<!-- aicr:publication=[a-f0-9]{64} -->$/u.test(messageLine)) break;
 				if (/^\*\(new in `[^`]+`\)\*$/u.test(messageLine)) {
 					continue;
 				}
@@ -4373,6 +4406,37 @@ function extractConsolidatedIssueSummary(body: string): string | undefined {
 	return summary || undefined;
 }
 
+// Gitea's compare response may provide only total_commits and commits.
+// Only a path from this exact head to the stored revision proves ancestry.
+function compareIncludesAncestor(commits: unknown, base: string, head: string): true | undefined {
+	if (!Array.isArray(commits) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(base) ||
+		head.length !== base.length || !/^[a-f0-9]+$/u.test(head)) return undefined;
+	const parents = new Map<string, string[]>();
+	const sha = (item: unknown): string | undefined => {
+		if (!item || typeof item !== "object" || !("sha" in item)) return undefined;
+		return typeof item.sha === "string" && item.sha.length === head.length && /^[a-f0-9]+$/u.test(item.sha) ? item.sha : undefined;
+	};
+	for (const commit of commits) {
+		const id = sha(commit);
+		if (!id || !Array.isArray(commit.parents) || parents.has(id)) return undefined;
+		const links: string[] = [];
+		for (const parent of commit.parents) {
+			const link = sha(parent);
+			if (!link) return undefined;
+			links.push(link);
+		}
+		parents.set(id, links);
+	}
+	const pending = new Set([head]);
+	for (const id of pending) {
+		for (const parent of parents.get(id) ?? []) {
+			if (parent === base) return true;
+			pending.add(parent);
+		}
+	}
+	return undefined;
+}
+
 async function verifyCommitAtOrAfter(
 	requestFn: (method: string, url: string, body?: unknown) => Promise<unknown>,
 	repoPath: string,
@@ -4389,7 +4453,7 @@ async function verifyCommitAtOrAfter(
 		if (status === "identical" || status === "ahead") return true;
 		if (status === "behind" || status === "diverged") return false;
 		if (behindBy !== undefined) return behindBy === 0;
-		return undefined;
+		return compareIncludesAncestor(obj.commits, storedCommit, currentCommit);
 	} catch {
 		return undefined;
 	}
@@ -4546,6 +4610,39 @@ function buildUpdatedConsolidatedIssueTitle(
 interface ConsolidatedIssueUpdateContext {
 	readonly scopeFingerprint: string;
 	readonly headSha?: string;
+}
+
+// A PR keeps one issue across revisions. A retry at the same head can add
+// evidence, but absence there does not verify a fix.
+function prepareSameHeadReview(
+	existing: { readonly body: string; readonly title: string },
+	problems: readonly ReviewProblem[],
+	input: { channel: string; markerLabel: string; markerPrefix: string; scopeFingerprint: string;
+		headSha: string; summary: string | undefined },
+): ConsolidatedIssueCategorization | "skip" | undefined {
+	const previousBody = existing.body.replace(/\r\n/gu, "\n").replace(/\n\n<!-- aicr:publication=[a-f0-9]{64} -->\s*$/u, "");
+	const stored = extractOpenProblemFingerprintsFromBody(previousBody);
+	const missing = new Set(stored);
+	for (const problem of problems) missing.delete(problem.fingerprint ?? computeProblemFingerprint(problem));
+	const resolvedDetails = parseConsolidatedBodyProblemInfo(previousBody);
+	const retainedProblems = buildRetainedProblems(missing, resolvedDetails);
+	if (retainedProblems.length !== missing.size) return "skip";
+
+	// Reproduce the previous grouping so a replay after a partial fix
+	// compares the complete rendered report, including suggestions and ranges.
+	let categorization: ConsolidatedIssueCategorization | undefined;
+	if (missing.size || previousBody.includes("\n### Open Issues\n")) {
+		const markedNew = new Set(Array.from(previousBody.matchAll(/<!-- aicr:fp=([^\s>]+) -->\n\*\(new in `[^`\n]+`\)\*/gu), match => match[1]));
+		const { newProblems, stillOpenProblems } = categorizeProblems(problems, new Set([...stored].filter(fp => !markedNew.has(fp))));
+		categorization = { newProblems, stillOpenProblems, retainedProblems, resolvedFingerprints: new Set(), resolvedDetails };
+	}
+	const title = buildUpdatedConsolidatedIssueTitle(existing.title, problems, input.markerPrefix, categorization);
+	const body = buildConsolidatedIssueBody(problems, {
+		channel: input.channel, markerLabel: input.markerLabel, scopeFingerprint: input.scopeFingerprint,
+		headSha: input.headSha, previousBody, ...(input.summary ? { summary: input.summary } : {}),
+		...(categorization ? { categorization } : {}),
+	});
+	return existing.title === title && previousBody.trimEnd() === body.trimEnd() ? "skip" : categorization;
 }
 
 interface PreparedStoredConsolidatedReconciliation {
@@ -5610,18 +5707,21 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 
 				const results: DispatchResult[] = [];
 				const preparedProblems = problems.map(ensureProblemFingerprint);
+				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
 
 				if (preparedProblems.length === 0) {
 					if (resolvedAction === "none") return results;
+					if (numberedPull && !options.resolutionAnalyzer) return results;
 
 					for (const issue of existingIssues) {
 						if (!issue.scopeFingerprint) continue;
 						const isCurrentScope = issue.scopeFingerprint === scopeFingerprint;
-						if (!isCurrentScope) {
+						if (!isCurrentScope || numberedPull) {
 							if (issueMode !== "consolidated") continue;
-							if (!reviewedFiles || reviewedFiles.length === 0) continue;
+							if (!isCurrentScope && (!reviewedFiles || reviewedFiles.length === 0)) continue;
 							const storedCommit = extractCommitFromIssueBody(issue.body);
 							if (!storedCommit || !options.headSha) continue;
+							if (numberedPull && storedCommit === options.headSha) continue;
 							const isAtOrAfter = await verifyCommitAtOrAfter(request, repoPath, storedCommit, options.headSha);
 							if (isAtOrAfter !== true) continue;
 						}
@@ -5663,7 +5763,7 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 
 				if (existingConsolidated) {
 					const storedCommit = extractCommitFromIssueBody(existingConsolidated.body);
-					const storedFingerprints = extractOpenProblemFingerprintsFromBody(existingConsolidated.body);
+					const storedFingerprints = activeFingerprintsForReview(existingConsolidated.body, preparedProblems);
 					const resolvedDetails = parseConsolidatedBodyProblemInfo(existingConsolidated.body);
 
 					if (storedCommit && options.headSha && storedCommit !== options.headSha) {
@@ -5672,6 +5772,7 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 							return results;
 						}
 						if (isCurrentAtOrAfter === undefined) {
+							if (numberedPull) return results;
 							results.push(await updateConsolidatedIssue(existingConsolidated, preparedProblems, summary));
 							return results;
 						}
@@ -5679,7 +5780,13 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 
 					const isSameCommit = storedCommit && options.headSha && storedCommit === options.headSha;
 
-					if (storedFingerprints.size > 0 && !isSameCommit) {
+					if (numberedPull && isSameCommit && options.headSha) {
+						const replay = prepareSameHeadReview(existingConsolidated, preparedProblems, {
+							channel, markerLabel, markerPrefix, scopeFingerprint, headSha: options.headSha, summary,
+						});
+						if (replay === "skip") return results;
+						results.push(await updateConsolidatedIssue(existingConsolidated, preparedProblems, summary, replay));
+					} else if (storedFingerprints.size > 0 && !isSameCommit) {
 						const previousFilesByFingerprint = new Map<string, string>();
 						for (const [fp, info] of resolvedDetails) {
 							previousFilesByFingerprint.set(fp, info.file);
@@ -5691,7 +5798,7 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 						const confirmed = await confirmResolvedFingerprints(
 							categorized.resolvedFingerprints,
 							resolvedDetails,
-							options.resolutionAnalyzer,
+							options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
 						);
 						const retainedFingerprints = new Set([
 							...categorized.retainedFingerprints,

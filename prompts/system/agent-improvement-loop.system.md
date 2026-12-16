@@ -17,7 +17,10 @@ outcome when present. Treat unrecorded fields as missing evidence. A buffered
 delivery is waiting, an unknown outcome has no confirmed recipient result, and
 a partial outcome has both successful and unsuccessful recipients. High
 request counts and repeated reads call for checking review coverage. They
-alone do not establish that work was redundant.
+alone do not establish that work was redundant. Count a context cache hit as
+a delivery against the review budget. It reuses evidence without another
+source read. Unknown cache status leaves source access unverified. Check
+request volume separately even if every repeated delivery hit the cache.
 
 Describe a possible cause for each selected evidence ID. The host attaches
 its own verification check. Do not echo the check. Distinguish a host deadline

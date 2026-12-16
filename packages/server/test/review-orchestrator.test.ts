@@ -6626,15 +6626,27 @@ describe("runReviewOrchestration error paths", () => {
     }
   });
 
-  it.each([false, true])("counts every context request but reuses identical reads only on pinned Git (pinned=%s)", async pinned => {
+  it.each([
+    ["git", "head", undefined, false],
+    ["git", "a".repeat(40), undefined, true],
+    ["svn", "12", "12", true],
+    ["svn", "12", "11", false],
+    ["p4", "42", "42", true],
+    ["p4", "42", undefined, false],
+    ["p4", "shelved", "shelved", false],
+  ] as const)("reuses pinned context for %s at %s with binding %s (pinned=%s)", async (kind, revision, bound, pinned) => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-fetch-more-"));
 
     try {
       await writeWorkspaceFile(tempDir, "src/app.ts", "const ok = true;\n");
       const fetchExtraCalls: { path: string; startLine?: number; endLine?: number; revision?: string }[] = [];
-      const revision = pinned ? "a".repeat(40) : "head";
+      let checks = 0;
+      let evidence: unknown;
       const vcs: DiffCapableVcsAdapter = {
         ...createVcs(tempDir),
+        kind,
+        ...(bound ? { fixedEvidenceRevision: bound } : {}),
+        async authorizeCachedContext() { checks++; },
         async listChanges() { return { baseRevision: "base", headRevision: revision, files: ["src/app.ts"] }; },
         async fetchExtraContext(req) {
           fetchExtraCalls.push({
@@ -6698,6 +6710,7 @@ describe("runReviewOrchestration error paths", () => {
           vcs,
           llm,
           model,
+          async onReviewDiagnosticEvidence(snapshot) { evidence = snapshot; },
         },
       );
 
@@ -6705,6 +6718,9 @@ describe("runReviewOrchestration error paths", () => {
       expect(result.contextRequestCount).toBe(2);
       expect(completeCalls).toBe(2);
       expect(fetchExtraCalls).toEqual(Array(pinned ? 1 : 2).fill({ path: "src/app.ts", startLine: 2, endLine: 4, revision }));
+      expect(checks).toBe(pinned ? 1 : 0);
+      expect(evidence).toMatchObject({ reads: { context: { calls: 2, withEvidence: 2, repeatedEvidence: 1,
+        cacheHits: pinned ? 1 : 0, repeatedCacheHits: pinned ? 1 : 0 } } });
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

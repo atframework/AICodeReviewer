@@ -160,6 +160,44 @@ describe.skipIf(!enabled)("GitLab problem issues with a disposable real service"
     expect(issues[0]!.assignees ?? []).toEqual([]);
   });
 
+  it("requires a newer MR head before an empty result can close a managed report", { timeout: 60000 }, async () => {
+    const f = await fixture();
+    const path = `/projects/${f.id}`;
+    const project = await (await api(path)).json() as { default_branch: string };
+    const commit = async (round: number) => {
+      const response = await api(path + "/repository/commits", "POST", {
+        branch: project.default_branch, commit_message: `Review ${round}`,
+        actions: [{ action: "create", file_path: `round-${round}.txt`, content: "fixture" }],
+      });
+      return (await response.json() as { id: string }).id;
+    };
+    const first = await commit(1), second = await commit(2), third = await commit(3);
+    const writes: string[] = [];
+    let checks = 0;
+    const run = (headSha: string, problems: readonly ReviewProblem[]) => createGitlabProblemIssueDispatcher({
+      baseUrl: baseUrl!, token: token!, projectId: f.id, issueMode: "consolidated",
+      targetKind: "pull_request", pullNumber: 7, headSha, resolvedAction: "close",
+      resolutionAnalyzer: async candidates => {
+        checks++;
+        return new Set(candidates.map(item => item.fingerprint!));
+      },
+      fetch: async (url, init) => {
+        if (init?.method && init.method !== "GET") writes.push(init.method);
+        return fetch(url, { ...init, signal: AbortSignal.timeout(30000) });
+      },
+    }).reconcileProblems(problems, "MR acceptance", { reviewedFiles: [problem.file] });
+    await run(second, [problem]);
+    await run(second, [problem]);
+    await run(first, []);
+    await run(second, []);
+    expect(writes).toEqual(["POST"]);
+    expect(checks).toBe(0);
+    expect(await (await api(path + "/issues?state=opened")).json()).toHaveLength(1);
+    await run(third, []);
+    expect(checks).toBe(1);
+    expect(await (await api(path + "/issues?state=closed")).json()).toHaveLength(1);
+  });
+
   it("closes the consolidated issue through state_event when problems clear", { timeout: 60000 }, async () => {
     const f = await fixture();
     const request: FetchLike = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30000) });

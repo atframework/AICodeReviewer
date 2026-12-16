@@ -4,7 +4,7 @@ import type { HostedReviewEvidence } from "@aicr/store";
 import { receiptStatusForDispatch } from "./publication-receipt.js";
 
 type ReadKind = keyof NonNullable<HostedReviewEvidence["reads"]>;
-type ReadCounts = { calls: number; withEvidence: number; repeatedEvidence: number };
+type ReadCounts = { calls: number; withEvidence: number; repeatedEvidence: number; cacheHits?: number; repeatedCacheHits?: number };
 type PublicationCounts = { channel: string; phase: "problem" | "summary"; buffered: number; confirmed: number;
   rejected: number; unknown: number; partial: number };
 
@@ -18,15 +18,20 @@ export function createReviewDiagnosticEvidence() {
   let publicationTruncated = false;
   return {
     enableReads() { reads ??= {}; },
-    async read<T>(kind: ReadKind, key: unknown, operation: () => Promise<T>, hasEvidence: (value: T) => boolean): Promise<T> {
-      const counts = ((reads ??= {})[kind] ??= { calls: 0, withEvidence: 0, repeatedEvidence: 0 });
+    async read<T>(kind: ReadKind, key: unknown, operation: (onReuse: () => void) => Promise<T>, hasEvidence: (value: T) => boolean): Promise<T> {
+      const counts: ReadCounts = ((reads ??= {})[kind] ??= { calls: 0, withEvidence: 0, repeatedEvidence: 0,
+        ...(kind === "context" ? { cacheHits: 0, repeatedCacheHits: 0 } : {}) });
       counts.calls++;
-      const value = await operation();
+      let reused = false;
+      const value = await operation(() => { reused = true; });
       if (!hasEvidence(value)) return value;
       counts.withEvidence++;
+      if (reused && counts.cacheHits !== undefined) counts.cacheHits++;
       const fingerprint = contentHashOf([kind, key]);
-      if (keys.has(fingerprint)) counts.repeatedEvidence++;
-      else if (keys.size < 512) keys.add(fingerprint);
+      if (keys.has(fingerprint)) {
+        counts.repeatedEvidence++;
+        if (reused && counts.repeatedCacheHits !== undefined) counts.repeatedCacheHits++;
+      } else if (keys.size < 512) keys.add(fingerprint);
       else readKeysTruncated = true;
       return value;
     },

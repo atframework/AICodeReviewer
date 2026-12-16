@@ -5,6 +5,11 @@ import { collectSignals, diagnoseWithReceiptRules, parseFindings } from "./agent
 
 const name = z.string().regex(/^[a-z0-9_-]{1,80}$/u);
 const count = z.int().min(0).max(1000);
+const reads = z.strictObject({ calls: count, withEvidence: count, repeatedEvidence: count });
+const contextReads = z.union([reads, reads.extend({ cacheHits: count, repeatedCacheHits: count })]).refine(read =>
+  read.repeatedEvidence <= read.withEvidence && read.withEvidence <= read.calls &&
+  (!("cacheHits" in read) || read.repeatedCacheHits <= Math.min(read.cacheHits, read.repeatedEvidence) &&
+    read.cacheHits - read.repeatedCacheHits <= read.withEvidence - read.repeatedEvidence));
 const holdout = z.strictObject({ version: z.literal(1), cases: z.array(z.strictObject({
   id: name,
   project: name,
@@ -12,7 +17,7 @@ const holdout = z.strictObject({ version: z.literal(1), cases: z.array(z.strictO
   status: z.enum(["succeeded", "failed", "cancelled"]),
   stopReason: name.optional(),
   completed: count,
-  read: z.strictObject({ calls: count, withEvidence: count, repeatedEvidence: count }).optional(),
+  read: contextReads.optional(),
   transport: z.enum(["recovered", "legacy_interruption", "cancelled"]).optional(),
   publication: z.array(z.strictObject({ name, result: z.enum(["confirmed", "rejected", "unknown", "partial"]) })).max(8).optional(),
   expected: z.array(name).max(8),

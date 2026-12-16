@@ -2,6 +2,21 @@ import { describe, expect, it, vi } from "vitest";
 import { createReviewContextFetcher } from "../src/review-policy.js";
 
 describe("review context budget", () => {
+  it("rechecks permission on hits and only counts authorized, in-budget deliveries", async () => {
+    const read = vi.fn(async () => "中");
+    const grant = vi.fn(async () => {}).mockRejectedValueOnce(new Error("revoked"));
+    const hit = vi.fn();
+    const fetch = createReviewContextFetcher({ max_bytes: 7 }, read, true, grant);
+    const request = () => fetch("src/a", 1, 2, hit);
+    expect(await request()).toBe("中");
+    await expect(request()).rejects.toThrow("revoked");
+    expect(hit).not.toHaveBeenCalled();
+    expect(await request()).toBe("中");
+    await expect(request()).rejects.toThrow("max_bytes");
+    expect(hit).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(grant).toHaveBeenCalledTimes(3);
+  });
   it("reuses successful pinned reads within one run without bypassing the byte budget", async () => {
     const read = vi.fn(async () => "中");
     const fetch = createReviewContextFetcher({ max_bytes: 9 }, read, true);
