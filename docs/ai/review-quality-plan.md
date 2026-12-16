@@ -23,7 +23,7 @@
 | 批次 | 当前可验证结果 | 后续验收 |
 | --- | --- | --- |
 | RQ01 | 一对一位置评分和按人工标注机制 ID 的配对评分、[固定 Git 源码核验](#登记和复算留出集) | 跨项目真实留出、标注复核和源码归档 |
-| RQ02 | 作者意图、基线路径规则、Git、固定 SVN 与 P4 的范围回执、缓存授权复查、重复读取计数、压缩前后全文与策略对照 | 跨入口和中断恢复对照、真实 P4 验收 |
+| RQ02 | 作者意图、基线路径规则、范围回执、缓存授权复查、重复读取计数、压缩前后全文与策略对照、[SVN 和 P4 的 API 重启恢复](#固定版本与重启恢复) | 对照 Webhook、IM、重排队和影子重放的意图版本及证据范围 |
 | RQ03 | 托管 PR 双库回执、[移行与改写候选](../design/review-feedback.md#按版本比较问题)、三轮相似问题提示、跨指纹人工配对与发布标注、[三平台四轮回归](builtin-agent-whitepaper.md#托管问题的跨轮复审) | 其他渠道回执、跨指纹及已关闭报告的复发处置、增量覆盖和误合并抽查 |
 | RQ04 | 签名 GitHub、Gitea 单仓库反馈、VCS 修订与引用旧摘要行、IM 单行反馈、飞书与 Telegram 回复本人反馈、主动撤回和 [Telegram 编辑](../design/slack-discord-telegram.md#telegram-反馈修订) | 真实账号验收、IM 机器人报告引用、其他平台的编辑与删除事件、先于原消息的编辑及补收 |
 | RQ05 | 规则汇总、[独立影子分析](../design/review-feedback.md#单仓库影子分析)、全局与工作区费用预留、人工裁决和[反馈链配对评分](#反馈链离线对照) | 真实链的盲审对照和处理时间 |
@@ -36,7 +36,7 @@
 
 ### 原始基线与首批修正
 
-基线中 [eval](../../eval) 根目录 6 个 JSON 都能通过原有校验，但 [VCS 解析器](../../packages/vcs/src/diff.ts)显示 6 个 hunk 的声明长度都与实际内容不符。下表保留修订前的行号。首批已修正长度、三个越界位置及旧命名反例，并新增恢复空值保护的反例。CLI 先校验统一补丁，普通评测复用留出集的一对一匹配。仍需补完整源码快照、缺陷机制评分与人工对照。
+基线中 [eval](../../eval) 根目录 6 个 JSON 都能通过原有校验，但 [VCS 解析器](../../packages/vcs/src/diff.ts)显示 6 个 hunk 的声明长度都与实际内容不符。下表保留修订前的行号。首批已修正长度、三个越界位置及旧命名反例，并新增恢复空值保护的反例。CLI 先校验统一补丁，普通评测复用留出集的一对一匹配。配对回放已支持按人工登记的缺陷机制评分，真实试点仍需归档源码并独立复核标注。
 
 | 样本 | 当前期望 | 复查及调整 |
 | --- | --- | --- |
@@ -55,6 +55,8 @@
 4. [CLI 普通评测](../../packages/cli/src/app.ts)只有给定 diff。为跨文件样本复用[固定 Git 采集](../../packages/eval/scripts/capture-routing-holdout.mjs)的 base/head、源码摘要和快照核验。增加正确代码、历史误报、缺陷与修复对、复发、疑似有害建议、上下文缺失和大补丁。单独登记样本来源、授权、验收断言和复核人。
 5. 保存当前版本逐例输出，重复运行评分应一致。用同一组输出核对普通评测和留出集的命中、重复、遗漏。故意损坏一份临时样本应被拒绝。运行[验证命令](#验证命令)，确认默认样本数量以及各专项目录的独立发现数量。合成编排样例和运行时诊断样例不得计入代码缺陷样本数。
 
+本地复验发现 7 个普通样本。独立目录分别有 12 条反馈、11 个自循环诊断用例、4 个编排任务和 3 条质量配对记录。将临时副本 `correctness-null-deref.json` 的 hunk 新行数从 3 改成 91，CLI 返回 1，错误定位到该文件的 `$.diff`。另用 AICR 的 6 个历史提交及各自父版本生成补丁和路径清单，连续两次[核验源码](#登记和复算留出集)得到相同结果。这 6 个提交来自单一项目，未做缺陷标注，不计入跨项目盲审。
+
 ## RQ02 评审上下文
 
 1. 沿 [Webhook](../../packages/server/src/webhook-common.ts) → [ReviewEvent](../../packages/core/src/review-event.ts) → [任务上下文](../../packages/core/src/review-preparation.ts) → [评审编排](../../packages/server/src/review-orchestrator.ts) 接线。已将 PR 标题、目标、验收条件、测试与回退说明脱敏、限长并纳入路由输入身份。完整 Git 版本可在同一读取器内复用相同范围的源码，重复交付仍计预算。缺失或截断按未知处理，不能据描述认定测试已经通过。
@@ -62,6 +64,21 @@
 3. 扩展 [Prompt Manager](../../packages/core/src/prompt-manager.ts)，按路径发现受信任基线中的 `REVIEW.md`，复用现有指令来源、优先级、长度上限与冲突记录。新增规则只能补充审查重点。PR 内改写的规则作为待审内容，不能关闭宿主检查。规则反复命中时优先提炼为 lint 或测试，无法机械判断的情形再写成带正反例的规则。
 4. 在 [MCP 问题记录](../../packages/mcp-output/src/index.ts)增加可选触发条件、影响、证据引用和建议引用。兼容旧工具、文本 JSON、快照及输出模板。由宿主核对固定 revision、路径、行段和实际成功读取范围。未能证明的引用标为未核实，不把推理过程写入记录。
 5. 用同一补丁配相反业务意图、同名不同路径规则、恶意描述、越权引用、超长正文和压缩前后对照。检查实际送模内容及最终发现。用本地 `review --dry-run` 验证提交前路径无外发评论、无正式反馈和生命周期对账。命令的完整评审模式可能调用模型，离线检查使用测试替身。
+
+### 固定版本与重启恢复
+
+在本机隔离仓库设置 `AICR_SVN_TEST_EXECUTABLE` 和 `AICR_P4D_TEST_EXECUTABLE`，分别指向 SVN 客户端和 P4D。确保 SVN 客户端同目录有 `svnadmin`，`p4` 在 PATH 中。先确认测试使用的本机端口 18669、18670 和 18673 空闲。用 P4D 2025.2 跑完整组，再用默认认证设置的 P4D 2026.1 复测第一项。
+
+```powershell
+node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-diff.test.ts
+node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-grouping.test.ts packages/server/test/review-api-vcs-live.test.ts packages/server/test/workspace-routing-live.test.ts
+```
+
+完整组实测 4 个文件、7 项通过，另一次固定版本复测通过。服务和仓库在本机运行，模型使用回环替身。对照以下结果时也要核对跳过数，缺少可执行文件会跳过相应用例。
+
+- [固定取源](../../packages/vcs/test/p4-live-batch-diff.test.ts)在文件删除后仍能读取旧版本，连续两次读取只访问一次源码。撤权后的第三次读取失败，越界路径被拒绝。
+- [API 重启](../../packages/server/test/review-api-vcs-live.test.ts)在收到 202 后关闭服务，删除 SVN 分支或推进 P4 版本，再启动服务。送模内容保留原版本，不含后续内容和相邻目录。覆盖只读 depot、历史 Stream 视图及 changelist。
+- [工作区分流](../../packages/server/test/workspace-routing-live.test.ts)分别用一次 SVN 和 P4 提交覆盖两个目录，确认相同工作路径下仍有两个独立的工作区回执，重投沿用原路由 ID。[连续提交分组](../../packages/vcs/test/p4-live-batch-grouping.test.ts)另验提交人切换、二进制文件新增、删除和改名。
 
 ## RQ03 问题身份
 
