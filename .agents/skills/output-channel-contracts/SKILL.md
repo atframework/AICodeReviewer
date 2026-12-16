@@ -188,7 +188,8 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   PR receipts. Test a stale report, reused message ID and cross-chat reply.
   For [Telegram edits](../../../docs/design/slack-discord-telegram.md#telegram-反馈修订),
   distinguish the delivery ID from the chat-scoped message ID. Exercise
-  edits before the original, conflicting targets, expiry and a later withdrawal in
+  out-of-order edits (including edits before the original), an edited review
+  command, conflicting targets, expiry and a later withdrawal in
   `social-im-callbacks.test.ts`. Keep edit subscriptions opt-in.
   On publication recovery, reuse the journaled card action id and await the
   send-side binding; a new opaque id changes the request and can duplicate a

@@ -22,10 +22,10 @@
 
 | 批次 | 当前可验证结果 | 后续验收 |
 | --- | --- | --- |
-| RQ01 | 一对一位置评分和按人工标注机制 ID 的配对评分、[固定 Git 源码核验](#登记和复算留出集) | 跨项目真实留出、标注复核和源码归档 |
+| RQ01 | 一对一位置评分和按人工标注机制 ID 的配对评分、[固定 Git 源码核验](#登记和复算留出集)、三个开源项目的 120 份未标注补丁归档和离线复算 | 按时间、项目与问题家族隔离样本，独立复核标注 |
 | RQ02 | 作者意图、基线路径规则、范围回执、缓存授权复查、重复读取计数、压缩前后全文与策略对照、[SVN 和 P4 的 API 重启恢复](#固定版本与重启恢复)、[重排队](../../packages/server/test/deferral-manager.test.ts)与[影子回放](../../packages/server/test/review-orchestrator.test.ts)的意图隔离、IM 指定提交无虚构意图 | 在真实样本抽查意图与证据范围 |
 | RQ03 | 托管 PR、GitLab MR 和单问题 IM 回执、[移行与改写候选](../design/review-feedback.md#按版本比较问题)、三轮相似问题提示、跨指纹人工配对与发布标注、[三平台四轮回归](builtin-agent-whitepaper.md#托管问题的跨轮复审) | 行评与工单回执抽查、跨指纹及已关闭报告的复发处置、增量覆盖和误合并抽查 |
-| RQ04 | 单仓库鉴权、GitLab MR 评论、Forgejo 兼容事件、[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)、旧摘要引用、IM 显式撤回、飞书与 Telegram 回复本人或单问题报告、[Telegram 乱序编辑](../design/slack-discord-telegram.md#telegram-反馈修订) | 真实账号和平台版本验收、其他 IM 编辑与删除事件、无投递记录的历史缺口 |
+| RQ04 | 单仓库鉴权、GitLab MR 评论、Forgejo 兼容事件、[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)、旧摘要引用、IM 显式撤回、飞书与 Telegram 回复本人或单问题报告、[Telegram 乱序编辑](../design/slack-discord-telegram.md#telegram-反馈修订) | 真实账号和平台原生 Webhook 验收、其他 IM 编辑与删除事件、无投递记录的历史缺口 |
 | RQ05 | 规则汇总、[独立影子分析](../design/review-feedback.md#单仓库影子分析)、全局与工作区费用预留、人工裁决和[反馈链配对评分](#反馈链离线对照) | 真实链的盲审对照和处理时间 |
 | RQ06 | [CLI 模拟过滤](builtin-agent-whitepaper.md#候选复核的影子对照)和[服务端单候选作业](builtin-agent-whitepaper.md#服务端候选复核)支持独立判定、建议核查、持久化去重、可选的引用行复用和[候选过滤审计](#候选过滤审计) | 用授权样本核对误抑制、建议撤回与人工裁决 |
 | RQ07 | [质量面板](review-observability.md#评审质量与裁决)、按 PR 区分提交、已标注样本的重复率及复发计数、撤回重算、按日趋势、分项费用、CI 与覆盖缺口提示、脱敏汇总导出与配对回放 | 真实留出版本归档、跨轮统计与通知回执抽查、费用账本核对 |
@@ -84,7 +84,9 @@ node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-grouping
 
 ### 发布映射
 
-已实现 GitHub、Gitea 与兼容 Forgejo 的 `update_existing` 摘要、GitLab MR Note 以及飞书和 Telegram 的单问题通知回执。先运行[双连接测试](../../packages/store/test/review-feedback.test.ts)，再运行[签名及发布测试](../../packages/server/test/review-feedback-store.test.ts)，核对同轮重试写入次数、PATCH 后旧引用、伪造作者和丢失响应。真实平台分页及以下完整渠道矩阵仍待验收。
+已实现 GitHub、Gitea 与兼容 Forgejo 的 `update_existing` 摘要、GitLab MR Note 以及飞书和 Telegram 的单问题通知回执。先运行[双连接测试](../../packages/store/test/review-feedback.test.ts)，再运行[签名及发布测试](../../packages/server/test/review-feedback-store.test.ts)，核对同轮重试写入次数、PATCH 后旧引用、伪造作者和丢失响应。仍需在授权测试仓库验收原生事件投递和分页。
+
+隔离实例复验使用 [Gitea 1.25.4 与 GitLab CE 19.4.0](../testing-services.md) 和 [Forgejo 17.0.3](https://forgejo.org/docs/latest/admin/installation/docker/#using-rootless-image)。Gitea 和 Forgejo 分别创建真实 PR，发布摘要，同轮重试，再发布下一轮摘要。两个平台均只有一条托管评论，更新后 ID 不变。用真实评论内容在本机签名并重投两次，旧短码只关联原版一次。GitLab 在同一 MR 重试同一轮，核对 Note 作者、短码和远端 ID，只有一条摘要。GitLab 的评论回调使用模拟载荷。
 
 1. 保留 [fingerprint](../../packages/outputs/src/index.ts) 和所有已有发布幂等检查。默认指纹含文件、行、类别和消息，移行或改写会改变值。单独生成宿主拥有的 `findingId`，每轮记录 occurrence、原指纹、源码范围、报告版本及短引用。先在 SQLite 和 PostgreSQL 增加可回退的表和唯一约束，旧报告无映射时继续原流程。
 2. 身份范围包含 namespace、工作区绑定、trigger、平台实例、仓库、变更目标和来源仓库。PR/MR 按稳定编号跟踪，不按分支名合并。自动提交只按既有有效范围及祖先关系处理。SVN/P4、每提交独立发布和跨仓库 fork 不推断共享身份。
@@ -217,6 +219,7 @@ node packages/cli/dist/index.js eval --eval-dir eval/quality/cases --quality-pil
 
 - `--quality-manifest` 除原始指纹外还给出 `patch`，由换行统一、移除末尾空白的补丁文本计算 SHA-256。相同补丁换名字或更改金标仍算同一份，重复时拒绝计算。
 - 先在本地镜像固定 base、head 和对应树，按[仓库映射示例](../../example/README.md#source-and-candidate-evidence)在清单生成和配对复算时都传 `--quality-sources <file>`。逐例重算文件集合和完整 Git 补丁，核实提交、树与指纹。修改工作树不影响结果。改动历史补丁或在同一 Git 公共目录上冒充两个项目应失败。仅登记版本而未核验源码会保留 `source_unverified`。该命令不负责保存 Git 对象，需另行保留受控镜像。
+- 本地用 p-limit、clsx、nanoid 的 38、20、62 个非合并变更复验。分别打包 Git 对象，在空目录恢复并执行 `git fsck`。用原仓库和恢复库各生成一次清单，120 个补丁互异，两份清单逐项一致。样本未做家族去重和独立盲审，不能计入已验收的变更数。
 - 使用真实留出集时，在顶层增加 `holdout`。将校准集每条 `{project, family, patch}` 放入 `calibration` 数组，留出集每条在此基础上增加 `exampleId`、完整的 Git `base` 和 `head`、匿名复核人数组 `reviewers`，放入 `samples` 数组。核对结果文件、两组项目与家族隔离、补丁无交叉、留出 head 不重复。尝试把任一校准样本的补丁改成留出补丁，预期拒绝。
 - 高风险变更复核人不足两位或无登记时保留 `holdout` 阻碍。工具只检查已提供的记录。维护者还要核实来源、时间隔离、盲审独立性和裁决一致性。原合成示例没有真实登记。
 - 比较报告的 `losses` 以上一组已命中机制为分母，分列高风险损失、正常完成后漏检及未交付损失。基线命中数为零时比例为 `null`。对照原始候选才能判定误抑制。
@@ -254,7 +257,7 @@ node packages/cli/dist/index.js eval --eval-dir eval/quality/cases --quality-pil
 | 反馈提交后 | 每次写入后直接退出子进程。另一个进程依次重投原消息、同秒旧编辑、撤回后的新编辑 | 原消息只有一份，旧编辑未改写新结论，撤回后有效陈述为零 |
 | 领取后、请求前 | 领取后退出。用另一连接立即领取，再等 60 秒租约到期重试，分别用原租约和新租约结算 | 到期前无法接管，到期后同一作业换发租约，仅新租约能结算 |
 | 收到响应后、结算前 | 每库向本机发一次请求后退出。在测试库将作业期限调到过去，运行过期处理，尝试迟到结算和重复入队 | 请求仍为一次，旧结算被拒绝。清除快照引用和输入，费用保留为未知。总预算 100 微美元，预留 60 微美元后再次申请 60 微美元被拒绝 |
-| 业务库升级后 | 分别用 `3cebc818`（041）和 `84687937`（042）的存储代码写入反馈并保存一致性副本。升级至 043 后写入并编辑新反馈。分别用原版本验证升级库和原副本，再次升级副本 | 043 保留旧反馈，不补猜原消息 ID。两个旧版本均拒绝打开 043，均能读取各自的原副本。副本再次升级后仍有原记录 |
+| 业务库升级后 | 用 `3cebc818`（041）、`84687937`（042）和 `9e5b4de5`（043）的存储代码分别写反馈并保存一致性副本。升级至 044 后写入并编辑新反馈，登记待合并编辑和补收游标。重启后用原版本检查升级库和原副本，再次升级副本 | 六条路径均保留原记录。重启后修订和游标仍在，旧游标不能覆盖新位置。三个旧版本均拒绝打开 044，均能读取各自原副本。副本再次升级后原记录仍在 |
 
 ## 验证命令
 
