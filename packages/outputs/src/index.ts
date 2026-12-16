@@ -715,12 +715,12 @@ export interface ManagedReviewFeedback {
 	readonly botId: string;
 	readonly repositoryId?: string;
 	publish(problems: readonly ReviewProblem[], send: (references: readonly string[]) => Promise<DispatchResult>,
-		lookup: () => Promise<readonly ManagedReviewComment[]>): Promise<DispatchResult>;
+		lookup: () => Promise<readonly ManagedReviewComment[]>, placement?: "line"): Promise<DispatchResult>;
 }
 
 async function publishManagedReview(
 	options: GithubPullRequestReviewOptions | GiteaPullRequestReviewOptions,
-	channel: string, summary: string, problems: readonly ReviewProblem[], reviewedFiles: readonly string[] | undefined,
+	channel: string, summary: string, problems: readonly ReviewProblem[], coverage: PullRequestReviewPublishOptions | undefined,
 	lookup: () => Promise<readonly ManagedReviewComment[]>,
 	post: (body: string) => Promise<DispatchResult>,
 	patch: (id: number, body: string) => Promise<DispatchResult>,
@@ -731,7 +731,8 @@ async function publishManagedReview(
 			?? comments.filter(comment => comment.scope === undefined).at(-1);
 		if (!latest) return post(buildReviewSummaryCommentBody(summary, current, new Set(), channel, options.headSha));
 		return patch(latest.id, await updateReviewSummaryBody(
-			latest.body, summary, current, channel, options.headSha, reviewedFiles, options.resolutionAnalyzer,
+			latest.body, summary, current, channel, options.headSha, coverage?.reviewedFiles,
+			coverage?.incompleteCoverage ? retainUnverified : options.resolutionAnalyzer,
 		));
 	};
 	if (!options.feedback || !problems.length) return send(problems);
@@ -786,6 +787,7 @@ export interface GiteaPullRequestReviewOptions {
 
 export interface PullRequestReviewPublishOptions {
 	readonly reviewedFiles?: readonly string[];
+	readonly incompleteCoverage?: boolean;
 }
 
 export interface GiteaPullRequestReviewDispatcher {
@@ -1175,7 +1177,7 @@ export function createGiteaPullRequestReviewDispatcher(
 			}
 
 			if (updateStrategy === "update_existing") {
-				result = await publishManagedReview(options, channel, trimmed, allProblems, publishOptions?.reviewedFiles,
+				result = await publishManagedReview(options, channel, trimmed, allProblems, publishOptions,
 					listManagedReviewComments, postComment, patchComment);
 			} else if (trimmed.length > 0 && result === undefined) {
 				if (reviewMode === "comment") {
@@ -1491,7 +1493,7 @@ export function createGithubPullRequestReviewDispatcher(
 			}
 
 			if (updateStrategy === "update_existing") {
-				result = await publishManagedReview(options, channel, trimmed, allProblems, publishOptions?.reviewedFiles,
+				result = await publishManagedReview(options, channel, trimmed, allProblems, publishOptions,
 					listManagedReviewComments, postComment, patchComment);
 			} else if (trimmed.length > 0 && result === undefined) {
 				if (reviewMode === "comment") {
@@ -1919,6 +1921,7 @@ async function postManagedIssue(
 }
 
 export interface GithubProblemIssueOptions {
+	readonly closureReceipts?: IssueClosureReceipts;
 	readonly baseUrl?: string;
 	readonly token?: string;
 	readonly owner: string;
@@ -1953,8 +1956,69 @@ export interface GithubProblemIssueOptions {
 	readonly resolutionAnalyzer?: ProblemResolutionAnalyzer;
 }
 
-export interface ReconcileProblemsOptions {
-	readonly reviewedFiles?: readonly string[];
+export type ReconcileProblemsOptions = PullRequestReviewPublishOptions;
+
+/** The host partitions receipts by repository, bot, channel and numbered PR. */
+export interface IssueClosureReceipts {
+	readonly botId: string;
+	read(): Promise<{ number: number; digest: string } | undefined>;
+	remember(number: number, digest: string): Promise<void>;
+	forget(digest: string): Promise<void>;
+}
+
+function confirmedReopen(raw: unknown, number: number, gitlab: boolean) {
+	if (!raw || typeof raw !== "object") return false;
+	const row = raw as Record<string, unknown>;
+	return (gitlab ? row.iid : row.number) === number && (row.state === "open" || (gitlab && row.state === "opened"));
+}
+
+function closedIssueReceipt(raw: unknown, number: number, gitlab: boolean, botId: string) {
+	if (!raw || typeof raw !== "object") return;
+	const issue = raw as Record<string, unknown>;
+	const actor = (gitlab ? issue.author : issue.user) as { id?: unknown } | undefined;
+	const body = gitlab ? issue.description : issue.body;
+	if (issue.state !== "closed" || issue.pull_request || (gitlab ? issue.iid : issue.number) !== number ||
+		!Number.isSafeInteger(issue.id) || String(actor?.id) !== botId || typeof body !== "string" ||
+		typeof issue.title !== "string" || typeof issue.updated_at !== "string" ||
+		!Number.isFinite(Date.parse(issue.updated_at))) return;
+	const digest = createHash("sha256").update(JSON.stringify([
+		issue.id, number, botId, issue.title, body, issue.updated_at, issue.closed_at,
+	])).digest("hex");
+	return { title: issue.title, body, digest };
+}
+
+async function rememberClosure(receipts: IssueClosureReceipts | undefined, raw: unknown, number: number,
+	gitlab: boolean, expected: string, scope: string, head: string | undefined) {
+	if (!receipts || !head || extractCommitFromIssueBody(expected) !== head ||
+		extractConsolidatedScopeFingerprint(expected) !== scope || extractOpenProblemFingerprintsFromBody(expected).size ||
+		!extractResolvedProblemFingerprintsFromBody(expected).size) return;
+	const closed = closedIssueReceipt(raw, number, gitlab, receipts.botId);
+	// Accept omission of our final newline only at write confirmation. Hash the exact remote value for later reads.
+	if (closed && (closed.body === expected || (gitlab && closed.body + "\n" === expected))) {
+		await receipts.remember(number, closed.digest);
+	}
+}
+
+/** An unverified head must not create a duplicate of an already resolved report. */
+async function reopenRecurrence(receipts: IssueClosureReceipts, request: ManagedIssueRequest, path: string,
+	gitlab: boolean, scope: string, head: string | undefined, problems: readonly ReviewProblem[],
+	update: (issue: { title: string; body: string; state: string; number: number; iid: number }) => Promise<DispatchResult>,
+): Promise<DispatchResult[] | undefined> {
+	const saved = await receipts.read();
+	if (!saved) return;
+	if (!Number.isSafeInteger(saved.number) || saved.number < 1) throw new Error("Invalid closure receipt");
+	const raw = await request("GET", `${path}/issues/${saved.number}`);
+	const closed = closedIssueReceipt(raw, saved.number, gitlab, receipts.botId);
+	if (!closed || closed.digest !== saved.digest || extractConsolidatedScopeFingerprint(closed.body) !== scope) return;
+	const previous = extractCommitFromIssueBody(closed.body);
+	if (!head || !previous || head === previous) return [];
+	const verify = gitlab ? verifyGitlabCommitAtOrAfter : verifyCommitAtOrAfter;
+	if (await verify(request, path, previous, head) !== true) return [];
+	const resolved = extractResolvedProblemFingerprintsFromBody(closed.body);
+	if (!problems.some(problem => resolved.has(problem.fingerprint ?? computeProblemFingerprint(problem)))) return;
+	const result = await update({ title: closed.title, body: closed.body, state: "closed", number: saved.number, iid: saved.number });
+	await receipts.forget(saved.digest);
+	return [result];
 }
 
 export interface GithubProblemIssueDispatcher {
@@ -2422,7 +2486,9 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 			}
 		}
 
+		if (context?.reopen) body.state = "open";
 		const raw = await request("PATCH", `${repoPath}/issues/${existing.number}`, body);
+		if (context?.reopen && !confirmedReopen(raw, existing.number, false)) throw new Error("Unconfirmed issue reopen");
 		return {
 			channel,
 			status: "published",
@@ -2481,6 +2547,9 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 		}
 
 		const raw = await request("GET", `${repoPath}/issues/${issue.number}`);
+		if (categorization && issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined) {
+			await rememberClosure(options.closureReceipts, raw, issue.number, false, closeBody, currentScopeFingerprint, options.headSha);
+		}
 		return {
 			channel,
 			status: "published",
@@ -2490,7 +2559,7 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 	}
 
 	const dispatcher = {
-		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: { readonly reviewedFiles?: readonly string[] }): Promise<readonly DispatchResult[]> {
+		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: ReconcileProblemsOptions): Promise<readonly DispatchResult[]> {
 			const reviewedFiles = reconcileOptions?.reviewedFiles;
 			const problems = dedupProblemsByFingerprint([...rawProblems]);
 			let owners: OwnersConfig | undefined;
@@ -2503,15 +2572,24 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 			}
 
 			if (issueMode === "consolidated" || issueMode === "per_commit") {
-				const existingIssues = await listManagedOpenIssues();
 				const scopeFingerprint = currentScopeFingerprint;
+				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
+				const existingIssues = (await listManagedOpenIssues()).filter(issue => !numberedPull || issue.scopeFingerprint === scopeFingerprint);
+				if (numberedPull && existingIssues.length > 1) throw new Error("Ambiguous managed PR reports");
 				const existingConsolidated = existingIssues.find(
 					(issue) => issue.scopeFingerprint === scopeFingerprint,
 				);
 
 				const results: DispatchResult[] = [];
 				const preparedProblems = problems.map(ensureProblemFingerprint);
-				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
+				if (numberedPull && reconcileOptions?.incompleteCoverage && !preparedProblems.length) return results;
+				if (numberedPull && !existingConsolidated && preparedProblems.length && options.closureReceipts &&
+					(resolvedAction === "close" || resolvedAction === "mark_resolved")) {
+					const reopened = await reopenRecurrence(options.closureReceipts, request, repoPath, false, scopeFingerprint,
+						options.headSha, preparedProblems, issue => updateConsolidatedIssue(issue, preparedProblems, summary,
+							undefined, { scopeFingerprint, reopen: true }));
+					if (reopened) return reopened;
+				}
 
 				if (preparedProblems.length === 0) {
 					if (resolvedAction === "none") return results;
@@ -2602,7 +2680,8 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 						const confirmed = await confirmResolvedFingerprints(
 							categorized.resolvedFingerprints,
 							resolvedDetails,
-							options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
+							numberedPull && reconcileOptions?.incompleteCoverage ? retainUnverified :
+								options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
 						);
 						const retainedFingerprints = new Set([
 							...categorized.retainedFingerprints,
@@ -2788,10 +2867,6 @@ export function createGitlabMergeRequestReviewDispatcher(
 		return problem.lineCommentAllowed !== false && Boolean(options.baseSha && options.headSha);
 	}
 
-	function generalNoteBody(problem: ReviewProblem): Record<string, unknown> {
-		return { body: renderProblemMarkdown(problem) };
-	}
-
 	const notesEndpoint = `${mrPath}/notes`;
 	function verifiedNote(data: unknown): Record<string, unknown> | undefined {
 		if (!data || typeof data !== "object" || !options.feedback?.repositoryId) return;
@@ -2802,7 +2877,14 @@ export function createGitlabMergeRequestReviewDispatcher(
 			note.system !== false || note.internal === true || note.confidential === true || typeof note.body !== "string") return;
 		return { ...note, user };
 	}
-	async function findFeedbackNotes(): Promise<ManagedReviewComment[]> {
+	function matchesLineNote(note: Record<string, unknown>, problem: ReviewProblem) {
+		const position = note.position as Record<string, unknown> | undefined;
+		if (position && (position.new_path !== problem.file || position.new_line !== problem.line ||
+			position.head_sha !== options.headSha)) return false;
+		const body = String(note.body).replaceAll("\r\n", "\n").trimEnd();
+		return body.replace(/\n\nF-[0-9A-F]{16}$/u, "") === renderProblemMarkdown(problem).replaceAll("\r\n", "\n");
+	}
+	async function findFeedbackNotes(line?: ReviewProblem): Promise<ManagedReviewComment[]> {
 		const comments: ManagedReviewComment[] = [];
 		const ids = new Set<number>();
 		// Reconcile an uncertain POST only on a complete, bounded read. Never post a second copy.
@@ -2816,7 +2898,9 @@ export function createGitlabMergeRequestReviewDispatcher(
 				if (!Number.isSafeInteger(note?.id) || ids.has(note.id)) throw new Error("Ambiguous GitLab note page");
 				ids.add(note.id);
 				const verified = verifiedNote(note);
-				if (verified) comments.push(...parseManagedReviewComments([verified], options.feedback?.botId));
+				if (!verified) continue;
+				if (!line) comments.push(...parseManagedReviewComments([verified], options.feedback?.botId));
+				else if (matchesLineNote(verified, line)) comments.push({ id: note.id, body: note.body, scope: channel });
 			}
 			const next = response.headers?.get("x-next-page")?.trim();
 			const linked = /\brel\s*=\s*"?next\b/iu.test(response.headers?.get("link") ?? "");
@@ -2829,52 +2913,35 @@ export function createGitlabMergeRequestReviewDispatcher(
 	}
 	let attachSummaryLabels: (problems?: readonly ReviewProblem[]) => Promise<void> = () => Promise.resolve();
 
+	async function postProblem(problem: ReviewProblem, body: string): Promise<DispatchResult> {
+		if (canPublishLineComment(problem)) {
+			try {
+				return await post(`${mrPath}/discussions`, {
+					body, position: {
+						position_type: "text", base_sha: options.baseSha,
+						start_sha: options.startSha ?? options.baseSha, head_sha: options.headSha,
+						old_path: problem.file, new_path: problem.file, new_line: problem.line,
+					},
+				}, "GitLab merge request discussion API");
+			} catch (error) {
+				if (!(error instanceof OutputDispatchError) || !error.status || !shouldFallbackToGeneralComment(error.status)) throw error;
+			}
+		}
+		return post(notesEndpoint, { body }, "GitLab merge request note API");
+	}
+
 	const dispatcher: GitlabMergeRequestReviewDispatcher = {
 		async publishProblem(problem: ReviewProblem): Promise<DispatchResult> {
-			if (!canPublishLineComment(problem)) {
-				return post(notesEndpoint, generalNoteBody(problem), "GitLab merge request note API");
-			}
-
-			const discussionsEndpoint = `${mrPath}/discussions`;
-			const body = {
-				body: renderProblemMarkdown(problem),
-				position: {
-					position_type: "text",
-					base_sha: options.baseSha,
-					start_sha: options.startSha ?? options.baseSha,
-					head_sha: options.headSha,
-					old_path: problem.file,
-					new_path: problem.file,
-					new_line: problem.line,
-				},
-			};
-
-			const response = await fetchImpl(discussionsEndpoint, {
-				method: "POST",
-				headers,
-				body: JSON.stringify(body),
-			});
-
-			if (!response.ok) {
-				if (shouldFallbackToGeneralComment(response.status)) {
-					await response.text();
-					return post(notesEndpoint, generalNoteBody(problem), "GitLab merge request note API");
-				}
-
-				throw new OutputDispatchError(`GitLab merge request discussion API returned ${response.status}.`, {
-					status: response.status,
-					responseBody: await response.text(),
-				});
-			}
-
-			const raw = await response.json();
-			const externalId = extractExternalId(raw);
-			return {
-				channel,
-				status: "published",
-				...(externalId ? { externalId } : {}),
-				raw,
-			};
+			const text = renderProblemMarkdown(problem);
+			if (!options.feedback) return postProblem(problem, text);
+			return options.feedback.publish([problem], async ([reference]) => {
+				const sent = await postProblem(problem, text + "\n\n" + reference);
+				// GitLab returns a thread for a diff and a note for a fallback. Only the note owns the reference.
+				const notes = (sent.raw as { notes?: unknown } | undefined)?.notes;
+				const note = verifiedNote(Array.isArray(notes) && notes.length === 1 ? notes[0] : sent.raw);
+				if (!note || !matchesLineNote(note, problem)) throw new Error("Invalid GitLab line note receipt");
+				return { ...sent, raw: note, externalId: String(note.id) };
+			}, () => findFeedbackNotes(problem), "line");
 		},
 		async publishSummary(summary: string, problems?: readonly ReviewProblem[]): Promise<DispatchResult> {
 			let result: DispatchResult | undefined;
@@ -3009,6 +3076,7 @@ export function createGitlabMergeRequestReviewDispatcher(
 export type GitlabProblemIssueResolvedAction = "none" | "close" | "mark_resolved" | "delete";
 
 export interface GitlabProblemIssueOptions {
+	readonly closureReceipts?: IssueClosureReceipts;
 	readonly baseUrl?: string;
 	readonly token?: string;
 	readonly projectId: string | number;
@@ -3600,7 +3668,9 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 			}
 		}
 
+		if (context?.reopen) body.state_event = "reopen";
 		const raw = await request("PUT", `${projectPath}/issues/${existing.iid}`, body);
+		if (context?.reopen && !confirmedReopen(raw, existing.iid, true)) throw new Error("Unconfirmed issue reopen");
 		return {
 			channel,
 			status: "published",
@@ -3659,6 +3729,9 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 		}
 
 		const raw = await request("GET", `${projectPath}/issues/${issue.iid}`);
+		if (categorization && issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined) {
+			await rememberClosure(options.closureReceipts, raw, issue.iid, true, closeBody, currentScopeFingerprint, options.headSha);
+		}
 		return {
 			channel,
 			status: "published",
@@ -3668,7 +3741,7 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 	}
 
 	const dispatcher = {
-		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: { readonly reviewedFiles?: readonly string[] }): Promise<readonly DispatchResult[]> {
+		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: ReconcileProblemsOptions): Promise<readonly DispatchResult[]> {
 			const reviewedFiles = reconcileOptions?.reviewedFiles;
 			const problems = dedupProblemsByFingerprint([...rawProblems]);
 			let owners: OwnersConfig | undefined;
@@ -3681,15 +3754,24 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 			}
 
 			if (issueMode === "consolidated" || issueMode === "per_commit") {
-				const existingIssues = await listManagedOpenIssues();
 				const scopeFingerprint = currentScopeFingerprint;
+				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
+				const existingIssues = (await listManagedOpenIssues()).filter(issue => !numberedPull || issue.scopeFingerprint === scopeFingerprint);
+				if (numberedPull && existingIssues.length > 1) throw new Error("Ambiguous managed PR reports");
 				const existingConsolidated = existingIssues.find(
 					(issue) => issue.scopeFingerprint === scopeFingerprint,
 				);
 
 				const results: DispatchResult[] = [];
 				const preparedProblems = problems.map(ensureProblemFingerprint);
-				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
+				if (numberedPull && reconcileOptions?.incompleteCoverage && !preparedProblems.length) return results;
+				if (numberedPull && !existingConsolidated && preparedProblems.length && options.closureReceipts &&
+					(resolvedAction === "close" || resolvedAction === "mark_resolved")) {
+					const reopened = await reopenRecurrence(options.closureReceipts, request, projectPath, true, scopeFingerprint,
+						options.headSha, preparedProblems, issue => updateConsolidatedIssue(issue, preparedProblems, summary,
+							undefined, { scopeFingerprint, reopen: true }));
+					if (reopened) return reopened;
+				}
 
 				if (preparedProblems.length === 0) {
 					if (resolvedAction === "none") return results;
@@ -3780,7 +3862,8 @@ export function createGitlabProblemIssueDispatcher(options: GitlabProblemIssueOp
 						const confirmed = await confirmResolvedFingerprints(
 							categorized.resolvedFingerprints,
 							resolvedDetails,
-							options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
+							numberedPull && reconcileOptions?.incompleteCoverage ? retainUnverified :
+								options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
 						);
 						const retainedFingerprints = new Set([
 							...categorized.retainedFingerprints,
@@ -4080,6 +4163,7 @@ export interface OwnersConfig {
 }
 
 export interface GiteaProblemIssueOptions {
+	readonly closureReceipts?: IssueClosureReceipts;
 	readonly baseUrl: string;
 	readonly token?: string;
 	readonly owner: string;
@@ -4653,6 +4737,7 @@ function buildUpdatedConsolidatedIssueTitle(
 
 interface ConsolidatedIssueUpdateContext {
 	readonly scopeFingerprint: string;
+	readonly reopen?: boolean;
 	readonly headSha?: string;
 }
 
@@ -5652,7 +5737,9 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 			}
 		}
 
+		if (context?.reopen) body.state = "open";
 		const raw = await request("PATCH", `${repoPath}/issues/${existing.number}`, body);
+		if (context?.reopen && !confirmedReopen(raw, existing.number, false)) throw new Error("Unconfirmed issue reopen");
 		return {
 			channel,
 			status: "published",
@@ -5721,6 +5808,9 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 		}
 
 		const raw = await request("GET", `${repoPath}/issues/${issue.number}`);
+		if (categorization && issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined) {
+			await rememberClosure(options.closureReceipts, raw, issue.number, false, closeBody, currentScopeFingerprint, options.headSha);
+		}
 		return {
 			channel,
 			status: "published",
@@ -5730,7 +5820,7 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 	}
 
 	const dispatcher = {
-		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: { readonly reviewedFiles?: readonly string[] }): Promise<readonly DispatchResult[]> {
+		async reconcileProblems(rawProblems: readonly ReviewProblem[], summary?: string, reconcileOptions?: ReconcileProblemsOptions): Promise<readonly DispatchResult[]> {
 			const reviewedFiles = reconcileOptions?.reviewedFiles;
 			const problems = dedupProblemsByFingerprint([...rawProblems]);
 			let owners: OwnersConfig | undefined;
@@ -5743,15 +5833,24 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 			}
 
 			if (issueMode === "consolidated" || issueMode === "per_commit") {
-				const existingIssues = await listManagedOpenIssues();
 				const scopeFingerprint = currentScopeFingerprint;
+				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
+				const existingIssues = (await listManagedOpenIssues()).filter(issue => !numberedPull || issue.scopeFingerprint === scopeFingerprint);
+				if (numberedPull && existingIssues.length > 1) throw new Error("Ambiguous managed PR reports");
 				const existingConsolidated = existingIssues.find(
 					(issue) => issue.scopeFingerprint === scopeFingerprint,
 				);
 
 				const results: DispatchResult[] = [];
 				const preparedProblems = problems.map(ensureProblemFingerprint);
-				const numberedPull = issueMode === "consolidated" && options.targetKind === "pull_request" && options.pullNumber !== undefined;
+				if (numberedPull && reconcileOptions?.incompleteCoverage && !preparedProblems.length) return results;
+				if (numberedPull && !existingConsolidated && preparedProblems.length && options.closureReceipts &&
+					(resolvedAction === "close" || resolvedAction === "mark_resolved")) {
+					const reopened = await reopenRecurrence(options.closureReceipts, request, repoPath, false, scopeFingerprint,
+						options.headSha, preparedProblems, issue => updateConsolidatedIssue(issue, preparedProblems, summary,
+							undefined, { scopeFingerprint, reopen: true }));
+					if (reopened) return reopened;
+				}
 
 				if (preparedProblems.length === 0) {
 					if (resolvedAction === "none") return results;
@@ -5842,7 +5941,8 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 						const confirmed = await confirmResolvedFingerprints(
 							categorized.resolvedFingerprints,
 							resolvedDetails,
-							options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
+							numberedPull && reconcileOptions?.incompleteCoverage ? retainUnverified :
+								options.resolutionAnalyzer ?? (numberedPull ? retainUnverified : undefined),
 						);
 						const retainedFingerprints = new Set([
 							...categorized.retainedFingerprints,

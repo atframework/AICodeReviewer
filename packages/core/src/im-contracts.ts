@@ -105,6 +105,7 @@ export type ImDeliveryKind = "message" | "event" | "card_action";
  */
 export type ImEventContent =
   | { readonly kind: "message"; readonly text: string }
+  | { readonly kind: "message_recall"; readonly messageId: string; readonly chatId: string; readonly time: number }
   | { readonly kind: "card_action"; readonly actionId: string }
   | { readonly kind: "lifecycle"; readonly event: string }
   /** WeCom API-bot stream refresh: acknowledged and typed, never a review trigger (S03). */

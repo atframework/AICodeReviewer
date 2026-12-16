@@ -3456,6 +3456,15 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     wir: true,
     ui: "select",
   }),
+  g("outputs.channels[].reopen_on_recurrence", {
+    t: "ZodBoolean",
+    own: "entity",
+    ent: "channel",
+    cap: "consolidated PR issues with confirmed closure receipts",
+    con: "packages/server/src/bootstrap.ts problem issue dispatchers",
+    wir: true,
+    ui: "toggle",
+  }),
   g("outputs.channels[].assign_committer", {
     t: "ZodBoolean",
     own: "entity",

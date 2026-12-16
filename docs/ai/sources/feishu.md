@@ -1,10 +1,12 @@
 # Feishu application API
 
-- last_checked: 2026-09-21 (authentication, send, directory); 2026-09-22 (recall, UUID deduplication), 2026-12-15 (reply identity)
+- last_checked: 2026-09-21 (authentication, send, directory); 2026-09-22 (recall, UUID deduplication), 2026-12-15 (reply identity), 2026-12-16 (owner recall events)
 - next_review: before changing authentication, message or directory contracts
 - update_trigger: API errors, permission changes, card rendering changes, SDK model changes
 
 The [message resource](https://open.larksuite.com/document/server-docs/im-v1/message/intro) distinguishes the immediate `parent_id` from the thread's `root_id`. The installed Node SDK exposes both as optional fields on `im.message.receive_v1`. For a reply without a short code, use only the direct parent in the authenticated event. Verify the original grant and current authorization in [feedback admission](../../../packages/server/src/im/feedback.ts).
+
+The [recall event](https://open.feishu.cn/document/server-docs/im-v1/message/events/recalled.md) and installed Node SDK 1.77.0 expose `im.message.recalled_v1` with a message ID, group chat ID, millisecond time and recall type. Only `message_owner` expresses the author's action. Verify the application and tenant before resolving the original group message. Never infer a new sender from a moderator recall.
 
 Official documentation entrypoints:
 

@@ -371,6 +371,7 @@ Narrative: [Output channels and routing](/en/configuration/outputs/).
 | `outputs.channels[].issue_mode` | enum | — | `per_problem`, `consolidated`, `per_commit` |
 | `outputs.channels[].issue_link_card` | enum | — | Feishu/WeCom report content when the summary route also records a managed issue or PR/MR review and the IM message links to it: `brief` (default, headline + review target/repository + count + link), `titles` (adds one title line per problem), `full` (complete problem sections); `feishu_bot`/`feishu_app`/`wecom_bot`/`wecom_app` only |
 | `outputs.channels[].resolved_action` | enum | — | `none`, `close`, `mark_resolved`, `delete` (Gitea only) |
+| `outputs.channels[].reopen_on_recurrence` | boolean | `false` | Reopen a verified, unchanged consolidated issue for the same PR or MR when a later commit reintroduces a resolved fingerprint. Requires `close` or `mark_resolved` and a stored closure receipt. |
 | `outputs.channels[].assign_committer` | boolean | — | Assign the resolved review author to new managed issues (default `true`); email blacklist blocks API/pusher fallback; OWNERS remain independent |
 | `outputs.channels[].owners_file` | string | — | Owners file path (default `OWNERS`) |
 | `outputs.channels[].add_owners_as_assignees` | boolean | — | Add matched OWNERS entries as assignees |

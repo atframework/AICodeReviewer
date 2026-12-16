@@ -749,7 +749,7 @@ developer console.
 ## Feedback on a PR summary
 
 Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
-and migrate persistent storage through `044_im_feedback_receipts`. Use a separate
+and migrate persistent storage through `045_review_issue_closures`. Use a separate
 `im.command_bindings` entry with `commands: [feedback]`. Specify exact typed
 actors, the permitted conversations and 1–32 repository aliases. Each alias
 must match the static workspace, trigger and full repository name. Scope
@@ -775,7 +775,9 @@ with `aicr feedback fixed` or `aicr feedback withdraw`. The same grant must stil
 authorize the original reference. Forwarded text and thread roots cannot identify
 the parent.
 
-[Telegram](/en/integrations/telegram/#reply-to-feedback-and-edit-a-statement) also supports direct replies to your own active feedback and optional edit synchronization. Edits on other IM platforms and ordinary IM message deletions are not synchronized.
+For Feishu groups, subscribe to `im.message.recalled_v1` to retract an individual feedback statement when its author recalls the message. Both callbacks and long connections support this. Moderator recalls and private chats are excluded. If the recall arrives first, AICR can match the original for up to 24 hours within the shared limit of 1024 pending revisions per namespace. For older messages without a stored group identity, use the explicit withdrawal command.
+
+[Telegram](/en/integrations/telegram/#reply-to-feedback-and-edit-a-statement) also supports direct replies to your own active feedback and optional edit synchronization. Other edits and deletions are not synchronized.
 
 In Feishu app chats (`chat_id`) and Telegram, you can also reply directly to a bot report containing one finding. Use the same command as for your own feedback. AICR checks both the report and delivery receipts. Include the short code when a receipt is missing, the report lists several findings or you switch chats.
 

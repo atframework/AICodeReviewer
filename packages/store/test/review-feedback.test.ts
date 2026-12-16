@@ -23,6 +23,16 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       const isolated = createReviewFeedbackStore(one, "receipt");
       const projectKey = "b".repeat(64);
       const firstEntry = { reference: "F-ABCDEF0123456789", findingId: receipt, fingerprint: projectKey };
+      const closed = a.issueClosures(projectKey, "9");
+      const concurrent = b.issueClosures(projectKey, "9");
+      await closed.remember(17, receipt);
+      expect(await concurrent.read()).toEqual({ number: 17, digest: receipt });
+      expect(await isolated.issueClosures(projectKey, "9").read()).toBeUndefined();
+      await concurrent.remember(23, projectKey);
+      await closed.forget(receipt);
+      expect(await closed.read()).toEqual({ number: 23, digest: projectKey });
+      await concurrent.forget(projectKey);
+      expect(await closed.read()).toBeUndefined();
       const reportVersion = "c".repeat(64);
       await isolated.confirmImReport(receipt, projectKey, receipt, "firstEntry", projectKey);
       await isolated.reserve(receipt, reportVersion, [firstEntry], undefined, { pull: 11, run: "firstEntry" });

@@ -27,10 +27,18 @@ type RunOptions = {
   issueMode?: "consolidated" | "per_commit";
   resolvedAction?: "close" | "mark_resolved" | "none";
   reviewedFiles?: readonly string[];
+  incompleteCoverage?: boolean;
 };
 
 describe.each(["github", "gitea", "gitlab"] as const)("%s consolidated issue recurrence", provider => {
-  function harness(pullNumber?: number) {
+  function harness(pullNumber?: number, tracking = false) {
+    let closed: { number: number; digest: string } | undefined;
+    const closureReceipts = {
+      botId: "9",
+      read: async () => closed,
+      remember: async (number: number, digest: string) => { closed = { number, digest }; },
+      forget: async (digest: string) => { if (closed?.digest === digest) closed = undefined; },
+    };
     const issues = new Map<number, StoredIssue>();
     const writes: { method: string; number?: number; body: Record<string, unknown> }[] = [];
     let ancestry = "ahead";
@@ -56,7 +64,8 @@ describe.each(["github", "gitea", "gitlab"] as const)("%s consolidated issue rec
       const number = numberText ? Number(numberText) : undefined;
       if (method === "GET" && number !== undefined) {
         const issue = issues.get(number)!;
-        return response({ ...issue, description: issue.body });
+        return response({ ...issue, id: 900 + number, updated_at: "2026-11-01T11:00:00Z",
+          author: { id: 9 }, user: { id: 9 }, description: issue.body });
       }
       const body = JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
       if (method === "POST" && parsed.pathname.endsWith("/issues")) {
@@ -73,20 +82,23 @@ describe.each(["github", "gitea", "gitlab"] as const)("%s consolidated issue rec
         if (typeof body.title === "string") issue.title = body.title;
         if (typeof (body.body ?? body.description) === "string") issue.body = String(body.body ?? body.description);
         if (body.state === "closed" || body.state_event === "close") issue.state = "closed";
+        if (body.state === "open" || body.state_event === "reopen") issue.state = "open";
         return response({ ...issue, description: issue.body });
       }
       throw new Error(`Unexpected ${method} ${url}`);
     };
     const run = (headSha: string, problems: readonly ReviewProblem[], resolutionAnalyzer?: ProblemResolutionAnalyzer,
       overrides: RunOptions = {}) => {
-      const { reviewedFiles = ["recurring.ts", "remaining.ts", "fixed.ts", "new.ts"], summary = `Summary at ${headSha}`, ...settings } = overrides;
+      const { reviewedFiles = ["recurring.ts", "remaining.ts", "fixed.ts", "new.ts"], summary = `Summary at ${headSha}`,
+        incompleteCoverage = false, ...settings } = overrides;
       const options = { owner: "org", repo: "repo", channelName: "findings", headSha,
+        ...(tracking ? { closureReceipts } : {}),
         ...(pullNumber ? { targetKind: "pull_request", pullNumber } : { targetKind: "push" }),
         assignCommitter: false, fetch, ...(resolutionAnalyzer ? { resolutionAnalyzer } : {}), ...settings };
       const dispatcher = provider === "gitlab" ? createGitlabProblemIssueDispatcher({ ...options, projectId: "org/repo" })
         : provider === "gitea" ? createGiteaProblemIssueDispatcher({ ...options, baseUrl: "https://gitea.example" })
         : createGithubProblemIssueDispatcher(options);
-      return dispatcher.reconcileProblems(problems, summary, { reviewedFiles });
+      return dispatcher.reconcileProblems(problems, summary, { reviewedFiles, incompleteCoverage });
     };
     const seed = async () => {
       await run("original", originalProblems, async () => new Set());
@@ -98,6 +110,43 @@ describe.each(["github", "gitea", "gitlab"] as const)("%s consolidated issue rec
     return { issues, writes, run, seed, setAncestry: (value: string) => { ancestry = value; },
       setComparison: (value: unknown) => { comparison = value; } };
   }
+
+  it("reopens a confirmed closed PR report once only for a later exact recurrence", async () => {
+    const h = harness(7, true);
+    const confirm = async () => new Set(["recurring", "fixed"]);
+    await h.run("head1", [recurrence, originalProblems[2]!], confirm);
+    await h.run("head2", [], confirm);
+    const issue = h.issues.get(17)!;
+    expect(issue.state).toBe("closed");
+    const before = h.writes.length;
+    await h.run("head2", [recurrence], confirm);
+    h.setAncestry("behind");
+    await h.run("head1", [recurrence], confirm);
+    h.setAncestry("unknown");
+    await h.run("unproven", [recurrence], confirm);
+    expect(h.writes).toHaveLength(before);
+    h.setAncestry("ahead");
+    await h.run("head3", [recurrence], confirm);
+    await h.run("head3", [recurrence], confirm);
+    expect(h.writes).toHaveLength(before + 1);
+    expect(h.issues.size).toBe(1);
+    expect(issue.state).toBe("open");
+    expect(fingerprints(issue.body, "open")).toEqual(["recurring"]);
+    expect(fingerprints(issue.body, "resolved")).toEqual(["fixed"]);
+  });
+
+  it.each(["manual", "edited", "unrelated"])("does not reopen a %s closed report", async mode => {
+    const h = harness(7, true);
+    const confirm = async () => new Set(["recurring"]);
+    await h.run("head1", [recurrence], confirm);
+    const issue = h.issues.get(17)!;
+    if (mode === "manual") issue.state = "closed";
+    else await h.run("head2", [], confirm);
+    if (mode === "edited") issue.body += "manual change";
+    await h.run("head3", [mode === "unrelated" ? unrelated : recurrence], confirm);
+    expect(issue.state).toBe("closed");
+    expect(h.issues.get(18)?.state).toBe("open");
+  });
 
   if (provider === "gitea") it("requires a connected parent chain when compare omits ahead/behind status", async () => {
     const h = harness(8);
@@ -186,6 +235,26 @@ describe.each(["github", "gitea", "gitlab"] as const)("%s consolidated issue rec
     expect(h.writes).toHaveLength(1);
     expect(approve).not.toHaveBeenCalled();
     expect(issue).toEqual(snapshot);
+  });
+
+  it("retains prior diagnostics on partial reviews and fences other PRs and ambiguous copies", async () => {
+    const h = harness(7);
+    const confirm = vi.fn<ProblemResolutionAnalyzer>().mockResolvedValue(new Set(["recurring"]));
+    await h.run("base", [recurrence], confirm);
+    const issue = h.issues.get(17)!;
+    const foreign = { ...issue, number: 18, iid: 18, body: issue.body.replace(/scope_fingerprint=\w+/u, "scope_fingerprint=0000000000000000") };
+    h.issues.set(18, foreign);
+    const before = foreign.body;
+    await h.run("partial", [], confirm, { incompleteCoverage: true });
+    expect(h.writes).toHaveLength(1);
+    await h.run("partial2", [unrelated], confirm, { incompleteCoverage: true });
+    expect(fingerprints(issue.body, "open")).toEqual(["recurring", "unrelated"]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(foreign.body).toBe(before);
+    expect(foreign.state).toBe("open");
+    h.issues.set(19, { ...issue, number: 19, iid: 19 });
+    await expect(h.run("head", [], confirm)).rejects.toThrow(/Ambiguous/u);
+    expect(h.writes).toHaveLength(2);
   });
 
   it("never resolves a missing PR diagnostic without a successful analyzer", async () => {

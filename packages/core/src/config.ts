@@ -471,6 +471,7 @@ export const outputChannelSchema = z
     resolved_action: z
       .enum(["none", "close", "mark_resolved", "delete"])
       .optional(),
+    reopen_on_recurrence: z.boolean().optional(),
     assign_committer: z.boolean().optional(),
     owners_file: z.string().min(1).optional(),
     add_owners_as_assignees: z.boolean().optional(),

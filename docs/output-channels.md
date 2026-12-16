@@ -337,7 +337,7 @@ confirmed issue or PR/MR comment/URL instead of duplicating every problem body.
 The IM channel retains the full report whenever no link covers the current
 report. This includes failed or empty writes, lifecycle-only issue updates, and
 `per_problem` routing with multiple findings and no consolidated report link.
-GitLab note receipts retain their `#note_<id>` anchor during publication recovery.
+With authenticated feedback enabled, a GitLab line receipt identifies the note within the discussion. A fallback note keeps the same short code. Replaying the line and summary in a different order preserves their independent receipts. GitLab note receipts retain their `#note_<id>` anchor during publication recovery.
 `outputs.channels[].issue_link_card` (`feishu_bot`, `feishu_app`,
 `wecom_bot`, `wecom_app`) selects the linked report content:
 
@@ -437,6 +437,10 @@ review is already running, the latest matching comment command becomes a single
 pending re-review and runs after the current review completes.
 
 ## Managed problem issue fetch limit
+
+For numbered PR or MR reports the host limits reconciliation to that channel and pull number. A partial review retains missing findings. Multiple open reports for that same scope require manual reconciliation.
+
+With [receipt-based reopening](../example/README.md#reopen-a-confirmed-recurrence), a confirmed close records the issue number and a digest of the remote identity, title, body and timestamps. The publisher reads that specific issue again before considering a new report. Only an unchanged, bot-authored closure with a proven later commit and matching resolved fingerprint can be reopened. The update writes the new diagnostics and state together using [GitHub issue updates](https://docs.github.com/en/rest/issues/issues#update-an-issue), the Gitea-compatible PATCH or [GitLab issue updates](https://docs.gitlab.com/api/issues/#update-an-issue). Other resolved entries remain resolved. The feature is disabled by default.
 
 Managed issue lifecycle reconciliation is intentionally bounded. Before closing or deleting stale managed issues, AICR lists only the most recent open issues up to the effective `review.problem_issue.max_recent_issues` value:
 

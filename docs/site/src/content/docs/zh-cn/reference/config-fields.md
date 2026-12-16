@@ -341,6 +341,7 @@ fallback 必须是字面量，禁止 hash arguments。provider 变量必须适�
 | `outputs.channels[].issue_mode` | enum | — | `per_problem`、`consolidated`、`per_commit` |
 | `outputs.channels[].issue_link_card` | enum | — | summary 路由同时记录托管 issue 或 PR/MR 评审、IM 消息附带其链接时的飞书/企业微信内容：`brief`（默认，标题 + 仓库/目标信息 + 计数 + 链接）、`titles`（追加逐条问题标题）、`full`（完整问题区块）；仅 `feishu_bot`/`feishu_app`/`wecom_bot`/`wecom_app` |
 | `outputs.channels[].resolved_action` | enum | — | `none`、`close`、`mark_resolved`、`delete`（仅 Gitea） |
+| `outputs.channels[].reopen_on_recurrence` | boolean | `false` | 同一 PR 或 MR 的后续提交再次命中已解决指纹时，复开经核对且未被改动的合并工单。需要选择 `close` 或 `mark_resolved` 并保存关闭回执。 |
 | `outputs.channels[].assign_committer` | boolean | — | 创建托管 issue 时指派解析后的评审作者（默认 `true`）；邮箱黑名单阻止 API/pusher 兜底，OWNERS 独立处理 |
 | `outputs.channels[].owners_file` | string | — | owners 文件路径（默认 `OWNERS`） |
 | `outputs.channels[].add_owners_as_assignees` | boolean | — | 把匹配到的 OWNERS 条目加为 assignee |

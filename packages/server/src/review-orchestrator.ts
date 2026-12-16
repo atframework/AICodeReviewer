@@ -199,6 +199,8 @@ export interface ReviewSummaryPublishOptions {
   readonly finalForChannel?: boolean;
   readonly bypassNoProblemsPolicy?: boolean;
   readonly skipReconcile?: boolean;
+  /** A filtered or compressed review cannot prove that an absent problem is fixed. */
+  readonly incompleteCoverage?: boolean;
   readonly title?: string;
   readonly reviewedFiles?: readonly string[];
   /**
@@ -4533,6 +4535,7 @@ async function executeReviewInRunDirs(
     ...(headCommittedAt ? { headCommittedAt } : {}),
   };
   liveRun?.registry.update(liveRun.executionId, revisionStamp);
+  let filteredPaths = false;
   let changedPaths = [
     ...(options.changedPathsResolver?.(context) ??
       range.files ??
@@ -4549,6 +4552,7 @@ async function executeReviewInRunDirs(
     if (reviewPolicy) {
       const applied = applyReviewPathPolicy(changedPaths, reviewPolicy);
       if (applied.excluded.length > 0 || applied.truncated.length > 0) {
+        filteredPaths = true;
         console.info(
           JSON.stringify({
             level: "info",
@@ -4750,6 +4754,8 @@ async function executeReviewInRunDirs(
     options.diffContextLines ?? 3,
   );
   diff = commitPolicy.diff;
+  const policyFiles = new Set(commitPolicy.files);
+  filteredPaths ||= changedPaths.some(path => !policyFiles.has(path));
   changedPaths = [...commitPolicy.files];
   const materializeSourceFile = async (file: string): Promise<void> => {
     context.signal?.throwIfAborted();
@@ -4808,6 +4814,7 @@ async function executeReviewInRunDirs(
       diff,
       feedbackDiff,
       changedPaths,
+      incompleteCoverage: filteredPaths || !resume.analysis || resume.analysis.compressed === true,
       enableScrub: options.scrubSecrets !== false,
       allScrubMatches: [],
       preparedPrompt: {
@@ -5611,6 +5618,7 @@ async function executeReviewInRunDirs(
     diff,
     feedbackDiff,
     changedPaths,
+    incompleteCoverage: filteredPaths || compressed,
     enableScrub,
     allScrubMatches,
     preparedPrompt,
@@ -5842,6 +5850,7 @@ interface FinalizeReviewRunParams {
   readonly allScrubMatches: ScrubMatch[];
   readonly preparedPrompt: PreparedReviewPrompt;
   readonly compressed: boolean;
+  readonly incompleteCoverage: boolean;
   readonly originalTokenEstimate: number | undefined;
   readonly compressedTokenEstimate: number | undefined;
   readonly contextRepoResults: readonly ContextRepoMaterialization[];
@@ -6182,6 +6191,7 @@ async function finalizeReviewRun(
                   ...(renderedSummaryTitle
                     ? { title: renderedSummaryTitle }
                     : {}),
+                  ...(params.incompleteCoverage ? { incompleteCoverage: true } : {}),
                   ...(changedPaths.length > 0
                     ? { reviewedFiles: changedPaths }
                     : {}),

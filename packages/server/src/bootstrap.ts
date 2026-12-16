@@ -177,7 +177,7 @@ import {
 } from "@aicr/core";
 
 import type { VcsWebhookConfig } from "./webhook-common.js";
-import { bindReviewFeedback, imReportRecorder, managedReviewFeedback, readFindingComparison, readReviewFeedback } from "./review-feedback.js";
+import { bindReviewFeedback, imReportRecorder, managedIssueClosures, managedReviewFeedback, readFindingComparison, readReviewFeedback } from "./review-feedback.js";
 import { backfillReviewFeedback } from "./feedback-backfill.js";
 import { createImFeedbackReceiver } from "./im/feedback.js";
 import { RoutingReceiptResolver } from "./routing-resolver.js";
@@ -2665,6 +2665,14 @@ async function resolveSocialImAuthorId(options: {
   return match.status === "matched" ? ids.get(match.userId) : undefined;
 }
 
+function publicationCoverage(options?: ReviewSummaryPublishOptions) {
+  if (!options?.reviewedFiles && !options?.incompleteCoverage) return;
+  return {
+    ...(options.reviewedFiles ? { reviewedFiles: options.reviewedFiles } : {}),
+    ...(options.incompleteCoverage ? { incompleteCoverage: true } : {}),
+  };
+}
+
 export function createOutputPublisherFromConfig(
   config: AppConfig,
   channelName?: string,
@@ -2882,6 +2890,15 @@ export function createOutputPublisherFromConfig(
     "reviewUpdateStrategy",
   ) as "always_new" | "update_existing" | undefined;
   const headSha = reviewEvent?.headSha;
+  const issueRecovery = (project: string | number) => {
+    if (channel.reopen_on_recurrence !== true || !feedbackContext || !trigger?.review_feedback?.enabled ||
+        !reviewEvent || reviewEvent.provider !== trigger.kind || pullNumber === undefined || baseUrl !== trigger.base_url ||
+        (project !== workspaceRepoRef && !(trigger.kind === "gitlab" && String(project) === trigger.review_feedback.repository_id))) return {};
+    const closureReceipts = managedIssueClosures(feedbackContext.store, bindReviewFeedback(trigger,
+      buildWebhookConfigFromTrigger(config, trigger), feedbackContext.store), reviewEvent, feedbackContext.payload,
+      feedbackContext.runId, pullNumber, trigger, channel.name);
+    return closureReceipts ? { closureReceipts } : {};
+  };
   const feedback = feedbackContext && trigger?.review_feedback?.enabled && reviewEvent &&
     trigger.kind === reviewEvent.provider && channel.kind === (trigger.kind === "forgejo" ? "gitea" : trigger.kind) + "_pr_review" &&
     channelReviewUpdateStrategy !== "always_new" && baseUrl === triggerConfig.base_url &&
@@ -3101,9 +3118,7 @@ export function createOutputPublisherFromConfig(
                   options?.title,
                 ),
                 renderedProblems,
-                options?.reviewedFiles
-                  ? { reviewedFiles: options.reviewedFiles }
-                  : undefined,
+                publicationCoverage(options),
               );
             },
           }
@@ -3166,9 +3181,7 @@ export function createOutputPublisherFromConfig(
                   options?.title,
                 ),
                 renderedProblems,
-                options?.reviewedFiles
-                  ? { reviewedFiles: options.reviewedFiles }
-                  : undefined,
+                publicationCoverage(options),
               );
             },
           }
@@ -3284,6 +3297,7 @@ export function createOutputPublisherFromConfig(
     const ref = reviewEvent?.headSha ?? "main";
 
     const dispatcher = createGithubProblemIssueDispatcher({
+      ...issueRecovery(`${owner}/${repo}`),
       ...(githubApiBaseUrl ? { baseUrl: githubApiBaseUrl } : {}),
       ...(resolvedToken ? { token: resolvedToken } : {}),
       owner,
@@ -3369,9 +3383,7 @@ export function createOutputPublisherFromConfig(
         return dispatcher.reconcileProblems(
           renderedProblems,
           rendering.renderSummary(summary, renderedProblems, options?.title),
-          options?.reviewedFiles
-            ? { reviewedFiles: options.reviewedFiles }
-            : undefined,
+          publicationCoverage(options),
         );
       },
     };
@@ -3516,6 +3528,7 @@ export function createOutputPublisherFromConfig(
     const ref = reviewEvent?.headSha ?? "main";
 
     const dispatcher = createGitlabProblemIssueDispatcher({
+      ...issueRecovery(projectId),
       baseUrl,
       ...(resolvedToken ? { token: resolvedToken } : {}),
       projectId,
@@ -3601,9 +3614,7 @@ export function createOutputPublisherFromConfig(
         return dispatcher.reconcileProblems(
           renderedProblems,
           rendering.renderSummary(summary, renderedProblems, options?.title),
-          options?.reviewedFiles
-            ? { reviewedFiles: options.reviewedFiles }
-            : undefined,
+          publicationCoverage(options),
         );
       },
     };
@@ -3717,6 +3728,7 @@ export function createOutputPublisherFromConfig(
     const ref = reviewEvent?.headSha ?? "main";
 
     const dispatcher = createGiteaProblemIssueDispatcher({
+      ...issueRecovery(`${owner}/${repo}`),
       baseUrl,
       ...(resolvedToken ? { token: resolvedToken } : {}),
       owner,
@@ -3803,9 +3815,7 @@ export function createOutputPublisherFromConfig(
         return dispatcher.reconcileProblems(
           renderedProblems,
           rendering.renderSummary(summary, renderedProblems, options?.title),
-          options?.reviewedFiles
-            ? { reviewedFiles: options.reviewedFiles }
-            : undefined,
+          publicationCoverage(options),
         );
       },
     };

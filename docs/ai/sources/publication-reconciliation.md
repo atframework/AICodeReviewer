@@ -12,6 +12,8 @@
 issue 的浏览器链接字段为 `web_url`。AICR 从已确认回执中读取该字段，
 与 GitHub/Gitea 的 `html_url` 一同用于简要 IM 通知及跳过已发布渠道后的链接恢复。
 
+2026-12-16 在隔离 GitLab CE 19.4.0 中复验。提交的已解决正文以换行结束，关闭响应与随后读取的正文均少最后一个换行。完全按提交文本比较会漏记回执，复发时重复建单。仅在首次确认时兼容该差异，此后按实际回读值核对摘要。用[服务端重启回归](../../../packages/server/test/review-feedback-store.test.ts)核对关闭、复开和重试次数。差异讨论的回执使用其单条评论的数字 ID。
+
 2026-12-02 复核 GitLab 工单的 [创建](https://docs.gitlab.com/api/issues/#new-issue) 和
 [更新](https://docs.gitlab.com/api/issues/#update-an-issue) 契约。工单内容字段为
 `description`，更新使用 `PUT`。恢复时按原工单的项目和 `iid` 核对。

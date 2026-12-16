@@ -279,6 +279,12 @@ export function registerImCallbackRoutes(app: Hono, options: ImCallbackRoutesOpt
       }
       const feishuText = feishuResult.event.content.kind === "message" ? feishuResult.event.content.text : undefined;
       try {
+        if (feishuResult.event.content.kind === "message_recall") {
+          const recall = feishuResult.event.content;
+          await options.receiveFeedback?.(config, { connectionName: name, text: "", deliveryKey: recall.messageId,
+            actor: undefined, conversation: { kind: "group", id: recall.chatId }, feishuRecallTime: recall.time });
+          return response("", 200, { "content-type": "text/plain; charset=utf-8" });
+        }
         if (feishuText && await options.receiveFeedback?.(config, {
           connectionName: name, text: feishuText, deliveryKey: feishuResult.event.messageId ?? "",
           ...(feishuResult.event.parentMessageId ? { parentMessageId: feishuResult.event.parentMessageId } : {}),

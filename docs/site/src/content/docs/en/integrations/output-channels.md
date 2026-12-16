@@ -127,6 +127,12 @@ and [managed issue](/en/integrations/vcs-providers/#github-managed-issue).
 
 ## Managed problem-issue lifecycle
 
+For numbered PRs and MRs, partial coverage cannot resolve an omitted finding. If the host filters paths or compresses the review context, a missing diagnostic stays open. Multiple matching open reports stop reconciliation. Reports for other PRs remain untouched.
+
+To reuse an automatically closed report, migrate persistent storage through `045_review_issue_closures`. Enable [authenticated review feedback](/en/configuration/agent/) for a static repository and set `reopen_on_recurrence: true` on the matching problem issue channel. Use `issue_mode: consolidated` and `resolved_action: close` or `mark_resolved`. The switch defaults to off.
+
+AICR records a verified closure under the configured bot and rechecks the remote report. A later commit must descend from the closing commit and repeat an exact resolved fingerprint. A manual closure, an edited report or a similar diagnostic cannot authorize a reopen. A retry or an unverified commit order leaves the verified closed report untouched.
+
 `gitea_problem_issue`, `github_problem_issue`, and `gitlab_problem_issue`
 reconcile stale managed
 issues across reviews. Key behaviors:

@@ -46,6 +46,15 @@ export class FeishuAppLongConnection {
     const connection = { identity, name: this.options.connectionName };
 
     const dispatcher = new EventDispatcher({}).register({
+      "im.message.recalled_v1": async data => {
+        if (this.disposed || data.app_id !== this.options.appId ||
+            (this.options.tenantKey && data.tenant_key !== this.options.tenantKey)) return;
+        const event = buildFeishuEvent({
+          header: { event_type: "im.message.recalled_v1", event_id: data.event_id, create_time: data.create_time },
+          event: data,
+        }, connection);
+        if (event.content.kind === "message_recall") await this.options.onMessage(event, async () => {});
+      },
       "im.message.receive_v1": async (data: Record<string, unknown>) => {
         try {
           // The SDK flattens v2 events: {event_type, event_id, create_time,

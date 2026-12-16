@@ -6,9 +6,9 @@ AICR 可收集 GitHub、Gitea、兼容 Gitea 事件的 Forgejo 以及 GitLab MR 
 
 ## 当前可用接口
 
-标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `044_im_feedback_receipts`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 且能验证签名或令牌的触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
+标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `045_review_issue_closures`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 且能验证签名或令牌的触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
 
-同仓库、同实例的 `update_existing` PR 渠道及 GitLab MR 摘要渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人摘要。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
+同仓库、同实例的 `update_existing` PR 渠道及 GitLab MR 行评和摘要渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人评论。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
 
 可信宿主先检查读取者的工作区权限，再调用 `bootstrapServerApp` 返回的 `options.readReviewFeedback?.({ triggerName, workspaceId, repositoryId, pullNumber })`。查询只返回当前允许名单内的最新有效陈述及能唯一绑定的版本。消息以作用域内的账号摘要标识操作者和原作者。摘要属于普通评论，行评的父 ID 与摘要 ID 即使数值相同也不能互认。此接口未开放 HTTP 路由。关闭开关保留既有表，移出允许名单会隐藏相应陈述，重新授权可恢复可见性。历史清理和保留期限尚未实现。
 
@@ -22,6 +22,8 @@ GitHub 和 Gitea 支持在一行 Markdown 引文中保留摘要行末的唯一�
 复验使用[签名与乱序回放](../../packages/server/test/review-feedback.test.ts)、[服务启动、发布与恢复](../../packages/server/test/review-feedback-store.test.ts)和[双库并发与重启](../../packages/store/test/review-feedback.test.ts)。使用授权测试账号核对真实平台的事件形态、分页、授权撤销与消息清理。仅有评审正文、缺少稳定消息 ID 的载荷不会入库。
 
 ### GitLab、Forgejo 与补收
+
+GitLab 行评使用[差异讨论](https://docs.gitlab.com/api/discussions/#create-a-merge-request-thread)中的单条 Note，核验机器人、项目、MR、正文及返回的行位置。定位信息不足或平台返回 403、422 时，普通评论沿用同一短码。回复必须明确提及机器人并带上短码。行评以本轮问题内容和位置区分，重排重试不会改变摘要序号。只有摘要参与评审轮次统计及单问题 IM 引用。
 
 GitLab 为每轮 MR 摘要创建一条 Note。指定实例地址和项目 ID，核对 MR 的目标项目、内部编号、机器人账号以及全部短码。创建响应丢失时，重试只读[评论列表](https://docs.gitlab.com/api/notes/#list-all-merge-request-notes)，每页 100 条，最多 10 页。遇到重复 ID、结果不唯一或分页不完整，保留待对账状态。接收 `Note Hook` 时只处理可验证的 MR 评论。讨论串 ID 不能证明直接父项。Forgejo 入口只接收与 Gitea 兼容的签名、事件头和正文，按[实例版本](https://forgejo.org/docs/latest/user/webhooks/)验收。
 
@@ -58,7 +60,7 @@ GitLab 为每轮 MR 摘要创建一条 Note。指定实例地址和项目 ID，�
 
 ### IM 单行反馈与按问题汇总
 
-先把业务库升级至 `044_im_feedback_receipts`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
+先把业务库升级至 `045_review_issue_closures`，再按[示例](../../example/README.md#im-feedback-on-a-published-pr)配置绑定。从本版确认发布的托管 PR 摘要复制短码。旧版没有项目索引的回执仍能在原 PR 查询，不能凭短码跨项目反查。记录不含 IM 消息正文、原始账号或会话 ID。
 
 1. [IM 回调](../../packages/server/src/im/callback-routes.ts)、[社交平台入口](../../packages/server/src/im/social-callback.ts)与长连接在平台认证后接收 `aicr feedback F-0123456789ABCDEF false_positive`。命令须独占一行。可用陈述为 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。本阶段每条命令只针对一个已有问题。
 2. [接收器](../../packages/server/src/im/feedback.ts)检查单独的 `feedback` 授权、连接身份、精确账号、会话、有效期和 1 至 32 个显式仓库别名。项目身份包含命名空间、工作区、触发器、实例、机器人、仓库 ID 与全名。只读取授权项目中命中该短码且已确认的版本。没有命中或命中多份都不写陈述。平台确认响应不表示已写入。Discord 仅私密确认收到请求。
@@ -68,6 +70,10 @@ GitLab 为每轮 MR 摘要创建一条 Note。指定实例地址和项目 ID，�
 在同一会话发送 `aicr feedback F-0123456789ABCDEF withdraw` 会撤回本授权、发送人及短码此前已接收的 IM 陈述。双库按作用域内的入库顺序处理，跨副本不比较机器时钟。重复投递的旧撤回不会影响后来提交的陈述。另一人、另一会话及 VCS 陈述保持不变。无法撤回尚未送达的消息。
 
 飞书 HTTP 回调和长连接支持直接回复自己的反馈。例如，发送带短码的陈述后，直接回复该消息并输入 `aicr feedback fixed` 或 `aicr feedback withdraw`。省略短码时只认[直接父消息](../ai/sources/feishu.md)，不读取话题根、引用正文或其他历史。父消息须在相同连接、授权、账号、会话和作用域下有效，原引用仍须唯一。写入时检查撤回记录并竞争同一个接收序号。并发冲突后重新检查。转发、父消息未到达或已撤回都不推断目标。显式短码仍按原命令独立解析。
+
+可在飞书应用订阅[消息撤回事件](https://open.feishu.cn/document/server-docs/im-v1/message/events/recalled)。HTTP 和长连接共用接收逻辑。仅对群聊的 `message_owner` 撤回生效。平台事件没有原作者账号，系统用连接、群和消息 ID 的摘要找回本版记录的原消息，再复查授权、账号有效期、项目和唯一引用。撤回只撤下原条目，不影响同一人的其他反馈，也不能恢复已执行的 `withdraw`。管理员代撤、私聊和缺少定位信息的旧记录不自动处理。
+
+若撤回先到，只为已配置反馈授权的群暂存定位摘要、时间及失效标记。与 Telegram 待合并修订共用 24 小时有效期和每命名空间 1024 条上限。没有原消息时不产生陈述。撤回回调不发回复，不触发模型或重评。
 
 回归覆盖[签名飞书与 PR 更新](../../packages/server/test/review-feedback-store.test.ts)、[企业微信回调](../../packages/server/test/im-callback-routes.test.ts)、[社交平台重投与撤权](../../packages/server/test/social-im-callbacks.test.ts)和[长连接更换](../../packages/server/test/im-long-connection-service.test.ts)。真实账号与平台版本仍待验收。
 

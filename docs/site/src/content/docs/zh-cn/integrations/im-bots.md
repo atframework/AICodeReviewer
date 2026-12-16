@@ -623,7 +623,7 @@ v2 节点执行新评审。启用自循环改进后，诊断会等待 IM 请求�
 
 ## 对 PR 摘要提交反馈
 
-先启用[签名 PR 反馈](/zh-cn/configuration/agent/#对-pr-摘要提供反馈)，将持久化业务库迁移至 `044_im_feedback_receipts`。在 `im.command_bindings` 单独添加一条 `commands: [feedback]` 绑定。明确账号类型和 ID、允许的会话及 1 至 32 个仓库别名。每个别名须匹配静态工作区、触发器和仓库全名。此命令不支持范围匹配器和 `allow_all_repositories: true`。
+先启用[签名 PR 反馈](/zh-cn/configuration/agent/#对-pr-摘要提供反馈)，将持久化业务库迁移至 `045_review_issue_closures`。在 `im.command_bindings` 单独添加一条 `commands: [feedback]` 绑定。明确账号类型和 ID、允许的会话及 1 至 32 个仓库别名。每个别名须匹配静态工作区、触发器和仓库全名。此命令不支持范围匹配器和 `allow_all_repositories: true`。
 
 从新发布的托管 PR 摘要中复制未解决问题的短码。飞书或企业微信发送单行 `aicr feedback F-0123456789ABCDEF fixed`。Slack 使用 `/aicr feedback F-0123456789ABCDEF fixed`。Discord 在命令参数中输入 `feedback F-0123456789ABCDEF fixed`。Telegram 群内使用 `/aicr@YourBot feedback F-0123456789ABCDEF fixed`。请替换实际短码和机器人名。支持 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。
 
@@ -633,7 +633,9 @@ v2 节点执行新评审。启用自循环改进后，诊断会等待 IM 请求�
 
 飞书中可直接回复本人在原会话中尚未撤回的反馈，输入 `aicr feedback fixed` 或 `aicr feedback withdraw`。原授权和短码须仍然有效。转发文字和话题根消息不能代替直接父消息。
 
-[Telegram](/zh-cn/integrations/telegram/#回复和修订反馈) 也支持直接回复自己的有效反馈，可选订阅编辑。其他平台的编辑和普通 IM 消息删除暂不同步。
+飞书群聊可订阅 `im.message.recalled_v1`。原作者撤回消息时，系统只撤销这条反馈。HTTP 回调和长连接都支持。管理员代撤和私聊不自动处理。先到的撤回最多等待 24 小时，每个命名空间与其他待合并修订共用 1024 条上限。旧消息没有群聊定位摘要时，请使用显式撤回命令。
+
+[Telegram](/zh-cn/integrations/telegram/#回复和修订反馈) 也支持直接回复自己的有效反馈，可选订阅编辑。其他编辑和删除暂不同步。
 
 飞书应用（`chat_id`）和 Telegram 还支持直接回复同一会话中只有一个问题的机器人报告，命令与回复本人时相同。需要已确认的报告和通知回执。没有回执、问题不唯一或跨会话时，请填写短码。
 

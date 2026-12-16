@@ -43,6 +43,39 @@ describe("IM long-connection reconciliation", () => {
     } finally { service.dispose(); }
   });
 
+  it("forwards owner recalls only on the current Feishu connection and never runs a command", async () => {
+    const app = appConfigSchema.parse({ im: { connections: {
+      bot: { kind: "feishu_app", app_id: "cli_test", app_secret: "test-only", tenant_key: "t" },
+    } }, outputs: { channels: [] } });
+    let current = app;
+    const received: unknown[] = [];
+    let push!: (type: string, time?: string) => Promise<void>;
+    const service = new ImLongConnectionService({
+      getConfig: () => current, env: () => undefined, namespace: "test",
+      receiveFeedback: async (_, message) => { received.push(message); return true; },
+      onAdmitMessage: async () => { throw new Error("Unexpected review command"); },
+      createFeishu: options => {
+        push = (type, time = "1777777777000") => options.onMessage(buildFeishuEvent({
+          header: { event_type: "im.message.recalled_v1", event_id: "event" },
+          event: { message_id: "child", chat_id: "chat", recall_time: time, recall_type: type,
+            message: { content: JSON.stringify({ text: "aicr review example HEAD" }) } },
+        }, { name: "bot", identity: { kind: "feishu_app", namespace: "test", platformId: "cli_test",
+          corpId: undefined, tenantKey: "t" } }), async () => { throw new Error("Unexpected reply"); });
+        return { connect: async () => undefined, dispose: () => undefined };
+      },
+    });
+    try {
+      await service.reconcile();
+      await push("message_owner");
+      await push("group_owner");
+      await push("message_owner", "bad");
+      current = appConfigSchema.parse({ outputs: { channels: [] } });
+      await push("message_owner");
+      expect(received).toEqual([{ connectionName: "bot", text: "", deliveryKey: "child", actor: undefined,
+        feishuRecallTime: 1777777777000, conversation: { kind: "group", id: "chat" } }]);
+    } finally { service.dispose(); }
+  });
+
   it("fails proactive delivery while disconnected so the outbox can retry", async () => {
     const client = new WecomAibotLongConnection({
       botId: "bot-1", secret: "secret", connectionName: "bot", namespace: "test",

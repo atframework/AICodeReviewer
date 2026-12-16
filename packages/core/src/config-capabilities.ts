@@ -325,6 +325,7 @@ export const CHANNEL_DECLARED_KIND_FIELDS: Readonly<Record<string, readonly stri
   issue_mode: ["github_problem_issue", "gitlab_problem_issue", "gitea_problem_issue"],
   issue_link_card: ["feishu_bot", "feishu_app", "wecom_bot", "wecom_app"],
   resolved_action: ["github_problem_issue", "gitlab_problem_issue", "gitea_problem_issue"],
+  reopen_on_recurrence: ["github_problem_issue", "gitlab_problem_issue", "gitea_problem_issue"],
   assign_committer: ["github_problem_issue", "gitlab_problem_issue", "gitea_problem_issue"],
   owners_file: ["github_problem_issue", "gitlab_problem_issue", "gitea_problem_issue"],
   add_owners_as_assignees: ["github_problem_issue", "gitlab_problem_issue", "gitea_problem_issue"],
@@ -429,6 +430,12 @@ function validateChannelCapabilities(value: Record<string, unknown>, context: Ca
   }
   checkDeclaredKindFields(value, kind, CHANNEL_DECLARED_KIND_FIELDS, context);
   const resolvedAction = value.resolved_action;
+  if (value.reopen_on_recurrence === true && ((value.issue_mode !== undefined && value.issue_mode !== "consolidated") ||
+      resolvedAction === "none" || resolvedAction === "delete")) {
+    throw new ConfigError("unsupported_capability",
+      "reopen_on_recurrence requires consolidated issues and close or mark_resolved.",
+      { entity: context.entity, path: [...context.path, "reopen_on_recurrence"] });
+  }
   if (typeof resolvedAction === "string" && kind in CHANNEL_RESOLVED_ACTION_VALUES) {
     const allowed = CHANNEL_RESOLVED_ACTION_VALUES[kind]!;
     if (!allowed.includes(resolvedAction)) {

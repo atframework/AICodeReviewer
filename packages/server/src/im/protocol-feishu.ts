@@ -125,7 +125,7 @@ export function verifyFeishuCallback(input: {
   }
 
   const event = buildFeishuEvent(parsed, input.connection);
-  if (event.content.kind === "message" && isImFeedbackText(event.content.text)) {
+  if (event.content.kind === "message_recall" || (event.content.kind === "message" && isImFeedbackText(event.content.text))) {
     const header = parsed.header as Record<string, unknown> | undefined;
     if (!input.credentials.encryptKey || !input.credentials.verificationToken ||
         header?.token !== input.credentials.verificationToken || header.app_id !== input.credentials.appId ||
@@ -147,6 +147,9 @@ export function buildFeishuEvent(payload: Record<string, unknown>, connection: {
   const eventId = typeof header?.event_id === "string" ? header.event_id : undefined;
   const payloadHash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
   const createTime = Number(header?.create_time ?? 0);
+  const isRecall = eventType === "im.message.recalled_v1";
+  const recallTime = typeof event?.recall_time === "string" && /^\d{1,16}$/u.test(event.recall_time)
+    ? Number(event.recall_time) : 0;
   const isCardAction = eventType === "card.action.trigger";
   const operator = event?.operator as Record<string, unknown> | undefined;
   const operatorId = operator?.operator_id as Record<string, unknown> | undefined;
@@ -181,8 +184,8 @@ export function buildFeishuEvent(payload: Record<string, unknown>, connection: {
     connectionIdentity: connection.identity,
     connectionName: connection.name,
     protocol: "feishu_app",
-    deliveryKind: isCardAction ? "card_action" : eventType.startsWith("im.message") ? "message" : "event",
-    deliveryKey: messageId ?? eventId ?? `payload:${payloadHash}`,
+    deliveryKind: isRecall ? "event" : isCardAction ? "card_action" : eventType.startsWith("im.message") ? "message" : "event",
+    deliveryKey: (isRecall ? eventId : messageId ?? eventId) ?? `payload:${payloadHash}`,
     payloadDigest: `feishu:${payloadHash}`,
     actor: (isCardAction ? cardOperatorId : openId) !== undefined ? { type: "feishu_open_id", id: (isCardAction ? cardOperatorId : openId)! } : undefined,
     conversation: isCardAction
@@ -197,7 +200,13 @@ export function buildFeishuEvent(payload: Record<string, unknown>, connection: {
     eventId,
     actionId: isCardAction ? actionId : undefined,
     taskId: undefined,
-    content: text !== undefined && isImFeedbackText(text) &&
+    content: isRecall
+      ? event?.recall_type === "message_owner" && Number.isSafeInteger(recallTime) && recallTime > 0 &&
+        typeof event.message_id === "string" && event.message_id.length > 0 && event.message_id.length <= 256 &&
+        typeof event.chat_id === "string" && event.chat_id.length > 0 && event.chat_id.length <= 256
+        ? { kind: "message_recall", messageId: event.message_id, chatId: event.chat_id, time: recallTime }
+        : { kind: "unknown_type", type: eventType }
+      : text !== undefined && isImFeedbackText(text) &&
         (eventType !== "im.message.receive_v1" || sender?.sender_type !== "user" ||
           message?.message_type !== "text" || !chatId || !["p2p", "group"].includes(chatType ?? ""))
       ? { kind: "unknown_type", type: eventType }

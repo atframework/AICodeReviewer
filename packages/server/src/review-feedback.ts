@@ -97,6 +97,17 @@ function reportIdentity(store: ReviewFeedbackStore, config: VcsWebhookConfig, ev
   return { binding, scope, project };
 }
 
+export function managedIssueClosures(store: ReviewFeedbackStore, config: VcsWebhookConfig, event: ReviewEvent,
+  payload: unknown, runId: string, pullNumber: number, trigger: Trigger, channel: string) {
+  const report = reportIdentity(store, config, event, payload, runId, pullNumber, trigger);
+  if (!report) return;
+  if (event.provider !== "gitlab") {
+    const pull = z.object({ pull_request: z.object({ number: positiveId }) }).safeParse(payload);
+    if (pull.data?.pull_request.number !== String(pullNumber)) return;
+  }
+  return store.issueClosures(contentHashOf([report.project, report.scope, channel]), report.binding.botId);
+}
+
 /** Only a confirmed single-finding summary can become a reply target. The PR receipt is checked again on read. */
 export function imReportRecorder(config: AppConfig, store: ReviewFeedbackStore, webhook: VcsWebhookConfig,
   event: ReviewEvent, payload: unknown, runId: string, pullNumber: number, trigger: Trigger,
@@ -140,8 +151,12 @@ export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWeb
   let ordinal = 0;
   return {
     botId: binding.botId, repositoryId: binding.repositoryId,
-    async publish(problems, send, lookup) {
-      const version = contentHashOf([scope, runId, channel, event.headSha, ordinal++]);
+    async publish(problems, send, lookup, placement) {
+      const line = placement === "line" ? problems[0] : undefined;
+      if (placement === "line" && (!line || problems.length !== 1)) throw new Error("Expected a single line finding");
+      // Retry order can change after a checkpoint. Never consume a summary ordinal for an inline note.
+      const version = contentHashOf([scope, runId, channel, event.headSha, line
+        ? ["line", line.file, line.line, line.category, line.message, line.fingerprint] : ordinal++]);
       const entries = problems.map((problem, index) => {
         // A missing source cannot establish continuity across runs.
         const findingId = contentHashOf([scope, event.sourceRepoRef ?? version,
@@ -149,9 +164,11 @@ export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWeb
         const reference = "F-" + contentHashOf([version, findingId, index]).slice(0, 16).toUpperCase();
         return { findingId, reference, fingerprint: contentHashOf(problem.fingerprint ?? computeProblemFingerprint(problem)) };
       });
-      const snapshot = diff && snapshotFindings(event, channel, diff, problems);
-      const reservation = await store.reserve(scope, version, entries, snapshot, { pull: pullNumber, run: runId });
+      // Only the summary represents a review round for comparisons and quality denominators.
+      const snapshot = !line && diff ? snapshotFindings(event, channel, diff, problems) : undefined;
+      const reservation = await store.reserve(scope, version, entries, snapshot, line ? undefined : { pull: pullNumber, run: runId });
       const hasReferences = (body: string) => {
+        if (line) return body.trimEnd().endsWith("\n\n" + entries[0]!.reference);
         const lines = new Set(body.split(/\r?\n/u).filter(line => line.includes('<span id="aicr-open-'))
           .map(line => line.trimEnd().split(" ").at(-1)));
         return entries.every(entry => lines.has(entry.reference));

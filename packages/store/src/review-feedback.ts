@@ -3,6 +3,13 @@ import type { StoreDb } from "./database.js";
 import { qualityLedger } from "./review-quality.js";
 import { imFeedbackReceipts } from "./im-feedback-receipts.js";
 
+export const ISSUE_CLOSURE_SQL = `
+  CREATE TABLE review_issue_closures (
+    namespace TEXT NOT NULL, scope TEXT NOT NULL, issue_number BIGINT NOT NULL,
+    receipt TEXT NOT NULL, PRIMARY KEY(namespace, scope)
+  );
+`;
+
 export const REVIEW_FEEDBACK_SQL = `
   CREATE TABLE review_feedback_reports (
     namespace TEXT NOT NULL, scope TEXT NOT NULL, version TEXT NOT NULL,
@@ -146,6 +153,27 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
     namespace,
     ...qualityLedger(namespace, query, readSnapshot),
     ...imFeedbackReceipts(namespace, query),
+    issueClosures(scope: string, botId: string) {
+      if (!hash.test(scope) || !remote.test(botId)) throw new Error("Invalid issue closure identity");
+      return {
+        botId,
+        async remember(number: number, digest: string) {
+          if (!Number.isSafeInteger(number) || number <= 0 || !hash.test(digest)) throw new Error("Invalid issue closure");
+          await query(`INSERT INTO review_issue_closures(namespace,scope,issue_number,receipt)
+            VALUES (?,?,?,?) ON CONFLICT(namespace,scope) DO UPDATE SET
+            issue_number=excluded.issue_number,receipt=excluded.receipt RETURNING 1`, [namespace, scope, number, digest]);
+        },
+        async read() {
+          const [row] = await query<{ issue_number: number | string; receipt: string }>(
+            "SELECT issue_number,receipt FROM review_issue_closures WHERE namespace=? AND scope=?", [namespace, scope]);
+          return row && { number: Number(row.issue_number), digest: row.receipt };
+        },
+        async forget(digest: string) {
+          await query("DELETE FROM review_issue_closures WHERE namespace=? AND scope=? AND receipt=? RETURNING 1",
+            [namespace, scope, digest]);
+        },
+      };
+    },
     async reserve(scope: string, version: string, entries: readonly ReviewFeedbackEntry[], snapshot?: FindingSnapshot,
       report?: { pull: number; run: string }) {
       if (!hash.test(scope) || !hash.test(version)) throw new Error("Invalid feedback report identity");
@@ -216,7 +244,7 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
       [namespace, source]);
       if (!row) return;
       const record = JSON.parse(row.payload_json) as ReviewFeedbackEvent;
-      return { key: row.im_key, scope: row.scope, grant: record.imGrant, reference: record.references[0],
+      return { key: row.im_key, scope: row.scope, grant: record.imGrant, principals: record.principals, reference: record.references[0],
         replySource: row.im_reply_source, active: row.operation === "record" };
     },
     async reviseIm(event: ReviewFeedbackEvent, source: string, editDate: number, update: number) {

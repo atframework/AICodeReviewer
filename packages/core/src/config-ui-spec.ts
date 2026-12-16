@@ -875,6 +875,7 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
           "labels",
           "issue_mode",
           "resolved_action",
+          "reopen_on_recurrence",
           "assign_committer",
           "owners_file",
           "add_owners_as_assignees",

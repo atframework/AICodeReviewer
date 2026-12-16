@@ -5895,7 +5895,7 @@ describe("runReviewOrchestration error paths", () => {
     }
   });
 
-  it("passes reviewedFiles (changedPaths) to publishSummary options", async () => {
+  it.each([false, true])("passes reviewed paths and coverage to publication (filtered %s)", async filtered => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-reviewed-files-"));
 
     try {
@@ -5923,6 +5923,10 @@ describe("runReviewOrchestration error paths", () => {
           baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
           sourceRootResolver: () => tempDir,
           vcs: createVcs(tempDir),
+          ...(filtered ? {
+            changedPathsResolver: () => ["src/app.ts", "assets/unread.ts"],
+            reviewPolicyResolver: () => ({ include: ["**/*"], exclude: ["assets/**"] }),
+          } : {}),
           llm,
           model,
           outputPublisher: {
@@ -5944,6 +5948,8 @@ describe("runReviewOrchestration error paths", () => {
       const opts = summaryOptions[0];
       expect(opts?.reviewedFiles).toBeDefined();
       expect(opts?.reviewedFiles).toContain("src/app.ts");
+      expect(opts?.reviewedFiles).not.toContain("assets/unread.ts");
+      expect(opts?.incompleteCoverage).toBe(filtered || undefined);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

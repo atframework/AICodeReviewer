@@ -106,6 +106,12 @@ GitHub 实例：[PR 报告](/zh-cn/integrations/vcs-providers/#github-pr-报告)
 
 ## 托管 problem issue 生命周期
 
+对有编号的 PR 或 MR，路径过滤或上下文压缩后未出现的旧问题保持开放。相同范围有多份开放报告时停止更新，不修改其他 PR 的报告。
+
+要复用自动关闭的工单，先将持久库迁移至 `045_review_issue_closures`，为单一静态仓库启用[评审反馈](/zh-cn/configuration/agent/)，再在同一仓库的工单渠道配置 `reopen_on_recurrence: true`。此开关默认关闭。使用 `issue_mode: consolidated` 和 `resolved_action: close` 或 `mark_resolved`。
+
+关闭时记录已核验的机器人回执，复开前重新读取工单。只有新提交能追溯到关闭时的提交，且再次出现完全相同的已解决问题指纹，才更新并复开原工单。人工关闭、手工改写或仅描述相似都不会触发复开。同一提交重试或先后关系不明时保留原状。
+
 `gitea_problem_issue`、`github_problem_issue` 和 `gitlab_problem_issue` 跨评审对账过期的托管 issue。关键行为：
 
 - **Fingerprint 稳定性。** 每个 problem 带一个 `fingerprint`。AICR 在每个托管 issue 内的

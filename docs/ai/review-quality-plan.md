@@ -22,10 +22,10 @@
 
 | 批次 | 当前可验证结果 | 后续验收 |
 | --- | --- | --- |
-| RQ01 | 一对一位置评分和按人工标注机制 ID 的配对评分、[固定 Git 源码核验](#登记和复算留出集)、三个开源项目的 120 份未标注补丁归档和离线复算 | 按时间、项目与问题家族隔离样本，独立复核标注 |
+| RQ01 | 一对一位置评分和按人工标注机制 ID 的配对评分、[固定 Git 源码核验](#登记和复算留出集)、三个开源项目的 231 份未标注补丁归档、双份独立复核材料和离线复算 | 复核问题家族与时间隔离，独立标注并裁决 |
 | RQ02 | 作者意图、基线路径规则、范围回执、缓存授权复查、重复读取计数、压缩前后全文与策略对照、[SVN 和 P4 的 API 重启恢复](#固定版本与重启恢复)、[重排队](../../packages/server/test/deferral-manager.test.ts)与[影子回放](../../packages/server/test/review-orchestrator.test.ts)的意图隔离、IM 指定提交无虚构意图 | 在真实样本抽查意图与证据范围 |
-| RQ03 | 托管 PR、GitLab MR 和单问题 IM 回执、[移行与改写候选](../design/review-feedback.md#按版本比较问题)、三轮相似问题提示、跨指纹人工配对与发布标注、[三平台四轮回归](builtin-agent-whitepaper.md#托管问题的跨轮复审) | 行评与工单回执抽查、跨指纹及已关闭报告的复发处置、增量覆盖和误合并抽查 |
-| RQ04 | 单仓库鉴权、GitLab MR 评论、Forgejo 兼容事件、[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)、旧摘要引用、IM 显式撤回、飞书与 Telegram 回复本人或单问题报告、[Telegram 乱序编辑](../design/slack-discord-telegram.md#telegram-反馈修订) | 真实账号和平台原生 Webhook 验收、其他 IM 编辑与删除事件、无投递记录的历史缺口 |
+| RQ03 | 托管 PR、GitLab MR 行评与摘要、单问题 IM 回执、[移行与改写候选](../design/review-feedback.md#按版本比较问题)、三轮相似问题提示、跨指纹人工配对与发布标注、[三平台四轮回归](builtin-agent-whitepaper.md#托管问题的跨轮复审)、部分覆盖保护、已关闭报告精确复发及重启复验 | 原生行评投递抽查、工单反馈绑定、跨指纹复发的人工裁决、增量与误合并抽查 |
+| RQ04 | 单仓库鉴权、GitLab MR 评论、Forgejo 兼容事件、[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)、旧摘要引用、IM 显式撤回、飞书群聊原作者撤回、飞书与 Telegram 回复本人或单问题报告、[Telegram 乱序编辑](../design/slack-discord-telegram.md#telegram-反馈修订) | 真实账号和平台原生 Webhook 验收、其他平台可验证的原生修订事件、无投递记录的历史缺口 |
 | RQ05 | 规则汇总、[独立影子分析](../design/review-feedback.md#单仓库影子分析)、全局与工作区费用预留、人工裁决和[反馈链配对评分](#反馈链离线对照) | 真实链的盲审对照和处理时间 |
 | RQ06 | [CLI 模拟过滤](builtin-agent-whitepaper.md#候选复核的影子对照)和[服务端单候选作业](builtin-agent-whitepaper.md#服务端候选复核)支持独立判定、建议核查、持久化去重、可选的引用行复用和[候选过滤审计](#候选过滤审计) | 用授权样本核对误抑制、建议撤回与人工裁决 |
 | RQ07 | [质量面板](review-observability.md#评审质量与裁决)、按 PR 区分提交、已标注样本的重复率及复发计数、撤回重算、按日趋势、分项费用、CI 与覆盖缺口提示、脱敏汇总导出与配对回放 | 真实留出版本归档、跨轮统计与通知回执抽查、费用账本核对 |
@@ -84,7 +84,7 @@ node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-grouping
 
 ### 发布映射
 
-已实现 GitHub、Gitea 与兼容 Forgejo 的 `update_existing` 摘要、GitLab MR Note 以及飞书和 Telegram 的单问题通知回执。先运行[双连接测试](../../packages/store/test/review-feedback.test.ts)，再运行[签名及发布测试](../../packages/server/test/review-feedback-store.test.ts)，核对同轮重试写入次数、PATCH 后旧引用、伪造作者和丢失响应。仍需在授权测试仓库验收原生事件投递和分页。
+已实现 GitHub、Gitea 与兼容 Forgejo 的 `update_existing` 摘要、GitLab MR 行评与摘要 Note 以及飞书和 Telegram 的单问题通知回执。先运行[双连接测试](../../packages/store/test/review-feedback.test.ts)，再运行[签名及发布测试](../../packages/server/test/review-feedback-store.test.ts)，核对同轮重试写入次数、PATCH 后旧引用、伪造作者和丢失响应。让 GitLab 在同一轮先发行评后发摘要，再交换次序重试。分别对行评注入 403 和 422，确认每条降级评论保留独立短码，原讨论串 ID 不能绑定反馈。仍需在授权测试仓库验收原生事件投递和分页。
 
 隔离实例复验使用 [Gitea 1.25.4 与 GitLab CE 19.4.0](../testing-services.md) 和 [Forgejo 17.0.3](https://forgejo.org/docs/latest/admin/installation/docker/#using-rootless-image)。Gitea 和 Forgejo 分别创建真实 PR，发布摘要，同轮重试，再发布下一轮摘要。两个平台均只有一条托管评论，更新后 ID 不变。用真实评论内容在本机签名并重投两次，旧短码只关联原版一次。GitLab 在同一 MR 重试同一轮，核对 Note 作者、短码和远端 ID，只有一条摘要。GitLab 的评论回调使用模拟载荷。
 
@@ -101,6 +101,8 @@ node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-grouping
 3. 分开记录同一 PR 的不同 head、同一 head 的人工重评、Agent 上下文续取、模型重试和发布重试。第三次有效复审仍反复出现同类问题时提示重新检查方案，合并同一根因的多处实例并保留位置。不得以轮次上限阻止新缺陷报告。
 4. 未变的有效问题保留在摘要，减少重复通知。继续沿用[历史修复复核](../../packages/server/src/problem-resolution.ts)和[托管问题规则](../output-channels.md)。部分范围无新增问题不可冒充全量空结果。未覆盖、未确认、失败、未完成或全部候选待定均不得自动关闭历史项。确认修复后再次引入应复开。开发者意见独立保存，不能覆盖源码状态。
 5. 在[复发回归测试](../../packages/outputs/test/managed-issue-recurrence.test.ts)基础上重放 H1 新增 A/B、H2 移动 A 并修复 B、H3 改写 A 的描述且新增 C、H4 修复 A 并复发 B。预期逻辑问题共 3 个，H4 打开 B/C，A 已解决。再插入一次失败、一次过期 head 迟到和一次重复投递，最终状态、有效轮数与已确认发布次数不增加。
+
+用[重启测试](../../packages/server/test/review-feedback-store.test.ts)让同一编号的 PR 依次报告、确认修复、再次报告并重投。每轮重新打开持久库。开启 `reopen_on_recurrence` 时，预期只创建一次工单，发送一次生命周期说明，分别关闭和复开一次。补测原工单被人改写、并列开放报告、无法核对祖先和部分覆盖。隔离 Gitea 1.25.4 与 GitLab CE 19.4.0 已用真实提交核对同一工单的关闭、复开与重投。GitLab 还验证了差异行评论和同轮重试。对照[三个输出适配器的回归](../../packages/outputs/test/managed-issue-recurrence.test.ts)。
 
 [托管报告](builtin-agent-whitepaper.md#托管问题的跨轮复审)已在三个平台的模拟接口核对四次写入和最终开放集。[隔离 Gitea 1.25.4](../../packages/outputs/test/gitea-assignment-live.test.ts)用真实提交与工单复验了四轮状态和重投次数。另测同一提交的空结果、缺少祖先证明、缺少复核者和复核失败。失败通知由[发布入口测试](../../packages/server/test/bootstrap.test.ts)验证。在授权测试仓库核对平台回执中的写入次数、有效轮次和指纹改变时的人工判定。
 
@@ -119,6 +121,7 @@ node node_modules/vitest/vitest.mjs run packages/vcs/test/p4-live-batch-grouping
 | 同一提及接收两次，再由补扫读到 | 一条有效消息版本，一份作业，零重评、零公开回复 |
 | 提及一条已 PATCH 的旧报告，原版包含两条问题 | 使用原版映射，缺少依据则待确认，不按当前序号绑定 |
 | 直接回复本人有效的飞书或 Telegram 反馈，随后撤回并重投 | 原版绑定，撤回后贡献归零。跨授权、跨人、跨会话、仅有话题根和已撤回的父项均不接受 |
+| 飞书群聊先撤回再收到反馈，随后重投，切换租户或群重试 | 只接受原作者撤回。重投不恢复，跨群和跨租户不修改原陈述。管理员代撤不代表原作者改判 |
 | [Telegram 回调](../../packages/server/test/social-im-callbacks.test.ts)按顺序投递原消息、同秒的两次编辑、迟到旧版、不同短码和重评命令 | 仅更新原陈述。改短码或改成重评命令后原陈述失效，零新评审、零回复。分别用 SQLite 和 PostgreSQL 验证撤回后重开数据库 |
 | 直接回复同一机器人的单问题报告，随后重用消息 ID 或切换会话 | 只在通知、托管报告、项目、账号和会话可核对时绑定原版。多问题及歧义映射不能推断 |
 | Telegram 编辑先于原消息到达，按相反顺序重放两次编辑 | 首次可见的是最新有效陈述。没有原消息时无贡献，不缓存聊天正文 |
@@ -219,7 +222,8 @@ node packages/cli/dist/index.js eval --eval-dir eval/quality/cases --quality-pil
 
 - `--quality-manifest` 除原始指纹外还给出 `patch`，由换行统一、移除末尾空白的补丁文本计算 SHA-256。相同补丁换名字或更改金标仍算同一份，重复时拒绝计算。
 - 先在本地镜像固定 base、head 和对应树，按[仓库映射示例](../../example/README.md#source-and-candidate-evidence)在清单生成和配对复算时都传 `--quality-sources <file>`。逐例重算文件集合和完整 Git 补丁，核实提交、树与指纹。修改工作树不影响结果。改动历史补丁或在同一 Git 公共目录上冒充两个项目应失败。仅登记版本而未核验源码会保留 `source_unverified`。该命令不负责保存 Git 对象，需另行保留受控镜像。
-- 本地用 p-limit、clsx、nanoid 的 38、20、62 个非合并变更复验。分别打包 Git 对象，在空目录恢复并执行 `git fsck`。用原仓库和恢复库各生成一次清单，120 个补丁互异，两份清单逐项一致。样本未做家族去重和独立盲审，不能计入已验收的变更数。
+- 本地用 p-limit、clsx、nanoid 的 38、20、62 个非合并变更复验。分别打包 Git 对象，在空目录恢复并执行 `git fsck`。用原仓库和恢复库各生成一次清单，120 个补丁互异，两份清单逐项一致。原始样本未做家族去重和独立盲审。
+- 扩大时间窗口后，用同一批 Git 对象按 UTC 提交时间重新抽样。clsx 只取 2020 年以前的单父变更，p-limit 和 nanoid 只取 2020 年及以后且父提交也在该时段的变更。原库与恢复库的 231 项清单一致。将增删行去掉方向和多余空白后，忽略不足 8 个字符的行。若无可区分文本、行集相同，或至少重合三行且 Jaccard 相似度达到 0.5 或覆盖较小集合的 80%，单列待查。共隔离 51 份，剩余 7 份校准候选和 173 份留出候选。两份独立编号、顺序不同的复核材料均未填标签。新旧抽样有重叠，不累加。文字相似度不能代替问题家族裁决，已独立标注数仍为 0。
 - 使用真实留出集时，在顶层增加 `holdout`。将校准集每条 `{project, family, patch}` 放入 `calibration` 数组，留出集每条在此基础上增加 `exampleId`、完整的 Git `base` 和 `head`、匿名复核人数组 `reviewers`，放入 `samples` 数组。核对结果文件、两组项目与家族隔离、补丁无交叉、留出 head 不重复。尝试把任一校准样本的补丁改成留出补丁，预期拒绝。
 - 高风险变更复核人不足两位或无登记时保留 `holdout` 阻碍。工具只检查已提供的记录。维护者还要核实来源、时间隔离、盲审独立性和裁决一致性。原合成示例没有真实登记。
 - 比较报告的 `losses` 以上一组已命中机制为分母，分列高风险损失、正常完成后漏检及未交付损失。基线命中数为零时比例为 `null`。对照原始候选才能判定误抑制。
@@ -257,7 +261,7 @@ node packages/cli/dist/index.js eval --eval-dir eval/quality/cases --quality-pil
 | 反馈提交后 | 每次写入后直接退出子进程。另一个进程依次重投原消息、同秒旧编辑、撤回后的新编辑 | 原消息只有一份，旧编辑未改写新结论，撤回后有效陈述为零 |
 | 领取后、请求前 | 领取后退出。用另一连接立即领取，再等 60 秒租约到期重试，分别用原租约和新租约结算 | 到期前无法接管，到期后同一作业换发租约，仅新租约能结算 |
 | 收到响应后、结算前 | 每库向本机发一次请求后退出。在测试库将作业期限调到过去，运行过期处理，尝试迟到结算和重复入队 | 请求仍为一次，旧结算被拒绝。清除快照引用和输入，费用保留为未知。总预算 100 微美元，预留 60 微美元后再次申请 60 微美元被拒绝 |
-| 业务库升级后 | 用 `3cebc818`（041）、`84687937`（042）和 `9e5b4de5`（043）的存储代码分别写反馈并保存一致性副本。升级至 044 后写入并编辑新反馈，登记待合并编辑和补收游标。重启后用原版本检查升级库和原副本，再次升级副本 | 六条路径均保留原记录。重启后修订和游标仍在，旧游标不能覆盖新位置。三个旧版本均拒绝打开 044，均能读取各自原副本。副本再次升级后原记录仍在 |
+| 业务库升级后 | 用 `3cebc818`（041）、`84687937`（042）、`9e5b4de5`（043）和 `3da4b440`（044）的存储代码分别写反馈并保存一致性副本。升级至 045 后写入并编辑新反馈，登记待合并编辑、补收游标和工单关闭回执。重启后用原版本检查升级库和原副本，再次升级副本 | 八条路径均保留原记录。重启后修订、游标与关闭回执仍在，旧游标不能覆盖新位置。四个旧版本均拒绝打开 045，均能读取各自原副本。副本再次升级后原记录仍在 |
 
 ## 验证命令
 

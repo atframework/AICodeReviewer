@@ -183,6 +183,15 @@ describe("channel kind capability", () => {
     expect(error.path).toEqual([field]);
   });
 
+  it("restricts receipt-based reopening to consolidated reports with a close action", () => {
+    const channel = { name: "issues", kind: "gitea_problem_issue", reopen_on_recurrence: true };
+    validateEntityCapabilities("channel", { ...channel, issue_mode: "consolidated", resolved_action: "mark_resolved" });
+    for (const conflict of [{ issue_mode: "per_commit" }, { issue_mode: "per_problem" }, { resolved_action: "none" },
+      { resolved_action: "delete" }, { kind: "gitea_pr_review" }]) {
+      expect(() => validateEntityCapabilities("channel", { ...channel, ...conflict })).toThrow(/reopen_on_recurrence/u);
+    }
+  });
+
   it("rejects resolved_action delete on github_problem_issue (not honored)", () => {
     expectConfigError(
       () => validateEntityCapabilities("channel", { name: "c", kind: "github_problem_issue", resolved_action: "delete" }),

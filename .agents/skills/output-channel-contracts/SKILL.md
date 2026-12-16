@@ -167,6 +167,12 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   Replay IM withdrawal after a fresh claim. Preserve other grants, actors,
   conversations and VCS statements.
   Keep shadow matches out of publication, resolution and feedback rebinding.
+  For [issue reopening](../../../example/README.md#reopen-a-confirmed-recurrence),
+  replay report, confirmed close, recurrence and retry across a store restart.
+  Check the bot, repository, numbered PR, exact fingerprint, descendant commit
+  and unchanged remote receipt. Count creates, comments and state transitions.
+  Reject ambiguous open reports. Retain absent findings on partial coverage,
+  including a publish retry with compressed or missing analysis.
   For [IM feedback](../../../docs/design/review-feedback.md#im-单行反馈与按问题汇总),
   test an old short reference after a PR summary update. Check exact actor,
   conversation, repository and grant expiry again on read. Count review jobs,
@@ -176,6 +182,8 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   report version. A quote cannot authorize a command or resolve conflicting codes.
   For GitLab MR notes, verify instance, project, MR IID, author and editor.
   Exercise a lost response with paginated recovery and ambiguous matches.
+  Replay a diff note and summary in reversed order, check 403 and 422 fallbacks,
+  and verify note IDs, distinct short codes and a single review round.
   A discussion ID cannot identify a parent. Check Forgejo against the actual
   signature and event headers. For [archive replay](../../../docs/design/review-feedback.md#gitlabforgejo-与补收),
   interrupt a page and replay a live event. Check the cursor, command count,
@@ -183,6 +191,9 @@ Read only the corresponding section of `docs/output-channels.md` or architecture
   For Feishu and Telegram replies without a short code, use the verified immediate parent,
   check the same grant, account and chat, then fence concurrent withdrawals
   in the store. Test both Feishu transports and replay after withdrawal.
+  For a Feishu group recall, test both delivery orders. Require an owner
+  recall and a current grant for the stored sender. Verify moderator recalls,
+  tenant mismatches and unrelated chat IDs leave the statement intact.
   Thread roots and quoted text cannot supply the parent identity.
   For a bot report require exactly one confirmed finding and matching IM and
   PR receipts. Test a stale report, reused message ID and cross-chat reply.

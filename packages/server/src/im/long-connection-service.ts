@@ -146,6 +146,13 @@ export class ImLongConnectionService {
     reply: (text: string) => Promise<void>,
     connection: ImConnectionConfig,
   ): Promise<void> {
+    if (event.content.kind === "message_recall" && platform === "feishu_app") {
+      const config = await this.options.getConfig();
+      if (!this.connections.has(connectionName) || !isDeepStrictEqual(config.im?.connections?.[connectionName], connection)) return;
+      await this.options.receiveFeedback?.(config, { connectionName, text: "", deliveryKey: event.content.messageId,
+        actor: undefined, conversation: { kind: "group", id: event.content.chatId }, feishuRecallTime: event.content.time });
+      return;
+    }
     if (event.content.kind !== "message" || event.actor === undefined || event.actor.id === "" || event.conversation === undefined) return;
     const text = event.content.text;
     if (this.options.receiveFeedback && isImFeedbackText(text)) {

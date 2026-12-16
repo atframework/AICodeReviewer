@@ -171,7 +171,7 @@ positive integer `position`, event `name`, original JSON string `body` and
 On `more`, call again. On `interrupted`, check permissions and the source
 before retrying from the saved cursor. Replay cannot dispatch commands.
 
-After migration `044_im_feedback_receipts`, use one confirmed reference
+After migration `045_review_issue_closures`, use one confirmed reference
 from each version of the same PR summary. The authorized host can
 [compare reports](../docs/design/review-feedback.md#按版本比较问题)
 without changing publication or feedback. Use actual short references
@@ -220,9 +220,34 @@ Data checks take priority over access, deployment, concurrency, compatibility,
 configuration and performance. Set `candidate_context_enabled: true` only when
 the verifier may reuse cited caller lines. Both options default to false.
 
+## Reopen a confirmed recurrence
+
+After migration `045_review_issue_closures`, use a persistent database and the
+[authenticated trigger](#signed-feedback-for-one-repository) for the same
+static repository and bot. Merge this example into an existing issue channel.
+Use the same settings for Gitea-compatible or GitLab problem issue channels.
+
+```yaml
+name: findings
+kind: github_problem_issue
+trigger: github-main
+issue_mode: consolidated
+resolved_action: close
+reopen_on_recurrence: true
+```
+
+The switch defaults to off. Check one numbered PR with a reported finding,
+a verified fix, then the same fingerprint in a later commit. Replaying the
+third review should leave one open issue with the original number. A change
+to the closed report invalidates the receipt. Keep manual matching separate.
+
 ## IM feedback on a published PR
 
-After migration `044_im_feedback_receipts`, enable the signed trigger above and
+For Feishu group feedback, subscribe to `im.message.recalled_v1` to process
+owner recalls. Keep `im.message.receive_v1` for the original feedback.
+Moderator recalls and private chat recalls do not retract statements.
+
+After migration `045_review_issue_closures`, enable the signed trigger above and
 publish a managed PR summary. Merge this example into your existing
 `im` configuration. Replace the Feishu app, tenant, actor, workspace,
 trigger and repository with the exact values in your deployment. If the

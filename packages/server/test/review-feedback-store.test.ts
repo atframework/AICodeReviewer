@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createReviewEvent, parseEffectiveConfig, triggerSchema } from "@aicr/core";
-import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore } from "@aicr/store";
+import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore, createStoreDb } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { afterEach, expect, it, vi } from "vitest";
 import { bootstrapServerApp, createOutputPublisherFromConfig } from "../src/bootstrap.js";
@@ -31,6 +31,67 @@ it("refuses enabled feedback with volatile storage", async () => {
     storage: { database: { kind: "sqlite", sqlite: { path: ":memory:" } } } });
   await expect(bootstrapServerApp({ config, baseSystemPrompt: "test" })).rejects.toThrow(/persistent storage/u);
 });
+
+it.each(["github", "gitea", "forgejo", "gitlab"] as const)(
+  "recovers a confirmed %s closure after restarting the server store and keeps the original number", async provider => {
+    await mkdir("build/tmp", { recursive: true });
+    const baseDir = await mkdtemp("build/tmp/feedback-reopen-");
+    const file = join(baseDir, "receipts.db");
+    const gitlab = provider === "gitlab";
+    const config = parseEffectiveConfig({ triggers: [{ ...trigger, kind: provider, base_url: "https://git.example.test" }],
+      workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: repository.full_name } } } },
+      outputs: { channels: [{ kind: (provider === "forgejo" ? "gitea" : provider) + "_problem_issue", name: "issue", trigger: "git",
+        issue_mode: "consolidated", assign_committer: false, reopen_on_recurrence: true }] } });
+    let issue: Record<string, unknown> | undefined;
+    const writes: string[] = [];
+    const analyzed: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      const method = init.method ?? "GET";
+      if (path.includes("/compare/")) return Response.json({ status: "ahead" });
+      if (path.endsWith("/merge_base")) return Response.json({ id: new URL(url).searchParams.get("refs[]") });
+      if (method === "GET") return Response.json(path.endsWith("/issues") ? (issue && issue.state !== "closed" ? [issue] : []) : issue);
+      writes.push(method + " " + path.slice(path.lastIndexOf("/issues")));
+      if (/\/(comments|notes)$/u.test(path)) return Response.json({ id: 91 });
+      if (method === "POST") issue = undefined;
+      issue = { number: 17, id: 90, user: { id: 9 }, state: "open", updated_at: "2026-01-01T00:00:00Z",
+        ...issue, ...JSON.parse(String(init.body)) };
+      if (gitlab) {
+        issue.iid = 17;
+        issue.author = { id: 9 };
+        issue.state = issue.state_event === "close" ? "closed" : "opened";
+        issue.description = String(issue.description).replace(/\n$/u, "");
+      }
+      return Response.json(issue);
+    });
+    const report = async (sha: string, found: boolean) => {
+      const db = await createStoreDb(file);
+      try {
+        const event = createReviewEvent({ provider, triggerName: "git", targetKind: "pull_request",
+          workspaceId: "ws", repoRef: repository.full_name, headSha: sha.repeat(40), author: {}, reason: "review" });
+        const publisher = createOutputPublisherFromConfig(config, "issue", 11, "ws", event, baseDir, undefined,
+          async candidates => {
+            analyzed.push(...candidates.map(item => item.message));
+            return new Set(candidates.map(item => item.fingerprint!));
+          }, undefined, undefined, {
+            store: createReviewFeedbackStore(db, "test"), runId: sha,
+            payload: gitlab ? { object_kind: "merge_request", project: { id: 4, path_with_namespace: repository.full_name },
+              object_attributes: { iid: 11, id: 712, target_project_id: 4 } } : { repository, pull_request: { number: 11 } },
+          });
+        await publisher!.publishSummary!("Summary", found ? [{ ...problem, severity: "high" }] : [], { reviewedFiles: [problem.file] });
+      } finally { await closeStoreDb(db); }
+    };
+    await report("a", true);
+    await report("b", false);
+    expect(issue?.state).toBe("closed");
+    await report("c", true);
+    await report("c", true);
+    expect(issue?.state).toBe(gitlab ? "opened" : "open");
+    expect(analyzed).toEqual([problem.message]);
+    const update = gitlab ? "PUT /issues/17" : "PATCH /issues/17";
+    expect(writes).toEqual(["POST /issues", gitlab ? "POST /issues/17/notes" : "POST /issues/17/comments", update, update]);
+  },
+);
 
 it("binds authenticated GitLab MR notes and discussion updates to verified summary receipts", async () => {
   await mkdir("build/tmp", { recursive: true });
@@ -117,6 +178,57 @@ it("binds authenticated GitLab MR notes and discussion updates to verified summa
     expect(await publish("other")).toMatchObject([{ status: "failed" }]);
     expect(await publish("other")).toMatchObject([{ status: "failed" }]);
     expect(notes).toHaveLength(3);
+    wrong = false;
+    const lines: { id: number; body: string; position?: { new_line: number } }[] = [];
+    const createLinePublisher = (runId: string) => options.reviewOrchestration!.outputPublisherResolver!({
+      provider: "gitlab", eventName: "Merge Request Hook", runId,
+      payload: { object_kind: "merge_request", project, object_attributes: mr },
+      reviewEvent: { ...reviewEvent, baseSha: "b".repeat(40) },
+    });
+    let rejected = 0;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (init.method === "GET") return Response.json(lines);
+      const discussion = url.endsWith("/discussions");
+      if (discussion && rejected) return new Response("", { status: rejected });
+      const note = { id: 200 + lines.length, author: { id: 9 }, project_id: 4, noteable_iid: 11,
+        noteable_type: "MergeRequest", system: false, ...JSON.parse(String(init.body)) };
+      lines.push(note);
+      if (lose) throw new Error("lost line response");
+      return Response.json(discussion ? { id: "thread", notes: [note] } : note);
+    });
+    const publisher = (await createLinePublisher("inline"))!;
+    expect(await publisher.publishProblem(problem)).toMatchObject([{ status: "published", externalId: "200" }]);
+    const lineCode = lines[0]!.body.match(/F-[0-9A-F]{16}/u)?.[0];
+    expect(lineCode).toHaveLength(18);
+    expect(lines[0]?.position).toMatchObject({ new_path: problem.file, new_line: problem.line });
+    await send({ id: 300, note: "@aicr " + lineCode + " fixed", discussion_id: "thread" });
+    expect(await read()).toMatchObject([{ findingId: expect.any(String), event: { references: [lineCode] } }]);
+    expect(await publisher.publishSummary!("summary", [problem])).toMatchObject([{ externalId: "201" }]);
+    expect(lines[1]!.body).not.toContain(lineCode);
+    const retry = (await createLinePublisher("inline"))!;
+    expect(await retry.publishSummary!("summary", [problem])).toMatchObject([{ externalId: "201" }]);
+    expect(await retry.publishProblem(problem)).toMatchObject([{ externalId: "200" }]);
+    lose = true;
+    expect(await publisher.publishProblem({ ...problem, line: 10 })).toMatchObject([{ status: "failed" }]);
+    lose = false;
+    const position = lines[2]!.position!;
+    position.new_line = 12;
+    expect(await retry.publishProblem({ ...problem, line: 10 })).toMatchObject([{ status: "failed" }]);
+    position.new_line = 10;
+    expect(await retry.publishProblem({ ...problem, line: 10 })).toMatchObject([{ externalId: "202" }]);
+    for (const status of [403, 422]) {
+      rejected = status;
+      const item = { ...problem, line: status };
+      expect(await publisher.publishProblem(item)).toMatchObject([{ status: "published" }]);
+      expect(lines.at(-1)?.position).toBeUndefined();
+      expect(lines.at(-1)?.body).toMatch(/F-[0-9A-F]{16}/u);
+      expect(await retry.publishProblem(item)).toMatchObject([{ status: "published" }]);
+    }
+    expect(lines).toHaveLength(5);
+    const db = options.store!;
+    if (db.kind !== "sqlite") throw new Error("Expected SQLite");
+    expect(db.sqlite.prepare("SELECT count(*) AS total FROM review_feedback_reports WHERE run_id='inline' AND pull_number=11")
+      .get()).toEqual({ total: 1 });
   } finally {
     await options.closeAutoCommit?.();
     await closeStoreDb(options.store!);
@@ -220,11 +332,14 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     await deliver(old, 2, 2, 13, 777);
     expect(await read(target)).toHaveLength(2);
     expect((await read(target)).filter(row => row.findingId)).toHaveLength(1);
-    const postIm = (id: string, text: string, user = "ou-dev", chat = "oc-team", valid = true, tenant = "tk-1", parent?: string) => {
+    const postIm = (id: string, text: string, user = "ou-dev", chat = "oc-team", valid = true, tenant = "tk-1", parent?: string,
+      recall?: string) => {
       const timestamp = String(Math.floor(Date.now() / 1000));
-      const raw = JSON.stringify({ schema: "2.0", header: { event_type: "im.message.receive_v1", event_id: "ev-" + id,
+      const raw = JSON.stringify({ schema: "2.0", header: {
+        event_type: recall ? "im.message.recalled_v1" : "im.message.receive_v1", event_id: "ev-" + (recall ? randomUUID() : id),
         token: "vtoken", app_id: "cli_test", tenant_key: tenant, create_time: timestamp + "000" },
-      event: { sender: { sender_type: "user", sender_id: { open_id: user } },
+      event: recall ? { message_id: id, chat_id: chat, recall_time: "1777777777000", recall_type: recall } :
+        { sender: { sender_type: "user", sender_id: { open_id: user } },
         message: { message_id: id, parent_id: parent, root_id: parent ? "again" : undefined,
           chat_id: chat, chat_type: "group", message_type: "text", content: JSON.stringify({ text }) } } });
       const signature = createHash("sha256").update(timestamp + "testekey" + raw).digest("hex");
@@ -449,6 +564,26 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     await reply("report-reply", "om_report");
     expect(await visibleIm()).toMatchObject([{ reportVersion: im.reportVersion, event: { statement: "fixed", references: [old] } }]);
     expect(JSON.stringify(db.sqlite.prepare("SELECT * FROM review_feedback_im_reports").all())).not.toMatch(/om_report|oc-team|lost write/u);
+    const recall = (id: string, chat = "oc-team", tenant = "tk-1", type = "message_owner", valid = true) =>
+      postIm(id, "", undefined, chat, valid, tenant, undefined, type);
+    await postIm("other-claim", claim);
+    expect((await recall("report-reply", "oc-team", "tk-2")).status).toBe(401);
+    expect((await recall("report-reply", "oc-team", "tk-1", "message_owner", false)).status).toBe(401);
+    await recall("report-reply", "oc-other");
+    await recall("report-reply", "oc-team", "tk-1", "group_manager");
+    expect(await visibleIm()).toHaveLength(2);
+    await recall("report-reply");
+    await recall("report-reply");
+    await reply("report-reply", "om_report");
+    await reply("late-child", "report-reply");
+    expect(await visibleIm()).toMatchObject([{ event: { statement: "false_positive" } }]);
+    await recall("early-recall");
+    await postIm("early-recall", claim);
+    expect(await visibleIm()).toHaveLength(1);
+    await recall("other-claim");
+    expect(await visibleIm()).toEqual([]);
+    expect(db.sqlite.prepare("SELECT * FROM im_review_requests").all()).toEqual([]);
+    expect(JSON.stringify(db.sqlite.prepare("SELECT * FROM review_feedback_im_edits").all())).not.toMatch(/oc-team|ou-dev|early-recall/u);
     const packet = (position: number, id: number, number = 11, text = "@aicr " + old + " confirmed") => {
       const body = JSON.stringify({ action: "created", repository, sender: { id: 2 }, issue: { number },
         comment: { id, user: { id: 2 }, body: text, updated_at: "2026-01-01T00:00:00Z" } });

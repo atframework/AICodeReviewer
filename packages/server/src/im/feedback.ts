@@ -37,6 +37,7 @@ export interface ImFeedbackMessage {
   readonly parentBotId?: string;
   readonly telegramMessageId?: string;
   readonly editDate?: number;
+  readonly feishuRecallTime?: number;
   readonly destinationReady?: () => boolean;
   readonly actor: ImPrincipal | undefined;
   readonly conversation: ImConversation | undefined;
@@ -50,10 +51,58 @@ export function imReportKey(identity: string, chat: string, message: string) {
   return contentHashOf(["im-report", identity, chat, message]);
 }
 
+// Feishu owner recalls contain no sender ID. The authenticated connection, group and
+// message identify the original. Only its stored, currently authorized author counts.
+function feishuGroupSource(identity: string, chat: string, message: string) {
+  return contentHashOf(["feishu-group-message", identity, chat, message]);
+}
+
+async function recallFeishu(store: ReviewFeedbackStore, config: AppConfig, input: ImFeedbackMessage,
+  current: () => Promise<AppConfig>, time: number) {
+  const { connectionName, conversation, deliveryKey } = input;
+  const connection = config.im?.connections?.[connectionName];
+  if (connection?.kind !== "feishu_app" || connection.enabled === false || conversation?.kind !== "group" ||
+      !deliveryKey || !conversation.id || !Number.isSafeInteger(time) || time <= 0) return;
+  const identity = storedConnectionIdentity(connection, store.namespace);
+  const source = feishuGroupSource(identity, conversation.id, deliveryKey);
+  const key = contentHashOf(["im", identity, deliveryKey]);
+  let row = await store.imSource(source);
+  for (const [name, binding] of Object.entries(config.im?.command_bindings ?? {})) {
+    if (binding.connection !== connectionName ||
+        !binding.conversations.some(chat => chat.kind === "group" && chat.id === conversation.id)) continue;
+    const imGrant = grant(store.namespace, config, name, binding);
+    if (!imGrant) continue;
+    const permitted = projects(config, store.namespace, binding).sort();
+    if (!permitted.length || config !== await current()) continue;
+    const pendingKey = contentHashOf(["pending-edit", source, imGrant, permitted]);
+    if (!row) {
+      await store.deferImEdit(pendingKey, { date: time, update: 0, target: source });
+      row = await store.imSource(source);
+    }
+    if (!row?.active || row.grant !== imGrant || row.key !== key || !row.reference ||
+        !row.principals || row.principals[1] !== contentHashOf([row.scope, conversation])) continue;
+    const author = row.principals[0];
+    const { scope } = row;
+    if (!binding.actors.some(actor => !("kind" in actor) && actor.type === "feishu_open_id" &&
+        (!actor.expires_at || Date.parse(actor.expires_at) > Date.now()) &&
+        contentHashOf([scope, actor.type, actor.id]) === author)) return;
+    const report = await store.lookup(permitted, row.reference);
+    if (report?.scope !== row.scope || config !== await current()) return;
+    await store.reviseIm({ scope: row.scope, references: [row.reference], principals: row.principals,
+      imGrant, messageKey: key, version: Date.now(), operation: "delete" }, source, time, 0);
+    await store.clearImEdit(pendingKey, time, 0);
+    return;
+  }
+}
+
 /** Runs after platform verification. Never fall through to commands on an invalid feedback line. */
 export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: () => Promise<AppConfig>): ImFeedbackReceiver {
   return async (config, input) => {
     const { connectionName, text, deliveryKey, actor, conversation } = input;
+    if (input.feishuRecallTime !== undefined) {
+      await recallFeishu(store, config, input, current, input.feishuRecallTime);
+      return true;
+    }
     const editing = input.editDate !== undefined;
     if ((!editing && !isImFeedbackText(text)) ||
         !Object.values(config.im?.command_bindings ?? {}).some(b => b.enabled && b.connection === connectionName &&
@@ -74,7 +123,8 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
     const identity = storedConnectionIdentity(connection, store.namespace);
     const sourceKey = (id: string | undefined) => connection.kind === "telegram_bot" && id && /^[1-9]\d*$/u.test(id)
       ? contentHashOf(["telegram-message", identity, actor, conversation, id]) : undefined;
-    const source = sourceKey(input.telegramMessageId);
+    const source = connection.kind === "feishu_app" && conversation.kind === "group"
+      ? feishuGroupSource(identity, conversation.id, deliveryKey) : sourceKey(input.telegramMessageId);
     const permitted = projects(config, store.namespace, auth.binding);
     if (!permitted.length) return true;
     const parentId = !match?.[1] && input.parentMessageId;
