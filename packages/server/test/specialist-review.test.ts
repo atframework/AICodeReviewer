@@ -47,7 +47,7 @@ describe("business impact is independent of task complexity", () => {
   });
 });
 
-async function setup(reply: (system: string) => unknown, postgres = false, value = diff, usage = true, extended = false) {
+async function setup(reply: (system: string) => unknown, postgres = false, value = diff, usage = true, extended = false, maxRoles = 4) {
   const schema = "specialist_" + randomUUID().replaceAll("-", "");
   const db = postgres ? await createStoreDb({ kind: "postgres", url: pg!, schema }) : createStoreDb(":memory:");
   const queue = createSpecialistShadowStore(db, "test");
@@ -63,13 +63,13 @@ async function setup(reply: (system: string) => unknown, postgres = false, value
     retry: { maxAttempts: 2, backoff: { kind: "constant", baseMs: 1, jitter: false } },
     providers: [{ id: "mock", kind: "openai_compatible" }], fallbackChain: [],
   });
-  const enqueue = (source = value) => enqueueSpecialistShadow(queue, sealing, model, { ...input, diff: source }, [], extended);
+  const enqueue = (source = value) => enqueueSpecialistShadow(queue, sealing, model, { ...input, diff: source }, [], extended, maxRoles);
   const close = async () => {
     if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
     await closeStoreDb(db);
   };
   let enabled = true;
-  const allow = vi.fn(async () => enabled ? { llm, model, budgetMicros: 100_000, extended } : undefined);
+  const allow = vi.fn(async () => enabled ? { llm, model, budgetMicros: 100_000, extended, maxRoles } : undefined);
   const claim = async () => {
     expect(await enqueue()).toBe(true);
     const job = (await queue.claim())!;
@@ -89,6 +89,7 @@ it.each([
   ["string label = 1;", "order.proto", "compatibility", "contract_break"],
   ["enabled: true", "settings.yaml", "configuration", "wrong_default"],
   ["const items = fetchAll()", "app.ts", "performance", "resource_regression"],
+  ["void show(std::span<const int> items);", "api.hpp", "memory_safety", "out_of_bounds"],
 ] as const)("requires an explicit grant for %s in %s and gives %s a scoped prompt", async (line, path, role, mechanism) => {
   const source = patch(line, path);
   expect(assessBusinessRisk(source).roles).toEqual([]);
@@ -105,9 +106,154 @@ it.each([
   } finally { await ctx.close(); }
 });
 
+describe("memory safety specialist", () => {
+  const view = patch("std::string_view label;", "view.hpp");
+  const memory = { ...finding, mechanism: "invalid_lifetime", cause: 0, claim: "synthetic lifetime claim" };
+  const risk = (source: typeof view) => assessBusinessRisk(source, [], true);
+  it.each([
+    ["buffer.c", "free(area);"], ["buffer.CXX", "return items[index];"], ["owner.hh", "std::unique_ptr<Item> item;"],
+    ["slot.mm", "owner->reset();"], ["bridge.rs", "unsafe fn bridge() {}"], ["view.rs", "let p = list.as_ptr();"],
+    ["view.go", "var p unsafe.Pointer"], ["view.inl", "auto* p = items.data();"], ["value.c", "return *item;"],
+  ])("routes changed storage or borrow operations in %s only with an extended grant", (file, line) => {
+    const source = patch(line, file);
+    expect(assessBusinessRisk(source)).toMatchObject({ roles: [], rules: "host-integrity-v2", signals: [] });
+    expect(risk(source)).toMatchObject({ roles: ["memory_safety"], rules: "host-extended-v3", signals: ["memory_safety"] });
+  });
+  it.each([
+    ["guide.md", "free(area);"], ["other.ts", "const pointer = unsafe.Pointer"], ["doc.cpp", "// memcpy(a, b, n)"],
+    ["doc.c", 'puts("free(area)");'], ["view.rs", "let safe = collection.iter();"], ["view.go", "p := obj.Pointer()"],
+    ["other.hpp", "int count = 1;"], ["doc.cc", "/* delete item; */ int n = 0;"], ["node.hpp", "Node() = delete;"],
+  ])("skips unrelated code, comments and prose in %s", (file, line) => {
+    expect(risk(patch(line, file)).roles).toEqual([]);
+  });
+  it("tracks removed operations on the old path and ignores unchanged code and block comments", () => {
+    const changed = parseUnifiedDiff("--- a/legacy.c\n+++ b/names.txt\n@@ -1 +1 @@\n-free(area);\n+label\n");
+    expect(risk(changed).roles).toEqual(["memory_safety"]);
+    const comments = parseUnifiedDiff("--- a/doc.cc\n+++ b/doc.cc\n@@ -1,4 +1,4 @@\n free(x);\n /*\n-malloc(n);\n+free(y);\n */\n");
+    expect(risk(comments)).toMatchObject({ incomplete: false, roles: [] });
+    const separate = parseUnifiedDiff("--- a/a.cc\n+++ b/a.cc\n@@ -1 +1 @@\n-/* note\n+free(area);\n");
+    expect(risk(separate).roles).toEqual(["memory_safety"]);
+  });
+  it("respects data priorities and exposes a check displaced by the two-role limit", () => {
+    expect(assessBusinessRisk({ files: [...diff.files, ...view.files] }, [], true, 2)).toMatchObject({
+      roles: ["migration", "recovery"], uncovered: ["memory_safety"],
+    });
+    expect(risk(patch("lock(items.data());", "items.cc")).roles).toEqual(["memory_safety", "concurrency"]);
+    expect(assessBusinessRisk(diff, [], false, 1)).toMatchObject({ roles: ["migration"], uncovered: ["recovery"] });
+  });
+  it("keeps memory and concurrency prompts separate and rechecks the grant at dispatch", async () => {
+    const ctx = await setup(() => ({ state: "none", checked: 1 }), false, patch("lock(items.data());", "items.cc"), true, true);
+    try {
+      const { job, journal, plan } = await ctx.claim();
+      let extended = true;
+      const revoked = await preparePatchShadow("specialist", job, sealing, journal, async () => ({ ...(await ctx.allow())!, extended }));
+      if (typeof revoked === "string") throw new Error(revoked);
+      extended = false;
+      expect((await revoked.execute(AbortSignal.timeout(4000))).assessment).toMatchObject({ requests: 0, state: "partial" });
+      expect(ctx.send).not.toHaveBeenCalled();
+      expect(plan.reservationMicros).toBe(4 * 9216);
+      expect((await plan.execute(AbortSignal.timeout(4000))).assessment).toMatchObject({
+        state: "completed", requests: 2, checks: [{ role: "memory_safety", state: "none" }, { role: "concurrency", state: "none" }],
+      });
+      const calls = ctx.send.mock.calls.map(([request]) => request.messages);
+      expect(calls[0]![1]).toEqual(calls[1]![1]);
+      expect(calls.filter(m => m[0]!.content.includes("invalid_lifetime"))).toHaveLength(1);
+      expect(calls.filter(m => m[0]!.content.includes("Review concurrency"))).toHaveLength(1);
+    } finally { await ctx.close(); }
+  });
+  it.each([true, false])("requires independent evidence of the cause (cited=%s)", async cited => {
+    const ctx = await setup(system => system.includes("independent defect verifier")
+      ? { ...confirmed, sources: cited ? [0, 1] : [1] } : memory, false, view, true, true);
+    try {
+      const { job, key, plan } = await ctx.claim();
+      expect(plan.reservationMicros).toBe(2 * 9216);
+      expect(await ctx.queue.start(job, { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros,
+        maxConcurrent: 1 })).toBe("started");
+      const result = await plan.execute(AbortSignal.timeout(4000));
+      expect(result.assessment).toMatchObject({ requests: 2, state: cited ? "completed" : "partial",
+        checks: [{ role: "memory_safety", mechanism: "invalid_lifetime", anchor: 1, cause: 0,
+          verdict: cited ? "confirmed" : "insufficient", reason: cited ? "introduced" : "missing_context" }] });
+      const [review, verify] = ctx.send.mock.calls.map(([r]) => r.messages);
+      expect(review![0]!.content).toContain("Review memory safety");
+      expect(review![0]!.content).toContain("insufficient");
+      expect(verify![0]!.content).toContain("independent defect verifier");
+      expect(verify![1]!.content).not.toContain("memory_safety");
+      expect(await ctx.queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+      expect(JSON.stringify(await ctx.queue.read("ws", "run"))).not.toMatch(/view\.hpp|string_view|synthetic lifetime/u);
+      expect((await ctx.ledger.readRun(key)).map(r => r.phase).sort()).toEqual(["specialist_memory_safety", "specialist_verify"]);
+      expect(await ctx.ledger.readRun({ workspaceId: "ws", runId: "run" })).toEqual([]);
+    } finally { await ctx.close(); }
+  });
+  it.each([
+    [finding, "invalid_output"], [{ ...memory, anchor: 3 }, "invalid_output"],
+    [{ state: "none", checked: 3 }, "invalid_output"], [{ state: "insufficient" }, "insufficient"],
+  ] as const)("rejects unsupported mechanisms and unrelated rows, retaining uncertainty (%j)", async (answer, state) => {
+    const ctx = await setup(() => answer, false, { files: [...view.files, ...patch("x = 2").files] }, true, true);
+    try {
+      const { plan } = await ctx.claim();
+      expect((await plan.execute(AbortSignal.timeout(4000))).assessment).toMatchObject({
+        state: "partial", requests: 1, checks: [{ role: "memory_safety", state }],
+      });
+    } finally { await ctx.close(); }
+  });
+});
+
+it("defaults to four independent roles with up to eight billed requests and respects a lower active cap", async () => {
+  const source = { files: [...diff.files, ...patch("allowAnonymous = true", "view.cpp").files,
+    ...patch("lock(items.data());", "items.cc").files] };
+  const ctx = await setup(system => system.includes("independent defect verifier") ? { ...confirmed, sources: [1, 5] } : {
+    ...finding, mechanism: system.startsWith("Review memory") ? "invalid_pointer"
+      : system.startsWith("Review access") ? "wrong_scope" : system.startsWith("Review migration") ? "data_loss" : "partial_write",
+    anchor: system.startsWith("Review memory") ? 5 : 1, cause: system.startsWith("Review memory") ? 5 : 1,
+  }, false, source, true, true);
+  try {
+    const { job, journal } = await ctx.claim();
+    const allow = async (maxRoles: number) => ({ ...(await ctx.allow())!, budgetMicros: "unlimited" as const, maxRoles });
+    expect(await preparePatchShadow("specialist", job, sealing, journal, () => allow(2))).toBe("disabled");
+    const plan = await preparePatchShadow("specialist", job, sealing, journal, () => allow(4));
+    if (typeof plan === "string") throw new Error(plan);
+    expect(plan.reservationMicros).toBe(8 * 9216);
+    expect(await ctx.queue.start(job, { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros,
+      maxConcurrent: 1 })).toBe("started");
+    const result = await plan.execute(AbortSignal.timeout(5000));
+    expect(result.assessment).toMatchObject({ requests: 8, state: "partial", risk: { maxRoles: 4,
+      roles: ["migration", "recovery", "access", "memory_safety"], uncovered: ["concurrency"] } });
+    expect(result.costMicros).toBe(960);
+    expect(await ctx.queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+  } finally { await ctx.close(); }
+});
+
+it.each(pg ? ["sqlite", "postgres"] : ["sqlite"])("settles a full nine-role batch on %s", async kind => {
+  const source = { files: [...diff.files, ...patch("lock(items.data());", "view.cpp").files,
+    ...patch("allowAnonymous = fetchAll()", "settings.yaml").files,
+    ...patch("kubectl apply -f prod.yaml", "README.md").files, ...patch("string id = 1;", "api.proto").files] };
+  const mechanisms = ["data_loss", "partial_write", "wrong_scope", "unsafe_rollout", "invalid_lifetime",
+    "race", "contract_break", "wrong_default", "resource_regression"];
+  const single = assessBusinessRisk(source, [], true, 1);
+  expect(single.roles).toEqual(["migration"]);
+  expect(single.uncovered).toHaveLength(8);
+  const ctx = await setup(system => {
+    if (system.includes("independent defect verifier")) return { ...confirmed, sources: [1, 3] };
+    const anchor = system.startsWith("Review memory") ? 3 : 1;
+    const mechanism = system.startsWith("Review failure") ? "partial_write" : mechanisms.find(key => system.includes(`"mechanism":"${key}"`));
+    return { ...finding, anchor, cause: anchor, mechanism };
+  }, kind === "postgres", source, true, true, 9);
+  try {
+    ctx.allow.mockResolvedValue({ ...(await ctx.allow())!, budgetMicros: 200_000 });
+    const { job, plan, key } = await ctx.claim();
+    expect(plan.reservationMicros).toBe(18 * 9216);
+    expect(await ctx.queue.start(job, { costMicros: plan.reservationMicros, dailyBudgetMicros: "unlimited",
+      maxConcurrent: 1 })).toBe("started");
+    const result = await plan.execute(AbortSignal.timeout(9000));
+    expect(result.assessment).toMatchObject({ requests: 18, state: "completed", risk: { maxRoles: 9, uncovered: [] } });
+    expect(await ctx.ledger.readRun(key)).toHaveLength(18);
+    expect(await ctx.queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+  } finally { await ctx.close(); }
+});
+
 it("caps roles and preserves uncovered signals and invalid cross-role claims", async () => {
   const source = patch("allowAnonymous = Promise.all(fetchAll())");
-  const ctx = await setup(() => finding, false, source, true, true);
+  const ctx = await setup(() => finding, false, source, true, true, 2);
   try {
     const { plan } = await ctx.claim();
     const result = await plan.execute(AbortSignal.timeout(4000));
@@ -201,7 +347,7 @@ describe.each(["sqlite", "postgres"])("integrity shadow (%s)", kind => {
       expect(await queue.start(job, { ...cap, dailyBudgetMicros: cap.costMicros - 1 })).toBe("budget");
       expect(await queue.start(job, cap)).toBe("started");
       const result = await plan.execute(AbortSignal.timeout(4000));
-      expect(result.assessment).toMatchObject({ requests: 3, state: "completed", risk: { rules: "host-integrity-v1" },
+      expect(result.assessment).toMatchObject({ requests: 3, state: "completed", risk: { rules: "host-integrity-v2" },
         checks: [{ role: "migration", verdict: "confirmed", sources: [1] }, { role: "recovery", state: "duplicate", retained: 0 }] });
       expect(result.costMicros).toBe(360);
       expect(send).toHaveBeenCalledTimes(3);

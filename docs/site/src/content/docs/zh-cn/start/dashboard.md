@@ -150,17 +150,23 @@ overrides**，可为该 workspace 保存 `auto`、`threshold_percent`（1–100�
 
 历史窗口复用完整的 UTC 小时桶，近期窗口的边缘可复用完整分钟桶，不足整桶的部分读取原始记录。迟到回判和参考作业费用归入原决策窗口。小时汇总按 `observability.review_metrics.retention_days` 保留，分钟桶保留 48 小时。
 
-**候选复核**使用工作区独立预算 `review.routing.evaluation.candidate_daily_budget_usd`，默认为零。启用前开启评估，将持久化存储迁移到 `037_candidate_shadow`，在所有副本配置相同的 `AICR_CONFIG_SECRETS_KEY`，并为模型设置价格和 token 上限。对符合条件的 GitHub、Gitea PR Webhook，服务从固定补丁中选取一条候选独立复核。工作进程在结算或过期处理时清除加密输入。结论不改变正式评论，也不计入选路统计。将预算归零可停用。
+**候选复核**使用工作区独立预算 `review.routing.evaluation.candidate_daily_budget_usd`，默认为零。启用前开启评估，将持久化存储迁移到 `037_candidate_shadow`，在所有副本配置相同的 `AICR_CONFIG_SECRETS_KEY`，使用数字预算时还需设置模型价格和 token 上限。对符合条件的 GitHub、Gitea PR Webhook，服务从固定补丁中选取一条候选独立复核。工作进程在结算或过期处理时清除加密输入。结论不改变正式评论，也不计入选路统计。将预算归零可停用。
 
 **数据完整性专项检查**在主审没有发现时也能运行。将存储迁移到 `039_specialist_shadow`，沿用上文的密钥、评估和模型定价要求。为工作区单独设置正数 `review.routing.evaluation.specialist_daily_budget_usd`，候选复核预算可以保持为零。在「附加数据路径」中每行填写一个仓库相对文件或目录，如 `db/ledger`，上层配置的路径仍然生效。
 
-符合条件的 GitHub、Gitea PR 使用内置评审时，迁移或破坏性数据操作会并行触发迁移和恢复检查，事务或附加数据路径会触发恢复检查。每批连同独立核验最多预留四次请求。结果只供内部对照，不改变正式评论。将预算归零可停用新调用。
+符合条件的 GitHub、Gitea PR 使用内置评审时，迁移或破坏性数据操作会并行触发迁移和恢复检查，事务或附加数据路径会触发恢复检查。每个入选角色最多追加一次独立核验。结果只供内部对照，不改变正式评论。将预算归零可停用新调用。
 
 同一 PR 和基线下连续三个不同版本出现唯一匹配时，质量页提示复查设计。它不会改写人工标注或关闭问题。
 
 使用 `serve --trusted-ci <file>` 时，质量页按运行统计已上报的检查通过、失败、等待或跳过以及不可用。每条记录包含 `workspace`、`trigger`、`provider`、`repository`、`base`、`head`、`source`（固定为 `host-ci`）、`attempt`、`issuedAt`（含时区）和 `checks`。单个文件为 JSON 数组，最多 256 条、256 KiB。检查项的 `kind` 可为 `build`、`test`、`static_analysis`，`outcome` 可为 `passed`、`failed`、`pending`、`skipped`。每个目标只保留最新一次尝试，每类只列一次。超过 15 分钟、未来时间、跨仓库或版本不符的结果不可用。专项结果不完整时请复查覆盖范围。
 
-可选的 `specialist_extended` 在迁移和恢复之外按风险选择权限、部署、并发、兼容性、配置或性能检查，合计不超过两个角色。嵌入式宿主可以用 `trustedReviewChecks` 提供固定版本的 CI 状态。可选的 `candidate_context_enabled` 允许复核者使用主审已读且明确引用的行，最多 64 行和 8 KiB。两项配置默认关闭。
+可选的 `specialist_extended` 在迁移和恢复之外按风险选择权限、部署、内存安全、并发、兼容性、配置或性能检查，默认每批最多 4 个角色，可将 `specialist_max_roles` 设为 1–9。内存安全角色关注 C/C++ 的存储和视图、Rust 裸指针和 Go 的 `unsafe` 操作。它只核对补丁中的生命周期、指针、范围和初始化证据，结果仅供影子评估。预算为零时不发起请求。
+
+专项检查和候选复核各自支持将预算设为 `unlimited`，允许调用未定价模型，不设每日费用上限。请求数、超时和供应商配额仍生效。
+
+**评审抽检**位于「评审质量」。迁移至 `046_review_run_audits` 后，已启用评估的工作区可抽检最近 30 天内最新 100 条保留的成功任务，包含零发现任务。逐项对照变更和报告，填写确认缺陷、误报、核实漏报数，每个缺陷只计一次。允许更正或撤回，无需开通反馈渠道。样本召回率为确认数除以确认数与漏报数之和。误报占比为误报数除以确认数与误报数之和。分母为空时显示破折号。两项指标仅代表已抽检任务。
+
+嵌入式宿主可以用 `trustedReviewChecks` 提供固定版本的 CI 状态。可选的 `candidate_context_enabled` 允许复核者使用主审已读且明确引用的行，最多 64 行和 8 KiB。两项配置默认关闭。
 
 **评审质量**需要迁移到 `045_review_issue_closures`。选择已启用反馈的工作区，可按 PR、近 7、30 或 90 天筛选。页面最多显示最新 100 份可定位的已确认报告。每次问题出现独立计数。展开每日趋势查看报告日期对应的样本分母。空分母显示横线。所列影子作业仅涵盖仍能关联的候选和专项检查。
 

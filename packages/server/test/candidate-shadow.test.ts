@@ -21,6 +21,36 @@ const input = { event, runId: "review", snapshotId: "generation", diff,
   problems: [{ ...problem, severity: "low" as const, message: "other finding" }, problem] };
 const pg = process.env.AICR_PG_TEST_URL;
 
+it("keeps unknown costs visible and requires explicit unlimited authorization for unpriced candidates", async () => {
+  const db = createStoreDb(":memory:");
+  try {
+    const sealing = createConfigSecretSealing(randomBytes(32));
+    const queue = createCandidateShadowStore(db, "unknown");
+    const ledger = createReviewModelRequestStore(db, "unknown");
+    const unpriced: ModelSpec = { providerId: "mock", providerKind: "openai_compatible", modelId: "local" };
+    const llm = createResilientChatClient({ providers: [], fallbackChain: [],
+      clientFactory: () => ({ complete: request => dispatchDirectModelRequest(request, async () => ({
+        providerId: "mock", modelId: "local", raw: {}, usage: { promptTokens: 100, completionTokens: 10 },
+        content: JSON.stringify({ verdict: "confirmed", reason: "introduced", sources: [1],
+          suggestion: "unverified", suggestionSources: [] }),
+      })) }) });
+    expect(await enqueueCandidateShadow(queue, sealing, unpriced, input)).toBe(true);
+    const job = (await queue.claim())!;
+    const journal = ledger.journal({ workspaceId: "ws", runId: job.executionId });
+    const prepare = (budgetMicros: number | "unlimited") =>
+      prepareCandidateShadow(job, sealing, journal, async () => ({ budgetMicros, model: unpriced, llm }));
+    expect(await prepare(10000)).toBe("unpriced_model");
+    const plan = await prepare("unlimited");
+    if (typeof plan === "string") throw new Error(plan);
+    expect(await queue.start(job, { dailyBudgetMicros: plan.budgetMicros, costMicros: plan.reservationMicros,
+      maxConcurrent: 1 })).toBe("started");
+    const result = await plan.execute(AbortSignal.timeout(5000));
+    expect(result.assessment).toMatchObject({ requests: 1 });
+    expect(result.costMicros).toBeNull();
+    expect(await queue.settle(job, result.assessment, null)).toBe(true);
+  } finally { await closeStoreDb(db); }
+});
+
 describe.each(["sqlite", "postgres"] as const)("candidate shadow (%s)", kind => {
   it.skipIf(kind === "postgres" && !pg)("recovers encrypted jobs, checks permission at dispatch and never replays a started request", async () => {
     const parent = resolve("build/tmp/review-quality");

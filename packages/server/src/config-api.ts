@@ -33,7 +33,7 @@ import {
   CONFIG_ENTITY_COLLECTIONS,
   CONFIG_FIELD_INVENTORY,
   CONFIG_WORKSPACE_OVERRIDE_FORMAT,
-  DEFAULT_REVIEW_ROUTING_SAMPLE_RATE,
+  DEFAULT_REVIEW_ROUTING_SAMPLE_RATE, DEFAULT_SPECIALIST_MAX_ROLES,
   DATABASE_ENTITY_COLLECTION_KEYS,
   DATABASE_KIND_COLLECTION,
   DATABASE_PRIORITY_PREFIXES,
@@ -646,7 +646,7 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
             "classifier_model_chain", "simple_model_chain", "complex_model_chain",
             "evaluation.enabled", "evaluation.sample_rate", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
             "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency",
-            "evaluation.candidate_daily_budget_usd", "evaluation.specialist_daily_budget_usd", "evaluation.specialist_extended",
+            "evaluation.candidate_daily_budget_usd", "evaluation.specialist_daily_budget_usd", "evaluation.specialist_extended", "evaluation.specialist_max_roles",
             "evaluation.specialist_data_paths", "evaluation.candidate_context_enabled"];
           return {
             modelGroups: Object.entries(view.effective.llm.model_chain).filter(([, entries]) => entries.length > 0).map(([group]) => group),
@@ -657,7 +657,8 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
               // The editor owns only this layer's additions. Never copy inherited paths into an override.
               const layer = key === "evaluation.specialist_data_paths"
                 ? view.effective.workspaces.instances[name]?.review?.routing : selected;
-              return { key, value: getPathValue(layer, path) ?? sampleRate,
+              return { key, value: getPathValue(layer, path) ??
+                (key === "evaluation.specialist_max_roles" ? DEFAULT_SPECIALIST_MAX_ROLES : sampleRate),
                 fileValue: getPathValue(options.fileConfig, ["workspaces", "instances", name, "review", "routing", ...path]),
                 overridden: getPathValue(stored, path) !== undefined };
             }),

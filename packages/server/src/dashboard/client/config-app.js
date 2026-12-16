@@ -1427,6 +1427,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
       "evaluation.specialist_daily_budget_usd": "Daily specialist review budget (USD, 0 disables review)",
       "evaluation.specialist_data_paths": "Additional data paths (one per line)",
       "evaluation.specialist_extended": "Additional specialist reviews",
+      "evaluation.specialist_max_roles": "Maximum specialist roles per batch",
       "evaluation.candidate_context_enabled": "Reuse cited lines for verification",
       "evaluation.shadow_max_concurrency": "Maximum concurrent shadow jobs" };
     for (const field of routing.fields) {
@@ -1440,7 +1441,9 @@ function createApp({ root, api, runtime, formState, schedule }) {
       const minimumSamples = field.key === "evaluation.min_effective_samples_per_tier";
       const budget = field.key.endsWith("_daily_budget_usd");
       const concurrency = field.key === "evaluation.shadow_max_concurrency";
-      const integer = minimumSamples || concurrency;
+      const roleLimit = field.key === "evaluation.specialist_max_roles";
+      const patchBudget = ["evaluation.candidate_daily_budget_usd", "evaluation.specialist_daily_budget_usd"].includes(field.key);
+      const integer = minimumSamples || concurrency || roleLimit;
       const numeric = samplingRate || budget || integer;
       const strategyName = field.key === "strategy_name" || field.key === "orchestration.strategy_name";
       const dataPaths = field.key === "evaluation.specialist_data_paths";
@@ -1449,6 +1452,11 @@ function createApp({ root, api, runtime, formState, schedule }) {
       label.htmlFor = input.id;
       if (dataPaths) {
         input.rows = 3;
+      } else if (patchBudget && input instanceof HTMLInputElement) {
+        input.type = "text";
+        input.placeholder = "0 … 1000000 / unlimited";
+        input.title = input.placeholder;
+        input.pattern = "unlimited|(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+\\-]?[0-9]+)?";
       } else if (strategyName && input instanceof HTMLInputElement) {
         input.type = "text";
         input.maxLength = 64;
@@ -1458,6 +1466,7 @@ function createApp({ root, api, runtime, formState, schedule }) {
         if (samplingRate) input.max = "1";
         if (budget) input.max = "1000000";
         if (concurrency) input.max = "32";
+        if (roleLimit) input.max = "9";
         input.step = integer ? "1" : "any";
       } else {
         const values = toggle ? [["false", "Disabled"], ["true", "Enabled"]]
@@ -1477,7 +1486,8 @@ function createApp({ root, api, runtime, formState, schedule }) {
         button("cfg-btn cfg-btn-primary", `Save ${labels[field.key]}`, () => {
           if (!input.reportValidity()) return;
           const value = dataPaths ? input.value.split("\n").map(line => line.trim()).filter(Boolean)
-            : toggle ? input.value === "true" : numeric ? Number(input.value) : input.value;
+            : patchBudget && input.value === "unlimited" ? "unlimited"
+              : toggle ? input.value === "true" : numeric ? Number(input.value) : input.value;
           publishWorkspaceOverride(drawer, suffix, value, "review");
         }));
       if (field.overridden) row.append(button("cfg-btn cfg-btn-ghost", `Clear override for ${labels[field.key]}`,

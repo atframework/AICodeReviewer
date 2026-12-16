@@ -209,15 +209,21 @@ the sentence to that group. Explicit labels and IM commands stay on rules.
 
 For hosted GitHub or Gitea PR reviews, apply migration `039_specialist_shadow`
 and configure the same `AICR_CONFIG_SECRETS_KEY` on each replica. Use a persistent
-store and a priced built-in review model with token limits. In an approved
+store and a built-in review model. For numeric budgets configure prices and token limits. In an approved
 workspace set `review.routing.evaluation.enabled` to true and set a positive
 `specialist_daily_budget_usd` under that section. Zero stops new requests.
 Optional `specialist_data_paths` extend recovery checks to specific files or
 directories. See [job accounting](../docs/ai/review-observability.md#数据完整性专项作业).
 
-Set `specialist_extended: true` to include up to two concurrent roles in total.
-Data checks take priority over access, deployment, concurrency, compatibility,
-configuration and performance. Set `candidate_context_enabled: true` only when
+For no daily cap, set `specialist_daily_budget_usd` and/or `candidate_daily_budget_usd`
+to `unlimited`. Unpriced calls are allowed and unknown costs remain visible.
+Set `specialist_extended: true` to enable all nine roles. The default
+`specialist_max_roles: 4` selects up to four per batch. Use 1–9 to adjust the
+limit. Allow at most one verification per selected role.
+Data checks take priority over access, deployment, memory safety, concurrency,
+compatibility, configuration and performance. A changed C++ buffer view can
+trigger a memory check even when the main review has no findings. The result
+stays in shadow evaluation. Set `candidate_context_enabled: true` only when
 the verifier may reuse cited caller lines. Both options default to false.
 
 ## Reopen a confirmed recurrence

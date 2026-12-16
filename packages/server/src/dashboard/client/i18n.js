@@ -147,12 +147,22 @@ Possible rewrite	可能改写	可能改寫	表現変更の可能性	표현 변�
 Exact match	精确匹配	精確符合	完全一致	정확히 일치	Coincidencia exacta	Correspondance exacte	Exakte Übereinstimmung	Correspondência exata
 Moved lines	行号变化	行號變化	行移動	행 이동	Líneas movidas	Lignes déplacées	Verschobene Zeilen	Linhas movidas
 Renamed file	文件改名	檔案改名	ファイル名変更	파일 이름 변경	Archivo renombrado	Fichier renommé	Umbenannte Datei	Arquivo renomeado
+Maximum specialist roles per batch	每批专项角色上限	每批專項角色上限	バッチごとの専門ロール上限	배치당 최대 전문 역할 수	Máximo de roles especializados por lote	Nombre maximal de rôles spécialisés par lot	Maximale Fachrollen pro Batch	Máximo de funções especializadas por lote
 Additional specialist reviews	扩展专项评审	擴充專項評審	追加の専門レビュー	추가 전문 검토	Revisiones especializadas adicionales	Analyses spécialisées supplémentaires	Weitere Fachprüfungen	Revisões especializadas adicionais
 Reuse cited lines for verification	复核时复用已引用的源码行	複核時重用已引用的原始碼行	検証時に引用行を再利用	검증 시 인용한 줄 재사용	Reutilizar líneas citadas en la verificación	Réutiliser les lignes citées pour la vérification	Zitierte Zeilen zur Prüfung wiederverwenden	Reutilizar linhas citadas na verificação
 Review quality	评审质量	評審品質	レビュー品質	리뷰 품질	Calidad de revisión	Qualité des revues	Reviewqualität	Qualidade da revisão
 Export summary	导出汇总	匯出摘要	集計をエクスポート	요약 내보내기	Exportar resumen	Exporter le récapitulatif	Zusammenfassung exportieren	Exportar resumo
 Decision coverage	人工裁决覆盖率	人工裁決覆蓋率	判定率	판정 비율	Cobertura de decisiones	Taux de décision	Entscheidungsquote	Cobertura de decisões
 Feedback coverage	反馈覆盖率	回饋覆蓋率	フィードバック率	피드백 비율	Cobertura de comentarios	Taux de retour	Feedbackquote	Cobertura de feedback
+Review sample audits	评审抽检	評審抽檢	レビュー標本検査	리뷰 표본 검사	Auditoría de revisiones	Audit des revues	Stichprobenprüfung	Auditoria de revisões
+Audited runs	已抽检任务	已抽檢任務	検査済みの実行	검사한 실행	Ejecuciones auditadas	Exécutions auditées	Geprüfte Läufe	Execuções auditadas
+Sample recall	样本召回率	樣本召回率	標本の再現率	표본 재현율	Exhaustividad de la muestra	Rappel de l’échantillon	Recall der Stichprobe	Revocação da amostra
+False positive share	误报占比	誤報占比	誤検出の割合	오탐 비율	Proporción de falsos positivos	Part de faux positifs	Anteil der Fehlmeldungen	Proporção de falsos positivos
+Verified misses	核实漏报	核實漏報	確認済みの見逃し	확인된 누락	Omisiones verificadas	Omissions vérifiées	Bestätigte Auslassungen	Omissões verificadas
+Reported findings	报告发现数	報告發現數	報告件数	보고 건수	Hallazgos informados	Constats signalés	Gemeldete Befunde	Achados relatados
+Withdraw audit	撤回抽检	撤回抽檢	検査を撤回	검사 철회	Retirar auditoría	Retirer l’audit	Prüfung zurückziehen	Retirar auditoria
+Latest 100 successful runs only	仅显示最近 100 条成功任务	僅顯示最近 100 條成功任務	最新の成功実行100件のみ	최근 성공한 실행 100개만 표시	Solo las últimas 100 ejecuciones correctas	100 dernières exécutions réussies uniquement	Nur die letzten 100 erfolgreichen Läufe	Apenas as últimas 100 execuções bem-sucedidas
+Check the change for missed defects, even when the report is empty. Count each defect once.	即使报告为空，也请核对变更中的漏报。每个缺陷只计一次。	即使報告為空，也請核對變更中的漏報。每個缺陷只計一次。	報告が空でも変更の見逃しを確認し、各不具合を一度だけ数えてください。	보고서가 비어 있어도 변경 사항의 누락을 확인하고 각 결함은 한 번만 세세요.	Revise las omisiones incluso sin hallazgos. Cuente cada defecto una vez.	Vérifiez les omissions même si le rapport est vide. Comptez chaque défaut une seule fois.	Auch leere Berichte auf übersehene Fehler prüfen. Jeden Fehler nur einmal zählen.	Confira omissões mesmo se o relatório estiver vazio. Conte cada defeito uma vez.
 Confirmed defect	确认缺陷	確認缺陷	確認済みの不具合	확인된 결함	Defecto confirmado	Défaut confirmé	Bestätigter Fehler	Defeito confirmado
 False positive	误报	誤報	誤検出	오탐	Falso positivo	Faux positif	Fehlalarm	Falso positivo
 By design	符合设计	符合設計	仕様通り	의도된 동작	Según diseño	Conforme à la conception	Beabsichtigt	Conforme projetado

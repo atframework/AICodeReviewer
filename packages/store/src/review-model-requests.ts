@@ -23,7 +23,7 @@ export type ModelRequestPhase = "primary" | "follow_up" | "diff_summary" | "sess
   | "subagent" | "long_task_step" | "long_task_verify" | "candidate_verify" | "feedback_analysis"
   | "specialist_migration" | "specialist_recovery" | "specialist_verify"
   | "specialist_access" | "specialist_deployment" | "specialist_concurrency" | "specialist_compatibility"
-  | "specialist_configuration" | "specialist_performance"
+  | "specialist_configuration" | "specialist_performance" | "specialist_memory_safety"
   | "planner" | "replan" | "execute" | "verify" | "review" | "summary" | "memory_extraction" | "improvement_loop";
 type ModelIdentity = { readonly providerId: string; readonly modelId: string };
 type RunIdentity = { readonly workspaceId: string; readonly runId: string };

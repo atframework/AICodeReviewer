@@ -11,7 +11,7 @@ interface ShadowAssessment {
 interface ShadowExecutable {
   readonly globalBudgetMicros?: number;
   readonly reservationMicros: number;
-  readonly budgetMicros: number;
+  readonly budgetMicros: number | "unlimited";
   readonly maxConcurrent: number;
   readonly execute: (signal: AbortSignal) => Promise<ShadowAssessment>;
 }

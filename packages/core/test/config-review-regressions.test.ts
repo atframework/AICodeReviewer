@@ -13,6 +13,18 @@ function publication(overrides: Partial<ConfigPublishInput> = {}): ConfigPublish
 }
 
 describe("data integrity shadow settings", () => {
+  it("limits batches to the nine roles and supports explicit uncapped patch budgets", () => {
+    const base = reviewRoutingSchema.parse({ evaluation: { specialist_max_roles: 9,
+      specialist_daily_budget_usd: "unlimited", candidate_daily_budget_usd: "unlimited" } });
+    const local = reviewRoutingSchema.parse({ evaluation: { specialist_max_roles: 1, specialist_daily_budget_usd: 0 } });
+    expect(mergeReviewRouting([base, local]).evaluation).toMatchObject({
+      specialist_max_roles: 1, specialist_daily_budget_usd: 0, candidate_daily_budget_usd: "unlimited",
+    });
+    for (const n of [0, -1, 10, 1.5, "4"]) {
+      expect(reviewRoutingSchema.safeParse({ evaluation: { specialist_max_roles: n } }).success).toBe(false);
+    }
+    expect(reviewRoutingSchema.safeParse({ evaluation: { shadow_daily_budget_usd: "unlimited" } }).success).toBe(false);
+  });
   it("adds paths across layers while the budget can be disabled per workspace", () => {
     const base = reviewRoutingSchema.parse({ evaluation: { specialist_daily_budget_usd: 1, specialist_data_paths: ["db"] } });
     const workspace = reviewRoutingSchema.parse({ evaluation: { specialist_daily_budget_usd: 0, specialist_data_paths: ["db", "src/pay.ts"] } });

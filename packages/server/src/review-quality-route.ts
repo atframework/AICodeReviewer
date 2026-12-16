@@ -1,4 +1,4 @@
-import { contentHashOf, type AppConfig } from "@aicr/core";
+import { contentHashOf, resolveAnalysisSelection, type AppConfig } from "@aicr/core";
 import { findingPairKey, publicationKinds, qualitySuggestions, qualityVerdicts,
   type ReviewFeedbackStore, type createFeedbackAnalysisStore } from "@aicr/store";
 import type { Context } from "hono";
@@ -24,6 +24,51 @@ const filter = z.strictObject({
   format: z.literal("summary").optional(),
   previous: ref.optional(), current: ref.optional(),
 });
+const auditQuery = z.strictObject({ view: z.literal("audits"), workspace: filter.shape.workspace });
+const count = z.int().min(0).max(2147483647);
+const auditBody = z.strictObject({
+  id: z.string().min(1).max(512), revision: z.int().min(0).max(2147483646), evidence: digest,
+  counts: z.strictObject({ confirmed: count, falsePositive: count, missed: count }).nullable(),
+});
+
+function auditWorkspaces(config: AppConfig) {
+  return Object.entries(config.workspaces.instances).flatMap(([workspace, instance]) =>
+    instance.enabled !== false && resolveAnalysisSelection(config, workspace).reviewRouting.evaluation?.enabled ? [workspace] : []);
+}
+
+async function audits(c: Context, store: ReviewFeedbackStore, actor: string, { config, active }: Access) {
+  const parsed = auditQuery.safeParse(c.req.query());
+  if (!parsed.success) return c.json({ error: "invalid_filter" }, 400);
+  const { workspace } = parsed.data;
+  if (!auditWorkspaces(config).includes(workspace)) return c.json({ error: "not_found" }, 404);
+  const conflict = () => c.json({ error: "quality_changed" }, 409);
+  const window = await store.auditWindow(workspace, Date.now());
+  if (c.req.method === "POST") {
+    const input = auditBody.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return c.json({ error: "invalid_decision" }, 400);
+    const { id, revision, evidence, counts } = input.data;
+    const row = window.rows.find(item => item.id === id);
+    if (!row || row.revision !== revision || row.evidence !== evidence || !await active()) return conflict();
+    if (counts ? counts.confirmed + counts.falsePositive > row.reported : !row.counts) {
+      return c.json({ error: "invalid_decision" }, 400);
+    }
+    return await store.recordAudit(workspace, row, actor, counts) ? c.json({ revision: revision + 1 }) : conflict();
+  }
+  const summary = { audited: 0, confirmed: 0, falsePositive: 0, missed: 0 };
+  for (const { counts } of window.rows) {
+    if (!counts) continue;
+    summary.audited++;
+    summary.confirmed += counts.confirmed;
+    summary.falsePositive += counts.falsePositive;
+    summary.missed += counts.missed;
+  }
+  const { confirmed, falsePositive, missed } = summary;
+  return await active() ? c.json({ ...window, summary: { ...summary,
+    recall: confirmed + missed ? confirmed / (confirmed + missed) : null,
+    falsePositiveShare: confirmed + falsePositive ? falsePositive / (confirmed + falsePositive) : null },
+  }) : conflict();
+}
+
 const relation = z.strictObject({
   workspace: filter.shape.workspace, pull: z.int().positive(), previous: ref, current: ref,
   revision: z.int().min(0).max(2147483646), operationId: z.uuid(), relation: z.enum(["same", "different", "unknown"]),
@@ -98,6 +143,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
   const actor = contentHashOf([store.namespace, "admin", operator]);
   return async (c: Context) => {
     c.header("Cache-Control", "no-store");
+    if (c.req.query("view") !== undefined) return audits(c, store, actor, await access());
     const writing = c.req.method === "POST";
     const action = writing ? z.union([decision, relation, publication]).safeParse(await c.req.json().catch(() => null)) : undefined;
     if (writing && !action?.success) return c.json({ error: "invalid_decision" }, 400);
@@ -115,7 +161,9 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
     const conflict = () => c.json({ error: "quality_changed" }, 409);
     if (!writing && !c.req.query("workspace")) {
       if (c.req.query("format") !== undefined) return c.json({ error: "invalid_filter" }, 400);
-      return await active() ? c.json({ workspaces: workspaces.map(item => item.workspace) }) : conflict();
+      const audit = auditWorkspaces(config);
+      return await active() ? c.json({ workspaces: workspaces.map(item => item.workspace),
+        ...(audit.length ? { auditWorkspaces: audit } : {}) }) : conflict();
     }
     const parsed = filter.safeParse(change ? { workspace: change.workspace, pull: change.pull, days: "90",
       ...("relation" in change ? { previous: change.previous, current: change.current } : {}) } : c.req.query());

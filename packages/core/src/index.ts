@@ -59,7 +59,7 @@ export * from "./utils.js";
 export * from "./config-secret-policy.js";
 export * from "./config-secret-sealing.js";
 
-export { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES, DEFAULT_REVIEW_ROUTING_SAMPLE_RATE, REVIEW_CLASSIFICATION_INCOMPLETE_REASONS,
+export { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES, DEFAULT_REVIEW_ROUTING_SAMPLE_RATE, DEFAULT_SPECIALIST_MAX_ROLES, REVIEW_CLASSIFICATION_INCOMPLETE_REASONS,
   type ReviewClassificationIncompleteReason } from "./config-review-routing.js";
 
 export { isMetricsHeaderName, normalizeMetricsEndpoint, type ReviewMetricsConfig } from "./config-review-observability.js";

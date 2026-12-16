@@ -1,5 +1,40 @@
 import { expect, test } from "@playwright/test";
 
+test("sample recall includes zero-finding runs without a feedback channel", async ({ page }) => {
+  let revision = 0;
+  let counts = null;
+  await page.route("**/api/admin/quality*", async route => {
+    const request = route.request();
+    const query = new URL(request.url()).searchParams;
+    if (!query.has("view")) return route.fulfill({ json: { workspaces: [], auditWorkspaces: ["project"] } });
+    expect(query.get("workspace")).toBe("project");
+    if (request.method() === "POST") {
+      const body = request.postDataJSON();
+      expect(body).toEqual({ id: "empty", evidence: "abc", revision,
+        counts: revision === 0 ? { confirmed: 0, falsePositive: 0, missed: 2 } : null });
+      counts = body.counts;
+      return route.fulfill({ json: { revision: ++revision } });
+    }
+    return route.fulfill({ json: { rows: [{ id: "empty", finished: 1, reported: 0, revision, evidence: "abc", counts }],
+      summary: { audited: counts ? 1 : 0, confirmed: 0, falsePositive: 0, missed: counts ? 2 : 0 } } });
+  });
+  await page.goto("/dashboard");
+  await page.fill("#username", "admin");
+  await page.fill("#password", "browser-test-password");
+  await page.click("#login-form button[type=submit]");
+  await page.locator("#dashboard-language").selectOption("en");
+  await page.click(".tab[data-tab='quality']");
+  const view = page.locator("#quality-root");
+  await expect(view).toContainText("Sample recall —");
+  await view.getByLabel("Confirmed defect").fill("0");
+  await view.getByLabel("False positive").fill("0");
+  await view.getByLabel("Verified misses").fill("2");
+  await view.getByRole("button", { name: "Save" }).click();
+  await expect(view).toContainText("Sample recall 0.0% · 0 / 2");
+  await view.getByRole("button", { name: "Withdraw audit" }).click();
+  await expect(view).toContainText("Audited runs 0 / 1");
+});
+
 test("review quality separates reports, manual decisions and paired comparisons", async ({ page }) => {
   const row = { reference: "F-1234567890ABCDEF", pull: 11, at: Date.now(), revision: 0, evidence: "1".repeat(64),
     version: "2".repeat(64), statements: ["confirmed", "false_positive"], disputed: true, im: 1, messages: 2, suggested: [] };

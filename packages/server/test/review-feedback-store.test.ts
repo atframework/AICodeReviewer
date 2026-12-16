@@ -4,11 +4,73 @@ import { join } from "node:path";
 import { createReviewEvent, parseEffectiveConfig, triggerSchema } from "@aicr/core";
 import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore, createStoreDb } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
+import { Hono } from "hono";
+import { createQualityReader } from "../src/review-quality-route.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { bootstrapServerApp, createOutputPublisherFromConfig } from "../src/bootstrap.js";
 import { createServerApp, summarizeReviewFeedback } from "../src/index.js";
 import { bindReviewFeedback, interceptReviewFeedback, readReviewFeedback } from "../src/review-feedback.js";
 import { runReviewOrchestration } from "../src/review-orchestrator.js";
+
+const pgAudit = process.env.AICR_PG_TEST_URL;
+it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits successful runs including empty reports with revision checks on %s", async kind => {
+  const schema = "audit_" + randomUUID().replaceAll("-", "");
+  const db = kind === "postgres" ? await createStoreDb({ kind: "postgres", url: pgAudit!, schema }) : createStoreDb(":memory:");
+  try {
+    const now = Date.now();
+    const sql = `INSERT INTO projects(workspace_id,trigger_name,repo_ref,created_at) VALUES('ws','git','example',1);
+      INSERT INTO review_runs(id,project_id,event_id,workspace_id,status,finished_at,problem_count)
+      VALUES ('empty',1,'a','ws','succeeded',${now},0),('some',1,'b','ws','succeeded',${now},2),
+        ('old',1,'c','ws','succeeded',1,1),('failed',1,'d','ws','failed',${now},1)`;
+    if (db.kind === "postgres") await db.pool.query(sql);
+    else db.sqlite.exec(sql);
+    const config = parseEffectiveConfig({ review: { routing: { evaluation: { enabled: true } } },
+      triggers: [{ name: "git", kind: "github" }],
+      workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: "org/example" } } } } });
+    const store = createReviewFeedbackStore(db, "sample");
+    let active = true;
+    const reader = createQualityReader(store, async () => ({ config, active: async () => active, webhook: () => undefined }), "admin");
+    const app = new Hono().get("/", reader).post("/", reader);
+    const url = "/?view=audits&workspace=ws";
+    const read = async () => (await app.request(url)).json() as Promise<{ summary: object;
+      rows: { id: string; evidence: string; revision: number }[] }>;
+    const submit = (row: { id: string; evidence: string; revision: number }, counts: object | null) => app.request(url, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: row.id, evidence: row.evidence, revision: row.revision, counts }) });
+    expect(await (await app.request("/")).json()).toEqual({ workspaces: [], auditWorkspaces: ["ws"] });
+    expect((await app.request(url + "&format=summary")).status).toBe(400);
+    expect((await app.request(url + "2")).status).toBe(404);
+    const page = await read();
+    expect(page.rows.map(row => row.id)).toEqual(["some", "empty"]);
+    expect(page.summary).toMatchObject({ recall: null, falsePositiveShare: null, audited: 0 });
+    const [some, empty] = page.rows;
+    const found = { confirmed: 1, falsePositive: 1, missed: 0 };
+    const missed = { confirmed: 0, falsePositive: 0, missed: 2 };
+    expect((await submit(empty!, found)).status).toBe(400);
+    expect((await submit(empty!, { ...missed, missed: -1 })).status).toBe(400);
+    expect((await submit({ ...some!, evidence: empty!.evidence }, found)).status).toBe(409);
+    active = false;
+    expect((await submit(some!, found)).status).toBe(409);
+    active = true;
+    expect((await submit(empty!, missed)).status).toBe(200);
+    expect((await read()).summary).toMatchObject({ recall: 0, falsePositiveShare: null });
+    const results = await Promise.all([submit(some!, found), submit(some!, found)]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const updated = await read();
+    expect(updated.summary).toMatchObject({ recall: 1 / 3, falsePositiveShare: 0.5, audited: 2 });
+    expect((await submit(updated.rows[1]!, null)).status).toBe(200);
+    expect((await read()).summary).toMatchObject({ recall: 1, audited: 1 });
+    const stale = (await store.auditWindow("ws", Date.now())).rows[0]!;
+    const prune = "UPDATE review_runs SET history_pruned=true WHERE id='some'";
+    if (db.kind === "postgres") await db.pool.query(prune);
+    else db.sqlite.exec(prune);
+    expect(await store.recordAudit("ws", stale, "admin", found)).toBe(false);
+    expect((await read()).summary).toMatchObject({ audited: 0 });
+  } finally {
+    if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await closeStoreDb(db);
+  }
+});
 
 const policy = { enabled: true, repository_id: "4", bot_id: "9", bot_login: "aicr", allowed_user_ids: ["2"] };
 const trigger = { name: "git", kind: "github", webhook_secret: "test-only", review_feedback: policy };

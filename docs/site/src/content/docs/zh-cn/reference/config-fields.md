@@ -612,9 +612,10 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.routing.evaluation.complex_simple_replay_rate` | number | `0` | 初派复杂评审进入简单链对照的独立抽样概率，范围为 0–1。 |
 | `review.routing.evaluation.min_effective_samples_per_tier` | integer | `30` | 有流量的初派档各自达到该有效样本数后，管理页才显示点估计。 |
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | 每个工作区的 UTC 日预算，单位为美元，两个对照方向共用。设为零仍保留内联回判，后台对照调用次数为零。 |
-| `review.routing.evaluation.candidate_daily_budget_usd` | number | `0` | 每个工作区独立的候选复核 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
-| `review.routing.evaluation.specialist_daily_budget_usd` | number | `0` | 数据完整性专项检查与核验的工作区独立 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
-| `review.routing.evaluation.specialist_extended` | boolean | `false` | 在同一专项预算内增加权限、部署、并发、兼容性、配置和性能检查。合计最多两个角色。 |
+| `review.routing.evaluation.candidate_daily_budget_usd` | number or `"unlimited"` | `0` | `unlimited` 取消日费用上限，允许调用未定价模型。每个工作区独立的候选复核 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
+| `review.routing.evaluation.specialist_daily_budget_usd` | number or `"unlimited"` | `0` | `unlimited` 取消日费用上限，允许调用未定价模型。专项检查与核验的工作区独立 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
+| `review.routing.evaluation.specialist_max_roles` | number | `4` | 每批最多选取的专项角色数，范围 1–9。每个入选角色最多追加一次独立核验。 |
+| `review.routing.evaluation.specialist_extended` | boolean | `false` | 在同一专项预算内增加权限、部署、内存安全、并发、兼容性、配置和性能检查。 |
 | `review.routing.evaluation.candidate_context_enabled` | boolean | `false` | 候选复核可使用主审当轮已读且明确引用的调用方行。 |
 | `review.routing.evaluation.specialist_data_paths` | string[] | `[]` | 增加触发恢复检查的文件或目录。填写仓库相对路径，不含通配符或末尾斜杠。每层最多 32 项，每项最多 256 个字符，继承的路径继续生效。 |
 | `review.routing.evaluation.shadow_max_concurrency` | integer | `1` | 同一业务数据库的服务副本在每个工作区共用的并发对照数，范围 1–32。 |

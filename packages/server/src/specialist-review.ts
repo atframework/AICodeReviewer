@@ -3,6 +3,7 @@ import type { ChatCompletionClient, ModelSpec } from "@aicr/llm";
 import type { ParsedDiff } from "@aicr/vcs";
 import { z } from "zod";
 import { candidatePromptDigest, patchRows, verifyReviewCandidates } from "./candidate-verification.js";
+import { touchesMemorySafety } from "./memory-safety.js";
 import type { assessBusinessRisk, Specialist } from "./review-business-risk.js";
 import { parseUniqueJson } from "./unique-json.js";
 import type { readTrustedChecks } from "./trusted-review-checks.js";
@@ -16,11 +17,16 @@ const focus: Record<Specialist, string> = {
   performance: "Review resource use. Establish a reachable workload and a new growth bound or blocking path. Avoid speculative tuning.",
   migration: "Review migration safety. Trace existing rows across upgrades, type changes, constraints, backfill and destructive operations.",
   recovery: "Review failure recovery. Trace transaction boundaries, crashes, partial writes, rollback, retries and duplicate effects.",
+  memory_safety: `Review memory safety. Trace the storage owner, borrowed views or aliases, and their last use on the same feasible path.
+Check lifetime and invalidation, release responsibility, nullability and alignment, initialized elements, and bounds in bytes versus elements. Respect RAII, ownership transfers, guards, and language guarantees. At an unsafe boundary check only contracts supported by these rows.
+An API name, pointer, allocation cost or unsafe block alone proves nothing. For a finding identify the changed operation and cite the cause row that establishes the violated contract. Use a changed row in a relevant source file for anchor or checked. If a necessary caller, lifetime, size or guard is missing, return insufficient. Do not produce exploit steps or test payloads.`,
 };
 const integrity = ["data_loss", "incompatible_schema", "partial_write", "duplicate_effect", "broken_rollback"] as const;
+const memory = ["invalid_lifetime", "invalid_release", "invalid_pointer", "out_of_bounds", "uninitialized_read"] as const;
 const extra = { access: "wrong_scope", deployment: "unsafe_rollout", concurrency: "race",
   compatibility: "contract_break", configuration: "wrong_default", performance: "resource_regression" } as const;
 function mechanisms(role: Specialist): readonly string[] {
+  if (role === "memory_safety") return memory;
   return role === "migration" || role === "recovery" ? integrity : [extra[role]];
 }
 function prompt(role: Specialist) {
@@ -39,7 +45,7 @@ const response = z.discriminatedUnion("state", [
   z.strictObject({ state: z.literal("none"), checked: id }),
   z.strictObject({ state: z.literal("insufficient") }),
   z.strictObject({ state: z.literal("finding"), anchor: id, cause: id,
-    mechanism: z.enum([...integrity, ...Object.values(extra)]),
+    mechanism: z.enum([...integrity, ...memory, ...Object.values(extra)]),
     claim: z.string().trim().min(1).max(800) }),
 ]);
 
@@ -102,6 +108,14 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
     (ci?.state === "bound" && ci.checks.some(item => item.outcome !== "passed"));
   for (const [index, answer] of results.entries()) {
     const role = risk.roles[index]!;
+    if (role === "memory_safety" && (answer.state === "finding" || answer.state === "none")) {
+      const row = rows[answer.state === "finding" ? answer.anchor : answer.checked]!;
+      if (!diff.files.some(file => (file.newPath ?? file.oldPath) === row.file && touchesMemorySafety(file))) {
+        partial = true;
+        checks.push({ role, state: "invalid_output" });
+        continue;
+      }
+    }
     if (answer.state !== "finding") {
       if (answer.state !== "none") partial = true;
       checks.push({ role, ...answer });
@@ -120,9 +134,11 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
     const llm = client(risk.roles.length + roots.size, "specialist_verify");
     const verification = await verifyReviewCandidates([{ diff, revision, problems: [problem] }], { llm, model }, 1, signal);
     const result = verification.results[0]!;
-    if (result.verdict === "unknown" || result.verdict === "insufficient") partial = true;
+    const sources = "sources" in result ? result.sources.map(row => row.id) : [];
+    const missingCause = role === "memory_safety" && result.verdict === "confirmed" && !sources.includes(cause);
+    if (missingCause || result.verdict === "unknown" || result.verdict === "insufficient") partial = true;
     checks.push({ role, state: "finding", anchor, cause, mechanism, inputDigest: result.inputDigest,
-      verdict: result.verdict, reason: result.reason, sources: "sources" in result ? result.sources.map(row => row.id) : [] });
+      verdict: missingCause ? "insufficient" : result.verdict, reason: missingCause ? "missing_context" : result.reason, sources });
   }
   return { ...base, state: partial ? "partial" : "completed", checks };
 }

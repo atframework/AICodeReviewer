@@ -5872,6 +5872,9 @@ async function bootstrapServerAppCore(
       ...(summarizeModel ? { summarizeModel, summarizeClient: llm } : {}),
     };
   }
+  function patchBudget(value: number | "unlimited" | undefined) {
+    return value === "unlimited" ? value : Math.floor((value ?? 0) * 1_000_000);
+  }
   function getModelRouteFor(
     generation: RuntimeConfigGeneration,
     name: string,
@@ -6212,18 +6215,19 @@ async function bootstrapServerAppCore(
       ...route,
       llm: runClient,
       ...(candidateQueue && configSecretSealing && selectedAgentAdapter?.kind === "builtin" &&
-        analysis.reviewRouting.evaluation?.enabled && (analysis.reviewRouting.evaluation.candidate_daily_budget_usd ?? 0) > 0 ? {
+        analysis.reviewRouting.evaluation?.enabled && patchBudget(analysis.reviewRouting.evaluation.candidate_daily_budget_usd) !== 0 ? {
           async scheduleCandidateShadow(input) {
             if (await enqueueCandidateShadow(candidateQueue, configSecretSealing, route.model, input,
               analysis.reviewRouting.evaluation?.candidate_context_enabled)) notifyCandidate();
           },
         } : {}),
       ...(specialistQueue && configSecretSealing && selectedAgentAdapter?.kind === "builtin" &&
-        analysis.reviewRouting.evaluation?.enabled && (analysis.reviewRouting.evaluation.specialist_daily_budget_usd ?? 0) > 0 ? {
+        analysis.reviewRouting.evaluation?.enabled && patchBudget(analysis.reviewRouting.evaluation.specialist_daily_budget_usd) !== 0 ? {
           async scheduleSpecialistShadow(input) {
             if (await enqueueSpecialistShadow(specialistQueue, configSecretSealing, route.model, input,
               analysis.reviewRouting.evaluation?.specialist_data_paths,
-              analysis.reviewRouting.evaluation?.specialist_extended)) notifySpecialist();
+              analysis.reviewRouting.evaluation?.specialist_extended,
+              analysis.reviewRouting.evaluation?.specialist_max_roles)) notifySpecialist();
           },
         } : {}),
       ...(selectReviewRoute ? { selectReviewRoute } : {}),
@@ -7338,11 +7342,12 @@ async function bootstrapServerAppCore(
           const analysis = resolveAnalysisSelection(active.config, job.workspaceId, executionRoute(active.config, event));
           const evaluation = analysis.reviewRouting.evaluation;
           const budget = kind === "candidate" ? evaluation?.candidate_daily_budget_usd : evaluation?.specialist_daily_budget_usd;
-          const budgetMicros = Math.floor((budget ?? 0) * 1_000_000);
-          if (!evaluation?.enabled || budgetMicros < 1) return undefined;
+          const budgetMicros = patchBudget(budget);
+          if (!evaluation?.enabled || budgetMicros === 0) return undefined;
           const scope = kind === "candidate" ? "candidate-verification" : "specialist-review";
           const { model, llm } = getModelRouteFor(active, analysis.modelChain, `${scope}:${job.workspaceId}`);
           return { model, llm, budgetMicros, extended: evaluation.specialist_extended === true,
+            ...(evaluation.specialist_max_roles ? { maxRoles: evaluation.specialist_max_roles } : {}),
             allowContext: evaluation.candidate_context_enabled === true,
             ...(kind === "specialist" && options.trustedReviewChecks ? { ci: options.trustedReviewChecks } : {}) };
         }),

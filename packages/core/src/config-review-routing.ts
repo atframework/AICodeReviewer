@@ -56,6 +56,8 @@ export function selectOrchestrationModel(tiers: NonNullable<OrchestrationConfig[
 }
 export const DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES = 30;
 export const DEFAULT_REVIEW_ROUTING_SAMPLE_RATE = 1;
+export const DEFAULT_SPECIALIST_MAX_ROLES = 4;
+const patchBudget = z.union([z.number().min(0).max(1_000_000), z.literal("unlimited")]);
 export const reviewRoutingEvaluationFields = {
   enabled: z.boolean(),
   sample_rate: z.number().min(0).max(1),
@@ -63,8 +65,9 @@ export const reviewRoutingEvaluationFields = {
   complex_simple_replay_rate: z.number().min(0).max(1),
   min_effective_samples_per_tier: z.number().int().min(1),
   shadow_daily_budget_usd: z.number().min(0).max(1_000_000),
-  candidate_daily_budget_usd: z.number().min(0).max(1_000_000),
-  specialist_daily_budget_usd: z.number().min(0).max(1_000_000),
+  candidate_daily_budget_usd: patchBudget,
+  specialist_daily_budget_usd: patchBudget,
+  specialist_max_roles: z.int().min(1).max(9),
   specialist_extended: z.boolean(),
   candidate_context_enabled: z.boolean(),
   specialist_data_paths: z.array(z.string().min(1).max(256).refine(path =>

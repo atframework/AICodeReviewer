@@ -110,7 +110,7 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 ## 候选复核作业
 
-迁移至 `037_candidate_shadow` 后，在一个已授权的工作区设置 `review.routing.evaluation.enabled: true` 和正数 `candidate_daily_budget_usd`。每个副本配置相同的 `AICR_CONFIG_SECRETS_KEY`，使用持久化 SQLite 或 PostgreSQL。预算默认零，按工作区和 UTC 日期独立核算，与选路抽样和预算分开。复核所用普通评审模型必须提供价格、输入与输出上限。未定价或单次最大费用超过余额时不派发。每个工作区最多同时执行一个作业。
+迁移至 `037_candidate_shadow` 后，在一个已授权的工作区设置 `review.routing.evaluation.enabled: true` 并把 `candidate_daily_budget_usd` 设为正数或 `unlimited`。每个副本配置相同的 `AICR_CONFIG_SECRETS_KEY`，使用持久化 SQLite 或 PostgreSQL。预算默认零，按工作区和 UTC 日期独立核算，与选路抽样和预算分开。使用数字预算时，复核所用普通评审模型必须提供价格、输入与输出上限。未定价或单次最大费用超过余额时不派发。每个工作区最多同时执行一个作业。
 
 [执行流程](builtin-agent-whitepaper.md#服务端候选复核)使用最长 15 分钟的作业期限和 60 秒领取租约，单次模型请求限制 25 秒。原始解析补丁和复核用户消息分别限制 64 KiB，加密前整个快照限制 128 KiB。配置改变或工作区失去授权时，旧任务无法继续派发。将预算归零可停用新任务，已发出的调用仍需结算。密文在结算或过期处理时清除，服务停机期间由恢复后的工作进程处理。结算记录按近期评审保留策略清理，至少保留 24 小时以核算当日预算。
 
@@ -120,13 +120,23 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 ## 数据完整性专项作业
 
-完成 `039_specialist_shadow` 迁移，沿用[候选复核](#候选复核作业)的密钥、存储、定价和超时要求。在获准工作区的 `review.routing.evaluation` 开启 `enabled` 并设置正数 `specialist_daily_budget_usd`。默认零，独立于候选复核开关和选路抽样。预算归零后不再派发新请求。可在 `specialist_data_paths` 中逐项添加仓库相对文件或目录，匹配新旧路径，目录按完整路径段匹配。全局、默认工作区、当前工作区和路由规则配置累加去重，界面仅编辑本层路径。每层最多 32 项，每项最多 256 个字符。
+完成 `039_specialist_shadow` 迁移，沿用[候选复核](#候选复核作业)的密钥、存储、定价和超时要求。在获准工作区的 `review.routing.evaluation` 开启 `enabled` 并将 `specialist_daily_budget_usd` 设为正数或 `unlimited`。默认零，独立于候选复核开关和选路抽样。预算归零后不再派发新请求。可在 `specialist_data_paths` 中逐项添加仓库相对文件或目录，匹配新旧路径，目录按完整路径段匹配。全局、默认工作区、当前工作区和路由规则配置累加去重，界面仅编辑本层路径。每层最多 32 项，每项最多 256 个字符。
 
 [专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)在每个工作区同时运行至多一个作业。恢复检查预留两次请求，迁移与恢复并行时预留四次，含各自可能需要的核验。按工作区 UTC 日预算原子预留，已知费用按实际结算。任一已派发请求缺完整费用时整批保留预留。每个角色和每条独立核验各允许一次物理请求，重试或切换模型不能突破上限。
 
 在授权范围按 `namespace`、`workspace_id`、`run_id` 查 `specialist_shadow_jobs`，用 `execution_id` 对照独立账本中的 `specialist_migration`、`specialist_recovery` 和 `specialist_verify`。结算或过期清除密文。结果保留规则版本、信号、提示词和输入摘要、角色、行编号、机制与核验码，不保留补丁、文件名或主张正文。
 
-开启 `specialist_extended` 时仍最多预留四次请求。扩展角色分别以 `specialist_access`、`specialist_deployment`、`specialist_concurrency`、`specialist_compatibility`、`specialist_configuration` 和 `specialist_performance` 入账。对照 `risk.uncovered` 和 `checks` 查看省略或失败的角色。可选的 CI 状态仅由受信宿主提供。
+开启 `specialist_extended` 可在数据检查之外按优先级增加角色。`specialist_max_roles` 默认 4，允许 1–9。按入选人数的两倍预留请求数，默认上限 8。扩展角色分别以 `specialist_access`、`specialist_deployment`、`specialist_memory_safety`、`specialist_concurrency`、`specialist_compatibility`、`specialist_configuration` 和 `specialist_performance` 入账。对照 `risk.uncovered` 和 `checks` 查看省略或失败的角色。可选的 CI 状态仅由受信宿主提供。
+
+扩展规则 `host-extended-v3` 包含[内存安全专项](builtin-agent-whitepaper.md#内存安全专项)。统计时按规则版本分组。查看 `risk.signals` 中的 `memory_safety`、入选角色和核验结论，分别计数未获名额、证据不足和已确认的样本。切换至 `host-extended-v3` 和 `host-integrity-v2` 前排空旧任务。派发前再次核对扩展授权与当前上限。
+
+候选复核和专项预算各自支持 `unlimited`。该值取消对应的工作区日费用上限，模型未定价也可派发。仍限制请求数、并发和时限，保留实际用量。无法估价时，账本为每次可能的请求用 1 微美元占位，缺少实际费用时列为未知。选路对照预算和供应商配额独立生效。
+
+## 评审抽检
+
+迁移到 `046_review_run_audits` 后，启用评估的工作区可在管理端「评审质量」抽检最近 30 天内最新 100 条保留的成功任务。打开任务记录并逐一核对变更与报告，包括零发现任务。填写确认缺陷、误报和核实漏报数，确认数与误报数之和不能超过报告发现数。按缺陷一对一计数，无法完整核实漏报时先不提交。无需启用 VCS 反馈。
+
+样本召回率为确认数除以确认数与漏报数之和，误报占比为误报数除以确认数与误报数之和。后者的分母是已判定的发现，不涉及真阴性。空分母显示破折号。按任务记录最新有效裁决，撤回、历史裁剪与版本变化后不计入。抽检覆盖数只描述当前窗口，不能外推至全部评审或替代离线金标。管理接口 `/api/admin/quality?view=audits&workspace=…` 校验工作区、任务证据和修订号。并发更正遇到冲突时先刷新。
 
 ### 宿主提供的 CI 结果
 

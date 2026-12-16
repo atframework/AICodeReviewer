@@ -56,7 +56,7 @@ export interface ReviewRouteShadowJob extends ReviewRouteShadowSource {
 interface ShadowReservation {
   readonly globalBudgetMicros?: number;
   readonly costMicros: number;
-  readonly dailyBudgetMicros: number;
+  readonly dailyBudgetMicros: number | "unlimited";
   readonly maxConcurrent: number;
 }
 
@@ -153,18 +153,22 @@ function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route
       const { costMicros, dailyBudgetMicros, maxConcurrent } = reservation;
       const cap = reservation.globalBudgetMicros;
       if (cap !== undefined && (!Number.isSafeInteger(cap) || cap < costMicros || table !== "feedback_analysis_jobs")) return "budget";
-      if (![costMicros, dailyBudgetMicros, maxConcurrent].every(n => Number.isSafeInteger(n) && n > 0)) return "budget";
+      if (![costMicros, maxConcurrent].every(n => Number.isSafeInteger(n) && n > 0)) return "budget";
+      const unlimited = dailyBudgetMicros === "unlimited";
+      if (unlimited ? table !== "specialist_shadow_jobs" && table !== "candidate_shadow_jobs"
+        : !Number.isSafeInteger(dailyBudgetMicros) || dailyBudgetMicros < 1) return "budget";
       const day = `(${statementNow} / ${dayMs})`;
       const countActive = `SELECT count(*) AS n FROM ${table} WHERE namespace = ? AND workspace_id = ?
         AND state = 'started' AND deadline > ${statementNow}`;
       const reserve = `UPDATE ${table} SET state = 'started', claimed_until = deadline,
           budget_day = ${day}, reserved_micros = ? WHERE ${owned} AND state = 'claimed'
-        AND ? + COALESCE((SELECT SUM(COALESCE(cost_micros, reserved_micros)) FROM ${table}
-          WHERE namespace = ? AND workspace_id = ? AND budget_day = ${day}), 0) <= ?
+        ${unlimited ? "" : `AND ? + COALESCE((SELECT SUM(COALESCE(cost_micros, reserved_micros)) FROM ${table}
+          WHERE namespace = ? AND workspace_id = ? AND budget_day = ${day}), 0) <= ?`}
         ${cap === undefined ? "" : `AND ? + COALESCE((SELECT SUM(COALESCE(cost_micros, reserved_micros)) FROM ${table}
           WHERE namespace = ? AND budget_day = ${day}), 0) <= ?`} RETURNING run_id`;
       const scope = [namespace, job.workspaceId];
-      const params = [costMicros, ...fence(job), costMicros, ...scope, dailyBudgetMicros];
+      const params = [costMicros, ...fence(job)];
+      if (!unlimited) params.push(costMicros, ...scope, dailyBudgetMicros);
       if (cap !== undefined) params.push(costMicros, namespace, cap);
       type Counter = { readonly n: string | number };
       if (store.kind === "sqlite") {
@@ -202,7 +206,7 @@ function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route
       const rows = await query(`UPDATE ${table} SET state = 'settled', assessment_json = ?, cost_micros = ?,
           source_json = NULL, config_snapshot_id = NULL, lease_token = NULL, claimed_until = NULL
         WHERE ${owned} AND state IN ('claimed', 'started') RETURNING run_id`,
-      [boundedJson(assessment, maxAssessment), costMicros, ...fence(job)]);
+      [boundedJson(assessment, table === "specialist_shadow_jobs" ? 16 * 1024 : maxAssessment), costMicros, ...fence(job)]);
       return rows.length === 1;
     },
     async expire(): Promise<void> {

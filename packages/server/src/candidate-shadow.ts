@@ -1,4 +1,4 @@
-import { contentHashOf, scrubText, type ConfigSecretSealing, type ReviewEvent } from "@aicr/core";
+import { DEFAULT_SPECIALIST_MAX_ROLES, contentHashOf, scrubText, type ConfigSecretSealing, type ReviewEvent } from "@aicr/core";
 import type { ChatCompletionClient, DirectModelRequestReceipt, ModelSpec } from "@aicr/llm";
 import type { createCandidateShadowStore, ReviewModelRequestJournal, ReviewRouteShadowJob } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
@@ -59,11 +59,11 @@ function enqueue(queue: Queue, sealing: ConfigSecretSealing, runId: string, snap
 
 export async function enqueueSpecialistShadow(
   queue: Queue, sealing: ConfigSecretSealing, model: ModelSpec, input: Omit<CandidateSnapshot, "problems">,
-  dataPaths?: readonly string[], extended = false,
+  dataPaths?: readonly string[], extended = false, maxRoles = DEFAULT_SPECIALIST_MAX_ROLES,
 ) {
   const { event, runId, snapshotId, diff } = input;
   if (!eligible(input) || !event.headSha || scrubText(JSON.stringify(diff)).matches.length) return false;
-  const risk = assessBusinessRisk(diff, dataPaths, extended);
+  const risk = assessBusinessRisk(diff, dataPaths, extended, maxRoles);
   if (!risk.roles.length) return false;
   return enqueue(queue, sealing, runId, snapshotId, { event, sample: { diff, revision: event.headSha, risk },
     modelDigest: modelDigest(model), promptDigest: specialistPromptDigest });
@@ -110,7 +110,8 @@ interface Admission {
   readonly ci?: TrustedReviewChecks;
   readonly allowContext?: boolean;
   readonly extended?: boolean;
-  readonly budgetMicros: number;
+  readonly maxRoles?: number;
+  readonly budgetMicros: number | "unlimited";
   readonly model: ModelSpec;
   readonly llm: ChatCompletionClient;
 }
@@ -127,19 +128,23 @@ export async function preparePatchShadow(kind: Kind,
   if (contentHashOf(raw) !== decisionId) return "unavailable_source" as const;
   // Queue-specific authenticated data prevents replay between candidate and specialist jobs.
   const source = JSON.parse(raw) as CandidateSource | SpecialistSource;
-  const expected = kind === "candidate" ? candidatePromptDigest : specialistPromptDigest;
+  if ((kind === "specialist") !== ("risk" in source.sample)) return "unavailable_source" as const;
+  const expected = kind === "specialist" ? specialistPromptDigest : candidatePromptDigest;
   if (source.event.workspaceId !== workspaceId || source.event.headSha !== source.sample.revision ||
       source.promptDigest !== expected) return "unavailable_source" as const;
   const active = await authorize(source.event, configSnapshotId);
-  const needsExtended = "risk" in source.sample && source.sample.risk.rules === "host-extended-v1";
+  const risk = "risk" in source.sample ? source.sample.risk : undefined;
+  if (risk && (risk.rules !== "host-extended-v3" && risk.rules !== "host-integrity-v2")) return "unavailable_source" as const;
+  const allowsRoles = (grant: Admission) => !risk ||
+    ((risk.rules === "host-integrity-v2" || grant.extended) && risk.roles.length <= (grant.maxRoles ?? DEFAULT_SPECIALIST_MAX_ROLES));
   const hasContext = "candidate" in source && !!source.sample.context?.length;
   if (hasContext && !active?.allowContext) return "disabled" as const;
-  if (!active || (needsExtended && !active.extended) || modelDigest(active.model) !== source.modelDigest) return "disabled" as const;
+  if (!active || !allowsRoles(active) || modelDigest(active.model) !== source.modelDigest) return "disabled" as const;
   const bound = maxModelRequestMicros(active.model);
-  if (bound === undefined) return "unpriced_model" as const;
+  if (bound === undefined && active.budgetMicros !== "unlimited") return "unpriced_model" as const;
   const limit = "candidate" in source ? 1 : source.sample.risk.roles.length * 2;
-  const reservationMicros = Math.max(1, bound) * limit;
-  if (!Number.isSafeInteger(reservationMicros) || reservationMicros > active.budgetMicros) return "shadow_budget" as const;
+  const reservationMicros = Math.max(1, bound ?? 0) * limit;
+  if (!Number.isSafeInteger(reservationMicros) || (active.budgetMicros !== "unlimited" && reservationMicros > active.budgetMicros)) return "shadow_budget" as const;
   return {
     reservationMicros, budgetMicros: active.budgetMicros, maxConcurrent: 1,
     async execute(signal: AbortSignal) {
@@ -159,8 +164,8 @@ export async function preparePatchShadow(kind: Kind,
             const current = await authorize(source.event, configSnapshotId);
             signal.throwIfAborted();
             input.signal?.throwIfAborted();
-            if (!current || (hasContext && !current.allowContext) || (needsExtended && !current.extended) ||
-                current.budgetMicros < reservationMicros ||
+            if (!current || (hasContext && !current.allowContext) || !allowsRoles(current) ||
+                (current.budgetMicros !== "unlimited" && (bound === undefined || current.budgetMicros < reservationMicros)) ||
                 costs.has(turn) || costs.size >= limit ||
                 modelDigest(current.model) !== source.modelDigest || modelDigest(model) !== source.modelDigest) {
               throw new Error("Patch review grant changed or request limit reached.");

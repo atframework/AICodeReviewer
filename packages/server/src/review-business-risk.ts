@@ -1,7 +1,9 @@
+import { DEFAULT_SPECIALIST_MAX_ROLES } from "@aicr/core";
 import type { ParsedDiff } from "@aicr/vcs";
+import { touchesMemorySafety } from "./memory-safety.js";
 import { changedLines } from "./review-task-classifier.js";
 
-const additional = ["access", "deployment", "concurrency", "compatibility", "configuration", "performance"] as const;
+const additional = ["access", "deployment", "memory_safety", "concurrency", "compatibility", "configuration", "performance"] as const;
 type Extra = typeof additional[number];
 type Risk = Extra | "migration" | "destructive" | "transaction" | "configured_data_path";
 export type Specialist = "migration" | "recovery" | Extra;
@@ -16,7 +18,7 @@ const migration = /\b(?:(?:ALTER|CREATE)\s+(?:TABLE|INDEX|SCHEMA)|migrations?|ad
 const transaction = /(?:transaction|rollback|beginTx|commitTx|savepoint|idempoten|outbox|\bCOMMIT\s*;)/iu;
 
 /** Host rules inspect both sides. No task tier, model label or instructions from the repository. */
-export function assessBusinessRisk(diff: ParsedDiff, dataPaths: readonly string[] = [], extended = false) {
+export function assessBusinessRisk(diff: ParsedDiff, dataPaths: readonly string[] = [], extended = false, maxRoles = DEFAULT_SPECIALIST_MAX_ROLES) {
   const signals = new Set<Risk>();
   let incomplete = !diff.files.length;
   for (const file of diff.files) {
@@ -29,6 +31,7 @@ export function assessBusinessRisk(diff: ParsedDiff, dataPaths: readonly string[
       if (paths.some(path => accessPath.test(path))) signals.add("access");
       if (paths.some(path => dataPath.test(path))) signals.add("migration");
       if (paths.some(path => recoveryPath.test(path))) signals.add("transaction");
+      if (extended && touchesMemorySafety(file)) signals.add("memory_safety");
       if (extended && paths.some(path => /\.(?:proto|thrift|avsc|graphql|fbs)$/iu.test(path))) signals.add("compatibility");
       if (extended && paths.some(path => /(?:^|\/)(?:config|settings|defaults?)\.(?:json|toml|ya?ml|ini)$/iu.test(path))) {
         signals.add("configuration");
@@ -60,14 +63,16 @@ export function assessBusinessRisk(diff: ParsedDiff, dataPaths: readonly string[
       }
     }
   }
-  const roles: Specialist[] = [];
-  if (signals.has("migration") || signals.has("destructive")) roles.push("migration");
-  if (roles.length || signals.has("transaction") || signals.has("configured_data_path")) roles.push("recovery");
+  const matched: Specialist[] = [];
+  if (signals.has("migration") || signals.has("destructive")) matched.push("migration");
+  if (matched.length || signals.has("transaction") || signals.has("configured_data_path")) matched.push("recovery");
   const extra = additional.filter(role => signals.has(role));
-  if (extended) roles.push(...extra.slice(0, 2 - roles.length));
+  if (extended) matched.push(...extra);
+  const roles = matched.slice(0, maxRoles);
   return {
-    rules: extended ? "host-extended-v1" : "host-integrity-v1", level: signals.size ? "high" : incomplete ? "unknown" : "unflagged",
+    rules: extended ? "host-extended-v3" : "host-integrity-v2", maxRoles,
+    level: signals.size ? "high" : incomplete ? "unknown" : "unflagged",
     signals: [...signals].sort(), incomplete, roles,
-    uncovered: extra.filter(role => !roles.includes(role)),
+    uncovered: [...matched.slice(maxRoles), ...(extended ? [] : extra)],
   };
 }

@@ -341,6 +341,80 @@ export function createQualityView(root, apiFetch) {
       add([identity, new Date(row.at).toISOString().slice(0, 10), messages, format(row.suggested), editor(row), publication]);
     }
   }
+  function auditPanel(names) {
+    const section = node("section");
+    const picker = select("Workspace", names.map(name => [name, name]), undefined, true);
+    const body = node("div");
+    body.setAttribute("aria-live", "polite");
+    let current = 0;
+    async function load(change) {
+      const ticket = ++current;
+      const url = endpoint + "?" + new URLSearchParams({ view: "audits", workspace: picker.value });
+      body.replaceChildren(translated("span", "Loading..."));
+      try {
+        if (change) await request(url, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(change) });
+        const { rows, summary, truncated } = await request(url);
+        if (!section.isConnected || ticket !== current) return;
+        const { audited, confirmed, missed, falsePositive } = summary;
+        body.replaceChildren(counts([["Audited runs", audited + " / " + rows.length],
+          ["Sample recall", proportion(confirmed, confirmed + missed)],
+          ["False positive share", proportion(falsePositive, confirmed + falsePositive)]]));
+        if (truncated) body.append(translated("p", "Latest 100 successful runs only"));
+        if (!rows.length) return;
+        const runs = select("Review sample audits", rows.map(row => [row.id,
+          (row.counts ? "✓ " : "") + new Date(row.finished).toISOString() + " · " + row.id +
+          (row.head ? " · " + row.head.slice(0, 12) : "")]), change?.id, true);
+        runs.style.maxWidth = "100%";
+        if (runs.selectedIndex < 0) runs.selectedIndex = 0;
+        const editor = node("div");
+        function edit() {
+          const { id, evidence, revision, reported, counts: values } = rows[runs.selectedIndex];
+          const form = node("form", undefined, "toolbar");
+          form.style.flexWrap = "wrap";
+          function field(label, key, max) {
+            const container = translated("span", label);
+            const wrapper = node("label");
+            const input = node("input");
+            input.required = true;
+            input.type = "number";
+            input.min = "0";
+            input.max = String(max);
+            input.value = values?.[key] ?? "";
+            input.style.width = "6rem";
+            wrapper.append(container, " ", input);
+            form.append(wrapper);
+            return input;
+          }
+          const tp = field("Confirmed defect", "confirmed", reported);
+          const fp = field("False positive", "falsePositive", reported);
+          const fn = field("Verified misses", "missed", 2147483647);
+          tp.oninput = () => { fp.max = String(reported - Number(tp.value)); };
+          const save = translated("button", "Save", "btn-sm");
+          save.type = "submit";
+          form.append(save);
+          if (values) form.append(button("Withdraw audit", () => load({ id, evidence, revision, counts: null })));
+          form.onsubmit = event => {
+            event.preventDefault();
+            void load({ id, evidence, revision, counts: { confirmed: Number(tp.value),
+              falsePositive: Number(fp.value), missed: Number(fn.value) } });
+          };
+          editor.replaceChildren(counts([["Reported findings", reported]]), form);
+        }
+        body.append(runs, translated("p", "Check the change for missed defects, even when the report is empty. Count each defect once."), editor);
+        runs.onchange = edit;
+        edit();
+      } catch (error) {
+        if (current === ticket) body.replaceChildren(translated("span",
+          error.message === "Review changed. Refresh before saving." ? error.message : "Unavailable"));
+      }
+    }
+    picker.onchange = () => load();
+    section.append(translated("h3", "Review sample audits"), picker, " ", translated("span", "Last 30 days"),
+      " ", button("Refresh", () => load()), body);
+    root.append(section);
+    void load();
+  }
   async function show() {
     reset();
     const ticket = generation;
@@ -351,7 +425,11 @@ export function createQualityView(root, apiFetch) {
     try {
       const data = await request(endpoint);
       if (generation !== ticket) return;
-      if (!data.workspaces.length) { status.replaceChildren(translated("span", "No data")); return; }
+      if (data.auditWorkspaces?.length) auditPanel(data.auditWorkspaces);
+      if (!data.workspaces.length) {
+        status.replaceChildren(...(data.auditWorkspaces?.length ? [] : [translated("span", "No data")]));
+        return;
+      }
       controls = node("div", undefined, "toolbar");
       controls.style.flexWrap = "wrap";
       workspace = select("Workspace", data.workspaces.map(name => [name, name]), undefined, true);

@@ -25,6 +25,68 @@ export const REVIEW_QUALITY_SQL = `
   );
 `;
 
+export const RUN_AUDITS_SQL = `
+  CREATE TABLE review_run_audits (
+    namespace TEXT NOT NULL, workspace_id TEXT NOT NULL, run_id TEXT NOT NULL REFERENCES review_runs(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL, actor TEXT NOT NULL, evidence TEXT NOT NULL, recorded_at BIGINT NOT NULL,
+    confirmed INTEGER, false_positive INTEGER, missed INTEGER,
+    PRIMARY KEY(namespace, workspace_id, run_id, revision)
+  );
+  CREATE INDEX idx_run_audit_source ON review_runs(workspace_id, finished_at DESC, id DESC) WHERE status='succeeded';
+  CREATE INDEX idx_run_audit_cleanup ON review_run_audits(run_id);
+`;
+
+export interface AuditSource {
+  id: string; finished: number; head: string | null; reported: number; revision: number;
+}
+export interface AuditCounts { confirmed: number; falsePositive: number; missed: number }
+
+const eligible = `r.status='succeeded' AND NOT r.history_pruned AND r.workspace_id=?
+  AND EXISTS (SELECT 1 FROM projects p WHERE p.id=r.project_id AND p.workspace_id=r.workspace_id AND p.deleted_at IS NULL)`;
+
+function auditEvidence(namespace: string, workspace: string, row: AuditSource) {
+  return contentHashOf([namespace, workspace, row.id, row.finished, row.head, row.reported]);
+}
+
+function runAudits(namespace: string, query: Query) {
+  return {
+    async auditWindow(workspace: string, now: number) {
+      const since = now - 30 * 86400_000;
+      const result = await query<{ id: string; finished_at: number | string; head_sha: string | null; problem_count: number;
+        revision: number | null; evidence: string | null; confirmed: number | null; false_positive: number; missed: number }>(
+        `SELECT r.id,r.finished_at,r.head_sha,r.problem_count,a.revision,a.evidence,a.confirmed,a.false_positive,a.missed
+         FROM review_runs r LEFT JOIN review_run_audits a ON a.namespace=? AND a.workspace_id=r.workspace_id AND a.run_id=r.id
+           AND a.revision=(SELECT MAX(b.revision) FROM review_run_audits b
+             WHERE b.namespace=a.namespace AND b.workspace_id=a.workspace_id AND b.run_id=a.run_id)
+         WHERE ${eligible} AND r.finished_at BETWEEN ? AND ? ORDER BY r.finished_at DESC,r.id DESC LIMIT 101`,
+        [namespace, workspace, since, now]);
+      const rows = result.slice(0, 100).map(row => {
+        const source = { id: row.id, finished: Number(row.finished_at), head: row.head_sha, reported: row.problem_count,
+          revision: row.revision ?? 0 };
+        const evidence = auditEvidence(namespace, workspace, source);
+        const counts = row.evidence === evidence && row.confirmed !== null
+          ? { confirmed: row.confirmed, falsePositive: row.false_positive, missed: row.missed } : null;
+        return { ...source, evidence, counts };
+      });
+      return { since, truncated: result.length > rows.length, rows };
+    },
+    async recordAudit(workspace: string, row: AuditSource, actor: string, counts: AuditCounts | null) {
+      if (counts && (Object.values(counts).some(n => !Number.isSafeInteger(n) || n < 0 || n > 2147483647) ||
+        counts.confirmed + counts.falsePositive > row.reported)) return false;
+      const inserted = await query<{ revision: number }>(`INSERT INTO review_run_audits
+        (namespace,workspace_id,run_id,revision,actor,evidence,recorded_at,confirmed,false_positive,missed)
+        SELECT ?,r.workspace_id,r.id,?,?,?,?,?,?,? FROM review_runs r WHERE ${eligible} AND r.id=? AND r.finished_at=?
+          AND COALESCE(r.head_sha,'')=? AND r.problem_count=? AND COALESCE((SELECT MAX(revision) FROM review_run_audits
+            WHERE namespace=? AND workspace_id=r.workspace_id AND run_id=r.id),0)=?
+        ON CONFLICT DO NOTHING RETURNING revision`,
+      [namespace, row.revision + 1, actor, auditEvidence(namespace, workspace, row), Date.now(), counts?.confirmed ?? null,
+        counts?.falsePositive ?? null, counts?.missed ?? null, workspace, row.id, row.finished, row.head ?? "", row.reported,
+        namespace, row.revision]);
+      return inserted.length === 1;
+    },
+  };
+}
+
 export const REVIEW_PUBLICATIONS_SQL = `
   CREATE TABLE review_quality_publications (
     namespace TEXT NOT NULL, scope TEXT NOT NULL, version TEXT NOT NULL, reference TEXT NOT NULL,
@@ -68,6 +130,7 @@ type ReadSnapshot = (raw: string | null, entries: ReviewFeedbackEntry[], version
 
 export function qualityLedger(namespace: string, query: Query, readSnapshot: ReadSnapshot) {
   return {
+    ...runAudits(namespace, query),
     async pair(scope: string, pairKey: string) {
       const [row] = await query<{ revision: number; verdict: string }>(
         `SELECT revision,verdict FROM review_quality_pairs WHERE namespace=? AND scope=? AND pair_key=?

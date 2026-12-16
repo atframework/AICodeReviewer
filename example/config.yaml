@@ -987,9 +987,11 @@ review:
   #     min_effective_samples_per_tier: 30
   #     shadow_daily_budget_usd: 0      # Shared UTC workspace budget; 0 keeps inline assessments and disables background comparisons.
   #     candidate_daily_budget_usd: 0   # Independent UTC workspace budget for one candidate per hosted GitHub/Gitea PR review. Requires AICR_CONFIG_SECRETS_KEY.
-  #     specialist_daily_budget_usd: 0  # Separate UTC workspace budget for data integrity discovery and verification. Same key requirement. At most four requests per eligible review.
+  #     specialist_daily_budget_usd: 0  # Separate UTC workspace budget for data integrity discovery and verification. Same key requirement.
+  #     # Both candidate and specialist budgets accept unlimited to remove their respective daily cost limits.
+  #     specialist_max_roles: 4  # 1–9 per batch. Each selected role gets one check and at most one verification.
   #     specialist_data_paths: ["db/ledger", "src/payments.ts"]  # Also check recovery for these files and directories, relative to the repository root.
-  #     specialist_extended: false  # Allow other risk roles under the same four-request limit.
+  #     specialist_extended: false  # Include memory safety and other extended roles within the batch limit.
   #     candidate_context_enabled: false  # Allow verification to reuse explicitly cited caller lines.
   #     shadow_max_concurrency: 1       # Per workspace across replicas using the same business database.
   languages_auto_detect: true
