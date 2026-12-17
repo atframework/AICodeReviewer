@@ -86,7 +86,7 @@ async function discover(role: Specialist, rows: Rows, content: string, llm: Chat
   }
 }
 
-type Evidence = { diff: ParsedDiff; revision: string; risk: ReturnType<typeof assessBusinessRisk> };
+type Evidence = { diff: ParsedDiff; revision: string; sampled?: boolean; risk: ReturnType<typeof assessBusinessRisk> };
 type Phase = `specialist_${Specialist | "verify"}`;
 
 /** Discovery shares only the immutable rows. Verification sees one claim at a time and no role votes. */
@@ -104,7 +104,7 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
     discover(role, rows, content, client(index + 1, `specialist_${role}`), model, signal)));
   const roots = new Map<string, number>();
   const checks = [];
-  let partial = risk.uncovered.length > 0 || ci?.state === "unavailable" ||
+  let partial = source.sampled === true || risk.uncovered.length > 0 || ci?.state === "unavailable" ||
     (ci?.state === "bound" && ci.checks.some(item => item.outcome !== "passed"));
   for (const [index, answer] of results.entries()) {
     const role = risk.roles[index]!;

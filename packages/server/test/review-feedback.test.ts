@@ -97,6 +97,12 @@ it("handles explicit IM statements and ignores quoted, hidden and unrelated ment
 it("requires a separate explicit VCS label for a single quoted short code and keeps conflicts unbound", () => {
   const code = "F-0123456789ABCDEF";
   const parse = (text: string) => parseFeedbackText(text, "aicr", false, "vcs");
+  for (const label of ["误判", "誤判", "误报", "誤報", "false_positive"]) {
+    expect(parse("@aicr " + code + " " + label)).toMatchObject({ references: [code], statement: "false_positive" });
+  }
+  for (const prose of ["不是误判", "误判吗", "可能是误报", "误报 confirmed"]) {
+    expect(parse("@aicr " + code + " " + prose)).toMatchObject({ statement: "needs_review" });
+  }
   const line = "> 1. previous summary " + code;
   expect(parse(line + "\r\n\r\n@aicr fixed")).toMatchObject({ references: [code], statement: "fixed" });
   expect(parse(line + "\n@aicr F-1111111111111111 confirmed")).toMatchObject({

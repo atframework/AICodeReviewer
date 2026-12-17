@@ -2649,6 +2649,7 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
   }),
   g("triggers[].review_feedback.allowed_user_ids", {
     t: "ZodString[]",
+    d: [],
     own: "entity",
     ent: "trigger",
     cap: "github, gitea, forgejo or gitlab with a static workspace",

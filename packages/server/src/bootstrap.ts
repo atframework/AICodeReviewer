@@ -177,6 +177,8 @@ import {
 } from "@aicr/core";
 
 import type { VcsWebhookConfig } from "./webhook-common.js";
+import { receiveVcsReply, replyHint, reportReplies } from "./report-replies.js";
+import { withReplyReferences } from "@aicr/outputs";
 import { bindReviewFeedback, imReportRecorder, managedIssueReceipts, managedReviewFeedback, readFindingComparison, readReviewFeedback } from "./review-feedback.js";
 import { backfillReviewFeedback } from "./feedback-backfill.js";
 import { createImFeedbackReceiver } from "./im/feedback.js";
@@ -319,6 +321,7 @@ import {
   createRedisConfigStore,
   resolveAnalysisSelection,
   compileExecutionGraph,
+  triggerKindToVcs,
   resolveRouteForEvent,
   resolveOutputChannelsForEvent,
   ConfigError,
@@ -2911,12 +2914,15 @@ export function createOutputPublisherFromConfig(
     ? managedReviewFeedback(feedbackContext.store, bindReviewFeedback(trigger,
       buildWebhookConfigFromTrigger(config, trigger), feedbackContext.store),
     reviewEvent, feedbackContext.payload, feedbackContext.runId, channel.name, pullNumber, trigger, feedbackContext.diff) : undefined;
-  const recordReport = feedbackContext && sourceTrigger?.review_feedback?.enabled && reviewEvent &&
+  const sameDestination = !supportedTriggerKinds.length || (baseUrl === trigger?.base_url &&
+    (trigger?.kind === "gitlab" ? (channelConfig.project_id ?? channelConfig.projectId ?? repoRef) : `${owner}/${repo}`) === reviewEvent?.repoRef);
+  const replies = sameDestination ? reportReplies(config, feedbackContext, reviewEvent, sourceTrigger, channel, pullNumber) : undefined;
+  const recordReport = replies?.im ?? (feedbackContext && sourceTrigger?.review_feedback?.enabled && reviewEvent &&
     sourceTrigger.kind === reviewEvent.provider && pullNumber !== undefined &&
     (channel.kind === "telegram_bot" || channel.kind === "feishu_app")
     ? imReportRecorder(config, feedbackContext.store, bindReviewFeedback(sourceTrigger,
       buildWebhookConfigFromTrigger(config, sourceTrigger), feedbackContext.store), reviewEvent, feedbackContext.payload,
-    feedbackContext.runId, pullNumber, sourceTrigger, channel) : undefined;
+    feedbackContext.runId, pullNumber, sourceTrigger, channel) : undefined);
 
   if (
     channel.kind === "slack_app" ||
@@ -2994,11 +3000,8 @@ export function createOutputPublisherFromConfig(
           const rendered = (summaryProblems ?? problems).map((problem) =>
             rendering.renderProblem(problem),
           );
-          const renderedSummary = rendering.renderSummary(
-            summary,
-            rendered,
-            options?.title,
-          );
+          const renderedSummary = rendering.renderSummary(summary, rendered, options?.title);
+          const hint = replies?.im ? replyHint(rendered) : "";
           const content = options?.summaryIssueUrl
             ? buildImIssueLinkSections(
                 rendered,
@@ -3009,9 +3012,9 @@ export function createOutputPublisherFromConfig(
                 },
                 "titles",
                 rendering.repository,
-              ).join("\n")
+              ).join("\n") + hint
             : [
-                renderedSummary,
+                renderedSummary + hint,
                 ...(rendered.length
                   ? [`## Problems (${rendered.length})`]
                   : []),
@@ -3116,15 +3119,14 @@ export function createOutputPublisherFromConfig(
               const renderedProblems = (problems ?? []).map((problem) =>
                 rendering.renderProblem(problem),
               );
-              return dispatcher.publishSummary!(
-                rendering.renderSummary(
-                  summary,
-                  renderedProblems,
-                  options?.title,
-                ),
-                renderedProblems,
+              const refs = channelReviewUpdateStrategy !== "always_new" && workspaceRepoRef === `${owner}/${repo}` &&
+                baseUrl === trigger?.base_url ? replies?.references?.(renderedProblems) : undefined;
+              const result = await dispatcher.publishSummary!(
+                rendering.renderSummary(summary, renderedProblems, options?.title),
+                refs ? withReplyReferences(renderedProblems, refs) : renderedProblems,
                 publicationCoverage(options),
               );
+              return refs && replies?.summary ? replies.summary(result, renderedProblems) : result;
             },
           }
         : {}),
@@ -3179,15 +3181,14 @@ export function createOutputPublisherFromConfig(
               const renderedProblems = (problems ?? []).map((problem) =>
                 rendering.renderProblem(problem),
               );
-              return dispatcher.publishSummary!(
-                rendering.renderSummary(
-                  summary,
-                  renderedProblems,
-                  options?.title,
-                ),
-                renderedProblems,
+              const refs = channelReviewUpdateStrategy !== "always_new" && workspaceRepoRef === `${owner}/${repo}` &&
+                baseUrl === trigger?.base_url ? replies?.references?.(renderedProblems) : undefined;
+              const result = await dispatcher.publishSummary!(
+                rendering.renderSummary(summary, renderedProblems, options?.title),
+                refs ? withReplyReferences(renderedProblems, refs) : renderedProblems,
                 publicationCoverage(options),
               );
+              return refs && replies?.summary ? replies.summary(result, renderedProblems) : result;
             },
           }
         : {}),
@@ -3385,11 +3386,12 @@ export function createOutputPublisherFromConfig(
         const renderedProblems = (summaryProblems ?? []).map((problem) =>
           rendering.renderProblem(problem),
         );
-        return dispatcher.reconcileProblems(
+        const results = await dispatcher.reconcileProblems(
           renderedProblems,
           rendering.renderSummary(summary, renderedProblems, options?.title),
           publicationCoverage(options),
         );
+        return replies?.issues && baseUrl === trigger?.base_url ? replies.issues(results, renderedProblems) : results;
       },
     };
   }
@@ -3452,14 +3454,13 @@ export function createOutputPublisherFromConfig(
               const renderedProblems = (problems ?? []).map((problem) =>
                 rendering.renderProblem(problem),
               );
-              return dispatcher.publishSummary!(
-                rendering.renderSummary(
-                  summary,
-                  renderedProblems,
-                  options?.title,
-                ),
-                renderedProblems,
-              );
+              const refs = projectId === workspaceRepoRef && baseUrl === trigger?.base_url
+                ? replies?.references?.(renderedProblems) : undefined;
+              const guide = refs?.length ? "\n\n" + refs.map((ref, i) => "#" + (i + 1) + " " + ref).join("\n\n") +
+                (renderedProblems.some(p => p.needsConfirmation) ? "\n\n仅在误判时引用对应的问题行并回复 `误判`。" : "") : "";
+              const result = await dispatcher.publishSummary!(
+                rendering.renderSummary(summary, renderedProblems, options?.title) + guide, renderedProblems);
+              return refs && replies?.summary ? replies.summary(result, renderedProblems) : result;
             },
           }
         : {}),
@@ -3616,11 +3617,12 @@ export function createOutputPublisherFromConfig(
         const renderedProblems = (summaryProblems ?? []).map((problem) =>
           rendering.renderProblem(problem),
         );
-        return dispatcher.reconcileProblems(
+        const results = await dispatcher.reconcileProblems(
           renderedProblems,
           rendering.renderSummary(summary, renderedProblems, options?.title),
           publicationCoverage(options),
         );
+        return replies?.issues && baseUrl === trigger?.base_url ? replies.issues(results, renderedProblems) : results;
       },
     };
   }
@@ -3817,11 +3819,12 @@ export function createOutputPublisherFromConfig(
         const renderedProblems = (summaryProblems ?? []).map((problem) =>
           rendering.renderProblem(problem),
         );
-        return dispatcher.reconcileProblems(
+        const results = await dispatcher.reconcileProblems(
           renderedProblems,
           rendering.renderSummary(summary, renderedProblems, options?.title),
           publicationCoverage(options),
         );
+        return replies?.issues && baseUrl === trigger?.base_url ? replies.issues(results, renderedProblems) : results;
       },
     };
   }
@@ -3950,6 +3953,7 @@ export function createOutputPublisherFromConfig(
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           appRendering.renderProblem(problem),
         );
+        const hint = replies?.im ? replyHint(renderedProblems) : "";
         const aggregated: FeishuBotAggregatedOptions | undefined =
           options?.summaryIssueUrl
             ? {
@@ -3960,6 +3964,7 @@ export function createOutputPublisherFromConfig(
                 ...(channel.issue_link_card
                   ? { issueLinkCard: channel.issue_link_card }
                   : {}),
+                ...(hint ? { replyHint: hint } : {}),
                 ...(appRendering.repository
                   ? { repository: appRendering.repository }
                   : {}),
@@ -4006,7 +4011,7 @@ export function createOutputPublisherFromConfig(
         }
         const result = await dispatcher.publishAggregatedProblems(
           renderedProblems,
-          appRendering.renderSummary(summary, renderedProblems, options?.title),
+          appRendering.renderSummary(summary, renderedProblems, options?.title) + (aggregated ? "" : hint),
           mention || undefined,
           aggregated,
           cardActionId,
@@ -5509,6 +5514,10 @@ async function bootstrapServerAppCore(
     const tokenServices = await appTokenServicesFor(generation);
     const withFeedback = (webhook: VcsWebhookConfig) => {
       const trigger = generation.config.triggers.find(entry => entry.name === webhook.triggerName);
+      if (trigger && trigger.enabled !== false && trigger.review_feedback === undefined && feedbackStore && webhook.webhookSecret?.trim()) {
+        return { ...webhook, receiveReportReply: async (item: Parameters<typeof receiveVcsReply>[2]) =>
+          generation === await runtimeConfig.admission() && receiveVcsReply(feedbackStore, trigger, item) };
+      }
       if (!trigger?.review_feedback?.enabled) return webhook;
       if (!feedbackStore || !webhook.webhookSecret?.trim()) throw new Error("Review feedback requires storage and webhook verification");
       const current = async () => generation === await runtimeConfig.admission();
@@ -5607,7 +5616,16 @@ async function bootstrapServerAppCore(
   // Operator cancellation must also work for IM deployments without Web Admin.
   const liveRunRegistry: LiveRunRegistry = createLiveRunRegistry();
 
-  if (needsStore || searchObservationStoreConfigured) {
+  const replyTriggers = initialConfig.triggers.filter(t => t.enabled !== false && t.review_feedback === undefined);
+  const acceptsReportReplies = replyTriggers.length > 0 && initialConfig.outputs.channels.some(channel => {
+    if (channel.kind === "feishu_app" || channel.kind === "telegram_bot") {
+      return Object.values(initialConfig.im?.connections ?? {}).some(c => c.enabled !== false && c.kind === channel.kind);
+    }
+    return (channel.kind.endsWith("_pr_review") || channel.kind === "gitlab_mr_review" ||
+      channel.kind.endsWith("_problem_issue")) && replyTriggers.some(t =>
+      (!channel.trigger || t.name === channel.trigger) && resolveSecretField(t, "webhook_secret", "webhook_secret_env")?.trim());
+  });
+  if (needsStore || searchObservationStoreConfigured || acceptsReportReplies) {
     try {
       if (config.storage.database.kind === "postgres") {
         const pgConfig = (config.storage.database.postgres ?? {}) as Record<
@@ -5643,7 +5661,7 @@ async function bootstrapServerAppCore(
         JSON.stringify({
           level: "warn",
           msg: needsStore ? "Statistics store unavailable; configuration administration remains available."
-            : "Code search observation store unavailable; process metrics remain available.",
+            : "Optional observation and reply storage unavailable; process metrics remain available.",
         }),
       );
     }
@@ -6234,7 +6252,7 @@ async function bootstrapServerAppCore(
               analysis.reviewRouting.evaluation?.candidate_context_enabled)) notifyCandidate();
           },
         } : {}),
-      ...(specialistQueue && configSecretSealing && selectedAgentAdapter?.kind === "builtin" &&
+      ...(specialistQueue && configSecretSealing &&
         analysis.reviewRouting.evaluation?.enabled && patchBudget(analysis.reviewRouting.evaluation.specialist_daily_budget_usd) !== 0 ? {
           async scheduleSpecialistShadow(input) {
             if (await enqueueSpecialistShadow(specialistQueue, configSecretSealing, route.model, input,
@@ -7308,10 +7326,18 @@ async function bootstrapServerAppCore(
   });
   let slackSockets: SlackSocketModeService | undefined;
   if (store) socialReadiness.start();
-  function allowsGitShadow(active: RuntimeConfigGeneration, event: ReviewEvent) {
+  function allowsPatchSource(active: RuntimeConfigGeneration, event: ReviewEvent, specialist = false) {
+    const trigger = active.config.triggers.find(item => item.name === event.triggerName);
+    const vcs = trigger && triggerKindToVcs(trigger.kind);
+    const instance = active.config.workspaces.instances[event.workspaceId];
+    if (!vcs || !instance || instance.enabled === false) return false;
+    // Several repositories can share one trigger. Check the requested legacy binding, not the first one.
+    if (specialist && instance.source_repo && !active.workspaceRuntime.isMatchReferenced(event.triggerName)) {
+      return instance.source_repo.trigger === event.triggerName && instance.source_repo.repo === event.repoRef;
+    }
     try {
       const authorized = active.workspaceRuntime.resolveForSource(event.triggerName,
-        { vcs: "git", repo_ref: event.repoRef, branch: event.branch ?? null, ref: null },
+        { vcs, repo_ref: event.repoRef, branch: event.branch ?? null, ref: null },
         { target_kind: event.targetKind, base_branch: event.targetBranch ?? null,
           head_branch: event.targetKind === "pull_request" ? event.branch ?? null : null },
         { workspaceId: event.workspaceId });
@@ -7353,9 +7379,22 @@ async function bootstrapServerAppCore(
         modelRequestStore.journal({ workspaceId: job.workspaceId, runId: job.executionId }),
         async (event, snapshot) => {
           const active = await runtimeConfig.withoutGeneration(() => runtimeConfig.admission());
-          if ((active.snapshotId ?? `file:${active.fileDigest}`) !== snapshot ||
-              !active.config.triggers.some(trigger => trigger.name === event.triggerName && trigger.kind === event.provider && trigger.enabled !== false) ||
-              !allowsGitShadow(active, event)) return undefined;
+          const trigger = active.config.triggers.find(item => item.name === event.triggerName);
+          if ((active.snapshotId ?? `file:${active.fileDigest}`) !== snapshot || !trigger || trigger.enabled === false ||
+              (trigger.kind !== event.provider && event.provider !== "manual" && event.provider !== "scheduled")) return undefined;
+          const origin = event.requestOrigin;
+          if (origin?.kind === "api_request") {
+            const fixed = await reviewApiRuntime?.prepareFixedWork(active, { requestId: origin.requestId, runId: job.runId,
+              workspaceId: job.workspaceId, signal: AbortSignal.timeout(5000) });
+            if (!fixed || typeof fixed === "string" || fixed.revision !== event.headSha ||
+                fixed.event.triggerName !== event.triggerName || fixed.event.repoRef !== event.repoRef) return undefined;
+          } else if (origin?.kind === "im_command") {
+            const request = await findImReviewRequest(store!, apiNamespace, origin.requestId);
+            if (!request || request.workspaceId !== job.workspaceId || request.runId !== job.runId ||
+                request.sourceTrigger !== trigger.name || request.repoRef !== event.repoRef ||
+                request.resolvedRevision !== event.headSha || request.configSnapshotId !== active.snapshotId ||
+                !(await currentImRequestAuthorized(active.config, request, imAuthorizationDirectory))) return undefined;
+          } else if (!allowsPatchSource(active, event, kind === "specialist")) return undefined;
           const analysis = resolveAnalysisSelection(active.config, job.workspaceId, executionRoute(active.config, event));
           const evaluation = analysis.reviewRouting.evaluation;
           const budget = kind === "candidate" ? evaluation?.candidate_daily_budget_usd : evaluation?.specialist_daily_budget_usd;
@@ -7389,7 +7428,7 @@ async function bootstrapServerAppCore(
         const event = source.event;
         const active = await runtimeConfig.admission();
         if (!active.config.triggers.some(trigger => trigger.name === event.triggerName && trigger.enabled !== false)) return "disabled";
-        if (!source.apiRequestId && !allowsGitShadow(active, event)) return "disabled";
+        if (!source.apiRequestId && !allowsPatchSource(active, event)) return "disabled";
 
         const fileOnly = job.configSnapshotId.startsWith("file:");
         const generation = fileOnly

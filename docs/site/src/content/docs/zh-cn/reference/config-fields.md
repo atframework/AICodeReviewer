@@ -121,11 +121,11 @@ web_search `credentials` 条目接受环境变量名字符串或 `{ value: "..."
 | `triggers[].token` | string | — | 明文出站 VCS token（git 系）；与 `token_env` 和 `app` 互斥；发布到数据库后加密落库 |
 | `triggers[].webhook_secret` | string | — | 明文入站 webhook 密钥（git 系）；与 `webhook_secret_env` 互斥；发布到数据库后加密落库 |
 | `triggers[].review_feedback` | object | — | 可选的 GitHub、Gitea、兼容 Forgejo 或 GitLab 签名反馈，仅限单一静态工作区，以下五项需一并填写 |
-| `triggers[].review_feedback.enabled` | boolean | — | 启用回执跟踪与反馈收集，省略整个配置块时关闭 |
+| `triggers[].review_feedback.enabled` | boolean | — | 启用单仓库显式策略，省略整个配置块时默认接收原报告回复 |
 | `triggers[].review_feedback.repository_id` | string | — | 仓库的正整数 ID，需加引号 |
 | `triggers[].review_feedback.bot_id` | string | — | 实际发布评审的机器人数字 ID，需加引号 |
 | `triggers[].review_feedback.bot_login` | string | — | 机器人登录名，省略开头的 @ |
-| `triggers[].review_feedback.allowed_user_ids` | string[] | — | 1 至 256 个带引号的用户数字 ID，操作者和原作者均需在内 |
+| `triggers[].review_feedback.allowed_user_ids` | string[] | `[]` | 最多 256 个带引号的用户数字 ID。留空允许所有人，填写时需包含操作者和原作者 |
 | `triggers[].review_feedback.analysis.mode` | enum | `rules_only` | 省略分析配置时仅按规则解析。选择 `shadow` 启用独立分类，结果不对外发布。 |
 | `triggers[].review_feedback.analysis.model_chain` | string | — | 影子模式必填，指定 `llm.model_chain` 下获准处理反馈的非空模型组。 |
 | `triggers[].review_feedback.analysis.daily_budget_usd` | number | — | 每个工作区独立的 UTC 日预算，影子模式至少为 0.000001 美元。 |

@@ -108,17 +108,25 @@ workspace and tool permissions before starting the review.
 
 [Configuration field reference](/en/reference/config-fields/).
 
+## Default report replies
+
+Reply to the original Feishu group or Telegram report with `误判` for one finding or `#2 误判` for the second finding. Any participant can reply. No command permission is required. This uses existing verified message events and persistent storage. A send-only webhook cannot receive replies.
+
+Leave `review_feedback` unset. On a managed PR or MR, quote one finding line with its code and write `误判` on a separate line. On a managed issue, use the same syntax as in chat. The service must receive signed comment events. Ambiguous references are ignored. The optional policy below replaces this default.
+
 ## Feedback on PR summaries
 
 In the admin dashboard, open **Triggers** and expand **PR review feedback** for a GitHub, Gitea, Forgejo or GitLab trigger. Removing a sender or author from the allowlist hides their statements on subsequent host queries. Stored records remain available if access is restored.
 
-Set [`triggers[].review_feedback`](/en/reference/config-fields/) on a trigger with a webhook secret and one static `source_repo` workspace. Use persistent SQLite or PostgreSQL. Set `base_url` for every provider except GitHub. Quote all numeric IDs. Both the sender and the comment author must be on the allowlist.
+Set [`triggers[].review_feedback`](/en/reference/config-fields/) on a trigger with a webhook secret and one static `source_repo` workspace. Use persistent SQLite or PostgreSQL. Set `base_url` for every provider except GitHub. Quote all numeric IDs. An empty or omitted `allowed_user_ids` accepts all users. A nonempty list must include both the sender and the comment author.
 
 Use the same repository and bot on the `update_existing` PR channel. Forgejo requires Gitea-compatible signatures and events. For GitLab, use the `gitlab_mr_review` channel, set the numeric project ID and subscribe to `Note Hook` for MR comments. Each review creates a new summary note. A line comment has its own code and keeps it when it falls back to a regular note. Only the summary counts as a review round. Include the short code even in discussions because the thread ID alone cannot identify a finding.
 
 Managed issues published for a numbered PR or MR with the same trigger and bot have their own codes. Subscribe to issue comments and post `@aicr F-0123456789ABCDEF fixed` on that issue using the actual bot login and code. The server checks the project, issue ID, number and code to locate the original review. Updating or reopening an issue preserves older references. Closing an issue alone records no feedback.
 
 In a GitHub or Gitea comment, quote one line from the original summary with its single short code at the end. Write `@aicr fixed` in a separate paragraph. The quote supplies only the code. A conflicting code in the new statement leaves the target unresolved.
+
+With feedback enabled, a concrete finding marked `needs_confirmation` can ask for owner context in the managed PR or MR summary. Only reply if the finding is incorrect. Post a new comment such as `@aicr F-0123456789ABCDEF 误判` or send `aicr feedback F-0123456789ABCDEF false_positive` through an authorized IM binding. Use the actual login and code. Neither the model flag nor silence counts as a false positive.
 
 Copy the reference from the open issues list into a new comment, for example `@aicr F-0123456789ABCDEF false_positive`. Use your bot's login. A later edit to the summary preserves the original mapping. A missing or ambiguous receipt leaves feedback unbound. The service stores normalized statements without comment text. It sends no reply. Model analysis is off by default. Omit the block to keep collection off. Embedded hosts can supply their own `feedback` binding to `createServerApp`.
 

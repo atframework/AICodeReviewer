@@ -54,8 +54,10 @@ async function audits(c: Context, store: ReviewFeedbackStore, actor: string, { c
     }
     return await store.recordAudit(workspace, row, actor, counts) ? c.json({ revision: revision + 1 }) : conflict();
   }
-  const summary = { audited: 0, confirmed: 0, falsePositive: 0, missed: 0 };
-  for (const { counts } of window.rows) {
+  const summary = { audited: 0, confirmed: 0, falsePositive: 0, missed: 0, userFalsePositive: 0, replyFindings: 0 };
+  for (const { counts, userFalsePositive, replyFindings } of window.rows) {
+    summary.userFalsePositive += userFalsePositive;
+    summary.replyFindings += replyFindings;
     if (!counts) continue;
     summary.audited++;
     summary.confirmed += counts.confirmed;
@@ -64,6 +66,7 @@ async function audits(c: Context, store: ReviewFeedbackStore, actor: string, { c
   }
   const { confirmed, falsePositive, missed } = summary;
   return await active() ? c.json({ ...window, summary: { ...summary,
+    userFalsePositiveRate: summary.replyFindings ? summary.userFalsePositive / summary.replyFindings : null,
     precision: confirmed + falsePositive ? confirmed / (confirmed + falsePositive) : null,
     missRate: confirmed + missed ? missed / (confirmed + missed) : null,
     recall: confirmed + missed ? confirmed / (confirmed + missed) : null,
@@ -119,8 +122,10 @@ function summarizeShadow(job: { state: string | null; cost: string | number | nu
   } as const;
 }
 
-function summarize(rows: { verdict: string | null; suggestion: string | null; disputed: boolean; messages: number; stale: boolean;
+function summarize(rows: { verdict: string | null; suggestion: string | null; userFalsePositive: boolean; disputed: boolean; messages: number; stale: boolean;
   publication: Publication }[]) {
+  // Count reports from current authorized users once per finding, independently of adjudication.
+  const userFalsePositive = rows.filter(row => row.userFalsePositive).length;
   const decided = rows.filter(row => row.verdict && row.verdict !== "unknown");
   const confirmed = decided.filter(row => row.verdict === "confirmed").length;
   const falsePositive = decided.filter(row => row.verdict === "false_positive").length;
@@ -128,6 +133,7 @@ function summarize(rows: { verdict: string | null; suggestion: string | null; di
   const suggestions = rows.filter(row => row.suggestion === "harmful" || row.suggestion === "supported").length;
   return {
     findings: rows.length, decided: decided.length, confirmed, falsePositive, harmful, suggestions,
+    userFalsePositive, userFalsePositiveRate: rows.length ? userFalsePositive / rows.length : null,
     publications: publicationStats(rows),
     stale: rows.filter(row => row.stale).length, pending: rows.length - decided.length,
     byDesign: decided.filter(row => row.verdict === "by_design").length,
@@ -282,6 +288,7 @@ export function createQualityReader(store: ReviewFeedbackStore, access: () => Pr
             kind: classification && !classification.stale && classification.kind !== "withdraw" ? classification.kind : null },
           candidate: candidate?.state, specialist: specialist?.state, ci: specialist?.ci,
           statements, suggested: [...suggested], messages: feedback.length, im: feedback.filter(row => row.event.imGrant).length,
+          userFalsePositive: statements.includes("false_positive"),
           disputed: statements.includes("confirmed") && statements.includes("false_positive"),
           revision: stored?.revision ?? 0, stale, verdict: currentDecision?.verdict ?? null,
           suggestion: currentDecision?.suggestion ?? null });

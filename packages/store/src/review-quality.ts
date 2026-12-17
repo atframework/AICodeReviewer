@@ -50,7 +50,14 @@ function auditEvidence(namespace: string, workspace: string, row: AuditSource) {
   return contentHashOf([namespace, workspace, row.id, row.finished, row.head, row.reported]);
 }
 
-function runAudits(namespace: string, query: Query) {
+// Older workers stored agent deadlines under "failed". Expose a category, never the error text.
+function incidentReason(status: string, error: string | null) {
+  if (status === "timeout" || /^(?:Built-in agent|Agent [\w.-]+) timed out after \d+ms\b/iu.test(error ?? "")) return "timeout";
+  if (/^Agent [\w.-]+ exited with code \d+\b/iu.test(error ?? "")) return "agent_exit";
+  return error === "interrupted by restart" ? "restart" : "other";
+}
+
+function runAudits(namespace: string, query: Query, postgres: boolean) {
   return {
     async auditWindow(workspace: string, now: number) {
       const since = now - 30 * 86400_000;
@@ -73,14 +80,36 @@ function runAudits(namespace: string, query: Query) {
           ? { confirmed: row.confirmed, falsePositive: row.false_positive, missed: row.missed } : null;
         return { ...source, evidence, counts, model: row.provider_model, specialist: row.specialist !== null };
       });
+      // A finding mirrored to several destinations counts once. Only current, explicit replies count.
+      const feedback = new Map<string, { received: Set<string>; incorrect: Set<string> }>();
+      if (rows.length) {
+        const payload = postgres ? "e.payload_json::jsonb" : "e.payload_json";
+        const reference = `(${payload} ->> 'statement')='false_positive' AND (${payload} -> 'references' ->> 0)=f.reference`;
+        const claims = await query<{ run_id: string; remote_id: string; reference: string; flagged: number }>(
+          `SELECT DISTINCT r.run_id,r.remote_id,f.reference,CASE WHEN e.operation IS NULL THEN 0 ELSE 1 END AS flagged FROM review_feedback_reports r
+           JOIN review_feedback_references f USING(namespace,scope,version)
+           LEFT JOIN review_feedback_events e ON e.namespace=r.namespace AND e.scope=r.scope
+             AND e.operation='record' AND ${reference}
+           WHERE r.namespace=? AND r.run_id IN (${rows.map(() => "?").join(",")}) AND r.remote_id LIKE 'reply:%'`, [namespace, ...rows.map(row => row.id)]);
+        for (const claim of claims) {
+          if (claim.remote_id !== "reply:" + contentHashOf([workspace, claim.run_id])) continue;
+          const set = feedback.get(claim.run_id) ?? { received: new Set<string>(), incorrect: new Set<string>() };
+          set.received.add(claim.reference);
+          if (claim.flagged) set.incorrect.add(claim.reference);
+          feedback.set(claim.run_id, set);
+        }
+      }
       // Failures are investigation leads. Never allow a failed run to enter a recall denominator.
-      const incidents = await query<{ id: string; status: string; finished_at: number | string; provider_model: string | null }>(
-        `SELECT r.id,r.status,r.finished_at,r.provider_model FROM review_runs r JOIN projects p
+      const incidents = await query<{ id: string; status: string; error_prefix: string | null; finished_at: number | string; provider_model: string | null }>(
+        `SELECT r.id,r.status,r.finished_at,r.provider_model,substr(r.error,1,128) AS error_prefix FROM review_runs r JOIN projects p
            ON p.id=r.project_id AND p.workspace_id=r.workspace_id AND p.deleted_at IS NULL
          WHERE r.status IN ('failed','timeout') AND NOT r.history_pruned AND r.workspace_id=?
            AND r.finished_at BETWEEN ? AND ? ORDER BY r.finished_at DESC,r.id DESC LIMIT 21`, [workspace, since, now]);
-      return { since, until: now, truncated: result.length > rows.length, rows, incidentsTruncated: incidents.length > 20,
-        incidents: incidents.slice(0, 20).map(r => ({ id: r.id, status: r.status, finished: Number(r.finished_at), model: r.provider_model })) };
+      return { since, until: now, truncated: result.length > rows.length,
+        rows: rows.map(row => ({ ...row, userFalsePositive: feedback.get(row.id)?.incorrect.size ?? 0,
+          replyFindings: feedback.get(row.id)?.received.size ?? 0 })), incidentsTruncated: incidents.length > 20,
+        incidents: incidents.slice(0, 20).map(r => ({ id: r.id, status: r.status,
+          reason: incidentReason(r.status, r.error_prefix), finished: Number(r.finished_at), model: r.provider_model })) };
     },
     async recordAudit(workspace: string, row: AuditSource, actor: string, counts: AuditCounts | null) {
       if (counts && (Object.values(counts).some(n => !Number.isSafeInteger(n) || n < 0 || n > 2147483647) ||
@@ -140,9 +169,9 @@ type DecisionRow = Pick<QualityDecision, "reference" | "revision" | "evidence" |
 type ReadSnapshot = (raw: string | null, entries: ReviewFeedbackEntry[], version: string) =>
   (FindingSnapshot & { entries: ReviewFeedbackEntry[]; version: string }) | undefined;
 
-export function qualityLedger(namespace: string, query: Query, readSnapshot: ReadSnapshot) {
+export function qualityLedger(namespace: string, query: Query, readSnapshot: ReadSnapshot, postgres: boolean) {
   return {
-    ...runAudits(namespace, query),
+    ...runAudits(namespace, query, postgres),
     async pair(scope: string, pairKey: string) {
       const [row] = await query<{ revision: number; verdict: string }>(
         `SELECT revision,verdict FROM review_quality_pairs WHERE namespace=? AND scope=? AND pair_key=?

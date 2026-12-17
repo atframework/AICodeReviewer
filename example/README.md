@@ -124,6 +124,16 @@ Use `aicr serve --trusted-ci /run/aicr/ci.json` with an operator-owned, read-onl
 
 Use `build`, `test` or `static_analysis` once each, with outcome `passed`, `failed`, `pending` or `skipped`. Do not include logs or commands. Missing, ambiguous and stale checks leave a coverage gap. The switch only supplies evidence to an already enabled specialist job.
 
+## Replies to delivered reports
+
+Leave `review_feedback` unset to accept replies from any participant through existing
+verified callbacks and a persistent database. No command binding is needed.
+Reply to a Feishu group or Telegram report with `误判` for a single finding or
+`#2 误判` for the second one. On a managed PR or MR quote the finding line
+including its code and write `误判` separately. Silence counts as no false positive.
+The optional policy below replaces this default. An empty or omitted
+`allowed_user_ids` allows all senders under that policy.
+
 ## Signed feedback for one repository
 
 Merge this block into an existing GitHub, Gitea, Forgejo or GitLab trigger with a webhook
@@ -207,9 +217,9 @@ the sentence to that group. Explicit labels and IM commands stay on rules.
 
 ## Data integrity shadow reviews
 
-For hosted GitHub or Gitea PR reviews, apply migration `039_specialist_shadow`
+For any server review with a pinned diff, apply migration `039_specialist_shadow`
 and configure the same `AICR_CONFIG_SECRETS_KEY` on each replica. Use a persistent
-store and a built-in review model. For numeric budgets configure prices and token limits. In an approved
+store and a configured review model. For numeric budgets configure prices and token limits. In an approved
 workspace set `review.routing.evaluation.enabled` to true and set a positive
 `specialist_daily_budget_usd` under that section. Zero stops new requests.
 Optional `specialist_data_paths` extend recovery checks to specific files or
@@ -296,6 +306,10 @@ im:
       repositories:
         service: {workspace: project, source_trigger: github-main, repo_ref: org/service}
 ```
+
+With the explicit policy, for a managed PR or MR finding marked `needs_confirmation`, reply only if it is incorrect.
+Use `@aicr F-0123456789ABCDEF 误判` in a new comment with the actual login and code.
+Silence records no false positive. No manual decision is required.
 
 Send `aicr feedback F-0123456789ABCDEF false_positive` as one line with
 the actual reference. Check the authorized rows from the preceding example

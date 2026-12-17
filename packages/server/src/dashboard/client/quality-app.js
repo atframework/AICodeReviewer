@@ -161,7 +161,7 @@ export function createQualityView(root, apiFetch) {
     const actions = node("fieldset");
     actions.style.cssText = "display:flex;flex-wrap:wrap;gap:.4rem;border:0;min-width:16rem";
     const choices = values => values.map(key => [key, labels[key]]);
-    const verdict = select("Defect verdict", [["", "Pending"], ...choices(
+    const verdict = select("Defect verdict", [["", "No manual decision"], ...choices(
       ["confirmed", "false_positive", "by_design", "accepted_risk", "unknown"])], row.verdict);
     const fix = select("Fix verdict", choices(["unverified", "supported", "harmful"]), row.suggestion);
     const save = button("Save", () => submit(row, verdict.value, fix.value, actions));
@@ -179,7 +179,7 @@ export function createQualityView(root, apiFetch) {
     const choices = pair ? ["duplicate", "recurrence", "retained"] : ["new", "mirror"];
     if (!pair && (kind || stale)) choices.push("withdraw");
     if (!pair) {
-      const caption = translated("small", stale ? "Needs review" : kind ? publicationLabels[kind] : "Pending");
+      const caption = translated("small", stale ? "Needs review" : kind ? publicationLabels[kind] : "Unclassified");
       if (previous) caption.append(" · " + previous);
       actions.append(caption);
     }
@@ -272,7 +272,7 @@ export function createQualityView(root, apiFetch) {
   }
   const filters = [
     ["all", "All statuses", () => true],
-    ["pending", "Pending", row => !row.verdict || row.verdict === "unknown"],
+    ["reported", "User-reported false positives", row => row.userFalsePositive],
     ["disputed", "Disputed", row => row.disputed],
     ["stale", "Needs review", row => row.stale || row.publication.stale],
     ["fp", "False positive", row => row.verdict === "false_positive"],
@@ -288,8 +288,8 @@ export function createQualityView(root, apiFetch) {
     const cards = node("div", undefined, "stats-grid");
     const p = s.publications;
     if (!rows.length) content.append(translated("p", "No findings in these reports. Check the workspace, PR and dates.", "quality-hint"));
-    else if (!s.decided) content.append(translated("p", "Start with a pending finding. Only saved decisions count toward defect rates.", "quality-hint"));
     cards.append(
+      metric("User-reported false positives", s.userFalsePositive, s.findings, "Explicit reports / all findings", true),
       metric("Decision coverage", s.decided, s.findings, "Decided / reported findings"),
       metric("Confirmed defect", s.confirmed, s.decided, "Confirmed / decided findings"),
       metric("False positive", s.falsePositive, s.decided, "False positives / decided findings", true),
@@ -323,9 +323,9 @@ export function createQualityView(root, apiFetch) {
     }
     const details = node("details");
     details.append(translated("summary", "Daily trend (UTC)", "section-title"));
-    const day = table(details, ["UTC", "Decision coverage", "Confirmed defect", "False positive", "Harmful fix",
+    const day = table(details, ["UTC", "User-reported false positives", "Decision coverage", "Confirmed defect", "False positive", "Harmful fix",
       "Classified publications", "Cross-round duplicate rate", "Reintroduced after a fix"]);
-    for (const b of trend) day([b.date, proportion(b.decided, b.findings), proportion(b.confirmed, b.decided),
+    for (const b of trend) day([b.date, proportion(b.userFalsePositive, b.findings), proportion(b.decided, b.findings), proportion(b.confirmed, b.decided),
       proportion(b.falsePositive, b.decided), proportion(b.harmful, b.suggestions),
       proportion(b.publications.classified, b.findings), proportion(b.publications.duplicate, b.publications.announced),
       String(b.publications.recurrence)]);
@@ -445,36 +445,67 @@ export function createQualityView(root, apiFetch) {
           counts([["Confirmed defect", confirmed], ["False positive", falsePositive]]));
         metrics.append(metric("Sample precision", confirmed, confirmed + falsePositive, "Confirmed / (confirmed + false positives)"),
           metric("Miss rate", missed, confirmed + missed, "Missed / (confirmed + missed)", true));
-        body.replaceChildren(metrics);
+        const overview = counts([["Reviews", rows.length], ["No findings", rows.filter(row => !row.reported).length],
+          ["Reported findings", rows.reduce((sum, row) => sum + row.reported, 0)],
+          ["Risk flagged for specialist review", rows.filter(row => row.specialist).length]]);
+        overview.className = "quality-overview";
+        const replyFindings = rows.reduce((sum, row) => sum + (row.replyFindings ?? 0), 0);
+        const reported = rows.reduce((sum, row) => sum + (row.userFalsePositive ?? 0), 0);
+        body.replaceChildren(overview);
+        if (replyFindings) {
+          const replies = node("div", undefined, "quality-notes");
+          replies.append(translated("strong", "User-reported false positives"), " · " + proportion(reported, replyFindings));
+          if (reported) {
+            const add = table(replies, ["UTC", "Run ID", "User-reported false positives"]);
+            for (const row of rows.filter(r => r.userFalsePositive)) {
+              add([new Date(row.finished).toISOString(), row.id, proportion(row.userFalsePositive, row.replyFindings)]);
+            }
+          }
+          body.append(replies);
+        }
+        if (truncated) body.append(translated("p", "Latest 100 completed reviews only"));
         const failed = incidents.filter(includes);
         if (failed.length) {
           const alerts = node("details", undefined, "quality-notes");
-          alerts.append(translated("summary", "Failures and timeouts", "section-title"));
-          alerts.firstChild.append(" · " + failed.length + (data.incidentsTruncated ? "+" : ""));
+          const heading = node("summary", undefined, "section-title");
+          const recent = failed.filter(row => row.finished >= until - 7 * 86400000);
+          const partial = data.incidentsTruncated && incidents.at(-1).finished >= since;
+          heading.append(translated("span", "Failures and timeouts"), " · " + failed.length + (partial ? "+" : ""));
+          if (range.value === "30") heading.append("  ·  ", translated("span", "Last 7 days"), " " + recent.length +
+            (partial && incidents.at(-1).finished >= until - 7 * 86400000 ? "+" : ""));
+          alerts.append(heading);
           alerts.append(translated("p", "Inspect these runs separately. Failed reviews are excluded from recall."));
-          const add = table(alerts, ["UTC", "Review sample audits", "Status", "Model"]);
-          for (const row of failed) add([new Date(row.finished).toISOString(), row.id, row.status, row.model || "—"]);
+          const reasons = { timeout: "Timed out", agent_exit: "Agent exited", restart: "Service restarted" };
+          const add = table(alerts, ["UTC", "Run ID", "Reason", "Model"]);
+          for (const row of failed) add([new Date(row.finished).toISOString(), row.id,
+            translated("span", reasons[row.reason] ?? (row.status === "timeout" ? "Timed out" : "Failed")), row.model || "—"]);
           body.append(alerts);
         }
+        if (!rows.length) {
+          body.append(translated("p", "No data", "quality-hint"));
+          return;
+        }
+        const manual = node("details");
+        const title = node("summary", undefined, "section-title");
+        title.append(translated("span", "Audited runs"), " · " + audited + " / " + rows.length);
+        manual.open = Boolean(audited || change);
+        manual.append(title, translated("p", "Audit whole runs to find missed defects. Rates describe audited runs only.", "quality-hint"), metrics);
+        body.append(manual);
         if (audited) {
+          metrics.append(missedCard);
           if (audited < 10 || confirmed + missed < 10 || confirmed + falsePositive < 10) {
-            body.append(translated("p", "Small sample. Compare only similar changes and sampling rules.", "quality-hint"));
+            manual.append(translated("p", "Small sample. Compare only similar changes and sampling rules.", "quality-hint"));
           }
           const history = node("details", undefined, "quality-notes");
           history.append(translated("summary", "Daily trend (UTC)", "section-title"));
           const add = table(history, ["UTC", "Audited runs", "Sample precision", "Sample recall", "Verified misses"]);
           for (const day of daily.values()) add([day.date, proportion(day.audited, day.runs),
             proportion(day.confirmed, day.confirmed + day.falsePositive), proportion(day.confirmed, day.confirmed + day.missed), day.missed]);
-          body.append(history, button("Export summary", () => saveSummary({
+          manual.append(history, button("Export summary", () => saveSummary({
             version: 1, since, until, filteredByModel: Boolean(selectedModel), truncated: Boolean(truncated),
-            runs: rows.length, summary, trend: [...daily.values()],
+            runs: rows.length, summary: { ...summary, replyFindings, userFalsePositive: reported }, trend: [...daily.values()],
           }, "review-audits.json")));
         }
-        if (!audited) body.append(translated("p", rows.length ?
-          "Select a run and compare the report with the change. Enter 0 for counts you verified as zero." :
-          "No completed reviews to audit in the last 30 days.", "quality-hint"));
-        if (truncated) body.append(translated("p", "Latest 100 completed reviews only"));
-        if (!rows.length) return;
         const runs = select("Review sample audits", rows.map(row => [row.id,
           (row.counts ? "✓ " : "") + new Date(row.finished).toISOString() + " · " + row.id +
           (row.head ? " · " + row.head.slice(0, 12) : "")]), change?.id, true);
@@ -518,7 +549,7 @@ export function createQualityView(root, apiFetch) {
         const shortcuts = node("div", undefined, "toolbar");
         const choices = [
           ["All statuses", () => true],
-          ["Pending", row => !row.counts],
+          ["Not audited (optional)", row => !row.counts],
           ["No findings", row => !row.reported],
           ["Reported findings", row => row.reported > 0],
           ["Risk flagged for specialist review", row => row.specialist],
@@ -539,7 +570,7 @@ export function createQualityView(root, apiFetch) {
           shortcuts.append(chip);
         }
         panel.append(shortcuts, runs, translated("p", "Check the change for missed defects, even when the report is empty. Count each defect once.", "quality-notes"), editor);
-        body.append(panel);
+        manual.append(panel);
         runs.onchange = edit;
         edit();
       } catch (error) {
@@ -552,7 +583,7 @@ export function createQualityView(root, apiFetch) {
     range.onchange = () => load();
     const toolbar = node("div", undefined, "toolbar");
     toolbar.append(picker, model, range, button("Refresh", () => load()));
-    section.append(translated("p", "Audit whole runs to find missed defects. Rates describe audited runs only.", "quality-hint"), toolbar, body);
+    section.append(translated("p", "Auditing is optional. Unaudited runs require no action and do not affect sample rates.", "quality-hint"), toolbar, body);
     void load();
   }
   async function show(preferred) {
@@ -580,13 +611,13 @@ export function createQualityView(root, apiFetch) {
       }
       modes.append(findings, samples);
       root.replaceChildren(modes, reports, audit);
-      reports.append(translated("p", "Judge each finding against the code. Feedback and model suggestions are clues only.", "quality-hint"), status);
+      reports.append(translated("p", "Only explicit user reports count. No reply counts as no reported false positive. Manual decisions are separate.", "quality-hint"), status);
       const selected = data.auditWorkspaces?.includes(preferred) ? preferred : undefined;
       panel(!hasReports || !!selected);
       if (hasAudits) auditPanel(audit, data.auditWorkspaces, selected);
       else audit.append(translated("p", "Enable review.routing.evaluation.enabled for a workspace to audit runs.", "quality-hint"));
       if (!hasReports) {
-        status.replaceChildren(translated("span", "No eligible feedback workspace. Check review_feedback and the repository binding."));
+        status.replaceChildren(translated("span", "See direct replies under Review sample audits. Configure review_feedback for PR comparisons."));
         return;
       }
       controls = node("div", undefined, "toolbar");

@@ -5,7 +5,7 @@ import {
   timingSafeEqual,
   verify,
 } from "node:crypto";
-import { isImFeedbackText, type ImConversation, type ImPrincipal } from "@aicr/core";
+import { isImFeedbackText, reportReply, type ImConversation, type ImPrincipal } from "@aicr/core";
 import type { SocialImConnection } from "@aicr/outputs";
 import { parseUniqueJson } from "../unique-json.js";
 
@@ -342,10 +342,12 @@ export function verifyTelegramCommand(input: {
     )
       return ignore;
     if (chat.type === "private" && actorId !== chatId) return reject;
-    const text = telegramCommandText(message, chat.type === "private", input.username);
+    const directText = message.reply_to_message && typeof message.text === "string" && reportReply(message.text)
+      ? message.text : undefined;
+    const text = directText ?? telegramCommandText(message, chat.type === "private", input.username);
     if (text === null) return { kind: "unavailable" };
     if (!editing && !text) return ignore;
-    const feedback = !!text && isImFeedbackText(text);
+    const feedback = !!text && (isImFeedbackText(text) || !!directText);
     if ((editing || feedback) && telegramForwarded(message)) return ignore;
     const messageId = id(message.message_id);
     if (feedback && message.message_id !== undefined && (!messageId || Number(messageId) <= 0)) return ignore;

@@ -2,7 +2,10 @@ import { expect, test } from "@playwright/test";
 
 test("overview scopes costly reviews and opens the corresponding audit at narrow viewport", async ({ page }) => {
   const recentRuns = [
-    { id: "first", workspaceId: "west", providerModel: "m1", targetKind: "pull_request", requestCount: 68,
+    { id: "first", workspaceId: "west", providerModel: "m1", targetKind: "push", requestCount: 68,
+      specialistAgents: { assigned: ["recovery"], completed: [], executed: [], valid: [], findings: [],
+        confirmed: [], failed: [], uncovered: [], inconclusive: [], duplicates: [], refuted: [],
+        requests: 0, verificationRequests: 0, tokens: null, costMicros: null, durationMs: null },
       llmUsage: { tokensTotal: 5010, tokensIn: 5000, tokensOut: 10, cachedTokens: 4000 }, status: "skipped", skipReason: "lgtm" },
     { id: "second", workspaceId: "east", providerModel: "m2", targetKind: "pull_request", requestCount: 89,
       llmUsage: { tokensTotal: 240, tokensIn: 120, tokensOut: 120 }, status: "timeout" },
@@ -21,6 +24,7 @@ test("overview scopes costly reviews and opens the corresponding audit at narrow
   await page.fill("#password", "browser-test-password");
   await page.click("#login-form button[type=submit]");
   const signals = page.locator("#recent-signals");
+  await expect(signals).toContainText("Runs with assignments · 50.0% (1 / 2)");
   await expect(page.locator("#overview-stats")).toContainText("Clean reviews without publication 1");
   await expect(page.locator("#overview-stats")).toContainText("2.3s");
   await expect(page.locator("#recent-audits")).toHaveCSS("display", "block");
@@ -53,8 +57,10 @@ test("sample recall includes zero-finding runs without a feedback channel at nar
       counts = body.counts;
       return route.fulfill({ json: { revision: ++revision } });
     }
-    return route.fulfill({ json: { rows: [{ id: "empty", finished: 1, reported: 0, revision, evidence: "abc", counts, specialist: true, model: "demo" }],
-      incidents: [{ id: "incident", status: "timeout", finished: 2, model: "demo" }],
+    return route.fulfill({ json: { rows: [{ id: "empty", finished: 1, reported: 0, revision, evidence: "abc", counts, specialist: true, replyFindings: 0, userFalsePositive: 0, model: "demo" }],
+      until: Date.now(),
+      incidents: [{ id: "incident", status: "failed", reason: "timeout", finished: Date.now(), model: "demo" },
+        { id: "older", status: "failed", reason: "agent_exit", finished: Date.now() - 10 * 86400000, model: "demo" }],
       summary: { audited: counts ? 1 : 0, confirmed: 0, falsePositive: 0, missed: counts ? 2 : 0 } } });
   });
   await page.goto("/dashboard");
@@ -64,9 +70,14 @@ test("sample recall includes zero-finding runs without a feedback channel at nar
   await page.locator("#dashboard-language").selectOption("en");
   await page.click(".tab[data-tab='quality']");
   const view = page.locator("#quality-root");
+  await expect(view.locator(".quality-overview")).toContainText("Reviews 1 · No findings 1 · Reported findings 0");
+  await expect(view.getByLabel("Verified misses")).toBeHidden();
+  await view.locator("summary").filter({ hasText: "Audited runs · 0 / 1" }).click();
   const recall = view.locator(".stat-card").filter({ hasText: "Sample recall" });
   await expect(recall).toContainText("—");
   await expect(recall).toContainText("Confirmed / (confirmed + missed)");
+  await expect(view.getByRole("button", { name: "Not audited (optional) · 1" })).toBeVisible();
+  await expect(view.locator("summary").filter({ hasText: "Failures and timeouts" })).toContainText("Last 7 days 1");
   await view.getByRole("button", { name: "Check reported findings" }).click();
   await expect(view.getByRole("status")).toContainText("review_feedback");
   await view.getByRole("button", { name: "Review sample audits" }).click();
@@ -79,6 +90,8 @@ test("sample recall includes zero-finding runs without a feedback channel at nar
   await expect(view.locator(".stat-card").filter({ hasText: "Miss rate" })).toContainText("100.0%");
   await view.getByText(/Failures and timeouts/u).click();
   await expect(view.getByText("incident", { exact: true })).toBeVisible();
+  await expect(view.getByText("Timed out", { exact: true })).toBeVisible();
+  await expect(view.getByText("Agent exited", { exact: true })).toBeVisible();
   await view.getByLabel("Model", { exact: true }).selectOption("demo");
   await view.getByRole("button", { name: "Risk flagged for specialist review · 1" }).click();
   const download = page.waitForEvent("download");
@@ -97,8 +110,8 @@ test("sample recall includes zero-finding runs without a feedback channel at nar
 
 test("review quality separates reports, manual decisions and paired comparisons", async ({ page }) => {
   const row = { reference: "F-1234567890ABCDEF", pull: 11, at: Date.now(), revision: 0, evidence: "1".repeat(64),
-    version: "2".repeat(64), statements: ["confirmed", "false_positive"], disputed: true, im: 1, messages: 2, suggested: [] };
-  const old = { ...row, reference: "F-ABCDEF1234567890", version: "3".repeat(64), disputed: false, statements: [],
+    version: "2".repeat(64), statements: ["confirmed", "false_positive"], disputed: true, userFalsePositive: true, im: 1, messages: 2, suggested: [] };
+  const old = { ...row, reference: "F-ABCDEF1234567890", version: "3".repeat(64), disputed: false, userFalsePositive: false, statements: [], im: 0, messages: 0,
     at: row.at - 5000, publication: { kind: null, revision: 0 } };
   let publicationRevision = 0;
   let revision = 0;
@@ -139,7 +152,7 @@ test("review quality separates reports, manual decisions and paired comparisons"
     const duplicate = !empty && publicationRevision === 1 ? 1 : 0;
     const publications = { classified: duplicate, announced: duplicate, duplicate, recurrence: 0, retained: 0, mirror: 0 };
     const summary = { decided: revision === 1 ? 1 : 0, findings: empty ? 0 : 2, confirmed: revision === 1 ? 1 : 0,
-      falsePositive: 0, harmful: 0, suggestions: 0, withFeedback: empty ? 0 : 1, publications };
+      userFalsePositive: empty ? 0 : 1, falsePositive: 0, harmful: 0, suggestions: 0, withFeedback: empty ? 0 : 1, publications };
     if (query.get("format") === "summary") {
       expect(query.get("workspace")).toBe("ws");
       return route.fulfill({ json: { summary, trend: [], truncated: false } });
@@ -161,6 +174,9 @@ test("review quality separates reports, manual decisions and paired comparisons"
   const view = page.locator("#quality-root");
   const entry = view.locator("tr").filter({ hasText: row.reference });
   await expect(entry).toBeVisible();
+  await expect(view.locator(".stat-card").filter({ hasText: "User-reported false positives" })).toContainText("50.0%");
+  await view.getByRole("button", { name: "User-reported false positives · 1" }).click();
+  await expect(view.locator("tbody tr:visible")).toHaveCount(1);
   await view.getByRole("button", { name: "Disputed · 1" }).click();
   await expect(view.locator("tbody tr:visible")).toHaveCount(1);
   await view.getByRole("button", { name: "All statuses · 2" }).click();
@@ -181,6 +197,7 @@ test("review quality separates reports, manual decisions and paired comparisons"
   await pair.getByLabel("Publication type").selectOption("duplicate");
   await page.locator("#dashboard-language").selectOption("zh-CN");
   await expect(entry).toContainText("CI 检查失败");
+  await expect(view.locator(".stat-card").filter({ hasText: "用户反馈误判率" })).toContainText("1 / 2");
   await expect(entry).toContainText("请核对专项检查的覆盖范围");
   await expect(view.locator(".stat-card").filter({ hasText: "跨轮重复率" })).toContainText("—");
   await expect(pair.getByLabel("发布类型")).toHaveValue("duplicate");

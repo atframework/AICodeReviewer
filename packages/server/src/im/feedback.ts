@@ -1,5 +1,6 @@
 import { contentHashOf, isImFeedbackText, type AppConfig, type ImCommandBindingConfig, type ImConversation, type ImPrincipal } from "@aicr/core";
-import { feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
+import { explicitFeedbackLabel, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
+import { receiveImReply } from "../report-replies.js";
 import { authorizeImCommand } from "./command-service.js";
 import { storedConnectionIdentity } from "./social-identity.js";
 
@@ -103,6 +104,7 @@ async function recallMessage(store: ReviewFeedbackStore, config: AppConfig, inpu
 /** Runs after platform verification. Never fall through to commands on an invalid feedback line. */
 export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: () => Promise<AppConfig>): ImFeedbackReceiver {
   return async (config, input) => {
+    if (await receiveImReply(store, config, input, current)) return true;
     const { connectionName, text, deliveryKey, actor, conversation } = input;
     if (input.slackDeleted || input.feishuRecallTime !== undefined) {
       // A deleted Slack message cannot be edited again, even if an earlier edit arrives late.
@@ -115,8 +117,9 @@ export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: ()
           b.commands.includes("feedback"))) return false;
     if (!actor || !conversation || !deliveryKey || /^(?:sha256|payload|body):/u.test(deliveryKey)) return true;
     const match = text.length <= 128 && !/[\r\n\u2028\u2029]/u.test(text)
-      ? /^aicr[ \t]+feedback[ \t]+(?:(F-[0-9A-F]{16})[ \t]+)?([a-z_]+)$/u.exec(text.trim()) : null;
-    const statement = feedbackLabels.find(label => label !== "needs_review" && label === match?.[2]);
+      ? /^aicr[ \t]+feedback[ \t]+(?:(F-[0-9A-F]{16})[ \t]+)?(\S+)$/u.exec(text.trim()) : null;
+    const label = explicitFeedbackLabel(match?.[2]);
+    const statement = label === "needs_review" ? undefined : label;
     if (!editing && (!match || (!statement && match[2] !== "withdraw"))) return true;
     const request = { config, connectionName, actor, conversation, command: { kind: "feedback" as const } };
     const auth = authorizeImCommand(request);

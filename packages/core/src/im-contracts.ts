@@ -212,6 +212,13 @@ export const IM_COMMAND_NAMES = [
 ] as const;
 export type ImCommandName = (typeof IM_COMMAND_NAMES)[number];
 
+/** Ordinary report replies carry no command authority. Parsing requires an authenticated parent receipt. */
+export function reportReply(text: string) {
+  if (text.length > 128 || /[\r\n\u2028\u2029]/u.test(text)) return;
+  const match = /^(?:@_user_\d+[ \t]+)?(?:(?:第|#)?([1-9]\d{0,2})(?:条|條)?[ \t]*)?(误判|误报|誤判|誤報|false_positive|confirmed|fixed|missed|harmful_suggestion)$/u.exec(text.trim());
+  if (match) return { token: match[2]!, ordinal: match[1] ? Number(match[1]) : undefined };
+}
+
 /** Classify before generic command parsing, including malformed feedback that must never launch a review. */
 export function isImFeedbackText(text: string): boolean {
   return /^\s*aicr[ \t]+feedback(?:\s|$)/u.test(text);

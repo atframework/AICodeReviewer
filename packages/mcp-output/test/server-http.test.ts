@@ -109,6 +109,7 @@ describe("AICR MCP Streamable HTTP server", () => {
 						severity: "medium",
 						category: "correctness",
 						message: "The changed branch can skip validation.",
+						needs_confirmation: true,
 						support: { trigger: "empty value", impact: "invalid record", references: [
 							{ purpose: "problem", revision: "v1", path: "src/app.ts", start_line: 2, end_line: 2 },
 						] },
@@ -152,6 +153,7 @@ describe("AICR MCP Streamable HTTP server", () => {
 					severity: "medium",
 					category: "correctness",
 					message: "The changed branch can skip validation.",
+					needs_confirmation: true,
 					support: { trigger: "empty value", impact: "invalid record", references: [
 						{ purpose: "problem", revision: "v1", path: "src/app.ts", start_line: 2, end_line: 2 },
 					] },

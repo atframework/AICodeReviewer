@@ -30,7 +30,7 @@
 
 按[评审效率与质量专项](../../Plan.md#评审效率与质量专项)对照重复取证、收尾提示、搜索开销与抽检结论。新版本须保留样本量、来源和未覆盖范围。先核对已评审但跳过发布的零发现样本，再按模型和风险分组比较召回。搜索对照同时计算工具定义与返回文本开销，并单列固定行补读和引用。
 
-评审质量改进优先完成[真实留出与配对验收](review-quality-plan.md#离线配对回放)、[人工裁决](review-observability.md#评审质量与裁决)抽查。用授权测试仓库的通知回执核对跨轮发布标注、重复率和复发计数，记录缺少快照和未标注的样本。核对固定 Git 源码和候选快照，完成[反馈链盲审](review-quality-plan.md#反馈链离线对照)。用真实账号验收 GitLab MR、托管工单、单问题 IM 报告引用、Slack 频道反馈修订、Telegram 乱序编辑及[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)。核对[工单复开](../output-channels.md)回执与飞书原作者撤回。抽查 GitLab 行评和工单旧引用在跨轮更新后的归属。按相同角色上限和预算策略对照[评审抽检](review-observability.md#评审抽检)与离线金标，比较[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)的召回、成本和时延。单独统计[内存安全专项](builtin-agent-whitepaper.md#内存安全专项)的误报、证据不足和因名额限制未执行的样本。[评审流程与角色](builtin-agent-whitepaper.md#普通评审的执行流程) · [执行计划](../../Plan.md#评审质量与开发者反馈)
+评审质量改进优先完成[真实留出与配对验收](review-quality-plan.md#离线配对回放)、[人工裁决](review-observability.md#评审质量与裁决)抽查。用真实原消息核对普通参与者的误判回复、未回复分母及撤回后的汇总，并与人工抽检分开比较。用授权测试仓库的通知回执核对跨轮发布标注、重复率和复发计数，记录缺少快照和未标注的样本。核对固定 Git 源码和候选快照，完成[反馈链盲审](review-quality-plan.md#反馈链离线对照)。用真实账号验收 GitLab MR、托管工单、单问题 IM 报告引用、Slack 频道反馈修订、Telegram 乱序编辑及[归档补收](../design/review-feedback.md#gitlabforgejo-与补收)。核对[工单复开](../output-channels.md)回执与飞书原作者撤回。抽查 GitLab 行评和工单旧引用在跨轮更新后的归属。按相同角色上限和预算策略对照[评审抽检](review-observability.md#评审抽检)与离线金标，比较[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)的召回、成本和时延。单独统计[内存安全专项](builtin-agent-whitepaper.md#内存安全专项)的误报、证据不足和因名额限制未执行的样本。[评审流程与角色](builtin-agent-whitepaper.md#普通评审的执行流程) · [执行计划](../../Plan.md#评审质量与开发者反馈)
 
 公网新任务使用内置 v2 DAG。自循环改进继续核对同类问题复发时的归并、独立样本质量、导出总字节与闲置库回收。[执行计划](../../Plan.md#内置-agent-自循环改进)
 
@@ -84,7 +84,7 @@ IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 
 ## 路线图：搜索索引与工具链维护（M41 之后）
 
-- 用自然 PR 核对[专项角色](review-observability.md#专项-agent-的分配和执行)在模板与最近运行中的归属，对照待执行、已返回和缺失回执的情况。
+- 用自然发生的推送、P4 提交及 PR 核对[专项角色](review-observability.md#专项-agent-的分配和执行)在模板与最近运行中的归属，对照待执行、已返回和缺失回执的情况。
 - 用同一批固定版本查询对照连续同文件匹配的路径压缩，逐条核对还原后的文件、行号和内容。分别记录工具返回量、会话未缓存输入、后续补读和漏报。
 - 按[观测验收表](review-observability.md#验收样例)核对持久指标汇总、真实影子作业、迟到结算及导出故障。
 - 在公网内置 v2 评审中核对 MCP 调用、真实仓库首次归档、Docker/Podman

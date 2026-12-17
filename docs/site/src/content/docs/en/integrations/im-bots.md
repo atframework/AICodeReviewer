@@ -746,6 +746,10 @@ callback and long-connection modes are mutually exclusive on the platform side
 — configure the connection to match the event-receive method chosen in the
 developer console.
 
+## Reply to a report
+
+Reply to the original Feishu group or Telegram report with `误判` for one finding or `#2 误判` for the second finding. Any participant can reply. No command permission is required. This uses existing verified message events and persistent storage. A send-only webhook cannot receive replies. This is the default when `review_feedback` is omitted. The following instructions apply to explicit command bindings.
+
 ## Feedback on a PR summary
 
 Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
@@ -762,6 +766,8 @@ Discord enter `feedback F-0123456789ABCDEF fixed` in the command option.
 In Telegram groups use `/aicr@YourBot feedback F-0123456789ABCDEF fixed`.
 Replace the reference and bot name. Supported statements are `confirmed`,
 `false_positive`, `fixed`, `missed` and `harmful_suggestion`.
+The exact labels `误判`, `误报`, `誤判` and `誤報` also mean `false_positive`.
+Do not add prose to the command.
 
 Send `aicr feedback F-0123456789ABCDEF withdraw` with the actual reference in the same conversation. It withdraws earlier IM statements from the same account and grant. Replaying this withdrawal preserves subsequent feedback.
 

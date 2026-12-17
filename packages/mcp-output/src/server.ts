@@ -240,6 +240,7 @@ const reportProblemShape = {
   category: z.string().min(1),
   message: z.string().min(1),
   suggestion: z.string().optional(),
+  needs_confirmation: z.boolean().optional(),
   support: problemSupport.optional(),
   fingerprint: z.string().optional(),
 };

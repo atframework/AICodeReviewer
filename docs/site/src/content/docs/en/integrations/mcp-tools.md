@@ -136,6 +136,8 @@ Verify historical findings against the final head before reporting them.
 
 ## `aicr.report_problem`
 
+Set the optional boolean `needs_confirmation` to `true` only for an evidenced finding that could be intentional. Supported IM and managed PR or MR reports include a reply example for that finding. The same evidence requirements apply. No separate message is sent.
+
 The optional `support` object describes `trigger` and `impact` (up to 512 characters each) and lists one to eight `references`. Each reference supplies `purpose` (`problem` or `suggestion`), `revision`, `path`, `start_line` and `end_line`. The host records the location in `outputState.evidenceChecks` as `patch`, `context` or `unverified`. A matching range does not establish correctness.
 
 Report one actionable code-review problem anchored to a changed line.

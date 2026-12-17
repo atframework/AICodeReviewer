@@ -341,7 +341,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <option value="problems" data-i18n>Problems Found</option>
 <option value="tokens" data-i18n>Most tokens first</option>
 <option value="requests" data-i18n>Most requests first</option>
-<option value="agents" data-i18n>PRs with assignments</option>
+<option value="agents" data-i18n>Runs with assignments</option>
 </select>
 <select id="recent-workspace" data-i18n-aria-label aria-label="Workspace" onchange="renderRecentActivity()"></select>
 <select id="recent-model" data-i18n-aria-label aria-label="Model" onchange="renderRecentActivity()"></select>
@@ -1659,8 +1659,7 @@ function renderRecentActivity(){
   var workspace=scope("recent-workspace","All workspaces","workspaceId");
   var model=scope("recent-model","All models","providerModel");
   var sample=recent.filter(function(r){return (!workspace||workspace===r.workspaceId)&&(!model||model===r.providerModel)});
-  var prs=sample.filter(function(r){return r.targetKind==="pull_request"});
-  var triggered=prs.filter(function(r){return r.specialistAgents?.assigned.length});
+  var triggered=sample.filter(function(r){return r.specialistAgents?.assigned.length});
   var assigned=0,executed=0,valid=0,confirmed=0;
   triggered.forEach(function(r){
     var a=r.specialistAgents;
@@ -1678,7 +1677,7 @@ function renderRecentActivity(){
   var actions=[["Failures and timeouts",failed.length+" / "+sample.length,"failed",failed.length],
     ["Requests",known.length?"> 64 · "+frequent.length+" / "+known.length:"—","requests",frequent.length],
     ["Most tokens first",peak===null?"—":formatNumber(peak),"tokens",false],
-    ["PRs with assignments",fraction(triggered.length,prs.length),"agents",false],
+    ["Runs with assignments",fraction(triggered.length,sample.length),"agents",false],
     ["Executed / assigned roles",fraction(executed,assigned),"agents",false],
     ["Valid checks",assigned?formatNumber(valid):"—","agents",false],
     ["Specialist confirmations",assigned?formatNumber(confirmed):"—","agents",false]];
@@ -1728,7 +1727,9 @@ function runStatusCell(r){
 }
 function specialistsCell(run){
   var agents=run.specialistAgents;
-  if(!agents||!(agents.assigned.length||agents.completed.length||agents.budget||agents.blocked||agents.executed?.length||agents.uncovered?.length))return '<td title="'+escAttr(t("No assignment recorded"))+'">—</td>';
+  if(!agents||!(agents.assigned.length||agents.completed.length||agents.budget||agents.blocked||agents.executed?.length||agents.uncovered?.length)){
+    return '<td class="cell-sub">'+htmlText("No assignment recorded")+'</td>';
+  }
   var lines=[];
   var waiting=agents.assigned.filter(function(role){return !agents.completed.includes(role)});
   if(waiting.length)lines.push('<div>'+htmlText("Assigned")+' · '+esc(waiting.join(", "))+'</div>');

@@ -111,6 +111,32 @@ function createVcs(sourceRoot: string): DiffCapableVcsAdapter {
 }
 
 describe("runReviewOrchestration", () => {
+  it.each(["p4", "svn", "gitlab", "github", "forgejo", "manual", "scheduled"] as const)(
+    "offers fixed %s diffs to specialists independently of the PR candidate queue", async provider => {
+      const root = await mkdtemp(join(tmpdir(), "aicr-specialist-"));
+      try {
+        const kind = provider === "p4" || provider === "svn" ? provider : "git";
+        const headSha = kind === "git" ? "a".repeat(40) : "2026";
+        const baseSha = kind === "git" ? "b".repeat(40) : "2025";
+        const event = createReviewEvent({ ...createReviewEventFixture(), provider, headSha, baseSha,
+          targetKind: kind === "git" ? "push" : "commit" });
+        const scheduleSpecialistShadow = vi.fn(async () => {});
+        const scheduleCandidateShadow = vi.fn(async () => {});
+        await runReviewOrchestration({ provider, eventName: "review", reviewEvent: event, payload: {}, runSource: "auto_commit" }, {
+          baseSystemPrompt: "{{TASK_CONTEXT}}", sourceRootResolver: () => root, model,
+          configVersion: { configSnapshotId: "snapshot", databaseRevision: 1, fileDigest: "digest" },
+          vcs: { ...createVcs(root), kind, async listChanges() {
+            return { baseRevision: baseSha, headRevision: headSha, files: ["src/app.ts"] };
+          } },
+          llm: { async complete() { return { providerId: model.providerId, modelId: model.modelId, raw: {},
+            content: JSON.stringify({ skipReason: "lgtm" }) }; } },
+          scheduleCandidateShadow, scheduleSpecialistShadow,
+        });
+        expect(scheduleSpecialistShadow).toHaveBeenCalledWith(expect.objectContaining({ event, snapshotId: "snapshot" }));
+        expect(scheduleCandidateShadow).not.toHaveBeenCalled();
+      } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
   it("snapshots only pinned hosted webhook candidates and isolates queue failures from publication", async () => {
     const parent = join("build", "tmp", "review-quality");
     await mkdir(parent, { recursive: true });
@@ -138,16 +164,16 @@ describe("runReviewOrchestration", () => {
       await execute(true, "webhook");
       await execute(false, "webhook", "c".repeat(40));
       expect(scheduleCandidateShadow).not.toHaveBeenCalled();
-      expect(scheduleSpecialistShadow).not.toHaveBeenCalled();
+      expect(scheduleSpecialistShadow).toHaveBeenCalledOnce(); // Admin re-review only.
       const observed = await execute(false, "webhook");
       expect(scheduleCandidateShadow).toHaveBeenCalledWith(expect.objectContaining({ snapshotId: "snapshot",
         problems: [expect.objectContaining(problem)] }));
       expect(observed.outputState).toEqual(baseline.outputState);
-      expect(scheduleSpecialistShadow).toHaveBeenCalledOnce();
+      expect(scheduleSpecialistShadow).toHaveBeenCalledTimes(2);
       const clean = await execute(false, "webhook", baseSha, true);
       expect(clean.outputState.skipReason).toBe("lgtm");
       expect(scheduleCandidateShadow).toHaveBeenCalledOnce();
-      expect(scheduleSpecialistShadow).toHaveBeenCalledTimes(2);
+      expect(scheduleSpecialistShadow).toHaveBeenCalledTimes(3);
       for (const [snapshot] of scheduleSpecialistShadow.mock.calls) expect(snapshot).not.toHaveProperty("problems");
       expect(publishProblem).toHaveBeenCalledTimes(3);
     } finally { await rm(root, { recursive: true, force: true }); }
@@ -175,12 +201,12 @@ describe("runReviewOrchestration", () => {
           const output = ++calls === 1 ? { toolCalls: [{ name: "aicr.fetch_more_context", input: {
             path: caller.path, range: { start_line: 5, end_line: 8 }, reason: "check caller",
           } }] } : { problems: [{ file: ref.path, line: 2, severity: "high", category: "correctness",
-            message: "Duplicate writes", suggestion: "Guard repeated commits", support }] };
+            message: "Duplicate writes", suggestion: "Guard repeated commits", needs_confirmation: true, support }] };
           return { providerId: model.providerId, modelId: model.modelId, raw: {}, content: JSON.stringify(output) };
         } },
       });
       expect(calls).toBe(2);
-      expect(result.outputState.problems[0]?.support).toEqual(support);
+      expect(result.outputState.problems[0]).toMatchObject({ support, needs_confirmation: true });
       expect(result.outputState.evidenceChecks?.map(entry => entry.source)).toEqual(kind === "unpinned" ? Array(6).fill("unverified") : [
         "patch", "context", "unverified", "unverified", "unverified", "unverified",
       ]);

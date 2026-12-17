@@ -113,6 +113,8 @@ commit 评审的来源与目标为同一仓库和分支；PR/MR 则保留请求�
 
 ## `aicr.report_problem`
 
+可选布尔值 `needs_confirmation` 仅用于有具体证据、但需要作者判断行为是否符合设计的发现。设为 `true` 时，支持回复的 IM 消息和托管 PR/MR 摘要会附上误判回复示例。它不降低报告门槛，不会单独发送消息。
+
 可选的 `support` 对象包含 `trigger`、`impact`（各限 512 个字符）以及一至八条 `references`。每条引用提供 `purpose`（`problem` 或 `suggestion`）、`revision`、`path`、`start_line`、`end_line`。宿主在 `outputState.evidenceChecks` 中标记 `patch`、`context` 或 `unverified`。引用位置有效仍需核实缺陷是否成立。
 
 报告一个锚定到变更行的可操作代码评审问题。

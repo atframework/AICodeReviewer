@@ -18,9 +18,11 @@ import { z } from "zod";
 
 import { branchFromGitRef, describeWebhookSource } from "./source-descriptors.js";
 import type { ReviewFeedbackBinding } from "./review-feedback.js";
+import type { SignedReply } from "./report-replies.js";
 
 export interface VcsWebhookConfig {
   readonly feedback?: ReviewFeedbackBinding;
+  readonly receiveReportReply?: (item: SignedReply) => Promise<boolean>;
   readonly routingEnabled?: boolean;
   readonly isWorkspaceEnabled?: (workspaceId: string) => boolean;
   readonly triggerName: string;

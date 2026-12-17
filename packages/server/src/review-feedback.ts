@@ -1,6 +1,6 @@
 import { contentHashOf, scrubText, type AppConfig, type ReviewEvent } from "@aicr/core";
 import { computeProblemFingerprint, type ManagedIssueFeedback, type ManagedReviewFeedback, type ReviewProblem } from "@aicr/outputs";
-import { feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
+import { explicitFeedbackLabel, type feedbackLabels, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
 export type { ReviewFeedbackEvent } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
 import { compareFindings, snapshotFindings } from "./finding-continuity.js";
@@ -64,7 +64,7 @@ export function bindReviewFeedback(trigger: Trigger, config: VcsWebhookConfig, s
   return { ...config, feedback: {
     namespace: store.namespace, instance: contentHashOf([config.baseUrl ?? "https://github.com", policy.bot_id]),
     repositoryId: policy.repository_id, botId: policy.bot_id, botLogin: policy.bot_login,
-    authorize: async ({ actor, author }) => allowed.has(actor) && allowed.has(author) && await current(),
+    authorize: async ({ actor, author }) => (!allowed.size || (allowed.has(actor) && allowed.has(author))) && await current(),
     receive: store.receive,
     issueTarget: (number, id, reference) => store.issueTarget(issueAddress(project, number, id), reference),
     ...(analyze && policy.analysis?.mode === "shadow" ? { analyze } : {}),
@@ -191,7 +191,7 @@ export function managedReviewFeedback(store: ReviewFeedbackStore, config: VcsWeb
   const { binding, scope, project } = report;
   let ordinal = 0;
   return {
-    botId: binding.botId, repositoryId: binding.repositoryId,
+    botId: binding.botId, botLogin: binding.botLogin, repositoryId: binding.repositoryId,
     async publish(problems, send, lookup, placement) {
       const line = placement === "line" ? problems[0] : undefined;
       if (placement === "line" && (!line || problems.length !== 1)) throw new Error("Expected a single line finding");
@@ -256,7 +256,7 @@ export function parseFeedbackText(body: string, login: string, reply = false, ch
   else if (tokens[0]?.toLowerCase() === "@" + login.toLowerCase()) tokens.shift();
   if (references.length === 1 && tokens[0] === references[0]) tokens.shift();
   const statement: Statement = tokens.length === 1 && references.length <= 1
-    ? feedbackLabels.find(label => label === tokens[0]) ?? "needs_review" : "needs_review";
+    ? explicitFeedbackLabel(tokens[0]) ?? "needs_review" : "needs_review";
   // A copied summary line supplies only a short code. The signed actor must state the label
   // outside the quote. Matching still requires a unique confirmed receipt for this exact PR.
   if (channel === "vcs" && !reply && mentioned && statement !== "needs_review") {
@@ -281,7 +281,7 @@ function analysisText(body: string, login: string, reference: string) {
   const match = /^(\S+)\s+(\S+)\s+(.+)$/u.exec(line);
   if (!match || match[1]!.toLowerCase() !== "@" + login.toLowerCase() || match[2] !== reference) return undefined;
   const text = match[3]!;
-  if (feedbackLabels.some(label => label === text) || /@|https?:\/\/|\bF-[A-Z0-9]{6,16}\b/iu.test(text) ||
+  if (explicitFeedbackLabel(text) || /@|https?:\/\/|\bF-[A-Z0-9]{6,16}\b/iu.test(text) ||
       !/\p{L}/u.test(text) || /^(?:thanks?|thank you|谢谢|多谢|收到|ok|lgtm)[\s\p{P}]*$/iu.test(text) ||
       Buffer.byteLength(text) > 4096 || scrubText(text).matches.length) return undefined;
   return text;
@@ -319,7 +319,7 @@ function gitlabComment(payload: unknown) {
 export async function interceptReviewFeedback(provider: string, name: string, payload: unknown,
   config: VcsWebhookConfig): Promise<boolean> {
   const binding = config.feedback;
-  if (!binding) return false;
+  if (!binding && !config.receiveReportReply) return false;
   if (provider === "gitlab") {
     if (name !== "Note Hook" && name !== "note") return false;
     payload = gitlabComment(payload);
@@ -327,6 +327,18 @@ export async function interceptReviewFeedback(provider: string, name: string, pa
   } else if ((provider !== "github" && provider !== "gitea" && provider !== "forgejo") ||
       !["issue_comment", "pull_request_review_comment", "pull_request_review"].includes(name)) return false;
   const result = envelope.safeParse(payload);
+  if (!binding) {
+    if (!result.success || !config.webhookSecret?.trim() || name !== "issue_comment") return false;
+    const { action, repository, issue, comment, sender, pull_request } = result.data;
+    const number = issue?.number ?? pull_request?.number;
+    const time = Date.parse(comment?.updated_at ?? comment?.created_at ?? "");
+    if (!comment || !number || !Number.isFinite(time) || sender.id !== comment.user.id ||
+        sender.type?.toLowerCase() === "bot" || comment.user.type?.toLowerCase() === "bot" ||
+        (action !== "created" && action !== "edited" && action !== "deleted")) return false;
+    return config.receiveReportReply!({ repo: repository.full_name, repositoryId: repository.id, number,
+      ...(!pull_request && !issue?.pull_request && issue?.id ? { issueId: issue.id } : {}),
+      actor: sender.id, id: comment.id, body: comment.body ?? "", time, action });
+  }
   if (!result.success || !config.webhookSecret || !config.repoRef || !binding.namespace || !binding.instance ||
     !binding.botId || !binding.botLogin || !config.workspaceId || config.resolveWorkspace || config.repoMappings?.length ||
     config.isWorkspaceEnabled?.(config.workspaceId) === false) return true;
@@ -449,7 +461,7 @@ export async function readReviewFeedback(store: ReviewFeedbackStore, trigger: Tr
   const imAccess = active && config.repoRef ? imFeedbackAccess(active, store.namespace,
     feedbackProject(store.namespace, config.workspaceId, trigger, config.repoRef), scope) : undefined;
   const visible = events.filter(event => event.imGrant ? imAccess?.(event) :
-    event.principals?.length === 2 && event.principals.every(key => allowed.has(key)));
+    event.principals?.length === 2 && (!allowed.size || event.principals.every(key => allowed.has(key))));
   return projectReviewFeedback(visible, reports.map(report => ({ ...report, kind: "issue_comment" as const })));
 }
 

@@ -88,9 +88,12 @@ export function getHighestSeverity(problems: readonly ReviewProblem[]): ProblemS
 }
 
 const feedbackRef = Symbol("managed feedback reference");
+const feedbackReply = Symbol("managed feedback reply");
 
 export interface ReviewProblem {
 	readonly [feedbackRef]?: string;
+	readonly [feedbackReply]?: string;
+	readonly needsConfirmation?: boolean;
 	readonly file: string;
 	readonly line: number;
 	readonly endLine?: number;
@@ -573,6 +576,14 @@ function buildReviewSummarySections(
 			idx += 1;
 		}
 		parts.push("");
+		if (allCurrent.some(problem => problem.needsConfirmation && problem[feedbackRef] && !problem[feedbackReply])) {
+			parts.push("仅在误判时引用对应的问题行并回复 `误判`。", "");
+		}
+		for (const problem of allCurrent) {
+			if (problem[feedbackReply]) {
+				parts.push("If incorrect, comment / 仅在误判时评论 `" + problem[feedbackReply] + "`", "");
+			}
+		}
 	}
 
 	if (categorized.resolvedFingerprints.size > 0) {
@@ -713,9 +724,25 @@ interface ManagedReviewComment {
 
 export interface ManagedReviewFeedback {
 	readonly botId: string;
+	readonly botLogin?: string;
 	readonly repositoryId?: string;
 	publish(problems: readonly ReviewProblem[], send: (references: readonly string[]) => Promise<DispatchResult>,
 		lookup: () => Promise<readonly ManagedReviewComment[]>, placement?: "line"): Promise<DispatchResult>;
+}
+
+/** Only decorate findings already selected by the managed publisher. */
+export function withReplyReferences(problems: readonly ReviewProblem[], references: readonly string[]) {
+	return problems.map((problem, index) => ({ ...problem, [feedbackRef]: references[index]! }));
+}
+
+function withFeedbackReferences(problems: readonly ReviewProblem[], references: readonly string[], login?: string) {
+	return problems.map((problem, index) => {
+		const reference = references[index]!;
+		const prompt = problem.needsConfirmation && login && /^[\w.-]{1,100}(?:\[bot\])?$/u.test(login) &&
+			/^F-[A-F0-9]{16}$/u.test(reference);
+		return { ...problem, [feedbackRef]: reference,
+			...(prompt ? { [feedbackReply]: "@" + login + " " + reference + " 误判" } : {}) };
+	});
 }
 
 async function publishManagedReview(
@@ -737,7 +764,7 @@ async function publishManagedReview(
 	};
 	if (!options.feedback || !problems.length) return send(problems);
 	return options.feedback.publish(problems, references =>
-		send(problems.map((problem, index) => ({ ...problem, [feedbackRef]: references[index]! }))), lookup);
+		send(withFeedbackReferences(problems, references, options.feedback?.botLogin)), lookup);
 }
 
 function parseManagedReviewComments(raw: unknown, botId?: string): readonly ManagedReviewComment[] {
@@ -3033,8 +3060,8 @@ export function createGitlabMergeRequestReviewDispatcher(
 			let result: DispatchResult | undefined;
 			if (summary.trim() && options.feedback && problems?.length) {
 				result = await options.feedback.publish(problems, async references => {
-					const body = buildReviewSummaryCommentBody(summary, problems.map((p, i) =>
-						({ ...p, [feedbackRef]: references[i]! })), new Set(), channel, options.headSha);
+					const body = buildReviewSummaryCommentBody(summary,
+						withFeedbackReferences(problems, references, options.feedback?.botLogin), new Set(), channel, options.headSha);
 					const sent = await post(notesEndpoint, { body }, "GitLab merge request note API");
 					return { ...sent, raw: verifiedNote(sent.raw) };
 				}, findFeedbackNotes);
@@ -6180,6 +6207,8 @@ export type FeishuIssueLinkCardMode = "brief" | "titles" | "full";
 export interface FeishuBotAggregatedOptions {
 	/** Link to the full report on the issue-recording or PR/MR platform. */
 	readonly detailLink?: { readonly url: string; readonly label: string } | undefined;
+	/** Verified reply instructions survive projection to a short linked card. */
+	readonly replyHint?: string;
 	/** Content level when `detailLink` is present; defaults to `brief`. */
 	readonly issueLinkCard?: FeishuIssueLinkCardMode | undefined;
 	/** Optional repository metadata fallback when a custom summary omits `- Repository:`. */
@@ -6305,6 +6334,7 @@ function buildFeishuReportBody(
 		)
 		: [...(summary ? [summary.trim()] : []), ...buildImProblemSections(problems)];
 	const extraElements: Record<string, unknown>[] = mentionText ? [{ tag: "markdown", content: mentionText }] : [];
+	if (detailLink && aggregatedOptions?.replyHint) sections.push("", aggregatedOptions.replyHint.trim());
 	// IM-15 card action button: the value carries only the opaque action id —
 	// never a command, URL or credential. Callers must only pass an id on
 	// surfaces whose callback can consume `card.action.trigger` events.

@@ -33,7 +33,7 @@ export const AICR_OUTPUT_TOOL_DESCRIPTIONS: Readonly<
 > = {
   ...reviewDataDescriptions,
   "aicr.report_problem":
-    "Report one concrete problem introduced or worsened by the change, anchored to a changed line with a realistic trigger. Call once per discrete issue; omit praise, style-only preferences, and speculation.",
+    "Report one concrete problem introduced or worsened by the change, anchored to a changed line with a realistic trigger. Call once per discrete issue; omit praise, style-only preferences, and speculation. Set needs_confirmation only if a concrete finding could be intentional and requires owner context.",
   "aicr.publish_summary":
     "Publish one concise final summary after all problem reports. Roll up the reported problems and material uncertainty; do not recap code that was checked and found correct or claim unreported problems.",
   "aicr.skip":
@@ -61,6 +61,7 @@ export const problemSupport = z.strictObject({
 });
 
 export interface ReportProblemInput {
+  readonly needs_confirmation?: boolean;
   readonly support?: z.infer<typeof problemSupport>;
   readonly file: string;
   readonly line: number;
@@ -178,6 +179,7 @@ export function parseProblem(input: unknown): ReportProblemInput {
 
   return {
     file: requireString(input.file, "file"),
+    ...(input.needs_confirmation !== undefined ? { needs_confirmation: z.boolean().parse(input.needs_confirmation) } : {}),
     ...(input.support !== undefined ? { support: problemSupport.parse(input.support) } : {}),
     line: requirePositiveInteger(input.line, "line"),
     ...(input.end_line !== undefined
@@ -366,6 +368,7 @@ const problemInputSchema = {
     category: { type: "string" },
     message: { type: "string" },
     suggestion: { type: "string" },
+    needs_confirmation: { type: "boolean" },
     support: z.toJSONSchema(problemSupport, { target: "draft-7" }),
     fingerprint: { type: "string" },
   },

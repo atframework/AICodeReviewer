@@ -8,7 +8,7 @@ test("operators can re-review, terminate, close and requeue from the dashboard",
       specialistAgents: { assigned: ["migration", "recovery"], completed: ["migration"], executed: ["migration"],
         valid: [], findings: [], confirmed: [], failed: ["migration"], uncovered: ["performance"], inconclusive: [],
         requests: 1, verificationRequests: 0, tokens: 330, costMicros: null, durationMs: 50 } },
-    { id: "active-run", workspaceId: "ws", status: "analyzing", headSha: "def", startedAt: new Date().toISOString() },
+    { id: "active-run", workspaceId: "ws", status: "analyzing", targetKind: "push", headSha: "def", startedAt: new Date().toISOString() },
   ] } }));
   await page.route("**/api/admin/auto-commit/batches?*", route => route.fulfill({ json: { page: 1, hasMore: false, items: [
     { batchId: "queued-batch", workspaceId: "ws", status: "queued", base: "abc", head: "def", attempt: 0, maxAttempts: 2 },
@@ -32,7 +32,7 @@ test("operators can re-review, terminate, close and requeue from the dashboard",
   await expect(cells).toHaveCount(13);
   await expect(cells.nth(7).getByText("Assigned · recovery", { exact: true })).toBeVisible();
   await expect(cells.nth(7).getByText("Model request completed · migration", { exact: true })).toBeVisible();
-  await expect(page.locator("#runs-table tr").last().locator("td").nth(7)).toHaveText("—");
+  await expect(page.locator("#runs-table tr").last().locator("td").nth(7)).toHaveText("No assignment recorded");
   await cells.nth(7).locator("summary").click();
   await expect(cells.nth(7)).toContainText("Failed · migration");
   await expect(cells.nth(7)).toContainText("Uncovered roles · performance");

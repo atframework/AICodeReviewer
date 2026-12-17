@@ -4,9 +4,17 @@ AICR 可收集 GitHub、Gitea、兼容 Gitea 事件的 Forgejo 以及 GitLab MR 
 
 允许开发者向 IM 机器人发消息，也允许在已授权的 GitHub、Gitea 等仓库中提及 AICR、回复其评论或引用其报告。目标是把一条意见还原到当时的评审和源码，让维护者能按问题、根因、模型版本整理反馈并选择回归样本。首版只收集和分析，默认不公开回复、不自动重评、不关单、不改提示词。
 
+## 默认原消息反馈
+
+未配置 `review_feedback` 时，服务在持久库记录平台确认送达的报告，复用飞书应用群聊、Telegram 或 VCS 的现有验签事件。收到原报告的任何用户都可反馈，无需命令授权。单条直接回复 `误判`，多条回复 `#2 误判` 等，PR/MR 请引用带唯一短码的问题行再回复。托管工单按平台工单 ID 和正文标记定位。有多个可能的版本或问题时放弃匹配。
+
+[接收器](../../packages/server/src/report-replies.ts)按实例、会话或项目和发布回执查找问题，保存摘要键和明确标签。原消息反馈不提供执行命令或读取报告的权限。跨渠道重复报告同一运行的同一问题只计一次。未回复按未误判统计。旧报告没有回执时不回填。显式配置 `review_feedback` 后改用下文的策略。
+
 ## 当前可用接口
 
-标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `045_review_issue_closures`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 且能验证签名或令牌的触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。每次接收都要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
+评审器仅对有具体证据、可能涉及设计意图的发现设置 `aicr.report_problem.needs_confirmation`。默认在可回复的原报告附上简短示例。显式配置的托管 PR/MR 使用机器人登录名和短码。沿用同一发布与回执，不单独通知、不强制回复。VCS 和 IM 都接受独立标签 `误判`、`误报`、`誤判`、`誤報`，等同 `false_positive`。否定句、模型推测和未回复均不计为误判。用户报告统计与可选人工抽检分开，二者都不能证明未回复的发现属实。
+
+标准服务在触发器上设置 [`review_feedback`](../../example/README.md#signed-feedback-for-one-repository)。默认关闭。开启前按既有迁移流程将业务库升级至 `045_review_issue_closures`，使用持久化 SQLite 或 PostgreSQL。只支持绑定单一静态 `source_repo` 且能验证签名或令牌的触发器。部署者须核对实例、仓库数字 ID、发布账号和允许名单。给出非空允许名单时要求操作者及原作者在名单内，授权检查时重新确认配置版本。嵌入式宿主仍可通过 `createServerApp` 传入自定义 `feedback`。
 
 同仓库、同实例的 `update_existing` PR 渠道及 GitLab MR 行评和摘要渠道在发送前向[业务库](../../packages/store/src/review-feedback.ts)预留版本和短引用。确认评论 ID、机器人数字 ID 与正文中的全部当前引用后才能绑定。丢失响应后，同一轮重试只在返回的评论列表中核对同一渠道的机器人评论。唯一命中才确认，找不到时保持待对账，不盲目重发。已确认的重放复用远端 ID。历史评论被 PATCH 后原版本仍可查询。
 

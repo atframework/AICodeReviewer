@@ -621,11 +621,15 @@ v2 节点执行新评审。启用自循环改进后，诊断会等待 IM 请求�
 （各自有自己的 bot_id/凭据），可以并存；飞书的回调与长连接在平台侧互斥，
 按开发者后台选择的事件接收方式配置对应连接。
 
+## 回复原报告
+
+飞书群聊或 Telegram 中，单条问题直接回复原报告 `误判`，多条问题用 `#2 误判` 指定第二条。所有参与者都可以反馈，无需命令权限。服务使用已有的验签消息事件和持久化存储。只发消息的 Webhook 无法接收回复。未设置 `review_feedback` 时默认接收。以下配置仅用于显式绑定的命令。
+
 ## 对 PR 摘要提交反馈
 
 先启用[签名 PR 反馈](/zh-cn/configuration/agent/#对-pr-摘要提供反馈)，将持久化业务库迁移至 `045_review_issue_closures`。在 `im.command_bindings` 单独添加一条 `commands: [feedback]` 绑定。明确账号类型和 ID、允许的会话及 1 至 32 个仓库别名。每个别名须匹配静态工作区、触发器和仓库全名。此命令不支持范围匹配器和 `allow_all_repositories: true`。
 
-从新发布的托管 PR 摘要中复制未解决问题的短码。飞书或企业微信发送单行 `aicr feedback F-0123456789ABCDEF fixed`。Slack 使用 `/aicr feedback F-0123456789ABCDEF fixed`。Discord 在命令参数中输入 `feedback F-0123456789ABCDEF fixed`。Telegram 群内使用 `/aicr@YourBot feedback F-0123456789ABCDEF fixed`。请替换实际短码和机器人名。支持 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。
+从新发布的托管 PR 摘要中复制未解决问题的短码。飞书或企业微信发送单行 `aicr feedback F-0123456789ABCDEF fixed`。Slack 使用 `/aicr feedback F-0123456789ABCDEF fixed`。Discord 在命令参数中输入 `feedback F-0123456789ABCDEF fixed`。Telegram 群内使用 `/aicr@YourBot feedback F-0123456789ABCDEF fixed`。请替换实际短码和机器人名。支持 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。将 `false_positive` 换成单独的 `误判`、`误报`、`誤判` 或 `誤報` 也可。请勿附加说明，避免将否定句计为误判。
 
 在原会话发送 `aicr feedback F-0123456789ABCDEF withdraw`，替换为实际短码。仅撤回同一授权和账号此前已接收的 IM 陈述。重投该撤回不会删除后来提交的反馈。
 

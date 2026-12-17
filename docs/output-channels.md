@@ -361,6 +361,11 @@ PR/MR review channels (`gitea_pr_review` and `github_pr_review`) support
 - `always_new`: AICR preserves the original behavior and creates a new
   review/comment for each summary publish.
 
+When `review_feedback` is absent, [replies to delivered reports](../example/README.md#replies-to-delivered-reports)
+use existing authenticated platform events. Only a confirmed message or comment can
+supply a reply target. An uncertain finding can include an example in the original
+report. An omitted reply contributes no false positive. Send-only bots cannot receive replies.
+
 With [signed feedback](../example/README.md#signed-feedback-for-one-repository)
 enabled on a matching trigger, the managed PR summary lists a short reference
 for each current problem. A buffered problem cannot confirm publication.

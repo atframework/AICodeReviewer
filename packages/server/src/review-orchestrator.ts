@@ -3261,6 +3261,7 @@ function problemToToolInput(value: unknown): ReportProblemInput {
     severity: value.severity,
     category: value.category,
     message: value.message,
+    ...(value.needs_confirmation !== undefined ? { needs_confirmation: value.needs_confirmation } : {}),
     ...(value.support !== undefined ? { support: value.support } : {}),
     ...(value.suggestion !== undefined ? { suggestion: value.suggestion } : {}),
     ...(value.fingerprint !== undefined
@@ -3919,6 +3920,7 @@ function toReviewProblem(input: ReportProblemInput): ReviewProblem {
     category: input.category,
     message: input.message,
     ...(input.suggestion ? { suggestion: input.suggestion } : {}),
+    ...(input.needs_confirmation ? { needsConfirmation: true } : {}),
     ...(input.fingerprint ? { fingerprint: input.fingerprint } : {}),
   };
 
@@ -4084,6 +4086,7 @@ function withRenderedProblemContent(
     file: problem.file,
     line: problem.line,
     ...(problem.endLine !== undefined ? { endLine: problem.endLine } : {}),
+    ...(problem.needsConfirmation ? { needsConfirmation: true } : {}),
     ...(problem.lineCommentAllowed !== undefined
       ? { lineCommentAllowed: problem.lineCommentAllowed }
       : {}),
@@ -4512,19 +4515,14 @@ async function executeReviewInRunDirs(
       )
     : options.vcs;
   const event = context.reviewEvent;
-  const range = await vcs.listChanges(
-    vcs.resolveReviewRevision
-      ? {
-          ...event,
-          baseSha: event.baseSha
-            ? await vcs.resolveReviewRevision(event.baseSha)
-            : undefined,
-          headSha: event.headSha
-            ? await vcs.resolveReviewRevision(event.headSha)
-            : undefined,
-        }
-      : event,
-  );
+  const resolvedEvent = vcs.resolveReviewRevision
+    ? {
+        ...event,
+        baseSha: event.baseSha ? await vcs.resolveReviewRevision(event.baseSha) : undefined,
+        headSha: event.headSha ? await vcs.resolveReviewRevision(event.headSha) : undefined,
+      }
+    : event;
+  const range = await vcs.listChanges(resolvedEvent);
   let headCommittedAt: string | undefined;
   try {
     const timestamp =
@@ -5125,6 +5123,22 @@ async function executeReviewInRunDirs(
   const pinnedHead = vcsKind === "git" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(range.headRevision ?? "");
   const fixedSource = pinnedHead || ((vcsKind === "p4" || vcsKind === "svn") &&
     /^[1-9]\d{0,15}$/u.test(range.headRevision ?? "") && vcs.fixedEvidenceRevision === range.headRevision);
+  const fileDigest = options.configVersion?.fileDigest;
+  const snapshotId = options.configVersion?.configSnapshotId ?? (fileDigest ? `file:${fileDigest}` : undefined);
+  // Specialists consume the pinned VCS diff independently of the primary model and its prompt compression.
+  if (options.scheduleSpecialistShadow && snapshotId && !options.dryRun && !context.signal?.aborted &&
+      range.headRevision && diff?.files.length && (pinnedHead ||
+        ((vcsKind === "p4" || vcsKind === "svn") && /^[1-9]\d{0,15}$/u.test(range.headRevision))) &&
+      (!resolvedEvent.headSha || resolvedEvent.headSha === range.headRevision) &&
+      (!resolvedEvent.baseSha || resolvedEvent.baseSha === range.baseRevision) &&
+      !(event.requestOrigin?.kind === "api_request" && event.requestOrigin.dryRun)) {
+    try {
+      await options.scheduleSpecialistShadow({ runId, snapshotId, diff,
+        event: { ...event, headSha: range.headRevision, ...(range.baseRevision ? { baseSha: range.baseRevision } : {}) } });
+    } catch {
+      console.warn(JSON.stringify({ level: "warn", msg: "Could not queue a specialist review." }));
+    }
+  }
   const searchEvidence = pinnedHead && tgrepHandle?.observeEvidence ? createSearchEvidence(tgrepHandle.observeEvidence) : undefined;
   const citedReads: { path: string; first: number; lines: string[] }[] = [];
   let retainedBytes = 0;
@@ -5587,9 +5601,7 @@ async function executeReviewInRunDirs(
       console.warn(JSON.stringify({ level: "warn", msg: "Could not store inline review routing assessment." }));
     }
   }
-  const fileDigest = options.configVersion?.fileDigest;
-  const snapshotId = options.configVersion?.configSnapshotId ?? (fileDigest ? `file:${fileDigest}` : undefined);
-  if ((options.scheduleCandidateShadow || options.scheduleSpecialistShadow) && snapshotId && !options.dryRun && !context.signal?.aborted &&
+  if (options.scheduleCandidateShadow && snapshotId && !options.dryRun && !context.signal?.aborted &&
       context.hostedDag && (context.runSource ?? "webhook") === "webhook" && !event.requestOrigin &&
       event.targetKind === "pull_request" && (event.provider === "github" || event.provider === "gitea") &&
       pinnedHead && range.headRevision === event.headSha && range.baseRevision === event.baseSha &&
@@ -5601,11 +5613,6 @@ async function executeReviewInRunDirs(
         ...(citedReads.length ? { citedReads } : {}) });
     } catch {
       console.warn(JSON.stringify({ level: "warn", msg: "Could not queue a candidate verification." }));
-    }
-    try {
-      if (!context.signal?.aborted) await options.scheduleSpecialistShadow?.(snapshot);
-    } catch {
-      console.warn(JSON.stringify({ level: "warn", msg: "Could not queue a specialist review." }));
     }
   }
   if (replay && snapshotId && !context.signal?.aborted) {

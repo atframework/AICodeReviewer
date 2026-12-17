@@ -82,6 +82,23 @@ async function setup(reply: (system: string) => unknown, postgres = false, value
   return { db, queue, ledger, allow, revoke: () => { enabled = false; }, claim, send, enqueue, close };
 }
 
+it("admits P4 and push changes and reports partial coverage for a bounded high-risk sample", async () => {
+  const large = { files: [...patch("x".repeat(70000)).files, ...diff.files] };
+  const ctx = await setup(() => ({}), false, large);
+  try {
+    const { plan } = await ctx.claim();
+    const result = await plan.execute(new AbortController().signal);
+    expect(result.assessment).toMatchObject({ state: "partial" });
+    expect(ctx.send).toHaveBeenCalled();
+    for (const [provider, targetKind, headSha] of [["p4", "commit", "127"], ["github", "push", "a".repeat(40)]] as const) {
+      expect(await enqueueSpecialistShadow(ctx.queue, sealing, model, { ...input, runId: provider,
+        event: { ...event, provider, targetKind, headSha } })).toBe(true);
+      expect((await ctx.queue.agents([{ workspaceId: "ws", id: provider }])).get(provider)?.assigned)
+        .toEqual(["migration", "recovery"]);
+    }
+  } finally { await ctx.close(); }
+});
+
 it.each([
   ["allowAnonymous = true", "app.ts", "access", "wrong_scope"],
   ["kubectl apply -f prod.yaml", "README.md", "deployment", "unsafe_rollout"],

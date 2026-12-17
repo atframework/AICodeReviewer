@@ -354,7 +354,7 @@ const reviewFeedbackSchema = z.strictObject({
   repository_id: feedbackId,
   bot_id: feedbackId,
   bot_login: z.string().regex(/^[\w.-]{1,100}(?:\[bot\])?$/u),
-  allowed_user_ids: z.array(feedbackId).min(1).max(256),
+  allowed_user_ids: z.array(feedbackId).max(256).default([]),
 });
 
 /** Unrefined trigger object; config-ui-spec reads `.shape` off this base. */

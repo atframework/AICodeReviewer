@@ -28,7 +28,8 @@ it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits completed reviews
         ('unchanged',1,'g','ws','skipped',${now},0,'no_changed_files'),
         ('no-code',1,'h','ws','skipped',${now},0,'no_reviewable_code'),
         ('bad-skip',1,'i','ws','skipped',${now},1,'lgtm'),
-        ('timeout',1,'j','ws','timeout',${now - 3},0,null)`;
+        ('timeout',1,'j','ws','timeout',${now - 3},0,null);
+      UPDATE review_runs SET error='Built-in agent timed out after 1800000ms. private diagnostic' WHERE id='failed'`;
     if (db.kind === "postgres") await db.pool.query(sql);
     else db.sqlite.exec(sql);
     const config = parseEffectiveConfig({ review: { routing: { evaluation: { enabled: true } } },
@@ -49,9 +50,22 @@ it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits completed reviews
     expect((await app.request(url + "2")).status).toBe(404);
     const page = await read();
     expect(page.rows.map(row => row.id)).toEqual(["some", "empty", "clean", "suppressed"]);
-    expect(page).toMatchObject({ incidents: [{ id: "failed", status: "failed" }, { id: "timeout", status: "timeout" }], incidentsTruncated: false });
+    expect(page).toMatchObject({ incidents: [{ id: "failed", status: "failed", reason: "timeout" },
+      { id: "timeout", status: "timeout", reason: "timeout" }], incidentsTruncated: false });
+    expect(JSON.stringify(page)).not.toContain("private diagnostic");
     expect(await getOverviewStats(db)).toMatchObject({ timeoutCount: 1, failureCount: 1, cleanSkipCount: 2, skipCount: 5 });
     expect(page.summary).toMatchObject({ recall: null, falsePositiveShare: null, audited: 0 });
+    const scope = "1".repeat(64);
+    const address = "2".repeat(64);
+    const entry = { reference: "F-1234567890ABCDEF", fingerprint: "3".repeat(64), findingId: "4".repeat(64) };
+    await store.rememberReply(scope, address, "ws", "some", [entry]);
+    await store.rememberReply(scope, address, "elsewhere", "empty", [entry]);
+    expect(await store.resolveReply(scope, address)).toBe(entry.reference);
+    expect((await read()).rows[0]).toMatchObject({ replyFindings: 1, userFalsePositive: 0 });
+    await store.receive({ scope, messageKey: "5".repeat(64), version: now, operation: "record",
+      statement: "false_positive", references: [entry.reference] });
+    expect((await read()).rows.slice(0, 2)).toMatchObject([{ replyFindings: 1, userFalsePositive: 1 },
+      { replyFindings: 0, userFalsePositive: 0 }]);
     const [some, empty] = page.rows;
     const found = { confirmed: 1, falsePositive: 1, missed: 0 };
     const missed = { confirmed: 0, falsePositive: 0, missed: 2 };
@@ -359,15 +373,16 @@ it("binds authenticated GitLab MR notes and discussion updates to verified summa
         provider: "gitlab", eventName: "Merge Request Hook", runId,
         payload: { object_kind: "merge_request", project, object_attributes: mr }, reviewEvent,
       });
-      return publisher!.publishSummary!("summary", [problem]);
+      return publisher!.publishSummary!("summary", [{ ...problem, needsConfirmation: true }]);
     };
     expect(await publish("first")).toMatchObject([{ status: "published", externalId: "100" }]);
     const code = JSON.stringify(notes).match(/F-[0-9A-F]{16}/u)?.[0];
     expect(code).toHaveLength(18);
+    expect(JSON.stringify(notes)).toContain("`@aicr " + code + " 误判`");
     const send = (attrs: object, fields: object = {}, token = "test-only") => app.request("/webhooks/gitlab", {
       method: "POST", headers: { "content-type": "application/json", "x-gitlab-event": "Note Hook", "x-gitlab-token": token },
       body: JSON.stringify({ object_kind: "note", project, project_id: 4, merge_request: mr,
-        user: { id: 2, username: "developer" }, object_attributes: { note: "@aicr " + code + " confirmed",
+        user: { id: 2, username: "developer" }, object_attributes: { note: "@aicr " + code + " 误判",
           id: 130, author_id: 2, system: false, internal: false, project_id: 4, noteable_id: 712,
           noteable_type: "MergeRequest", action: "create", updated_at: "2026-01-01T12:01:01Z", ...attrs }, ...fields }),
     });
@@ -379,7 +394,7 @@ it("binds authenticated GitLab MR notes and discussion updates to verified summa
     expect(await read()).toEqual([]);
     expect((await send({})).status).toBe(202);
     await send({});
-    expect(await read()).toMatchObject([{ findingId: expect.any(String), event: { statement: "confirmed", references: [code] } }]);
+    expect(await read()).toMatchObject([{ findingId: expect.any(String), event: { statement: "false_positive", references: [code] } }]);
     await send({ discussion_id: "thread", action: "update", note: "@aicr " + code + " fixed", updated_at: "2026-01-01T12:01:02Z" });
     await send({});
     expect(await read()).toMatchObject([{ event: { statement: "fixed" } }]);
@@ -508,7 +523,7 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
           repoRef: repository.full_name, sourceRepoRef: repository.full_name, headSha, author: {}, reason: "review" }),
       });
       await publisher!.publishProblem(problem);
-      return publisher!.publishSummary!("Summary", [problem]);
+      return publisher!.publishSummary!("Summary", [{ ...problem, needsConfirmation: runId === "one" }]);
     };
     const deliver = async (ref: string, actor: number, author = 2, id = 12, parent?: number,
       text = "@aicr " + ref + " confirmed") => {
@@ -526,10 +541,12 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     const old = reference();
     const quoted = body.split("\n").find(line => line.includes("aicr-open-") && line.endsWith(old))!;
     expect(old).toHaveLength(18);
+    expect(body).toContain("`@aicr " + old + " 误判`");
     await publish("one", "aa");
     await publish("two", "bb");
     expect(methods).toEqual(["POST", "PATCH"]);
     expect(reference()).not.toBe(old);
+    expect(body).not.toContain("仅在误判时评论");
     await deliver(old, 3);
     await deliver(old, 2, 3);
     expect(received()).toHaveLength(0);
@@ -601,7 +618,8 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     const quality = async () => (await get("?workspace=ws&pull=11")).json() as Promise<{
       rows: { reference: string; evidence: string; revision: number }[] }>;
     const data = await quality();
-    expect(data).toMatchObject({ summary: { findings: 2, withFeedback: 1, disputed: 1, confirmedRate: null } });
+    expect(data).toMatchObject({ summary: { findings: 2, withFeedback: 1, disputed: 1, confirmedRate: null,
+      userFalsePositive: 1, userFalsePositiveRate: 0.5, falsePositiveRate: null } });
     expect(JSON.stringify(data)).not.toMatch(/ou-dev|oc-team|reviewer|lost write|org\/example/u);
     const evidence = data.rows.find(row => row.reference === old)!.evidence;
     const submit = { workspace: "ws", pull: 11, version: im.reportVersion, reference: old, revision: 0,
@@ -619,7 +637,7 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
       return value;
     };
     expect(await summary()).toMatchObject({ summary: { pending: 1, confirmed: 1, stale: 0 },
-      trend: [{ confirmed: 1 }], shadow: { candidate: { jobs: 0 }, specialist: { jobs: 0 } } });
+      trend: [{ confirmed: 1, userFalsePositive: 1, userFalsePositiveRate: 0.5 }], shadow: { candidate: { jobs: 0 }, specialist: { jobs: 0 } } });
     expect((await get("?format=summary")).status).toBe(400);
     expect((await get("?workspace=ws&format=summary&previous=" + old)).status).toBe(400);
     expect(methods).toEqual(["POST", "PATCH"]);
@@ -656,7 +674,7 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
             "@@ -8,0 +9," + (line - 8) + " @@\n" + (line === 10 ? "+note();\n" : "") + "+save(item);\n"); },
         },
         llm: { async complete() { return { providerId: "test", modelId: "test", raw: {},
-          content: JSON.stringify({ problems: [{ ...problem, line, severity: "high" }], summary: "Check writes" }) }; } },
+          content: JSON.stringify({ problems: [{ ...problem, line, severity: "high", needs_confirmation: head === "a" }], summary: "Check writes" }) }; } },
       });
       expect(result.outputState.problems).toHaveLength(1);
       const current = await store.reports(scope);
@@ -665,11 +683,13 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     const known = new Set((await store.reports(scope)).map(row => row.reference));
     const first = (await review(9, "a"))!;
     expect(first).toMatch(/^F-/u);
+    expect(body).toContain("`@aicr " + first + " 误判`");
     known.add(first);
     const earlier = Date.now() - 10 * 86_400_000;
     db.sqlite.prepare("UPDATE review_feedback_reports SET recorded_at=? WHERE run_id=?").run(earlier, "pinned-a");
     const second = (await review(10, "b"))!;
     expect(second).toMatch(/^F-/u);
+    expect(body).not.toContain("仅在误判时评论");
     known.add(second);
     const compare = options.compareReviewFindings!;
     expect(await compare(target, first, second)).toMatchObject({ sameHead: false,
@@ -727,7 +747,7 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     const changed = await quality();
     const row = changed.rows.find(item => item.reference === old)!;
     expect(row).toMatchObject({ stale: true, revision: 1, verdict: null, disputed: false, messages: 1 });
-    expect(changed).toMatchObject({ summary: { confirmedRate: null, harmfulRate: null } });
+    expect(changed).toMatchObject({ summary: { confirmedRate: null, harmfulRate: null, userFalsePositiveRate: 0 } });
     expect(await summary()).toMatchObject({ summary: { confirmed: 0, stale: 1, harmfulRate: null } });
     const undo = { ...submit, revision: 1, verdict: "withdraw", suggestion: "unverified", operationId: randomUUID() };
     expect((await write(undo)).status).toBe(409);
@@ -785,7 +805,10 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     expect(JSON.stringify(db.sqlite.prepare("SELECT * FROM review_feedback_im_reports").all())).not.toMatch(/om_report|oc-team|lost write/u);
     const recall = (id: string, chat = "oc-team", tenant = "tk-1", type = "message_owner", valid = true) =>
       postIm(id, "", undefined, chat, valid, tenant, undefined, type);
-    await postIm("other-claim", claim);
+    await postIm("bad-claim", claim.replace("false_positive", "不是误判"));
+    expect(await quality()).toMatchObject({ summary: { userFalsePositive: 0 } });
+    await postIm("other-claim", claim.replace("false_positive", "误判"));
+    expect(await quality()).toMatchObject({ summary: { userFalsePositive: 1 } });
     expect((await recall("report-reply", "oc-team", "tk-2")).status).toBe(401);
     expect((await recall("report-reply", "oc-team", "tk-1", "message_owner", false)).status).toBe(401);
     await recall("report-reply", "oc-other");
@@ -801,6 +824,7 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     expect(await visibleIm()).toHaveLength(1);
     await recall("other-claim");
     expect(await visibleIm()).toEqual([]);
+    expect(await quality()).toMatchObject({ summary: { userFalsePositive: 0 } });
     expect(db.sqlite.prepare("SELECT * FROM im_review_requests").all()).toEqual([]);
     expect(JSON.stringify(db.sqlite.prepare("SELECT * FROM review_feedback_im_edits").all())).not.toMatch(/oc-team|ou-dev|early-recall/u);
     const packet = (position: number, id: number, number = 11, text = "@aicr " + old + " confirmed") => {
@@ -838,6 +862,118 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
       deliveries: [packet(cursor + 1, 804)], more: true,
     }) })).toEqual({ state: "more", pages: 4, cursor: 9 });
     expect(methods).toHaveLength(requests);
+  } finally {
+    await options.closeAutoCommit?.();
+    await options.sessionStore?.close();
+    if (options.store) await closeStoreDb(options.store);
+  }
+});
+it("accepts direct signed report replies without command permissions and isolates other chats, repos and actors", async () => {
+  await mkdir("build/tmp", { recursive: true });
+  const baseDir = await mkdtemp("build/tmp/report-replies-");
+  const config = parseEffectiveConfig({
+    storage: { database: { kind: "sqlite", sqlite: { path: join(baseDir, "store.db") } } },
+    llm: { model_catalog: { enabled: false }, providers: [{ id: "test", kind: "openai_compatible",
+      base_url: "https://llm.example.test", api_key_env: "TEST_API_KEY" }],
+      default_model_chain: "main", model_chain: { main: [{ provider: "test", model: "model", role: "heavy" }] } },
+    triggers: [{ name: "git", kind: "github", webhook_secret: "test-only",
+      repos: [{ match: "org/other", workspace: "other" }, { match: repository.full_name, workspace: "ws" }] }],
+    im: { connections: { feedback: { kind: "feishu_app", app_id: "cli_test", tenant_key: "tk-1", app_secret: "test-app",
+      callback: { enabled: true, verification_token: "vtoken", encrypt_key: "ekey" } } } },
+    outputs: { channels: [{ kind: "github_pr_review", name: "pr", trigger: "git", review_update_strategy: "update_existing" },
+      { kind: "github_problem_issue", name: "problem-issue", trigger: "git", issue_mode: "per_problem", assign_committer: false },
+      { kind: "feishu_app", name: "team-card", app_id: "cli_test", app_secret: "test-app", receive_id: "oc-team" }],
+      routes: { default: { line_comments: ["pr"], summary: ["pr"] } } },
+    workspaces: { instances: { other: { source_repo: { trigger: "git", repo: "org/other" } },
+      ws: { source_repo: { trigger: "git", repo: repository.full_name } } } },
+  });
+  const options = await bootstrapServerApp({ config, baseDir, baseSystemPrompt: "test" });
+  try {
+    const app = createServerApp(options);
+    const db = options.store!;
+    if (db.kind !== "sqlite") throw new Error("expected SQLite");
+    const store = createReviewFeedbackStore(db, "default");
+    db.sqlite.exec(`INSERT INTO projects(workspace_id,trigger_name,repo_ref,created_at) VALUES('ws','git','org/example',1);
+      INSERT INTO review_runs(id,project_id,event_id,workspace_id,status,finished_at,problem_count)
+      VALUES ('run',1,'a','ws','succeeded',${Date.now()},1),('push',1,'b','ws','succeeded',${Date.now()},2)`);
+    const count = async (id = "run") => (await store.auditWindow("ws", Date.now())).rows.find(row => row.id === id)?.userFalsePositive;
+    let body = "";
+    let messageId = "om_report";
+    let card = "";
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.includes("tenant_access_token")) return Response.json({ code: 0, tenant_access_token: "t", expire: 7200 });
+      if (!url.includes("/repos/")) {
+        card = String(init.body);
+        return Response.json({ code: 0, data: { message_id: messageId } });
+      }
+      if (!init.method || init.method === "GET") return Response.json([]);
+      body = JSON.parse(String(init.body)).body;
+      return Response.json({ id: 777, number: 18, user: { id: 9 }, body });
+    });
+    const event = createReviewEvent({ triggerName: "git", provider: "github", workspaceId: "ws", targetKind: "pull_request",
+      repoRef: repository.full_name, sourceRepoRef: repository.full_name, headSha: "aa", author: {}, reason: "review" });
+    const channel = (name: string, runId = "run") => createOutputPublisherFromConfig(config, name, runId === "push" ? undefined : 11,
+      "ws", runId === "push" ? { ...event, targetKind: "push" } : event, baseDir, undefined, undefined, undefined, undefined,
+      { store, runId, payload: runId === "push" ? undefined : { repository } })!;
+    const finding = { ...problem, needsConfirmation: true };
+    await channel("pr").publishSummary!("Summary", [finding]);
+    const line = body.split("\n").find(l => l.includes("aicr-open-") && /F-[A-F0-9]{16}$/u.test(l));
+    expect(line).toBeDefined();
+    expect(body).toContain("引用对应的问题行");
+    await channel("team-card").publishSummary!("Summary", [finding]);
+    messageId = "om_push";
+    await channel("team-card", "push").publishSummary!("Summary", [finding, { ...problem, line: 17 }],
+      { summaryIssueUrl: "https://example.test/issues/18" });
+    expect(card).toContain("#1 误判");
+    expect(await count()).toBe(0);
+    const deliver = async (text: string, parent = "om_report", chat = "oc-team", id = randomUUID() as string, recall = false) => {
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const raw = JSON.stringify({ schema: "2.0", header: {
+        event_type: recall ? "im.message.recalled_v1" : "im.message.receive_v1", event_id: randomUUID(),
+        token: "vtoken", app_id: "cli_test", tenant_key: "tk-1", create_time: timestamp + "000" },
+      event: recall ? { message_id: id, chat_id: chat, recall_time: String(Date.now()), recall_type: "message_owner" } :
+        { sender: { sender_type: "user", sender_id: { open_id: "ou-new" } },
+        message: { message_id: id, parent_id: parent, chat_id: chat, chat_type: "group", message_type: "text",
+          content: JSON.stringify({ text }) } } });
+      const signature = createHash("sha256").update(timestamp + "testekey" + raw).digest("hex");
+      return app.request("/callbacks/im/feedback", { method: "POST", body: raw, headers: { "content-type": "application/json",
+        "x-lark-request-timestamp": timestamp, "x-lark-request-nonce": "test", "x-lark-signature": signature } });
+    };
+    await deliver("误判", "om_report", "oc-other");
+    await deliver("误判", "not-a-report");
+    await deliver("不是误判");
+    await deliver("误判", "om_push");
+    expect(await count()).toBe(0);
+    expect(await count("push")).toBe(0);
+    await deliver("#2 误判", "om_push");
+    expect(await count("push")).toBe(1);
+    expect((await store.auditWindow("ws", Date.now())).rows.find(row => row.id === "push")).toMatchObject({ replyFindings: 2 });
+    const comment = async (repoId: number, action = "created", issueId?: number) => {
+      const raw = JSON.stringify({ action, repository: { ...repository, id: repoId }, sender: { id: 904 },
+        issue: issueId ? { number: 18, id: issueId } : { number: 11, pull_request: {} }, comment: { id: 112, user: { id: 904 },
+          body: issueId ? "误判" : "> " + line + "\n\n误判", updated_at: "2026-01-01T00:00:00Z" } });
+      const signature = createHmac("sha256", "test-only").update(raw).digest("hex");
+      return app.request("/webhooks/github", { method: "POST", body: raw, headers: { "content-type": "application/json",
+        "x-github-event": "issue_comment", "x-hub-signature-256": "sha256=" + signature } });
+    };
+    await comment(5);
+    expect(await count()).toBe(0);
+    expect((await comment(4)).status).toBe(202);
+    expect(await count()).toBe(1);
+    await deliver("误判", "om_report", "oc-team", "reply");
+    await deliver("误判", "om_report", "oc-team", "reply");
+    expect(await count()).toBe(1);
+    await comment(4, "deleted");
+    expect(await count()).toBe(1);
+    await deliver("", "om_report", "oc-team", "reply", true);
+    expect(await count()).toBe(0);
+    await channel("problem-issue", "push").publishSummary!("Summary", [finding]);
+    expect(body).toContain("aicr:managed=problem-issue");
+    await comment(4, "created", 778);
+    expect(await count("push")).toBe(1);
+    await comment(4, "created", 777);
+    expect(await count("push")).toBe(2);
+    expect(db.sqlite.prepare("SELECT * FROM im_review_requests").all()).toEqual([]);
   } finally {
     await options.closeAutoCommit?.();
     await options.sessionStore?.close();

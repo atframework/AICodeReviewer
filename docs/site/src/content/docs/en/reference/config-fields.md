@@ -132,11 +132,11 @@ Narrative: [VCS providers](/en/integrations/vcs-providers/).
 | `triggers[].token` | string | — | Literal outbound VCS token (git kinds); mutually exclusive with `token_env` and `app`; sealed when published to the database |
 | `triggers[].webhook_secret` | string | — | Literal inbound webhook secret (git kinds); mutually exclusive with `webhook_secret_env`; sealed when published to the database |
 | `triggers[].review_feedback` | object | — | Optional signed GitHub, Gitea, compatible Forgejo or GitLab feedback for one static workspace. Supply all five fields together |
-| `triggers[].review_feedback.enabled` | boolean | — | Enable receipt tracking and feedback collection. Omit the block to disable |
+| `triggers[].review_feedback.enabled` | boolean | — | Enable the explicit single-repository policy. Omit the block to accept replies to delivered reports by default |
 | `triggers[].review_feedback.repository_id` | string | — | Quoted positive numeric repository ID |
 | `triggers[].review_feedback.bot_id` | string | — | Quoted numeric ID of the account publishing the review |
 | `triggers[].review_feedback.bot_login` | string | — | Bot login without the leading @ |
-| `triggers[].review_feedback.allowed_user_ids` | string[] | — | 1–256 quoted numeric user IDs. Include both the actor and original author |
+| `triggers[].review_feedback.allowed_user_ids` | string[] | `[]` | Up to 256 quoted numeric user IDs. Empty allows all users. A nonempty list must include the actor and original author |
 | `triggers[].review_feedback.analysis.mode` | enum | `rules_only` | Omit analysis to keep rule parsing. Choose `shadow` for a separate, non-publishing classification pass. |
 | `triggers[].review_feedback.analysis.model_chain` | string | — | Required in shadow mode. Name an approved nonempty group under `llm.model_chain`. |
 | `triggers[].review_feedback.analysis.daily_budget_usd` | number | — | Independent UTC daily limit per workspace. Shadow mode requires at least 0.000001 USD. |

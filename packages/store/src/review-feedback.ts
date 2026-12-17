@@ -72,6 +72,12 @@ export interface ReviewFeedbackEntry {
 }
 
 export const feedbackLabels = ["false_positive", "confirmed", "fixed", "missed", "harmful_suggestion", "needs_review"] as const;
+/** Only an exact, standalone label is a statement. Never infer one from prose. */
+export function explicitFeedbackLabel(token: string | undefined) {
+  if (token && /^(?:误判|误报|誤判|誤報)$/u.test(token)) return "false_positive";
+  return feedbackLabels.find(label => label === token);
+}
+
 export interface ReviewFeedbackEvent {
   readonly scope: string;
   readonly messageKey: string;
@@ -151,7 +157,7 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
 
   return {
     namespace,
-    ...qualityLedger(namespace, query, readSnapshot),
+    ...qualityLedger(namespace, query, readSnapshot, store.kind === "postgres"),
     ...imFeedbackReceipts(namespace, query),
     issueClosures(scope: string, botId: string) {
       if (!hash.test(scope) || !remote.test(botId)) throw new Error("Invalid issue closure identity");
@@ -223,6 +229,38 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
         WHERE namespace=? AND scope=? AND version=? AND (remote_id IS NULL OR remote_id=?) RETURNING version`,
       [remoteId, namespace, scope, version, remoteId]);
       return updated.length === 1;
+    },
+    // Reply addresses and message identities are opaque hashes. These receipts never participate
+    // in the independently configured PR comparison or IM command namespaces.
+    async rememberReply(scope: string, address: string, workspace: string, run: string, entries: readonly ReviewFeedbackEntry[]) {
+      if (!hash.test(scope) || !hash.test(address) || !workspace || !run || !entries.length) return;
+      const version = contentHashOf([scope, address, workspace, run, entries]);
+      await query(`INSERT INTO review_feedback_reports
+        (namespace,scope,version,entries_json,recorded_at,run_id,remote_id)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING version`,
+      [namespace, scope, version, encodeEntries(entries), Date.now(), run, "reply:" + contentHashOf([workspace, run])]);
+      const items = store.kind === "postgres"
+        ? "jsonb_array_elements(r.entries_json::jsonb) AS e(value)" : "json_each(r.entries_json) AS e";
+      await query(`INSERT INTO review_feedback_references(namespace, project, reference, scope, version)
+        SELECT r.namespace, ?, e.value ->> 'reference', r.scope, r.version FROM review_feedback_reports r, ${items}
+        WHERE r.namespace=? AND r.scope=? AND r.version=? ON CONFLICT DO NOTHING RETURNING reference`,
+      [address, namespace, scope, version]);
+    },
+    async hasReplyMessage(scope: string, messageKey: string) {
+      return !!(await query("SELECT 1 FROM review_feedback_events WHERE namespace=? AND scope=? AND message_key=?",
+        [namespace, scope, messageKey])).length;
+    },
+    async resolveReply(scope: string, address: string, reference?: string, ordinal?: number) {
+      const rows = await query<{ entries_json: string }>(
+        `SELECT DISTINCT r.entries_json FROM review_feedback_references f
+         JOIN review_feedback_reports r USING(namespace,scope,version)
+         WHERE f.namespace=? AND f.scope=? AND f.project=? AND r.remote_id LIKE 'reply:%'
+         ${reference ? "AND f.reference=?" : ""} LIMIT 2`,
+      [namespace, scope, address, ...(reference ? [reference] : [])]);
+      if (rows.length !== 1) return;
+      const items = JSON.parse(rows[0]!.entries_json) as ReviewFeedbackEntry[];
+      if (reference) return items.find(item => item.reference === reference)?.reference;
+      return ordinal ? items[ordinal - 1]?.reference : items.length === 1 ? items[0]!.reference : undefined;
     },
     async lookup(projects: readonly string[], reference: string) {
       if (!projects.length || projects.length > 32 || !ref.test(reference)) return;

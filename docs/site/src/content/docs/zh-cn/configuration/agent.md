@@ -85,17 +85,25 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 
 [配置字段参考](/zh-cn/reference/config-fields/)。
 
+## 默认接收原报告回复
+
+飞书群聊或 Telegram 中，单条问题直接回复原报告 `误判`，多条问题用 `#2 误判` 指定第二条。所有参与者都可以反馈，无需命令权限。服务使用已有的验签消息事件和持久化存储。只发消息的 Webhook 无法接收回复。
+
+保持 `review_feedback` 未设置。在托管 PR/MR 摘要中引用带短码的一条问题行，另起一行写 `误判`。托管工单使用与群聊相同的格式。服务需要收到平台已验签的评论事件。无法唯一定位的反馈不计入统计。下文的显式策略会替换默认接收方式。
+
 ## 对 PR 摘要提供反馈
 
 在管理后台的 **Triggers** 页面，展开 GitHub、Gitea、Forgejo 或 GitLab 触发器的 **PR review feedback** 分组。把发送者或原作者移出允许名单后，宿主的后续查询将隐藏相应陈述。存量记录会保留，重新授权后可见。
 
-在触发器设置 [`triggers[].review_feedback`](/zh-cn/reference/config-fields/)。使用持久化 SQLite 或 PostgreSQL，配置 Webhook 密钥并绑定一个静态 `source_repo` 工作区。除 GitHub 外须指定 `base_url`。数字 ID 需加引号。发送者和评论原作者都须在允许名单中。
+在触发器设置 [`triggers[].review_feedback`](/zh-cn/reference/config-fields/)。使用持久化 SQLite 或 PostgreSQL，配置 Webhook 密钥并绑定一个静态 `source_repo` 工作区。除 GitHub 外须指定 `base_url`。数字 ID 需加引号。省略 `allowed_user_ids` 或使用空列表时允许所有用户。填写名单时，发送者和评论原作者都须在名单中。
 
 `update_existing` PR 渠道和触发器须指向同一仓库并使用同一机器人。Forgejo 仅支持兼容 Gitea 的签名和事件。GitLab 使用 `gitlab_mr_review` 渠道，填写项目数字 ID，订阅 MR 评论的 `Note Hook`。每轮摘要生成一条新评论。行评有独立短码，降级成普通评论时保留该码。只有摘要计入评审轮次。请保留短码，讨论串 ID 无法唯一定位问题。
 
 同一个触发器和机器人为有编号的 PR 或 MR 发布托管工单时，工单正文会显示独立短码。订阅工单评论，在对应工单下发送 `@aicr F-0123456789ABCDEF fixed`，使用实际登录名和短码。服务核对项目、工单 ID、编号和短码，再定位原评审。更新或复开后旧短码仍指向原版本。关闭工单不会自动登记反馈。
 
 也可以在 GitHub 或 Gitea 的评论里引用原摘要的一行，保留行末唯一的短码，再单独一段写 `@aicr fixed`。引文只能提供短码，不能代替本人提及和明确陈述。引用与正文的短码冲突时，需人工核对。
+
+启用反馈后，若评审发现具体问题但无法判断是否符合设计，可通过 `needs_confirmation` 在托管 PR/MR 摘要中提示作者。仅在认为是误判时，复制命令另发评论，例如 `@aicr F-0123456789ABCDEF 误判`。也可通过已授权的 IM 发送 `aicr feedback F-0123456789ABCDEF 误判`。使用实际短码和机器人账号。未回复无需处理。模型标记本身不计为误判。
 
 复制未解决问题旁的引用，另发一条评论，例如 `@aicr F-0123456789ABCDEF false_positive`，将账号替换为实际机器人登录名。摘要更新后，旧引用仍指向原版本。缺少唯一回执时反馈保持未绑定。反馈表只保存规范化陈述，不保存评论正文。默认不调用模型，也不自动回复。省略整个配置块时关闭收集。嵌入式服务仍可向 `createServerApp` 传入自定义 `feedback` 绑定。
 

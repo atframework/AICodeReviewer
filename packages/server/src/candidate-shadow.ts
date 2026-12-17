@@ -2,7 +2,7 @@ import { DEFAULT_SPECIALIST_MAX_ROLES, contentHashOf, scrubText, type ConfigSecr
 import type { ChatCompletionClient, DirectModelRequestReceipt, ModelSpec } from "@aicr/llm";
 import type { createCandidateShadowStore, ReviewModelRequestJournal, ReviewRouteShadowJob } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
-import { candidatePromptDigest, verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
+import { candidatePromptDigest, patchRows, verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
 import { assessBusinessRisk } from "./review-business-risk.js";
 import { executeSpecialists, specialistPromptDigest } from "./specialist-review.js";
 import { readTrustedChecks, type TrustedReviewChecks } from "./trusted-review-checks.js";
@@ -21,7 +21,7 @@ type Queue = ReturnType<typeof createCandidateShadowStore>;
 type Kind = "candidate" | "specialist";
 interface SpecialistSource {
   event: ReviewEvent;
-  sample: { diff: ParsedDiff; revision: string; risk: ReturnType<typeof assessBusinessRisk> };
+  sample: { diff: ParsedDiff; revision: string; sampled?: boolean; risk: ReturnType<typeof assessBusinessRisk> };
   modelDigest: string;
   promptDigest: string;
 }
@@ -62,11 +62,42 @@ export async function enqueueSpecialistShadow(
   queue: Queue, sealing: ConfigSecretSealing, model: ModelSpec, input: Omit<CandidateSnapshot, "problems">,
   dataPaths?: readonly string[], extended = false, maxRoles = DEFAULT_SPECIALIST_MAX_ROLES,
 ) {
-  const { event, runId, snapshotId, diff } = input;
-  if (!eligible(input) || !event.headSha || scrubText(JSON.stringify(diff)).matches.length) return false;
-  const risk = assessBusinessRisk(diff, dataPaths, extended, maxRoles);
+  const { event, runId, snapshotId } = input;
+  if (!event.headSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64}|[1-9]\d{0,15})$/iu.test(event.headSha) ||
+      (event.requestOrigin?.kind === "api_request" && event.requestOrigin.dryRun)) return false;
+  const assess = (diff: ParsedDiff) => assessBusinessRisk(diff, dataPaths, extended, maxRoles);
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  let diff = input.diff;
+  let risk = assess(diff);
   if (!risk.roles.length) return false;
-  return enqueue(queue, sealing, runId, snapshotId, { event, sample: { diff, revision: event.headSha, risk },
+  const sampled = risk.incomplete || bytes(diff) > 65536 || bytes(patchRows(diff)) > 60000;
+  if (sampled) {
+    // Keep whole risk-bearing hunks and their original coordinates. A sample can never establish full coverage.
+    const files: ParsedDiff["files"][number][] = [];
+    let remaining = 58000;
+    for (const file of diff.files) {
+      const hunks = [];
+      for (const hunk of file.hunks) {
+        const part = { files: [{ ...file, hunks: [hunk] }] };
+        const size = bytes(part);
+        if (size > remaining) continue;
+        const local = assess(part);
+        if (!local.roles.length || local.incomplete) continue;
+        const cost = Math.max(size, bytes(patchRows(part)));
+        if (cost > remaining) continue;
+        hunks.push(hunk);
+        remaining -= cost;
+      }
+      if (hunks.length) files.push({ ...file, hunks });
+    }
+    // Preserve an explicit unavailable_rows assessment for a small malformed patch.
+    if (files.length || bytes(diff) > 65536) {
+      diff = { files };
+      risk = assess(diff);
+    }
+  }
+  if (!risk.roles.length || scrubText(JSON.stringify(diff)).matches.length) return false;
+  return enqueue(queue, sealing, runId, snapshotId, { event, sample: { diff, revision: event.headSha, risk, ...(sampled ? { sampled } : {}) },
     modelDigest: modelDigest(model), promptDigest: specialistPromptDigest });
 }
 
