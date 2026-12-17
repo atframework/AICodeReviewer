@@ -196,7 +196,7 @@ export class WecomAibotLongConnection {
       deliveryKey: msgid,
       payloadDigest: `ws:${bodyDigest}`,
       actor: senderId !== undefined ? { type: senderType, id: senderId } : undefined,
-      conversation: text && isImFeedbackText(text) && chatType === "group" && !chatid ? undefined : chatid !== undefined && chatType === "group"
+      conversation: text && isImFeedbackText(text, true) && chatType === "group" && !chatid ? undefined : chatid !== undefined && chatType === "group"
         ? { kind: "group", id: chatid }
         : { kind: "bot_direct" },
       occurredAt: Date.now(),

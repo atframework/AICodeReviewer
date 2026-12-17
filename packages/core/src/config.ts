@@ -905,6 +905,8 @@ export interface ReviewConfig {
   languages_auto_detect?: boolean | undefined;
   include?: string[] | undefined;
   exclude?: string[] | undefined;
+  /** Exact Git push branches and PR/MR targets to ignore at admission. */
+  exclude_branches?: string[] | undefined;
   max_files?: number | undefined;
   max_patch_bytes?: number | undefined;
   routing?: ReviewRoutingConfig | undefined;
@@ -952,6 +954,7 @@ const reviewSchema: z.ZodType<ReviewConfig> = z
     languages_auto_detect: z.boolean().optional(),
     include: z.array(z.string()).optional(),
     exclude: z.array(z.string()).optional(),
+    exclude_branches: z.array(z.string().trim().min(1)).optional(),
     max_files: z.number().int().positive().optional(),
     max_patch_bytes: z.number().int().positive().optional(),
     routing: reviewRoutingSchema.optional(),

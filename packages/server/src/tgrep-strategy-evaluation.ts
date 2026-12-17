@@ -79,11 +79,18 @@ export async function loadTgrepStrategyEvaluation(root: string, now = Date.now()
     if (examined >= MAX_REPORTS) break;
     examined++;
     const path = join(directory, entry.name);
-    const stat = await lstat(path);
-    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_REPORT_BYTES) throw new Error("Invalid tgrep strategy evaluation report.");
-    const report = reportSchema.parse(JSON.parse(await readFile(path, "utf8")));
-    const generatedAt = Date.parse(report.case.generatedAt);
-    if (now - generatedAt >= 0 && now - generatedAt <= MAX_REPORT_AGE_MS) cases.push(report.case);
+    // A single unusable optional report must not defer diagnosis for every library.
+    try {
+      const stat = await lstat(path);
+      if (!stat.isFile() || stat.size > MAX_REPORT_BYTES) continue;
+      const result = reportSchema.safeParse(JSON.parse(await readFile(path, "utf8")));
+      if (!result.success) continue;
+      const generatedAt = Date.parse(result.data.case.generatedAt);
+      if (now - generatedAt >= 0 && now - generatedAt <= MAX_REPORT_AGE_MS) cases.push(result.data.case);
+    } catch (error) {
+      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
   }
   return cases.length ? evaluateTgrepStrategy(cases) : undefined;
 }

@@ -532,6 +532,16 @@ const REVIEW_TREE: readonly (readonly [string, string, Omit<RowSpec, "t">])[] =
       },
     ],
     [
+      "exclude_branches",
+      "ZodString[]",
+      {
+        own: "business",
+        wir: true,
+        con: "packages/server/src/index.ts:handleReviewOrchestration",
+        ui: "multiselect",
+      },
+    ],
+    [
       "max_files",
       "ZodNumber",
       {

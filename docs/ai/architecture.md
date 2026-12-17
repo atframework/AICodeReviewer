@@ -221,6 +221,7 @@ PostgreSQL 后端见 [M17](milestones/M17.md)，来源合并、路由图与发�
   多组 `days+windows` 周计划（整体替换、`rules: []` 清除限制、默认 UTC）、`exclude_sources`
   glob/RE2 来源排除；workspace schedule 不跨层深合并。`review.pull_request.schedule` 形状相同
   （仅 `timezone` + `rules`），同样三层整体替换。
+- `review.exclude_branches` 按工作区实例、默认工作区、全局顺序取最近一层，`[]` 清除继承。先按精确名称排除自动推送分支、PR/MR 目标分支，再应用相应允许名单。命中沿用 `branch_not_watched` 或 `target_branch_not_watched`。不回溯已接收任务。
 - `include_branches`（同三层、最近层整体胜出、`[]` 清除继承回全部分支）是接收侧分支白名单：
   解析出非空列表时，仅接受 `reviewEvent.branch` 在列的自动提交事件（在 `autoCommit.accept`
   之前判定，未列分支不落 receipt，记 `ignored`/`branch_not_watched`，回 200）；

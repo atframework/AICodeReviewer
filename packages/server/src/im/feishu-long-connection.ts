@@ -72,7 +72,7 @@ export class FeishuAppLongConnection {
             event: { sender, message },
           }, connection);
           if (event.content.kind !== "message") return;
-          if ((isImFeedbackText(event.content.text) || (event.parentMessageId && reportReply(event.content.text))) &&
+          if ((isImFeedbackText(event.content.text, true) || (event.parentMessageId && reportReply(event.content.text))) &&
               (!event.messageId || (this.options.tenantKey && data.tenant_key !== this.options.tenantKey))) return;
           const chatId = event.conversation?.kind === "group" ? event.conversation.id : undefined;
           const actorId = event.actor?.id;

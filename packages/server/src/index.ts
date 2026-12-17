@@ -2161,7 +2161,12 @@ async function handleReviewOrchestration(
 ): Promise<Response> {
   // The dispatcher middleware fixed this request's generation before profile
   // lookup and authentication. Never refresh it after an async translation.
-  const configSnapshotId = runtimeConfig?.current().snapshotId ?? null;
+  const generation = runtimeConfig?.current();
+  const configSnapshotId = generation?.snapshotId ?? null;
+  const active = generation?.config;
+  const excluded = active?.workspaces.instances[reviewEvent.workspaceId]?.review?.exclude_branches
+    ?? active?.workspaces.defaults.review?.exclude_branches ?? active?.review.exclude_branches;
+  // Exact exclusions take precedence over the allowlists at the same admission boundary.
   // Branch allowlist gate for automatic commit events: a workspace that
   // resolves `review.auto_commit.include_branches` only accepts receipts for
   // the listed branches. The check runs before persistence so off-branch
@@ -2169,7 +2174,7 @@ async function handleReviewOrchestration(
   // and branchless hooks (P4/SVN) cannot be misclassified.
   if (isAutomaticCommitEvent(reviewEvent, eventName) && reviewEvent.branch) {
     const watchedBranches = getAutoCommitBranches?.(reviewEvent.workspaceId);
-    if (watchedBranches && watchedBranches.length > 0 && !watchedBranches.includes(reviewEvent.branch)) {
+    if (excluded?.includes(reviewEvent.branch) || (watchedBranches?.length && !watchedBranches.includes(reviewEvent.branch))) {
       recordWebhookEvent(store, {
         provider,
         eventName,
@@ -2190,7 +2195,7 @@ async function handleReviewOrchestration(
   // command is never dropped by a transient fetch error.
   if (reviewEvent.targetKind === "pull_request" && reviewEvent.targetBranch) {
     const watchedTargetBranches = getPullRequestTargetBranches?.(reviewEvent.workspaceId);
-    if (watchedTargetBranches && watchedTargetBranches.length > 0 && !watchedTargetBranches.includes(reviewEvent.targetBranch)) {
+    if (excluded?.includes(reviewEvent.targetBranch) || (watchedTargetBranches?.length && !watchedTargetBranches.includes(reviewEvent.targetBranch))) {
       recordWebhookEvent(store, {
         provider,
         eventName,

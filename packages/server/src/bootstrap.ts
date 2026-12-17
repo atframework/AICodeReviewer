@@ -2914,9 +2914,10 @@ export function createOutputPublisherFromConfig(
     ? managedReviewFeedback(feedbackContext.store, bindReviewFeedback(trigger,
       buildWebhookConfigFromTrigger(config, trigger), feedbackContext.store),
     reviewEvent, feedbackContext.payload, feedbackContext.runId, channel.name, pullNumber, trigger, feedbackContext.diff) : undefined;
-  const sameDestination = !supportedTriggerKinds.length || (baseUrl === trigger?.base_url &&
-    (trigger?.kind === "gitlab" ? (channelConfig.project_id ?? channelConfig.projectId ?? repoRef) : `${owner}/${repo}`) === reviewEvent?.repoRef);
-  const replies = sameDestination ? reportReplies(config, feedbackContext, reviewEvent, sourceTrigger, channel, pullNumber) : undefined;
+  const replyDestination = trigger?.kind === "gitlab" ? (channelConfig.project_id ?? channelConfig.projectId ?? repoRef)
+    : `${owner}/${repo}`;
+  const replies = !supportedTriggerKinds.length || baseUrl === trigger?.base_url
+    ? reportReplies(config, feedbackContext, reviewEvent, sourceTrigger, channel, pullNumber, replyDestination) : undefined;
   const recordReport = replies?.im ?? (feedbackContext && sourceTrigger?.review_feedback?.enabled && reviewEvent &&
     sourceTrigger.kind === reviewEvent.provider && pullNumber !== undefined &&
     (channel.kind === "telegram_bot" || channel.kind === "feishu_app")
@@ -3119,8 +3120,7 @@ export function createOutputPublisherFromConfig(
               const renderedProblems = (problems ?? []).map((problem) =>
                 rendering.renderProblem(problem),
               );
-              const refs = channelReviewUpdateStrategy !== "always_new" && workspaceRepoRef === `${owner}/${repo}` &&
-                baseUrl === trigger?.base_url ? replies?.references?.(renderedProblems) : undefined;
+              const refs = channelReviewUpdateStrategy !== "always_new" ? replies?.references?.(renderedProblems) : undefined;
               const result = await dispatcher.publishSummary!(
                 rendering.renderSummary(summary, renderedProblems, options?.title),
                 refs ? withReplyReferences(renderedProblems, refs) : renderedProblems,
@@ -3181,8 +3181,7 @@ export function createOutputPublisherFromConfig(
               const renderedProblems = (problems ?? []).map((problem) =>
                 rendering.renderProblem(problem),
               );
-              const refs = channelReviewUpdateStrategy !== "always_new" && workspaceRepoRef === `${owner}/${repo}` &&
-                baseUrl === trigger?.base_url ? replies?.references?.(renderedProblems) : undefined;
+              const refs = channelReviewUpdateStrategy !== "always_new" ? replies?.references?.(renderedProblems) : undefined;
               const result = await dispatcher.publishSummary!(
                 rendering.renderSummary(summary, renderedProblems, options?.title),
                 refs ? withReplyReferences(renderedProblems, refs) : renderedProblems,
@@ -3454,7 +3453,7 @@ export function createOutputPublisherFromConfig(
               const renderedProblems = (problems ?? []).map((problem) =>
                 rendering.renderProblem(problem),
               );
-              const refs = projectId === workspaceRepoRef && baseUrl === trigger?.base_url
+              const refs = mergeRequestIid === pullNumber
                 ? replies?.references?.(renderedProblems) : undefined;
               const guide = refs?.length ? "\n\n" + refs.map((ref, i) => "#" + (i + 1) + " " + ref).join("\n\n") +
                 (renderedProblems.some(p => p.needsConfirmation) ? "\n\n仅在误判时引用对应的问题行并回复 `误判`。" : "") : "";

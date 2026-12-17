@@ -128,6 +128,8 @@ Use `build`, `test` or `static_analysis` once each, with outcome `passed`, `fail
 
 Leave `review_feedback` unset to accept replies from any participant through existing
 verified callbacks and a persistent database. No command binding is needed.
+Match-rule workspaces use the admitted repository path. A numeric GitLab
+`project_id` must match the event's project ID and namespace path.
 Reply to a Feishu group or Telegram report with `误判` for a single finding or
 `#2 误判` for the second one. On a managed PR or MR quote the finding line
 including its code and write `误判` separately. Silence counts as no false positive.
@@ -533,6 +535,14 @@ Runs support Re-review with the saved event and current configuration.
 Enable `cancel` in an IM binding's command list to use `aicr cancel service abcdef12`,
 `aicr cancel service before 3d`, or `aicr cancel before 2026-09-01T00:00:00+08:00`.
 An explicit repository alias stays scoped even with `allow_all_repositories`.
+
+To skip generated site deployments, exclude the branch before receiving a push or a PR/MR
+targeting it. The nearest workspace or global list applies. An empty list clears inherited exclusions.
+
+```yaml
+review:
+  exclude_branches: [gh-pages]
+```
 
 `include_branches` restricts automatic commit analysis to the listed branches
 (it never touches PR/MR, comment, or issue flows):

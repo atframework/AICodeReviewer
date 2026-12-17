@@ -268,7 +268,7 @@ Both candidate and specialist budgets accept `unlimited`. This allows calls with
 
 On **Overview**, narrow the latest 20 runs to failures and timeouts or runs with findings, or sort by token use. The time selector applies to the totals. The skipped count shows how many reviews finished with no findings and skipped publication. Failure and timeout counts appear separately, alongside the average recorded run duration. **Code search** shows how often a snapshot was reused and how often a query returned matches. A reused snapshot can still yield an empty result.
 
-Filter recent activity by workspace or model. Select a signal to inspect failures, high token use or request counts. The count above 64 covers runs with usage records and only flags a group worth inspecting. The improvement card covers all libraries. The audit shortcut names its workspace and opens that sample. Assignment coverage uses all runs in this filtered list. Execution coverage counts roles with a provider receipt among assigned roles. Expand **Details** for valid checks, distinct candidates, duplicate candidates, verifier outcomes, budget blocks and uncovered roles. Time covers the whole specialist job including verification. Requests and token totals include verification. Missing usage stays unknown.
+Recent diagnostic jobs stay expanded across refreshes and filter changes. Filter recent activity by workspace or model. Select a signal to inspect failures, high token use or request counts. The count above 64 covers runs with usage records and only flags a group worth inspecting. The improvement card covers all libraries. The audit shortcut names its workspace and opens that sample. Assignment coverage uses all runs in this filtered list. Execution coverage counts roles with a provider receipt among assigned roles. Expand **Details** for valid checks, distinct candidates, duplicate candidates, verifier outcomes, budget blocks and uncovered roles. Time covers the whole specialist job including verification. Requests and token totals include verification. Missing usage stays unknown.
 
 After migration `047_specialist_assignments`, **Recent Activity** and **Recent Runs** show the specialist roles assigned to each run. A role moves to **Model request completed** when the journal records a completed model response. Check the actual evidence before assuming the review succeeded. A dash means no role information was recorded or retained.
 
@@ -341,7 +341,7 @@ For a controlled default-policy evaluation, run
 It compares full and incremental preparation on the same two revisions and query in isolated cache directories,
 without model calls, review publication, or changes to existing caches. Use `--query` and `--query-expect` for repositories
 that need a different fixed search term. Reports contain only hashes, revisions, entry/byte counts, timings,
-fallbacks, and query equality. The improvement loop merges up to 16 fresh reports and requires consistent results,
+fallbacks, and query equality. The improvement loop examines the first 16 JSON entries in filename order and skips malformed, oversized or invalid reports. It requires consistent results,
 at least 8 pairs per repository, no fallback, at least 10% p50 improvement, and no p95 regression before it suggests
 an enable candidate. Correctness mismatches or a p50 regression above 5% keeps the default disabled; other outcomes
 are inconclusive. Reports guide diagnosis only and never change configuration automatically.

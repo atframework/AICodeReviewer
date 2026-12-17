@@ -125,7 +125,7 @@ export function verifyFeishuCallback(input: {
   }
 
   const event = buildFeishuEvent(parsed, input.connection);
-  if (event.content.kind === "message_recall" || (event.content.kind === "message" && (isImFeedbackText(event.content.text) || (event.parentMessageId && reportReply(event.content.text))))) {
+  if (event.content.kind === "message_recall" || (event.content.kind === "message" && (isImFeedbackText(event.content.text, true) || (event.parentMessageId && reportReply(event.content.text))))) {
     const header = parsed.header as Record<string, unknown> | undefined;
     if (!input.credentials.encryptKey || !input.credentials.verificationToken ||
         header?.token !== input.credentials.verificationToken || header.app_id !== input.credentials.appId ||
@@ -206,7 +206,7 @@ export function buildFeishuEvent(payload: Record<string, unknown>, connection: {
         typeof event.chat_id === "string" && event.chat_id.length > 0 && event.chat_id.length <= 256
         ? { kind: "message_recall", messageId: event.message_id, chatId: event.chat_id, time: recallTime }
         : { kind: "unknown_type", type: eventType }
-      : text !== undefined && (isImFeedbackText(text) || (message?.parent_id && reportReply(text))) &&
+      : text !== undefined && (isImFeedbackText(text, true) || (message?.parent_id && reportReply(text))) &&
         (eventType !== "im.message.receive_v1" || sender?.sender_type !== "user" ||
           message?.message_type !== "text" || !chatId || !["p2p", "group"].includes(chatType ?? ""))
       ? { kind: "unknown_type", type: eventType }

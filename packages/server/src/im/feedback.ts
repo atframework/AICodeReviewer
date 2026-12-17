@@ -1,4 +1,4 @@
-import { contentHashOf, isImFeedbackText, type AppConfig, type ImCommandBindingConfig, type ImConversation, type ImPrincipal } from "@aicr/core";
+import { contentHashOf, imGroupFeedbackText, isImFeedbackText, type AppConfig, type ImCommandBindingConfig, type ImConversation, type ImPrincipal } from "@aicr/core";
 import { explicitFeedbackLabel, type ReviewFeedbackEvent, type ReviewFeedbackStore } from "@aicr/store";
 import { receiveImReply } from "../report-replies.js";
 import { authorizeImCommand } from "./command-service.js";
@@ -105,7 +105,10 @@ async function recallMessage(store: ReviewFeedbackStore, config: AppConfig, inpu
 export function createImFeedbackReceiver(store: ReviewFeedbackStore, current: () => Promise<AppConfig>): ImFeedbackReceiver {
   return async (config, input) => {
     if (await receiveImReply(store, config, input, current)) return true;
-    const { connectionName, text, deliveryKey, actor, conversation } = input;
+    const { connectionName, deliveryKey, actor, conversation } = input;
+    const platform = config.im?.connections?.[connectionName]?.kind;
+    const text = conversation?.kind === "group" && (platform === "feishu_app" || platform === "wecom_aibot")
+      ? imGroupFeedbackText(input.text) : input.text;
     if (input.slackDeleted || input.feishuRecallTime !== undefined) {
       // A deleted Slack message cannot be edited again, even if an earlier edit arrives late.
       await recallMessage(store, config, input, current, input.slackDeleted ? Number.MAX_SAFE_INTEGER : input.feishuRecallTime!);

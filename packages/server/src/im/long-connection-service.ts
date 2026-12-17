@@ -155,7 +155,7 @@ export class ImLongConnectionService {
     }
     if (event.content.kind !== "message" || event.actor === undefined || event.actor.id === "" || event.conversation === undefined) return;
     const text = event.content.text;
-    if (this.options.receiveFeedback && (isImFeedbackText(text) || (event.parentMessageId && reportReply(text)))) {
+    if (this.options.receiveFeedback && (isImFeedbackText(text, true) || (event.parentMessageId && reportReply(text)))) {
       const config = await this.options.getConfig();
       if (!this.connections.has(connectionName) || !isDeepStrictEqual(config.im?.connections?.[connectionName], connection)) return;
       if (await this.options.receiveFeedback(config, { connectionName, text, deliveryKey: event.deliveryKey,

@@ -1,3 +1,4 @@
+import { contentHashOf } from "@aicr/core";
 import type { ReviewFeedbackEntry, ReviewFeedbackEvent } from "./review-feedback.js";
 
 export const IM_FEEDBACK_RECEIPTS_SQL = `
@@ -23,6 +24,7 @@ type Query = <T extends object>(sql: string, params: readonly (string | number |
 type EditRow = { edit_date: number | string; update_id: number | string; target_hash: string;
   statement: ReviewFeedbackEvent["statement"] | null };
 const digest = /^[a-f0-9]{64}$/u;
+const emptyTarget = contentHashOf("");
 
 /** The key includes the grant, authorized projects, actor, chat and message. No message text or platform IDs. */
 export function imFeedbackReceipts(namespace: string, query: Query) {
@@ -48,16 +50,30 @@ export function imFeedbackReceipts(namespace: string, query: Query) {
       if (!digest.test(key) || !digest.test(edit.target) || !Number.isSafeInteger(edit.date) || edit.date <= 0 ||
           !Number.isSafeInteger(edit.update) || edit.update < 0) throw new Error("Invalid deferred edit");
       await query("DELETE FROM review_feedback_im_edits WHERE namespace=? AND expires_at<=? RETURNING 1", [namespace, now]);
+      // Telegram cannot tell an ordinary edit from a removal that overtook its feedback message.
+      // Keep a small set of such markers. An identified correction can reclaim a marker at capacity.
+      const removal = edit.target === emptyTarget && !edit.statement;
+      if (!removal) {
+        await query(`DELETE FROM review_feedback_im_edits WHERE namespace=? AND identity_key=(
+          SELECT identity_key FROM review_feedback_im_edits WHERE namespace=? AND target_hash=? AND statement IS NULL
+          ORDER BY expires_at,identity_key LIMIT 1)
+          AND target_hash=? AND statement IS NULL
+          AND NOT EXISTS (SELECT 1 FROM review_feedback_im_edits WHERE namespace=? AND identity_key=?)
+          AND (SELECT COUNT(*) FROM review_feedback_im_edits WHERE namespace=?)>=1024 RETURNING 1`,
+        [namespace, namespace, emptyTarget, emptyTarget, namespace, key, namespace]);
+      }
       // Preserve the first expiry on duplicate or newer updates. Limit outstanding, unpaired messages.
       await query(`INSERT INTO review_feedback_im_edits
         (namespace,identity_key,edit_date,update_id,target_hash,statement,expires_at)
         SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM review_feedback_im_edits WHERE namespace=? AND identity_key=?)
-          OR (SELECT COUNT(*) FROM review_feedback_im_edits WHERE namespace=?)<1024
+          OR ((SELECT COUNT(*) FROM review_feedback_im_edits WHERE namespace=?)<1024
+            ${removal ? "AND (SELECT COUNT(*) FROM review_feedback_im_edits WHERE namespace=? AND target_hash=? AND statement IS NULL)<64" : ""})
         ON CONFLICT(namespace,identity_key) DO UPDATE SET edit_date=excluded.edit_date,update_id=excluded.update_id,
           target_hash=excluded.target_hash,statement=excluded.statement
         WHERE (review_feedback_im_edits.edit_date,review_feedback_im_edits.update_id)<(excluded.edit_date,excluded.update_id)
         RETURNING 1`,
-      [namespace, key, edit.date, edit.update, edit.target, edit.statement ?? null, now + 86400000, namespace, key, namespace]);
+      [namespace, key, edit.date, edit.update, edit.target, edit.statement ?? null, now + 86400000, namespace, key, namespace,
+        ...(removal ? [namespace, emptyTarget] : [])]);
     },
     async deferredImEdit(key: string, now = Date.now()) {
       const [row] = await query<EditRow>(`SELECT edit_date, update_id, target_hash, statement FROM review_feedback_im_edits

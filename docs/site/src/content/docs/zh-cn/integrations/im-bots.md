@@ -627,6 +627,8 @@ v2 节点执行新评审。启用自循环改进后，诊断会等待 IM 请求�
 
 ## 对 PR 摘要提交反馈
 
+飞书或企业微信群里，可在反馈命令前提及一次机器人。原有发送者和会话限制仍生效。父消息和撤回都早于迁移 041 时，撤回优先。
+
 先启用[签名 PR 反馈](/zh-cn/configuration/agent/#对-pr-摘要提供反馈)，将持久化业务库迁移至 `045_review_issue_closures`。在 `im.command_bindings` 单独添加一条 `commands: [feedback]` 绑定。明确账号类型和 ID、允许的会话及 1 至 32 个仓库别名。每个别名须匹配静态工作区、触发器和仓库全名。此命令不支持范围匹配器和 `allow_all_repositories: true`。
 
 从新发布的托管 PR 摘要中复制未解决问题的短码。飞书或企业微信发送单行 `aicr feedback F-0123456789ABCDEF fixed`。Slack 使用 `/aicr feedback F-0123456789ABCDEF fixed`。Discord 在命令参数中输入 `feedback F-0123456789ABCDEF fixed`。Telegram 群内使用 `/aicr@YourBot feedback F-0123456789ABCDEF fixed`。请替换实际短码和机器人名。支持 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。将 `false_positive` 换成单独的 `误判`、`误报`、`誤判` 或 `誤報` 也可。请勿附加说明，避免将否定句计为误判。

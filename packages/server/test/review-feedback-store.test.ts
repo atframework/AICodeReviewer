@@ -10,6 +10,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { bootstrapServerApp, createOutputPublisherFromConfig } from "../src/bootstrap.js";
 import { createServerApp, summarizeReviewFeedback } from "../src/index.js";
 import { bindReviewFeedback, interceptReviewFeedback, readReviewFeedback } from "../src/review-feedback.js";
+import { receiveVcsReply } from "../src/report-replies.js";
 import { runReviewOrchestration } from "../src/review-orchestrator.js";
 
 const pgAudit = process.env.AICR_PG_TEST_URL;
@@ -582,7 +583,7 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
       return app.request("/callbacks/im/feedback", { method: "POST", body: raw, headers: { "content-type": "application/json",
         "x-lark-request-timestamp": timestamp, "x-lark-request-nonce": "test", "x-lark-signature": valid ? signature : "0".repeat(64) } });
     };
-    const claim = "aicr feedback " + old + " false_positive";
+    const claim = (provider === "gitea" ? "@_user_1 " : "") + "aicr feedback " + old + " false_positive";
     expect((await postIm("invalid", claim, "ou-dev", "oc-team", false)).status).toBe(401);
     expect((await postIm("other-tenant", claim, "ou-dev", "oc-team", true, "tk-2")).status).toBe(401);
     await postIm("wrong-actor", claim, "ou-other");
@@ -868,6 +869,62 @@ it.each(["gitea", "github", "forgejo"] as const)("binds signed %s mentions to ve
     if (options.store) await closeStoreDb(options.store);
   }
 });
+it("binds numeric GitLab reports only when the source path, project and MR match", async () => {
+  const db = createStoreDb(":memory:");
+  const repo = "org/group/example";
+  const project = { id: 4, path_with_namespace: repo };
+  const mr = { iid: 11, id: 712, target_project_id: 4 };
+  try {
+    const store = createReviewFeedbackStore(db, "default");
+    const event = createReviewEvent({ triggerName: "git", provider: "gitlab", workspaceId: "ws",
+      targetKind: "pull_request", repoRef: repo, headSha: "a".repeat(40), author: {}, reason: "review" });
+    let note = "";
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      if (init.method === "GET") return Response.json([]);
+      const params = JSON.parse(String(init.body));
+      if (params.description) return Response.json({ id: 740, iid: 17, description: params.description });
+      note = params.body;
+      return Response.json({ id: 701, body: note, author: { id: 9 } });
+    });
+    const publish = async (projectId: number | string, kind: "gitlab_mr_review" | "gitlab_problem_issue",
+      path = repo, iid = 11) => {
+      const config = parseEffectiveConfig({
+        triggers: [{ name: "git", kind: "gitlab", base_url: "https://git.example.test", webhook_secret: "test-only" }],
+        outputs: { channels: [{ name: "out", kind, trigger: "git", project_id: projectId,
+          ...(kind === "gitlab_mr_review" ? { merge_request_iid: iid } : { issue_mode: "per_problem", assign_committer: false }) }] },
+        workspaces: { instances: { ws: { source_repo: { trigger: "git", repo } } } },
+      });
+      const publisher = createOutputPublisherFromConfig(config, "out", 11, "ws", event, "build/tmp", undefined,
+        undefined, undefined, undefined, { store, runId: "run", payload: {
+          project: { ...project, path_with_namespace: path }, merge_request: mr } })!;
+      await publisher.publishSummary!("report", [problem]);
+      return config.triggers[0]!;
+    };
+    const code = () => note.match(/F-[A-F0-9]{16}/u)?.[0];
+    await publish(5, "gitlab_mr_review");
+    expect(code()).toBeUndefined();
+    await publish(4, "gitlab_mr_review", "other/repo");
+    expect(code()).toBeUndefined();
+    await publish(4, "gitlab_mr_review", repo, 12);
+    expect(code()).toBeUndefined();
+    const source = await publish(4, "gitlab_mr_review");
+    expect(code()).toHaveLength(18);
+    const send = (issue: boolean, text: string) => interceptReviewFeedback("gitlab", "Note Hook", {
+      object_kind: "note", project, project_id: 4, user: { id: 2, username: "user" },
+      ...(issue ? { issue: { id: 740, iid: 17, project_id: 4 } } : { merge_request: mr }),
+      object_attributes: { id: issue ? 141 : 140, note: text, author_id: 2, system: false, project_id: 4,
+        noteable_id: issue ? 740 : 712, noteable_type: issue ? "Issue" : "MergeRequest",
+        action: "create", updated_at: "2026-01-01T12:01:01Z" },
+    }, { triggerName: "git", workspaceId: "ws", webhookSecret: "test-only",
+      receiveReportReply: item => receiveVcsReply(store, source, item) });
+    expect(await send(false, "> #1 " + code() + "\n误判")).toBe(true);
+    await publish("5", "gitlab_problem_issue");
+    expect(await send(true, "误判")).toBe(false);
+    await publish("4", "gitlab_problem_issue");
+    expect(await send(true, "误判")).toBe(true);
+  } finally { await closeStoreDb(db); }
+});
+
 it("accepts direct signed report replies without command permissions and isolates other chats, repos and actors", async () => {
   await mkdir("build/tmp", { recursive: true });
   const baseDir = await mkdtemp("build/tmp/report-replies-");
@@ -916,7 +973,10 @@ it("accepts direct signed report replies without command permissions and isolate
       "ws", runId === "push" ? { ...event, targetKind: "push" } : event, baseDir, undefined, undefined, undefined, undefined,
       { store, runId, payload: runId === "push" ? undefined : { repository } })!;
     const finding = { ...problem, needsConfirmation: true };
-    await channel("pr").publishSummary!("Summary", [finding]);
+    // A match-rule workspace has no static source_repo. Use only the admitted event and signed repository ID.
+    const dynamic = { ...config, workspaces: { ...config.workspaces, instances: { ws: {} } } };
+    await createOutputPublisherFromConfig(dynamic, "pr", 11, "ws", event, baseDir, undefined, undefined, undefined,
+      undefined, { store, runId: "run", payload: { repository } })!.publishSummary!("Summary", [finding]);
     const line = body.split("\n").find(l => l.includes("aicr-open-") && /F-[A-F0-9]{16}$/u.test(l));
     expect(line).toBeDefined();
     expect(body).toContain("引用对应的问题行");

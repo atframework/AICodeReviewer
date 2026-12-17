@@ -314,7 +314,7 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
         AND (im_edit_date IS NULL OR (im_edit_date, im_edit_update)<(?,?))
         AND NOT EXISTS (SELECT 1 FROM review_feedback_events w
           WHERE w.namespace=review_feedback_events.namespace AND w.scope=review_feedback_events.scope
-          AND w.operation='withdraw' AND w.im_sequence>review_feedback_events.im_sequence AND w.payload_json=?)
+          AND w.operation='withdraw' AND COALESCE(w.im_sequence,0)>=COALESCE(review_feedback_events.im_sequence,0) AND w.payload_json=?)
         RETURNING version`, [editDate, update, payload, event.operation, payload, event.operation, namespace, event.scope,
         event.messageKey, source, contentHashOf(subject), editDate, update, subject]);
       return changed.length === 1;
@@ -337,13 +337,14 @@ export function createReviewFeedbackStore(store: StoreDb, namespace: string) {
         let sequence: number | undefined;
         if (parentKey !== undefined) {
           if (!hash.test(parentKey) || parentKey === event.messageKey) return;
+          // Before 041 both a parent and its withdrawal could have no sequence. Treat ties as withdrawn, like events().
           // Pin the scope sequence. A concurrent withdrawal wins the same next slot or forces a recheck.
           const [parent] = await query<{ payload_json: string; last_sequence: number | string }>(
             `SELECT p.payload_json, (SELECT MAX(im_sequence) FROM review_feedback_events
               WHERE namespace=p.namespace AND scope=p.scope) AS last_sequence
              FROM review_feedback_events p WHERE p.namespace=? AND p.scope=? AND p.im_key=? AND p.operation='record'
              AND NOT EXISTS (SELECT 1 FROM review_feedback_events w WHERE w.namespace=p.namespace AND w.scope=p.scope
-               AND w.operation='withdraw' AND w.im_sequence>p.im_sequence AND w.payload_json=?)`,
+               AND w.operation='withdraw' AND COALESCE(w.im_sequence,0)>=COALESCE(p.im_sequence,0) AND w.payload_json=?)`,
             [namespace, event.scope, parentKey, withdrawal]);
           if (!parent) return;
           const source = JSON.parse(parent.payload_json) as ReviewFeedbackEvent;

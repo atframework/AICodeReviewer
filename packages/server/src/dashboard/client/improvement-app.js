@@ -769,7 +769,7 @@ export function createImprovementApp(deps) {
     const details = createEl(doc, "details", {
       id: "improvement-recent-jobs",
       className: "imp-details",
-      open: recentJobsOpen ? "" : null,
+      open: recentJobsOpen,
       ontoggle: (event) => { recentJobsOpen = Boolean(event.target.open); },
     });
     details.append(createEl(doc, "summary", {

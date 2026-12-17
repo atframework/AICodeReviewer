@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 
-import { createMemoryAutoCommitStore } from "@aicr/core";
+import { appConfigSchema, createMemoryAutoCommitStore } from "@aicr/core";
+import { RuntimeConfigManager } from "../src/runtime-config.js";
 import { closeStoreDb, createStoreDb, getRecentWebhookEvents } from "@aicr/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -80,6 +81,26 @@ describe.each(providers)("%s branch filtering", (provider) => {
   const pushEvent = provider === "gitlab" ? "Push Hook" : "push";
   const prEvent = provider === "gitlab" ? "Merge Request Hook" : "pull_request";
   const path = `/webhooks/${provider}`;
+
+  it("excludes exact push and base branch names before receipts without narrowing other branches", async () => {
+    const runtimeConfig = new RuntimeConfigManager({ namespace: "default", baseDir: "build/tmp",
+      fileConfig: appConfigSchema.parse({ review: { exclude_branches: ["gh-pages"] } }) });
+    const store = createMemoryAutoCommitStore();
+    const accept = vi.spyOn(store, "acceptReceipt");
+    const app = createServerApp({ ...config(provider), runtimeConfig,
+      autoCommit: new AutoCommitRuntime({ store, getPolicyLayers: () => ({}) }),
+      getPullRequestTargetBranches: () => ["main", "gh-pages"] });
+    const send = (branch: string) => app.request(path, request(provider, pushEvent, push(provider, branch)));
+    expect(await (await send("gh-pages")).json()).toMatchObject({ accepted: false, reason: "branch_not_watched" });
+    expect(await (await app.request(path, request(provider, prEvent, pr(provider, "gh-pages")))).json())
+      .toMatchObject({ accepted: false, reason: "target_branch_not_watched" });
+    expect(accept).not.toHaveBeenCalled();
+    expect((await send("main")).status).toBe(202);
+    expect((await send("feature/gh-pages")).status).toBe(202);
+    expect((await send("GH-PAGES")).status).toBe(202);
+    expect(accept).toHaveBeenCalledTimes(3);
+    expect((await app.request(path, request(provider, prEvent, pr(provider, "main")))).status).toBe(202);
+  });
 
   it("filters before persistence and selects policy by the mapped repository", async () => {
     const store = createMemoryAutoCommitStore();

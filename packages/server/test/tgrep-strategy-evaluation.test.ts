@@ -28,10 +28,16 @@ describe("tgrep strategy evaluation", () => {
   });
 
   it("loads bounded fresh reports and recomputes the decision", async () => {
+    await mkdir("build/tmp", { recursive: true });
     const root = await mkdtemp(join("build/tmp", "tgrep-strategy-report-"));
     try {
       const directory = join(root, "evaluations", "tgrep");
       await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "broken.json"), "{");
+      await writeFile(join(directory, "invalid.json"), '{"schemaVersion":1,"case":{}}');
+      await writeFile(join(directory, "huge.json"), " ".repeat(1024 * 1024 + 1));
+      await mkdir(join(directory, "folder.json"));
+      expect(await loadTgrepStrategyEvaluation(root)).toBeUndefined();
       const report = { schemaVersion: 1, case: evaluationCase(Array.from({ length: 8 }, () => pair(100, 80))) };
       await writeFile(join(directory, "candidate.json"), JSON.stringify(report));
       const stale = { schemaVersion: 1,

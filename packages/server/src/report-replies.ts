@@ -42,7 +42,7 @@ const issue = z.object({ action: z.enum(["created", "created_consolidated", "upd
 
 /** A reply can only label a finding delivered to that destination. It cannot invoke commands. */
 export function reportReplies(config: AppConfig, ctx: Context | undefined, event: ReviewEvent | undefined,
-  trigger: Trigger | undefined, channel: Channel, pull?: number) {
+  trigger: Trigger | undefined, channel: Channel, pull?: number, destination?: unknown) {
   if (!ctx?.runId || !event || !trigger || trigger.enabled === false || trigger.review_feedback !== undefined ||
       event.triggerName !== trigger.name || config.workspaces.instances[event.workspaceId]?.enabled === false) return;
   const { store, runId } = ctx;
@@ -75,8 +75,11 @@ export function reportReplies(config: AppConfig, ctx: Context | undefined, event
       (event.targetRepoRef && event.targetRepoRef !== event.repoRef)) return;
   const repo = repository.safeParse(ctx.payload).data?.repository;
   const gitlab = project.safeParse(ctx.payload).data?.project;
-  const repoId = repo?.full_name === event.repoRef ? repo.id :
-    gitlab?.path_with_namespace === event.repoRef ? gitlab.id : undefined;
+  const repoId = trigger.kind === "gitlab"
+    ? (gitlab?.path_with_namespace === event.repoRef ? gitlab.id : undefined)
+    : (repo?.full_name === event.repoRef ? repo.id : undefined);
+  // Numeric GitLab destinations require both the project ID and the path from the authenticated event.
+  if (destination !== event.repoRef && !(trigger.kind === "gitlab" && repoId && String(destination) === repoId)) return;
   return {
     references(problems: readonly ReviewProblem[]) {
       return repoId && pull ? entries(ctx, event, problems).map(row => row.reference) : undefined;

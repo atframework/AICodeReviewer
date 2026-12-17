@@ -219,9 +219,14 @@ export function reportReply(text: string) {
   if (match) return { token: match[2]!, ordinal: match[1] ? Number(match[1]) : undefined };
 }
 
+/** A group platform may prepend one bot mention. Keep line breaks for strict single-line validation. */
+export function imGroupFeedbackText(text: string): string {
+  return text.replace(/^[ \t]*@[^\s@]+[ \t]+/u, "");
+}
+
 /** Classify before generic command parsing, including malformed feedback that must never launch a review. */
-export function isImFeedbackText(text: string): boolean {
-  return /^\s*aicr[ \t]+feedback(?:\s|$)/u.test(text);
+export function isImFeedbackText(text: string, groupMention = false): boolean {
+  return /^\s*aicr[ \t]+feedback(?:\s|$)/u.test(groupMention ? imGroupFeedbackText(text) : text);
 }
 
 export type ImCommand =

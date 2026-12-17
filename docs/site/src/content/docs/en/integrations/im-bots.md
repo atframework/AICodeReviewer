@@ -752,6 +752,8 @@ Reply to the original Feishu group or Telegram report with `误判` for one find
 
 ## Feedback on a PR summary
 
+In a Feishu or WeCom group, you can mention the bot once before the feedback command. Existing sender and chat rules still apply. A withdrawal takes precedence if both it and its parent predate migration 041.
+
 Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
 and migrate persistent storage through `045_review_issue_closures`. Use a separate
 `im.command_bindings` entry with `commands: [feedback]`. Specify exact typed

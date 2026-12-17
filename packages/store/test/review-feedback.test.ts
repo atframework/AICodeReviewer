@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { contentHashOf } from "@aicr/core";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -61,6 +62,17 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       await isolated.confirm(receipt, receipt, "79", projectKey);
       expect(await isolated.imReport(projectKey, [projectKey])).toBeUndefined();
       const deferred = { date: 100, update: 1, target: receipt, statement: "fixed" as const };
+      const full = createReviewFeedbackStore(one, "capacity");
+      const seed = `WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<1023)
+        INSERT INTO review_feedback_im_edits(namespace,identity_key,edit_date,update_id,target_hash,statement,expires_at)
+        SELECT 'capacity', CAST(n AS TEXT), 1, 1, '${receipt}', 'fixed', 9999999 FROM ids`;
+      if (one.kind === "postgres") await one.pool.query(seed);
+      else one.sqlite.exec(seed);
+      await full.deferImEdit(projectKey, { date: 9, update: 1, target: contentHashOf("") }, 1000);
+      expect(await full.deferredImEdit(projectKey, 1000)).toBeDefined();
+      await full.deferImEdit(receipt, deferred, 1000);
+      expect(await full.deferredImEdit(receipt, 1000)).toEqual(deferred);
+      expect(await full.deferredImEdit(projectKey, 1000)).toBeUndefined();
       await Promise.all([a.deferImEdit(receipt, deferred, 1000), b.deferImEdit(receipt, { ...deferred, update: 2 }, 1000)]);
       await a.clearImEdit(receipt, 100, 1);
       expect(await b.deferredImEdit(receipt, 1001)).toEqual({ ...deferred, update: 2 });
@@ -168,6 +180,14 @@ describe.each(["sqlite", "postgres"] as const)("review feedback ledger (%s)", ki
       await b.receiveIm(remove);
       await b.receiveIm(im);
       expect(await a.events(other)).toEqual([otherActor, otherChat]);
+      // Before migration 041 existing rows had no ordering column. A withdrawn parent stays withdrawn.
+      const legacy = "UPDATE review_feedback_events SET im_sequence=NULL WHERE im_key IN ('" +
+        im.messageKey + "','" + remove.messageKey + "')";
+      if (one.kind === "postgres") await one.pool.query(legacy);
+      else one.sqlite.exec(legacy);
+      await b.receiveIm(reply, im.messageKey);
+      expect(await a.imParent(reply.messageKey)).toBeUndefined();
+      expect(await b.events(other)).toEqual([otherActor, otherChat]);
       const fresh = { ...im, messageKey: "f".repeat(64) };
       await a.receiveIm(fresh);
       await b.receiveIm(reply, im.messageKey);

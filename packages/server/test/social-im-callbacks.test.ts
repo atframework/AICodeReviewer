@@ -289,6 +289,10 @@ it("binds Telegram replies to the sender's original receipt and edits one immuta
   expect(await labels()).toEqual(["false_positive"]);
   await send(33, 34, "feedback missed", 113, { reply_to_message: { ...parent, message_id: 30 } });
   await send(32, 34, "feedback fixed", undefined, { reply_to_message: { ...parent, message_id: 30 } });
+  // Unrelated edits cannot monopolize the 1024 deferred correction slots.
+  for (let n = 0; n < 70; n++) await send(500 + n, 500 + n, "help", 110);
+  const markers = store.sqlite.prepare("SELECT COUNT(*) AS n FROM review_feedback_im_edits WHERE statement IS NULL").get();
+  expect(markers?.n).toBe(64);
   expect(await labels()).toEqual(["false_positive", "missed"]);
   const trigger = config.triggers[0]!;
   const target = { triggerName: "git", workspaceId: "ws", repositoryId: "1", pullNumber: 17 };

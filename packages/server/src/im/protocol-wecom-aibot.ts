@@ -134,7 +134,7 @@ function buildEvent(payload: Record<string, unknown>, connection: { identity: Im
     deliveryKey: msgid ?? `sha256:${digest(plaintext)}`,
     payloadDigest: `json:sha256:${digest(plaintext)}`,
     actor: senderId !== undefined ? { type: senderType, id: senderId } : undefined,
-    conversation: text && isImFeedbackText(text) && payload.chattype === "group" && !chatid
+    conversation: text && isImFeedbackText(text, true) && payload.chattype === "group" && !chatid
       ? undefined : chatid !== undefined ? { kind: "group", id: chatid } : { kind: "bot_direct" },
     occurredAt: Number(payload.timestamp ?? 0) * 1000 || 0,
     messageId: msgid,

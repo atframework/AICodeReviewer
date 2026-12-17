@@ -327,6 +327,7 @@ test("operators browse improvement issue reports, escape text, resolve with conf
   await tab.locator("#improvement-search-btn").click();
   await expect.poll(() => queryUrls.some(url => url.includes("q=429"))).toBe(true);
 
+  await expect(tab.locator("#improvement-jobs-table")).toBeVisible();
   // Open detail dialog, verify XSS escaping, trigger 409 conflict reload, then succeed on retry.
   await tab.getByRole("button", { name: "Details", exact: true }).click();
   const dialog = page.locator("#improvement-detail-dialog");
