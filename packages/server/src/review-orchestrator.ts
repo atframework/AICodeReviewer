@@ -67,6 +67,7 @@ import type { CandidateSnapshot } from "./candidate-shadow.js";
 import { prepareBuiltinSessionFork } from "./builtin-session-navigation.js";
 import { createReviewDataHandler } from "./review-data.js";
 import type { HostedReviewEvidence, ReviewModelRequestJournal } from "@aicr/store";
+import { createSearchEvidence, type BypassReason } from "./search-delivery.js";
 import { createReviewDiagnosticEvidence } from "./review-diagnostic-evidence.js";
 import { BuiltinPackageStartupError, runBuiltinAgentProcess } from "./builtin-agent-process.js";
 import { createBuiltinLensSnapshot } from "./builtin-lens-snapshot.js";
@@ -216,6 +217,7 @@ export type ReviewOutputPublisherResolver = (
   runtime?: {
     readonly runId?: string;
     readonly feedbackDiff?: ParsedDiff;
+    readonly specialistAgents?: string;
     readonly sourceRoot: string;
     readonly materializeSourceFile?: (file: string) => Promise<void>;
   },
@@ -268,6 +270,7 @@ export interface ReviewOrchestrationContext {
 
 export interface ServerReviewOrchestrationOptions {
   readonly scheduleCandidateShadow?: (input: CandidateSnapshot) => Promise<void>;
+  readonly assignedSpecialists?: (workspaceId: string, runId: string) => Promise<readonly string[]>;
   readonly scheduleSpecialistShadow?: (input: Omit<CandidateSnapshot, "problems">) => Promise<void>;
   readonly runWithReviewDag?: ((context: ReviewOrchestrationContext, options: ServerReviewOrchestrationOptions) =>
     Promise<ReviewOrchestrationResult>) | undefined;
@@ -303,7 +306,7 @@ export interface ServerReviewOrchestrationOptions {
   readonly tgrepSearch?: (
     input: TgrepPrepareInput,
   ) => Promise<TgrepSearchHandle | undefined>;
-  readonly onTgrepBypass?: (workspaceId: string) => void;
+  readonly onTgrepBypass?: (workspaceId: string, reason: BypassReason) => void;
   readonly tgrepQueryPlanSampleRate?: number;
   /**
    * Explicit workspace layout resolver (P1b). When present, its layout wins
@@ -407,6 +410,7 @@ export interface ServerReviewOrchestrationOptions {
     (() => Promise<SandboxBackend> | SandboxBackend) | undefined;
   readonly agentAdapter?: AgentAdapter | undefined;
   readonly agentTimeoutMs?: number;
+  readonly reviewProgressHints?: boolean;
   readonly agentAutoApprove?: boolean;
   readonly reviewConfig?: ReviewConfig;
   readonly configVersion?: ExecutionConfigVersion;
@@ -967,7 +971,7 @@ function buildJsonToolContract(): string {
     "Use aicr.try_blame only when VCS-verified line attribution is needed; it returns best-effort blame/annotate metadata and never returns source content. Do not guess authors from names, summaries, or diff text.",
     "Use aicr.get_review_context with {} to recover scope, or aicr.get_review_commits with detail ids/files/diffs/summary to query the current review. Authors and repositories are opt-in (include_authors/include_repositories). Follow next_cursor with the same projection; native MCP pending requests require ending this pass for host follow-up. Verify historical patches against the final head.",
     "When running inside an agent sandbox, inspect already materialized files with read-only shell commands (rg, fd, bat --paging=never --style=plain, jq, yq) before concluding that source code is inaccessible.",
-    "If indexed search is available, aicr.search_code accepts pattern, literal, path_glob, case_insensitive, and max_results. When submitting a search as a JSON tool call, wait for the next pass before drawing conclusions from the results.",
+    "If indexed search is available, aicr.search_code accepts pattern, literal, path_glob, case_insensitive, max_results, intent, compact, offset and retry_case. Use intent (definition, call, reference, config, similar) for one identifier. Prefer compact=true (:line: continues the file). Only literal searches allow retry_case. Wait for the next pass before drawing conclusions from JSON tool calls.",
     "Request a missing file once with aicr.fetch_more_context. Reuse a successful read of the same fixed path and range. For pending requests wait for the follow-up pass before finalizing. Empty responses do not prove that the change is safe.",
     "Never ask the user to provide diff or source context; request it through aicr.fetch_more_context with a concrete path and reason.",
     "Do not speculate. If you have not read the surrounding code, fetch it first. Every reported problem must be backed by code you have actually read.",
@@ -1305,6 +1309,7 @@ interface AgentBundleContext {
   skills?: readonly RuntimeBundleSkill[];
   mcpTools?: readonly RuntimeBundleMcpTool[];
   hostTools?: readonly AicrOutputToolDefinition[];
+  distinctReads?: () => number | undefined;
   attachControls?: NonNullable<Parameters<typeof runBuiltinAgentProcess>[0]["attachControls"]>;
   inlineAssessment?: ReviewRouteSelection["inlineAssessment"];
   builtinCheckpoint?: BuiltinSessionCheckpoint;
@@ -2639,6 +2644,7 @@ async function runAgentReviewInDirs(
       const builtinTask = inline ? `${task}\n\n${assessmentInstruction}` : task;
       const commonBuiltinOptions = { sandbox, spawn: spawnOptions, task: builtinTask, model: options.model, tools: hostTools,
         ...(bundleContext?.attachControls ? { attachControls: bundleContext.attachControls } : {}),
+        ...(bundleContext?.distinctReads ? { distinctReads: bundleContext.distinctReads } : {}),
         ...(modelRequestJournal ? { modelRequestJournal } : {}),
         ...(bundleContext?.builtinFollowUp ? { followUp: true } : {}),
         ...(options.beforeAgentCall ? { beforeRequest: options.beforeAgentCall } : {}),
@@ -4337,7 +4343,8 @@ async function executeReviewOrchestration(
   liveRun?: LiveRunHandle,
 ): Promise<ReviewOrchestrationResult> {
   const record = options.onReviewDiagnosticEvidence;
-  const diagnostics = record ? createReviewDiagnosticEvidence() : undefined;
+  const diagnostics = record || (options.reviewProgressHints && options.agentAdapter?.kind === "builtin")
+    ? createReviewDiagnosticEvidence() : undefined;
   try {
     return await executeReview(context, options, liveRun, diagnostics);
   } finally {
@@ -4698,7 +4705,8 @@ async function executeReviewInRunDirs(
       );
     }
   } else {
-    options.onTgrepBypass?.(context.reviewEvent.workspaceId);
+    options.onTgrepBypass?.(context.reviewEvent.workspaceId,
+      options.dryRun ? "dry_run" : vcs.kind === "p4" || vcs.kind === "svn" ? vcs.kind : "unavailable");
   }
   const tgrepGuidance = buildTgrepGuidance(
     tgrepHandle,
@@ -5117,6 +5125,7 @@ async function executeReviewInRunDirs(
   const pinnedHead = vcsKind === "git" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(range.headRevision ?? "");
   const fixedSource = pinnedHead || ((vcsKind === "p4" || vcsKind === "svn") &&
     /^[1-9]\d{0,15}$/u.test(range.headRevision ?? "") && vcs.fixedEvidenceRevision === range.headRevision);
+  const searchEvidence = pinnedHead && tgrepHandle?.observeEvidence ? createSearchEvidence(tgrepHandle.observeEvidence) : undefined;
   const citedReads: { path: string; first: number; lines: string[] }[] = [];
   let retainedBytes = 0;
   const recordSourceRead = (path: string, content: string, startLine?: number, endLine?: number) => {
@@ -5124,6 +5133,7 @@ async function executeReviewInRunDirs(
     const first = startLine ?? 1;
     const count = content.replace(/\r?\n$/u, "").split("\n").length;
     const last = Math.min(endLine ?? Infinity, first + count - 1);
+    searchEvidence?.mark(path, first, last);
     if (first <= last && !sourceReads.some(r => r.path === path && r.first <= first && r.last >= last)) {
       sourceReads.push({ path, first, last });
       if (pinnedHead && options.scheduleCandidateShadow && retainedBytes + Buffer.byteLength(content) <= 65536) {
@@ -5192,12 +5202,16 @@ async function executeReviewInRunDirs(
           const read = () => executeTgrepSearch(input, {
             indexDir: tgrepHandle.indexDir,
             sourceDir: tgrepHandle.checkoutDir,
+            changedPaths: changedPathSet,
             signal: context.signal,
             samplePlan: queryPlanSampleRate > 0 && Math.random() < queryPlanSampleRate,
-            ...(tgrepHandle.observeQuery || diagnostics ? { observe: receipt => {
+            ...(tgrepHandle.observeQuery || diagnostics || searchEvidence ? { observe: receipt => {
               matched = receipt.outcome === "matched";
               tgrepHandle.observeQuery?.(receipt);
             } } : {}),
+          }).then(text => {
+            if (matched) searchEvidence?.matched(text);
+            return text;
           });
           return diagnostics ? diagnostics.read("search", input, read, () => matched) : read();
         }
@@ -5258,6 +5272,7 @@ async function executeReviewInRunDirs(
       inputSchema: tool.inputSchema,
     })),
     hostTools: tools,
+    ...(options.reviewProgressHints && diagnostics ? { distinctReads: diagnostics.distinctReads } : {}),
     ...(liveRun?.registry.attachSessionControl ? { attachControls: (control) =>
       liveRun.registry.attachSessionControl!(liveRun.executionId, control) } : {}),
     ...(inlineAssessment ? { inlineAssessment } : {}),
@@ -5550,6 +5565,7 @@ async function executeReviewInRunDirs(
         !ref.path.split("/").some(segment => !segment || segment === ".." || segment === ".")) {
         if (sourceReads.some(read => read.path === ref.path && read.first <= ref.start_line && read.last >= ref.end_line)) {
           source = "context";
+          searchEvidence?.mark(ref.path, ref.start_line, ref.end_line, true);
         } else if (patchDelivered && changedPathSet.has(ref.path) && diff?.files.some(file =>
           file.newPath === ref.path && file.hunks.some(hunk =>
             hunk.lines.some(line => line.newLine === ref.start_line) && hunk.lines.some(line => line.newLine === ref.end_line)))) {
@@ -5559,6 +5575,7 @@ async function executeReviewInRunDirs(
       checks.push({ problem, reference, source });
     }
   }
+  searchEvidence?.finish();
   if (checks.length) outputState = { ...outputState, evidenceChecks: checks };
 
   if (inlineAssessment && !context.signal?.aborted) {
@@ -5924,10 +5941,19 @@ async function finalizeReviewRun(
     phase: "publishing",
     metrics: liveRunMetricsFromAccumulator(runMetricsAccumulator),
   });
+  // Only the durable assignment is stable across publication retries. Discovery can still be running.
+  const specialistAgents = !options.dryRun && context.reviewEvent.targetKind === "pull_request"
+    ? (await options.assignedSpecialists?.(context.reviewEvent.workspaceId, params.runId).catch(() => {
+        console.warn(JSON.stringify({ level: "warn", msg: "Could not read specialist assignments." }));
+        return [];
+      }))?.join(", ")
+    : undefined;
+  context.signal?.throwIfAborted();
   const outputPublisher =
     options.outputPublisher ??
     (await options.outputPublisherResolver?.(context, {
       runId: params.runId,
+      ...(specialistAgents ? { specialistAgents } : {}),
       ...(params.feedbackDiff ? { feedbackDiff: params.feedbackDiff } : {}),
       sourceRoot: scopedTree.rootDir,
       materializeSourceFile,
@@ -5989,6 +6015,7 @@ async function finalizeReviewRun(
         : {}),
     });
     const baseTemplateContext: Omit<TemplateContext, "problem" | "problems"> = {
+      ...(specialistAgents ? { specialistAgents } : {}),
       ...(Object.keys(eventCtx).length > 0 ? { event: eventCtx } : {}),
       target: buildTemplateTargetContext({
         kind: context.reviewEvent.targetKind,

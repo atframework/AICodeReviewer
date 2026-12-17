@@ -854,6 +854,8 @@ agent:
   #   model_chain: default
   #   knowledge_dir: /app/data/agent-improvement
   #   max_knowledge_mib: 256  # Optional. Combined database JSON per deployment namespace.
+  # Advisory hints for stalled reads and an approaching deadline in built-in reviews.
+  # review_progress_hints: true
   # Timeout in seconds for one Agent execution pass.
   timeout_seconds: 1800
   auto_approve: true
@@ -914,6 +916,7 @@ agent:
 # snapshot. Reviews keep using their original snapshot until they finish.
 # Agents use aicr.search_code, with VCS context or materialized file reads
 # available if indexing fails.
+# Tool arguments, separate from config, e.g. {"pattern":"LoadData","intent":"definition","compact":true}
 # search:
 #   tgrep:
 #     enabled: true
@@ -1407,6 +1410,8 @@ workspaces:
 #   repo:   { name, fullName }
 #   vcs:    { branch, sourcePath, workspace, repositoryPath }
 #   run:    { id }
+#   specialistAgents: assigned roles for this run, e.g. migration, recovery
+#   {{#if specialistAgents}}Assigned specialists · {{specialistAgents}}{{/if}}
 #   atMentions: pre-rendered channel-specific mention string
 #   summary: review summary markdown
 #   problems: array of { file, line, severity, category, message, suggestion, location }

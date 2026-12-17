@@ -122,7 +122,7 @@ export interface BuiltinStartFrame extends BuiltinFrame {
   readonly reasoning: boolean;
   readonly thinkingLevel?: "off" | "minimal" | "low" | "medium" | "high" | "max";
   readonly supportsVision: boolean;
-  readonly compaction?: { readonly auto: boolean; readonly triggerTokens: number };
+  readonly compaction?: { readonly auto: boolean; readonly triggerTokens: number; readonly prune?: boolean };
   readonly tools: readonly BuiltinToolDescriptor[];
   readonly search?: { readonly providers: readonly BuiltinSearchProvider[] };
   readonly delegateEvidence?: boolean;

@@ -31,6 +31,17 @@ Git 评审在 tgrep 可用时可以调用 `aicr.search_code`。每个仓库独�
 轮次收到结果。自定义镜像缺少 tgrep 时，外部 Agent 也可以提交 JSON 工具调用，
 由宿主执行搜索并在后续轮次返回结果。
 
+例如用 `{"pattern":"LoadData","intent":"definition","compact":true,"offset":0}` 定位定义。
+单个标识符可选 `definition`（定义）、`call`（调用）、`reference`（引用）、
+`config`（配置）或 `similar`（相似拼写）。这些规则只在本页内优先展示候选。
+要查完整范围，可去掉意图或换拼写。紧凑格式的 `:12:内容` 沿用上一行的文件。
+按提示保持其余参数不变，用 `offset` 翻页（最多 1000），或缩小路径范围。
+达到字节上限时，末行可能不完整。
+
+意图查询为空时允许补查一次字面量。字面量搜索可同时指定 `literal: true` 和
+`retry_case: true`，为空时忽略大小写再查一次。两次共用版本、路径限制和截止时间，
+补查最多返回 12 行并标记首次为空。SVN 与 P4 通过上下文工具读取已授权的固定版本。
+
 用 `literal: true` 匹配字面文本，用 `path_glob` 缩小范围。上限按整个查询计算，
 默认 50 条，最多 200 条及 64 KiB。报告问题前读取评审 revision 对应的源码。
 索引不可用或结果不完整时，用 `aicr.fetch_more_context` 获取具体文件，

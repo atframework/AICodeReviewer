@@ -50,6 +50,10 @@ Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`
 - Collector, orchestration, publisher input, and bootstrap once-per-review guards
   each prevent a different duplicate path. Keep all four; do not remove one on
   the assumption another layer handles it.
+- Auditing only `succeeded` runs loses clean reviews because the publisher
+  records a skipped delivery. Include zero findings with `lgtm` or
+  `no_problems_suppressed` on both read and write. Other skips may have no
+  reviewable code. See `packages/server/test/review-feedback-store.test.ts`.
 - Failure notices are not successful empty reviews: `skipReconcile: true` must
   bypass managed lifecycle updates without consuming the reconciled flag. Missing
   fingerprints need reviewed-file/ancestry guards and model confirmation, not

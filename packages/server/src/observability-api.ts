@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { isBuiltinControlText } from "@aicr/agents";
 
-import type { StoreDb } from "@aicr/store";
+import type { createSpecialistShadowStore, StoreDb } from "@aicr/store";
 import {
   listImReplyOutboxForAdmin,
   listImReviewRequestsForAdmin,
@@ -45,6 +45,7 @@ export interface ObservabilityApiOptions {
    * store is present (A04: availability must be explicit, not a crash).
    */
   readonly store?: StoreDb;
+  readonly specialistAgents?: ReturnType<typeof createSpecialistShadowStore>["agents"];
   readonly routingStats?: (context: Context) => Promise<Response>;
   readonly routingSeries?: (context: Context) => Promise<Response>;
   readonly improvementReports?: ReturnType<typeof createImprovementReportsReader>;
@@ -262,6 +263,12 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
     api.get("/events", authMiddleware, (c) => statsUnavailable(c));
   } else {
     const store = options.store;
+    async function recentRunsWithAgents(limit: number, offset = 0) {
+      const runs = await getRecentRuns(store, limit, offset);
+      const agents = await options.specialistAgents?.(runs);
+      return runs.map(run => agents?.has(run.id) ? { ...run, specialistAgents: agents.get(run.id) } : run);
+    }
+
     api.get("/stats", authMiddleware, async (c) => {
     const tz = options.timezone ?? "UTC";
     const windows = getTimeWindows();
@@ -272,7 +279,7 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
     const thisMonth = await getOverviewStats(store, windows.thisMonth);
     const projects = await getProjectStats(store);
     const providerModels = await getProviderModelStats(store);
-    const recentRuns = await getRecentRuns(store, 20);
+    const recentRuns = await recentRunsWithAgents(20);
 
     const result: DashboardStats = {
       overview,
@@ -311,7 +318,7 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
     const page = parsePage(c.req.query("page"));
     if (page === null) return c.json({ error: "bad_request", message: "page must be a positive integer" }, 400);
     await runHistoryMaintenance();
-    const runs = await getRecentRuns(store, limit + (page ? 1 : 0), page ? (page - 1) * limit : 0);
+    const runs = await recentRunsWithAgents(limit + (page ? 1 : 0), page ? (page - 1) * limit : 0);
     return c.json(historyPage(runs, page, limit));
   });
 

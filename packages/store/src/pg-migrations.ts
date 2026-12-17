@@ -29,14 +29,14 @@ import { reviewMetricRollupSql } from "./review-metric-rollup-schema.js";
 import { REVIEW_PUBLICATIONS_SQL, REVIEW_QUALITY_SQL, RUN_AUDITS_SQL } from "./review-quality.js";
 import { FEEDBACK_OCCURRENCES_SQL, IM_FEEDBACK_SQL, IM_MESSAGE_REVISIONS_SQL, ISSUE_CLOSURE_SQL, REVIEW_FEEDBACK_SQL } from "./review-feedback.js";
 import { IM_FEEDBACK_RECEIPTS_SQL } from "./im-feedback-receipts.js";
-import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
+import { REVIEW_SEARCH_OBSERVATIONS_SQL, SEARCH_DELIVERY_SQL } from "./search-observations.js";
 import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
 import { REVIEW_API_SESSION_CHECKPOINTS_SQL } from "./review-api-session-checkpoints.js";
 import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
 import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
 import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
-import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
+import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_ASSIGNMENTS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
 import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, PG_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
 import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
@@ -578,10 +578,12 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("044_im_feedback_receipts", 43, 44, IM_FEEDBACK_RECEIPTS_SQL),
   pgSqlStep("045_review_issue_closures", 44, 45, ISSUE_CLOSURE_SQL),
   pgSqlStep("046_review_run_audits", 45, 46, RUN_AUDITS_SQL),
+  pgSqlStep("047_specialist_assignments", 46, 47, SPECIALIST_ASSIGNMENTS_SQL),
+  pgSqlStep("048_search_delivery", 47, 48, SEARCH_DELIVERY_SQL),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 46,
+  targetVersion: 48,
   steps: STORE_MIGRATION_STEPS,
 };

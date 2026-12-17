@@ -2,7 +2,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import { builtinCompactionReserve, builtinRequestExceedsContext, builtinSettlementSucceeded } from "./builtin.js";
+import { compactBuiltinReads, builtinCompactionReserve, builtinRequestExceedsContext, builtinSettlementSucceeded } from "./builtin.js";
 import {
   BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_STAGE_PROTOCOL_VERSION, BUILTIN_MODEL_PROTOCOLS, BUILTIN_SEARCH_TRANSPORTS, BUILTIN_SEARXNG_ORIGIN,
   createBuiltinFrameReader, encodeBuiltinFrame, isBuiltinControlText, isBuiltinSessionCheckpoint, isBuiltinStageInstructions,
@@ -159,6 +159,7 @@ async function run(frame: BuiltinStartFrame): Promise<void> {
       ...(delegateFactory ? [delegateFactory] : []),
       ...(lensFactory ? [lensFactory] : []),
       pi => {
+        if (frame.compaction?.prune) pi.on("context", event => ({ messages: compactBuiltinReads(event.messages) }));
         pi.on("tool_call", event => {
           if (event.toolName !== "web_search") return;
           if (event.input.proxy !== undefined || event.input.includeContent === true ||

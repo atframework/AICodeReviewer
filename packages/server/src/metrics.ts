@@ -2,6 +2,7 @@ import type { TgrepQueryObservation, TgrepQueryOutcome, TgrepQueryPlan } from "@
 import { SEARCH_DURATION_SECONDS as searchSeconds, type SearchCacheAssessment } from "@aicr/store";
 import { formatReviewMetricsPrometheus, metricPoint, type ReviewMetricLabels, type ReviewMetricSeries } from "./review-metric-series.js";
 import type { TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
+import { createSearchDelivery } from "./search-delivery.js";
 import { createCacheEvaluation } from "./tgrep-cache-evaluation.js";
 
 export interface AicrMetrics {
@@ -24,6 +25,7 @@ function searchHistogram() {
 
 export function createTgrepIndexMetrics() {
   const evaluation = createCacheEvaluation();
+  const delivery = createSearchDelivery();
   const lookups: Record<TgrepSnapshotOutcome, number> = { hit: 0, miss: 0, error: 0, bypass: 0 };
   const builds = { ready: searchHistogram(), failed: searchHistogram() };
   const waits = searchHistogram();
@@ -100,6 +102,8 @@ export function createTgrepIndexMetrics() {
     ];
   }
   return {
+    evidence: delivery.evidence,
+    bypass: delivery.bypass,
     assess(assessment: SearchCacheAssessment): void {
       evaluation.add(assessment.kind, assessment.outcome, 1);
     },
@@ -112,6 +116,9 @@ export function createTgrepIndexMetrics() {
     },
     query(observation: TgrepQueryObservation): void {
       observe(queries[observation.outcome], observation.durationMs);
+      const d = observation.delivery;
+      if (d) delivery.query(observation.outcome, 1, d.bytes, d.tokens, Number(Boolean(d.retry)),
+        Number(d.truncation === "rows"), Number(d.truncation === "bytes"));
       if (observation.truncated) truncated++;
       if (!observation.plan) return;
       plans[observation.plan.kind]++;
@@ -131,7 +138,7 @@ export function createTgrepIndexMetrics() {
       const knownPlans = plans.indexed + plans.scan + plans.mixed;
       const footprint = inventory?.footprint;
       return {
-        evaluation: evaluation.stats(),
+        evaluation: evaluation.stats(), delivery: delivery.stats(),
         scope: "process" as const,
         lookups: { ...lookups },
         snapshotHitRate: ratio(lookups.hit, lookupDecisions), snapshotMissRate: ratio(lookups.miss, lookupDecisions),

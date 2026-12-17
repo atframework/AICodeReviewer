@@ -151,6 +151,8 @@ describe("memory safety specialist", () => {
       extended = false;
       expect((await revoked.execute(AbortSignal.timeout(4000))).assessment).toMatchObject({ requests: 0, state: "partial" });
       expect(ctx.send).not.toHaveBeenCalled();
+      expect((await ctx.queue.agents([{ id: "run", workspaceId: "ws" }])).get("run"))
+        .toMatchObject({ assigned: ["memory_safety", "concurrency"], completed: [], executed: [], valid: [] });
       expect(plan.reservationMicros).toBe(4 * 9216);
       expect((await plan.execute(AbortSignal.timeout(4000))).assessment).toMatchObject({
         state: "completed", requests: 2, checks: [{ role: "memory_safety", state: "none" }, { role: "concurrency", state: "none" }],
@@ -342,6 +344,9 @@ describe.each(["sqlite", "postgres"])("integrity shadow (%s)", kind => {
       expect(JSON.stringify(job)).not.toMatch(/DROP TABLE|hidden-title/u);
       expect(await ctx.enqueue()).toBe(false);
       await expect(preparePatchShadow("candidate", job, sealing, journal, ctx.allow)).rejects.toThrow();
+      const runs = [{ id: "run", workspaceId: "ws" }];
+      expect((await queue.agents(runs)).get("run")).toMatchObject({ assigned: ["migration", "recovery"], completed: [], executed: [], requests: 0 });
+      expect((await queue.agents([{ id: "run", workspaceId: "other" }])).size).toBe(0);
       expect(plan.reservationMicros).toBe(4 * 9216);
       const cap = { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros, maxConcurrent: 1 };
       expect(await queue.start(job, { ...cap, dailyBudgetMicros: cap.costMicros - 1 })).toBe("budget");
@@ -360,6 +365,12 @@ describe.each(["sqlite", "postgres"])("integrity shadow (%s)", kind => {
       expect(JSON.stringify(result)).not.toMatch(/DROP TABLE|existing order|001.sql/u);
       expect(await queue.settle(job, result.assessment, result.costMicros)).toBe(true);
       expect(await queue.read("other", "run")).toBeUndefined();
+      const agents = (await queue.agents(runs)).get("run")!;
+      expect(agents.assigned).toEqual(["migration", "recovery"]);
+      expect(agents.completed.sort()).toEqual(["migration", "recovery"]);
+      expect(agents).toMatchObject({ valid: ["migration"], confirmed: ["migration"], duplicates: ["recovery"],
+        requests: 3, verificationRequests: 1, tokens: 330, costMicros: 360, durationMs: expect.any(Number), settled: true });
+      expect(JSON.stringify(agents)).not.toMatch(/DROP TABLE|existing order|001.sql/u);
       const sql = "SELECT source_json FROM specialist_shadow_jobs";
       expect(db.kind === "sqlite" ? db.sqlite.prepare(sql).get() : (await db.pool.query(sql)).rows[0]).toMatchObject({ source_json: null });
       expect((await ledger.readRun(key)).map(row => row.phase).sort()).toEqual(["specialist_migration", "specialist_recovery", "specialist_verify"]);
@@ -410,6 +421,7 @@ describe("specialist coverage", () => {
       const result = await plan.execute(new AbortController().signal);
       expect(result.assessment).toMatchObject({ state: "partial", requests: 2,
         checks: [{ state: "invalid_output" }, { state: "request_failed" }] });
+      expect((await ctx.queue.agents([{ id: "run", workspaceId: "ws" }])).get("run")?.completed).toEqual(["migration"]);
       expect(ctx.send).toHaveBeenCalledTimes(2);
       expect(result.costMicros).toBeNull();
     } finally { await ctx.close(); }

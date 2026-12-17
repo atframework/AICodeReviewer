@@ -74,7 +74,32 @@ async function readModelErrorBody(body: ReadableStream<Uint8Array> | null): Prom
 
 export type BuiltinSessionControl = (action: BuiltinControlAction, text: string) => Promise<BuiltinControlDisposition>;
 
+/** Advisory only. A review may continue collecting evidence up to its existing deadline. */
+export function reviewProgressHints(timeoutMs: number, startedAt: number) {
+  let lastTurn = 0, lastEvidence = 0, stagnantTurns = 0;
+  let warnedRepeated = false, warnedDeadline = false;
+  return (turn: number, evidence: number | undefined, now: number) => {
+    if (!turn || warnedDeadline) return;
+    // Leave time for the summary tool, final response and delivery. Bound the influence of a slow first turn.
+    const elapsed = now - startedAt;
+    const reserve = Math.min(timeoutMs / 4, Math.max(5000, 3 * elapsed / turn));
+    if (timeoutMs - elapsed <= reserve) {
+      warnedDeadline = true;
+      return "Time is short. Prioritize unresolved high-risk checks, then finish the report with verified evidence and explicit coverage gaps. Reserve time for delivery.";
+    }
+    if (evidence === undefined || warnedRepeated || turn < lastTurn) return;
+    if (evidence > lastEvidence) stagnantTurns = 0;
+    else if (turn > lastTurn) stagnantTurns++;
+    lastTurn = turn;
+    lastEvidence = evidence;
+    if (stagnantTurns < 3) return;
+    warnedRepeated = true;
+    return "Recent reads supplied no new evidence. Reuse earlier results, change the query or scope for unresolved risks, and finish once supported. Empty results do not prove safety.";
+  };
+}
+
 export async function runBuiltinAgentProcess(input: {
+  readonly distinctReads?: () => number | undefined;
   readonly sandbox: SandboxBackend;
   readonly spawn: SandboxSpawnOptions;
   readonly task: string;
@@ -113,7 +138,10 @@ export async function runBuiltinAgentProcess(input: {
   if (model.httpProxy && model.providerKind !== "bedrock") throw new TypeError("Built-in agent does not yet support an explicit model proxy.");
   const copilot = model.providerKind === "copilot" ? await resolveCopilotModel(model) : undefined;
   const abort = new AbortController();
-  const deadline = AbortSignal.timeout(spawn.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeoutMs = spawn.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const startedAt = performance.now();
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const hint = input.distinctReads ? reviewProgressHints(timeoutMs, startedAt) : undefined;
   const signal = AbortSignal.any([abort.signal, deadline, ...(spawn.signal ? [spawn.signal] : [])]);
   const search = createBuiltinSearchBroker(input.webSearch, signal);
   const thinkingLevel = model.thinking?.enabled === false || model.thinkingLevel === "off" ? "off"
@@ -134,7 +162,8 @@ export async function runBuiltinAgentProcess(input: {
     maxTokens: model.maxOutputTokens, reasoning: model.supportsReasoning === true,
     ...(thinkingLevel ? { thinkingLevel } : {}),
     supportsVision: model.supportsVision ?? copilot?.input.includes("image") ?? false,
-    compaction: { auto: input.compaction?.auto ?? true, triggerTokens: builtinCompactionThreshold(model.contextWindow, input.compaction) },
+    compaction: { auto: input.compaction?.auto ?? true, prune: input.compaction?.prune ?? true,
+      triggerTokens: builtinCompactionThreshold(model.contextWindow, input.compaction) },
     tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
     ...(search ? { search: { providers: search.providers } } : {}),
     ...(input.delegateEvidence && !input.checkpoint ? { delegateEvidence: true } : {}),
@@ -231,7 +260,12 @@ export async function runBuiltinAgentProcess(input: {
       if (frame.type === "tool-request") {
         const tool = typeof frame.name === "string" ? handlers.get(frame.name) : undefined;
         if (!tool) throw new Error("Unknown built-in agent tool.");
-        const result = await tool.call(frame.input);
+        const turn = requestCount;
+        let result = await tool.call(frame.input);
+        if (hint && isPlainObject(result) && typeof result.content === "string") {
+          const reviewHint = hint(turn, input.distinctReads?.(), performance.now());
+          if (reviewHint) result = { ...result, review_hint: reviewHint };
+        }
         send({ type: "tool-reply", id, result });
         return;
       }
@@ -241,7 +275,15 @@ export async function runBuiltinAgentProcess(input: {
       let commit: ((receipt: ReviewModelRequestReceipt) => Promise<void>) | undefined;
       const fingerprint = input.modelRequestJournal ? createHash("sha256").update(phase).update("\0").update(frame.body).digest("hex") : undefined;
       const retryOfTurn = fingerprint !== undefined && failedRequest?.fingerprint === fingerprint ? failedRequest.turn : undefined;
+      let sentAt = 0;
+      const stream: NonNullable<ReviewModelRequestReceipt["stream"]> = { elapsedMs: 0, remainingMs: 0, bytes: 0 };
       async function settle(receipt: ReviewModelRequestReceipt): Promise<void> {
+        if (receipt.state === "interrupted") {
+          const now = performance.now();
+          stream.elapsedMs = Math.round(now - sentAt);
+          stream.remainingMs = Math.max(0, Math.round(startedAt + timeoutMs - now));
+          receipt = { ...receipt, stream };
+        }
         try {
           await commit?.({ ...receipt, ...(retryOfTurn === undefined ? {} : { retryOfTurn }) });
           if (receipt.state !== "not_sent") {
@@ -265,6 +307,7 @@ export async function runBuiltinAgentProcess(input: {
           throw failure;
         }
         requestSignal.throwIfAborted();
+        sentAt = performance.now();
         const upstream = operation();
         dispatched = true;
         requestCount++;
@@ -279,13 +322,18 @@ export async function runBuiltinAgentProcess(input: {
         if (commit) await settle(dispatched ? { state: "interrupted", interruptionReason: interrupt("upstream_connection") } : { state: "not_sent" });
         throw error;
       }
+      stream.headersMs = Math.round(performance.now() - sentAt);
       if (!response.ok) {
-        if (commit) await settle({ state: "rejected", status: response.status });
+        const retryAfter = response.headers.get("retry-after")?.trim();
+        const delay = retryAfter && /^\d+$/u.test(retryAfter) ? Number(retryAfter)
+          : retryAfter ? Math.max(0, Math.ceil((Date.parse(retryAfter) - Date.now()) / 1000)) : undefined;
+        if (commit) await settle({ state: "rejected", status: response.status,
+          ...(response.status === 429 && Number.isSafeInteger(delay) ? { retryAfterSeconds: delay! } : {}) });
         const responseBody = await readModelErrorBody(response.body);
         modelFailure = new LlmProviderError(`Built-in agent provider returned ${response.status}.`, {
           status: response.status,
           ...(responseBody !== undefined ? { responseBody } : {}),
-          ...(response.headers.get("retry-after") ? { retryAfter: response.headers.get("retry-after")! } : {}),
+          ...(retryAfter ? { retryAfter } : {}),
         });
         throw modelFailure;
       }
@@ -301,6 +349,11 @@ export async function runBuiltinAgentProcess(input: {
       try {
         await streamModelResponse(response.body, responseByteLimit, async chunk => {
           signal.throwIfAborted();
+          if (chunk.length) {
+            stream.lastByteMs = Math.round(performance.now() - sentAt);
+            stream.firstByteMs ??= stream.lastByteMs;
+            stream.bytes += chunk.length;
+          }
           accounting.push(chunk);
           if (!send({ type: "model-data", id, data: Buffer.from(chunk).toString("base64") })) {
             await once(stdin, "drain", { signal });

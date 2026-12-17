@@ -3832,6 +3832,14 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     wir: true,
     ui: "number",
   }),
+  g("agent.review_progress_hints", {
+    t: "ZodBoolean",
+    cap: "Enabled by default for built-in reviews. Set false to omit progress hints.",
+    own: "business",
+    wir: true,
+    con: "packages/server/src/builtin-agent-process.ts reviewProgressHints",
+    ui: "toggle",
+  }),
   g("agent.auto_approve", {
     t: "ZodBoolean",
     d: true,

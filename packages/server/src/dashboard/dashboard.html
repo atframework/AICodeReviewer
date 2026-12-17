@@ -36,6 +36,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;b
 [data-dashboard-language]{max-width:100%;color:inherit;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:0.35rem}
 .btn-sm{padding:0.375rem 0.75rem;font-size:0.8125rem}
 .btn-ghost{background:transparent;border:1px solid var(--border);color:var(--muted)}
+.btn-ghost.active{border-color:#60a5fa;background:#1e3a5f;color:#dbeafe}
 .btn-ghost:hover{color:var(--text);border-color:var(--muted)}
 .content{padding:1.5rem;max-width:1400px;margin:0 auto}
 .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem;margin-bottom:1.5rem}
@@ -58,15 +59,58 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 .mono{font-family:"SF Mono","Fira Code",monospace;font-size:0.8125rem}
 .cell-sub{font-size:0.75rem;color:var(--muted)}
 .toolbar{display:flex;gap:0.5rem;align-items:center;margin-bottom:1rem;flex-wrap:wrap}
-.toolbar select{padding:0.375rem 0.5rem;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.8125rem}
+.toolbar select{max-width:100%;min-width:0;padding:0.375rem 0.5rem;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:0.8125rem}
 .toolbar .indicator{font-size:0.75rem;color:var(--muted)}
-.tabs{display:flex;gap:0;margin-bottom:1rem;border-bottom:1px solid var(--border)}
+.tabs{display:flex;flex-wrap:wrap;gap:0;margin-bottom:1rem;border-bottom:1px solid var(--border)}
 .tab{padding:0.5rem 1rem;cursor:pointer;color:var(--muted);font-size:0.875rem;border-bottom:2px solid transparent;transition:all 0.15s}
 .tab:hover{color:var(--text)}
-.tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.tab.active{color:#93c5fd;border-bottom-color:var(--accent)}
 .tab-content{display:none}
 .tab-content.active{display:block}
 .table-scroll{overflow-x:auto}
+.stat-card.attention{border-color:#935431}
+.stat-card.attention .value,.attention-text{color:#fdba74}
+.stat-card .value{font-variant-numeric:tabular-nums}
+#overview-stats{grid-template-columns:repeat(6,minmax(0,1fr));gap:.75rem;margin-bottom:1rem}
+#overview-stats .stat-card{overflow-wrap:anywhere}
+#overview-stats .value{font-size:clamp(1.05rem,1.8vw,1.5rem)}
+@media(max-width:1240px){#overview-stats{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:900px){#overview-stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:660px){#overview-stats{grid-template-columns:repeat(2,minmax(0,1fr))}#overview-stats .stat-card{padding:.7rem}}
+#search-summary,#quality-root .stats-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:.75rem;margin-bottom:1rem}
+#quality-root{font-size:.875rem}
+#quality-root :is(button,select,input),#tab-overview select{font:inherit;font-size:.8125rem;padding:.4rem .65rem;border-radius:6px;border:1px solid var(--border);background:var(--card);color:inherit;max-width:100%}
+#quality-root :is(button,select,summary){cursor:pointer}
+#quality-root button:disabled{opacity:.5;cursor:default}
+#quality-root button:not(:disabled):hover,#quality-root button[aria-pressed=true]{border-color:#60a5fa;background:#1e3a5f;color:#dbeafe}
+#quality-root .quality-tools{display:flex;flex-wrap:wrap;column-gap:1.5rem;align-items:baseline}
+#quality-root .quality-tools details[open]{width:100%;min-width:0}
+#quality-root .quality-tools summary{margin:.25rem 0}
+#quality-root .quality-hint{color:#bfdbfe;margin-bottom:1rem;max-width:78ch}
+#quality-root .quality-notes{color:var(--muted);margin:.5rem 0 1rem}
+#quality-root :is(fieldset,form){align-items:center}
+#quality-root .audit-editor .toolbar{margin-bottom:.6rem}
+#quality-root form label{display:grid;gap:.3rem}
+#quality-root form{align-items:end;margin-top:.75rem}
+#quality-root .audit-editor{margin-top:.65rem;background:var(--card);padding:1rem;border:1px solid var(--border);border-radius:8px}
+#quality-root .audit-editor :is(input,select){background:var(--bg)}
+#quality-root progress{display:block;height:5px;width:100%;margin:.65rem 0;accent-color:#60a5fa}
+#quality-root .attention progress{accent-color:#fb923c}
+#quality-root td{vertical-align:top}
+#quality-root .section-title{font-size:.94rem}
+#tab-overview .toolbar{flex-wrap:wrap;gap:.5rem}
+#tab-overview .btn{white-space:normal;overflow-wrap:anywhere}
+#tab-overview .attention,.agent-roles .attention{color:#fdba74;border-color:#9a4f2e}
+#tab-overview .action-counts .btn{display:block;flex:1 1 18rem;text-align:left;background:var(--card);padding:.85rem 1rem;font-size:.9rem}
+#tab-overview .action-counts .btn:hover{border-color:#60a5fa}
+.action-counts .summary-text{display:block;color:var(--muted);font-size:.8125rem;line-height:1.5;margin-top:.3rem}
+@media(max-width:760px){#quality-root .stats-grid>.stat-card:last-child:nth-child(odd){grid-column:1/-1}}
+.tab:focus-visible{outline:2px solid #93c5fd;outline-offset:-3px}
+.tab-content .table-scroll thead th{position:sticky;top:0;background:var(--card);z-index:1}
+.agent-roles summary{cursor:pointer;color:#93c5fd}
+.agent-roles{min-width:9rem;max-width:15rem;overflow-wrap:anywhere}
+.agent-roles strong{font-weight:500;color:#93c5fd}
+@media(max-width:760px){.tabs{flex-wrap:nowrap;overflow-x:auto;white-space:nowrap}.tab{padding:.5rem .75rem}#time-selector{flex-wrap:wrap}#quality-root .stats-grid,#search-summary{grid-template-columns:repeat(2,minmax(0,1fr))}#quality-root .stat-card,#search-summary .stat-card{padding:.7rem;overflow-wrap:anywhere}}
 .live-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:1rem}
 .live-card{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:1rem;min-width:0;overflow-wrap:anywhere}
 .live-heading{display:flex;justify-content:space-between;gap:0.5rem;margin-bottom:0.5rem}
@@ -124,7 +168,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 </div>
 <div class="content">
 
-<div class="tabs">
+<div class="tabs" role="tablist">
 <div class="tab active" data-tab="overview" onclick="switchTab('overview')" data-i18n>Overview</div>
 <div class="tab" data-tab="live" onclick="switchTab('live')" data-i18n>Live</div>
 <div class="tab" data-tab="projects" onclick="switchTab('projects')" data-i18n>Projects</div>
@@ -189,6 +233,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <label for="search-to" data-i18n>To (local time)</label><input id="search-to" type="datetime-local" step="0.001">
 <button class="btn btn-sm btn-ghost" type="button" onclick="refreshTrendWindow('search')" data-i18n>Apply time range</button>
 </div>
+<div id="search-summary" class="stats-grid"></div>
 <section id="search-trends" class="trends" aria-labelledby="search-trends-title" hidden>
 <h3 id="search-trends-title" data-i18n>Trends</h3>
 <div class="toolbar trend-toolbar">
@@ -284,15 +329,33 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <button class="btn btn-sm btn-ghost" data-window="all" onclick="selectWindow('all')" data-i18n>All Time</button>
 </div>
 <div id="overview-stats" class="stats-grid"></div>
-<div class="section-title" data-i18n>Recent Activity</div>
+<div class="toolbar action-counts">
+<button type="button" class="btn btn-ghost" onclick="switchTab('quality',document.getElementById('recent-audits').dataset.workspace)"><span data-i18n>Review quality</span><span class="summary-text" id="recent-audits"></span></button>
+<button type="button" class="btn btn-ghost" onclick="switchTab('improvement')"><span data-i18n>Improvement</span> · <span data-i18n>All libraries</span><span class="summary-text" id="recent-issues"></span></button>
+</div>
+<div class="toolbar">
+<label for="overview-filter" data-i18n>Recent Activity</label>
+<select id="overview-filter" onchange="renderRecentActivity()">
+<option value="all" data-i18n>Latest 20 runs</option>
+<option value="failed" data-i18n>Failures and timeouts</option>
+<option value="problems" data-i18n>Problems Found</option>
+<option value="tokens" data-i18n>Most tokens first</option>
+<option value="requests" data-i18n>Most requests first</option>
+<option value="agents" data-i18n>PRs with assignments</option>
+</select>
+<select id="recent-workspace" data-i18n-aria-label aria-label="Workspace" onchange="renderRecentActivity()"></select>
+<select id="recent-model" data-i18n-aria-label aria-label="Model" onchange="renderRecentActivity()"></select>
+<span id="recent-count" class="cell-sub"></span>
+</div>
+<div class="toolbar" id="recent-signals"></div>
 <div class="table-scroll"><table>
-<thead><tr><th data-i18n>Time</th><th data-i18n>Workspace</th><th data-i18n>Revision</th><th data-i18n>Provider</th><th data-i18n>Status</th><th data-i18n>Problems</th><th data-i18n>Tokens</th><th data-i18n>Duration</th></tr></thead>
+<thead><tr><th data-i18n>Time</th><th data-i18n>Workspace</th><th data-i18n>Revision</th><th data-i18n>Provider</th><th data-i18n>Specialist agents</th><th data-i18n>Status</th><th data-i18n>Problems</th><th data-i18n>Tokens</th><th data-i18n>Duration</th></tr></thead>
 <tbody id="overview-recent"></tbody>
 </table></div>
 </div>
 
 <div id="tab-projects" class="tab-content">
-<div style="margin-bottom:1rem;display:flex;gap:0.5rem">
+<div class="toolbar">
 <button class="btn btn-sm btn-ghost active" data-pwin="today" onclick="selectProjectWindow('today')" data-i18n>Today</button>
 <button class="btn btn-sm btn-ghost" data-pwin="week" onclick="selectProjectWindow('week')" data-i18n>This Week</button>
 <button class="btn btn-sm btn-ghost" data-pwin="month" onclick="selectProjectWindow('month')" data-i18n>This Month</button>
@@ -323,7 +386,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 </div>
 
 <div id="tab-providers" class="tab-content">
-<div style="margin-bottom:1rem;display:flex;gap:0.5rem">
+<div class="toolbar">
 <button class="btn btn-sm btn-ghost active" data-prwin="today" onclick="selectProviderWindow('today')" data-i18n>Today</button>
 <button class="btn btn-sm btn-ghost" data-prwin="week" onclick="selectProviderWindow('week')" data-i18n>This Week</button>
 <button class="btn btn-sm btn-ghost" data-prwin="month" onclick="selectProviderWindow('month')" data-i18n>This Month</button>
@@ -338,13 +401,13 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 
 <div id="tab-runs" class="tab-content">
 <div id="runs-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem" data-i18n>Loading...</div>
-<div style="margin-bottom:1rem;display:flex;gap:0.5rem;align-items:center">
+<div class="toolbar">
 <button class="btn btn-sm btn-ghost" id="runs-prev" onclick="prevRunsPage()" data-i18n>Prev</button>
 <span id="runs-page-info" style="font-size:0.8125rem;color:var(--muted)"></span>
 <button class="btn btn-sm btn-ghost" id="runs-next" onclick="nextRunsPage()" data-i18n>Next</button>
 </div>
 <div class="table-scroll"><table>
-<thead><tr><th data-i18n>ID</th><th data-i18n>Time</th><th data-i18n>Workspace</th><th data-i18n>Trigger</th><th data-i18n>Revision</th><th data-i18n>Provider</th><th data-i18n>Model</th><th data-i18n>Status</th><th data-i18n>Problems</th><th data-i18n>Tokens</th><th data-i18n>Duration</th><th data-i18n>Actions</th></tr></thead>
+<thead><tr><th data-i18n>ID</th><th data-i18n>Time</th><th data-i18n>Workspace</th><th data-i18n>Trigger</th><th data-i18n>Revision</th><th data-i18n>Provider</th><th data-i18n>Model</th><th data-i18n>Specialist agents</th><th data-i18n>Status</th><th data-i18n>Problems</th><th data-i18n>Tokens</th><th data-i18n>Duration</th><th data-i18n>Actions</th></tr></thead>
 <tbody id="runs-table"></tbody>
 </table></div>
 </div>
@@ -352,7 +415,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 <div id="tab-events" class="tab-content">
 <p class="cell-sub" id="events-help" data-i18n>Receipt history. Decisions describe how an event was accepted, not its current execution status. Check Queue for batch status and Live for running analyses; refresh Live or enable auto-refresh for a current snapshot.</p>
 <div id="events-loading" style="display:none;color:var(--muted);font-size:0.875rem;margin-bottom:0.5rem" data-i18n>Loading...</div>
-<div style="margin-bottom:1rem;display:flex;gap:0.5rem;align-items:center">
+<div class="toolbar">
 <button class="btn btn-sm btn-ghost" id="events-prev" onclick="prevEventsPage()" data-i18n>Prev</button>
 <span id="events-page-info" style="font-size:0.8125rem;color:var(--muted)"></span>
 <button class="btn btn-sm btn-ghost" id="events-next" onclick="nextEventsPage()" data-i18n>Next</button>
@@ -363,7 +426,7 @@ tr:hover td{background:rgba(59,130,246,0.05)}
 </table></div>
 </div>
 <div id="tab-queue" class="tab-content">
-<div style="margin-bottom:1rem;display:flex;gap:0.5rem;align-items:center">
+<div class="toolbar">
 <button class="btn btn-sm btn-ghost" onclick="loadQueue()" data-i18n>Refresh</button>
 <select id="queue-status" onchange="queuePage=1;loadQueue()">
 <option value="dead,skipped" selected data-i18n>Stuck / terminal (dead, skipped)</option>
@@ -491,6 +554,7 @@ function formatClock(){return new Date().toLocaleTimeString(locale())}
 function onDashboardLanguageChange(){
   if(!dashboardEnabled){configureDisabledDashboard();return}
   if(!authToken)return;
+  recentAlertAt=0;
   if(currentData)renderOverviewStats();
   if(liveData)renderLiveTable();
   if(runsData)renderRunsPage();
@@ -557,7 +621,8 @@ function runTokensCell(r){
   var miss=Math.max(0,(u.tokensIn||0)-(u.cachedTokens||0)-(u.cacheCreationTokens||0));
   return '<div>'+formatNumber(u.tokensTotal)+'</div><div style="font-size:0.75rem;color:var(--muted)">hit '+
     formatNumber(u.cachedTokens||0)+" · miss "+formatNumber(miss)+
-    " ("+cacheHitRate(u.cachedTokens||0,u.tokensIn||0)+")</div>";
+    " ("+cacheHitRate(u.cachedTokens||0,u.tokensIn||0)+")</div>"+
+    (r.requestCount==null?"":'<div class="cell-sub">'+htmlText("Requests")+" "+formatNumber(r.requestCount)+" · "+htmlText("Tokens Out")+" "+formatNumber(u.tokensOut)+"</div>");
 }
 function statusBadge(s){var m={succeeded:"success",published:"success",failed:"failure",skipped:"skip",queued:"running",dead:"failure",timeout:"failure",retry_wait:"running",dispatch_pending:"running"};return '<span class="badge badge-'+(m[s]||"skip")+'">'+esc(s)+"</span>"}
 function decisionBadge(d){var labels={executed:"execution accepted",queued:"queued at receipt",deferred:"deferred at receipt"};var m={timeout:"failure",rejected:"failure"};return '<span class="badge badge-'+(m[d]||"skip")+'">'+htmlText(labels[d]||d)+"</span>"}
@@ -634,6 +699,11 @@ function logout(){
     document.getElementById(family+"-window").value="1";
   });
   document.getElementById("search-data").textContent="";
+  document.getElementById("search-summary").textContent="";
+  document.getElementById("overview-filter").value="all";
+  recentAlertId++;recentAlertAt=0;
+  document.getElementById("recent-audits").removeAttribute("data-workspace");
+  ["recent-model","recent-workspace","recent-issues","recent-audits","recent-signals"].forEach(function(id){document.getElementById(id).textContent=""});
   document.getElementById("search-capacity-history").hidden=true;
   document.getElementById("search-capacity-history-data").textContent="";
   document.getElementById("search-status").textContent="";
@@ -690,8 +760,14 @@ function selectWindow(w){
   renderOverviewStats();
 }
 
-function switchTab(t){
-  document.querySelectorAll(".tab").forEach(function(el){el.classList.toggle("active",el.dataset.tab===t)});
+function switchTab(t,auditWorkspace){
+  document.querySelectorAll(".tab").forEach(function(el){
+    var selected=el.dataset.tab===t;
+    el.classList.toggle("active",selected);
+    el.setAttribute("aria-selected",String(selected));
+    el.tabIndex=selected?0:-1;
+    if(selected)el.scrollIntoView({block:"nearest",inline:"nearest"});
+  });
   document.querySelectorAll(".tab-content").forEach(function(el){el.classList.toggle("active",el.id==="tab-"+t)});
   if(t==="config"){
     if(!window.__aicrConfigApp)window.__aicrConfigApp=import("./dashboard/client/config-app.js");
@@ -716,7 +792,7 @@ function switchTab(t){
     import("./dashboard/client/quality-app.js").then(function(m){
       if(!authToken||!document.getElementById("tab-quality").classList.contains("active"))return;
       globalThis.__qualityView??=m.createQualityView(document.getElementById("quality-root"),apiFetch);
-      return globalThis.__qualityView.show();
+      return globalThis.__qualityView.show(auditWorkspace);
     }).catch(function(){document.getElementById("quality-root").textContent=globalThis.aicrDashboardI18n.text("Unavailable");});
   }else globalThis.__qualityView?.reset();
   if(t==="improvement"){
@@ -847,6 +923,8 @@ async function loadCodeSearchStats(){
   var request=++searchRequest;
   var status=document.getElementById("search-status");
   var tbody=document.getElementById("search-data");
+  var summary=document.getElementById("search-summary");
+  summary.textContent="";
   var history=document.getElementById("search-capacity-history");
   var historyData=document.getElementById("search-capacity-history-data");
   history.hidden=true;
@@ -888,6 +966,18 @@ async function loadCodeSearchStats(){
     var rate=function(value){return value==null?t("Unavailable"):percent.format(value)};
     var bytes=function(value){return value==null?t("Unavailable"):t("{count} bytes",{count:BigInt(value).toLocaleString(locale())})};
     var cache=stats.cache;
+    var q=stats.queries;
+    var total=q.matched+q.empty+q.error+q.timeout+q.cancelled+q.unknown;
+    var fraction=function(n,d){return formatNumber(n)+" / "+formatNumber(d)};
+    summary.innerHTML=[
+      ["Query match rate",rate(stats.queryMatchRate),fraction(q.matched,q.matched+q.empty),false],
+      ["Snapshot hit rate",rate(stats.snapshotHitRate),fraction(stats.lookups.hit,stats.lookups.hit+stats.lookups.miss),false],
+      ["Truncated queries",formatNumber(stats.truncated),fraction(stats.truncated,total),stats.truncated>0],
+      ["Query errors",formatNumber(q.error),t("Query timeouts")+" · "+formatNumber(q.timeout),q.error+q.timeout>0]
+    ].map(function(card){
+      return '<div class="stat-card'+(card[3]?' attention':'')+'"><div class="label">'+htmlText(card[0])+
+        '</div><div class="value">'+esc(card[1])+'</div><div class="sub">'+esc(card[2])+'</div></div>';
+    }).join("");
     var rows=[
       ["Snapshot hit rate",rate(stats.snapshotHitRate)],
       ["Snapshot miss rate",rate(stats.snapshotMissRate)],
@@ -912,11 +1002,29 @@ async function loadCodeSearchStats(){
       ["Plans with no index narrowing",stats.plans.noNarrowing],
       ["Candidate file ratio",rate(stats.candidateFileRate)],
     ];
+    var d=stats.delivery;
+    if(d){
+      var observed=function(n,m){return m?rate(n/m)+" ("+fraction(n,m)+")":t("Unavailable")};
+      var bypass=Object.entries(d.bypass).filter(function(pair){return pair[1]>0}).map(function(pair){
+        return ({"p4":"P4","svn":"SVN","dry_run":t("Dry run"),"disabled":t("Disabled"),"cancelled":t("Cancelled"),"unavailable":t("Unavailable")})[pair[0]]+" "+formatNumber(pair[1])
+      });
+      rows.unshift(
+        ["First search matches",observed(d.firstMatched,d.firstKnown)],
+        ["Recovered by retry",observed(d.recovered,d.retries)],
+        ["Later source reads",observed(d.reads,d.tracked)],
+        ["Cited after reading",observed(d.cited,d.tracked)],
+        ["Measured responses",fraction(d.measured,total)],
+        ["Returned text",d.measured?bytes(d.bytes):t("Unavailable")],
+        ["Estimated search tokens",d.measured?formatNumber(d.tokens):t("Unavailable")],
+        ["Truncated by rows / bytes",d.measured?fraction(d.rowLimits,d.byteLimits):t("Unavailable")],
+        ["Bypasses by reason",bypass.join(" · ")||t("Unavailable")]
+      );
+    }
     if(stats.evaluation){
       var incremental=stats.evaluation.incremental;
       var validations=stats.evaluation.validation;
       var countRate=function(value,n,d){return value==null?t("Unavailable"):rate(value)+" ("+formatNumber(n)+" / "+formatNumber(d)+")"};
-      rows.splice(8,0,
+      rows.splice(d?17:8,0,
         ["Incremental build coverage",countRate(incremental.coverage,incremental.published,incremental.requested)],
         ["Incremental build success rate",countRate(incremental.successRate,incremental.published,incremental.attempts)],
         ["Full builds after an incremental failure",incremental.fallback_ready],
@@ -1053,7 +1161,7 @@ async function loadRuns(){
   }catch(ex){
     if(request!==runsRequest)return;
     var tbody=document.getElementById("runs-table");
-    if(tbody)tbody.innerHTML='<tr><td colspan="11" style="text-align:center;color:var(--muted)">'+htmlText("Error loading data")+'</td></tr>';
+    if(tbody)tbody.innerHTML='<tr><td colspan="13" style="text-align:center;color:var(--muted)">'+htmlText("Error loading data")+'</td></tr>';
   }finally{
     if(el&&request===runsRequest)el.style.display="none";
   }
@@ -1469,11 +1577,16 @@ function renderOverviewStats(){
   var el=document.getElementById("overview-stats");
   var cards=[
     {label:"Reviews",value:formatNumber(s.reviewCount),sub:t("Success: {count}",{count:formatNumber(s.successCount)})},
-    {label:"Failures",value:formatNumber(s.failureCount),sub:t("Skipped: {count}",{count:formatNumber(s.skipCount)})},
+    {label:"Failures and timeouts",attention:s.failureCount+(s.timeoutCount||0)>0,value:formatNumber(s.failureCount+(s.timeoutCount||0)),
+      sub:t("Failures")+" "+formatNumber(s.failureCount)+" · "+t("Timeouts")+" "+formatNumber(s.timeoutCount||0)},
+    {label:"Skipped",value:formatNumber(s.skipCount),sub:s.cleanSkipCount==null?null:t("Clean reviews without publication")+" "+formatNumber(s.cleanSkipCount)},
     {label:"Problems Found",value:formatNumber(s.problemTotal),sub:t("In {count} runs",{count:formatNumber(s.problemRunCount)})},
     {label:"Issues Created",value:formatNumber(s.issueCreatedCount)},
     {label:"Files Changed",value:formatNumber(s.filesChangedTotal),sub:t("+{added} / -{deleted} lines",{added:formatNumber(s.linesAddedTotal),deleted:formatNumber(s.linesDeletedTotal)})},
+    {label:"Avg Dur",value:s.avgDurationMs==null?"—":formatDuration(Math.round(s.avgDurationMs))},
     {label:"LLM Requests",value:formatNumber(s.llmRequestTotal)},
+    {label:"Uncached input",value:s.tokensInTotal?formatNumber(Math.max(0,s.tokensInTotal-(s.cachedTokensInTotal||0)-(s.cacheCreationTokensTotal||0))):"—",
+      sub:s.tokensInTotal?t("Tokens Out")+" "+formatNumber(s.tokensOutTotal):t("Usage unavailable")},
     {label:"Total Tokens",value:formatNumber(s.tokensTotalTotal),sub:(s.tokensInTotal||s.tokensOutTotal)
       ?t("In: {input} / Out: {output}",{input:formatNumber(s.tokensInTotal),output:formatNumber(s.tokensOutTotal)})
       :((s.promptTokenEstimateTotal||0)>0
@@ -1482,13 +1595,105 @@ function renderOverviewStats(){
     {label:"Cache Hit Rate",value:cacheHitRate(s.cachedTokensInTotal||0,s.tokensInTotal||0),sub:(s.tokensInTotal||0)>0
       ?t("Hit: {hit} / Miss: {miss}",{hit:formatNumber(s.cachedTokensInTotal||0),miss:formatNumber(Math.max(0,(s.tokensInTotal||0)-(s.cachedTokensInTotal||0)-(s.cacheCreationTokensTotal||0)))})
       :null},
-    {label:"Est. Cost",value:formatCost(s.costUsdTotal)}
+    {label:"Est. Cost",value:s.llmRequestTotal&&s.costUsdTotal!=null?formatCost(s.costUsdTotal):"—"}
   ];
-  el.innerHTML=cards.map(function(c){
-    return '<div class="stat-card"><div class="label">'+htmlText(c.label)+'</div><div class="value">'+c.value+"</div>"+
+  el.innerHTML=(s.reviewCount?"":'<p class="cell-sub">'+htmlText("No data")+"</p>")+cards.map(function(c){
+    return '<div class="stat-card'+(c.attention?' attention':'')+'"><div class="label">'+htmlText(c.label)+'</div><div class="value">'+c.value+"</div>"+
       (c.sub?'<div class="sub">'+esc(c.sub)+"</div>":"")+"</div>";
   }).join("");
-  renderRunsTable(currentData.recentRuns,document.getElementById("overview-recent"),true);
+  renderRecentActivity();
+}
+var recentAlertKey="",recentAlertAt=0,recentAlertId=0;
+async function refreshActionCounts(workspace,recent){
+  if(!authToken)return;
+  var key=workspace||recent[0]?.workspaceId||"";
+  if(recentAlertKey===key&&Date.now()-recentAlertAt<60000)return;
+  recentAlertKey=key;
+  recentAlertAt=Date.now();
+  var ticket=++recentAlertId;
+  document.getElementById("recent-audits").removeAttribute("data-workspace");
+  async function count(id,read){
+    var target=document.getElementById(id);
+    target.textContent=t("Loading...");
+    try{
+      var text=await read();
+      if(ticket===recentAlertId&&authToken)target.textContent=text;
+    }catch{if(ticket===recentAlertId&&authToken)target.textContent=t("Unavailable")}
+  }
+  async function get(url){
+    var res=await apiFetch("api/admin/"+url);
+    if(!res.ok)throw new Error("Unavailable");
+    return res.json();
+  }
+  await Promise.all([count("recent-issues",async function(){
+    var cards=(await get("improvement/reports?page=1&limit=1&status=active&component=all&sort=default")).summary.cards;
+    return t("Open & reopened")+" "+formatNumber(cards.open+cards.reopened)+" · "+t("Reopened")+" "+formatNumber(cards.reopened);
+  }),count("recent-audits",async function(){
+    var info=await get("quality");
+    var names=info.auditWorkspaces||[];
+    var name=workspace||recent.find(function(r){return names.includes(r.workspaceId)})?.workspaceId||names[0];
+    if(!names.includes(name))return t("Review sample audits")+" · "+t("Disabled");
+    var data=await get("quality?view=audits&workspace="+encodeURIComponent(name));
+    if(ticket===recentAlertId&&authToken)document.getElementById("recent-audits").dataset.workspace=name;
+    return name+" · "+t("Last 30 days")+" · "+t("Audited runs")+" "+data.summary.audited+" / "+data.rows.length+
+      (data.truncated?"+":"")+" · "+t("Verified misses")+" "+(data.summary.audited?data.summary.missed:"—");
+  })]);
+}
+function focusRecent(filter){
+  document.getElementById("overview-filter").value=filter;
+  renderRecentActivity();
+}
+function renderRecentActivity(){
+  var recent=currentData.recentRuns||[];
+  var filter=document.getElementById("overview-filter").value;
+  function scope(id,label,key){
+    var el=document.getElementById(id);
+    var value=el.value;
+    var choices=Array.from(new Set(recent.map(function(r){return r[key]}).filter(Boolean))).sort();
+    el.innerHTML='<option value="">'+htmlText(label)+'</option>'+choices.map(function(name){
+      return '<option value="'+escAttr(name)+'">'+esc(name)+'</option>';
+    }).join("");
+    el.value=choices.includes(value)?value:"";
+    return el.value;
+  }
+  var workspace=scope("recent-workspace","All workspaces","workspaceId");
+  var model=scope("recent-model","All models","providerModel");
+  var sample=recent.filter(function(r){return (!workspace||workspace===r.workspaceId)&&(!model||model===r.providerModel)});
+  var prs=sample.filter(function(r){return r.targetKind==="pull_request"});
+  var triggered=prs.filter(function(r){return r.specialistAgents?.assigned.length});
+  var assigned=0,executed=0,valid=0,confirmed=0;
+  triggered.forEach(function(r){
+    var a=r.specialistAgents;
+    assigned+=a.assigned.length;
+    executed+=a.assigned.filter(function(name){return a.executed?.includes(name)}).length;
+    valid+=a.valid?.length||0;
+    confirmed+=a.confirmed?.length||0;
+  });
+  var fraction=function(n,d){return d?(100*n/d).toFixed(1)+"% ("+n+" / "+d+")":"—"};
+  var known=sample.filter(function(r){return r.requestCount!=null});
+  var frequent=known.filter(function(r){return r.requestCount>64});
+  var failed=sample.filter(function(r){return r.status==="failed"||r.status==="timeout"});
+  var tokenRows=sample.filter(function(r){return r.llmUsage?.tokensTotal>0});
+  var peak=tokenRows.length?Math.max.apply(null,tokenRows.map(function(r){return r.llmUsage.tokensTotal})):null;
+  var actions=[["Failures and timeouts",failed.length+" / "+sample.length,"failed",failed.length],
+    ["Requests",known.length?"> 64 · "+frequent.length+" / "+known.length:"—","requests",frequent.length],
+    ["Most tokens first",peak===null?"—":formatNumber(peak),"tokens",false],
+    ["PRs with assignments",fraction(triggered.length,prs.length),"agents",false],
+    ["Executed / assigned roles",fraction(executed,assigned),"agents",false],
+    ["Valid checks",assigned?formatNumber(valid):"—","agents",false],
+    ["Specialist confirmations",assigned?formatNumber(confirmed):"—","agents",false]];
+  document.getElementById("recent-signals").innerHTML=actions.map(function(item){
+    return '<button class="btn btn-sm btn-ghost'+(item[3]?' attention':'')+'" type="button" onclick="focusRecent(\''+item[2]+'\')">'+htmlText(item[0])+" · "+esc(item[1])+"</button>";
+  }).join("");
+  var rows=sample;
+  if(filter==="failed")rows=failed;
+  if(filter==="agents")rows=triggered;
+  if(filter==="requests")rows=sample.slice().sort(function(a,b){return (b.requestCount??-1)-(a.requestCount??-1)});
+  if(filter==="problems")rows=sample.filter(function(r){return r.problemCount>0});
+  if(filter==="tokens")rows=sample.slice().sort(function(a,b){return (b.llmUsage?.tokensTotal??-1)-(a.llmUsage?.tokensTotal??-1)});
+  void refreshActionCounts(workspace,recent);
+  document.getElementById("recent-count").textContent=rows.length+" / "+recent.length;
+  renderRunsTable(rows,document.getElementById("overview-recent"),true);
 }
 
 function renderProviderTable(data){
@@ -1521,16 +1726,51 @@ function runStatusCell(r){
   if(reason)line+='<div class="cell-sub" title="'+escAttr(reason)+'">'+esc(String(reason).slice(0,120))+"</div>";
   return "<td>"+line+"</td>";
 }
+function specialistsCell(run){
+  var agents=run.specialistAgents;
+  if(!agents||!(agents.assigned.length||agents.completed.length||agents.budget||agents.blocked||agents.executed?.length||agents.uncovered?.length))return '<td title="'+escAttr(t("No assignment recorded"))+'">—</td>';
+  var lines=[];
+  var waiting=agents.assigned.filter(function(role){return !agents.completed.includes(role)});
+  if(waiting.length)lines.push('<div>'+htmlText("Assigned")+' · '+esc(waiting.join(", "))+'</div>');
+  if(agents.completed.length)lines.push('<strong>'+htmlText("Model request completed")+' · '+esc(agents.completed.join(", "))+'</strong>');
+  if(agents.executed){
+    var detail=[];
+    function list(label,roles){
+      if(roles?.length)detail.push('<div>'+htmlText(label)+' · '+esc(roles.join(", "))+'</div>');
+    }
+    if(agents.budget)lines.push('<div class="attention">'+htmlText("Insufficient budget")+'</div>');
+    if(agents.blocked)lines.push('<div class="attention">'+htmlText("Unavailable")+'</div>');
+    if(agents.failed.length||agents.uncovered.length||agents.inconclusive.length)lines.push('<div class="attention">'+htmlText("Check specialist coverage")+'</div>');
+    if(agents.confirmed.length)lines.push('<div>'+htmlText("Specialist confirmations")+' · '+esc(agents.confirmed.join(", "))+'</div>');
+    list("Assigned",agents.assigned);
+    list("Executed roles",agents.executed);
+    list("Valid checks",agents.valid);
+    list("Reported findings",agents.findings);
+    list("Duplicate candidates",agents.duplicates);
+    list("Refuted by verifier",agents.refuted);
+    list("Insufficient evidence",agents.inconclusive);
+    list("Failed",agents.failed);
+    list("Uncovered roles",agents.uncovered);
+    detail.push([["Requests",agents.requests],["Verification requests",agents.verificationRequests],
+      ["Total Tokens",agents.tokens===null?"—":formatNumber(agents.tokens)],
+      ["Duration",agents.durationMs===null?"—":formatDuration(agents.durationMs)],
+      ["Est. Cost",agents.costMicros===null?"—":formatCost(agents.costMicros/1e6)]].map(function(p){
+        return htmlText(p[0])+" · "+esc(String(p[1]));
+      }).join("<br>"));
+    lines.push('<details><summary>'+htmlText("Details")+'</summary>'+detail.join("")+'</details>');
+  }
+  return '<td><div class="agent-roles">'+lines.join("")+'</div></td>';
+}
 function renderRunsTable(runs,target,compact){
   var el=target||document.getElementById("runs-table");
   if(!runs||runs.length===0){
-    el.innerHTML='<tr><td colspan="'+(compact?8:12)+'" style="text-align:center;color:var(--muted)">'+htmlText("No runs")+'</td></tr>';
+    el.innerHTML='<tr><td colspan="'+(compact?9:13)+'" style="text-align:center;color:var(--muted)">'+htmlText("No runs")+'</td></tr>';
     return;
   }
   el.innerHTML=runs.map(function(r){
     if(compact){
       return "<tr><td>"+formatTime(r.startedAt)+"</td><td>"+esc(r.workspaceId)+"</td>"+
-        revisionCell(r)+"<td>"+esc(r.provider||"-")+"</td>"+runStatusCell(r)+"<td>"+
+        revisionCell(r)+"<td>"+esc(r.provider||"-")+"</td>"+specialistsCell(r)+runStatusCell(r)+"<td>"+
         formatNumber(r.problemCount)+"</td><td>"+runTokensCell(r)+"</td><td>"+formatDuration(r.durationMs)+"</td></tr>";
     }
     var terminal=["succeeded","failed","cancelled","timeout","skipped"].indexOf(r.status)>=0;
@@ -1539,7 +1779,7 @@ function renderRunsTable(runs,target,compact){
     if(!terminal)actions+='<button class="btn btn-sm btn-ghost" onclick="cancelRun(\''+esc(r.id)+'\')">'+htmlText("Terminate")+'</button>';
     return "<tr><td>"+esc(r.id.slice(0,8))+"</td><td>"+formatTime(r.startedAt)+"</td><td>"+
       esc(r.workspaceId)+"</td><td>"+esc(r.triggerName||"-")+"</td>"+
-      revisionCell(r)+"<td>"+esc(r.provider||"-")+"</td><td>"+esc(r.providerModel||"-")+"</td>"+runStatusCell(r)+"<td>"+formatNumber(r.problemCount)+"</td><td>"+
+      revisionCell(r)+"<td>"+esc(r.provider||"-")+"</td><td>"+esc(r.providerModel||"-")+"</td>"+specialistsCell(r)+runStatusCell(r)+"<td>"+formatNumber(r.problemCount)+"</td><td>"+
       runTokensCell(r)+"</td><td>"+formatDuration(r.durationMs)+"</td><td>"+actions+"</td></tr>";
   }).join("");
 }
@@ -1607,6 +1847,26 @@ function esc(s){
 }
 
 function initDashboard(){
+  var tabs=Array.from(document.querySelectorAll(".tabs .tab"));
+  tabs.forEach(function(tab,index){
+    var panel=document.getElementById("tab-"+tab.dataset.tab);
+    tab.id="nav-"+tab.dataset.tab;
+    tab.tabIndex=tab.classList.contains("active")?0:-1;
+    tab.setAttribute("role","tab");
+    tab.setAttribute("aria-selected",String(tab.tabIndex===0));
+    tab.setAttribute("aria-controls",panel.id);
+    panel.setAttribute("role","tabpanel");
+    panel.setAttribute("aria-labelledby",tab.id);
+    tab.onkeydown=function(event){
+      if(event.ctrlKey||event.metaKey||event.altKey)return;
+      var next={ArrowLeft:(index+tabs.length-1)%tabs.length,ArrowRight:(index+1)%tabs.length,
+        Home:0,End:tabs.length-1,Enter:index," ":index}[event.key];
+      if(typeof next!=="number")return;
+      event.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    };
+  });
   globalThis.aicrDashboardI18n?.bind(onDashboardLanguageChange);
   if(!dashboardEnabled){
     configureDisabledDashboard();

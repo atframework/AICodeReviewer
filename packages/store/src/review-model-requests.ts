@@ -40,7 +40,9 @@ export interface ReviewModelRequestReceipt {
   readonly status?: number;
   readonly interruptionReason?: (typeof INTERRUPTION_REASONS)[number];
   readonly terminalEvent?: "observed" | "missing";
+  readonly stream?: { elapsedMs: number; remainingMs: number; bytes: number; headersMs?: number; firstByteMs?: number; lastByteMs?: number };
   readonly retryOfTurn?: number;
+  readonly retryAfterSeconds?: number;
   readonly usage?: Usage;
   readonly estimatedCostUsd?: number;
   readonly pricing?: "catalog" | "catalog_partial" | "fallback";
@@ -62,12 +64,22 @@ function encodeReceipt(receipt: ReviewModelRequestReceipt, turn: number): string
     const tokens = receipt.usage?.[field];
     if (tokens !== undefined && Number.isSafeInteger(tokens) && tokens >= 0) usage[field] = tokens;
   }
+  const stream = state === "interrupted" ? receipt.stream : undefined;
+  const valid = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0;
   const hasUsage = Object.keys(usage).length > 0;
   const hasPrice = hasUsage && estimatedCostUsd !== undefined && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0;
   return JSON.stringify({ state, status, interruptionReason: state === "interrupted" && interruptionReason && INTERRUPTION_REASONS.includes(interruptionReason)
     ? interruptionReason : undefined,
+    stream: stream && valid(stream.elapsedMs) && valid(stream.remainingMs) && valid(stream.bytes) ? {
+      elapsedMs: stream.elapsedMs, remainingMs: stream.remainingMs, bytes: stream.bytes,
+      headersMs: valid(stream.headersMs) ? stream.headersMs : undefined,
+      firstByteMs: valid(stream.firstByteMs) ? stream.firstByteMs : undefined,
+      lastByteMs: valid(stream.lastByteMs) ? stream.lastByteMs : undefined,
+    } : undefined,
     terminalEvent: (state === "completed" || state === "interrupted") && (terminalEvent === "observed" || terminalEvent === "missing") ? terminalEvent : undefined,
     retryOfTurn: state !== "not_sent" && retryOfTurn !== undefined && Number.isSafeInteger(retryOfTurn) && retryOfTurn > 0 && retryOfTurn < turn ? retryOfTurn : undefined,
+    retryAfterSeconds: state === "rejected" && status === 429 && receipt.retryAfterSeconds !== undefined &&
+      Number.isSafeInteger(receipt.retryAfterSeconds) && receipt.retryAfterSeconds >= 0 ? receipt.retryAfterSeconds : undefined,
     usage: hasUsage ? usage : undefined,
     estimatedCostUsd: hasPrice ? estimatedCostUsd : undefined, pricing: hasPrice ? pricing : undefined });
 }

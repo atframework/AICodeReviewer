@@ -1,4 +1,8 @@
 import { spawn, type SpawnOptions } from "node:child_process";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -34,6 +38,11 @@ describe("aicr.search_code input validation", () => {
       max_results: 10,
     });
   });
+
+  it.each([{ intent: "shell" }, { offset: -1 }, { offset: 1.5 }, { offset: 1001 }, { compact: 1 }, { retry_case: true }])(
+    "rejects invalid search controls %j", controls => {
+      expect(() => parseSearchCodeInput({ pattern: "a", ...controls })).toThrow();
+    });
 
   it("rejects missing or oversized patterns", () => {
     expect(() => parseSearchCodeInput({})).toThrow(/pattern/u);
@@ -122,6 +131,52 @@ describe("executeTgrepSearch", () => {
     );
   }
 
+  it.skipIf(!process.env.AICR_TGREP_TEST_EXECUTABLE)("keeps real pages, fallbacks and evidence inside the indexed scope", async () => {
+    const exe = process.env.AICR_TGREP_TEST_EXECUTABLE!;
+    const root = resolve("build/tmp/search-evidence");
+    await mkdir(root, { recursive: true });
+    const temp = await mkdtemp(join(root, "fixture-"));
+    const sourceDir = join(temp, "src");
+    const indexDir = join(temp, "index");
+    const receipts: TgrepQueryObservation[] = [];
+    const search = (query: unknown) => executeTgrepSearch(parseSearchCodeInput(query), {
+      sourceDir, indexDir, changedPaths: new Set(["b.go"]), observe: event => receipts.push(event),
+      spawnProcess: ((_: string, args: string[], options: SpawnOptions) => spawn(exe, args, options)) as typeof spawn,
+    });
+    try {
+      await mkdir(sourceDir);
+      for (const [file, content] of Object.entries({
+        "a.ts": "function LoadData() {\n  LoadData();\n  LoadData();\n}\n// UniqueHint\n",
+        "b.go": "func (db *Db) LoadData() {}\n",
+        "c.cpp": "int Db::LoadData() {\n return 0;\n}\n",
+        "d.rs": "fn load_data() {}\n",
+        "e.py": "def LoadData():\n    pass\n",
+        "settings.yaml": "load-data: yes\nuniquehint: no\n",
+      })) await writeFile(join(sourceDir, file), content);
+      await promisify(execFile)(exe, ["index", "--no-ignore", "--hidden", "--index-path", indexDir, sourceDir]);
+      const definitions = await search({ pattern: "LoadData", intent: "definition" });
+      expect(definitions.split("\n")[0]).toContain("b.go:1:");
+      for (const file of ["a.ts", "c.cpp", "e.py"]) expect(definitions).toContain(file + ":1:");
+      expect(definitions).not.toContain("a.ts:2:");
+      const page = { pattern: "LoadData", intent: "call", compact: true, path_glob: "*.ts", max_results: 2 };
+      expect(await search(page)).toMatch(/a\.ts:2:.*\n:1:.*\n.*offset=2/u);
+      expect(await search({ ...page, offset: 2 })).toMatch(/a\.ts:3:/u);
+      expect(await search({ ...page, offset: 3 })).toBe("(no more matches)");
+      expect(await search({ pattern: "LoadData", intent: "similar" })).toContain("d.rs:1:");
+      expect(await search({ pattern: "uniquehint", intent: "config" })).toContain("settings.yaml:2:");
+      const relaxed = await search({ pattern: "uniquehint", path_glob: "*.ts", retry_case: true, literal: true });
+      expect(relaxed).toContain("case-insensitive literal retry");
+      expect(relaxed).toContain("a.ts:5:");
+      expect(relaxed).not.toContain(".yaml");
+      expect(receipts.at(-1)).toMatchObject({ outcome: "matched", delivery: { retry: "case", bytes: Buffer.byteLength(relaxed) } });
+      expect(await search({ pattern: "UniqueHint", intent: "definition" })).toContain("literal fallback");
+      expect(receipts.at(-1)?.delivery?.retry).toBe("literal");
+      expect(JSON.stringify(receipts)).not.toMatch(/UniqueHint|a\.ts|[\\/]src/iu);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
   it("limits matches across files and returns partial results with a marker", async () => {
     const result = await runSearch(
       'process.stdout.write("./a.ts:1:first\\n./b.ts:1:second\\n./c.ts:1:third\\n")',
@@ -163,7 +218,7 @@ describe("executeTgrepSearch", () => {
     const sampled = await runSearch(script, 50, undefined, { samplePlan: true, observe });
     expect(sampled).toBe(await runSearch(script));
     expect(observe).toHaveBeenCalledOnce();
-    expect(observe).toHaveBeenCalledWith({ outcome: "empty", truncated: false, queryId: expect.any(String), durationMs: expect.any(Number),
+    expect(observe).toHaveBeenCalledWith({ outcome: "empty", truncated: false, delivery: { bytes: 12, tokens: 3 }, queryId: expect.any(String), durationMs: expect.any(Number),
       plan: { kind: "indexed", candidates: 0, rawCandidates: 0, total: 3, noNarrowing: false }, indexCheck: "valid" });
   });
 

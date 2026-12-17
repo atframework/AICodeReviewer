@@ -436,6 +436,7 @@ describe("stats insert and query", () => {
     const runs = (await getRecentRuns(store, 3));
     expect(runs.length).toBe(3);
     expect(runs[0]!.id).toBe("run-0");
+    expect(runs[0]!.requestCount).toBe(2);
     expect(runs[0]!.llmUsage).toEqual({
       tokensIn: 1500,
       tokensOut: 300,

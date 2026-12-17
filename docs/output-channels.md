@@ -796,6 +796,7 @@ Common template variables:
 | `{{target.displayText}}`, `{{target.markdownLink}}` | Safe target label/link for PR, MR, commit, P4 changelist, SVN revision, manual, or scheduled events |
 | `{{repo.fullName}}` | Repository reference |
 | `{{run.id}}` | Review run id when available |
+| `{{specialistAgents}}` | Comma-separated specialist roles assigned to this run, e.g. `migration, recovery`. Available in problem and summary templates after the shadow job is queued. Omitted without a recorded assignment. |
 | `{{atMentions}}` | Pre-rendered channel-specific mention string |
 | `{{vcs.branch}}` | Git branch name (when available) |
 | `{{vcs.sourcePath}}` | Provider-specific source namespace/path, such as a depot or repository subpath (when available) |
@@ -807,6 +808,8 @@ Common template variables:
 | `{{problem.file}}`, `{{problem.line}}`, `{{problem.location}}` | Location fields for one reported problem |
 | `{{problem.severity}}`, `{{problem.category}}`, `{{problem.message}}`, `{{problem.suggestion}}` | Problem content fields |
 | `{{problem.codeSnippet}}`, `{{problem.codeLanguage}}`, `{{{problem.codeFence}}}` | Optional AICR-derived code reference snippet, language, and pre-built fenced code block |
+
+Built-in problem and summary templates show assigned roles. Background checks may still be pending at publication. Named and workspace templates can use `{{#if specialistAgents}}Assigned specialists · {{specialistAgents}}{{/if}}`. For linked IM reports, place the line in the `Review target` list. The template receives no patch, claim or verdict from the specialist job.
 
 For Git-based channels (`gitea_*`, `github_*`, `gitlab_mr_review`), built-in templates prefer `@username` formatting when a provider username is available. If a display name is also available, they render it as `@username (Display Name)` so the platform can still resolve the mention while humans see the nickname. IM bot summary templates (`feishu_bot`, `wecom_bot`, and future IM channels) use the same human-readable `@username (Display Name)` convention for event authors; native bot mentions still flow through the separate `{{atMentions}}` / author-resolution path when enabled.
 

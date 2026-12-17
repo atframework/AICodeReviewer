@@ -127,6 +127,35 @@
 // Each message stays on one line and uses tabs to separate translations.
 function messageRows() {
   return `
+Model request completed	模型请求已完成	模型請求已完成	モデルのリクエスト完了	모델 요청 완료	Solicitud de modelo completada	Requête au modèle terminée	Modellanfrage abgeschlossen	Solicitação do modelo concluída
+Filter findings	筛选问题	篩選問題	指摘を絞り込む	문제 필터링	Filtrar hallazgos	Filtrer les constats	Befunde filtern	Filtrar achados
+No findings	零发现	零發現	指摘なし	발견 없음	Sin hallazgos	Aucun constat	Keine Befunde	Sem achados
+Specialist agents	专项 Agent	專項 Agent	専門エージェント	전문 에이전트	Agentes especializados	Agents spécialisés	Spezialagenten	Agentes especializados
+Assigned	已分配	已分配	割り当て済み	배정됨	Asignados	Affectés	Zugewiesen	Atribuídos
+No assignment recorded	没有分配记录	沒有分配記錄	割り当て記録なし	배정 기록 없음	Sin asignación registrada	Aucune affectation enregistrée	Keine Zuweisung erfasst	Nenhuma atribuição registrada
+Latest 20 runs	最近 20 次运行	最近 20 次執行	直近 20 件	최근 실행 20건	Últimas 20 ejecuciones	20 dernières exécutions	Letzte 20 Läufe	Últimas 20 execuções
+Failures and timeouts	失败和超时	失敗與逾時	失敗とタイムアウト	실패 및 시간 초과	Fallos y tiempos de espera agotados	Échecs et délais dépassés	Fehler und Zeitüberschreitungen	Falhas e tempos esgotados
+Most tokens first	按 Token 用量从高到低	依 Token 用量遞減	トークン数の多い順	토큰 사용량 내림차순	Más tokens primero	Plus de tokens en premier	Höchster Tokenverbrauch zuerst	Mais tokens primeiro
+Check reported findings	核对报告中的问题	核對報告中的問題	報告された指摘を確認	보고된 문제 검토	Comprobar hallazgos	Vérifier les constats	Gemeldete Befunde prüfen	Verificar achados
+Judge each finding against the code. Feedback and model suggestions are clues only.	对照代码判断每条报告是否属实。开发者反馈和模型建议仅供参考。	對照程式碼判斷每條報告是否屬實。開發者回饋和模型建議僅供參考。	コードと照合して各指摘を判定します。意見やモデルの提案は参考情報です。	코드와 대조해 판단하세요. 피드백과 모델 제안은 참고용입니다.	Contrasta cada hallazgo con el código. Los comentarios y sugerencias del modelo solo orientan.	Vérifiez chaque constat dans le code. Les retours et suggestions du modèle sont indicatifs.	Jeden Befund am Code prüfen. Feedback und Modellvorschläge dienen als Hinweise.	Confira cada achado no código. Comentários e sugestões do modelo são apenas pistas.
+No findings in these reports. Check the workspace, PR and dates.	当前范围内没有可核对的问题。请检查工作区、PR 编号和时间范围。	目前範圍內沒有可核對的問題。請檢查工作區、PR 編號和時間範圍。	指摘がありません。ワークスペース、PR、期間を確認してください。	문제가 없습니다. 작업 공간, PR, 기간을 확인하세요.	Sin hallazgos. Comprueba espacio, PR y fechas.	Aucun constat. Vérifiez l’espace, la PR et les dates.	Keine Befunde. Arbeitsbereich, PR und Zeitraum prüfen.	Sem achados. Verifique espaço, PR e datas.
+Start with a pending finding. Only saved decisions count toward defect rates.	先核对一条待处理问题。保存明确的人工判断后，才能计算确认率和误报比例。	先核對一條待處理問題。儲存明確的人工判斷後，才能計算確認率和誤報比例。	未判定の指摘を確認します。確定して保存した判定のみ集計します。	대기 중인 문제부터 확인하세요. 저장한 판정만 집계합니다.	Empieza por un hallazgo pendiente. Solo cuentan decisiones guardadas.	Commencez par un constat en attente. Seules les décisions enregistrées comptent.	Mit einem offenen Befund beginnen. Nur gespeicherte Entscheidungen zählen.	Comece por um achado pendente. Só decisões salvas contam.
+Decided / reported findings	已判定数 / 报告问题数	已判定數 / 報告問題數	判定済み / 指摘数	판정 완료 / 보고된 문제	Decididos / informados	Tranchés / signalés	Entschieden / gemeldet	Decididos / relatados
+False positives / decided findings	误报数 / 已判定数	誤報數 / 已判定數	誤検出 / 判定済み	오탐 / 판정 완료	Falsos positivos / decididos	Faux positifs / tranchés	Fehlalarme / entschieden	Falsos positivos / decididos
+Harmful / verified suggestions	有害建议数 / 已核实建议数	有害建議數 / 已核實建議數	有害な提案 / 検証済み	유해 제안 / 검증된 제안	Dañinas / verificadas	Nuisibles / vérifiées	Schädlich / geprüft	Nocivas / verificadas
+Duplicates / new, duplicate and recurring findings	重复数 /（新报 + 重复 + 复发）	重複數 /（新報 + 重複 + 復發）	重複 /（新規 + 重複 + 再発）	중복 / (신규 + 중복 + 재발)	Duplicados / (nuevos + duplicados + recurrentes)	Doublons / (nouveaux + doublons + récurrents)	Duplikate / (neu + doppelt + erneut)	Duplicados / (novos + duplicados + recorrentes)
+Confirmed / decided findings	确认缺陷数 / 已判定数	確認缺陷數 / 已判定數	確認済み不具合 / 判定済み	확인된 결함 / 판정 완료	Confirmados / decididos	Confirmés / tranchés	Bestätigt / entschieden	Confirmados / decididos
+With feedback / reported findings	收到反馈的问题数 / 报告问题数	收到回饋的問題數 / 報告問題數	反応あり / 指摘数	피드백 있음 / 보고된 문제	Con comentarios / informados	Avec retours / signalés	Mit Feedback / gemeldet	Com retorno / relatados
+Classified / reported findings	已标注发布类型的问题数 / 报告问题数	已標註發布類型的問題數 / 報告問題數	分類済み / 指摘数	분류됨 / 보고된 문제	Clasificados / informados	Classés / signalés	Klassifiziert / gemeldet	Classificados / relatados
+Feedback, publication and background checks	反馈、发布与后台检查明细	回饋、發布與背景檢查明細	フィードバック、公開とバックグラウンド検査	피드백, 게시 및 백그라운드 검사	Comentarios, publicación y verificaciones	Retours, publication et vérifications	Feedback, Veröffentlichung und Hintergrundprüfungen	Comentários, publicação e verificações
+Audited / completed reviews in this sample	已抽检数 / 样本中已完成的评审数	已抽檢數 / 樣本中已完成的評審數	検査済み / 完了したレビュー	검사 완료 / 완료된 검토	Auditadas / revisiones completadas	Auditées / revues terminées	Geprüft / abgeschlossene Reviews	Auditadas / revisões concluídas
+Confirmed / (confirmed + missed)	确认缺陷数 /（确认缺陷数 + 漏报数）	確認缺陷數 /（確認缺陷數 + 漏報數）	確認済み /（確認済み + 見逃し）	확인 / (확인 + 누락)	Confirmados / (confirmados + omitidos)	Confirmés / (confirmés + omis)	Bestätigt / (bestätigt + übersehen)	Confirmados / (confirmados + omitidos)
+False positives / (confirmed + false positives)	误报数 /（确认缺陷数 + 误报数）	誤報數 /（確認缺陷數 + 誤報數）	誤検出 /（確認済み + 誤検出）	오탐 / (확인 + 오탐)	Falsos positivos / (confirmados + falsos positivos)	Faux positifs / (confirmés + faux positifs)	Fehlalarme / (bestätigt + Fehlalarme)	Falsos positivos / (confirmados + falsos positivos)
+Audit whole runs to find missed defects. Rates describe audited runs only.	想知道漏了多少缺陷？请核对完整变更，包括报告中没有发现问题的任务。下列比例只代表已抽检的任务。	想知道漏了多少缺陷？請核對完整變更，包含零發現任務。比例只代表已抽檢的任務。	見逃しを探すには変更全体を確認します。比率は検査済みの実行のみが対象です。	누락을 찾으려면 전체 변경을 확인하세요. 비율은 검사한 실행에만 해당합니다.	Revisa cambios completos para detectar omisiones. Las tasas solo describen ejecuciones auditadas.	Vérifiez les changements complets pour détecter les oublis. Les taux concernent les exécutions auditées.	Gesamte Änderungen auf übersehene Fehler prüfen. Die Quoten gelten nur für geprüfte Läufe.	Revise as alterações completas para encontrar omissões. As taxas consideram apenas execuções auditadas.
+Select a run and compare the report with the change. Enter 0 for counts you verified as zero.	选择一次运行，对照变更和报告填写下方三项。确认没有时填 0，尚未核实请先留空。	選取一次執行，對照變更和報告填寫三項。確認沒有時填 0，未核實請留空。	実行を選び変更と報告を照合します。ゼロと確認した項目には 0 を入力します。	실행을 선택해 변경과 보고서를 비교하고 없음을 확인한 항목만 0을 입력하세요.	Selecciona una ejecución y compara el informe con el cambio. Escribe 0 solo si lo verificaste.	Sélectionnez une exécution et comparez le rapport au changement. Saisissez 0 si vérifié.	Lauf auswählen und Bericht mit Änderung vergleichen. Nur bei bestätigter Null 0 eintragen.	Escolha uma execução e compare o relatório com a alteração. Digite 0 só após confirmar.
+No completed reviews to audit in the last 30 days.	近 30 天没有可抽检的已完成评审。	近 30 天沒有可抽檢的已完成評審。	過去30日間に検査可能なレビューはありません。	최근 30일간 검사할 완료된 검토가 없습니다.	No hay revisiones completadas para auditar en 30 días.	Aucune revue à auditer sur 30 jours.	Keine prüfbaren Reviews in den letzten 30 Tagen.	Nenhuma revisão concluída em 30 dias para auditar.
+Enable review.routing.evaluation.enabled for a workspace to audit runs.	没有可抽检的工作区。请检查工作区的 review.routing.evaluation.enabled 是否已开启。	沒有可抽檢的工作區。請檢查工作區的 review.routing.evaluation.enabled。	検査にはワークスペースの review.routing.evaluation.enabled を有効にします。	작업 공간의 review.routing.evaluation.enabled를 켜세요.	Activa review.routing.evaluation.enabled en un espacio para auditar.	Activez review.routing.evaluation.enabled dans un espace à auditer.	Für Prüfungen review.routing.evaluation.enabled im Arbeitsbereich aktivieren.	Ative review.routing.evaluation.enabled no espaço para auditar.
+No eligible feedback workspace. Check review_feedback and the repository binding.	没有可用的反馈工作区。请检查触发器的 review_feedback 和仓库绑定。	沒有可用的回饋工作區。請檢查觸發器的 review_feedback 和儲存庫綁定。	対象なし。review_feedback とリポジトリの関連付けを確認します。	대상이 없습니다. review_feedback과 저장소 연결을 확인하세요.	Sin espacio apto. Comprueba review_feedback y la vinculación del repositorio.	Aucun espace admissible. Vérifiez review_feedback et le dépôt associé.	Kein geeigneter Arbeitsbereich. review_feedback und Repository-Zuordnung prüfen.	Nenhum espaço elegível. Confira review_feedback e o vínculo do repositório.
 Compare findings	对比两轮问题	比較兩輪問題	指摘を比較	결과 비교	Comparar hallazgos	Comparer les constats	Befunde vergleichen	Comparar achados
 Publication type	发布类型	發布類型	公開区分	게시 유형	Tipo de publicación	Type de publication	Veröffentlichungsart	Tipo de publicação
 Classify	标注	標註	分類する	분류	Clasificar	Classer	Klassifizieren	Classificar
@@ -161,7 +190,7 @@ False positive share	误报占比	誤報占比	誤検出の割合	오탐 비율	
 Verified misses	核实漏报	核實漏報	確認済みの見逃し	확인된 누락	Omisiones verificadas	Omissions vérifiées	Bestätigte Auslassungen	Omissões verificadas
 Reported findings	报告发现数	報告發現數	報告件数	보고 건수	Hallazgos informados	Constats signalés	Gemeldete Befunde	Achados relatados
 Withdraw audit	撤回抽检	撤回抽檢	検査を撤回	검사 철회	Retirar auditoría	Retirer l’audit	Prüfung zurückziehen	Retirar auditoria
-Latest 100 successful runs only	仅显示最近 100 条成功任务	僅顯示最近 100 條成功任務	最新の成功実行100件のみ	최근 성공한 실행 100개만 표시	Solo las últimas 100 ejecuciones correctas	100 dernières exécutions réussies uniquement	Nur die letzten 100 erfolgreichen Läufe	Apenas as últimas 100 execuções bem-sucedidas
+Latest 100 completed reviews only	仅显示最近 100 条已完成评审	僅顯示最近 100 條已完成評審	最新の完了レビュー100件のみ	최근 완료된 검토 100개만 표시	Últimas 100 revisiones completadas	100 dernières revues terminées	Nur die letzten 100 abgeschlossenen Reviews	Últimas 100 revisões concluídas
 Check the change for missed defects, even when the report is empty. Count each defect once.	即使报告为空，也请核对变更中的漏报。每个缺陷只计一次。	即使報告為空，也請核對變更中的漏報。每個缺陷只計一次。	報告が空でも変更の見逃しを確認し、各不具合を一度だけ数えてください。	보고서가 비어 있어도 변경 사항의 누락을 확인하고 각 결함은 한 번만 세세요.	Revise las omisiones incluso sin hallazgos. Cuente cada defecto una vez.	Vérifiez les omissions même si le rapport est vide. Comptez chaque défaut une seule fois.	Auch leere Berichte auf übersehene Fehler prüfen. Jeden Fehler nur einmal zählen.	Confira omissões mesmo se o relatório estiver vazio. Conte cada defeito uma vez.
 Confirmed defect	确认缺陷	確認缺陷	確認済みの不具合	확인된 결함	Defecto confirmado	Défaut confirmé	Bestätigter Fehler	Defeito confirmado
 False positive	误报	誤報	誤検出	오탐	Falso positivo	Faux positif	Fehlalarm	Falso positivo
@@ -342,6 +371,37 @@ Snapshot lookup errors	快照查找错误	快照查詢錯誤	スナップショ�
 Bypassed preparations	跳过的准备次数	略過的準備次數	省略した準備	건너뛴 준비	Preparaciones omitidas	Préparations ignorées	Übersprungene Vorbereitungen	Preparações ignoradas
 Builds completed	索引构建成功	索引建置成功	索引構築の成功	인덱스 구축 성공	Índices creados	Indexations réussies	Erfolgreicher Indexaufbau	Índices criados
 Builds failed	索引构建失败	索引建置失敗	索引構築の失敗	인덱스 구축 실패	Fallos al crear índices	Échecs d’indexation	Fehlgeschlagener Indexaufbau	Falhas na criação de índices
+First search matches	首次匹配率	首次相符率	初回一致率	첫 검색 일치율	Aciertos iniciales	Succès initial	Ersttrefferquote	Acertos iniciais
+Recovered by retry	补查找回率	補查找回率	再検索の成功率	재검색 성공률	Recuperación al reintentar	Succès après relance	Treffer nach erneutem Versuch	Recuperação na nova busca
+Later source reads	命中后补读对应行	命中後補讀對應行	一致行の再読込	일치 행 후속 읽기	Lecturas de líneas coincidentes	Relecture des lignes trouvées	Nachgelesene Treffer	Releituras das linhas encontradas
+Cited after reading	补读并引用对应行 / 已追踪命中	補讀並引用對應行 / 已追蹤命中	再読後の引用 / 追跡対象	읽은 뒤 인용 / 추적된 검색	Citas tras lectura / aciertos rastreados	Citations après lecture / succès suivis	Zitiert nach Lesen / erfasste Treffer	Citações após leitura / acertos rastreados
+Measured responses	已测量的搜索返回	已測量的搜尋回應	測定済み応答	측정된 응답	Respuestas medidas	Réponses mesurées	Gemessene Antworten	Respostas medidas
+Returned text	返回文本	傳回文字	返されたテキスト	반환된 텍스트	Texto devuelto	Texte renvoyé	Zurückgegebener Text	Texto retornado
+Estimated search tokens	搜索返回 Token 估算	搜尋回應 Token 估算	検索結果の推定トークン	검색 결과 예상 토큰	Tokens estimados de resultados	Tokens estimés des résultats	Geschätzte Ergebnistokens	Tokens estimados dos resultados
+Truncated by rows / bytes	截断次数（行数 / 字节）	截斷次數（行數 / 位元組）	打切り（行数 / バイト）	잘림 (행 / 바이트)	Recortes por filas / bytes	Troncatures par lignes / octets	Gekürzt nach Zeilen / Bytes	Cortes por linhas / bytes
+Bypasses by reason	索引旁路原因	索引略過原因	索引の回避理由	색인 우회 사유	Motivos de omisión del índice	Motifs de contournement	Gründe für Indexumgehung	Motivos para ignorar o índice
+All models	全部模型	所有模型	すべてのモデル	모든 모델	Todos los modelos	Tous les modèles	Alle Modelle	Todos os modelos
+Sample precision	抽检准确率	抽檢準確率	標本適合率	표본 정밀도	Precisión muestral	Précision de l’échantillon	Präzision der Stichprobe	Precisão da amostra
+Confirmed / (confirmed + false positives)	确认缺陷 /（确认缺陷 + 误报）	確認缺陷 /（確認缺陷 + 誤報）	確認済み /（確認済み + 誤検知）	확인 / (확인 + 오탐)	Confirmados / (confirmados + falsos positivos)	Confirmés / (confirmés + faux positifs)	Bestätigt / (bestätigt + Fehlalarme)	Confirmados / (confirmados + falsos positivos)
+Miss rate	漏报率	漏報率	見逃し率	미탐률	Tasa de omisiones	Taux de défauts manqués	Übersehensrate	Taxa de omissões
+Missed / (confirmed + missed)	漏报 /（确认缺陷 + 漏报）	漏報 /（確認缺陷 + 漏報）	見逃し /（確認済み + 見逃し）	미탐 / (확인 + 미탐)	Omitidos / (confirmados + omitidos)	Manqués / (confirmés + manqués)	Übersehen / (bestätigt + übersehen)	Omitidos / (confirmados + omitidos)
+Inspect these runs separately. Failed reviews are excluded from recall.	请单独排查这些运行，失败评审不计入召回率。	請個別檢查這些執行，失敗的評審不計入召回率。	失敗した実行は別途調べてください。再現率から除外されます。	실패한 실행은 별도로 조사하세요. 재현율에서 제외됩니다.	Revise estos fallos aparte. Se excluyen de la exhaustividad.	Vérifiez ces échecs séparément. Ils sont exclus du rappel.	Fehler getrennt prüfen. Sie zählen nicht zum Recall.	Verifique as falhas à parte. São excluídas da revocação.
+Small sample. Compare only similar changes and sampling rules.	样本较少。仅在变更类型和抽样方法相近时比较。	樣本較少。僅在變更類型和抽樣方法相近時比較。	標本が少ないため、同種の変更と抽出条件でのみ比較してください。	표본이 적습니다. 유사한 변경과 추출 기준끼리 비교하세요.	Muestra pequeña. Compare cambios y muestreos similares.	Petit échantillon. Comparez des changements et tirages similaires.	Kleine Stichprobe. Nur ähnliche Änderungen und Auswahlregeln vergleichen.	Amostra pequena. Compare alterações e amostragens semelhantes.
+Risk flagged for specialist review	高风险（已触发专项）	高風險（已觸發專項）	高リスク（専門審査対象）	고위험 (전문 검토 대상)	Riesgo con revisión especializada	Risque soumis à expertise	Risiko mit Fachprüfung	Risco com revisão especializada
+Dry run	试运行	試執行	試行	모의 실행	Simulación	Simulation	Probelauf	Simulação
+Cancelled	已取消	已取消	キャンセル済み	취소됨	Cancelada	Annulé	Abgebrochen	Cancelado
+Executed roles	已执行角色	已執行角色	実行済みロール	실행한 역할	Roles ejecutados	Rôles exécutés	Ausgeführte Rollen	Funções executadas
+Valid checks	有效检查	有效檢查	有効な検査	유효한 검사	Comprobaciones válidas	Vérifications valides	Gültige Prüfungen	Verificações válidas
+Uncovered roles	未覆盖角色	未涵蓋角色	未対応の役割	미검사 역할	Roles sin cubrir	Rôles non couverts	Nicht abgedeckte Rollen	Funções não cobertas
+Insufficient budget	预算不足	預算不足	予算不足	예산 부족	Presupuesto insuficiente	Budget insuffisant	Budget unzureichend	Orçamento insuficiente
+Duplicate candidates	重复候选	重複候選	重複候補	중복 후보	Candidatos duplicados	Candidats en double	Doppelte Kandidaten	Candidatos duplicados
+Verification requests	复核请求	複核請求	検証リクエスト	재검증 요청	Solicitudes de verificación	Demandes de vérification	Verifikationsanfragen	Pedidos de verificação
+Most requests first	按请求数降序	依請求數遞減	リクエスト数順	요청 수 내림차순	Más solicitudes primero	Plus de requêtes d’abord	Meiste Anfragen zuerst	Mais requisições primeiro
+PRs with assignments	分配专项的 PR 运行占比	分配專項的 PR 執行比例	専門担当を割り当てた PR の割合	전문 역할이 할당된 PR 비율	PR con asignaciones	PR avec attribution	PR mit Zuweisung	PRs com atribuições
+Executed / assigned roles	已执行 / 已分配角色	已執行 / 已分配角色	実行 / 割り当て	실행 / 할당 역할	Roles ejecutados / asignados	Rôles exécutés / attribués	Ausgeführt / zugewiesen	Funções executadas / atribuídas
+Uncached input	未缓存输入	未快取輸入	非キャッシュ入力	비캐시 입력	Entrada sin caché	Entrée hors cache	Ungecachte Eingabe	Entrada sem cache
+Timeouts	超时	逾時	タイムアウト	시간 초과	Tiempos de espera agotados	Délais dépassés	Zeitüberschreitungen	Tempo esgotado
+Clean reviews without publication	其中零发现未发布	其中零發現未發佈	うち指摘なしで未公開	발견 없이 미게시	Sin hallazgos ni publicación	Dont revues sans constat ni publication	Davon ohne Befund und Veröffentlichung	Sem achados e sem publicação
 Query match rate	查询匹配率	查詢相符率	クエリの一致率	쿼리 일치율	Tasa de consultas con coincidencias	Taux de requêtes avec résultats	Trefferquote der Suchanfragen	Taxa de consultas com resultados
 Queries with matches	有匹配的查询	有相符結果的查詢	一致結果のあるクエリ	일치 결과가 있는 쿼리	Consultas con coincidencias	Requêtes avec résultats	Suchanfragen mit Treffern	Consultas com resultados
 Empty queries	无匹配的查询	無相符結果的查詢	結果のないクエリ	결과가 없는 쿼리	Consultas sin coincidencias	Requêtes sans résultats	Suchanfragen ohne Treffer	Consultas sem resultados

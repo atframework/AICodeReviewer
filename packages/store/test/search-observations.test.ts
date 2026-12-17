@@ -26,6 +26,9 @@ describe.each(["sqlite", "postgres"] as const)("stored search observations (%s)"
         { id: "miss", workspace: "beta", occurredAt: 105, kind: "lookup", outcome: "miss", durationMs: 50.1 },
         { id: "end", workspace: "alpha", occurredAt: 110, kind: "lookup", outcome: "hit" },
         { id: "updated", workspace: "alpha", occurredAt: 111, kind: "incremental", outcome: "published", durationMs: 230 },
+        { id: "compact", workspace: "alpha", occurredAt: 120, kind: "query", outcome: "matched", durationMs: 30,
+          truncated: true, delivery: { bytes: 182, tokens: 57, retry: "literal", truncation: "rows" } },
+        { id: "legacy", workspace: "beta", occurredAt: 120, kind: "query", outcome: "matched", durationMs: 30, truncated: false },
         { id: "broken", workspace: "alpha", occurredAt: 112, kind: "validation", outcome: "lookup:content" },
       ];
       await writer.append(events);
@@ -37,6 +40,8 @@ describe.each(["sqlite", "postgres"] as const)("stored search observations (%s)"
       try {
         await separate.append(events);
         const window = { from: 100, to: 110 };
+        expect(await reader.read({ from: 120, to: 121 })).toMatchObject([{ events: 2, measured: 1, retries: 1,
+          output_bytes: 182, estimated_tokens: 57, row_limits: 1, byte_limits: 0 }]);
         const rows = await reader.read(window);
         expect(rows.map(row => [row.outcome, Number(row.events), row.duration_bucket]).sort()).toEqual([["hit", 1, 1], ["miss", 1, 2]]);
         expect(await reader.workspaces(window)).toEqual({ ids: ["alpha", "beta"], truncated: false });

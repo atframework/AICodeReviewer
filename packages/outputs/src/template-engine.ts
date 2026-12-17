@@ -72,6 +72,7 @@ export interface TemplateContext {
 		readonly id?: string;
 	};
 	readonly atMentions?: string;
+	readonly specialistAgents?: string;
 	readonly problems?: readonly TemplateProblem[];
 	readonly problem?: TemplateProblem;
 	readonly summary?: string;
@@ -408,6 +409,9 @@ const BUILTIN_SUMMARY_TEMPLATE = `## AI Code Review Summary
 {{#if vcs.sourcePath}}
 **Source**: {{vcs.sourcePath}}
 {{/if}}
+{{#if specialistAgents}}
+**Assigned specialist agents**: {{specialistAgents}}
+{{/if}}
 {{#if vcs.workspace}}
 **Workspace**: {{vcs.workspace}}
 {{/if}}
@@ -446,6 +450,9 @@ No summary provided.
 `;
 
 const BUILTIN_PROBLEM_TEMPLATE = `**{{problem.severity}} · {{problem.category}}**
+{{#if specialistAgents}}
+**Assigned specialist agents**: {{specialistAgents}}
+{{/if}}
 
 {{problem.message}}
 
@@ -497,6 +504,9 @@ const BUILTIN_GITEA_ISSUE_SUMMARY_TEMPLATE = `## AI Code Review Report
 {{/if}}
 {{#if vcs.sourcePath}}
 **Source**: {{vcs.sourcePath}}
+{{/if}}
+{{#if specialistAgents}}
+**Assigned specialist agents**: {{specialistAgents}}
 {{/if}}
 {{#if vcs.workspace}}
 **Workspace**: {{vcs.workspace}}
@@ -577,6 +587,9 @@ const BUILTIN_FEISHU_SUMMARY_TEMPLATE = `{{#if summaryTitle}}## {{summaryTitle}}
 {{#if vcs.sourcePath}}
 - Source: \`{{vcs.sourcePath}}\`
 {{/if}}
+{{#if specialistAgents}}
+- Assigned specialist agents: {{specialistAgents}}
+{{/if}}
 {{#if vcs.workspace}}
 - Workspace: \`{{vcs.workspace}}\`
 {{/if}}
@@ -634,6 +647,9 @@ const BUILTIN_WECOM_SUMMARY_TEMPLATE = `{{#if summaryTitle}}## {{summaryTitle}}{
 {{/if}}
 {{#if vcs.sourcePath}}
 - Source: \`{{vcs.sourcePath}}\`
+{{/if}}
+{{#if specialistAgents}}
+- Assigned specialist agents: {{specialistAgents}}
 {{/if}}
 {{#if vcs.workspace}}
 - Workspace: \`{{vcs.workspace}}\`

@@ -516,6 +516,7 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | --- | --- | --- | --- |
 | `agent.default` | enum | `builtin` | 内置 Pi SDK Agent |
 | `agent.timeout_seconds` | int > 0 | `1800` | 内置 Agent 单次执行时限 |
+| `agent.review_progress_hints` | boolean | `true` | 内置评审对重复读取和即将超时提供收尾提示 |
 | `agent.auto_approve` | boolean | `true` | 传给所选 CLI adapter；CLI 支持时 false 取消自动批准；`native-llm` 不使用 |
 | `agent.sandbox` | object | `{}` | CLI 沙箱后端；`native-llm` 不使用 |
 | `agent.sandbox.kind` | enum | — | sandbox kind（见枚举表） |

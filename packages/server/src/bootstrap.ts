@@ -1943,6 +1943,7 @@ function createChannelRendering(
   baseDir: string,
   targetUrlTemplates: TargetUrlTemplateOptions = {},
   resolvedMention?: string,
+  specialistAgents?: string,
 ): {
   readonly mentionText: string;
   readonly repository?: TemplateRepo | undefined;
@@ -2013,6 +2014,7 @@ function createChannelRendering(
       const renderedMarkdown = normalize(
         resolver.render("problem", {
           ...baseTemplateContext,
+          ...(specialistAgents ? { specialistAgents } : {}),
           ...(resolvedMention !== undefined
             ? { atMentions: resolvedMention }
             : {}),
@@ -2030,6 +2032,7 @@ function createChannelRendering(
       return normalize(
         resolver.render("summary", {
           ...baseTemplateContext,
+          ...(specialistAgents ? { specialistAgents } : {}),
           ...(resolvedMention !== undefined
             ? { atMentions: resolvedMention }
             : {}),
@@ -2685,6 +2688,7 @@ export function createOutputPublisherFromConfig(
   authorGuesser?: ChannelAuthorGuesser,
   cardActionIssuer?: CardActionIssuerOptions,
   feedbackContext?: { store: ReviewFeedbackStore; runId: string; payload: unknown; diff?: ParsedDiff },
+  specialistAgents?: string,
 ): ReviewOutputPublisher | undefined {
   const channels = config.outputs.channels;
   if (channels.length === 0) {
@@ -2858,6 +2862,8 @@ export function createOutputPublisherFromConfig(
     repoRef,
     baseDir,
     targetUrlTemplates,
+    undefined,
+    specialistAgents,
   );
   const publishEmptySummary = noProblemsAction === "publish";
   const channelSeverityLabelPrefix = readString(
@@ -3939,6 +3945,7 @@ export function createOutputPublisherFromConfig(
           baseDir,
           targetUrlTemplates,
           mention,
+          specialistAgents,
         );
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           appRendering.renderProblem(problem),
@@ -4112,6 +4119,7 @@ export function createOutputPublisherFromConfig(
           baseDir,
           targetUrlTemplates,
           mention,
+          specialistAgents,
         );
         const aggregated: FeishuBotAggregatedOptions | undefined =
           options?.summaryIssueUrl
@@ -4217,6 +4225,7 @@ export function createOutputPublisherFromConfig(
           baseDir,
           targetUrlTemplates,
           mention,
+          specialistAgents,
         );
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           reportRendering.renderProblem(problem),
@@ -4348,6 +4357,7 @@ export function createOutputPublisherFromConfig(
           baseDir,
           targetUrlTemplates,
           mention,
+          specialistAgents,
         );
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           reportRendering.renderProblem(problem),
@@ -4722,6 +4732,7 @@ export function createOutputPublisherResolverFromConfig(
               authorGuesser,
               options.cardActionIssuer,
               feedbackContext,
+              runtime?.specialistAgents,
             );
             return publisher
               ? {
@@ -4751,6 +4762,7 @@ export function createOutputPublisherResolverFromConfig(
               authorGuesser,
               options.cardActionIssuer,
               feedbackContext,
+              runtime?.specialistAgents,
             );
             return publisher
               ? {
@@ -6015,6 +6027,7 @@ async function bootstrapServerAppCore(
     }) : undefined;
     observability = {
       ...(store ? { store } : {}),
+      ...(specialistQueue ? { specialistAgents: specialistQueue.agents } : {}),
       ...(routingOptions ? { routingStats: createRoutingStatsReader(routingOptions), routingSeries: createRoutingSeriesReader(routingOptions) } : {}),
       ...(improvementReports ? { improvementReports } : {}),
       ...(feedbackStore ? { quality: createQualityReader(feedbackStore, async () => {
@@ -6379,6 +6392,7 @@ async function bootstrapServerAppCore(
         : undefined,
       agentAdapter: selectedAgentAdapter,
       agentTimeoutMs: agentConfig.agent.timeout_seconds * 1000,
+      reviewProgressHints: agentConfig.agent.review_progress_hints !== false,
       agentAutoApprove: agentConfig.agent.auto_approve,
       contextCompaction: contextCompactionFromConfig(agentConfig),
       webSearch: webSearchFromConfig(agentConfig, selectedAgentAdapter?.kind !== "builtin" || builtinPackageAllowed(generationConfig, "pi-web-access", workspaceId), selectedAgentAdapter?.kind === "builtin"),
@@ -6388,7 +6402,7 @@ async function bootstrapServerAppCore(
         restoreBuiltinPackages: (items) => piPackages.restorePinned(items, workspaceId) } : {}),
       tgrepSearch: (input) => tgrepIndexManager.prepare(input),
       tgrepQueryPlanSampleRate: generationConfig.observability?.review_metrics?.query_plan_sample_rate ?? 0,
-      onTgrepBypass: (workspace) => tgrepIndexManager.recordLookup(workspace, "bypass"),
+      onTgrepBypass: (workspace, reason) => tgrepIndexManager.recordBypass(workspace, reason),
       ignoreLabelsResolver: (id: string) => {
         if (id === workspaceId)
           return reviewPolicy.labels?.ignore ?? ["aicr:ignore", "aicr-ignore"];
@@ -6493,6 +6507,8 @@ async function bootstrapServerAppCore(
     runtimeDirsResolver,
     vcs: createVcsAdapterFromConfig(config, baseDir),
     ...defaultRoute,
+    ...(specialistQueue ? { assignedSpecialists: async (workspaceId: string, id: string) =>
+      (await specialistQueue.agents([{ workspaceId, id }])).get(id)?.assigned ?? [] } : {}),
     modelOptionsResolver,
     optionsResolver: resolveRunOptions,
     ...(store && modelRequestStore ? { runWithReviewDag: (context, options) => reviewRunDag
@@ -6543,13 +6559,14 @@ async function bootstrapServerAppCore(
       : undefined,
     agentAdapter,
     agentTimeoutMs: config.agent.timeout_seconds * 1000,
+    reviewProgressHints: config.agent.review_progress_hints !== false,
     contextCompaction: contextCompactionFromConfig(config),
     webSearch: webSearchFromConfig(config, agentAdapter?.kind !== "builtin" || builtinPackageAllowed(config, "pi-web-access"), agentAdapter?.kind === "builtin"),
     builtinDelegateEvidence: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-subagents"),
     builtinLensEnabled: agentAdapter?.kind === "builtin" && builtinPackageAllowed(config, "pi-lens"),
     tgrepSearch: (input) => tgrepIndexManager.prepare(input),
     tgrepQueryPlanSampleRate: config.observability?.review_metrics?.query_plan_sample_rate ?? 0,
-    onTgrepBypass: (workspace) => tgrepIndexManager.recordLookup(workspace, "bypass"),
+    onTgrepBypass: (workspace, reason) => tgrepIndexManager.recordBypass(workspace, reason),
     ignoreLabelsResolver: (workspaceId) => {
       try {
         const workspace = resolveWorkspaceConfig(config, workspaceId);

@@ -139,8 +139,8 @@ it.each(platforms)(
     const calls: { url: string; body: Record<string, unknown> }[] = [];
     vi.stubGlobal("fetch", apiFixture(platform, calls));
     config.outputs.templates = {
-      p: "Problem: {{problem.message}}",
-      s: "Summary: {{summary}}",
+      p: "Problem: {{problem.message}} ({{specialistAgents}})",
+      s: "Summary: {{summary}} ({{specialistAgents}})",
     };
     config.outputs.channels[0]!.templates = { problem: "p", summary: "s" };
     config.workspaces.instances.ws!.outputs = {
@@ -159,7 +159,7 @@ it.each(platforms)(
     });
     const publisher = await createOutputPublisherResolverFromConfig(config)({
       reviewEvent: event,
-    });
+    }, { sourceRoot: process.cwd(), specialistAgents: "migration, recovery" });
     const problem = {
       file: "src/a.ts",
       line: 1,
@@ -177,5 +177,6 @@ it.each(platforms)(
     const text = String(writes[0]!.body.text ?? writes[0]!.body.content);
     expect(text.match(/unique problem/gu)).toHaveLength(1);
     expect(text).toContain("Summary:");
+    expect(text.match(/migration, recovery/gu)).toHaveLength(2);
   },
 );

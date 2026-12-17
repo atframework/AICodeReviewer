@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isLlmQuotaExhaustedError, LlmProviderError, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
 import type { ReviewModelRequestJournal } from "@aicr/store";
-import { runBuiltinAgentProcess } from "../src/builtin-agent-process.js";
+import { reviewProgressHints, runBuiltinAgentProcess } from "../src/builtin-agent-process.js";
 
 const model: ModelSpec = {
   providerKind: "openai_compatible",
@@ -13,6 +13,20 @@ const model: ModelSpec = {
   contextWindow: 32_768,
   maxOutputTokens: 512,
 };
+
+it("reserves time for finalization and never counts parallel reads or bounded telemetry as stalled turns", () => {
+  const hint = reviewProgressHints(60_000, 100);
+  for (let turn = 1; turn <= 70; turn++) expect(hint(turn, turn, 100 + turn * 500)).toBeUndefined();
+  for (let i = 0; i < 5; i++) expect(hint(70, 70, 35_200)).toBeUndefined();
+  for (let i = 1; i <= 5; i++) expect(hint(70 + i, undefined, 35_300)).toBeUndefined();
+  expect(hint(76, undefined, 56_000)).toContain("Time is short");
+  expect(hint(77, undefined, 56_001)).toBeUndefined();
+  const stalled = reviewProgressHints(60_000, 0);
+  for (const i of [1, 2, 3, 4, 5]) expect(stalled(i, i < 3 ? 1 : 2, i * 100)).toBeUndefined();
+  expect(stalled(6, 2, 600)).toContain("no new evidence");
+  expect(stalled(7, 2, 700)).toBeUndefined();
+  expect(stalled(8, 3, 46_000)).toContain("Time is short");
+});
 
 /** Minimal worker that settles one model response. */
 function oneRequestWorker(compacting = false, retry = false, onModelHead?: () => void): SandboxBackend {
@@ -99,14 +113,19 @@ describe("built-in host model failures", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { code: "insufficient_quota" } }, {
       status: 429, headers: { "retry-after": "17" },
     })));
-    const error = await runWithModel().catch((caught: unknown) => caught);
+    const settle = vi.fn(async () => {});
+    const error = await runWithModel({}, { begin: async () => settle }).catch((caught: unknown) => caught);
+    expect(settle).toHaveBeenCalledWith({ state: "rejected", status: 429, retryAfterSeconds: 17 });
     expect(error).toBeInstanceOf(LlmProviderError);
     expect(error).toMatchObject({ status: 429, retryAfter: "17", responseBody: expect.stringContaining("insufficient_quota") });
     expect(isLlmQuotaExhaustedError(error)).toBe(true);
   });
 
   it("records an upstream read failure and the terminal event of its linked retry", async () => {
-    const failure = new ReadableStream({ start(controller) { controller.error(new Error("fixture read error")); } });
+    const failure = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode("data: {}\n\n")); },
+      pull(controller) { controller.error(new Error("fixture read error")); },
+    });
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(failure, { headers: { "content-type": "text/event-stream" } }))
       .mockResolvedValueOnce(new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }));
@@ -118,7 +137,9 @@ describe("built-in host model failures", () => {
       spawn: { command: ["node", "unused"], cwd: process.cwd(), timeoutMs: 5_000 },
     })).resolves.toMatchObject({ requestCount: 2 });
     expect(settle.mock.calls).toEqual([
-      [{ state: "interrupted", status: 200, interruptionReason: "upstream_read", terminalEvent: "missing" }],
+      [{ state: "interrupted", status: 200, interruptionReason: "upstream_read", terminalEvent: "missing",
+        stream: { headersMs: expect.any(Number), firstByteMs: expect.any(Number), lastByteMs: expect.any(Number),
+          bytes: 10, elapsedMs: expect.any(Number), remainingMs: expect.any(Number) } }],
       [{ state: "completed", status: 200, retryOfTurn: 1, terminalEvent: "observed" }],
     ]);
   });
@@ -138,7 +159,8 @@ describe("built-in host model failures", () => {
       spawn: { command: ["node", "unused"], cwd: process.cwd(), timeoutMs: 5_000, signal: stop.signal },
     });
     await expect(run).rejects.toThrow(reason === "worker_exit" ? /worker did not settle/u : /aborted/u);
-    expect(settle).toHaveBeenCalledWith({ state: "interrupted", status: 200, interruptionReason: reason, terminalEvent: "missing" });
+    expect(settle).toHaveBeenCalledWith({ state: "interrupted", status: 200, interruptionReason: reason, terminalEvent: "missing",
+      stream: expect.objectContaining({ bytes: 0, headersMs: expect.any(Number) }) });
   });
 
   it.each([

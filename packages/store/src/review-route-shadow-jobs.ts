@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type { ReviewModelRequestReceipt } from "./review-model-requests.js";
 import type { StoreDb } from "./database.js";
 import { metricBucket } from "./review-metric-rollup-schema.js";
 import type { ReviewRouteDecisionKey } from "./review-route-decisions.js";
@@ -289,8 +290,128 @@ export const FEEDBACK_ANALYSIS_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_
 
 export const SPECIALIST_SHADOW_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_shadow", "specialist_shadow");
 
+export const SPECIALIST_ASSIGNMENTS_SQL = "ALTER TABLE specialist_shadow_jobs ADD COLUMN assigned_roles TEXT;";
+
+const specialistRoles = new Set(["migration", "recovery", "access", "deployment", "memory_safety", "concurrency",
+  "compatibility", "configuration", "performance"]);
+
+function assignedRoles(row: { assigned_roles: string | null; assessment_json: string | null }) {
+  // Pre-047 jobs only recorded their selected roles in a completed assessment.
+  try {
+    const roles: unknown = row.assigned_roles?.split(",") ??
+      (row.assessment_json ? JSON.parse(row.assessment_json)?.risk?.roles : undefined);
+    return Array.isArray(roles) ? roles.filter((role: string) => specialistRoles.has(role)) : [];
+  } catch { return []; }
+}
+
+interface SpecialistDetail {
+  assigned: string[];
+  completed: string[];
+  executed: string[];
+  failed: string[];
+  uncovered: string[];
+  valid: string[];
+  duplicates: string[];
+  findings: string[];
+  confirmed: string[];
+  refuted: string[];
+  inconclusive: string[];
+  requests: number;
+  verificationRequests: number;
+  tokens: number | null;
+  durationMs: number | null;
+  costMicros: number | null;
+  budget: boolean;
+  blocked: boolean;
+  settled: boolean;
+}
+
+type SpecialistRecord = { run_id: string; workspace_id: string; assigned_roles: string | null;
+  assessment_json: string | null; phase: string | null; receipt_json: string | null; state: string; cost_micros: number | string | null };
+
+function specialistSummary(row: SpecialistRecord): SpecialistDetail {
+  const assigned = assignedRoles(row);
+  const stats: SpecialistDetail = {
+    assigned, completed: [], executed: [], failed: [], uncovered: [], valid: [], duplicates: [], findings: [],
+    confirmed: [], refuted: [], inconclusive: [], requests: 0, verificationRequests: 0, tokens: null,
+    costMicros: row.cost_micros === null ? null : Number(row.cost_micros), durationMs: null,
+    budget: false, blocked: false, settled: row.state === "settled",
+  };
+  if (!stats.settled || !row.assessment_json) return stats;
+  try {
+    const data = JSON.parse(row.assessment_json);
+    const reason = data?.assessment?.reason ?? data?.reason;
+    stats.budget = reason === "shadow_budget";
+    stats.blocked = Boolean(reason) && !stats.budget;
+    if (Number.isSafeInteger(data?.durationMs) && data.durationMs >= 0) stats.durationMs = data.durationMs;
+    if (Array.isArray(data?.risk?.uncovered)) {
+      stats.uncovered = data.risk.uncovered.filter((role: string) => specialistRoles.has(role));
+    }
+    if (!Array.isArray(data?.checks)) return stats;
+    for (const check of data.checks) {
+      const role = check?.role;
+      if (!assigned.includes(role)) continue;
+      if (check.state === "duplicate") stats.duplicates.push(role);
+      else if (check.state === "finding") {
+        stats.findings.push(role);
+        if (check.verdict === "confirmed") stats.confirmed.push(role);
+        else if (check.verdict === "refuted" || check.verdict === "pre_existing") stats.refuted.push(role);
+        else stats.inconclusive.push(role);
+      } else if (check.state === "insufficient") stats.inconclusive.push(role);
+      else if (check.state !== "none") stats.failed.push(role);
+      if (check.state === "none" || check.state === "finding") stats.valid.push(role);
+    }
+  } catch { stats.blocked = true; }
+  return stats;
+}
+
+function addSpecialistRequest(stats: SpecialistDetail, row: SpecialistRecord) {
+  if (!row.phase?.startsWith("specialist_")) return;
+  const role = row.phase.slice("specialist_".length);
+  if (!specialistRoles.has(role) && role !== "verify") return;
+  let receipt: ReviewModelRequestReceipt | undefined;
+  try { if (row.receipt_json) receipt = JSON.parse(row.receipt_json); } catch { return; }
+  // Journal start alone cannot prove the provider was contacted.
+  if (!receipt || receipt.state === "not_sent") return;
+  const usage = receipt.usage;
+  const tokens = usage?.totalTokens ?? (usage?.promptTokens !== undefined && usage.completionTokens !== undefined
+    ? usage.promptTokens + usage.completionTokens : null);
+  if (!stats.requests) stats.tokens = 0;
+  stats.tokens = stats.tokens === null || tokens === null ? null : stats.tokens + tokens;
+  stats.requests++;
+  if (role === "verify") { stats.verificationRequests++; return; }
+  if (!stats.executed.includes(role)) stats.executed.push(role);
+  if (receipt.state === "completed") {
+    if (!stats.completed.includes(role)) stats.completed.push(role);
+  } else if (!stats.failed.includes(role)) stats.failed.push(role);
+}
+
 export function createSpecialistShadowStore(store: StoreDb, namespace: string) {
-  return sealedJobs(store, namespace, "specialist_shadow_jobs");
+  const { query } = shadowLifecycle(store, namespace, "specialist_shadow_jobs");
+  return {
+    ...sealedJobs(store, namespace, "specialist_shadow_jobs"),
+    async agents(runs: readonly { id: string; workspaceId: string }[]) {
+      const result = new Map<string, SpecialistDetail>();
+      if (!runs.length) return result;
+      const scopes = new Map(runs.map(run => [run.id, run.workspaceId]));
+      // The journal belongs to the shadow execution. Never load sealed patches here.
+      const rows = await query<SpecialistRecord>(`SELECT j.run_id,j.workspace_id,j.assigned_roles,
+          j.assessment_json,j.state,j.cost_micros,r.phase,r.receipt_json
+        FROM specialist_shadow_jobs j LEFT JOIN review_model_requests r
+          ON r.namespace=j.namespace AND r.workspace_id=j.workspace_id AND r.run_id=j.execution_id
+        WHERE j.namespace=? AND j.run_id IN (${[...scopes.keys()].map(() => "?").join(",")}) ORDER BY j.run_id,r.model_turn`, [namespace, ...scopes.keys()]);
+      for (const row of rows) {
+        if (scopes.get(row.run_id) !== row.workspace_id) continue;
+        let agents = result.get(row.run_id);
+        if (!agents) {
+          agents = specialistSummary(row);
+          result.set(row.run_id, agents);
+        }
+        addSpecialistRequest(agents, row);
+      }
+      return result;
+    },
+  };
 }
 
 export function createCandidateShadowStore(store: StoreDb, namespace: string) {
@@ -305,12 +426,14 @@ function sealedJobs(store: StoreDb, namespace: string, table: SealedJobTable) {
   const { lifecycle, query, statementNow } = shadowLifecycle(store, namespace, table);
   return {
     ...lifecycle,
-    async enqueue(runId: string, workspaceId: string, digest: string, configSnapshotId: string, sealed: string) {
+    async enqueue(runId: string, workspaceId: string, digest: string, configSnapshotId: string, sealed: string, roles?: readonly string[]) {
+      const specialist = table === "specialist_shadow_jobs";
       const rows = await query(`INSERT INTO ${table}
-        (namespace, run_id, workspace_id, decision_id, phase, execution_id, state, enqueued_at, deadline, source_json, config_snapshot_id)
-        VALUES (?, ?, ?, ?, 'shadow', ?, 'queued', ${statementNow}, ${statementNow} + ?, ?, ?)
+        (namespace, run_id, workspace_id, decision_id, phase, execution_id, state, enqueued_at, deadline, source_json, config_snapshot_id${specialist ? ", assigned_roles" : ""})
+        VALUES (?, ?, ?, ?, 'shadow', ?, 'queued', ${statementNow}, ${statementNow} + ?, ?, ?${specialist ? ", ?" : ""})
         ON CONFLICT (namespace, run_id) DO NOTHING RETURNING run_id`,
-      [namespace, runId, workspaceId, digest, randomUUID(), taskMs, boundedJson({ sealed }, 192 * 1024), configSnapshotId]);
+      [namespace, runId, workspaceId, digest, randomUUID(), taskMs, boundedJson({ sealed }, 192 * 1024), configSnapshotId,
+        ...(specialist ? [roles?.join(",") ?? null] : [])]);
       return rows.length === 1;
     },
     async read(workspaceId: string, runId: string) {

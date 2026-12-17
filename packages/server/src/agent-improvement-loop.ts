@@ -114,7 +114,10 @@ function modelSignal(row: ModelRequests[number], retry: ModelRequests[number] | 
   const receipt = row.receipt;
   const evidence = [`state=${receipt?.state ?? "unknown"}`, `http=${receipt?.status ?? "unrecorded"}`,
     `interruption=${receipt?.interruptionReason ?? "unrecorded"}`, `terminal=${receipt?.terminalEvent ?? "unrecorded"}`,
-    `linked_retry=${retry?.receipt?.state ?? (retry ? "unknown" : "unrecorded")}`].join(", ");
+    `linked_retry=${retry?.receipt?.state ?? (retry ? "unknown" : "unrecorded")}`,
+    ...(receipt?.stream ? [`headers_ms=${receipt.stream.headersMs ?? "none"}`,
+      `first_byte_ms=${receipt.stream.firstByteMs ?? "none"}`, `last_byte_ms=${receipt.stream.lastByteMs ?? "none"}`,
+      `bytes=${receipt.stream.bytes}`, `elapsed_ms=${receipt.stream.elapsedMs}`, `remaining_ms=${receipt.stream.remainingMs}`] : [])].join(", ");
   const missing = receipt?.interruptionReason ? "upstream or worker cause for the recorded event" : "transport interruption reason";
   // Keep unclassified interruptions separate from host-confirmed, distinct causes on the same model.
   const identity = receipt?.interruptionReason ? contentHashOf([variant, receipt.interruptionReason]) : variant;
@@ -124,7 +127,9 @@ function modelSignal(row: ModelRequests[number], retry: ModelRequests[number] | 
 }
 
 function summarizeHostedReviewRequests(requests: ModelRequests) {
-  const empty = () => ({ completed: 0, with_token_usage: 0, reported_total_tokens: 0 });
+  const empty = () => ({ completed: 0, with_token_usage: 0, reported_total_tokens: 0,
+    breakdown: undefined as { samples: number; cached: number; written: number; uncached: number; output: number } | undefined,
+    catalog: undefined as { samples: number; estimate_usd: number } | undefined });
   const phases = { diff_summary: empty(), review_session: empty(), session_compaction: empty(), legacy_compaction: empty() };
   const summaryPasses = new Map<string, number>();
   let largestSummaryPass = 0;
@@ -139,6 +144,21 @@ function summarizeHostedReviewRequests(requests: ModelRequests) {
       usage.with_token_usage++;
       usage.reported_total_tokens += row.receipt.usage.totalTokens;
     }
+    const bill = row.receipt.usage;
+    if (bill?.promptTokens !== undefined && bill.completionTokens !== undefined && bill.cachedPromptTokens !== undefined &&
+        bill.promptTokens >= bill.cachedPromptTokens + (bill.cacheCreationTokens ?? 0)) {
+      const split = usage.breakdown ??= { samples: 0, cached: 0, written: 0, uncached: 0, output: 0 };
+      split.samples++;
+      split.cached += bill.cachedPromptTokens;
+      split.written += bill.cacheCreationTokens ?? 0;
+      split.uncached += bill.promptTokens - bill.cachedPromptTokens - (bill.cacheCreationTokens ?? 0);
+      split.output += bill.completionTokens;
+    }
+    if (row.receipt.pricing === "catalog" && row.receipt.estimatedCostUsd !== undefined) {
+      const cost = usage.catalog ??= { samples: 0, estimate_usd: 0 };
+      cost.samples++;
+      cost.estimate_usd += row.receipt.estimatedCostUsd;
+    }
     if (phase === "diff_summary") {
       const count = (summaryPasses.get(row.invocationId) ?? 0) + 1;
       summaryPasses.set(row.invocationId, count);
@@ -151,6 +171,7 @@ function summarizeHostedReviewRequests(requests: ModelRequests) {
 export function collectSignals(run: AgentRun, requests: ModelRequests) {
   const signals = new Map<string, Signal>();
   const model429 = new Map<string, Set<ModelRequestPhase>>();
+  const cooldowns = new Map<string, number>();
   const responseLimitPhases = new Set<ModelRequestPhase>();
   function add(signal: Signal) { signals.set(signal.id, signal); }
   const hosted = run.hostedReview && summarizeHostedEvidence(run);
@@ -183,7 +204,8 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
     const repeated = duplicates.reduce((sum, [, value]) => sum + value.repeatedEvidence, 0);
     // A delivery from the host cache spends budget but cannot by itself establish another source read.
     const needsReadCheck = repeated > (hosted ? hosted.cachedRepeats : 0);
-    if (count > reviewRequestReference || needsReadCheck) {
+    // Volume alone cannot distinguish a large change from repeated work.
+    if (needsReadCheck) {
       const code = count > reviewRequestReference ? "review_request_count_high" : "review_evidence_read_repeated";
       add(signalFor("agent", "review_session", code,
         `${count} completed review requests (reference ${reviewRequestReference}). Repeated successful reads: ${repeated}${duplicates.length
@@ -191,11 +213,19 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
         "Missing: proof of redundant work. Inspect: request and delivery counts, cache status and coverage. Pass: equivalent evidence with fewer redundant requests or source reads.", undefined, needsReadCheck));
     }
   }
+  let unclassifiedInterruptions = 0;
+  let recoveredInterruptions = 0;
   const retries = new Map<string, ModelRequests[number]>();
-  for (const row of execution) {
-    if (row.receipt?.retryOfTurn === undefined) continue;
-    const key = `${row.invocationId}:${row.receipt.retryOfTurn}`;
-    if (!retries.has(key) || row.receipt.state === "completed") retries.set(key, row);
+  const retryKey = (row: ModelRequests[number], turn: number) =>
+    JSON.stringify([row.invocationId, row.phase, row.providerId, row.modelId, turn]);
+  const recovered = (row?: ModelRequests[number]) => row?.receipt?.state === "completed" && row.receipt.terminalEvent !== "missing";
+  // Follow a chain once, from its newest receipt. Never infer retries from adjacent turns.
+  for (const row of execution.filter(r => r.receipt?.retryOfTurn !== undefined).sort((a, b) => b.turn - a.turn)) {
+    const turn = row.receipt!.retryOfTurn!;
+    if (turn >= row.turn) continue;
+    const key = retryKey(row, turn);
+    const next = retries.get(retryKey(row, row.turn));
+    if (!recovered(retries.get(key))) retries.set(key, recovered(next) ? next! : row);
   }
   for (const row of execution) {
     const state = row.receipt?.state ?? "unknown_receipt";
@@ -213,9 +243,21 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
       const phases = model429.get(variant) ?? new Set<ModelRequestPhase>();
       phases.add(row.phase);
       model429.set(variant, phases);
+      const seconds = row.receipt?.retryAfterSeconds;
+      if (seconds !== undefined) cooldowns.set(variant, Math.max(seconds, cooldowns.get(variant) ?? 0));
       continue;
     }
-    const signal = modelSignal(row, retries.get(`${row.invocationId}:${row.turn}`), code, variant);
+    const retry = retries.get(retryKey(row, row.turn));
+    if (state === "interrupted") {
+      // A legacy HTTP success without a terminal marker, cause or retry cannot establish a transport failure.
+      if (run.status === "succeeded" && !row.receipt?.interruptionReason && !row.receipt?.terminalEvent &&
+          !retry && (http === undefined || (http >= 200 && http < 300))) {
+        unclassifiedInterruptions++;
+        continue;
+      }
+      if (recovered(retry)) recoveredInterruptions++;
+    }
+    const signal = modelSignal(row, retry, code, variant);
     if (!signals.get(signal.id)?.verifiedEvidence || signal.verifiedEvidence) add(signal);
   }
   if (responseLimitPhases.size) {
@@ -226,7 +268,8 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
   for (const [variant, phases] of model429) {
     const code = "rejected_http_429";
     const signal = signalFor("model", "request", code,
-      `${[...phases].sort().join(", ")}: ${code} (model ${variant.slice(0, 12)}).`,
+      `${[...phases].sort().join(", ")}: ${code} (model ${variant.slice(0, 12)}).` +
+        (cooldowns.has(variant) ? ` Max Retry-After: ${cooldowns.get(variant)}s.` : ""),
       "Missing: the provider's limit or quota reason. Inspect: provider limit records for each recorded phase. Pass: requests complete at the expected concurrency and budget.", variant, true);
     add({ ...signal, relatedIds: legacyModelPhases.map(phase => contentHashOf([1, "model", phase, code, variant])) });
   }
@@ -234,6 +277,8 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
   return { evidence: ordered.slice(0, 16), omitted: Math.max(0, signals.size - 16),
     requests: execution.length, completed_requests: execution.filter(row => row.receipt?.state === "completed").length,
     coverage: { missingModelReceipts: execution.filter(row => !row.receipt).length,
+      ...(unclassifiedInterruptions ? { unclassifiedInterruptions } : {}),
+      ...(recoveredInterruptions ? { recoveredInterruptions } : {}),
       ...(hosted ? { reads: hosted.readCoverage, publication: hosted.publicationCoverage } : {}) },
     ...(review ? { review_request_usage: review.phases } : {}) };
 }
@@ -253,7 +298,9 @@ export function withTgrepStrategyEvaluation<T extends { evidence: Signal[] }>(co
 export function diagnoseWithReceiptRules(run: AgentRun, collected: ReturnType<typeof collectSignals>, hasCandidates: boolean) {
   if (hasCandidates) return "model";
   if (collected.evidence.length || run.status === "skipped" || run.stopReason === "cancelled") return "no_issue";
-  if (run.status !== "succeeded" || collected.completed_requests === 0 && collected.coverage.reads !== "observed") {
+  if (run.status !== "succeeded" || collected.coverage.unclassifiedInterruptions ||
+      (collected.coverage.reads !== "observed" && (collected.completed_requests === 0 ||
+        (collected.review_request_usage?.review_session.completed ?? 0) > reviewRequestReference))) {
     return "insufficient_evidence";
   }
   return "no_issue";
@@ -539,7 +586,9 @@ export async function executeAgentImprovement(options: {
     const evidence = collected.evidence.filter(item => !signalIds(item).some(id => withdrawn.has(id)));
     const decision = diagnoseWithReceiptRules(run, collected, evidence.length > 0);
     if (decision !== "model") {
-      await finish(decision, decision === "insufficient_evidence" ? "execution_receipts_unavailable" : undefined);
+      await finish(decision, decision === "insufficient_evidence"
+        ? collected.coverage.unclassifiedInterruptions ? "interruption_details_unavailable" : "execution_receipts_unavailable"
+        : undefined);
       return;
     }
     const candidateIds = new Set(evidence.flatMap(signalIds));

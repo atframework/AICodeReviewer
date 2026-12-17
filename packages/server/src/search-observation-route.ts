@@ -4,6 +4,8 @@ import { SEARCH_DURATION_SECONDS, type createSearchObservationStore } from "@aic
 import { OBSERVABILITY_DAY_MS, readObservabilityWindow } from "./observability-window.js";
 import { createCacheEvaluation, isCacheAssessment } from "./tgrep-cache-evaluation.js";
 
+import { createSearchDelivery } from "./search-delivery.js";
+
 type ObservationStore = ReturnType<typeof createSearchObservationStore>;
 type ObservationRows = Awaited<ReturnType<ObservationStore["read"]>>;
 const ratio = (numerator: number, denominator: number) => denominator > 0 ? numerator / denominator : null;
@@ -33,6 +35,7 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
   const builds = { ready: 0, failed: 0 };
   const queries = { matched: 0, empty: 0, error: 0, cancelled: 0, timeout: 0, unknown: 0 };
   const plans = { indexed: 0, scan: 0, mixed: 0, unknown: 0, noNarrowing: 0 };
+  const delivery = createSearchDelivery();
   const waitTime = createHistogram();
   const buildTime = createHistogram();
   const queryTime = createHistogram();
@@ -51,7 +54,13 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
     } else if (row.kind === "build") {
       if (Object.hasOwn(builds, row.outcome)) builds[row.outcome as keyof typeof builds] += count;
       buildTime.add(row.duration_bucket, count);
+    } else if (row.kind === "bypass_reason") {
+      delivery.bypass(row.outcome, count);
+    } else if (row.kind === "evidence") {
+      delivery.evidence(row.outcome, count);
     } else if (row.kind === "query") {
+      if (Number(row.measured)) delivery.query(row.outcome, Number(row.measured), Number(row.output_bytes),
+        Number(row.estimated_tokens), Number(row.retries), Number(row.row_limits), Number(row.byte_limits));
       if (Object.hasOwn(queries, row.outcome)) queries[row.outcome as keyof typeof queries] += count;
       queryTime.add(row.duration_bucket, count);
       if (row.plan) plans[row.plan] += count;
@@ -64,7 +73,7 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
   const decisions = lookups.hit + lookups.miss;
   const knownPlans = plans.indexed + plans.scan + plans.mixed;
   return {
-    evaluation: evaluation.stats(),
+    evaluation: evaluation.stats(), delivery: delivery.stats(),
     lookups, snapshotHitRate: ratio(lookups.hit, decisions), snapshotMissRate: ratio(lookups.miss, decisions),
     waitLatency: waitTime.latency(), builds, buildLatency: buildTime.latency(),
     queries, queryMatchRate: ratio(queries.matched, queries.matched + queries.empty), queryLatency: queryTime.latency(),

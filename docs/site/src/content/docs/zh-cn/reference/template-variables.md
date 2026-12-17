@@ -58,6 +58,7 @@ workspaces/<workspace_id>/templates/
 | `{{vcs.workspace}}` | 从事件捕获的提交者 client/workspace 名（P4 的 `%client%`/payload `client`，视情况可用）；这是提交者的 workspace，不是 AICR 的分析 client |
 | `{{vcs.repositoryPath}}` | 仓库/depot 引用路径（视情况可用） |
 | `{{run.id}}` | review run ID（视情况可用） |
+| `{{specialistAgents}}` | 本次运行分配的专项角色，如 `migration, recovery`。问题和摘要模板均可用，未记录分配时省略。发布时专项检查可能仍在执行。 |
 | `{{atMentions}}` | 预渲染的、channel 专属的 mention 字符串（已是平台原生 mention 语法） |
 | `{{summaryTitle}}` | 通过 `aicr.publish_summary.title` 提供的可选简短 summary 标题 |
 | `{{summary}}` | summary Markdown 正文 |
@@ -151,6 +152,7 @@ provider 变量必须对匹配规则接受的每个 trigger kind 都可用：使
 ## {{summaryTitle}}
 
 {{#if atMentions}}{{atMentions}} {{/if}}Reviewed {{target.displayText}}.
+{{#if specialistAgents}}已分配专项 Agent · {{specialistAgents}}{{/if}}
 
 {{{summary}}}
 

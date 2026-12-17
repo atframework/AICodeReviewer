@@ -54,7 +54,8 @@ function enqueue(queue: Queue, sealing: ConfigSecretSealing, runId: string, snap
   const kind = "candidate" in source ? "candidate" : "specialist";
   const workspace = source.event.workspaceId;
   const sealed = sealing.seal(serialized, field(kind, workspace, runId, snapshotId, digest));
-  return queue.enqueue(runId, workspace, digest, snapshotId, sealed);
+  return queue.enqueue(runId, workspace, digest, snapshotId, sealed,
+    "risk" in source.sample ? source.sample.risk.roles : undefined);
 }
 
 export async function enqueueSpecialistShadow(
@@ -186,9 +187,10 @@ export async function preparePatchShadow(kind: Kind,
         }),
       });
       if (!("candidate" in source)) {
+        const started = performance.now();
         const ci = active.ci ? await readTrustedChecks(source.event, active.ci, signal) : undefined;
         const assessment = await executeSpecialists(source.sample, active.model, client, signal, ci);
-        return { assessment: { ...assessment, requests: costs.size }, costMicros: costMicros() };
+        return { assessment: { ...assessment, durationMs: Math.round(performance.now() - started), requests: costs.size }, costMicros: costMicros() };
       }
       const llm = client(1, "candidate_verify");
       const report = await verifyReviewCandidates([source.sample], { llm, model: active.model }, 1, signal);

@@ -19,14 +19,14 @@ import { reviewMetricRollupSql } from "./review-metric-rollup-schema.js";
 import { REVIEW_PUBLICATIONS_SQL, REVIEW_QUALITY_SQL, RUN_AUDITS_SQL } from "./review-quality.js";
 import { FEEDBACK_OCCURRENCES_SQL, IM_FEEDBACK_SQL, IM_MESSAGE_REVISIONS_SQL, ISSUE_CLOSURE_SQL, REVIEW_FEEDBACK_SQL } from "./review-feedback.js";
 import { IM_FEEDBACK_RECEIPTS_SQL } from "./im-feedback-receipts.js";
-import { REVIEW_SEARCH_OBSERVATIONS_SQL } from "./search-observations.js";
+import { REVIEW_SEARCH_OBSERVATIONS_SQL, SEARCH_DELIVERY_SQL } from "./search-observations.js";
 import { REVIEW_API_GIT_ARTIFACTS_SQL } from "./review-api-git-artifacts.js";
 import { REVIEW_API_SESSION_CHECKPOINTS_SQL } from "./review-api-session-checkpoints.js";
 import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
 import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
 import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
-import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
+import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_ASSIGNMENTS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
 import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, SQLITE_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
 import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
@@ -661,4 +661,6 @@ export const STORE_SQLITE_MIGRATIONS = [
   { name: "044_im_feedback_receipts", sql: IM_FEEDBACK_RECEIPTS_SQL },
   { name: "045_review_issue_closures", sql: ISSUE_CLOSURE_SQL },
   { name: "046_review_run_audits", sql: RUN_AUDITS_SQL },
+  { name: "047_specialist_assignments", sql: SPECIALIST_ASSIGNMENTS_SQL },
+  { name: "048_search_delivery", sql: SEARCH_DELIVERY_SQL },
 ];

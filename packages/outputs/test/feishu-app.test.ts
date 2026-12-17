@@ -333,6 +333,7 @@ describe("Feishu application API", () => {
       "- Target: [Fix parser](https://github.com/org/repo/pull/9)",
       "- Author: @alice",
       "- Branch: `main`",
+      "- Assigned specialist agents: migration, recovery",
       "",
       "## Summary",
       "",
@@ -351,6 +352,7 @@ describe("Feishu application API", () => {
     expect(text).toContain("- Target: [Fix parser](https://github.com/org/repo/pull/9)");
     expect(text).toContain("- Author: @alice");
     expect(text).toContain("- Branch: `main`");
+    expect(text).toContain("- Assigned specialist agents: migration, recovery");
     expect(text).toContain("1. [HIGH] bug — src/a.ts:4");
     expect(text).toContain("Full details: [View full report](https://github.com/org/repo/pull/9#issuecomment-1)");
     expect(text).not.toContain("Verbose summary prose");

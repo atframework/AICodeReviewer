@@ -42,6 +42,19 @@ follow-up pass. An external agent in a custom image without tgrep can also
 submit a JSON tool call for host execution and receive the result in a
 follow-up pass.
 
+For example, try `{"pattern":"LoadData","intent":"definition","compact":true,"offset":0}`.
+Use `definition`, `call`, `reference`, `config` or `similar` for one identifier.
+These patterns rank likely matches within each page. Check other spellings or
+omit the intent to inspect all matches. In compact output, `:12:text` continues
+the previous file. Repeat the same query with the suggested `offset` (up to 1000)
+or narrow the glob. A byte limit can leave the last line incomplete.
+
+An empty focused search allows one literal fallback. For exact searches,
+`literal: true` with `retry_case: true` allows one case-insensitive lookup.
+The response flags the original miss. Both attempts share the revision, path
+filter and deadline. A retry returns at most 12 rows. SVN and P4 use the
+authorized revision through context reads.
+
 Use `literal: true` for exact text and `path_glob` to narrow a query. Results
 are capped across files (50 by default, up to 200 and 64 KiB). Read the
 surrounding source at the reviewed revision before reporting. For unavailable

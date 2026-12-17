@@ -154,9 +154,7 @@ project. A stream interruption with an unknown cause retains its original stage
 and model.
 For hosted reviews, the request ledger records pre-review diff summaries and
 in-session compaction as `diff_summary` and `session_compaction`. The Loop
-checks completed request counts even when the review succeeds. For example,
-more than 64 primary and follow-up requests in a review flags it for diagnosis.
-The review can continue past this diagnostic reference.
+flags more than 64 completed primary and follow-up requests only when repeated reads need investigation. The review can continue past this reference. For an otherwise successful run, a historical interruption alone provides insufficient evidence if it has no recorded cause, terminal marker, HTTP error or linked retry.
 
 Within one review, AICR can reuse nonempty results for the same path and line range at a full Git commit or an adapter-bound SVN or P4 revision. Each delivery still checks access and consumes the `review.fetch_extra` budget. In `diagnostic_evidence`, `cacheHits` counts successful cache deliveries and `repeatedCacheHits` counts the subset that served repeat requests. If all repeats hit the cache, they do not trigger a separate repeated-read finding. Missing fields on older records mean cache status is unknown.
 
@@ -194,6 +192,12 @@ agent:
 The limit applies to one Agent execution pass. A review can include additional passes
 to fetch missing context. Set the timeout for the largest change expected in that workspace.
 
+## `agent.review_progress_hints`
+
+Built-in reviews enable this by default. After three turns of reads without new evidence, the host suggests reusing results or changing the query. Near the deadline, it uses elapsed time and request count to suggest prioritizing unresolved risks and reporting coverage gaps. Each hint appears at most once per pass. Timeouts, tool permissions and publication requirements stay in effect. Set the option to `false` to disable both hints.
+
+Interrupted built-in requests record elapsed and remaining time, response header timing, first and last received data, and byte count. These counters exclude payloads. A 429 can include a retry delay in seconds. The Loop links retries only within the same execution, phase and model. It separates cache reads, writes, uncached input and output where reported. Catalog prices are estimates.
+
 ## `agent.auto_approve`
 
 ```yaml
@@ -214,7 +218,7 @@ Set the model’s context window in `llm.model_catalog.overrides` if it is missi
 | `auto` | `true` | Enable conversation compaction. |
 | `threshold_percent` | `75` | Context-window percentage. |
 | `trigger_tokens` | `262144` | Absolute trigger in tokens. |
-| `prune` | `true` | Prune old tool outputs during compaction. |
+| `prune` | `true` | Keep the first complete read in the current context. For identical read tools, arguments and text of at least 256 characters, send a short reminder on subsequent occurrences. Disable to keep full duplicates. |
 
 ## `agent.web_search` — agent web search control
 

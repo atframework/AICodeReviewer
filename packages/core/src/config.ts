@@ -1565,6 +1565,7 @@ export const agentConfigSchema = z
     default: agentKindSchema.default("builtin"),
     timeout_seconds: z.number().int().positive().default(1800),
     auto_approve: z.boolean().default(true),
+    review_progress_hints: z.boolean().optional(),
     // No kind default (H04): an unset kind means "auto-detect, native
     // fallback allowed", while an explicit container kind is a trust
     // statement that must not silently downgrade when preflight fails.

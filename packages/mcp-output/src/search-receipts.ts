@@ -41,11 +41,20 @@ function decodeReceipt(raw: unknown, from: number, to: number): Receipt | undefi
   if (typeof queryId !== "string" || !queryIdPattern.test(queryId) || typeof durationMs !== "number" ||
     !Number.isFinite(durationMs) || durationMs < 0 || durationMs > 300_000 ||
     !outcomes.includes(outcome as TgrepQueryOutcome) || typeof truncated !== "boolean") return undefined;
+  let delivery: TgrepQueryObservation["delivery"];
+  if (observation.delivery !== undefined) {
+    const { bytes, tokens, retry, truncation } = readObject(observation.delivery) ?? {};
+    if (!nat(bytes) || bytes > 65536 || !nat(tokens) || tokens > 131072 ||
+        (retry !== undefined && retry !== "literal" && retry !== "case") ||
+        (truncation !== undefined && truncation !== "rows" && truncation !== "bytes") ||
+        Boolean(truncation) !== truncated) return undefined;
+    delivery = { bytes, tokens, ...(retry ? { retry } : {}), ...(truncation ? { truncation } : {}) };
+  }
   const plan = decodePlan(observation.plan);
   if (observation.plan !== undefined && !plan) return undefined;
   if (indexCheck !== undefined && indexCheck !== "valid" && indexCheck !== "invalid" && indexCheck !== "incomplete") return undefined;
   return { observedAt: frame.observedAt, observation: { queryId, durationMs, outcome: outcome as TgrepQueryOutcome,
-    truncated, ...(plan ? { plan } : {}), ...(indexCheck ? { indexCheck } : {}) } };
+    truncated, ...(delivery ? { delivery } : {}), ...(plan ? { plan } : {}), ...(indexCheck ? { indexCheck } : {}) } };
 }
 
 /** Only the host creates the receipt file in the per-invocation agent directory. */

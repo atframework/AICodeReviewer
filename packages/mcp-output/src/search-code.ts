@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { focusedSearch, formatSearchPage } from "./search-strategy.js";
 import { randomUUID } from "node:crypto";
 
 /**
@@ -20,7 +21,13 @@ import { appendSearchReceipt, SEARCH_RECEIPTS_ENV, SEARCH_PLAN_RATE_ENV } from "
 export const TGREP_INDEX_DIR_ENV = "AICR_TGREP_INDEX_DIR";
 export const TGREP_SOURCE_DIR_ENV = "AICR_TGREP_SOURCE_DIR";
 
+const searchIntents = ["definition", "call", "reference", "config", "similar"] as const;
+
 export interface SearchCodeInput {
+  readonly intent?: typeof searchIntents[number];
+  readonly compact?: boolean;
+  readonly retry_case?: boolean;
+  readonly offset?: number;
   /** Regular expression (tgrep/ripgrep syntax). */
   readonly pattern: string;
   /** Optional glob restricting matched files (e.g. "*.rs"). */
@@ -34,6 +41,7 @@ export interface SearchCodeInput {
 
 export interface SearchCodeOptions {
   readonly indexDir: string;
+  readonly changedPaths?: ReadonlySet<string>;
   readonly sourceDir: string;
   readonly timeoutMs?: number;
   readonly spawnProcess?: typeof spawn;
@@ -54,6 +62,8 @@ export type TgrepQueryPlan = { readonly kind: "unknown" } | {
 
 export interface TgrepQueryObservation {
   readonly queryId: string;
+  readonly delivery?: { readonly bytes: number; readonly tokens: number; readonly retry?: "literal" | "case";
+    readonly truncation?: "rows" | "bytes" };
   readonly durationMs: number;
   readonly outcome: TgrepQueryOutcome;
   readonly truncated: boolean;
@@ -73,6 +83,10 @@ export const searchCodeInputSchema = {
     case_insensitive: { type: "boolean" },
     literal: { type: "boolean" },
     max_results: { type: "integer", minimum: 1, maximum: 200 },
+    intent: { type: "string", enum: searchIntents },
+    compact: { type: "boolean" },
+    retry_case: { type: "boolean" },
+    offset: { type: "integer", minimum: 0, maximum: 1000 },
   },
 } as const;
 
@@ -108,6 +122,15 @@ export function parseSearchCodeInput(input: unknown): SearchCodeInput {
   if (raw.literal !== undefined && typeof raw.literal !== "boolean") {
     throw new TypeError("aicr.search_code literal must be a boolean.");
   }
+  const intent = searchIntents.find(item => item === raw.intent);
+  if (raw.intent !== undefined && !intent) throw new TypeError("Unknown search intent.");
+  for (const key of ["compact", "retry_case"]) {
+    if (raw[key] !== undefined && typeof raw[key] !== "boolean") throw new TypeError(key + " must be a boolean.");
+  }
+  if (raw.retry_case && !raw.literal) throw new TypeError("retry_case requires a literal search.");
+  if (raw.offset !== undefined && (!Number.isInteger(raw.offset) || Number(raw.offset) < 0 || Number(raw.offset) > 1000)) {
+    throw new TypeError("Search offset must be an integer between 0 and 1000.");
+  }
   let maxResults: number | undefined;
   if (raw.max_results !== undefined) {
     if (
@@ -123,6 +146,10 @@ export function parseSearchCodeInput(input: unknown): SearchCodeInput {
   }
   return {
     pattern: raw.pattern,
+    ...(intent ? { intent } : {}),
+    ...(raw.compact ? { compact: true } : {}),
+    ...(raw.retry_case ? { retry_case: true } : {}),
+    ...(typeof raw.offset === "number" ? { offset: raw.offset } : {}),
     ...(typeof raw.path_glob === "string" ? { path_glob: raw.path_glob } : {}),
     ...(typeof raw.case_insensitive === "boolean"
       ? { case_insensitive: raw.case_insensitive }
@@ -164,13 +191,63 @@ const invalidIndexDiagnostic = /^warning: (?:no index at .+ - scanning every fil
  * marker, or a degraded guidance string when tgrep/index is unavailable.
  * Never throws for environment failures — search must not fail a review.
  */
-export async function executeTgrepSearch(
-  input: SearchCodeInput,
-  options: SearchCodeOptions,
-): Promise<string> {
+export async function executeTgrepSearch(input: SearchCodeInput, options: SearchCodeOptions): Promise<string> {
+  const start = performance.now();
+  const first = focusedSearch(input);
+  const sorted = input.offset !== undefined || Boolean(input.intent || input.compact || input.retry_case);
+  const run = (request: SearchCodeInput, timeoutMs?: number) => queryTgrep(request,
+    timeoutMs === undefined ? options : { ...options, timeoutMs }, sorted);
+  let result = await run(first);
+  let retry: "literal" | "case" | undefined;
+  if (result.outcome === "empty" && !result.skipped && !options.signal?.aborted) {
+    const remaining = (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) - (performance.now() - start);
+    const fold = input.retry_case && !input.case_insensitive && input.literal && /[a-z]/iu.test(input.pattern);
+    if (remaining >= 1 && (fold || first !== input)) {
+      retry = fold ? "case" : "literal";
+      // Keep scope, snapshot and the original deadline. A second empty response is final.
+      result = await run({ ...input, literal: true, ...(fold ? { case_insensitive: true } : {}),
+        max_results: Math.min(input.max_results ?? 50, 12) }, Math.floor(remaining));
+    }
+  }
+  const { outcome, truncated, truncation, plan, indexCheck } = result;
+  let text = result.text;
+  if (outcome === "matched" && truncation !== "bytes") text = formatSearchPage(input, text, options.changedPaths);
+  if (truncated) {
+    const next = result.skipped + result.rows;
+    const page = sorted && next > 0 && next <= 1000 && truncation === "rows";
+    text += page ? "\n… Search output truncated. Repeat with offset=" + next + " or narrow the query." : TRUNCATION_HINT;
+  }
+  if (retry) text = "(no matches on first search; " +
+    (retry === "case" ? "case-insensitive literal retry" : "literal fallback") + ")\n" + text;
+  if (options.observe) {
+    const bytes = Buffer.byteLength(text);
+    // Same character weights as the prompt estimate, without loading the server into standalone MCP.
+    const cjk = text.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{2a6df}\u{2f800}-\u{2fa1f}]/gu)?.length ?? 0;
+    const tokens = Math.ceil((text.length + 7 * cjk) / 4);
+    try {
+      options.observe({ queryId: randomUUID(), outcome, truncated, durationMs: performance.now() - start,
+        ...(plan ? { plan } : {}), indexCheck, delivery: { bytes, tokens, ...(retry ? { retry } : {}),
+          ...(truncation ? { truncation } : {}) } });
+    } catch { /* Telemetry never changes the result. */ }
+  }
+  return text;
+}
+
+interface QueryResult {
+  outcome: TgrepQueryOutcome;
+  text: string;
+  rows: number;
+  skipped: number;
+  truncated: boolean;
+  truncation?: "rows" | "bytes";
+  indexCheck: "valid" | "invalid" | "incomplete";
+  plan?: TgrepQueryPlan;
+}
+
+function queryTgrep(input: SearchCodeInput, options: SearchCodeOptions, sorted: boolean): Promise<QueryResult> {
   const maxResults = input.max_results ?? 50;
-  const queryId = options.observe ? randomUUID() : undefined;
-  const startedAt = performance.now();
+  const skip = input.offset ?? 0;
+  const reserve = sorted || input.retry_case ? 192 : Buffer.byteLength(TRUNCATION_HINT);
   const args = [
     "--index-path",
     options.indexDir,
@@ -182,7 +259,8 @@ export async function executeTgrepSearch(
     "--hidden",
     ...(options.samplePlan ? ["--stats"] : []),
     "--max-count",
-    String(maxResults + 1),
+    String(skip + maxResults + 1),
+    ...(sorted ? ["--sort", "path"] : []),
     ...(input.literal ? ["--fixed-strings"] : []),
     ...(input.case_insensitive ? ["--ignore-case"] : []),
     ...(input.path_glob ? ["--glob", input.path_glob] : []),
@@ -194,6 +272,8 @@ export async function executeTgrepSearch(
     const chunks: Buffer[] = [];
     let bytes = 0;
     let lines = 0;
+    let skipped = 0;
+    let skippedBytes = 0;
     let truncated = false;
     let settled = false;
     const diagnostics: Buffer[] = [];
@@ -204,17 +284,14 @@ export async function executeTgrepSearch(
         settled = true;
         clearTimeout(timer);
         options.signal?.removeEventListener("abort", cancel);
-        if (queryId && options.observe) {
-          const stderr = Buffer.concat(diagnostics).toString("utf8");
-          const indexCheck = invalidIndexDiagnostic.test(stderr) ? "invalid"
-            : (!truncated && !planOverflow && (outcome === "matched" || outcome === "empty") ? "valid" : "incomplete");
-          const plan = options.samplePlan ?
-            (truncated || planOverflow || (outcome !== "matched" && outcome !== "empty") ? { kind: "unknown" } as const :
-              parseTgrepQueryPlan(stderr)) : undefined;
-          try { options.observe({ queryId, outcome, durationMs: performance.now() - startedAt, truncated, indexCheck,
-            ...(plan ? { plan } : {}) }); } catch { /* Observation failures cannot change a tool result. */ }
-        }
-        resolve(text);
+        const stderr = Buffer.concat(diagnostics).toString("utf8");
+        const indexCheck = invalidIndexDiagnostic.test(stderr) ? "invalid"
+          : (!truncated && !planOverflow && (outcome === "matched" || outcome === "empty") ? "valid" : "incomplete");
+        const plan = options.samplePlan ?
+          (truncated || planOverflow || (outcome !== "matched" && outcome !== "empty") ? { kind: "unknown" } as const :
+            parseTgrepQueryPlan(stderr)) : undefined;
+        resolve({ outcome, text, rows: lines, skipped, indexCheck, ...(plan ? { plan } : {}),
+          truncated, ...(truncated ? { truncation: lines === maxResults ? "rows" : "bytes" } : {}) });
       }
     };
     let child: ReturnType<typeof spawn> | undefined;
@@ -249,10 +326,19 @@ export async function executeTgrepSearch(
     });
     child.stdout?.on("data", (chunk: Buffer) => {
       if (settled || truncated) return;
-      let end = Math.min(
-        chunk.length,
-        MAX_OUTPUT_BYTES - Buffer.byteLength(TRUNCATION_HINT) - bytes,
-      );
+      while (skipped < skip && chunk.length) {
+        const newline = chunk.indexOf(10);
+        skippedBytes += newline < 0 ? chunk.length : newline + 1;
+        if (skippedBytes > 16 * MAX_OUTPUT_BYTES) {
+          finish("unknown", "Page exceeds the byte budget. Narrow the pattern or path_glob.");
+          child?.kill("SIGKILL");
+          return;
+        }
+        if (newline < 0) return;
+        skipped++;
+        chunk = chunk.subarray(newline + 1);
+      }
+      let end = Math.min(chunk.length, MAX_OUTPUT_BYTES - reserve - bytes);
       for (let offset = 0; offset < end;) {
         if (lines === maxResults) {
           end = offset;
@@ -284,11 +370,11 @@ export async function executeTgrepSearch(
         .decode(Buffer.concat(chunks), { stream: truncated })
         .trimEnd();
       if (truncated) {
-        finish(lines > 0 ? "matched" : "unknown", stdout + TRUNCATION_HINT);
+        finish(lines > 0 ? "matched" : "unknown", stdout);
         return;
       }
       if (code === 0) {
-        finish(stdout ? "matched" : "empty", stdout || "(no matches)");
+        finish(stdout ? "matched" : "empty", stdout || (skipped ? "(no more matches)" : "(no matches)"));
         return;
       }
       if (code === 1 && stdout.trim().length === 0) {

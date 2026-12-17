@@ -40,6 +40,21 @@ it.each(["slack_app", "discord_bot", "telegram_bot", "gitea_pr_review"])("keeps 
 	expect(fromFiles).toContain("<!-- aicr:fingerprint=fp-1 -->");
 });
 
+it.each(["gitea_pr_review", "github_pr_review", "gitlab_mr_review", "gitea_issue", "gitea_problem_issue",
+	"feishu_bot", "feishu_app", "wecom_bot", "wecom_app", "slack_app", "discord_bot", "telegram_bot"])(
+	"shows only recorded assignments in both %s template sources", channelKind => {
+		const resolver = createTemplateResolver({ channelKind, builtinTemplatesBaseDir: fileURLToPath(new URL("../../../templates/builtin", import.meta.url)) });
+		for (const kind of ["summary", "problem"] as const) {
+			const context = { problem: toTemplateProblem(sampleProblem), specialistAgents: "migration, recovery" };
+			for (const text of [resolver.render(kind, context), renderBuiltinTemplate(channelKind, kind, context)]) {
+				expect(text).toContain("Assigned specialist agents");
+				expect(text).toContain("migration, recovery");
+			}
+			expect(resolver.render(kind, {})).not.toContain("Assigned specialist agents");
+		}
+	},
+);
+
 it("lists the deployed built-in template document with the same fallback as rendering", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "aicr-builtin-list-"));
 	try {

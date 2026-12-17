@@ -69,6 +69,7 @@ revision, scheduled, manual).
 | `{{vcs.workspace}}` | Submitter client/workspace name captured from the event (P4 `%client%`/payload `client`), when available; this is the submitter's workspace, not AICR's analysis client |
 | `{{vcs.repositoryPath}}` | Repository/depot reference path, when available |
 | `{{run.id}}` | Review run ID, when available |
+| `{{specialistAgents}}` | Roles assigned to the run, such as `migration, recovery`. Both problem and summary templates omit this field if no assignment was recorded. The checks may still be running. |
 | `{{atMentions}}` | Pre-rendered, channel-specific mention string (already in the platform's native mention syntax) |
 | `{{summaryTitle}}` | Optional short summary title supplied via `aicr.publish_summary.title` |
 | `{{summary}}` | Summary Markdown body |
@@ -178,6 +179,7 @@ A problem-comment template iterating the problem list:
 ## {{summaryTitle}}
 
 {{#if atMentions}}{{atMentions}} {{/if}}Reviewed {{target.displayText}}.
+{{#if specialistAgents}}Assigned specialists · {{specialistAgents}}{{/if}}
 
 {{{summary}}}
 

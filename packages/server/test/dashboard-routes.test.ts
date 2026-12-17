@@ -14,12 +14,12 @@ describe("dashboard routes", () => {
   async function dashboardScript() {
     const html = await (await createServerApp({}).request("/dashboard")).text();
     const elements = new Map<string, { innerHTML: string; textContent: string; disabled: boolean; value: string;
-      style: Record<string, string>; classList: { active: boolean; contains: () => boolean }; addEventListener: () => void }>();
+      removeAttribute: () => void; style: Record<string, string>; classList: { active: boolean; contains: () => boolean }; addEventListener: () => void }>();
     const listeners = new Map<string, () => void>();
     const element = (id: string) => {
       let value = elements.get(id);
       if (!value) {
-        value = { innerHTML: "", textContent: "", disabled: false, value: "0", style: {},
+        value = { innerHTML: "", textContent: "", disabled: false, value: "0", style: {}, removeAttribute() {},
           classList: { active: id === "tab-overview", contains() { return this.active; } }, addEventListener() {} };
         elements.set(id, value);
       }
@@ -49,8 +49,23 @@ describe("dashboard routes", () => {
     const rendered = element("overview-runs").innerHTML;
     expect(rendered).toContain("80.0%");
     expect(rendered).toContain("miss 200");
-    expect(rendered.match(/<td>/gu)).toHaveLength(16);
+    expect(rendered.match(/<td(?: |>)/gu)).toHaveLength(18);
     expect(rendered).toContain("<td>—</td>");
+  });
+
+  it("filters recent failures and separates assigned agents from completed requests", async () => {
+    const { context, element } = await dashboardScript();
+    element("overview-filter").value = "failed";
+    runInContext(`currentData={recentRuns:[
+      {id:"r1",workspaceId:"ws1",status:"timeout",specialistAgents:{assigned:["migration","recovery"],completed:["migration"]}},
+      {id:"r2",workspaceId:"ws2",status:"succeeded"}
+    ]};renderRecentActivity();renderRunsTable(currentData.recentRuns)`, context);
+    for (const id of ["overview-recent", "runs-table"]) {
+      expect(element(id).innerHTML).toContain("Assigned · recovery");
+      expect(element(id).innerHTML).toContain("Model request completed · migration</strong>");
+    }
+    expect(element("overview-recent").innerHTML).not.toContain("ws2");
+    expect(element("runs-table").innerHTML).toContain("ws2");
   });
 
   it("renders branch, short revision and commit time in the revision cell", async () => {

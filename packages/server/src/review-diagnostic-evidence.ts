@@ -18,6 +18,7 @@ export function createReviewDiagnosticEvidence() {
   let publicationTruncated = false;
   return {
     enableReads() { reads ??= {}; },
+    distinctReads() { return readKeysTruncated ? undefined : keys.size; },
     async read<T>(kind: ReadKind, key: unknown, operation: (onReuse: () => void) => Promise<T>, hasEvidence: (value: T) => boolean): Promise<T> {
       const counts: ReadCounts = ((reads ??= {})[kind] ??= { calls: 0, withEvidence: 0, repeatedEvidence: 0,
         ...(kind === "context" ? { cacheHits: 0, repeatedCacheHits: 0 } : {}) });

@@ -11,9 +11,16 @@ test.describe("dashboard language in a zh-HK browser", () => {
     await page.getByLabel("使用者名稱").fill("admin");
     await page.getByLabel("密碼").fill("browser-test-password");
     await page.getByRole("button", { name: "登入", exact: true }).click();
+    const overview = page.locator(".tab[data-tab=overview]");
+    await expect(overview).toBeVisible();
+    await overview.focus();
+    await expect(overview).toBeFocused();
+    await overview.press("ArrowRight");
+    await expect(page.locator(".tab[data-tab=live]")).toHaveAttribute("aria-selected", "true");
     await page.getByText("程式碼搜尋", { exact: true }).click();
     const search = page.locator("#tab-search");
     await expect(search.getByRole("row", { name: /快取快照命中率/u })).toBeVisible();
+    await expect(search.locator("#search-summary .stat-card").filter({ hasText: "快取快照命中率" })).toContainText("1 / 2");
     await expect(search.getByRole("row", { name: /增量建置涵蓋率/u })).toBeVisible();
 
     await page.locator("#dashboard-language").selectOption("fr");
@@ -32,6 +39,24 @@ test.describe("dashboard language in a zh-HK browser", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "zh-TW");
     await expect(page.locator("#dashboard-language")).toHaveValue("");
   });
+});
+
+test("all tab controls fit a narrow viewport with long labels", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto("/dashboard");
+  await page.fill("#username", "admin");
+  await page.fill("#password", "browser-test-password");
+  await page.click("#login-form button[type=submit]");
+  await page.selectOption("#dashboard-language", "fr");
+  const tabs = page.locator(".tab[data-tab]");
+  await expect(tabs.first()).toBeVisible();
+  for (const tab of await tabs.all()) {
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("#tab-" + await tab.getAttribute("data-tab"))).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+      await tab.innerText()).toBeLessThanOrEqual(0);
+  }
 });
 
 test("tries the next browser language before falling back to English", async ({ page }) => {

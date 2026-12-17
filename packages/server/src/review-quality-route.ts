@@ -64,6 +64,8 @@ async function audits(c: Context, store: ReviewFeedbackStore, actor: string, { c
   }
   const { confirmed, falsePositive, missed } = summary;
   return await active() ? c.json({ ...window, summary: { ...summary,
+    precision: confirmed + falsePositive ? confirmed / (confirmed + falsePositive) : null,
+    missRate: confirmed + missed ? missed / (confirmed + missed) : null,
     recall: confirmed + missed ? confirmed / (confirmed + missed) : null,
     falsePositiveShare: confirmed + falsePositive ? falsePositive / (confirmed + falsePositive) : null },
   }) : conflict();

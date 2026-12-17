@@ -1025,7 +1025,7 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         id: "general",
         label: "General",
         scope: "globals",
-        match: ["agent.default", "agent.timeout_seconds", "agent.auto_approve"],
+        match: ["agent.default", "agent.timeout_seconds", "agent.auto_approve", "agent.review_progress_hints"],
       },
       {
         id: "sandbox",

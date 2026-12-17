@@ -15,7 +15,8 @@ const searchGroups = {
   overview: [...metricDescriptors("ratio", hitLabels), ...metricDescriptors("ms", p95Labels)],
   lookups: metricDescriptors("count", { hit: "Snapshot hits", miss: "Snapshot misses", error: "Snapshot lookup errors", bypass: "Bypassed preparations" }),
   builds: metricDescriptors("count", { ready: "Builds completed", failed: "Builds failed" }),
-  queries: [...metricDescriptors("ratio", { matchRate: "Query match rate" }), ...metricDescriptors("count", {
+  queries: [...metricDescriptors("ratio", { matchRate: "Query match rate", firstMatch: "First search matches",
+    recovered: "Recovered by retry", laterRead: "Later source reads", cited: "Cited after reading" }), ...metricDescriptors("count", {
     matched: "Queries with matches", empty: "Empty queries", timeout: "Query timeouts", error: "Query errors",
     cancelled: "Cancelled queries", unknown: "Unclassified query outcomes", truncated: "Truncated queries",
   })],
@@ -41,6 +42,8 @@ function latencyPoint(limits: Summary["queryLatency"], p: "p50Ms" | "p95Ms"): Me
 function searchPoints(stats: Summary, group: Exclude<Group, "capacity">): MetricValues {
   const p95 = () => ({ queryP95: latencyPoint(stats.queryLatency, "p95Ms"), buildP95: latencyPoint(stats.buildLatency, "p95Ms"),
     waitP95: latencyPoint(stats.waitLatency, "p95Ms") });
+  const d = stats.delivery;
+  const measured = (n: number, total: number) => ratioPoint(total ? n / total : null, n, total);
   switch (group) {
     case "overview": {
       const total = stats.lookups.hit + stats.lookups.miss;
@@ -50,6 +53,8 @@ function searchPoints(stats: Summary, group: Exclude<Group, "capacity">): Metric
     case "lookups": return stats.lookups;
     case "builds": return stats.builds;
     case "queries": return { ...stats.queries, truncated: stats.truncated,
+      firstMatch: measured(d.firstMatched, d.firstKnown), recovered: measured(d.recovered, d.retries),
+      laterRead: measured(d.reads, d.tracked), cited: measured(d.cited, d.tracked),
       matchRate: ratioPoint(stats.queryMatchRate, stats.queries.matched, stats.queries.matched + stats.queries.empty) };
     case "latency": return { ...p95(), queryP50: latencyPoint(stats.queryLatency, "p50Ms"),
       buildP50: latencyPoint(stats.buildLatency, "p50Ms"), waitP50: latencyPoint(stats.waitLatency, "p50Ms") };

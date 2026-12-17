@@ -16,10 +16,30 @@ const referenceRun: AgentRun = {
   hostedReview: { owner: "review_run" },
 };
 
+it("follows explicit retry chains within a model, preserving billing coverage and rate-limit hints", () => {
+  const root = { invocationId: "i", phase: "primary" as const, modelId: "m", providerId: "p" };
+  const fail = { state: "interrupted" as const, interruptionReason: "upstream_read" as const };
+  const collected = collectSignals(referenceRun, [
+    { ...root, turn: 2, receipt: { ...fail, retryOfTurn: 1 } },
+    { ...root, turn: 1, receipt: fail },
+    { ...root, turn: 3, receipt: { state: "completed", terminalEvent: "observed", retryOfTurn: 2, pricing: "catalog",
+      estimatedCostUsd: 0.03, usage: { totalTokens: 110, promptTokens: 100, cachedPromptTokens: 60, cacheCreationTokens: 15, completionTokens: 10 } } },
+    { ...root, turn: 4, receipt: fail },
+    { ...root, turn: 5, modelId: "other", receipt: { state: "completed", retryOfTurn: 4 } },
+    { ...root, turn: 6, receipt: { state: "rejected", status: 429, retryAfterSeconds: 13 } },
+  ]);
+  expect(collected.coverage.recoveredInterruptions).toBe(2);
+  expect(collected.review_request_usage?.review_session).toMatchObject({
+    completed: 2, with_token_usage: 1, reported_total_tokens: 110,
+    breakdown: { samples: 1, cached: 60, written: 15, uncached: 25, output: 10 }, catalog: { samples: 1, estimate_usd: 0.03 },
+  });
+  expect(collected.evidence.find(row => row.code === "rejected_http_429")?.evidence).toContain("Max Retry-After: 13s");
+});
+
 it("separates a deadline from a failed upstream read on the same model, retaining the host check", () => {
   const rows = (["deadline", "upstream_read", "deadline", undefined] as const).map((reason, i) => ({
     invocationId: "review", turn: i + 1, phase: "primary" as const, providerId: "fixture", modelId: "fixture",
-    receipt: { state: "interrupted" as const, status: 200, ...(reason ? { interruptionReason: reason } : {}) },
+    receipt: { state: "interrupted" as const, status: 200, terminalEvent: "missing" as const, ...(reason ? { interruptionReason: reason } : {}) },
   }));
   const { evidence } = collectSignals(referenceRun, rows);
   expect(new Set(evidence.map(item => item.id)).size).toBe(3);
@@ -68,13 +88,18 @@ it("separates warm cache hits, repeated deliveries, unrelated reads and legacy a
     invocationId: "review", turn: i + 1, phase: "primary" as const, providerId: "fixture", modelId: "fixture",
     receipt: { state: "completed" as const },
   }));
-  expect(collectSignals(run, requests).evidence).toMatchObject([{ code: "review_request_count_high",
-    evidence: expect.stringContaining("hit=1, miss=0, unknown=0") }]);
+  const warm = collectSignals(run, requests);
+  expect(warm.evidence).toEqual([]);
+  expect(warm.review_request_usage?.review_session.completed).toBe(65);
+  expect(diagnoseWithReceiptRules(run, warm, false)).toBe("no_issue");
+  expect(diagnoseWithReceiptRules(referenceRun, collectSignals(referenceRun, requests), false)).toBe("insufficient_evidence");
   await observed.read("context", "a", async () => "source", Boolean);
   await observed.read("search", "a", async () => "found", Boolean);
   await observed.read("search", "a", async () => "found", Boolean);
   const mixed = { ...run, hostedEvidence: [{ attemptId: "one", ...observed.snapshot()! },
     { attemptId: "old", reads: { context: { calls: 3, withEvidence: 3, repeatedEvidence: 2 } } }] };
+  expect(collectSignals(mixed, requests).evidence).toMatchObject([{ code: "review_request_count_high",
+    evidence: expect.stringContaining("hit=1, miss=1, unknown=2") }]);
   const signal = collectSignals(mixed, []).evidence[0]!;
   expect(signal.code).toBe("review_evidence_read_repeated");
   expect(signal.evidence).toContain("Repeated successful reads: 5 (context, search)");
@@ -107,7 +132,11 @@ it("separates delivery rejection, ambiguous transport, and success across channe
 it("replays the frozen improvement labels and checks model captures against the current evidence", () => {
   const fixtures: unknown = JSON.parse(readFileSync(new URL("../../../eval/improvement/holdout.json", import.meta.url), "utf8"));
   const replay = evaluateImprovementHoldout(fixtures);
-  expect(replay).toMatchObject({ fixtures: 11, rules: { matches: 4, falsePositives: 2, misses: 0 }, model: null });
+  expect(replay).toMatchObject({ fixtures: 11, rules: { matches: 4, falsePositives: 0, misses: 0 }, model: null });
+  expect(replay.cases.find(row => row.id === "large-diff-distinct-context")).toMatchObject({ decision: "no_issue", codes: [] });
+  expect(replay.cases.find(row => row.id === "unclassified-legacy-stream")).toMatchObject({
+    decision: "insufficient_evidence", codes: [], input: { coverage: { unclassifiedInterruptions: 1 } },
+  });
   expect(replay.cases.find(row => row.id === "pinned-context-cache-only")?.decision).toBe("no_issue");
   expect(() => evaluateImprovementHoldout({ version: 1, cases: [{
     id: "invalid", project: "test", owner: "review_run", status: "succeeded", completed: 1, expected: [],
@@ -115,6 +144,7 @@ it("replays the frozen improvement labels and checks model captures against the 
   }] })).toThrow();
   expect(replay.cases.find(row => row.id === "missing-execution-record")?.decision).toBe("insufficient_evidence");
   const interruption = replay.cases.find(row => row.id === "recovered-stream")!;
+  expect(interruption.input.coverage.recoveredInterruptions).toBe(1);
   const response = { id: interruption.id, inputDigest: interruption.inputDigest, content: JSON.stringify({
     outcome: "findings", findings: [{ id: interruption.input.evidence[0]!.id, analysis: "The upstream read failed.", check: "Verify the linked retry." }],
   }) };

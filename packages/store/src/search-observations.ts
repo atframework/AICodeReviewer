@@ -15,6 +15,13 @@ export const REVIEW_METRICS_PUBLISHER_SQL = `CREATE TABLE review_metrics_publish
   namespace TEXT PRIMARY KEY, next_due BIGINT NOT NULL
 );`;
 
+export const SEARCH_DELIVERY_SQL = `
+  ALTER TABLE review_search_observations ADD COLUMN output_bytes INTEGER;
+  ALTER TABLE review_search_observations ADD COLUMN estimated_tokens INTEGER;
+  ALTER TABLE review_search_observations ADD COLUMN retry_kind TEXT;
+  ALTER TABLE review_search_observations ADD COLUMN truncation TEXT;
+`;
+
 export const REVIEW_SEARCH_OBSERVATIONS_SQL = `
   CREATE TABLE review_search_observations (
     namespace TEXT NOT NULL,
@@ -65,7 +72,10 @@ export type SearchObservation = (
   | { readonly kind: "lookup"; readonly outcome: "hit" | "miss" | "error" | "bypass"; readonly durationMs?: number }
   | { readonly kind: "build"; readonly outcome: "ready" | "failed"; readonly durationMs: number }
   | { readonly kind: "query"; readonly outcome: "matched" | "empty" | "error" | "cancelled" | "timeout" | "unknown";
-      readonly durationMs: number; readonly truncated: boolean; readonly plan?: SearchPlan }
+      readonly durationMs: number; readonly truncated: boolean; readonly plan?: SearchPlan;
+      readonly delivery?: { bytes: number; tokens: number; retry?: "literal" | "case"; truncation?: "rows" | "bytes" } }
+  | { readonly kind: "evidence"; readonly outcome: "cited" | "read" | "unused"; readonly durationMs?: never }
+  | { readonly kind: "bypass_reason"; readonly outcome: "p4" | "svn" | "dry_run" | "unavailable" | "disabled" | "cancelled"; readonly durationMs?: never }
   | SearchCacheAssessment
 ) & { readonly id: string; readonly workspace: string; readonly occurredAt: number };
 
@@ -82,6 +92,12 @@ interface SearchObservationRow {
   readonly plan: SearchPlan["kind"] | null;
   readonly events: string | number;
   readonly truncated: string | number | null;
+  readonly measured?: string | number;
+  readonly output_bytes?: string | number | null;
+  readonly estimated_tokens?: string | number | null;
+  readonly retries?: string | number;
+  readonly row_limits?: string | number;
+  readonly byte_limits?: string | number;
   readonly no_narrowing: string | number | null;
   readonly candidates: string | number | null;
   readonly total_files: string | number | null;
@@ -100,6 +116,14 @@ function mergeObservationRows(rows: readonly SearchObservationRow[]): SearchObse
     grouped.set(key, { kind, outcome, duration_bucket, plan,
       events: Number(row.events) + Number(prior?.events ?? 0),
       truncated: total(prior?.truncated ?? null, row.truncated),
+      ...(Number(prior?.measured) || Number(row.measured) ? {
+        measured: Number(prior?.measured ?? 0) + Number(row.measured ?? 0),
+        output_bytes: Number(prior?.output_bytes ?? 0) + Number(row.output_bytes ?? 0),
+        estimated_tokens: Number(prior?.estimated_tokens ?? 0) + Number(row.estimated_tokens ?? 0),
+        retries: Number(prior?.retries ?? 0) + Number(row.retries ?? 0),
+        row_limits: Number(prior?.row_limits ?? 0) + Number(row.row_limits ?? 0),
+        byte_limits: Number(prior?.byte_limits ?? 0) + Number(row.byte_limits ?? 0),
+      } : {}),
       no_narrowing: total(prior?.no_narrowing ?? null, row.no_narrowing),
       candidates: total(prior?.candidates ?? null, row.candidates), total_files: total(prior?.total_files ?? null, row.total_files),
       latest_at: Math.max(Number(prior?.latest_at ?? -Infinity), Number(row.latest_at)),
@@ -110,6 +134,7 @@ function mergeObservationRows(rows: readonly SearchObservationRow[]): SearchObse
 
 const observationColumns = {
   event_id: "text", workspace_id: "text", occurred_at: "bigint", kind: "text", outcome: "text",
+  output_bytes: "integer", estimated_tokens: "integer", retry_kind: "text", truncation: "text",
   duration_bucket: "integer", truncated: "integer", plan: "text", no_narrowing: "integer", candidates: "bigint", total_files: "bigint",
 };
 const columns = Object.keys(observationColumns);
@@ -126,6 +151,8 @@ function serializeObservations(entries: readonly SearchObservation[]): string {
       duration_bucket: duration === undefined || !Number.isFinite(duration) || duration < 0 ? null
         : durationsMs.findIndex(boundary => duration <= boundary),
       truncated: query ? Number(query.truncated) : null,
+      output_bytes: query?.delivery?.bytes ?? null, estimated_tokens: query?.delivery?.tokens ?? null,
+      retry_kind: query?.delivery?.retry ?? null, truncation: query?.delivery?.truncation ?? null,
       plan: plan?.kind ?? null, no_narrowing: knownPlan ? Number(knownPlan.noNarrowing) : null,
       candidates: knownPlan?.candidates ?? null, total_files: knownPlan?.total ?? null,
     };
@@ -168,6 +195,9 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
     const readRaw = async (scope: SearchObservationWindow, width?: number) => {
       const bucket = width === undefined ? "" : `${metricBucket("occurred_at", width)} AS bucket_at, `;
       const rows = await queryRollup<WorkspaceObservationRow>(`SELECT workspace_id, ${bucket}kind, outcome, duration_bucket, plan, COUNT(*) AS events,
+          COUNT(output_bytes) AS measured, SUM(output_bytes) AS output_bytes, SUM(estimated_tokens) AS estimated_tokens,
+          COUNT(retry_kind) AS retries, COUNT(CASE WHEN truncation='rows' THEN 1 END) AS row_limits,
+          COUNT(CASE WHEN truncation='bytes' THEN 1 END) AS byte_limits,
           SUM(truncated) AS truncated, SUM(no_narrowing) AS no_narrowing, SUM(candidates) AS candidates,
           SUM(total_files) AS total_files, MAX(occurred_at) AS latest_at
         FROM review_search_observations WHERE namespace = ? AND occurred_at >= ? AND occurred_at < ?${

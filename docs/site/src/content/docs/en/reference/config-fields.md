@@ -554,6 +554,7 @@ the reference tables apply when reading earlier configuration revisions.
 | --- | --- | --- | --- |
 | `agent.default` | enum | `builtin` | Built-in Pi SDK Agent |
 | `agent.timeout_seconds` | int > 0 | `1800` | Hard timeout for one built-in Agent execution pass |
+| `agent.review_progress_hints` | boolean | `true` | Suggest next steps after repeated reads or near a built-in review deadline |
 | `agent.auto_approve` | boolean | `true` | Passed to the selected CLI adapter; false removes automatic approval where supported; unused by `native-llm` |
 | `agent.sandbox` | object | `{}` | CLI sandbox backend; unused by `native-llm` |
 | `agent.sandbox.kind` | enum | — | Sandbox kind (see enum table) |

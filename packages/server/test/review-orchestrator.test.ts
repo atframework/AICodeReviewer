@@ -6284,8 +6284,12 @@ describe("runReviewOrchestration error paths", () => {
           llm,
           model,
           dryRun: false,
-          outputPublisherResolver: async () => ({
+          assignedSpecialists: async () => ["migration", "recovery"],
+          channelKind: "gitea_pr_review",
+          outputPublisherResolver: async (_context, runtime) => ({
             async publishProblem(problem) {
+              expect(runtime?.specialistAgents).toBe("migration, recovery");
+              expect(problem.renderedMarkdown).toContain("migration, recovery");
               publishedProblems.push(problem);
               return { channel: "resolved", status: "published", externalId: "42", raw: {} };
             },

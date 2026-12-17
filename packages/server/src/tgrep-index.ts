@@ -21,6 +21,7 @@ import { pipeline } from "node:stream/promises";
 
 import type { ResolvedSearchTgrepConfig, WorkspaceLayout } from "@aicr/core";
 import type { TgrepQueryObservation } from "@aicr/mcp-output";
+import type { BypassReason } from "./search-delivery.js";
 import type { SearchObservation, SearchSnapshotLease, SearchSnapshotLeases, SearchCacheAssessment } from "@aicr/store";
 
 import { createTgrepIndexMetrics, type TgrepSnapshotOutcome } from "./metrics.js";
@@ -48,6 +49,7 @@ export interface TgrepSearchHandle {
   readonly sandboxIndexDir?: string;
   readonly detail?: string;
   readonly release?: () => void | Promise<void>;
+  readonly observeEvidence?: (outcome: "cited" | "read" | "unused") => void;
   readonly observeQuery?: (observation: TgrepQueryObservation, occurredAt?: number) => void;
 }
 
@@ -177,7 +179,7 @@ export class TgrepIndexManager {
       state: "degraded" as const,
     };
     if (!this.config.enabled) {
-      this.recordLookup(workspaceId, "bypass");
+      this.recordBypass(workspaceId, "disabled");
       return { ...degraded, detail: "disabled" };
     }
 
@@ -185,7 +187,7 @@ export class TgrepIndexManager {
     return this.serialize(cacheRoot, async () => {
       const waitedMs = performance.now() - scheduledAt;
       if (input.signal?.aborted) {
-        this.recordLookup(workspaceId, "bypass", waitedMs);
+        this.recordBypass(workspaceId, "cancelled", waitedMs);
         return { ...degraded, detail: "cancelled" };
       }
       let outcome: TgrepSnapshotOutcome = "error";
@@ -239,6 +241,10 @@ export class TgrepIndexManager {
           enabled: true,
           state: "ready",
           release,
+          observeEvidence: (outcome) => {
+            this.metrics.evidence(outcome);
+            this.observe?.({ id: randomUUID(), workspace: workspaceId, occurredAt: this.now(), kind: "evidence", outcome });
+          },
           observeQuery: (query, occurredAt) => {
             this.recordQuery(workspaceId, query, occurredAt);
             if (query.indexCheck === "invalid") {
@@ -261,9 +267,16 @@ export class TgrepIndexManager {
             this.log({ level: "warn", msg: "tgrep cache inventory identity unavailable", workspaceId });
           });
         }
-        this.recordLookup(workspaceId, outcome, waitedMs);
+        if (outcome === "bypass") this.recordBypass(workspaceId, "cancelled", waitedMs);
+        else this.recordLookup(workspaceId, outcome, waitedMs);
       }
     });
+  }
+
+  recordBypass(workspace: string, outcome: BypassReason, durationMs?: number): void {
+    this.recordLookup(workspace, "bypass", durationMs);
+    this.metrics.bypass(outcome);
+    this.observe?.({ id: randomUUID(), workspace, occurredAt: this.now(), kind: "bypass_reason", outcome });
   }
 
   recordLookup(workspace: string, outcome: TgrepSnapshotOutcome, durationMs?: number): void {
@@ -280,7 +293,8 @@ export class TgrepIndexManager {
   private recordQuery(workspace: string, query: TgrepQueryObservation, occurredAt = this.now()): void {
     this.metrics.query(query);
     this.observe?.({ id: query.queryId, workspace, occurredAt, kind: "query", outcome: query.outcome,
-      durationMs: query.durationMs, truncated: query.truncated, ...(query.plan ? { plan: query.plan } : {}) });
+      durationMs: query.durationMs, truncated: query.truncated, ...(query.delivery ? { delivery: query.delivery } : {}),
+       ...(query.plan ? { plan: query.plan } : {}) });
     if (query.indexCheck) this.assess(workspace, { kind: "validation", outcome: `runtime_diagnostic:${query.indexCheck}` });
   }
 
@@ -776,7 +790,7 @@ export function buildTgrepGuidance(
   route: "builtin" | "host-tools" | "native" | "container",
 ): string {
   if (route === "builtin") {
-    return "Use aicr.search_code when available to locate related source. Verify indexed excerpts against the fixed revision with aicr.fetch_more_context. If indexed search is unavailable, request specific paths directly.";
+    return "Use aicr.search_code when available. Reuse results and verify relevant ranges at the fixed revision with aicr.fetch_more_context. If indexing is unavailable, request specific paths directly.";
   }
   if (
     handle?.state !== "ready" ||

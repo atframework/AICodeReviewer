@@ -65,6 +65,21 @@ function table(parent, headers) {
 function proportion(n, d) {
   return d ? (100 * n / d).toFixed(1) + "% · " + n + " / " + d : "—";
 }
+function metric(title, n, d, description, warn = false) {
+  const card = node("div", undefined, "stat-card" + (warn && n ? " attention" : ""));
+  card.append(translated("div", title, "label"),
+    node("div", d ? (100 * n / d).toFixed(1) + "%" : "—", "value"));
+  if (d) {
+    const bar = node("progress");
+    bar.max = d;
+    bar.value = n;
+    bar.setAttribute("aria-hidden", "true");
+    card.append(bar);
+  }
+  card.append(d ? node("b", n + " / " + d) : translated("span", "No samples"),
+    translated("div", description, "sub"));
+  return card;
+}
 const endpoint = "api/admin/quality";
 function newOperationId() {
   const api = globalThis.crypto;
@@ -115,13 +130,16 @@ export function createQualityView(root, apiFetch) {
     try {
       const data = await request(endpoint + "?" + response.query + "&format=summary");
       if (generation !== ticket || data.rows || data.workspace) return;
+      saveSummary(data, "review-quality.json");
+    } catch (error) { failed(error, ticket); }
+  }
+  function saveSummary(data, name) {
       const file = new Blob([JSON.stringify(data, null, 2) + "\n"], { type: "application/json" });
       const link = node("a");
       link.href = URL.createObjectURL(file);
-      link.download = "review-quality.json";
+      link.download = name;
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    } catch (error) { failed(error, ticket); }
   }
   async function submit(row, verdict, suggestion, actions) {
     if (!verdict || !response) return;
@@ -252,6 +270,15 @@ export function createQualityView(root, apiFetch) {
     }
     return { details, open };
   }
+  const filters = [
+    ["all", "All statuses", () => true],
+    ["pending", "Pending", row => !row.verdict || row.verdict === "unknown"],
+    ["disputed", "Disputed", row => row.disputed],
+    ["stale", "Needs review", row => row.stale || row.publication.stale],
+    ["fp", "False positive", row => row.verdict === "false_positive"],
+    ["harmful", "Harmful fix", row => row.suggestion === "harmful"],
+    ["duplicate", "Repeat without new evidence", row => row.publication.kind === "duplicate"],
+  ];
   function render(reopen) {
     if (!response) return;
     const { summary: s, trend, rows, costs } = response;
@@ -260,31 +287,40 @@ export function createQualityView(root, apiFetch) {
       rows.length ? "" : translated("span", "No data"));
     const cards = node("div", undefined, "stats-grid");
     const p = s.publications;
-    for (const [title, n, d] of [["Decision coverage", s.decided, s.findings], ["Confirmed defect", s.confirmed, s.decided],
-      ["False positive", s.falsePositive, s.decided], ["Harmful fix", s.harmful, s.suggestions],
-      ["Feedback coverage", s.withFeedback, s.findings], ["Classified publications", p.classified, s.findings],
-      ["Cross-round duplicate rate", p.duplicate, p.announced]]) {
-      const card = node("div", undefined, "stat-card");
-      card.append(translated("div", title, "label"), node("div", d ? (100 * n / d).toFixed(1) + "%" : "—", "value"),
-        node("div", n + " / " + d, "sub"));
-      cards.append(card);
-    }
-    content.append(cards, counts([
+    if (!rows.length) content.append(translated("p", "No findings in these reports. Check the workspace, PR and dates.", "quality-hint"));
+    else if (!s.decided) content.append(translated("p", "Start with a pending finding. Only saved decisions count toward defect rates.", "quality-hint"));
+    cards.append(
+      metric("Decision coverage", s.decided, s.findings, "Decided / reported findings"),
+      metric("Confirmed defect", s.confirmed, s.decided, "Confirmed / decided findings"),
+      metric("False positive", s.falsePositive, s.decided, "False positives / decided findings", true),
+      metric("Harmful fix", s.harmful, s.suggestions, "Harmful / verified suggestions", true),
+      metric("Cross-round duplicate rate", p.duplicate, p.announced, "Duplicates / new, duplicate and recurring findings", true),
+    );
+    content.append(cards);
+    if (s.decided > 0 && s.decided < 10) content.append(translated("p", "Small sample. Compare only similar changes and sampling rules.", "quality-hint"));
+    const diagnostics = node("details");
+    const more = node("div", undefined, "stats-grid");
+    more.append(metric("Feedback coverage", s.withFeedback, s.findings, "With feedback / reported findings"),
+      metric("Classified publications", p.classified, s.findings, "Classified / reported findings"));
+    diagnostics.append(translated("summary", "Feedback, publication and background checks", "section-title"), more, counts([
       ["Shadow jobs", costs.jobs], ["Cost (USD)", costs.jobs > costs.unknown ? (costs.knownMicros / 1e6).toFixed(6) : "—"],
       ["Unknown cost", costs.unknown], ["Refuted by verifier", costs.refuted],
       ["Specialist confirmations", costs.specialistConfirmed], ["Partial checks", costs.partial],
     ]));
     const { rounds } = response;
     if (response.ci && Object.values(response.ci).some(Boolean)) {
-      content.append(counts([["Reported CI checks passed", response.ci.passed],
+      diagnostics.append(counts([["Reported CI checks passed", response.ci.passed],
         ...Object.entries(ciLabels).map(([key, title]) => [title, response.ci[key]])]));
     }
-    content.append(counts([
+    diagnostics.append(counts([
       ["Distinct PR heads", rounds.distinctHeads], ["Same-head reports", rounds.repeatedHeadReports],
       ["Missing snapshots", rounds.missing], ["Reintroduced after a fix", p.recurrence],
       ["Retained in summary", p.retained], ["Channel mirror", p.mirror],
-    ]), button("Export summary", download));
-    if (!rows.length) return;
+    ]));
+    if (!rows.length) {
+      content.append(diagnostics, button("Export summary", download));
+      return;
+    }
     const details = node("details");
     details.append(translated("summary", "Daily trend (UTC)", "section-title"));
     const day = table(details, ["UTC", "Decision coverage", "Confirmed defect", "False positive", "Harmful fix",
@@ -293,22 +329,40 @@ export function createQualityView(root, apiFetch) {
       proportion(b.falsePositive, b.decided), proportion(b.harmful, b.suggestions),
       proportion(b.publications.classified, b.findings), proportion(b.publications.duplicate, b.publications.announced),
       String(b.publications.recurrence)]);
-    content.append(details);
+    const tools = node("div", undefined, "quality-tools");
+    tools.append(details, diagnostics);
+    content.append(tools);
     const compare = rows.length > 1 ? comparison(rows) : undefined;
     if (compare) {
-      content.append(compare.details);
+      tools.append(compare.details);
       if (reopen) compare.open(reopen.previous, reopen.current);
     }
-    const filtered = rows.filter(row => filter.value === "all" ||
-      (filter.value === "disputed" ? row.disputed : !row.verdict || row.verdict === "unknown"));
+    const shortcuts = node("div", undefined, "toolbar");
+    for (const [key, label, test] of filters) {
+      const chip = button(label, () => { filter = key; offset = 0; render(); });
+      const count = rows.filter(test).length;
+      chip.append(" · " + count);
+      chip.setAttribute("aria-pressed", String(filter === key));
+      chip.disabled = !count && filter !== key;
+      shortcuts.append(chip);
+    }
+    content.append(translated("h3", "Filter findings", "section-title"), shortcuts);
+    const filtered = rows.filter(filters.find(([key]) => key === filter)[2]);
     const page = filtered.slice(offset, offset + pageSize);
-    const back = button("Prev", () => { offset -= pageSize; render(); });
-    const next = button("Next", () => { offset += pageSize; render(); });
-    back.disabled = !offset;
-    next.disabled = offset + pageSize >= filtered.length;
-    const pager = node("div", undefined, "toolbar");
-    pager.append(back, node("span", (page.length ? offset + 1 : 0) + "–" + (offset + page.length) + " / " + filtered.length), next);
-    content.append(pager);
+    shortcuts.append(button("Export summary", download));
+    if (filtered.length > pageSize) {
+      const back = button("Prev", () => { offset -= pageSize; render(); });
+      const next = button("Next", () => { offset += pageSize; render(); });
+      back.disabled = !offset;
+      next.disabled = offset + pageSize >= filtered.length;
+      const pager = node("div", undefined, "toolbar");
+      pager.append(back, node("span", (offset + 1) + "–" + (offset + page.length) + " / " + filtered.length), next);
+      content.append(pager);
+    }
+    if (!page.length) {
+      content.append(translated("p", "No data", "quality-notes"));
+      return;
+    }
     const add = table(content, ["PR", "UTC", "Feedback", "Model", "Manual decision", "Publication type"]);
     const format = values => {
       const list = node("div", values.length ? "" : "—");
@@ -323,7 +377,7 @@ export function createQualityView(root, apiFetch) {
       identity.append(node("div", row.reference), node("small", "v" + row.revision));
       const messages = format(row.statements);
       messages.append(node("small", "   VCS " + (row.messages - row.im) + " · IM " + row.im));
-      if (row.disputed) messages.append(translated("div", "Disputed"));
+      if (row.disputed) messages.append(translated("div", "Disputed", "attention-text"));
       if (row.stale) messages.append(translated("div", "Needs review"));
       if (row.ci && ciLabels[row.ci]) messages.append(translated("div", ciLabels[row.ci]));
       if (row.specialist === "partial" || row.specialist === "unknown") {
@@ -341,9 +395,11 @@ export function createQualityView(root, apiFetch) {
       add([identity, new Date(row.at).toISOString().slice(0, 10), messages, format(row.suggested), editor(row), publication]);
     }
   }
-  function auditPanel(names) {
-    const section = node("section");
-    const picker = select("Workspace", names.map(name => [name, name]), undefined, true);
+  function auditPanel(section, names, preferred) {
+    const model = select("Model", []);
+    let selectedModel = "";
+    const range = select("Apply time range", [["7", "Last 7 days"], ["30", "Last 30 days"]], "30");
+    const picker = select("Workspace", names.map(name => [name, name]), preferred, true);
     const body = node("div");
     body.setAttribute("aria-live", "polite");
     let current = 0;
@@ -354,13 +410,70 @@ export function createQualityView(root, apiFetch) {
       try {
         if (change) await request(url, { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify(change) });
-        const { rows, summary, truncated } = await request(url);
+        const data = await request(url);
         if (!section.isConnected || ticket !== current) return;
+        const { truncated, incidents = [], until = Date.now() } = data;
+        const models = [...new Set([...data.rows, ...incidents].map(row => row.model).filter(Boolean))].sort();
+        model.replaceChildren(new Option(t("All models"), ""), ...models.map(value => new Option(value, value)));
+        if (models.includes(selectedModel)) model.value = selectedModel;
+        else selectedModel = "";
+        const since = until - Number(range.value) * 86400000;
+        const includes = row => (!selectedModel || row.model === selectedModel) && (range.value === "30" || row.finished >= since);
+        const rows = data.rows.filter(includes);
+        const daily = new Map();
+        const summary = { audited: 0, confirmed: 0, falsePositive: 0, missed: 0, empty: 0, specialist: 0 };
+        for (const row of rows) {
+          const date = new Date(row.finished).toISOString().slice(0, 10);
+          if (!daily.has(date)) daily.set(date, { date, runs: 0, audited: 0, confirmed: 0, falsePositive: 0, missed: 0 });
+          const day = daily.get(date);
+          day.runs++;
+          if (!row.counts) continue;
+          if (!row.reported) summary.empty++;
+          if (row.specialist) summary.specialist++;
+          for (const group of [day, summary]) {
+            group.audited++;
+            for (const key of ["confirmed", "falsePositive", "missed"]) group[key] += row.counts[key];
+          }
+        }
         const { audited, confirmed, missed, falsePositive } = summary;
-        body.replaceChildren(counts([["Audited runs", audited + " / " + rows.length],
-          ["Sample recall", proportion(confirmed, confirmed + missed)],
-          ["False positive share", proportion(falsePositive, confirmed + falsePositive)]]));
-        if (truncated) body.append(translated("p", "Latest 100 successful runs only"));
+        const metrics = node("div", undefined, "stats-grid");
+        metrics.append(metric("Audited runs", audited, rows.length, "Audited / completed reviews in this sample"),
+          metric("Sample recall", confirmed, confirmed + missed, "Confirmed / (confirmed + missed)"),
+          metric("False positive share", falsePositive, confirmed + falsePositive, "False positives / (confirmed + false positives)", true));
+        const missedCard = node("div", undefined, "stat-card" + (missed ? " attention" : ""));
+        missedCard.append(translated("div", "Verified misses", "label"), node("div", String(missed), "value"),
+          counts([["Confirmed defect", confirmed], ["False positive", falsePositive]]));
+        metrics.append(metric("Sample precision", confirmed, confirmed + falsePositive, "Confirmed / (confirmed + false positives)"),
+          metric("Miss rate", missed, confirmed + missed, "Missed / (confirmed + missed)", true));
+        body.replaceChildren(metrics);
+        const failed = incidents.filter(includes);
+        if (failed.length) {
+          const alerts = node("details", undefined, "quality-notes");
+          alerts.append(translated("summary", "Failures and timeouts", "section-title"));
+          alerts.firstChild.append(" · " + failed.length + (data.incidentsTruncated ? "+" : ""));
+          alerts.append(translated("p", "Inspect these runs separately. Failed reviews are excluded from recall."));
+          const add = table(alerts, ["UTC", "Review sample audits", "Status", "Model"]);
+          for (const row of failed) add([new Date(row.finished).toISOString(), row.id, row.status, row.model || "—"]);
+          body.append(alerts);
+        }
+        if (audited) {
+          if (audited < 10 || confirmed + missed < 10 || confirmed + falsePositive < 10) {
+            body.append(translated("p", "Small sample. Compare only similar changes and sampling rules.", "quality-hint"));
+          }
+          const history = node("details", undefined, "quality-notes");
+          history.append(translated("summary", "Daily trend (UTC)", "section-title"));
+          const add = table(history, ["UTC", "Audited runs", "Sample precision", "Sample recall", "Verified misses"]);
+          for (const day of daily.values()) add([day.date, proportion(day.audited, day.runs),
+            proportion(day.confirmed, day.confirmed + day.falsePositive), proportion(day.confirmed, day.confirmed + day.missed), day.missed]);
+          body.append(history, button("Export summary", () => saveSummary({
+            version: 1, since, until, filteredByModel: Boolean(selectedModel), truncated: Boolean(truncated),
+            runs: rows.length, summary, trend: [...daily.values()],
+          }, "review-audits.json")));
+        }
+        if (!audited) body.append(translated("p", rows.length ?
+          "Select a run and compare the report with the change. Enter 0 for counts you verified as zero." :
+          "No completed reviews to audit in the last 30 days.", "quality-hint"));
+        if (truncated) body.append(translated("p", "Latest 100 completed reviews only"));
         if (!rows.length) return;
         const runs = select("Review sample audits", rows.map(row => [row.id,
           (row.counts ? "✓ " : "") + new Date(row.finished).toISOString() + " · " + row.id +
@@ -401,7 +514,32 @@ export function createQualityView(root, apiFetch) {
           };
           editor.replaceChildren(counts([["Reported findings", reported]]), form);
         }
-        body.append(runs, translated("p", "Check the change for missed defects, even when the report is empty. Count each defect once."), editor);
+        const panel = node("div", undefined, "audit-editor");
+        const shortcuts = node("div", undefined, "toolbar");
+        const choices = [
+          ["All statuses", () => true],
+          ["Pending", row => !row.counts],
+          ["No findings", row => !row.reported],
+          ["Reported findings", row => row.reported > 0],
+          ["Risk flagged for specialist review", row => row.specialist],
+          ["Verified misses", row => row.counts?.missed],
+          ["False positive", row => row.counts?.falsePositive],
+        ];
+        for (const [title, matches] of choices) {
+          const chip = button(title, () => {
+            for (const other of shortcuts.children) other.setAttribute("aria-pressed", String(other === chip));
+            for (const option of runs.options) option.hidden = !matches(rows[option.index]);
+            runs.selectedIndex = rows.findIndex(matches);
+            edit();
+          });
+          const count = rows.filter(matches).length;
+          chip.append(" · " + count);
+          chip.disabled = !count;
+          chip.setAttribute("aria-pressed", String(title === "All statuses"));
+          shortcuts.append(chip);
+        }
+        panel.append(shortcuts, runs, translated("p", "Check the change for missed defects, even when the report is empty. Count each defect once.", "quality-notes"), editor);
+        body.append(panel);
         runs.onchange = edit;
         edit();
       } catch (error) {
@@ -409,13 +547,15 @@ export function createQualityView(root, apiFetch) {
           error.message === "Review changed. Refresh before saving." ? error.message : "Unavailable"));
       }
     }
-    picker.onchange = () => load();
-    section.append(translated("h3", "Review sample audits"), picker, " ", translated("span", "Last 30 days"),
-      " ", button("Refresh", () => load()), body);
-    root.append(section);
+    picker.onchange = () => { selectedModel = ""; void load(); };
+    model.onchange = () => { selectedModel = model.value; void load(); };
+    range.onchange = () => load();
+    const toolbar = node("div", undefined, "toolbar");
+    toolbar.append(picker, model, range, button("Refresh", () => load()));
+    section.append(translated("p", "Audit whole runs to find missed defects. Rates describe audited runs only.", "quality-hint"), toolbar, body);
     void load();
   }
-  async function show() {
+  async function show(preferred) {
     reset();
     const ticket = generation;
     status = node("div");
@@ -425,9 +565,28 @@ export function createQualityView(root, apiFetch) {
     try {
       const data = await request(endpoint);
       if (generation !== ticket) return;
-      if (data.auditWorkspaces?.length) auditPanel(data.auditWorkspaces);
-      if (!data.workspaces.length) {
-        status.replaceChildren(...(data.auditWorkspaces?.length ? [] : [translated("span", "No data")]));
+      const audit = node("section");
+      const reports = node("section");
+      const hasAudits = !!data.auditWorkspaces?.length;
+      const hasReports = !!data.workspaces.length;
+      const modes = node("div", undefined, "toolbar");
+      const findings = button("Check reported findings", () => panel(false));
+      const samples = button("Review sample audits", () => panel(true));
+      function panel(showAudit) {
+        audit.hidden = !showAudit;
+        reports.hidden = showAudit;
+        findings.setAttribute("aria-pressed", String(!showAudit));
+        samples.setAttribute("aria-pressed", String(showAudit));
+      }
+      modes.append(findings, samples);
+      root.replaceChildren(modes, reports, audit);
+      reports.append(translated("p", "Judge each finding against the code. Feedback and model suggestions are clues only.", "quality-hint"), status);
+      const selected = data.auditWorkspaces?.includes(preferred) ? preferred : undefined;
+      panel(!hasReports || !!selected);
+      if (hasAudits) auditPanel(audit, data.auditWorkspaces, selected);
+      else audit.append(translated("p", "Enable review.routing.evaluation.enabled for a workspace to audit runs.", "quality-hint"));
+      if (!hasReports) {
+        status.replaceChildren(translated("span", "No eligible feedback workspace. Check review_feedback and the repository binding."));
         return;
       }
       controls = node("div", undefined, "toolbar");
@@ -440,13 +599,12 @@ export function createQualityView(root, apiFetch) {
       pull.placeholder = "PR #";
       pull.style.width = "7rem";
       pull.setAttribute("aria-label", "PR");
-      filter = select("Status", [["all", "All statuses"], ["pending", "Pending"], ["disputed", "Disputed"]]);
-      filter.onchange = () => { offset = 0; render(); };
+      filter = "all";
       workspace.onchange = days.onchange = pull.onchange = refresh;
-      controls.append(workspace, days, pull, filter, button("Refresh", refresh));
+      controls.append(workspace, days, pull, button("Refresh", refresh));
       content = node("div");
-      root.prepend(controls);
-      root.append(content);
+      reports.insertBefore(controls, status);
+      reports.append(content);
       await refresh();
     } catch (error) { failed(error, ticket); }
   }

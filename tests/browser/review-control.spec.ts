@@ -4,7 +4,10 @@ test("operators can re-review, terminate, close and requeue from the dashboard",
   const actions: string[] = [];
   page.on("dialog", dialog => { void dialog.accept(); });
   await page.route("**/api/admin/runs?*", route => route.fulfill({ json: { page: 1, hasMore: false, items: [
-    { id: "finished-run", workspaceId: "ws", status: "succeeded", targetKind: "pull_request", headSha: "abc", startedAt: new Date().toISOString() },
+    { id: "finished-run", workspaceId: "ws", status: "succeeded", targetKind: "pull_request", headSha: "abc", startedAt: new Date().toISOString(),
+      specialistAgents: { assigned: ["migration", "recovery"], completed: ["migration"], executed: ["migration"],
+        valid: [], findings: [], confirmed: [], failed: ["migration"], uncovered: ["performance"], inconclusive: [],
+        requests: 1, verificationRequests: 0, tokens: 330, costMicros: null, durationMs: 50 } },
     { id: "active-run", workspaceId: "ws", status: "analyzing", headSha: "def", startedAt: new Date().toISOString() },
   ] } }));
   await page.route("**/api/admin/auto-commit/batches?*", route => route.fulfill({ json: { page: 1, hasMore: false, items: [
@@ -25,7 +28,15 @@ test("operators can re-review, terminate, close and requeue from the dashboard",
   await page.click("#login-form button[type=submit]");
   await page.click(".tab[data-tab='runs']");
   await expect(page.locator("#runs-table tr")).toHaveCount(2);
-  await expect(page.locator("#runs-table tr").first().locator("td")).toHaveCount(12);
+  const cells = page.locator("#runs-table tr").first().locator("td");
+  await expect(cells).toHaveCount(13);
+  await expect(cells.nth(7).getByText("Assigned · recovery", { exact: true })).toBeVisible();
+  await expect(cells.nth(7).getByText("Model request completed · migration", { exact: true })).toBeVisible();
+  await expect(page.locator("#runs-table tr").last().locator("td").nth(7)).toHaveText("—");
+  await cells.nth(7).locator("summary").click();
+  await expect(cells.nth(7)).toContainText("Failed · migration");
+  await expect(cells.nth(7)).toContainText("Uncovered roles · performance");
+  await expect(cells.nth(7)).not.toContainText("Valid checks");
   await page.locator("#runs-table").getByRole("button", { name: "Re-review", exact: true }).click();
   await expect.poll(() => actions).toContain("runs/finished-run/rereview");
   await page.locator("#runs-table").getByRole("button", { name: "Terminate", exact: true }).click();

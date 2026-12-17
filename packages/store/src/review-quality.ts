@@ -41,7 +41,9 @@ export interface AuditSource {
 }
 export interface AuditCounts { confirmed: number; falsePositive: number; missed: number }
 
-const eligible = `r.status='succeeded' AND NOT r.history_pruned AND r.workspace_id=?
+// A completed clean review skips publication. Other skips do not prove that any review took place.
+const eligible = `(r.status='succeeded' OR (r.status='skipped' AND r.problem_count=0
+    AND r.skip_reason IN ('lgtm','no_problems_suppressed'))) AND NOT r.history_pruned AND r.workspace_id=?
   AND EXISTS (SELECT 1 FROM projects p WHERE p.id=r.project_id AND p.workspace_id=r.workspace_id AND p.deleted_at IS NULL)`;
 
 function auditEvidence(namespace: string, workspace: string, row: AuditSource) {
@@ -53,22 +55,32 @@ function runAudits(namespace: string, query: Query) {
     async auditWindow(workspace: string, now: number) {
       const since = now - 30 * 86400_000;
       const result = await query<{ id: string; finished_at: number | string; head_sha: string | null; problem_count: number;
-        revision: number | null; evidence: string | null; confirmed: number | null; false_positive: number; missed: number }>(
-        `SELECT r.id,r.finished_at,r.head_sha,r.problem_count,a.revision,a.evidence,a.confirmed,a.false_positive,a.missed
+        revision: number | null; evidence: string | null; confirmed: number | null; false_positive: number; missed: number;
+        provider_model: string | null; specialist: string | null }>(
+        `SELECT r.id,r.finished_at,r.head_sha,r.problem_count,r.provider_model,j.run_id AS specialist,
+           a.revision,a.evidence,a.confirmed,a.false_positive,a.missed
          FROM review_runs r LEFT JOIN review_run_audits a ON a.namespace=? AND a.workspace_id=r.workspace_id AND a.run_id=r.id
            AND a.revision=(SELECT MAX(b.revision) FROM review_run_audits b
              WHERE b.namespace=a.namespace AND b.workspace_id=a.workspace_id AND b.run_id=a.run_id)
+         LEFT JOIN specialist_shadow_jobs j ON j.namespace=? AND j.workspace_id=r.workspace_id AND j.run_id=r.id
          WHERE ${eligible} AND r.finished_at BETWEEN ? AND ? ORDER BY r.finished_at DESC,r.id DESC LIMIT 101`,
-        [namespace, workspace, since, now]);
+        [namespace, namespace, workspace, since, now]);
       const rows = result.slice(0, 100).map(row => {
         const source = { id: row.id, finished: Number(row.finished_at), head: row.head_sha, reported: row.problem_count,
           revision: row.revision ?? 0 };
         const evidence = auditEvidence(namespace, workspace, source);
         const counts = row.evidence === evidence && row.confirmed !== null
           ? { confirmed: row.confirmed, falsePositive: row.false_positive, missed: row.missed } : null;
-        return { ...source, evidence, counts };
+        return { ...source, evidence, counts, model: row.provider_model, specialist: row.specialist !== null };
       });
-      return { since, truncated: result.length > rows.length, rows };
+      // Failures are investigation leads. Never allow a failed run to enter a recall denominator.
+      const incidents = await query<{ id: string; status: string; finished_at: number | string; provider_model: string | null }>(
+        `SELECT r.id,r.status,r.finished_at,r.provider_model FROM review_runs r JOIN projects p
+           ON p.id=r.project_id AND p.workspace_id=r.workspace_id AND p.deleted_at IS NULL
+         WHERE r.status IN ('failed','timeout') AND NOT r.history_pruned AND r.workspace_id=?
+           AND r.finished_at BETWEEN ? AND ? ORDER BY r.finished_at DESC,r.id DESC LIMIT 21`, [workspace, since, now]);
+      return { since, until: now, truncated: result.length > rows.length, rows, incidentsTruncated: incidents.length > 20,
+        incidents: incidents.slice(0, 20).map(r => ({ id: r.id, status: r.status, finished: Number(r.finished_at), model: r.provider_model })) };
     },
     async recordAudit(workspace: string, row: AuditSource, actor: string, counts: AuditCounts | null) {
       if (counts && (Object.values(counts).some(n => !Number.isSafeInteger(n) || n < 0 || n > 2147483647) ||

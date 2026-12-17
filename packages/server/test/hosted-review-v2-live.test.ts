@@ -86,7 +86,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
       }));
       return;
     }
-    const readCount = owner === "auto_commit" ? 2 : 1;
+    const readCount = owner === "auto_commit" ? 4 : 1;
     const sequence = ((modelInputs.push(body) - 1) % (readCount + 2)) + 1;
     const tool = sequence <= readCount ? { name: "aicr_get_review_context", arguments: "{}" }
       : sequence === readCount + 1 ? { name: "aicr_publish_summary", arguments: '{"markdown":"Reviewed the fixed input."}' } : undefined;
@@ -227,7 +227,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
     expect(diagnostics).toHaveLength(0);
     const executing = (await queue.read(key))!;
     const originalRequests = await ledger.readRun(executing);
-    expect(originalRequests).toHaveLength(owner === "auto_commit" ? 4 : 3);
+    expect(originalRequests).toHaveLength(owner === "auto_commit" ? 6 : 3);
     expect(originalRequests.every(row => row.attempt?.nodeId === "review")).toBe(true);
     const seedCompleted = async (phase: ModelRequestPhase, count: number) => {
       const journal = ledger.journal(executing, originalRequests[0]!.attempt);
@@ -240,7 +240,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
     if (owner === "auto_commit") {
       await seedCompleted("compaction", 126);
       await seedCompleted("diff_summary", 17);
-      await seedCompleted("follow_up", 63);
+      await seedCompleted("follow_up", 61);
       await seedCompleted("session_compaction", 1);
     } else if (owner === "im_command") {
       await seedCompleted("diff_summary", 16);
@@ -257,12 +257,15 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
     expect(requests.filter(row => row.phase === "improvement_loop")).toHaveLength(owner === "auto_commit" ? 1 : 0);
     expect(root.diagnosticBuild).toMatch(/^[a-f0-9]{64}$/u);
     expect(root.hostedEvidence).toMatchObject([{ reads: { review_context: {
-      calls: owner === "auto_commit" ? 2 : 1, repeatedEvidence: owner === "auto_commit" ? 1 : 0,
+      calls: owner === "auto_commit" ? 4 : 1, repeatedEvidence: owner === "auto_commit" ? 3 : 0,
     } }, publication: [{ channel: contentHashOf("report"), phase: "summary", confirmed: 1 }] }]);
     expect(originalRequests.every(request => request.receipt?.terminalEvent === "observed")).toBe(true);
     expect(modelInputs.join("\n")).toContain("private fixture marker");
     expect(diagnostics).toHaveLength(owner === "auto_commit" ? 1 : 0);
     if (owner === "auto_commit") {
+      expect(modelInputs[3]).not.toContain("review_hint");
+      expect(modelInputs[3]).toContain("Identical read.");
+      expect(modelInputs[4]).toContain("Recent reads supplied no new evidence");
       expect(diagnostics[0]).not.toMatch(/private fixture marker|fixture-user|fixture-corp/u);
       const diagnosticRequest = JSON.parse(diagnostics[0]!) as { messages: { content: string }[] };
       const diagnosisInput: unknown = JSON.parse(diagnosticRequest.messages.at(-1)!.content);
@@ -273,7 +276,7 @@ it.skipIf(!svn).each(["im_command", "auto_commit", "review_run"] as const)("runs
           legacy_compaction: { completed: 126 },
         },
         evidence: [{ code: usageSignalCodes[0], evidence: expect.stringContaining("17 requests") },
-          { code: usageSignalCodes[1], evidence: expect.stringContaining("Repeated successful reads: 1 (review_context)") }],
+          { code: usageSignalCodes[1], evidence: expect.stringContaining("Repeated successful reads: 3 (review_context)") }],
       });
       const folder = join(dir, "improvement", root.improvement!.library, "0000000001");
       const files = await readdir(join(folder, "issues"));

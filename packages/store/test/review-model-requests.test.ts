@@ -32,7 +32,8 @@ describe.each(["sqlite", "postgres"] as const)("built-in model request receipts 
       await settle(receipt);
       await expect(settle({ state: "rejected", status: 429 })).rejects.toThrow("no matching open receipt");
       await journal.begin(2, "compaction", model);
-      const interrupted: ReviewModelRequestReceipt = { state: "interrupted", status: 200, interruptionReason: "response_limit", terminalEvent: "missing" };
+      const interrupted: ReviewModelRequestReceipt = { state: "interrupted", status: 200, interruptionReason: "response_limit", terminalEvent: "missing",
+        stream: { elapsedMs: 3000, remainingMs: 90, bytes: 1000, headersMs: 9, firstByteMs: 15, lastByteMs: 2100 } };
       await (await journal.begin(3, "follow_up", model))(interrupted);
       const recovered = { state: "completed", status: 200, retryOfTurn: 3, terminalEvent: "observed" } as const;
       await (await journal.begin(4, "follow_up", model))(recovered);
@@ -40,7 +41,7 @@ describe.each(["sqlite", "postgres"] as const)("built-in model request receipts 
       try {
         const read = createReviewModelRequestStore(peer, "review");
         const retry = await read.journal(identity).begin(1, "follow_up", { ...model, modelId: "fallback-model" });
-        await retry({ state: "rejected", status: 429, retryOfTurn: 4, terminalEvent: "observed" });
+        await retry({ state: "rejected", status: 429, retryOfTurn: 4, terminalEvent: "observed", retryAfterSeconds: 17, stream: interrupted.stream! });
         const rows = await read.readRun(identity);
         expect(rows).toHaveLength(5);
         expect(rows).toEqual(expect.arrayContaining([
@@ -48,7 +49,7 @@ describe.each(["sqlite", "postgres"] as const)("built-in model request receipts 
           expect.objectContaining({ phase: "compaction", receipt: null }),
           expect.objectContaining({ phase: "follow_up", modelId: "primary-model", receipt: interrupted }),
           expect.objectContaining({ phase: "follow_up", modelId: "primary-model", receipt: recovered }),
-          expect.objectContaining({ phase: "follow_up", modelId: "fallback-model", receipt: { state: "rejected", status: 429 } }),
+          expect.objectContaining({ phase: "follow_up", modelId: "fallback-model", receipt: { state: "rejected", status: 429, retryAfterSeconds: 17 } }),
         ]));
         expect(new Set(rows.map(row => row.invocationId)).size).toBe(2);
         expect(await read.readRun({ ...identity, workspaceId: "unrelated" })).toEqual([]);

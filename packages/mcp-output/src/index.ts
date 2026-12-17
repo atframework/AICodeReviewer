@@ -43,7 +43,7 @@ export const AICR_OUTPUT_TOOL_DESCRIPTIONS: Readonly<
   "aicr.try_blame":
     "Request best-effort VCS attribution for a bounded file range. This returns attribution metadata, not source content; do not infer authorship from prose.",
   "aicr.search_code":
-    "Search the reviewed Git snapshot. Set literal for exact text, and path_glob to narrow the search. Returns a bounded list of repository-relative file and line matches or an unavailable message. Read the relevant current source before reporting a problem.",
+    "Search pinned Git. Prefer compact=true (:line:text inherits file), intent for one identifier. With literal=true, retry_case folds case once on miss. Page from offset=0. Verify source before reporting.",
 };
 
 export type ProblemSeverity = "info" | "low" | "medium" | "high" | "critical";

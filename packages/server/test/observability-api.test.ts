@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { createReviewApiRequestStore, createSearchObservationStore, createStoreDb, closeStoreDb, type StoreDb, softDeleteMissingProjects } from "@aicr/store";
-import { insertReviewRun, insertWebhookEvent } from "@aicr/store";
+import { createSpecialistShadowStore, insertReviewRun, insertWebhookEvent } from "@aicr/store";
 import type { ObservabilityApiOptions } from "../src/observability-api.js";
 import { createObservabilityApi } from "../src/observability-api.js";
 import { createLiveRunRegistry } from "../src/live-runs.js";
@@ -97,7 +97,10 @@ describe("observability API", () => {
         { id: "beta-miss", workspace: "beta", occurredAt: now - 6000, kind: "lookup", outcome: "miss" },
         { id: "boundary", workspace: "beta", occurredAt: now - 1000, kind: "lookup", outcome: "hit" },
         { id: "query-a", workspace: "alpha", occurredAt: now - 3000, kind: "query", outcome: "empty", durationMs: 199,
-          truncated: false, plan: { kind: "indexed", total: 11, candidates: 2, noNarrowing: false } },
+          truncated: false, delivery: { bytes: 30, tokens: 8, retry: "case" },
+          plan: { kind: "indexed", total: 11, candidates: 2, noNarrowing: false } },
+        { id: "evidence", workspace: "beta", occurredAt: now - 4000, kind: "evidence", outcome: "cited" },
+        { id: "bypass", workspace: "beta", occurredAt: now - 4000, kind: "bypass_reason", outcome: "p4" },
       ]);
       app = createObservabilityApi({ store, adminAuth: ADMIN_CONFIG, sessionStore, searchWindow: createSearchWindowReader(observations, () => 30) });
       const path = `/stats/search?${new URLSearchParams({ mode: "window", from, to })}`;
@@ -106,9 +109,12 @@ describe("observability API", () => {
       expect(response.headers.get("Cache-Control")).toBe("no-store");
       expect(await response.json()).toMatchObject({ scope: "window", collection: "best_effort", lookups: { hit: 1, miss: 2 },
         workspaces: { ids: ["alpha", "beta"], truncated: false }, queries: { empty: 1 },
+        delivery: { measured: 1, firstKnown: 1, firstMatched: 0, recovered: 0, retries: 1,
+          bytes: 30, tokens: 8, reads: 1, cited: 1, tracked: 1, bypass: { p4: 1 } },
         latestEventAt: now - 2000, planCoverage: 1, candidateFileRate: 2 / 11, queryLatency: { p50Ms: 500, p95Ms: 500 } });
       expect(await (await fetchApi(`${path}&workspace=beta`)).json()).toMatchObject({ window: { workspace: "beta" },
-        lookups: { hit: 0, miss: 1 }, candidates: 0, snapshotMissRate: 1, queryMatchRate: null });
+        lookups: { hit: 0, miss: 1 }, candidates: 0, snapshotMissRate: 1, queryMatchRate: null,
+        delivery: { measured: 0, firstKnown: 0, retries: 0, cited: 1 } });
       expect(await (await fetchApi(`${path}&workspace=empty`)).json()).toMatchObject({ latestEventAt: null, snapshotHitRate: null });
       expect(await observations.recordCapacity({ id: "capacity-alpha", workspace: "alpha", readySnapshots: 2,
         complete: true, bytes: { checkout: 12n, index: 3n, residual: 1n } }, 60000)).toBe(true);
@@ -428,9 +434,17 @@ describe("observability API", () => {
       }],
     });
 
+    const queue = createSpecialistShadowStore(store, "test");
+    await queue.enqueue("run-1", "ws-1", "digest", "config", "sealed-data", ["migration", "unknown-role"]);
+    app = createObservabilityApi({ store, adminAuth: ADMIN_CONFIG, sessionStore, specialistAgents: queue.agents });
     const res = await fetchApi("/stats");
     expect(res.status).toBe(200);
     const data = await res.json();
+    const specialists = { assigned: ["migration"], completed: [] };
+    expect(data.recentRuns[0].specialistAgents).toMatchObject(specialists);
+    const page = await (await fetchApi("/runs?page=1&limit=10")).json();
+    expect(page.items[0].specialistAgents).toMatchObject(specialists);
+    expect(JSON.stringify(page)).not.toContain("sealed-data");
     expect(data.overview.reviewCount).toBe(1);
     expect(data.overview.cachedTokensInTotal).toBe(600);
     expect(data.overview.cacheCreationTokensTotal).toBe(0);

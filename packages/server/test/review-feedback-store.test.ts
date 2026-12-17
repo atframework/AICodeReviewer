@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createReviewEvent, parseEffectiveConfig, triggerSchema } from "@aicr/core";
-import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore, createStoreDb } from "@aicr/store";
+import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore, createStoreDb, getOverviewStats } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { Hono } from "hono";
 import { createQualityReader } from "../src/review-quality-route.js";
@@ -13,7 +13,7 @@ import { bindReviewFeedback, interceptReviewFeedback, readReviewFeedback } from 
 import { runReviewOrchestration } from "../src/review-orchestrator.js";
 
 const pgAudit = process.env.AICR_PG_TEST_URL;
-it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits successful runs including empty reports with revision checks on %s", async kind => {
+it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits completed reviews including clean skips with revision checks on %s", async kind => {
   const schema = "audit_" + randomUUID().replaceAll("-", "");
   const db = kind === "postgres" ? await createStoreDb({ kind: "postgres", url: pgAudit!, schema }) : createStoreDb(":memory:");
   try {
@@ -21,7 +21,14 @@ it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits successful runs i
     const sql = `INSERT INTO projects(workspace_id,trigger_name,repo_ref,created_at) VALUES('ws','git','example',1);
       INSERT INTO review_runs(id,project_id,event_id,workspace_id,status,finished_at,problem_count)
       VALUES ('empty',1,'a','ws','succeeded',${now},0),('some',1,'b','ws','succeeded',${now},2),
-        ('old',1,'c','ws','succeeded',1,1),('failed',1,'d','ws','failed',${now},1)`;
+        ('old',1,'c','ws','succeeded',1,1),('failed',1,'d','ws','failed',${now},1);
+      INSERT INTO review_runs(id,project_id,event_id,workspace_id,status,finished_at,problem_count,skip_reason)
+      VALUES ('clean',1,'e','ws','skipped',${now - 1},0,'lgtm'),
+        ('suppressed',1,'f','ws','skipped',${now - 2},0,'no_problems_suppressed'),
+        ('unchanged',1,'g','ws','skipped',${now},0,'no_changed_files'),
+        ('no-code',1,'h','ws','skipped',${now},0,'no_reviewable_code'),
+        ('bad-skip',1,'i','ws','skipped',${now},1,'lgtm'),
+        ('timeout',1,'j','ws','timeout',${now - 3},0,null)`;
     if (db.kind === "postgres") await db.pool.query(sql);
     else db.sqlite.exec(sql);
     const config = parseEffectiveConfig({ review: { routing: { evaluation: { enabled: true } } },
@@ -41,7 +48,9 @@ it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits successful runs i
     expect((await app.request(url + "&format=summary")).status).toBe(400);
     expect((await app.request(url + "2")).status).toBe(404);
     const page = await read();
-    expect(page.rows.map(row => row.id)).toEqual(["some", "empty"]);
+    expect(page.rows.map(row => row.id)).toEqual(["some", "empty", "clean", "suppressed"]);
+    expect(page).toMatchObject({ incidents: [{ id: "failed", status: "failed" }, { id: "timeout", status: "timeout" }], incidentsTruncated: false });
+    expect(await getOverviewStats(db)).toMatchObject({ timeoutCount: 1, failureCount: 1, cleanSkipCount: 2, skipCount: 5 });
     expect(page.summary).toMatchObject({ recall: null, falsePositiveShare: null, audited: 0 });
     const [some, empty] = page.rows;
     const found = { confirmed: 1, falsePositive: 1, missed: 0 };
@@ -57,10 +66,18 @@ it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits successful runs i
     const results = await Promise.all([submit(some!, found), submit(some!, found)]);
     expect(results.map(r => r.status).sort()).toEqual([200, 409]);
     const updated = await read();
-    expect(updated.summary).toMatchObject({ recall: 1 / 3, falsePositiveShare: 0.5, audited: 2 });
+    expect(updated.summary).toMatchObject({ precision: 0.5, missRate: 2 / 3, recall: 1 / 3, falsePositiveShare: 0.5, audited: 2 });
     expect((await submit(updated.rows[1]!, null)).status).toBe(200);
     expect((await read()).summary).toMatchObject({ recall: 1, audited: 1 });
-    const stale = (await store.auditWindow("ws", Date.now())).rows[0]!;
+    const candidates = await store.auditWindow("ws", Date.now());
+    const stale = candidates.rows[0]!;
+    expect((await submit(updated.rows[2]!, missed)).status).toBe(200);
+    const clean = (await store.auditWindow("ws", Date.now())).rows.find(row => row.id === "clean")!;
+    expect(clean.counts).toEqual(missed);
+    const invalidate = "UPDATE review_runs SET skip_reason='no_changed_files' WHERE id='clean'";
+    if (db.kind === "postgres") await db.pool.query(invalidate);
+    else db.sqlite.exec(invalidate);
+    expect(await store.recordAudit("ws", clean, "admin", missed)).toBe(false);
     const prune = "UPDATE review_runs SET history_pruned=true WHERE id='some'";
     if (db.kind === "postgres") await db.pool.query(prune);
     else db.sqlite.exec(prune);

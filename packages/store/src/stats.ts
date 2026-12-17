@@ -395,6 +395,8 @@ function upsertProject(
 }
 
 export interface TimeWindowStats {
+  timeoutCount?: number;
+  cleanSkipCount?: number;
   reviewCount: number;
   successCount: number;
   failureCount: number;
@@ -459,6 +461,9 @@ export async function getOverviewStats(
 
   const base = store.db
     .select({
+      timeoutCount: sum(sql`CASE WHEN ${reviewRuns.status} = 'timeout' THEN 1 ELSE 0 END`),
+      cleanSkipCount: sum(sql`CASE WHEN ${reviewRuns.status} = 'skipped' AND ${reviewRuns.problemCount} = 0
+        AND ${reviewRuns.skipReason} IN ('lgtm','no_problems_suppressed') THEN 1 ELSE 0 END`),
       reviewCount: count(),
       successCount: sum(sql`CASE WHEN ${reviewRuns.status} = 'succeeded' OR ${reviewRuns.status} = 'published' THEN 1 ELSE 0 END`),
       failureCount: sum(sql`CASE WHEN ${reviewRuns.status} = 'failed' THEN 1 ELSE 0 END`),
@@ -512,6 +517,8 @@ export async function getOverviewStats(
     successCount: Number(base?.successCount ?? 0),
     failureCount: Number(base?.failureCount ?? 0),
     skipCount: Number(base?.skipCount ?? 0),
+    timeoutCount: Number(base?.timeoutCount ?? 0),
+    cleanSkipCount: Number(base?.cleanSkipCount ?? 0),
     problemRunCount: Number(base?.problemRunCount ?? 0),
     problemTotal: Number(base?.problemTotal ?? 0),
     issueCreatedCount: Number(issueBase?.issueCreatedCount ?? 0),
@@ -706,6 +713,7 @@ export interface RecentRunTokenUsage {
 }
 
 export interface RecentRunStats {
+  requestCount?: number;
   id: string;
   workspaceId: string;
   triggerName: string | null;
@@ -777,6 +785,7 @@ export async function getRecentRuns(
   const usageRows = store.db
     .select({
       runId: llmUsage.runId,
+      requestCount: sum(llmUsage.requestCount),
       tokensIn: sum(llmUsage.tokensIn),
       tokensOut: sum(llmUsage.tokensOut),
       tokensTotal: sum(llmUsage.tokensTotal),
@@ -797,6 +806,7 @@ export async function getRecentRuns(
     }
     return {
       ...run,
+      requestCount: Number(usage.requestCount),
       llmUsage: {
         tokensIn: Number(usage.tokensIn),
         tokensOut: Number(usage.tokensOut),
