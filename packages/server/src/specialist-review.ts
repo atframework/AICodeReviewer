@@ -1,10 +1,18 @@
 import { contentHashOf, scrubText } from "@aicr/core";
-import type { ChatCompletionClient, ModelSpec } from "@aicr/llm";
+import type { ChatCompletionClient, ChatCompletionFinishReason, ChatCompletionResult, ModelSpec } from "@aicr/llm";
 import type { ParsedDiff } from "@aicr/vcs";
 import { z } from "zod";
 import { candidatePromptDigest, patchRows, verifyReviewCandidates } from "./candidate-verification.js";
 import { touchesMemorySafety } from "./memory-safety.js";
 import type { assessBusinessRisk, Specialist } from "./review-business-risk.js";
+import {
+  classifyStructuredOutputFailure,
+  logStructuredOutputFailure,
+  MAX_STRUCTURED_JSON_OUTPUT_BYTES,
+  providerHttpStatus,
+  type InvalidOutputDetail,
+  type OutputParseStage,
+} from "./structured-output-diagnostics.js";
 import { parseUniqueJson } from "./unique-json.js";
 import type { readTrustedChecks } from "./trusted-review-checks.js";
 
@@ -50,39 +58,87 @@ const response = z.discriminatedUnion("state", [
 ]);
 
 type Rows = ReturnType<typeof patchRows>;
-type Result = z.infer<typeof response> | { state: "invalid_output" | "request_failed" | "cancelled" | "timeout" };
+type Result = z.infer<typeof response>
+  | { state: "invalid_output"; detail: InvalidOutputDetail }
+  | { state: "request_failed" | "cancelled" | "timeout" };
 
 async function discover(role: Specialist, rows: Rows, content: string, llm: ChatCompletionClient,
   model: ModelSpec, signal: AbortSignal): Promise<Result> {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
   let received = false;
   let completed = false;
+  let receiptStatus: number | undefined;
+  let receiptFinishReason: ChatCompletionFinishReason | undefined;
+  let reply: ChatCompletionResult | undefined;
+  const invalid = (stage: OutputParseStage): Result => {
+    const finishReason = reply?.finishReason ?? receiptFinishReason;
+    const detail = reply
+      ? classifyStructuredOutputFailure({ ...reply, ...(finishReason ? { finishReason } : {}) }, stage)
+      : "invalid_reference";
+    logStructuredOutputFailure({
+      component: "specialist", role, outcome: "invalid_output", detail,
+      providerId: reply?.providerId ?? model.providerId, modelId: reply?.modelId ?? model.modelId,
+      ...(finishReason ? { finishReason } : {}), ...(receiptStatus !== undefined ? { httpStatus: receiptStatus } : {}),
+      ...(reply ? { reply } : {}),
+    });
+    return { state: "invalid_output", detail };
+  };
   try {
     bounded.throwIfAborted();
     const aborted = new Promise<never>((_, reject) => {
       bounded.addEventListener("abort", () => reject(bounded.reason), { once: true });
     });
-    const reply = await Promise.race([aborted, llm.complete({
-      model, signal: bounded, maxTokens: Math.min(512, model.maxOutputTokens ?? 512), useModelRequestOverrides: false,
+    reply = await Promise.race([aborted, llm.complete({
+      model, signal: bounded, useModelRequestOverrides: false,
       messages: [{ role: "system", content: prompts[role]! }, { role: "user", content }],
       async dispatchModelRequest() { throw new Error("Specialist requires a journaled request"); },
       async beginModelRequest() {
-        return async receipt => { completed = receipt.state === "completed"; };
+        return async receipt => {
+          completed = receipt.state === "completed";
+          receiptStatus = receipt.status;
+          receiptFinishReason = receipt.finishReason;
+        };
       },
     })]);
     bounded.throwIfAborted();
-    if (!completed) return { state: "request_failed" };
+    if (!completed) {
+      logStructuredOutputFailure({
+        component: "specialist", role, outcome: "request_failed",
+        providerId: reply.providerId, modelId: reply.modelId,
+        ...(receiptStatus !== undefined ? { httpStatus: receiptStatus } : {}), reply,
+      });
+      return { state: "request_failed" };
+    }
     received = true;
-    const answer = response.parse(parseUniqueJson(reply.content));
-    if (answer.state === "none" && !["add", "delete"].includes(rows[answer.checked]?.kind ?? "")) return { state: "invalid_output" };
+    if (Buffer.byteLength(reply.content) > MAX_STRUCTURED_JSON_OUTPUT_BYTES) return invalid("size");
+    let parsed: unknown;
+    try {
+      parsed = parseUniqueJson(reply.content);
+    } catch {
+      return invalid("json");
+    }
+    const checked = response.safeParse(parsed);
+    if (!checked.success) return invalid("schema");
+    const answer = checked.data;
+    if (answer.state === "none" && !["add", "delete"].includes(rows[answer.checked]?.kind ?? "")) return invalid("reference");
     if (answer.state === "finding") {
       const anchor = rows[answer.anchor];
       if (anchor?.kind !== "add" || !anchor.file || !anchor.newLine || !rows[answer.cause] ||
-          !mechanisms(role).includes(answer.mechanism) || scrubText(answer.claim).matches.length) return { state: "invalid_output" };
+          !mechanisms(role).includes(answer.mechanism) || scrubText(answer.claim).matches.length) return invalid("reference");
     }
     return answer;
-  } catch {
-    return { state: signal.aborted ? "cancelled" : bounded.aborted ? "timeout" : received ? "invalid_output" : "request_failed" };
+  } catch (error) {
+    const state = signal.aborted ? "cancelled" : bounded.aborted ? "timeout" : received ? "invalid_output" : "request_failed";
+    if (state === "invalid_output") return invalid("reference");
+    if (state !== "cancelled") {
+      const httpStatus = receiptStatus ?? providerHttpStatus(error);
+      logStructuredOutputFailure({
+        component: "specialist", role, outcome: state,
+        providerId: model.providerId, modelId: model.modelId,
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+      });
+    }
+    return { state };
   }
 }
 
@@ -112,7 +168,11 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
       const row = rows[answer.state === "finding" ? answer.anchor : answer.checked]!;
       if (!diff.files.some(file => (file.newPath ?? file.oldPath) === row.file && touchesMemorySafety(file))) {
         partial = true;
-        checks.push({ role, state: "invalid_output" });
+        logStructuredOutputFailure({
+          component: "specialist", role, outcome: "invalid_output", detail: "invalid_reference",
+          providerId: model.providerId, modelId: model.modelId,
+        });
+        checks.push({ role, state: "invalid_output", detail: "invalid_reference" });
         continue;
       }
     }
@@ -137,8 +197,10 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
     const sources = "sources" in result ? result.sources.map(row => row.id) : [];
     const missingCause = role === "memory_safety" && result.verdict === "confirmed" && !sources.includes(cause);
     if (missingCause || result.verdict === "unknown" || result.verdict === "insufficient") partial = true;
+    const detail = "detail" in result && result.detail ? result.detail : undefined;
     checks.push({ role, state: "finding", anchor, cause, mechanism, inputDigest: result.inputDigest,
-      verdict: missingCause ? "insufficient" : result.verdict, reason: missingCause ? "missing_context" : result.reason, sources });
+      verdict: missingCause ? "insufficient" : result.verdict, reason: missingCause ? "missing_context" : result.reason,
+      ...(detail ? { detail } : {}), sources });
   }
   return { ...base, state: partial ? "partial" : "completed", checks };
 }

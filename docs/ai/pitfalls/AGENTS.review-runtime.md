@@ -23,6 +23,17 @@ Sources: `packages/core/src/prompt-manager.ts`,
 
 ## Structured output and context follow-up
 
+- Direct structured-JSON model calls (specialists, candidate verification,
+  feedback analysis, task classification, improvement loop, author identity)
+  must not set small default `maxTokens` caps: reasoning models share
+  `max_tokens` between thinking (`reasoning_content`) and final `content`, so
+  a 256–2048 cap truncates before JSON is emitted and collapses into opaque
+  `invalid_output`. Leave `maxTokens` unset by default (Anthropic falls back
+  to `model.maxOutputTokens ?? 4096`), enforce byte bounds on `reply.content`,
+  and preserve normalized `finishReason` plus privacy-safe `InvalidOutputDetail`
+  diagnostics in receipts, logs, and dashboard specialist details. See
+  `specialist-review.test.ts`, `candidate-verification.test.ts`, and
+  `dashboard-routes.test.ts`.
 - When diff compression triggers during full-file review, rebuilding the task
   from the compact diff alone drops already fetched files, language hints and
   the clean-review policy. Reuse the host policy block once, without a second

@@ -144,7 +144,7 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 迁移到 `047_specialist_assignments` 后，入队事务将入选的角色名写入 `specialist_shadow_jobs.assigned_roles`。问题与摘要模板的 `{{specialistAgents}}` 只展示这次分配。发布不等待检查完成。角色上限之外的 `uncovered`、核验者和未成功入队的候选角色均不列入。
 
-`/api/admin/stats` 的最近活动和 `/api/admin/runs` 的每页结果按命名空间、工作区、运行 ID 批量关联专项作业。可选的 `specialistAgents.assigned` 保留入选顺序，旧记录可从评估中的 `risk.roles` 读取。用作业的 `execution_id` 关联请求账本，只有回执为 `completed` 的发现角色才进入 `specialistAgents.completed`。页面将这些角色移到「模型请求已完成」，即使模型输出无效也可能有完成回执。角色为空时检查作业和回执保留期。回归见 `specialist-review.test.ts` 和 `observability-api.test.ts`。
+`/api/admin/stats` 的最近活动和 `/api/admin/runs` 的每页结果按命名空间、工作区、运行 ID 批量关联专项作业。可选的 `specialistAgents.assigned` 保留入选顺序，旧记录可从评估中的 `risk.roles` 读取。用作业的 `execution_id` 关联请求账本，只有回执为 `completed` 的发现角色才进入 `specialistAgents.completed`。页面将这些角色移到「模型请求已完成」，即使模型输出无效也可能有完成回执。专项检查、候选复核、反馈分析、任务分类、自循环改进和作者识别的直连模型请求默认不设 `maxTokens` 上限，避免推理模型在思考阶段耗尽输出预算；`review_model_requests` 的已完成回执记录规范化 `finishReason`，解析失败项保留有限枚举 `detail`（`truncated`、`reasoning_only`、`empty_content`、`oversized_output`、`invalid_json`、`schema_mismatch`、`invalid_reference`）并输出脱敏结构化告警日志。`specialistAgents` 同时返回 `failureDetails`（含状态、原因码、HTTP 状态码与 `finishReason`）及输入/输出 Token 拆分，在面板详情中展示，不含补丁、文件名或模型正文。角色为空时检查作业和回执保留期。回归见 `specialist-review.test.ts`、`dashboard-routes.test.ts` 和 `observability-api.test.ts`。
 
 ## 评审抽检
 

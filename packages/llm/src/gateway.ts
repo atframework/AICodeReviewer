@@ -505,8 +505,10 @@ async function completeWithRequestJournal(client: ChatCompletionClient, input: C
       const usage = receipt === final ? result?.usage : undefined;
       const state = !receipt.sent ? "not_sent" : status !== undefined && status >= 400 ? "rejected"
         : result && receipt === final ? "completed" : "interrupted";
+      const finishReason = state === "completed" ? result?.finishReason : undefined;
       try {
-        await receipt.settle({ state, ...(status === undefined ? {} : { status }), ...(usage ? {
+        await receipt.settle({ state, ...(status === undefined ? {} : { status }),
+          ...(finishReason === undefined ? {} : { finishReason }), ...(usage ? {
           usage, estimatedCostUsd: estimateCost(usage, prices), pricing: Object.keys(prices).length === 0 ? "fallback"
             : prices.costInputPerMTok === undefined || prices.costOutputPerMTok === undefined ? "catalog_partial" : "catalog",
         } : {}) });

@@ -2,7 +2,7 @@ import type { BedrockRuntimeClient, BedrockRuntimeClientConfig, ConverseCommandI
   ConverseStreamOutput, TokenUsage } from "@aws-sdk/client-bedrock-runtime";
 import { isPlainObject } from "@aicr/core";
 
-import { dispatchDirectModelRequest, LlmProviderError, type ChatCompletionClient, type ChatCompletionInput, type ChatCompletionUsage, type ModelSpec } from "./index.js";
+import { dispatchDirectModelRequest, LlmProviderError, normalizeFinishReason, type ChatCompletionClient, type ChatCompletionInput, type ChatCompletionUsage, type ModelSpec } from "./index.js";
 
 type Credentials = BedrockRuntimeClientConfig["credentials"];
 export type { ConverseStreamOutput };
@@ -219,9 +219,10 @@ export function createBedrockChatClient(): ChatCompletionClient {
         const parts = raw.output?.message?.content ?? [];
         const reasoning = parts.map(block => block.reasoningContent?.reasoningText?.text ?? "").join("");
         const usage = normalizeBedrockUsage(raw.usage);
+        const finishReason = normalizeFinishReason(raw.stopReason);
         return { providerId: input.model.providerId, modelId: input.model.modelId,
           content: parts.map(block => block.text ?? "").join(""), ...(reasoning ? { reasoningContent: reasoning } : {}),
-          ...(usage ? { usage } : {}), raw };
+          ...(finishReason ? { finishReason } : {}), ...(usage ? { usage } : {}), raw };
       } catch (error) {
         signal.throwIfAborted();
         throw providerError(error);

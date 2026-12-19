@@ -763,5 +763,17 @@ Scan plans	扫描计划	掃描計畫	スキャンプラン	스캔 계획	Planes 
 Mixed plans	混合计划	混合計畫	混合プラン	혼합 계획	Planes mixtos	Plans mixtes	Gemischte Pläne	Planos mistos
 Unknown plans	未知计划	未知計畫	不明なプラン	알 수 없는 계획	Planes desconocidos	Plans inconnus	Unbekannte Pläne	Planos desconhecidos
 Failed full builds after an incremental failure	增量失败后全量构建失败	增量失敗後全量建置失敗	増分失敗後の全体構築失敗	증분 실패 후 전체 빌드 실패	Compilaciones completas fallidas tras un fallo incremental	Reconstructions complètes échouées après un échec incrémental	Fehlgeschlagene Vollbuilds nach inkrementellem Fehler	Compilações completas malsucedidas após falha incremental
+Invalid output	输出无效	輸出無效	出力が無効	잘못된 출력	Salida no válida	Sortie invalide	Ungültige Ausgabe	Saída inválida
+Request failed	请求失败	請求失敗	リクエスト失敗	요청 실패	Solicitud fallida	Requête échouée	Anfrage fehlgeschlagen	Falha na solicitação
+Timeout	超时	逾時	タイムアウト	시간 초과	Tiempo de espera agotado	Délai dépassé	Zeitüberschreitung	Tempo esgotado
+Output truncated	输出被截断	輸出遭截斷	出力が切り詰められた	출력이 잘림	Salida truncada	Sortie tronquée	Ausgabe gekürzt	Saída truncada
+Reasoning only	仅输出思考过程	僅輸出思考過程	思考のみ出力	추론만 출력됨	Solo razonamiento	Raisonnement uniquement	Nur Denkprozess	Apenas raciocínio
+Empty response	空响应	空回應	空の応答	빈 응답	Respuesta vacía	Réponse vide	Leere Antwort	Resposta vazia
+Oversized output	输出超限	輸出超限	出力サイズ超過	출력 크기 초과	Salida demasiado grande	Sortie trop volumineuse	Ausgabe zu groß	Saída muito grande
+Invalid JSON	JSON 无效	JSON 無效	無効な JSON	잘못된 JSON	JSON no válido	JSON invalide	Ungültiges JSON	JSON inválido
+Schema mismatch	结构不匹配	結構不相符	スキーマ不一致	스키마 불일치	Esquema no compatible	Schéma non conforme	Schemaabweichung	Esquema incompatível
+Invalid reference	引用或约束无效	引用或約束無效	参照または制約が無効	잘못된 참조 또는 제약	Referencia no válida	Référence invalide	Ungültige Referenz	Referência inválida
+Input	输入	輸入	入力	입력	Entrada	Entrée	Eingabe	Entrada
+Output	输出	輸出	出力	출력	Salida	Sortie	Ausgabe	Saída
 `;
 }

@@ -68,6 +68,31 @@ describe("dashboard routes", () => {
     expect(element("runs-table").innerHTML).toContain("ws2");
   });
 
+  it("renders specialist failure reasons, HTTP status and input/output token breakdown safely", async () => {
+    const { context, element } = await dashboardScript();
+    runInContext(`renderRunsTable([
+      {id:"r1",workspaceId:"ws1",status:"succeeded",specialistAgents:{
+        assigned:["memory_safety","concurrency","compatibility"],
+        completed:["memory_safety","compatibility"],
+        executed:["memory_safety","concurrency","compatibility"],
+        failed:["memory_safety","concurrency","compatibility"],
+        failureDetails:[
+          {role:"memory_safety",state:"invalid_output",detail:"truncated",finishReason:"length"},
+          {role:"concurrency",state:"request_failed",httpStatus:503},
+          {role:"compatibility",state:"invalid_output"}
+        ],
+        uncovered:[],valid:[],duplicates:[],findings:[],confirmed:[],refuted:[],inconclusive:[],
+        requests:3,verificationRequests:0,tokens:47320,promptTokens:45784,completionTokens:1536,
+        durationMs:7862,costMicros:0,budget:false,blocked:false,settled:true
+      }}
+    ],document.getElementById("runs-table"),true)`, context);
+    const rendered = element("runs-table").innerHTML;
+    expect(rendered).toContain("memory_safety (Invalid output: Output truncated)");
+    expect(rendered).toContain("concurrency (Request failed: HTTP 503)");
+    expect(rendered).toContain("compatibility (Invalid output)");
+    expect(rendered).toContain("47,320 (Input 45,784 / Output 1,536)");
+  });
+
   it("renders branch, short revision and commit time in the revision cell", async () => {
     const { context, element } = await dashboardScript();
     runInContext(`renderRunsTable([

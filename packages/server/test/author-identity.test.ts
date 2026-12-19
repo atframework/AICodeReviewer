@@ -15,7 +15,7 @@ describe("dedicated author identity model", () => {
 		const complete = vi.fn(async (_input: ChatCompletionInput) => result('{"candidate":"u0","confidence":"high"}'));
 		expect(await createAuthorIdentityGuesser({ llm: { complete }, model })(input, users)).toBe("ou_owent");
 		const request = complete.mock.calls[0]![0];
-		expect(request.model).toBe(model); expect(request.maxTokens).toBe(256);
+		expect(request.model).toBe(model); expect(request.maxTokens).toBeUndefined();
 		expect(request.messages[0]?.content).toBe(AUTHOR_IDENTITY_SYSTEM_PROMPT);
 		const data = String(request.messages[1]?.content);
 		for (const value of ["owent", "admin@owent.net", "zhangsan_myrion-pc_6689", "u0"]) expect(data).toContain(value);
@@ -44,6 +44,18 @@ describe("dedicated author identity model", () => {
 		const pending = createAuthorIdentityGuesser({ llm: { complete }, model })(input, users);
 		await vi.advanceTimersByTimeAsync(15_000);
 		expect(await pending).toBeUndefined(); expect(complete.mock.calls[0]![0].signal?.aborted).toBe(true);
+		expect(JSON.stringify(warn.mock.calls)).not.toContain("owent");
+	});
+	it("logs structured privacy-safe diagnostics when author identity output is truncated", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const complete = vi.fn(async (_input: ChatCompletionInput) => ({
+			providerId: "identity", modelId: "identity-model", content: "", reasoningContent: "thinking about owent",
+			finishReason: "length" as const, usage: { promptTokens: 50, completionTokens: 256, totalTokens: 306 }, raw: {},
+		}));
+		expect(await createAuthorIdentityGuesser({ llm: { complete }, model })(input, users)).toBeUndefined();
+		expect(warn).toHaveBeenCalledOnce();
+		const entry = JSON.parse(String(warn.mock.calls[0]?.[0])) as Record<string, unknown>;
+		expect(entry).toMatchObject({ component: "author_identity", outcome: "invalid_output", detail: "truncated", finishReason: "length", contentBytes: 0, completionTokens: 256 });
 		expect(JSON.stringify(warn.mock.calls)).not.toContain("owent");
 	});
 });

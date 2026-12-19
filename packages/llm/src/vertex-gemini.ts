@@ -1,6 +1,6 @@
 import type { GoogleAuth } from "google-auth-library";
 
-import { buildGoogleBody, extractGoogleContent, extractGoogleUsage } from "./google-ai-studio.js";
+import { buildGoogleBody, extractGoogleContent, extractGoogleFinishReason, extractGoogleUsage } from "./google-ai-studio.js";
 import { dispatchDirectModelRequest, LlmProviderError, type ChatCompletionClient, type ModelSpec } from "./index.js";
 
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -97,8 +97,9 @@ export function createVertexGeminiChatClient(): ChatCompletionClient {
       }
       const raw: unknown = await response.json();
       const usage = extractGoogleUsage(raw);
+      const finishReason = extractGoogleFinishReason(raw);
       return { providerId: input.model.providerId, modelId: input.model.modelId, ...extractGoogleContent(raw),
-        ...(usage ? { usage } : {}), raw };
+        ...(finishReason ? { finishReason } : {}), ...(usage ? { usage } : {}), raw };
     },
   };
 }

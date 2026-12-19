@@ -1,6 +1,7 @@
 import {
 	LlmProviderError,
 	dispatchDirectModelRequest,
+	normalizeFinishReason,
 	type ChatCompletionClient,
 	type ChatCompletionInput,
 	type ChatCompletionResult,
@@ -131,7 +132,7 @@ export function createAnthropicChatClient(options: AnthropicClientOptions = {}):
 
 			const body: Record<string, unknown> = {
 				model: input.model.modelId,
-				max_tokens: input.maxTokens ?? input.model.extraParams?.max_tokens ?? 4096,
+				max_tokens: input.maxTokens ?? input.model.extraParams?.max_tokens ?? input.model.maxOutputTokens ?? 4096,
 				messages: conversationMessages.map((message) => ({
 					role: message.role === "assistant" ? "assistant" : "user",
 					content: message.content,
@@ -171,11 +172,16 @@ export function createAnthropicChatClient(options: AnthropicClientOptions = {}):
 			const raw = await response.json();
 			const usage = extractAnthropicUsage(raw);
 			const reasoningContent = extractAnthropicReasoningContent(raw);
+			const finishReason =
+				raw && typeof raw === "object" && "stop_reason" in raw
+					? normalizeFinishReason((raw as { stop_reason?: unknown }).stop_reason)
+					: undefined;
 			return {
 				providerId: input.model.providerId,
 				modelId: input.model.modelId,
 				content: extractAnthropicContent(raw),
 				...(reasoningContent ? { reasoningContent } : {}),
+				...(finishReason ? { finishReason } : {}),
 				...(usage ? { usage } : {}),
 				raw,
 			};

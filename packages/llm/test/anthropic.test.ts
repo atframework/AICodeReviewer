@@ -96,4 +96,23 @@ describe("createAnthropicChatClient", () => {
     expect(body.max_tokens).toBe(1024);
     expect(body).not.toHaveProperty("thinking");
   });
+
+  it("falls back to model.maxOutputTokens when maxTokens is omitted and normalizes stop_reason", async () => {
+    const calls: { url: string; init: Parameters<FetchLike>[1] }[] = [];
+    const client = createAnthropicChatClient({
+      fetch: async (url, init) => {
+        calls.push({ url, init });
+        return jsonResponse({ content: [{ type: "text", text: "" }], stop_reason: "max_tokens" });
+      },
+      apiKeyResolver: () => "key",
+    });
+
+    const result = await client.complete({
+      model: { ...model, maxOutputTokens: 16384 },
+      messages: [{ role: "user", content: "review" }],
+    });
+
+    expect(JSON.parse(calls[0]?.init?.body ?? "{}").max_tokens).toBe(16384);
+    expect(result.finishReason).toBe("length");
+  });
 });

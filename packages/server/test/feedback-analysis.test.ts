@@ -157,6 +157,7 @@ it("queues only eligible signed mentions, journals the dedicated chain once and 
     expect(send).toHaveBeenCalledOnce();
     const body = JSON.parse(String(send.mock.calls[0]![1].body));
     expect(body.model).toBe("classify");
+    expect(body).not.toHaveProperty("max_tokens");
     expect(body.messages).toHaveLength(2);
     expect(JSON.parse(body.messages[1].content)).toEqual({ targetRef: "t1", text: entry.text });
     expect(db.sqlite.prepare("SELECT phase FROM review_model_requests").all()).toEqual([{ phase: "feedback_analysis" }]);

@@ -1736,8 +1736,23 @@ function specialistsCell(run){
   if(agents.completed.length)lines.push('<strong>'+htmlText("Model request completed")+' · '+esc(agents.completed.join(", "))+'</strong>');
   if(agents.executed){
     var detail=[];
+    var failureStateLabels={invalid_output:"Invalid output",request_failed:"Request failed",timeout:"Timeout",cancelled:"Cancelled"};
+    var failureDetailLabels={
+      truncated:"Output truncated",reasoning_only:"Reasoning only",empty_content:"Empty response",
+      oversized_output:"Oversized output",invalid_json:"Invalid JSON",schema_mismatch:"Schema mismatch",invalid_reference:"Invalid reference"
+    };
     function list(label,roles){
       if(roles?.length)detail.push('<div>'+htmlText(label)+' · '+esc(roles.join(", "))+'</div>');
+    }
+    function formatFailedRole(role){
+      var info=agents.failureDetails?.find(function(item){return item.role===role});
+      if(!info)return esc(role);
+      var parts=[];
+      if(info.state&&failureStateLabels[info.state])parts.push(htmlText(failureStateLabels[info.state]));
+      if(info.detail&&failureDetailLabels[info.detail])parts.push(htmlText(failureDetailLabels[info.detail]));
+      else if(info.finishReason==="length")parts.push(htmlText("Output truncated"));
+      if(typeof info.httpStatus==="number"&&info.httpStatus>=400)parts.push("HTTP "+esc(String(info.httpStatus)));
+      return parts.length?esc(role)+" ("+parts.join(": ")+")":esc(role);
     }
     if(agents.budget)lines.push('<div class="attention">'+htmlText("Insufficient budget")+'</div>');
     if(agents.blocked)lines.push('<div class="attention">'+htmlText("Unavailable")+'</div>');
@@ -1750,10 +1765,12 @@ function specialistsCell(run){
     list("Duplicate candidates",agents.duplicates);
     list("Refuted by verifier",agents.refuted);
     list("Insufficient evidence",agents.inconclusive);
-    list("Failed",agents.failed);
+    if(agents.failed?.length)detail.push('<div>'+htmlText("Failed")+' · '+agents.failed.map(formatFailedRole).join(", ")+'</div>');
     list("Uncovered roles",agents.uncovered);
+    var tokenSummary=agents.tokens===null?"—":formatNumber(agents.tokens)+(agents.promptTokens!=null&&agents.completionTokens!=null
+      ?" ("+t("Input")+" "+formatNumber(agents.promptTokens)+" / "+t("Output")+" "+formatNumber(agents.completionTokens)+")":"");
     detail.push([["Requests",agents.requests],["Verification requests",agents.verificationRequests],
-      ["Total Tokens",agents.tokens===null?"—":formatNumber(agents.tokens)],
+      ["Total Tokens",tokenSummary],
       ["Duration",agents.durationMs===null?"—":formatDuration(agents.durationMs)],
       ["Est. Cost",agents.costMicros===null?"—":formatCost(agents.costMicros/1e6)]].map(function(p){
         return htmlText(p[0])+" · "+esc(String(p[1]));

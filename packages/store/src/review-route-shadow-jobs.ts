@@ -294,6 +294,19 @@ export const SPECIALIST_ASSIGNMENTS_SQL = "ALTER TABLE specialist_shadow_jobs AD
 
 const specialistRoles = new Set(["migration", "recovery", "access", "deployment", "memory_safety", "concurrency",
   "compatibility", "configuration", "performance"]);
+const specialistFailureStates = new Set(["invalid_output", "request_failed", "timeout", "cancelled"]);
+const specialistOutputDetails = new Set([
+  "truncated", "reasoning_only", "empty_content", "oversized_output", "invalid_json", "schema_mismatch", "invalid_reference",
+]);
+const specialistFinishReasons = new Set(["stop", "length", "content_filter", "tool_calls", "other"]);
+
+export interface SpecialistFailureDetail {
+  role: string;
+  state: "invalid_output" | "request_failed" | "timeout" | "cancelled";
+  detail?: string;
+  httpStatus?: number;
+  finishReason?: string;
+}
 
 function assignedRoles(row: { assigned_roles: string | null; assessment_json: string | null }) {
   // Pre-047 jobs only recorded their selected roles in a completed assessment.
@@ -309,6 +322,7 @@ interface SpecialistDetail {
   completed: string[];
   executed: string[];
   failed: string[];
+  failureDetails: SpecialistFailureDetail[];
   uncovered: string[];
   valid: string[];
   duplicates: string[];
@@ -319,6 +333,8 @@ interface SpecialistDetail {
   requests: number;
   verificationRequests: number;
   tokens: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
   durationMs: number | null;
   costMicros: number | null;
   budget: boolean;
@@ -332,8 +348,9 @@ type SpecialistRecord = { run_id: string; workspace_id: string; assigned_roles: 
 function specialistSummary(row: SpecialistRecord): SpecialistDetail {
   const assigned = assignedRoles(row);
   const stats: SpecialistDetail = {
-    assigned, completed: [], executed: [], failed: [], uncovered: [], valid: [], duplicates: [], findings: [],
+    assigned, completed: [], executed: [], failed: [], failureDetails: [], uncovered: [], valid: [], duplicates: [], findings: [],
     confirmed: [], refuted: [], inconclusive: [], requests: 0, verificationRequests: 0, tokens: null,
+    promptTokens: null, completionTokens: null,
     costMicros: row.cost_micros === null ? null : Number(row.cost_micros), durationMs: null,
     budget: false, blocked: false, settled: row.state === "settled",
   };
@@ -358,7 +375,18 @@ function specialistSummary(row: SpecialistRecord): SpecialistDetail {
         else if (check.verdict === "refuted" || check.verdict === "pre_existing") stats.refuted.push(role);
         else stats.inconclusive.push(role);
       } else if (check.state === "insufficient") stats.inconclusive.push(role);
-      else if (check.state !== "none") stats.failed.push(role);
+      else if (check.state !== "none") {
+        stats.failed.push(role);
+        if (typeof check.state === "string" && specialistFailureStates.has(check.state)) {
+          const detail = typeof check.detail === "string" && specialistOutputDetails.has(check.detail)
+            ? check.detail : undefined;
+          stats.failureDetails.push({
+            role,
+            state: check.state as SpecialistFailureDetail["state"],
+            ...(detail ? { detail } : {}),
+          });
+        }
+      }
       if (check.state === "none" || check.state === "finding") stats.valid.push(role);
     }
   } catch { stats.blocked = true; }
@@ -374,16 +402,43 @@ function addSpecialistRequest(stats: SpecialistDetail, row: SpecialistRecord) {
   // Journal start alone cannot prove the provider was contacted.
   if (!receipt || receipt.state === "not_sent") return;
   const usage = receipt.usage;
-  const tokens = usage?.totalTokens ?? (usage?.promptTokens !== undefined && usage.completionTokens !== undefined
-    ? usage.promptTokens + usage.completionTokens : null);
-  if (!stats.requests) stats.tokens = 0;
+  const promptTokens = typeof usage?.promptTokens === "number" && Number.isSafeInteger(usage.promptTokens) && usage.promptTokens >= 0
+    ? usage.promptTokens : null;
+  const completionTokens = typeof usage?.completionTokens === "number" && Number.isSafeInteger(usage.completionTokens) && usage.completionTokens >= 0
+    ? usage.completionTokens : null;
+  const tokens = usage?.totalTokens ?? (promptTokens !== null && completionTokens !== null
+    ? promptTokens + completionTokens : null);
+  if (!stats.requests) {
+    stats.tokens = 0;
+    stats.promptTokens = 0;
+    stats.completionTokens = 0;
+  }
   stats.tokens = stats.tokens === null || tokens === null ? null : stats.tokens + tokens;
+  stats.promptTokens = stats.promptTokens === null || promptTokens === null ? null : stats.promptTokens + promptTokens;
+  stats.completionTokens = stats.completionTokens === null || completionTokens === null ? null : stats.completionTokens + completionTokens;
   stats.requests++;
   if (role === "verify") { stats.verificationRequests++; return; }
   if (!stats.executed.includes(role)) stats.executed.push(role);
+  const failure = stats.failureDetails.find(item => item.role === role);
+  const httpStatus = typeof receipt.status === "number" && Number.isSafeInteger(receipt.status) && receipt.status >= 400
+    ? receipt.status : undefined;
+  const finishReason = typeof receipt.finishReason === "string" && specialistFinishReasons.has(receipt.finishReason)
+    ? receipt.finishReason : undefined;
   if (receipt.state === "completed") {
     if (!stats.completed.includes(role)) stats.completed.push(role);
-  } else if (!stats.failed.includes(role)) stats.failed.push(role);
+    if (failure && finishReason && !failure.finishReason) failure.finishReason = finishReason;
+  } else {
+    if (!stats.failed.includes(role)) stats.failed.push(role);
+    if (failure) {
+      if (httpStatus !== undefined && failure.httpStatus === undefined) failure.httpStatus = httpStatus;
+    } else {
+      stats.failureDetails.push({
+        role,
+        state: "request_failed",
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+      });
+    }
+  }
 }
 
 export function createSpecialistShadowStore(store: StoreDb, namespace: string) {

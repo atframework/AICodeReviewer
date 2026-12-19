@@ -57,7 +57,7 @@ describe("Bedrock direct chat client", () => {
           inferenceConfig: { maxTokens: 256, temperature: 0 },
         } }]);
       expect(captures[0]?.input).not.toHaveProperty("additionalModelRequestFields");
-      expect(result).toMatchObject({ content: "review result", reasoningContent: "verification", usage: {
+      expect(result).toMatchObject({ content: "review result", reasoningContent: "verification", finishReason: "stop", usage: {
         promptTokens: 42, completionTokens: 8, cachedPromptTokens: 14, cacheCreationTokens: 3, totalTokens: 50,
       } });
     } finally {

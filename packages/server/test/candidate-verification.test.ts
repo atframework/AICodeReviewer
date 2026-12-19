@@ -52,7 +52,8 @@ describe("candidate verification shadow", () => {
     const report = await verifyReviewCandidates([{ ...sample, problems: [problem, original] }], client, 1);
     expect(client.send).toHaveBeenCalledOnce();
     const input = client.send.mock.calls[0]![0];
-    expect(input).toMatchObject({ useModelRequestOverrides: false, maxTokens: 512 });
+    expect(input).toMatchObject({ useModelRequestOverrides: false });
+    expect(input.maxTokens).toBeUndefined();
     expect(input.messages.map(m => m.role)).toEqual(["system", "user"]);
     expect(input.messages[0]!.content).toContain("untrusted");
     expect(input.messages[1]!.content).not.toMatch(/critical|hidden|severity|fingerprint/u);
@@ -114,7 +115,36 @@ describe("candidate verification shadow", () => {
   it("rejects conflicting fields even when the last value would pass validation", async () => {
     const client = route(() => '{"verdict":"refuted",' + JSON.stringify(answer).slice(1));
     const result = await verifyReviewCandidates([sample], client, 1);
-    expect(result.results[0]).toMatchObject({ verdict: "unknown", reason: "invalid_output" });
+    expect(result.results[0]).toMatchObject({ verdict: "unknown", reason: "invalid_output", detail: "invalid_json" });
+  });
+
+  it("classifies truncated and reasoning-only verifier replies without leaking code or reasoning", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const model = { providerKind: "openai_compatible", providerId: "p", modelId: "reasoning-m" } as const;
+      const send = vi.fn()
+        .mockResolvedValueOnce({
+          providerId: "p", modelId: "reasoning-m", content: "", reasoningContent: "secret reasoning about save(item)",
+          finishReason: "length" as const, usage: { promptTokens: 120, completionTokens: 512, totalTokens: 632 }, raw: {},
+        })
+        .mockResolvedValueOnce({
+          providerId: "p", modelId: "reasoning-m", content: "", reasoningContent: "thought without json",
+          finishReason: "stop" as const, usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 }, raw: {},
+        });
+      const llm = createResilientChatClient({
+        clientFactory: () => ({ complete: input => dispatchDirectModelRequest(input, () => send(input)) }),
+        retry: { maxAttempts: 1, backoff: { kind: "constant", baseMs: 1, jitter: false } },
+        providers: [{ id: "p", kind: "openai_compatible" }], fallbackChain: [],
+      });
+      const first = await verifyReviewCandidates([sample], { llm, model }, 1);
+      const second = await verifyReviewCandidates([sample], { llm, model }, 1);
+      expect(first.results[0]).toMatchObject({ verdict: "unknown", reason: "invalid_output", detail: "truncated",
+        receipts: [{ state: "completed", finishReason: "length" }] });
+      expect(second.results[0]).toMatchObject({ verdict: "unknown", reason: "invalid_output", detail: "reasoning_only" });
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/save\(item\)|secret reasoning/u);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("returns unknown even if a stalled client ignores cancellation", async () => {

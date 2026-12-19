@@ -2,11 +2,17 @@ import type { Dirent } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { contentHashOf, scrubText } from "@aicr/core";
-import { MAX_DIFF_SUMMARY_REQUESTS, type LlmGatewayChatClient } from "@aicr/llm";
+import { MAX_DIFF_SUMMARY_REQUESTS, type ChatCompletionResult, type LlmGatewayChatClient } from "@aicr/llm";
 import { improvementCardStatus, IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, issueResolved, type AgentImprovementFinding, type AgentRun, type createAgentOrchestrationStore, type createReviewModelRequestStore, type ModelRequestPhase } from "@aicr/store";
 import { z } from "zod";
 import type { TgrepStrategyEvaluation } from "./tgrep-strategy-evaluation.js";
 import { budgetedTaskJournal, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
+import {
+  classifyStructuredOutputFailure,
+  logStructuredOutputFailure,
+  providerHttpStatus,
+  type OutputParseStage,
+} from "./structured-output-diagnostics.js";
 
 type Queue = ReturnType<typeof createAgentOrchestrationStore>;
 type Ledger = ReturnType<typeof createReviewModelRequestStore>;
@@ -19,7 +25,6 @@ const legacyModelPhases: readonly ModelRequestPhase[] = ["primary", "follow_up",
 
 const maxRequests = 3;
 const reviewRequestReference = 64;
-const maxOutputTokens = 2048;
 const cardId = z.string().regex(/^[a-f0-9]{64}$/u);
 const cardDate = z.int().min(0).max(8_640_000_000_000_000);
 const cardText = z.string().max(512).refine(value => safeText(value) !== undefined);
@@ -311,9 +316,23 @@ function safeText(input: string) {
   return input;
 }
 
+class ImprovementOutputError extends Error {
+  constructor(readonly stage: OutputParseStage, message: string) {
+    super(message);
+  }
+}
+
 export function parseFindings(content: string, evidence: readonly Signal[]) {
-  if (Buffer.byteLength(content) > 8192) throw new Error("Improvement output exceeds its size limit.");
-  const output = outcomeSchema.parse(JSON.parse(content));
+  if (Buffer.byteLength(content) > 8192) throw new ImprovementOutputError("size", "Improvement output exceeds its size limit.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new ImprovementOutputError("json", "Improvement output is not valid JSON.");
+  }
+  const checked = outcomeSchema.safeParse(parsed);
+  if (!checked.success) throw new ImprovementOutputError("schema", "Improvement output failed schema validation.");
+  const output = checked.data;
   if (output.outcome !== "findings") return output;
   const used = new Set<string>();
   const findings = output.findings.map(finding => {
@@ -322,7 +341,7 @@ export function parseFindings(content: string, evidence: readonly Signal[]) {
     // Legacy replies can echo the check. Only the host's verification procedure is ever published.
     const invalidCheck = finding.check !== undefined && (!safeText(finding.check) || Buffer.byteLength(finding.check) > 256);
     if (!signal || used.has(signal.id) || !analysis || invalidCheck || Buffer.byteLength(analysis) > 384) {
-      throw new Error("Invalid improvement evidence.");
+      throw new ImprovementOutputError("reference", "Invalid improvement evidence.");
     }
     used.add(signal.id);
     return { ...signal, analysis };
@@ -614,9 +633,10 @@ export async function executeAgentImprovement(options: {
     const journal = budgetedTaskJournal(ledger, run, chain, capacity, maxRequests).open("improvement_loop");
     let output: ReturnType<typeof parseFindings>;
     let failure = "model_unavailable";
+    let reply: ChatCompletionResult | undefined;
     try {
-      const reply = await chain.gateway.complete({
-        model, signal, maxTokens: maxOutputTokens, useModelRequestOverrides: false,
+      reply = await chain.gateway.complete({
+        model, signal, useModelRequestOverrides: false,
         messages: [{ role: "system", content: options.prompt }, { role: "user", content: input }],
         async beginModelRequest(candidate) {
           signal.throwIfAborted();
@@ -626,14 +646,33 @@ export async function executeAgentImprovement(options: {
           return journal.begin(turn, "improvement_loop", candidate);
         },
       });
-      if (reply.budgetExceeded) {
+      if ("budgetExceeded" in reply && reply.budgetExceeded) {
         failure = "model_budget_exceeded";
         throw new Error("Improvement budget exceeded.");
       }
       failure = "invalid_model_output";
       output = parseFindings(reply.content, evidence.slice(0, observations.length));
-    } catch {
-      if (!stopping.aborted) await finish("failed", signal.aborted ? "timeout" : failure);
+    } catch (error) {
+      if (!stopping.aborted) {
+        const outcome = signal.aborted ? "timeout" : failure;
+        if (outcome === "invalid_model_output" && reply) {
+          const stage = error instanceof ImprovementOutputError ? error.stage : "reference";
+          const detail = classifyStructuredOutputFailure(reply, stage, 8192);
+          logStructuredOutputFailure({
+            component: "improvement_loop", outcome, detail,
+            providerId: reply.providerId, modelId: reply.modelId,
+            ...(reply.finishReason ? { finishReason: reply.finishReason } : {}), reply,
+          });
+        } else {
+          const httpStatus = providerHttpStatus(error);
+          logStructuredOutputFailure({
+            component: "improvement_loop", outcome,
+            providerId: model.providerId, modelId: model.modelId,
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+          });
+        }
+        await finish("failed", outcome);
+      }
       return;
     }
     if (!await authorized()) {

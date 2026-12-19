@@ -19,7 +19,7 @@ export { createReviewApiGitArtifactStore, REVIEW_API_GIT_ARTIFACT_LIMIT } from "
 export { createReviewApiSessionCheckpointStore, MAX_REVIEW_API_SESSION_CAPSULE_BYTES } from "./review-api-session-checkpoints.js";
 export { createReviewModelRequestStore, type ReviewModelRequestJournal, type ReviewModelRequestReceipt } from "./review-model-requests.js";
 export { createReviewRouteDecisionStore, type ReviewRouteDecisionKey } from "./review-route-decisions.js";
-export { createCandidateShadowStore, createFeedbackAnalysisStore, createReviewRouteShadowStore, createSpecialistShadowStore, type ReviewRouteShadowJob, type ReviewRouteShadowPhase } from "./review-route-shadow-jobs.js";
+export { createCandidateShadowStore, createFeedbackAnalysisStore, createReviewRouteShadowStore, createSpecialistShadowStore, type ReviewRouteShadowJob, type ReviewRouteShadowPhase, type SpecialistFailureDetail } from "./review-route-shadow-jobs.js";
 export { readMetricPlanning, readRoutingMetricRows, readRoutingMetrics, summarizeMetricClassifierInputs, summarizeMetricReferences, summarizeMetricStrategies } from "./review-metric-routing.js";
 export { createReviewLongTaskStore, type ReviewLongTaskCompletedStep, type ReviewLongTaskPlan, type ReviewLongTaskStep } from "./review-long-tasks.js";
 export { readRoutingEvaluationStrata, readRoutingStrategyUsage, type RoutingGroupRow } from "./routing-strata.js";

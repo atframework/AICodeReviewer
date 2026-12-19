@@ -163,9 +163,52 @@ export interface ChatCompletionInput {
 	readonly dispatchModelRequest?: <T>(send: () => Promise<T>) => Promise<T>;
 }
 
+export type ChatCompletionFinishReason = "stop" | "length" | "content_filter" | "tool_calls" | "other";
+
+export function normalizeFinishReason(raw: unknown): ChatCompletionFinishReason | undefined {
+	if (typeof raw !== "string") {
+		return undefined;
+	}
+
+	const normalized = raw.trim().toLowerCase();
+	if (!normalized) {
+		return undefined;
+	}
+
+	switch (normalized) {
+		case "stop":
+		case "end_turn":
+		case "stop_sequence":
+		case "pause_turn":
+			return "stop";
+		case "length":
+		case "max_tokens":
+		case "model_context_window_exceeded":
+			return "length";
+		case "content_filter":
+		case "content_filtered":
+		case "guardrail_intervened":
+		case "refusal":
+		case "safety":
+		case "recitation":
+		case "blocklist":
+		case "prohibited_content":
+		case "spii":
+			return "content_filter";
+		case "tool_calls":
+		case "tool_use":
+		case "tooluse":
+		case "function_call":
+			return "tool_calls";
+		default:
+			return "other";
+	}
+}
+
 export interface DirectModelRequestReceipt {
 	readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
 	readonly status?: number;
+	readonly finishReason?: ChatCompletionFinishReason;
 	readonly usage?: ChatCompletionUsage;
 	readonly estimatedCostUsd?: number;
 	readonly pricing?: "catalog" | "catalog_partial" | "fallback";
@@ -188,6 +231,7 @@ export interface ChatCompletionResult {
 	readonly modelId: string;
 	readonly content: string;
 	readonly reasoningContent?: string;
+	readonly finishReason?: ChatCompletionFinishReason;
 	readonly usage?: ChatCompletionUsage;
 	readonly raw: unknown;
 }
@@ -792,11 +836,16 @@ export function createOpenAICompatibleChatClient(
 			const raw = await response.json();
 			const usage = extractUsage(raw);
 			const extracted = extractContent(raw);
+			const finishReason =
+				isRecord(raw) && Array.isArray(raw.choices) && isRecord(raw.choices[0])
+					? normalizeFinishReason(raw.choices[0].finish_reason)
+					: undefined;
 			return {
 				providerId: input.model.providerId,
 				modelId: input.model.modelId,
 				content: extracted.content,
 				...(extracted.reasoningContent ? { reasoningContent: extracted.reasoningContent } : {}),
+				...(finishReason ? { finishReason } : {}),
 				...(usage ? { usage } : {}),
 				raw,
 			};

@@ -34,10 +34,12 @@ type Usage = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
 
 const INTERRUPTION_REASONS = ["response_limit", "upstream_connection", "upstream_read", "missing_body",
   "host_cancel", "deadline", "worker_exit", "worker_transport"] as const;
+const FINISH_REASONS = ["stop", "length", "content_filter", "tool_calls", "other"] as const;
 
 export interface ReviewModelRequestReceipt {
   readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
   readonly status?: number;
+  readonly finishReason?: (typeof FINISH_REASONS)[number];
   readonly interruptionReason?: (typeof INTERRUPTION_REASONS)[number];
   readonly terminalEvent?: "observed" | "missing";
   readonly stream?: { elapsedMs: number; remainingMs: number; bytes: number; headersMs?: number; firstByteMs?: number; lastByteMs?: number };
@@ -68,7 +70,10 @@ function encodeReceipt(receipt: ReviewModelRequestReceipt, turn: number): string
   const valid = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0;
   const hasUsage = Object.keys(usage).length > 0;
   const hasPrice = hasUsage && estimatedCostUsd !== undefined && Number.isFinite(estimatedCostUsd) && estimatedCostUsd >= 0;
-  return JSON.stringify({ state, status, interruptionReason: state === "interrupted" && interruptionReason && INTERRUPTION_REASONS.includes(interruptionReason)
+  return JSON.stringify({ state, status,
+    finishReason: state === "completed" && receipt.finishReason && FINISH_REASONS.includes(receipt.finishReason)
+      ? receipt.finishReason : undefined,
+    interruptionReason: state === "interrupted" && interruptionReason && INTERRUPTION_REASONS.includes(interruptionReason)
     ? interruptionReason : undefined,
     stream: stream && valid(stream.elapsedMs) && valid(stream.remainingMs) && valid(stream.bytes) ? {
       elapsedMs: stream.elapsedMs, remainingMs: stream.remainingMs, bytes: stream.bytes,

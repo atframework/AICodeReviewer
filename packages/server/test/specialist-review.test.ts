@@ -386,7 +386,8 @@ describe.each(["sqlite", "postgres"])("integrity shadow (%s)", kind => {
       expect(agents.assigned).toEqual(["migration", "recovery"]);
       expect(agents.completed.sort()).toEqual(["migration", "recovery"]);
       expect(agents).toMatchObject({ valid: ["migration"], confirmed: ["migration"], duplicates: ["recovery"],
-        requests: 3, verificationRequests: 1, tokens: 330, costMicros: 360, durationMs: expect.any(Number), settled: true });
+        requests: 3, verificationRequests: 1, tokens: 330, promptTokens: 300, completionTokens: 30, costMicros: 360, durationMs: expect.any(Number), settled: true });
+      for (const [request] of send.mock.calls) expect(request.maxTokens).toBeUndefined();
       expect(JSON.stringify(agents)).not.toMatch(/DROP TABLE|existing order|001.sql/u);
       const sql = "SELECT source_json FROM specialist_shadow_jobs";
       expect(db.kind === "sqlite" ? db.sqlite.prepare(sql).get() : (await db.pool.query(sql)).rows[0]).toMatchObject({ source_json: null });
@@ -434,14 +435,90 @@ describe("specialist coverage", () => {
       throw new LlmProviderError("transient", { status: 503 });
     });
     try {
-      const { plan } = await ctx.claim();
+      const { job, plan } = await ctx.claim();
+      expect(await ctx.queue.start(job, { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros, maxConcurrent: 1 })).toBe("started");
       const result = await plan.execute(new AbortController().signal);
       expect(result.assessment).toMatchObject({ state: "partial", requests: 2,
-        checks: [{ state: "invalid_output" }, { state: "request_failed" }] });
-      expect((await ctx.queue.agents([{ id: "run", workspaceId: "ws" }])).get("run")?.completed).toEqual(["migration"]);
+        checks: [{ state: "invalid_output", detail: "invalid_reference" }, { state: "request_failed" }] });
+      expect(await ctx.queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+      const agents = (await ctx.queue.agents([{ id: "run", workspaceId: "ws" }])).get("run");
+      expect(agents?.completed).toEqual(["migration"]);
+      expect(agents?.failureDetails).toEqual([
+        { role: "migration", state: "invalid_output", detail: "invalid_reference" },
+        { role: "recovery", state: "request_failed", httpStatus: 503 },
+      ]);
       expect(ctx.send).toHaveBeenCalledTimes(2);
       expect(result.costMicros).toBeNull();
     } finally { await ctx.close(); }
+  });
+  it("records truncated, reasoning-only and invalid JSON failure diagnostics and token splits without leaking patch or reasoning text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const db = createStoreDb(":memory:");
+    const queue = createSpecialistShadowStore(db, "test");
+    const ledger = createReviewModelRequestStore(db, "test");
+    const send = vi.fn(async (request: ChatCompletionInput) => {
+      expect(request.maxTokens).toBeUndefined();
+      const system = request.messages[0]!.content;
+      if (system.startsWith("Review migration")) {
+        return {
+          providerId: model.providerId, modelId: model.modelId, content: "",
+          reasoningContent: "private reasoning about DROP TABLE orders", finishReason: "length" as const,
+          usage: { promptTokens: 15000, completionTokens: 512, totalTokens: 15512 }, raw: {},
+        };
+      }
+      return {
+        providerId: model.providerId, modelId: model.modelId, content: "not json",
+        finishReason: "stop" as const, usage: { promptTokens: 14000, completionTokens: 20, totalTokens: 14020 }, raw: {},
+      };
+    });
+    const llm = createResilientChatClient({
+      clientFactory: () => ({ complete: request => dispatchDirectModelRequest(request, () => send(request)) }),
+      retry: { maxAttempts: 1, backoff: { kind: "constant", baseMs: 1, jitter: false } },
+      providers: [{ id: "mock", kind: "openai_compatible" }], fallbackChain: [],
+    });
+    try {
+      expect(await enqueueSpecialistShadow(queue, sealing, model, input)).toBe(true);
+      const job = (await queue.claim())!;
+      const journal = ledger.journal({ workspaceId: "ws", runId: job.executionId });
+      const plan = await preparePatchShadow("specialist", job, sealing, journal, async () => ({ llm, model, budgetMicros: 100_000 }));
+      if (typeof plan === "string") throw new Error(plan);
+      expect(await queue.start(job, { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros, maxConcurrent: 1 })).toBe("started");
+      const result = await plan.execute(AbortSignal.timeout(4000));
+      expect(result.assessment).toMatchObject({
+        state: "partial", requests: 2,
+        checks: [
+          { role: "migration", state: "invalid_output", detail: "truncated" },
+          { role: "recovery", state: "invalid_output", detail: "invalid_json" },
+        ],
+      });
+      expect(await queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+      const agents = (await queue.agents([{ id: "run", workspaceId: "ws" }])).get("run")!;
+      expect(agents).toMatchObject({
+        failed: ["migration", "recovery"],
+        failureDetails: [
+          { role: "migration", state: "invalid_output", detail: "truncated", finishReason: "length" },
+          { role: "recovery", state: "invalid_output", detail: "invalid_json", finishReason: "stop" },
+        ],
+        tokens: 29532, promptTokens: 29000, completionTokens: 532,
+      });
+      expect(JSON.stringify(agents)).not.toMatch(/DROP TABLE|private reasoning|001\.sql/u);
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/DROP TABLE|private reasoning|001\.sql/u);
+      expect(warn.mock.calls.map(call => JSON.parse(String(call[0])))).toEqual(expect.arrayContaining([
+        expect.objectContaining({ component: "specialist", role: "migration", outcome: "invalid_output", detail: "truncated", finishReason: "length", contentBytes: 0, completionTokens: 512 }),
+        expect.objectContaining({ component: "specialist", role: "recovery", outcome: "invalid_output", detail: "invalid_json", finishReason: "stop", completionTokens: 20 }),
+      ]));
+      // Legacy settled records without a detail field still surface their failure state.
+      expect(await enqueueSpecialistShadow(queue, sealing, model, { ...input, runId: "legacy-run" })).toBe(true);
+      const legacy = (await queue.claim())!;
+      expect(await queue.start(legacy, { costMicros: 1, dailyBudgetMicros: "unlimited", maxConcurrent: 1 })).toBe("started");
+      expect(await queue.settle(legacy, { state: "partial", checks: [{ role: "migration", state: "invalid_output" }] }, 0)).toBe(true);
+      expect((await queue.agents([{ id: "legacy-run", workspaceId: "ws" }])).get("legacy-run")?.failureDetails).toEqual([
+        { role: "migration", state: "invalid_output" },
+      ]);
+    } finally {
+      warn.mockRestore();
+      await closeStoreDb(db);
+    }
   });
   it("rechecks authorization before verifying, never treating a rejected call or cancellation as clean", async () => {
     const ctx = await setup(() => {

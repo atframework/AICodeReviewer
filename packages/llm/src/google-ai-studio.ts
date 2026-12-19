@@ -1,7 +1,9 @@
 import {
 	LlmProviderError,
 	dispatchDirectModelRequest,
+	normalizeFinishReason,
 	type ChatCompletionClient,
+	type ChatCompletionFinishReason,
 	type ChatCompletionInput,
 	type ChatCompletionResult,
 	type ChatCompletionUsage,
@@ -88,6 +90,14 @@ export function extractGoogleContent(raw: unknown): { readonly content: string; 
 		content: finalText.join(""),
 		...(thoughtText.length > 0 ? { reasoningContent: thoughtText.join("\n") } : {}),
 	};
+}
+
+export function extractGoogleFinishReason(raw: unknown): ChatCompletionFinishReason | undefined {
+	if (!isRecord(raw) || !Array.isArray(raw.candidates)) {
+		return undefined;
+	}
+	const firstCandidate = raw.candidates[0];
+	return isRecord(firstCandidate) ? normalizeFinishReason(firstCandidate.finishReason) : undefined;
 }
 
 export function extractGoogleUsage(raw: unknown): ChatCompletionUsage | undefined {
@@ -184,11 +194,13 @@ export function createGoogleAiStudioChatClient(options: GoogleAiStudioClientOpti
 			const raw = await response.json();
 			const usage = extractGoogleUsage(raw);
 			const extracted = extractGoogleContent(raw);
+			const finishReason = extractGoogleFinishReason(raw);
 			return {
 				providerId: input.model.providerId,
 				modelId: input.model.modelId,
 				content: extracted.content,
 				...(extracted.reasoningContent ? { reasoningContent: extracted.reasoningContent } : {}),
+				...(finishReason ? { finishReason } : {}),
 				...(usage ? { usage } : {}),
 				raw,
 			};

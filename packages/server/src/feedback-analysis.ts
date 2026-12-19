@@ -1,7 +1,15 @@
 import { contentHashOf, type AppConfig, type ConfigSecretSealing } from "@aicr/core";
-import type { ChatCompletionClient, DirectModelRequestReceipt, ModelSpec } from "@aicr/llm";
+import type { ChatCompletionClient, ChatCompletionResult, DirectModelRequestReceipt, ModelSpec } from "@aicr/llm";
 import type { createFeedbackAnalysisStore, ReviewFeedbackEvent, ReviewModelRequestJournal, ReviewRouteShadowJob } from "@aicr/store";
 import { z } from "zod";
+import {
+  classifyStructuredOutputFailure,
+  logStructuredOutputFailure,
+  MAX_STRUCTURED_JSON_OUTPUT_BYTES,
+  providerHttpStatus,
+  type InvalidOutputDetail,
+  type OutputParseStage,
+} from "./structured-output-diagnostics.js";
 import { parseUniqueJson } from "./unique-json.js";
 import type { ReviewFeedbackTarget } from "./review-feedback.js";
 import { maxModelRequestMicros } from "./review-route-shadow-runtime.js";
@@ -22,17 +30,38 @@ const item = z.strictObject({
 });
 const answer = z.strictObject({ items: z.array(item).min(1).max(6) });
 
+class FeedbackOutputError extends Error {
+  constructor(readonly stage: OutputParseStage, message: string) {
+    super(message);
+  }
+}
+
 export function validateFeedbackAnalysis(text: string, response: string) {
-  const { items } = answer.parse(parseUniqueJson(response));
+  if (Buffer.byteLength(response) > MAX_STRUCTURED_JSON_OUTPUT_BYTES) {
+    throw new FeedbackOutputError("size", "Feedback analysis output exceeds size limit");
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseUniqueJson(response);
+  } catch {
+    throw new FeedbackOutputError("json", "Invalid JSON");
+  }
+  const checked = answer.safeParse(parsed);
+  if (!checked.success) {
+    throw new FeedbackOutputError("schema", "Invalid feedback schema");
+  }
+  const { items } = checked.data;
   const labels = new Set(items.map(entry => entry.label));
   if (labels.size !== items.length || (labels.has("unknown") && labels.size > 1) ||
-      (labels.has("confirmed") && labels.has("false_positive"))) throw new Error("Conflicting feedback labels");
+      (labels.has("confirmed") && labels.has("false_positive"))) {
+    throw new FeedbackOutputError("reference", "Conflicting feedback labels");
+  }
   const bytes = Buffer.from(text);
   for (const entry of items) {
     const { start, end, label, reasonCode } = entry;
     if (reasonCode !== reasons[label] || start >= end || end > bytes.length ||
         !new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(start, end)).trim()) {
-      throw new Error("Invalid feedback evidence");
+      throw new FeedbackOutputError("reference", "Invalid feedback evidence");
     }
   }
   return items;
@@ -99,12 +128,12 @@ export async function prepareFeedbackAnalysis(job: ReviewRouteShadowJob, namespa
       let requested = false;
       let receipt: DirectModelRequestReceipt | undefined;
       let received = false;
+      let response: ChatCompletionResult | undefined;
       const meta = { promptDigest, findingId: grant.findingId, reportVersion: grant.reportVersion };
-      let outcome: { state: "suggested"; items: z.infer<typeof item>[] } | { state: "unknown"; reason: string };
+      let outcome: { state: "suggested"; items: z.infer<typeof item>[] } | { state: "unknown"; reason: string; detail?: InvalidOutputDetail };
       try {
         const pending = grant.llm.complete({
           model: grant.model, useModelRequestOverrides: false, signal: deadline,
-          maxTokens: Math.min(512, grant.model.maxOutputTokens ?? 512),
           messages: [{ role: "system", content: prompt }, { role: "user", content }],
           async dispatchModelRequest() { throw new Error("Missing feedback request journal"); },
           async beginModelRequest(model) {
@@ -121,7 +150,7 @@ export async function prepareFeedbackAnalysis(job: ReviewRouteShadowJob, namespa
             return async result => { await settle(result); receipt = result; };
           },
         });
-        const response = await Promise.race([pending, new Promise<never>((_, reject) => {
+        response = await Promise.race([pending, new Promise<never>((_, reject) => {
           if (deadline.aborted) reject(deadline.reason);
           else deadline.addEventListener("abort", () => reject(deadline.reason), { once: true });
         })]);
@@ -129,8 +158,35 @@ export async function prepareFeedbackAnalysis(job: ReviewRouteShadowJob, namespa
         if (receipt?.state !== "completed") throw new Error("Missing settlement");
         received = true;
         outcome = { state: "suggested", items: validateFeedbackAnalysis(text, response.content) };
-      } catch {
-        outcome = { state: "unknown", reason: deadline.aborted ? "interrupted" : received ? "invalid_output" : "request_failed" };
+      } catch (error) {
+        if (deadline.aborted) {
+          if (!signal.aborted) {
+            logStructuredOutputFailure({
+              component: "feedback_analysis", outcome: "interrupted",
+              providerId: grant.model.providerId, modelId: grant.model.modelId,
+            });
+          }
+          outcome = { state: "unknown", reason: "interrupted" };
+        } else if (received && response) {
+          const stage = error instanceof FeedbackOutputError ? error.stage : "reference";
+          const finishReason = response.finishReason ?? receipt?.finishReason;
+          const detail = classifyStructuredOutputFailure({ ...response, ...(finishReason ? { finishReason } : {}) }, stage);
+          logStructuredOutputFailure({
+            component: "feedback_analysis", outcome: "invalid_output", detail,
+            providerId: response.providerId, modelId: response.modelId,
+            ...(finishReason ? { finishReason } : {}),
+            ...(receipt?.status !== undefined ? { httpStatus: receipt.status } : {}), reply: response,
+          });
+          outcome = { state: "unknown", reason: "invalid_output", detail };
+        } else {
+          const httpStatus = receipt?.status ?? providerHttpStatus(error);
+          logStructuredOutputFailure({
+            component: "feedback_analysis", outcome: "request_failed",
+            providerId: grant.model.providerId, modelId: grant.model.modelId,
+            ...(httpStatus !== undefined ? { httpStatus } : {}),
+          });
+          outcome = { state: "unknown", reason: "request_failed" };
+        }
       }
       const costMicros = !requested ? 0 : receipt?.state === "completed" && receipt.pricing === "catalog" &&
         receipt.estimatedCostUsd !== undefined && receipt.usage?.promptTokens !== undefined && receipt.usage.completionTokens !== undefined

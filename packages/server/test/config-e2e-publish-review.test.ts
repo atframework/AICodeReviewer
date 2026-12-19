@@ -637,7 +637,7 @@ describe("config publication → review execution e2e", () => {
       "classifier", "simple-review", "complex-review", "classifier", "fresh-review", "complex-review",
     ]);
     expect(bodyField(models[0], "tools")).toBeUndefined();
-    expect(bodyField(models[0], "max_tokens")).toBe(1_024);
+    expect(bodyField(models[0], "max_tokens")).toBeUndefined();
     expect(JSON.stringify(bodyField(models[5], "messages"))).toContain("extra context");
     expect(JSON.stringify(bodyField(models[5], "messages"))).not.toContain("PROVISIONAL ROUTE REPORT");
     const publications = captured.filter(request => request.url.endsWith("/reviews"));
@@ -678,7 +678,7 @@ describe("config publication → review execution e2e", () => {
     expect(storedDecisions()).toEqual(beforeReplay);
     expect(captured.filter(request => request.url.endsWith("/chat/completions"))).toHaveLength(7);
     expect(captured.filter(request => request.url.endsWith("/reviews"))).toHaveLength(3);
-  });
+  }, 30_000);
 
   it("reuses a legacy decision and selects again when an auto-commit retry pins a newer generation", async () => {
     const captured: CapturedRequest[] = [];

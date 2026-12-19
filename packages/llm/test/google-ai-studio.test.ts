@@ -92,7 +92,7 @@ describe("createGoogleAiStudioChatClient", () => {
     const client = createGoogleAiStudioChatClient({
       fetch: async () =>
         jsonResponse({
-          candidates: [{ content: { parts: [{ text: "ok" }] } }],
+          candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "MAX_TOKENS" }],
           usageMetadata: {
             promptTokenCount: 6000,
             candidatesTokenCount: 50,
@@ -105,6 +105,7 @@ describe("createGoogleAiStudioChatClient", () => {
 
     const result = await client.complete({ model, messages: [{ role: "user", content: "diff" }] });
 
+    expect(result.finishReason).toBe("length");
     expect(result.usage).toEqual({
       promptTokens: 6000,
       completionTokens: 50,

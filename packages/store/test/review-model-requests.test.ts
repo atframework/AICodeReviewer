@@ -23,7 +23,7 @@ describe.each(["sqlite", "postgres"] as const)("built-in model request receipts 
       const model = { providerId: "fixture", modelId: "primary-model" };
       const store = createReviewModelRequestStore(database, "review");
       const journal = store.journal(identity);
-      const receipt: ReviewModelRequestReceipt = { state: "completed", status: 200,
+      const receipt: ReviewModelRequestReceipt = { state: "completed", status: 200, finishReason: "length",
         usage: { promptTokens: 40, cachedPromptTokens: 5, completionTokens: 5, totalTokens: 45 },
         estimatedCostUsd: 0.00005, pricing: "catalog" };
       const settle = await journal.begin(1, "primary", model);
@@ -41,7 +41,7 @@ describe.each(["sqlite", "postgres"] as const)("built-in model request receipts 
       try {
         const read = createReviewModelRequestStore(peer, "review");
         const retry = await read.journal(identity).begin(1, "follow_up", { ...model, modelId: "fallback-model" });
-        await retry({ state: "rejected", status: 429, retryOfTurn: 4, terminalEvent: "observed", retryAfterSeconds: 17, stream: interrupted.stream! });
+        await retry({ state: "rejected", status: 429, finishReason: "length", retryOfTurn: 4, terminalEvent: "observed", retryAfterSeconds: 17, stream: interrupted.stream! });
         const rows = await read.readRun(identity);
         expect(rows).toHaveLength(5);
         expect(rows).toEqual(expect.arrayContaining([

@@ -12,7 +12,7 @@ describe("direct model request accounting", () => {
     const direct = createOpenAICompatibleChatClient({ fetch: async () => {
       requests++;
       if (requests === 1) return new Response('{"error":{"message":"Fixture throttle"}}', { status: 429 });
-      return Response.json({ choices: [{ message: { content: "ok" } }],
+      return Response.json({ choices: [{ message: { content: "ok" }, finish_reason: "length" }],
         usage: { prompt_tokens: 14, completion_tokens: 6, total_tokens: 20 } });
     } });
     const gateway = createResilientChatClient({ clientFactory: () => direct,
@@ -23,9 +23,10 @@ describe("direct model request accounting", () => {
         return async receipt => { receipts.push(receipt); };
       } });
     expect(result.content).toBe("ok");
+    expect(result.finishReason).toBe("length");
     expect(result.retryCount).toBe(1);
     expect(requests).toBe(2);
-    expect(receipts).toMatchObject([{ state: "rejected", status: 429 }, { state: "completed", status: 200,
+    expect(receipts).toMatchObject([{ state: "rejected", status: 429 }, { state: "completed", status: 200, finishReason: "length",
       usage: { promptTokens: 14, completionTokens: 6, totalTokens: 20 }, pricing: "catalog" }]);
     expect(receipts[1]?.estimatedCostUsd).toBeCloseTo(0.000026, 12);
   });

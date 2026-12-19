@@ -10,12 +10,16 @@ import {
   type ModelSpec,
 } from "@aicr/llm";
 import type { ParsedDiff, ParsedDiffFile, ParsedDiffLine } from "@aicr/vcs";
+import {
+  classifyStructuredOutputFailure,
+  logStructuredOutputFailure,
+  providerHttpStatus,
+  type OutputParseStage,
+} from "./structured-output-diagnostics.js";
 
 const INPUT_BYTES = 3_200;
 const MAX_FILES = 64;
 const MAX_LINE_BYTES = 800;
-// Reasoning models can consume the whole small response budget before emitting JSON.
-const MAX_OUTPUT_TOKENS = 1_024;
 const CLASSIFICATION_TIMEOUT_MS = 15_000;
 const documents = /\.(?:md|mdx|rst|adoc)$/iu;
 const riskyPath = /(?:^|[/.\-_])(?:auth|authorization|security|migrations?|pricing|billing|schemas?|permissions?|transactions?)(?:[/.\-_]|$)/iu;
@@ -166,15 +170,16 @@ export function buildReviewClassificationInput(
   return { content, digest: createHash("sha256").update(content).digest("hex"), incomplete, incompleteReasons, highRisk, onlyDocuments };
 }
 
-function parseLabel(content: string): ClassifierLabel | undefined {
-  if (Buffer.byteLength(content) > 4_096) return undefined;
+function parseLabelWithStage(content: string): { label?: ClassifierLabel; stage?: OutputParseStage } {
+  if (Buffer.byteLength(content) > 4_096) return { stage: "size" };
   let response: unknown;
   try {
     response = JSON.parse(content);
   } catch {
-    return undefined;
+    return { stage: "json" };
   }
-  return parseReviewRoutingLabel(response);
+  const label = parseReviewRoutingLabel(response);
+  return label ? { label } : { stage: "schema" };
 }
 
 export function parseReviewRoutingLabel(response: unknown): ClassifierLabel | undefined {
@@ -219,7 +224,6 @@ export async function classifyReviewTask(options: {
         { role: "system", content: options.systemPrompt },
         { role: "user", content: options.input.content },
       ],
-      maxTokens: MAX_OUTPUT_TOKENS,
       useModelRequestOverrides: false,
       ...(options.beginModelRequest ? { beginModelRequest: options.beginModelRequest } : {}),
       signal,
@@ -235,18 +239,34 @@ export async function classifyReviewTask(options: {
   } catch (error) {
     options.signal?.throwIfAborted();
     if (error instanceof LlmBudgetExceededError) throw error;
-    return { tier: "complex", reason: timeout.aborted ? "timeout" : "classifier_unavailable" };
+    const outcome = timeout.aborted ? "timeout" : "classifier_unavailable";
+    const httpStatus = providerHttpStatus(error);
+    logStructuredOutputFailure({
+      component: "task_classifier", outcome,
+      providerId: options.model.providerId, modelId: options.model.modelId,
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+    });
+    return { tier: "complex", reason: outcome };
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort);
   }
   options.signal?.throwIfAborted();
-  const label = parseLabel(completion.content);
+  const parsed = parseLabelWithStage(completion.content);
+  const label = parsed.label;
   const reason = completion.budgetExceeded ? "budget_exceeded"
     : timeout.aborted ? "timeout"
     : !label ? "malformed"
     : label.tier === "uncertain" ? "uncertain"
     : label.tier === "simple" && label.signals.includes("docs_only") && !options.input.onlyDocuments ? "host_guard"
     : "classified";
+  if (reason === "malformed") {
+    const detail = classifyStructuredOutputFailure(completion, parsed.stage ?? "schema", 4_096);
+    logStructuredOutputFailure({
+      component: "task_classifier", outcome: "malformed", detail,
+      providerId: completion.providerId, modelId: completion.modelId,
+      ...(completion.finishReason ? { finishReason: completion.finishReason } : {}), reply: completion,
+    });
+  }
   return {
     tier: reason === "classified" && label?.tier === "simple" ? "simple" : "complex",
     reason,

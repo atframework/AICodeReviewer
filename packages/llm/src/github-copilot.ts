@@ -3,7 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { normalizeContext, type Api, type Model, type ProviderResponse, type SimpleStreamOptions, type StreamFunction,
   type TranscriptContext, type Usage } from "@earendil-works/pi-ai";
 
-import { dispatchDirectModelRequest, LlmProviderError, type ChatCompletionClient, type ChatCompletionInput, type ChatCompletionUsage, type ModelSpec } from "./index.js";
+import { dispatchDirectModelRequest, LlmProviderError, normalizeFinishReason, type ChatCompletionClient, type ChatCompletionInput, type ChatCompletionUsage, type ModelSpec } from "./index.js";
 
 export type CopilotApi = "openai-completions" | "openai-responses" | "anthropic-messages";
 const paths: Record<CopilotApi, string> = { "openai-completions": "/chat/completions", "openai-responses": "/responses",
@@ -163,9 +163,11 @@ export function createCopilotChatClient(): ChatCompletionClient {
       }
       const reasoning = result.content.flatMap(block => block.type === "thinking" && !block.redacted ? [block.thinking] : []).join("");
       const usage = copilotUsage(result.usage);
+      const finishReason = normalizeFinishReason(result.stopReason);
       return { providerId: input.model.providerId, modelId: input.model.modelId,
         content: result.content.flatMap(block => block.type === "text" ? [block.text] : []).join(""),
-        ...(reasoning ? { reasoningContent: reasoning } : {}), ...(usage ? { usage } : {}), raw: result };
+        ...(reasoning ? { reasoningContent: reasoning } : {}), ...(finishReason ? { finishReason } : {}),
+        ...(usage ? { usage } : {}), raw: result };
     },
   };
 }

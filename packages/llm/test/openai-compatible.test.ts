@@ -606,6 +606,23 @@ describe("createOpenAICompatibleChatClient", () => {
     expect(body).not.toHaveProperty("max_tokens");
   });
 
+  it("normalizes provider finish_reason into ChatCompletionResult.finishReason", async () => {
+    for (const [rawReason, expected] of [
+      ["stop", "stop"],
+      ["length", "length"],
+      ["content_filter", "content_filter"],
+      ["tool_calls", "tool_calls"],
+      ["custom_stop", "other"],
+    ] as const) {
+      const client = createOpenAICompatibleChatClient({
+        fetch: async () => jsonResponse({ choices: [{ message: { content: "ok" }, finish_reason: rawReason }] }),
+        apiKeyResolver: () => "key",
+      });
+      const result = await client.complete({ model, messages: [{ role: "user", content: "hi" }] });
+      expect(result.finishReason).toBe(expected);
+    }
+  });
+
   it("passes the signal through to the fetch call", async () => {
     const controller = new AbortController();
     let capturedSignal: AbortSignal | undefined;

@@ -230,6 +230,7 @@ export async function preparePatchShadow(kind: Kind,
       const assessment = {
         candidate: source.candidate, promptDigest: report.promptDigest, inputDigest: result.inputDigest,
         requests: report.requests, receipt, verdict: result.verdict, reason: result.reason,
+        ...("detail" in result && result.detail ? { detail: result.detail } : {}),
         ...("sources" in result ? { sources: result.sources.map(row => row.id), suggestion: result.suggestion,
           suggestionSources: result.suggestionSources.map(row => row.id) } : {}),
       };
