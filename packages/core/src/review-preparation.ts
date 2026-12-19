@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -117,6 +118,12 @@ export async function loadSystemPromptTemplate(path: string): Promise<string> {
   // Prompt files may open with frontmatter display metadata (name/description);
   // only the body reaches the model.
   return markdownDocumentBody(await readFile(path, "utf8"));
+}
+
+export function loadSystemPromptTemplateSync(path: string): string {
+  // Strip optional YAML frontmatter, normalize CRLF for cross-platform prompt digests,
+  // and trim the trailing newline required by markdownlint.
+  return markdownDocumentBody(readFileSync(path, "utf8")).replace(/\r\n/gu, "\n").trim();
 }
 
 export async function prepareReviewPrompt(

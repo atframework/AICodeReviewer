@@ -26,7 +26,7 @@ Repository references must be read from the source checkout (or fetched by a
 concrete repository-relative context request); do not assume bundle-local links
 work or move required runtime safety/output rules behind them.
 
-For built-in runtime changes, use the linked specifications in [Plan.md](../../../Plan.md) and the [acceptance cases](../../../docs/ai/review-refactor-acceptance.md). Preserve the four base-prompt placeholders (`{{REPO_INSTRUCTION_SUMMARIES}}`, `{{ACTIVE_SKILL_SUMMARIES}}`, `{{MEMORY_HINTS}}`, `{{TASK_CONTEXT}}`) and keep the `packages/llm` gateway available for bounded host tasks such as triage, author resolution, diff compression, output repair and classification.
+For built-in runtime changes, use the linked specifications in [Plan.md](../../../Plan.md) and the [acceptance cases](../../../docs/ai/review-refactor-acceptance.md). Preserve the four base-prompt placeholders (`{{REPO_INSTRUCTION_SUMMARIES}}`, `{{ACTIVE_SKILL_SUMMARIES}}`, `{{MEMORY_HINTS}}`, `{{TASK_CONTEXT}}`) and keep the `packages/llm` gateway available for bounded host tasks such as triage, author resolution, diff compression, output repair and classification. Maintain all runtime, specialist (`prompts/system/specialists/`), delegated subagent (`prompts/system/subagents/`), embedded worker, verifier, triage, resolution, identity, feedback, compression, and follow-up system prompts as `.system.md` assets under `prompts/system/` rather than hardcoding prompt prose in TypeScript modules. Keep `outputChannelKindsResolver` / `buildOutputSurfaceHint` aligned on both normal and compressed diff paths.
 
 The v2 [Agent Improvement Loop](../../../docs/ai/builtin-agent-improvement-loop.md)
 runs in the host after a root task finishes. Its system template and bounded

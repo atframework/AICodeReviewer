@@ -552,6 +552,10 @@ describe("assemblePrompt", () => {
     expect(output.systemPrompt).toContain("<tool_protocol>");
     expect(output.systemPrompt).toContain("<task_context>");
     expect(output.systemPrompt).toContain("Changed files: src/app.ts");
+    expect(output.systemPrompt).toContain("call chain");
+    expect(output.systemPrompt).toContain("data-layer");
+    expect(output.systemPrompt).toContain("mermaid");
+    expect(output.systemPrompt).toContain("plain-text/ASCII flow diagram");
     expect(output.systemPrompt).not.toContain("{{REPO_INSTRUCTION_SUMMARIES}}");
     expect(output.systemPrompt).not.toContain("{{ACTIVE_SKILL_SUMMARIES}}");
     expect(output.systemPrompt).not.toContain("{{MEMORY_HINTS}}");

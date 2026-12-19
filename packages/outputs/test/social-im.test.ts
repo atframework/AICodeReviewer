@@ -582,4 +582,26 @@ describe("social IM message formatting", () => {
     expect(await client.sendMessage(fixture.destination, message)).toMatchObject({ kind: "delivered" });
     expect(calls[0]?.body.entities).toEqual([{ type: "text_link", offset: 0, length: 7, url: "HTTPS://example.org/report" }]);
   });
+  it("degrades mermaid blocks into compact text diagrams for Discord and Telegram", () => {
+    const source = [
+      "## Summary",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      '  API["Webhook"] --> SVC["Handler"] --> DB[("runs")]',
+      "```",
+    ].join("\n");
+    const discord = toDiscordMarkdown(source);
+    expect(discord).not.toContain("```mermaid");
+    expect(discord).not.toContain("flowchart LR");
+    expect(discord).toContain("```text\nWebhook -> Handler -> runs\n```");
+    expect(discord.length).toBeLessThanOrEqual(1900);
+
+    const telegram = toTelegramMessage(source);
+    expect(telegram.text).toContain("Webhook -> Handler -> runs");
+    expect(telegram.text).not.toContain("flowchart LR");
+    expect(telegram.entities).toEqual(
+      expect.arrayContaining([expect.objectContaining({ type: "pre", language: "text" })]),
+    );
+  });
 });

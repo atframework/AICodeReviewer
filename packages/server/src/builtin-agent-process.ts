@@ -2,7 +2,8 @@ import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { PassThrough } from "node:stream";
-import { isPlainObject } from "@aicr/core";
+import { fileURLToPath } from "node:url";
+import { isPlainObject, loadSystemPromptTemplateSync } from "@aicr/core";
 import {
   BUILTIN_AGENT_PROTOCOL_VERSION, BUILTIN_STAGE_PROTOCOL_VERSION, BUILTIN_WORKER_CONTAINER_PATH, builtinCompactionThreshold, createBuiltinFrameReader, encodeBuiltinFrame,
   isBuiltinSessionCheckpoint, type BuiltinFrame, type BuiltinStartFrame, type AgentCompactionOptions, type BuiltinSessionCheckpoint, type AgentWebSearchOptions,
@@ -74,6 +75,13 @@ async function readModelErrorBody(body: ReadableStream<Uint8Array> | null): Prom
 
 export type BuiltinSessionControl = (action: BuiltinControlAction, text: string) => Promise<BuiltinControlDisposition>;
 
+const REVIEW_PROGRESS_DEADLINE_HINT = loadSystemPromptTemplateSync(fileURLToPath(
+  new URL("../../../prompts/system/review-progress-deadline.system.md", import.meta.url),
+));
+const REVIEW_PROGRESS_STALLED_HINT = loadSystemPromptTemplateSync(fileURLToPath(
+  new URL("../../../prompts/system/review-progress-stalled.system.md", import.meta.url),
+));
+
 /** Advisory only. A review may continue collecting evidence up to its existing deadline. */
 export function reviewProgressHints(timeoutMs: number, startedAt: number) {
   let lastTurn = 0, lastEvidence = 0, stagnantTurns = 0;
@@ -85,7 +93,7 @@ export function reviewProgressHints(timeoutMs: number, startedAt: number) {
     const reserve = Math.min(timeoutMs / 4, Math.max(5000, 3 * elapsed / turn));
     if (timeoutMs - elapsed <= reserve) {
       warnedDeadline = true;
-      return "Time is short. Prioritize unresolved high-risk checks, then finish the report with verified evidence and explicit coverage gaps. Reserve time for delivery.";
+      return REVIEW_PROGRESS_DEADLINE_HINT;
     }
     if (evidence === undefined || warnedRepeated || turn < lastTurn) return;
     if (evidence > lastEvidence) stagnantTurns = 0;
@@ -94,7 +102,7 @@ export function reviewProgressHints(timeoutMs: number, startedAt: number) {
     lastEvidence = evidence;
     if (stagnantTurns < 3) return;
     warnedRepeated = true;
-    return "Recent reads supplied no new evidence. Reuse earlier results, change the query or scope for unresolved risks, and finish once supported. Empty results do not prove safety.";
+    return REVIEW_PROGRESS_STALLED_HINT;
   };
 }
 

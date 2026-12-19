@@ -10,6 +10,7 @@ import {
   reviewIntentFields,
   estimatePromptTokens,
   loadSystemPromptTemplate,
+  loadSystemPromptTemplateSync,
   prepareReviewPrompt,
   renderPromptTemplate,
   summarizePreparedReviewPrompt,
@@ -128,6 +129,22 @@ describe("prepareReviewPrompt", () => {
       const prompt = await loadSystemPromptTemplate(promptPath);
       expect(prompt).toBe("<task>\n{{TASK_CONTEXT}}\n</task>\n");
       expect(prompt).not.toContain("团队基底");
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("loads system prompt templates synchronously, stripping frontmatter and normalizing CRLF", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-prep-sync-"));
+
+    try {
+      const promptPath = join(tempDir, "sync.system.md");
+      await writeFile(promptPath, "---\r\nname: Sync Test\r\n---\r\n\r\nLine 1\r\nLine 2\r\n", "utf8");
+
+      const prompt = loadSystemPromptTemplateSync(promptPath);
+      expect(prompt).toBe("Line 1\nLine 2");
+      expect(prompt).not.toContain("\r");
+      expect(() => loadSystemPromptTemplateSync(join(tempDir, "missing.system.md"))).toThrow();
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { toFeishuMarkdown, toWeComMarkdown } from "../src/im-markdown.js";
+import {
+  degradeMermaidBlocksToText,
+  toDingTalkMarkdown,
+  toFeishuMarkdown,
+  toSlackMarkdown,
+  toWeComMarkdown,
+} from "../src/im-markdown.js";
 
 describe("toFeishuMarkdown", () => {
   it("preserves ATX headings (Feishu JSON 2.0 renders them natively)", () => {
@@ -141,5 +147,87 @@ describe("toWeComMarkdown", () => {
     expect(result).toContain("a.ts  ·  high");
     expect(result).not.toContain("|------|");
     expect(result).toContain("### Details");
+  });
+});
+
+describe("degradeMermaidBlocksToText and IM Mermaid handling", () => {
+  const sampleFlowchart = [
+    "## Call Chain",
+    "",
+    "```mermaid",
+    "flowchart LR",
+    "  %% order mutation flow",
+    '  A["POST /orders"] -->|validate| B["OrderService.create"] --> C[("orders table")]',
+    '  B -.->|invalidate| D[("redis:orders")]',
+    "  style C fill:#f9f",
+    "```",
+  ].join("\n");
+
+  it("converts flowchart mermaid blocks into compact text with resolved labels and drops directives", () => {
+    const fenced = degradeMermaidBlocksToText(sampleFlowchart, { fenced: true });
+    expect(fenced).toContain("```text\n");
+    expect(fenced).not.toContain("```mermaid");
+    expect(fenced).not.toContain("flowchart LR");
+    expect(fenced).not.toContain("style C");
+    expect(fenced).toContain("POST /orders --[validate]--> OrderService.create -> orders table");
+    expect(fenced).toContain("OrderService.create --[invalidate]--> redis:orders");
+    expect(fenced.length).toBeLessThan(sampleFlowchart.length);
+  });
+
+  it("converts sequenceDiagram mermaid blocks with participant aliases", () => {
+    const input = [
+      "```mermaid",
+      "sequenceDiagram",
+      "  participant C as Client",
+      "  participant order-api as AuthService",
+      "  C->>order-api: login(token)",
+      "  order-api-->>C: session",
+      "```",
+    ].join("\n");
+    const result = degradeMermaidBlocksToText(input, { fenced: true });
+    expect(result).toContain("Client -> AuthService: login(token)");
+    expect(result).toContain("AuthService --> Client: session");
+    expect(result).not.toContain("sequenceDiagram");
+  });
+
+  it("preserves non-mermaid code fences and prevents triple-backtick breakout", () => {
+    const input = [
+      "```ts",
+      "const x = 'mermaid';",
+      "```",
+      "",
+      "```mermaid",
+      "flowchart TD",
+      '  A["```break```"] --> B["safe"]',
+      "```",
+    ].join("\n");
+    const result = degradeMermaidBlocksToText(input, { fenced: true });
+    expect(result).toContain("```ts\nconst x = 'mermaid';\n```");
+    expect(result).toContain("'''break''' -> safe");
+  });
+
+  it("falls back to trimmed non-directive lines for erDiagram blocks", () => {
+    const input = "```mermaid\nerDiagram\n  ORDERS ||--o{ LINE_ITEMS : contains\n```";
+    const result = degradeMermaidBlocksToText(input, { fenced: true });
+    expect(result).toContain("ORDERS ||--o{ LINE_ITEMS : contains");
+    expect(result).not.toContain("erDiagram");
+  });
+
+  it("renders WeCom mermaid blocks as compact blockquotes and Feishu/DingTalk/Slack as compact text blocks", () => {
+    const wecom = toWeComMarkdown(sampleFlowchart);
+    expect(wecom).not.toContain("```");
+    expect(wecom).toContain("> POST /orders --[validate]--> OrderService.create -> orders table");
+
+    const feishu = toFeishuMarkdown(sampleFlowchart);
+    expect(feishu).toContain("```text");
+    expect(feishu).toContain("POST /orders --[validate]--> OrderService.create -> orders table");
+
+    const dingtalk = toDingTalkMarkdown(sampleFlowchart);
+    expect(dingtalk).toContain("```text");
+    expect(dingtalk).toContain("OrderService.create --[invalidate]--> redis:orders");
+
+    const slack = toSlackMarkdown(sampleFlowchart);
+    expect(slack).not.toContain("flowchart LR");
+    expect(slack).toContain("POST /orders --[validate]--&gt; OrderService.create -&gt; orders table");
   });
 });

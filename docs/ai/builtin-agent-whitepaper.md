@@ -67,7 +67,7 @@ flowchart TD
 | 单项证据复核 | 主审在 `evidence`、`contract`、`state`、`fix` 中选一个角色，分别核对反证、跨模块契约、重试与时序、建议副作用 | 子 Agent 使用对应系统提示词，分别给出主张和建议的判断。不能访问额外文件或发布 |
 | [运行诊断](../../prompts/system/agent-improvement-loop.system.md) | 哪条收据支持哪种可能原因 | 只接收本次证据 ID 与有限分析，由宿主附验证步骤。不能改动正式报告 |
 | [评测候选复核](../../packages/server/src/candidate-verification.ts) | 补丁能否证明触发路径、上游保护或既有行为，建议会不会破坏契约 | 每个候选独立请求。宿主核对证据行、判定与原因码，只模拟过滤 |
-| [专项发现](../../packages/server/src/specialist-review.ts)与独立核验 | 迁移 Agent 检查旧数据能否保留，恢复 Agent 检查中断与重试。核验 Agent 尝试推翻每个独立主张 | 各角色只读同一份带编号的补丁。宿主核对引用，合并同一根因，只记录影子结果 |
+| [专项发现](../../prompts/system/specialists/base.system.md)（[执行器](../../packages/server/src/specialist-review.ts)）与[独立核验](../../prompts/system/candidate-verification.system.md) | 迁移 Agent 检查旧数据能否保留，恢复 Agent 检查中断与重试。核验 Agent 尝试推翻每个独立主张 | 各角色只读同一份带编号的补丁。宿主核对引用，合并同一根因，只记录影子结果 |
 | 反馈分析 | 开发者在评价哪条意见，提供了哪些新证据 | 只允许引用已授权事件和已绑定的问题，禁止执行消息或直接更改规则 |
 
 ### 候选复核的影子对照

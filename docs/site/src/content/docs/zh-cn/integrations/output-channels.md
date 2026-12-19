@@ -38,6 +38,8 @@ SQLite 或 Redis。旧检查点无法还原从未保存的操作 ID；升级前�
 `aicr.fetch_more_context` 和 `aicr.try_blame` 是只读上下文工具。编排器会通过配置的
 VCS 适配器回放它们，并用获取到的内容/归属跑一次最终 follow-up。
 
+当评审发现可操作问题时，`aicr.publish_summary` 会附带一张简洁的影响图，说明本次变更的主要调用链路、关键接口关系以及影响的数据层内容。GitHub、GitLab、Gitea/Forgejo 等 PR/MR 与 issue 通道使用平台原生支持的 fenced `mermaid` 语法；纯 IM 通道优先输出紧凑的纯文本流程图以控制消息长度，IM 渲染层也会把落到 IM 的 `mermaid` 代码块自动降级为紧凑文本图。
+
 :::important[自由文本 stdout 不是报告]
 Agent 适配器运行**绝不能**把自然语言 stdout 当作 IM 摘要发布。如果 agent 无法产出
 结构化输出，AICR 触发结构化修复 pass；若仍失败，回退到直接 LLM 调用。说明"没有可操作

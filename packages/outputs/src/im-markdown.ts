@@ -53,6 +53,213 @@ function applyTextTransform(content: string, transform: (text: string) => string
     .join("\n");
 }
 
+const MERMAID_HEADER_RE = /^(?:flowchart|graph|sequenceDiagram|classDiagram|erDiagram|stateDiagram(?:-v2)?|direction|end)\b/iu;
+const MERMAID_STYLE_RE = /^(?:classDef|style|linkStyle|click|class|accTitle|accDescr)\b/iu;
+const MERMAID_PARTICIPANT_RE = /^(?:participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/iu;
+const MERMAID_SUBGRAPH_RE = /^subgraph\s+(?:[A-Za-z0-9_.-]+\s*\[\s*(?:"([^"]*)"|'([^']*)'|([^\]]+))\s*\]|"([^"]*)"|'([^']*)'|(.+))$/iu;
+const MERMAID_SEQ_EDGE_RE = /^([A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*)\s*(-->>|->>|-->|->)\s*[+-]?([A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*)\s*:\s*(.+)$/u;
+const MERMAID_NODE_SHAPES: readonly RegExp[] = [
+  /^([A-Za-z0-9_.-]+)\s*\[\[\s*(?:"([^"]*)"|'([^']*)'|([^\]]+))\s*\]\]$/u,
+  /^([A-Za-z0-9_.-]+)\s*\[\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)\]$/u,
+  /^([A-Za-z0-9_.-]+)\s*\(\[\s*(?:"([^"]*)"|'([^']*)'|([^\]]+))\s*\]\)$/u,
+  /^([A-Za-z0-9_.-]+)\s*\(\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)\)$/u,
+  /^([A-Za-z0-9_.-]+)\s*\[\s*(?:"([^"]*)"|'([^']*)'|([^\]]+))\s*\]$/u,
+  /^([A-Za-z0-9_.-]+)\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)$/u,
+  /^([A-Za-z0-9_.-]+)\s*\{\s*(?:"([^"]*)"|'([^']*)'|([^}]+))\s*\}$/u,
+];
+
+function cleanMermaidLabel(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/giu, " / ")
+    .replace(/\\n/gu, " / ")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+function parseMermaidNode(expr: string, labels: Map<string, string>): string {
+  const cleaned = expr.trim().replace(/:::[A-Za-z0-9_-]+$/u, "").trim();
+  for (const pattern of MERMAID_NODE_SHAPES) {
+    const match = pattern.exec(cleaned);
+    if (match) {
+      const id = match[1]!;
+      const label = cleanMermaidLabel(match[2] ?? match[3] ?? match[4] ?? id);
+      if (label) {
+        labels.set(id, label);
+        return label;
+      }
+      return id;
+    }
+  }
+  return labels.get(cleaned) ?? cleaned;
+}
+
+interface FlowchartPart {
+  readonly kind: "node" | "edge";
+  readonly value: string;
+}
+
+function splitFlowchartChain(line: string): FlowchartPart[] | undefined {
+  const parts: FlowchartPart[] = [];
+  let cursor = 0;
+  let tokenStart = 0;
+  let depth = 0;
+  let inQuote: string | undefined;
+
+  const edgePatterns: readonly { readonly re: RegExp; readonly format: (m: RegExpExecArray) => string }[] = [
+    { re: /^(?:<-->|-->|-\.->|==>|---)\s*\|([^|]+)\|/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
+    { re: /^--\s+(.+?)\s+-->/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
+    { re: /^-\.\s+(.+?)\s+\.->/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
+    { re: /^==\s+(.+?)\s+==>/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
+    { re: /^(?:<-->)/u, format: () => " <-> " },
+    { re: /^(?:-->|-\.->|==>)/u, format: () => " -> " },
+    { re: /^(?:---)/u, format: () => " -- " },
+  ];
+
+  while (cursor < line.length) {
+    const ch = line[cursor]!;
+    if (inQuote) {
+      if (ch === "\\" && cursor + 1 < line.length) {
+        cursor += 2;
+        continue;
+      }
+      if (ch === inQuote) inQuote = undefined;
+      cursor += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      cursor += 1;
+      continue;
+    }
+    if (ch === "[" || ch === "(" || ch === "{") {
+      depth += 1;
+      cursor += 1;
+      continue;
+    }
+    if (ch === "]" || ch === ")" || ch === "}") {
+      depth = Math.max(0, depth - 1);
+      cursor += 1;
+      continue;
+    }
+    if (depth === 0) {
+      const rest = line.slice(cursor);
+      let matched: { readonly len: number; readonly arrow: string } | undefined;
+      for (const spec of edgePatterns) {
+        const m = spec.re.exec(rest);
+        if (m) {
+          matched = { len: m[0].length, arrow: spec.format(m) };
+          break;
+        }
+      }
+      if (matched) {
+        const nodeText = line.slice(tokenStart, cursor).trim();
+        if (!nodeText) return undefined;
+        parts.push({ kind: "node", value: nodeText });
+        parts.push({ kind: "edge", value: matched.arrow });
+        cursor += matched.len;
+        tokenStart = cursor;
+        continue;
+      }
+    }
+    cursor += 1;
+  }
+
+  if (parts.length === 0) return undefined;
+  const tail = line.slice(tokenStart).trim();
+  if (!tail) return undefined;
+  parts.push({ kind: "node", value: tail });
+  return parts;
+}
+
+function mermaidBodyToCompactText(body: string): string[] {
+  const rawLines = body
+    .replace(/\r\n/gu, "\n")
+    .split("\n")
+    .map((line) => line.replace(/%%.*$/u, "").trim().replace(/;+$/u, "").trim())
+    .filter((line) => line.length > 0);
+
+  const labels = new Map<string, string>();
+  // Pass 1: collect participant aliases and standalone/inline node labels.
+  for (const line of rawLines) {
+    if (MERMAID_HEADER_RE.test(line) || MERMAID_STYLE_RE.test(line)) continue;
+    const participant = MERMAID_PARTICIPANT_RE.exec(line);
+    if (participant) {
+      labels.set(participant[1]!, cleanMermaidLabel(participant[2] ?? participant[1]!));
+      continue;
+    }
+    const chain = splitFlowchartChain(line);
+    if (chain) {
+      for (const part of chain) {
+        if (part.kind === "node") parseMermaidNode(part.value, labels);
+      }
+      continue;
+    }
+    parseMermaidNode(line, labels);
+  }
+
+  // Pass 2: render compact subgraphs, edges, and sequence interactions.
+  const out: string[] = [];
+  for (const line of rawLines) {
+    if (MERMAID_HEADER_RE.test(line) || MERMAID_STYLE_RE.test(line) || MERMAID_PARTICIPANT_RE.test(line)) {
+      continue;
+    }
+    const sub = MERMAID_SUBGRAPH_RE.exec(line);
+    if (sub) {
+      const title = cleanMermaidLabel(sub[1] ?? sub[2] ?? sub[3] ?? sub[4] ?? sub[5] ?? sub[6] ?? "");
+      if (title) out.push(`[${title}]`);
+      continue;
+    }
+    const seq = MERMAID_SEQ_EDGE_RE.exec(line);
+    if (seq) {
+      const from = labels.get(seq[1]!) ?? seq[1]!;
+      const arrow = seq[2]!.startsWith("--") ? "-->" : "->";
+      const to = labels.get(seq[3]!) ?? seq[3]!;
+      const msg = cleanMermaidLabel(seq[4]!);
+      out.push(`${from} ${arrow} ${to}: ${msg}`);
+      continue;
+    }
+    const chain = splitFlowchartChain(line);
+    if (chain) {
+      const rendered = chain
+        .map((part) => (part.kind === "node" ? parseMermaidNode(part.value, labels) : part.value))
+        .join("");
+      if (rendered) out.push(rendered);
+    }
+  }
+
+  if (out.length > 0) return out;
+  // Fallback for diagram types without standard arrows (e.g. erDiagram/classDiagram):
+  // retain trimmed non-directive lines so no context is silently dropped.
+  return rawLines.filter((line) => !MERMAID_HEADER_RE.test(line) && !MERMAID_STYLE_RE.test(line));
+}
+
+/**
+ * Convert fenced `mermaid` blocks into compact plain-text flow diagrams for IM
+ * channels that cannot render Mermaid syntax and enforce strict payload limits.
+ * Non-Mermaid code blocks and prose remain untouched.
+ */
+export function degradeMermaidBlocksToText(
+  content: string,
+  options: { readonly fenced?: boolean } = {},
+): string {
+  if (!/mermaid/iu.test(content)) return content;
+  const fenced = options.fenced !== false;
+  return splitMarkdownFences(content)
+    .map((segment) => {
+      if (segment.kind !== "code_block" || segment.language.toLowerCase() !== "mermaid") {
+        return segment.raw;
+      }
+      const lines = mermaidBodyToCompactText(segment.body);
+      if (lines.length === 0) return "";
+      const sanitized = lines.map((line) => line.replace(/`{3,}/gu, "'''"));
+      if (!fenced) {
+        return sanitized.map((line) => `> ${line}`).join("\n");
+      }
+      return `\`\`\`text\n${sanitized.join("\n")}\n\`\`\``;
+    })
+    .join("");
+}
+
 // ---- Feishu / Lark ----
 
 // Feishu interactive-card Markdown supports a broad subset ONLY when the card
@@ -77,7 +284,7 @@ const TABLE_ROW_RE = /^\|.+\|$/mu;
  * `schema: "2.0"` or inline code / highlighting will not render.
  */
 export function toFeishuMarkdown(content: string): string {
-  const fixed = fixAndValidateMarkdown(content);
+  const fixed = fixAndValidateMarkdown(degradeMermaidBlocksToText(content, { fenced: true }));
   return fixed.replace(/\n{3,}/gu, "\n\n").trim();
 }
 
@@ -139,7 +346,7 @@ function wecomFixTables(text: string): string {
  * WeCom `msgtype=markdown` already renders them correctly.
  */
 export function toWeComMarkdown(content: string): string {
-  const fixed = fixAndValidateMarkdown(content);
+  const fixed = fixAndValidateMarkdown(degradeMermaidBlocksToText(content, { fenced: false }));
   const transformed = applyTextTransform(fixed, (text) => wecomFixTables(text));
   return transformed.trim();
 }
@@ -198,7 +405,7 @@ function dingtalkFixTables(text: string): string {
  * - Trailing spaces / consecutive blank lines cleaned via {@link fixAndValidateMarkdown}
  */
 export function toDingTalkMarkdown(content: string): string {
-  const fixed = fixAndValidateMarkdown(content);
+  const fixed = fixAndValidateMarkdown(degradeMermaidBlocksToText(content, { fenced: true }));
   const transformed = applyTextTransform(fixed, (text) => dingtalkFixTables(text));
   return transformed.trim();
 }
@@ -297,7 +504,9 @@ export function toSlackMarkdown(content: string): string {
     },
   );
   // Protect inline source as well as fences; Slack does not interpret fence language labels.
-  return splitMarkdownFences(normalizeSocialImMarkdown(content)).map(segment => {
+  return splitMarkdownFences(
+    degradeMermaidBlocksToText(normalizeSocialImMarkdown(content), { fenced: true }),
+  ).map(segment => {
     if (segment.kind === "code_block") return escape(segment.raw.replace(/^( {0,3})(`{3,}|~{3,})[^\n]*\n/u, "$1$2\n"));
     let t = splitMarkdownCode(inline(escape(segment.raw)))
       .map(part => part.kind === "text" ? slackFixLinks(part.raw) : part.raw)

@@ -20,6 +20,15 @@ Sources: `packages/core/src/prompt-manager.ts`,
 - Tool names/schema come from `createAicrOutputToolRegistry`, not prompt prose.
   Only advertise implemented tools. Preserve the base-prompt placeholders
   and test assembly after prompt edits.
+- Keep all system prompts (including risk specialists in `prompts/system/specialists/`,
+  delegated subagents in `prompts/system/subagents/`, embedded worker defaults,
+  verifier, feedback, author identity, triage, resolution, diff summary, JSON
+  tool contract, follow-up, and progress hints) as `.system.md` files under
+  `prompts/system/`. Load them via `loadSystemPromptTemplate` /
+  `loadSystemPromptTemplateSync` (or `packages/agents/src/prompt-loader.ts`) so
+  YAML frontmatter is stripped and CRLF is normalized to LF for deterministic
+  cross-platform `promptDigest` hashes; verify asset loading in
+  `packages/server/test/prompt-assets.test.ts`.
 
 ## Structured output and context follow-up
 
@@ -35,10 +44,12 @@ Sources: `packages/core/src/prompt-manager.ts`,
   `specialist-review.test.ts`, `candidate-verification.test.ts`, and
   `dashboard-routes.test.ts`.
 - When diff compression triggers during full-file review, rebuilding the task
-  from the compact diff alone drops already fetched files, language hints and
-  the clean-review policy. Reuse the host policy block once, without a second
-  source read. Compare the actual model input on both paths in the
-  [full-file policy regression](../../../packages/server/test/review-orchestrator.test.ts).
+  from the compact diff alone drops already fetched files, language hints,
+  output-surface diagram hints and the clean-review policy. Reuse the host
+  policy block and `outputSurfaceHint` once, without a second source read.
+  Compare the actual model input on both paths in the
+  [full-file policy regression](../../../packages/server/test/review-orchestrator.test.ts)
+  and `packages/server/test/prompt-assets.test.ts`.
 
 - Sequential template replacement can expand slot names or dollar patterns
   embedded in author text. Use a single callback replacement and check literal

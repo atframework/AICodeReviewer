@@ -25,8 +25,10 @@ it("dispatches one background check, collects the exact outcome and cancels a pe
       const ctx = { cwd: scratch, sessionManager: { getSessionId } };
       let tool: Tool | undefined;
       const factory = await prepareBuiltinDelegation(scratch);
+      const registered: Array<{ name: string; definition: { description: string; systemPrompt: string; tools: unknown[] } }> = [];
       const emit = (name: string, value: unknown) => {
         if (name === "pi-subagents:runtime-agent-register:v1") {
+          registered.push(value as (typeof registered)[number]);
           Object.assign(value as object, { result: { ok: true, registration: { dispose() {} } } });
         }
         if (name === SUBAGENT_DELEGATION_REQUEST_EVENT) requests.push(value as SubagentDelegationRequest);
@@ -34,11 +36,22 @@ it("dispatches one background check, collects the exact outcome and cancels a pe
         listeners.get(name)?.(value);
       };
       factory({ on: (name: string, hook: (_event: object, ctx: Context) => void) => { lifecycle.set(name, hook); },
-        registerTool: (registered: Tool) => { tool = registered; }, events: { emit, on(name: string, listen: Listener) {
+        registerTool: (registeredTool: Tool) => { tool = registeredTool; }, events: { emit, on(name: string, listen: Listener) {
           listeners.set(name, listen);
           return () => listeners.delete(name);
         } } } as unknown as Parameters<ExtensionFactory>[0]);
       lifecycle.get("session_start")?.({}, ctx);
+      expect(registered.map(item => item.name)).toEqual([
+        "aicr-evidence-checker",
+        "aicr-contract-checker",
+        "aicr-state-checker",
+        "aicr-fix-checker",
+      ]);
+      for (const entry of registered) {
+        expect(entry.definition.systemPrompt).toContain(entry.definition.description);
+        expect(entry.definition.systemPrompt).not.toMatch(/\{\{[A-Z0-9_]+\}\}/u);
+        expect(entry.definition.tools).toEqual([]);
+      }
       return { emit, close: () => lifecycle.get("session_shutdown")?.({}, ctx),
         call: (args: Parameters<Tool["execute"]>[1], signal?: AbortSignal) => tool!.execute("tool-call", args, signal, undefined, ctx) };
     };

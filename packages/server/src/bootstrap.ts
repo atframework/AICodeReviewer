@@ -4530,6 +4530,20 @@ function uniqueChannelNames(
   return [...new Set(channelNames)];
 }
 
+function resolveOutputChannelKindsForContext(
+  config: AppConfig,
+  context: ReviewOrchestrationContext,
+): readonly string[] {
+  const names = uniqueChannelNames([
+    ...resolveOutputChannelNames(config, context, "summary"),
+    ...resolveOutputChannelNames(config, context, "line_comments"),
+  ]);
+  const byName = new Map(config.outputs.channels.map((channel) => [channel.name, channel.kind]));
+  return uniqueChannelNames(
+    names.map((name) => byName.get(name)).filter((kind): kind is string => kind !== undefined),
+  );
+}
+
 function resolveOutputChannelNames(
   config: AppConfig,
   context: ReviewOrchestrationContext,
@@ -6338,6 +6352,8 @@ async function bootstrapServerAppCore(
           resolvedToken !== undefined ? { resolvedToken } : undefined,
         );
       },
+      outputChannelKindsResolver: (reviewContext) =>
+        resolveOutputChannelKindsForContext(executionConfig, reviewContext),
       outputPublisherResolver: createOutputPublisherResolverFromConfig(
         executionConfig,
         {
@@ -6544,6 +6560,8 @@ async function bootstrapServerAppCore(
     // Bootstrap-time fallbacks below apply only when a run somehow bypasses
     // optionsResolver (e.g. a custom caller); every server path resolves the
     // pinned generation per task instead.
+    outputChannelKindsResolver: (reviewContext) =>
+      resolveOutputChannelKindsForContext(config, reviewContext),
     outputPublisherResolver: createOutputPublisherResolverFromConfig(config, {
       baseDir,
       ...(feedbackStore ? { feedbackStore } : {}),

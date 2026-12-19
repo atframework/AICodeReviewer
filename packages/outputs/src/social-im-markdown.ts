@@ -1,4 +1,4 @@
-import { toSlackMarkdown } from "./im-markdown.js";
+import { degradeMermaidBlocksToText, toSlackMarkdown } from "./im-markdown.js";
 import {
   scanMarkdownLinks,
   normalizeSocialImMarkdown,
@@ -67,7 +67,12 @@ export function toDiscordMarkdown(content: string, detailUrl?: string, authorUse
   const mention = authorUserId && /^[1-9][0-9]{0,31}$/u.test(authorUserId) ? `\n\n<@${authorUserId}>` : "";
   // Escape untrusted controls before adding the separately resolved author.
   return boundSocialMarkdown(
-    splitMarkdownCode(normalizeSocialImMarkdown(mention ? closeMentionFence(content) : content))
+    splitMarkdownCode(
+      degradeMermaidBlocksToText(
+        normalizeSocialImMarkdown(mention ? closeMentionFence(content) : content),
+        { fenced: true },
+      ),
+    )
       .map((segment) =>
         segment.kind === "text"
           ? segment.raw
@@ -139,7 +144,7 @@ export function toTelegramMessage(
     appendLinks(source.slice(offset), bold);
   };
   for (const segment of splitMarkdownFences(
-    normalizeSocialImMarkdown(content),
+    degradeMermaidBlocksToText(normalizeSocialImMarkdown(content), { fenced: true }),
   )) {
     if (segment.kind === "code_block")
       append(segment.body, false, {

@@ -74,7 +74,10 @@ Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`
 - Reused table regexes with `.test()` must not have the stateful `g` flag. IM
   dispatchers apply their platform transformer. Feishu JSON 2.0 preserves headings,
   tables, blockquotes and code: use `card.body.elements`, including appended mentions.
-  Details: [IM message rules](../../../.agents/skills/output-channel-contracts/references/im-bot-message-contracts.md).
+  IM transformers also degrade fenced `mermaid` blocks into compact plain-text
+  flows (`degradeMermaidBlocksToText`; WeCom uses blockquotes, others use `text`
+  code/pre blocks; sequence participant IDs must not consume trailing `-` before
+  `-->>` arrows). Details: [IM message rules](../../../.agents/skills/output-channel-contracts/references/im-bot-message-contracts.md).
 - IM status and broad query lists must use the authorized binding plus the
   original actor, connection and conversation; a connection-wide project
   lookup can expose other bindings' repositories (`im-command-service.test.ts`).

@@ -51,6 +51,14 @@ The in-process tool registry exposes these AICR tools to the review executor:
 orchestrator replays them through the configured VCS adapter and runs a final
 follow-up pass with the fetched content/attribution.
 
+When actionable problems are reported, `aicr.publish_summary` includes a concise
+impact diagram summarizing the reviewed code's primary call chain, interface
+relationships, and affected data-layer storage/state. VCS PR/MR and issue
+channels (GitHub, GitLab, Gitea/Forgejo) render native fenced `mermaid`
+diagrams; IM-only routes request compact plain-text flows within platform
+message limits, and IM transformers automatically degrade any `mermaid` block
+into compact plain text before delivery.
+
 :::important[Free-form stdout is not a report]
 Agent-adapter runs must not publish natural-language stdout as an IM summary.
 If the agent cannot produce structured output, AICR triggers a structured

@@ -867,7 +867,7 @@ outputs:
 The base system prompt in `prompts/system/code-reviewer.system.md` must keep the output protocol explicit:
 
 - Report actionable issues through `aicr.report_problem`.
-- Publish final summaries through `aicr.publish_summary`.
+- Publish final summaries through `aicr.publish_summary`. When problems exist, include one concise impact diagram grounded in verified diff/source showing the primary call chain, key interface relationships, and affected data-layer content: use a compact fenced `mermaid` block for VCS PR/MR/issue channels and a compact plain-text/ASCII flow within platform byte/character limits for IM-only channels (guided by host `Output surface` hints in `<task_context>`). IM transformers (`im-markdown.ts` and `social-im-markdown.ts`) also degrade any `mermaid` block reaching an IM surface into a compact plain-text diagram automatically.
 - Use `aicr.skip` when no actionable result should be dispatched, including empty/no-reviewable-code changes.
 - Use `aicr.fetch_more_context` only for bounded, justified source-context gaps.
 - Use `aicr.try_blame` only for bounded, justified VCS attribution context.

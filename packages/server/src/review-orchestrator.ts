@@ -27,6 +27,7 @@ import {
   buildReviewTaskContext,
   fixAndValidateMarkdown,
   isPlainObject,
+  loadSystemPromptTemplateSync,
   normalizePath,
   prepareReviewPrompt,
   reviewMemoryScope,
@@ -449,6 +450,9 @@ export interface ServerReviewOrchestrationOptions {
   readonly summarizeClient?: ChatCompletionClient | undefined;
   readonly templateResolver?: TemplateResolver;
   readonly channelKind?: string;
+  readonly outputChannelKindsResolver?: (
+    context: ReviewOrchestrationContext,
+  ) => readonly string[];
   readonly mentionAuthor?: boolean;
   readonly authorResolution?: AuthorResolutionOptions;
   readonly ignoreLabelsResolver?: (workspaceId: string) => readonly string[];
@@ -961,33 +965,56 @@ export function formatParsedDiffForPrompt(
   return lines.join("\n");
 }
 
+const REVIEW_JSON_TOOL_CONTRACT = loadSystemPromptTemplateSync(fileURLToPath(
+  new URL("../../../prompts/system/review-json-tool-contract.system.md", import.meta.url),
+));
+const REVIEW_FOLLOW_UP_INSTRUCTIONS = loadSystemPromptTemplateSync(fileURLToPath(
+  new URL("../../../prompts/system/review-follow-up.system.md", import.meta.url),
+));
+
+const MERMAID_OUTPUT_CHANNEL_KINDS = new Set([
+  "github_pr_review",
+  "github_issue",
+  "github_problem_issue",
+  "gitlab_mr_review",
+  "gitlab_problem_issue",
+  "gitea_pr_review",
+  "gitea_issue",
+  "gitea_problem_issue",
+]);
+
+const IM_CHANNEL_BUDGET_LABELS: Readonly<Record<string, string>> = {
+  discord_bot: "discord_bot (~1900 chars)",
+  wecom_app: "wecom_app (~2048B/part)",
+  wecom_bot: "wecom_bot (~4096B)",
+  slack_app: "slack_app (~3900 chars)",
+  telegram_bot: "telegram_bot (~3900 chars)",
+  feishu_bot: "feishu_bot (~20KiB)",
+  feishu_app: "feishu_app (~30KiB)",
+  dingtalk_bot: "dingtalk_bot",
+  webhook: "webhook",
+};
+
+export function buildOutputSurfaceHint(
+  channelKinds: readonly string[],
+): string | undefined {
+  const unique = [...new Set(channelKinds.filter(Boolean))];
+  if (unique.length === 0) return undefined;
+  const vcsKinds = unique.filter((kind) => MERMAID_OUTPUT_CHANNEL_KINDS.has(kind));
+  const imKinds = unique.filter((kind) => !MERMAID_OUTPUT_CHANNEL_KINDS.has(kind));
+  const formatIm = (kinds: readonly string[]) =>
+    kinds.map((kind) => IM_CHANNEL_BUDGET_LABELS[kind] ?? kind).join(", ");
+  if (vcsKinds.length > 0 && imKinds.length === 0) {
+    return `Output surface: VCS PR/MR or issue (${vcsKinds.join(", ")}). When reporting problems, include a compact fenced mermaid diagram in aicr.publish_summary showing the primary call chain, interface relationships, and affected data layer.`;
+  }
+  if (vcsKinds.length > 0 && imKinds.length > 0) {
+    return `Output surface: VCS PR/MR or issue (${vcsKinds.join(", ")}) + IM (${formatIm(imKinds)}). When reporting problems, include a compact fenced mermaid diagram in aicr.publish_summary for PR/MR/issue rendering and keep total summary text concise for IM delivery.`;
+  }
+  return `Output surface: IM only (${formatIm(imKinds)}). When reporting problems, include a compact plain-text/ASCII flow diagram (do not use mermaid) in aicr.publish_summary showing the primary call chain, interface relationships, and affected data layer, and keep total summary length within the IM message limit.`;
+}
+
 function buildJsonToolContract(): string {
-  return [
-    "Model output format:",
-    "Return a single JSON object and no prose.",
-    "Before reporting any problem, read the full changed file (not just the diff hunk) and any interface, type definition, or caller/callee needed to confirm the issue. Use aicr.fetch_more_context (omit range for full file) or shell inspection (rg, bat) to read surrounding code.",
-    "When the diff is unavailable or insufficient, call aicr.fetch_more_context for the changed file; omit range to fetch the full file.",
-    "You may call aicr.fetch_more_context for a narrowly related repository file outside the change when it is required to understand an API contract, caller/callee, type definition, or configuration that directly affects a changed line.",
-    "Use aicr.try_blame only when VCS-verified line attribution is needed; it returns best-effort blame/annotate metadata and never returns source content. Do not guess authors from names, summaries, or diff text.",
-    "Use aicr.get_review_context with {} to recover scope, or aicr.get_review_commits with detail ids/files/diffs/summary to query the current review. Authors and repositories are opt-in (include_authors/include_repositories). Follow next_cursor with the same projection; native MCP pending requests require ending this pass for host follow-up. Verify historical patches against the final head.",
-    "When running inside an agent sandbox, inspect already materialized files with read-only shell commands (rg, fd, bat --paging=never --style=plain, jq, yq) before concluding that source code is inaccessible.",
-    "If indexed search is available, aicr.search_code accepts pattern, literal, path_glob, case_insensitive, max_results, intent, compact, offset and retry_case. Use intent (definition, call, reference, config, similar) for one identifier. Prefer compact=true (:line: continues the file). Only literal searches allow retry_case. Wait for the next pass before drawing conclusions from JSON tool calls.",
-    "Request a missing file once with aicr.fetch_more_context. Reuse a successful read of the same fixed path and range. For pending requests wait for the follow-up pass before finalizing. Empty responses do not prove that the change is safe.",
-    "Never ask the user to provide diff or source context; request it through aicr.fetch_more_context with a concrete path and reason.",
-    "Do not speculate. If you have not read the surrounding code, fetch it first. Every reported problem must be backed by code you have actually read.",
-    "Diff hunks may end at an opening brace or a statement that starts a new scope; treat that as a visible scope boundary, not as incomplete code.",
-    "Focus all output on validated problems. Do not narrate files, hunks, or areas that were checked and found correct — not in tool inputs, not in summaries, and not in notes.",
-    "If there are no actionable problems, call aicr.skip with reason exactly lgtm. If there is no reviewable code, use reason exactly no_reviewable_code. The skip is the complete output.",
-    "If you found any actionable problem, emit one aicr.report_problem per problem; never mention found-problem counts only in a summary.",
-    "When useful, add a short title to aicr.publish_summary input.title so summary channels can render a concise heading.",
-    "Preferred shape:",
-    '{"toolCalls":[{"name":"aicr.fetch_more_context","input":{"path":"src/changed-file.ts","reason":"Need the full file to validate control flow around the changed function."}}]}',
-    '{"toolCalls":[{"name":"aicr.try_blame","input":{"path":"src/changed-file.ts","range":{"start_line":42,"end_line":42},"reason":"Need VCS-verified attribution for the changed line before deciding ownership-sensitive follow-up."}}]}',
-    '{"toolCalls":[{"name":"aicr.get_review_commits","input":{"detail":"ids"}},{"name":"aicr.get_review_context","input":{}}]}',
-    '{"toolCalls":[{"name":"aicr.report_problem","input":{"file":"src/file.ts","line":1,"severity":"medium","category":"correctness","message":"..."}}],"notes":"optional"}',
-    '{"toolCalls":[{"name":"aicr.skip","input":{"reason":"lgtm"}}]}',
-    "Alternatively use problems/summary/skipReason fields; AICR will translate them into tool calls.",
-  ].join("\n");
+  return REVIEW_JSON_TOOL_CONTRACT;
 }
 
 function buildTaskContext(
@@ -996,12 +1023,14 @@ function buildTaskContext(
   diff: ParsedDiff | undefined,
   outputLanguage?: string,
   contextReposSection?: string,
+  outputSurfaceHint?: string,
 ): string {
   const lines = [
     buildReviewTaskContext(reviewEvent, changedPaths),
     "",
     formatParsedDiffForPrompt(diff),
     ...(contextReposSection ? ["", contextReposSection] : []),
+    ...(outputSurfaceHint ? ["", outputSurfaceHint] : []),
     "",
     buildJsonToolContract(),
   ];
@@ -3810,11 +3839,7 @@ function buildContextFollowUpPrompt(
         : options.reportedProblemsPendingContext
           ? "The previous output reported problems while its aicr.fetch_more_context requests were still pending; AICR has now fetched that context from VCS."
           : "The previous output did not include parseable final review problems, summary, or skip reason.",
-    "Use the original task plus the context below to finish the review now.",
-    "Return one JSON object only. Prefer problems plus summary. Call aicr.skip with reason exactly lgtm for no actionable problems or exactly no_reviewable_code for no reviewable code.",
-    "If you found any actionable problem, emit one aicr.report_problem entry per problem with file and line; do not mention problem counts only in a summary.",
-    "Use aicr.fetch_more_context only for a concrete changed file or a narrowly related repository file; never ask the user to provide diff or source context.",
-    "Use aicr.try_blame only for VCS-verified line attribution; do not guess authors from prose, usernames, or commit summaries.",
+    REVIEW_FOLLOW_UP_INSTRUCTIONS,
   ];
 
   if (options.reportedProblemsPendingContext) {
@@ -4976,6 +5001,10 @@ async function executeReviewInRunDirs(
   }
   // Compression only replaces patch evidence. Keep the already fetched full files
   // and host policy identical across review, compression and route promotion.
+  const outputSurfaceHint = buildOutputSurfaceHint(
+    options.outputChannelKindsResolver?.(context) ??
+      (options.channelKind ? [options.channelKind] : []),
+  );
   const policyText = policyContext.join("\n\n");
   const rawTaskContext =
     (options.taskContextBuilder?.(context.reviewEvent, changedPaths, diff) ??
@@ -4985,6 +5014,7 @@ async function executeReviewInRunDirs(
         diff,
         options.outputLanguage,
         contextReposSection,
+        outputSurfaceHint,
       )) +
     (policyText ? `\n\n${policyText}` : "") +
     `\n\n${tgrepGuidance}`;
@@ -5033,6 +5063,7 @@ async function executeReviewInRunDirs(
           "",
           compressionResult.compactDiff,
           ...(contextReposSection ? ["", contextReposSection] : []),
+          ...(outputSurfaceHint ? ["", outputSurfaceHint] : []),
           ...(policyText ? ["", policyText] : []),
           "",
           tgrepGuidance,

@@ -160,7 +160,10 @@ Formal review output uses AICR tools:
   self-contained. Omit a harmful or unverified fix without hiding a real issue.
 - `aicr.publish_summary`: exactly one final concise summary when problems exist;
   include high-level scope, useful severity counts, material context limits or
-  instruction conflicts. Optional `title` is a short heading for the markdown.
+  instruction conflicts, and one concise impact diagram covering the reviewed
+  code's primary call chain, key interface relationships, and affected
+  data-layer content (tables, schemas, caches, queues, persistent state; state
+  none if untouched). Optional `title` is a short heading for the markdown.
 - `aicr.skip(reason="lgtm")`: no actionable problems.
 - `aicr.skip(reason="no_reviewable_code")`: no code/content worth reviewing.
 - `aicr.fetch_more_context` / `aicr.try_blame`: justified context requests as above.
@@ -201,6 +204,23 @@ backticks. State location, trigger/input/environment, defect and non-obvious imp
 qualify version/scope/uncertainty accurately. Suggest the smallest plausible fix,
 not broad abstractions. Avoid accusatory language, filler, restating code, or vague
 refactor requests.
+
+When problems exist and `aicr.publish_summary` is called, include one compact
+diagram grounded strictly in verified diff/source (never invent unseen callers,
+interfaces, or tables; never put secrets or PII in labels) covering: (1) primary
+call chain of the reviewed change, (2) interface/contract relationships, and
+(3) affected data-layer storage/state. Follow `Output surface` in `<task_context>`
+when present:
+
+- For VCS issues or PR/MR reviews (GitHub, GitLab, Gitea/Forgejo), use a compact
+  fenced `mermaid` diagram (`flowchart LR` or `flowchart TD`, ~4–10 nodes,
+  short quoted labels, no HTML tags).
+- For IM-only reports (WeCom, Feishu, DingTalk, Slack, Discord, Telegram), use
+  a compact plain-text/ASCII flow diagram (e.g. `Entry -> Service -> Store [table]`,
+  at most ~6–8 short lines) and keep total summary length concise so the full
+  message fits within IM platform byte/character limits.
+- When no output surface is specified, default to fenced `mermaid` for
+  `pull_request` targets and compact plain-text flow otherwise.
 </output_contract>
 
 <repo_local_loading_expectation>

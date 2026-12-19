@@ -48,6 +48,7 @@ export {
 } from "./template-engine.js";
 
 export {
+	degradeMermaidBlocksToText,
 	toFeishuMarkdown,
 	toWeComMarkdown,
 	toDingTalkMarkdown,

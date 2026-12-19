@@ -1,4 +1,5 @@
-import { estimatePromptTokens } from "@aicr/core";
+import { fileURLToPath } from "node:url";
+import { estimatePromptTokens, loadSystemPromptTemplateSync, renderPromptTemplate } from "@aicr/core";
 import type {
 	ParsedDiff,
 	ParsedDiffFile,
@@ -6,6 +7,10 @@ import type {
 } from "@aicr/vcs";
 
 import type { ChatCompletionClient, ChatCompletionInput, ModelSpec } from "./index.js";
+
+const DIFF_SUMMARY_PROMPT_TEMPLATE = loadSystemPromptTemplateSync(fileURLToPath(
+	new URL("../../../prompts/system/diff-summary.system.md", import.meta.url),
+));
 
 export interface CompressionConfig {
 	readonly triggerTokens?: number;
@@ -282,18 +287,11 @@ export async function generatePerFileSummaries(
 		}
 
 		const fileDiffText = file.hunks.map((h) => formatHunkCompact(h, 3)).join("");
-		const prompt = [
-			"Analyze this code change and produce a structured summary in JSON format:",
-			`File: ${filePath}`,
-			`Status: ${file.status}`,
-			"",
-			"```diff",
-			fileDiffText.slice(0, budgetTokenLimit ? budgetTokenLimit * 4 : 8000),
-			"```",
-			"",
-			"Return JSON:",
-			'{"impact":"(high|medium|low)","dangers":["(specific risk)","..."],"keyHunks":[0,3,...],"desc":"(one-line summary)","highRisk":(true|false)}',
-		].join("\n");
+		const prompt = renderPromptTemplate(DIFF_SUMMARY_PROMPT_TEMPLATE, {
+			FILE_PATH: filePath,
+			STATUS: file.status,
+			DIFF: fileDiffText.slice(0, budgetTokenLimit ? budgetTokenLimit * 4 : 8000),
+		});
 
 		try {
 			summaryCalls++;
