@@ -7,6 +7,7 @@ const ratio = (numerator: number, denominator: number) => denominator ? numerato
 
 export function createCacheEvaluation() {
   const incremental = Object.fromEntries(searchIncrementalOutcomes.map(key => [key, 0])) as Record<typeof searchIncrementalOutcomes[number], number>;
+  const lookup = { hit: 0, absent: 0, ttl: 0, scope: 0, validation: 0 };
   const skips = { ttl: 0, scope: 0, retention: 0 };
   const quarantined = { lookup: 0, runtime: 0, background: 0 };
   const validation = Object.fromEntries(phases.map(phase => [phase, Object.fromEntries(results.map(result => [result, 0]))])) as
@@ -14,6 +15,7 @@ export function createCacheEvaluation() {
 
   function add(kind: SearchCacheAssessment["kind"], outcome: string, count: number): void {
     if (kind === "incremental" && Object.hasOwn(incremental, outcome)) incremental[outcome as keyof typeof incremental] += count;
+    if (kind === "lookup_result" && Object.hasOwn(lookup, outcome)) lookup[outcome as keyof typeof lookup] += count;
     if (kind === "cache_skip" && Object.hasOwn(skips, outcome)) skips[outcome as keyof typeof skips] += count;
     if (kind === "quarantine" && Object.hasOwn(quarantined, outcome)) quarantined[outcome as keyof typeof quarantined] += count;
     if (kind === "validation") {
@@ -32,9 +34,12 @@ export function createCacheEvaluation() {
         detectionRate: ratio(invalid, completed), coverage: ratio(completed, required) }];
     }));
     const requested = Object.values(incremental).reduce((sum, value) => sum + value, 0);
+    const measured = Object.values(lookup).reduce((sum, n) => sum + n, 0);
     const attempts = incremental.published + incremental.fallback_ready + incremental.fallback_failed;
     return {
+      lookup: { ...lookup, measured, expiryRate: ratio(lookup.ttl, measured) },
       incremental: { ...incremental, requested, attempts, coverage: ratio(incremental.published, requested),
+        fallbackRate: ratio(incremental.fallback_ready + incremental.fallback_failed, attempts),
         successRate: ratio(incremental.published, attempts) },
       validation: phasesWithCounts, quarantined: { ...quarantined }, skips: { ...skips },
     };
@@ -45,6 +50,8 @@ export function createCacheEvaluation() {
     const suffix = window ? "" : "_total";
     const type = window ? "gauge" as const : "counter" as const;
     return [
+      { name: `${prefix}lookup_results${suffix}`, type, unit: "{lookup}",
+        points: Object.entries(lookup).map(([outcome, count]) => metricPoint(count, { ...labels, outcome })) },
       { name: `${prefix}incremental_preparations${suffix}`, type, unit: "{build}",
         points: Object.entries(incremental).map(([outcome, count]) => metricPoint(count, { ...labels, outcome })) },
       { name: `${prefix}index_checks${suffix}`, type, unit: "{check}",
@@ -60,5 +67,5 @@ export function createCacheEvaluation() {
 }
 
 export function isCacheAssessment(kind: string): kind is SearchCacheAssessment["kind"] {
-  return kind === "incremental" || kind === "validation" || kind === "quarantine" || kind === "cache_skip";
+  return kind === "lookup_result" || kind === "incremental" || kind === "validation" || kind === "quarantine" || kind === "cache_skip";
 }

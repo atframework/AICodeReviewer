@@ -32,8 +32,9 @@ final follow-up pass with the fetched content/attribution.
 Git reviews can use `aicr.search_code` when tgrep is available. Each repository
 has its own cached revision snapshots under `<instanceRoot>/.tgrep-cache/`
 by default. A new revision or an expired `search.tgrep.index_ttl_seconds`
-triggers a build. With `search.tgrep.incremental: true` on a supported Linux
-host, tgrep can update its private index from a previously verified revision.
+triggers a build. With `search.tgrep.incremental: true` (the default) on a supported Linux
+host, AICR compares recent build times per repository. It can rebuild in full
+or update the private tgrep index from a verified revision.
 Every review still gets its own revision snapshot. The hourly sweep applies
 `cleanup_after_days` and keeps up to three recent scoped snapshots when
 incremental updates are enabled. Active reviews hold a lease until teardown.

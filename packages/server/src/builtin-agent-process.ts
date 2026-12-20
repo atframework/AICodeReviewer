@@ -1,3 +1,4 @@
+import { ReviewBudgetExceeded } from "./review-recovery.js";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
@@ -309,8 +310,8 @@ export async function runBuiltinAgentProcess(input: {
         requestSignal.throwIfAborted();
         try {
           commit = await input.modelRequestJournal?.begin(requestCount + 1, phase, model);
-        } catch {
-          failure = new Error("Could not reserve the built-in model request receipt.");
+        } catch (error) {
+          failure = error instanceof ReviewBudgetExceeded ? error : new Error("Could not reserve the built-in model request receipt.");
           abort.abort(failure);
           throw failure;
         }

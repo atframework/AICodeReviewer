@@ -553,6 +553,8 @@ const REVIEW_TREE: readonly (readonly [string, string, Omit<RowSpec, "t">])[] =
         tid: "H05",
       },
     ],
+    ...["max_task_requests", "max_task_tokens", "max_task_seconds"].map(
+      key => [key, "ZodNumber", { own: "business", wir: true, con: "packages/server/src/review-recovery.ts", ui: "number" }] as const),
     [
       "max_patch_bytes",
       "ZodNumber",
@@ -967,6 +969,12 @@ const REVIEW_TREE_EXPANDED: readonly (readonly [
   ["routing.evaluation.specialist_daily_budget_usd", "union", { ...ROUTING_EVALUATION_META,
     con: "packages/server/src/specialist-review.ts", ui: "text" }],
   ["routing.evaluation.candidate_context_enabled", "ZodBoolean", { ...ROUTING_EVALUATION_META,
+    con: "packages/server/src/candidate-shadow.ts", ui: "toggle" }],
+  ...["specialist_timeout_seconds", "specialist_max_attempts", "blind_audit_sample_rate", "blind_audit_daily_budget_usd"].map(
+    field => [`routing.evaluation.${field}`, "ZodNumber", { ...ROUTING_EVALUATION_META,
+      con: "packages/server/src/candidate-shadow.ts", ui: "number" }] as const),
+  ["routing.evaluation.blind_audit_model_chain", "ZodString", { ...REVIEW_ROUTING_META, ui: "select" }],
+  ["routing.evaluation.blind_audit_enabled", "ZodBoolean", { ...ROUTING_EVALUATION_META,
     con: "packages/server/src/candidate-shadow.ts", ui: "toggle" }],
   ["routing.evaluation.specialist_max_roles", "ZodNumber", { ...ROUTING_EVALUATION_META,
     con: "packages/server/src/review-business-risk.ts", ui: "number" }],
@@ -1918,7 +1926,8 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
   g("search.tgrep.incremental", {
     t: "ZodBoolean",
     own: "bootstrap",
-    cap: "Defaults to off. Requires isolated Linux tgrep; unavailable hosts use full builds.",
+    d: true,
+    cap: "Requires isolated Linux tgrep; unavailable hosts use full builds.",
     con: "packages/server/src/tgrep-index.ts",
     wir: true,
     ui: "toggle",

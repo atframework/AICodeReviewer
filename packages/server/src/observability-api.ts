@@ -45,6 +45,7 @@ export interface ObservabilityApiOptions {
    * store is present (A04: availability must be explicit, not a crash).
    */
   readonly store?: StoreDb;
+  readonly hostedDelivery?: (runs: RecentRunStats[]) => Promise<Map<string, string>>;
   readonly specialistAgents?: ReturnType<typeof createSpecialistShadowStore>["agents"];
   readonly routingStats?: (context: Context) => Promise<Response>;
   readonly routingSeries?: (context: Context) => Promise<Response>;
@@ -266,7 +267,9 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
     async function recentRunsWithAgents(limit: number, offset = 0) {
       const runs = await getRecentRuns(store, limit, offset);
       const agents = await options.specialistAgents?.(runs);
-      return runs.map(run => agents?.has(run.id) ? { ...run, specialistAgents: agents.get(run.id) } : run);
+      const delivery = await options.hostedDelivery?.(runs);
+      return runs.map(run => ({ ...run, ...(agents?.has(run.id) ? { specialistAgents: agents.get(run.id) } : {}),
+        ...(delivery?.has(run.id) ? { delivery: delivery.get(run.id) } : {}) }));
     }
 
     api.get("/stats", authMiddleware, async (c) => {

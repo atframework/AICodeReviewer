@@ -410,6 +410,8 @@ export interface DispatchOutboxEntry {
 }
 
 export interface BatchExecutionCheckpoint {
+  /** Authenticated analysis progress before publication. */
+  readonly sealedAnalysis?: string;
   readonly phase: "started" | "completed" | "publication_pending";
   readonly result?: unknown;
   /**

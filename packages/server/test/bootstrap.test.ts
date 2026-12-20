@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createConfigStoreFromDatabaseConfig, createReviewEvent, isAllowedInstant, type AppConfig } from "@aicr/core";
+import { parseEffectiveConfig, resolveAnalysisSelection, createConfigStoreFromDatabaseConfig, createReviewEvent, isAllowedInstant, type AppConfig } from "@aicr/core";
 import { computeScopeFingerprint, PublicationJournal } from "@aicr/outputs";
 import { closeStoreDb, createStoreDb, getProjectStats, hardDeleteExpiredProjects, insertReviewRun } from "@aicr/store";
 import type * as aicrStore from "@aicr/store";
@@ -17,6 +17,8 @@ import { GithubAppTokenService } from "../src/github-app-token.js";
 import { translateWebhookToReviewEvent } from "../src/webhook-translator.js";
 import type { ReviewOutputPublisher } from "../src/review-orchestrator.js";
 import {
+  blindAuditChain,
+  specialistRequestPolicy,
   resolveModelSpecFromConfig,
   resolveIssueTriageModelSpecFromConfig,
   resolveGiteaWebhookConfig,
@@ -2427,6 +2429,7 @@ describe("createOutputPublisherResolverFromConfig", () => {
           action: "dispatch_failed",
           phase: "summary",
           status: 403,
+          github: { operation: "lookup", reason: "permission" },
         },
       });
       expect(String((results?.[0]?.raw as { hint?: unknown } | undefined)?.hint)).toContain("webhook event subscriptions");
@@ -3953,6 +3956,35 @@ describe("bootstrapServerApp", () => {
         process.env.OPENAI_API_KEY = originalKey;
       }
     }
+  });
+
+  it("uses the final primary chain by default and validates a dedicated audit chain independently", () => {
+    const selection = { modelChain: "main", reviewRouting: { enabled: true, simple_model_chain: "light", complex_model_chain: "deep" } };
+    expect(blindAuditChain(selection)).toBe("main");
+    expect(blindAuditChain(selection, "light")).toBe("light");
+    expect(blindAuditChain(selection, "deep")).toBe("deep");
+    expect(blindAuditChain(selection, "unrelated")).toBeUndefined();
+    const evaluation = { blind_audit_model_chain: "independent" };
+    expect(blindAuditChain({ ...selection, reviewRouting: { ...selection.reviewRouting, evaluation } }, "light")).toBe("independent");
+    expect(() => parseEffectiveConfig({ review: { routing: { evaluation } } })).toThrow(/nonempty model chain/u);
+    const llm = makeConfig().llm;
+    const configured = parseEffectiveConfig({ llm: { ...llm, model_chain: {
+      ...llm.model_chain, independent: llm.model_chain.default,
+    } }, review: { routing: { evaluation } } });
+    expect(blindAuditChain(resolveAnalysisSelection(configured, "ws"))).toBe("independent");
+  });
+
+  it("inherits the primary deadline and retry settings unless the specialist overrides one", () => {
+    const config = parseEffectiveConfig({ agent: { timeout_seconds: 1234 }, queue: { kind: "memory", retry: { attempts: 5 } } });
+    const analysis = resolveAnalysisSelection(config, "ws");
+    expect(specialistRequestPolicy(config, analysis, "mock")).toEqual({ timeoutMs: 1234000, maxAttempts: 5 });
+    const withLlm = { ...config, llm: { ...config.llm, retry: { max_attempts: 6 },
+      per_provider_overrides: { mock: { max_attempts: 7 } } } };
+    expect(specialistRequestPolicy(withLlm, analysis, "other").maxAttempts).toBe(6);
+    expect(specialistRequestPolicy(withLlm, analysis, "mock").maxAttempts).toBe(7);
+    expect(specialistRequestPolicy(withLlm, { ...analysis, reviewRouting: { evaluation: {
+      specialist_timeout_seconds: 800, specialist_max_attempts: 4,
+    } } }, "mock")).toEqual({ timeoutMs: 800000, maxAttempts: 4 });
   });
 
   it("normalizes legacy queue retry fields into trigger retry options", async () => {

@@ -969,12 +969,23 @@ async function loadCodeSearchStats(){
     var q=stats.queries;
     var total=q.matched+q.empty+q.error+q.timeout+q.cancelled+q.unknown;
     var fraction=function(n,d){return formatNumber(n)+" / "+formatNumber(d)};
+    var inventory=stored?stats.currentCache:cache;
+    var expired=inventory?.expiredSnapshots;
+    var ready=inventory?.readySnapshots;
+    var inc=stats.evaluation?.incremental;
+    var lookup=stats.evaluation?.lookup;
+    var coverageCards=inc?[
+      ["Incremental build coverage",rate(inc.coverage),fraction(inc.published,inc.requested),false],
+      ["Incremental build success rate",rate(inc.successRate),fraction(inc.published,inc.attempts),false],
+      ["TTL miss rate",rate(lookup?.expiryRate),lookup?.measured?fraction(lookup.ttl,lookup.measured):t("Unavailable"),false],
+      ["Expired snapshots",rate(expired!=null&&ready?expired/ready:null),expired!=null?fraction(expired,ready):t("Unavailable"),false]
+    ]:[];
     summary.innerHTML=[
       ["Query match rate",rate(stats.queryMatchRate),fraction(q.matched,q.matched+q.empty),false],
       ["Snapshot hit rate",rate(stats.snapshotHitRate),fraction(stats.lookups.hit,stats.lookups.hit+stats.lookups.miss),false],
       ["Truncated queries",formatNumber(stats.truncated),fraction(stats.truncated,total),stats.truncated>0],
       ["Query errors",formatNumber(q.error),t("Query timeouts")+" · "+formatNumber(q.timeout),q.error+q.timeout>0]
-    ].map(function(card){
+    ].concat(coverageCards).map(function(card){
       return '<div class="stat-card'+(card[3]?' attention':'')+'"><div class="label">'+htmlText(card[0])+
         '</div><div class="value">'+esc(card[1])+'</div><div class="sub">'+esc(card[2])+'</div></div>';
     }).join("");
@@ -1025,14 +1036,32 @@ async function loadCodeSearchStats(){
       var validations=stats.evaluation.validation;
       var countRate=function(value,n,d){return value==null?t("Unavailable"):rate(value)+" ("+formatNumber(n)+" / "+formatNumber(d)+")"};
       rows.splice(d?17:8,0,
+        ["Cross-revision indexing",stats.incrementalEnabled==null?t("Unavailable"):t(stats.incrementalEnabled?"Enabled":"Disabled")],
+        ["Incremental builds published",incremental.published],
+        ["Adaptive full builds",incremental.adaptive_full],
+        ["Full control builds",incremental.control_full],
+        ["Initial full builds",incremental.seeded],
+        ["Incremental p50 / p95 (bucket upper bounds)",formatDuration(stats.incrementalLatency?.p50Ms)+" / "+formatDuration(stats.incrementalLatency?.p95Ms)],
+        ["Full strategy p50 / p95 (bucket upper bounds)",formatDuration(stats.fullStrategyLatency?.p50Ms)+" / "+formatDuration(stats.fullStrategyLatency?.p95Ms)],
+        ["Initial build p50 / p95 (bucket upper bounds)",formatDuration(stats.seedLatency?.p50Ms)+" / "+formatDuration(stats.seedLatency?.p95Ms)],
+        ["Unsupported / unavailable",formatNumber(incremental.unsupported)+" · "+formatNumber(incremental.unavailable)],
+        ["Failed full builds after an incremental failure",incremental.fallback_failed],
+        ["Cancelled builds",incremental.attempt_cancelled+incremental.cancelled],
+        ["Failed full builds",incremental.full_failed],
         ["Incremental build coverage",countRate(incremental.coverage,incremental.published,incremental.requested)],
         ["Incremental build success rate",countRate(incremental.successRate,incremental.published,incremental.attempts)],
+        ["Incremental fallback rate",countRate(incremental.fallbackRate,incremental.fallback_ready+incremental.fallback_failed,incremental.attempts)],
         ["Full builds after an incremental failure",incremental.fallback_ready],
         ["Snapshot lookup invalidation rate",countRate(validations.lookup.detectionRate,validations.lookup.invalid,validations.lookup.completed)],
         ["Snapshot lookup check coverage",countRate(validations.lookup.coverage,validations.lookup.completed,validations.lookup.required)],
         ["Runtime index warnings",validations.runtime_diagnostic.invalid],
         ["Quarantined snapshots",Object.values(stats.evaluation.quarantined).reduce(function(sum,count){return sum+count},0)]
       );
+      if(lookup)rows.push(["TTL misses",lookup.measured?fraction(lookup.ttl,lookup.measured):t("Unavailable")],
+        ["No matching snapshot",lookup.measured?lookup.absent:t("Unavailable")],
+        ["Incompatible scope",lookup.measured?lookup.scope:t("Unavailable")],
+        ["Snapshot check failed",lookup.measured?lookup.validation:t("Unavailable")],
+        ["Retention removals",stats.evaluation.skips.retention]);
     }
     if(stored){
       rows.push(["Snapshot wait p95 (bucket upper bound)",formatDuration(stats.waitLatency.p95Ms)]);
@@ -1660,12 +1689,14 @@ function renderRecentActivity(){
   var model=scope("recent-model","All models","providerModel");
   var sample=recent.filter(function(r){return (!workspace||workspace===r.workspaceId)&&(!model||model===r.providerModel)});
   var triggered=sample.filter(function(r){return r.specialistAgents?.assigned.length});
-  var assigned=0,executed=0,valid=0,confirmed=0;
+  var assigned=0,executed=0,valid=0,confirmed=0,roleTimeouts=0,invalidOutputs=0;
   triggered.forEach(function(r){
     var a=r.specialistAgents;
     assigned+=a.assigned.length;
     executed+=a.assigned.filter(function(name){return a.executed?.includes(name)}).length;
     valid+=a.valid?.length||0;
+    roleTimeouts+=a.failureDetails?.filter(function(d){return d.state==="timeout"}).length||0;
+    invalidOutputs+=a.failureDetails?.filter(function(d){return d.state==="invalid_output"}).length||0;
     confirmed+=a.confirmed?.length||0;
   });
   var fraction=function(n,d){return d?(100*n/d).toFixed(1)+"% ("+n+" / "+d+")":"—"};
@@ -1679,7 +1710,9 @@ function renderRecentActivity(){
     ["Most tokens first",peak===null?"—":formatNumber(peak),"tokens",false],
     ["Runs with assignments",fraction(triggered.length,sample.length),"agents",false],
     ["Executed / assigned roles",fraction(executed,assigned),"agents",false],
-    ["Valid checks",assigned?formatNumber(valid):"—","agents",false],
+    ["Valid checks",fraction(valid,assigned),"agents",false],
+    ["Timed out",fraction(roleTimeouts,assigned),"agents",roleTimeouts],
+    ["Invalid output",fraction(invalidOutputs,assigned),"agents",invalidOutputs],
     ["Specialist confirmations",assigned?formatNumber(confirmed):"—","agents",false]];
   document.getElementById("recent-signals").innerHTML=actions.map(function(item){
     return '<button class="btn btn-sm btn-ghost'+(item[3]?' attention':'')+'" type="button" onclick="focusRecent(\''+item[2]+'\')">'+htmlText(item[0])+" · "+esc(item[1])+"</button>";
@@ -1722,6 +1755,7 @@ function renderProviderTable(data){
 function runStatusCell(r){
   var reason=r.status==="failed"?r.error:(r.status==="skipped"||r.status==="timeout")?r.skipReason:null;
   var line=statusBadge(r.status);
+  if(r.delivery)line+='<div class="cell-sub">'+htmlText("Channel delivery")+' · '+esc(r.delivery)+'</div>';
   if(reason)line+='<div class="cell-sub" title="'+escAttr(reason)+'">'+esc(String(reason).slice(0,120))+"</div>";
   return "<td>"+line+"</td>";
 }
@@ -1775,6 +1809,14 @@ function specialistsCell(run){
       ["Est. Cost",agents.costMicros===null?"—":formatCost(agents.costMicros/1e6)]].map(function(p){
         return htmlText(p[0])+" · "+esc(String(p[1]));
       }).join("<br>"));
+    if(agents.queueMs!=null)detail.push("<div>"+htmlText("Queue to first request")+" · "+esc(formatDuration(agents.queueMs))+"</div>");
+    if(agents.timings?.length){
+      detail.push("<div>"+htmlText("Dispatch / headers / first byte / total")+" · "+htmlText("Reasoning / output tokens")+"</div>");
+      agents.timings.forEach(function(entry){
+        var stages=[entry.dispatchMs,entry.headersMs,entry.firstByteMs,entry.elapsedMs].map(function(value){return value==null?"—":formatDuration(value)});
+        detail.push("<div>"+esc(entry.role+(entry.retry?" ↻":"")+" · "+stages.join(" / ")+" · "+(entry.reasoningTokens??"—")+" / "+(entry.completionTokens??"—"))+"</div>");
+      });
+    }
     lines.push('<details><summary>'+htmlText("Details")+'</summary>'+detail.join("")+'</details>');
   }
   return '<td><div class="agent-roles">'+lines.join("")+'</div></td>';

@@ -1,4 +1,5 @@
 import {
+  createConfigSecretSealing,
   createMemoryAutoCommitStore,
   createSqliteAutoCommitStore,
   computeStreamId,
@@ -162,6 +163,31 @@ function result(failed = false): ReviewOrchestrationResult {
 }
 
 describe("automatic batch execution boundary", () => {
+  it("keeps sealed progress during a retry and removes it when the publication checkpoint takes over", async () => {
+    const { store, context } = await fixture();
+    const sealing = createConfigSecretSealing(Buffer.alloc(32, 42));
+    const sealed = sealing.seal("progress", "test");
+    let first = true;
+    const execute = createAutoCommitBatchExecutor({ store, sealing, now: () => 1001,
+      orchestrationOptions: {} as ServerReviewOrchestrationOptions,
+      runReview: async (_run, options) => {
+        if (first) {
+          first = false;
+          await options.analysisCheckpoint!.save(sealed);
+          throw new Error("interrupted");
+        }
+        expect(options.analysisCheckpoint?.previous).toBe(sealed);
+        expect((await store.readBatch("batch"))?.executionCheckpoint?.sealedAnalysis).toBe(sealed);
+        await options.onAnalysisComplete?.(result().outputState);
+        expect((await store.readBatch("batch"))?.executionCheckpoint?.sealedAnalysis).toBeUndefined();
+        return result();
+      },
+    });
+    await expect(execute(context)).rejects.toThrow("interrupted");
+    await execute(context);
+    expect((await store.readBatch("batch"))?.executionCheckpoint?.phase).toBe("completed");
+  });
+
   it("retains remote identities when a later receipt exceeds the checkpoint cap", async () => {
     const { store, context } = await fixture();
     const fetch = vi.fn<FetchLike>(async () => ({ ok: true, status: 200, statusText: "OK", json: async () => ({ id: 1 }), text: async () => '{}' }));

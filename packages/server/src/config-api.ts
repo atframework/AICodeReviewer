@@ -33,7 +33,7 @@ import {
   CONFIG_ENTITY_COLLECTIONS,
   CONFIG_FIELD_INVENTORY,
   CONFIG_WORKSPACE_OVERRIDE_FORMAT,
-  DEFAULT_REVIEW_ROUTING_SAMPLE_RATE, DEFAULT_SPECIALIST_MAX_ROLES,
+  DEFAULT_REVIEW_ROUTING_SAMPLE_RATE, DEFAULT_BLIND_AUDIT_SAMPLE_RATE, DEFAULT_SPECIALIST_MAX_ROLES,
   DATABASE_ENTITY_COLLECTION_KEYS,
   DATABASE_KIND_COLLECTION,
   DATABASE_PRIORITY_PREFIXES,
@@ -647,12 +647,14 @@ function collectionRecordsOf(view: LoadedConfigView, options: ConfigApiOptions, 
             "evaluation.enabled", "evaluation.sample_rate", "evaluation.simple_shadow_rate", "evaluation.complex_simple_replay_rate",
             "evaluation.min_effective_samples_per_tier", "evaluation.shadow_daily_budget_usd", "evaluation.shadow_max_concurrency",
             "evaluation.candidate_daily_budget_usd", "evaluation.specialist_daily_budget_usd", "evaluation.specialist_extended", "evaluation.specialist_max_roles",
+            "evaluation.specialist_timeout_seconds", "evaluation.specialist_max_attempts",
+            "evaluation.blind_audit_model_chain", "evaluation.blind_audit_enabled", "evaluation.blind_audit_sample_rate", "evaluation.blind_audit_daily_budget_usd",
             "evaluation.specialist_data_paths", "evaluation.candidate_context_enabled"];
           return {
             modelGroups: Object.entries(view.effective.llm.model_chain).filter(([, entries]) => entries.length > 0).map(([group]) => group),
             fields: fields.map(key => {
               const path = key.split(".");
-              const sampleRate = key === "evaluation.sample_rate" || key === "evaluation.simple_shadow_rate"
+              const sampleRate = key === "evaluation.blind_audit_sample_rate" ? DEFAULT_BLIND_AUDIT_SAMPLE_RATE : key === "evaluation.sample_rate" || key === "evaluation.simple_shadow_rate"
                 ? selected.evaluation?.sample_rate ?? DEFAULT_REVIEW_ROUTING_SAMPLE_RATE : undefined;
               // The editor owns only this layer's additions. Never copy inherited paths into an override.
               const layer = key === "evaluation.specialist_data_paths"

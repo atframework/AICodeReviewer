@@ -3,9 +3,10 @@ import { expect, test } from "@playwright/test";
 test("overview scopes costly reviews and opens the corresponding audit at narrow viewport", async ({ page }) => {
   const recentRuns = [
     { id: "first", workspaceId: "west", providerModel: "m1", targetKind: "push", requestCount: 68,
-      specialistAgents: { assigned: ["recovery"], completed: [], executed: [], valid: [], findings: [],
+      delivery: "publication_partial", specialistAgents: { assigned: ["recovery"], completed: [], executed: [], valid: [], findings: [],
         confirmed: [], failed: [], uncovered: [], inconclusive: [], duplicates: [], refuted: [],
-        requests: 0, verificationRequests: 0, tokens: null, costMicros: null, durationMs: null },
+        requests: 1, verificationRequests: 0, tokens: null, costMicros: null, durationMs: null, queueMs: 1000,
+        timings: [{ role: "recovery", dispatchMs: 2, headersMs: 10, firstByteMs: 25, elapsedMs: 200, reasoningTokens: 4, completionTokens: 9 }] },
       llmUsage: { tokensTotal: 5010, tokensIn: 5000, tokensOut: 10, cachedTokens: 4000 }, status: "skipped", skipReason: "lgtm" },
     { id: "second", workspaceId: "east", providerModel: "m2", targetKind: "pull_request", requestCount: 89,
       llmUsage: { tokensTotal: 240, tokensIn: 120, tokensOut: 120 }, status: "timeout" },
@@ -33,6 +34,10 @@ test("overview scopes costly reviews and opens the corresponding audit at narrow
   await page.locator("#recent-model").selectOption("m1");
   await expect(page.locator("#overview-recent tr")).toHaveCount(1);
   await expect(page.locator("#overview-recent")).toContainText("west");
+  await expect(page.locator("#overview-recent")).toContainText("Channel delivery");
+  await expect(page.locator("#overview-recent")).toContainText("publication_partial");
+  await expect(page.locator("#overview-recent")).toContainText("Queue to first request");
+  await expect(page.locator("#overview-recent")).toContainText("4 / 9");
   await page.locator("#recent-model").selectOption("");
   await page.locator("#recent-workspace").selectOption("east");
   await expect(page.locator("#recent-audits")).toContainText("east");
@@ -57,7 +62,9 @@ test("sample recall includes zero-finding runs without a feedback channel at nar
       counts = body.counts;
       return route.fulfill({ json: { revision: ++revision } });
     }
-    return route.fulfill({ json: { rows: [{ id: "empty", finished: 1, reported: 0, revision, evidence: "abc", counts, specialist: true, replyFindings: 0, userFalsePositive: 0, model: "demo" }],
+    return route.fulfill({ json: { rows: [{ id: "empty", finished: 1, reported: 0, revision, evidence: "abc", counts, specialist: true,
+      blindAudit: { state: "reviewed", modelChain: "alternate-review", additional: 1, locations: [{ fileNumber: 1, line: 12, category: "correctness", additional: true }] },
+      replyFindings: 0, userFalsePositive: 0, model: "demo" }],
       until: Date.now(),
       incidents: [{ id: "incident", status: "failed", reason: "timeout", finished: Date.now(), model: "demo" },
         { id: "older", status: "failed", reason: "agent_exit", finished: Date.now() - 10 * 86400000, model: "demo" }],
@@ -71,6 +78,9 @@ test("sample recall includes zero-finding runs without a feedback channel at nar
   await page.click(".tab[data-tab='quality']");
   const view = page.locator("#quality-root");
   await expect(view.locator(".quality-overview")).toContainText("Reviews 1 · No findings 1 · Reported findings 0");
+  await expect(view).toContainText("Independent AI audit");
+  await expect(view).toContainText("alternate-review");
+  await expect(view).toContainText("#1 L12");
   await expect(view.getByLabel("Verified misses")).toBeHidden();
   await view.locator("summary").filter({ hasText: "Audited runs · 0 / 1" }).click();
   const recall = view.locator(".stat-card").filter({ hasText: "Sample recall" });

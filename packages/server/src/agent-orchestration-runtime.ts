@@ -163,7 +163,10 @@ export function createAgentOrchestrationRuntime(options: {
           chain: service.model(bound.generation, policy.chain, bound.scope), stopping: stopping.signal,
           async capacityMib() { return improvementCapacityMib(await config.admission()); },
           searchEvaluation: () => loadTgrepStrategyEvaluation(policy.root),
-          incrementalEnabled: () => resolveSearchTgrepConfig(bound.generation.config.search).incremental === true,
+          incrementalEnabled: () => {
+            const search = resolveSearchTgrepConfig(bound.generation.config.search);
+            return search.enabled && search.incremental === true;
+          },
           async authorized() {
             const current = improvementPolicy(await config.admission());
             return current?.root === policy.root && current.chain === policy.chain && await bound.allowed();

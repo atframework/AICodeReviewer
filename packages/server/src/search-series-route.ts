@@ -26,11 +26,14 @@ const searchGroups = {
     candidateFileRate: "Candidate file ratio" }), ...metricDescriptors("count", { indexed: "Indexed plans", scan: "Scan plans",
     mixed: "Mixed plans", unknown: "Unknown plans", noNarrowing: "Plans with no index narrowing" })],
   incremental: [...metricDescriptors("ratio", { coverage: "Incremental build coverage", success: "Incremental build success rate" }),
-    ...metricDescriptors("count", { fallback_ready: "Full builds after an incremental failure", fallback_failed: "Failed full builds after an incremental failure" })],
+    ...metricDescriptors("count", { published: "Incremental builds published", adaptive_full: "Adaptive full builds", control_full: "Full control builds", seeded: "Initial full builds", fallback_ready: "Full builds after an incremental failure", fallback_failed: "Failed full builds after an incremental failure" })],
+  expiry: [...metricDescriptors("ratio", { rate: "TTL miss rate" }),
+    ...metricDescriptors("count", { ttl: "TTL misses", absent: "No matching snapshot", scope: "Incompatible scope",
+      validation: "Snapshot check failed", retention: "Retention removals" })],
   validation: [...metricDescriptors("ratio", { detection: "Snapshot lookup invalidation rate", coverage: "Snapshot lookup check coverage" }),
     ...metricDescriptors("count", { warnings: "Runtime index warnings", quarantined: "Quarantined snapshots" })],
   capacity: [...metricDescriptors("bytes", { checkout: "Cached checkout size", index: "Cached index size", residual: "Residual cache size" }),
-    ...metricDescriptors("count", { readySnapshots: "Ready snapshots", measuredRoots: "Measured roots", incompleteRoots: "Incomplete latest samples" })],
+    ...metricDescriptors("count", { readySnapshots: "Ready snapshots", expiredSnapshots: "Expired snapshots", measuredRoots: "Measured roots", incompleteRoots: "Incomplete latest samples" })],
 } satisfies Record<string, MetricDescriptor[]>;
 type Group = keyof typeof searchGroups;
 
@@ -68,7 +71,14 @@ function searchPoints(stats: Summary, group: Exclude<Group, "capacity">): Metric
       const incremental = stats.evaluation.incremental;
       return { coverage: ratioPoint(incremental.coverage, incremental.published, incremental.requested),
         success: ratioPoint(incremental.successRate, incremental.published, incremental.attempts),
+        adaptive_full: incremental.adaptive_full, control_full: incremental.control_full,
+        published: incremental.published, seeded: incremental.seeded,
         fallback_ready: incremental.fallback_ready, fallback_failed: incremental.fallback_failed };
+    }
+    case "expiry": {
+      const { lookup, skips } = stats.evaluation;
+      const { ttl, measured, absent, scope, validation } = lookup;
+      return { rate: ratioPoint(lookup.expiryRate, ttl, measured), ttl, absent, scope, validation, retention: skips.retention };
     }
     case "validation": {
       const checks = stats.evaluation.validation.lookup!;
@@ -103,7 +113,7 @@ function capacityBuckets(slots: Slot[], history: History, retainedFrom: number):
     return { ...slot, state: history.truncated || sample.incompleteRoots > 0 ? "partial" : "recorded",
       sampledHour: sample.from, measuredRoots: sample.measuredRoots, observedRoots: sample.roots, incompleteRoots: sample.incompleteRoots,
       values: { ...(sample.bytes ?? { checkout: null, index: null, residual: null }),
-        readySnapshots: sample.readySnapshots, measuredRoots: sample.measuredRoots, incompleteRoots: sample.incompleteRoots } };
+        readySnapshots: sample.readySnapshots, expiredSnapshots: history.truncated ? null : sample.expiredSnapshots, measuredRoots: sample.measuredRoots, incompleteRoots: sample.incompleteRoots } };
   });
 }
 

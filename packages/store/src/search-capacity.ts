@@ -1,3 +1,8 @@
+export const SEARCH_EXPIRY_SQL = `
+  ALTER TABLE review_search_capacity ADD COLUMN expired_snapshots BIGINT;
+  ALTER TABLE review_search_capacity_history ADD COLUMN expired_snapshots BIGINT;
+`;
+
 export const CAPACITY_OWNER_SCHEMA = `
   CREATE TABLE review_search_capacity (
     namespace TEXT NOT NULL,
@@ -34,6 +39,7 @@ interface Root {
 interface Footprint {
   readonly bytes: { readonly checkout: bigint; readonly index: bigint; readonly residual: bigint };
   readonly readySnapshots: number;
+  readonly expiredSnapshots?: number;
   readonly complete: boolean;
 }
 
@@ -73,16 +79,17 @@ export function settleRoot(dialect: Dialect, namespace: string, root: Root, inte
       checkout_bytes=CASE WHEN ${replaceFootprint} THEN CAST(?6 AS BIGINT) ELSE checkout_bytes END,
       index_bytes=CASE WHEN ${replaceFootprint} THEN CAST(?7 AS BIGINT) ELSE index_bytes END,
       residual_bytes=CASE WHEN ${replaceFootprint} THEN CAST(?8 AS BIGINT) ELSE residual_bytes END,
-      ready_snapshots=CASE WHEN ${replaceFootprint} THEN CAST(?9 AS BIGINT) ELSE ready_snapshots END
+      ready_snapshots=CASE WHEN ${replaceFootprint} THEN CAST(?9 AS BIGINT) ELSE ready_snapshots END,
+      expired_snapshots=CASE WHEN ${replaceFootprint} THEN CAST(?11 AS BIGINT) ELSE expired_snapshots END
     WHERE namespace=?1 AND root_id=?2 AND workspace_id=?3 AND lease_token=?4 AND lease_until > DB_NOW
     RETURNING last_attempt`, [namespace, root.id, root.workspace, root.token, intervalMs,
     footprint ? String(footprint.bytes.checkout) : null, footprint ? String(footprint.bytes.index) : null,
-    footprint ? String(footprint.bytes.residual) : null, footprint?.readySnapshots ?? null, footprint?.complete ? 1 : 0]);
+    footprint ? String(footprint.bytes.residual) : null, footprint?.readySnapshots ?? null, footprint?.complete ? 1 : 0, footprint?.expiredSnapshots ?? null]);
 }
 
 export function readCapacity(dialect: Dialect, namespace: string, from: number, workspace?: string) {
   const sql = `SELECT root_id, workspace_id, last_attempt, attempt_complete, sampled_at, last_complete, CAST(checkout_bytes AS TEXT) checkout_bytes,
-      CAST(index_bytes AS TEXT) index_bytes, CAST(residual_bytes AS TEXT) residual_bytes, ready_snapshots
+      CAST(index_bytes AS TEXT) index_bytes, CAST(residual_bytes AS TEXT) residual_bytes, ready_snapshots, expired_snapshots
     FROM review_search_capacity WHERE namespace=?1 AND last_attempt>=?2${workspace === undefined ? "" : " AND workspace_id=?3"}
     ORDER BY last_attempt DESC, root_id LIMIT ${MAX_CAPACITY_ROOTS + 1}`;
   return sqlFor(dialect, sql, [namespace, from, ...(workspace === undefined ? [] : [workspace])]);

@@ -19,7 +19,7 @@ export function createReviewContextFetcher(
   policy: ReviewConfig["fetch_extra"],
   fetch: (path: string, startLine?: number, endLine?: number) => Promise<string>,
   pinned = false,
-  authorizeReuse?: () => Promise<void>,
+  authorizeReuse?: (path: string) => Promise<void>,
 ): (path: string, startLine?: number, endLine?: number, onReuse?: () => void) => Promise<string> {
   let usedBytes = 0;
   const cache = new Map<string, string>();
@@ -43,7 +43,7 @@ export function createReviewContextFetcher(
       // Reuse exact ranges only within this fixed source. Every delivery still consumes the caller's budget.
       const key = JSON.stringify([normalized, startLine, endLine]);
       const saved = cache.get(key);
-      if (saved !== undefined) await authorizeReuse?.();
+      if (saved !== undefined) await authorizeReuse?.(normalized);
       const content = saved ?? await fetch(normalized, startLine, endLine);
       const bytes = Buffer.byteLength(content, "utf8");
       usedBytes += bytes;

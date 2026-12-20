@@ -27,6 +27,7 @@ import type { SearchObservation, SearchSnapshotLease, SearchSnapshotLeases, Sear
 import { createTgrepIndexMetrics, type TgrepSnapshotOutcome } from "./metrics.js";
 import { measureTgrepCacheRoots, type TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
 import { identifyCacheRoot, readCacheIdentity } from "./tgrep-cache-identity.js";
+import { chooseBuild, readBuildCosts, recordBuildCost } from "./tgrep-build-policy.js";
 import { incrementalScope, linuxIncrementalHost, TgrepIncrementalBuilder, type TgrepIncrementalHost } from "./tgrep-incremental-builder.js";
 import { indexMeta, InvalidTgrepIndex, postingFiles, publishJson, regularJson, snapshotInvalidMarker, TgrepIndexVerifier, type IndexSeal } from "./tgrep-index-seal.js";
 
@@ -357,6 +358,7 @@ export class TgrepIndexManager {
     signal: AbortSignal | undefined,
   ): Promise<string | undefined> {
     let latest: { path: string; builtAt: number } | undefined;
+    let miss: "absent" | "ttl" | "scope" | "validation" = "absent";
     for (const name of await directories(cacheRoot)) {
       if (!name.startsWith(SNAPSHOT_PREFIX)) continue;
       const path = join(cacheRoot, name);
@@ -368,17 +370,21 @@ export class TgrepIndexManager {
         meta.revision === revision &&
         (!latest || meta.builtAt > latest.builtAt)
       ) {
-        if (this.now() - meta.builtAt >= this.config.indexTtlMs) {
-          this.assess(workspace, { kind: "cache_skip", outcome: "ttl" });
-          continue;
-        }
         if (scope !== undefined && meta.scope !== undefined && meta.scope !== scope) {
           this.assess(workspace, { kind: "cache_skip", outcome: "scope" });
+          if (miss === "absent") miss = "scope";
+          continue;
+        }
+        if (this.now() - meta.builtAt >= this.config.indexTtlMs) {
+          this.assess(workspace, { kind: "cache_skip", outcome: "ttl" });
+          if (miss !== "validation") miss = "ttl";
           continue;
         }
         if (await this.checkSnapshot(path, workspace, "lookup", signal)) latest = { path, builtAt: meta.builtAt };
+        else miss = "validation";
       }
     }
+    this.assess(workspace, { kind: "lookup_result", outcome: latest ? "hit" : miss });
     return latest?.path;
   }
 
@@ -394,6 +400,8 @@ export class TgrepIndexManager {
       ? AbortSignal.any([input.signal, timeout])
       : timeout;
     const snapshot = await mkdtemp(join(cacheRoot, SNAPSHOT_PREFIX));
+    const history = scope ? await readBuildCosts(cacheRoot, scope, this.now(), this.config.cleanupAfterMs) : undefined;
+    const choice = history ? chooseBuild(history) : "incremental";
     const { checkoutDir, indexDir, sandboxIndexDir } = snapshotPaths(snapshot);
     let attempted = false;
     let strategy: Extract<SearchCacheAssessment, { kind: "incremental" }>["outcome"] = "full_failed";
@@ -401,8 +409,15 @@ export class TgrepIndexManager {
       await this.createSandboxIndex(indexDir, sandboxIndexDir, checkoutDir);
       const meta: SnapshotMeta = { identity, revision: input.revision, builtAt: this.now(), ...(scope ? { scope } : {}) };
       if (scope) {
-        const index = await this.verifier.seal(indexDir, checkoutDir, signal);
-        const sandbox = await this.verifier.seal(sandboxIndexDir, SANDBOX_CHECKOUT, signal);
+        // The two published copies are independent. Drain both readers before any fallback or cleanup.
+        const [primary, isolated] = await Promise.allSettled([
+          this.verifier.seal(indexDir, checkoutDir, signal),
+          this.verifier.seal(sandboxIndexDir, SANDBOX_CHECKOUT, signal),
+        ]);
+        if (primary.status === "rejected") throw primary.reason;
+        if (isolated.status === "rejected") throw isolated.reason;
+        const index = primary.value;
+        const sandbox = isolated.value;
         await publishJson(join(snapshot, SEAL_FILE), { ready: meta, index, sandbox });
       }
       signal.throwIfAborted();
@@ -413,7 +428,7 @@ export class TgrepIndexManager {
       await mkdir(checkoutDir);
       await this.archive(input.sourceRoot, input.revision, checkoutDir, signal);
       let fullOutcome: "unsupported" | "unavailable" | "fallback" = "unavailable";
-      if (scope) {
+      if (scope && choice === "incremental") {
         const remaining = this.config.buildTimeoutMs - (performance.now() - startedAt);
         const budgetMs = Math.max(1, Math.floor(remaining / 2));
         try {
@@ -437,7 +452,7 @@ export class TgrepIndexManager {
       }
       await this.runIndex(checkoutDir, indexDir, signal);
       await publish();
-      strategy = fullOutcome === "fallback" ? "fallback_ready" : fullOutcome;
+      strategy = choice !== "incremental" ? choice : fullOutcome === "fallback" ? "fallback_ready" : fullOutcome;
       return snapshot;
     } catch (error) {
       strategy = input.signal?.aborted
@@ -446,8 +461,12 @@ export class TgrepIndexManager {
       await rm(snapshot, { recursive: true, force: true }).catch(() => {});
       throw error;
     } finally {
-      if (scope) this.assess(input.workspaceId, { kind: "incremental", outcome: strategy,
-        durationMs: performance.now() - startedAt });
+      if (history) {
+        const durationMs = performance.now() - startedAt;
+        this.assess(input.workspaceId, { kind: "incremental", outcome: strategy, durationMs });
+        await recordBuildCost(cacheRoot, history, strategy, durationMs, this.now()).catch(() =>
+          this.log({ level: "warn", msg: "Could not save tgrep build timings", workspaceId: input.workspaceId }));
+      }
     }
   }
 
@@ -608,7 +627,7 @@ export class TgrepIndexManager {
   }
 
   statistics() {
-    return this.metrics.snapshot(this.activeLeases());
+    return { ...this.metrics.snapshot(this.activeLeases()), incrementalEnabled: this.config.enabled && this.config.incremental === true };
   }
 
   async sweepAndMeasure(workspacesRoot: string): Promise<void> {
@@ -618,7 +637,8 @@ export class TgrepIndexManager {
     const observed = new Map<string, TgrepCacheFootprint>();
     try {
       const footprint = await this.measureCacheRoots(roots, SNAPSHOT_PREFIX, READY_FILE, undefined, undefined,
-        this.observeCapacity ? (root, sample) => { observed.set(root, sample); } : undefined);
+        this.observeCapacity ? (root, sample) => { observed.set(root, sample); } : undefined,
+        { now: this.now(), ttlMs: this.config.indexTtlMs });
       this.metrics.inventory(footprint, this.now());
       if (footprint.incomplete) {
         this.metrics.inventoryError();

@@ -117,7 +117,7 @@ function boundedJson(value: object, limit: number): string {
   return json;
 }
 
-type SealedJobTable = "candidate_shadow_jobs" | "feedback_analysis_jobs" | "specialist_shadow_jobs";
+type SealedJobTable = "blind_audit_jobs" | "candidate_shadow_jobs" | "feedback_analysis_jobs" | "specialist_shadow_jobs";
 function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route_shadow_jobs" | SealedJobTable) {
   const now = store.kind === "sqlite" ? "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
     : "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
@@ -186,7 +186,7 @@ function shadowLifecycle(store: StoreDb, namespace: string, table: "review_route
         await client.query("SET LOCAL lock_timeout = '500ms'");
         const lock = table === "review_route_shadow_jobs" ? "review-shadow-budget" :
           table === "candidate_shadow_jobs" ? "candidate-budget" :
-          table === "specialist_shadow_jobs" ? "specialist-budget" : "feedback-budget";
+          table === "specialist_shadow_jobs" ? "specialist-budget" : table === "blind_audit_jobs" ? "blind-audit-budget" : "feedback-budget";
         const lockScope = table === "feedback_analysis_jobs" ? [lock, namespace] : [lock, namespace, job.workspaceId];
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify(lockScope)]);
         const [count] = (await client.query<Counter>(`SELECT count(*) AS n FROM ${table} WHERE namespace = $1 AND workspace_id = $2 AND state = 'started' AND deadline > ${statementNow}`, scope)).rows;
@@ -290,6 +290,8 @@ export const FEEDBACK_ANALYSIS_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_
 
 export const SPECIALIST_SHADOW_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_shadow", "specialist_shadow");
 
+export const BLIND_AUDIT_SQL = CANDIDATE_SHADOW_SQL.replaceAll("candidate_shadow", "blind_audit");
+
 export const SPECIALIST_ASSIGNMENTS_SQL = "ALTER TABLE specialist_shadow_jobs ADD COLUMN assigned_roles TEXT;";
 
 const specialistRoles = new Set(["migration", "recovery", "access", "deployment", "memory_safety", "concurrency",
@@ -331,6 +333,9 @@ interface SpecialistDetail {
   refuted: string[];
   inconclusive: string[];
   requests: number;
+  queueMs?: number;
+  timings?: { role: string; dispatchMs: number; elapsedMs: number; firstByteMs?: number; headersMs?: number;
+    reasoningTokens?: number; completionTokens?: number; retry: boolean }[];
   verificationRequests: number;
   tokens: number | null;
   promptTokens: number | null;
@@ -342,7 +347,7 @@ interface SpecialistDetail {
   settled: boolean;
 }
 
-type SpecialistRecord = { run_id: string; workspace_id: string; assigned_roles: string | null;
+type SpecialistRecord = { run_id: string; enqueued_at: number | string; started_at: number | string | null; workspace_id: string; assigned_roles: string | null;
   assessment_json: string | null; phase: string | null; receipt_json: string | null; state: string; cost_micros: number | string | null };
 
 function specialistSummary(row: SpecialistRecord): SpecialistDetail {
@@ -417,6 +422,19 @@ function addSpecialistRequest(stats: SpecialistDetail, row: SpecialistRecord) {
   stats.promptTokens = stats.promptTokens === null || promptTokens === null ? null : stats.promptTokens + promptTokens;
   stats.completionTokens = stats.completionTokens === null || completionTokens === null ? null : stats.completionTokens + completionTokens;
   stats.requests++;
+  if (row.started_at !== null) {
+    const wait = Number(row.started_at) - Number(row.enqueued_at);
+    if (Number.isSafeInteger(wait) && wait >= 0) stats.queueMs = Math.min(stats.queueMs ?? Infinity, wait);
+  }
+  const t = receipt.timing;
+  const valid = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  if (t && valid(t.elapsedMs) && valid(t.dispatchMs) && (stats.timings?.length ?? 0) < 64) {
+    (stats.timings ??= []).push({ role, elapsedMs: t.elapsedMs, dispatchMs: t.dispatchMs, retry: valid(receipt.retryOfTurn),
+      ...(valid(t.headersMs) ? { headersMs: t.headersMs } : {}),
+      ...(valid(t.firstByteMs) ? { firstByteMs: t.firstByteMs } : {}),
+      ...(valid(usage?.reasoningTokens) ? { reasoningTokens: usage.reasoningTokens } : {}),
+      ...(completionTokens !== null ? { completionTokens } : {}) });
+  }
   if (role === "verify") { stats.verificationRequests++; return; }
   if (!stats.executed.includes(role)) stats.executed.push(role);
   const failure = stats.failureDetails.find(item => item.role === role);
@@ -451,7 +469,7 @@ export function createSpecialistShadowStore(store: StoreDb, namespace: string) {
       const scopes = new Map(runs.map(run => [run.id, run.workspaceId]));
       // The journal belongs to the shadow execution. Never load sealed patches here.
       const rows = await query<SpecialistRecord>(`SELECT j.run_id,j.workspace_id,j.assigned_roles,
-          j.assessment_json,j.state,j.cost_micros,r.phase,r.receipt_json
+          j.assessment_json,j.state,j.cost_micros,j.enqueued_at,r.started_at,r.phase,r.receipt_json
         FROM specialist_shadow_jobs j LEFT JOIN review_model_requests r
           ON r.namespace=j.namespace AND r.workspace_id=j.workspace_id AND r.run_id=j.execution_id
         WHERE j.namespace=? AND j.run_id IN (${[...scopes.keys()].map(() => "?").join(",")}) ORDER BY j.run_id,r.model_turn`, [namespace, ...scopes.keys()]);
@@ -464,9 +482,21 @@ export function createSpecialistShadowStore(store: StoreDb, namespace: string) {
         }
         addSpecialistRequest(agents, row);
       }
+      // A recovered transport failure still contributes to physical usage, not to failed roles.
+      for (const stats of result.values()) {
+        const recovered = (role: string) => stats.completed.includes(role) &&
+          stats.failureDetails.some(detail => detail.role === role && detail.state === "request_failed") &&
+          (stats.valid.includes(role) || stats.inconclusive.includes(role) || stats.duplicates.includes(role));
+        stats.failed = stats.failed.filter(role => !recovered(role));
+        stats.failureDetails = stats.failureDetails.filter(detail => !recovered(detail.role));
+      }
       return result;
     },
   };
+}
+
+export function createBlindAuditStore(store: StoreDb, namespace: string) {
+  return sealedJobs(store, namespace, "blind_audit_jobs");
 }
 
 export function createCandidateShadowStore(store: StoreDb, namespace: string) {
@@ -481,13 +511,13 @@ function sealedJobs(store: StoreDb, namespace: string, table: SealedJobTable) {
   const { lifecycle, query, statementNow } = shadowLifecycle(store, namespace, table);
   return {
     ...lifecycle,
-    async enqueue(runId: string, workspaceId: string, digest: string, configSnapshotId: string, sealed: string, roles?: readonly string[]) {
+    async enqueue(runId: string, workspaceId: string, digest: string, configSnapshotId: string, sealed: string, roles?: readonly string[], executionMs = 0) {
       const specialist = table === "specialist_shadow_jobs";
       const rows = await query(`INSERT INTO ${table}
         (namespace, run_id, workspace_id, decision_id, phase, execution_id, state, enqueued_at, deadline, source_json, config_snapshot_id${specialist ? ", assigned_roles" : ""})
         VALUES (?, ?, ?, ?, 'shadow', ?, 'queued', ${statementNow}, ${statementNow} + ?, ?, ?${specialist ? ", ?" : ""})
         ON CONFLICT (namespace, run_id) DO NOTHING RETURNING run_id`,
-      [namespace, runId, workspaceId, digest, randomUUID(), taskMs, boundedJson({ sealed }, 192 * 1024), configSnapshotId,
+      [namespace, runId, workspaceId, digest, randomUUID(), taskMs + executionMs, boundedJson({ sealed }, 192 * 1024), configSnapshotId,
         ...(specialist ? [roles?.join(",") ?? null] : [])]);
       return rows.length === 1;
     },

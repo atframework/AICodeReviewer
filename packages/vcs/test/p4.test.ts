@@ -37,6 +37,29 @@ function createMockP4Runner(responses: Record<string, P4CommandResult>) {
   };
 }
 
+it("pins submitted context to an exact depot and checks current grants on reuse", async () => {
+  const log: string[] = [];
+  let grant = "read";
+  const adapter = new P4VcsAdapter({
+    repositoryDir: "/tmp/test", port: "fixture:1666", depot: "//depot/main",
+    async p4(args) {
+      log.push(args.join(" "));
+      return { stderr: "", stdout: args.includes("describe") ? "... change 42\n... status submitted\n" :
+        args.includes("protects") ? grant : "one\ntwo\n" };
+    },
+  });
+  expect(adapter.bindSubmittedContext("head", "//depot/main")).toBeUndefined();
+  expect(adapter.bindSubmittedContext("42", "//depot/other")).toBeUndefined();
+  const fixed = adapter.bindSubmittedContext("42", "//depot/main")!;
+  expect((await fixed.read("src/f.ts", 2, 2)).trim()).toEqual("two");
+  expect(log.at(-1)).toContain("print -q //depot/main/src/f.ts@42");
+  await fixed.authorize("src/f.ts");
+  grant = "list";
+  await expect(fixed.authorize("src/f.ts")).rejects.toThrow("access");
+  await expect(fixed.read("../other")).rejects.toThrow("scope");
+  expect(log.filter(args => args.includes("print"))).toHaveLength(1);
+});
+
 function makeEvent(overrides: Partial<ReviewEvent> = {}): ReviewEvent {
   return createReviewEvent({
     triggerName: "p4-main",

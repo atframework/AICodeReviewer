@@ -1427,6 +1427,12 @@ function createApp({ root, api, runtime, formState, schedule }) {
       "evaluation.specialist_daily_budget_usd": "Daily specialist review budget (USD, 0 disables review)",
       "evaluation.specialist_data_paths": "Additional data paths (one per line)",
       "evaluation.specialist_extended": "Additional specialist reviews",
+      "evaluation.specialist_timeout_seconds": "Specialist timeout (seconds)",
+      "evaluation.specialist_max_attempts": "Specialist attempts including first",
+      "evaluation.blind_audit_model_chain": "AI audit model group",
+      "evaluation.blind_audit_enabled": "Independent AI audit",
+      "evaluation.blind_audit_sample_rate": "AI audit sampling rate",
+      "evaluation.blind_audit_daily_budget_usd": "Daily AI audit budget (USD)",
       "evaluation.specialist_max_roles": "Maximum specialist roles per batch",
       "evaluation.candidate_context_enabled": "Reuse cited lines for verification",
       "evaluation.shadow_max_concurrency": "Maximum concurrent shadow jobs" };
@@ -1436,14 +1442,15 @@ function createApp({ root, api, runtime, formState, schedule }) {
       const label = el("label", "cfg-field-label", labels[field.key]);
       globalThis.aicrDashboardI18n?.localize(label, labels[field.key]);
       const toggle = field.key === "enabled" || field.key.endsWith(".enabled") ||
-        ["evaluation.specialist_extended", "evaluation.candidate_context_enabled"].includes(field.key);
+        ["evaluation.specialist_extended", "evaluation.candidate_context_enabled", "evaluation.blind_audit_enabled"].includes(field.key);
       const samplingRate = field.key.endsWith("_rate");
       const minimumSamples = field.key === "evaluation.min_effective_samples_per_tier";
       const budget = field.key.endsWith("_daily_budget_usd");
       const concurrency = field.key === "evaluation.shadow_max_concurrency";
       const roleLimit = field.key === "evaluation.specialist_max_roles";
       const patchBudget = ["evaluation.candidate_daily_budget_usd", "evaluation.specialist_daily_budget_usd"].includes(field.key);
-      const integer = minimumSamples || concurrency || roleLimit;
+      const integer = minimumSamples || concurrency || roleLimit ||
+        ["evaluation.specialist_timeout_seconds", "evaluation.specialist_max_attempts"].includes(field.key);
       const numeric = samplingRate || budget || integer;
       const strategyName = field.key === "strategy_name" || field.key === "orchestration.strategy_name";
       const dataPaths = field.key === "evaluation.specialist_data_paths";
@@ -1470,7 +1477,8 @@ function createApp({ root, api, runtime, formState, schedule }) {
         input.step = integer ? "1" : "any";
       } else {
         const values = toggle ? [["false", "Disabled"], ["true", "Enabled"]]
-          : [["", "Select a model group"], ...routing.modelGroups.map(group => [group, group])];
+          : [["", field.key === "evaluation.blind_audit_model_chain" ? "Inherit primary review model group" : "Select a model group"],
+            ...routing.modelGroups.map(group => [group, group])];
         for (const [value, text] of values) {
           const option = el("option", undefined, text);
           option.value = value;

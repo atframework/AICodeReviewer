@@ -37,6 +37,9 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
   const plans = { indexed: 0, scan: 0, mixed: 0, unknown: 0, noNarrowing: 0 };
   const delivery = createSearchDelivery();
   const waitTime = createHistogram();
+  const updates = createHistogram();
+  const seeds = createHistogram();
+  const fullStrategy = createHistogram();
   const buildTime = createHistogram();
   const queryTime = createHistogram();
   let truncated = 0;
@@ -48,6 +51,10 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
     latestEventAt = Math.max(latestEventAt ?? -Infinity, Number(row.latest_at));
     if (isCacheAssessment(row.kind)) {
       evaluation.add(row.kind, row.outcome, count);
+      if (row.kind === "incremental" && row.outcome === "published") updates.add(row.duration_bucket, count);
+      if (row.kind === "incremental" && row.outcome === "seeded") seeds.add(row.duration_bucket, count);
+      if (row.kind === "incremental" && (row.outcome === "control_full" || row.outcome === "adaptive_full"))
+        fullStrategy.add(row.duration_bucket, count);
     } else if (row.kind === "lookup") {
       if (Object.hasOwn(lookups, row.outcome)) lookups[row.outcome as keyof typeof lookups] += count;
       waitTime.add(row.duration_bucket, count);
@@ -74,6 +81,7 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
   const knownPlans = plans.indexed + plans.scan + plans.mixed;
   return {
     evaluation: evaluation.stats(), delivery: delivery.stats(),
+    incrementalLatency: updates.latency(), seedLatency: seeds.latency(), fullStrategyLatency: fullStrategy.latency(),
     lookups, snapshotHitRate: ratio(lookups.hit, decisions), snapshotMissRate: ratio(lookups.miss, decisions),
     waitLatency: waitTime.latency(), builds, buildLatency: buildTime.latency(),
     queries, queryMatchRate: ratio(queries.matched, queries.matched + queries.empty), queryLatency: queryTime.latency(),
@@ -82,7 +90,7 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
   };
 }
 
-export function createSearchWindowReader(store: ObservationStore, retentionDays: () => number) {
+export function createSearchWindowReader(store: ObservationStore, retentionDays: () => number, incrementalEnabled?: boolean) {
   return async (context: Context): Promise<Response> => {
     const now = Date.now();
     const window = readObservabilityWindow(context, now);
@@ -97,7 +105,7 @@ export function createSearchWindowReader(store: ObservationStore, retentionDays:
       const { roots, truncated } = await store.currentCapacity(now - 2 * OBSERVABILITY_DAY_MS, window.workspace);
       const cache = summarizeCurrentSearchCapacity({ roots, truncated }, now);
       const capacityHistory = available ? await store.capacityHistory(retained) : undefined;
-      return context.json({ scope: "window", window, retainedFrom, collection: "best_effort", workspaces, currentCache: cache, capacityHistory, ...summarizeSearch(activity.rows) });
+      return context.json({ scope: "window", incrementalEnabled, window, retainedFrom, collection: "best_effort", workspaces, currentCache: cache, capacityHistory, ...summarizeSearch(activity.rows) });
     } catch {
       return context.json({ error: "stats_unavailable", message: "Stored code search statistics are unavailable for this request." }, 503);
     }
@@ -119,8 +127,10 @@ export function summarizeCurrentSearchCapacity({ roots, truncated }: Awaited<Ret
     aggregate.index += BigInt(root.index_bytes ?? 0);
     aggregate.residual += BigInt(root.residual_bytes ?? 0);
   }
+  const expiredSnapshots = truncated || staleRoots || incompleteRoots || roots.some(root => root.expired_snapshots == null)
+    ? null : roots.reduce((sum, root) => sum + Number(root.expired_snapshots), 0);
   const cache = roots.length === 0 ? null : { accounting: "logical_unique_within_root", roots: roots.length,
-    truncated, incompleteRoots, staleRoots, sampledAt, readySnapshots,
+    truncated, incompleteRoots, staleRoots, sampledAt, readySnapshots, expiredSnapshots,
     bytes: { checkout: String(aggregate.checkout), index: String(aggregate.index), residual: String(aggregate.residual) } };
   return cache;
 }

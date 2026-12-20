@@ -1,4 +1,4 @@
-import { contentHashOf, resolveAnalysisSelection, type AppConfig } from "@aicr/core";
+import { DEFAULT_BLIND_AUDIT_SAMPLE_RATE, contentHashOf, resolveAnalysisSelection, type AppConfig } from "@aicr/core";
 import { findingPairKey, publicationKinds, qualitySuggestions, qualityVerdicts,
   type ReviewFeedbackStore, type createFeedbackAnalysisStore } from "@aicr/store";
 import type { Context } from "hono";
@@ -64,8 +64,22 @@ async function audits(c: Context, store: ReviewFeedbackStore, actor: string, { c
     summary.falsePositive += counts.falsePositive;
     summary.missed += counts.missed;
   }
+  const evaluation = resolveAnalysisSelection(config, workspace).reviewRouting.evaluation;
+  const samples = window.rows.flatMap(row => row.blindAudit ? [row.blindAudit] : []);
+  const blindAudit = {
+    enabled: !!evaluation?.enabled && !!evaluation.blind_audit_enabled && (evaluation.blind_audit_daily_budget_usd ?? 0) > 0,
+    sampleRate: evaluation?.blind_audit_sample_rate ?? DEFAULT_BLIND_AUDIT_SAMPLE_RATE,
+    dailyBudgetUsd: evaluation?.blind_audit_daily_budget_usd ?? 0,
+    sampled: samples.length,
+    reviewed: samples.filter(item => item.state === "reviewed").length,
+    pending: samples.filter(item => item.state === "pending").length,
+    unknown: samples.filter(item => item.state === "unknown").length,
+    additional: samples.reduce((sum, item) => sum + ("additional" in item ? item.additional : 0), 0),
+    knownCostMicros: samples.reduce((sum, item) => sum + (item.costMicros ?? 0), 0),
+    unknownCosts: samples.filter(item => item.costMicros === null).length,
+  };
   const { confirmed, falsePositive, missed } = summary;
-  return await active() ? c.json({ ...window, summary: { ...summary,
+  return await active() ? c.json({ ...window, blindAudit, summary: { ...summary,
     userFalsePositiveRate: summary.replyFindings ? summary.userFalsePositive / summary.replyFindings : null,
     precision: confirmed + falsePositive ? confirmed / (confirmed + falsePositive) : null,
     missRate: confirmed + missed ? missed / (confirmed + missed) : null,

@@ -100,6 +100,21 @@ it("separates warm cache hits, repeated deliveries, unrelated reads and legacy a
     { attemptId: "old", reads: { context: { calls: 3, withEvidence: 3, repeatedEvidence: 2 } } }] };
   expect(collectSignals(mixed, requests).evidence).toMatchObject([{ code: "review_request_count_high",
     evidence: expect.stringContaining("hit=1, miss=1, unknown=2") }]);
+  const split = collectSignals(mixed, requests.map((row, i) => ({ ...row, invocationId: i < 40 ? "a" : "b" })));
+  expect(split.review_attempts).toMatchObject({ count: 2, largest: 40, outside_largest: 25 });
+  expect(split.evidence[0]?.code).toBe("review_evidence_read_repeated");
+  const joined = collectSignals(mixed, requests.map((row, i) => ({ ...row, invocationId: i < 40 ? "a" : "b",
+    attempt: { version: 1, nodeId: "review", attemptId: "same" } })));
+  expect(joined.review_attempts).toMatchObject({ count: 1, largest: 65, outside_largest: 0 });
+  expect(joined.evidence[0]?.code).toBe("review_request_count_high");
+  const repeated = collectSignals(mixed, requests.map((row, i) => ({ ...row,
+    attempt: { version: 1, nodeId: "review", attemptId: i < 40 ? "one" : "two" } })));
+  expect(repeated.review_attempts).toMatchObject({ count: 2, largest: 40, outside_largest: 25 });
+  expect(repeated.evidence[0]?.code).toBe("review_evidence_read_repeated");
+  const recovered = collectSignals(referenceRun, [{ ...requests[0]!, receipt: { state: "interrupted", interruptionReason: "host_cancel" } },
+    { ...requests[1]!, invocationId: "recovered" }]);
+  expect(recovered.coverage).toMatchObject({ recoveredHostCancellations: 1 });
+  expect(recovered.evidence).toEqual([]);
   const signal = collectSignals(mixed, []).evidence[0]!;
   expect(signal.code).toBe("review_evidence_read_repeated");
   expect(signal.evidence).toContain("Repeated successful reads: 5 (context, search)");

@@ -1294,6 +1294,31 @@ export class P4VcsAdapter implements VcsAdapter {
     };
   }
 
+  bindSubmittedContext(revision: string, depot: string) {
+    const bound = this.depot?.replace(/\/+$/u, "");
+    if (!this.port || !exactP4DepotPath(bound) || bound !== depot.replace(/\/+$/u, "") || !p4FixedNumber(revision)) return;
+    let verified: Promise<unknown> | undefined;
+    const file = (path: string) => {
+      const literal = path.replaceAll("%", "%25").replaceAll("@", "%40").replaceAll("#", "%23").replaceAll("*", "%2A");
+      const target = bound + "/" + literal;
+      if (!exactP4DepotPath(target) || !this.applyFilters([path]).length) throw new RangeError("P4 context outside the submitted scope.");
+      return target;
+    };
+    return {
+      read: async (path: string, startLine?: number, endLine?: number) => {
+        const target = file(path);
+        await (verified ??= this.describeSource(revision));
+        const result = await this.runP4(["print", "-q", target + "@" + revision]);
+        return selectLineRange(result.stdout, startLine, endLine);
+      },
+      authorize: async (path: string) => {
+        const target = file(path);
+        const grant = (await this.runP4(["protects", "-m", target])).stdout.trim();
+        if (!["read", "open", "write", "admin", "super"].includes(grant)) throw new Error("P4 context read access could not be confirmed.");
+      },
+    };
+  }
+
   async fetchExtraContext(req: ExtraContextRequest, ws: WorkspaceRef): Promise<ExtraContextResult> {
     const workspaceSourceDir = resolve(ws.sourceDir);
     const requestedLocalPath = this.toLocalPath(req.path);

@@ -56,7 +56,8 @@ async function measure(incremental) {
       assert.equal(counters.seeded, 1, JSON.stringify(counters));
       assert.equal(counters.published, 1, JSON.stringify(counters));
     }
-    const reply = await executeTgrepSearch({ pattern: values.query, literal: true }, {
+    // Request the stable first page on both paths. Parallel, unsorted results can arrive in a different order.
+    const reply = await executeTgrepSearch({ pattern: values.query, literal: true, offset: 0 }, {
       sourceDir: next.checkoutDir, indexDir: next.indexDir,
     });
     assert.match(reply, queryExpected);

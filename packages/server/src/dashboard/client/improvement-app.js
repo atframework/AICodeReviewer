@@ -93,6 +93,11 @@ function libraryDisplayLabel(label, labelSource) {
   return label;
 }
 
+function reopenLabel(cause) {
+  return translate(cause === "new_evidence" ? "New evidence after closure" :
+    cause === "verified_scope" ? "Recurrence in verified scope" : "Unclassified reopening");
+}
+
 function issueStatusLabel(status) {
   if (status === "open") return translate("Open");
   if (status === "reopened") return translate("Reopened");
@@ -502,7 +507,8 @@ export function createImprovementApp(deps) {
           resolved: fmtNumber(cards.resolved),
           closed: fmtNumber(cards.closed ?? 0),
           withdrawn: fmtNumber(cards.withdrawn),
-        }),
+        }) + (data.summary.reopenCauses && cards.reopened ? " · " +
+          Object.entries(data.summary.reopenCauses).map(([cause, count]) => reopenLabel(cause) + " " + fmtNumber(count)).join(" · ") : ""),
         extra: (cards.overflow > 0 || cards.reviewNeeded > 0)
           ? translate("Overflow {overflow} · Review needed {review}", {
             overflow: fmtNumber(cards.overflow),
@@ -706,6 +712,7 @@ export function createImprovementApp(deps) {
         const libLabel = libraryDisplayLabel(item.libraryLabel, item.libraryLabelSource);
         const analysisCell = createEl(doc, "td", { className: "imp-analysis" },
           createEl(doc, "div", { text: item.analysis }),
+          item.check && (item.status === "open" || item.status === "reopened") ? createEl(doc, "div", { className: "cell-sub", text: item.check }) : null,
           createEl(doc, "div", {
             className: "cell-sub",
             text: translate("Observations: {samples} · Notes: {notes}", {
@@ -727,6 +734,7 @@ export function createImprovementApp(deps) {
           ),
           createEl(doc, "td", { className: "imp-table-status" },
             createEl(doc, "span", { className: issueBadgeClass(item.status), text: issueStatusLabel(item.status) }),
+            item.status === "reopened" ? createEl(doc, "div", { className: "cell-sub", text: reopenLabel(item.reopenCause) }) : null,
           ),
           createEl(doc, "td", { className: "mono", text: item.component }),
           createEl(doc, "td", null,
@@ -908,7 +916,7 @@ export function createImprovementApp(deps) {
     const statusBadge = activeDetail?.data?.issue
       ? createEl(doc, "span", {
         className: issueBadgeClass(activeDetail.data.issue.status),
-        text: issueStatusLabel(activeDetail.data.issue.status),
+        text: issueStatusLabel(activeDetail.data.issue.status) + (activeDetail.data.issue.status === "reopened" ? " · " + reopenLabel(activeDetail.data.issue.reopenCause) : ""),
       })
       : null;
 

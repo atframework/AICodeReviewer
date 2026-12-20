@@ -57,28 +57,63 @@ function incidentReason(status: string, error: string | null) {
   return error === "interrupted by restart" ? "restart" : "other";
 }
 
+// Keep model text, source paths and arbitrary stored errors out of the quality API.
+function blindResult(state: string, raw: string | null) {
+  if (["queued", "claimed", "started"].includes(state)) return { state: "pending" };
+  try {
+    const data = JSON.parse(raw ?? "null");
+    const detail = {
+      ...(typeof data?.sampleRate === "number" && data.sampleRate >= 0 && data.sampleRate <= 1 ? { sampleRate: data.sampleRate } : {}),
+      ...(Number.isSafeInteger(data?.durationMs) && data.durationMs >= 0 ? { durationMs: data.durationMs } : {}),
+      ...(Number.isSafeInteger(data?.rows) && data.rows > 0 ? { rows: data.rows } : {}),
+      ...(typeof data?.modelChain === "string" && /^[^\p{Cc}]{1,256}$/u.test(data.modelChain) ? { modelChain: data.modelChain } : {}),
+      ...(typeof data?.model === "string" && /^[\w.\-:/]{1,256}$/u.test(data.model) ? { model: data.model } : {}),
+    };
+    const reason = data?.assessment?.reason ?? data?.reason;
+    if (["unavailable_rows", "insufficient", "invalid_output", "request_failed", "timeout", "cancelled", "disabled",
+      "unavailable_source", "unpriced_model", "shadow_budget", "shadow_timeout", "shadow_interrupted", "shadow_expired",
+      "shadow_failure"].includes(reason)) return { ...detail, state: "unknown", reason: String(reason) };
+    if (data?.state === "reviewed" && Array.isArray(data.locations) && data.locations.length <= 8) {
+      const locations: { fileNumber: number; line: number; category: string; additional: boolean }[] = [];
+      for (const item of data.locations) {
+        if (!Number.isSafeInteger(item.fileNumber) || item.fileNumber <= 0 || !Number.isSafeInteger(item.line) || item.line <= 0 ||
+            !["correctness", "security", "performance", "reliability"].includes(item.category) ||
+            typeof item.additional !== "boolean") return { state: "unknown" };
+        locations.push({ fileNumber: item.fileNumber, line: item.line, category: item.category, additional: item.additional });
+      }
+      return { ...detail, state: "reviewed", locations, findings: locations.length, additional: locations.filter(v => v.additional).length };
+    }
+  } catch { /* Missing or corrupt records are never treated as clean. */ }
+  return { state: "unknown" };
+}
+
 function runAudits(namespace: string, query: Query, postgres: boolean) {
   return {
     async auditWindow(workspace: string, now: number) {
       const since = now - 30 * 86400_000;
       const result = await query<{ id: string; finished_at: number | string; head_sha: string | null; problem_count: number;
         revision: number | null; evidence: string | null; confirmed: number | null; false_positive: number; missed: number;
-        provider_model: string | null; specialist: string | null }>(
+        provider_model: string | null; specialist: string | null;
+        blind: string | null; blind_result: string | null; blind_cost: number | string | null }>(
         `SELECT r.id,r.finished_at,r.head_sha,r.problem_count,r.provider_model,j.run_id AS specialist,
+           ai.state AS blind,ai.assessment_json AS blind_result,ai.cost_micros AS blind_cost,
            a.revision,a.evidence,a.confirmed,a.false_positive,a.missed
          FROM review_runs r LEFT JOIN review_run_audits a ON a.namespace=? AND a.workspace_id=r.workspace_id AND a.run_id=r.id
            AND a.revision=(SELECT MAX(b.revision) FROM review_run_audits b
              WHERE b.namespace=a.namespace AND b.workspace_id=a.workspace_id AND b.run_id=a.run_id)
          LEFT JOIN specialist_shadow_jobs j ON j.namespace=? AND j.workspace_id=r.workspace_id AND j.run_id=r.id
+         LEFT JOIN blind_audit_jobs ai ON ai.namespace=? AND ai.workspace_id=r.workspace_id AND ai.run_id=r.id
          WHERE ${eligible} AND r.finished_at BETWEEN ? AND ? ORDER BY r.finished_at DESC,r.id DESC LIMIT 101`,
-        [namespace, namespace, workspace, since, now]);
+        [namespace, namespace, namespace, workspace, since, now]);
       const rows = result.slice(0, 100).map(row => {
         const source = { id: row.id, finished: Number(row.finished_at), head: row.head_sha, reported: row.problem_count,
           revision: row.revision ?? 0 };
         const evidence = auditEvidence(namespace, workspace, source);
         const counts = row.evidence === evidence && row.confirmed !== null
           ? { confirmed: row.confirmed, falsePositive: row.false_positive, missed: row.missed } : null;
-        return { ...source, evidence, counts, model: row.provider_model, specialist: row.specialist !== null };
+        return { ...source, evidence, counts, model: row.provider_model, specialist: row.specialist !== null,
+          ...(row.blind ? { blindAudit: { ...blindResult(row.blind, row.blind_result),
+            costMicros: row.blind_cost == null ? null : Number(row.blind_cost) } } : {}) };
       });
       // A finding mirrored to several destinations counts once. Only current, explicit replies count.
       const feedback = new Map<string, { received: Set<string>; incorrect: Set<string> }>();

@@ -272,6 +272,7 @@ describe("admin improvement reports API", () => {
       config: { enabled: true, modelChain: "diagnostic", knowledgeDirConfigured: true, maxKnowledgeMib: 64 },
       quota: { librariesUsed: 3, librariesLimit: 128, maxBytes: 64 * 1024 * 1024 },
       summary: {
+        reopenCauses: { new_evidence: 0, verified_scope: 0, unclassified: 1 },
         cards: { total: 4, open: 2, reopened: 1, resolved: 1, withdrawn: 1, overflow: 2, reviewNeeded: 1 },
         jobs: { total: 1, backlogCount: 0, statusCounts: { exported: 1 } },
       },

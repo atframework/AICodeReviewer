@@ -29,6 +29,10 @@ export function createTgrepIndexMetrics() {
   const lookups: Record<TgrepSnapshotOutcome, number> = { hit: 0, miss: 0, error: 0, bypass: 0 };
   const builds = { ready: searchHistogram(), failed: searchHistogram() };
   const waits = searchHistogram();
+  const updates = searchHistogram();
+  const seeds = searchHistogram();
+  const controls = searchHistogram();
+  const adaptive = searchHistogram();
   const queries: Record<TgrepQueryOutcome, ReturnType<typeof searchHistogram>> = {
     matched: searchHistogram(), empty: searchHistogram(), timeout: searchHistogram(),
     error: searchHistogram(), cancelled: searchHistogram(), unknown: searchHistogram(),
@@ -72,6 +76,9 @@ export function createTgrepIndexMetrics() {
       ...evaluation.series(),
       { type: "counter", name: "aicr_tgrep_snapshot_lookups_total", unit: "{lookup}",
         help: "Search snapshot preparation outcomes.", points: lookupPoints(lookups, "outcome") },
+      { type: "histogram", name: "aicr_tgrep_preparation_duration_seconds", unit: "s", bounds,
+        points: [histogramPoint(updates, { outcome: "published" }), histogramPoint(seeds, { outcome: "seeded" }),
+          histogramPoint(controls, { outcome: "control_full" }), histogramPoint(adaptive, { outcome: "adaptive_full" })] },
       { type: "histogram", name: "aicr_tgrep_build_duration_seconds", unit: "s",
         help: "Time spent building a search snapshot.", bounds,
         points: Object.entries(builds).map(([outcome, histogram]) => histogramPoint(histogram, { outcome })) },
@@ -97,6 +104,10 @@ export function createTgrepIndexMetrics() {
       { type: "gauge" as const, name: "aicr_tgrep_cache_inventory_complete", unit: "1", points: [metricPoint(partial ? 0 : 1)] },
       { type: "gauge" as const, name: "aicr_tgrep_snapshots", unit: "{snapshot}",
         points: [metricPoint(inventory.footprint.readySnapshots, partial ? { accounting: "partial" } : {})] },
+      ...(!partial && inventory.footprint.expiredSnapshots !== undefined ? [{
+        type: "gauge" as const, name: "aicr_tgrep_expired_snapshots", unit: "{snapshot}",
+        points: [metricPoint(inventory.footprint.expiredSnapshots)],
+      }] : []),
       { type: "gauge" as const, name: "aicr_tgrep_cache_sample_timestamp_seconds", unit: "s", points: [metricPoint(inventory.sampledAtMs / 1000)] },
       ] : []),
     ];
@@ -106,6 +117,10 @@ export function createTgrepIndexMetrics() {
     bypass: delivery.bypass,
     assess(assessment: SearchCacheAssessment): void {
       evaluation.add(assessment.kind, assessment.outcome, 1);
+      if (assessment.kind === "incremental" && assessment.outcome === "published") observe(updates, assessment.durationMs);
+      if (assessment.kind === "incremental" && assessment.outcome === "seeded") observe(seeds, assessment.durationMs);
+      if (assessment.kind === "incremental" && assessment.outcome === "control_full") observe(controls, assessment.durationMs);
+      if (assessment.kind === "incremental" && assessment.outcome === "adaptive_full") observe(adaptive, assessment.durationMs);
     },
     lookup(outcome: TgrepSnapshotOutcome, waitedMs?: number): void {
       lookups[outcome]++;
@@ -139,6 +154,7 @@ export function createTgrepIndexMetrics() {
       const footprint = inventory?.footprint;
       return {
         evaluation: evaluation.stats(), delivery: delivery.stats(),
+        incrementalLatency: latency([updates]), seedLatency: latency([seeds]), fullStrategyLatency: latency([controls, adaptive]),
         scope: "process" as const,
         lookups: { ...lookups },
         snapshotHitRate: ratio(lookups.hit, lookupDecisions), snapshotMissRate: ratio(lookups.miss, lookupDecisions),
@@ -148,6 +164,7 @@ export function createTgrepIndexMetrics() {
         plans: { ...plans, noNarrowing }, planCoverage: ratio(knownPlans, Object.values(queryCounts).reduce((total, value) => total + value, 0)),
         indexedPlanRate: ratio(plans.indexed, knownPlans), candidateFileRate: ratio(candidateFiles, eligibleFiles),
         cache: footprint && inventory ? { complete: !footprint.incomplete, accounting: "logical_unique" as const,
+          expiredSnapshots: footprint.incomplete ? null : footprint.expiredSnapshots ?? null,
           sampledAtMs: inventory.sampledAtMs, readySnapshots: footprint.readySnapshots,
           bytes: { checkout: String(footprint.bytes.checkout), index: String(footprint.bytes.index), residual: String(footprint.bytes.residual) },
         } : null,

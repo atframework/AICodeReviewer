@@ -122,19 +122,39 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 可选的 `candidate_context_enabled` 允许复用本轮已引用的调用方行。缺省关闭。派发前重新核对开关，旧配置的作业不能在撤权后继续。
 
+## 自动提交恢复与交付
+
+[恢复逻辑](../../packages/server/src/review-recovery.ts)只在固定版本、已授权工作区、有效密钥与内置自动提交评审中启用。`started` 阶段密封摘要、近期读取坐标和未核实线索。绑定运行、版本、配置、模型、提示和补丁，按实际摘要输入再次匹配。最多 16 份摘要、64 段读取和 16 条线索，损坏或不匹配时重新分析。复用摘要不登记新请求。恢复提示要求先核对剩余高风险变更，再复验候选并收尾。旧坐标不能直接通过证据检查。发布检查点接管后移除分析进度。
+
+`review.max_task_requests`、`max_task_tokens`、`max_task_seconds` 为可选累计限制，要求持久化模型账本。首轮从准备分析起计时，恢复从首条请求起算。按请求前已报告的用量判断，下个回复可能越过阈值，缺失用量不推算。影子作业预算独立。P4 自动提交只对匹配 depot 的已提交数字版本启用按行缓存。固定读取使用 `print`，再次交付前重查当前绑定及 `protects -m` 权限，仍按次扣字节。
+
+最近运行区分主审结果和托管交付状态。GitHub 失败保留操作类型、有限的请求标识、限流和权限提示，标签和指派只记字段是否出现。无明确依据的 403 归入未知。专项作业记录排队、发送准备、响应头、首字节、总时长、重试和已报告推理量。后三个耗时都从发送时起算，不能据此推断供应方内部耗时。
+
+## 独立 AI 盲审
+
+`050_blind_audit` 为每个工作区提供独立的 UTC 日预算和队列，进程使用候选复核的密钥与存储。在 `review.routing.evaluation` 同时启用 `enabled`、`blind_audit_enabled` 和正数 `blind_audit_daily_budget_usd`，定价或 token 上限缺失时不发请求。`blind_audit_sample_rate` 默认 0.1，用工作区和运行 ID 做稳定抽样。主审已发布或零发现正常跳过发布时才入样，要求固定版本且补丁和序列化行数据各不超过 64 KiB。试运行和敏感补丁不入队。只对配置生效后的运行抽样。
+
+`review.routing.evaluation.blind_audit_model_chain` 可指定已有模型组。省略时继承主审经过分流和升级后最终使用的模型链。入队时密封所选链，领取任务和调用前复查当前路由授权与模型摘要。只使用链首模型，按该模型的定价和 token 上限预留预算。样本详情显示模型链和模型。
+
+[盲审](../../packages/server/src/blind-audit.ts)单独请求一次链首模型，不切换模型重试。只提供编号补丁，无工具或主审结果。逐次验证模型与授权。最多接受 8 条带有效新增行、原因行和类别的线索。服务端按路径与行号对比主审，输出文件序号、行号和类别，结算或过期清理密文。位置不同可能对应同一根因。结果不发布，不写人工裁决或主审记忆。人工抽检始终可选。
+
+评审质量按当前可见样本展示入样率、已完成、待执行、未知、额外线索和费用。预算阻断、无效输出和超时都不代表干净。入样率分母包含未启用时的历史记录及不符合条件的运行，不能直接等同抽样配置。人工精确率和召回率仍只按人工记录计算。
+
 ## 数据完整性专项作业
 
 服务端每个评审入口都可分配专项角色，包括推送、PR/MR、P4/SVN 提交、批量、手动、定时、IM 和 API 任务。专项在主审请求前筛选固定版本的变更，不依赖内置主审或候选队列。跳过试运行、已取消任务、缺失固定版本或无风险命中的变更。大补丁优先保留完整的风险块，抽样结果只标部分覆盖。派发前重新核对配置、模型和工作区来源。共享触发器按任务的工作区与仓库逐对核对，不能只取首个绑定。
 
 最近列表按筛选后的全部运行展示已入队比例，以已分配角色为执行率分母。模型回执排除未发送和空记录。检查返回有效定位的无发现或候选才计有效检查，重复候选不再复核。单列核验确认、否决或既有问题、证据不足、执行失败、未覆盖及预算阻断。任何请求缺少用量时不展示整批 Token。耗时从开始执行到专项核验结束，不含排队。保留历史未知值。
 
-完成 `039_specialist_shadow` 迁移，沿用[候选复核](#候选复核作业)的密钥、存储、定价和超时要求。在获准工作区的 `review.routing.evaluation` 开启 `enabled` 并将 `specialist_daily_budget_usd` 设为正数或 `unlimited`。默认零，独立于候选复核开关和选路抽样。预算归零后不再派发新请求。可在 `specialist_data_paths` 中逐项添加仓库相对文件或目录，匹配新旧路径，目录按完整路径段匹配。全局、默认工作区、当前工作区和路由规则配置累加去重，界面仅编辑本层路径。每层最多 32 项，每项最多 256 个字符。
+完成 `039_specialist_shadow` 迁移，沿用[候选复核](#候选复核作业)的密钥、存储和定价要求。在获准工作区的 `review.routing.evaluation` 开启 `enabled` 并将 `specialist_daily_budget_usd` 设为正数或 `unlimited`。默认零，独立于候选复核开关和选路抽样。预算归零后不再派发新请求。可在 `specialist_data_paths` 中逐项添加仓库相对文件或目录，匹配新旧路径，目录按完整路径段匹配。全局、默认工作区、当前工作区和路由规则配置累加去重，界面仅编辑本层路径。每层最多 32 项，每项最多 256 个字符。
 
-[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)在每个工作区同时运行至多一个作业。恢复检查预留两次请求，迁移与恢复并行时预留四次，含各自可能需要的核验。按工作区 UTC 日预算原子预留，已知费用按实际结算。任一已派发请求缺完整费用时整批保留预留。每个角色和每条独立核验各允许一次物理请求，重试或切换模型不能突破上限。
+[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)在每个工作区同时运行至多一个作业。每个角色预留发现与核验两个阶段，每阶段按最大尝试次数计费。按工作区 UTC 日预算原子预留，已知费用按实际结算。任一已派发请求缺完整费用时整批保留预留。重试固定模型，只针对网关判定可重试的错误，每次发送重新授权并单独记账。成功恢复的角色保留全部用量。
+
+`specialist_timeout_seconds` 缺省继承主审有效的 `agent.timeout_seconds`。每个阶段的超时包括重试与退避，显式网关放弃期限继续生效。作业从入队起预留 15 分钟及一轮并行发现和每角色一次串行核验的时间。`specialist_max_attempts` 含首次，缺省依次取提供方覆盖、`llm.retry.max_attempts`、主审 `queue.retry.attempts`（兼容旧字段）、队列默认值 3。队列次数只作为缺省值，不再额外重跑整批。
 
 在授权范围按 `namespace`、`workspace_id`、`run_id` 查 `specialist_shadow_jobs`，用 `execution_id` 对照独立账本中的 `specialist_migration`、`specialist_recovery` 和 `specialist_verify`。结算或过期清除密文。结果保留规则版本、信号、提示词和输入摘要、角色、行编号、机制与核验码，不保留补丁、文件名或主张正文。
 
-开启 `specialist_extended` 可在数据检查之外按优先级增加角色。`specialist_max_roles` 默认 4，允许 1–9。按入选人数的两倍预留请求数，默认上限 8。扩展角色分别以 `specialist_access`、`specialist_deployment`、`specialist_memory_safety`、`specialist_concurrency`、`specialist_compatibility`、`specialist_configuration` 和 `specialist_performance` 入账。对照 `risk.uncovered` 和 `checks` 查看省略或失败的角色。可选的 CI 状态仅由受信宿主提供。
+开启 `specialist_extended` 可在数据检查之外按优先级增加角色。`specialist_max_roles` 默认 4，允许 1–9。默认最多 8 个逻辑请求，物理请求上限再乘尝试次数。扩展角色分别以 `specialist_access`、`specialist_deployment`、`specialist_memory_safety`、`specialist_concurrency`、`specialist_compatibility`、`specialist_configuration` 和 `specialist_performance` 入账。对照 `risk.uncovered` 和 `checks` 查看省略或失败的角色。可选的 CI 状态仅由受信宿主提供。
 
 扩展规则 `host-extended-v3` 包含[内存安全专项](builtin-agent-whitepaper.md#内存安全专项)。统计时按规则版本分组。查看 `risk.signals` 中的 `memory_safety`、入选角色和核验结论，分别计数未获名额、证据不足和已确认的样本。切换至 `host-extended-v3` 和 `host-integrity-v2` 前排空旧任务。派发前再次核对扩展授权与当前上限。
 

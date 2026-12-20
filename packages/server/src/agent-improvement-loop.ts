@@ -137,6 +137,7 @@ function summarizeHostedReviewRequests(requests: ModelRequests) {
     catalog: undefined as { samples: number; estimate_usd: number } | undefined });
   const phases = { diff_summary: empty(), review_session: empty(), session_compaction: empty(), legacy_compaction: empty() };
   const summaryPasses = new Map<string, number>();
+  const attempts = new Map<string, number>();
   let largestSummaryPass = 0;
   for (const row of requests) {
     if (row.receipt?.state !== "completed") continue;
@@ -144,6 +145,12 @@ function summarizeHostedReviewRequests(requests: ModelRequests) {
       : row.phase === "compaction" ? "legacy_compaction" : row.phase;
     if (phase !== "diff_summary" && phase !== "review_session" && phase !== "session_compaction" && phase !== "legacy_compaction") continue;
     const usage = phases[phase];
+    if (phase === "review_session") {
+      // Follow-ups may open a fresh journal within the same leased review attempt.
+      const key = row.attempt ? JSON.stringify([row.attempt.version, row.attempt.nodeId, row.attempt.attemptId])
+        : JSON.stringify([row.invocationId]);
+      attempts.set(key, (attempts.get(key) ?? 0) + 1);
+    }
     usage.completed++;
     if (row.receipt.usage?.totalTokens !== undefined) {
       usage.with_token_usage++;
@@ -170,7 +177,10 @@ function summarizeHostedReviewRequests(requests: ModelRequests) {
       largestSummaryPass = Math.max(largestSummaryPass, count);
     }
   }
-  return { phases, largestSummaryPass };
+  const completed = [...attempts.values()];
+  const largest = completed.reduce((max, n) => Math.max(max, n), 0);
+  return { phases, largestSummaryPass, attempts: { count: completed.length, largest,
+    outside_largest: phases.review_session.completed - largest, summary_passes: summaryPasses.size } };
 }
 
 export function collectSignals(run: AgentRun, requests: ModelRequests) {
@@ -211,15 +221,16 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
     const needsReadCheck = repeated > (hosted ? hosted.cachedRepeats : 0);
     // Volume alone cannot distinguish a large change from repeated work.
     if (needsReadCheck) {
-      const code = count > reviewRequestReference ? "review_request_count_high" : "review_evidence_read_repeated";
+      const code = review.attempts.largest > reviewRequestReference ? "review_request_count_high" : "review_evidence_read_repeated";
       add(signalFor("agent", "review_session", code,
-        `${count} completed review requests (reference ${reviewRequestReference}). Repeated successful reads: ${repeated}${duplicates.length
+        `${count} completed review requests across ${review.attempts.count} attempt(s), maximum ${review.attempts.largest} (reference ${reviewRequestReference}). Repeated successful reads: ${repeated}${duplicates.length
           ? ` (${[...new Set(duplicates.map(([kind]) => kind))].join(", ")})` : ""}. Read coverage: ${hosted && hosted.readCoverage}.${hosted ? hosted.cacheSummary : ""}`,
         "Missing: proof of redundant work. Inspect: request and delivery counts, cache status and coverage. Pass: equivalent evidence with fewer redundant requests or source reads.", undefined, needsReadCheck));
     }
   }
   let unclassifiedInterruptions = 0;
   let recoveredInterruptions = 0;
+  let recoveredHostCancellations = 0;
   const retries = new Map<string, ModelRequests[number]>();
   const retryKey = (row: ModelRequests[number], turn: number) =>
     JSON.stringify([row.invocationId, row.phase, row.providerId, row.modelId, turn]);
@@ -237,6 +248,10 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
     if (state === "not_sent" || state === "completed" &&
       (row.receipt?.terminalEvent !== "missing" || !run.stopReason || run.stopReason === "cancelled")) continue;
     if (run.stopReason === "cancelled" && row.receipt?.interruptionReason === "host_cancel") continue;
+    if (state === "interrupted" && row.receipt?.interruptionReason === "host_cancel" && run.hostedReview && run.status === "succeeded") {
+      recoveredHostCancellations++;
+      continue;
+    }
     if (state === "interrupted" && row.receipt?.interruptionReason === "response_limit") {
       responseLimitPhases.add(row.phase);
       continue;
@@ -284,8 +299,9 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
     coverage: { missingModelReceipts: execution.filter(row => !row.receipt).length,
       ...(unclassifiedInterruptions ? { unclassifiedInterruptions } : {}),
       ...(recoveredInterruptions ? { recoveredInterruptions } : {}),
+      ...(recoveredHostCancellations ? { recoveredHostCancellations } : {}),
       ...(hosted ? { reads: hosted.readCoverage, publication: hosted.publicationCoverage } : {}) },
-    ...(review ? { review_request_usage: review.phases } : {}) };
+    ...(review ? { review_request_usage: review.phases, review_attempts: review.attempts } : {}) };
 }
 
 export function withTgrepStrategyEvaluation<T extends { evidence: Signal[] }>(collected: T,
@@ -305,7 +321,7 @@ export function diagnoseWithReceiptRules(run: AgentRun, collected: ReturnType<ty
   if (collected.evidence.length || run.status === "skipped" || run.stopReason === "cancelled") return "no_issue";
   if (run.status !== "succeeded" || collected.coverage.unclassifiedInterruptions ||
       (collected.coverage.reads !== "observed" && (collected.completed_requests === 0 ||
-        (collected.review_request_usage?.review_session.completed ?? 0) > reviewRequestReference))) {
+        (collected.review_attempts?.largest ?? 0) > reviewRequestReference))) {
     return "insufficient_evidence";
   }
   return "no_issue";

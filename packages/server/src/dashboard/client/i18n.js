@@ -366,6 +366,46 @@ Cache capacity is a partial total because the root limit was reached.	缓存根�
 The hourly inventory only includes the latest retained root samples.	每小时盘点只包含各缓存根目录最近保留的样本。	每小時盤點只包含各快取根目錄最近保留的樣本。	時間別集計には、保存されている各ルートの最新サンプルのみが含まれます。	시간별 집계에는 각 루트에서 보존된 최신 표본만 포함됩니다.	El inventario por hora incluye las últimas muestras conservadas de cada raíz.	L’inventaire horaire inclut les derniers échantillons conservés pour chaque racine.	Die stündliche Bestandsaufnahme enthält die letzten aufbewahrten Stichproben je Stammverzeichnis.	O inventário por hora inclui as amostras mais recentes retidas de cada diretório raiz.
 Snapshot hit rate	快照缓存命中率	快取快照命中率	スナップショットヒット率	스냅샷 적중률	Tasa de aciertos de instantáneas	Taux de succès des instantanés	Snapshot-Trefferquote	Taxa de acertos de snapshots
 Snapshot miss rate	快照缓存未命中率	快取快照未命中率	スナップショットミス率	스냅샷 미스율	Tasa de fallos de caché de instantáneas	Taux de défaut des instantanés	Snapshot-Fehlquote	Taxa de falhas de cache de snapshots
+Snapshot expiry	快照过期	快照過期	スナップショットの期限切れ	스냅샷 만료	Caducidad de instantáneas	Expiration des instantanés	Snapshot-Ablauf	Expiração de instantâneos
+TTL miss rate	TTL 过期未命中率	TTL 到期未命中率	TTL 期限切れミス率	TTL 만료 실패율	Fallos por TTL	Taux d’échecs TTL	TTL-Fehlerrate	Taxa de falhas por TTL
+TTL misses	过期未命中 / 已测查找	過期未命中 / 已測查找	TTL 切れ / 計測済み検索	TTL 만료 / 측정된 조회	Caducadas / medidas	Expirées / mesurées	Abgelaufen / gemessen	Expiradas / medidas
+Expired snapshots	已过期快照	已過期快照	期限切れスナップショット	만료된 스냅샷	Instantáneas caducadas	Instantanés expirés	Abgelaufene Snapshots	Instantâneos expirados
+No matching snapshot	无匹配快照	無符合的快照	該当するスナップショットなし	일치하는 스냅샷 없음	Sin instantánea coincidente	Aucun instantané correspondant	Kein passender Snapshot	Sem instantâneo correspondente
+Incompatible scope	范围不兼容	範圍不相容	範囲が非互換	범위 불일치	Ámbito incompatible	Portée incompatible	Inkompatibler Bereich	Escopo incompatível
+Snapshot check failed	快照校验失败	快照驗證失敗	検証失敗	스냅샷 검사 실패	Validación fallida	Échec de validation	Snapshot-Prüfung fehlgeschlagen	Falha na verificação
+Retention removals	保留策略清理数	保留原則清理數	保持ポリシーによる削除	보존 정책 삭제	Borradas por retención	Suppressions par rétention	Löschungen nach Richtlinie	Remoções por retenção
+Cross-revision indexing	跨版本增量索引	跨版本增量索引	リビジョン間の増分索引	버전 간 증분 색인	Índice entre versiones	Indexation entre versions	Versionsübergreifender Index	Índice entre versões
+Incremental builds published	增量构建发布数	增量建置發佈數	公開された増分ビルド	게시된 증분 빌드	Incrementales publicadas	Incrémentales publiées	Veröffentlichte inkrementelle Builds	Incrementais publicadas
+Initial full builds	初次全量构建	初次完整建置	初回フルビルド	초기 전체 빌드	Compilaciones completas iniciales	Constructions complètes initiales	Erste vollständige Builds	Compilações completas iniciais
+Unsupported / unavailable	不支持 · 不可用	不支援 · 無法使用	非対応 · 利用不可	미지원 · 사용 불가	Sin soporte · no disponible	Non pris en charge · indisponible	Nicht unterstützt · nicht verfügbar	Sem suporte · indisponível
+Cancelled builds	已取消构建	已取消建置	キャンセルしたビルド	취소된 빌드	Compilaciones canceladas	Constructions annulées	Abgebrochene Builds	Compilações canceladas
+Failed full builds	全量构建失败	完整建置失敗	フルビルド失敗	전체 빌드 실패	Compilaciones completas fallidas	Échecs de construction complète	Fehlgeschlagene vollständige Builds	Compilações completas com falha
+Incremental p50 / p95 (bucket upper bounds)	增量构建 p50 / p95（桶上界）	增量建置 p50 / p95（桶上界）	増分 p50 / p95（上限）	증분 p50 / p95 (상한)	Incremental p50 / p95 (límites)	Incrémental p50 / p95 (bornes)	Inkrementell p50 / p95 (Obergrenzen)	Incremental p50 / p95 (limites)
+Initial build p50 / p95 (bucket upper bounds)	初次构建 p50 / p95（桶上界）	初次建置 p50 / p95（桶上界）	初回 p50 / p95（上限）	초기 p50 / p95 (상한)	Inicial p50 / p95 (límites)	Initial p50 / p95 (bornes)	Erstaufbau p50 / p95 (Obergrenzen)	Inicial p50 / p95 (limites)
+Specialist timeout (seconds)	专项请求超时（秒）	專項請求逾時（秒）	専門レビューの制限時間（秒）	전문 검토 제한 시간(초)	Tiempo de especialista (s)	Délai spécialiste (s)	Zeitlimit für Spezialisten (s)	Tempo do especialista (s)
+Specialist attempts including first	专项最多尝试次数（含首次）	專項嘗試次數（含首次）	専門レビューの最大試行回数（初回含む）	전문 검토 시도 횟수(최초 포함)	Intentos del especialista (incluido el primero)	Tentatives du spécialiste (première incluse)	Versuche inklusive Erstversuch	Tentativas do especialista (incluindo a primeira)
+Independent AI audit	独立 AI 盲审	獨立 AI 盲審	独立した AI ブラインドレビュー	독립 AI 블라인드 검토	Auditoría ciega de IA	Audit IA indépendant à l’aveugle	Unabhängige KI-Blindprüfung	Auditoria cega por IA
+AI audit sampling rate	AI 盲审抽样率	AI 盲審抽樣率	AI 監査の抽出率	AI 표본 비율	Tasa de muestreo de IA	Taux d’échantillonnage IA	KI-Stichprobenrate	Taxa de amostragem de IA
+Daily AI audit budget (USD)	AI 盲审每日预算（美元）	AI 盲審每日預算（美元）	AI 監査の日次予算（USD）	AI 일일 예산(USD)	Presupuesto diario de IA (USD)	Budget IA quotidien (USD)	KI-Tagesbudget (USD)	Orçamento diário de IA (USD)
+Sampled runs	入样评审	入樣評審	抽出したレビュー	표본 검토	Revisiones muestreadas	Revues échantillonnées	Stichproben	Revisões amostradas
+Additional AI findings	盲审新增位置线索	盲審新增位置線索	AI が追加で指摘した箇所	AI가 추가로 지적한 위치	Nuevas ubicaciones de IA	Nouveaux emplacements IA	Neue KI-Hinweise	Novos locais apontados pela IA
+New locations are leads for optional human review. Only human audits affect precision and recall.	新增位置仅供人工自愿复核。只有人工抽检计入精确率和召回率。	新增位置僅供自願複核。只有人工抽檢計入精確率及召回率。	新規箇所の目視確認は任意です。精度と再現率には人手の監査のみを使用します。	새 위치는 선택적으로 확인하세요. 정밀도와 재현율에는 사람의 검토만 반영됩니다.	La revisión humana es opcional. Solo esta cuenta para la precisión y la exhaustividad.	La vérification humaine est facultative. Elle seule compte pour la précision et le rappel.	Die manuelle Prüfung ist freiwillig. Nur sie zählt für Präzision und Recall.	A revisão humana é opcional. Só ela conta para precisão e revocação.
+Unknown	未知	未知	不明	알 수 없음	Desconocido	Inconnu	Unbekannt	Desconhecido
+USD	美元	美元	米ドル	미국 달러	USD	USD	USD	USD
+Adaptive full builds	自适应选择全量构建	自適應選擇完整建置	自動選択した全体構築	자동 선택 전체 빌드	Indexaciones completas adaptativas	Indexations complètes adaptatives	Adaptiver Vollaufbau	Indexações completas adaptativas
+Full strategy p50 / p95 (bucket upper bounds)	全量对照及自适应全量 p50 / p95（分桶上界）	完整對照與自適應完整建置 p50 / p95（分桶上界）	全体構築 p50 / p95（区間上限）	전체 빌드 p50 / p95 (구간 상한)	Estrategia completa p50 / p95 (límite superior)	Construction complète p50 / p95 (borne supérieure)	Vollaufbau p50 / p95 (Obergrenzen)	Estratégia completa p50 / p95 (limite superior)
+Full control builds	全量对照构建	完整對照建置	比較用の全体構築	비교용 전체 빌드	Indexaciones completas de control	Indexations complètes témoins	Vollaufbau zum Vergleich	Indexações completas de controle
+AI audit model group	AI 盲审模型链	AI 盲審模型鏈	AI 監査モデルグループ	AI 감사 모델 그룹	Grupo de modelos de auditoría de IA	Groupe de modèles d’audit IA	Modellgruppe für KI-Audit	Grupo de modelos de auditoria de IA
+Inherit primary review model group	继承主审最终模型链	繼承主審最終模型鏈	主レビューのモデルグループを継承	주 검토 모델 그룹 상속	Heredar el grupo de revisión principal	Hériter du groupe de revue principale	Modellgruppe der Hauptprüfung übernehmen	Herdar grupo da revisão principal
+Incremental fallback rate	增量回退率	增量回退率	増分処理のフォールバック率	증분 대체율	Tasa de retorno al índice completo	Taux de repli sur l’index complet	Rückfallrate auf Vollaufbau	Taxa de retorno ao índice completo
+Patch rows	补丁行数	修補程式行數	パッチ行数	패치 행 수	Líneas del parche	Lignes du correctif	Patch-Zeilen	Linhas do patch
+Queue to first request	入队至首个请求	入列至首次請求	待機から初回要求まで	대기부터 첫 요청까지	Cola a primera solicitud	Attente avant la première requête	Wartezeit vor erster Anfrage	Fila até a primeira solicitação
+Dispatch / headers / first byte / total	发送前 / 响应头 / 首字节 / 总耗时	送出前 / 回應標頭 / 首位元組 / 總耗時	送信前 / ヘッダー / 初回バイト / 合計	전송 전 / 헤더 / 첫 바이트 / 전체	Envío / cabeceras / primer byte / total	Envoi / en-têtes / premier octet / total	Versand / Header / erstes Byte / gesamt	Envio / cabeçalhos / primeiro byte / total
+Reasoning / output tokens	推理 / 输出 Token	推理 / 輸出 Token	推論 / 出力トークン	추론 / 출력 토큰	Tokens de razonamiento / salida	Jetons de raisonnement / sortie	Denk- / Ausgabetoken	Tokens de raciocínio / saída
+Channel delivery	渠道交付	頻道交付	チャネル配信	채널 전달	Entrega por canal	Livraison par canal	Kanalzustellung	Entrega por canal
+New evidence after closure	证据不足关闭后新增样本	證據不足結案後新增樣本	証拠不足の終了後に新規事例	근거 부족 종료 후 새 사례	Nueva muestra tras cierre sin pruebas	Nouvel exemple après clôture faute de preuve	Neue Stichprobe nach Schließung ohne Beleg	Nova amostra após encerramento sem evidências
+Recurrence in verified scope	已验证范围内复发	已驗證範圍內復發	検証範囲内の再発	검증 범위 내 재발	Reaparición en alcance verificado	Récidive dans le périmètre vérifié	Erneut im geprüften Bereich	Recorrência no escopo verificado
+Unclassified reopening	复开原因未分类	重開原因未分類	再開理由未分類	재개 사유 미분류	Reapertura sin clasificar	Réouverture non classée	Unkategorisierte Wiedereröffnung	Reabertura não classificada
 Incremental build coverage	增量构建覆盖率	增量建置涵蓋率	増分構築の割合	증분 구축 비율	Cobertura de indexación incremental	Couverture de l’indexation incrémentale	Abdeckung des inkrementellen Aufbaus	Cobertura da indexação incremental
 Incremental build success rate	增量构建成功率	增量建置成功率	増分構築の成功率	증분 구축 성공률	Tasa de éxito de indexación incremental	Taux de réussite de l’indexation incrémentale	Erfolgsquote des inkrementellen Aufbaus	Taxa de sucesso da indexação incremental
 Full builds after an incremental failure	增量失败后完成的全量构建	增量失敗後完成的完整建置	増分構築失敗後に完了した完全構築	증분 실패 후 완료한 전체 구축	Indexaciones completas tras un fallo incremental	Indexations complètes après un échec incrémental	Vollständige Aufbauten nach inkrementellem Fehler	Indexações completas após falha incremental

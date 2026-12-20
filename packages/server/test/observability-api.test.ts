@@ -92,6 +92,12 @@ describe("observability API", () => {
     const to = new Date(now - 1000).toISOString();
     try {
       await observations.append([
+        { id: "fresh", workspace: "alpha", occurredAt: now - 5000, kind: "lookup_result", outcome: "hit" },
+        { id: "stale", workspace: "alpha", occurredAt: now - 5000, kind: "lookup_result", outcome: "ttl" },
+        { id: "seed", workspace: "alpha", occurredAt: now - 5000, kind: "incremental", outcome: "seeded", durationMs: 100 },
+        { id: "control", workspace: "alpha", occurredAt: now - 5000, kind: "incremental", outcome: "control_full", durationMs: 101 },
+        { id: "adaptive", workspace: "alpha", occurredAt: now - 5000, kind: "incremental", outcome: "adaptive_full", durationMs: 190 },
+        { id: "update", workspace: "alpha", occurredAt: now - 5000, kind: "incremental", outcome: "published", durationMs: 333 },
         { id: "alpha-hit", workspace: "alpha", occurredAt: now - 10_000, kind: "lookup", outcome: "hit", durationMs: 2 },
         { id: "alpha-miss", workspace: "alpha", occurredAt: now - 2000, kind: "lookup", outcome: "miss", durationMs: 80 },
         { id: "beta-miss", workspace: "beta", occurredAt: now - 6000, kind: "lookup", outcome: "miss" },
@@ -108,6 +114,9 @@ describe("observability API", () => {
       const response = await fetchApi(path);
       expect(response.headers.get("Cache-Control")).toBe("no-store");
       expect(await response.json()).toMatchObject({ scope: "window", collection: "best_effort", lookups: { hit: 1, miss: 2 },
+        evaluation: { lookup: { measured: 2, ttl: 1, expiryRate: 0.5 }, incremental: { coverage: 0.25, successRate: 1, fallbackRate: 0, control_full: 1, adaptive_full: 1 } },
+        fullStrategyLatency: { samples: 2 },
+        incrementalLatency: { p50Ms: 500, samples: 1 }, seedLatency: { samples: 1 },
         workspaces: { ids: ["alpha", "beta"], truncated: false }, queries: { empty: 1 },
         delivery: { measured: 1, firstKnown: 1, firstMatched: 0, recovered: 0, retries: 1,
           bytes: 30, tokens: 8, reads: 1, cited: 1, tracked: 1, bypass: { p4: 1 } },
@@ -116,12 +125,12 @@ describe("observability API", () => {
         lookups: { hit: 0, miss: 1 }, candidates: 0, snapshotMissRate: 1, queryMatchRate: null,
         delivery: { measured: 0, firstKnown: 0, retries: 0, cited: 1 } });
       expect(await (await fetchApi(`${path}&workspace=empty`)).json()).toMatchObject({ latestEventAt: null, snapshotHitRate: null });
-      expect(await observations.recordCapacity({ id: "capacity-alpha", workspace: "alpha", readySnapshots: 2,
+      expect(await observations.recordCapacity({ id: "capacity-alpha", workspace: "alpha", readySnapshots: 2, expiredSnapshots: 1,
         complete: true, bytes: { checkout: 12n, index: 3n, residual: 1n } }, 60000)).toBe(true);
       const capacityPath = `/stats/search?${new URLSearchParams({ mode: "window", from, to: new Date(Date.now() + 3000).toISOString() })}`;
-      expect(await (await fetchApi(`${capacityPath}&workspace=alpha`)).json()).toMatchObject({ capacityHistory: {
+      expect(await (await fetchApi(`${capacityPath}&workspace=alpha`)).json()).toMatchObject({ currentCache: { expiredSnapshots: 1 }, capacityHistory: {
         intervalSeconds: 3600, truncated: false, buckets: [{ roots: 1, measuredRoots: 1, incompleteRoots: 0,
-          readySnapshots: 2, bytes: { checkout: "12", index: "3", residual: "1" } }],
+          readySnapshots: 2, expiredSnapshots: 1, bytes: { checkout: "12", index: "3", residual: "1" } }],
       } });
       expect(await (await fetchApi(`${capacityPath}&workspace=beta`)).json()).toMatchObject({ capacityHistory: { buckets: [] } });
       expect((await fetchApi("/stats/search?mode=window&from=2026-02-30T00%3A00%3A00Z")).status).toBe(400);

@@ -64,8 +64,8 @@ type Result = z.infer<typeof response>
   | { state: "request_failed" | "cancelled" | "timeout" };
 
 async function discover(role: Specialist, rows: Rows, content: string, llm: ChatCompletionClient,
-  model: ModelSpec, signal: AbortSignal): Promise<Result> {
-  const bounded = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+  model: ModelSpec, signal: AbortSignal, timeoutMs: number): Promise<Result> {
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   let received = false;
   let completed = false;
   let receiptStatus: number | undefined;
@@ -149,7 +149,7 @@ type Phase = `specialist_${Specialist | "verify"}`;
 /** Discovery shares only the immutable rows. Verification sees one claim at a time and no role votes. */
 export async function executeSpecialists(source: Evidence, model: ModelSpec,
   client: (turn: number, phase: Phase) => ChatCompletionClient, signal: AbortSignal,
-  ci?: Awaited<ReturnType<typeof readTrustedChecks>>) {
+  policy: { timeoutMs: number; maxAttempts: number }, ci?: Awaited<ReturnType<typeof readTrustedChecks>>) {
   const { diff, revision, risk } = source;
   const rows = patchRows(diff);
   const content = JSON.stringify({ rows, checks: ci?.state === "bound" ? ci.checks : undefined });
@@ -158,7 +158,7 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
     return { ...base, state: "unknown", reason: "unavailable_rows", checks: [] };
   }
   const results = await Promise.all(risk.roles.map((role, index) =>
-    discover(role, rows, content, client(index + 1, `specialist_${role}`), model, signal)));
+    discover(role, rows, content, client(index + 1, `specialist_${role}`), model, signal, policy.timeoutMs)));
   const roots = new Map<string, number>();
   const checks = [];
   let partial = source.sampled === true || risk.uncovered.length > 0 || ci?.state === "unavailable" ||
@@ -193,7 +193,7 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
     const row = rows[anchor]!;
     const problem = { file: row.file!, line: row.newLine!, severity: "high" as const, category: mechanism, message: claim };
     const llm = client(risk.roles.length + roots.size, "specialist_verify");
-    const verification = await verifyReviewCandidates([{ diff, revision, problems: [problem] }], { llm, model }, 1, signal);
+    const verification = await verifyReviewCandidates([{ diff, revision, problems: [problem] }], { llm, model, specialistTimeoutMs: policy.timeoutMs }, policy.maxAttempts, signal);
     const result = verification.results[0]!;
     const sources = "sources" in result ? result.sources.map(row => row.id) : [];
     const missingCause = role === "memory_safety" && result.verdict === "confirmed" && !sources.includes(cause);

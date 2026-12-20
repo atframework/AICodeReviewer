@@ -1294,6 +1294,12 @@ export function collectEntityReferences(config: AppConfigInput): readonly Config
       add(path, { kind: "model_group", id: value });
     }
   };
+  const addBlindAuditRef = (path: ConfigPath) => {
+    const key = [...path, "review", "routing", "evaluation", "blind_audit_model_chain"];
+    addGroupRef(getPathValue(config, key), key);
+  };
+  addBlindAuditRef([]);
+  addBlindAuditRef(["workspaces", "defaults"]);
   const addChannelRefs = (value: unknown, path: ConfigPath): void => {
     if (Array.isArray(value)) {
       value.forEach((entry, index) => {
@@ -1423,6 +1429,7 @@ export function collectEntityReferences(config: AppConfigInput): readonly Config
         if (!isPlainObject(instance)) {
           continue;
         }
+        addBlindAuditRef(["workspaces", "instances", id]);
         addGroupRef(instance.model_chain, ["workspaces", "instances", id, "model_chain"]);
         addGroupRef(instance.triage_model_chain, ["workspaces", "instances", id, "triage_model_chain"]);
         addGroupRef(instance.author_resolution_model_chain, ["workspaces", "instances", id, "author_resolution_model_chain"]);

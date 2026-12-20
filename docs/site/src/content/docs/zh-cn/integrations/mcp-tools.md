@@ -24,8 +24,8 @@ AICR 向评审 agent 暴露一个小而稳定的 MCP 工具集。agent 调用这
 
 Git 评审在 tgrep 可用时可以调用 `aicr.search_code`。每个仓库独立缓存评审 revision
 的快照，默认位于 `<instanceRoot>/.tgrep-cache/`。新 revision 或超过
-`search.tgrep.index_ttl_seconds` 时构建新快照。在支持的 Linux 环境启用
-`search.tgrep.incremental: true` 后，tgrep 可从上一个已验证的版本更新私有索引。
+`search.tgrep.index_ttl_seconds` 时构建新快照。在支持的 Linux 环境默认启用
+`search.tgrep.incremental: true`，AICR 根据各仓库近期构建耗时，选择全量构建或从已验证版本更新 tgrep 私有索引。
 每次评审仍使用其指定版本的快照。每小时按 `cleanup_after_days` 清理，增量模式下
 同一范围最多保留最近三个快照。在途评审通过租约保留快照直至退出。外部 Agent 使用 MCP，内置 LLM 在后续评审
 轮次收到结果。自定义镜像缺少 tgrep 时，外部 Agent 也可以提交 JSON 工具调用，

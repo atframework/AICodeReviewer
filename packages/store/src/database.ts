@@ -26,10 +26,10 @@ import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
 import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
 import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
-import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_ASSIGNMENTS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
+import { BLIND_AUDIT_SQL, CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_ASSIGNMENTS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
 import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, SQLITE_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
-import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
+import { CAPACITY_OWNER_SCHEMA, SEARCH_EXPIRY_SQL } from "./search-capacity.js";
 
 export interface SqliteStoreDb {
   readonly kind: "sqlite";
@@ -663,4 +663,6 @@ export const STORE_SQLITE_MIGRATIONS = [
   { name: "046_review_run_audits", sql: RUN_AUDITS_SQL },
   { name: "047_specialist_assignments", sql: SPECIALIST_ASSIGNMENTS_SQL },
   { name: "048_search_delivery", sql: SEARCH_DELIVERY_SQL },
+  { name: "049_search_expiry", sql: SEARCH_EXPIRY_SQL },
+  { name: "050_blind_audit", sql: BLIND_AUDIT_SQL },
 ];

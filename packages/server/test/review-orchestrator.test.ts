@@ -120,6 +120,7 @@ describe("runReviewOrchestration", () => {
         const baseSha = kind === "git" ? "b".repeat(40) : "2025";
         const event = createReviewEvent({ ...createReviewEventFixture(), provider, headSha, baseSha,
           targetKind: kind === "git" ? "push" : "commit" });
+        const scheduleBlindAudit = vi.fn(async () => {});
         const scheduleSpecialistShadow = vi.fn(async () => {});
         const scheduleCandidateShadow = vi.fn(async () => {});
         await runReviewOrchestration({ provider, eventName: "review", reviewEvent: event, payload: {}, runSource: "auto_commit" }, {
@@ -130,9 +131,15 @@ describe("runReviewOrchestration", () => {
           } },
           llm: { async complete() { return { providerId: model.providerId, modelId: model.modelId, raw: {},
             content: JSON.stringify({ skipReason: "lgtm" }) }; } },
-          scheduleCandidateShadow, scheduleSpecialistShadow,
+          primaryReviewChain: "main",
+          selectReviewRoute: async () => ({
+            selection: { chain: "tier", classification: { tier: "simple", reason: "classified" }, strategyName: null, recovered: false },
+            modelOptions: { primaryReviewChain: "tier" },
+          }),
+          scheduleCandidateShadow, scheduleSpecialistShadow, scheduleBlindAudit,
         });
         expect(scheduleSpecialistShadow).toHaveBeenCalledWith(expect.objectContaining({ event, snapshotId: "snapshot" }));
+        expect(scheduleBlindAudit).toHaveBeenCalledWith(expect.objectContaining({ event, snapshotId: "snapshot", problems: [] }), "tier");
         expect(scheduleCandidateShadow).not.toHaveBeenCalled();
       } finally { await rm(root, { recursive: true, force: true }); }
     });

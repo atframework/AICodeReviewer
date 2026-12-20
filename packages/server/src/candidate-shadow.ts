@@ -2,6 +2,7 @@ import { DEFAULT_SPECIALIST_MAX_ROLES, contentHashOf, scrubText, type ConfigSecr
 import type { ChatCompletionClient, DirectModelRequestReceipt, ModelSpec } from "@aicr/llm";
 import type { createCandidateShadowStore, ReviewModelRequestJournal, ReviewRouteShadowJob } from "@aicr/store";
 import type { ParsedDiff } from "@aicr/vcs";
+import { blindAuditPromptDigest, runBlindAudit, selectBlindAudit, type BlindSample } from "./blind-audit.js";
 import { candidatePromptDigest, patchRows, verifyReviewCandidates, type VerificationSample } from "./candidate-verification.js";
 import { assessBusinessRisk } from "./review-business-risk.js";
 import { executeSpecialists, specialistPromptDigest } from "./specialist-review.js";
@@ -18,7 +19,14 @@ export interface CandidateSnapshot {
 }
 
 type Queue = ReturnType<typeof createCandidateShadowStore>;
-type Kind = "candidate" | "specialist";
+type Kind = "candidate" | "specialist" | "blind";
+interface BlindSource {
+  modelChain?: string;
+  event: ReviewEvent;
+  sample: BlindSample;
+  modelDigest: string;
+  promptDigest: string;
+}
 interface SpecialistSource {
   event: ReviewEvent;
   sample: { diff: ParsedDiff; revision: string; sampled?: boolean; risk: ReturnType<typeof assessBusinessRisk> };
@@ -47,20 +55,20 @@ function eligible({ event, diff }: Omit<CandidateSnapshot, "problems">) {
 }
 
 function enqueue(queue: Queue, sealing: ConfigSecretSealing, runId: string, snapshotId: string,
-  source: CandidateSource | SpecialistSource) {
+  source: CandidateSource | SpecialistSource | BlindSource, executionMs = 0) {
   const serialized = JSON.stringify(source);
   if (Buffer.byteLength(serialized) > 128 * 1024) return false;
   const digest = contentHashOf(serialized);
-  const kind = "candidate" in source ? "candidate" : "specialist";
+  const kind = "candidate" in source ? "candidate" : "risk" in source.sample ? "specialist" : "blind";
   const workspace = source.event.workspaceId;
   const sealed = sealing.seal(serialized, field(kind, workspace, runId, snapshotId, digest));
   return queue.enqueue(runId, workspace, digest, snapshotId, sealed,
-    "risk" in source.sample ? source.sample.risk.roles : undefined);
+    "risk" in source.sample ? source.sample.risk.roles : undefined, executionMs);
 }
 
 export async function enqueueSpecialistShadow(
   queue: Queue, sealing: ConfigSecretSealing, model: ModelSpec, input: Omit<CandidateSnapshot, "problems">,
-  dataPaths?: readonly string[], extended = false, maxRoles = DEFAULT_SPECIALIST_MAX_ROLES,
+  dataPaths?: readonly string[], extended = false, maxRoles = DEFAULT_SPECIALIST_MAX_ROLES, timeoutMs = 1_800_000,
 ) {
   const { event, runId, snapshotId } = input;
   if (!event.headSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64}|[1-9]\d{0,15})$/iu.test(event.headSha) ||
@@ -98,7 +106,23 @@ export async function enqueueSpecialistShadow(
   }
   if (!risk.roles.length || scrubText(JSON.stringify(diff)).matches.length) return false;
   return enqueue(queue, sealing, runId, snapshotId, { event, sample: { diff, revision: event.headSha, risk, ...(sampled ? { sampled } : {}) },
-    modelDigest: modelDigest(model), promptDigest: specialistPromptDigest });
+    modelDigest: modelDigest(model), promptDigest: specialistPromptDigest }, (risk.roles.length + 1) * timeoutMs);
+}
+
+export async function enqueueBlindAudit(queue: Queue, sealing: ConfigSecretSealing, model: ModelSpec,
+  input: CandidateSnapshot, sampleRate: number, timeoutMs: number, modelChain?: string) {
+  const { event, runId, snapshotId, diff, problems } = input;
+  if (!event.headSha || !/^(?:[a-f0-9]{40}|[a-f0-9]{64}|[1-9]\d{0,15})$/iu.test(event.headSha) ||
+      (event.requestOrigin?.kind === "api_request" && event.requestOrigin.dryRun) ||
+      !selectBlindAudit(event.workspaceId, runId, sampleRate)) return false;
+  const serialized = JSON.stringify(diff);
+  if (Buffer.byteLength(serialized) > 65536 || scrubText(serialized).matches.length) return false;
+  const rows = patchRows(diff);
+  if (!rows.length || Buffer.byteLength(JSON.stringify({ rows })) > 65536) return false;
+  const reportedRows = rows.flatMap((row, id) => problems.some(p => p.file === row.file && p.line === row.newLine) ? [id] : []);
+  return enqueue(queue, sealing, runId, snapshotId, { event, sample: {
+    diff, revision: event.headSha, reportedRows, sampleRate,
+  }, ...(modelChain ? { modelChain } : {}), modelDigest: modelDigest(model), promptDigest: blindAuditPromptDigest }, timeoutMs);
 }
 
 export function selectCitedLines(input: CandidateSnapshot, problem: CandidateSnapshot["problems"][number]) {
@@ -139,6 +163,9 @@ export async function enqueueCandidateShadow(
 }
 
 interface Admission {
+  readonly timeoutMs?: number;
+  readonly maxAttempts?: number;
+  readonly blindRate?: number;
   readonly ci?: TrustedReviewChecks;
   readonly allowContext?: boolean;
   readonly extended?: boolean;
@@ -151,36 +178,43 @@ interface Admission {
 export async function preparePatchShadow(kind: Kind,
   job: ReviewRouteShadowJob, sealing: ConfigSecretSealing | undefined,
   journal: ReviewModelRequestJournal,
-  authorize: (event: ReviewEvent, snapshot: string) => Promise<Admission | undefined>,
+  authorize: (event: ReviewEvent, snapshot: string, auditChain?: string) => Promise<Admission | undefined>,
 ) {
   const sealed = "sealed" in job.source ? job.source.sealed : undefined;
   if (!sealing || !sealing.isSealed(sealed)) return "unavailable_source" as const;
   const { workspaceId, runId, configSnapshotId, decisionId } = job;
   const raw = sealing.open(sealed, field(kind, workspaceId, runId, configSnapshotId, decisionId));
   if (contentHashOf(raw) !== decisionId) return "unavailable_source" as const;
-  // Queue-specific authenticated data prevents replay between candidate and specialist jobs.
-  const source = JSON.parse(raw) as CandidateSource | SpecialistSource;
-  if ((kind === "specialist") !== ("risk" in source.sample)) return "unavailable_source" as const;
-  const expected = kind === "specialist" ? specialistPromptDigest : candidatePromptDigest;
+  // Queue-specific authenticated data prevents replay between queues.
+  const source = JSON.parse(raw) as CandidateSource | SpecialistSource | BlindSource;
+  if ((kind === "specialist") !== ("risk" in source.sample) || (kind === "blind") !== ("reportedRows" in source.sample)) return "unavailable_source" as const;
+  const expected = kind === "specialist" ? specialistPromptDigest : kind === "blind" ? blindAuditPromptDigest : candidatePromptDigest;
   if (source.event.workspaceId !== workspaceId || source.event.headSha !== source.sample.revision ||
       source.promptDigest !== expected) return "unavailable_source" as const;
-  const active = await authorize(source.event, configSnapshotId);
+  const auditChain = kind === "blind" && "modelChain" in source ? source.modelChain : undefined;
+  const active = await authorize(source.event, configSnapshotId, auditChain);
   const risk = "risk" in source.sample ? source.sample.risk : undefined;
   if (risk && (risk.rules !== "host-extended-v3" && risk.rules !== "host-integrity-v2")) return "unavailable_source" as const;
   const allowsRoles = (grant: Admission) => !risk ||
     ((risk.rules === "host-integrity-v2" || grant.extended) && risk.roles.length <= (grant.maxRoles ?? DEFAULT_SPECIALIST_MAX_ROLES));
+  const blind = "reportedRows" in source.sample ? source.sample : undefined;
+  const allowsAudit = (grant: Admission) => !blind || (grant.budgetMicros !== "unlimited" && grant.budgetMicros > 0 &&
+    grant.blindRate === blind.sampleRate && selectBlindAudit(workspaceId, runId, blind.sampleRate));
   const hasContext = "candidate" in source && !!source.sample.context?.length;
   if (hasContext && !active?.allowContext) return "disabled" as const;
-  if (!active || !allowsRoles(active) || modelDigest(active.model) !== source.modelDigest) return "disabled" as const;
+  if (!active || !allowsAudit(active) || !allowsRoles(active) || modelDigest(active.model) !== source.modelDigest) return "disabled" as const;
   const bound = maxModelRequestMicros(active.model);
   if (bound === undefined && active.budgetMicros !== "unlimited") return "unpriced_model" as const;
-  const limit = "candidate" in source ? 1 : source.sample.risk.roles.length * 2;
+  const policy = { maxAttempts: risk ? active.maxAttempts ?? 1 : 1, timeoutMs: active.timeoutMs ?? 1_800_000 };
+  const logical = risk ? risk.roles.length * 2 : 1;
+  const limit = logical * policy.maxAttempts;
   const reservationMicros = Math.max(1, bound ?? 0) * limit;
   if (!Number.isSafeInteger(reservationMicros) || (active.budgetMicros !== "unlimited" && reservationMicros > active.budgetMicros)) return "shadow_budget" as const;
   return {
     reservationMicros, budgetMicros: active.budgetMicros, maxConcurrent: 1,
     async execute(signal: AbortSignal) {
       const costs = new Map<number, number | null>();
+      const attempts = new Map<number, number>();
       function costMicros() {
         let total = 0;
         for (const cost of costs.values()) {
@@ -192,26 +226,30 @@ export async function preparePatchShadow(kind: Kind,
       const client = (turn: number, phase: Parameters<ReviewModelRequestJournal["begin"]>[1]): ChatCompletionClient => ({
         complete: input => active.llm.complete({
           ...input,
+          ...(kind !== "candidate" ? { pinnedMaxAttempts: policy.maxAttempts } : {}),
           async beginModelRequest(model) {
-            const current = await authorize(source.event, configSnapshotId);
+            const current = await authorize(source.event, configSnapshotId, auditChain);
             signal.throwIfAborted();
             input.signal?.throwIfAborted();
-            if (!current || (hasContext && !current.allowContext) || !allowsRoles(current) ||
+            const previous = attempts.get(turn) ?? 0;
+            if (!current || (hasContext && !current.allowContext) || !allowsRoles(current) || !allowsAudit(current) ||
                 (current.budgetMicros !== "unlimited" && (bound === undefined || current.budgetMicros < reservationMicros)) ||
-                costs.has(turn) || costs.size >= limit ||
+                previous >= policy.maxAttempts || costs.size >= limit ||
                 modelDigest(current.model) !== source.modelDigest || modelDigest(model) !== source.modelDigest) {
               throw new Error("Patch review grant changed or request limit reached.");
             }
             // Reserve synchronously before awaiting the journal, including concurrent retries.
-            costs.set(turn, null);
+            const physical = turn + previous * logical;
+            attempts.set(turn, previous + 1);
+            costs.set(physical, null);
             const record = await input.beginModelRequest!(model);
-            const settle = await journal.begin(turn, phase, model);
+            const settle = await journal.begin(physical, phase, model);
             return async (receipt: DirectModelRequestReceipt) => {
-              await settle(receipt);
+              await settle(previous ? { ...receipt, retryOfTurn: physical - logical } : receipt);
               await record(receipt);
               if (receipt.state === "completed" && receipt.pricing === "catalog" && receipt.estimatedCostUsd !== undefined &&
                   receipt.usage?.promptTokens !== undefined && receipt.usage.completionTokens !== undefined) {
-                costs.set(turn, Math.ceil(receipt.estimatedCostUsd * 1_000_000));
+                costs.set(physical, Math.ceil(receipt.estimatedCostUsd * 1_000_000));
               }
             };
           },
@@ -219,8 +257,15 @@ export async function preparePatchShadow(kind: Kind,
       });
       if (!("candidate" in source)) {
         const started = performance.now();
+        if ("reportedRows" in source.sample) {
+          const assessment = await runBlindAudit(source.sample, active.model, client(1, "blind_audit"), signal, policy.timeoutMs);
+          return { assessment: { ...assessment, sampleRate: source.sample.sampleRate,
+            ...(auditChain ? { modelChain: auditChain } : {}),
+            model: [active.model.providerId, active.model.modelId].join("/"), rows: patchRows(source.sample.diff).length,
+            durationMs: Math.round(performance.now() - started), requests: costs.size }, costMicros: costMicros() };
+        }
         const ci = active.ci ? await readTrustedChecks(source.event, active.ci, signal) : undefined;
-        const assessment = await executeSpecialists(source.sample, active.model, client, signal, ci);
+        const assessment = await executeSpecialists(source.sample, active.model, client, signal, policy, ci);
         return { assessment: { ...assessment, durationMs: Math.round(performance.now() - started), requests: costs.size }, costMicros: costMicros() };
       }
       const llm = client(1, "candidate_verify");

@@ -909,6 +909,9 @@ export interface ReviewConfig {
   exclude_branches?: string[] | undefined;
   max_files?: number | undefined;
   max_patch_bytes?: number | undefined;
+  max_task_requests?: number | undefined;
+  max_task_tokens?: number | undefined;
+  max_task_seconds?: number | undefined;
   routing?: ReviewRoutingConfig | undefined;
   incremental?: boolean | undefined;
   skip_lgtm?: boolean | undefined;
@@ -957,6 +960,9 @@ const reviewSchema: z.ZodType<ReviewConfig> = z
     exclude_branches: z.array(z.string().trim().min(1)).optional(),
     max_files: z.number().int().positive().optional(),
     max_patch_bytes: z.number().int().positive().optional(),
+    max_task_requests: z.int().positive().optional(),
+    max_task_tokens: z.int().positive().optional(),
+    max_task_seconds: z.int().positive().max(2_147_483).optional(),
     routing: reviewRoutingSchema.optional(),
     incremental: z.boolean().optional(),
     skip_lgtm: z.boolean().optional(),
@@ -1701,8 +1707,8 @@ export type RoutingConfig = z.infer<typeof routingConfigSchema>;
 export const searchTgrepSchema = z
   .object({
     enabled: z.boolean().default(true),
-    /** Opt in to the isolated Git index builder. Absence preserves existing snapshots. */
-    incremental: z.boolean().optional(),
+    /** Use the isolated cross-revision Git builder unless explicitly disabled. */
+    incremental: z.boolean().default(true),
     /** Optional external cache root; defaults to `<instanceRoot>/.tgrep-cache`. */
     data_dir: z.string().min(1).optional(),
     /** Rebuild the index when the recorded head revision or this TTL drifts. */
@@ -1740,7 +1746,7 @@ export function resolveSearchTgrepConfig(
   const tgrep = search?.tgrep;
   return {
     enabled: tgrep?.enabled ?? true,
-    ...(tgrep?.incremental !== undefined ? { incremental: tgrep.incremental } : {}),
+    incremental: tgrep?.incremental ?? true,
     ...(tgrep?.data_dir !== undefined ? { dataDir: tgrep.data_dir } : {}),
     indexTtlMs: (tgrep?.index_ttl_seconds ?? 86400) * 1000,
     cleanupAfterMs: (tgrep?.cleanup_after_days ?? 7) * 24 * 60 * 60 * 1000,

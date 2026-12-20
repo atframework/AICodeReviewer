@@ -256,6 +256,18 @@ includes rolling job counts and recorded costs in millionths of a US dollar.
 
 **Data integrity checks** can run even when the primary reviewer finds nothing. After migration `039_specialist_shadow`, use the same storage, key, evaluation and pricing settings as above. Set a separate positive `review.routing.evaluation.specialist_daily_budget_usd` for the workspace. The candidate budget can stay at zero. Enter additional repository-relative files or directories under **Additional data paths**, one per line, such as `db/ledger`. Inherited paths still apply.
 
+Leave `specialist_timeout_seconds` and `specialist_max_attempts` empty to follow the effective agent timeout and the provider, LLM or queue attempt limit. The first attempt counts. Discovery and verification each share one timeout across retries. The workspace reserves the cost of both phases for each role at the maximum number of attempts.
+
+Expand specialist details in recent runs. Queue time ends at the first request reservation. Dispatch time starts at the beginning of each attempt. Headers, first byte and total time all start at dispatch. Do not add them together. ↻ marks a retry. Output tokens can already include reasoning. A dash means no measurement. Channel delivery is separate because a completed review can still have publication failures. GitHub 403 diagnostics use explicit rate, retry and permission signals and otherwise remain unknown.
+
+Improvement cards distinguish new samples after closure for insufficient evidence, recurrence in a verified scope and unclassified reopenings. Recovered host cancellations have a separate count. The high request count rule groups requests by review attempt, using individual invocations for legacy receipts.
+
+The AI audit summary shows costs with receipts and the count of unpriced runs. It breaks out sampling coverage for zero-finding reviews and those assigned specialists.
+
+**Independent AI audit** is optional. After migration `050_blind_audit`, enable evaluation and `blind_audit_enabled`. Give `blind_audit_daily_budget_usd` a positive number. Use persistent storage, the same sealing key and a priced model with token limits. Set `blind_audit_sample_rate` from 0 to 1 (default 0.1). Set `blind_audit_model_chain` to an existing model group or leave it unset to inherit the final review chain after routing and escalation. The worker sends only numbered patch rows to the first model. Each audit allows one request, with no retries on another model. The sample shows the chain and model used. It can sample completed reviews with no findings. Dry runs, sensitive inputs, unpinned revisions and patches or row payloads over 64 KiB are excluded.
+
+Under **Review sample audits**, compare sampled, completed and unknown runs. A new location (file number and line) may still describe an existing finding. Human follow-up is optional. Only human audits contribute to precision and recall. The worker never publishes findings or fills historical runs.
+
 For eligible built-in GitHub and Gitea PR reviews, migration and destructive changes trigger parallel migration and recovery checks. Transactions and configured paths trigger recovery checks. Each selected role can request one independent verification. Results stay internal and never change published comments. Set the budget to zero to stop new calls.
 
 A unique match across three consecutive distinct heads on the same PR and baseline prompts a design review. The hint leaves human labels and issue status unchanged.
@@ -336,6 +348,14 @@ ready snapshots, and measured roots. Gaps mark hours without a completed
 measurement. Coarser capacity points show the latest measured hour in each
 interval, whose timestamp is visible in the details.
 
+For each repository, compare **full controls** and **adaptive full builds** with incremental updates. Both full counts represent planned builds. They share a latency histogram and are excluded from failure fallbacks. Exact hits and first builds do not train the policy.
+
+After at least two updates and two controls, AICR prefers full builds if the fastest update takes over 5% longer than the median full build. For this check, use the higher of the two middle values for an even sample count. Otherwise it collects up to eight samples of each type. It favors incremental builds when p50 drops at least 10% and p95 does not increase. After seven consecutive builds of one type, it probes the other again.
+
+Cross-revision indexing defaults to on. Set `search.tgrep.incremental: false` and restart to disable it. **Code search** distinguishes exact snapshot hits from incremental builds. Coverage divides incremental publications by all preparations requesting this strategy. Success divides them by publications plus full fallbacks, including failed fallbacks. The fallback rate uses the same denominator and counts both successful and failed fallbacks. Compare p50 and p95 bucket upper bounds for initial and updated indexes.
+
+With migration `049_search_expiry`, TTL miss rate counts lookups that failed due to age divided by lookups with recorded outcomes. The inventory share divides expired snapshots by ready snapshots at sampling time. Missing data stays unavailable. A lease can retain an expired snapshot. Track retention removals separately.
+
 For a controlled default-policy evaluation, run
 `node packages/server/scripts/evaluate-tgrep-strategy.mjs --repository /path/to/repository --output /path/to/knowledge/evaluations/tgrep/repository-a.json --pairs 8`.
 It compares full and incremental preparation on the same two revisions and query in isolated cache directories,
@@ -343,7 +363,7 @@ without model calls, review publication, or changes to existing caches. Use `--q
 that need a different fixed search term. Reports contain only hashes, revisions, entry/byte counts, timings,
 fallbacks, and query equality. The improvement loop examines the first 16 JSON entries in filename order and skips malformed, oversized or invalid reports. It requires consistent results,
 at least 8 pairs per repository, no fallback, at least 10% p50 improvement, and no p95 regression before it suggests
-an enable candidate. Correctness mismatches or a p50 regression above 5% keeps the default disabled; other outcomes
+an enable candidate. A query mismatch or a p50 regression above 5% prompts a recommendation to disable updates. Other outcomes
 are inconclusive. Reports guide diagnosis only and never change configuration automatically.
 
 Choose a time window and optionally enter a workspace ID

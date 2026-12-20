@@ -20,7 +20,7 @@ export const REVIEW_MODEL_REQUESTS_SQL = `
 `;
 
 export type ModelRequestPhase = "primary" | "follow_up" | "diff_summary" | "session_compaction" | "compaction" | "classifier"
-  | "subagent" | "long_task_step" | "long_task_verify" | "candidate_verify" | "feedback_analysis"
+  | "subagent" | "long_task_step" | "long_task_verify" | "blind_audit" | "candidate_verify" | "feedback_analysis"
   | "specialist_migration" | "specialist_recovery" | "specialist_verify"
   | "specialist_access" | "specialist_deployment" | "specialist_concurrency" | "specialist_compatibility"
   | "specialist_configuration" | "specialist_performance" | "specialist_memory_safety"
@@ -29,7 +29,7 @@ type ModelIdentity = { readonly providerId: string; readonly modelId: string };
 type RunIdentity = { readonly workspaceId: string; readonly runId: string };
 type NodeAttemptRef = { readonly version: number; readonly nodeId: string; readonly attemptId: string };
 
-const TOKEN_FIELDS = ["promptTokens", "completionTokens", "totalTokens", "cachedPromptTokens", "cacheCreationTokens"] as const;
+const TOKEN_FIELDS = ["promptTokens", "completionTokens", "reasoningTokens", "totalTokens", "cachedPromptTokens", "cacheCreationTokens"] as const;
 type Usage = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
 
 const INTERRUPTION_REASONS = ["response_limit", "upstream_connection", "upstream_read", "missing_body",
@@ -37,6 +37,7 @@ const INTERRUPTION_REASONS = ["response_limit", "upstream_connection", "upstream
 const FINISH_REASONS = ["stop", "length", "content_filter", "tool_calls", "other"] as const;
 
 export interface ReviewModelRequestReceipt {
+  readonly timing?: { dispatchMs: number; elapsedMs: number; headersMs?: number; firstByteMs?: number };
   readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
   readonly status?: number;
   readonly finishReason?: (typeof FINISH_REASONS)[number];
@@ -75,6 +76,11 @@ function encodeReceipt(receipt: ReviewModelRequestReceipt, turn: number): string
       ? receipt.finishReason : undefined,
     interruptionReason: state === "interrupted" && interruptionReason && INTERRUPTION_REASONS.includes(interruptionReason)
     ? interruptionReason : undefined,
+    timing: receipt.timing && valid(receipt.timing.dispatchMs) && valid(receipt.timing.elapsedMs) ? {
+      dispatchMs: receipt.timing.dispatchMs, elapsedMs: receipt.timing.elapsedMs,
+      headersMs: valid(receipt.timing.headersMs) ? receipt.timing.headersMs : undefined,
+      firstByteMs: valid(receipt.timing.firstByteMs) ? receipt.timing.firstByteMs : undefined,
+    } : undefined,
     stream: stream && valid(stream.elapsedMs) && valid(stream.remainingMs) && valid(stream.bytes) ? {
       elapsedMs: stream.elapsedMs, remainingMs: stream.remainingMs, bytes: stream.bytes,
       headersMs: valid(stream.headersMs) ? stream.headersMs : undefined,
@@ -121,6 +127,11 @@ export function createReviewModelRequestStore(store: StoreDb, namespace: string)
           };
         },
       };
+    },
+    async firstRequestAt({ workspaceId, runId }: RunIdentity) {
+      const [row] = await query<{ earliest: number | string | null }>(`SELECT MIN(started_at) AS earliest
+        FROM review_model_requests WHERE namespace = ? AND workspace_id = ? AND run_id = ?`, namespace, workspaceId, runId);
+      return row?.earliest == null ? undefined : Number(row.earliest);
     },
     async readRun({ workspaceId, runId }: RunIdentity) {
       const rows = await query<ReadRow>(`SELECT invocation_id, model_turn, phase, provider_id, model_id, receipt_json, attempt_json

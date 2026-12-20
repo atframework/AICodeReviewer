@@ -921,7 +921,7 @@ agent:
 #   tgrep:
 #     enabled: true
 #     # data_dir: /app/data/tgrep-cache  # optional server-local cache root
-#     incremental: false       # opt in on Linux to isolated, cross-revision Git index updates
+#     incremental: true        # Adapt per repository by default. Set false and restart to force full builds.
 #     index_ttl_seconds: 86400   # rebuild on next use after 24h
 #     cleanup_after_days: 7      # delete caches unused for 7 days
 #     build_timeout_seconds: 600 # bound one checkout/index build
@@ -992,6 +992,12 @@ review:
   #     candidate_daily_budget_usd: 0   # Independent UTC workspace budget for one candidate per hosted GitHub/Gitea PR review. Requires AICR_CONFIG_SECRETS_KEY.
   #     specialist_daily_budget_usd: 0  # Separate UTC workspace budget for data integrity discovery and verification. Same key requirement.
   #     # Both candidate and specialist budgets accept unlimited to remove their respective daily cost limits.
+  #     # Omit specialist_timeout_seconds to inherit agent.timeout_seconds.
+  #     # Omit specialist_max_attempts to inherit the provider, LLM or primary queue limit, including the first try.
+  #     blind_audit_model_chain: audit  # Optional model group. Omit to inherit the final review chain. Uses the first model.
+  #     blind_audit_enabled: false      # Optional, independent patch-only review. No manual decision required.
+  #     blind_audit_sample_rate: 0.1    # Stable per workspace and review run, including clean reviews.
+  #     blind_audit_daily_budget_usd: 0 # Requires a positive numeric budget and a priced model with token limits.
   #     specialist_max_roles: 4  # 1–9 per batch. Each selected role gets one check and at most one verification.
   #     specialist_data_paths: ["db/ledger", "src/payments.ts"]  # Also check recovery for these files and directories, relative to the repository root.
   #     specialist_extended: false  # Include memory safety and other extended roles within the batch limit.
@@ -1012,6 +1018,11 @@ review:
     - "**/*.min.js"
     - "**/*.lock"
   max_files: 2000 # cap on filter-passing analyzed files; excluded files never count
+  # Optional cumulative limits for built-in auto-commit runs with durable model receipts.
+  # Omit for no additional limit. Replace the placeholders with positive integers.
+  # max_task_requests: <physical attempts across recoveries>
+  # max_task_tokens: <reported tokens checked before each new request>
+  # max_task_seconds: <analysis seconds including recovery gaps>
   max_patch_bytes: 20971520 # 20 MiB budget over the analyzed diff only; oversized analyzed patches are rejected before model calls
   skip_lgtm: true
   output_language: en # en | zh-CN | ja | …

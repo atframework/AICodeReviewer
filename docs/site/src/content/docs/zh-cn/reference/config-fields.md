@@ -588,7 +588,7 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `search.tgrep.enabled` | boolean | `true` | 安装 tgrep 时启用索引搜索。 |
-| `search.tgrep.incremental` | boolean | `false` | 启用 Git 跨版本索引更新。要求 tgrep 1.2.7、Linux 用户与网络命名空间、Landlock 和受支持的本地文件系统。条件不足时执行全量构建。重启服务后生效。 |
+| `search.tgrep.incremental` | boolean | `true` | 根据各 Git 仓库近期构建耗时选择全量或跨版本增量构建。要求 tgrep 1.2.7、Linux 用户与网络命名空间、Landlock 和受支持的本地文件系统。条件不足时执行全量构建。重启服务后生效。 |
 | `search.tgrep.data_dir` | string | `<instanceRoot>/.tgrep-cache` | 可选的服务端本地缓存根目录。相对路径以配置基准目录为准。 |
 | `search.tgrep.index_ttl_seconds` | int > 0 | `86400` | 快照可复用的最长时间。到期后下一次评审该 revision 时重新构建。 |
 | `search.tgrep.cleanup_after_days` | int > 0 | `7` | 最近使用的快照和私有构建缓存可闲置保留的天数。在途评审继续持有原快照。 |
@@ -602,6 +602,9 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.include` | string[] | `["**/*"]` | 路径 glob：`*` 只匹配当前目录，`**` 匹配零个或多个目录 |
 | `review.exclude` | string[] | `["**/vendor/**", "**/*.min.js", "**/*.lock"]` | 排除的 glob 模式（在 include 之后应用） |
 | `review.max_files` | int > 0 | `2000` | 单次评审最大分析文件数；只统计通过 `review.include`/`exclude` 过滤的文件——超出上限的过滤后路径被截断并记录可见日志，被排除的文件从不计数 |
+| `review.max_task_requests` | 正整数 | 未设置 | 内置自动提交评审同一运行的累计请求上限。需持久化请求账本，计入分类、摘要、主审和重试。 |
+| `review.max_task_tokens` | 正整数 | 未设置 | 同一运行累计已上报 Token 达到阈值后停止发起请求。最后一次可能超额，缺失用量无法估算。 |
+| `review.max_task_seconds` | 1–2147483 | 未设置 | 内置自动提交评审分析时限。恢复从首条请求记录起算，含等待，不限制独立发布恢复。 |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch 预算（20 MiB），只计分析用 diff：被评审过滤规则排除的文件从不计入；分析集超额在调用模型前拒绝，拒绝原因以失败 run 显示在 Recent Runs |
 | `review.routing.enabled` | boolean | 关闭 | 在评审派发前分类。工作区和命中的路由规则可覆盖此设置。 |
 | `review.routing.strategy_name` | string | `tiered-review` | 随每次评审选路保存的名称，用于管理端统计。 |
@@ -615,6 +618,12 @@ v2 部署设置 `agent.default: builtin`。参考表保留读取旧配置修订�
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | 每个工作区的 UTC 日预算，单位为美元，两个对照方向共用。设为零仍保留内联回判，后台对照调用次数为零。 |
 | `review.routing.evaluation.candidate_daily_budget_usd` | number or `"unlimited"` | `0` | `unlimited` 取消日费用上限，允许调用未定价模型。每个工作区独立的候选复核 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
 | `review.routing.evaluation.specialist_daily_budget_usd` | number or `"unlimited"` | `0` | `unlimited` 取消日费用上限，允许调用未定价模型。专项检查与核验的工作区独立 UTC 日预算，单位为美元。零表示停用。需要启用评估、持久化存储和 `AICR_CONFIG_SECRETS_KEY`。 |
+| `review.routing.evaluation.specialist_timeout_seconds` | number | 继承 | 每次发现或核验的秒数，含重试。默认继承生效的 `agent.timeout_seconds`。 |
+| `review.routing.evaluation.specialist_max_attempts` | number | 继承 | 最大尝试次数，含首次。依次继承提供方、LLM、队列配置。队列默认 3 次。 |
+| `review.routing.evaluation.blind_audit_model_chain` | string | 继承主审 | 盲审使用的已有模型组名。省略时继承主审最终选用的模型链。每次只调用链首模型。 |
+| `review.routing.evaluation.blind_audit_enabled` | boolean | `false` | 对完成的评审独立抽样盲审。需要评估、持久化存储、`AICR_CONFIG_SECRETS_KEY` 和正数预算。 |
+| `review.routing.evaluation.blind_audit_sample_rate` | number | `0.1` | 范围 0–1，按工作区和运行 ID 稳定抽样。 |
+| `review.routing.evaluation.blind_audit_daily_budget_usd` | number | `0` | 每个工作区单独的 UTC 日预算，最高 100 万美元。零停用。需要模型价格和 token 上限。 |
 | `review.routing.evaluation.specialist_max_roles` | number | `4` | 每批最多选取的专项角色数，范围 1–9。每个入选角色最多追加一次独立核验。 |
 | `review.routing.evaluation.specialist_extended` | boolean | `false` | 在同一专项预算内增加权限、部署、内存安全、并发、兼容性、配置和性能检查。 |
 | `review.routing.evaluation.candidate_context_enabled` | boolean | `false` | 候选复核可使用主审当轮已读且明确引用的调用方行。 |

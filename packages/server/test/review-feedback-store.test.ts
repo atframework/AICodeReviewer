@@ -2,7 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createReviewEvent, parseEffectiveConfig, triggerSchema } from "@aicr/core";
-import { closeStoreDb, createReviewFeedbackStore, createSpecialistShadowStore, createStoreDb, getOverviewStats } from "@aicr/store";
+import { closeStoreDb, createBlindAuditStore, createReviewFeedbackStore, createSpecialistShadowStore, createStoreDb, getOverviewStats } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { Hono } from "hono";
 import { createQualityReader } from "../src/review-quality-route.js";
@@ -37,6 +37,13 @@ it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits completed reviews
       triggers: [{ name: "git", kind: "github" }],
       workspaces: { instances: { ws: { source_repo: { trigger: "git", repo: "org/example" } } } } });
     const store = createReviewFeedbackStore(db, "sample");
+    const ai = createBlindAuditStore(db, "sample");
+    expect(await ai.enqueue("clean", "ws", "digest", "snapshot", "sealed")).toBe(true);
+    const aiJob = (await ai.claim())!;
+    expect(await ai.start(aiJob, { costMicros: 100, dailyBudgetMicros: 100, maxConcurrent: 1 })).toBe("started");
+    expect(await ai.settle(aiJob, { state: "reviewed", modelChain: "group-audit", locations: [
+      { fileNumber: 1, line: 2, category: "correctness", additional: true, claim: "private diagnostic" },
+    ] }, 40)).toBe(true);
     let active = true;
     const reader = createQualityReader(store, async () => ({ config, active: async () => active, webhook: () => undefined }), "admin");
     const app = new Hono().get("/", reader).post("/", reader);
@@ -50,6 +57,9 @@ it.each(pgAudit ? ["sqlite", "postgres"] : ["sqlite"])("audits completed reviews
     expect((await app.request(url + "&format=summary")).status).toBe(400);
     expect((await app.request(url + "2")).status).toBe(404);
     const page = await read();
+    expect(page).toMatchObject({ blindAudit: { sampled: 1, reviewed: 1, additional: 1, knownCostMicros: 40 } });
+    expect(page.rows.find(row => row.id === "clean")).toMatchObject({ counts: null,
+      blindAudit: { state: "reviewed", modelChain: "group-audit", additional: 1, locations: [{ fileNumber: 1, line: 2 }] } });
     expect(page.rows.map(row => row.id)).toEqual(["some", "empty", "clean", "suppressed"]);
     expect(page).toMatchObject({ incidents: [{ id: "failed", status: "failed", reason: "timeout" },
       { id: "timeout", status: "timeout", reason: "timeout" }], incidentsTruncated: false });

@@ -823,13 +823,40 @@ export interface GiteaPullRequestReviewDispatcher {
 	publishSummary?(summary: string, problems?: readonly ReviewProblem[], options?: PullRequestReviewPublishOptions): Promise<DispatchResult>;
 }
 
+// Retain only bounded response metadata. Neither request URLs nor arbitrary response text enter diagnostics.
+export function githubFailureDetails(response: ResponseLike, operation: "lookup" | "create" | "update" | "comment" | "review" | "labels" | "assignees",
+	body: string, fields?: unknown) {
+	const header = (name: string) => response.headers?.get(name)?.trim() ?? "";
+	const seconds = (name: string) => /^\d{1,12}$/u.test(header(name)) ? Number(header(name)) : undefined;
+	const id = header("x-github-request-id");
+	const permissions = header("x-accepted-github-permissions");
+	const remaining = seconds("x-ratelimit-remaining");
+	const retryAfter = seconds("retry-after");
+	let message = "";
+	try {
+		const payload = JSON.parse(body.slice(0, 8192));
+		if (typeof payload?.message === "string") message = payload.message;
+	} catch { /* Only classify explicit signals. */ }
+	const reason = remaining === 0 || /API rate limit exceeded/iu.test(message) ? "rate_limit" :
+		/secondary rate limit|abuse detection/iu.test(message) ? "secondary_rate_limit" :
+		/resource not accessible by (?:integration|personal access token)|insufficient permissions/iu.test(message) ? "permission" :
+		response.status === 429 || retryAfter !== undefined ? "retry_later" : "unknown";
+	return { operation, reason, remaining, reset: seconds("x-ratelimit-reset"), retryAfter,
+		...(/^[A-F0-9:]{5,100}$/iu.test(id) ? { requestId: id } : {}),
+		...(/^[a-z_ -]+=(?:read|write|admin)(?:[,;] *[a-z_ -]+=(?:read|write|admin))*$/iu.test(permissions) && permissions.length <= 512
+			? { acceptedPermissions: permissions } : {}),
+		...(fields && typeof fields === "object" ? { labels: "labels" in fields, assignees: "assignees" in fields } : {}) };
+}
+
 export class OutputDispatchError extends Error {
+	readonly github?: ReturnType<typeof githubFailureDetails>;
 	readonly status?: number;
 	readonly responseBody?: string;
 
-	constructor(message: string, options: { readonly status?: number; readonly responseBody?: string } = {}) {
+	constructor(message: string, options: { readonly status?: number; readonly responseBody?: string; readonly github?: ReturnType<typeof githubFailureDetails> } = {}) {
 		super(message);
 		this.name = "OutputDispatchError";
+		if (options.github) this.github = options.github;
 		if (options.status !== undefined) {
 			this.status = options.status;
 		}
@@ -1401,9 +1428,10 @@ export function createGithubPullRequestReviewDispatcher(
 		});
 
 		if (!response.ok) {
+			const responseBody = await response.text();
 			throw new OutputDispatchError(`GitHub review API returned ${response.status}.`, {
 				status: response.status,
-				responseBody: await response.text(),
+				responseBody, github: githubFailureDetails(response, "review", responseBody),
 			});
 		}
 
@@ -1425,9 +1453,10 @@ export function createGithubPullRequestReviewDispatcher(
 		});
 
 		if (!response.ok) {
+			const responseBody = await response.text();
 			throw new OutputDispatchError(`GitHub comment API returned ${response.status}.`, {
 				status: response.status,
-				responseBody: await response.text(),
+				responseBody, github: githubFailureDetails(response, "comment", responseBody),
 			});
 		}
 
@@ -1473,9 +1502,10 @@ export function createGithubPullRequestReviewDispatcher(
 		});
 
 		if (!response.ok) {
+			const responseBody = await response.text();
 			throw new OutputDispatchError(`GitHub comment update API returned ${response.status}.`, {
 				status: response.status,
-				responseBody: await response.text(),
+				responseBody, github: githubFailureDetails(response, "update", responseBody),
 			});
 		}
 
@@ -1815,9 +1845,10 @@ export function createGithubIssueDispatcher(options: GithubIssueOptions): Github
 			});
 
 			if (!response.ok) {
+				const responseBody = await response.text();
 				throw new OutputDispatchError(`GitHub issue API returned ${response.status}.`, {
 					status: response.status,
-					responseBody: await response.text(),
+					responseBody, github: githubFailureDetails(response, "comment", responseBody),
 				});
 			}
 
@@ -2232,9 +2263,12 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 		});
 
 		if (!response.ok) {
+			const operation = endpoint.endsWith("/labels") ? "labels" : endpoint.endsWith("/assignees") ? "assignees"
+				: method === "GET" ? "lookup" : method === "PATCH" ? "update" : endpoint.endsWith("/comments") ? "comment" : "create";
+			const responseBody = await response.text();
 			throw new OutputDispatchError(`GitHub problem issue API returned ${response.status}.`, {
 				status: response.status,
-				responseBody: await response.text(),
+				responseBody, github: githubFailureDetails(response, operation, responseBody, body),
 			});
 		}
 

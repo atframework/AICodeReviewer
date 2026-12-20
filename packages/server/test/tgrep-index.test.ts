@@ -8,6 +8,8 @@ import {
   readdir,
   rename,
   rm,
+  stat,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -19,6 +21,7 @@ import { executeTgrepSearch } from "@aicr/mcp-output";
 import { closeStoreDb, createSearchSnapshotLeaseStore, createStoreDb } from "@aicr/store";
 import { buildTgrepGuidance, TgrepIndexManager } from "../src/tgrep-index.js";
 import { measureTgrepCacheRoots } from "../src/tgrep-cache-footprint.js";
+import { chooseBuild, readBuildCosts, recordBuildCost } from "../src/tgrep-build-policy.js";
 import { builderDirectory, type TgrepIncrementalHost } from "../src/tgrep-incremental-builder.js";
 import { reconcileTgrep } from "../src/tgrep-reconcile-runner.js";
 
@@ -324,10 +327,10 @@ describe("TgrepIndexManager", () => {
     },
   );
 
-  it("reuses fresh snapshots, separates concurrent revisions and renews on TTL", async () => {
+  it("reuses fresh snapshots, separates concurrent revisions and renews on TTL in full-build mode", async () => {
     const spawnProcess = vi.fn(spawnIndexer);
     const manager = new TgrepIndexManager({
-      config: resolveSearchTgrepConfig(undefined),
+      config: { ...resolveSearchTgrepConfig(undefined), incremental: false },
       spawnProcess: spawnProcess as typeof spawn,
       now: () => now,
     });
@@ -352,6 +355,10 @@ describe("TgrepIndexManager", () => {
     now += dayMs;
     const renewed = await manager.prepare(prepareInput());
     expect(renewed.indexDir).not.toBe(first.indexDir);
+    expect(manager.statistics().evaluation.lookup).toMatchObject({ hit: 1, absent: 2, ttl: 1, measured: 4, expiryRate: 0.25 });
+    await manager.sweepAndMeasure(root);
+    expect(manager.statistics().cache).toMatchObject({ readySnapshots: 3, expiredSnapshots: 2 });
+
     const metrics = manager.metrics.prometheus();
     expect(metrics).toContain('aicr_tgrep_snapshot_lookups_total{outcome="hit"} 1');
     expect(metrics).toContain('aicr_tgrep_snapshot_lookups_total{outcome="miss"} 3');
@@ -607,6 +614,72 @@ describe("TgrepIndexManager", () => {
     await handle.release?.();
   });
 
+  it("learns from successful builds by scope, re-probes and ignores stale or damaged history", async () => {
+    const state = await readBuildCosts(root, "repo-A", now, dayMs);
+    const record = (outcome: string, duration: number) => recordBuildCost(root, state, outcome, duration, now);
+    await record("seeded", 3000);
+    await record("attempt_cancelled", 100);
+    expect(state.incremental).toEqual([]);
+    for (let i = 0; i < 2; i++) {
+      expect(chooseBuild(state)).toBe("incremental");
+      await record("published", 900);
+    }
+    for (let i = 0; i < 2; i++) {
+      expect(chooseBuild(state)).toBe("control_full");
+      await record("control_full", 350);
+    }
+    expect(chooseBuild(await readBuildCosts(root, "repo-A", now, dayMs))).toBe("adaptive_full");
+    expect(chooseBuild(await readBuildCosts(root, "repo-B", now, dayMs))).toBe("incremental");
+    expect(chooseBuild(await readBuildCosts(root, "repo-A", now + dayMs, dayMs))).toBe("incremental");
+    const noisy = { ...state, incremental: [758, 951], full: [510, 538, 845] };
+    expect(chooseBuild(noisy)).toBe("adaptive_full");
+    expect(chooseBuild({ ...noisy, full: [510, 845] })).toBe("incremental");
+    for (let n = 0; n < 5; n++) await record("adaptive_full", 320);
+    expect(chooseBuild(state)).toBe("incremental");
+    await record("fallback_ready", 1100);
+    await record("fallback_failed", 1200);
+    expect(chooseBuild(state)).toBe("adaptive_full");
+    expect(state.incremental).toEqual([900, 900]);
+    expect(state.full).toHaveLength(7);
+    const good = { ...state, failures: 0, consecutive: 1, full: Array(8).fill(1000), incremental: Array(8).fill(800) };
+    expect(chooseBuild(good)).toBe("incremental");
+    expect(chooseBuild({ ...good, consecutive: 7 })).toBe("control_full");
+    expect(chooseBuild({ ...good, incremental: [...good.incremental.slice(1), 1001] })).toBe("adaptive_full");
+    expect(chooseBuild({ ...good, incremental: Array(8).fill(901) })).toBe("adaptive_full");
+    await writeFile(join(root, ".aicr-tgrep-cost-v1.json"), "bad entry");
+    expect((await readBuildCosts(root, "repo-A", now, dayMs)).full).toEqual([]);
+  });
+
+  it("runs a full control without updating the private predecessor and serves the resulting cache hit", async () => {
+    const modes: string[] = [];
+    const host: TgrepIncrementalHost = {
+      lock: async () => ({ release: async () => {} }), probe: async () => true,
+      update: async (mode, checkout, index) => {
+        modes.push(mode);
+        await exec(process.execPath, ["-e", fakeIndex, index, checkout]);
+      },
+    };
+    const create = () => new TgrepIndexManager({ config: resolveSearchTgrepConfig(undefined),
+      spawnProcess: spawnIndexer as typeof spawn, incrementalHost: host, logger: () => {} });
+    const manager = create();
+    for (let i = 0; i < 3; i++) {
+      const handle = await manager.prepare(prepareInput(i ? await commit("revision " + i) : revision));
+      expect(handle.state).toBe("ready");
+      await handle.release?.();
+    }
+    const restarted = create();
+    const input = prepareInput(await commit("revision three"));
+    const control = await restarted.prepare(input);
+    expect(control.state).toBe("ready");
+    const reused = await restarted.prepare(input);
+    expect(reused.indexDir).toBe(control.indexDir);
+    expect(await readFile(join(control.checkoutDir, "app.ts"), "utf8")).toBe("revision three");
+    expect(modes).toEqual(["seed", "reconcile", "reconcile"]);
+    expect(restarted.statistics()).toMatchObject({ evaluation: { incremental: {
+      requested: 1, control_full: 1, attempts: 0, fallback_ready: 0 } }, lookups: { hit: 1, miss: 1 } });
+    await Promise.all([control.release?.(), reused.release?.()]);
+  });
+
   it("falls back once after an interrupted reconciliation and cannot reuse the dirty builder", async () => {
     const modes: string[] = [];
     const host: TgrepIncrementalHost = {
@@ -652,7 +725,11 @@ describe("TgrepIndexManager", () => {
     const a = await manager.prepare(prepareInput());
     const b = await manager.prepare(prepareInput(await commit("second.revision\n")));
     expect(modes).toEqual(["seed", "reconcile"]);
-    await writeFile(join(a.cacheRoot, "..", builderDirectory, "checkout", "app.ts"), "corrupted-private-predecessor\n");
+    const predecessor = join(a.cacheRoot, "..", builderDirectory, "checkout", "app.ts");
+    const original = await stat(predecessor);
+    await writeFile(predecessor, "forged.revision\n");
+    await utimes(predecessor, original.atime, original.mtime);
+    expect((await stat(predecessor)).size).toBe(original.size);
     const c = await manager.prepare(prepareInput(await commit("third.revision\n")));
     expect([a.state, b.state, c.state]).toEqual(["ready", "ready", "ready"]);
     expect(modes).toEqual(["seed", "reconcile", "seed"]);
@@ -670,7 +747,7 @@ describe("TgrepIndexManager", () => {
     });
     const host: TgrepIncrementalHost = { lock: async () => ({ release: async () => {} }), probe: async () => true, update };
     const manager = new TgrepIndexManager({
-      config: { ...resolveSearchTgrepConfig(undefined), incremental: true },
+      config: resolveSearchTgrepConfig(undefined),
       spawnProcess, incrementalHost: host, logger: () => {},
     });
     await writeFile(join(sourceRoot, ".gitattributes"), "excluded.txt export-ignore\nexpand.txt export-subst\n");

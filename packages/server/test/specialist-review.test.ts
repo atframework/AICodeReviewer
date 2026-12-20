@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createConfigSecretSealing, createReviewEvent } from "@aicr/core";
 import { createResilientChatClient, dispatchDirectModelRequest, LlmProviderError, type ChatCompletionInput } from "@aicr/llm";
-import { closeStoreDb, createReviewModelRequestStore, createSpecialistShadowStore, createStoreDb } from "@aicr/store";
+import { closeStoreDb, createBlindAuditStore, createReviewModelRequestStore, createSpecialistShadowStore, createStoreDb } from "@aicr/store";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { describe, expect, it, vi } from "vitest";
-import { enqueueSpecialistShadow, preparePatchShadow } from "../src/candidate-shadow.js";
+import { enqueueBlindAudit, enqueueSpecialistShadow, preparePatchShadow } from "../src/candidate-shadow.js";
 import { assessBusinessRisk } from "../src/review-business-risk.js";
 import { readTrustedChecks, trustedCheckFile, type TrustedReviewChecks } from "../src/trusted-review-checks.js";
 import { buildReviewClassificationInput } from "../src/review-task-classifier.js";
@@ -59,7 +59,10 @@ async function setup(reply: (system: string) => unknown, postgres = false, value
       ...(usage ? { usage: { promptTokens: 100, completionTokens: 10 } } : {}) };
   });
   const llm = createResilientChatClient({
-    clientFactory: () => ({ complete: request => dispatchDirectModelRequest(request, () => send(request)) }),
+    clientFactory: () => ({ async complete(request) {
+      const response = await dispatchDirectModelRequest(request, async () => new Response(JSON.stringify(await send(request))));
+      return response.json();
+    } }),
     retry: { maxAttempts: 2, backoff: { kind: "constant", baseMs: 1, jitter: false } },
     providers: [{ id: "mock", kind: "openai_compatible" }], fallbackChain: [],
   });
@@ -70,17 +73,82 @@ async function setup(reply: (system: string) => unknown, postgres = false, value
   };
   let enabled = true;
   const allow = vi.fn(async () => enabled ? { llm, model, budgetMicros: 100_000, extended, maxRoles } : undefined);
-  const claim = async () => {
+  const claim = async (policy?: { maxAttempts: number; timeoutMs: number }) => {
     expect(await enqueue()).toBe(true);
     const job = (await queue.claim())!;
     const key = { workspaceId: "ws", runId: job.executionId };
     const journal = ledger.journal(key);
-    const plan = await preparePatchShadow("specialist", job, sealing, journal, allow);
+    const plan = await preparePatchShadow("specialist", job, sealing, journal, policy ? async () => ({ ...((await allow())!), ...policy, budgetMicros: 1_000_000 }) : allow);
     if (typeof plan === "string") throw new Error(plan);
     return { job, key, journal, plan };
   };
   return { db, queue, ledger, allow, revoke: () => { enabled = false; }, claim, send, enqueue, close };
 }
+
+it("retries transient discovery and verification separately within the inherited request deadline", async () => {
+  const seen = new Set<string>();
+  const ctx = await setup(system => {
+    if (!seen.has(system)) {
+      seen.add(system);
+      throw new LlmProviderError("transient", { status: 503 });
+    }
+    return system.startsWith("Review migration") ? finding : system.startsWith("Review failure")
+      ? { state: "none", checked: 1 } : confirmed;
+  });
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  try {
+    const { job, plan } = await ctx.claim({ maxAttempts: 3, timeoutMs: 1_800_000 });
+    expect(job.remainingMs).toBeGreaterThan(3 * 1_800_000);
+    expect(plan.reservationMicros).toBeGreaterThan(100_000);
+    expect(await ctx.queue.start(job, { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros, maxConcurrent: 1 })).toBe("started");
+    const result = await plan.execute(new AbortController().signal);
+    expect(result.assessment).toMatchObject({ state: "completed", requests: 6,
+      checks: [{ verdict: "confirmed" }, { state: "none" }] });
+    expect(timeout).toHaveBeenCalledWith(1_800_000);
+    expect(timeout).not.toHaveBeenCalledWith(25_000);
+    expect(timeout).not.toHaveBeenCalledWith(120_000);
+    expect(await ctx.queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+    const agents = (await ctx.queue.agents([{ id: "run", workspaceId: "ws" }])).get("run");
+    expect(agents).toMatchObject({ requests: 6, verificationRequests: 2, failed: [], failureDetails: [] });
+    expect(agents?.queueMs).toBeGreaterThanOrEqual(0);
+    expect(agents?.timings).toHaveLength(6);
+    expect(agents?.timings?.filter(timing => timing.retry)).toHaveLength(3);
+    expect(agents?.timings?.filter(timing => timing.firstByteMs !== undefined && timing.headersMs !== undefined)).toHaveLength(3);
+    expect(result.costMicros).toBeNull();
+  } finally { timeout.mockRestore(); await ctx.close(); }
+});
+
+it.each([false, true])("isolates AI audits from primary findings and enforces a separate budget (reported=%s)", async reported => {
+  const ctx = await setup(() => ({ state: "reviewed", findings: [
+    { anchor: 1, cause: 1, category: "reliability", claim: "potentially lost orders" },
+  ] }));
+  try {
+    const queue = createBlindAuditStore(ctx.db, "test");
+    const snapshot = { ...input, problems: reported ? [{ file: "migrations/001.sql", line: 1,
+      category: "data_loss", message: "private primary verdict", severity: "high" as const }] : [] };
+    expect(await enqueueBlindAudit(queue, sealing, model, snapshot, 0, 1800000)).toBe(false);
+    expect(await enqueueBlindAudit(queue, sealing, model, snapshot, 1, 1800000, "independent")).toBe(true);
+    expect(await enqueueBlindAudit(queue, sealing, model, snapshot, 1, 1800000)).toBe(false);
+    const job = (await queue.claim())!;
+    const journal = ctx.ledger.journal({ workspaceId: "ws", runId: job.executionId });
+    const grant = { ...(await ctx.allow())!, blindRate: 1 };
+    const prepare = (budgetMicros: number, blindRate = 1) => preparePatchShadow("blind", job, sealing, journal,
+      async (_event, _snapshot, chain) => chain === "independent" ? { ...grant, blindRate, budgetMicros } : undefined);
+    expect(await preparePatchShadow("blind", job, sealing, journal,
+      async () => ({ ...grant, model: { ...model, modelId: "other" } }))).toBe("disabled");
+    expect(await prepare(1)).toBe("shadow_budget");
+    expect(await prepare(100_000, 0)).toBe("disabled");
+    const plan = await prepare(100_000);
+    if (typeof plan === "string") throw new Error(plan);
+    expect(await queue.start(job, { costMicros: plan.reservationMicros, dailyBudgetMicros: plan.budgetMicros, maxConcurrent: 1 })).toBe("started");
+    const result = await plan.execute(new AbortController().signal);
+    expect(result.assessment).toMatchObject({ state: "reviewed", modelChain: "independent", findings: 1, additional: reported ? 0 : 1, requests: 1 });
+    expect(await queue.settle(job, result.assessment, result.costMicros)).toBe(true);
+    expect(ctx.send).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(ctx.send.mock.calls[0]![0].messages)).not.toMatch(/private primary verdict|hidden-title|reportedRows/u);
+    expect(JSON.stringify(result)).not.toContain("potentially lost orders");
+  } finally { await ctx.close(); }
+});
 
 it("admits P4 and push changes and reports partial coverage for a bounded high-risk sample", async () => {
   const large = { files: [...patch("x".repeat(70000)).files, ...diff.files] };

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, statfs, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { copyOrdinaryIndex, fileHash, publishJson, regularJson, TgrepIndexVerifier, type IndexSeal } from "./tgrep-index-seal.js";
@@ -86,8 +86,8 @@ export const linuxIncrementalHost: TgrepIncrementalHost = {
 interface ArchiveFile {
   readonly hash: string;
   readonly mode: number;
-  readonly mtime: number;
-  readonly ctime: number;
+  readonly mtime: bigint;
+  readonly ctime: bigint;
   readonly ino: bigint;
   readonly size: number;
 }
@@ -99,68 +99,94 @@ interface ArchiveTree {
 
 class UnsupportedTree extends Error {}
 
-async function inventory(root: string, signal: AbortSignal, expected?: { readonly tree: ArchiveTree; readonly checkMetadata: boolean }): Promise<ArchiveTree> {
+function fingerprint(entry: BigIntStats, hash: string): ArchiveFile {
+  return { hash, mode: Number(entry.mode & 0o111n), mtime: entry.mtimeNs, ctime: entry.ctimeNs,
+    ino: entry.ino, size: Number(entry.size) };
+}
+
+async function hashSource(path: string, size: number, signal: AbortSignal) {
+  if (size > 128 * 1024) return fileHash(path, signal);
+  // Bound small reads even if a file grows after the directory check.
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const data = Buffer.allocUnsafe(size + 1);
+    let offset = 0;
+    while (offset < data.length) {
+      signal.throwIfAborted();
+      const { bytesRead } = await handle.read(data, offset, data.length - offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== size) throw new UnsupportedTree();
+    return createHash("sha256").update(data.subarray(0, size)).digest("hex");
+  } finally { await handle.close(); }
+}
+
+async function inventory(root: string, signal: AbortSignal, cached?: ArchiveTree): Promise<ArchiveTree> {
   const files = new Map<string, ArchiveFile>();
   const dirs = new Set<string>();
   const hashes = createHash("sha256");
-  const entries: ({ readonly kind: "dir"; readonly path: string } | {
-    readonly kind: "file"; readonly path: string; readonly absolute: string; readonly mode: number; readonly expectedHash?: string;
-    readonly stat: { readonly mtimeMs: number | bigint; readonly ctimeMs: number | bigint; readonly ino: bigint; readonly size: bigint };
-  })[] = [];
+  const entries: ({ kind: "dir"; path: string } | { kind: "file"; path: string; file: ArchiveFile })[] = [];
   let count = 0;
   let bytes = 0;
+  let identical = !!cached;
   async function walk(relative: string): Promise<void> {
-    if (!(await lstat(join(root, relative))).isDirectory()) throw new UnsupportedTree();
+    signal.throwIfAborted();
     const names = (await readdir(join(root, relative))).sort();
+    count += names.length;
+    if (count > maxEntries) throw new UnsupportedTree();
     const folded = new Set<string>();
-    for (const name of names) {
+    const batchSize = 16;
+    for (let offset = 0; offset < names.length; offset += batchSize) {
       signal.throwIfAborted();
-      const key = name.toLowerCase();
-      if (++count > maxEntries || folded.has(key) || name.includes("\\") || name.includes("\ufffd")) throw new UnsupportedTree();
-      folded.add(key);
-      const path = join(relative, name);
-      const absolute = join(root, path);
-      const entry = await lstat(absolute, { bigint: true });
-      if (entry.isDirectory()) {
-        dirs.add(path);
-        entries.push({ kind: "dir", path });
-        await walk(path);
-        continue;
+      const paths = names.slice(offset, offset + batchSize).map(name => {
+        const key = name.toLowerCase();
+        if (folded.has(key) || name.includes("\\") || name.includes("\ufffd")) throw new UnsupportedTree();
+        folded.add(key);
+        return join(relative, name);
+      });
+      const stats = await Promise.all(paths.map(path => lstat(join(root, path), { bigint: true })));
+      // Always consume in archive order, independent of the order of completed I/O.
+      for (const [index, path] of paths.entries()) {
+        const entry = stats[index]!;
+        if (entry.isDirectory()) {
+          dirs.add(path);
+          if (!cached?.dirs.has(path)) identical = false;
+          entries.push({ kind: "dir", path });
+          await walk(path);
+          continue;
+        }
+        if (!entry.isFile() || entry.nlink !== 1n) throw new UnsupportedTree();
+        bytes += Number(entry.size);
+        if (bytes > maxSourceBytes) throw new UnsupportedTree();
+        const old = cached?.files.get(path);
+        const file = fingerprint(entry, "");
+        const same = old && old.ino !== 0n && old.ino === file.ino && old.size === file.size &&
+          old.mode === file.mode && old.mtime === file.mtime && old.ctime === file.ctime;
+        if (!same) identical = false;
+        entries.push({ kind: "file", path, file: same ? old : file });
       }
-      if (!entry.isFile() || entry.nlink !== 1n) throw new UnsupportedTree();
-      bytes += Number(entry.size);
-      if (bytes > maxSourceBytes) throw new UnsupportedTree();
-      const mode = Number(entry.mode & 0o111n);
-      const cached = expected?.tree.files.get(path);
-      if (expected?.checkMetadata && (!cached || cached.mode !== mode || cached.mtime !== Number(entry.mtimeMs) ||
-        cached.ctime !== Number(entry.ctimeMs) || cached.ino !== entry.ino || cached.size !== Number(entry.size))) {
-        throw new UnsupportedTree();
-      }
-      entries.push({ kind: "file", path, absolute, mode, stat: entry, ...(cached ? { expectedHash: cached.hash } : {}) });
     }
   }
+  if (!(await lstat(root)).isDirectory()) throw new UnsupportedTree();
   await walk("");
-  // Hash a small bounded batch in parallel, then append results in the original
-  // deterministic tree order. The digest and validation semantics are unchanged.
+  if (identical && cached && count === cached.files.size + cached.dirs.size) return cached;
   for (let offset = 0; offset < entries.length; offset += inventoryHashConcurrency) {
+    signal.throwIfAborted();
     const batch = entries.slice(offset, offset + inventoryHashConcurrency);
-    const batchHashes = await Promise.all(batch.map(entry => entry.kind === "file" && entry.expectedHash === undefined
-      ? fileHash(entry.absolute, signal) : Promise.resolve(entry.kind === "file" ? entry.expectedHash ?? "" : "")));
+    const batchHashes = await Promise.all(batch.map(entry => entry.kind === "dir" ? "" :
+      entry.file.hash || hashSource(join(root, entry.path), entry.file.size, signal)));
     for (const [index, entry] of batch.entries()) {
       if (entry.kind === "dir") {
         hashes.update(JSON.stringify([entry.path, "dir"]));
         continue;
       }
       const hash = batchHashes[index]!;
-      files.set(entry.path, { hash, mode: entry.mode, mtime: Number(entry.stat.mtimeMs), ctime: Number(entry.stat.ctimeMs),
-        ino: entry.stat.ino, size: Number(entry.stat.size) });
-      hashes.update(JSON.stringify([entry.path, entry.mode, hash]));
+      files.set(entry.path, entry.file.hash ? entry.file : { ...entry.file, hash });
+      hashes.update(JSON.stringify([entry.path, entry.file.mode, hash]));
     }
   }
-  if (expected && (files.size !== expected.tree.files.size || dirs.size !== expected.tree.dirs.size)) throw new UnsupportedTree();
-  const digest = hashes.digest("hex");
-  if (expected && digest !== expected.tree.digest) throw new UnsupportedTree();
-  return { files, dirs, digest };
+  return { files, dirs, digest: hashes.digest("hex") };
 }
 
 async function copyChanges(
@@ -172,6 +198,9 @@ async function copyChanges(
   signal: AbortSignal,
 ) {
   const changes = { added: 0, modified: 0, removed: 0, unchanged: 0 };
+  // Under the exclusive builder lock, unchanged files retain the just-verified
+  // stamps. Record each replacement once instead of walking the tree a third time.
+  const files = new Map<string, ArchiveFile>();
   for (const path of previous?.files.keys() ?? []) {
     signal.throwIfAborted();
     if (tree.files.has(path)) continue;
@@ -190,20 +219,25 @@ async function copyChanges(
     signal.throwIfAborted();
     const old = previous?.files.get(path);
     if (old && old.hash === file.hash && old.mode === file.mode) {
+      files.set(path, old);
       changes.unchanged++;
       continue;
     }
     await copyFile(join(source, path), temporary, constants.COPYFILE_EXCL);
     // A different inode and timestamp preserve the evidence used by stale refresh,
     // including same-length replacements from Git archives with the same timestamp.
-    if (old) await utimes(temporary, new Date(), new Date(Math.max(Date.now(), old.mtime + 2000)));
+    if (old) await utimes(temporary, new Date(), new Date(Math.max(Date.now(), Number(old.mtime / 1_000_000n) + 2000)));
     const replaced = join(target, path);
     await rename(temporary, replaced);
-    if (old && (await lstat(replaced, { bigint: true })).ino === old.ino) throw new UnsupportedTree();
+    const entry = await lstat(replaced, { bigint: true });
+    const copied = fingerprint(entry, file.hash);
+    if (!entry.isFile() || entry.nlink !== 1n || copied.mode !== file.mode || copied.size !== file.size ||
+        (old && copied.ino === old.ino)) throw new UnsupportedTree();
+    files.set(path, copied);
     if (old) changes.modified++;
     else changes.added++;
   }
-  return changes;
+  return { changes, checkoutTree: { files, dirs: tree.dirs, digest: tree.digest } };
 }
 
 interface BuilderRecord {
@@ -216,7 +250,21 @@ export type IncrementalResult = "incremental" | "seeded" | "unsupported" | "unav
 
 export class TgrepIncrementalBuilder {
   private readonly verifier = new TgrepIndexVerifier();
-  private verified?: { readonly root: string; readonly scope: string; readonly verifiedAt: number; readonly tree: ArchiveTree };
+  // Retain recent manifests across interleaved repositories without multiplying
+  // the single-tree entry cap by the number of workspaces.
+  private readonly verified = new Map<string, { scope: string; verifiedAt: number; tree: ArchiveTree }>();
+
+  private remember(root: string, scope: string, verifiedAt: number, tree: ArchiveTree) {
+    this.verified.delete(root);
+    this.verified.set(root, { scope, verifiedAt, tree });
+    let entries = 0;
+    for (const { tree: item } of this.verified.values()) entries += item.files.size + item.dirs.size;
+    for (const [path, item] of this.verified) {
+      if (this.verified.size <= 8 && entries <= maxEntries) break;
+      entries -= item.tree.files.size + item.tree.dirs.size;
+      this.verified.delete(path);
+    }
+  }
 
   constructor(
     private readonly host: TgrepIncrementalHost,
@@ -253,15 +301,10 @@ export class TgrepIncrementalBuilder {
         if (record?.scope === scope && record.index && this.now() - record.verifiedAt < input.retentionMs) {
           try {
             await this.verifier.inspect(index, checkout, record.index, signal);
-            const cached = this.verified?.root === root && this.verified.scope === scope && this.verified.verifiedAt === record.verifiedAt
-              ? this.verified : undefined;
-            let candidate: ArchiveTree;
-            try {
-              candidate = await inventory(checkout, signal, cached ? { tree: cached.tree, checkMetadata: true } : undefined);
-            } catch (error) {
-              if (!cached || !(error instanceof UnsupportedTree)) throw error;
-              candidate = await inventory(checkout, signal);
-            }
+            const saved = this.verified.get(root);
+            const cached = saved?.scope === scope && saved.verifiedAt === record.verifiedAt && saved.tree.digest === record.tree
+              ? saved.tree : undefined;
+            const candidate = await inventory(checkout, signal, cached);
             if (candidate.digest === record.tree) previous = candidate;
           } catch {
             signal.throwIfAborted();
@@ -280,8 +323,7 @@ export class TgrepIncrementalBuilder {
       // any changes and leave the target revision in a private write intent.
       await rm(recordPath, { force: true });
       await publishJson(join(root, "intent.json"), { scope, revision: input.revision });
-      const changes = await copyChanges(source, checkout, join(root, "replacement"), tree, previous, signal);
-      const checkoutTree = await inventory(checkout, signal, { tree, checkMetadata: false });
+      const { changes, checkoutTree } = await copyChanges(source, checkout, join(root, "replacement"), tree, previous, signal);
       await this.host.update(previous ? "reconcile" : "seed", checkout, index, lock, signal, input.budgetMs);
       const names = await readdir(index);
       let size = 0;
@@ -298,11 +340,12 @@ export class TgrepIncrementalBuilder {
       await publishJson(recordPath, { scope, tree: tree.digest, index: seal, verifiedAt } satisfies BuilderRecord);
       await input.publish();
       dirty = false;
-      this.verified = { root, scope, verifiedAt, tree: checkoutTree };
+      this.remember(root, scope, verifiedAt, checkoutTree);
       if (previous) input.report(changes);
       return previous ? "incremental" : "seeded";
     } catch (error) {
       if (dirty) {
+        this.verified.delete(root);
         await rm(output, { recursive: true, force: true }).catch(() => {});
         // Keep the dirty directory until a later lock acquisition proves any
         // surviving process in the namespace has released its descriptor.
@@ -324,6 +367,7 @@ export class TgrepIncrementalBuilder {
     try {
       const current = await lstat(root).catch(() => undefined);
       if (!current?.isDirectory() || current.mtimeMs > lastAllowed) return;
+      this.verified.delete(root);
       await rm(root, { recursive: true, force: true });
     } finally {
       await lock.release();

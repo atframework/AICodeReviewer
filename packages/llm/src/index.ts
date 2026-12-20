@@ -159,6 +159,8 @@ export interface ChatCompletionInput {
 	readonly signal?: AbortSignal;
 	/** A bounded host task owns the request shape across all gateway fallback models. */
 	readonly useModelRequestOverrides?: false;
+	/** Authorized, single-model work with a physical budget including the initial attempt. */
+	readonly pinnedMaxAttempts?: number;
 	readonly beginModelRequest?: (model: ModelSpec) => Promise<(receipt: DirectModelRequestReceipt) => Promise<void>>;
 	readonly dispatchModelRequest?: <T>(send: () => Promise<T>) => Promise<T>;
 }
@@ -206,6 +208,7 @@ export function normalizeFinishReason(raw: unknown): ChatCompletionFinishReason 
 }
 
 export interface DirectModelRequestReceipt {
+	readonly timing?: { dispatchMs: number; elapsedMs: number; headersMs?: number; firstByteMs?: number };
 	readonly state: "not_sent" | "completed" | "rejected" | "interrupted";
 	readonly status?: number;
 	readonly finishReason?: ChatCompletionFinishReason;
@@ -221,6 +224,7 @@ export function dispatchDirectModelRequest<T>(input: ChatCompletionInput, send: 
 export interface ChatCompletionUsage {
 	readonly promptTokens?: number;
 	readonly completionTokens?: number;
+	readonly reasoningTokens?: number;
 	readonly totalTokens?: number;
 	readonly cachedPromptTokens?: number;
 	readonly cacheCreationTokens?: number;
@@ -683,6 +687,8 @@ function extractUsage(raw: unknown): ChatCompletionUsage | undefined {
 
 	return {
 		...(typeof usage.prompt_tokens === "number" ? { promptTokens: usage.prompt_tokens } : {}),
+		...(isRecord(usage.completion_tokens_details) && typeof usage.completion_tokens_details.reasoning_tokens === "number"
+			? { reasoningTokens: usage.completion_tokens_details.reasoning_tokens } : {}),
 		...(typeof usage.completion_tokens === "number" ? { completionTokens: usage.completion_tokens } : {}),
 		...(typeof usage.total_tokens === "number" ? { totalTokens: usage.total_tokens } : {}),
 		...(cachedTokens !== undefined ? { cachedPromptTokens: cachedTokens } : {}),

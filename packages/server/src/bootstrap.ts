@@ -1,10 +1,11 @@
+import { taskBudget } from "./review-recovery.js";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createReviewRouteSelector, type ReviewRoutePromotion } from "./review-route-selection.js";
 import { executeShadowReview, maxModelRequestMicros, shadowSourceSchema } from "./review-route-shadow-runtime.js";
 import { createReviewRouteShadowWorker } from "./review-route-shadow-worker.js";
-import { enqueueCandidateShadow, enqueueSpecialistShadow, preparePatchShadow } from "./candidate-shadow.js";
+import { enqueueBlindAudit, enqueueCandidateShadow, enqueueSpecialistShadow, preparePatchShadow } from "./candidate-shadow.js";
 import type { TrustedReviewChecks } from "./trusted-review-checks.js";
 import { analysisKey, enqueueFeedbackAnalysis, feedbackBudget, prepareFeedbackAnalysis } from "./feedback-analysis.js";
 import { createReviewLongTaskRuntime } from "./review-long-task-runtime.js";
@@ -21,7 +22,7 @@ import { createSearchWindowReader } from "./search-observation-route.js";
 import { createRoutingSeriesReader } from "./routing-series-route.js";
 import { createSearchSeriesReader } from "./search-series-route.js";
 import { createSearchObservationCollector } from "./search-observation-collector.js";
-import { DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES } from "@aicr/core";
+import { DEFAULT_BLIND_AUDIT_SAMPLE_RATE, DEFAULT_MAX_ATTEMPTS, DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES } from "@aicr/core";
 
 import {
   fixAndValidateMarkdown,
@@ -96,6 +97,7 @@ import {
   resolveChannelDirectoryCacheTtlSeconds,
   type ChannelAuthorGuesser,
   type ChannelUser,
+  OutputDispatchError,
   type SocialImClient,
   createWeComBotDispatcher,
   createWeComAppDispatcher,
@@ -155,6 +157,7 @@ import {
   createReviewRouteShadowStore,
   createCandidateShadowStore,
   createSpecialistShadowStore,
+  createBlindAuditStore,
   createFeedbackAnalysisStore,
   getReviewRunById,
   hardDeleteExpiredProjects,
@@ -2083,8 +2086,13 @@ function toDispatchErrorMessage(error: unknown): string {
 function buildDispatchFailureHint(
   channelName: string,
   status: number | undefined,
+  error: unknown,
 ): string | undefined {
-  if (status === 403 && channelName.toLowerCase().includes("github")) {
+  const github = error instanceof OutputDispatchError ? error.github : undefined;
+  if ((status === 403 || status === 429) && (github || channelName.toLowerCase().includes("github"))) {
+    if (github?.reason === "rate_limit" || github?.reason === "secondary_rate_limit" || github?.reason === "retry_later")
+      return "Check GitHub rate limits, Retry-After and reset time before retrying the affected operation.";
+    if (github?.reason !== "permission") return "GitHub rejected the operation. Check its request ID, rate limits and required permissions.";
     return "GitHub webhook event subscriptions do not grant REST API permissions. Configure token_env with a token or GitHub App installation token that has Issues read/write access, and reinstall/refresh the App installation after changing permissions.";
   }
 
@@ -2097,7 +2105,7 @@ function createFailedDispatchResult(
   error: unknown,
 ): DispatchResult {
   const status = readDispatchErrorStatus(error);
-  const hint = buildDispatchFailureHint(channelName, status);
+  const hint = buildDispatchFailureHint(channelName, status, error);
   return {
     channel: channelName,
     status: "failed",
@@ -2107,6 +2115,7 @@ function createFailedDispatchResult(
       error: toDispatchErrorMessage(error),
       ...(status !== undefined ? { status } : {}),
       ...(hint ? { hint } : {}),
+      ...(error instanceof OutputDispatchError && error.github ? { github: error.github } : {}),
     },
   };
 }
@@ -2117,7 +2126,7 @@ function logDispatchFailure(
   error: unknown,
 ): void {
   const status = readDispatchErrorStatus(error);
-  const hint = buildDispatchFailureHint(channelName, status);
+  const hint = buildDispatchFailureHint(channelName, status, error);
   console.warn(
     JSON.stringify({
       level: "warn",
@@ -2127,6 +2136,7 @@ function logDispatchFailure(
       error: toDispatchErrorMessage(error),
       ...(status !== undefined ? { status } : {}),
       ...(hint ? { hint } : {}),
+      ...(error instanceof OutputDispatchError && error.github ? { github: error.github } : {}),
     }),
   );
 }
@@ -5039,6 +5049,28 @@ function toGatewayProviders(
   }));
 }
 
+export function blindAuditChain(analysis: Pick<ReturnType<typeof resolveAnalysisSelection>, "modelChain" | "reviewRouting">,
+  primaryChain?: string): string | undefined {
+  const routing = analysis.reviewRouting;
+  const configured = routing.evaluation?.blind_audit_model_chain;
+  if (configured) return configured;
+  if (!primaryChain || primaryChain === analysis.modelChain) return analysis.modelChain;
+  if (routing.enabled && (primaryChain === routing.simple_model_chain || primaryChain === routing.complex_model_chain))
+    return primaryChain;
+  return undefined;
+}
+
+// Inherit the selected review route and agent. The queue fallback is the primary run's
+// attempt count when neither the provider nor the gateway declares a retry policy.
+export function specialistRequestPolicy(config: AppConfig, analysis: ReturnType<typeof resolveAnalysisSelection>, provider: string) {
+  const evaluation = analysis.reviewRouting.evaluation;
+  return {
+    timeoutMs: (evaluation?.specialist_timeout_seconds ?? (analysis.agent ?? config.agent).timeout_seconds) * 1000,
+    maxAttempts: evaluation?.specialist_max_attempts ?? config.llm.per_provider_overrides?.[provider]?.max_attempts ??
+      config.llm.retry?.max_attempts ?? resolveTriggerRetryConfig(config)?.attempts ?? DEFAULT_MAX_ATTEMPTS,
+  };
+}
+
 function toGatewayRetry(
   config: AppConfig["llm"]["retry"],
 ): LlmGatewayRetryConfig | undefined {
@@ -5268,6 +5300,7 @@ interface BootstrapOpenedResources {
   closeReviewShadow?: () => Promise<void>;
   closeCandidateShadow?: () => Promise<void>;
   closeSpecialistShadow?: () => Promise<void>;
+  closeBlindAudit?: () => Promise<void>;
   closeFeedbackAnalysis?: () => Promise<void>;
   closeLongTasks?: () => Promise<void>;
   sessionStore: ConfigStore | undefined;
@@ -5346,6 +5379,7 @@ export async function bootstrapServerApp(
     await opened.closeReviewShadow?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewShadow", closeError));
     await opened.closeCandidateShadow?.().catch((closeError: unknown) => logBootstrapCloseFailure("candidateShadow", closeError));
     await opened.closeSpecialistShadow?.().catch((closeError: unknown) => logBootstrapCloseFailure("specialistShadow", closeError));
+    await opened.closeBlindAudit?.().catch((closeError: unknown) => logBootstrapCloseFailure("blindAudit", closeError));
     await opened.closeFeedbackAnalysis?.().catch((closeError: unknown) => logBootstrapCloseFailure("feedbackAnalysis", closeError));
     await opened.closeLongTasks?.().catch((closeError: unknown) => logBootstrapCloseFailure("reviewLongTasks", closeError));
     await opened.closeSearch?.().catch((closeError: unknown) => logBootstrapCloseFailure("searchObservations", closeError));
@@ -5687,6 +5721,7 @@ async function bootstrapServerAppCore(
   const searchObservations = store && (store.kind === "postgres" || !store.sqlite.memory)
     ? createSearchObservationStore(store, configSources.database.namespace) : undefined;
   const searchCollector = searchObservations ? createSearchObservationCollector(searchObservations.append) : undefined;
+  const tgrepConfig = resolveSearchTgrepConfig(config.search);
   const searchRetentionDays = () => runtimeConfig.current().config.observability?.review_metrics?.retention_days ?? 30;
   if (searchObservations && searchCollector) opened.closeSearch = async () => {
     await searchCollector.close();
@@ -5709,7 +5744,9 @@ async function bootstrapServerAppCore(
   const candidateQueue = store && shadowQueue ? createCandidateShadowStore(store, configSources.database.namespace) : undefined;
   let notifyCandidate = () => {};
   const specialistQueue = store && shadowQueue ? createSpecialistShadowStore(store, configSources.database.namespace) : undefined;
+  const blindQueue = store && shadowQueue ? createBlindAuditStore(store, configSources.database.namespace) : undefined;
   let notifySpecialist = () => {};
+  let notifyBlind = () => {};
   const analysisQueue = store && feedbackStore ? createFeedbackAnalysisStore(store, feedbackStore.namespace) : undefined;
   let notifyAnalysis = () => {};
   const reviewApiRequests = store ? createReviewApiRequestStore(store) : undefined;
@@ -6059,6 +6096,7 @@ async function bootstrapServerAppCore(
     observability = {
       ...(store ? { store } : {}),
       ...(specialistQueue ? { specialistAgents: specialistQueue.agents } : {}),
+      ...(store ? { hostedDelivery: createAgentOrchestrationStore(store, configSources.database.namespace).deliveryForRuns } : {}),
       ...(routingOptions ? { routingStats: createRoutingStatsReader(routingOptions), routingSeries: createRoutingSeriesReader(routingOptions) } : {}),
       ...(improvementReports ? { improvementReports } : {}),
       ...(feedbackStore ? { quality: createQualityReader(feedbackStore, async () => {
@@ -6072,7 +6110,7 @@ async function bootstrapServerAppCore(
         };
       }, adminAuthConfig.username, analysisQueue) } : {}),
       searchStats: () => tgrepIndexManager.statistics(),
-      ...(searchObservations ? { searchWindow: createSearchWindowReader(searchObservations, searchRetentionDays),
+      ...(searchObservations ? { searchWindow: createSearchWindowReader(searchObservations, searchRetentionDays, tgrepConfig.enabled && tgrepConfig.incremental === true),
         searchSeries: createSearchSeriesReader(searchObservations, searchRetentionDays) } : {}),
       adminAuth: adminAuthConfig,
       sessionStore,
@@ -6222,6 +6260,13 @@ async function bootstrapServerAppCore(
       },
     });
     const runClient = budgetedClient(route.llm);
+    let cumulative: ReturnType<typeof taskBudget> | undefined;
+    if (context.runSource === "auto_commit" && context.runId && selectedAgentAdapter?.kind === "builtin" &&
+        reviewPolicy && (reviewPolicy.max_task_seconds || reviewPolicy.max_task_tokens || reviewPolicy.max_task_requests)) {
+      if (!modelRequestStore) throw new Error("Cumulative review budgets require durable model receipts.");
+      const key = { workspaceId, runId: context.runId };
+      cumulative = taskBudget(reviewPolicy, await modelRequestStore.readRun(key), await modelRequestStore.firstRequestAt(key) ?? Date.now());
+    }
     let selectReviewRoute: ServerReviewOrchestrationOptions["selectReviewRoute"];
     if (analysis.reviewRouting.enabled) {
       if (!routeDecisionStore) throw new Error("Review routing requires the business database.");
@@ -6233,7 +6278,10 @@ async function bootstrapServerAppCore(
         systemPrompt: await classifierSystemPrompt,
         classifier: { ...classifier, llm: budgetedClient(classifier.llm) },
         budgetLimitUsd: budget?.per_run_usd ?? budget?.per_repo_daily_usd,
-        ...(modelRequestStore ? { classifierJournal: modelRequestStore.journal } : {}),
+        ...(modelRequestStore ? { classifierJournal: scope => {
+          const journal = modelRequestStore.journal(scope);
+          return cumulative ? cumulative.wrap(journal) : journal;
+        } } : {}),
         ...(shadowQueue && selectedAgentAdapter?.kind === "builtin" ? { shadow: { queue: shadowQueue, notify: () => notifyShadow() } } : {}),
       });
       selectReviewRoute = async (input) => {
@@ -6243,7 +6291,7 @@ async function bootstrapServerAppCore(
         const modelOptionsFor = (chain: string) => {
           const selected = getModelRouteFor(generation, chain, billingScope);
           const llm = budgetedClient(selected.llm);
-          return { ...selected, llm, summarizeModel: selected.summarizeModel,
+          return { ...selected, llm, primaryReviewChain: chain, summarizeModel: selected.summarizeModel,
             summarizeClient: selected.summarizeModel ? llm : undefined };
         };
         const promote = selection.promote;
@@ -6258,6 +6306,18 @@ async function bootstrapServerAppCore(
     return {
       ...route,
       llm: runClient,
+      primaryReviewChain: analysis.modelChain,
+      ...(cumulative ? { taskBudget: cumulative } : {}),
+      async currentReviewCache() {
+        context.signal?.throwIfAborted();
+        const current = await runtimeConfig.withoutGeneration(() => runtimeConfig.admission());
+        if ((current.snapshotId ?? current.fileDigest) !== (generation.snapshotId ?? generation.fileDigest) ||
+            !allowsPatchSource(current, context.reviewEvent, true) ||
+            !current.config.triggers.some(t => t.name === context.reviewEvent.triggerName && t.enabled !== false)) {
+          return false;
+        }
+        return true;
+      },
       ...(candidateQueue && configSecretSealing && selectedAgentAdapter?.kind === "builtin" &&
         analysis.reviewRouting.evaluation?.enabled && patchBudget(analysis.reviewRouting.evaluation.candidate_daily_budget_usd) !== 0 ? {
           async scheduleCandidateShadow(input) {
@@ -6271,7 +6331,19 @@ async function bootstrapServerAppCore(
             if (await enqueueSpecialistShadow(specialistQueue, configSecretSealing, route.model, input,
               analysis.reviewRouting.evaluation?.specialist_data_paths,
               analysis.reviewRouting.evaluation?.specialist_extended,
-              analysis.reviewRouting.evaluation?.specialist_max_roles)) notifySpecialist();
+              analysis.reviewRouting.evaluation?.specialist_max_roles,
+              specialistRequestPolicy(generationConfig, analysis, route.model.providerId).timeoutMs)) notifySpecialist();
+          },
+        } : {}),
+      ...(blindQueue && configSecretSealing && analysis.reviewRouting.evaluation?.enabled &&
+        analysis.reviewRouting.evaluation.blind_audit_enabled && patchBudget(analysis.reviewRouting.evaluation.blind_audit_daily_budget_usd) !== 0 ? {
+          async scheduleBlindAudit(input, primaryChain) {
+            const chain = blindAuditChain(analysis, primaryChain);
+            if (!chain) return;
+            const audit = getModelRouteFor(generation, chain, "blind-audit:" + workspaceId);
+            if (await enqueueBlindAudit(blindQueue, configSecretSealing, audit.model, input,
+              analysis.reviewRouting.evaluation?.blind_audit_sample_rate ?? DEFAULT_BLIND_AUDIT_SAMPLE_RATE,
+              agentConfig.agent.timeout_seconds * 1000, chain)) notifyBlind();
           },
         } : {}),
       ...(selectReviewRoute ? { selectReviewRoute } : {}),
@@ -7024,6 +7096,7 @@ async function bootstrapServerAppCore(
       await routeDecisionStore.purgeBefore(cutoff);
       await candidateQueue?.purgeBefore(cutoff);
       await specialistQueue?.purgeBefore(cutoff);
+      await blindQueue?.purgeBefore(cutoff);
       await analysisQueue?.purgeBefore(cutoff);
     } } : {}),
     ...(agentQueue ? { purgeCompletedLongTasks: async (before: number) => {
@@ -7261,7 +7334,6 @@ async function bootstrapServerAppCore(
   concurrencyTimer.unref();
 
   // Sweep unused Git search snapshots (architecture §3.17).
-  const tgrepConfig = resolveSearchTgrepConfig(config.search);
   const snapshotLeases = store && searchObservations ? createSearchSnapshotLeaseStore(store, configSources.database.namespace) : undefined;
   const searchSweepPeriod = () => (currentConfig().observability?.review_metrics?.cache_scan_interval_seconds ?? 3600) * 1000;
   const tgrepIndexManager = new TgrepIndexManager({
@@ -7387,14 +7459,14 @@ async function bootstrapServerAppCore(
     notifyAnalysis = worker.wake;
     worker.wake();
   }
-  for (const [kind, queue] of [["candidate", candidateQueue], ["specialist", specialistQueue]] as const) {
+  for (const [kind, queue] of [["candidate", candidateQueue], ["specialist", specialistQueue], ["blind", blindQueue]] as const) {
     if (!queue || !modelRequestStore) continue;
     const worker = createReviewRouteShadowWorker({
       queue,
       log: msg => { console.warn(JSON.stringify({ level: "warn", msg })); },
       prepare: job => preparePatchShadow(kind, job, configSecretSealing,
         modelRequestStore.journal({ workspaceId: job.workspaceId, runId: job.executionId }),
-        async (event, snapshot) => {
+        async (event, snapshot, auditChain) => {
           const active = await runtimeConfig.withoutGeneration(() => runtimeConfig.admission());
           const trigger = active.config.triggers.find(item => item.name === event.triggerName);
           if ((active.snapshotId ?? `file:${active.fileDigest}`) !== snapshot || !trigger || trigger.enabled === false ||
@@ -7411,15 +7483,21 @@ async function bootstrapServerAppCore(
                 request.sourceTrigger !== trigger.name || request.repoRef !== event.repoRef ||
                 request.resolvedRevision !== event.headSha || request.configSnapshotId !== active.snapshotId ||
                 !(await currentImRequestAuthorized(active.config, request, imAuthorizationDirectory))) return undefined;
-          } else if (!allowsPatchSource(active, event, kind === "specialist")) return undefined;
+          } else if (!allowsPatchSource(active, event, kind !== "candidate")) return undefined;
           const analysis = resolveAnalysisSelection(active.config, job.workspaceId, executionRoute(active.config, event));
           const evaluation = analysis.reviewRouting.evaluation;
-          const budget = kind === "candidate" ? evaluation?.candidate_daily_budget_usd : evaluation?.specialist_daily_budget_usd;
+          const budget = kind === "blind" ? (evaluation?.blind_audit_enabled ? evaluation.blind_audit_daily_budget_usd : 0) :
+            kind === "candidate" ? evaluation?.candidate_daily_budget_usd : evaluation?.specialist_daily_budget_usd;
           const budgetMicros = patchBudget(budget);
           if (!evaluation?.enabled || budgetMicros === 0) return undefined;
-          const scope = kind === "candidate" ? "candidate-verification" : "specialist-review";
-          const { model, llm } = getModelRouteFor(active, analysis.modelChain, `${scope}:${job.workspaceId}`);
+          const scope = kind === "blind" ? "blind-audit" : kind === "candidate" ? "candidate-verification" : "specialist-review";
+          const chain = kind === "blind" ? blindAuditChain(analysis, auditChain) : analysis.modelChain;
+          if (!chain || (auditChain !== undefined && chain !== auditChain)) return undefined;
+          const { model, llm } = getModelRouteFor(active, chain, `${scope}:${job.workspaceId}`);
           return { model, llm, budgetMicros, extended: evaluation.specialist_extended === true,
+            ...(kind === "specialist" ? specialistRequestPolicy(active.config, analysis, model.providerId) : {}),
+            ...(kind === "blind" ? { blindRate: evaluation.blind_audit_sample_rate ?? DEFAULT_BLIND_AUDIT_SAMPLE_RATE,
+              timeoutMs: (analysis.agent ?? active.config.agent).timeout_seconds * 1000 } : {}),
             ...(evaluation.specialist_max_roles ? { maxRoles: evaluation.specialist_max_roles } : {}),
             allowContext: evaluation.candidate_context_enabled === true,
             ...(kind === "specialist" && options.trustedReviewChecks ? { ci: options.trustedReviewChecks } : {}) };
@@ -7428,6 +7506,9 @@ async function bootstrapServerAppCore(
     if (kind === "candidate") {
       opened.closeCandidateShadow = worker.close;
       notifyCandidate = worker.wake;
+    } else if (kind === "blind") {
+      opened.closeBlindAudit = worker.close;
+      notifyBlind = worker.wake;
     } else {
       opened.closeSpecialistShadow = worker.close;
       notifySpecialist = worker.wake;
@@ -7513,6 +7594,7 @@ async function bootstrapServerAppCore(
       opened.closeReviewShadow?.(),
       opened.closeCandidateShadow?.(),
       opened.closeSpecialistShadow?.(),
+      opened.closeBlindAudit?.(),
       opened.closeFeedbackAnalysis?.(),
       opened.closeLongTasks?.(),
       slackSockets?.stop(),
@@ -8511,6 +8593,7 @@ async function createAutoCommitPipeline(deps: {
   });
 
   const executeBatch = createAutoCommitBatchExecutor({
+    ...(configSecretSealing ? { sealing: configSecretSealing } : {}),
     store,
     orchestrationOptions,
     ...(dag ? { prepareDag: dag.prepare } : {}),

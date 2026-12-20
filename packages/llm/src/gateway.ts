@@ -494,8 +494,10 @@ class ModelRequestJournalError extends Error {}
 async function completeWithRequestJournal(client: ChatCompletionClient, input: ChatCompletionInput): Promise<ChatCompletionResult> {
   const begin = input.beginModelRequest;
   if (!begin) return client.complete(input);
+  const started = performance.now();
+  const elapsed = (from: number) => Math.max(0, Math.round(performance.now() - from));
   const receipts: { settle: (value: DirectModelRequestReceipt) => Promise<void>;
-    sent: boolean; status: number | undefined }[] = [];
+    sent: boolean; status: number | undefined; dispatched: number; headersMs?: number; firstByteMs?: number }[] = [];
 
   const flush = async (result?: ChatCompletionResult, error?: unknown): Promise<void> => {
     const final = receipts[receipts.length - 1];
@@ -508,6 +510,11 @@ async function completeWithRequestJournal(client: ChatCompletionClient, input: C
       const finishReason = state === "completed" ? result?.finishReason : undefined;
       try {
         await receipt.settle({ state, ...(status === undefined ? {} : { status }),
+          ...(receipt.sent && input.pinnedMaxAttempts !== undefined ? { timing: {
+            dispatchMs: Math.round(receipt.dispatched - started), elapsedMs: elapsed(receipt.dispatched),
+            ...(receipt.headersMs === undefined ? {} : { headersMs: receipt.headersMs }),
+            ...(receipt.firstByteMs === undefined ? {} : { firstByteMs: receipt.firstByteMs }),
+          } } : {}),
           ...(finishReason === undefined ? {} : { finishReason }), ...(usage ? {
           usage, estimatedCostUsd: estimateCost(usage, prices), pricing: Object.keys(prices).length === 0 ? "fallback"
             : prices.costInputPerMTok === undefined || prices.costOutputPerMTok === undefined ? "catalog_partial" : "catalog",
@@ -523,7 +530,7 @@ async function completeWithRequestJournal(client: ChatCompletionClient, input: C
       let settle: (value: DirectModelRequestReceipt) => Promise<void>;
       try { settle = await begin(input.model); }
       catch { throw new ModelRequestJournalError("Could not reserve the direct model request receipt."); }
-      const record = { settle, sent: false, status: undefined as number | undefined };
+      const record: typeof receipts[number] = { settle, sent: false, status: undefined, dispatched: performance.now() };
       receipts.push(record);
       input.signal?.throwIfAborted();
       const pending = send();
@@ -531,6 +538,19 @@ async function completeWithRequestJournal(client: ChatCompletionClient, input: C
       const response = await pending;
       if (response && typeof response === "object" && "status" in response && typeof response.status === "number") {
         record.status = response.status;
+      }
+      if (input.pinnedMaxAttempts !== undefined && response instanceof Response) {
+        record.headersMs = elapsed(record.dispatched);
+        // Time the first observed body chunk without buffering, a second read or retaining any text.
+        if (response.body) {
+          const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+            transform(chunk, controller) {
+              if (chunk.byteLength) record.firstByteMs ??= elapsed(record.dispatched);
+              controller.enqueue(chunk);
+            },
+          }));
+          return new Response(stream, response) as typeof response;
+        }
       }
       return response;
     } });
@@ -580,8 +600,8 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
 
       while (true) {
         const retryConfig = resolveRetryConfig(currentModel.providerId, baseRetry, perProviderOverrides);
-        const maxAttempts = Math.max(1, retryConfig.maxAttempts ?? 1);
-        const giveUpAfterSeconds = Math.max(0, retryConfig.giveUpAfterSeconds ?? 300);
+        const maxAttempts = Math.max(1, input.pinnedMaxAttempts ?? retryConfig.maxAttempts ?? 1);
+        const giveUpAfterSeconds = Math.max(0, retryConfig.giveUpAfterSeconds ?? (input.pinnedMaxAttempts !== undefined && input.signal ? Infinity : 300));
         const startTime = Date.now();
         let attempt = 0;
 
@@ -652,7 +672,7 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
           }
         }
 
-        const nextFallback = findNextFallbackEntry(currentModel, fallbackChain, usedFallbackIndices);
+        const nextFallback = input.pinnedMaxAttempts !== undefined ? undefined : findNextFallbackEntry(currentModel, fallbackChain, usedFallbackIndices);
         if (!nextFallback) {
           if (lastError instanceof LlmBudgetExceededError) {
             throw lastError;

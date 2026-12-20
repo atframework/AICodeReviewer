@@ -83,6 +83,12 @@ function resolveLibraryIdentity(
   return { label: libraryId.slice(0, 12), labelSource: "unmatched" as const, workspaceIds, repoRefs };
 }
 
+function reopenCause(card: AgentImprovementCard) {
+  if (improvementCardStatus(card) !== "reopened") return undefined;
+  if (card.resolution?.fix === IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE) return "new_evidence";
+  return card.resolution?.verifiedScope ? "verified_scope" : "unclassified";
+}
+
 function summarizeCardStatuses(cards: readonly AgentImprovementCard[]) {
   let open = 0;
   let reopened = 0;
@@ -256,6 +262,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
       const scopedCardsSummary = {
         total: 0, open: 0, reopened: 0, resolved: 0, closed: 0, withdrawn: 0, overflow: 0, reviewNeeded: 0,
       };
+      const reopenCauses = { new_evidence: 0, verified_scope: 0, unclassified: 0 };
       const needle = queryParam.toLowerCase();
       const matchedItems = [];
       for (const entry of scopedLibraries) {
@@ -270,6 +277,8 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
 
         for (const card of entry.record.library.cards) {
           const status = improvementCardStatus(card);
+          const cause = reopenCause(card);
+          if (cause) reopenCauses[cause]++;
           if (statusParam === "active" && !isActiveStatus(status)) continue;
           if (statusParam !== "all" && statusParam !== "active" && status !== statusParam) continue;
           if (componentParam !== "all" && card.component !== componentParam) continue;
@@ -290,6 +299,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
             id: card.id,
             status,
             component: card.component,
+            ...(cause ? { reopenCause: cause } : {}),
             stage: card.stage,
             code: card.code,
             count: card.count,
@@ -390,7 +400,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
           maxBytes: configSummary.maxKnowledgeMib * 1024 * 1024,
         },
         summary: {
-          cards: scopedCardsSummary,
+          cards: scopedCardsSummary, reopenCauses,
           jobs: jobSummary,
         },
         libraries: resolvedLibraries.map(entry => entry.summary),
@@ -462,6 +472,7 @@ export function createImprovementReportsReader(options: ImprovementReportsReader
         issue: {
           id: card.id,
           status: improvementCardStatus(card),
+          reopenCause: reopenCause(card),
           component: card.component,
           stage: card.stage,
           code: card.code,

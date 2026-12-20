@@ -118,13 +118,13 @@ function unknown(reason: UnknownReason): Verification {
   return { verdict: "unknown", reason };
 }
 
-type Route = { readonly llm: ChatCompletionClient; readonly model: ModelSpec };
+type Route = { readonly llm: ChatCompletionClient; readonly model: ModelSpec; readonly specialistTimeoutMs?: number };
 
 async function requestVerdict(
   route: Route, content: string, rows: Rows, anchor: number, hasFix: boolean,
   budget: { requests: number; limit: number; deadline: AbortSignal }, receipts: Receipt[], signal?: AbortSignal,
 ): Promise<Verification> {
-  const bounded = AbortSignal.any([budget.deadline, AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]);
+  const bounded = AbortSignal.any([budget.deadline, AbortSignal.timeout(route.specialistTimeoutMs ?? 25_000), ...(signal ? [signal] : [])]);
   let received = false;
   let limited = false;
   let reply: ChatCompletionResult | undefined;
@@ -197,8 +197,8 @@ async function requestVerdict(
 export async function verifyReviewCandidates(
   samples: readonly VerificationSample[], route: Route, limit: number, signal?: AbortSignal,
 ) {
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new RangeError("Invalid verification request limit");
-  const budget = { limit, requests: 0, deadline: AbortSignal.timeout(120_000) };
+  if (!Number.isInteger(limit) || limit < 1 || (route.specialistTimeoutMs === undefined && limit > 100)) throw new RangeError("Invalid verification request limit");
+  const budget = { limit, requests: 0, deadline: AbortSignal.timeout(route.specialistTimeoutMs ?? 120_000) };
   const results: Observation[] = [];
   for (const [sample, { diff, revision, problems, context }] of samples.entries()) {
     if (!problems.length) continue;

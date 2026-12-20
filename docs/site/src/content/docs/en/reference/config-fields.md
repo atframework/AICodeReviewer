@@ -626,7 +626,7 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `search.tgrep.enabled` | boolean | `true` | Enable indexed code search when tgrep is installed. |
-| `search.tgrep.incremental` | boolean | `false` | Opt in to cross-revision Git index updates. Requires tgrep 1.2.7, Linux user and network namespaces, Landlock, and a supported local filesystem. AICR uses a full build when these requirements are unavailable. Restart the service to apply the value. |
+| `search.tgrep.incremental` | boolean | `true` | Choose full or incremental Git builds per repository based on recent build times. Use `false` to disable. Requires tgrep 1.2.7, Linux user and network namespaces, Landlock, and a supported local filesystem. AICR uses a full build when these requirements are unavailable. Restart the service to apply the value. |
 | `search.tgrep.data_dir` | string | `<instanceRoot>/.tgrep-cache` | Optional server-local cache root. Relative paths resolve from the configuration base directory. |
 | `search.tgrep.index_ttl_seconds` | int > 0 | `86400` | Maximum age for reusing a snapshot. The next review of that revision builds a fresh snapshot. |
 | `search.tgrep.cleanup_after_days` | int > 0 | `7` | Idle retention for recent snapshots and the private build cache. Active reviews keep their snapshots. |
@@ -640,6 +640,9 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.include` | string[] | `["**/*"]` | Path globs: `*` stays within a directory; `**` spans zero or more directories |
 | `review.exclude` | string[] | `["**/vendor/**", "**/*.min.js", "**/*.lock"]` | Glob patterns to exclude (applied after include) |
 | `review.max_files` | int > 0 | `2000` | Max analyzed files per review; counts only files that pass the `review.include`/`exclude` filters — filter-passing paths beyond the cap are dropped with a visible truncation log, excluded files never count |
+| `review.max_task_requests` | positive integer | unset | Cumulative requests on a built-in auto-commit run. Requires durable receipts. Includes classification, summaries, review and retries. |
+| `review.max_task_tokens` | positive integer | unset | Stop before the next request when reported tokens reach the threshold. The final call can exceed it and missing usage cannot be measured. |
+| `review.max_task_seconds` | 1–2147483 | unset | Built-in auto-commit analysis time. On recovery count from the first request, including delays. Publication recovery is separate. |
 | `review.max_patch_bytes` | int > 0 | `20971520` | UTF-8 patch budget (20 MiB) over the analyzed diff only: files dropped by the review filters never count toward it; oversized analyzed patches are rejected before model calls and the rejection reason shows as a failed run in Recent Runs |
 | `review.routing.enabled` | boolean | off | Enable classification before review dispatch. Workspaces and matching rules can override this setting. |
 | `review.routing.strategy_name` | string | `tiered-review` | Name saved with each review routing decision for Admin statistics. |
@@ -653,6 +656,12 @@ These server settings apply to indexed Git reviews. See [MCP tools](/en/integrat
 | `review.routing.evaluation.shadow_daily_budget_usd` | number | `0` | UTC daily comparison budget in USD per workspace, shared by both comparison directions. Zero keeps inline assessments available with zero comparison requests. |
 | `review.routing.evaluation.candidate_daily_budget_usd` | number or `"unlimited"` | `0` | Use `unlimited` to allow calls without a daily cost limit, including unpriced models. Separate UTC daily budget per workspace for candidate verification. Zero disables it. Requires evaluation, persistent storage and `AICR_CONFIG_SECRETS_KEY`. |
 | `review.routing.evaluation.specialist_daily_budget_usd` | number or `"unlimited"` | `0` | Use `unlimited` to allow calls without a daily cost limit, including unpriced models. Independent UTC daily budget per workspace for specialist checks and verification. Zero disables them. Requires evaluation, persistent storage and `AICR_CONFIG_SECRETS_KEY`. |
+| `review.routing.evaluation.specialist_timeout_seconds` | number | inherited | Seconds for each discovery or verification, including retries. Defaults to the effective `agent.timeout_seconds`. |
+| `review.routing.evaluation.specialist_max_attempts` | number | inherited | Attempts including the first. Inherits provider, LLM, then queue settings. The queue default is 3. |
+| `review.routing.evaluation.blind_audit_model_chain` | string | inherited | Existing model group for blind audits. Omit to inherit the final review chain. Each audit calls only its first model. |
+| `review.routing.evaluation.blind_audit_enabled` | boolean | `false` | Enable independent AI sampling for completed reviews. Requires evaluation, a persistent store, `AICR_CONFIG_SECRETS_KEY` and a positive budget. |
+| `review.routing.evaluation.blind_audit_sample_rate` | number | `0.1` | Fraction from 0 to 1, selected by workspace and run ID. |
+| `review.routing.evaluation.blind_audit_daily_budget_usd` | number | `0` | Separate UTC daily budget per workspace, up to 1,000,000 USD. Zero disables requests. Requires prices and token limits. |
 | `review.routing.evaluation.specialist_max_roles` | number | `4` | Maximum roles per batch, from 1 to 9. At most one additional verification per selected role. |
 | `review.routing.evaluation.specialist_extended` | boolean | `false` | Allow access, deployment, memory safety, concurrency, compatibility, configuration and performance under the same specialist budget. |
 | `review.routing.evaluation.candidate_context_enabled` | boolean | `false` | Let verification reuse explicitly cited lines already read in the current session. |

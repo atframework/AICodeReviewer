@@ -57,7 +57,7 @@ type SearchPlan = { readonly kind: "unknown" } | {
   readonly noNarrowing: boolean;
 };
 
-export const searchIncrementalOutcomes = ["published", "seeded", "unsupported", "unavailable", "fallback_ready",
+export const searchIncrementalOutcomes = ["published", "seeded", "control_full", "adaptive_full", "unsupported", "unavailable", "fallback_ready",
   "fallback_failed", "full_failed", "attempt_cancelled", "cancelled"] as const;
 export type SearchValidationStage = "lookup" | "runtime" | "background";
 type SearchValidationResult = "valid" | "missing" | "malformed" | "binding" | "content" | "incomplete";
@@ -66,6 +66,7 @@ export type SearchCacheAssessment =
   | { readonly kind: "validation"; readonly outcome: `${SearchValidationStage}:${SearchValidationResult}` |
       `runtime_diagnostic:${"valid" | "invalid" | "incomplete"}`; readonly durationMs?: never }
   | { readonly kind: "quarantine"; readonly outcome: SearchValidationStage; readonly durationMs?: never }
+  | { readonly kind: "lookup_result"; readonly outcome: "hit" | "absent" | "ttl" | "scope" | "validation"; readonly durationMs?: never }
   | { readonly kind: "cache_skip"; readonly outcome: "ttl" | "scope" | "retention"; readonly durationMs?: never };
 
 export type SearchObservation = (
@@ -218,7 +219,7 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
   }
   return {
     async recordCapacity(sample: { id: string; workspace: string; bytes: { checkout: bigint; index: bigint; residual: bigint };
-      readySnapshots: number; complete: boolean }, periodMs: number): Promise<boolean> {
+      readySnapshots: number; expiredSnapshots?: number; complete: boolean }, periodMs: number): Promise<boolean> {
       if (closed) return false;
       const root = { id: sample.id, workspace: sample.workspace, token: randomUUID() };
       const claim = await capacityQuery(claimRoot(store.kind, namespace, root, 30_000));
@@ -269,6 +270,7 @@ export function createSearchObservationStore(store: StoreDb, namespace: string) 
         readonly last_complete: string | number | null; readonly checkout_bytes: string | null;
         readonly index_bytes: string | null; readonly residual_bytes: string | null;
         readonly attempt_complete: number | null;
+        readonly expired_snapshots: string | number | null;
         readonly ready_snapshots: string | number | null }>(readCapacity(store.kind, namespace, from, workspace));
       return { roots: rows.slice(0, MAX_CAPACITY_ROOTS), truncated: rows.length > MAX_CAPACITY_ROOTS };
     },

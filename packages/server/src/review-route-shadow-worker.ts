@@ -37,7 +37,7 @@ export function createReviewRouteShadowWorker(options: {
     await queue.expire();
     const job = await queue.claim();
     if (!job) return false;
-    const deadline = AbortSignal.timeout(Math.max(1, job.remainingMs));
+    const deadline = AbortSignal.timeout(Math.min(2_147_483_647, Math.max(1, job.remainingMs)));
     const signal = AbortSignal.any([shutdown.signal, deadline]);
     let started = false;
     try {

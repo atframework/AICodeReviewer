@@ -10,6 +10,7 @@ import {
   type AutoCommitStore,
   type AutoCommitVcsKind,
   type BatchExecutionCheckpoint,
+  type ConfigSecretSealing,
   type PublicationReceipt,
   type ReceiptCoverage,
   type ResolvedAutoCommitPolicy,
@@ -431,6 +432,7 @@ export function readResumePublication(
 }
 
 export function createAutoCommitBatchExecutor(options: {
+  readonly sealing?: ConfigSecretSealing;
   readonly store: AutoCommitStore;
   readonly orchestrationOptions: ServerReviewOrchestrationOptions;
   readonly persistResult?: (
@@ -447,6 +449,8 @@ export function createAutoCommitBatchExecutor(options: {
     const { batch, leaseToken } = context;
     const stored = await options.store.readBatch(batch.batchId);
     const checkpoint = stored?.executionCheckpoint;
+    const previous = checkpoint?.phase === "started" && typeof checkpoint.sealedAnalysis === "string" &&
+      Buffer.byteLength(checkpoint.sealedAnalysis) <= 950000 ? checkpoint.sealedAnalysis : undefined;
     if (checkpoint?.phase === "completed") {
       // Checkpoint precedes local dashboard accounting. Re-enter only that
       // idempotent local write, never the LLM or remote output publishers.
@@ -574,7 +578,7 @@ export function createAutoCommitBatchExecutor(options: {
       && !(await options.store.checkpointBatchExecution(
         batch.batchId,
         leaseToken,
-        { phase: "started" },
+        { phase: "started", ...(previous ? { sealedAnalysis: previous } : {}) },
         now(),
       ))
     ) {
@@ -586,6 +590,16 @@ export function createAutoCommitBatchExecutor(options: {
     const attachDag = await options.prepareDag?.({ ...context, signal }, reviewEvent, resumePublication !== undefined);
     const orchestrationOptions: ServerReviewOrchestrationOptions = {
       ...options.orchestrationOptions,
+      ...(options.sealing && !resumePublication ? {
+        analysisCheckpoint: {
+          sealing: options.sealing,
+          ...(previous ? { previous } : {}),
+          async authorize() { signal.throwIfAborted(); },
+          async save(sealedAnalysis: string) {
+            if (!payload) await saveCheckpoint({ phase: "started", sealedAnalysis });
+          },
+        },
+      } : {}),
       ...(attachDag ? {
         async optionsResolver(active) {
           const configured = await options.orchestrationOptions.optionsResolver?.(active);

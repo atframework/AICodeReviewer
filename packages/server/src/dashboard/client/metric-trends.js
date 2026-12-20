@@ -6,7 +6,7 @@ const groups = {
   },
   search: {
     overview: "Cache hit rates and latency", lookups: "Snapshot lookups", builds: "Snapshot builds", queries: "Query results",
-    latency: "Search latency", plans: "Search plans", incremental: "Incremental builds",
+    latency: "Search latency", plans: "Search plans", incremental: "Incremental builds", expiry: "Snapshot expiry",
     validation: "Index validation", capacity: "Hourly cache inventory",
   },
 };

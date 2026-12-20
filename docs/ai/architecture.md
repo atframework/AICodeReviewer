@@ -1691,10 +1691,12 @@ M21/M22；复审修复见 [M23](milestones/M23.md)，指定旧版本兼容、CLI
   到期会建立独立快照，索引完成后才发布。在途评审保留原快照直至沙箱退出，
   每小时清理无在途评审的旧快照。默认保留最近使用的一代，超过
   `cleanup_after_days` 后也会清理该快照。
-- `search.tgrep.incremental` 默认关闭。支持的 Linux 环境将新 archive 的内容差异
+- `search.tgrep.incremental` 默认开启，可显式关闭。按[各仓库的最近耗时](tgrep-incremental-index.md#按仓库选择构建方式)选择全量或增量，定期复测。
+  选择增量时，支持的 Linux 环境将新 archive 的内容差异
   同步到私有构建目录，等待固定版 tgrep 完成校验，再封存独立评审快照。启用时每个
   兼容范围最多保留最近三代，失效代停止发放，已有租约释放后回收。文件哈希使用有界并发，
-  进程内前驱清单经 `inode/size/mtime/ctime/mode` 核验后复用；不一致时完整重扫，不以缓存代替内容校验。
+  批量核对私有前驱的路径、inode、大小、纳秒级时间戳和执行位。重算变化文件哈希并比对完整树摘要。
+  持有写锁时直接更新清单中的变化项，省去同步后的整树扫描。
 - 外部 Agent 的 MCP 子进程收到 `AICR_TGREP_INDEX_DIR` 与 `AICR_TGREP_SOURCE_DIR`。
   Native 沙箱使用宿主路径，Docker/Podman 分别只读挂载 checkout 和索引到
   `/workspace/tgrep-cache/checkout` 与 `/workspace/tgrep-cache/index`。

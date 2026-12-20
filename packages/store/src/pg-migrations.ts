@@ -36,10 +36,10 @@ import { REVIEW_MODEL_REQUESTS_SQL } from "./review-model-requests.js";
 import { REVIEW_METRICS_PUBLISHER_SQL } from "./search-observations.js";
 import { SEARCH_CAPACITY_HISTORY_SQL } from "./search-capacity-history.js";
 import { SEARCH_SNAPSHOT_LEASES_SQL } from "./search-snapshot-leases.js";
-import { CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_ASSIGNMENTS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
+import { BLIND_AUDIT_SQL, CANDIDATE_SHADOW_SQL, FEEDBACK_ANALYSIS_SQL, REVIEW_ROUTE_SHADOW_JOBS_SQL, SPECIALIST_ASSIGNMENTS_SQL, SPECIALIST_SHADOW_SQL } from "./review-route-shadow-jobs.js";
 import { REVIEW_LONG_TASKS_SQL } from "./review-long-tasks.js";
 import { AGENT_IMPROVEMENT_SQL, AGENT_ORCHESTRATION_SQL, PG_AGENT_IMPROVEMENT_INDEX_SQL } from "./agent-orchestration.js";
-import { CAPACITY_OWNER_SCHEMA } from "./search-capacity.js";
+import { CAPACITY_OWNER_SCHEMA, SEARCH_EXPIRY_SQL } from "./search-capacity.js";
 
 /**
  * Transaction-scoped advisory lock key serializing store migrations across
@@ -580,10 +580,12 @@ export const STORE_MIGRATION_STEPS: readonly MigrationStep[] = [
   pgSqlStep("046_review_run_audits", 45, 46, RUN_AUDITS_SQL),
   pgSqlStep("047_specialist_assignments", 46, 47, SPECIALIST_ASSIGNMENTS_SQL),
   pgSqlStep("048_search_delivery", 47, 48, SEARCH_DELIVERY_SQL),
+  pgSqlStep("049_search_expiry", 48, 49, SEARCH_EXPIRY_SQL),
+  pgSqlStep("050_blind_audit", 49, 50, BLIND_AUDIT_SQL),
 ];
 
 export const STORE_MIGRATION_PLAN: NamespaceMigrationPlan = {
   namespace: STORE_MIGRATION_NAMESPACE,
-  targetVersion: 48,
+  targetVersion: 50,
   steps: STORE_MIGRATION_STEPS,
 };

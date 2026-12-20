@@ -452,6 +452,47 @@ export function createQualityView(root, apiFetch) {
         const replyFindings = rows.reduce((sum, row) => sum + (row.replyFindings ?? 0), 0);
         const reported = rows.reduce((sum, row) => sum + (row.userFalsePositive ?? 0), 0);
         body.replaceChildren(overview);
+        const samples = rows.filter(row => row.blindAudit).sort((left, right) =>
+          (right.blindAudit.additional ?? 0) - (left.blindAudit.additional ?? 0));
+        if (data.blindAudit?.enabled || samples.length) {
+          const section = node("section", undefined, "quality-notes");
+          const completed = samples.filter(row => row.blindAudit.state === "reviewed");
+          const billed = samples.filter(row => row.blindAudit.costMicros != null);
+          const withPrice = billed.reduce((sum, row) => sum + row.blindAudit.costMicros, 0);
+          const sampledShare = filter => proportion(samples.filter(filter).length, rows.filter(filter).length);
+          section.append(translated("strong", "Independent AI audit"),
+            translated("p", "New locations are leads for optional human review. Only human audits affect precision and recall.", "quality-hint"),
+            counts([["Sampled runs", proportion(samples.length, rows.length)],
+              ["Completed", proportion(completed.length, samples.length)],
+              ["No findings", sampledShare(row => !row.reported)],
+              ["Risk flagged for specialist review", sampledShare(row => row.specialist)],
+              ["Known costs", billed.length ? (withPrice / 1000000).toFixed(6) + " USD" : "—"],
+              ["Unknown cost", samples.length - billed.length],
+              ["Additional AI findings", completed.reduce((sum, row) => sum + row.blindAudit.additional, 0)],
+              ["Unknown", samples.filter(row => row.blindAudit.state === "unknown").length],
+              ["Pending", samples.filter(row => row.blindAudit.state === "pending").length]]));
+          if (data.blindAudit?.enabled) section.append(counts([["AI audit sampling rate", (data.blindAudit.sampleRate * 100) + "%"],
+            ["Daily AI audit budget (USD)", data.blindAudit.dailyBudgetUsd]]));
+          if (samples.length) {
+            const details = node("details");
+            details.open = completed.some(row => row.blindAudit.additional > 0);
+            details.append(translated("summary", "Sampled runs"));
+            const add = table(details, ["UTC", "Run ID", "Status", "Additional AI findings", "AI audit model group", "Model", "AI audit sampling rate", "Patch rows", "Duration", "USD"]);
+            for (const row of samples) {
+              const ai = row.blindAudit;
+              const locations = ai.locations?.filter(item => item.additional).map(item =>
+                "#" + item.fileNumber + " L" + item.line + " · " + item.category);
+              add([new Date(row.finished).toISOString(), row.id, ai.reason || t(ai.state === "reviewed" ? "Completed" :
+                ai.state === "pending" ? "Pending" : "Unknown"), locations?.join(", ") || (locations ? "0" : "—"),
+                ai.modelChain ?? "—",
+                ai.model ?? "—", ai.sampleRate == null ? "—" : (ai.sampleRate * 100).toFixed(1) + "%",
+                ai.rows ?? "—", ai.durationMs == null ? "—" : ai.durationMs + " ms",
+                ai.costMicros == null ? "—" : String(ai.costMicros / 1000000)]);
+            }
+            section.append(details);
+          }
+          body.append(section);
+        }
         if (replyFindings) {
           const replies = node("div", undefined, "quality-notes");
           replies.append(translated("strong", "User-reported false positives"), " · " + proportion(reported, replyFindings));
@@ -549,6 +590,7 @@ export function createQualityView(root, apiFetch) {
         const shortcuts = node("div", undefined, "toolbar");
         const choices = [
           ["All statuses", () => true],
+          ["Additional AI findings", row => row.blindAudit?.additional > 0],
           ["Not audited (optional)", row => !row.counts],
           ["No findings", row => !row.reported],
           ["Reported findings", row => row.reported > 0],

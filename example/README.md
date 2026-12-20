@@ -227,6 +227,33 @@ workspace set `review.routing.evaluation.enabled` to true and set a positive
 Optional `specialist_data_paths` extend recovery checks to specific files or
 directories. See [job accounting](../docs/ai/review-observability.md#数据完整性专项作业).
 
+For built-in automatic commit reviews with persistent model receipts, you can set
+`review.max_task_requests`, `review.max_task_tokens` and `review.max_task_seconds`
+independently. Omit them to keep the existing limits only. A token threshold
+stops the next request once reported usage reaches it. It cannot limit an
+in-flight answer or account for missing usage. Recovery time counts, including
+delays between attempts. Publication recovery skips analysis.
+
+Leave `specialist_timeout_seconds` and `specialist_max_attempts` unset to
+inherit the selected primary agent timeout and attempt limit. Provider and
+LLM limits take precedence over the primary queue. A numeric budget must
+cover both phases for every role and every allowed attempt.
+
+After migration `050_blind_audit`, opt in separately with `blind_audit_enabled: true`
+and a positive `blind_audit_daily_budget_usd` in the same evaluation section.
+Use a priced model. Set `blind_audit_model_chain` to an existing model group
+or omit it to inherit the final review chain. Only the first model is called.
+`blind_audit_sample_rate` defaults to 0.1. The reviewer
+gets a fresh conversation containing only numbered patch rows. New locations
+appear under Review sample audits. Human verification remains optional.
+
+Git cross-revision indexing is enabled by default. Each repository compares
+recent full and incremental build times and periodically retries the alternative.
+Code search lists full controls and policy choices separately from fallbacks.
+After `049_search_expiry`,
+compare lookup expiry and current inventory in Code search. Set
+`search.tgrep.incremental: false` and restart for full builds.
+
 For no daily cap, set `specialist_daily_budget_usd` and/or `candidate_daily_budget_usd`
 to `unlimited`. Unpriced calls are allowed and unknown costs remain visible.
 Set `specialist_extended: true` to enable all nine roles. The default

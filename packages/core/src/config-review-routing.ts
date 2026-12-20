@@ -56,6 +56,7 @@ export function selectOrchestrationModel(tiers: NonNullable<OrchestrationConfig[
 }
 export const DEFAULT_MIN_EFFECTIVE_ROUTING_SAMPLES = 30;
 export const DEFAULT_REVIEW_ROUTING_SAMPLE_RATE = 1;
+export const DEFAULT_BLIND_AUDIT_SAMPLE_RATE = 0.1;
 export const DEFAULT_SPECIALIST_MAX_ROLES = 4;
 const patchBudget = z.union([z.number().min(0).max(1_000_000), z.literal("unlimited")]);
 export const reviewRoutingEvaluationFields = {
@@ -67,6 +68,12 @@ export const reviewRoutingEvaluationFields = {
   shadow_daily_budget_usd: z.number().min(0).max(1_000_000),
   candidate_daily_budget_usd: patchBudget,
   specialist_daily_budget_usd: patchBudget,
+  specialist_timeout_seconds: z.int().positive().max(2_147_483),
+  specialist_max_attempts: z.int().positive(),
+  blind_audit_model_chain: modelChainReferenceSchema,
+  blind_audit_enabled: z.boolean(),
+  blind_audit_sample_rate: z.number().min(0).max(1),
+  blind_audit_daily_budget_usd: z.number().min(0).max(1_000_000),
   specialist_max_roles: z.int().min(1).max(9),
   specialist_extended: z.boolean(),
   candidate_context_enabled: z.boolean(),
@@ -111,6 +118,10 @@ export function reviewRoutingIssues(configured: ReviewRoutingConfig | undefined,
     if ((declared !== undefined && !available(declared)) || (merged.enabled === true && !available(effective))) {
       issues.push({ path: [field], message: "Review routing requires a defined, nonempty model chain." });
     }
+  }
+  const auditChain = configured?.evaluation?.blind_audit_model_chain ?? merged.evaluation?.blind_audit_model_chain;
+  if (auditChain !== undefined && !available(auditChain)) {
+    issues.push({ path: ["evaluation", "blind_audit_model_chain"], message: "Blind audit requires a defined, nonempty model chain." });
   }
   const orchestration = merged.orchestration;
   for (const stage of orchestrationStageNames) {

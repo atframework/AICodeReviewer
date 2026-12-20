@@ -684,6 +684,24 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         return true;
       });
     },
+    async deliveryForRuns(runs: readonly { id: string; workspaceId: string }[]) {
+      const result = new Map<string, string>();
+      if (!runs.length) return result;
+      const keys = new Map(runs.map(item => [item.id, item.workspaceId]));
+      const state = db.kind === "sqlite" ? "json_extract(run.payload_json, '$.hostedDelivery')" : "run.payload_json::jsonb->>'hostedDelivery'";
+      const sql = "SELECT run.run_id,run.workspace_id," + runStopReasonExpr + " AS failure," + state +
+        " AS delivery FROM agent_orchestration_runs AS run WHERE run.namespace = ? AND run.run_id IN (" +
+        [...keys.keys()].map(() => "?").join(",") + ") AND (" + runHostedOwnerExpr + ") IS NOT NULL";
+      const rows = await query<{ run_id: string; workspace_id: string; failure: string | null; delivery: string | null }>(
+        sql, [namespace, ...keys.keys()]);
+      for (const row of rows) {
+        if (keys.get(row.run_id) !== row.workspace_id) continue;
+        const outcome = row.failure ?? row.delivery;
+        if (outcome && ["publication_partial", "publication_rejected", "publication_unknown", "started", "succeeded", "skipped"].includes(outcome))
+          result.set(row.run_id, outcome);
+      }
+      return result;
+    },
     async reconcileReviewRuns() {
       const rows = await query<{ workspace_id: string; operation_id: string; outcome: string | null;
         finished_at: number | string | null }>(`SELECT run.workspace_id, run.operation_id, review.status AS outcome, review.finished_at

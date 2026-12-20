@@ -448,6 +448,8 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     await finishImReviewRequest(db, { requestId, fence: second!.fence, state: "partial", errorCode: "im.publication_partial", now });
     await queue.reconcileHostedReviews();
     await queue.reconcileHostedReviews();
+    expect((await queue.deliveryForRuns([{ id: runId, workspaceId: key.workspaceId }])).get(runId)).toBe("publication_partial");
+    expect((await queue.deliveryForRuns([{ id: runId, workspaceId: "other" }])).size).toBe(0);
     expect(await queue.listImprovementJobs()).toMatchObject([{ ...key, runId, status: "failed", stopReason: "publication_partial",
       attemptsStarted: 2, diagnosticSignals: { unsupported_review_tool: 2 }, improvementJob: { status: "pending" },
       hostedEvidence: [{ attemptId: attempt, ...evidence }, { attemptId: takeover, publication: [] }] }]);

@@ -205,6 +205,11 @@ export interface AttributionResult {
 }
 
 export interface VcsAdapter {
+  /** Extra reads for a submitted changelist must bypass any mutable local checkout. */
+  bindSubmittedContext?(revision: string, depot: string): {
+    read(path: string, startLine?: number, endLine?: number): Promise<string>;
+    authorize(path: string): Promise<void>;
+  } | undefined;
   /** Set only by an adapter that binds both patch and extra reads to a verified immutable revision. */
   readonly fixedEvidenceRevision?: string;
   /** Apply the adapter's current access check even when no additional VCS read is needed. */

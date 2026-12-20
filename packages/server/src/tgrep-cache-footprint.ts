@@ -1,13 +1,14 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { cacheIdentityDirectory } from "./tgrep-cache-identity.js";
-import { snapshotInvalidMarker } from "./tgrep-index-seal.js";
+import { regularJson, snapshotInvalidMarker } from "./tgrep-index-seal.js";
 
 export type TgrepCacheComponent = "checkout" | "index" | "residual";
 
 export interface TgrepCacheFootprint {
   readonly bytes: Readonly<Record<TgrepCacheComponent, bigint>>;
   readonly readySnapshots: number;
+  readonly expiredSnapshots?: number;
   readonly incomplete: boolean;
 }
 
@@ -20,12 +21,14 @@ export async function measureTgrepCacheRoots(
   signal: AbortSignal = AbortSignal.timeout(10_000),
   entryLimit = 100_000,
   observeRoot?: (root: string, footprint: TgrepCacheFootprint) => void,
+  expiry?: { now: number; ttlMs: number },
 ): Promise<TgrepCacheFootprint> {
   const bytes: Record<TgrepCacheComponent, bigint> = { checkout: 0n, index: 0n, residual: 0n };
   const identities = new Set<string>();
   const rootsSeen = new Set<string>();
   let visited = 0;
   let readySnapshots = 0;
+  let expired = 0, unknownAge = 0;
   const status = async (path: string) => {
     signal.throwIfAborted();
     if (++visited > entryLimit) throw new TgrepInventoryLimit();
@@ -59,6 +62,7 @@ export async function measureTgrepCacheRoots(
       rootsSeen.add(identity);
       const baseline = { ...bytes };
       const readyAtStart = readySnapshots;
+      const expiredAtStart = expired, unknownAtStart = unknownAge;
       let completed = false;
       try {
         for (const name of (await readdir(cacheRoot)).sort()) {
@@ -70,6 +74,11 @@ export async function measureTgrepCacheRoots(
             continue;
           }
           readySnapshots++;
+          if (expiry) {
+            const meta = await regularJson(join(path, readyMarker), 8192).catch(() => null) as { builtAt?: number } | null;
+            if (!Number.isFinite(meta?.builtAt)) unknownAge++;
+            else if (expiry.now - meta!.builtAt! >= expiry.ttlMs) expired++;
+          }
           for (const child of (await readdir(path)).sort()) {
             await walk(join(path, child), child === "checkout" ? "checkout" : "index");
           }
@@ -78,11 +87,12 @@ export async function measureTgrepCacheRoots(
         completed = true;
       } finally {
         observeRoot?.(cacheRoot, { bytes: { checkout: bytes.checkout - baseline.checkout, index: bytes.index - baseline.index,
-          residual: bytes.residual - baseline.residual }, readySnapshots: readySnapshots - readyAtStart, incomplete: !completed });
+          residual: bytes.residual - baseline.residual }, readySnapshots: readySnapshots - readyAtStart,
+          ...(expiry && completed && unknownAge === unknownAtStart ? { expiredSnapshots: expired - expiredAtStart } : {}), incomplete: !completed });
       }
     }
     signal.throwIfAborted();
-    return { bytes, readySnapshots, incomplete: false };
+    return { bytes, readySnapshots, ...(expiry && !unknownAge ? { expiredSnapshots: expired } : {}), incomplete: false };
   } catch (error) {
     if (error instanceof TgrepInventoryLimit || (signal.aborted && error === signal.reason)) {
       return { bytes, readySnapshots, incomplete: true };
