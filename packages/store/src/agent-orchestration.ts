@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { contentHashOf, DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB } from "@aicr/core";
-import type { AgentCriterion, AgentPlan, AgentPlanNode } from "@aicr/core";
+import type { AgentCriterion, AgentPlan, AgentPlanNode, ReportDiagramOutcome } from "@aicr/core";
 import type { StoreDb } from "./database.js";
 
 export const AGENT_ORCHESTRATION_SQL = `
@@ -206,6 +206,7 @@ export interface HostedReviewEvidence {
     readonly channel: string;
     readonly phase: "problem" | "summary";
     readonly status?: number; readonly githubReason?: string;
+    readonly diagrams?: Partial<Record<ReportDiagramOutcome, number>>;
     readonly buffered: number; readonly confirmed: number; readonly rejected: number;
     readonly unknown: number; readonly partial: number;
   }[];

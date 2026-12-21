@@ -121,6 +121,27 @@ it("separates warm cache hits, repeated deliveries, unrelated reads and legacy a
   expect(signal.evidence).toContain("hit=1, miss=1, unknown=2");
 });
 
+it("keeps diagram outcomes separate from message delivery and diagnoses only the latest affected channel", () => {
+  const observed = createReviewDiagnosticEvidence();
+  observed.beginPublication();
+  for (const diagram of ["embedded", "ascii_embedded", "linked_brief", "text_only", "upload_rejected", "upload_rejected"] as const) {
+    observed.dispatch("summary", [{ channel: "private-channel", status: "published", diagram, raw: { key: "secret-media" } }]);
+  }
+  const attempt = { attemptId: "first", ...observed.snapshot()! };
+  expect(attempt.publication).toMatchObject([{ confirmed: 6, rejected: 0, diagrams: { upload_rejected: 2, embedded: 1 } }]);
+  expect(JSON.stringify(attempt)).not.toMatch(/private-channel|secret-media/u);
+  const run = { ...referenceRun, hostedEvidence: [attempt] };
+  expect(collectSignals(run, []).evidence).toEqual([expect.objectContaining({
+    code: "report_image_upload_rejected", stage: "publishing", verifiedEvidence: true,
+    check: expect.stringContaining("image permissions"),
+  })]);
+  const next = createReviewDiagnosticEvidence();
+  next.beginPublication();
+  next.dispatch("summary", [{ channel: "private-channel", status: "published", diagram: "embedded" },
+    { channel: "other", status: "failed", diagram: "upload_unknown" }]);
+  expect(collectSignals({ ...run, hostedEvidence: [attempt, { attemptId: "retry", ...next.snapshot()! }] }, []).evidence).toEqual([]);
+});
+
 it("separates delivery rejection, ambiguous transport, and success across channels", () => {
   const observed = createReviewDiagnosticEvidence();
   observed.beginPublication();

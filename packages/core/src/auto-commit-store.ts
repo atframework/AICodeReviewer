@@ -428,6 +428,13 @@ export interface BatchExecutionCheckpoint {
 
 export type PublicationReceiptStatus = "pending" | "published" | "failed" | "unknown";
 
+/** Bounded IM diagnostics. No media IDs, diagram text or platform responses. */
+export const REPORT_DIAGRAM_OUTCOMES = [
+  "embedded", "separate", "ascii_embedded", "ascii_separate", "linked_brief", "text_only", "missing_source",
+  "unsupported_source", "unsupported_layout", "render_failed", "upload_rejected", "upload_unknown", "image_rejected",
+] as const;
+export type ReportDiagramOutcome = typeof REPORT_DIAGRAM_OUTCOMES[number];
+
 export interface PublicationReceipt {
   /** Output channel name (matches DispatchResult.channel). */
   readonly channel: string;

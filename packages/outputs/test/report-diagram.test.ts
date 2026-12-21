@@ -45,8 +45,8 @@ it("uploads one offline PNG and recovers the identical Feishu card with its imag
   const client = new FeishuAppClient({ appId: "appId", appSecret: "secret", fetch });
   const send = () => createFeishuAppDispatcher({ client, receiveId: "chat" }).publishAggregatedProblems(
     [problem], summary, '<at id="ou_a"></at>', { detailLink, issueLinkCard: "full" }, "action");
-  await fixtureState.run(send);
-  await fixtureState.run(send);
+  expect(await fixtureState.run(send)).toMatchObject({ status: "published", diagram: "embedded" });
+  expect(await fixtureState.run(send)).toMatchObject({ diagram: "embedded" });
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(posts).toHaveLength(1);
   const card = JSON.parse(JSON.parse(posts[0]!).content);
@@ -69,7 +69,7 @@ it("preserves the WeCom bot mention, adjacent original and separate mobile remin
   const bot = createWeComBotDispatcher({ webhookUrl: "https://example.invalid/bot", mentionedMobileList: ["123"],
     fetch: async (_, init) => { posts.push(init!.body!); return response({ errcode: 0 }); } });
   const send = () => bot.publishAggregatedProblems([problem], summary, "<@author>");
-  await state.run(send);
+  expect(await state.run(send)).toMatchObject({ diagram: "separate" });
   await state.run(send);
   expect(posts.map(body => JSON.parse(body).msgtype)).toEqual(["markdown", "image", "text"]);
   expect(posts[0]).toContain("<@author>");
@@ -102,7 +102,7 @@ it.each(["rejected", "unknown"] as const)("handles a %s WeCom image without repe
     await expect(state.run(send)).rejects.toThrow();
     expect(messages).toEqual(["markdown", "image"]);
   } else {
-    await state.run(send);
+    expect(await state.run(send)).toMatchObject({ diagram: "image_rejected" });
     await state.run(send);
     expect(messages).toEqual(["markdown", "image", "markdown", "text"]);
     expect(state.saved().map(op => op.status)).toEqual(["confirmed", "rejected", "confirmed", "confirmed"]);
@@ -126,7 +126,7 @@ it.each(["appchat", "recipients"] as const)("sends WeCom %s by temporary media I
     identityPrefix: "test:tenant" });
   const state = fixture();
   const send = () => dispatcher.publishAggregatedProblems([problem], summary, "@author");
-  await state.run(send);
+  expect(await state.run(send)).toMatchObject({ diagram: "separate" });
   await state.run(send);
   expect(messages).toHaveLength(2);
   expect(JSON.parse(messages[1]!)).toMatchObject({ msgtype: "image", image: { media_id: "sample_media" } });
@@ -151,13 +151,37 @@ it("keeps compact projections image-free and handles explicit upload denial with
   const bot = createFeishuBotDispatcher({ webhookUrl: "https://example.invalid/webhook", imageClient: { uploadImage },
     fetch: async (_, init) => { posts.push(init!.body!); return response({ code: 0 }); } });
   for (const issueLinkCard of ["brief", "titles", "full"] as const) {
-    await bot.publishAggregatedProblems([problem], summary, undefined, { detailLink, issueLinkCard });
+    const result = await bot.publishAggregatedProblems([problem], summary, undefined, { detailLink, issueLinkCard });
+    expect(result.diagram).toBe(issueLinkCard === "full" ? "upload_rejected" : "linked_brief");
   }
   expect(uploadImage).toHaveBeenCalledOnce();
   expect(posts[2]).toContain("执行回执");
   expect(posts[2]).not.toContain("mermaid");
-  await bot.publishAggregatedProblems([], summary);
+  expect((await bot.publishAggregatedProblems([], summary)).diagram).toBeUndefined();
   expect(uploadImage).toHaveBeenCalledOnce();
   expect((await reportDiagram(summary.replace("检查仓库授权", '<img src="https://example.invalid">'), 1))?.png).toBeUndefined();
   expect((await reportDiagram(summary.replace("检查仓库授权", "X".repeat(4000)), 1))?.png).toBeUndefined();
+});
+
+it("promotes isolated text flows to an image in place without interpreting source examples or prose", async () => {
+  const posts: string[] = [];
+  const uploadImage = vi.fn(async () => "img_v3_example");
+  const bot = createFeishuBotDispatcher({ webhookUrl: "https://example.invalid/webhook", imageClient: { uploadImage },
+    fetch: async (_, init) => { posts.push(init!.body!); return response({ code: 0 }); } });
+  for (const chain of ["入口 -> 服务 -> 存储", "```text\nRead data -> Check output\n```"]) {
+    const result = await bot.publishAggregatedProblems([problem], "Start\n\n" + chain + "\n\nEnd");
+    expect(result.diagram).toBe("ascii_embedded");
+    expect(JSON.parse(posts.at(-1)!).card.body.elements).toMatchObject([
+      { tag: "markdown", content: expect.stringContaining("Start") },
+      { tag: "img", preview: true }, { tag: "markdown", content: expect.stringContaining("End") },
+    ]);
+    expect(posts.at(-1)).not.toContain("->");
+  }
+  for (const text of ["```cpp\na -> b -> c\n```", "See this: A -> B -> C here", "foo->bar()", "    a -> b", "A -> B -> https://example.invalid"]) {
+    expect(await reportDiagram(text, 1)).toMatchObject({ summary: text, outcome: "missing_source" });
+  }
+  expect(await reportDiagram(summary, 1, undefined, false)).toMatchObject({ outcome: "text_only" });
+  expect(await reportDiagram(summary.replace("flowchart TD", "sequenceDiagram"), 1)).toMatchObject({ outcome: "unsupported_source" });
+  expect(await reportDiagram(summary.replace("B --> D", "B --> H\nB --> D"), 1)).toMatchObject({ outcome: "unsupported_layout" });
+  expect(uploadImage).toHaveBeenCalledTimes(2);
 });

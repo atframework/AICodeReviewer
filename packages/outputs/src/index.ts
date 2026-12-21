@@ -4,7 +4,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fixAndValidateMarkdown, isTransientIoError, isTransientIoHttpStatus, normalizePath, withTransientIoRetry } from "@aicr/core";
 
 import { buildTemplateRepoContext, isSafeHttpUrl, renderMarkdownCodeFence, type TemplateRepo } from "./template-engine.js";
-import { reportDiagram } from "./report-diagram.js";
+import type { ReportDiagramOutcome } from "@aicr/core";
+import { reportDiagram, diagramReceipt } from "./report-diagram.js";
 import { toFeishuMarkdown, toWeComMarkdown } from "./im-markdown.js";
 import { chunkMarkdownSections } from "./wecom-app-dispatcher.js";
 import type { FeishuAppClient } from "./feishu-app.js";
@@ -121,6 +122,7 @@ export type ProblemResolutionAnalyzer = (
 ) => Promise<ReadonlySet<string>>;
 
 export interface DispatchResult {
+	readonly diagram?: ReportDiagramOutcome;
 	readonly channel: string;
 	readonly status: "published" | "failed" | "buffered";
 	readonly externalId?: string;
@@ -6352,7 +6354,7 @@ async function feishuReport(problems: readonly ReviewProblem[], summary: string 
 		if (after?.trim()) elements.push({ tag: "markdown", content: after });
 		card.body.elements = [...elements, ...extra];
 	};
-	return { body, fit(fits: () => boolean) {
+	return { body, receipt: diagramReceipt(diagram, key ? "embedded" : undefined), fit(fits: () => boolean) {
 		format(fitImReportText(String(report!.content), value => { format(value); return fits(); },
 			options?.detailLink ? `Full details: [${options.detailLink.label}](${options.detailLink.url})` : undefined));
 	} };
@@ -6370,7 +6372,7 @@ export function createFeishuBotDispatcher(options: FeishuBotOptions): FeishuBotD
 			aggregatedOptions?: FeishuBotAggregatedOptions,
 		): Promise<DispatchResult> {
 			const timestamp = Math.floor(Date.now() / 1000);
-			const { body, fit } = await feishuReport(problems, summary, mentionText, aggregatedOptions, options.imageClient);
+			const { body, receipt, fit } = await feishuReport(problems, summary, mentionText, aggregatedOptions, options.imageClient);
 
 			if (options.secret) {
 				body.timestamp = String(timestamp);
@@ -6392,7 +6394,11 @@ export function createFeishuBotDispatcher(options: FeishuBotOptions): FeishuBotD
 			}
 
 			const raw = await response.json();
-			return { channel, status: "published", raw };
+			const code = (raw as { code?: number } | null)?.code;
+			if (typeof code === "number" && code !== 0) {
+				throw new OutputDispatchError("Feishu webhook rejected the card.", { status: response.status });
+			}
+			return { channel, status: "published", raw, ...receipt };
 		},
 	};
 
@@ -6549,11 +6555,11 @@ export function createFeishuAppDispatcher(options: {
 }): FeishuBotDispatcher {
 	return {
 		async publishAggregatedProblems(problems, summary, mentionText, aggregatedOptions, cardActionId) {
-			const { body, fit } = await feishuReport(problems, summary, mentionText, aggregatedOptions, options.client, cardActionId);
+			const { body, receipt, fit } = await feishuReport(problems, summary, mentionText, aggregatedOptions, options.client, cardActionId);
 			fit(() => Buffer.byteLength(JSON.stringify({ receive_id: options.receiveId, msg_type: "interactive",
 				content: JSON.stringify(body.card), uuid: "0".repeat(48) }), "utf8") <= 30 * 1024);
 			const externalId = await options.client.sendCard(options.receiveId, options.receiveIdType ?? "chat_id", body.card, cardActionId);
-			return { channel: options.channelName ?? "feishu_app", status: "published", externalId };
+			return { channel: options.channelName ?? "feishu_app", status: "published", externalId, ...receipt };
 		},
 	};
 }
@@ -6689,11 +6695,13 @@ export function createWeComBotDispatcher(options: WeComBotOptions): WeComBotDisp
 				},
 			});
 
+			let receipt = diagramReceipt(diagram);
 			if (diagram?.png) {
 				const png = diagram.png;
 				const result = await postWebhook({ msgtype: "image", image: {
 					base64: png.toString("base64"), md5: createHash("md5").update(png).digest("hex"),
 				} }, "review-image");
+				receipt = diagramReceipt(diagram, result.errcode ? "image_rejected" : "separate");
 				if (result.errcode && diagram.ascii) {
 					await postWebhook({ msgtype: "markdown", markdown: {
 						content: fitImReportText(diagram.ascii, value => Buffer.byteLength(value) <= 4096),
@@ -6712,9 +6720,9 @@ export function createWeComBotDispatcher(options: WeComBotOptions): WeComBotDisp
 						mentioned_mobile_list: [...mobiles],
 					},
 				}, "configured-mobile-reminder");
-				return { channel, status: "published", raw: { report: raw, reminder } };
+				return { channel, status: "published", raw: { report: raw, reminder }, ...receipt };
 			}
-			return { channel, status: "published", raw };
+			return { channel, status: "published", raw, ...receipt };
 		},
 
 		async publishTextReminder(content: string, reminderOptions?: {
@@ -6775,11 +6783,13 @@ export function createWeComAppDispatcher(options: WeComAppDispatcherOptions): We
 			}
 			const details: unknown[] = [];
 			const messages: WeComAppMessageType[] = parts.map(content => ({ msgtype: "markdown", markdown: { content } }));
+			let receipt = diagramReceipt(diagram, media ? "separate" : undefined);
 			if (media) messages.push({ msgtype: "image", image: { media_id: media } });
 			for (const [index, message] of messages.entries()) {
 				const { result, part } = await sendPart(message, index + 1);
 				details.push({ part, ...result });
 				if (message.msgtype === "image" && result.kind === "rejected" && diagram?.ascii) {
+					receipt = diagramReceipt(diagram, "image_rejected");
 					for (const content of chunkMarkdownSections([diagram.ascii])) {
 						messages.push({ msgtype: "markdown", markdown: { content } });
 					}
@@ -6791,7 +6801,7 @@ export function createWeComAppDispatcher(options: WeComAppDispatcherOptions): We
 					return { channel, status: "failed", raw: { parts: messages.length, deliveredParts: index, details, failure: result } };
 				}
 			}
-			return { channel, status: "published", raw: { parts: messages.length, details } };
+			return { channel, status: "published", raw: { parts: messages.length, details }, ...receipt };
 		},
 
 		async publishTextReminder(content: string, reminderOptions?: {

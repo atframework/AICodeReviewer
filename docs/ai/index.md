@@ -59,7 +59,7 @@ HTTP 入口的跨主机 Git 对象留存与恢复待公网样本。Prometheus �
 
 IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 [IM 实施规范](../design/im-implementation-spec.md)，外部协议见[来源记录](sources/im-integrations.md)。
-后续对通知变更单独核对仓库链接、工单与 PR/MR 简报、无有效链接时的全文回退，以及发布恢复后的 GitLab 评论锚点。[输出规范](../output-channels.md)
+对照自然评审的渠道交付记录，抽查飞书卡片图片位置、企微相邻原图和旧格式箭头链的转换结果。后续对通知变更单独核对仓库链接、工单与 PR/MR 简报、无有效链接时的全文回退，以及发布恢复后的 GitLab 评论锚点。[输出规范](../output-channels.md)
 主要未完成项：
 
 - IM-11、IM-17：补原平台动作/范围目录在真实重启组合中的授权证据；命令持久 readiness 和当前授权复查已有实现。

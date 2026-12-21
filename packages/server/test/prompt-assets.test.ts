@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createReviewEvent, loadSystemPromptTemplateSync } from "@aicr/core";
+import { AICR_OUTPUT_TOOL_DESCRIPTIONS } from "@aicr/mcp-output";
 import type { ChatCompletionInput } from "@aicr/llm";
 import { parseUnifiedDiff } from "@aicr/vcs";
 import { describe, expect, it, vi } from "vitest";
@@ -51,6 +52,10 @@ describe("prompts/system asset loading", () => {
 describe("buildOutputSurfaceHint", () => {
   it("selects Mermaid for native or image channels and ASCII only for text-only IM", () => {
     expect(buildOutputSurfaceHint([])).toBeUndefined();
+    const tool = AICR_OUTPUT_TOOL_DESCRIPTIONS["aicr.publish_summary"];
+    expect(tool).toContain("image-capable IM, ASCII only for text-only IM");
+    expect(tool).not.toContain("plain text within IM");
+    expect(buildOutputSurfaceHint(["feishu_app"])).toContain("fenced mermaid diagram");
 
     const vcsOnly = buildOutputSurfaceHint(["github_pr_review", "gitea_problem_issue"]);
     expect(vcsOnly).toContain("fenced mermaid diagram");

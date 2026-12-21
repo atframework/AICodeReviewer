@@ -219,8 +219,7 @@ when present:
   directives, styling and external resources. The host renders images locally.
 - Only for text-only IM destinations, use a short ASCII flow such as
   `Entry -> Service -> Store`. Keep the summary within the IM message limits.
-- When no output surface is specified, default to fenced `mermaid` for
-  `pull_request` targets and compact plain-text flow otherwise.
+- When no output surface is specified, default to fenced `mermaid`.
 </output_contract>
 
 <repo_local_loading_expectation>

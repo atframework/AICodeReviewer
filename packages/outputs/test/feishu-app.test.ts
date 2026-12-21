@@ -183,7 +183,7 @@ describe("Feishu application API", () => {
     const client = new FeishuAppClient({ appId: "a", appSecret: "s", fetch });
     const result = await createFeishuAppDispatcher({ client, receiveId: "oc_target" }).publishAggregatedProblems(problems,
       "# Summary\n\n```ts\nconst a = 1;\n```", '<at id="ou_alice"></at>');
-    expect(result).toEqual({ channel: "feishu_app", status: "published", externalId: "om_test" });
+    expect(result).toEqual({ channel: "feishu_app", status: "published", diagram: "missing_source", externalId: "om_test" });
     const request = JSON.parse(fetch.mock.calls[1]?.[1]?.body ?? "{}");
     expect(JSON.parse(request.content)).toEqual(webhookBody.card);
     expect(request).toMatchObject({ receive_id: "oc_target", msg_type: "interactive", uuid: expect.any(String) });
@@ -196,7 +196,7 @@ describe("Feishu application API", () => {
     const result = await createFeishuAppDispatcher({ client, receiveId: "oc_target" }).publishAggregatedProblems(
       [{ file: "x.ts", line: 2, severity: "high", category: "bug", message: "m", suggestion: "fix" }],
       "Summary", undefined, undefined, "ima-opaque-123");
-    expect(result).toEqual({ channel: "feishu_app", status: "published", externalId: "om_action" });
+    expect(result).toEqual({ channel: "feishu_app", status: "published", diagram: "missing_source", externalId: "om_action" });
     const request = JSON.parse(fetch.mock.calls[1]?.[1]?.body ?? "{}");
     const card = JSON.parse(request.content) as { body: { elements: Record<string, unknown>[] } };
     const buttonElement = card.body.elements.at(-1);

@@ -105,7 +105,7 @@ function summarizeHostedEvidence(run: AgentRun) {
     (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.readKeysTruncated) ? "bounded" : "observed") : "missing";
   const publicationCoverage = snapshots.some(attempt => attempt.publication) ?
     (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.publicationTruncated) ? "bounded" : "observed") : "missing";
-  return { duplicates, cachedRepeats, cacheSummary, problemChannels, readCoverage, publicationCoverage,
+  return { duplicates, cachedRepeats, cacheSummary, outcomes, problemChannels, readCoverage, publicationCoverage,
     confirmed: outcomes.some(channel => channel.confirmed > 0) };
 }
 
@@ -204,6 +204,19 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
   } else if (affectedChannels.some(channel => channel.rejected || channel.partial)) {
     const code = hosted && hosted.confirmed || affectedChannels.some(channel => channel.partial) ? "publication_partial" : "publication_rejected";
     add(publicationSignal(code, affectedChannels));
+  }
+  for (const channel of hosted?.outcomes ?? []) {
+    for (const reason of ["missing_source", "unsupported_source", "unsupported_layout", "render_failed", "upload_rejected", "image_rejected"] as const) {
+      const count = channel.diagrams?.[reason];
+      if (!count) continue;
+      const inspect = reason === "upload_rejected" || reason === "image_rejected"
+        ? "application image permissions and platform limits"
+        : "the summary tool instructions, report template and local flowchart renderer";
+      add(signalFor("tool", "publishing", "report_image_" + reason,
+        `Report diagram ${reason} on channel ${channel.channel.slice(0, 10)} (${count}).`,
+        `Missing: image delivery. Inspect: ${inspect}. Pass: a full report confirms an embedded or separate image.`,
+        channel.channel, reason !== "missing_source"));
+    }
   }
   for (const [code, count] of Object.entries(run.diagnosticSignals ?? {})) {
     add(signalFor(code === "source_read_failed" ? "tool" : "agent", "execution", code, `${code} occurred ${count} time(s).`,

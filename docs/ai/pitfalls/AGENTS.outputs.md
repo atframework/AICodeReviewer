@@ -74,7 +74,13 @@ Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`
 - Reused table regexes with `.test()` must not have the stateful `g` flag. IM
   dispatchers apply their platform transformer. Feishu JSON 2.0 preserves headings,
   tables, blockquotes and code: use `card.body.elements`, including appended mentions.
-  IM transformers also degrade fenced `mermaid` blocks into compact plain-text
+  A full Feishu card with text arrows can come from conflicting tool guidance,
+  missing application image permission or a renderer limit. Keep the shared
+  `aicr.publish_summary` description aligned with Output surface. Check the
+  channel diagram outcome before inferring the cause from a successful message.
+  Cover the prompt and delivery paths in `prompt-assets.test.ts` and
+  `report-diagram.test.ts`. Extract the diagram before the IM transformers
+  degrade remaining fenced `mermaid` blocks into compact plain-text
   flows (`degradeMermaidBlocksToText`; WeCom uses blockquotes, others use `text`
   code/pre blocks; sequence participant IDs must not consume trailing `-` before
   `-->>` arrows). Details: [IM message rules](../../../.agents/skills/output-channel-contracts/references/im-bot-message-contracts.md).

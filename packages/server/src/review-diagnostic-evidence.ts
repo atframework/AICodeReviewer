@@ -1,4 +1,4 @@
-import { contentHashOf } from "@aicr/core";
+import { contentHashOf, REPORT_DIAGRAM_OUTCOMES, type ReportDiagramOutcome } from "@aicr/core";
 import type { DispatchResult } from "@aicr/outputs";
 import type { HostedReviewEvidence } from "@aicr/store";
 import { receiptStatusForDispatch } from "./publication-receipt.js";
@@ -6,7 +6,8 @@ import { receiptStatusForDispatch } from "./publication-receipt.js";
 type ReadKind = keyof NonNullable<HostedReviewEvidence["reads"]>;
 type ReadCounts = { calls: number; withEvidence: number; repeatedEvidence: number; cacheHits?: number; repeatedCacheHits?: number };
 type PublicationCounts = { channel: string; phase: "problem" | "summary"; buffered: number; confirmed: number;
-  rejected: number; unknown: number; partial: number; status?: number; githubReason?: string };
+  rejected: number; unknown: number; partial: number; status?: number; githubReason?: string;
+  diagrams?: Partial<Record<ReportDiagramOutcome, number>> };
 
 /** Keep request fingerprints in memory only. Persist bounded counts and opaque channel IDs. */
 export function createReviewDiagnosticEvidence() {
@@ -46,6 +47,10 @@ export function createReviewDiagnosticEvidence() {
           if (publication.size >= 32) { publicationTruncated = true; continue; }
           counts = { channel, phase, buffered: 0, confirmed: 0, rejected: 0, unknown: 0, partial: 0 };
           publication.set(key, counts);
+        }
+        if (phase === "summary" && result.diagram && REPORT_DIAGRAM_OUTCOMES.includes(result.diagram)) {
+          const diagrams = counts.diagrams ??= {};
+          diagrams[result.diagram] = (diagrams[result.diagram] ?? 0) + 1;
         }
         if (result.status === "failed") {
           const raw = result.raw as { failure?: unknown } | undefined;

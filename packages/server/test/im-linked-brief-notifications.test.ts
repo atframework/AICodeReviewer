@@ -659,7 +659,9 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
 
     expect(calls[1]?.body).toMatchObject({ msgtype: "image", image: { base64: expect.stringMatching(/^iVBOR/u) } });
     expect(extractFeishuContent(calls)).toContain("Review -> Report");
-    await createOutputPublisherFromConfig(config, "illustrated", undefined, "ws", p4Event)!.publishSummary!(illustrated, [problem]);
+    const imagePublisher = createOutputPublisherFromConfig(config, "illustrated", undefined, "ws", p4Event)!;
+    expect(await imagePublisher.publishSummary!(illustrated, [problem])).toMatchObject({ diagram: "embedded" });
+    expect(await imagePublisher.publishSummary!("Entry -> Store", [problem])).toMatchObject({ diagram: "ascii_embedded" });
     expect(JSON.stringify(calls.at(-1)?.body)).toContain("img_v3_good");
 
     calls.length = 0;

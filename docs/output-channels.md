@@ -872,6 +872,10 @@ The base system prompt in `prompts/system/code-reviewer.system.md` must keep the
 
 When a review finds actionable problems, `aicr.publish_summary` can include one compact Mermaid flowchart. GitHub, GitLab and Gitea/Forgejo keep the fenced source for native rendering. For an IM-only route, AICR checks the configured adapters. Full reports and reports without a usable details link can include a local PNG. Linked `brief` and `titles` messages omit the diagram.
 
+Use one fenced Mermaid flowchart for native or image-capable channels. Reserve ASCII for text-only IM. A full image report can also convert a standalone chain like `Entry -> Service -> Store` or a simple chain in a text fence. Keep the chain separate from prose and code examples.
+
+For Feishu, grant [image upload](https://open.feishu.cn/document/server-docs/im-v1/image/create) to the app identity used by the tenant token. A user grant alone does not cover the bot. With hosted diagnostics enabled, expand **Channel delivery** in recent runs to check image placement, missing source, renderer limits or upload rejection. A confirmed text message can still have an image failure. Older receipts may lack these details.
+
 - Feishu apps upload the image and insert a zoomable image into the card. A Feishu webhook can set `image_connection` to the name of an enabled `im.connections` Feishu app in the same tenant with image upload permission.
 - WeCom bots keep Markdown and mentions, then send the original image and any configured mobile reminder separately. WeCom apps use temporary media. No public image URL is needed.
 - Text-only destinations, including the current Slack, Telegram and Discord report adapters, receive a compact text flow. A definite upload rejection allows text fallback. If a write has an unknown outcome, check the platform before retrying.

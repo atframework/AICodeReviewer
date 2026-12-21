@@ -1763,6 +1763,28 @@ function renderProviderTable(data){
   }).join("");
 }
 
+function diagramDelivery(diagrams){
+  if(!diagrams)return "";
+  var labels={
+    embedded:"Image in card",
+    separate:"Image sent separately",
+    ascii_embedded:"ASCII converted to card image",
+    ascii_separate:"ASCII sent as image",
+    linked_brief:"Omitted in linked summary",
+    text_only:"Text-only channel",
+    missing_source:"No diagram detected",
+    unsupported_source:"Unsupported diagram syntax",
+    unsupported_layout:"Unsupported layout or script",
+    render_failed:"Image rendering failed",
+    upload_rejected:"Image upload rejected",
+    upload_unknown:"Image upload unconfirmed",
+    image_rejected:"Image message rejected"
+  };
+  return Object.keys(labels).filter(function(key){return diagrams[key]>0}).map(function(key){
+    return " · "+t(labels[key])+(diagrams[key]>1?" × "+diagrams[key]:"");
+  }).join("");
+}
+
 function runStatusCell(r){
   var reason=r.status==="failed"?r.error:(r.status==="skipped"||r.status==="timeout")?r.skipReason:null;
   var line=statusBadge(r.status);
@@ -1770,7 +1792,7 @@ function runStatusCell(r){
   if(r.channels?.length){
     var detail=r.channels.map(function(c){
       var counts=["confirmed","partial","rejected","unknown","buffered"].filter(function(k){return c[k]}).map(function(k){return k+" "+c[k]});
-      return '<div>'+esc((c.name||c.channel.slice(0,10))+" · "+c.phase+" · "+counts.join(", ")+(c.status?" · HTTP "+c.status:"")+(c.githubReason?" "+c.githubReason:""))+'</div>';
+      return '<div>'+esc((c.name||c.channel.slice(0,10))+" · "+c.phase+" · "+counts.join(", ")+(c.status?" · HTTP "+c.status:"")+(c.githubReason?" "+c.githubReason:"")+diagramDelivery(c.diagrams))+'</div>';
     }).join("");
     line+='<details><summary>'+htmlText("Channel delivery")+(r.truncated?" …":"")+'</summary>'+detail+'</details>';
   }

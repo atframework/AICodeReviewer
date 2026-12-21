@@ -98,6 +98,7 @@ import {
   type ChannelAuthorGuesser,
   type ChannelUser,
   OutputDispatchError,
+  PublicationReconciliationError,
   type SocialImClient,
   createWeComBotDispatcher,
   createWeComAppDispatcher,
@@ -2132,6 +2133,8 @@ function createFailedDispatchResult(
   return {
     channel: channelName,
     status: "failed",
+    ...(error instanceof PublicationReconciliationError && error.reason === "image_upload_unknown"
+      ? { diagram: "upload_unknown" as const } : {}),
     raw: {
       action: "dispatch_failed",
       phase,

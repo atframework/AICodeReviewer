@@ -1,4 +1,6 @@
 import { Worker } from "node:worker_threads";
+import type { ReportDiagramOutcome } from "@aicr/core";
+import { splitMarkdownFences } from "./markdown-code.js";
 import { degradeMermaidBlocksToText } from "./im-markdown.js";
 
 // Parse a closed subset. Never pass Mermaid, HTML, URLs, styles or user-provided SVG to a renderer.
@@ -129,26 +131,81 @@ async function rasterize(svg: string): Promise<Buffer | undefined> {
   finally { await worker?.terminate(); active--; }
 }
 
+// Older prompts sometimes return a bare chain. Only promote a whole, unambiguous
+// paragraph or text fence. Never extract arrows from a code example or prose.
+function asciiChain(summary: string) {
+  let offset = 0;
+  for (const segment of splitMarkdownFences(summary)) {
+    const start = offset;
+    offset += segment.raw.length;
+    const fenced = segment.kind === "code_block";
+    if (fenced && !/^(?:text|plaintext|ascii)?$/iu.test(segment.language)) continue;
+    const parts = fenced ? [segment.body] : segment.raw.split(/(\n[ \t]*\n)/u);
+    let index = start;
+    for (const part of parts) {
+      const from = index;
+      index += part.length;
+      if (part.length > 1024 || !part.includes("->")) continue;
+      const names = part.trim().split(/[ \t]+--?>[ \t]+/u);
+      if (names.length < 2 || names.length > 10 || (!fenced && /^(?: {4}|\t)/u.test(part)) ||
+        names.some(name => !safeText.test(name) || name.includes("//") || (!fenced && /\s/u.test(name)))) continue;
+      const labels = new Map(names.map((name, i) => [String(i), name]));
+      const edges = names.slice(1).map((_, i) => ({ from: String(i), to: String(i + 1), label: "" }));
+      const leading = fenced ? 0 : part.length - part.trimStart().length;
+      return { graph: { labels, edges }, index: from + leading, length: fenced ? segment.raw.length : part.trim().length };
+    }
+  }
+}
+
+interface Diagram {
+  summary: string;
+  outcome?: ReportDiagramOutcome;
+  png?: Buffer | undefined;
+  fallback?: string;
+  ascii?: string;
+  before?: string;
+  after?: string;
+  fromAscii?: boolean;
+}
+
+export function diagramReceipt(diagram: Diagram | undefined, delivered?: "embedded" | "separate" | "image_rejected"):
+  { diagram?: ReportDiagramOutcome } {
+  if (!diagram) return {};
+  if (diagram.outcome) return { diagram: diagram.outcome };
+  if (!delivered) return { diagram: "upload_rejected" };
+  if (diagram.fromAscii && delivered !== "image_rejected") {
+    return { diagram: delivered === "embedded" ? "ascii_embedded" : "ascii_separate" };
+  }
+  return { diagram: delivered };
+}
+
 export async function reportDiagram(summary: string | undefined, problems: number,
-  options?: { detailLink?: unknown; issueLinkCard?: string | undefined }, image = true) {
-  if (!summary || !problems) return;
-  const match = /^ {0,3}\x60{3}mermaid[ \t]*\r?\n([\s\S]*?)^ {0,3}\x60{3}[ \t]*\r?$/imu.exec(summary);
-  if (!match) return;
-  const before = summary.slice(0, match.index);
-  const after = summary.slice(match.index + match[0].length);
+  options?: { detailLink?: unknown; issueLinkCard?: string | undefined }, image = true): Promise<Diagram | undefined> {
+  if (!problems) return;
+  summary = (summary ?? "").replaceAll("\r\n", "\n");
+  const match = /^ {0,3}\x60{3}mermaid[ \t]*\n([\s\S]*?)^ {0,3}\x60{3}[ \t]*$/imu.exec(summary);
+  const chain = !match && image && summary.includes("->") ? asciiChain(summary) : undefined;
+  const start = match?.index ?? chain?.index ?? 0;
+  const before = summary.slice(0, start);
+  const after = summary.slice(start + (match?.[0].length ?? chain?.length ?? 0));
   const plain = (before + after).trim();
-  if (options?.detailLink && options.issueLinkCard !== "full") return { summary: plain };
-  const graph = parse(match[1]!);
+  if (options?.detailLink && options.issueLinkCard !== "full") return { summary: plain, outcome: "linked_brief" };
+  if (!match && !chain) return { summary, outcome: image ? "missing_source" : "text_only" };
+  const graph = match ? parse(match[1]!) : chain?.graph;
   if (!graph) {
-    const safe = Buffer.byteLength(match[1]!) <= 3072 && !/[<>%{}@]|:\/\/|\bclick\b/iu.test(match[1]!.replaceAll("-->", ""));
-    return { summary: safe ? degradeMermaidBlocksToText(summary) : plain };
+    const source = match![1]!;
+    const safe = Buffer.byteLength(source) <= 3072 && !/[<>%{}@]|:\/\/|\bclick\b/iu.test(source.replaceAll("-->", ""));
+    return { summary: safe ? degradeMermaidBlocksToText(summary) : plain, outcome: image ? "unsupported_source" : "text_only" };
   }
   const ascii = graph.edges.map(edge => graph.labels.get(edge.from) + " -> " +
     (edge.label ? "(" + edge.label + ") " : "") + graph.labels.get(edge.to)).join("\n");
+  const fallback = chain ? summary : (before + ascii + after).trim();
+  if (!image) return { summary: fallback, outcome: "text_only" };
   // Only shape the supported CJK/Latin repertoire. Preserve other scripts as readable text.
   const supported = (text: string) => /^[\u0020-\u007e\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]*$/u.test(text);
-  const svg = image && [...graph.labels.values()].every(supported) && graph.edges.every(edge => supported(edge.label)) && layout(graph);
-  const png = svg ? await rasterize(svg) : undefined;
-  const fallback = (before + ascii + after).trim();
-  return { summary: png ? plain : fallback, png, fallback, ascii, before, after };
+  const svg = [...graph.labels.values()].every(supported) && graph.edges.every(edge => supported(edge.label)) && layout(graph);
+  if (!svg) return { summary: fallback, outcome: "unsupported_layout" };
+  const png = await rasterize(svg);
+  if (!png) return { summary: fallback, outcome: "render_failed" };
+  return { summary: plain, png, fallback, ascii, before, after, fromAscii: Boolean(chain) };
 }

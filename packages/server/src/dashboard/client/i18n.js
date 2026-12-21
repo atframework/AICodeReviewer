@@ -403,6 +403,19 @@ Patch rows	补丁行数	修補程式行數	パッチ行数	패치 행 수	Línea
 Queue to first request	入队至首个请求	入列至首次請求	待機から初回要求まで	대기부터 첫 요청까지	Cola a primera solicitud	Attente avant la première requête	Wartezeit vor erster Anfrage	Fila até a primeira solicitação
 Dispatch / headers / first byte / total	发送前 / 响应头 / 首字节 / 总耗时	送出前 / 回應標頭 / 首位元組 / 總耗時	送信前 / ヘッダー / 初回バイト / 合計	전송 전 / 헤더 / 첫 바이트 / 전체	Envío / cabeceras / primer byte / total	Envoi / en-têtes / premier octet / total	Versand / Header / erstes Byte / gesamt	Envio / cabeçalhos / primeiro byte / total
 Reasoning / output tokens	推理 / 输出 Token	推理 / 輸出 Token	推論 / 出力トークン	추론 / 출력 토큰	Tokens de razonamiento / salida	Jetons de raisonnement / sortie	Denk- / Ausgabetoken	Tokens de raciocínio / saída
+Image in card	图片已嵌入卡片	圖片已嵌入卡片	カード内画像	카드 내 이미지	Imagen en tarjeta	Image dans la carte	Bild in Karte	Imagem no cartão
+Image sent separately	图片已单独发送	圖片已單獨傳送	画像を別送	이미지 별도 전송	Imagen enviada aparte	Image envoyée séparément	Bild separat gesendet	Imagem enviada separadamente
+ASCII converted to card image	ASCII 已转为卡片图片	ASCII 已轉為卡片圖片	ASCII をカード画像に変換	ASCII 카드 이미지 변환	ASCII a imagen de tarjeta	ASCII en image de carte	ASCII als Kartenbild	ASCII em imagem no cartão
+ASCII sent as image	ASCII 已转为单独图片	ASCII 已轉為單獨圖片	ASCII を画像で別送	ASCII 이미지 별도 전송	ASCII enviado como imagen	ASCII envoyé en image	ASCII als Bild gesendet	ASCII enviado como imagem
+Omitted in linked summary	链接摘要省略图片	連結摘要省略圖片	リンク要約で省略	링크 요약에서 생략	Omitida en resumen con enlace	Omise dans le résumé lié	In Kurzfassung ausgelassen	Omitida no resumo com link
+Text-only channel	渠道仅支持文本	頻道僅支援文字	テキストのみ	텍스트 전용 채널	Canal de solo texto	Canal texte uniquement	Nur Text	Canal só de texto
+No diagram detected	未识别到图源	未識別到圖源	図のソースなし	다이어그램 없음	Sin diagrama	Aucun diagramme détecté	Kein Diagramm erkannt	Nenhum diagrama
+Unsupported diagram syntax	图表语法不支持	圖表語法不支援	未対応の図の構文	지원하지 않는 구문	Sintaxis no compatible	Syntaxe non prise en charge	Syntax nicht unterstützt	Sintaxe incompatível
+Unsupported layout or script	布局或文字不支持	版面或文字不支援	未対応の配置または文字	지원하지 않는 배치 또는 문자	Diseño o escritura no compatible	Disposition ou écriture non prise en charge	Layout oder Schrift nicht unterstützt	Layout ou escrita incompatível
+Image rendering failed	图片渲染失败	圖片算繪失敗	画像生成失敗	이미지 렌더링 실패	Falló la generación de imagen	Échec du rendu	Bildrendering fehlgeschlagen	Falha ao renderizar
+Image upload rejected	图片上传被拒	圖片上傳遭拒	画像アップロード拒否	이미지 업로드 거부	Carga rechazada	Envoi d’image refusé	Bildupload abgelehnt	Upload de imagem recusado
+Image upload unconfirmed	图片上传结果未知	圖片上傳結果未知	画像アップロード未確認	이미지 업로드 미확인	Carga sin confirmar	Envoi d’image non confirmé	Bildupload unbestätigt	Upload sem confirmação
+Image message rejected	图片消息被拒	圖片訊息遭拒	画像メッセージ拒否	이미지 메시지 거부	Mensaje de imagen rechazado	Message image refusé	Bildnachricht abgelehnt	Mensagem de imagem recusada
 Channel delivery	渠道交付	頻道交付	チャネル配信	채널 전달	Entrega por canal	Livraison par canal	Kanalzustellung	Entrega por canal
 New evidence after closure	证据不足关闭后新增样本	證據不足結案後新增樣本	証拠不足の終了後に新規事例	근거 부족 종료 후 새 사례	Nueva muestra tras cierre sin pruebas	Nouvel exemple après clôture faute de preuve	Neue Stichprobe nach Schließung ohne Beleg	Nova amostra após encerramento sem evidências
 Recurrence in verified scope	已验证范围内复发	已驗證範圍內復發	検証範囲内の再発	검증 범위 내 재발	Reaparición en alcance verificado	Récidive dans le périmètre vérifié	Erneut im geprüften Bereich	Recorrência no escopo verificado
