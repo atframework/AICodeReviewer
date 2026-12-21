@@ -2,7 +2,6 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluateTgrepStrategy, loadTgrepStrategyEvaluation, type TgrepStrategyCase, type TgrepStrategyPair } from "../src/tgrep-strategy-evaluation.js";
-import { withTgrepStrategyEvaluation } from "../src/agent-improvement-loop.js";
 
 function pair(full: number, incremental: number, queryEqual = true): TgrepStrategyPair {
   return { fullFirstMs: full, fullUpdateMs: full, incrementalFirstMs: incremental, incrementalUpdateMs: incremental,
@@ -51,17 +50,25 @@ describe("tgrep strategy evaluation", () => {
     }
   });
 
-  it("adds only actionable evaluation evidence to the improvement loop", () => {
-    const collected = { evidence: [], omitted: 0, requests: 0, completed_requests: 0 };
-    const candidate = evaluateTgrepStrategy([evaluationCase(Array.from({ length: 8 }, () => pair(100, 80)))]);
-    const enabledCandidate = withTgrepStrategyEvaluation(collected, candidate, true);
-    expect(enabledCandidate.evidence).toHaveLength(0);
-    const disabledCandidate = withTgrepStrategyEvaluation(collected, candidate, false);
-    expect(disabledCandidate.evidence).toHaveLength(1);
-    expect(disabledCandidate.evidence[0]).toMatchObject({ component: "tool", stage: "search_index", code: "search_incremental_candidate" });
-    expect(disabledCandidate.evidence[0]?.evidence).toContain('"repositories":1');
-    const regression = evaluateTgrepStrategy([evaluationCase(Array.from({ length: 8 }, () => pair(100, 110)))]);
-    expect(withTgrepStrategyEvaluation(collected, regression, true).evidence[0]?.code).toBe("search_incremental_regression");
-    expect(withTgrepStrategyEvaluation(collected, regression, false).evidence).toHaveLength(0);
+  it("isolates benchmark contexts and deduplicates identical reports independent of filename", async () => {
+    const root = await mkdtemp(join("build/tmp", "tgrep-context-"));
+    try {
+      const directory = join(root, "evaluations", "tgrep");
+      await mkdir(directory, { recursive: true });
+      const context = { build: "d".repeat(64), tool: "tgrep 1.2.7", environment: "e".repeat(64), strategy: "f".repeat(64) };
+      const item = evaluationCase(Array.from({ length: 8 }, () => pair(100, 120)));
+      const scope = { ...context, repositoryHash: item.repositoryHash };
+      const now = Date.parse(item.generatedAt);
+      for (const file of ["a", "copy"]) {
+        await writeFile(join(directory, file + ".json"), JSON.stringify({ schemaVersion: 2, context, case: item }));
+      }
+      const report = await loadTgrepStrategyEvaluation(root, now, scope);
+      expect(report?.decision).toBe("keep_disabled");
+      expect(report?.digests).toHaveLength(1);
+      for (const key of Object.keys(scope)) {
+        expect(await loadTgrepStrategyEvaluation(root, now, { ...scope, [key]: "0".repeat(64) })).toBeUndefined();
+      }
+      expect(await loadTgrepStrategyEvaluation(root, now)).toBeUndefined();
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

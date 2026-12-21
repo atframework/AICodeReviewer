@@ -6,6 +6,7 @@ export const INVALID_OUTPUT_DETAILS = [
   "empty_content",
   "oversized_output",
   "invalid_json",
+  "duplicate_key",
   "schema_mismatch",
   "invalid_reference",
 ] as const;
@@ -14,7 +15,7 @@ export type InvalidOutputDetail = (typeof INVALID_OUTPUT_DETAILS)[number];
 
 export const MAX_STRUCTURED_JSON_OUTPUT_BYTES = 16_384;
 
-export type OutputParseStage = "size" | "json" | "schema" | "reference";
+export type OutputParseStage = "size" | "duplicate" | "json" | "schema" | "reference";
 
 export function classifyStructuredOutputFailure(
   reply: Pick<ChatCompletionResult, "content" | "reasoningContent" | "finishReason">,
@@ -26,6 +27,7 @@ export function classifyStructuredOutputFailure(
     return reply.reasoningContent?.trim() ? "reasoning_only" : "empty_content";
   }
   if (stage === "size" || Buffer.byteLength(reply.content) > maxBytes) return "oversized_output";
+  if (stage === "duplicate") return "duplicate_key";
   if (stage === "json") return "invalid_json";
   if (stage === "schema") return "schema_mismatch";
   return "invalid_reference";

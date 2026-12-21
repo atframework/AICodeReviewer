@@ -51,13 +51,13 @@ The in-process tool registry exposes these AICR tools to the review executor:
 orchestrator replays them through the configured VCS adapter and runs a final
 follow-up pass with the fetched content/attribution.
 
-When actionable problems are reported, `aicr.publish_summary` includes a concise
-impact diagram summarizing the reviewed code's primary call chain, interface
-relationships, and affected data-layer storage/state. VCS PR/MR and issue
-channels (GitHub, GitLab, Gitea/Forgejo) render native fenced `mermaid`
-diagrams; IM-only routes request compact plain-text flows within platform
-message limits, and IM transformers automatically degrade any `mermaid` block
-into compact plain text before delivery.
+When a review finds actionable problems, `aicr.publish_summary` can include one compact Mermaid flowchart. GitHub, GitLab and Gitea/Forgejo keep the fenced source for native rendering. For an IM-only route, AICR checks the configured adapters. Full reports and reports without a usable details link can include a local PNG. Linked `brief` and `titles` messages omit the diagram.
+
+- Feishu apps upload the image and insert a zoomable image into the card. A Feishu webhook can set `image_connection` to the name of an enabled `im.connections` Feishu app in the same tenant with image upload permission.
+- WeCom bots keep Markdown and mentions, then send the original image and any configured mobile reminder separately. WeCom apps use temporary media. No public image URL is needed.
+- Text-only destinations, including the current Slack, Telegram and Discord report adapters, receive a compact text flow. A definite upload rejection allows text fallback. If a write has an unknown outcome, check the platform before retrying.
+
+Use a short `flowchart TD` with 2–10 nodes, up to two nodes per row and simple `-->` arrows. The local renderer uses Noto Sans SC at 3× density (1500 pixels wide), without a public rendering service. Keep captions short. Directives, remote resources and HTML are excluded.
 
 :::important[Free-form stdout is not a report]
 Agent-adapter runs must not publish natural-language stdout as an IM summary.

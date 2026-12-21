@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { isBuiltinControlText } from "@aicr/agents";
 
-import type { createSpecialistShadowStore, StoreDb } from "@aicr/store";
+import type { createAgentOrchestrationStore, createSpecialistShadowStore, StoreDb } from "@aicr/store";
 import {
   listImReplyOutboxForAdmin,
   listImReviewRequestsForAdmin,
@@ -45,7 +45,8 @@ export interface ObservabilityApiOptions {
    * store is present (A04: availability must be explicit, not a crash).
    */
   readonly store?: StoreDb;
-  readonly hostedDelivery?: (runs: RecentRunStats[]) => Promise<Map<string, string>>;
+  readonly outputChannelNames?: () => ReadonlyMap<string, string>;
+  readonly hostedDelivery?: ReturnType<typeof createAgentOrchestrationStore>["deliveryDetailsForRuns"];
   readonly specialistAgents?: ReturnType<typeof createSpecialistShadowStore>["agents"];
   readonly routingStats?: (context: Context) => Promise<Response>;
   readonly routingSeries?: (context: Context) => Promise<Response>;
@@ -268,8 +269,13 @@ export function createObservabilityApi(options: ObservabilityApiOptions): Hono {
       const runs = await getRecentRuns(store, limit, offset);
       const agents = await options.specialistAgents?.(runs);
       const delivery = await options.hostedDelivery?.(runs);
-      return runs.map(run => ({ ...run, ...(agents?.has(run.id) ? { specialistAgents: agents.get(run.id) } : {}),
-        ...(delivery?.has(run.id) ? { delivery: delivery.get(run.id) } : {}) }));
+      const names = options.outputChannelNames?.();
+      return runs.map(run => {
+        const status = delivery?.get(run.id);
+        return { ...run, ...(agents?.has(run.id) ? { specialistAgents: agents.get(run.id) } : {}),
+          ...status, ...(status && names ? { channels: status.channels.map(entry =>
+            ({ ...entry, name: names.get(entry.channel) })) } : {}) };
+      });
     }
 
     api.get("/stats", authMiddleware, async (c) => {

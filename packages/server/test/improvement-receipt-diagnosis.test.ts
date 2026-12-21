@@ -166,3 +166,39 @@ it("replays the frozen improvement labels and checks model captures against the 
   expect(evaluateImprovementHoldout(fixtures, [response]).model).toEqual({ covered: 1, matches: 1, falsePositives: 0, misses: 0 });
   expect(() => evaluateImprovementHoldout(fixtures, [{ ...response, inputDigest: "0".repeat(64) }])).toThrow("fixture changed");
 });
+
+it("keeps nine successful Git/P4 receipts clean and preserves the independent HTTP 500", () => {
+  const replay = Array.from({ length: 10 }, (_, index) => {
+    const run = { ...referenceRun, workspaceId: index < 4 ? "p4" : "git-" + index };
+    const row = { invocationId: "i", phase: "primary" as const, modelId: "m", providerId: "p" };
+    const collected = collectSignals(run, [
+      { ...row, turn: 1, receipt: { state: "completed" } },
+      ...(index === 9 ? [{ ...row, turn: 2, receipt: { state: "rejected" as const, status: 500 } }] : []),
+    ]);
+    return collected.evidence[0]?.code ?? diagnoseWithReceiptRules(run, collected, false);
+  });
+  expect(replay).toEqual([...Array(9).fill("no_issue"), "rejected_http_500"]);
+  expect(() => parseFindings('{"outcome":"no_issue","outcome":"no_issue"}', [])).toThrow("Duplicate JSON key");
+});
+
+it("counts a confirmed line delivery separately from its unfinished channel and recovers a rejected summary", () => {
+  const first = createReviewDiagnosticEvidence();
+  first.beginPublication();
+  first.dispatch("problem", [{ channel: "comments", status: "published", externalId: "line-1" }]);
+  first.dispatch("summary", [{ channel: "issues", status: "failed", raw: {
+    status: 403, github: { reason: "permission" }, error: "private detail",
+  } }]);
+  const snapshot = first.snapshot()!;
+  expect(snapshot.publication).toMatchObject([
+    { phase: "problem", confirmed: 1, unknown: 0 },
+    { phase: "summary", rejected: 1, status: 403, githubReason: "permission" },
+  ]);
+  expect(JSON.stringify(snapshot)).not.toContain("private detail");
+  const run = { ...referenceRun, hostedEvidence: [{ attemptId: "first", ...snapshot }] };
+  expect(collectSignals(run, []).evidence.map(item => item.code)).toEqual(["publication_partial"]);
+  const retry = createReviewDiagnosticEvidence();
+  retry.beginPublication();
+  retry.dispatch("summary", [{ channel: "issues", status: "published" }]);
+  expect(collectSignals({ ...run, hostedEvidence: [...run.hostedEvidence, { attemptId: "retry", ...retry.snapshot()! }] }, []).evidence)
+    .toEqual([]);
+});

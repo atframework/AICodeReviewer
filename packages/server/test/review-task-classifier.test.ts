@@ -33,24 +33,60 @@ function clientReturning(content: string, budgetExceeded?: "per_run") {
 const docsInput = buildReviewClassificationInput(["README.md"], parseUnifiedDiff(change("README.md", "old", "new")))!;
 
 describe("review task classifier", () => {
+  it("increases complete coverage while keeping late risky evidence guarded", async () => {
+    const paths = Array.from({ length: 24 }, (_, i) => "docs/reference/cli-page-" + i + ".md");
+    for (const unsafe of [false, true]) {
+      const diff = parseUnifiedDiff(paths.map((path, i) => change(path, "previous text ".repeat(4),
+        unsafe && i === 23 ? "DROP TABLE users" : "updated text ".repeat(4))).join(""));
+      const small = buildReviewClassificationInput(paths, diff, 3200)!;
+      const large = buildReviewClassificationInput(paths, diff)!;
+      expect(small.incomplete).toBe(true);
+      expect(large.incomplete).toBe(false);
+      expect(Buffer.byteLength(large.content)).toBeLessThanOrEqual(6400);
+      const client = clientReturning(docsOnly);
+      const result = await classifyReviewTask({ input: large, model, systemPrompt: "classify", client, forceComplex: false });
+      expect(result.tier).toBe(unsafe ? "complex" : "simple");
+      expect(client.complete).toHaveBeenCalledTimes(unsafe ? 0 : 1);
+    }
+  });
+  it("keeps an unsupported P4 replay out of the sample while retaining inline complex evaluation", async () => {
+    const db = createStoreDb(":memory:");
+    try {
+      const store = createReviewRouteDecisionStore(db, "routing-tests");
+      const select = createReviewRouteSelector({
+        routing: { enabled: true, classifier_model_chain: "classifier", simple_model_chain: "light" },
+        defaultChain: "heavy", configurationIdentity: "fixed-config", systemPrompt: "classifier",
+        classifier: { llm: clientReturning(docsOnly), model }, store,
+      });
+      for (const forceComplex of [false, true]) {
+        const result = await select({ runId: String(forceComplex), workspaceId: "fixture", sourceIdentity: ["p4", "17"],
+          replayable: false, changedPaths: ["README.md"], diff: parseUnifiedDiff(change("README.md", "old", "new")),
+          forceComplex, persistDecision: true });
+        expect(Boolean(result?.inlineAssessment)).toBe(forceComplex);
+        const row = db.sqlite.prepare("SELECT decision_json FROM review_route_decisions WHERE run_id=?").get(String(forceComplex)) as { decision_json: string };
+        expect(JSON.parse(row.decision_json).evaluation).toMatchObject({ eligible: forceComplex,
+          ...(!forceComplex ? { coverageGap: "unsupported_replay" } : {}), primary: { selected: forceComplex } });
+      }
+    } finally { await closeStoreDb(db); }
+  });
   it("bounds UTF-8 evidence and samples independent files before dropping a long line", () => {
     const paths = ["long.md", "peer.md"];
     const diff = parseUnifiedDiff(change(paths[0]!, "early evidence", "长".repeat(2_000)) + change(paths[1]!, "peer before", "peer after"));
-    const input = buildReviewClassificationInput(paths, diff)!;
+    const input = buildReviewClassificationInput(paths, diff, 3200)!;
     expect(Buffer.byteLength(input.content)).toBeLessThanOrEqual(3_200);
     expect(input).toMatchObject({ incomplete: true, digest: /^[a-f0-9]{64}$/u });
     expect(input.incompleteReasons).toContain("line_limit");
     expect(input.content).not.toContain("incompleteReasons");
     expect(input.content).toContain("peer after");
     expect(input.content).not.toContain("长");
-    expect(buildReviewClassificationInput(paths, diff)?.digest).toBe(input.digest);
+    expect(buildReviewClassificationInput(paths, diff, 3200)?.digest).toBe(input.digest);
   });
 
   it("enforces the cumulative byte limit with short multibyte and JSON-escaped lines", () => {
     const paths = Array.from({ length: 12 }, (_, index) => `docs/file-${index}.md`);
     const diff = parseUnifiedDiff(paths.map((path, index) =>
       change(path, `旧-${index}-` + "长\"\\".repeat(25), `新-${index}-` + "长\"\\".repeat(25))).join(""));
-    const input = buildReviewClassificationInput(paths, diff)!;
+    const input = buildReviewClassificationInput(paths, diff, 3200)!;
     expect(Buffer.byteLength(input.content)).toBeLessThanOrEqual(3_200);
     expect(input.incomplete).toBe(true);
     expect(input.incompleteReasons).toContain("input_budget");

@@ -65,6 +65,9 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
       delivery.bypass(row.outcome, count);
     } else if (row.kind === "evidence") {
       delivery.evidence(row.outcome, count);
+    } else if (row.kind === "query_diagnostic") {
+      const [intent, first, reason, , retry, outcome, fallbackReason] = row.outcome.split(":");
+      if (intent && first && outcome) delivery.diagnostic(intent, first, reason, retry, outcome, fallbackReason, count);
     } else if (row.kind === "query") {
       if (Number(row.measured)) delivery.query(row.outcome, Number(row.measured), Number(row.output_bytes),
         Number(row.estimated_tokens), Number(row.retries), Number(row.row_limits), Number(row.byte_limits));
@@ -84,7 +87,8 @@ export function summarizeSearch(rows: ObservationRows, evaluation = createCacheE
     incrementalLatency: updates.latency(), seedLatency: seeds.latency(), fullStrategyLatency: fullStrategy.latency(),
     lookups, snapshotHitRate: ratio(lookups.hit, decisions), snapshotMissRate: ratio(lookups.miss, decisions),
     waitLatency: waitTime.latency(), builds, buildLatency: buildTime.latency(),
-    queries, queryMatchRate: ratio(queries.matched, queries.matched + queries.empty), queryLatency: queryTime.latency(),
+    queries, queryErrorRate: ratio(queries.error, Object.values(queries).reduce((sum, count) => sum + count, 0)),
+    queryMatchRate: ratio(queries.matched, queries.matched + queries.empty), queryLatency: queryTime.latency(),
     truncated, plans, planCoverage: ratio(knownPlans, Object.values(queries).reduce((sum, count) => sum + count, 0)),
     indexedPlanRate: ratio(plans.indexed, knownPlans), candidates, totalFiles, candidateFileRate: ratio(candidates, totalFiles), latestEventAt,
   };

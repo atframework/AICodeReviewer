@@ -30,3 +30,13 @@ it("excludes legacy events from new denominators and keeps failed retries visibl
   expect(d.stats()).toMatchObject({ measured: 10, firstKnown: 9, firstMatched: 4, retries: 5, recovered: 3,
     bytes: 620, tokens: 155, rowLimits: 2, byteLimits: 1, tracked: 6, reads: 5, cited: 2, bypass: { p4: 5 } });
 });
+
+it("separates recovered regex errors from empty queries and reports both attempts", () => {
+  const d = createSearchDelivery();
+  d.query("matched", 2, 180, 45, 1, 0, 0);
+  d.query("error", 1, 0, 0, 1, 0, 0);
+  d.diagnostic("literal", "error", "regex", "literal", "matched", undefined);
+  d.diagnostic("symbol", "empty", undefined, "literal", "error", "io");
+  expect(d.stats()).toMatchObject({ firstKnown: 2, firstMatched: 1, retries: 2, recovered: 1,
+    reasons: { regex: 1, io: 1 }, retriesByOutcome: { "error → matched": 1, "empty → error": 1 } });
+});

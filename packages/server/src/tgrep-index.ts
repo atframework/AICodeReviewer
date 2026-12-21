@@ -296,6 +296,9 @@ export class TgrepIndexManager {
     this.observe?.({ id: query.queryId, workspace, occurredAt, kind: "query", outcome: query.outcome,
       durationMs: query.durationMs, truncated: query.truncated, ...(query.delivery ? { delivery: query.delivery } : {}),
        ...(query.plan ? { plan: query.plan } : {}) });
+    const d = query.diagnostic;
+    if (d) this.observe?.({ id: query.queryId + ":diagnostic", workspace, occurredAt, kind: "query_diagnostic",
+      outcome: [d.intent, d.first, d.reason, d.exit, query.delivery?.retry, query.outcome, d.fallbackReason, d.fallbackExit].join(":") });
     if (query.indexCheck) this.assess(workspace, { kind: "validation", outcome: `runtime_diagnostic:${query.indexCheck}` });
   }
 
@@ -427,7 +430,7 @@ export class TgrepIndexManager {
       if (!scope) await this.run("tgrep", ["--version"], signal);
       await mkdir(checkoutDir);
       await this.archive(input.sourceRoot, input.revision, checkoutDir, signal);
-      let fullOutcome: "unsupported" | "unavailable" | "fallback" = "unavailable";
+      let fullOutcome: "unsupported" | "unavailable" | "isolation_unavailable" | "fallback" = "unavailable";
       if (scope && choice === "incremental") {
         const remaining = this.config.buildTimeoutMs - (performance.now() - startedAt);
         const budgetMs = Math.max(1, Math.floor(remaining / 2));

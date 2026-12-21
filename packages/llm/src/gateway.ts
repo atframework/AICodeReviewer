@@ -609,7 +609,7 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
           try {
             input.signal?.throwIfAborted();
             const requestModel = input.useModelRequestOverrides === false
-              ? withoutRequestOverrides(currentModel)
+              ? withoutRequestOverrides(currentModel, input.preferJsonObject)
               : currentModel;
             const client = clientFactory(requestModel);
             await options.beforeRequest?.(currentModel);
@@ -699,7 +699,7 @@ export function createResilientChatClient(options: LlmGatewayOptions): LlmGatewa
   };
 }
 
-function withoutRequestOverrides(model: ModelSpec): ModelSpec {
+function withoutRequestOverrides(model: ModelSpec, preferJsonObject = false): ModelSpec {
   const {
     extraBody: _body,
     extraParams: _params,
@@ -717,5 +717,9 @@ function withoutRequestOverrides(model: ModelSpec): ModelSpec {
     allowedOpenaiParams: _allowedParams,
     ...transport
   } = model;
+  if (preferJsonObject && (_responseFormat?.kind === "json_object" || _responseFormat?.kind === "json_schema") &&
+      ["openai_compatible", "azure_openai", "google_ai_studio"].includes(model.providerKind)) {
+    return { ...transport, responseFormat: { kind: "json_object" } };
+  }
   return transport;
 }

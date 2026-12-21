@@ -131,6 +131,9 @@ export function createTgrepIndexMetrics() {
     },
     query(observation: TgrepQueryObservation): void {
       observe(queries[observation.outcome], observation.durationMs);
+      const diagnostic = observation.diagnostic;
+      if (diagnostic) delivery.diagnostic(diagnostic.intent, diagnostic.first, diagnostic.reason,
+        observation.delivery?.retry, observation.outcome, diagnostic.fallbackReason);
       const d = observation.delivery;
       if (d) delivery.query(observation.outcome, 1, d.bytes, d.tokens, Number(Boolean(d.retry)),
         Number(d.truncation === "rows"), Number(d.truncation === "bytes"));
@@ -159,7 +162,8 @@ export function createTgrepIndexMetrics() {
         lookups: { ...lookups },
         snapshotHitRate: ratio(lookups.hit, lookupDecisions), snapshotMissRate: ratio(lookups.miss, lookupDecisions),
         builds: { ready: count(builds.ready), failed: count(builds.failed) }, buildLatency: latency(Object.values(builds)),
-        queries: queryCounts, queryMatchRate: ratio(queryCounts.matched, queryCounts.matched + queryCounts.empty),
+        queries: queryCounts, queryErrorRate: ratio(queryCounts.error, Object.values(queryCounts).reduce((n, count) => n + count, 0)),
+        queryMatchRate: ratio(queryCounts.matched, queryCounts.matched + queryCounts.empty),
         queryLatency: latency(Object.values(queries)), truncated,
         plans: { ...plans, noNarrowing }, planCoverage: ratio(knownPlans, Object.values(queryCounts).reduce((total, value) => total + value, 0)),
         indexedPlanRate: ratio(plans.indexed, knownPlans), candidateFileRate: ratio(candidateFiles, eligibleFiles),

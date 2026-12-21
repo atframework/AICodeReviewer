@@ -39,18 +39,42 @@ export function maxModelRequestMicros(model: ModelSpec): number | undefined {
   return Number.isSafeInteger(maxMicros) && maxMicros >= 0 ? maxMicros : undefined;
 }
 
+export function shadowRequestGuard(reservationMicros: number, primary: { providerId: string; modelId: string }) {
+  let count = 0;
+  let paidMicros = 0;
+  let unsettled = false;
+  return {
+    admit(model: ModelSpec) {
+      if (model.providerId === primary.providerId && model.modelId === primary.modelId) return "same_model";
+      const bound = maxModelRequestMicros(model);
+      if (bound === undefined) return "unpriced_model";
+      if (count >= 8) return "shadow_request_limit";
+      if (unsettled || paidMicros + bound > reservationMicros) return "shadow_budget";
+      count++;
+      unsettled = bound > 0;
+      return undefined;
+    },
+    settle(cost: number) {
+      if (Number.isFinite(cost) && cost >= 0) {
+        paidMicros += Math.ceil(cost * 1_000_000);
+        unsettled = false;
+      }
+    },
+    get costMicros() { return unsettled ? null : paidMicros; },
+    get count() { return count; },
+  };
+}
+
 export async function executeShadowReview(job: ReviewRouteShadowJob, source: ShadowSource, baseOptions: ServerReviewOrchestrationOptions,
   reservationMicros: number, rateLimit: (model: ModelSpec) => Promise<void>, signal: AbortSignal, authorized?: () => Promise<boolean>) {
   const context: ReviewOrchestrationContext = {
     reviewEvent: source.event, provider: source.event.provider, eventName: source.eventName, payload: null,
     runId: job.executionId, configSnapshotId: job.configSnapshotId.startsWith("file:") ? null : job.configSnapshotId, signal,
   };
-  let paidMicros = 0;
-  let freeRequests = 0;
+  const guard = shadowRequestGuard(reservationMicros, source.primaryModel);
   let assessment: RoutingAssessment | undefined;
   let sameSource = false;
-  let unsettled = false;
-  let grantRevoked = false;
+  let denied: string | undefined;
   const model = baseOptions.model;
   const modelMatches = (other: { providerId: string; modelId: string }) =>
     other.providerId === source.primaryModel.providerId && other.modelId === source.primaryModel.modelId;
@@ -87,32 +111,27 @@ export async function executeShadowReview(job: ReviewRouteShadowJob, source: Sha
           } } };
       },
       beforeAgentCall: async current => {
-        const bound = maxModelRequestMicros(current);
-        // One streaming request at a time. Unknown bills retain their reserved allowance.
-        if (unsettled || bound === undefined || paidMicros + freeRequests + Math.max(1, bound) > reservationMicros || modelMatches(current)) {
-          throw new Error("Shadow model request exceeds its reservation or repeats the primary model.");
-        }
+        signal.throwIfAborted();
         await rateLimit(current);
         if (authorized && !await authorized()) {
-          grantRevoked = true;
-          throw new Error("The API review grant has changed.");
+          denied = "authorization_revoked";
+          throw new Error("Shadow authorization changed.");
         }
-        unsettled = bound > 0;
-        if (bound === 0) freeRequests++;
+        signal.throwIfAborted();
+        denied = guard.admit(current);
+        if (denied) throw new Error("Shadow request denied.");
       },
-      onAgentCost: cost => {
-        if (Number.isFinite(cost) && cost > 0) {
-          paidMicros += Math.ceil(cost * 1_000_000);
-          unsettled = false;
-        }
-      },
+      onAgentCost: guard.settle,
     });
     if (!sameSource) return { assessment: unknown("unavailable_source"), costMicros: 0 };
+    if (denied) return { assessment: unknown(denied), costMicros: guard.costMicros };
     const actual = modelIdentity.parse(result.model);
     return { assessment: { ...wrapped(modelMatches(actual) ? { state: "unknown", reason: "same_model" }
       : assessment ?? { state: "unknown", reason: "missing" }, actual), requestCount: result.requestCount,
-      usage: result.llmResult.usage }, costMicros: unsettled ? null : paidMicros };
-  } catch {
-    return { assessment: unknown(grantRevoked ? "disabled" : sameSource ? "shadow_failure" : "unavailable_source"), costMicros: unsettled ? null : paidMicros };
+      usage: result.llmResult.usage }, costMicros: guard.costMicros };
+  } catch (error) {
+    const reason = denied ?? (signal.reason?.name === "TimeoutError" || (error instanceof Error && error.name === "TimeoutError")
+      ? "shadow_timeout" : signal.aborted ? "shadow_interrupted" : sameSource ? "shadow_failure" : "unavailable_source");
+    return { assessment: { ...unknown(reason), requestCount: guard.count }, costMicros: guard.costMicros };
   }
 }

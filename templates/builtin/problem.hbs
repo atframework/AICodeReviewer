@@ -1,6 +1,9 @@
 **{{problem.severity}} · {{problem.category}}**
 {{#if specialistAgents}}
 **Assigned specialist agents**: {{specialistAgents}}
+{{#if specialistStatus}}
+**Specialist progress**: {{specialistStatus}}
+{{/if}}
 {{/if}}
 
 {{problem.message}}

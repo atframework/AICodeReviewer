@@ -335,7 +335,7 @@ describe("admin improvement reports API", () => {
     });
   });
 
-  it("integrates query results with live resolve and withdraw mutations through agentOrchestration", async () => {
+  it.each(["library", "task"])("integrates query results with live %s resolve and withdraw mutations", async route => {
     const dir = await mkdtemp(join(tmpdir(), "aicr-imp-e2e-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const store = createStoreDb(join(dir, "store.sqlite"));
@@ -481,10 +481,11 @@ describe("admin improvement reports API", () => {
     const active = await (await api.request("/improvement/reports?status=active", { headers })).json();
     expect(active).toMatchObject({ items: [], summary: { cards: { closed: 1, resolved: 0 } } });
     expect((await api.request(`${libraryIssue}/close`, closeRequest)).status).toBe(202);
-    originalSnapshotAvailable = true;
+    originalSnapshotAvailable = route === "task";
 
     // Resolve using the exact actionTask + edition discovered from the reports endpoint.
     const resolveRes = await api.request(
+      route === "library" ? `${libraryIssue}/resolve` :
       `/review-long-tasks/v2/${issue.actionTask.taskId}/improvement/issues/${issue.id}/resolve?workspace_id=${issue.actionTask.workspaceId}`,
       { method: "POST", headers, body: JSON.stringify({ expected_edition: issue.edition + 1, fix: "PR-42", verification: "Verified via replay." }) },
     );
@@ -497,10 +498,18 @@ describe("admin improvement reports API", () => {
         issue: { status: string; resolution: { fix: string } | null };
       };
       expect(detail.issue.status).toBe("resolved");
-      expect(detail.issue.resolution?.fix).toBe("PR-42");
+      expect(detail.issue.resolution).toMatchObject({ fix: "PR-42", verification: "Verified via replay.",
+        verifiedScope: { build: expect.any(String), snapshot: expect.any(String) } });
+      expect(detail.library).toMatchObject({ pendingExport: false });
+      const edition = String(issue.edition + 2).padStart(10, "0");
+      expect(await readFile(resolve(dir, knowledgeDir, libId, edition, "INDEX.md"), "utf8")).toContain("· resolved");
       expect(detail.library.edition).toBe(issue.edition + 2);
       expect(detail.library.actionTask).toEqual({ taskId, workspaceId: "fixture" });
     }, { timeout: 5_000 });
+
+    originalSnapshotAvailable = true;
+    expect(await (await api.request("/improvement/reports?status=resolved", { headers })).json())
+      .toMatchObject({ items: [{ id: issue.id }], summary: { cards: { closed: 0, resolved: 1 } } });
 
     // Withdraw the card and confirm it disappears from items and increments withdrawn count.
     const withdrawRes = await api.request(

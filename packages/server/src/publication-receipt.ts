@@ -5,11 +5,13 @@ import type { DispatchResult } from "@aicr/outputs";
 export function receiptStatusForDispatch(
   result: DispatchResult,
   phase: "problem" | "summary",
+  scope: "channel" | "dispatch" = "channel",
 ): { readonly status: PublicationReceiptStatus; readonly lastError?: string } | undefined {
   if (result.status === "published") {
     const raw = result.raw as { readonly collected?: unknown; readonly kind?: unknown; readonly details?: readonly { readonly kind?: unknown }[] } | undefined;
     if (raw?.collected === true) return { status: "pending" };
-    if (phase === "problem") return { status: "unknown" };
+    // A single confirmed line does not finish a channel that may have more writes.
+    if (phase === "problem" && scope === "channel") return { status: "unknown" };
     return { status: "published", ...(raw?.kind === "partial" || Array.isArray(raw?.details) && raw.details.some(part => part.kind === "partial") ? { lastError: "recipient_partial" } : {}) };
   }
   if (result.status === "buffered") return { status: "pending" };

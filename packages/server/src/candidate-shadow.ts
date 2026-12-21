@@ -226,7 +226,7 @@ export async function preparePatchShadow(kind: Kind,
       const client = (turn: number, phase: Parameters<ReviewModelRequestJournal["begin"]>[1]): ChatCompletionClient => ({
         complete: input => active.llm.complete({
           ...input,
-          ...(kind !== "candidate" ? { pinnedMaxAttempts: policy.maxAttempts } : {}),
+          ...(kind !== "candidate" ? { pinnedMaxAttempts: Math.min(input.pinnedMaxAttempts ?? policy.maxAttempts, policy.maxAttempts) } : {}),
           async beginModelRequest(model) {
             const current = await authorize(source.event, configSnapshotId, auditChain);
             signal.throwIfAborted();

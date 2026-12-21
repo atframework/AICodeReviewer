@@ -528,6 +528,8 @@ export const outputChannelSchema = z
      * reference forms are mutually exclusive (IM design §2).
      */
     connection: z.string().min(1).optional(),
+    /** Explicit same-tenant application credential for a Feishu webhook's image uploads. */
+    image_connection: z.string().min(1).optional(),
     channel_id: z.string().min(1).optional(),
     chat_id: z.string().min(1).optional(),
     /** WeCom application send target: recipients or appchat, exclusively. */
@@ -548,6 +550,9 @@ export const outputChannelSchema = z
       ["secret", "secret_env"],
       ["app_secret", "app_secret_env"],
     ]);
+    if (channel.image_connection && channel.kind !== "feishu_bot") {
+      ctx.addIssue({ code: "custom", path: ["image_connection"], message: "Only feishu_bot supports image_connection." });
+    }
     if (channel.connection !== undefined) {
       if (channel.kind === "feishu_app") {
         for (const inlineKey of [

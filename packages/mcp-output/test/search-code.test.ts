@@ -101,6 +101,30 @@ describe("searchCodeHandlerFromEnv", () => {
 });
 
 describe("executeTgrepSearch", () => {
+  it.each([
+    ["regex parse error", "regex", "Item", 2],
+    ["regex parse error", "regex", "Item(", 1],
+    ["error parsing glob", "glob", "Item", 1],
+    ["permission denied", "io", "Item", 1],
+    ["unexpected", "process", "Item", 1],
+  ] as const)("classifies %s without retaining the pattern or stderr (%s, %s)", async (message, reason, pattern, calls) => {
+    const observe = vi.fn();
+    const attempts: string[][] = [];
+    const result = await executeTgrepSearch({ pattern, intent: "definition", path_glob: "*.ts" }, {
+      indexDir: "fixture-index", sourceDir: process.cwd(), observe,
+      spawnProcess: ((_: string, args: string[], options: SpawnOptions) => {
+        attempts.push(args);
+        return spawn(process.execPath, ["-e", args.includes("--fixed-strings") ? 'console.log("app.ts:1:Item")' :
+          'process.stderr.write("' + message + ' private-source");process.exitCode=2'], options);
+      }) as typeof spawn,
+    });
+    expect(attempts).toHaveLength(calls);
+    expect(attempts.every(args => args.includes("*.ts"))).toBe(true);
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({ outcome: calls === 2 ? "matched" : "error",
+      diagnostic: { intent: "definition", first: "error", reason, exit: 2, ...(calls === 2 ? { fallbackExit: 0 } : {}) } }));
+    expect(JSON.stringify(observe.mock.calls)).not.toContain("Item");
+    expect(result + JSON.stringify(observe.mock.calls)).not.toContain("private-source");
+  });
   function runSearch(script: string, maxResults = 50, timeoutMs?: number,
     observation: Pick<SearchCodeOptions, "observe" | "signal" | "samplePlan"> = {}) {
     return executeTgrepSearch(
@@ -218,7 +242,7 @@ describe("executeTgrepSearch", () => {
     const sampled = await runSearch(script, 50, undefined, { samplePlan: true, observe });
     expect(sampled).toBe(await runSearch(script));
     expect(observe).toHaveBeenCalledOnce();
-    expect(observe).toHaveBeenCalledWith({ outcome: "empty", truncated: false, delivery: { bytes: 12, tokens: 3 }, queryId: expect.any(String), durationMs: expect.any(Number),
+    expect(observe).toHaveBeenCalledWith({ diagnostic: { intent: "literal", first: "empty", exit: 1 }, outcome: "empty", truncated: false, delivery: { bytes: 12, tokens: 3 }, queryId: expect.any(String), durationMs: expect.any(Number),
       plan: { kind: "indexed", candidates: 0, rawCandidates: 0, total: 3, noNarrowing: false }, indexCheck: "valid" });
   });
 

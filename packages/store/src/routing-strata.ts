@@ -29,7 +29,7 @@ interface RoutingWindow {
 
 const allowedOutcomes = ["missing", "invalid", "unverified_evidence", "uncertain", "unsupported_runtime",
   "unavailable_source", "unavailable_config", "disabled", "same_model", "unpriced_model", "shadow_budget", "shadow_timeout",
-  "shadow_failure", "shadow_interrupted", "shadow_expired"];
+  "authorization_revoked", "shadow_request_limit", "shadow_failure", "shadow_interrupted", "shadow_expired"];
 export const MAX_ROUTING_GROUPED_ROWS = 32_000;
 
 const jsonField = (kind: Dialect, column: string, path: readonly string[]) => kind === "postgres"
@@ -63,7 +63,8 @@ export function routingStrataQuery(kind: Dialect, namespace: string, scope: Rout
       ${sampling("stratum", "initialTier")} AS assigned,
       ${sampling("samplingVersion")} AS sampling_version, ${sampling("primary", "probability")} AS probability,
       CASE WHEN ${sampling("eligible")} = ${literalTrue} THEN 1 ELSE 0 END AS eligible,
-      CASE WHEN ${sampling("primary", "selected")} = ${literalTrue} THEN
+      CASE WHEN ${sampling("coverageGap")} = 'unsupported_replay' THEN 'unsupported_replay'
+        WHEN ${sampling("primary", "selected")} = ${literalTrue} THEN
         CASE
           WHEN ${assessment("decisionId")} IS NULL AND ${reason} IN ('shadow_interrupted', 'shadow_expired') THEN ${reason}
           WHEN ${assessment("decisionId")} IS NULL THEN 'pending'

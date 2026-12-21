@@ -14,7 +14,7 @@ import {
   type InvalidOutputDetail,
   type OutputParseStage,
 } from "./structured-output-diagnostics.js";
-import { parseUniqueJson } from "./unique-json.js";
+import { DuplicateJsonField, parseUniqueJson } from "./unique-json.js";
 import type { readTrustedChecks } from "./trusted-review-checks.js";
 
 const SPECIALIST_ROLES: readonly Specialist[] = [
@@ -47,7 +47,8 @@ function prompt(role: Specialist) {
   });
 }
 const prompts = Object.fromEntries(SPECIALIST_ROLES.map(role => [role, prompt(role)]));
-export const specialistPromptDigest = contentHashOf([prompts, candidatePromptDigest]);
+const repairPrompt = loadSpecialistPromptFile("repair");
+export const specialistPromptDigest = contentHashOf([prompts, repairPrompt, candidatePromptDigest]);
 
 const id = z.int().nonnegative();
 const response = z.discriminatedUnion("state", [
@@ -64,8 +65,7 @@ type Result = z.infer<typeof response>
   | { state: "request_failed" | "cancelled" | "timeout" };
 
 async function discover(role: Specialist, rows: Rows, content: string, llm: ChatCompletionClient,
-  model: ModelSpec, signal: AbortSignal, timeoutMs: number): Promise<Result> {
-  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  model: ModelSpec, signal: AbortSignal, bounded: AbortSignal, attempts: { remaining: number }, repair = false): Promise<Result> {
   let received = false;
   let completed = false;
   let receiptStatus: number | undefined;
@@ -90,10 +90,12 @@ async function discover(role: Specialist, rows: Rows, content: string, llm: Chat
       bounded.addEventListener("abort", () => reject(bounded.reason), { once: true });
     });
     reply = await Promise.race([aborted, llm.complete({
-      model, signal: bounded, useModelRequestOverrides: false,
-      messages: [{ role: "system", content: prompts[role]! }, { role: "user", content }],
+      model, signal: bounded, useModelRequestOverrides: false, preferJsonObject: true,
+      ...(repair ? { pinnedMaxAttempts: 1 } : {}),
+      messages: [{ role: "system", content: repair ? prompts[role]! + "\n" + repairPrompt : prompts[role]! }, { role: "user", content }],
       async dispatchModelRequest() { throw new Error("Specialist requires a journaled request"); },
       async beginModelRequest() {
+        attempts.remaining--;
         return async receipt => {
           completed = receipt.state === "completed";
           receiptStatus = receipt.status;
@@ -115,8 +117,8 @@ async function discover(role: Specialist, rows: Rows, content: string, llm: Chat
     let parsed: unknown;
     try {
       parsed = parseUniqueJson(reply.content);
-    } catch {
-      return invalid("json");
+    } catch (error) {
+      return invalid(error instanceof DuplicateJsonField ? "duplicate" : "json");
     }
     const checked = response.safeParse(parsed);
     if (!checked.success) return invalid("schema");
@@ -153,22 +155,33 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
   const { diff, revision, risk } = source;
   const rows = patchRows(diff);
   const content = JSON.stringify({ rows, checks: ci?.state === "bound" ? ci.checks : undefined });
-  const base = { risk, promptDigest: specialistPromptDigest, inputDigest: contentHashOf([revision, content]), ...(ci ? { ci } : {}) };
+  const base = { risk, sampled: source.sampled === true, promptDigest: specialistPromptDigest, inputDigest: contentHashOf([revision, content]), ...(ci ? { ci } : {}) };
   if (risk.incomplete || !rows.length || Buffer.byteLength(content) > 65536 || scrubText(content).matches.length) {
     return { ...base, state: "unknown", reason: "unavailable_rows", checks: [] };
   }
-  const results = await Promise.all(risk.roles.map((role, index) =>
-    discover(role, rows, content, client(index + 1, `specialist_${role}`), model, signal, policy.timeoutMs)));
+  const results = await Promise.all(risk.roles.map(async (role, index) => {
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(policy.timeoutMs)]);
+    const llm = client(index + 1, `specialist_${role}`);
+    const attempts = { remaining: policy.maxAttempts };
+    const first = await discover(role, rows, content, llm, model, signal, bounded, attempts);
+    if (first.state !== "invalid_output" || !["invalid_json", "duplicate_key", "schema_mismatch"].includes(first.detail) ||
+        attempts.remaining <= 0 || bounded.aborted) return first;
+    // Same logical turn, deadline and evidence. The journal fences every physical dispatch.
+    const repaired = await discover(role, rows, content, llm, model, signal, bounded, attempts, true);
+    return { ...repaired, repairOf: first.detail };
+  }));
   const roots = new Map<string, number>();
   const checks = [];
-  let partial = source.sampled === true || risk.uncovered.length > 0 || ci?.state === "unavailable" ||
-    (ci?.state === "bound" && ci.checks.some(item => item.outcome !== "passed"));
+  const partial = new Set<string>();
+  if (source.sampled) partial.add("sampled");
+  if (risk.uncovered.length) partial.add("uncovered");
+  if (ci?.state === "unavailable" || (ci?.state === "bound" && ci.checks.some(item => item.outcome !== "passed"))) partial.add("ci");
   for (const [index, answer] of results.entries()) {
     const role = risk.roles[index]!;
     if (role === "memory_safety" && (answer.state === "finding" || answer.state === "none")) {
       const row = rows[answer.state === "finding" ? answer.anchor : answer.checked]!;
       if (!diff.files.some(file => (file.newPath ?? file.oldPath) === row.file && touchesMemorySafety(file))) {
-        partial = true;
+        partial.add("invalid_reference");
         logStructuredOutputFailure({
           component: "specialist", role, outcome: "invalid_output", detail: "invalid_reference",
           providerId: model.providerId, modelId: model.modelId,
@@ -178,7 +191,7 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
       }
     }
     if (answer.state !== "finding") {
-      if (answer.state !== "none") partial = true;
+      if (answer.state !== "none") partial.add(answer.state);
       checks.push({ role, ...answer });
       continue;
     }
@@ -197,11 +210,11 @@ export async function executeSpecialists(source: Evidence, model: ModelSpec,
     const result = verification.results[0]!;
     const sources = "sources" in result ? result.sources.map(row => row.id) : [];
     const missingCause = role === "memory_safety" && result.verdict === "confirmed" && !sources.includes(cause);
-    if (missingCause || result.verdict === "unknown" || result.verdict === "insufficient") partial = true;
+    if (missingCause || result.verdict === "unknown" || result.verdict === "insufficient") partial.add("verification");
     const detail = "detail" in result && result.detail ? result.detail : undefined;
-    checks.push({ role, state: "finding", anchor, cause, mechanism, inputDigest: result.inputDigest,
+    checks.push({ role, state: "finding", ...("repairOf" in answer ? { repairOf: answer.repairOf } : {}), anchor, cause, mechanism, inputDigest: result.inputDigest,
       verdict: missingCause ? "insufficient" : result.verdict, reason: missingCause ? "missing_context" : result.reason,
       ...(detail ? { detail } : {}), sources });
   }
-  return { ...base, state: partial ? "partial" : "completed", checks };
+  return { ...base, state: partial.size ? "partial" : "completed", partialReasons: [...partial], checks };
 }

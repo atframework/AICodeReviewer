@@ -607,6 +607,7 @@ outputs:
     #
     # - name: feishu-code-review
     #   kind: feishu_bot
+    #   image_connection: feishu-app  # Enabled same-tenant im.connections app with image upload permission
     #   webhook_url_env: AICR_FEISHU_WEBHOOK   # env var with the webhook URL
     #   secret_env: AICR_FEISHU_SECRET          # env var with signing secret
     #                                             (required if bot has signature verification enabled)

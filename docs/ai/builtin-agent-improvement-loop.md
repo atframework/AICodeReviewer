@@ -86,7 +86,9 @@ v2 编排使用 SQLite 或 PostgreSQL，通过迁移 031 保存诊断待办和�
 
 普通评审的诊断输入分别统计 `diff_summary`（评审前摘要）、`review_session`（正式评审及续审）和 `session_compaction`（会话内压缩）的成功请求数。只汇总已报告的 token，并附上实际有用量的请求数。已存 `compaction` 收据仍可读，在诊断中单独计数。一次评审前摘要超过 16 次成功请求时记录上限异常；不同轮的摘要分别检查。正式评审及续审合计超过 64 次成功请求时，仍允许评审继续。仅在还有重复取证需要核对时生成高请求量候选。缺少完整读取观测且没有其他候选时，诊断记录证据不足。同项目同阶段的问题按稳定 ID 归并。[当前信号采集](../../packages/server/src/agent-improvement-loop.ts)
 
-tgrep 全局策略评估另由 `packages/server/scripts/evaluate-tgrep-strategy.mjs` 产出同 revision、同查询的全量/增量对照报告。诊断作业合并 `<knowledge_dir>/evaluations/tgrep/` 中最多 16 份、30 天内的有界报告，重新计算 `candidate_enable`、`keep_disabled` 或 `inconclusive`。只有候选开启且当前关闭、或应保持关闭且当前开启时才附加结构化证据；性能门槛、查询一致性和回退由确定性逻辑判定，诊断模型不凭快照命中率推断全局开关。[评估流程](tgrep-incremental-index.md#全局开启评估与自回归证据)
+用 `packages/server/scripts/evaluate-tgrep-strategy.mjs` 做离线策略对照。历史单仓报告曾随每条诊断读取，造成其他仓库和 P4 重复告警。新版按仓库、构建、工具、环境、策略筛选并按摘要去重。任务诊断只看本次证据，重试按渠道和阶段取最后一次回执。回归见 `improvement-receipt-diagnosis.test.ts` 和 `tgrep-strategy-evaluation.test.ts`。
+
+核实修复后，通过管理 API 提交当前 `expected_edition`、修复标识 `fix`、验证证据 `verification`。可指定 `verified_scope`，缺省绑定当前构建和配置快照。原任务配置过期时可在已发布库使用 `POST /api/admin/improvement/libraries/:libraryId/issues/:issueId/resolve`。证据不足的 `closed` 可在获得修复证据后转为 `resolved`。收到 202 后等待 `pendingExport` 清除并核对新版本索引。冲突先重读，禁止按同名批量解决。[评估流程](tgrep-incremental-index.md#全局开启评估与自回归证据)
 
 拟议 `DiagnosisEnvelope` 只含受控字段，如 `schemaVersion, rootKey, outcome, stages, evidence[], candidates[], truncated`。证据用本次局部 ID，例如 `E2 = {phase: primary, kind: request_rejected, http: 429}`。原始 prompt、模型思考、完整 transcript、代码或 diff、工具参数/返回正文、堆栈、URL、凭据均在白名单之外。宿主先定型、裁剪和脱敏，再交给模型；入库与向模型发送各自校验。正文和外部文本是数据，不能成为下一次的系统指令。部署服务账户持有目录写权，评审沙箱不挂载知识库。规范化并检查真实目录、符号链接和 Windows junction，文件名只能由宿主生成。
 

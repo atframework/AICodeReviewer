@@ -342,6 +342,7 @@ Decisive assessments	有明确结论的评估	有明確結論的評估	判定が
 Unknown sample outcomes	结果未知的样本	結果未知的樣本	結果不明のサンプル	결과를 알 수 없는 표본	Muestras con resultado desconocido	Échantillons au résultat inconnu	Stichproben mit unbekanntem Ergebnis	Amostras com resultado desconhecido
 Effective simple samples / required	简单档有效样本量 / 门槛	簡單檔有效樣本量 / 門檻	シンプル階層の有効サンプル数 / 必要数	단순 단계 유효 표본 수 / 필요 수	Muestras simples efectivas / requeridas	Échantillons simples effectifs / requis	Effektive einfache Stichproben / erforderlich	Amostras simples efetivas / necessárias
 Effective complex samples / required	复杂档有效样本量 / 门槛	複雜檔有效樣本量 / 門檻	複雑階層の有効サンプル数 / 必要数	복잡 단계 유효 표본 수 / 필요 수	Muestras complejas efectivas / requeridas	Échantillons complexes effectifs / requis	Effektive komplexe Stichproben / erforderlich	Amostras complexas efetivas / necessárias
+Unsupported replay	无法安全回放	無法安全回放	再実行不可	재생 불가	Reproducción no admitida	Relecture non prise en charge	Wiedergabe nicht unterstützt	Reprodução indisponível
 Unknown outcomes by reason	未知结果原因分布	未知結果原因分布	不明結果の理由別内訳	알 수 없는 결과의 이유별 분포	Resultados desconocidos por motivo	Résultats inconnus par motif	Unbekannte Ergebnisse nach Grund	Resultados desconhecidos por motivo
 Decisions with incomplete classifier input	分类输入不完整的决策	分類輸入不完整的決策	分類入力が不完全な決定	분류 입력이 불완전한 결정	Decisiones con entrada de clasificación incompleta	Décisions avec une entrée de classification incomplète	Entscheidungen mit unvollständiger Klassifizierungseingabe	Decisões com entrada de classificação incompleta
 Classifier input omissions by reason	分类输入缺失原因	分類輸入缺失原因	分類入力の欠落理由	분류 입력 누락 사유	Motivos de omisión en la entrada de clasificación	Motifs d’omission dans l’entrée de classification	Gründe für fehlende Klassifizierungseingaben	Motivos de omissão na entrada de classificação
@@ -419,6 +420,12 @@ Snapshot lookup errors	快照查找错误	快照查詢錯誤	スナップショ�
 Bypassed preparations	跳过的准备次数	略過的準備次數	省略した準備	건너뛴 준비	Preparaciones omitidas	Préparations ignorées	Übersprungene Vorbereitungen	Preparações ignoradas
 Builds completed	索引构建成功	索引建置成功	索引構築の成功	인덱스 구축 성공	Índices creados	Indexations réussies	Erfolgreicher Indexaufbau	Índices criados
 Builds failed	索引构建失败	索引建置失敗	索引構築の失敗	인덱스 구축 실패	Fallos al crear índices	Échecs d’indexation	Fehlgeschlagener Indexaufbau	Falhas na criação de índices
+Query error rate	查询错误率	查詢錯誤率	検索エラー率	검색 오류율	Tasa de errores de búsqueda	Taux d’erreurs de recherche	Suchfehlerrate	Taxa de erros de consulta
+Same revision available	同版本快照存在率	同版本快照存在率	同一リビジョンの割合	동일 버전 비율	Misma revisión disponible	Même révision disponible	Gleiche Revision vorhanden	Mesma revisão disponível
+Search failure reasons	查询失败原因	查詢失敗原因	検索失敗の原因	검색 실패 원인	Motivos de fallo de búsqueda	Causes des échecs de recherche	Suchfehlerursachen	Motivos de falha da pesquisa
+Retry outcomes	回退前后结果	回退前後結果	再試行の結果	재시도 결과	Resultados de reintentos	Résultats des nouvelles tentatives	Wiederholungsergebnisse	Resultados de novas tentativas
+Search intent and outcome	查询意图和结果	查詢意圖和結果	検索意図と結果	검색 의도 및 결과	Intención y resultado de búsqueda	Intention et résultat de recherche	Suchabsicht und Ergebnis	Intenção e resultado de pesquisa
+Isolation unavailable	隔离探测失败	隔離探測失敗	隔離不可	격리 불가	Aislamiento no disponible	Isolation indisponible	Isolation nicht verfügbar	Isolamento indisponível
 First search matches	首次匹配率	首次相符率	初回一致率	첫 검색 일치율	Aciertos iniciales	Succès initial	Ersttrefferquote	Acertos iniciais
 Recovered by retry	补查找回率	補查找回率	再検索の成功率	재검색 성공률	Recuperación al reintentar	Succès après relance	Treffer nach erneutem Versuch	Recuperação na nova busca
 Later source reads	命中后补读对应行	命中後補讀對應行	一致行の再読込	일치 행 후속 읽기	Lecturas de líneas coincidentes	Relecture des lignes trouvées	Nachgelesene Treffer	Releituras das linhas encontradas
@@ -702,6 +709,8 @@ Suggested check	建议验证方法	建議驗證方法	推奨の確認方法	권�
 Other explanations to verify	其他待验证解释	其他待驗證解釋	検証すべき他の仮説	확인이 필요한 다른 설명	Otras explicaciones por verificar	Autres explications à vérifier	Weitere zu prüfende Erklärungen	Outras explicações a verificar
 Resolution	解决记录	解決記錄	解決内容	해결 내역	Resolución	Résolution	Lösung	Resolução
 Fix	修复标识	修復識別	修正	수정	Corrección	Correctif	Korrektur	Correção
+Verified build	验证构建	驗證組建	検証ビルド	검증 빌드	Compilación verificada	Version vérifiée	Geprüfter Build	Compilação verificada
+Verified snapshot	验证快照	驗證快照	検証スナップショット	검증 스냅샷	Instantánea verificada	Instantané vérifié	Geprüfter Snapshot	Instantâneo verificado
 Verification	验证结果	驗證結果	検証結果	검증 결과	Verificación	Vérification	Verifizierung	Verificação
 Recorded	记录时间	記錄時間	記録日時	기록 시각	Registrado	Enregistré	Aufgezeichnet	Registrado
 Manage issue	处理问题卡	處理問題卡	問題カードの管理	문제 카드 관리	Gestionar problema	Gérer le problème	Problem verwalten	Gerenciar problema
@@ -810,6 +819,8 @@ Output truncated	输出被截断	輸出遭截斷	出力が切り詰められた	
 Reasoning only	仅输出思考过程	僅輸出思考過程	思考のみ出力	추론만 출력됨	Solo razonamiento	Raisonnement uniquement	Nur Denkprozess	Apenas raciocínio
 Empty response	空响应	空回應	空の応答	빈 응답	Respuesta vacía	Réponse vide	Leere Antwort	Resposta vazia
 Oversized output	输出超限	輸出超限	出力サイズ超過	출력 크기 초과	Salida demasiado grande	Sortie trop volumineuse	Ausgabe zu groß	Saída muito grande
+Duplicate JSON key	重复 JSON 键	重複 JSON 鍵	JSON キーの重複	중복 JSON 키	Clave JSON duplicada	Clé JSON en double	Doppelter JSON-Schlüssel	Chave JSON duplicada
+Partial coverage	部分覆盖	部分覆蓋	部分的なカバレッジ	부분 적용	Cobertura parcial	Couverture partielle	Teilweise Abdeckung	Cobertura parcial
 Invalid JSON	JSON 无效	JSON 無效	無効な JSON	잘못된 JSON	JSON no válido	JSON invalide	Ungültiges JSON	JSON inválido
 Schema mismatch	结构不匹配	結構不相符	スキーマ不一致	스키마 불일치	Esquema no compatible	Schéma non conforme	Schemaabweichung	Esquema incompatível
 Invalid reference	引用或约束无效	引用或約束無效	参照または制約が無効	잘못된 참조 또는 제약	Referencia no válida	Référence invalide	Ungültige Referenz	Referência inválida

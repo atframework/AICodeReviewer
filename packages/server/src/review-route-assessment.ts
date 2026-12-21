@@ -132,7 +132,7 @@ export function classifierAssessmentEvidence(content: string): ReadonlySet<strin
   const refs = new Set<string>();
   for (const file of files) {
     for (const [kind, line] of file.lines) {
-      const path = kind === "add" ? file.newPath : file.oldPath;
+      const path = kind === "add" ? file.newPath : file.oldPath ?? file.newPath;
       if (path && line) refs.add(evidenceKey(path, kind === "add" ? "head" : "base", line));
     }
   }

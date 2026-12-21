@@ -6,7 +6,7 @@ import { receiptStatusForDispatch } from "./publication-receipt.js";
 type ReadKind = keyof NonNullable<HostedReviewEvidence["reads"]>;
 type ReadCounts = { calls: number; withEvidence: number; repeatedEvidence: number; cacheHits?: number; repeatedCacheHits?: number };
 type PublicationCounts = { channel: string; phase: "problem" | "summary"; buffered: number; confirmed: number;
-  rejected: number; unknown: number; partial: number };
+  rejected: number; unknown: number; partial: number; status?: number; githubReason?: string };
 
 /** Keep request fingerprints in memory only. Persist bounded counts and opaque channel IDs. */
 export function createReviewDiagnosticEvidence() {
@@ -47,7 +47,18 @@ export function createReviewDiagnosticEvidence() {
           counts = { channel, phase, buffered: 0, confirmed: 0, rejected: 0, unknown: 0, partial: 0 };
           publication.set(key, counts);
         }
-        const receipt = receiptStatusForDispatch(result, phase);
+        if (result.status === "failed") {
+          const raw = result.raw as { failure?: unknown } | undefined;
+          const failure = (raw?.failure ?? raw) as { status?: number; github?: { reason?: string } } | undefined;
+          if (failure?.status && Number.isInteger(failure.status) && failure.status >= 400 && failure.status < 600) {
+            counts.status = failure.status;
+          }
+          const reason = failure?.github?.reason;
+          if (reason && ["rate_limit", "secondary_rate_limit", "permission", "retry_later", "unknown"].includes(reason)) {
+            counts.githubReason = reason;
+          }
+        }
+        const receipt = receiptStatusForDispatch(result, phase, "dispatch");
         if (receipt?.status === "pending") counts.buffered++;
         else if (receipt?.lastError === "recipient_partial" && receipt.status === "published") counts.partial++;
         else if (receipt?.status === "published") counts.confirmed++;

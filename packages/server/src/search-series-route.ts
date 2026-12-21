@@ -8,14 +8,14 @@ import { summarizeSearch } from "./search-observation-route.js";
 type Store = ReturnType<typeof createSearchObservationStore>;
 type Summary = ReturnType<typeof summarizeSearch>;
 const hour = 3_600_000;
-const hitLabels = { snapshotHitRate: "Snapshot hit rate", snapshotMissRate: "Snapshot miss rate" };
+const hitLabels = { sameRevisionRate: "Same revision available", snapshotHitRate: "Snapshot hit rate", snapshotMissRate: "Snapshot miss rate" };
 const p95Labels = { queryP95: "Query latency p95 (bucket upper bound)", buildP95: "Snapshot build latency p95 (bucket upper bound)",
   waitP95: "Snapshot wait p95 (bucket upper bound)" };
 const searchGroups = {
   overview: [...metricDescriptors("ratio", hitLabels), ...metricDescriptors("ms", p95Labels)],
   lookups: metricDescriptors("count", { hit: "Snapshot hits", miss: "Snapshot misses", error: "Snapshot lookup errors", bypass: "Bypassed preparations" }),
   builds: metricDescriptors("count", { ready: "Builds completed", failed: "Builds failed" }),
-  queries: [...metricDescriptors("ratio", { matchRate: "Query match rate", firstMatch: "First search matches",
+  queries: [...metricDescriptors("ratio", { errorRate: "Query error rate", matchRate: "Query match rate", firstMatch: "First search matches",
     recovered: "Recovered by retry", laterRead: "Later source reads", cited: "Cited after reading" }), ...metricDescriptors("count", {
     matched: "Queries with matches", empty: "Empty queries", timeout: "Query timeouts", error: "Query errors",
     cancelled: "Cancelled queries", unknown: "Unclassified query outcomes", truncated: "Truncated queries",
@@ -50,7 +50,9 @@ function searchPoints(stats: Summary, group: Exclude<Group, "capacity">): Metric
   switch (group) {
     case "overview": {
       const total = stats.lookups.hit + stats.lookups.miss;
-      return { snapshotHitRate: ratioPoint(stats.snapshotHitRate, stats.lookups.hit, total),
+      const lookup = stats.evaluation.lookup;
+      return { sameRevisionRate: ratioPoint(lookup.sameRevisionRate, lookup.sameRevision, lookup.measured),
+        snapshotHitRate: ratioPoint(stats.snapshotHitRate, stats.lookups.hit, total),
         snapshotMissRate: ratioPoint(stats.snapshotMissRate, stats.lookups.miss, total), ...p95() };
     }
     case "lookups": return stats.lookups;
@@ -58,6 +60,8 @@ function searchPoints(stats: Summary, group: Exclude<Group, "capacity">): Metric
     case "queries": return { ...stats.queries, truncated: stats.truncated,
       firstMatch: measured(d.firstMatched, d.firstKnown), recovered: measured(d.recovered, d.retries),
       laterRead: measured(d.reads, d.tracked), cited: measured(d.cited, d.tracked),
+      errorRate: ratioPoint(stats.queryErrorRate, stats.queries.error,
+        Object.values(stats.queries).reduce((sum, count) => sum + count, 0)),
       matchRate: ratioPoint(stats.queryMatchRate, stats.queries.matched, stats.queries.matched + stats.queries.empty) };
     case "latency": return { ...p95(), queryP50: latencyPoint(stats.queryLatency, "p50Ms"),
       buildP50: latencyPoint(stats.buildLatency, "p50Ms"), waitP50: latencyPoint(stats.waitLatency, "p50Ms") };

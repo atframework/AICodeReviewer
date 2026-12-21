@@ -1,3 +1,5 @@
+export class DuplicateJsonField extends Error {}
+
 /** Reject duplicate keys including escaped spellings, without changing signed bytes. JSON.parse validates syntax. */
 export function parseUniqueJson(text: string): unknown {
   const value: unknown = JSON.parse(text);
@@ -33,7 +35,7 @@ export function parseUniqueJson(text: string): unknown {
       }
       if (parent.key && token.startsWith('"')) {
         const key = JSON.parse(token) as string;
-        if (parent.keys.has(key)) throw new Error("Duplicate JSON field.");
+        if (parent.keys.has(key)) throw new DuplicateJsonField("Duplicate JSON field.");
         parent.keys.add(key);
         parent.key = false;
       }

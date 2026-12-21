@@ -17,7 +17,7 @@ import {
   type OutputParseStage,
 } from "./structured-output-diagnostics.js";
 
-const INPUT_BYTES = 3_200;
+const INPUT_BYTES = 6_400;
 const MAX_FILES = 64;
 const MAX_LINE_BYTES = 800;
 const CLASSIFICATION_TIMEOUT_MS = 15_000;
@@ -84,6 +84,7 @@ export function* changedLines(file: ParsedDiffFile): Generator<ParsedDiffLine, b
 export function buildReviewClassificationInput(
   changedPaths: readonly string[],
   diff: ParsedDiff | undefined,
+  limit: 3200 | 6400 = INPUT_BYTES,
 ): ReviewClassificationInput | undefined {
   if (changedPaths.length === 0) return undefined;
 
@@ -97,7 +98,8 @@ export function buildReviewClassificationInput(
   let highRisk = false;
   let onlyDocuments = true;
   // Reserve room for the envelope and both omission flags. Count the exact JSON encoding of each row.
-  let usedBytes = 160;
+  let usedBytes = Buffer.byteLength(JSON.stringify({ version: 1, fileCount: changedPaths.length,
+    incomplete: false, highRisk: false, files: [] }));
   for (const file of files.slice(0, MAX_FILES)) {
     const { oldPath, newPath } = file;
     const path = newPath ?? oldPath;
@@ -113,13 +115,13 @@ export function buildReviewClassificationInput(
     }
     onlyDocuments &&= documents.test(path);
     const sample: FileEvidence = {
-      ...(oldPath ? { oldPath: scrubText(oldPath).text } : {}),
+      ...(oldPath && oldPath !== newPath ? { oldPath: scrubText(oldPath).text } : {}),
       ...(newPath ? { newPath: scrubText(newPath).text } : {}),
       status: file.status,
       lines: [],
     };
-    const rowBytes = Buffer.byteLength(JSON.stringify(sample)) + 1;
-    if (usedBytes + rowBytes > INPUT_BYTES) {
+    const rowBytes = Buffer.byteLength(JSON.stringify(sample)) + Number(evidence.length > 0);
+    if (usedBytes + rowBytes > limit) {
       issues.add("input_budget");
       continue;
     }
@@ -134,7 +136,7 @@ export function buildReviewClassificationInput(
 
   // Round-robin across files so a long first file cannot crowd out shorter peers.
   let activeReaders = readers;
-  while (activeReaders.length && usedBytes < INPUT_BYTES) {
+  while (activeReaders.length) {
     activeReaders = activeReaders.filter(({ path, lines, sample }) => {
       const next = lines.next();
       if (next.done) {
@@ -151,8 +153,8 @@ export function buildReviewClassificationInput(
           (!documents.test(path) && riskyChange.test(content))) highRisk = true;
       const side = kind === "add" ? "add" : "delete";
       const row = [side, (side === "add" ? newLine : oldLine) ?? null, scrubbed.text] as const;
-      const rowBytes = Buffer.byteLength(JSON.stringify(row)) + 1;
-      if (usedBytes + rowBytes > INPUT_BYTES) {
+      const rowBytes = Buffer.byteLength(JSON.stringify(row)) + Number(sample.lines.length > 0);
+      if (usedBytes + rowBytes > limit) {
         issues.add("input_budget");
         return false;
       }

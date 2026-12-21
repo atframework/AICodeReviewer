@@ -1,6 +1,6 @@
 import type { createReviewRouteShadowStore, ReviewRouteShadowJob } from "@aicr/store";
 
-export type ShadowOutcome = "unavailable_source" | "unavailable_config" | "disabled" | "same_model" |
+export type ShadowOutcome = "authorization_revoked" | "unavailable_source" | "unavailable_config" | "disabled" | "same_model" |
   "unpriced_model" | "shadow_budget" | "shadow_timeout" | "shadow_failure";
 
 interface ShadowAssessment {

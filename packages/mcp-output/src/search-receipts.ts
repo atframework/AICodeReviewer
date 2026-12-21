@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 
-import type { TgrepQueryObservation, TgrepQueryOutcome, TgrepQueryPlan } from "./search-code.js";
+import { queryFailures, searchIntents, type TgrepQueryObservation, type TgrepQueryOutcome, type TgrepQueryPlan } from "./search-code.js";
 
 const maxSpoolBytes = 256 * 1024;
 const maxReceipts = 1024;
@@ -50,11 +50,25 @@ function decodeReceipt(raw: unknown, from: number, to: number): Receipt | undefi
         Boolean(truncation) !== truncated) return undefined;
     delivery = { bytes, tokens, ...(retry ? { retry } : {}), ...(truncation ? { truncation } : {}) };
   }
+  let diagnostic: TgrepQueryObservation["diagnostic"];
+  if (observation.diagnostic !== undefined) {
+    const { intent, first, reason, exit, fallbackReason, fallbackExit } = readObject(observation.diagnostic) ?? {};
+    const known = (value: unknown): value is typeof queryFailures[number] | undefined =>
+      value === undefined || queryFailures.some(item => item === value);
+    const code = (value: unknown): value is number | undefined => value === undefined || (nat(value) && value <= 255);
+    const mode = [...searchIntents, "regex", "literal"] as const;
+    const name = mode.find(item => item === intent);
+    if (!name || !outcomes.includes(first as TgrepQueryOutcome) || !known(reason) || !known(fallbackReason) ||
+        !code(exit) || !code(fallbackExit) || (!delivery?.retry && (fallbackReason || fallbackExit !== undefined || first !== outcome))) return undefined;
+    diagnostic = { intent: name, first: first as TgrepQueryOutcome, ...(reason ? { reason } : {}),
+      ...(exit !== undefined ? { exit } : {}), ...(fallbackReason ? { fallbackReason } : {}),
+      ...(fallbackExit !== undefined ? { fallbackExit } : {}) };
+  }
   const plan = decodePlan(observation.plan);
   if (observation.plan !== undefined && !plan) return undefined;
   if (indexCheck !== undefined && indexCheck !== "valid" && indexCheck !== "invalid" && indexCheck !== "incomplete") return undefined;
   return { observedAt: frame.observedAt, observation: { queryId, durationMs, outcome: outcome as TgrepQueryOutcome,
-    truncated, ...(delivery ? { delivery } : {}), ...(plan ? { plan } : {}), ...(indexCheck ? { indexCheck } : {}) } };
+    truncated, ...(diagnostic ? { diagnostic } : {}), ...(delivery ? { delivery } : {}), ...(plan ? { plan } : {}), ...(indexCheck ? { indexCheck } : {}) } };
 }
 
 /** Only the host creates the receipt file in the per-invocation agent directory. */

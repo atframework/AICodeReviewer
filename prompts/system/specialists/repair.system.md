@@ -1,0 +1,1 @@
+The previous answer failed JSON validation. Recompute from the same evidence. Return one JSON object matching exactly one permitted state. Use unique field names, no extra fields, no prose and no code fences.

@@ -466,6 +466,30 @@ describe.each(["sqlite", "postgres"])("integrity shadow (%s)", kind => {
 });
 
 describe("specialist coverage", () => {
+  it("repairs malformed and duplicate JSON once under the original physical budget", async () => {
+    const ctx = await setup(system => system.includes("failed JSON validation")
+      ? { state: "none", checked: 1 }
+      : system.startsWith("Review migration") ? "{" : '{"state":"none","state":"none","checked":1}');
+    try {
+      const { plan, key } = await ctx.claim({ maxAttempts: 2, timeoutMs: 30_000 });
+      const result = await plan.execute(new AbortController().signal);
+      expect(result.assessment).toMatchObject({ requests: 4, checks: [
+        { state: "none", repairOf: "invalid_json" }, { state: "none", repairOf: "duplicate_key" },
+      ] });
+      const rows = await ctx.ledger.readRun(key);
+      expect(rows.map(row => row.receipt?.retryOfTurn).filter(Boolean).sort()).toEqual([1, 2]);
+      expect(new Set(ctx.send.mock.calls.map(([input]) => input.signal)).size).toBe(2);
+    } finally { await ctx.close(); }
+  });
+  it("strictly validates the repair and never spends a third request on formatting", async () => {
+    const ctx = await setup(system => system.includes("failed JSON validation") ? { state: "none", checked: 500 } : {});
+    try {
+      const { plan } = await ctx.claim({ maxAttempts: 3, timeoutMs: 30_000 });
+      const result = await plan.execute(new AbortController().signal);
+      expect(result.assessment).toMatchObject({ state: "partial", requests: 4, checks: [0, 1].map(() => ({
+        state: "invalid_output", detail: "invalid_reference", repairOf: "schema_mismatch" })) });
+    } finally { await ctx.close(); }
+  });
   it("retains non-data gaps and insufficient evidence alongside a completed check", async () => {
     const ctx = await setup(system => system.startsWith("Review migration")
       ? { state: "none", checked: 1 } : { state: "insufficient" }, false, patch("DROP TABLE users;", "auth.sql"));

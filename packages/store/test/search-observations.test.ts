@@ -29,6 +29,8 @@ describe.each(["sqlite", "postgres"] as const)("stored search observations (%s)"
         { id: "compact", workspace: "alpha", occurredAt: 120, kind: "query", outcome: "matched", durationMs: 30,
           truncated: true, delivery: { bytes: 182, tokens: 57, retry: "literal", truncation: "rows" } },
         { id: "legacy", workspace: "beta", occurredAt: 120, kind: "query", outcome: "matched", durationMs: 30, truncated: false },
+        { id: "compact:diagnostic", workspace: "alpha", occurredAt: 114, kind: "query_diagnostic",
+          outcome: "literal:error:regex:2:literal:matched::0" },
         { id: "broken", workspace: "alpha", occurredAt: 112, kind: "validation", outcome: "lookup:content" },
       ];
       await writer.append(events);
@@ -39,6 +41,9 @@ describe.each(["sqlite", "postgres"] as const)("stored search observations (%s)"
       const separate = createSearchObservationStore(replica, "separate");
       try {
         await separate.append(events);
+        expect(await reader.read({ from: 114, to: 115 })).toMatchObject([
+          { events: 1, kind: "query_diagnostic", outcome: "literal:error:regex:2:literal:matched::0" },
+        ]);
         const window = { from: 100, to: 110 };
         expect(await reader.read({ from: 120, to: 121 })).toMatchObject([{ events: 2, measured: 1, retries: 1,
           output_bytes: 182, estimated_tokens: 57, row_limits: 1, byte_limits: 0 }]);

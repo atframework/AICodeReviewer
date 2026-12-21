@@ -885,6 +885,7 @@ async function loadRoutingStats(){
       ["Sampled complex assignments confirmed",stats.rawCounts.tp],
     ];
     var unknownReasons=Object.entries(stats.unknownByReason??{}).map(function(entry){return entry[0]+": "+entry[1]}).join(", ");
+    if(stats.unsupportedReplay)rows.push(["Unsupported replay",formatNumber(stats.unsupportedReplay)]);
     if(unknownReasons)rows.push(["Unknown outcomes by reason",unknownReasons]);
     rows.push(...classifierRows);
     var dollars=new Intl.NumberFormat(locale(),{style:"currency",currency:"USD",maximumFractionDigits:6});
@@ -999,6 +1000,8 @@ async function loadCodeSearchStats(){
       ["Builds completed",stats.builds.ready],
       ["Builds failed",stats.builds.failed],
       ["Query match rate",rate(stats.queryMatchRate)],
+      ["Query error rate",rate(stats.queryErrorRate??null)],
+      ["Same revision available",rate(stats.evaluation?.lookup?.sameRevisionRate??null)],
       ["Queries with matches",stats.queries.matched],
       ["Empty queries",stats.queries.empty],
       ["Query timeouts",stats.queries.timeout],
@@ -1015,6 +1018,14 @@ async function loadCodeSearchStats(){
     ];
     var d=stats.delivery;
     if(d){
+      function breakdown(label,values){
+        var entries=Object.entries(values||{}).map(function(pair){return pair[0]+" "+formatNumber(pair[1])});
+        if(entries.length) rows.push([label,entries.join(" · ")]);
+      }
+      breakdown("Search failure reasons",d.reasons);
+      breakdown("Retry outcomes",d.retriesByOutcome);
+      breakdown("Search intent and outcome",d.intents);
+      if(stats.evaluation?.incremental?.isolation_unavailable)rows.push(["Isolation unavailable",stats.evaluation.incremental.isolation_unavailable]);
       var observed=function(n,m){return m?rate(n/m)+" ("+fraction(n,m)+")":t("Unavailable")};
       var bypass=Object.entries(d.bypass).filter(function(pair){return pair[1]>0}).map(function(pair){
         return ({"p4":"P4","svn":"SVN","dry_run":t("Dry run"),"disabled":t("Disabled"),"cancelled":t("Cancelled"),"unavailable":t("Unavailable")})[pair[0]]+" "+formatNumber(pair[1])
@@ -1755,6 +1766,14 @@ function renderProviderTable(data){
 function runStatusCell(r){
   var reason=r.status==="failed"?r.error:(r.status==="skipped"||r.status==="timeout")?r.skipReason:null;
   var line=statusBadge(r.status);
+  if(r.orchestration)line+='<div class="cell-sub">DAG · '+esc(r.orchestration)+'</div>';
+  if(r.channels?.length){
+    var detail=r.channels.map(function(c){
+      var counts=["confirmed","partial","rejected","unknown","buffered"].filter(function(k){return c[k]}).map(function(k){return k+" "+c[k]});
+      return '<div>'+esc((c.name||c.channel.slice(0,10))+" · "+c.phase+" · "+counts.join(", ")+(c.status?" · HTTP "+c.status:"")+(c.githubReason?" "+c.githubReason:""))+'</div>';
+    }).join("");
+    line+='<details><summary>'+htmlText("Channel delivery")+(r.truncated?" …":"")+'</summary>'+detail+'</details>';
+  }
   if(r.delivery)line+='<div class="cell-sub">'+htmlText("Channel delivery")+' · '+esc(r.delivery)+'</div>';
   if(reason)line+='<div class="cell-sub" title="'+escAttr(reason)+'">'+esc(String(reason).slice(0,120))+"</div>";
   return "<td>"+line+"</td>";
@@ -1773,7 +1792,7 @@ function specialistsCell(run){
     var failureStateLabels={invalid_output:"Invalid output",request_failed:"Request failed",timeout:"Timeout",cancelled:"Cancelled"};
     var failureDetailLabels={
       truncated:"Output truncated",reasoning_only:"Reasoning only",empty_content:"Empty response",
-      oversized_output:"Oversized output",invalid_json:"Invalid JSON",schema_mismatch:"Schema mismatch",invalid_reference:"Invalid reference"
+      oversized_output:"Oversized output",invalid_json:"Invalid JSON",duplicate_key:"Duplicate JSON key",schema_mismatch:"Schema mismatch",invalid_reference:"Invalid reference"
     };
     function list(label,roles){
       if(roles?.length)detail.push('<div>'+htmlText(label)+' · '+esc(roles.join(", "))+'</div>');
@@ -1790,8 +1809,9 @@ function specialistsCell(run){
     }
     if(agents.budget)lines.push('<div class="attention">'+htmlText("Insufficient budget")+'</div>');
     if(agents.blocked)lines.push('<div class="attention">'+htmlText("Unavailable")+'</div>');
-    if(agents.failed.length||agents.uncovered.length||agents.inconclusive.length)lines.push('<div class="attention">'+htmlText("Check specialist coverage")+'</div>');
+    if(agents.partialReasons?.length||agents.failed.length||agents.uncovered.length||agents.inconclusive.length)lines.push('<div class="attention">'+htmlText("Check specialist coverage")+'</div>');
     if(agents.confirmed.length)lines.push('<div>'+htmlText("Specialist confirmations")+' · '+esc(agents.confirmed.join(", "))+'</div>');
+    list("Partial coverage",agents.partialReasons);
     list("Assigned",agents.assigned);
     list("Executed roles",agents.executed);
     list("Valid checks",agents.valid);

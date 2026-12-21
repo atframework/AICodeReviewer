@@ -25,6 +25,7 @@ export function summarizeRoutingStrata(rows: readonly RoutingGroupRow[], scope: 
   const groups = new Map<string, RoutingGroup>();
   const unknownByReason = new Map<string, number>();
   let ineligible = 0;
+  let unsupportedReplay = 0;
   let latestDecisionAt: number | null = null;
   for (const row of rows) {
     const count = Number(row.observations);
@@ -39,6 +40,7 @@ export function summarizeRoutingStrata(rows: readonly RoutingGroupRow[], scope: 
     latestDecisionAt = Math.max(latestDecisionAt ?? time, time);
     if (!row.eligible) {
       ineligible += count;
+      if (row.outcome === "unsupported_replay") unsupportedReplay += count;
       continue;
     }
     const key = JSON.stringify([row.workspace_id, row.task_kind, row.policy, row.assigned, samplingVersion, probability]);
@@ -56,7 +58,7 @@ export function summarizeRoutingStrata(rows: readonly RoutingGroupRow[], scope: 
     }
     groups.set(key, group);
   }
-  return { scope: scope.workspace ?? null, window: { from: scope.from, to: scope.to }, latestDecisionAt, ineligible,
+  return { scope: scope.workspace ?? null, window: { from: scope.from, to: scope.to }, latestDecisionAt, ineligible, unsupportedReplay,
     minEffectivePerTier, ...summarizeRoutingEvaluation([...groups.values()], minEffectivePerTier),
     unknownByReason: Object.fromEntries(unknownByReason), strata: [...groups.values()] };
 }

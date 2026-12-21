@@ -28,7 +28,7 @@ function marker(id: string): string { return `<!-- aicr:publication=${id} -->`; 
 
 function compactResponse(raw: unknown): Record<string, string | number> {
   const result: Record<string, string | number> = {};
-  for (const key of ["id", "number", "iid", "index", "html_url", "web_url", "url", "state", "message_id", "code", "channel", "channel_id", "ts"]) {
+  for (const key of ["id", "number", "iid", "index", "html_url", "web_url", "url", "state", "message_id", "code", "errcode", "channel", "channel_id", "ts"]) {
     const value = object(raw)[key];
     if ((typeof value === "string" && value.length <= 2048) || (typeof value === "number" && Number.isFinite(value))) result[key] = value;
   }
@@ -78,6 +78,11 @@ export function publicationFetch(fetch: FetchLike, provider: Provider, identity?
     const context = current.getStore();
     return context ? context.journal.fetch(context.channel, context.call, provider, fetch, url, init ?? {}, identity) : fetch(url, init);
   };
+}
+
+export function publicationMedia(digest: string, lifetime: number, upload: () => Promise<string | undefined>) {
+  const context = current.getStore();
+  return context ? context.journal.media(context.channel, context.call, digest, lifetime, upload) : upload();
 }
 
 export function validateRemotePublicationOperations(value: unknown): value is readonly Operation[] {
@@ -178,6 +183,33 @@ export class PublicationJournal {
       throw error;
     }
     this.guard();
+  }
+
+  async media(channel: string, call: string, digest: string, lifetime: number, upload: () => Promise<string | undefined>) {
+    this.guard();
+    const id = hash([this.options.batchId, channel, call, "media-v1", digest]);
+    const previous = this.operations.get(id);
+    if (previous?.status === "confirmed") {
+      const key = previous.response?.data.media;
+      if (typeof key !== "string" || this.now() < previous.updatedAt || this.now() - previous.updatedAt >= lifetime) {
+        throw new PublicationReconciliationError("media_reference_expired");
+      }
+      return key;
+    }
+    if (previous?.status === "rejected") return undefined;
+    if (previous || [...this.operations.values()].some(op => op.channel === channel && op.call === call &&
+      (op.status === "unknown" || op.status === "confirmed"))) {
+      throw new PublicationReconciliationError("image_upload_unknown");
+    }
+    const op: Operation = { id, channel, call, identity: "media-v1", strategy: "unqueryable", status: "unknown",
+      attempts: 1, reconciliations: 0, updatedAt: this.now(), firstAttemptAt: this.now() };
+    await this.options.beforeWrite?.();
+    await this.save(op);
+    await this.options.beforeWrite?.();
+    const key = await upload();
+    if (key) await this.save({ ...op, updatedAt: this.now(), status: "confirmed", response: { status: 200, data: { media: key } } });
+    else await this.save({ ...op, updatedAt: this.now(), status: "rejected" });
+    return key;
   }
 
   async run<T>(channel: string, call: string, work: () => Promise<T>): Promise<T> {
@@ -298,6 +330,9 @@ export class PublicationJournal {
     const id = hash([this.options.batchId, channel, call, method, hashInput, stableBody, identity ?? null]);
     const existing = this.operations.get(id);
     if (existing?.status === "confirmed") return response(existing.response!, provider);
+    const wecomImage = (provider === "wecom_app" || provider === "wecom_bot") && body.msgtype === "image";
+    // A rejected image may already have been replaced with a text part.
+    if (wecomImage && existing?.status === "rejected" && existing.response) return response(existing.response, provider);
     if (["slack_app", "discord_bot", "telegram_bot"].includes(provider)
       && [...this.operations.values()].some(op => op.channel === channel && op.call === call && op.status === "rejected")) {
       // A crash after an explicit rejection does not authorize another POST.
@@ -308,7 +343,7 @@ export class PublicationJournal {
     // WeCom application parts and bot reminders have separate send identities;
     // only a changed body under the SAME identity blocks for these providers.
     // Feishu/webhook keep the strict one-message-per-call rule.
-    const blocksConfirmed = (op: Operation): boolean => provider === "wecom_app" || provider === "wecom_bot"
+    const blocksConfirmed = (op: Operation): boolean => op.identity === "media-v1" ? false : provider === "wecom_app" || provider === "wecom_bot"
       ? (op.identity ?? undefined) === (identity ?? undefined)
       : true;
     if (["feishu", "webhook", "wecom_app", "wecom_bot", "slack_app", "discord_bot", "telegram_bot"].includes(provider)
@@ -371,6 +406,14 @@ export class PublicationJournal {
           : provider === "discord_bot" ? typeof data.id === "string" && /^[1-9][0-9]*$/u.test(data.id) && data.channel_id === url.pathname.split("/").at(-2)
           : data.ok === true && Number.isSafeInteger(target.message_id) && Number(target.message_id) > 0 && Number.isSafeInteger(object(target.chat).id) && String(object(target.chat).id) === String(body.chat_id);
         if (!valid) throw new PublicationReconciliationError("invalid_write_response");
+      }
+      if (wecomImage) {
+        if (!Number.isInteger(data.errcode)) throw new PublicationReconciliationError("invalid_write_response");
+        const errcode = Number(data.errcode);
+        if (errcode !== 0 && !(provider === "wecom_app" && [40014, 42001].includes(errcode))) {
+          await this.save({ ...op, status: "rejected", updatedAt: this.now(), response: { status: sent.status, data: { errcode } } });
+          return withBody(sent, raw);
+        }
       }
       if ((data.code !== undefined && data.code !== 0) || (data.errcode !== undefined && data.errcode !== 0)) {
         // WeCom answers business rejections with HTTP 200; recording them as

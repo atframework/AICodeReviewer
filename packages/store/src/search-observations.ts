@@ -57,7 +57,7 @@ type SearchPlan = { readonly kind: "unknown" } | {
   readonly noNarrowing: boolean;
 };
 
-export const searchIncrementalOutcomes = ["published", "seeded", "control_full", "adaptive_full", "unsupported", "unavailable", "fallback_ready",
+export const searchIncrementalOutcomes = ["published", "seeded", "control_full", "adaptive_full", "unsupported", "unavailable", "isolation_unavailable", "fallback_ready",
   "fallback_failed", "full_failed", "attempt_cancelled", "cancelled"] as const;
 export type SearchValidationStage = "lookup" | "runtime" | "background";
 type SearchValidationResult = "valid" | "missing" | "malformed" | "binding" | "content" | "incomplete";
@@ -75,6 +75,7 @@ export type SearchObservation = (
   | { readonly kind: "query"; readonly outcome: "matched" | "empty" | "error" | "cancelled" | "timeout" | "unknown";
       readonly durationMs: number; readonly truncated: boolean; readonly plan?: SearchPlan;
       readonly delivery?: { bytes: number; tokens: number; retry?: "literal" | "case"; truncation?: "rows" | "bytes" } }
+  | { readonly kind: "query_diagnostic"; readonly outcome: string; readonly durationMs?: never }
   | { readonly kind: "evidence"; readonly outcome: "cited" | "read" | "unused"; readonly durationMs?: never }
   | { readonly kind: "bypass_reason"; readonly outcome: "p4" | "svn" | "dry_run" | "unavailable" | "disabled" | "cancelled"; readonly durationMs?: never }
   | SearchCacheAssessment

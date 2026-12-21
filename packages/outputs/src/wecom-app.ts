@@ -1,3 +1,4 @@
+import { uploadReportMedia } from "./report-media.js";
 import type { FetchLike } from "./index.js";
 import { PublicationReconciliationError, publicationFetch } from "./publication-journal.js";
 
@@ -48,6 +49,7 @@ export interface WeComDirectoryTag {
 }
 
 export type WeComAppMessage =
+	| { readonly msgtype: "image"; readonly image: { readonly media_id: string } }
 	| { readonly msgtype: "text"; readonly text: { readonly content: string } }
 	| { readonly msgtype: "markdown"; readonly markdown: { readonly content: string } }
 	| { readonly msgtype: "template_card"; readonly template_card: WeComButtonCardMessage };
@@ -142,6 +144,12 @@ export class WeComAppClient {
 	}
 
 	/** message/send to explicit members, departments and tags (W2/W13). */
+	async uploadImage(png: Buffer) {
+		return uploadReportMedia(this.fetch, this.options.corpId + "/" + this.options.agentId, png, async () => ({
+			url: WECOM_API_ORIGIN + "/cgi-bin/media/upload?" + new URLSearchParams({ access_token: await this.accessToken(), type: "image" }),
+		}), "wecom");
+	}
+
 	async sendToRecipients(
 		message: WeComAppMessage,
 		recipients: WeComRecipients,
@@ -431,6 +439,7 @@ export class WeComAppClient {
 }
 
 function messageBody(message: WeComAppMessage): Record<string, unknown> {
+	if (message.msgtype === "image") return message as Record<string, unknown>;
 	if (message.msgtype === "template_card") {
 		const card = message.template_card;
 		const taskId = card.task_id;

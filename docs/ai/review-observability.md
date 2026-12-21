@@ -148,7 +148,7 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 完成 `039_specialist_shadow` 迁移，沿用[候选复核](#候选复核作业)的密钥、存储和定价要求。在获准工作区的 `review.routing.evaluation` 开启 `enabled` 并将 `specialist_daily_budget_usd` 设为正数或 `unlimited`。默认零，独立于候选复核开关和选路抽样。预算归零后不再派发新请求。可在 `specialist_data_paths` 中逐项添加仓库相对文件或目录，匹配新旧路径，目录按完整路径段匹配。全局、默认工作区、当前工作区和路由规则配置累加去重，界面仅编辑本层路径。每层最多 32 项，每项最多 256 个字符。
 
-[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)在每个工作区同时运行至多一个作业。每个角色预留发现与核验两个阶段，每阶段按最大尝试次数计费。按工作区 UTC 日预算原子预留，已知费用按实际结算。任一已派发请求缺完整费用时整批保留预留。重试固定模型，只针对网关判定可重试的错误，每次发送重新授权并单独记账。成功恢复的角色保留全部用量。
+[专项检查](builtin-agent-whitepaper.md#数据完整性专项检查)在每个工作区同时运行至多一个作业。每个角色预留发现与核验两个阶段，每阶段按最大尝试次数计费。按工作区 UTC 日预算原子预留，已知费用按实际结算。任一已派发请求缺完整费用时整批保留预留。重试固定模型。除网关可重试错误外，发现阶段的 JSON 语法、重复键和 Schema 错误可在剩余次数和原截止时间内修正一次。每次发送重新授权并单独记账。成功恢复的角色保留全部用量。
 
 `specialist_timeout_seconds` 缺省继承主审有效的 `agent.timeout_seconds`。每个阶段的超时包括重试与退避，显式网关放弃期限继续生效。作业从入队起预留 15 分钟及一轮并行发现和每角色一次串行核验的时间。`specialist_max_attempts` 含首次，缺省依次取提供方覆盖、`llm.retry.max_attempts`、主审 `queue.retry.attempts`（兼容旧字段）、队列默认值 3。队列次数只作为缺省值，不再额外重跑整批。
 
@@ -162,9 +162,9 @@ Prometheus 和 OTLP 的 routing 家族使用同一决策时间窗导出参考作
 
 ### 专项 Agent 的分配和执行
 
-迁移到 `047_specialist_assignments` 后，入队事务将入选的角色名写入 `specialist_shadow_jobs.assigned_roles`。问题与摘要模板的 `{{specialistAgents}}` 只展示这次分配。发布不等待检查完成。角色上限之外的 `uncovered`、核验者和未成功入队的候选角色均不列入。
+迁移到 `047_specialist_assignments` 后，入队事务将入选的角色名写入 `specialist_shadow_jobs.assigned_roles`。所有入口的问题与摘要模板用 `{{specialistAgents}}` 展示分配，用 `{{specialistStatus}}` 分列执行回执、请求完成、有效检查、失败和覆盖缺口。首次发布前保存展示快照，恢复沿用原值。发布不等待检查完成。角色上限之外的 `uncovered`、核验者和未成功入队的候选角色均不列入。
 
-`/api/admin/stats` 的最近活动和 `/api/admin/runs` 的每页结果按命名空间、工作区、运行 ID 批量关联专项作业。可选的 `specialistAgents.assigned` 保留入选顺序，旧记录可从评估中的 `risk.roles` 读取。用作业的 `execution_id` 关联请求账本，只有回执为 `completed` 的发现角色才进入 `specialistAgents.completed`。页面将这些角色移到「模型请求已完成」，即使模型输出无效也可能有完成回执。专项检查、候选复核、反馈分析、任务分类、自循环改进和作者识别的直连模型请求默认不设 `maxTokens` 上限，避免推理模型在思考阶段耗尽输出预算；`review_model_requests` 的已完成回执记录规范化 `finishReason`，解析失败项保留有限枚举 `detail`（`truncated`、`reasoning_only`、`empty_content`、`oversized_output`、`invalid_json`、`schema_mismatch`、`invalid_reference`）并输出脱敏结构化告警日志。`specialistAgents` 同时返回 `failureDetails`（含状态、原因码、HTTP 状态码与 `finishReason`）及输入/输出 Token 拆分，在面板详情中展示，不含补丁、文件名或模型正文。角色为空时检查作业和回执保留期。回归见 `specialist-review.test.ts`、`dashboard-routes.test.ts` 和 `observability-api.test.ts`。
+`/api/admin/stats` 的最近活动和 `/api/admin/runs` 的每页结果按命名空间、工作区、运行 ID 批量关联专项作业。可选的 `specialistAgents.assigned` 保留入选顺序，旧记录可从评估中的 `risk.roles` 读取。用作业的 `execution_id` 关联请求账本，只有回执为 `completed` 的发现角色才进入 `specialistAgents.completed`。页面将这些角色移到「模型请求已完成」，即使模型输出无效也可能有完成回执。专项检查、候选复核、反馈分析、任务分类、自循环改进和作者识别的直连模型请求默认不设 `maxTokens` 上限，避免推理模型在思考阶段耗尽输出预算；`review_model_requests` 的已完成回执记录规范化 `finishReason`，解析失败项保留有限枚举 `detail`（`truncated`、`reasoning_only`、`empty_content`、`oversized_output`、`invalid_json`、`duplicate_key`、`schema_mismatch`、`invalid_reference`）并输出脱敏结构化告警日志。`specialistAgents` 同时返回 `failureDetails`（含状态、原因码、HTTP 状态码与 `finishReason`）及输入/输出 Token 拆分，在面板详情中展示，不含补丁、文件名或模型正文。角色为空时检查作业和回执保留期。回归见 `specialist-review.test.ts`、`dashboard-routes.test.ts` 和 `observability-api.test.ts`。
 
 ## 评审抽检
 
@@ -365,3 +365,9 @@ observability:
 | E1 | 浏览器切换全局/两个 workspace/空区间，下钻自动回判证据、样本权重、未知原因及机器验证结果；与 SQL 夹具核对原始四格、估计值、分母、窗口、缓存水位。无认证拒绝，无 store 显示不可用。 |
 | E2 | 从文件、控制台各启用一次。抓取 Prometheus，向本地 OTLP Collector 的测试接收端推送，核对 metric name、unit、type、维度、四格、直方图与面板原始计数。用同一个已结算的影子样本核对两种出口和 Admin 的方向、作业数量、费用及允许的工作区标签。 |
 | E3 | exporter 遇到 401、429、断线、慢接收、证书错误；轮换密钥和接收地址、重启/切主、达到基数上限。评审完成，本地记录仍可查，外发目标和队列有界，失败可见且无原始查询/密钥。 |
+
+## 排查查询与交付
+
+`query_diagnostic` 只记录枚举和退出码，禁止写入查询正文与 stderr。按事件 ID 和命名空间去重。匹配率排除错误、超时和取消，查询错误率的分母为全部查询。快照命中率与同版本出现率分列，后者含 TTL、范围与校验未通过的记录。
+
+最近运行用评审源 run ID 对齐编排，按渠道摘要与阶段合并各次尝试，区分主审完成、编排失败和部分送达。GitHub 403 需要区分限流与权限。先核对回执再恢复未知写入，禁止盲重发。图文报告的上传、分段发送和提醒独立记账，见[输出契约](../output-channels.md)。

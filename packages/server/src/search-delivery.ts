@@ -6,6 +6,10 @@ type EvidenceOutcome = Extract<SearchObservation, { kind: "evidence" }>["outcome
 export function createSearchDelivery() {
   const totals = { measured: 0, bytes: 0, tokens: 0, retries: 0, recovered: 0, firstMatched: 0, firstKnown: 0,
     rowLimits: 0, byteLimits: 0, reads: 0, cited: 0, tracked: 0 };
+  const reasons = new Map<string, number>();
+  const intents = new Map<string, number>();
+  const retriesByOutcome = new Map<string, number>();
+  let firstErrors = 0;
   const bypass = { p4: 0, svn: 0, dry_run: 0, unavailable: 0, disabled: 0, cancelled: 0 };
   return {
     query(outcome: string, measured: number, bytes: number, tokens: number, retries: number, rows: number, limits: number) {
@@ -15,12 +19,23 @@ export function createSearchDelivery() {
       totals.retries += retries;
       totals.rowLimits += rows;
       totals.byteLimits += limits;
-      // A failed second attempt still tells us that the first returned nothing.
+      // Legacy retries follow an empty result. Subtract explicitly recorded regex errors in stats().
       totals.firstKnown += outcome === "matched" || outcome === "empty" ? measured : retries;
       if (outcome === "matched") {
         totals.firstMatched += measured - retries;
         totals.recovered += retries;
       }
+    },
+    diagnostic(intent: string, first: string, reason: string | undefined, retry: string | undefined,
+      outcome: string, fallbackReason: string | undefined, count = 1) {
+      const add = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + count);
+      if (reason) add(reasons, reason);
+      if (fallbackReason) add(reasons, fallbackReason);
+      if (retry) {
+        add(retriesByOutcome, first + " → " + outcome);
+        if (first === "error") firstErrors += count;
+      }
+      add(intents, intent + " · " + outcome);
     },
     evidence(outcome: string, count = 1) {
       if (!["read", "cited", "unused"].includes(outcome)) return;
@@ -31,7 +46,8 @@ export function createSearchDelivery() {
     bypass(reason: string, count = 1) {
       if (Object.hasOwn(bypass, reason)) bypass[reason as BypassReason] += count;
     },
-    stats: () => ({ ...totals, bypass: { ...bypass } }),
+    stats: () => ({ ...totals, bypass: { ...bypass }, firstKnown: Math.max(0, totals.firstKnown - firstErrors),
+      reasons: Object.fromEntries(reasons), intents: Object.fromEntries(intents), retriesByOutcome: Object.fromEntries(retriesByOutcome) }),
   };
 }
 

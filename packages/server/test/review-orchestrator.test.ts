@@ -6282,7 +6282,8 @@ describe("runReviewOrchestration error paths", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it("uses outputPublisherResolver for per-event publishing", async () => {
+  it.each([["gitea", "pull_request"], ["github", "push"], ["p4", "commit"], ["svn", "commit"]] as const)(
+    "publishes assigned roles and freezes progress for %s %s", async (provider, targetKind) => {
     const tempDir = await mkdtemp(join(tmpdir(), "aicr-review-publisher-resolver-"));
 
     try {
@@ -6303,36 +6304,52 @@ describe("runReviewOrchestration error paths", () => {
       };
       const publishedProblems: ReviewProblem[] = [];
 
-      const result = await runReviewOrchestration(
-        {
-          reviewEvent: createReviewEventFixture(),
+      type Options = Parameters<typeof runReviewOrchestration>[1];
+      let checkpoint: Options["resumePublication"];
+      const input: Parameters<typeof runReviewOrchestration>[0] = {
+          reviewEvent: { ...createReviewEventFixture(), provider, targetKind },
           payload: { pull_request: { number: 42 } },
-          provider: "gitea",
-          eventName: "pull_request",
-        },
-        {
+          provider,
+          eventName: targetKind,
+      };
+      const options: Options = {
           baseSystemPrompt: "<task>\n{{TASK_CONTEXT}}\n</task>",
           sourceRootResolver: () => tempDir,
           vcs: createVcs(tempDir),
           llm,
           model,
           dryRun: false,
-          assignedSpecialists: async () => ["migration", "recovery"],
+          specialistProgress: async () => ({ assigned: ["migration", "recovery"], executed: ["migration"],
+            completed: ["migration"], valid: ["migration"], failed: [], uncovered: ["access"],
+            settled: false, budget: false, blocked: false }),
+          onAnalysisComplete: async (state, snapshot) => {
+            checkpoint = { ...state, ...(snapshot ? { analysis: snapshot } : {}) };
+            expect(snapshot?.specialists?.specialistStatus).toContain("No execution receipt recovery");
+          },
           channelKind: "gitea_pr_review",
           outputPublisherResolver: async (_context, runtime) => ({
             async publishProblem(problem) {
               expect(runtime?.specialistAgents).toBe("migration, recovery");
               expect(problem.renderedMarkdown).toContain("migration, recovery");
+              expect(problem.renderedMarkdown).toContain("Valid checks migration · No execution receipt recovery · Uncovered access · Pending");
               publishedProblems.push(problem);
               return { channel: "resolved", status: "published", externalId: "42", raw: {} };
             },
           }),
-        },
-      );
+      };
+      const result = await runReviewOrchestration(input, options);
 
       expect(result.status).toBe("published");
       expect(result.dispatchCount).toBe(1);
       expect(publishedProblems).toHaveLength(1);
+      if (!checkpoint) throw new Error("Missing publication checkpoint");
+      const resumed = await runReviewOrchestration(input, {
+        ...options, resumePublication: checkpoint,
+        specialistProgress: async () => { throw new Error("Must not refresh specialist progress"); },
+      });
+      expect(resumed.status).toBe("published");
+      expect(publishedProblems).toHaveLength(2);
+      expect(publishedProblems[1]?.renderedMarkdown).toBe(publishedProblems[0]?.renderedMarkdown);
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }

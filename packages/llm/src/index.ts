@@ -159,6 +159,8 @@ export interface ChatCompletionInput {
 	readonly signal?: AbortSignal;
 	/** A bounded host task owns the request shape across all gateway fallback models. */
 	readonly useModelRequestOverrides?: false;
+	/** Request JSON mode only on providers configured for structured output. Never inherit a task-specific schema. */
+	readonly preferJsonObject?: boolean;
 	/** Authorized, single-model work with a physical budget including the initial attempt. */
 	readonly pinnedMaxAttempts?: number;
 	readonly beginModelRequest?: (model: ModelSpec) => Promise<(receipt: DirectModelRequestReceipt) => Promise<void>>;

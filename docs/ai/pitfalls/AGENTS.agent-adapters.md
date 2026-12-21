@@ -141,3 +141,7 @@ snapshots, not a current CLI specification.
   workspaces. Synchronize omp credential IDs with the core config enum and audit
   `webSearch.mode` in the manifest. OAuth-only stores are unsuitable for ephemeral
   bundles; browser-backed search may need downloads unavailable in the sandbox.
+- If built-in Pi workers fail before settlement after a filtered dependency install,
+  check the worker's module imports. Missing workspace links can hide the original
+  import error. Restore the full workspace with `pnpm install --frozen-lockfile`
+  and rerun `review-orchestrator.test.ts` before diagnosing model failures.

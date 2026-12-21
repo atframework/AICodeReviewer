@@ -37,7 +37,8 @@ export function createCacheEvaluation() {
     const measured = Object.values(lookup).reduce((sum, n) => sum + n, 0);
     const attempts = incremental.published + incremental.fallback_ready + incremental.fallback_failed;
     return {
-      lookup: { ...lookup, measured, expiryRate: ratio(lookup.ttl, measured) },
+      lookup: { ...lookup, measured, sameRevision: measured - lookup.absent, sameRevisionRate: ratio(measured - lookup.absent, measured),
+        expiryRate: ratio(lookup.ttl, measured) },
       incremental: { ...incremental, requested, attempts, coverage: ratio(incremental.published, requested),
         fallbackRate: ratio(incremental.fallback_ready + incremental.fallback_failed, attempts),
         successRate: ratio(incremental.published, attempts) },

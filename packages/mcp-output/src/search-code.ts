@@ -21,7 +21,7 @@ import { appendSearchReceipt, SEARCH_RECEIPTS_ENV, SEARCH_PLAN_RATE_ENV } from "
 export const TGREP_INDEX_DIR_ENV = "AICR_TGREP_INDEX_DIR";
 export const TGREP_SOURCE_DIR_ENV = "AICR_TGREP_SOURCE_DIR";
 
-const searchIntents = ["definition", "call", "reference", "config", "similar"] as const;
+export const searchIntents = ["definition", "call", "reference", "config", "similar"] as const;
 
 export interface SearchCodeInput {
   readonly intent?: typeof searchIntents[number];
@@ -60,7 +60,18 @@ export type TgrepQueryPlan = { readonly kind: "unknown" } | {
   readonly noNarrowing: boolean;
 };
 
+export const queryFailures = ["regex", "glob", "io", "spawn", "index", "signal", "timeout", "cancelled", "process", "diagnostics_limit"] as const;
+type QueryFailure = typeof queryFailures[number];
+
 export interface TgrepQueryObservation {
+  readonly diagnostic?: {
+    readonly intent: typeof searchIntents[number] | "literal" | "regex";
+    readonly first: TgrepQueryOutcome;
+    readonly reason?: QueryFailure;
+    readonly exit?: number;
+    readonly fallbackReason?: QueryFailure;
+    readonly fallbackExit?: number;
+  };
   readonly queryId: string;
   readonly delivery?: { readonly bytes: number; readonly tokens: number; readonly retry?: "literal" | "case";
     readonly truncation?: "rows" | "bytes" };
@@ -197,11 +208,13 @@ export async function executeTgrepSearch(input: SearchCodeInput, options: Search
   const sorted = input.offset !== undefined || Boolean(input.intent || input.compact || input.retry_case);
   const run = (request: SearchCodeInput, timeoutMs?: number) => queryTgrep(request,
     timeoutMs === undefined ? options : { ...options, timeoutMs }, sorted);
-  let result = await run(first);
+  const initial = await run(first);
+  let result = initial;
   let retry: "literal" | "case" | undefined;
-  if (result.outcome === "empty" && !result.skipped && !options.signal?.aborted) {
+  const recoverRegex = first !== input && result.reason === "regex" && !input.offset;
+  if ((result.outcome === "empty" || recoverRegex) && !result.skipped && !options.signal?.aborted) {
     const remaining = (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) - (performance.now() - start);
-    const fold = input.retry_case && !input.case_insensitive && input.literal && /[a-z]/iu.test(input.pattern);
+    const fold = !recoverRegex && input.retry_case && !input.case_insensitive && input.literal && /[a-z]/iu.test(input.pattern);
     if (remaining >= 1 && (fold || first !== input)) {
       retry = fold ? "case" : "literal";
       // Keep scope, snapshot and the original deadline. A second empty response is final.
@@ -217,7 +230,7 @@ export async function executeTgrepSearch(input: SearchCodeInput, options: Search
     const page = sorted && next > 0 && next <= 1000 && truncation === "rows";
     text += page ? "\n… Search output truncated. Repeat with offset=" + next + " or narrow the query." : TRUNCATION_HINT;
   }
-  if (retry) text = "(no matches on first search; " +
+  if (retry) text = (recoverRegex ? "(generated regex rejected; " : "(no matches on first search; ") +
     (retry === "case" ? "case-insensitive literal retry" : "literal fallback") + ")\n" + text;
   if (options.observe) {
     const bytes = Buffer.byteLength(text);
@@ -226,6 +239,10 @@ export async function executeTgrepSearch(input: SearchCodeInput, options: Search
     const tokens = Math.ceil((text.length + 7 * cjk) / 4);
     try {
       options.observe({ queryId: randomUUID(), outcome, truncated, durationMs: performance.now() - start,
+        diagnostic: { intent: input.intent ?? (input.literal ? "literal" : "regex"), first: initial.outcome,
+          ...(initial.reason ? { reason: initial.reason } : {}), ...(initial.exit !== undefined ? { exit: initial.exit } : {}),
+          ...(retry && result.reason ? { fallbackReason: result.reason } : {}),
+          ...(retry && result.exit !== undefined ? { fallbackExit: result.exit } : {}) },
         ...(plan ? { plan } : {}), indexCheck, delivery: { bytes, tokens, ...(retry ? { retry } : {}),
           ...(truncation ? { truncation } : {}) } });
     } catch { /* Telemetry never changes the result. */ }
@@ -233,7 +250,17 @@ export async function executeTgrepSearch(input: SearchCodeInput, options: Search
   return text;
 }
 
+function failureReason(stderr: string): QueryFailure {
+  if (/error parsing glob|invalid glob|globset|glob pattern/iu.test(stderr)) return "glob";
+  if (/regex parse error|regular expression|regex error|compiled regex|unclosed group/iu.test(stderr)) return "regex";
+  if (/index (?:is corrupt|error|not found)|failed to (?:open|load|read) index/iu.test(stderr)) return "index";
+  if (/permission denied|no such file|input.output error|too many open files|i\/o error/iu.test(stderr)) return "io";
+  return "process";
+}
+
 interface QueryResult {
+  reason?: QueryFailure;
+  exit?: number;
   outcome: TgrepQueryOutcome;
   text: string;
   rows: number;
@@ -279,7 +306,8 @@ function queryTgrep(input: SearchCodeInput, options: SearchCodeOptions, sorted: 
     const diagnostics: Buffer[] = [];
     let planBytes = 0;
     let planOverflow = false;
-    const finish = (outcome: TgrepQueryOutcome, text: string): void => {
+    let exit: number | undefined;
+    const finish = (outcome: TgrepQueryOutcome, text: string, cause?: QueryFailure): void => {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -290,7 +318,9 @@ function queryTgrep(input: SearchCodeInput, options: SearchCodeOptions, sorted: 
         const plan = options.samplePlan ?
           (truncated || planOverflow || (outcome !== "matched" && outcome !== "empty") ? { kind: "unknown" } as const :
             parseTgrepQueryPlan(stderr)) : undefined;
-        resolve({ outcome, text, rows: lines, skipped, indexCheck, ...(plan ? { plan } : {}),
+        const reason = cause ?? (outcome === "cancelled" || outcome === "timeout" ? outcome :
+          outcome === "error" ? (indexCheck === "invalid" ? "index" : planOverflow ? "diagnostics_limit" : "spawn") : undefined);
+        resolve({ outcome, text, ...(reason ? { reason } : {}), ...(exit !== undefined ? { exit } : {}), rows: lines, skipped, indexCheck, ...(plan ? { plan } : {}),
           truncated, ...(truncated ? { truncation: lines === maxResults ? "rows" : "bytes" } : {}) });
       }
     };
@@ -362,6 +392,7 @@ function queryTgrep(input: SearchCodeInput, options: SearchCodeOptions, sorted: 
       );
     });
     child.on("close", (code) => {
+      if (code !== null && code >= 0 && code <= 255) exit = code;
       if (invalidIndexDiagnostic.test(Buffer.concat(diagnostics).toString("utf8")) || planOverflow) {
         finish("error", "tgrep index could not be verified. Use read-only search on the materialized files or aicr.fetch_more_context.");
         return;
@@ -381,9 +412,9 @@ function queryTgrep(input: SearchCodeInput, options: SearchCodeOptions, sorted: 
         finish("empty", "(no matches)");
         return;
       }
-      finish("error",
-        `tgrep search failed (exit ${code}). Use read-only shell search or aicr.fetch_more_context.`,
-      );
+      const reason = code === null ? "signal" : failureReason(Buffer.concat(diagnostics).toString("utf8"));
+      finish("error", "tgrep search failed (exit " + code + "). Cause: " + reason +
+        ". Use read-only shell search or aicr.fetch_more_context.", reason);
     });
     options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) cancel();

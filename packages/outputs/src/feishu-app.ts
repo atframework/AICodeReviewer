@@ -1,3 +1,4 @@
+import { uploadReportMedia } from "./report-media.js";
 import { randomUUID } from "node:crypto";
 
 import { DEFAULT_CHANNEL_DIRECTORY_CACHE_TTL_SECONDS } from "./channel-identity.js";
@@ -100,6 +101,12 @@ export class FeishuAppClient {
 			if (this.token?.value === token) this.token = undefined;
 			return this.request(path, operation, body, await this.accessToken(), actionId);
 		}
+	}
+
+	async uploadImage(png: Buffer) {
+		return uploadReportMedia(this.fetch, this.baseUrl + "/" + this.options.appId, png, async () => ({
+			url: this.baseUrl + "/open-apis/im/v1/images", token: await this.accessToken(),
+		}), "feishu");
 	}
 
 	async sendCard(receiveId: string, receiveIdType: string, card: unknown, actionId?: string): Promise<string> {

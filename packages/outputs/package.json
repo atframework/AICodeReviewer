@@ -17,6 +17,8 @@
   "dependencies": {
     "@aicr/core": "workspace:*",
     "@aicr/store": "workspace:*",
+    "@expo-google-fonts/noto-sans-sc": "0.4.4",
+    "@resvg/resvg-wasm": "2.6.2",
     "handlebars": "^4.7.10"
   }
 }

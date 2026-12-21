@@ -59,6 +59,7 @@ workspaces/<workspace_id>/templates/
 | `{{vcs.repositoryPath}}` | 仓库/depot 引用路径（视情况可用） |
 | `{{run.id}}` | review run ID（视情况可用） |
 | `{{specialistAgents}}` | 本次运行分配的专项角色，如 `migration, recovery`。问题和摘要模板均可用，未记录分配时省略。发布时专项检查可能仍在执行。 |
+| `{{specialistStatus}}` | 首次发布时的专项执行回执、请求完成、有效检查、失败及未覆盖情况。无分配时省略。重试沿用原快照，后续结果见管理页。 |
 | `{{atMentions}}` | 预渲染的、channel 专属的 mention 字符串（已是平台原生 mention 语法） |
 | `{{summaryTitle}}` | 通过 `aicr.publish_summary.title` 提供的可选简短 summary 标题 |
 | `{{summary}}` | summary Markdown 正文 |

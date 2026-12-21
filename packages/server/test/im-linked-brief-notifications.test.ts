@@ -598,6 +598,11 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
   it("retains full reports and displays repository identity for P4 and SVN without issue trackers", async () => {
     const calls: CapturedCall[] = [];
     vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes("/auth/")) return jsonResponse({ code: 0, tenant_access_token: "token", expire: 7200 });
+      if (String(url).endsWith("/im/v1/images")) {
+        expect(init?.body).toBeInstanceOf(FormData);
+        return jsonResponse({ code: 0, data: { image_key: "img_v3_good" } });
+      }
       calls.push({
         method: init?.method ?? "POST",
         url: String(url),
@@ -607,6 +612,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
     });
 
     const config = appConfigSchema.parse({
+      im: { connections: { app: { kind: "feishu_app", app_id: "cli_test", app_secret: "secret" } } },
       triggers: [
         { name: "p4-src", kind: "p4", workspace: "ws-client" },
         {
@@ -617,6 +623,7 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
       ],
       outputs: {
         channels: [
+          { name: "illustrated", kind: "feishu_bot", image_connection: "app", webhook_url: "https://illustrated.example/hook" },
           {
             name: "wecom",
             kind: "wecom_bot",
@@ -642,12 +649,18 @@ describe("WeCom and Feishu repository identity and issue/PR linked brief notific
       reason: "p4:commit",
       author: {},
     });
-    await createOutputPublisherFromConfig(config, "wecom", undefined, "ws", p4Event)!.publishSummary!(summary, [problem]);
-    await createOutputPublisherFromConfig(config, "feishu", undefined, "ws", p4Event)!.publishSummary!(summary, [problem]);
+    const illustrated = summary + "\n```mermaid\nflowchart TD\nA[Review] --> B[Report]\n```";
+    await createOutputPublisherFromConfig(config, "wecom", undefined, "ws", p4Event)!.publishSummary!(illustrated, [problem]);
+    await createOutputPublisherFromConfig(config, "feishu", undefined, "ws", p4Event)!.publishSummary!(illustrated, [problem]);
     expect(extractWeComContent(calls)).toContain("- Repository: `//depot/main`");
     expect(extractWeComContent(calls)).toContain("Full vulnerability details");
     expect(extractFeishuContent(calls)).toContain("- Repository: `//depot/main`");
     expect(extractFeishuContent(calls)).toContain("Full vulnerability details");
+
+    expect(calls[1]?.body).toMatchObject({ msgtype: "image", image: { base64: expect.stringMatching(/^iVBOR/u) } });
+    expect(extractFeishuContent(calls)).toContain("Review -> Report");
+    await createOutputPublisherFromConfig(config, "illustrated", undefined, "ws", p4Event)!.publishSummary!(illustrated, [problem]);
+    expect(JSON.stringify(calls.at(-1)?.body)).toContain("img_v3_good");
 
     calls.length = 0;
     const svnEvent = createReviewEvent({

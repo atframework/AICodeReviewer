@@ -1535,6 +1535,26 @@ export function resolveAuthConfig(config: AppConfig): AuthConfig | undefined {
   };
 }
 
+export function allowsPatchSource(active: RuntimeConfigGeneration, event: ReviewEvent) {
+  const trigger = active.config.triggers.find(item => item.name === event.triggerName);
+  const vcs = trigger && triggerKindToVcs(trigger.kind);
+  const instance = active.config.workspaces.instances[event.workspaceId];
+  if (!trigger || trigger.enabled === false || (trigger.kind !== event.provider && event.provider !== "manual" && event.provider !== "scheduled") ||
+      !vcs || !instance || instance.enabled === false) return false;
+  // Several repositories can share one trigger. Check the requested legacy binding, not the first one.
+  if (instance.source_repo && !active.workspaceRuntime.isMatchReferenced(event.triggerName)) {
+    return instance.source_repo.trigger === event.triggerName && instance.source_repo.repo === event.repoRef;
+  }
+  try {
+    const authorized = active.workspaceRuntime.resolveForSource(event.triggerName,
+      { vcs, repo_ref: event.repoRef, branch: event.branch ?? null, ref: null },
+      { target_kind: event.targetKind, base_branch: event.targetBranch ?? null,
+        head_branch: event.targetKind === "pull_request" ? event.branch ?? null : null },
+      { workspaceId: event.workspaceId });
+    return authorized.kind === "match";
+  } catch { return false; }
+}
+
 function triggerAdmitsNewWork(
   config: AppConfig,
   trigger: AppConfig["triggers"][number],
@@ -1950,6 +1970,7 @@ function createChannelRendering(
   targetUrlTemplates: TargetUrlTemplateOptions = {},
   resolvedMention?: string,
   specialistAgents?: string,
+  specialistStatus?: string,
 ): {
   readonly mentionText: string;
   readonly repository?: TemplateRepo | undefined;
@@ -2021,6 +2042,7 @@ function createChannelRendering(
         resolver.render("problem", {
           ...baseTemplateContext,
           ...(specialistAgents ? { specialistAgents } : {}),
+          ...(specialistStatus ? { specialistStatus } : {}),
           ...(resolvedMention !== undefined
             ? { atMentions: resolvedMention }
             : {}),
@@ -2039,6 +2061,7 @@ function createChannelRendering(
         resolver.render("summary", {
           ...baseTemplateContext,
           ...(specialistAgents ? { specialistAgents } : {}),
+          ...(specialistStatus ? { specialistStatus } : {}),
           ...(resolvedMention !== undefined
             ? { atMentions: resolvedMention }
             : {}),
@@ -2702,6 +2725,7 @@ export function createOutputPublisherFromConfig(
   cardActionIssuer?: CardActionIssuerOptions,
   feedbackContext?: { store: ReviewFeedbackStore; runId: string; payload: unknown; diff?: ParsedDiff },
   specialistAgents?: string,
+  specialistStatus?: string,
 ): ReviewOutputPublisher | undefined {
   const channels = config.outputs.channels;
   if (channels.length === 0) {
@@ -2877,6 +2901,7 @@ export function createOutputPublisherFromConfig(
     targetUrlTemplates,
     undefined,
     specialistAgents,
+    specialistStatus,
   );
   const publishEmptySummary = noProblemsAction === "publish";
   const channelSeverityLabelPrefix = readString(
@@ -3958,6 +3983,7 @@ export function createOutputPublisherFromConfig(
           targetUrlTemplates,
           mention,
           specialistAgents,
+          specialistStatus,
         );
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           appRendering.renderProblem(problem),
@@ -4079,8 +4105,10 @@ export function createOutputPublisherFromConfig(
       "secret",
       "secret_env",
     );
+    const imageClient = feishuWebhookImages(config, channel);
     const dispatcher = createFeishuBotDispatcher({
       webhookUrl,
+      ...(imageClient ? { imageClient } : {}),
       ...(feishuSecret !== undefined ? { secret: feishuSecret } : {}),
       channelName: channel.name,
     });
@@ -4134,6 +4162,7 @@ export function createOutputPublisherFromConfig(
           targetUrlTemplates,
           mention,
           specialistAgents,
+          specialistStatus,
         );
         const aggregated: FeishuBotAggregatedOptions | undefined =
           options?.summaryIssueUrl
@@ -4240,6 +4269,7 @@ export function createOutputPublisherFromConfig(
           targetUrlTemplates,
           mention,
           specialistAgents,
+          specialistStatus,
         );
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           reportRendering.renderProblem(problem),
@@ -4372,6 +4402,7 @@ export function createOutputPublisherFromConfig(
           targetUrlTemplates,
           mention,
           specialistAgents,
+          specialistStatus,
         );
         const renderedProblems = (summaryProblems ?? problems).map((problem) =>
           reportRendering.renderProblem(problem),
@@ -4540,6 +4571,15 @@ function uniqueChannelNames(
   return [...new Set(channelNames)];
 }
 
+function feishuWebhookImages(config: AppConfig, channel: OutputChannelConfig) {
+  if (channel.kind !== "feishu_bot" || !channel.image_connection) return;
+  const connection = config.im?.connections?.[channel.image_connection];
+  if (connection?.kind !== "feishu_app" || connection.enabled === false) return;
+  const appSecret = resolveSecretField(connection, "app_secret", "app_secret_env");
+  if (!appSecret) return;
+  return new FeishuAppClient({ appId: connection.app_id, appSecret, baseUrl: connection.base_url });
+}
+
 function resolveOutputChannelKindsForContext(
   config: AppConfig,
   context: ReviewOrchestrationContext,
@@ -4548,7 +4588,8 @@ function resolveOutputChannelKindsForContext(
     ...resolveOutputChannelNames(config, context, "summary"),
     ...resolveOutputChannelNames(config, context, "line_comments"),
   ]);
-  const byName = new Map(config.outputs.channels.map((channel) => [channel.name, channel.kind]));
+  const byName = new Map(config.outputs.channels.map((channel) => [channel.name,
+    feishuWebhookImages(config, channel) ? "feishu_bot_image" : channel.kind]));
   return uniqueChannelNames(
     names.map((name) => byName.get(name)).filter((kind): kind is string => kind !== undefined),
   );
@@ -4761,6 +4802,7 @@ export function createOutputPublisherResolverFromConfig(
               options.cardActionIssuer,
               feedbackContext,
               runtime?.specialistAgents,
+              runtime?.specialistStatus,
             );
             return publisher
               ? {
@@ -4791,6 +4833,7 @@ export function createOutputPublisherResolverFromConfig(
               options.cardActionIssuer,
               feedbackContext,
               runtime?.specialistAgents,
+              runtime?.specialistStatus,
             );
             return publisher
               ? {
@@ -6096,7 +6139,9 @@ async function bootstrapServerAppCore(
     observability = {
       ...(store ? { store } : {}),
       ...(specialistQueue ? { specialistAgents: specialistQueue.agents } : {}),
-      ...(store ? { hostedDelivery: createAgentOrchestrationStore(store, configSources.database.namespace).deliveryForRuns } : {}),
+      outputChannelNames: () => new Map(runtimeConfig.current().config.outputs.channels.map(
+        channel => [contentHashOf(channel.name), channel.name])),
+      ...(store ? { hostedDelivery: createAgentOrchestrationStore(store, configSources.database.namespace).deliveryDetailsForRuns } : {}),
       ...(routingOptions ? { routingStats: createRoutingStatsReader(routingOptions), routingSeries: createRoutingSeriesReader(routingOptions) } : {}),
       ...(improvementReports ? { improvementReports } : {}),
       ...(feedbackStore ? { quality: createQualityReader(feedbackStore, async () => {
@@ -6312,7 +6357,7 @@ async function bootstrapServerAppCore(
         context.signal?.throwIfAborted();
         const current = await runtimeConfig.withoutGeneration(() => runtimeConfig.admission());
         if ((current.snapshotId ?? current.fileDigest) !== (generation.snapshotId ?? generation.fileDigest) ||
-            !allowsPatchSource(current, context.reviewEvent, true) ||
+            !allowsPatchSource(current, context.reviewEvent) ||
             !current.config.triggers.some(t => t.name === context.reviewEvent.triggerName && t.enabled !== false)) {
           return false;
         }
@@ -6612,8 +6657,8 @@ async function bootstrapServerAppCore(
     runtimeDirsResolver,
     vcs: createVcsAdapterFromConfig(config, baseDir),
     ...defaultRoute,
-    ...(specialistQueue ? { assignedSpecialists: async (workspaceId: string, id: string) =>
-      (await specialistQueue.agents([{ workspaceId, id }])).get(id)?.assigned ?? [] } : {}),
+    ...(specialistQueue ? { specialistProgress: async (workspaceId: string, id: string) =>
+      (await specialistQueue.agents([{ workspaceId, id }])).get(id) } : {}),
     modelOptionsResolver,
     optionsResolver: resolveRunOptions,
     ...(store && modelRequestStore ? { runWithReviewDag: (context, options) => reviewRunDag
@@ -7415,24 +7460,6 @@ async function bootstrapServerAppCore(
   });
   let slackSockets: SlackSocketModeService | undefined;
   if (store) socialReadiness.start();
-  function allowsPatchSource(active: RuntimeConfigGeneration, event: ReviewEvent, specialist = false) {
-    const trigger = active.config.triggers.find(item => item.name === event.triggerName);
-    const vcs = trigger && triggerKindToVcs(trigger.kind);
-    const instance = active.config.workspaces.instances[event.workspaceId];
-    if (!vcs || !instance || instance.enabled === false) return false;
-    // Several repositories can share one trigger. Check the requested legacy binding, not the first one.
-    if (specialist && instance.source_repo && !active.workspaceRuntime.isMatchReferenced(event.triggerName)) {
-      return instance.source_repo.trigger === event.triggerName && instance.source_repo.repo === event.repoRef;
-    }
-    try {
-      const authorized = active.workspaceRuntime.resolveForSource(event.triggerName,
-        { vcs, repo_ref: event.repoRef, branch: event.branch ?? null, ref: null },
-        { target_kind: event.targetKind, base_branch: event.targetBranch ?? null,
-          head_branch: event.targetKind === "pull_request" ? event.branch ?? null : null },
-        { workspaceId: event.workspaceId });
-      return authorized.kind === "match" || authorized.kind === "legacy_binding";
-    } catch { return false; }
-  }
   if (analysisQueue && modelRequestStore && feedbackStore) {
     const worker = createReviewRouteShadowWorker({
       queue: analysisQueue,
@@ -7483,7 +7510,7 @@ async function bootstrapServerAppCore(
                 request.sourceTrigger !== trigger.name || request.repoRef !== event.repoRef ||
                 request.resolvedRevision !== event.headSha || request.configSnapshotId !== active.snapshotId ||
                 !(await currentImRequestAuthorized(active.config, request, imAuthorizationDirectory))) return undefined;
-          } else if (!allowsPatchSource(active, event, kind !== "candidate")) return undefined;
+          } else if (!allowsPatchSource(active, event)) return undefined;
           const analysis = resolveAnalysisSelection(active.config, job.workspaceId, executionRoute(active.config, event));
           const evaluation = analysis.reviewRouting.evaluation;
           const budget = kind === "blind" ? (evaluation?.blind_audit_enabled ? evaluation.blind_audit_daily_budget_usd : 0) :
@@ -7526,13 +7553,14 @@ async function bootstrapServerAppCore(
         const event = source.event;
         const active = await runtimeConfig.admission();
         if (!active.config.triggers.some(trigger => trigger.name === event.triggerName && trigger.enabled !== false)) return "disabled";
-        if (!source.apiRequestId && !allowsPatchSource(active, event)) return "disabled";
+        if (!source.apiRequestId && !allowsPatchSource(active, event)) return "authorization_revoked";
 
         const fileOnly = job.configSnapshotId.startsWith("file:");
         const generation = fileOnly
           ? (active.snapshotId === null && `file:${active.fileDigest}` === job.configSnapshotId ? active : undefined)
           : await runtimeConfig.resolveGeneration(job.configSnapshotId).catch(() => undefined);
         if (!generation) return "unavailable_config";
+        if (!source.apiRequestId && !allowsPatchSource(generation, event)) return "authorization_revoked";
         const apiShadow = source.apiRequestId
           ? await reviewApiRuntime?.prepareShadow(generation, { requestId: source.apiRequestId, runId: job.runId, event, signal }) ?? "disabled"
           : undefined;
@@ -7563,7 +7591,13 @@ async function bootstrapServerAppCore(
         return { budgetMicros, reservationMicros, maxConcurrent: Math.min(current.shadow_max_concurrency ?? 1,
           pinned.shadow_max_concurrency ?? 1), execute: (evaluateSignal: AbortSignal) =>
           executeShadowReview(job, source, referenceOptions, reservationMicros,
-            model => rateLimiter.acquireAsync(model.providerId), evaluateSignal, apiShadow?.authorized) };
+            model => rateLimiter.acquireAsync(model.providerId), evaluateSignal, apiShadow?.authorized ?? (async () => {
+              const latest = await runtimeConfig.withoutGeneration(() => runtimeConfig.admission());
+              if (!allowsPatchSource(latest, event)) return false;
+              const policy = resolveAnalysisSelection(latest.config, job.workspaceId, executionRoute(latest.config, event)).reviewRouting.evaluation;
+              return !!policy?.enabled && Math.floor((policy.shadow_daily_budget_usd ?? 0) * 1_000_000) >= reservationMicros &&
+                latest.workspaceRuntime.layoutForEvent({ ...event, resolution: undefined }).sourceRoot === currentPath;
+            })) };
       },
     });
     opened.closeReviewShadow = worker.close;

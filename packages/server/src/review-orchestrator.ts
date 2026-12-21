@@ -131,6 +131,7 @@ import {
   type TemplateContext,
   type TemplateResolver,
   type MentionChannelKind,
+  OutputDispatchError,
 } from "@aicr/outputs";
 import type {
   DispatchResult,
@@ -220,6 +221,7 @@ export type ReviewOutputPublisherResolver = (
     readonly runId?: string;
     readonly feedbackDiff?: ParsedDiff;
     readonly specialistAgents?: string;
+    readonly specialistStatus?: string;
     readonly sourceRoot: string;
     readonly materializeSourceFile?: (file: string) => Promise<void>;
   },
@@ -277,6 +279,7 @@ export interface ServerReviewOrchestrationOptions {
   readonly primaryReviewChain?: string;
   readonly scheduleBlindAudit?: (input: CandidateSnapshot, primaryChain?: string) => Promise<void>;
   readonly scheduleCandidateShadow?: (input: CandidateSnapshot) => Promise<void>;
+  readonly specialistProgress?: (workspaceId: string, runId: string) => Promise<SpecialistProgress | undefined>;
   readonly assignedSpecialists?: (workspaceId: string, runId: string) => Promise<readonly string[]>;
   readonly scheduleSpecialistShadow?: (input: Omit<CandidateSnapshot, "problems">) => Promise<void>;
   readonly runWithReviewDag?: ((context: ReviewOrchestrationContext, options: ServerReviewOrchestrationOptions) =>
@@ -996,6 +999,7 @@ const IM_CHANNEL_BUDGET_LABELS: Readonly<Record<string, string>> = {
   slack_app: "slack_app (~3900 chars)",
   telegram_bot: "telegram_bot (~3900 chars)",
   feishu_bot: "feishu_bot (~20KiB)",
+  feishu_bot_image: "feishu_bot (~20KiB)",
   feishu_app: "feishu_app (~30KiB)",
   dingtalk_bot: "dingtalk_bot",
   webhook: "webhook",
@@ -1015,6 +1019,9 @@ export function buildOutputSurfaceHint(
   }
   if (vcsKinds.length > 0 && imKinds.length > 0) {
     return `Output surface: VCS PR/MR or issue (${vcsKinds.join(", ")}) + IM (${formatIm(imKinds)}). When reporting problems, include a compact fenced mermaid diagram in aicr.publish_summary for PR/MR/issue rendering and keep total summary text concise for IM delivery.`;
+  }
+  if (imKinds.some(kind => ["feishu_bot_image", "feishu_app", "wecom_bot", "wecom_app"].includes(kind))) {
+    return `Output surface: IM only (${formatIm(imKinds)}). For problems include one compact fenced mermaid diagram in aicr.publish_summary. Use flowchart TD with short node labels and --> edges for offline image delivery. Keep text concise.`;
   }
   return `Output surface: IM only (${formatIm(imKinds)}). When reporting problems, include a compact plain-text/ASCII flow diagram (do not use mermaid) in aicr.publish_summary showing the primary call chain, interface relationships, and affected data layer, and keep total summary length within the IM message limit.`;
 }
@@ -4202,6 +4209,7 @@ function createFailedDispatchResult(
       phase,
       error: toDispatchErrorMessage(error),
       ...(status !== undefined ? { status } : {}),
+      ...(error instanceof OutputDispatchError && error.github ? { github: error.github } : {}),
     },
   };
 }
@@ -4220,6 +4228,7 @@ function logDispatchFailure(
       phase,
       error: toDispatchErrorMessage(error),
       ...(status !== undefined ? { status } : {}),
+      ...(error instanceof OutputDispatchError && error.github ? { github: error.github } : {}),
     }),
   );
 }
@@ -4929,7 +4938,10 @@ async function executeReviewInRunDirs(
   let inlineAssessment: ReviewRouteSelection["inlineAssessment"];
   let replay: { readonly schedule: NonNullable<ReviewRouteSelection["scheduleShadow"]>; readonly fingerprint: string } | undefined;
   if (options.selectReviewRoute) {
+    const replayable = Boolean(event.requestOrigin?.kind === "api_request" ? range.headRevision :
+      !event.requestOrigin && vcs.kind === "git" && event.baseSha && event.headSha && range.baseRevision && range.headRevision);
     const input: ReviewRouteInput = {
+      replayable,
       runId,
       workspaceId: event.workspaceId,
       sourceIdentity: [vcs.kind, event.repoRef, range.baseRevision, range.headRevision, event.baseSha, event.headSha,
@@ -4948,10 +4960,7 @@ async function executeReviewInRunDirs(
       promoteRoute = routed.promote;
       previousPromotion = routed.selection.promotion;
       inlineAssessment = routed.selection.inlineAssessment;
-      const fixedApiReview = event.requestOrigin?.kind === "api_request" && range.headRevision;
-      const fixedGitWebhook = !event.requestOrigin && vcs.kind === "git" &&
-        event.baseSha && event.headSha && range.baseRevision && range.headRevision;
-      if (routed.selection.scheduleShadow && !options.dryRun && (fixedApiReview || fixedGitWebhook)) {
+      if (routed.selection.scheduleShadow && !options.dryRun && replayable) {
         replay = { schedule: routed.selection.scheduleShadow, fingerprint: shadowSourceFingerprint(input) };
       }
       const { classification } = routed.selection;
@@ -5882,7 +5891,52 @@ function extractReviewRunUsage(
 }
 
 /** Billable analysis metadata retained during publication-only recovery. */
-export type ReviewAnalysisSnapshot = ReturnType<typeof extractReviewRunUsage> &
+interface SpecialistProgress {
+  assigned: readonly string[];
+  executed: readonly string[];
+  completed: readonly string[];
+  valid: readonly string[];
+  failed: readonly string[];
+  uncovered: readonly string[];
+  partialReasons?: readonly string[];
+  settled: boolean;
+  blocked: boolean;
+  budget: boolean;
+}
+
+async function specialistSnapshot(options: ServerReviewOrchestrationOptions, workspaceId: string, runId: string) {
+  if (options.dryRun) return {};
+  try {
+    const stats = await options.specialistProgress?.(workspaceId, runId);
+    const roles = stats?.assigned ?? await options.assignedSpecialists?.(workspaceId, runId);
+    if (!roles?.length) return {};
+    const specialistAgents = roles.join(", ");
+    // Legacy checkpoints did not pin dynamic results. Keep their original assignment-only rendering.
+    if (!stats || options.resumePublication) return { specialistAgents };
+    const lines: string[] = [];
+    function list(label: string, names: readonly string[]) {
+      if (names.length) lines.push(label + " " + names.join(", "));
+    }
+    list("Executed", roles.filter(role => stats.executed.includes(role)));
+    list("Request completed", roles.filter(role => stats.completed.includes(role)));
+    list("Valid checks", roles.filter(role => stats.valid.includes(role) && stats.completed.includes(role)));
+    list("Failed", stats.failed);
+    list("No execution receipt", roles.filter(role => !stats.executed.includes(role)));
+    list("Uncovered", stats.uncovered);
+    const partial = stats.partialReasons ?? [];
+    if (!stats.settled) lines.push("Pending");
+    else if (stats.budget || stats.blocked) lines.push(stats.budget ? "Budget exhausted" : "Unavailable");
+    else if (partial.length || stats.uncovered.length || roles.some(role => !stats.valid.includes(role) || !stats.completed.includes(role))) {
+      lines.push("Partial coverage" + (partial.length ? " (" + partial.join(", ") + ")" : ""));
+    } else lines.push("Complete coverage");
+    return { specialistAgents, specialistStatus: lines.join(" · ") };
+  } catch {
+    console.warn(JSON.stringify({ level: "warn", msg: "Could not read specialist assignments." }));
+    return {};
+  }
+}
+
+export type ReviewAnalysisSnapshot = { specialists?: { specialistAgents?: string; specialistStatus?: string } } & ReturnType<typeof extractReviewRunUsage> &
   Pick<
     ReviewOrchestrationWebhookSummary,
     | "model"
@@ -6020,6 +6074,7 @@ async function finalizeReviewRun(
   const agentResult = completion.agentResult ?? lastAgentResult;
   const analysis: ReviewAnalysisSnapshot = options.resumePublication
     ?.analysis ?? {
+    specialists: await specialistSnapshot(options, context.reviewEvent.workspaceId, params.runId),
     model: { providerId: llmResult.providerId, modelId: llmResult.modelId },
     promptTokenEstimate: preparedPrompt.prompt.tokenEstimate,
     contextRequestCount: outputState.contextRequests.length,
@@ -6050,19 +6105,14 @@ async function finalizeReviewRun(
     phase: "publishing",
     metrics: liveRunMetricsFromAccumulator(runMetricsAccumulator),
   });
-  // Only the durable assignment is stable across publication retries. Discovery can still be running.
-  const specialistAgents = !options.dryRun && context.reviewEvent.targetKind === "pull_request"
-    ? (await options.assignedSpecialists?.(context.reviewEvent.workspaceId, params.runId).catch(() => {
-        console.warn(JSON.stringify({ level: "warn", msg: "Could not read specialist assignments." }));
-        return [];
-      }))?.join(", ")
-    : undefined;
+  // Pin even an empty result in the pre-publication checkpoint. Never poll for background completion.
+  const specialists = analysis.specialists ?? await specialistSnapshot(options, context.reviewEvent.workspaceId, params.runId);
   context.signal?.throwIfAborted();
   const outputPublisher =
     options.outputPublisher ??
     (await options.outputPublisherResolver?.(context, {
       runId: params.runId,
-      ...(specialistAgents ? { specialistAgents } : {}),
+      ...specialists,
       ...(params.feedbackDiff ? { feedbackDiff: params.feedbackDiff } : {}),
       sourceRoot: scopedTree.rootDir,
       materializeSourceFile,
@@ -6124,7 +6174,7 @@ async function finalizeReviewRun(
         : {}),
     });
     const baseTemplateContext: Omit<TemplateContext, "problem" | "problems"> = {
-      ...(specialistAgents ? { specialistAgents } : {}),
+      ...specialists,
       ...(Object.keys(eventCtx).length > 0 ? { event: eventCtx } : {}),
       target: buildTemplateTargetContext({
         kind: context.reviewEvent.targetKind,
@@ -6443,7 +6493,7 @@ async function finalizeReviewRun(
         ? "dry_run"
         : "published";
 
-  const { llmUsage, ...analysisFields } = analysis;
+  const { llmUsage, specialists: _specialists, ...analysisFields } = analysis;
   const result: ReviewOrchestrationResult = {
     status,
     sourceRoot: scopedTree.rootDir,

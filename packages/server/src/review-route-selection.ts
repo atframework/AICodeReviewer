@@ -17,6 +17,7 @@ export interface ReviewRouteInput {
   readonly diff: ParsedDiff | undefined;
   readonly forceComplex: boolean;
   readonly persistDecision: boolean;
+  readonly replayable?: boolean;
   readonly allowConfigurationChange?: boolean;
   readonly signal?: AbortSignal | undefined;
 }
@@ -84,6 +85,7 @@ interface StoredRoute {
     };
     readonly classifierTier: NonNullable<ReviewClassification["label"]>["tier"] | null;
     readonly eligible: boolean;
+    readonly coverageGap?: "unsupported_replay";
     readonly primary: { readonly probability: number; readonly selected: boolean };
     readonly complexReplay?: { readonly probability: number; readonly selected: boolean };
   };
@@ -111,20 +113,21 @@ export function createReviewRouteSelector(options: {
   const evaluation = routing.evaluation;
   const sampleRate = evaluation?.sample_rate ?? DEFAULT_REVIEW_ROUTING_SAMPLE_RATE;
   const strategyName = routing.strategy_name ?? tieredReviewStrategyName;
-  const recordDecision = (key: { runId: string; workspaceId: string; identity: string }, classification: ReviewClassification): StoredRoute => {
+  const recordDecision = (key: { runId: string; workspaceId: string; identity: string }, classification: ReviewClassification, replayable = true): StoredRoute => {
     const chain = classification.tier === "simple" ? simpleChain : complexChain;
     const decision: StoredRoute = { version: 1, classifierPromptHash, chain, classification, strategyName };
     if (evaluation?.enabled === false) return decision;
     const decisionId = hashStructured([key.runId, key.workspaceId, key.identity]);
-    const eligible = classification.reason !== "budget_exceeded";
+    const gap = !replayable && classification.tier === "simple";
+    const eligible = !gap && classification.reason !== "budget_exceeded";
     const draw = (stage: "primary" | "complex_replay", probability: number) => ({
       probability,
-      selected: eligible && Number.parseInt(hashStructured(["review-routing-draw", 1, decisionId, stage]).slice(0, 13), 16) / (2 ** 52) < probability,
+      selected: eligible && (stage === "primary" || replayable) && Number.parseInt(hashStructured(["review-routing-draw", 1, decisionId, stage]).slice(0, 13), 16) / (2 ** 52) < probability,
     });
     const complex = classification.tier === "complex";
     return { ...decision, evaluation: { decisionId, samplingVersion: 1,
       stratum: { workspaceId: key.workspaceId, taskKind: "code_review", policy, initialTier: classification.tier },
-      classifierTier: classification.label?.tier ?? null, eligible,
+      classifierTier: classification.label?.tier ?? null, eligible, ...(gap ? { coverageGap: "unsupported_replay" as const } : {}),
       primary: draw("primary", complex ? sampleRate : evaluation?.simple_shadow_rate ?? sampleRate),
       ...(complex ? { complexReplay: draw("complex_replay", evaluation?.complex_simple_replay_rate ?? 0) } : {}),
     } };
@@ -156,7 +159,7 @@ export function createReviewRouteSelector(options: {
         if (!(error instanceof LlmBudgetExceededError)) throw error;
         classification = { tier: "complex", reason: "budget_exceeded" };
       }
-      decision = recordDecision(runKey, classification);
+      decision = recordDecision(runKey, classification, input.replayable);
       if (input.persistDecision) await store.settle(key, decision);
     } else {
       const row = claim.decision;

@@ -3,9 +3,9 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 
 import { dirname, join, resolve } from "node:path";
 import { contentHashOf, scrubText } from "@aicr/core";
 import { MAX_DIFF_SUMMARY_REQUESTS, type ChatCompletionResult, type LlmGatewayChatClient } from "@aicr/llm";
-import { improvementCardStatus, IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, issueResolved, type AgentImprovementFinding, type AgentRun, type createAgentOrchestrationStore, type createReviewModelRequestStore, type ModelRequestPhase } from "@aicr/store";
+import { improvementCardStatus, IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, issueResolved, type AgentImprovementFinding, type AgentRun, type HostedReviewEvidence, type createAgentOrchestrationStore, type createReviewModelRequestStore, type ModelRequestPhase } from "@aicr/store";
 import { z } from "zod";
-import type { TgrepStrategyEvaluation } from "./tgrep-strategy-evaluation.js";
+import { DuplicateJsonField, parseUniqueJson } from "./unique-json.js";
 import { budgetedTaskJournal, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 import {
   classifyStructuredOutputFailure,
@@ -97,13 +97,16 @@ function summarizeHostedEvidence(run: AgentRun) {
   const cacheSummary = cacheHits + misses + unknown
     ? ` Observed context cache hits: ${cacheHits}. Context repeats by cache status: hit=${cachedRepeats}, miss=${misses}, unknown=${unknown}.`
     : "";
-  const outcomes = snapshots.flatMap(attempt => attempt.publication ?? []);
+  const latest = new Map<string, NonNullable<HostedReviewEvidence["publication"]>[number]>();
+  for (const attempt of snapshots) for (const item of attempt.publication ?? []) latest.set(item.channel + ":" + item.phase, item);
+  const outcomes = [...latest.values()];
   const problemChannels = outcomes.filter(channel => channel.unknown || channel.rejected || channel.partial);
   const readCoverage = snapshots.some(attempt => attempt.reads) ?
     (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.readKeysTruncated) ? "bounded" : "observed") : "missing";
   const publicationCoverage = snapshots.some(attempt => attempt.publication) ?
     (run.hostedEvidenceTruncated || snapshots.some(attempt => attempt.publicationTruncated) ? "bounded" : "observed") : "missing";
-  return { duplicates, cachedRepeats, cacheSummary, problemChannels, readCoverage, publicationCoverage };
+  return { duplicates, cachedRepeats, cacheSummary, problemChannels, readCoverage, publicationCoverage,
+    confirmed: outcomes.some(channel => channel.confirmed > 0) };
 }
 
 function publicationSignal(code: string, channels: ReturnType<typeof summarizeHostedEvidence>["problemChannels"]) {
@@ -199,7 +202,7 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
         agent ? "Missing: accepted plan or node progress. Inspect: stopReason and the plan and node receipts. Pass: the task submits a valid plan and satisfies the acceptance checks."
           : "Missing: successful task receipt. Inspect: stopReason and the failed stage receipt. Pass: the same stage completes with an accepted receipt."));
   } else if (affectedChannels.some(channel => channel.rejected || channel.partial)) {
-    const code = affectedChannels.some(channel => channel.partial) ? "publication_partial" : "publication_rejected";
+    const code = hosted && hosted.confirmed || affectedChannels.some(channel => channel.partial) ? "publication_partial" : "publication_rejected";
     add(publicationSignal(code, affectedChannels));
   }
   for (const [code, count] of Object.entries(run.diagnosticSignals ?? {})) {
@@ -304,18 +307,6 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
     ...(review ? { review_request_usage: review.phases, review_attempts: review.attempts } : {}) };
 }
 
-export function withTgrepStrategyEvaluation<T extends { evidence: Signal[] }>(collected: T,
-  evaluation: TgrepStrategyEvaluation | undefined, incrementalEnabled: boolean): T {
-  const code = evaluation?.decision === "candidate_enable" && !incrementalEnabled ? "search_incremental_candidate"
-    : evaluation?.decision === "keep_disabled" && incrementalEnabled ? "search_incremental_regression" : undefined;
-  if (!evaluation || !code) return collected;
-  const evidence = JSON.stringify({ kind: "tgrep_strategy_evaluation", decision: evaluation.decision,
-    reasons: evaluation.reasons, repositories: evaluation.cases.length });
-  return { ...collected, evidence: [...collected.evidence, signalFor("tool", "search_index", code, evidence,
-    "Missing: independent replay under equivalent hardware and revisions. Inspect: search strategy evaluation and cache outcomes. Pass: incremental reads preserve search accuracy and improve the measured latency.",
-    evaluation.decision, true)] };
-}
-
 export function diagnoseWithReceiptRules(run: AgentRun, collected: ReturnType<typeof collectSignals>, hasCandidates: boolean) {
   if (hasCandidates) return "model";
   if (collected.evidence.length || run.status === "skipped" || run.stopReason === "cancelled") return "no_issue";
@@ -342,8 +333,9 @@ export function parseFindings(content: string, evidence: readonly Signal[]) {
   if (Buffer.byteLength(content) > 8192) throw new ImprovementOutputError("size", "Improvement output exceeds its size limit.");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
-  } catch {
+    parsed = parseUniqueJson(content);
+  } catch (error) {
+    if (error instanceof DuplicateJsonField) throw new ImprovementOutputError("duplicate", "Duplicate JSON key.");
     throw new ImprovementOutputError("json", "Improvement output is not valid JSON.");
   }
   const checked = outcomeSchema.safeParse(parsed);
@@ -573,8 +565,6 @@ export async function executeAgentImprovement(options: {
   chain: TaskModelChain & { gateway: LlmGatewayChatClient }; authorized: () => Promise<boolean>;
   capacityMib: () => Promise<number>;
   stopping: AbortSignal; budgetMicros?: number;
-  searchEvaluation?: () => Promise<TgrepStrategyEvaluation | undefined>;
-  incrementalEnabled?: () => boolean;
 }) {
   const { queue, ledger, run, lease, chain, stopping } = options;
   const signal = AbortSignal.any([stopping, AbortSignal.timeout(60_000)]);
@@ -589,8 +579,8 @@ export async function executeAgentImprovement(options: {
   const root = resolve(options.root, libraryId);
   if (run.improvementJob?.status !== "applied") {
     const hasLocalLibrary = await directory(root, false);
-    const collected = withTgrepStrategyEvaluation(collectSignals(run, await ledger.readRun(run)),
-      options.searchEvaluation ? await options.searchEvaluation() : undefined, options.incrementalEnabled?.() ?? false);
+    // Operator benchmarks describe a pair of archives, never an execution receipt for this task.
+    const collected = collectSignals(run, await ledger.readRun(run));
     const signalIds = ({ id, relatedIds }: Signal) => [id, ...relatedIds ?? []];
     const issueIds = collected.evidence.flatMap(signalIds);
     let matches = await queue.readImprovementMatches(libraryId, issueIds);
@@ -652,7 +642,7 @@ export async function executeAgentImprovement(options: {
     let reply: ChatCompletionResult | undefined;
     try {
       reply = await chain.gateway.complete({
-        model, signal, useModelRequestOverrides: false,
+        model, signal, useModelRequestOverrides: false, preferJsonObject: true,
         messages: [{ role: "system", content: options.prompt }, { role: "user", content: input }],
         async beginModelRequest(candidate) {
           signal.throwIfAborted();

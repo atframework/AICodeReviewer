@@ -298,7 +298,7 @@ const specialistRoles = new Set(["migration", "recovery", "access", "deployment"
   "compatibility", "configuration", "performance"]);
 const specialistFailureStates = new Set(["invalid_output", "request_failed", "timeout", "cancelled"]);
 const specialistOutputDetails = new Set([
-  "truncated", "reasoning_only", "empty_content", "oversized_output", "invalid_json", "schema_mismatch", "invalid_reference",
+  "truncated", "reasoning_only", "empty_content", "oversized_output", "invalid_json", "duplicate_key", "schema_mismatch", "invalid_reference",
 ]);
 const specialistFinishReasons = new Set(["stop", "length", "content_filter", "tool_calls", "other"]);
 
@@ -320,6 +320,7 @@ function assignedRoles(row: { assigned_roles: string | null; assessment_json: st
 }
 
 interface SpecialistDetail {
+  partialReasons?: string[];
   assigned: string[];
   completed: string[];
   executed: string[];
@@ -369,6 +370,13 @@ function specialistSummary(row: SpecialistRecord): SpecialistDetail {
     if (Array.isArray(data?.risk?.uncovered)) {
       stats.uncovered = data.risk.uncovered.filter((role: string) => specialistRoles.has(role));
     }
+    if (data?.state === "partial") {
+      const allowed = new Set(["sampled", "uncovered", "ci", "invalid_reference", "insufficient", "invalid_output",
+        "request_failed", "cancelled", "timeout", "verification"]);
+      const reasons: string[] = Array.isArray(data.partialReasons)
+        ? data.partialReasons.filter((reason: string) => allowed.has(reason)) : [];
+      stats.partialReasons = reasons.length ? reasons : ["partial"];
+    }
     if (!Array.isArray(data?.checks)) return stats;
     for (const check of data.checks) {
       const role = check?.role;
@@ -405,7 +413,7 @@ function addSpecialistRequest(stats: SpecialistDetail, row: SpecialistRecord) {
   let receipt: ReviewModelRequestReceipt | undefined;
   try { if (row.receipt_json) receipt = JSON.parse(row.receipt_json); } catch { return; }
   // Journal start alone cannot prove the provider was contacted.
-  if (!receipt || receipt.state === "not_sent") return;
+  if (!receipt || receipt.state === "not_sent" || (role !== "verify" && !stats.assigned.includes(role))) return;
   const usage = receipt.usage;
   const promptTokens = typeof usage?.promptTokens === "number" && Number.isSafeInteger(usage.promptTokens) && usage.promptTokens >= 0
     ? usage.promptTokens : null;
@@ -484,6 +492,7 @@ export function createSpecialistShadowStore(store: StoreDb, namespace: string) {
       }
       // A recovered transport failure still contributes to physical usage, not to failed roles.
       for (const stats of result.values()) {
+        stats.valid = stats.valid.filter(role => stats.completed.includes(role));
         const recovered = (role: string) => stats.completed.includes(role) &&
           stats.failureDetails.some(detail => detail.role === role && detail.state === "request_failed") &&
           (stats.valid.includes(role) || stats.inconclusive.includes(role) || stats.duplicates.includes(role));

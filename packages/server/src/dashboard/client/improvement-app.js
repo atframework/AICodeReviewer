@@ -397,13 +397,14 @@ export function createImprovementApp(deps) {
     if (!activeDetail) return;
     const targetLibraryId = activeDetail.libraryId;
     const targetIssueId = activeDetail.issueId;
+    const issueIsClosed = activeDetail.data?.issue.status === "closed";
     const isSameDetail = () => activeDetail?.libraryId === targetLibraryId && activeDetail?.issueId === targetIssueId;
     detailBusy = true;
     detailActionStatus = translate("Submitting update…");
     renderDialog();
     try {
-      const url = operation === "close"
-        ? `api/admin/improvement/libraries/${encodeURIComponent(targetLibraryId)}/issues/${encodeURIComponent(issueId)}/close`
+      const url = operation === "close" || operation === "resolve" && issueIsClosed
+        ? `api/admin/improvement/libraries/${encodeURIComponent(targetLibraryId)}/issues/${encodeURIComponent(issueId)}/${operation}`
         : `api/admin/review-long-tasks/v2/${encodeURIComponent(task.taskId)}/improvement/issues/${encodeURIComponent(issueId)}/${operation}?workspace_id=${encodeURIComponent(task.workspaceId)}`;
       const res = await apiJson(url, {
         method: "POST",
@@ -1034,6 +1035,9 @@ export function createImprovementApp(deps) {
         createEl(doc, "h3", { text: translate(issue.closureReason ? "Closed" : "Resolution") }),
         issue.closureReason ? null : createEl(doc, "p", { text: `${translate("Fix")}: ${issue.resolution.fix}` }),
         createEl(doc, "p", { text: `${translate(issue.closureReason ? "Reason" : "Verification")}: ${issue.closureReason ?? issue.resolution.verification}` }),
+        ...["build", "snapshot"].filter(key => issue.resolution.verifiedScope?.[key]).map(key =>
+          createEl(doc, "p", { className: "cell-sub", text:
+            `${translate(key === "build" ? "Verified build" : "Verified snapshot")}: ${issue.resolution.verifiedScope[key]}` })),
         createEl(doc, "p", { className: "cell-sub", text: `${translate("Recorded")}: ${fmtTime(issue.resolution.at)}` }),
         issue.status === "reopened" && issue.reopenedAt
           ? createEl(doc, "p", { className: "cell-sub", text: `${translate("Reopened")}: ${fmtTime(issue.reopenedAt)}` })

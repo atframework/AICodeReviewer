@@ -451,6 +451,24 @@ describe("createGithubProblemIssueDispatcher", () => {
 		expect(JSON.parse(creates[1]?.init?.body ?? "{}").assignees).toBeUndefined();
 	});
 
+	it("backs off a failed lookup and retries only a rate-limited write", async () => {
+		const attempts: string[] = [];
+		const dispatcher = createGithubProblemIssueDispatcher({
+			owner: "my-org", repo: "my-repo", issueMode: "per_problem", assignCommitter: false, addOwnersAsAssignees: false,
+			fetch: async (_url, init) => {
+				attempts.push(init!.method!);
+				if (attempts.length === 1) return response({}, 500);
+				if (attempts.length === 2) return response([]);
+				if (attempts.length === 3) return { ...response({}, 429), headers: new Headers({ "Retry-After": "1" }) };
+				return response({ id: 17, number: 17 });
+			},
+		});
+		const started = Date.now();
+		await dispatcher.reconcileProblems([problem]);
+		expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
+		expect(attempts).toEqual(["GET", "GET", "POST", "POST"]);
+	});
+
 	it("does not retry issue creation without assignees on a server error", async () => {
 		const calls: { url: string; init: Parameters<FetchLike>[1] }[] = [];
 		const dispatcher = createGithubProblemIssueDispatcher({

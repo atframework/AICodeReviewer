@@ -49,7 +49,7 @@ describe("prompts/system asset loading", () => {
 });
 
 describe("buildOutputSurfaceHint", () => {
-  it("selects mermaid for VCS-only channels, compact text for IM-only channels, and combined guidance for mixed channels", () => {
+  it("selects Mermaid for native or image channels and ASCII only for text-only IM", () => {
     expect(buildOutputSurfaceHint([])).toBeUndefined();
 
     const vcsOnly = buildOutputSurfaceHint(["github_pr_review", "gitea_problem_issue"]);
@@ -59,7 +59,9 @@ describe("buildOutputSurfaceHint", () => {
 
     const imOnly = buildOutputSurfaceHint(["wecom_bot", "discord_bot"]);
     expect(imOnly).toContain("IM only");
-    expect(imOnly).toContain("do not use mermaid");
+    expect(imOnly).toContain("fenced mermaid diagram");
+    expect(buildOutputSurfaceHint(["feishu_bot", "slack_app"])).toContain("do not use mermaid");
+    expect(buildOutputSurfaceHint(["feishu_bot_image"])).toContain("fenced mermaid diagram");
     expect(imOnly).toContain("discord_bot (~1900 chars)");
     expect(imOnly).toContain("wecom_bot (~4096B)");
 
@@ -166,7 +168,7 @@ describe("buildOutputSurfaceHint", () => {
     try {
       const imNormal = await runWithSurface(["wecom_bot"], false);
       expect(imNormal).toContain("Output surface: IM only (wecom_bot (~4096B))");
-      expect(imNormal).toContain("do not use mermaid");
+      expect(imNormal).toContain("fenced mermaid diagram");
 
       const vcsCompressed = await runWithSurface(["github_problem_issue"], true);
       expect(vcsCompressed).toContain("Output surface: VCS PR/MR or issue (github_problem_issue)");

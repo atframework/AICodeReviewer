@@ -3460,6 +3460,15 @@ export const CONFIG_FIELD_INVENTORY: readonly ConfigFieldSpec[] = [
     wir: true,
     ui: "select",
   }),
+  g("outputs.channels[].image_connection", {
+    t: "ZodString",
+    own: "entity",
+    ent: "channel",
+    cap: "feishu_bot only, enabled Feishu app connection for uploading report images",
+    con: "packages/server/src/bootstrap.ts feishuWebhookImages",
+    wir: true,
+    ui: "text",
+  }),
   g("outputs.channels[].issue_link_card", {
     t: "ZodEnum",
     own: "entity",

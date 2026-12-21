@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { agentCriterion, agentPlanSubmission, agentRubricVersion, agentScoreWeights, contentHashOf, DEFAULT_IMPROVEMENT_KNOWLEDGE_MIB,
-  reviewMemoryScope, resolveSearchTgrepConfig, scoreBasedPlanningStrategyName, selectOrchestrationModel, validateAgentPlan,
+  reviewMemoryScope, scoreBasedPlanningStrategyName, selectOrchestrationModel, validateAgentPlan,
   type AgentPlanNode, type OrchestrationConfig, type ReviewEvent } from "@aicr/core";
 import { LlmProviderError, type LlmGatewayChatClient, type ModelSpec } from "@aicr/llm";
 import type { SandboxBackend } from "@aicr/sandbox";
@@ -12,7 +12,6 @@ import { IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE, type AgentAttempt, type AgentDiagn
 import { z } from "zod";
 import { cleanImprovementExports, executeAgentImprovement, hasPublishedImprovementLibrary, improvementLeaseMs,
   InvalidImprovementLibrary, publishImprovementLibrary } from "./agent-improvement-loop.js";
-import { loadTgrepStrategyEvaluation } from "./tgrep-strategy-evaluation.js";
 import { budgetedTaskJournal, longTaskEvidence, readRange, readRangeJson, taskRequestCeiling, type TaskModelChain } from "./builtin-long-task-execution.js";
 import { runBuiltinTaskSession } from "./builtin-task-session.js";
 import type { createAgentFileMemory } from "./agent-file-memory.js";
@@ -162,11 +161,6 @@ export function createAgentOrchestrationRuntime(options: {
         await executeAgentImprovement({ queue, ledger, run, lease, root: policy.root, prompt,
           chain: service.model(bound.generation, policy.chain, bound.scope), stopping: stopping.signal,
           async capacityMib() { return improvementCapacityMib(await config.admission()); },
-          searchEvaluation: () => loadTgrepStrategyEvaluation(policy.root),
-          incrementalEnabled: () => {
-            const search = resolveSearchTgrepConfig(bound.generation.config.search);
-            return search.enabled && search.incremental === true;
-          },
           async authorized() {
             const current = improvementPolicy(await config.admission());
             return current?.root === policy.root && current.chain === policy.chain && await bound.allowed();

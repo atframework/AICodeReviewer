@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { fixAndValidateMarkdown, isTransientIoError, isTransientIoHttpStatus, normalizePath, withTransientIoRetry } from "@aicr/core";
 
 import { buildTemplateRepoContext, isSafeHttpUrl, renderMarkdownCodeFence, type TemplateRepo } from "./template-engine.js";
+import { reportDiagram } from "./report-diagram.js";
 import { toFeishuMarkdown, toWeComMarkdown } from "./im-markdown.js";
 import { chunkMarkdownSections } from "./wecom-app-dispatcher.js";
 import type { FeishuAppClient } from "./feishu-app.js";
@@ -2059,6 +2061,13 @@ async function recoverFeedbackIssues(feedback: ManagedIssueFeedback | undefined,
 	return complete && !single;
 }
 
+export function githubRetryDelay(status: number, details: ReturnType<typeof githubFailureDetails>, now = Date.now()) {
+	if (status !== 429 && (status !== 403 || !["rate_limit", "secondary_rate_limit", "retry_later"].includes(details.reason))) return undefined;
+	const reset = details.remaining === 0 && details.reset ? details.reset * 1000 - now : 0;
+	const wait = Math.max(1000, (details.retryAfter ?? 0) * 1000, reset);
+	return details.retryAfter === undefined && reset <= 0 ? 60_000 : wait;
+}
+
 export interface GithubProblemIssueOptions {
 	readonly closureReceipts?: IssueClosureReceipts;
 	readonly issueFeedback?: ManagedIssueFeedback;
@@ -2255,20 +2264,38 @@ export function createGithubProblemIssueDispatcher(options: GithubProblemIssueOp
 				: {};
 	const currentScopeFingerprint = computeScopeFingerprint(channel, options.owner, options.repo, scopeInput);
 
-	async function request(method: string, endpoint: string, body?: unknown): Promise<unknown> {
-		const response = await fetchImpl(endpoint, {
+	async function request(method: string, endpoint: string, body?: unknown, retried = false): Promise<unknown> {
+		const send = () => fetchImpl(endpoint, {
 			method,
 			headers,
 			...(body !== undefined ? { body: JSON.stringify(body) } : {}),
 		});
 
+		// A failed optional author lookup must still fall back to the pusher immediately.
+		const optionalLookup = endpoint.startsWith(repoPath + "/commits/");
+		const response = method === "GET" && !optionalLookup && options.fetch ? await withTransientIoRetry(async attempt => {
+			const result = await send();
+			if (attempt < 3 && isTransientIoHttpStatus(result.status)) {
+				await result.text();
+				throw new OutputDispatchError("GitHub lookup temporarily unavailable.", { status: result.status });
+			}
+			return result;
+		}) : await send();
 		if (!response.ok) {
 			const operation = endpoint.endsWith("/labels") ? "labels" : endpoint.endsWith("/assignees") ? "assignees"
 				: method === "GET" ? "lookup" : method === "PATCH" ? "update" : endpoint.endsWith("/comments") ? "comment" : "create";
 			const responseBody = await response.text();
+			const github = githubFailureDetails(response, operation, responseBody, body);
+			const wait = githubRetryDelay(response.status, github);
+			// A definitive rejection permits one retry. Unknown writes require remote reconciliation.
+			const hasRetryWindow = github.retryAfter !== undefined || github.remaining === 0 && github.reset !== undefined;
+			if (!optionalLookup && !retried && hasRetryWindow && wait !== undefined && wait <= 60_000) {
+				await delay(wait);
+				return request(method, endpoint, body, true);
+			}
 			throw new OutputDispatchError(`GitHub problem issue API returned ${response.status}.`, {
 				status: response.status,
-				responseBody, github: githubFailureDetails(response, operation, responseBody, body),
+				responseBody, github,
 			});
 		}
 
@@ -6224,6 +6251,7 @@ export function createGiteaProblemIssueDispatcher(options: GiteaProblemIssueOpti
 }
 
 export interface FeishuBotOptions {
+	readonly imageClient?: Pick<FeishuAppClient, "uploadImage">;
 	readonly webhookUrl: string;
 	readonly secret?: string | undefined;
 	readonly channelName?: string | undefined;
@@ -6305,6 +6333,31 @@ async function computeFeishuSign(timestamp: number, secret: string): Promise<str
 	return btoa(String.fromCharCode(...new Uint8Array(signature)));
 }
 
+async function feishuReport(problems: readonly ReviewProblem[], summary: string | undefined,
+	mention: string | undefined, options: FeishuBotAggregatedOptions | undefined, client?: Pick<FeishuAppClient, "uploadImage">,
+	actionId?: string) {
+	const diagram = await reportDiagram(summary, problems.length, options, Boolean(client));
+	const key = diagram?.png && client ? await client.uploadImage(diagram.png) : undefined;
+	const marker = "AICRFIG" + createHash("sha256").update(summary ?? "").digest("hex").slice(0, 16);
+	const content = key && diagram ? diagram.before + marker + diagram.after : diagram?.fallback ?? diagram?.summary ?? summary;
+	const body = buildFeishuReportBody(problems, content, mention, options, actionId);
+	const card = body.card as { body: { elements: Record<string, unknown>[] } };
+	const [report, ...extra] = card.body.elements;
+	const format = (value: string) => {
+		const [before, after] = key ? value.split(marker) : [value];
+		const elements: Record<string, unknown>[] = [];
+		if (before?.trim()) elements.push({ tag: "markdown", content: before });
+		if (key) elements.push({ tag: "img", img_key: key, scale_type: "fit_horizontal", preview: true,
+			alt: { tag: "plain_text", content: "Review flow" } });
+		if (after?.trim()) elements.push({ tag: "markdown", content: after });
+		card.body.elements = [...elements, ...extra];
+	};
+	return { body, fit(fits: () => boolean) {
+		format(fitImReportText(String(report!.content), value => { format(value); return fits(); },
+			options?.detailLink ? `Full details: [${options.detailLink.label}](${options.detailLink.url})` : undefined));
+	} };
+}
+
 export function createFeishuBotDispatcher(options: FeishuBotOptions): FeishuBotDispatcher {
 	const fetchImpl = publicationFetch(options.fetch ?? defaultFetch(), "webhook");
 	const channel = options.channelName ?? "feishu_bot";
@@ -6317,18 +6370,13 @@ export function createFeishuBotDispatcher(options: FeishuBotOptions): FeishuBotD
 			aggregatedOptions?: FeishuBotAggregatedOptions,
 		): Promise<DispatchResult> {
 			const timestamp = Math.floor(Date.now() / 1000);
-			const body = buildFeishuReportBody(problems, summary, mentionText, aggregatedOptions);
+			const { body, fit } = await feishuReport(problems, summary, mentionText, aggregatedOptions, options.imageClient);
 
 			if (options.secret) {
 				body.timestamp = String(timestamp);
 				body.sign = await computeFeishuSign(timestamp, options.secret);
 			}
-			const card = body.card as { body: { elements: Array<{ content: string }> } };
-			const report = card.body.elements[0]!;
-			report.content = fitImReportText(report.content, content => {
-				report.content = content;
-				return Buffer.byteLength(JSON.stringify(body), "utf8") <= 20 * 1024;
-			}, aggregatedOptions?.detailLink ? `Full details: [${aggregatedOptions.detailLink.label}](${aggregatedOptions.detailLink.url})` : undefined);
+			fit(() => Buffer.byteLength(JSON.stringify(body), "utf8") <= 20 * 1024);
 
 			const response = await fetchImpl(options.webhookUrl, {
 				method: "POST",
@@ -6476,6 +6524,12 @@ export function buildImIssueLinkSections(
 		return sections;
 	}
 	if (mode === "full") {
+		const detail = summary?.trim();
+		if (detail) {
+			sections.length = 0;
+			if (!hasRepositoryLine && metadataLines[0]?.startsWith("- Repository:")) sections.push(metadataLines[0], "");
+			sections.push(detail);
+		}
 		sections.push(...buildImProblemSections(problems), "", linkLine);
 		return sections;
 	}
@@ -6495,15 +6549,9 @@ export function createFeishuAppDispatcher(options: {
 }): FeishuBotDispatcher {
 	return {
 		async publishAggregatedProblems(problems, summary, mentionText, aggregatedOptions, cardActionId) {
-			const body = buildFeishuReportBody(problems, summary, mentionText, aggregatedOptions, cardActionId);
-			const card = body.card as { body: { elements: Array<{ content: string }> } };
-			const report = card.body.elements[0]!;
-			report.content = fitImReportText(report.content, content => {
-				report.content = content;
-				// Publication recovery replaces the UUID with a 48-character identity.
-				return Buffer.byteLength(JSON.stringify({ receive_id: options.receiveId, msg_type: "interactive",
-					content: JSON.stringify(card), uuid: "0".repeat(48) }), "utf8") <= 30 * 1024;
-			}, aggregatedOptions?.detailLink ? `Full details: [${aggregatedOptions.detailLink.label}](${aggregatedOptions.detailLink.url})` : undefined);
+			const { body, fit } = await feishuReport(problems, summary, mentionText, aggregatedOptions, options.client, cardActionId);
+			fit(() => Buffer.byteLength(JSON.stringify({ receive_id: options.receiveId, msg_type: "interactive",
+				content: JSON.stringify(body.card), uuid: "0".repeat(48) }), "utf8") <= 30 * 1024);
 			const externalId = await options.client.sendCard(options.receiveId, options.receiveIdType ?? "chat_id", body.card, cardActionId);
 			return { channel: options.channelName ?? "feishu_app", status: "published", externalId };
 		},
@@ -6593,6 +6641,10 @@ export function createWeComBotDispatcher(options: WeComBotOptions): WeComBotDisp
 		// HTTP 200 still carries business rejections (O07): errcode 0 is the
 		// only success; a non-zero code never reports as published.
 		const errcode = raw.errcode;
+		if (identity === "review-image") {
+			if (!Number.isInteger(errcode)) throw new OutputDispatchError("WeCom image outcome unknown.");
+			if (errcode !== 0) return raw;
+		}
 		if (errcode !== undefined && errcode !== 0) {
 			throw new OutputDispatchError(`WeCom webhook rejected the message (errcode ${String(errcode)}).`, {
 				status: response.status,
@@ -6608,6 +6660,8 @@ export function createWeComBotDispatcher(options: WeComBotOptions): WeComBotDisp
 			mentionText?: string,
 			aggregatedOptions?: WeComAggregatedOptions,
 		): Promise<DispatchResult> {
+			const diagram = await reportDiagram(summary, problems.length, aggregatedOptions);
+			summary = diagram?.summary ?? summary;
 			const detailLink = aggregatedOptions?.detailLink;
 			const sections = detailLink
 				? buildImIssueLinkSections(
@@ -6635,6 +6689,17 @@ export function createWeComBotDispatcher(options: WeComBotOptions): WeComBotDisp
 				},
 			});
 
+			if (diagram?.png) {
+				const png = diagram.png;
+				const result = await postWebhook({ msgtype: "image", image: {
+					base64: png.toString("base64"), md5: createHash("md5").update(png).digest("hex"),
+				} }, "review-image");
+				if (result.errcode && diagram.ascii) {
+					await postWebhook({ msgtype: "markdown", markdown: {
+						content: fitImReportText(diagram.ascii, value => Buffer.byteLength(value) <= 4096),
+					} }, "review-image-fallback");
+				}
+			}
 			// Mobile mentions only exist on the text message type (W1); the
 			// historical placement inside the markdown object was an invalid
 			// field the platform ignored. Send one bounded text reminder so the
@@ -6683,6 +6748,9 @@ export function createWeComAppDispatcher(options: WeComAppDispatcherOptions): We
 
 	return {
 		async publishAggregatedProblems(problems, summary, mentionText, aggregatedOptions) {
+			const diagram = await reportDiagram(summary, problems.length, aggregatedOptions);
+			const media = diagram?.png ? await options.client.uploadImage(diagram.png) : undefined;
+			summary = (media ? diagram?.summary : diagram?.fallback ?? diagram?.summary) ?? summary;
 			const detailLink = aggregatedOptions?.detailLink;
 			const parts = detailLink
 				? chunkMarkdownSections([
@@ -6706,16 +6774,24 @@ export function createWeComAppDispatcher(options: WeComAppDispatcherOptions): We
 				return { channel, status: "published", raw: { parts: 0 } };
 			}
 			const details: unknown[] = [];
-			for (let index = 0; index < parts.length; index += 1) {
-				const { result, part } = await sendPart({ msgtype: "markdown", markdown: { content: parts[index]! } }, index + 1);
+			const messages: WeComAppMessageType[] = parts.map(content => ({ msgtype: "markdown", markdown: { content } }));
+			if (media) messages.push({ msgtype: "image", image: { media_id: media } });
+			for (const [index, message] of messages.entries()) {
+				const { result, part } = await sendPart(message, index + 1);
 				details.push({ part, ...result });
+				if (message.msgtype === "image" && result.kind === "rejected" && diagram?.ascii) {
+					for (const content of chunkMarkdownSections([diagram.ascii])) {
+						messages.push({ msgtype: "markdown", markdown: { content } });
+					}
+					continue;
+				}
 				if (result.kind === "rejected" || result.kind === "unknown") {
 					// Delivered parts keep their receipts; the failure surfaces
 					// without resending anything already confirmed (O08).
-					return { channel, status: "failed", raw: { parts: parts.length, deliveredParts: index, details, failure: result } };
+					return { channel, status: "failed", raw: { parts: messages.length, deliveredParts: index, details, failure: result } };
 				}
 			}
-			return { channel, status: "published", raw: { parts: parts.length, details } };
+			return { channel, status: "published", raw: { parts: messages.length, details } };
 		},
 
 		async publishTextReminder(content: string, reminderOptions?: {

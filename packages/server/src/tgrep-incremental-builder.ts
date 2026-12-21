@@ -39,7 +39,7 @@ async function isolate(args: string[], fd: number | undefined, signal: AbortSign
   // Load the installed, standalone runner before entering Landlock. The child
   // can start without access to the app tree or to its configuration.
   const runner = await readFile(new URL("./tgrep-reconcile-runner.js", import.meta.url), "utf8");
-  const runtimePaths = (await Promise.all(["/usr", "/lib", "/lib64", "/proc"].map(async path =>
+  const runtimePaths = (await Promise.all(["/usr", "/lib", "/lib64"].map(async path =>
     await lstat(path).then(() => path, () => undefined)))).filter(path => path !== undefined);
   const allow = (access: string, path: string) => ["--landlock-rule", `path-beneath:${access}:${path}`];
   const rules = [
@@ -51,8 +51,10 @@ async function isolate(args: string[], fd: number | undefined, signal: AbortSign
       ...allow("read-dir,read-file,write-file,remove-dir,remove-file,make-dir,make-reg,refer,truncate", paths.index)] : []),
   ];
   return exit("unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "--kill-child",
-    "--mount-proc", "sh", "-ec",
-    'ip link set lo up && exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@"',
+    // A container can forbid remounting procfs when only part of it is visible.
+    // Hide it entirely in a private mount namespace. No host procfs access in Landlock.
+    "--mount", "--propagation", "private", "sh", "-ec",
+    'mount -t tmpfs -o ro,nosuid,nodev,noexec,size=4k,mode=000 tmpfs /proc && ip link set lo up && exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@"',
     "aicr-tgrep", "--landlock-access", "fs", ...rules, process.execPath, "--openssl-config=/dev/null",
     "--input-type=module", "--eval", runner, "--", "aicr-tgrep-builder", ...args], signal, fd);
 }
@@ -246,10 +248,11 @@ interface BuilderRecord {
   readonly index: IndexSeal;
   readonly verifiedAt: number;
 }
-export type IncrementalResult = "incremental" | "seeded" | "unsupported" | "unavailable";
+export type IncrementalResult = "incremental" | "seeded" | "unsupported" | "unavailable" | "isolation_unavailable";
 
 export class TgrepIncrementalBuilder {
   private readonly verifier = new TgrepIndexVerifier();
+  private probeAfter = 0;
   // Retain recent manifests across interleaved repositories without multiplying
   // the single-tree entry cap by the number of workspaces.
   private readonly verified = new Map<string, { scope: string; verifiedAt: number; tree: ArchiveTree }>();
@@ -285,6 +288,8 @@ export class TgrepIncrementalBuilder {
     report: (changes: { added: number; modified: number; removed: number; unchanged: number }) => void;
   }): Promise<IncrementalResult> {
     const { cacheRoot, scope, source, output, signal } = input;
+    signal.throwIfAborted();
+    if (this.now() < this.probeAfter) return "isolation_unavailable";
     const lock = await this.host.lock(cacheRoot, signal);
     if (!lock) return "unavailable";
     const root = join(cacheRoot, builderDirectory);
@@ -293,7 +298,11 @@ export class TgrepIncrementalBuilder {
     const recordPath = join(root, "verified.json");
     let dirty = false;
     try {
-      if (!await this.host.probe(lock, signal)) return "unavailable";
+      if (!await this.host.probe(lock, signal)) {
+        signal.throwIfAborted();
+        this.probeAfter = this.now() + 60_000;
+        return "isolation_unavailable";
+      }
       const tree = await inventory(source, signal);
       let previous: ArchiveTree | undefined;
       if ((await lstat(root).catch(() => undefined))?.isDirectory()) {

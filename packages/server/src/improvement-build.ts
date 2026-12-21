@@ -10,7 +10,8 @@ export function improvementBuild(): Promise<string> {
     const extension = extname(new URL(import.meta.url).pathname);
     const sources = ["review-orchestrator", "review-run-dag", "hosted-review-dag", "auto-commit-runtime", "review-api-worker",
       "im/review-execution", "builtin-agent-process", "agent-orchestration-runtime", "agent-improvement-loop",
-      "review-diagnostic-evidence", "publication-receipt"];
+      "review-diagnostic-evidence", "publication-receipt", "specialist-review", "review-route-shadow-runtime",
+      "tgrep-index", "tgrep-incremental-builder", "review-task-classifier", "unique-json"];
     const paths = [...sources.map(name => new URL(`./${name}${extension}`, import.meta.url)),
       new URL("./agent-orchestration.js", import.meta.resolve("@aicr/store")),
       new URL("./review-model-requests.js", import.meta.resolve("@aicr/store")),

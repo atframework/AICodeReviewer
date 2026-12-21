@@ -847,7 +847,7 @@ export const PAGE_LAYOUT: readonly ConfigUiPageLayout[] = [
         id: "policy",
         label: "Policies",
         scope: "entity",
-        match: ["no_problems", "no_findings", "issue_link_card"],
+        match: ["no_problems", "no_findings", "issue_link_card", "image_connection"],
       },
       {
         id: "urls",

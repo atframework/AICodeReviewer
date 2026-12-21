@@ -70,6 +70,7 @@ revision, scheduled, manual).
 | `{{vcs.repositoryPath}}` | Repository/depot reference path, when available |
 | `{{run.id}}` | Review run ID, when available |
 | `{{specialistAgents}}` | Roles assigned to the run, such as `migration, recovery`. Both problem and summary templates omit this field if no assignment was recorded. The checks may still be running. |
+| `{{specialistStatus}}` | Specialist execution receipts, completed requests, valid checks, failures and coverage at first publication. Omitted without assignments. Retries use the same snapshot. Check the dashboard for later results. |
 | `{{atMentions}}` | Pre-rendered, channel-specific mention string (already in the platform's native mention syntax) |
 | `{{summaryTitle}}` | Optional short summary title supplied via `aicr.publish_summary.title` |
 | `{{summary}}` | Summary Markdown body |

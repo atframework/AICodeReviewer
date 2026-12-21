@@ -650,6 +650,29 @@ describe("TgrepIndexManager", () => {
     expect((await readBuildCosts(root, "repo-A", now, dayMs)).full).toEqual([]);
   });
 
+  it("caches a failed isolation probe briefly and keeps full builds and hits usable", async () => {
+    let now = Date.now();
+    const probe = vi.fn(async () => false);
+    const update = vi.fn();
+    const manager = new TgrepIndexManager({ config: resolveSearchTgrepConfig(undefined), now: () => now,
+      spawnProcess: spawnIndexer as typeof spawn, incrementalHost: {
+        lock: async () => ({ release: async () => {} }), probe, update }, logger: () => {} });
+    for (const id of [revision, await commit("second"), await commit("third")]) {
+      if (id !== revision && probe.mock.calls.length && manager.statistics().builds.ready === 2) now += 61_000;
+      const input = prepareInput(id);
+      const first = await manager.prepare(input);
+      expect(first.state).toBe("ready");
+      const hit = await manager.prepare(input);
+      expect(hit.indexDir).toBe(first.indexDir);
+      await hit.release?.();
+      await first.release?.();
+    }
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(update).not.toHaveBeenCalled();
+    expect(manager.statistics().evaluation.incremental.isolation_unavailable).toBe(3);
+    expect(manager.statistics().evaluation.lookup.sameRevisionRate).toBe(0.5);
+  });
+
   it("runs a full control without updating the private predecessor and serves the resulting cache hit", async () => {
     const modes: string[] = [];
     const host: TgrepIncrementalHost = {

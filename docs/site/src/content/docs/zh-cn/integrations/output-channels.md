@@ -38,7 +38,13 @@ SQLite 或 Redis。旧检查点无法还原从未保存的操作 ID；升级前�
 `aicr.fetch_more_context` 和 `aicr.try_blame` 是只读上下文工具。编排器会通过配置的
 VCS 适配器回放它们，并用获取到的内容/归属跑一次最终 follow-up。
 
-当评审发现可操作问题时，`aicr.publish_summary` 会附带一张简洁的影响图，说明本次变更的主要调用链路、关键接口关系以及影响的数据层内容。GitHub、GitLab、Gitea/Forgejo 等 PR/MR 与 issue 通道使用平台原生支持的 fenced `mermaid` 语法；纯 IM 通道优先输出紧凑的纯文本流程图以控制消息长度，IM 渲染层也会把落到 IM 的 `mermaid` 代码块自动降级为紧凑文本图。
+发现可操作问题时，`aicr.publish_summary` 可附一张紧凑的 Mermaid 关系图。GitHub、GitLab 和 Gitea/Forgejo 保留原生图源。只发 IM 时也会检查所选渠道的能力。全文报告和没有可用详情链接的报告可以带本地生成的 PNG。带链接的 `brief`、`titles` 消息省略图。
+
+- 飞书应用上传后在卡片原位置插入可点开放大的图片。飞书 Webhook 可用 `image_connection` 指向 `im.connections` 中同租户、已启用且有上传权限的飞书应用。
+- 企业微信机器人保留 Markdown 和 @ 提醒，紧接着发送原图，再按配置发送手机提醒。企业微信应用使用临时素材。两种方式都无需公开图片地址。
+- 仅能发送文字的渠道使用紧凑文本图，包括当前 Slack、Telegram、Discord 报告适配器。上传明确被拒可降级为文字。发送结果未知时先在平台核实，避免重复提醒。
+
+建议用简短的 `flowchart TD`，保留 2 至 10 个节点，每层最多两个，使用简单的 `-->` 箭头。服务在本地用 Noto Sans SC 按 3 倍密度渲染，宽 1500 像素。图源不经过公共服务。请用短标签，避免指令、外部资源和 HTML。
 
 :::important[自由文本 stdout 不是报告]
 Agent 适配器运行**绝不能**把自然语言 stdout 当作 IM 摘要发布。如果 agent 无法产出

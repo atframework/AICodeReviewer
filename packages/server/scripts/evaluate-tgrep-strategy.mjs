@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, realpath, rename, rm, stat, writeFile } from "node:fs/p
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { TgrepIndexManager } from "../dist/tgrep-index.js";
-import { evaluateTgrepStrategy } from "../dist/tgrep-strategy-evaluation.js";
+import { arch, cpus, platform, release } from "node:os";
+import { improvementBuild } from "../dist/improvement-build.js";
+import { evaluateTgrepStrategy, loadTgrepStrategyEvaluation, strategyReportDigest } from "../dist/tgrep-strategy-evaluation.js";
 import { executeTgrepSearch } from "../../mcp-output/dist/search-code.js";
 
 const { values } = parseArgs({ options: {
@@ -98,9 +100,23 @@ const evaluationCase = {
   fallbacks: fallbackCount,
   pairs,
 };
-const evaluation = evaluateTgrepStrategy([evaluationCase]);
+const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const context = {
+  build: await improvementBuild(),
+  tool: execFileSync("tgrep", ["--version"], { encoding: "utf8" }).trim(),
+  environment: digest([platform(), release(), arch(), cpus()[0]?.model, cpus().length, process.version]),
+  strategy: digest(["full-vs-incremental-v2", buildTimeoutMs, values.query, values["query-expect"]]),
+};
+const reportDigest = strategyReportDigest(context, evaluationCase);
 await mkdir(dirname(output), { recursive: true });
 const staging = `${output}.${process.pid}.tmp`;
-await writeFile(staging, JSON.stringify({ schemaVersion: 1, case: evaluationCase }, null, 2), { flag: "wx", mode: 0o600 });
+await writeFile(staging, JSON.stringify({ schemaVersion: 2, context, case: evaluationCase }, null, 2), { flag: "wx", mode: 0o600 });
 await rename(staging, output);
-console.log(JSON.stringify({ decision: evaluation.decision, reasons: evaluation.reasons, entries, blobBytes, pairs: pairs.length }));
+// Re-evaluate only explicitly co-located, compatible offline reports. A directory cap
+// must never replace today's measurement with an older one.
+const root = resolve(dirname(output), "../..");
+const scoped = dirname(output) === join(root, "evaluations", "tgrep")
+  ? await loadTgrepStrategyEvaluation(root, Date.now(), { ...context, repositoryHash: evaluationCase.repositoryHash })
+  : undefined;
+const evaluation = scoped?.digests?.includes(reportDigest) ? scoped : evaluateTgrepStrategy([evaluationCase]);
+console.log(JSON.stringify({ decision: evaluation.decision, context, reportDigest, digests: evaluation.digests ?? [reportDigest], reasons: evaluation.reasons, entries, blobBytes, pairs: pairs.length }));

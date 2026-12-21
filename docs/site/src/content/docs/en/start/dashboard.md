@@ -361,7 +361,7 @@ For a controlled default-policy evaluation, run
 It compares full and incremental preparation on the same two revisions and query in isolated cache directories,
 without model calls, review publication, or changes to existing caches. Use `--query` and `--query-expect` for repositories
 that need a different fixed search term. Reports contain only hashes, revisions, entry/byte counts, timings,
-fallbacks, and query equality. The improvement loop examines the first 16 JSON entries in filename order and skips malformed, oversized or invalid reports. It requires consistent results,
+fallbacks, and query equality. Offline comparison filters by repository, build, tool, environment and strategy, then removes duplicate digests. Individual reviews do not inherit these reports. A candidate requires consistent results,
 at least 8 pairs per repository, no fallback, at least 10% p50 improvement, and no p95 regression before it suggests
 an enable candidate. A query mismatch or a p50 regression above 5% prompts a recommendation to disable updates. Other outcomes
 are inconclusive. Reports guide diagnosis only and never change configuration automatically.
@@ -626,3 +626,11 @@ runtime's log driver.
   `storage` namespaces.
 - [Troubleshooting](/en/troubleshooting/) — diagnosing skipped runs and
   dispatch failures using the dashboard and run snapshots.
+
+## Check specialists, delivery and issue cards
+
+In recent runs, check the primary review and orchestration states, then expand channel receipts. For GitHub 403 responses, check the permission and rate limit diagnostics. Confirmed messages need no replay. A completed model request means a reply arrived. Check the specialist's verdict, references and coverage gaps separately. Simple P4 samples that cannot be replayed safely count as a coverage gap.
+
+Search match rate divides matches by matches plus empty results. Error rate uses all queries. Inspect the first attempt and fallback by reason, including regex, glob, process, I/O, index, cancellation and timeout. Snapshot hit rate uses hits and misses. Same-revision opportunities also include expired, out-of-scope and invalid snapshots of that revision.
+
+To resolve an improvement card, enter a fix identifier and verification evidence. Check the verified build and configuration snapshot in the details. Wait for background export and check the index and card. Close insufficient evidence separately. You can record a verified fix later. When checking recurrence, compare the evidence time, build and configuration scope.

@@ -212,13 +212,13 @@ call chain of the reviewed change, (2) interface/contract relationships, and
 (3) affected data-layer storage/state. Follow `Output surface` in `<task_context>`
 when present:
 
-- For VCS issues or PR/MR reviews (GitHub, GitLab, Gitea/Forgejo), use a compact
-  fenced `mermaid` diagram (`flowchart LR` or `flowchart TD`, ~4–10 nodes,
-  short quoted labels, no HTML tags).
-- For IM-only reports (WeCom, Feishu, DingTalk, Slack, Discord, Telegram), use
-  a compact plain-text/ASCII flow diagram (e.g. `Entry -> Service -> Store [table]`,
-  at most ~6–8 short lines) and keep total summary length concise so the full
-  message fits within IM platform byte/character limits.
+- When any native or image-capable channel is available, include one fenced
+  `mermaid` block at the right point in the summary. Use `flowchart TD`, 2–10
+  nodes and at most two nodes per row. Use simple IDs and short labels such as
+  `A["Review"] --> B["Store"]`, one edge per line. Avoid cycles, HTML, links,
+  directives, styling and external resources. The host renders images locally.
+- Only for text-only IM destinations, use a short ASCII flow such as
+  `Entry -> Service -> Store`. Keep the summary within the IM message limits.
 - When no output surface is specified, default to fenced `mermaid` for
   `pull_request` targets and compact plain-text flow otherwise.
 </output_contract>

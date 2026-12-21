@@ -802,6 +802,7 @@ Common template variables:
 | `{{repo.fullName}}` | Repository reference |
 | `{{run.id}}` | Review run id when available |
 | `{{specialistAgents}}` | Comma-separated specialist roles assigned to this run, e.g. `migration, recovery`. Available in problem and summary templates after the shadow job is queued. Omitted without a recorded assignment. |
+| `{{specialistStatus}}` | First publication snapshot of execution, completion, valid checks, failures and coverage for the assigned roles. |
 | `{{atMentions}}` | Pre-rendered channel-specific mention string |
 | `{{vcs.branch}}` | Git branch name (when available) |
 | `{{vcs.sourcePath}}` | Provider-specific source namespace/path, such as a depot or repository subpath (when available) |
@@ -867,7 +868,16 @@ outputs:
 The base system prompt in `prompts/system/code-reviewer.system.md` must keep the output protocol explicit:
 
 - Report actionable issues through `aicr.report_problem`.
-- Publish final summaries through `aicr.publish_summary`. When problems exist, include one concise impact diagram grounded in verified diff/source showing the primary call chain, key interface relationships, and affected data-layer content: use a compact fenced `mermaid` block for VCS PR/MR/issue channels and a compact plain-text/ASCII flow within platform byte/character limits for IM-only channels (guided by host `Output surface` hints in `<task_context>`). IM transformers (`im-markdown.ts` and `social-im-markdown.ts`) also degrade any `mermaid` block reaching an IM surface into a compact plain-text diagram automatically.
+- Use the host `Output surface` hint to select one diagram for the final summary.
+
+When a review finds actionable problems, `aicr.publish_summary` can include one compact Mermaid flowchart. GitHub, GitLab and Gitea/Forgejo keep the fenced source for native rendering. For an IM-only route, AICR checks the configured adapters. Full reports and reports without a usable details link can include a local PNG. Linked `brief` and `titles` messages omit the diagram.
+
+- Feishu apps upload the image and insert a zoomable image into the card. A Feishu webhook can set `image_connection` to the name of an enabled `im.connections` Feishu app in the same tenant with image upload permission.
+- WeCom bots keep Markdown and mentions, then send the original image and any configured mobile reminder separately. WeCom apps use temporary media. No public image URL is needed.
+- Text-only destinations, including the current Slack, Telegram and Discord report adapters, receive a compact text flow. A definite upload rejection allows text fallback. If a write has an unknown outcome, check the platform before retrying.
+
+Use a short `flowchart TD` with 2–10 nodes, up to two nodes per row and simple `-->` arrows. The local renderer uses Noto Sans SC at 3× density (1500 pixels wide), without a public rendering service. Keep captions short. Directives, remote resources and HTML are excluded.
+
 - Use `aicr.skip` when no actionable result should be dispatched, including empty/no-reviewable-code changes.
 - Use `aicr.fetch_more_context` only for bounded, justified source-context gaps.
 - Use `aicr.try_blame` only for bounded, justified VCS attribution context.

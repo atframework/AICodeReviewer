@@ -205,6 +205,7 @@ export interface HostedReviewEvidence {
   readonly publication?: readonly {
     readonly channel: string;
     readonly phase: "problem" | "summary";
+    readonly status?: number; readonly githubReason?: string;
     readonly buffered: number; readonly confirmed: number; readonly rejected: number;
     readonly unknown: number; readonly partial: number;
   }[];
@@ -685,20 +686,40 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
       });
     },
     async deliveryForRuns(runs: readonly { id: string; workspaceId: string }[]) {
-      const result = new Map<string, string>();
+      const details = await this.deliveryDetailsForRuns(runs);
+      return new Map([...details].flatMap(([key, value]) => value.delivery ? [[key, value.delivery] as const] : []));
+    },
+    async deliveryDetailsForRuns(runs: readonly { id: string; workspaceId: string }[]) {
+      const result = new Map<string, { orchestration: string; delivery?: string;
+        channels: NonNullable<HostedReviewEvidence["publication"]>; truncated: boolean }>();
       if (!runs.length) return result;
       const keys = new Map(runs.map(item => [item.id, item.workspaceId]));
-      const state = db.kind === "sqlite" ? "json_extract(run.payload_json, '$.hostedDelivery')" : "run.payload_json::jsonb->>'hostedDelivery'";
-      const sql = "SELECT run.run_id,run.workspace_id," + runStopReasonExpr + " AS failure," + state +
-        " AS delivery FROM agent_orchestration_runs AS run WHERE run.namespace = ? AND run.run_id IN (" +
-        [...keys.keys()].map(() => "?").join(",") + ") AND (" + runHostedOwnerExpr + ") IS NOT NULL";
-      const rows = await query<{ run_id: string; workspace_id: string; failure: string | null; delivery: string | null }>(
-        sql, [namespace, ...keys.keys()]);
+      // Auto-commit uses a separate orchestration operation ID. Match the actual analysis run.
+      const field = (key: string) => db.kind === "sqlite" ? `json_extract(run.payload_json, '$.${key}')`
+        : `run.payload_json::jsonb->>'${key}'`;
+      const rows = await query<{ id: string; workspace_id: string; state: string; failure: string | null;
+        delivery: string | null; evidence: string | null; truncated: string | number | null }>(`
+        SELECT ${runSourceRunIdExpr} AS id, run.workspace_id, run.state, ${runStopReasonExpr} AS failure,
+          ${field("hostedDelivery")} AS delivery, ${field("hostedEvidence")} AS evidence,
+          ${field("hostedEvidenceTruncated")} AS truncated
+        FROM agent_orchestration_runs AS run WHERE run.namespace = ? AND ${runSourceRunIdExpr} IN
+          (${[...keys.keys()].map(() => "?").join(",")}) AND (${runHostedOwnerExpr}) IS NOT NULL
+        ORDER BY run.created_at, run.run_id`, [namespace, ...keys.keys()]);
       for (const row of rows) {
-        if (keys.get(row.run_id) !== row.workspace_id) continue;
-        const outcome = row.failure ?? row.delivery;
-        if (outcome && ["publication_partial", "publication_rejected", "publication_unknown", "started", "succeeded", "skipped"].includes(outcome))
-          result.set(row.run_id, outcome);
+        if (keys.get(row.id) !== row.workspace_id) continue;
+        const latest = new Map<string, NonNullable<HostedReviewEvidence["publication"]>[number]>();
+        const attempts: HostedReviewEvidence[] = row.evidence ? JSON.parse(row.evidence) : [];
+        for (const attempt of attempts) for (const entry of attempt.publication ?? []) {
+          latest.set(entry.channel + ":" + entry.phase, entry);
+        }
+        const channels = [...latest.values()];
+        const failure = row.failure?.startsWith("publication_") ? row.failure : undefined;
+        const delivery = failure ?? (channels.some(item => item.partial || item.rejected || item.unknown)
+          ? channels.some(item => item.partial || item.confirmed) ? "publication_partial"
+            : channels.some(item => item.unknown) ? "publication_unknown" : "publication_rejected"
+          : row.delivery);
+        result.set(row.id, { orchestration: row.state, ...(delivery ? { delivery } : {}), channels,
+          truncated: row.truncated === 1 || row.truncated === "true" || attempts.some(attempt => attempt.publicationTruncated) });
       }
       return result;
     },
@@ -1182,7 +1203,9 @@ export function createAgentOrchestrationStore(db: StoreDb, namespace: string) {
         previous?.verifiedScope?.snapshot === resolution.verifiedScope?.snapshot) {
         return { edition: current.edition };
       }
-      if (maintenanceRoot && issueResolved(card) && !sameFix) return "conflict" as const;
+      const verifiedAfterClosure = previous?.fix === IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE &&
+        resolution?.verifiedScope && resolution.fix !== IMPROVEMENT_CLOSED_WITHOUT_EVIDENCE;
+      if (maintenanceRoot && issueResolved(card) && !sameFix && !verifiedAfterClosure) return "conflict" as const;
       if (current.edition !== expectedEdition || !resolution && (current.withdrawn?.length ?? 0) >= 256) return "conflict" as const;
       const edition = current.edition + 1;
       const value = (clock: number) => resolution ? { ...current, edition, cards: current.cards.map(item => item.id === issueId

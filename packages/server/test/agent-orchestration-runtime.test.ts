@@ -244,6 +244,11 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     await vi.waitFor(async () => {
       const updatedIndex = await readFile(join(directory, "0000000003", "INDEX.md"), "utf8");
       expect(updatedIndex).toContain("2 task(s) · resolved");
+      const resolvedCard = await readFile(join(directory, "0000000003", "issues", file!), "utf8");
+      expect(resolvedCard).toContain("Fix: fixture-fix");
+      expect(resolvedCard).toContain("Verified: Replayed the planning check.");
+      expect(resolvedCard).toMatch(/Verified build: [a-f0-9]{64}/u);
+      expect(resolvedCard).toContain("Verified snapshot:");
     }, { timeout: 5_000 });
     expect(diagnosticCalls).toHaveLength(8);
     expect(await (await resolveIssue(2)).json()).toEqual({ edition: 3 });
@@ -295,7 +300,7 @@ it("accepts only a valid tool-submitted plan, retains a shadow receipt, and runs
     await vi.waitFor(async () => expect(await get(invalid)).toMatchObject({
       improvement_loop: { status: "failed", reason: "library_path_invalid" }, improvement_requests: [],
     }), { timeout: 5_000 });
-    expect(strategyRead).not.toHaveBeenCalledWith(invalidPath);
+    expect(strategyRead).not.toHaveBeenCalled();
 
     const recoveryLibrary = join(scratchRoot, "export-recovery");
     generation.config.agent.improvement_loop = { model_chain: "diagnostic", knowledge_dir: recoveryLibrary };

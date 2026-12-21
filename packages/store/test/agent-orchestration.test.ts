@@ -430,6 +430,11 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     const attempt = await queue.claimHostedReview(key, "input", first!.fence, "im_command");
     expect(attempt).toBeTypeOf("string");
     expect(await queue.recordHostedDiagnostic(key, attempt!, "unsupported_review_tool")).toBe(true);
+    const publication = [
+      { channel: "hash1", phase: "summary" as const, buffered: 0, confirmed: 1, rejected: 0, unknown: 0, partial: 0 },
+      { channel: "hash2", phase: "problem" as const, buffered: 0, confirmed: 0, rejected: 1, unknown: 0, partial: 0,
+        status: 403, githubReason: "permission" },
+    ];
     const evidence = { reads: { context: { calls: 2, withEvidence: 2, repeatedEvidence: 1 } } };
     expect(await queue.recordHostedEvidence(key, attempt!, evidence)).toBe(true);
     await updateImReviewRequest(db, { requestId, fence: first!.fence, state: "publishing", releaseLease: true, now });
@@ -441,7 +446,7 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     expect(await queue.recordHostedDiagnostic(key, attempt!, "unsupported_review_tool")).toBeUndefined();
     expect(await queue.recordHostedDiagnostic(key, takeover!, "unsupported_review_tool")).toBe(true);
     expect(await queue.recordHostedEvidence(key, attempt!, evidence)).toBeUndefined();
-    expect(await queue.recordHostedEvidence(key, takeover!, { publication: [] })).toBe(true);
+    expect(await queue.recordHostedEvidence(key, takeover!, { publication })).toBe(true);
     expect(await queue.read(key)).toMatchObject({ status: "executing", attemptsStarted: 2, runId });
     await queue.reconcileHostedReviews();
     expect(await queue.listImprovementJobs()).toEqual([]);
@@ -449,10 +454,12 @@ it.skipIf(backend === "postgres" && !pgUrl)("reuses the IM node after lease hand
     await queue.reconcileHostedReviews();
     await queue.reconcileHostedReviews();
     expect((await queue.deliveryForRuns([{ id: runId, workspaceId: key.workspaceId }])).get(runId)).toBe("publication_partial");
+    expect((await queue.deliveryDetailsForRuns([{ id: runId, workspaceId: key.workspaceId }])).get(runId))
+      .toMatchObject({ delivery: "publication_partial", channels: publication, truncated: false });
     expect((await queue.deliveryForRuns([{ id: runId, workspaceId: "other" }])).size).toBe(0);
     expect(await queue.listImprovementJobs()).toMatchObject([{ ...key, runId, status: "failed", stopReason: "publication_partial",
       attemptsStarted: 2, diagnosticSignals: { unsupported_review_tool: 2 }, improvementJob: { status: "pending" },
-      hostedEvidence: [{ attemptId: attempt, ...evidence }, { attemptId: takeover, publication: [] }] }]);
+      hostedEvidence: [{ attemptId: attempt, ...evidence }, { attemptId: takeover, publication }] }]);
   } finally {
     if (db.kind === "postgres") await db.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
     await closeStoreDb(db);

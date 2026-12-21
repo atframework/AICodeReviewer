@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { createConfigSecretSealing } from "@aicr/core";
-import { githubFailureDetails } from "@aicr/outputs";
+import { githubFailureDetails, githubRetryDelay } from "@aicr/outputs";
 import { createReviewModelRequestStore, createStoreDb, closeStoreDb } from "@aicr/store";
 import { it, expect, vi } from "vitest";
 import { resumeAnalysis, taskBudget } from "../src/review-recovery.js";
@@ -59,6 +59,9 @@ it("classifies explicit publication evidence without retaining arbitrary text", 
   const detail = failure("Resource not accessible by integration", { "x-accepted-github-permissions": "issues=write",
     "x-github-request-id": "ABC:12345" });
   expect(detail).toMatchObject({ reason: "permission", requestId: "ABC:12345", acceptedPermissions: "issues=write", labels: true });
+  expect(githubRetryDelay(403, failure("Resource not accessible by integration"))).toBeUndefined();
+  expect(githubRetryDelay(403, failure("denied", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "120" }), 10_000)).toBe(110_000);
+  expect(githubRetryDelay(403, failure("secondary rate limit"))).toBe(60_000);
   expect(failure("denied", { "x-ratelimit-remaining": "0" }).reason).toBe("rate_limit");
   expect(failure("secondary rate limit", { "retry-after": "20" })).toMatchObject({ reason: "secondary_rate_limit", retryAfter: 20 });
   const redacted = failure("private", { "x-github-request-id": "private", "x-accepted-github-permissions": "private" });
