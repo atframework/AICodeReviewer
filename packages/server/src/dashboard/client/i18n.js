@@ -410,6 +410,9 @@ ASCII sent as image	ASCII 已转为单独图片	ASCII 已轉為單獨圖片	ASCI
 Omitted in linked summary	链接摘要省略图片	連結摘要省略圖片	リンク要約で省略	링크 요약에서 생략	Omitida en resumen con enlace	Omise dans le résumé lié	In Kurzfassung ausgelassen	Omitida no resumo com link
 Text-only channel	渠道仅支持文本	頻道僅支援文字	テキストのみ	텍스트 전용 채널	Canal de solo texto	Canal texte uniquement	Nur Text	Canal só de texto
 No diagram detected	未识别到图源	未識別到圖源	図のソースなし	다이어그램 없음	Sin diagrama	Aucun diagramme détecté	Kein Diagramm erkannt	Nenhum diagrama
+Diagram exceeds size limits	图源大小或节点、连线数量超限	圖源大小或節點、連線數量超限	図のサイズまたは要素数が上限を超過	다이어그램 크기 또는 요소 수 초과	Diagrama demasiado grande	Diagramme trop volumineux	Diagramm zu groß	Diagrama excede os limites
+Diagram label too long	图表标签过长	圖表標籤過長	図のラベルが長すぎます	다이어그램 레이블이 너무 길어요	Etiqueta de diagrama demasiado larga	Libellé du diagramme trop long	Diagrammbeschriftung zu lang	Rótulo do diagrama muito longo
+Unsupported diagram label characters	图表标签含不支持的字符	圖表標籤含不支援的字元	図のラベルに未対応の文字	지원하지 않는 레이블 문자	Caracteres de etiqueta no admitidos	Caractères du libellé non pris en charge	Nicht unterstützte Zeichen in der Beschriftung	Caracteres não suportados no rótulo
 Unsupported diagram syntax	图表语法不支持	圖表語法不支援	未対応の図の構文	지원하지 않는 구문	Sintaxis no compatible	Syntaxe non prise en charge	Syntax nicht unterstützt	Sintaxe incompatível
 Unsupported layout or script	布局或文字不支持	版面或文字不支援	未対応の配置または文字	지원하지 않는 배치 또는 문자	Diseño o escritura no compatible	Disposition ou écriture non prise en charge	Layout oder Schrift nicht unterstützt	Layout ou escrita incompatível
 Image rendering failed	图片渲染失败	圖片算繪失敗	画像生成失敗	이미지 렌더링 실패	Falló la generación de imagen	Échec du rendu	Bildrendering fehlgeschlagen	Falha ao renderizar

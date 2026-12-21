@@ -185,3 +185,66 @@ it("promotes isolated text flows to an image in place without interpreting sourc
   expect(await reportDiagram(summary.replace("B --> D", "B --> H\nB --> D"), 1)).toMatchObject({ outcome: "unsupported_layout" });
   expect(uploadImage).toHaveBeenCalledTimes(2);
 });
+
+const longChain = [
+  "```mermaid",
+  "flowchart TD",
+  "A[\"ReviewController::Load\"] --> B[\"DataFlowCoordinator::CollectPendingOperations1\"]",
+  "B --> C[\"ReadSnapshotAndValidatePendingChanges\"]",
+  "B --> D[\"Controller::NextStage -> Store::Resolve\"]",
+  "D --> E[\"UpdateAndRecheckActiveSubscriptionId\"]",
+  "E --> F[\"WriteBackPendingRecordsOnTheMainThreadNow\"]",
+  "E --> G[\"PrepareAndCommitAllPendingUpdatesInCurrentTransaction\"]",
+  "D --> H[\"CheckTheFinalResultBeforePublishingToClient\"]",
+  "```",
+].join("\n");
+
+it("renders an eight-node C++ review with long qualified names, preserving the image position in both IM adapters", async () => {
+  const posts: string[] = [];
+  const uploadImage = vi.fn(async (png: Buffer) => { checkPng(png); return "img_v3_test"; });
+  const fetch: FetchLike = async (_, init) => { posts.push(init!.body!); return response({ code: 0, errcode: 0 }); };
+  const text = "Before\n" + longChain + "\nAfter";
+  const webhookUrl = "https://example.invalid/bot";
+  const bot = createFeishuBotDispatcher({ webhookUrl, imageClient: { uploadImage }, fetch });
+  expect(await bot.publishAggregatedProblems([problem], text)).toMatchObject({ diagram: "embedded" });
+  expect(JSON.parse(posts[0]!).card.body.elements).toMatchObject([
+    { tag: "markdown", content: expect.stringContaining("Before") }, { tag: "img", preview: true },
+    { tag: "markdown", content: expect.stringContaining("After") },
+  ]);
+  const wecom = createWeComBotDispatcher({ webhookUrl, fetch });
+  expect(await wecom.publishAggregatedProblems([problem], text)).toMatchObject({ diagram: "separate" });
+  const png = Buffer.from(JSON.parse(posts[2]!).image.base64, "base64");
+  expect(png.equals(uploadImage.mock.calls[0]![0])).toBe(true);
+  const fallback = await reportDiagram(text, 1, undefined, false);
+  expect(fallback?.summary).toContain("Controller::NextStage -> Store::Resolve");
+  expect(fallback?.summary).toContain("PrepareAndCommitAllPendingUpdatesInCurrentTransaction");
+});
+
+const mermaid = (edges: string) => "Before\n```mermaid\nflowchart TD\n" + edges + "\n```\nAfter";
+
+it("keeps code punctuation inside labels as text and normalizes common Mermaid line breaks and edge forms", async () => {
+  const graph = await reportDiagram(mermaid('A ["Object->Call(Arg& value)<br/>items[i]"] -- 查询 --> B{"OK?"}\nB -->|a & b| C[完成]'), 1);
+  expect(graph?.png?.readUInt32BE(16)).toBe(1500);
+  expect(graph?.ascii).toContain("Object->Call(Arg& value) items[i] -> (查询) OK?");
+  expect(graph?.ascii).toContain("OK? -> (a & b) 完成");
+});
+
+it("distinguishes size, syntax and label limits while retaining safe relationships", async () => {
+  const atLimit = 'A["' + "x".repeat(96) + '"] -->|123456789012| B[Store]';
+  expect((await reportDiagram(mermaid(atLimit), 1))?.png).toBeDefined();
+  for (const input of [atLimit.replace("xx", "xxx"), atLimit.replace("12|", "123|")]) {
+    const result = await reportDiagram(mermaid(input), 1);
+    expect(result).toMatchObject({ outcome: "label_too_long", summary: expect.stringContaining("Store") });
+    expect(result?.png).toBeUndefined();
+  }
+  for (const label of ["<script>bad</script>", "https://example.invalid/img", "bad@mention", "bad%style", "[link](bad:target)"]) {
+    const result = await reportDiagram(mermaid('A["' + label + '"] --> B[Store]'), 1);
+    expect(result).toMatchObject({ outcome: "unsupported_label", summary: "Before\nA -> Store\nAfter" });
+    expect(result?.png).toBeUndefined();
+  }
+  const large = 'A["obj->read"] --> B --> C --> D --> E --> F --> G --> H --> I --> J --> K';
+  expect(await reportDiagram(mermaid(large), 1)).toMatchObject({ outcome: "graph_limit", summary: expect.stringContaining("obj->read") });
+  expect(await reportDiagram(mermaid("X".repeat(3073)), 1)).toMatchObject({ outcome: "graph_limit", summary: "Before\n\nAfter" });
+  const other = await reportDiagram(mermaid('A["obj->load"] -.-> B[Store]'), 1);
+  expect(other).toMatchObject({ outcome: "unsupported_source", summary: expect.stringContaining("obj->load -> Store") });
+});

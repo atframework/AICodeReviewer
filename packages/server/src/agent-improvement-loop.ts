@@ -206,7 +206,8 @@ export function collectSignals(run: AgentRun, requests: ModelRequests) {
     add(publicationSignal(code, affectedChannels));
   }
   for (const channel of hosted?.outcomes ?? []) {
-    for (const reason of ["missing_source", "unsupported_source", "unsupported_layout", "render_failed", "upload_rejected", "image_rejected"] as const) {
+    for (const reason of ["missing_source", "graph_limit", "label_too_long", "unsupported_label",
+      "unsupported_source", "unsupported_layout", "render_failed", "upload_rejected", "image_rejected"] as const) {
       const count = channel.diagrams?.[reason];
       if (!count) continue;
       const inspect = reason === "upload_rejected" || reason === "image_rejected"

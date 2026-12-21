@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 test("overview scopes costly reviews and opens the corresponding audit at narrow viewport", async ({ page }) => {
   const recentRuns = [
     { id: "first", workspaceId: "west", providerModel: "m1", targetKind: "push", requestCount: 68,
-      channels: [{ name: "Feishu", phase: "summary", confirmed: 2, diagrams: { embedded: 1, upload_rejected: 1 } }],
+      channels: [{ name: "Feishu", phase: "summary", confirmed: 3, diagrams: { embedded: 1, upload_rejected: 1, label_too_long: 1 } }],
       delivery: "publication_partial", specialistAgents: { assigned: ["recovery"], completed: [], executed: [], valid: [], findings: [],
         confirmed: [], failed: [], uncovered: [], inconclusive: [], duplicates: [], refuted: [],
         requests: 1, verificationRequests: 0, tokens: null, costMicros: null, durationMs: null, queueMs: 1000,
@@ -37,7 +37,7 @@ test("overview scopes costly reviews and opens the corresponding audit at narrow
   await expect(page.locator("#overview-recent")).toContainText("west");
   await expect(page.locator("#overview-recent")).toContainText("Channel delivery");
   await page.locator("#overview-recent summary").filter({ hasText: "Channel delivery" }).click();
-  await expect(page.locator("#overview-recent")).toContainText("Feishu · summary · confirmed 2 · Image in card · Image upload rejected");
+  await expect(page.locator("#overview-recent")).toContainText("Feishu · summary · confirmed 3 · Image in card · Diagram label too long · Image upload rejected");
   await expect(page.locator("#overview-recent")).toContainText("publication_partial");
   await expect(page.locator("#overview-recent")).toContainText("Queue to first request");
   await expect(page.locator("#overview-recent")).toContainText("4 / 9");

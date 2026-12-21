@@ -880,7 +880,9 @@ For Feishu, grant [image upload](https://open.feishu.cn/document/server-docs/im-
 - WeCom bots keep Markdown and mentions, then send the original image and any configured mobile reminder separately. WeCom apps use temporary media. No public image URL is needed.
 - Text-only destinations, including the current Slack, Telegram and Discord report adapters, receive a compact text flow. A definite upload rejection allows text fallback. If a write has an unknown outcome, check the platform before retrying.
 
-Use a short `flowchart TD` with 2–10 nodes, up to two nodes per row and simple `-->` arrows. The local renderer uses Noto Sans SC at 3× density (1500 pixels wide), without a public rendering service. Keep captions short. Directives, remote resources and HTML are excluded.
+Use a short `flowchart TD` with 2–10 nodes, up to two nodes per row and simple `-->` arrows. The local renderer uses Noto Sans SC at 3× density (1500 pixels wide), without a public rendering service. Limit each node label to 96 characters and edge label to 12. The local parser accepts up to 14 edges and 3072 bytes of source. Quote code labels as in `A["Client::Run"] --> B["worker->Flush()"]`. Long names wrap within the node. Keep directives, remote resources and HTML out of the diagram.
+
+If a label contains unsupported characters, the text fallback uses its node ID or omits the edge caption. It shortens oversized labels. When the graph itself cannot be parsed, the report retains readable relationships only when safe to extract. **Channel delivery** distinguishes size limits, long labels, unsupported characters and syntax errors.
 
 - Use `aicr.skip` when no actionable result should be dispatched, including empty/no-reviewable-code changes.
 - Use `aicr.fetch_more_context` only for bounded, justified source-context gaps.

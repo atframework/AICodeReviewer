@@ -74,6 +74,11 @@ Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`
 - Reused table regexes with `.test()` must not have the stateful `g` flag. IM
   dispatchers apply their platform transformer. Feishu JSON 2.0 preserves headings,
   tables, blockquotes and code: use `card.body.elements`, including appended mentions.
+  If both Feishu and WeCom omit the same chart, check the parser before
+  investigating upload permissions. Long C++ names exceeded the old 44-character
+  limit and `->` in labels tripped the markup filter. Normalize labels separately
+  from edges, escape SVG text and preserve safe fallback relationships. Replay
+  the eight-node regression in `packages/outputs/test/report-diagram.test.ts`.
   A full Feishu card with text arrows can come from conflicting tool guidance,
   missing application image permission or a renderer limit. Keep the shared
   `aicr.publish_summary` description aligned with Output surface. Check the

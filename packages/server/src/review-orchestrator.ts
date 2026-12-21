@@ -1021,7 +1021,7 @@ export function buildOutputSurfaceHint(
     return `Output surface: VCS PR/MR or issue (${vcsKinds.join(", ")}) + IM (${formatIm(imKinds)}). When reporting problems, include a compact fenced mermaid diagram in aicr.publish_summary for PR/MR/issue rendering and keep total summary text concise for IM delivery.`;
   }
   if (imKinds.some(kind => ["feishu_bot_image", "feishu_app", "wecom_bot", "wecom_app"].includes(kind))) {
-    return `Output surface: IM only (${formatIm(imKinds)}). For problems include one compact fenced mermaid diagram in aicr.publish_summary. Use flowchart TD with short node labels and --> edges for offline image delivery. Keep text concise.`;
+    return `Output surface: IM only (${formatIm(imKinds)}). For problems include one compact fenced mermaid diagram in aicr.publish_summary. Use flowchart TD with short quoted node labels (up to 96 characters) and --> edges (up to 12 characters per edge label) for offline image delivery. Keep text concise.`;
   }
   return `Output surface: IM only (${formatIm(imKinds)}). When reporting problems, include a compact plain-text/ASCII flow diagram (do not use mermaid) in aicr.publish_summary showing the primary call chain, interface relationships, and affected data layer, and keep total summary length within the IM message limit.`;
 }

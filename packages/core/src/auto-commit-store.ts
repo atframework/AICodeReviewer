@@ -431,7 +431,7 @@ export type PublicationReceiptStatus = "pending" | "published" | "failed" | "unk
 /** Bounded IM diagnostics. No media IDs, diagram text or platform responses. */
 export const REPORT_DIAGRAM_OUTCOMES = [
   "embedded", "separate", "ascii_embedded", "ascii_separate", "linked_brief", "text_only", "missing_source",
-  "unsupported_source", "unsupported_layout", "render_failed", "upload_rejected", "upload_unknown", "image_rejected",
+  "graph_limit", "label_too_long", "unsupported_label", "unsupported_source", "unsupported_layout", "render_failed", "upload_rejected", "upload_unknown", "image_rejected",
 ] as const;
 export type ReportDiagramOutcome = typeof REPORT_DIAGRAM_OUTCOMES[number];
 

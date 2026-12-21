@@ -215,7 +215,9 @@ when present:
 - When any native or image-capable channel is available, include one fenced
   `mermaid` block at the right point in the summary. Use `flowchart TD`, 2–10
   nodes and at most two nodes per row. Use simple IDs and short labels such as
-  `A["Review"] --> B["Store"]`, one edge per line. Avoid cycles, HTML, links,
+  `A["Review"] --> B["Store"]`, one edge per line. Limit node labels to 96
+  characters and edge labels to 12. Prefer a short symbol name over a full
+  signature. Put relationships on edges. Avoid cycles, HTML, links,
   directives, styling and external resources. The host renders images locally.
 - Only for text-only IM destinations, use a short ASCII flow such as
   `Entry -> Service -> Store`. Keep the summary within the IM message limits.

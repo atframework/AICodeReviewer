@@ -7,12 +7,27 @@ import { degradeMermaidBlocksToText } from "./im-markdown.js";
 interface Edge { from: string; to: string; label: string }
 interface Graph { labels: Map<string, string>; edges: Edge[] }
 const safeText = /^[\p{Letter}\p{Number} _.,，。:：/+()（）#-]{1,44}$/u;
-const node = /^([A-Za-z][\w]{0,31})(?:\["?([^\]"<>]+)"?\]|\("?([^)"<>]+)"?\)|\{"?([^}"<>]+)"?\})?/u;
+// Keep bare ASCII chain detection conservative. Only explicit diagram labels
+// get the larger budget and code punctuation.
+const node = /^([A-Za-z]\w{0,31})(?:\s*(?:\[\s*"([^"]+)"\s*\]|\[([^\]"]+)\]|\(\s*"([^"]+)"\s*\)|\(([^)"]+)\)|\{\s*"([^"]+)"\s*\}|\{([^}"]+)\}))?/u;
+const maxSourceBytes = 3072;
 
-function parse(source: string): Graph | undefined {
-  if (Buffer.byteLength(source) > 3072) return;
+function normalizeLabel(label: string) {
+  return label.replace(/<br\s*\/?>|\\n/giu, " ").replaceAll("→", "->").replace(/\s+/gu, " ").trim();
+}
+
+function validLabel(label: string) {
+  return !label.includes("//") && !/\]\s*\(/u.test(label) && /^[\p{Letter}\p{Number} _.,，。:：/+()（）#&*?!！？=[\]-]+$/u.test(label.replaceAll("->", "-"));
+}
+
+function svgText(label: string) {
+  return label.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function parse(source: string): Graph | "graph_limit" | "unsupported_source" {
+  if (Buffer.byteLength(source) > maxSourceBytes) return "graph_limit";
   const lines = source.split(/[;\r\n]/u).map(line => line.trim()).filter(Boolean);
-  if (!/^(?:graph|flowchart)\s+(?:LR|TD|TB)$/u.test(lines.shift() ?? "")) return;
+  if (!/^(?:graph|flowchart)\s+(?:LR|TD|TB)$/u.test(lines.shift() ?? "")) return "unsupported_source";
   const labels = new Map<string, string>();
   const edges: Edge[] = [];
   for (let line of lines) {
@@ -20,37 +35,70 @@ function parse(source: string): Graph | undefined {
     let label = "";
     while (line) {
       const match = node.exec(line);
-      if (!match) return;
+      if (!match) return "unsupported_source";
       const id = match[1]!;
-      const text = match[2] ?? match[3] ?? match[4] ?? labels.get(id) ?? id;
-      if (!safeText.test(text) || text.includes("//") || (labels.has(id) && labels.get(id) !== id && labels.get(id) !== text)) return;
+      const previous = labels.get(id);
+      const text = normalizeLabel(match.slice(2).find(part => part !== undefined) ?? previous ?? id);
+      if (!text || (previous && previous !== id && previous !== text)) return "unsupported_source";
       labels.set(id, text);
       if (from) edges.push({ from, to: id, label });
-      if (labels.size > 10 || edges.length > 14 || from === id) return;
+      if (labels.size > 10 || edges.length > 14) return "graph_limit";
+      if (from === id) return "unsupported_source";
       line = line.slice(match[0].length).trim();
       if (!line) break;
-      const arrow = /^-->\s*(?:\|([^|]{1,12})\|)?/u.exec(line);
-      if (!arrow || (arrow[1] && !safeText.test(arrow[1]))) return;
-      label = arrow[1] ?? "";
+      const arrow = /^(?:-->\s*(?:\|([^|]+)\|)?|--\s+(\S(?:.*?\S)?)\s+-->)/u.exec(line);
+      if (!arrow) return "unsupported_source";
+      label = normalizeLabel(arrow[1] ?? arrow[2] ?? "");
       from = id;
       line = line.slice(arrow[0].length).trim();
-      if (!line) return;
+      if (!line) return "unsupported_source";
     }
   }
-  return edges.length ? { labels, edges } : undefined;
+  return edges.length ? { labels, edges } : "unsupported_source";
+}
+
+// A label outside the closed vocabulary must never enter SVG or Markdown.
+// Preserve the relationship using its parsed identifier when possible.
+function checkLabels(graph: Graph) {
+  let issue: "unsupported_label" | "label_too_long" | undefined;
+  function check(text: string, limit: number, fallback: string) {
+    if (!validLabel(text)) {
+      issue = "unsupported_label";
+      return fallback;
+    }
+    const chars = [...text];
+    if (chars.length <= limit) return text;
+    issue ??= "label_too_long";
+    return chars.slice(0, limit - 3).join("") + "...";
+  }
+  for (const [id, text] of graph.labels) graph.labels.set(id, check(text, 96, id));
+  for (const edge of graph.edges) if (edge.label) edge.label = check(edge.label, 12, "");
+  return issue;
 }
 
 function wrap(label: string, width: number) {
-  const lines = [];
+  const lines: string[] = [];
   let line = "";
   let used = 0;
-  for (const char of label) {
-    const size = char.charCodeAt(0) > 255 ? 1 : 0.65;
-    if (used + size > width) { lines.push(line); line = ""; used = 0; }
-    line += char;
-    used += size;
+  const size = (char: string) => char.charCodeAt(0) > 255 || /[MWmw]/u.test(char) ? 1 : 0.65;
+  function flush() {
+    if (line.trim()) lines.push(line.trim());
+    line = "";
+    used = 0;
   }
-  return [...lines, line];
+  // Keep C++ scope separators, member access and camel-case words together
+  // when they fit. A single wide identifier still has a hard line limit.
+  for (const part of label.split(/(?<=[a-z0-9])(?=[A-Z])|(?<=::|->|[ ./_])/u)) {
+    const length = [...part].reduce((sum, char) => sum + size(char), 0);
+    if (used && length <= width && used + length > width) flush();
+    for (const char of part) {
+      if (used + size(char) > width) flush();
+      line += char;
+      used += size(char);
+    }
+  }
+  flush();
+  return lines;
 }
 
 function layout({ labels, edges }: Graph) {
@@ -76,7 +124,7 @@ function layout({ labels, edges }: Graph) {
         '" rx="13" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.5"/>');
       const rows = lines[index]!;
       rows.forEach((line, i) => boxes.push('<text x="' + x + '" y="' + (y + h / 2 + 7 + (i - (rows.length - 1) / 2) * 25) +
-        '" fill="' + color + '">' + line + '</text>'));
+        '" fill="' + color + '">' + svgText(line) + '</text>'));
       positions.set(id, { x, y, h });
       pending.delete(id);
     });
@@ -99,7 +147,7 @@ function layout({ labels, edges }: Graph) {
       const w = Math.min(200, label.length * 15 + 18);
       links.push('<rect x="' + (x - w / 2) + '" y="' + (mid - 12) + '" width="' + w +
         '" height="24" rx="5" fill="#ffffff"/><text x="' + x + '" y="' + (mid + 5) +
-        '" fill="#365a7b" font-size="15">' + label + '</text>');
+        '" fill="#365a7b" font-size="15">' + svgText(label) + '</text>');
     }
   }
   return '<svg xmlns="http://www.w3.org/2000/svg" width="500" height="' + height +
@@ -191,16 +239,19 @@ export async function reportDiagram(summary: string | undefined, problems: numbe
   const plain = (before + after).trim();
   if (options?.detailLink && options.issueLinkCard !== "full") return { summary: plain, outcome: "linked_brief" };
   if (!match && !chain) return { summary, outcome: image ? "missing_source" : "text_only" };
-  const graph = match ? parse(match[1]!) : chain?.graph;
-  if (!graph) {
+  const graph = match ? parse(match[1]!) : chain!.graph;
+  if (typeof graph === "string") {
     const source = match![1]!;
-    const safe = Buffer.byteLength(source) <= 3072 && !/[<>%{}@]|:\/\/|\bclick\b/iu.test(source.replaceAll("-->", ""));
-    return { summary: safe ? degradeMermaidBlocksToText(summary) : plain, outcome: image ? "unsupported_source" : "text_only" };
+    const safe = Buffer.byteLength(source) <= maxSourceBytes &&
+      !/[<>%{}@]|:\/\/|\bclick\b/iu.test(source.replace(/--?>/gu, ""));
+    return { summary: safe ? degradeMermaidBlocksToText(summary) : plain, outcome: image ? graph : "text_only" };
   }
+  const issue = checkLabels(graph);
   const ascii = graph.edges.map(edge => graph.labels.get(edge.from) + " -> " +
     (edge.label ? "(" + edge.label + ") " : "") + graph.labels.get(edge.to)).join("\n");
   const fallback = chain ? summary : (before + ascii + after).trim();
   if (!image) return { summary: fallback, outcome: "text_only" };
+  if (issue) return { summary: fallback, outcome: issue };
   // Only shape the supported CJK/Latin repertoire. Preserve other scripts as readable text.
   const supported = (text: string) => /^[\u0020-\u007e\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]*$/u.test(text);
   const svg = [...graph.labels.values()].every(supported) && graph.edges.every(edge => supported(edge.label)) && layout(graph);

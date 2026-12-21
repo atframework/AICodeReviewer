@@ -121,6 +121,16 @@ it("separates warm cache hits, repeated deliveries, unrelated reads and legacy a
   expect(signal.evidence).toContain("hit=1, miss=1, unknown=2");
 });
 
+it.each(["graph_limit", "label_too_long", "unsupported_label"] as const)("reports %s without rejecting the text message", diagram => {
+  const observed = createReviewDiagnosticEvidence();
+  observed.beginPublication();
+  observed.dispatch("summary", [{ channel: "feishu", status: "published", diagram }]);
+  const attempt = { attemptId: "current", ...observed.snapshot()! };
+  expect(collectSignals({ ...referenceRun, hostedEvidence: [attempt] }, []).evidence).toEqual([
+    expect.objectContaining({ code: "report_image_" + diagram, verifiedEvidence: true }),
+  ]);
+});
+
 it("keeps diagram outcomes separate from message delivery and diagnoses only the latest affected channel", () => {
   const observed = createReviewDiagnosticEvidence();
   observed.beginPublication();

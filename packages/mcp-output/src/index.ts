@@ -35,7 +35,7 @@ export const AICR_OUTPUT_TOOL_DESCRIPTIONS: Readonly<
   "aicr.report_problem":
     "Report one concrete problem introduced or worsened by the change, anchored to a changed line with a realistic trigger. Call once per discrete issue; omit praise, style-only preferences, and speculation. Set needs_confirmation only if a concrete finding could be intentional and requires owner context.",
   "aicr.publish_summary":
-    "Publish one concise final summary after all problem reports. Roll up reported problems, material uncertainty, and one compact call-chain/interface/data-layer impact diagram following Output surface. Use one fenced mermaid flowchart TD with short labels and --> edges for PR/MR/issue or image-capable IM, ASCII only for text-only IM. Do not recap unaffected code or claim unreported problems.",
+    "Publish one concise final summary after all problem reports. Roll up reported problems, material uncertainty, and one compact call-chain/interface/data-layer impact diagram following Output surface. Use one fenced mermaid flowchart TD with short quoted labels and --> edges for PR/MR/issue or image-capable IM, ASCII only for text-only IM. Limit node labels to 96 characters and edge labels to 12. Do not recap unaffected code or claim unreported problems.",
   "aicr.skip":
     "End the review without other output. Set reason to exactly lgtm for no actionable problems or no_reviewable_code for no reviewable code.",
   "aicr.fetch_more_context":

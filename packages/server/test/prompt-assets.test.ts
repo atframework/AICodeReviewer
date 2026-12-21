@@ -54,6 +54,7 @@ describe("buildOutputSurfaceHint", () => {
     expect(buildOutputSurfaceHint([])).toBeUndefined();
     const tool = AICR_OUTPUT_TOOL_DESCRIPTIONS["aicr.publish_summary"];
     expect(tool).toContain("image-capable IM, ASCII only for text-only IM");
+    expect(tool).toContain("96 characters and edge labels to 12");
     expect(tool).not.toContain("plain text within IM");
     expect(buildOutputSurfaceHint(["feishu_app"])).toContain("fenced mermaid diagram");
 
