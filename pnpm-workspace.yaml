@@ -6,6 +6,8 @@ overrides:
   # needs no compile step; 12.x required prebuild-install downloads that break
   # behind restricted egress. Pin cross-package so manifests stay in sync.
   better-sqlite3: 13.2.0
+  # Starlight 0.43 uses markdown-satteri 0.4. MDX 8.2 expects 0.5.
+  "@astrojs/starlight>@astrojs/mdx": 8.1.6
 packageExtensions:
   # astro2tsx pins emnapi core but omits the matching runtime dependency.
   # Keep its WASM peer separate from the Rolldown binding's emnapi 2 beta.
@@ -14,6 +16,7 @@ packageExtensions:
     dependencies:
       "@emnapi/runtime": "1.11.3"
 onlyBuiltDependencies:
+  - "@ast-grep/cli"
   - sharp
 ignoredBuiltDependencies:
   # pnpm auto-runs `node-gyp rebuild` for packages shipping binding.gyp;

@@ -17,8 +17,8 @@
   },
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.301.2",
-    "@opentelemetry/sdk-node": "^0.301.2",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
     "handlebars": "^4.7.10",
     "pino": "^10.4.0",
     "re2-wasm": "^1.0.2",
@@ -31,8 +31,8 @@
   },
   "optionalDependencies": {
     "better-sqlite3": "13.2.0",
-    "bullmq": "^6.7.8",
-    "ioredis": "^6.1.0",
+    "bullmq": "^6.9.0",
+    "ioredis": "^6.2.0",
     "pg": "^8.23.1"
   }
 }

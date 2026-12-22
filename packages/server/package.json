@@ -23,24 +23,24 @@
     "@aicr/sandbox": "workspace:*",
     "@aicr/store": "workspace:*",
     "@aicr/vcs": "workspace:*",
-    "@larksuiteoapi/node-sdk": "^1.77.0",
+    "@larksuiteoapi/node-sdk": "^1.78.0",
     "@opentelemetry/api": "1.10.0",
-    "@opentelemetry/otlp-transformer": "0.301.2",
-    "@opentelemetry/resources": "3.1.1",
-    "@opentelemetry/sdk-metrics": "3.1.1",
-    "@slack/socket-mode": "3.2.0",
+    "@opentelemetry/otlp-transformer": "0.303.0",
+    "@opentelemetry/resources": "3.2.0",
+    "@opentelemetry/sdk-metrics": "3.2.0",
+    "@slack/socket-mode": "3.2.1",
     "fast-xml-parser": "^5.12.1",
-    "hono": "^4.13.21",
+    "hono": "^4.13.27",
     "semver": "7.8.6",
-    "undici": "8.13.1",
-    "ws": "^8.23.0",
+    "undici": "8.14.1",
+    "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
-    "ioredis": "^6.1.0"
+    "ioredis": "^6.2.0"
   },
   "devDependencies": {
-    "@types/semver": "^7.7.1",
+    "@types/semver": "^7.8.0",
     "@types/ws": "^8.18.2"
   }
 }

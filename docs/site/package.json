@@ -20,9 +20,9 @@
     "generate:brand-assets": "node scripts/generate-brand-assets.mjs"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.43.1",
-    "astro": "^7.4.13",
-    "sharp": "^0.35.5"
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "~7.4.14",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
