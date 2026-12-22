@@ -76,43 +76,42 @@ function cleanMermaidLabel(raw: string): string {
     .trim();
 }
 
-function parseMermaidNode(expr: string, labels: Map<string, string>): string {
+// Share token boundaries with the offline renderer. It separately validates
+// identifiers, labels and edge types before constructing any graphics.
+export function flowchartNode(expr: string) {
   const cleaned = expr.trim().replace(/:::[A-Za-z0-9_-]+$/u, "").trim();
   for (const pattern of MERMAID_NODE_SHAPES) {
     const match = pattern.exec(cleaned);
-    if (match) {
-      const id = match[1]!;
-      const label = cleanMermaidLabel(match[2] ?? match[3] ?? match[4] ?? id);
-      if (label) {
-        labels.set(id, label);
-        return label;
-      }
-      return id;
-    }
+    if (match) return { id: match[1]!, label: match[2] ?? match[3] ?? match[4] };
   }
-  return labels.get(cleaned) ?? cleaned;
+  return { id: cleaned, label: undefined };
 }
 
-interface FlowchartPart {
-  readonly kind: "node" | "edge";
-  readonly value: string;
+function parseMermaidNode(expr: string, labels: Map<string, string>): string {
+  const { id, label } = flowchartNode(expr);
+  if (label === undefined) return labels.get(id) ?? id;
+  const text = cleanMermaidLabel(label);
+  if (text) labels.set(id, text);
+  return text || id;
 }
 
-function splitFlowchartChain(line: string): FlowchartPart[] | undefined {
+type FlowchartPart =
+  | { readonly kind: "node"; readonly value: string }
+  | { readonly kind: "edge"; readonly value: string; readonly operator: string; readonly label: string };
+
+export function splitFlowchartChain(line: string): FlowchartPart[] | undefined {
   const parts: FlowchartPart[] = [];
   let cursor = 0;
   let tokenStart = 0;
   let depth = 0;
   let inQuote: string | undefined;
 
-  const edgePatterns: readonly { readonly re: RegExp; readonly format: (m: RegExpExecArray) => string }[] = [
-    { re: /^(?:<-->|-->|-\.->|==>|---)\s*\|([^|]+)\|/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
-    { re: /^--\s+(.+?)\s+-->/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
-    { re: /^-\.\s+(.+?)\s+\.->/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
-    { re: /^==\s+(.+?)\s+==>/u, format: (m) => ` --[${cleanMermaidLabel(m[1]!)}]--> ` },
-    { re: /^(?:<-->)/u, format: () => " <-> " },
-    { re: /^(?:-->|-\.->|==>)/u, format: () => " -> " },
-    { re: /^(?:---)/u, format: () => " -- " },
+  const edgePatterns = [
+    /^(<-->|-->|-\.->|==>|---)\s*\|([^|]+)\|/u,
+    /^(--)\s+(.+?)\s+-->/u,
+    /^(-\.)\s+(.+?)\s+\.->/u,
+    /^(==)\s+(.+?)\s+==>/u,
+    /^(<-->|-->|-\.->|==>|---)/u,
   ];
 
   while (cursor < line.length) {
@@ -143,20 +142,21 @@ function splitFlowchartChain(line: string): FlowchartPart[] | undefined {
     }
     if (depth === 0) {
       const rest = line.slice(cursor);
-      let matched: { readonly len: number; readonly arrow: string } | undefined;
-      for (const spec of edgePatterns) {
-        const m = spec.re.exec(rest);
-        if (m) {
-          matched = { len: m[0].length, arrow: spec.format(m) };
-          break;
-        }
+      let matched: RegExpExecArray | null = null;
+      for (const pattern of edgePatterns) {
+        matched = pattern.exec(rest);
+        if (matched) break;
       }
       if (matched) {
         const nodeText = line.slice(tokenStart, cursor).trim();
         if (!nodeText) return undefined;
+        const operator = matched[1]!;
+        const label = matched[2] ?? "";
+        const value = label ? " --[" + cleanMermaidLabel(label) + "]--> "
+          : operator === "<-->" ? " <-> " : operator === "---" ? " -- " : " -> ";
         parts.push({ kind: "node", value: nodeText });
-        parts.push({ kind: "edge", value: matched.arrow });
-        cursor += matched.len;
+        parts.push({ kind: "edge", value, operator, label });
+        cursor += matched[0].length;
         tokenStart = cursor;
         continue;
       }

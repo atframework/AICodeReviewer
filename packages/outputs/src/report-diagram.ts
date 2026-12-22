@@ -1,19 +1,22 @@
 import { Worker } from "node:worker_threads";
 import type { ReportDiagramOutcome } from "@aicr/core";
 import { splitMarkdownFences } from "./markdown-code.js";
-import { degradeMermaidBlocksToText } from "./im-markdown.js";
+import { degradeMermaidBlocksToText, flowchartNode, splitFlowchartChain } from "./im-markdown.js";
 
 // Parse a closed subset. Never pass Mermaid, HTML, URLs, styles or user-provided SVG to a renderer.
-interface Edge { from: string; to: string; label: string }
+interface Edge { from: string; to: string; label: string; dotted?: boolean }
 interface Graph { labels: Map<string, string>; edges: Edge[] }
 const safeText = /^[\p{Letter}\p{Number} _.,，。:：/+()（）#-]{1,44}$/u;
 // Keep bare ASCII chain detection conservative. Only explicit diagram labels
 // get the larger budget and code punctuation.
-const node = /^([A-Za-z]\w{0,31})(?:\s*(?:\[\s*"([^"]+)"\s*\]|\[([^\]"]+)\]|\(\s*"([^"]+)"\s*\)|\(([^)"]+)\)|\{\s*"([^"]+)"\s*\}|\{([^}"]+)\}))?/u;
 const maxSourceBytes = 3072;
 
 function normalizeLabel(label: string) {
   return label.replace(/<br\s*\/?>|\\n/giu, " ").replaceAll("→", "->").replace(/\s+/gu, " ").trim();
+}
+
+function normalizeEdgeLabel(label: string) {
+  return normalizeLabel(label.trim().replace(/^(["'])(.*)\1$/u, "$2"));
 }
 
 function validLabel(label: string) {
@@ -27,31 +30,32 @@ function svgText(label: string) {
 function parse(source: string): Graph | "graph_limit" | "unsupported_source" {
   if (Buffer.byteLength(source) > maxSourceBytes) return "graph_limit";
   const lines = source.split(/[;\r\n]/u).map(line => line.trim()).filter(Boolean);
-  if (!/^(?:graph|flowchart)\s+(?:LR|TD|TB)$/u.test(lines.shift() ?? "")) return "unsupported_source";
+  if (!/^(?:graph|flowchart)\s+(?:LR|TD|TB|RL|BT)$/iu.test(lines.shift() ?? "")) return "unsupported_source";
   const labels = new Map<string, string>();
   const edges: Edge[] = [];
-  for (let line of lines) {
+  for (const line of lines) {
+    // Ignore inert presentation hints. Never execute styles or pass them to SVG.
+    if (/^%%(?!\{)/u.test(line) || /^(?:classDef|class|style|linkStyle)\s+[\w #.,:-]+$/u.test(line)) continue;
+    const parts = splitFlowchartChain(line) ?? [{ kind: "node" as const, value: line }];
     let from = "";
     let label = "";
-    while (line) {
-      const match = node.exec(line);
-      if (!match) return "unsupported_source";
-      const id = match[1]!;
+    let dotted = false;
+    for (const part of parts) {
+      if (part.kind === "edge") {
+        if (part.operator === "<-->" || part.operator === "---") return "unsupported_source";
+        label = normalizeEdgeLabel(part.label);
+        dotted = part.operator.startsWith("-.");
+        continue;
+      }
+      const { id, label: name } = flowchartNode(part.value);
+      if (!/^[\w.-]{1,32}$/u.test(id) || from === id) return "unsupported_source";
       const previous = labels.get(id);
-      const text = normalizeLabel(match.slice(2).find(part => part !== undefined) ?? previous ?? id);
+      const text = normalizeLabel(name ?? previous ?? id);
       if (!text || (previous && previous !== id && previous !== text)) return "unsupported_source";
       labels.set(id, text);
-      if (from) edges.push({ from, to: id, label });
+      if (from) edges.push({ from, to: id, label, dotted });
       if (labels.size > 10 || edges.length > 14) return "graph_limit";
-      if (from === id) return "unsupported_source";
-      line = line.slice(match[0].length).trim();
-      if (!line) break;
-      const arrow = /^(?:-->\s*(?:\|([^|]+)\|)?|--\s+(\S(?:.*?\S)?)\s+-->)/u.exec(line);
-      if (!arrow) return "unsupported_source";
-      label = normalizeLabel(arrow[1] ?? arrow[2] ?? "");
       from = id;
-      line = line.slice(arrow[0].length).trim();
-      if (!line) return "unsupported_source";
     }
   }
   return edges.length ? { labels, edges } : "unsupported_source";
@@ -132,7 +136,7 @@ function layout({ labels, edges }: Graph) {
   }
   const height = y - 38;
   if (height > 1700) return;
-  for (const { from, to, label } of edges) {
+  for (const { from, to, label, dotted } of edges) {
     const a = positions.get(from)!;
     const b = positions.get(to)!;
     const top = a.y + a.h;
@@ -141,9 +145,9 @@ function layout({ labels, edges }: Graph) {
     const skip = b.y - top > 64;
     const via = skip ? " H12 V" + (bottom - 16) : "";
     links.push('<path d="M' + a.x + " " + top + " V" + mid + via + " H" + b.x + " V" + bottom +
-      '" stroke="#436686" stroke-width="2.2" fill="none"/><path d="M' + b.x + " " + b.y + ' l-6 -11 h12 Z" fill="#436686"/>');
+      '" stroke="#436686" stroke-width="2.2"' + (dotted ? ' stroke-dasharray="5 4"' : "") + ' fill="none"/><path d="M' + b.x + " " + b.y + ' l-6 -11 h12 Z" fill="#436686"/>');
     if (label) {
-      const x = a.x === b.x ? 250 : a.x === 250 ? b.x : a.x;
+      const x = b.x === 250 ? a.x : b.x;
       const w = Math.min(200, label.length * 15 + 18);
       links.push('<rect x="' + (x - w / 2) + '" y="' + (mid - 12) + '" width="' + w +
         '" height="24" rx="5" fill="#ffffff"/><text x="' + x + '" y="' + (mid + 5) +
@@ -179,6 +183,31 @@ async function rasterize(svg: string): Promise<Buffer | undefined> {
   finally { await worker?.terminate(); active--; }
 }
 
+// Older IM summaries can contain the compact projection itself. Only accept
+// a connected list of whole edges, with repeated names denoting the same node.
+function compactChain(text: string, fenced: boolean): Graph | undefined {
+  const lines = text.split("\n");
+  if (lines.length < 2 || lines.length > 14) return;
+  const labels = new Map<string, string>();
+  const edges: Edge[] = [];
+  const allowSpaces = fenced || text.includes("--[");
+  for (const line of lines) {
+    const match = /^(.+?)\s+(?:--?>|--\[([^\]]+)\]-->)\s+(.+)$/u.exec(line.trim());
+    if (!match) return;
+    const from = match[1]!;
+    const to = match[3]!;
+    if (from === to || (edges.length && !labels.has(from) && !labels.has(to))) return;
+    for (const name of [from, to]) {
+      if (!safeText.test(name) || name.includes("//") || (!allowSpaces && /\s/u.test(name))) return;
+      labels.set(name, name);
+    }
+    const label = normalizeEdgeLabel(match[2] ?? "");
+    if (labels.size > 10 || (label && (!validLabel(label) || [...label].length > 12))) return;
+    edges.push({ from, to, label });
+  }
+  return { labels, edges };
+}
+
 // Older prompts sometimes return a bare chain. Only promote a whole, unambiguous
 // paragraph or text fence. Never extract arrows from a code example or prose.
 function asciiChain(summary: string) {
@@ -194,13 +223,21 @@ function asciiChain(summary: string) {
       const from = index;
       index += part.length;
       if (part.length > 1024 || !part.includes("->")) continue;
-      const names = part.trim().split(/[ \t]+--?>[ \t]+/u);
-      if (names.length < 2 || names.length > 10 || (!fenced && /^(?: {4}|\t)/u.test(part)) ||
+      if (!fenced && /^(?: {4}|\t)/mu.test(part)) continue;
+      const text = part.trim();
+      const leading = fenced ? 0 : part.length - part.trimStart().length;
+      const position = { index: from + leading, length: fenced ? segment.raw.length : text.length };
+      if (text.includes("\n")) {
+        const graph = compactChain(text, fenced);
+        if (graph) return { graph, ...position };
+        continue;
+      }
+      const names = text.split(/[ \t]+--?>[ \t]+/u);
+      if (names.length < 2 || names.length > 10 ||
         names.some(name => !safeText.test(name) || name.includes("//") || (!fenced && /\s/u.test(name)))) continue;
       const labels = new Map(names.map((name, i) => [String(i), name]));
       const edges = names.slice(1).map((_, i) => ({ from: String(i), to: String(i + 1), label: "" }));
-      const leading = fenced ? 0 : part.length - part.trimStart().length;
-      return { graph: { labels, edges }, index: from + leading, length: fenced ? segment.raw.length : part.trim().length };
+      return { graph: { labels, edges }, ...position };
     }
   }
 }

@@ -17,6 +17,7 @@ export function improvementBuild(): Promise<string> {
       new URL("./review-model-requests.js", import.meta.resolve("@aicr/store")),
       new URL(import.meta.resolve("@aicr/mcp-output")),
       new URL("./report-diagram.js", import.meta.resolve("@aicr/outputs")),
+      new URL("./im-markdown.js", import.meta.resolve("@aicr/outputs")),
       new URL(import.meta.resolve("@aicr/llm")), new URL(import.meta.resolve("@aicr/outputs"))];
     const parts = await Promise.all(paths.map(path => readFile(path).then(bytes => createHash("sha256").update(bytes).digest())));
     const hash = createHash("sha256");

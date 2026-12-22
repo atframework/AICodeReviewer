@@ -882,6 +882,8 @@ For Feishu, grant [image upload](https://open.feishu.cn/document/server-docs/im-
 
 Use a short `flowchart TD` with 2–10 nodes, up to two nodes per row and simple `-->` arrows. The local renderer uses Noto Sans SC at 3× density (1500 pixels wide), without a public rendering service. Limit each node label to 96 characters and edge label to 12. The local parser accepts up to 14 edges and 3072 bytes of source. Quote code labels as in `A["Client::Run"] --> B["worker->Flush()"]`. Long names wrap within the node. Keep directives, remote resources and HTML out of the diagram.
 
+For a failure branch, use `A -->|"missing row"| B["Skip item"]`. The local renderer also recognizes dotted arrows, database nodes such as `D[("Table")]` and quoted edge labels. It ignores simple color declarations. For older IM reports, an isolated list of connected arrows can become one image. Put one relationship on each line and reuse the same name for a shared node.
+
 If a label contains unsupported characters, the text fallback uses its node ID or omits the edge caption. It shortens oversized labels. When the graph itself cannot be parsed, the report retains readable relationships only when safe to extract. **Channel delivery** distinguishes size limits, long labels, unsupported characters and syntax errors.
 
 - Use `aicr.skip` when no actionable result should be dispatched, including empty/no-reviewable-code changes.

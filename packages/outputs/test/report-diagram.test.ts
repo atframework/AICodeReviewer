@@ -5,6 +5,7 @@ import {
   createFeishuAppDispatcher, createFeishuBotDispatcher, createWeComAppDispatcher, createWeComBotDispatcher,
   FeishuAppClient, WeComAppClient, PublicationJournal, validateRemotePublicationOperations, type FetchLike, type ReviewProblem,
 } from "../src/index.js";
+import { degradeMermaidBlocksToText } from "../src/im-markdown.js";
 import { reportDiagram } from "../src/report-diagram.js";
 
 const problem: ReviewProblem = { file: "a.ts", line: 1, severity: "high", category: "bug", message: "Unsafe", fingerprint: "p1" };
@@ -222,6 +223,76 @@ it("renders an eight-node C++ review with long qualified names, preserving the i
 
 const mermaid = (edges: string) => "Before\n```mermaid\nflowchart TD\n" + edges + "\n```\nAfter";
 
+const impact = [
+  'A["服务 LoadData"] --> B["Loader::Read"]',
+  'B --> C["Manager::CurrentConfig"]',
+  'C --> D[("Table.get_by_id")]',
+  'D --> E["Item.Id"]',
+  'C -.->|"可空"| F["空指针崩溃"]',
+  'D -- "缺行" --> G["记录丢失"]',
+].join("\n");
+const compactImpact = [
+  "服务 LoadData -> Loader::Read",
+  "Loader::Read -> Manager::CurrentConfig",
+  "Manager::CurrentConfig -> Table.get_by_id",
+  "Table.get_by_id -> Item.Id",
+  'Manager::CurrentConfig --["可空"]--> 空指针崩溃',
+  'Table.get_by_id --["缺行"]--> 记录丢失',
+].join("\n");
+
+it("keeps both labelled failure branches when the IM text converter understands more than simple arrows", async () => {
+  expect(degradeMermaidBlocksToText(mermaid(impact))).toContain(compactImpact);
+  const branches = [
+    "Manager::CurrentConfig -> (可空) 空指针崩溃",
+    "Table.get_by_id -> (缺行) 记录丢失",
+  ];
+  const plain = impact.replace("-.->", "-->").replace('[("Table.get_by_id")]', '["Table.get_by_id"]');
+  for (const edges of [impact, plain, impact.replace('-.->|"可空"|', '-. "可空" .->').replace('D -- "缺行" -->', "D ==>|'缺行'|")]) {
+    const result = await reportDiagram(mermaid(edges), 2);
+    checkPng(result!.png!);
+    expect(result?.ascii?.split("\n")).toEqual([...compactImpact.split("\n").slice(0, 4), ...branches]);
+    expect(result?.summary).toBe("Before\n\nAfter");
+    expect(result?.fallback).toContain(branches.join("\n"));
+  }
+});
+
+it("embeds a branched impact graph or an isolated compact projection at the original Feishu position", async () => {
+  const posts: string[] = [];
+  const uploadImage = vi.fn(async (png: Buffer) => { checkPng(png); return "img_v3_impact"; });
+  const bot = createFeishuBotDispatcher({ webhookUrl: "https://example.invalid/webhook", imageClient: { uploadImage },
+    fetch: async (_, init) => { posts.push(init!.body!); return response({ code: 0 }); } });
+  for (const text of [mermaid(impact), "Before\n\n" + compactImpact + "\n\nAfter", "Before\n```text\n" + compactImpact + "\n```\nAfter"]) {
+    const result = await bot.publishAggregatedProblems([problem], text);
+    expect(result.diagram).toBe(text.includes("mermaid") ? "embedded" : "ascii_embedded");
+    expect(JSON.parse(posts.at(-1)!).card.body.elements).toMatchObject([
+      { tag: "markdown", content: expect.stringContaining("Before") },
+      { tag: "img", img_key: "img_v3_impact", preview: true },
+      { tag: "markdown", content: expect.stringContaining("After") },
+    ]);
+    expect(posts.at(-1)).not.toContain("Loader::Read");
+  }
+  expect(uploadImage).toHaveBeenCalledTimes(3);
+  const solid = await reportDiagram(mermaid(impact.replace("-.->", "-->")), 2);
+  expect(uploadImage.mock.calls[1]![0].equals(solid!.png!)).toBe(true);
+  expect(uploadImage.mock.calls[2]![0].equals(solid!.png!)).toBe(true);
+  expect((await reportDiagram(compactImpact, 1, undefined, false))?.summary).toBe(compactImpact);
+});
+
+it("rejects ambiguous lists, unsafe labels and statements outside the offline grammar", async () => {
+  for (const text of ["A -> B\nC -> D", "A -> B\nB -> A longer paragraph", "A -> B\nB -> https://example.invalid",
+    "A -> B\nB --[<script>]--> C", "```cpp\n" + compactImpact + "\n```"]) {
+    expect(await reportDiagram(text, 1)).toMatchObject({ summary: text, outcome: "missing_source" });
+  }
+  for (const extra of ["click A callback", "%%{init: {}}%%", "A <-->|label| B", "A --- B", "style A fill:url(invalid)"]) {
+    expect(await reportDiagram(mermaid(impact + "\n" + extra), 1)).toMatchObject({ outcome: "unsupported_source" });
+  }
+  for (const label of ["https://example.invalid", "<script>", "@all", "a%20b", "1234567890123"]) {
+    const result = await reportDiagram(mermaid(impact.replace("可空", label)), 1);
+    expect(result?.png).toBeUndefined();
+    expect(result?.summary).not.toContain(label);
+  }
+});
+
 it("keeps code punctuation inside labels as text and normalizes common Mermaid line breaks and edge forms", async () => {
   const graph = await reportDiagram(mermaid('A ["Object->Call(Arg& value)<br/>items[i]"] -- 查询 --> B{"OK?"}\nB -->|a & b| C[完成]'), 1);
   expect(graph?.png?.readUInt32BE(16)).toBe(1500);
@@ -246,5 +317,6 @@ it("distinguishes size, syntax and label limits while retaining safe relationshi
   expect(await reportDiagram(mermaid(large), 1)).toMatchObject({ outcome: "graph_limit", summary: expect.stringContaining("obj->read") });
   expect(await reportDiagram(mermaid("X".repeat(3073)), 1)).toMatchObject({ outcome: "graph_limit", summary: "Before\n\nAfter" });
   const other = await reportDiagram(mermaid('A["obj->load"] -.-> B[Store]'), 1);
-  expect(other).toMatchObject({ outcome: "unsupported_source", summary: expect.stringContaining("obj->load -> Store") });
+  expect(other?.png).toBeDefined();
+  expect(other?.fallback).toContain("obj->load -> Store");
 });

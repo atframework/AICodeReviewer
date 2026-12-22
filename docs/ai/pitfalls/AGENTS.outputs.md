@@ -79,6 +79,10 @@ Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`
   limit and `->` in labels tripped the markup filter. Normalize labels separately
   from edges, escape SVG text and preserve safe fallback relationships. Replay
   the eight-node regression in `packages/outputs/test/report-diagram.test.ts`.
+  Text like `--["missing"]-->` can be the IM conversion of a Mermaid edge.
+  Separate tokenizers used to reject dotted edges and database nodes in the
+  PNG path alone. Share node and edge parsing, unquote captions before validation
+  and replay both the source and the six-edge compact projection in that test.
   A full Feishu card with text arrows can come from conflicting tool guidance,
   missing application image permission or a renderer limit. Keep the shared
   `aicr.publish_summary` description aligned with Output surface. Check the
