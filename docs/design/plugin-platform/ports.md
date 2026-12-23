@@ -25,7 +25,7 @@
 | --- | --- | --- |
 | `ModelCatalog` | `list(filter, cursor) → Page`<br>`resolve(modelRef) → Model`<br>`refresh(snapshot) → revision` | `Model` 包含提供方、模型 ID、协议、上下文窗口、工具支持、推理能力、输入模态、`CacheCaps`、价目版本和有效期 |
 | `ModelProvider` | `capabilities(model) → Caps`<br>`validate(request) → Issues`<br>`stream(request) → stream Frame`<br>`complete(request) → Reply` | `Request` 包含 `purpose`、`modelRef`、`messages`、`tools`、`limits`、`outputSchema`、缓存提示与协议专属字段；`Reply` 包含有序内容块、工具调用、结束原因和 `usageRef` |
-| `ModelProvider` | `classifyError(status, code, phase) → Failure`<br>`normalizeUsage(rawRef, protocolVersion) → CacheUsage` | `Frame` 包含物理请求 ID、`seq`、`kind`、`contentRef`、`toolCallId`；拒绝流结束后的迟到增量与伪造工具 ID；流式与单次调用共用同一套用量归一化逻辑 |
+| `ModelProvider` | `classifyError(status, code, phase) → Failure`<br>`normalizeUsage(rawRef, protocolVersion) → CacheUsage` | `Frame` 包含请求 ID、`seq`、`kind`、`contentRef`、`toolCallId`；拒绝流结束后的迟到增量与伪造工具 ID；流式与单次调用共用同一套用量归一化逻辑 |
 | `CredentialSource` | `acquire(binding, purpose, audience) → Handle`<br>`refresh(handle, version) → Handle`<br>`revoke(handle) → Receipt` | 临近过期的刷新请求按身份合并，避免并发雪崩；即使刷新前已颁发的句柄也逐次校验；密钥明文仅在获权的出口处使用 |
 | `ChainPolicy` | `expand(chain, stage) → Candidate[]`<br>`filter(candidates, requirements) → eligible + excluded`<br>`rank(eligible, stats) → ordered`<br>`next(history, error, remaining) → wait / switch / stop`<br>`settle(attempt, usage) → chargeProposal` | 完整记录所有候选的淘汰原因、优先级、重试时间和预估费用；宿主二次核对资格、账户隔离、窗口与余额，并掌握唯一扣账权 |
 | `AgentEngine` | `open(SessionSpec) → Session`<br>`run(session, turn) → stream AgentEvent`<br>`steer / followUp(InputCommand) → Receipt`<br>`abort(session) → Receipt` | 会话绑定具体实例、当前会话节点（leaf）、工具目录和插件配置版本；区分“已受理”与“实际消费”，取消原因记入控制日志 |
@@ -51,7 +51,7 @@
 - **LDAP**：实现 `begin`、`respond` 和 `Directory`。用户口令换取一次性凭据句柄，在加密连接内查找唯一 DN、执行绑定并解析限深度的成员组。零匹配、多匹配、空口令、明文降级以及组映射过期均需通过拒绝测试。
 - **OIDC**：实现 `discover`、`begin`、`callback`、`refresh` 和 `logout`。持久化 `issuer`、`client`、`state`、`nonce`、PKCE 与回跳地址绑定，严格校验签发方、受众、有效期及一次性授权码，以 `issuer + subject` 作为用户唯一标识。
 - **SAML**：发布 SP 元数据并注册限定 ACS 地址，固定 IdP 信任锚、证书与请求关联。严格校验断言签名、受众、`Destination`、`Recipient`、时间窗及重放 ID，且只消费经成熟安全库校验后的断言节点；首版只验收受控发起的 SP-initiated 登录。
-- **HTTP 机器 API**：提交 `workspaceId`、`repositoryId`、`base`、`head`、`target`、`outputPolicy` 与 `Idempotency-Key`，成功受理返回 `runId`、`statusUrl` 和 `acceptedAt`。未认证返回 `401`，越权返回 `403`，幂等键冲突返回 `409`，非法绑定返回 `422`，超限返回 `429`，且对外错误提示不得泄露其他租户是否存在。详细安全要求见[身份与授权约束](extensions.md#触发身份与授权)。
+- **HTTP 机器 API**：提交 `workspaceId`、`repositoryId`、`base`、`head`、`target`、`outputPolicy` 与 `Idempotency-Key`，按[受理规则](operations.md#评审受理与去重)区分操作和重试，成功受理返回 `runId`、`statusUrl` 和 `acceptedAt`。未认证返回 `401`，越权返回 `403`，幂等键冲突返回 `409`，非法绑定返回 `422`，超限返回 `429`，且对外错误提示不得泄露其他租户是否存在。详细安全要求见[身份与授权约束](extensions.md#触发身份与授权)。
 
 ## source、search、sandbox
 
@@ -62,7 +62,7 @@
 | `RevisionSource` | `listTree(TreeQuery) → Page<Entry>`<br>`statMany(Batch) → 逐项元数据结果`<br>`readMany(ReadBatch) → 逐项 BodyRef 结果` | 见[资源增量获取](agent-resources.md#增量获取与完整性)，固定版本与视图；目录枚举独立于 `listChanges`，明确区分版本不符、无权限、内容缺失与截断 |
 | `RevisionSource` | `readRange(revision, path, range) → BodyRef`<br>`history / blame(ref, cursor) → Page`<br>`materialize(snapshot, paths) → TreeRef`<br>`release(tree) → Receipt` | 按具体 VCS 语义校验路径与版本，视图不全时明确返回缺口；其他插件不得直接接触宿主机绝对路径 |
 | `ResourceDiscovery`、`ResourceResolver` | `declare(DiscoveryInput) → ResourceRule[]`<br>`resolve(rules, candidates, coverage) → accepted + conflicts + gaps` | 见[Agent Resource SDK](agent-resources.md#sdk-接口与接入步骤)，汇总插件资源声明并做冲突解析；可信版本由宿主裁定，解析器不能扩大来源范围 |
-| `ResourceSnapshot`、`ResourceMaterializer` | `stage` / `open`<br>`load` / `release` | 仅宿主有权提交快照与根运行的绑定；各执行节点按固定版本、当前权限和配额按需加载，释放操作幂等 |
+| `ResourceSnapshot`、`ResourceMaterializer` | `stage` / `open`<br>`load` / `release` | 仅宿主有权提交快照与评审任务的绑定；各执行节点按固定版本、当前权限和配额按需加载，释放操作幂等 |
 | `ResourceLifecycle` | `reconcile(binding, previous, current, authority) → affected + cursor`<br>`invalidate(event, cursor) → Receipt` | 仅可信发布或完整对账才能推进当前版本；消费方按目标版本失效，历史评审、分页不全或影子结果均不能触发删除 |
 | `SourceLease` | `acquire(snapshot, view)` / `renew(lease, fence) → Lease`<br>`verify(lease) → validUntil`<br>`release(lease) → Receipt` | `Lease` 包含持有者、`fence`、`expiresAt` 与树摘要；持有者或范围变化时必须重新领取 |
 | `Indexer` | `build(tree, version)` / `incremental(previous, delta) → Index`<br>`verify(index, snapshot) → Coverage`<br>`stats(index) → Usage`<br>`expire(index) → Receipt` | `Index` 记录来源、权限分区、解析器版本、清单摘要和同步进度；不满足增量前提时回退全量重建 |
@@ -97,20 +97,21 @@
 | `KnowledgeSource` | `enumerateChanges(cursor) → Page`<br>`read(ref) → BodyRef`<br>`verify(ref) → EvidenceState`<br>`revoke(ref) → Receipt` | 每次变更带可幂等复用的 `changeId`，来源撤回同步传播到所有派生引用 |
 | `KnowledgeStore` | `snapshot(scope) → Snapshot`<br>`readVersion(id, version) → Entry`<br>`history(id, cursor) → Page`<br>`commit` / `restore` / `tombstone(Change) → head + Receipt` | 宿主校验临时范围与正式范围，禁止直接将临时版本设为正式版本。正式知识单写主库，所有版本仅追加不覆盖；版本切换只移动可见指针，遇到并发冲突重新读取裁决 |
 | `KnowledgeIndexer` | `applyDelta(changeSet) → offset`<br>`checkpoint` / `lag(index) → Watermark`<br>`rebuild` / `compact` / `drop(index) → Receipt` | 严格按序消费变更日志，发现序号缺口先补齐；支持离线构建候选索引后原子切换 |
-| `Retriever`、`Inspection` | `capabilities` / `pin` / `probe` / `enumerate`<br>`search(query, cursor) → Page`<br>`expand(hit, limit) → Evidence[]`<br>`hydrate(hit) → Ref[]`<br>`cancel(queryId) → Receipt` | 见[知识端口规范](knowledge.md#sdk-端口)与[精确查验](knowledge-plugins.md#绑定和调用)，精确存在性检查独立于相似度检索排序 |
+| `Retriever`、`Inspection` | `capabilities` / `pin` / `probe`，可选 `enumerate`<br>`search(query, cursor) → Page`<br>`expand(hit, limit) → Evidence[]`<br>`hydrate(hit) → Ref[]`<br>`cancel(queryId) → Receipt` | 见[知识端口规范](knowledge.md#sdk-端口)与[精确查验](knowledge-plugins.md#绑定和调用)，精确存在性检查独立于相似度检索排序 |
 | `FusionPolicy` | `plan(query) → members`<br>`filter` / `dedupe` / `rank(evidence) → selections`<br>`pack(selections, limit) → segments`<br>`explain(id) → decisions` | 固定阶段输入摘要，输出完整保留全部来源归属与淘汰理由 |
 | `Embedding`、`Reranker` | `embed(textRefs, model) → vectorRefs + dimensions`<br>`score(query, hits, model) → ordered + usageRef` | 嵌入模型与向量维度编入索引键；向外发送文本前校验权限；不同模型的原始得分不直接混比 |
 | `Extractor`、`Judge` | `extract(deltaOrUnit) → obligations`<br>`checkFreshness` / `findGaps(items, observations) → cases`<br>`resolveConflict(case, sources) → decision` | 仅输出结构化变更提案；由独立模型链裁决并交主库按条件提交，冲突或校验失败原地重试 |
-| `Evaluator` | `sample(cohort, seed) → CaseSet`<br>`replay(caseSet, arms) → Trial[]`<br>`score(trial, labels) → Metrics`<br>`compare(trials) → Comparison`<br>`export(id) → BodyRef` | [技能与知识共用](sdd.md#技能路由与知识库共用的评估流程)样本版本、分母与缺失项。可注册[知识专项指标](knowledge-plugins.md#知识评估插件)，评测运行不得回写正式知识库和策略 |
+| `Evaluator` | `sample(cohort, seed) → CaseSet`<br>`replay(caseSet, arms) → Trial[]`<br>`score(trial, labels) → Metrics`<br>`compare(trials) → Comparison`<br>`export(id) → BodyRef` | [技能与知识共用](sdd.md#技能路由与知识库共用的评估流程)样本版本、分母与缺失项。宿主统一调度并校验结果，评测运行不得回写正式知识库和策略 |
+| `Scorer` | `score(trial, labels) → Metrics` | [专项评分插件](knowledge-plugins.md#知识评估插件)只处理已获授权的单组数据。`Ports[Port.Scorer]` 对应 `Scorer`，复用 `Evaluator` 的评分签名，不能重新抽样、判定通过或发布 |
 
 ## output、feedback、live
 
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
-| `Delivery` | `prepare(resultRef, target, policy) → Intent`<br>`send` / `reconcile(storedIntent) → Receipt` | `Intent` 绑定实例、目标对象、动作、内容摘要、凭据用途与幂等键，按目的地和动作逐项对账 |
-| `Egress` | `prepare(resultRef, destination, method, template, credential) → Intent`<br>`dispatch` / `status(intentId, digest) → Receipt` | 发送权限与状态查询权限分开授权，已冻结的投递正文不可再次编辑；非投递用途的网络请求走独立受限出口 |
+| `Delivery` | `prepare(resultRef, target, policy) → Intent`<br>`send(storedIntent) → Receipt`<br>可选 `reconcile(storedIntent) → Receipt` | `Intent` 绑定实例、目标对象、动作、内容摘要、凭据用途与幂等键，按目的地和动作逐项对账。未协商查询能力时，结果未知的写入等待可信回执或人工对账，禁止试发 |
+| `Egress` | `prepare(resultRef, destination, method, template, credential) → Intent`<br>`dispatch(intentId, digest) → Receipt`<br>可选 `status(intentId, digest) → Receipt` | 发送权限与状态查询权限分开授权，已冻结的投递正文不可再次编辑；非投递用途的网络请求走独立受限出口 |
 | `Feedback` | `normalize(verifiedEvent) → externalObject + actor + action`<br>`correlate(object) → resultRef`<br>`apply(Change) → Receipt` | 反馈事件必须绑定已发布对象和有权操作者，显式处理重复与乱序；外部对象被删除或转交后不自动认领 |
-| `Quality`、`Improvement` | `sample(policy) → cases`<br>`detect(outcome) → signals`<br>`cluster(signals) → groups`<br>`verify(group) → verdict`<br>`propose(verdict) → changeRef`<br>`compare(changeRef, cases) → Trial[]` | 运行故障诊断、质量抽检和知识维护彼此隔离。[技能修改](skill-optimization.md#插件接入和管理端)和[知识策略修改](knowledge-evaluation.md#检索与融合策略的自动优化)共用隔离评测，插件不能自行发布。知识策略由宿主自动验证和发布，新技能和正文变更须经人工审核 |
+| `Quality`、`Improvement` | `sample(policy) → cases`<br>`detect(outcome) → signals`<br>`cluster(signals) → groups`<br>`verify(group) → verdict`<br>`propose(verdict) → changeRef`<br>`compare(changeRef, cases) → Trial[]` | 运行故障诊断、质量抽检和知识维护彼此隔离。[技能修改](skill-optimization.md#插件接入和管理端)和[知识策略修改](knowledge-evaluation.md#检索与融合策略的自动优化)共用隔离评测，插件不能自行发布。输出按[发布权限](sdd.md#谁能修改和发布)处理。技能只返回建议和验证结果 |
 | `LiveObserver`、`LiveProjection` | `subscribe(filter, cursor) → stream Event`<br>`ack(seq)` / `close() → Receipt`<br>`project(event) → Fields` | 投影只读，不得遮盖或改写原始事件；仅在具备相应查看权时开放正文读取 |
 | `LiveAdvisor`、`LiveAction` | `suggest(snapshot) → Advice[]`<br>`describe() → Actions`<br>`validate(command) → Issues`<br>`execute(command)` / `status(operationId) → Receipt` | `Command` 携带 `executionId`、目标会话节点、预期状态与输入引用；查看权与操作权严格分离，见[实时详情扩展](sdd.md#实时过程的插件接口) |
 
@@ -124,9 +125,9 @@
 | `Queue` | `enqueue(job, key, due) → Receipt`<br>`claim(filter, ttl)` / `renew(lease) → Lease`<br>`ack` / `retry` / `deadLetter(lease, outcome) → Receipt` | 租约到期允许其他副本接管；`ack` 不能用来确认结果不明的外部副作用；重试保留原去重键与退避时间 |
 | `Cache` | `getMany(namespace, keys) → hits + misses`<br>`put(key, ref, ttl, expectedEpoch) → status`<br>`invalidate(scope, epoch) → Receipt` | 带 TTL、容量上限和 epoch 版本号，只有后端支持条件写时才声明 CAS 能力；缓存异常一律回源 |
 | `BlobStore` | `begin(meta) → upload`<br>`part(upload, index, digest, body) → partRef`<br>`complete(upload, parts, condition) → version`<br>`abort(upload) → Receipt` | 强制内容摘要校验、条件提交与孤儿对象清理；内部对象引用不等于可供用户直接访问的 URL |
-| `BlobStore` | `read(version, range) → stream bytes`<br>`head(version) → Meta`<br>`delete(version)` / `sweep(before) → Receipt` | 删除操作需遍历全部历史版本并记录未完成对象；备份恢复前必须先重放删除清单 |
+| `BlobStore` | `read(version, range) → stream bytes`<br>`head(version) → Meta`<br>`delete(version)` / `sweep(before) → Receipt` | 删除操作需遍历全部历史版本并记录未完成对象；按[存储能力检查](plugin-data.md#存储能力检查)验证撤销、到期与备份恢复 |
 | `Telemetry` | `metrics(points)` / `trace(spans)` / `log(records)` / `audit(events) → Ack`<br>`flush(deadline) → pending`<br>`health() → status` | 批次带去重键、低基数资源标签和丢弃计数；普通观测使用有界队列，安全审计走独立持久通道 |
-| `Redactor`、`Quota`、`Pricing` | `redact(bodyRef, policy) → safeRef + classes`<br>`estimate(plan) → Limit`<br>`quote(usage, priceVersion) → money` | [后台预占和结算](background-budget.md#预占结算与接管)由宿主按物理调用登记。扩展插件只能收紧脱敏规则或缩小配额；价格缺失记为未知而非免费；严禁把明文传给未授权插件 |
+| `Redactor`、`Quota`、`Pricing` | `redact(bodyRef, policy) → safeRef + classes`<br>`estimate(plan) → Limit`<br>`quote(usage, priceVersion) → money` | [后台预占和结算](background-budget.md#预占结算与接管)由宿主按调用登记。扩展插件只能收紧脱敏规则或缩小配额；价格缺失记为未知而非免费；严禁把明文传给未授权插件 |
 | `Retention`、`Backup` | `enumerate(scope, cutoff) → Page`<br>`purge(Change) → Receipt`<br>`snapshot(scope) → manifest`<br>`verify(manifest) → report` | 宿主按[安装记录和期限](plugin-data.md#卸载后如何自动清理)授权删除，卸载后仍能独立执行和核验；备份恢复必须逐项验证保留策略、对象完整性、删除标记和活动租约 |
 | `AdminContribution` | `describe(locale, capabilities) → fields + cards + actions`<br>`preview(config, sample) → View` | 仅返回受控的声明式 UI 组件描述，语言键与操作 ID 对照插件清单校验；严禁注入插件脚本、任意 HTML 或直接查询控制库 |
 

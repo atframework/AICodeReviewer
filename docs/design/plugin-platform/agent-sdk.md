@@ -14,7 +14,7 @@
 
 ## Agent Resource SDK
 
-[评审前资源快照规范](agent-resources.md)详细定义了五个资源端口以及 Git、SVN、P4 的版本边界。在根任务进入分类或规划前，宿主先按工作区策略固定可信来源，汇总各插件声明并增量拉取资源，校验无误后提交资源快照。`SkillSource` 只从当前节点有权访问的快照中读取内容，禁止重新扫描本地工作区；资源提供者只交付受权引用，后续的技能激活、附属文件读取和工具调用权限均另行逐次校验。
+[评审前资源快照规范](agent-resources.md)详细定义了五个资源端口以及 Git、SVN、P4 的版本边界。在评审任务进入分类或规划前，宿主先按工作区策略固定可信来源，汇总各插件声明并增量拉取资源，校验无误后提交资源快照。`SkillSource` 只从当前节点有权访问的快照中读取内容，禁止重新扫描本地工作区；资源提供者只交付受权引用，后续的技能激活、附属文件读取和工具调用权限均另行逐次校验。
 
 ## Agent loop
 
@@ -73,7 +73,7 @@ flowchart TD
 
 1. **单一主循环**：宿主在 `session.open` 或 `session.resume` 阶段装配可信扩展、绑定事件监听器，随后启动一次 `run`。底层回合由 Pi 推进，`LoopPolicy` 只能在允许的切入点提出建议，任何插件不得在内部另起一套模型请求循环。同一时刻，每个逻辑节点最多只有一个活动运行持有当前 `fence`。
 2. **输入优先级**：每轮开始先检查强制取消与超时，再按顺序处理人工纠偏（`steer`）、工具返回、依赖结果和追问（`followUp`）。人工纠偏在可安全中断的边界注入，已派发的工具调用先完成结果落库；追问则在本轮工作收尾后开启下一回合，只要存在未消费的人工输入，就禁止任务静默结束。
-3. **与 Pi 1.9.0 事件映射**：对照 [Pi 扩展类型定义](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/src/core/extensions/types.ts)，`before_agent_start` 只接收宿主合成后的最终补丁；`context` 与 `context_with_system` 共享同一变换版本；`tool_call` 允许拦截调用，允许修改的参数在宿主桥内校验后生效；`tool_result` 只负责投影 Agent 可见的回包视图；`message_update` 仅用于流式回放，`message_end` 不对已经结算过的物理请求重复计费。
+3. **与 Pi 1.9.0 事件映射**：对照 [Pi 扩展类型定义](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/src/core/extensions/types.ts)，`before_agent_start` 只接收宿主合成后的最终补丁；`context` 与 `context_with_system` 共享同一变换版本；`tool_call` 允许拦截调用，允许修改的参数在宿主桥内校验后生效；`tool_result` 只负责投影 Agent 可见的回包视图；`message_update` 仅用于流式回放，`message_end` 不对已经结算过的请求重复计费。
 4. **继续、等待与收尾**：每轮 `turn.run` 结束后，宿主检查是否产生新信息、还有哪些未决检查项以及剩余次数。选择 `wait` 时必须声明可达的依赖 ID 与截止时间，等待期间释放模型并发槽；选择 `continue` 时必须有新资料、新人工输入或明确的修复目标。宿主按[循环与重试规则](loop-guard.md)拦截工具死循环、流程无效回退和连续停滞——达到软阈值时最多允许一次禁用工具的收尾总结，达到硬上限立刻停止新派发。只有必需校验器全部通过且没有未结工具时才允许 `settle`；`agent_before_settle` 可提出补充核查建议，最终只有 `agent_settled` 与 Worker 正常退出同时满足，宿主才进入报告验收。若进程异常退出，候选草稿仅保留供排障，严禁发布。
 5. **中断与恢复**：取消操作先落库取消状态，再用独立的清理时限通知引擎、MCP 服务和子任务；故障恢复只能基于已提交的会话节点和已核实的执行记录。旧尝试迟到的事件一律归入诊断日志，已发出但结果不明的外部写操作绝不自动重放。
 
@@ -117,7 +117,7 @@ interface SkillSelector {
 
 - **安装与清单校验**：安装时声明技能根目录、固定版本、适用角色、路径规则、语言与依赖。宿主解析文档头（frontmatter），校验目录名、`name`、`description`、编码和字节上限，并按[路径格式规则](skill-invocation.md#目标格式与匹配顺序)编译 `paths`。`PathDecision` 由宿主计算（规则序号从 0 开始，路径引用按权限过滤），插件不得伪造匹配结果。版本以 `owner + name + digest` 唯一标识；重名技能必须配置显式别名，目录碰撞、循环依赖、符号链接越界和越权引用在预检阶段全部拦截。
 - **来源隔离与读取**：每次任务汇总部署级、工作区级和仓库级技能，其中仓库级技能仅视作该代码版本下的不可信文本说明。仓库内文件统一通过 `RevisionSource.readRange` 读取，插件包内文件从已锁定的发布包读取，均记录权限与摘要；旧包若仅含正文，绝不猜测相对路径或回退到宿主机当前目录。必需资源缺失时阻塞任务，可选资源缺失则记明未激活原因。
-- **发现、分流与激活**：`InvocationPolicy` 定义见[调用策略规范](skill-invocation.md)。`skill.discover` 严格区分管理清单、手动菜单和自动目录，`disable-model-invocation: true` 的条目从所有自动流程（包括 `force_skills`）中剔除。`skill.select` 只面向自动候选，并严格执行根运行固定的[分流结果](skill-routing.md#全局默认值与工作区开关)：规则组由宿主按路径规则和配额加载，不调用 `SkillSelector` 也不暴露技能选择工具；路由组则校验规划建议与执行期补选。两组都同样合并已授权的强制项、必需项和用户显式 `skill.invoke` 命令，先去重再按依赖顺序加载，`skill.activate` 复验并登记实际加载版本（允许结果为空）。必需技能装不下时进入上下文容量处理，可选技能延迟加载；子 Agent 独立筛选自身目录，不继承父会话正文。
+- **发现、分流与激活**：`InvocationPolicy` 定义见[调用策略规范](skill-invocation.md)。`skill.discover` 严格区分管理清单、手动菜单和自动目录，`disable-model-invocation: true` 的条目从所有自动流程（包括 `force_skills`）中剔除。`skill.select` 只面向自动候选，并严格执行评审任务固定的[分流结果](skill-routing.md#全局默认值与工作区开关)：规则组由宿主按路径规则和配额加载，不调用 `SkillSelector` 也不暴露技能选择工具；路由组则校验规划建议与执行期补选。两组都同样合并已授权的强制项、必需项和用户显式 `skill.invoke` 命令，先去重再按依赖顺序加载，`skill.activate` 复验并登记实际加载版本（允许结果为空）。必需技能装不下时进入上下文容量处理，可选技能延迟加载；子 Agent 独立筛选自身目录，不继承父会话正文。
 - **附属文件与停用**：`skill.read` 仅允许按登记的 `resourceId` 分页读取；`allowed-tools` 只可缩减当前工具集，不能扩权；技能包内的脚本不会因为出现在清单里就获得执行权限，必须映射到管理员批准的工具与沙箱；仓库说明严禁覆盖平台保护规则。角色结束、权限撤销或上下文替换时，通过 `skill.deactivate` 清除活动引用并保留版本与消耗记录。任务恢复前须先核对[来源版本与撤销记录](skill-summary-lifecycle.md)，已删除或换版的生成摘要严禁恢复，受影响的上下文从干净边界重建。Admin 清晰展示候选列表、选中原因、本轮实际加载版本、引用读取、token 消耗与停用原因；技能自带的提示词与示例由对应插件包维护。
 
 ## MCP
@@ -187,12 +187,12 @@ interface SessionMemory {
 
 | 触发点 | 执行先后顺序 | 拒绝或失败时的处理 |
 | --- | --- | --- |
-| 根运行准备 | `source.resolve → resource.discover → 各来源枚举与增量拉取 → resource.resolve → resource.snapshot → 分类与规划` | 必需资源缺失时阻塞；快照提交前禁止向评审模型发起任何请求；任务接管须复核原快照 |
+| 评审准备 | `source.resolve → resource.discover → 各来源枚举与增量拉取 → resource.resolve → resource.snapshot → 分类与规划` | 必需资源缺失时阻塞；快照提交前禁止向评审模型发起任何请求；任务接管须复核原快照 |
 | 会话准备 | `session.open → skill.discover → mcp.connect → mcp.discover → 冻结节点目录 → loop.run` | 按逆序关闭已打开的连接；必需资源或工具不完整时拒绝启动该节点模型调用 |
 | 进入回合 | `turn.run → input.consume → skill.select → 按已批准计划 skill.activate → prompt.resolve → prompt.patch` | 未消费命令继续留在队列；已消费输入随检查点持久化，恢复时绝不重复应用 |
 | 执行期补选技能 | 在工具调用内按需执行 `skill.search`、`skill.describe` → 模型提交技能 ID → `skill.select` 复核 → 下一安全边界执行 `skill.activate` | 模型返回空列表则正常继续；越界、过期或依赖未满足时返回受限原因，不加载正文 |
 | 构造模型输入 | `context.collect → retrieve → filter → rank → pack → measure → 按需执行 cut/compact/validate/checkpoint → model.prepare → 最终复测 → loop.guard → model.request` | 无法装入窗口时触发硬上限恢复；未通过最终复测的消息严禁发出 |
-| 模型请求失败 | `model.settle → 评估重放安全性 → model.retry → 退避等待或切换候选 → 复验后再次发送` | 仅宿主有权重试；先核对已发工具状态，禁用底层隐式重传；每次物理发送独立结算 |
+| 模型请求失败 | `model.settle → 评估重放安全性 → model.retry → 退避等待或切换候选 → 复验后再次发送` | 仅宿主有权重试；先核对已发工具状态，禁用底层隐式重传；每次发送独立结算 |
 | 执行工具 | `tool.invoke` 内先复核参数并执行 `loop.guard` → 按需执行 `mcp.call` → 落库原始记录 → `tool.present` → 整组配对 | 被拒调用同样生成带原调用 ID 的安全错误回包；原始记录与可见视图分开保存 |
 | 结束回合 | 最终用量到达即执行 `model.settle`，待整组工具完成后结束 `turn.run`，随后执行 `loop.decide → loop.guard` | 未决写操作须先对账；剩余配额不足时停止继续派生动作 |
 | 正常收尾 | `loop.settle → session.checkpoint → session.close → 宿主验收` | 清理阶段逆序停用 Skill 与 MCP；异常退出保留诊断信息，不把检查点当作成功报告 |

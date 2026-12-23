@@ -7,7 +7,7 @@
 产品代码尚未启动实施，后续将从 P01 的现行行为清单开始。首版正式接入 LLM Wiki 与 CodeGraph，逐次增量维护与定期分区轮检并行运行；
 `billion-context` 作为[会话上下文插件](docs/design/plugin-platform/context-execution.md#billion-context)单独验收。
 [技能路由评估](docs/design/plugin-platform/plan.md#技能路由的配对评估)按同一次变更核对技能选择、完整评审和共同遗漏，另用固定回归集做离线消融实验。
-[技能自循环改进](docs/design/plugin-platform/plan.md#技能自动优化和新技能审核)根据复核结果优化摘要、描述和路径规则。发现缺少的技能后生成草稿，经独立验证和人工审核后发布。
+[技能修改建议和新技能草稿](docs/design/plugin-platform/plan.md#技能修改建议和新技能草稿)通过隔离试验验证效果。有权限的维护者自行修改技能或提交到仓库，后续按可信版本复查。
 [知识库持续评估](docs/design/plugin-platform/plan.md#知识库持续评估与自动优化)复用技能路由的评估和自循环改进流程，跟踪每次更新的长期收益与多库边际贡献，用蜕变测试复查知识变化，按预设条件自动优化、发布和回退检索与融合策略。
 [工作区数据与资源管理](docs/design/plugin-platform/plan.md#变更知识后台预算与插件数据)按变更隔离未合并知识，统一限制后台费用与并发。插件升级时验证数据迁移，卸载后由宿主按期限自动清理。
 新平台采用空库全新部署，旧数据归档后按需导入知识与历史记录。下方继续独立跟踪现行版本的未完成验收项。

@@ -57,6 +57,8 @@ CLI 和 HTTP 服务统一调用同一套宿主业务用例。`dashboard` 只通�
 
 引入插件目录后，workspace glob 需覆盖 `plugins/*/*`，并同步更新 TypeScript project references、Vitest 测试匹配、覆盖率范围、ESLint、根构建与清理脚本、发行清单、容器镜像资产复制、文档字段生成以及 CI 流水线。消费测试必须基于打包后的真实发布产物运行。`@aicr/plugin-sdk` 必须能独立打包并在空白 pnpm 项目中直接安装编译，不得依赖未发布的 workspace 包、源码路径别名、宿主的依赖提升（hoist）或应用启动副作用。
 
+一个 SDK 包通过子路径分别导出领域接口和测试工具。只给确有替换或组合需求的能力定义端口，内部辅助函数留在所属模块。Cordis 只在 `plugin-host` 内装配和释放实例。Pi 运行单个会话，AICR 管理任务依赖、授权与恢复。技能和知识共用 `runtime/src/evaluation` 的抽样、回放、统计和预算。专项评分只实现 [Scorer](ports.md#knowledgeevaluation)，无需单独的 SDK 包或调度器。
+
 ## 允许的包依赖
 
 下表定义了静态生产依赖白名单（左列包名省略 `@aicr/` 前缀）。所有内部包只能通过 `package.json` 声明的 `exports` 入口导入。运行时回调与依赖注入不构成静态反向导入；SDK 只定义数据结构与接口，不负责实例化具体服务。

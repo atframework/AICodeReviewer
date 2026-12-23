@@ -49,7 +49,7 @@
 | 端口 | 核心操作 | 规范与回归边界 |
 | --- | --- | --- |
 | `RevisionSource` | `resolve`、`listChanges`、`listTree`、`statMany`、`readMany`、`diff`、`readRange`、`history`、`blame`、`materialize`、`release` | Git 固定完整提交 SHA、父提交、fork 信息与子模块；SVN 固定 revision 与路径历史；P4 固定 CL、depot 与 stream view；多仓库场景各自携带独立范围 |
-| [Agent Resource SDK](agent-resources.md) | `declare`、`resolve`、`stage`、`open`、`load`、`release`、`reconcile`、`invalidate` | 取代现行本地树扫描、`policyRoot` 补缺和 Git 规则特例；每次根评审先对照可信清单增量拉取，快照提交后再规划 |
+| [Agent Resource SDK](agent-resources.md) | `declare`、`resolve`、`stage`、`open`、`load`、`release`、`reconcile`、`invalidate` | 取代现行本地树扫描、`policyRoot` 补缺和 Git 规则特例；每次评审先对照可信清单增量拉取，快照提交后再规划 |
 | `SourceLease` | `acquire`、`renew`、`verify`、`release` | 缓存键包含工作区、实例、仓库、路径策略、版本和视图；拉取或命中缓存前均复验权限，严禁把浮动 `HEAD` 当作固定版本 |
 | `Indexer` | `build`、`incremental`、`verify`、`stats`、`expire` | `tgrep` 做增量前必须验证前驱树和工具版本，不匹配则回退全量重建并计入成本；无索引时按声明退回有界路径读取 |
 | `Search` | `plan`、`query`、`expand`、`rerank`、`cite` | 返回固定引用、行号范围、续页游标、截断原因、命中项与开销；支持 AST、符号、代码图和跨仓检索；所有引用必须回读固定源码确认 |
@@ -82,7 +82,7 @@
 | `session.open`、`session.resume` | 资源加载、扩展绑定与会话恢复 | 选择已批准扩展、固定会话节点和工具子集；恢复后复验作用域 |
 | `skill.discover`、`select`、`invoke`、`activate`、`revoke` | 宿主筛选目录、受理用户命令并注入固定技能内容 | 见[调用策略](skill-invocation.md)，同时约束初始提示、纠偏、追问与额外挂载；仅手动技能不进入 Pi 按名展开目录 |
 | `skill.summarize`、`publish`、`index`、`search`、`describe` | 工作区私有摘要生成与检索，规划选用及执行补选 | 见[技能路由](skill-routing.md)，保留作者说明作为回退基线；摘要仅辅助筛选，正文与引用另行受控加载 |
-| `loop.guard`、`model.retry` | 宿主工具桥、任务调度器与模型出口 | 见[循环保护与重试](loop-guard.md)，覆盖 Pi 自动续轮、委派和嵌套工具；宿主按物理尝试逐次放行 |
+| `loop.guard`、`model.retry` | 宿主工具桥、任务调度器与模型出口 | 见[循环保护与重试](loop-guard.md)，覆盖 Pi 自动续轮、委派和嵌套工具；宿主在每次发送前检查权限与额度 |
 | `prompt.resolve`、`prompt.patch` | 宿主解析模板资源，`before_agent_start` | 仅修改具名内容块，完整记录差异与最终摘要 |
 | `context.collect`、`context.retrieve` | 宿主收集源码、历史、知识和工具结果 | 追加带版本与权限标识的片段，拒绝跨工作区引用 |
 | `context.filter`、`rank`、`pack` | `context`、`context_with_system` | 支持去重、降权、裁剪、重排与补充，但严禁破坏系统保护规则或拆散工具调用配对 |

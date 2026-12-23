@@ -34,6 +34,7 @@
 并发专项委派与前缀缓存按[执行设计](../design/plugin-platform/agent-execution.md)和[缓存管理](../design/plugin-platform/context-cache.md)核对，
 回合循环、Skill、MCP 与上下文管理按[基础 SDK](../design/plugin-platform/agent-sdk.md)和[上下文执行规程](../design/plugin-platform/context-execution.md)验收。
 `billion-context` 仅负责长会话上下文；LLM Wiki 与 CodeGraph、逐次增量维护及定期分区轮检按[插件实现](../design/plugin-platform/knowledge-plugins.md)和[核查与轮检](../design/plugin-platform/knowledge-audit.md)验收。
+[技能修改建议](../design/plugin-platform/skill-optimization.md)只在隔离环境中验证，由维护者手动修改或提交。按[跨模块验收](../design/plugin-platform/plan.md#跨模块验收)核对版本、去重、取消、清理和发布权限。
 [临时知识](../design/plugin-platform/knowledge.md#未合并代码的知识管理)、[后台预算](../design/plugin-platform/background-budget.md)和[插件数据迁移与清理](../design/plugin-platform/plugin-data.md)按工作区分别验证，覆盖合入、跨日对账和卸载到期后的自动清理。
 在新平台代码落地前，运行时行为、模板归属与可用能力仍以现行代码和专题文档为准。
 

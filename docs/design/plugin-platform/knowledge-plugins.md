@@ -31,7 +31,7 @@ type Observation =
 type Metered<T> = { value: T, usageRef: string, warnings: string[] }
 interface Inspection {
   capabilities(call: Call): Promise<Capabilities>
-  pin(input: { revision: string, head?: string, scopeRef: string }, call: Call): Promise<Snapshot>
+  pin(input: { revision: string, head?: string, indexHead?: string, scopeRef: string }, call: Call): Promise<Snapshot>
   probe(input: Probe, call: Call): Promise<Metered<Observation>>
   enumerate?(input: { snapshot: Snapshot, cursor?: string, limit: number },
             call: Call): Promise<Metered<{ ids: string[], next?: string }>>
@@ -39,9 +39,9 @@ interface Inspection {
 ```
 
 - **显式能力协商**：知识插件在清单中声明 `knowledge.inspection` 和对应的读写端口。宿主不会假设所有插件都支持全量枚举、精确确认缺失、写入或图多跳展开——不支持枚举的后端应在 `capabilities` 中如实声明，主知识库则必须支持枚举、来源反查与版本提交。精确存在性检查仅适用于已明确定义的键空间；当别名无法消歧或后端只能给出相似度分数时，必须返回 `unknown`。
-- **快照固定与绑定**：宿主先基于可信来源构造检查项，再并发调用各适用实例的 `pin` 校验作用域、代码版本、权限和有效期；后续同一任务中的 `search`、`probe` 与 `hydrate` 全部绑定该快照。不支持版本固定的实例只能提供探索性线索，不得进入可复现评测；所有分页游标严格绑定实例、快照、过滤摘要与排序方式。
+- **快照固定与绑定**。受理前按代码版本和可见范围取得 `Snapshot` 引用，随评审一起保存。主库可调用 `pin` 核对已发布的版本。影子实例只记录宿主已有的版本引用，缺失时标为不可比，不能让正式评审等待额外的检索或建库。查询、故障恢复和评估只使用已保存的 `head`、`indexHead` 和来源版本。需要重新打开快照时向 `pin` 传入原 `head` 和已有的 `indexHead`，校验返回版本、范围、权限和有效期。不能还原时记录缺口，不换用最新快照。`search`、`probe`、`hydrate` 及分页游标均须匹配原快照。无法固定版本的实例只能单独提供探索性线索，不参与正式检索或可复现评测。独立轮检按本轮清单固定自己的快照。
 - **可核验的缺失依据**：`coverageReceipt` 指向已核查的键空间、索引同步进度、来源清单、解析失败范围以及查询摘要。只有当该库明确声明支持精确查验、扫描范围完整且业务上应覆盖该关系时，`absent` 才能记为 `content_gap`（检索排名与投递遗漏则另由检索日志诊断）。
-- **细粒度资源计费**：每次物理调用独立记录排队时间、执行耗时、CPU、峰值内存、IO、网络、存储、模型请求与命中情况。共享建索引费用按实例和版本记一笔总账，再向每次消费提供分摊视图；缺乏进程隔离的共享内存开销标注为 `estimated`，严禁重复累加。
+- **细粒度资源计费**：每次调用独立记录排队时间、执行耗时、CPU、峰值内存、IO、网络、存储、模型请求与命中情况。共享建索引费用按实例和版本记一笔总账，再向每次消费提供分摊视图；缺乏进程隔离的共享内存开销标注为 `estimated`，严禁重复累加。
 
 ## LLM Wiki
 
@@ -81,7 +81,7 @@ interface Inspection {
 新库接入现有 `Retriever` 和 `Inspection` 后，即可参加[单库、融合与移除对照](knowledge-evaluation.md#方案对比和多库边际贡献)。通用指标由宿主按检查项、引用与费用回执计算。需要评估新关系时，允许同包或独立插件只提供专项评分。评估插件无须实现一套抽样、回放、报表和发布流程。
 
 1. **声明范围**。在清单的 `evaluation` 贡献中登记检查项类型、关系、所需快照能力、指标定义和可选的测试语料引用。测试语料由输入、变换和预期关系组成，只在隔离副本里运行。宿主以声明与实际能力的交集确定可比项。不能在查询前过滤权限时禁止调用，不能固定版本时只做当次观测，不能据此发布。近似检索无命中仍按 `unknown` 处理。
-2. **注册评分方法**。`@aicr/plugin-sdk/contracts/evaluation` 给现有 `Evaluator` 增加仅提供 `score` 的注册方式。清单生成贡献 ID、指标 ID、单位、聚合方式和中英文文案键。插件通过 `ctx.provide(Port.Evaluator, Evaluation.PathCoverage, scorer)` 注册。下面以多跳证据路径为例。
+2. **注册评分方法**。`@aicr/plugin-sdk/contracts/evaluation` 导出 `Evaluator` 和 `Scorer`。前者由宿主统一调度，后者只需要实现 `score`。插件清单声明贡献 ID、指标 ID、单位、聚合方式和中英文文案键。以下以多跳证据路径为例。
 3. **执行和汇总**。宿主在 `evaluation.run` 执行前核对版本、权限、适用范围、配额和独立依据。固定样本后把匿名的单组观察、获准读取的检查项和对照依据交给评分方法，结束后核验返回值、超时与用量。插件只能提交自己命名空间内的指标，不能覆盖宿主指标、修改分组或裁定自身方案通过。需要模型核验时使用独立评估链，依据不足时保留未决状态。
 4. **展示和升级**。Admin 按清单渲染适用范围、单位、好坏方向、分母、区间与缺失原因。新增关系无需修改宿主或前端枚举。指标定义、语料或适用条件变化时递增版本，不跨版本累加。停用插件后停止新作业，保留已获准存储的指标定义和历史计量。
 
@@ -98,10 +98,15 @@ type ObservationValue =
 type MetricObservation = {
   metricId: string, version: string, obligationId: string, result: ObservationValue
 }
-type KnowledgeScorer = Pick<Evaluator, "score">
+// SDK 复用评分方法的签名，插件只导入 Scorer。
+type Scorer = Pick<Evaluator, "score">
+
+// 在插件的 activate 中注册，scorePaths 由插件实现。
+const scorer: Scorer = { score: scorePaths }
+ctx.provide(Port.Scorer, Evaluation.PathCoverage, scorer)
 ```
 
-`score({ trial, labels }, call)` 返回的 `Metrics` 包含 `observations: MetricObservation[]` 与 `usageRef`。宿主校验检查项归属、唯一性、数值范围和单位。比率先按检查项去重再合并分子分母，分布保留样本或可合并的直方图。零分母不参与排序。未返回的应评项计入缺失数。未授权的原文、任意标签和脚本均不得写入统计结果。
+`score({ trial, labels }, call)` 返回的 `Metrics` 包含 `observations: MetricObservation[]` 与 `usageRef`。进程内和远程模式都只向该插件开放评分方法。宿主校验检查项归属、唯一性、数值范围和单位。比率先按检查项去重再合并分子分母，分布保留样本或可合并的直方图。零分母不参与排序。未返回的应评项计入缺失数。未授权的原文、任意标签和脚本均不得写入统计结果。
 
 | 插件或验证样例 | 独立输入 | 专项指标 |
 | --- | --- | --- |
