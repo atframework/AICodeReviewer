@@ -1,8 +1,9 @@
 # 内置评审 Agent 运行时设计
 
-本文约定 [A01–A08](../../Plan.md) 的实现与验收。设计基线为 Pi 1.7.0 和 AICR `c2b4a7d`。Pi 的版本及候选插件见[来源记录](sources/builtin-agent.md)。
+当前内置运行时的版本以[工作区依赖](../../packages/agents/package.json)和锁文件为准。
+Pi 1.7.0 的初始试验见[来源记录](sources/builtin-agent.md)。本轮 SDK 调研及目标边界见[插件平台白皮书](../design/plugin-platform/whitepaper.md)。
 
-## 当前试用路径
+## 当前执行路径
 
 `agent.default: builtin` 启动 `packages/agents/src/builtin-worker.ts` 的编译产物。
 `packages/server/src/builtin-agent-process.ts` 通过非 TTY stdio 交换版本化 JSON 帧，
@@ -73,17 +74,18 @@ Admin 或配置文件编辑，数据库覆盖要求格式 4。其他 provider �
 
 ## 现有代码与接入边界
 
-| 当前入口 | 已有行为 | 实施落点 |
-| --- | --- | --- |
-| `packages/core/src/config.ts`、`packages/agents/src/factory.ts` | 全局默认 kilo，7 种 CLI adapter；另有 `native-llm` 直连选择。现有 pi adapter 走外部进程、生成配置和 MCP bridge。 | 迁移期间引入显式 `agent.default: builtin`；沿用 workspace 选项与 generation，最终只构造一种 worker。 |
-| `packages/server/src/bootstrap.ts`、`review-orchestrator.ts` | 从命名组得到 enriched ModelSpec；负责准备评审、补取上下文、故障切换、终态与输出。 | 保留宿主引擎和事件入口，将单次 Agent 执行替换为 SDK session；分类和压缩与主评审用同一调用计量。 |
-| `packages/agents/src/runtime-bundle.ts`、`packages/sandbox` | 按 run 物化指令、skill、MCP、目录和模型配置，提供执行环境、超时及进程清理。 | 缩成 run manifest 与资源装配，保留快照租约、独立 HOME、sandbox 路径映射和凭据授权。 |
-| `packages/mcp-output/src/server.ts`、`packages/server/src/tgrep-index.ts` | AICR 已有结构化发现、总结、跳过、搜索、补取及归因；部分请求需宿主 follow-up。 | 使用插件连接原服务，宿主保持唯一收集和发布权。真实工具名从注册表投影并验证映射。 |
-| `packages/llm/src/index.ts`、`gateway.ts`、store 与 live-runs | 直连五个 kind；其余三个在 direct factory 抛错。现有聚合有 agent step、direct completion 和 live preview 多条入口。 | provider 统一接 Pi 传输和 AICR 策略；显式区分请求尝试、有效 completion、token 及账单。 |
+| 入口 | 当前职责 |
+| --- | --- |
+| `packages/core/src/config.ts`、`packages/agents/src/factory.ts` | 只允许内置 Agent。 |
+| `packages/server/src/bootstrap.ts`、`review-orchestrator.ts` | 解析工作区和模型链，组织补取、切链、终态及交付。 |
+| `packages/agents/src/builtin-worker.ts`、`runtime-bundle.ts`、`packages/sandbox` | 物化指令和技能，隔离运行目录，创建 Pi 会话，控制超时和清理。 |
+| `packages/agents/src/builtin-mcp.ts`、`packages/mcp-output/src/server.ts` | 对接宿主授权的工具表和结构化评审结果。 |
+| `packages/llm/src/index.ts`、`gateway.ts` | 直连工厂覆盖下方八种 kind。宿主保留分类、压缩、修复等有界调用。 |
 
 ## 进程与持久状态
 
-内置长任务从顺序执行扩展到 DAG 时，宿主负责按节点预留预算、发放租约、校验产物及提交唯一终态。worker 的 start 帧需要承载阶段系统指令和工具能力。双版本调度的进程边界、数据库记录和滚动升级顺序见[宿主与 worker 架构](builtin-agent-whitepaper.md#宿主与-worker-架构)。
+宿主负责按节点预留预算、发放租约、校验产物及提交唯一终态。Worker 通过 start 帧接收阶段指令和工具范围。
+普通评审和长任务的区别见[执行流程](builtin-agent-whitepaper.md#普通评审的执行流程)。
 
 1. 宿主接受已绑定 workspace、source、base/head 的任务，固定 config snapshot、插件集版本、system prompt 版本及模型组；根据现有文件过滤、patch 预算产生评审输入。宿主保有 VCS、store、发布凭据和执行租约。将插件视为在 worker 中执行的代码。
 2. 在已选 sandbox 中运行随 AICR 打包的 Node 入口（登记入 `packages/sandbox` 的 `ALLOWED_COMMANDS`），由它 import `@earendil-works/pi-coding-agent` 并调用 `createAgentSession`，固定 `PI_OFFLINE=1`、`PI_TELEMETRY=0`、隔离 `JITI_CACHE` 及只读包目录，打包时保留 `@silvia-odwyer/photon-node` 等 WASM 资产；自定义 shell 工具设 `exposeSessionEnvironment: false` 防止泄漏会话标记。参数显式传 `cwd`、受控 resource loader、settings、session manager、model runtime 和工具集合。网络入口、HTTP 服务进程、可写目录和敏感 env 与 worker 隔离。`native` 与 `docker`/`podman`/`docker_socket` 通过非 TTY 的双向帧化 stdio（容器加 `--interactive` 且禁用 `-t`）或 Linux 受管挂载 Unix domain socket 承载控制帧、MCP 取证与宿主模型 broker，避免依赖容器访问宿主机网络端口；`k8s_pod`、`firecracker` 在启动前做显式通道 preflight，未配置受管双向通道时 fail-closed 返回可诊断错误。native 模式仅装载部署信任的软件，显式容器不可用时禁止静默降级。
@@ -155,15 +157,7 @@ A01 保存同模型、同 revision、同 prompt 的无插件/默认/按需三个
 
 ## 退役与回滚
 
-A07 验证业务入口能在内置 v2 DAG 上完成评审和交付，A08 才切换全部新任务。旧外部 Agent 流程及旧顺序执行器在迁移窗口结束后退出调度。HTTP v1 等客户端协议继续通过宿主提交 v2 任务。自循环改进只分析 v2 根任务及其交付记录。[执行与放行条件](review-refactor-implementation.md#a08)
-
-先记录旧配置到新策略的逐字段转换，覆盖全部七个 CLI kind、`native-llm`、binary/CLI 专属参数、token 限制、sandbox、搜索、命名 prompt、权限与历史 manifests。支持幂等 dry-run 和差异预览；未能等价映射的字段给出具体路径和人工选择。手工文件编辑继续由配置解析器接收，同步保留已接受任务的快照。旧版任务先排空，或使用已验证的映射固定恢复；上线前用历史 schema 和队列 fixture 实走恢复。回滚窗口保留上一版镜像及可读取的数据版本，新增持久格式采用向后兼容的 expand/contract 迁移。
-
-| 当前入口 | 迁移时核对的内容 |
-| --- | --- |
-| `agent.default`、`workspaces.defaults.agent.default`、`workspaces.instances.<id>.agent.default` | 全局省略 Agent 时目前使用 Kilo。清点文件和已发布的数据库配置，区分显式选择与继承。给迁移后的运行绑定实际工作区的模型组并复测继承，每个工作区保留一份迁移报告。[配置 schema](../../packages/core/src/config.ts) |
-| `kilo`、`opencode`、`zoo`、`copilot-cli`、`claude-code`、`pi`、`oh-my-pi` | 逐个用相同的固定变更比较旧 runtime 与内置 SDK。检查沙箱、工具、提示词、用量和发布。对各 CLI 独有的启动选项与包列出要复核的字段。[旧 Agent 工厂](../../packages/agents/src/factory.ts) |
-| `native-llm` 评审 | 核对内置执行能满足原评审、跳过和交付条件。宿主的结构化模型调用仍由各自的任务代码控制，验收时按调用用途核对。[评审运行时](../../packages/server/src/review-orchestrator.ts) |
-| 容器和部署探针 | 镜像现装有 Kilo CLI 和 Bun。删除前沿健康探针、容器启动脚本和部署样例核对依赖。用干净镜像检查实际进程及外部 Agent 启动数。[镜像定义](../../deploy/Dockerfile) |
-
-A08 清点 factory/CLI 参数与 stdout parser、旧 Pi bridge、bundle 方言、bootstrap 选择与 agent→direct 后备调用、镜像全局安装、部署探针、UI 枚举、环境变量、示例、教程、skill、eval。退役 `agent.default` 中的七类外部 CLI 与 `native-llm` 评审入口，保留历史记录解码器、沙箱模块，以及仍由宿主直接调用的 `packages/llm` 单轮结构化/补全入口（issue triage、受管工单/PR 已解决判定、作者与成员目录解析、送评前 diff 压缩摘要、输出修复、任务复杂度分类），并统一纳入 U1–U3 调用账本与配额控制。用干净镜像从 CLI、webhook、外部评审 API 完成子任务、续审和故障恢复，检查进程树。A09 随后[刷新并验证离线模型目录](review-managed-config.md)。运行[完整基线](AGENTS.repository-baseline.md)，缺真实 provider 或运行环境证据的项在交接中保持待验收。
+外部 CLI 与 `native-llm` 评审入口已退役。宿主仍直接调用分类、身份解析、压缩、修复与工单复核等模型链。
+切换和备份验证见 [M43](milestones/M43.md)。各入口的恢复和交付仍按
+[A08](review-refactor-implementation.md#a08)与[公网观察](../../Plan.md#公网运行观察)验收。
+下一次插件平台切换另见[执行计划](../design/plugin-platform/plan.md)。

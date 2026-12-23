@@ -30,11 +30,12 @@
 | 文档 | 内容 |
 | --- | --- |
 | [架构](ai/architecture.md) | 当前模块边界与稳定约定；Workspace 见 §3.10，存储迁移见 §3.14，来源合并与发布见 §3.15，运行时版本与管理 API 见 §3.16 |
+| 插件平台目标设计 | [产品规格](design/plugin-platform/spec.md) · [技术白皮书](design/plugin-platform/whitepaper.md) · [软件设计说明书与接口分册](design/plugin-platform/sdd.md) · [插件接入](design/plugin-platform/sdk.md) · [执行计划](design/plugin-platform/plan.md) |
 | [设计决策](ai/decisions.md) | 方案取舍；Workspace 与动态配置相关规则见 D37–D47 |
 | [内置 Agent 技术白皮书](ai/builtin-agent-whitepaper.md) | [普通评审流程与多 Agent 分工](ai/builtin-agent-whitepaper.md#普通评审的执行流程)、系统提示词、反馈验证、DAG、选链、记忆、插件和成本计量 |
 | [输出渠道规范](output-channels.md) | 输出渠道、模板、目标选择及发布语义 |
 | [IM 开发计划](../Plan.md) / [集成设计](design/im-integrations.md) / [文件成员目录](design/member-directory.md) | 企业微信应用、通讯录热加载与回调重新评审；进度见计划，接口见[实施规范](design/im-implementation-spec.md)，断言见[验收矩阵](design/im-acceptance.md) |
-| [Slack、Discord、Telegram 接入](design/slack-discord-telegram.md) / [执行步骤](design/slack-discord-telegram-execution.md) / [验收矩阵](design/slack-discord-telegram-acceptance.md) | Bot API 结果推送与 HTTP 命令；本地及真实平台验收分别记录 |
+| [Slack、Discord、Telegram 接入](design/slack-discord-telegram.md) / [验收矩阵](design/slack-discord-telegram-acceptance.md) | Bot API、HTTP 命令与 Slack Socket Mode，见[平台验收记录](ai/milestones/M39.md#用户确认的真实平台验收) |
 | [评审提示词设计依据](prompt-research.md) | 默认评审提示词的目标、约束和参考依据 |
 | [AI 维护导航](ai/index.md) | 从代码主题定位设计章节、易错点和维护技能 |
 

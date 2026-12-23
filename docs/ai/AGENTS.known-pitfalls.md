@@ -8,7 +8,7 @@ Code and tests remain authoritative. Historical issue numbers are not contracts.
 | --- | --- |
 | Config, passthrough migration, model_chain, catalog, store, usage, rollups | [Config and state](pitfalls/AGENTS.config-and-state.md) |
 | Prompt Manager, MCP state, context/repair, sandbox, runtime bundle | [Review runtime](pitfalls/AGENTS.review-runtime.md) |
-| CLI flags, model injection, compaction, web search, pi/omp, argv, XDG | [Agent adapters](pitfalls/AGENTS.agent-adapters.md) |
+| Embedded Pi worker, model injection, compaction, MCP, web search, package preparation | [Pi worker](pitfalls/AGENTS.agent-adapters.md) |
 | PR comments, no_problems, Markdown, Feishu, fingerprints, resolution | [Output contracts](pitfalls/AGENTS.outputs.md) |
 | Webhooks, retry/dedup, auto-commit, execution windows, deferrals | [Scheduling](pitfalls/AGENTS.scheduling.md) |
 | Git/submodules, P4, blame, batch diff, transport errors | [VCS context](pitfalls/AGENTS.vcs.md) |

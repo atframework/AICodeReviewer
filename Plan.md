@@ -1,4 +1,12 @@
-# Code Review 重构执行计划
+# AICR 执行计划
+
+## 插件平台重构
+
+本轮交付[产品规格与验收](docs/design/plugin-platform/spec.md)、[技术白皮书](docs/design/plugin-platform/whitepaper.md)、
+[软件设计说明书及分册](docs/design/plugin-platform/sdd.md)和[分步执行计划](docs/design/plugin-platform/plan.md)。
+产品代码待实施，从 P01 的现有行为清单开始。首版接入 Wiki 与 CodeGraph，逐次增量与定期分区轮检并行。
+billion-context 作为[会话上下文插件](docs/design/plugin-platform/context-execution.md#billion-context)单独验收。
+新平台允许空库部署，旧数据归档后按需导入知识与历史。下方现行版本的未完成验收独立跟踪。
 
 ## 评审效率与质量专项
 
@@ -15,9 +23,8 @@
 
 ## 整体进度
 
-公网 29 个工作区已切换内置 v2 DAG。项目库配额、索引和临时目录回收随 032 发布。12 月 11 日公网升级到 v0.7.0，已应用 034。选路质量、代码搜索和自循环改进的 Admin 接口均已通过上线复查。[发布与验证记录](docs/ai/milestones/M43.md#2026-12-11-v070-公网发布)
-
-本地已完成 Redis 过期作业接管、选路分类原因统计和 033/034 备份恢复演练。下一轮从独立业务样本和获准模型建立 D05 对照，并在新版发布后核对真实影子作业、导出故障和原时间桶回填。[本地验收记录](docs/ai/milestones/M43.md#2026-12-11-队列恢复和升级演练)
+内置 v2 切换与恢复演练见 [M43](docs/ai/milestones/M43.md)。继续用独立业务样本和获准模型建立 D05 对照，
+发布后核对真实影子作业、导出故障和原时间桶回填。
 
 ### 公网运行观察
 

@@ -1,9 +1,8 @@
 # Slack、Discord、Telegram 接入规范
 
-状态：2026-10-12 已接入本地 Bot API 输出和 HTTP 四命令；真实平台验收独立保留。
-当前接口以源码为准，实际测试与剩余验收见矩阵；此前规划所列 baseline 不代表现状。
-源码基线 `d7994eb`，开始调研时工作树干净。后续实施须重新核对源码，不能把本文的拟新增接口视作已有 API。
-入口见 [Plan.md](../../Plan.md)，任务顺序见[执行步骤](slack-discord-telegram-execution.md)，
+Bot API 输出、HTTP 四命令和 Slack Socket Mode 已交付。
+2026-12-06 用户确认[真实平台验收完成](../ai/milestones/M39.md#用户确认的真实平台验收)。
+原有 IM 的跨进程、授权及恢复组合见[剩余验收](../../Plan.md#im-剩余验收)。
 测试断言见[验收矩阵](slack-discord-telegram-acceptance.md)，外部事实见[官方来源](../ai/sources/slack-discord-telegram.md)。
 
 ## 1. 交付范围与固定选择
@@ -22,29 +21,21 @@
 | 作者提醒 | 渠道 `author_mappings` 或 member_directory 解析原生用户 ID；支持 slack_api、discord_api 和三平台文件目录，Telegram 无完整成员 API；拒绝 `mention_fallback: all` |
 | 按钮等扩展 | 不实施重新评审按钮、模态框、普通聊天监听、用户目录同步、公开 OAuth 分发、跨频道动态报告路由 |
 
-会话范围和作者提醒是本计划的收敛选择，非平台能力限制。扩大任一项时先补对应规范和验收，
-不借现有字段 passthrough 静默启用。HTTP 方案要求可被平台访问的 HTTPS 地址；无公网入口的部署
-可先仅启用输出，不能声称命令入口可用。
+HTTP 回调需要平台可访问的 HTTPS 地址。没有公网入口时，Slack 可使用 Socket Mode。
+纯输出部署不具备命令接收能力。
 
-## 2. 实施前 baseline 与前置约束
+## 2. 实现与回归边界
 
-下表记录规划提交 `6112f05` 的起点。当前共用实现为 outputs `social-im.ts`、
-`social-im-markdown.ts`，server `im/protocol-social.ts`、`social-callback.ts`、
-`social-command-service.ts`、`social-identity.ts`；职责和验收沿用本规范，Slack Socket Mode 使用固定 SDK；其余平台不增加 Gateway/polling。
+三平台复用 outputs 的 `social-im.ts`、`social-im-markdown.ts` 及 server 的
+`im/protocol-social.ts`、`social-callback.ts`、`social-command-service.ts` 和 `social-identity.ts`。
+Slack Socket Mode 使用固定 SDK。其余平台不启用 Gateway 或轮询。
 
-| 位置 | 当前证据 | 实施约束 |
-| --- | --- | --- |
-| core `im-config.ts` / `im-contracts.ts` | 连接只有 wecom_app/wecom_aibot/feishu_app；actor 和 conversation 是严格类型 | 增加联合类型和校验，不把新平台冒充飞书或企微 |
-| core `config.ts` / `config-capabilities.ts` | 输出 capability 无三平台；`slack_bot` 是未知类型拒绝测试样本 | 本计划用 slack_app；保留未知类型拒绝测试，不能只放宽 kind |
-| outputs `im-markdown.ts` | 已有 `toSlackMarkdown`，尚未接 publisher；测试文件未覆盖该函数 | 复用并补安全/格式测试；无需重复写一个 Slack transformer |
-| server `im/callback-routes.ts` | 读取限 256 KiB，现有协议分支内接收/响应；部分回复直接发远端 | 新分支须独立 fast ACK；不能在 3 秒内等待 VCS、LLM、发消息或平台身份查询 |
-| server `im/command-service.ts` | 可持久接收命令，但原计划仍列 file-only/readiness 缺口 | review 必须取得真实持久 snapshot，不能保存 `file-only` 代替 |
-| server `bootstrap.ts` / `im/manual-review-service.ts` | worker 已接队列和编排器；仍有原计划的当前授权、交接恢复、公平性缺口 | 命令交付以前完成相关 IM-11/14/17 验收；保留原任务 ID |
-| server `im/reply-service.ts` | send 返回 boolean；失败/异常进入重试；连接主要按当前名称查找 | 新 API 需区分拒绝与 unknown，并比对持久平台身份，不能照搬 boolean 重试 |
-| outputs `publication-journal.ts` | 已有 unknown/confirmed/rejected、unqueryable 策略；receipt 压缩及重建针对现有平台 | 新平台业务成功、嵌套回执、恢复重建必须增加专用处理 |
-| store `im-store.ts` / `.pg.ts` | inbox、请求、outbox 和 lease/fence 已有 | 扩展已有事务接口；SQLite/PG 同语义；不建立平行数据库 |
-
-既有任务还有 VCS 家族/范围和真实重启验收，详见 [Plan.md](../../Plan.md)。本任务不将其自动标为完成。
+- 连接、操作人和会话使用各平台的类型。配置发布拒绝未知种类。
+- 接收端限流并立即确认，不等待 VCS、模型、身份查询或发消息。评审命令必须绑定持久快照。
+- SQLite 和 PostgreSQL 使用相同的收件、请求、发件和租约语义。发布先核对目的地身份，
+  区分已确认、明确拒绝和结果未知。未知结果不可自动重发。
+- [验收矩阵](slack-discord-telegram-acceptance.md)保留协议、回调、回复与发布回归。
+  原平台的重启、目录和授权组合继续见[IM 剩余验收](../../Plan.md#im-剩余验收)。
 
 ## 3. 配置与身份
 

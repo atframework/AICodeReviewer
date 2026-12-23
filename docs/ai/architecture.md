@@ -31,7 +31,7 @@ PostgreSQL 后端见 [M17](milestones/M17.md)，来源合并、路由图与发�
 
 - 核心实现使用 TypeScript / Node 22.23.4+（下限由当前文档站和运行时依赖的 engines 共同决定；CI 与部署镜像使用 Node 24）。
 - 工作区用 pnpm 管理，TypeScript project references 负责跨包构建。
-- LLM 直连与外部 Agent CLI 两条路径并存，但长期主路径是“服务编排 + AgentAdapter + Sandbox”。
+- 新评审由宿主编排 v2 DAG，沙箱内运行内置 Pi SDK。分类、压缩等有界请求可由宿主直接调用模型。
 - 运行环境以单容器自托管为主，Podman 与 Docker 平等支持。
 
 ### 2.2 工作目录与资产分层
@@ -59,7 +59,7 @@ PostgreSQL 后端见 [M17](milestones/M17.md)，来源合并、路由图与发�
 
 ### 2.3 文档分层
 
-- `docs/ai/index.md`：前瞻扩展与里程碑归档（原 `Plan.md` 路线图已并入）
+- [执行计划](../../Plan.md)记录待办，[AI 维护导航](index.md)连接设计、路线图和里程碑。
 - `docs/ai/architecture.md`：稳定设计约定
 - `docs/ai/decisions.md`：长期有效决策
 - `docs/ai/milestones/*.md`：已完成阶段归档
@@ -459,42 +459,12 @@ AICR 采用**两层上下文管理**，两者互补：
 
 #### 3.3.2 Agent 运行时上下文自动压缩（conversation 级）
 
-- agent CLI（Kilo / opencode / Zoo / Claude Code）在 review 期间通过工具调用、文件读取
-  等持续积累对话上下文。如果超出 model context window，provider 返回 `ContextOverflowError`
-  导致整个 review 失败。
-- `agent.context_compaction`（默认启用）将各 agent 原生的 auto-compaction 设置注入生成的配置：
-  - **Kilo**：`kilo.json` 的 `compaction.auto` / `threshold_percent` / `prune`。
-    Kilo 只为**声明了 contextWindow 的 model** 跟踪并自动压缩，因此必须启用
-    `llm.model_catalog`（或在 `overrides` 中设置 `context_window`）让 contextWindow 注入 model 信息。
-  - **opencode**：`compaction.auto` / `prune`（`prune` 仅 v1 生效；v2 归一化时作为不支持的旧设置丢弃）。
-  - **Zoo**：`autoCondenseContext` / `condenseContextPercentThreshold`，写入 Zoo Code 当前 `.roo/settings.json` 兼容路径。
-  - **pi**：只注入 `settings.json` 的 `compaction.enabled`；触发时机与阈值由 CLI 管理，manifest 记为 delegated。
-  - **oh-my-pi**：注入 `config.yml` 的 `compaction.enabled` / `thresholdPercent`，manifest 记为 injected。
-  - **Claude Code**：默认自动压缩（delegated，不注入额外配置）。
-  - **Copilot CLI**：无上下文管理面（not_applicable）。
-- manifest 记录 `contextCompaction.{enabled,mode}`（`injected` / `delegated` / `not_applicable`）。
-- `agent.web_search`（默认关闭）治理各 agent 内置搜索工具：omp 自身默认启用 web_search 且免凭据
-  抓取器（duckduckgo/startpage 等）开箱可用，kilo/opencode/claude-code/copilot-cli 也各自内置搜索
-  工具且在 `--auto`/skip-permissions/allow-all 自动批准下默认可达，因此 AICR 对支持配置面的 agent
-  **始终**物化显式开关保证评审默认封闭。映射面：omp 写 `config.yml` 的 `web_search.enabled` +
-  `providers.webSearchOrder/webSearchExclude/webSearchTimeoutSeconds` + 自托管 `searxng.*`；kilo 写
-  `kilo.json` 的 `permission.websearch: allow/deny` 并以 `KILO_ENABLE_EXA=1` 激活（只接受 Exa；
-  v7.2.40 registry 仅 kilo provider 或该 flag 下才向模型提供工具）；opencode 写 `opencode.json` 的
-  `permission.websearch`，按 `providers` 顺序选择第一个 Exa/Parallel，并以对应的
-  `OPENCODE_ENABLE_*` + `OPENCODE_WEBSEARCH_PROVIDER` 激活（未列 provider 时仅有 Parallel
-  凭据才选 Parallel，否则选 Exa）；v2 不再读取这些激活 env，`websearch` 工具与其 provider 默认注册并可匿名
-  调用，因此 v2 bundle 始终写 deny 规则并以配置 `websearch: false` 隐藏工具（启用时写 `websearch.provider`
-  选择后端，verified v2.4.0）；claude-code 禁用时追加 `--disallowedTools WebSearch`
-  （引擎为 Anthropic 自有后端）；
-  copilot-cli 禁用时追加 `--excluded-tools=web_search,web_fetch`（Copilot 订阅后端；`--deny-url`
-  只门控 shell/web-fetch，管不到 `web_search`，verified v1.0.80）。凭据走 env 名间接
-  寻址：`credentials` 把 provider id 映射到宿主机 env 名（如 `tavily: AICR_SEARCH_TAVILY_KEY`），
-  adapter 注入 agent 原生 env（`TAVILY_API_KEY`/`EXA_API_KEY`/`PARALLEL_API_KEY` 等）的 `${VAR}`
-  引用，密钥不落盘，且禁用搜索时不注入任何搜索凭据；仅支持已验证 env 名的 provider（OAuth 型在每次运行临时生成的
-  `PI_CODING_AGENT_DIR` 内无 auth store，天然不可用）。单个 agent 用不到的字段以启动告警 +
-  manifest 降级的方式跳过（不硬失败，便于一份全局配置服务混合 agent 的 workspace）。manifest 记录
-  `webSearch.{enabled,mode}`（omp/kilo/opencode 为 `injected`，claude-code/copilot-cli 为
-  `delegated`（仅开关、引擎归 CLI 自有后端），zoo/pi 为 `not_applicable`）。
+- 宿主按工作区和所选模型解析 `agent.context_compaction`。内置 Worker 用 Pi 的
+  `SettingsManager.inMemory` 设置压缩与输出预留，按配置在 `context` 事件中裁剪重复读取。
+  压缩调用也计入请求账本。见[会话压缩](builtin-agent-runtime.md#会话压缩)。
+- `agent.web_search` 默认关闭。开启并获得授权后，Worker 通过 `pi-web-access`
+  暴露 `web_search`。宿主检查目的地并发送请求，Worker 不持有真实搜索凭据。
+  该工具只允许公开搜索，拒绝任意代理、抓取正文和托管摘要。
 - 当 agent 运行仍然触发上下文溢出（例如首轮 task 本身已超限），orchestrator 检测到
   `ContextOverflowError` / `context length exceeded` 模式后抛出 `AgentContextOverflowError`，
   携带 model limit、requested tokens 与可操作修复建议（启用 model_catalog / 配置 compression /
@@ -514,17 +484,15 @@ AICR 采用**两层上下文管理**，两者互补：
 
 ### 3.5 LLM Gateway、Fallback 与预算
 
-- LLM 调用经统一 gateway 进入 provider client。
+- 宿主的有界直连任务通过 gateway 调用 provider client。
 - 单次调用层支持 bounded retry，尊重 `Retry-After`。
 - provider fallback chain 与队列 retry 是两层不同机制，不要混用。
 - provider 明确返回余额不足、周期额度耗尽、套餐失效或 spend limit 时，继续重试同一模型
   不会恢复服务：gateway 立即切到 `llm.model_chain` 下一条；普通 429、
   `RESOURCE_EXHAUSTED`、throttling 或共享容量不足仍按 bounded retry 处理，不能仅凭 HTTP
   状态码误判为长期额度耗尽。400/402 也可能携带明确额度错误，必须按业务码和消息分类。
-- agent 路径不经过 gateway，因此 orchestrator 必须对 CLI 的终端流事件、错误信封和非零退出
-  采用同一保守分类；命中后以完整充实的下一条 `ModelSpec` 重新物化 runtime bundle 并重跑，
-  成功结果记录实际 provider/model 与跨模型 `fallbackCount`。所有候选耗尽时保留最后一个原始
-  错误到 `LlmFallbackExhaustedError`，方便 webhook 日志定位真正的额度原因。
+- 内置评审由宿主代理 Worker 的模型请求。终止、切链和队列重试分别记账。
+  节点续跑只能使用已确认的检查点，详见[内置运行时](builtin-agent-runtime.md)和[选路规则](builtin-agent-routing.md)。
 - 每日预算、每 provider 覆盖与速率限制独立配置。
 - provider 兼容层要对外暴露统一模型抽象，而不是把厂商字段散落到上层编排代码。
 - **按 token 类别的成本估算**：`ChatCompletionUsage` 携带 `cachedPromptTokens`（缓存命中的输入）
@@ -533,30 +501,10 @@ AICR 采用**两层上下文管理**，两者互补：
   非缓存输入与输出价；只有完全无 catalog 价格时才回落到 `(tokens/1000)*0.002` 占位估算。`promptTokens`
   语义统一为“总输入（含缓存命中）”，由 provider extractor 归一化（Anthropic 把 `cache_read_input_tokens`
   折进 `promptTokens`），保证 `nonCachedInput = promptTokens - cachedPromptTokens` 在所有 provider 下成立。
-- **两条 review 路径的 usage 透传口径**：review 编排有两条调用路径，dashboard 的 token 统计必须正确区分。
-  直连 LLM 路径（无 `sandbox`+`agentAdapter`）调用 `options.llm.complete()`，返回的 `ChatCompletionResult.usage`
-  是 provider 真实上报值，经 `summarizeReviewOrchestrationForWebhook` → `ReviewOrchestrationWebhookSummary.llmUsage`
-  透传到 `persistReviewRunToStore`，写入 `llm_usage.tokens_in/out/total` 及缓存拆分列
-  `cached_tokens`/`cache_creation_tokens`（`usageSource: "llm_gateway"`）。
-  agent 路径（默认 `agent.default: "kilo"`）在子进程内消耗 token，**不经过本项目 gateway**；token 仅能从
-  agent stdout 的 JSON 流解析——kilo（基于 opencode）每个模型回合发一个 `step-finish` 事件，字段为
-  `tokens.{total,input,output,reasoning,cache.{read,write}}` 与 `cost`（浮点 USD）；opencode v2 沿用同一事件
-  形状（verified v2.4.0）。kilo 的计数是**互斥**口径：
-  `input` 是非缓存输入，`cache.read/write` 单列，`total = input + output + reasoning + cache.read + cache.write`。
-  `extractKiloJsonStreamContent` 跨回合累加原始计数后，按项目统一约定折算成 `ChatCompletionUsage`：
-  `promptTokens = input + cache.read + cache.write`（含缓存的总输入）、`completionTokens = output + reasoning`
-  （含推理的总输出），从而保证 `promptTokens + completionTokens == total` 且
-  `nonCachedInput = promptTokens - cachedPromptTokens - cacheCreationTokens == input`，与直连路径口径一致；
-  挂到该次 completion 的 `llmResult.usage`。`runReviewOrchestration` 还必须把一次 review 内的首次调用、
-  上下文/格式修复调用和最终直连 LLM 兜底的 usage、cost、request/retry/fallback 全部累加到 run 级结果；
-  只保留最终 completion 会漏掉此前已经计费的绝大多数 token。usage 全来自 agent 时标记
-  `"agent_stdout"`，全来自直连 gateway 时标记 `"llm_gateway"`，两者都有时标记 `"mixed"`。
-  agent 路径的 `estimatedCostUsd` 取 agent 上报的 cost（kilo `step-finish` cost、pi/omp
-  `message_end.message.usage.cost.total`、Claude `total_cost_usd`）；当上报值为 0 或缺失而 usage 可解析时，
-  回落到 AICR 自算的 `estimateCost(usage, extractModelPricing(model))`（与 gateway 同一实现，含无价格时的
-  `(tokens/1000)*0.002` 占位估算），避免注入 models.json/models.yml 的占位 cost 0 被原样记账为免费。
-  订阅制 provider（如 models.dev 的 `zhipuai-coding-plan`）每 token 价格本就是 0，此时 0 是真值而非占位。
-  当 agent 路径未发出可解析的 usage 事件时（如非 kilo agent 或输出被截断），该次调用不臆造 usage；
+- 用量汇总覆盖首轮、补取、修复及切链。直连、Agent 和混合来源分别记作
+  `llm_gateway`、`agent_stdout`、`mixed`。内置 Worker 转发完成的 assistant
+  `message_end` 用量，流中的增量预览不得再次累加。按物理请求对账时，
+  检查请求账本中的节点、阶段、尝试和中断记录。缺少用量时保留缺失状态。
   若整个 run 都没有真实 usage，dashboard 的 `llm_usage` token 列显示 0/—，同时
   `review_runs.prompt_token_estimate`（本地 prompt 估算，独立存储、不混入 `llm_usage`）作为旁显参考值。
   **不要把 `promptTokenEstimate` 当作真实 usage 写入 `llm_usage.tokensTotal`**。
@@ -612,68 +560,18 @@ AICR 采用**两层上下文管理**，两者互补：
 - `materializeRuntimeBundle()` 接受 adapter、model、instructions、skills、mcpTools 和 env 变量，输出完整文件集和 `manifest.json`。
 - orchestrator 在 `runAgentReview` 中调用 `materializeRuntimeBundle` 替代原来的 `adapter.materializeConfig`，确保每次 agent run 都有完整 bundle。
 - 不得修改开发者的全局 Agent CLI 配置目录。
-- 适配器原生支持不足时，可以降级为：
-  - 注入简版 skill 摘要到 prompt
-  - 把完整 skill 文件作为只读资源挂载
-  - 用 stdout tool-call 作为兼容回退
-- MCP 工具名必须来自注册表，而不是从 prompt 文本反推。
-- Runtime bundle 当前默认物化本地 stdio `aicr-output` MCP server；`@aicr/mcp-output` 也支持显式启动的本地 Streamable HTTP endpoint（`--transport http`），复用同一工具注册表和 `.aicr-output-state.json` 约定。
-- 原生接入面接线（2026-08 起，对照各 CLI 当期官方文档核验）：
-  - **instructions**：合并写成工作目录根部 `AGENTS.md`（Kilo/OpenCode/Copilot CLI/Zoo 均原生自动加载；pi 在 trust 判定之前也加载 cwd/祖先 `AGENTS.md`，oh-my-pi 经规则发现原生加载）；Claude Code 另写 `CLAUDE.md`（内容为 `@AGENTS.md` 导入）。`instructions/` 保留逐来源副本供 manifest/审计使用，不再通过 Kilo/OpenCode `instructions` glob 重复加载同一内容；归一化后的文件或 skill 路径冲突直接报错，禁止静默覆盖。OpenCode v2 关闭项目发现后不再读取 bundle 根的 `AGENTS.md`，orchestrator 把同一内容镜像到本次运行隔离的 `XDG_CONFIG_HOME/opencode/AGENTS.md`（v2 仍加载的全局指令文件，manifest `nativeSurfaces.instructions` 同步记录该镜像面）。
-  - **skills**：统一物化为标准布局 `.agents/skills/<name>/SKILL.md`（OpenCode、Copilot CLI、oh-my-pi 原生发现；Kilo 经 kilo.json `skills.paths` 指向同一目录；pi 原生发现但项目级 skills 受 trust 门控，headless 必须 `--approve` 才会加载——bundle 目录完全由 AICR 物化，trust 是安全的）；Claude Code 另写 `.claude/skills/<name>/SKILL.md` 副本。opencode.json 加 `permission.skill: {"*": "allow"}` 避免 headless 技能加载被交互确认卡住；OpenCode v2 另写配置 `skills: [".agents/skills"]`，因为关闭项目发现后目录扫描不再覆盖它。
-  - **MCP**：kilo 经 `kilo.json` `mcp` 段、opencode 经 `opencode.json` `mcp` 段接线（v2 条目另设 `codemode: false`，否则其工具只能经 Code Mode 的 `execute` 调用，事件流里也只剩 `execute`）；Claude Code 经 `--mcp-config <inline-json> --strict-mcp-config`（与用户/项目 MCP 配置隔离）；Copilot CLI 经 `--additional-mcp-config=<inline-json>`；oh-my-pi 原生支持 MCP，经 `$PI_CODING_AGENT_DIR/mcp.json` 接线（工具以 `mcp__<server>_<tool>` 暴露，命中现有 `<prefix>_aicr_<tool>` 归一化规则）；**pi 无内置 MCP（上游明确的设计决策）**，runtime bundle 生成用户级扩展 `.pi-agent/extensions/aicr-output.ts`。扩展 factory 只注册生命周期 handler；`session_start` 中启动 stdio JSON-RPC 子进程、完成发现并以 `pi_aicr_<tool>` 注册，`session_shutdown` 回收子进程。server 规格经 `AICR_PI_MCP_SERVERS` env 传入扩展。canonical `{type:"local",command:[...]}` 形态由 `packages/agents/src/mcp-config.ts` 转换为各家原生形态（claude stdio 的 `command`/`args` 拆分、copilot local 的 `command`/`args`/`tools`、omp 的 `command`+`args`+`env` / http `url`+`headers`）。
-  - orchestrator 给 `aicr-output` server 注入 `AICR_OUTPUT_STATE_PATH` 绝对路径（native 沙箱用宿主 agent 目录，docker 沙箱固定 `/workspace/agent/...`），状态文件落点不再依赖宿主 CLI 拉起 MCP server 时的 cwd。server 脚本路径同样按沙箱类型改写：容器沙箱用 runtime 镜像内的 `/app/packages/mcp-output/dist/server.js`，native 沙箱改写为相对本模块解析的宿主 `packages/mcp-output/dist/server.js`（`adaptMcpServersForSandbox`），否则 MCP server 在 native 沙箱内启动失败、agent 静默退化为 stdout JSON 约定。同一注入模式用于 pi/oh-my-pi 的 `PI_CODING_AGENT_DIR`：其值必须是沙箱可见路径（容器固定 `/workspace/agent/.pi-agent` 或 `.omp-agent`），由 orchestrator 在已知沙箱 workdir 后注入，而不是由适配器在 host 侧物化。
-  - manifest 增加 `nativeSurfaces.{instructions,skills,mcp}` 记录实际接线面；无原生面的 adapter（如 zoo 的 MCP）显式记为 `none` 而不是静默走 prompt-only。适配器支持多个 CLI 主版本时（OpenCode），manifest 与 bundle 结果另记 `cliMajorVersion`，标明本次生成所用的契约。
+- 合并指令写到本次运行的 `AGENTS.md`，技能正文写到 `.agents/skills/<name>/SKILL.md`。
+  规范化后路径冲突应拒绝物化。Worker 显式装载授权资源，关闭默认项目扩展发现。
+- 工具名与 schema 来自注册表。当前内置 Worker 禁用 Pi 自带 MCP 扩展，
+  通过 `pi-mcp-adapter` 的 host-managed 入口把当次工具表交给 Pi，调用经 stdio 回到宿主。
+  见[进程与持久状态](builtin-agent-runtime.md#进程与持久状态)。
 
-### 3.7 历史记录：外部 Agent 与模型翻译
+### 3.7 内置 Agent 与模型翻译
 
-本节记录已退役的外部 Agent。当前配置、评审和扩展见[内置 Agent 运行时](builtin-agent-runtime.md)。
-
-- `AgentAdapter` 统一封装 Kilo、Claude Code、OpenCode、Zoo、Copilot CLI 等外部 agent。
-- 每个 adapter 都要显式说明支持能力：
-  - 模型配置
-  - 原生 MCP
-  - 原生 skill 目录
-  - repo instructions
-  - 隔离 HOME
-  - stdout fallback
-- 不支持的能力需要在 manifest 和测试中显式降级，不能静默丢弃。
-
-#### 3.7.1 适配目标
-
-- Kilo Code 是部署与端到端验收的首要目标。
-- Claude Code、OpenCode、Zoo、Copilot CLI、pi、oh-my-pi 作为并行适配面。
-- 新 adapter 应尽量复用 runtime bundle 物化与 sandbox contract，而不是重新发明一套配置树。
-
-#### 3.7.2 调用约定
-
-- adapter 的输入至少包括：工作目录、模型、工具、超时、skill/instruction 层和输出收集器。
-- adapter 的输出要么是 MCP 工具调用结果，要么是兼容回退解析后的同构结果。
-- 工具调用与普通文本输出必须分流处理。
-- Zoo Code adapter 对外 `AgentKind` 使用 `zoo`；按 2026-07-02 核验的上游源码，CLI 二进制和项目配置路径仍沿用 `roo` / `.roo` / `.roomodes` 兼容面，因此不要臆造 `.zoo` 路径或 `zoo` 二进制。
-- 各 CLI 调用面（2026-08 对照当期官方文档核验；改动 adapter 前先复核官方 CLI 参考，不要沿用记忆里的 flag）：
-  - **Kilo**：`kilo run --auto --format json --dir <agentDir> [--model p/m] [--variant effort]`；NDJSON 事件流由 orchestrator 提取正文/工具调用/用量/成本。
-  - **OpenCode**：适配器按目标执行环境探测 `<binary> --version` 判定 CLI 主版本（v1 只输出版本号，v2 输出 `opencode v2.4.0`；`cliMajorVersion` 可显式固定，从未探测时按 v1）。orchestrator 通过 `resolveRunIsolation(..., { probeVersion })` 在原生或容器沙箱内使用本次运行的隔离目录探测，容器结果按镜像或沙箱实例缓存；本次解析的 `cliMajorVersion` 贯穿隔离、bundle 物化与 `buildCommand`。v1：`opencode --pure run --format json --auto --dir <agentDir> [--model provider/model] [--variant effort]`（`--pure` 禁用 runtime bundle 之外的外部插件；`--cwd`/`--timeout` 不是 `run` 的 flag）；项目根 `opencode.json` 由 sandbox cwd/`--dir` 原生发现，不把 host absolute path 写进 `OPENCODE_CONFIG`。v2（verified v2.4.0）：`opencode run --format json --standalone [--auto] [--model provider/model#variant]`，没有 `--pure`/`--dir`/`--variant`；`--standalone` 让本次运行使用继承 bundle 环境的私有 server，而不是共享的后台 service。因 v2 `Variant.resolve` 按协议生成子集（如 `@ai-sdk/openai-compatible` 仅含 `low|medium|high`），v2 配置显式物化 `models.<id>.variants` 防止 `VariantUnavailableError`；v2 另过滤布尔型 `interleaved`（保留字符串字段名）、关闭 `automations`，并通过 `OPENCODE_DISABLE_MODELS_FETCH=1` 与 `OPENCODE_FILEWATCHER_DISABLE=1` 停掉一次性运行中的后台 catalog 拉取与文件监听（不再输出 v2 已不读取的 `OPENCODE_DISABLE_TERMINAL_TITLE`/`OPENCODE_DISABLE_LSP_DOWNLOAD`）。v2 的 `run` 以 `$PWD` 优先于 cwd 定位目录，并从工作目录逐级向上到文件系统根查找 `.opencode`/`.claude`/`.agents`/`opencode.json`，因此 `resolveRunIsolation` 让 orchestrator 注入与 cwd 一致的 `PWD`、以沙箱可见路径显式传入 `OPENCODE_CONFIG` 并设置 `OPENCODE_CONFIG_PROJECT_DISABLE=1`。v1 形状的 `provider`/`permission`/`mcp`/`compaction`/`skills` 块在 v2 由其加载器归一化，bundle 不重复实现迁移。两代 JSON 流的 `text` / `tool_use` 数据均位于 `part`，`step_finish` 承载 usage/cost，orchestrator 兼容解析这些事件；非零退出时总是提取流内最后一个 `error` 事件（保留 `error.type` 与有界 `error.response.body`，即使 `stderr` 有告警也不丢失，且两者均空时回退有界纯文本 `stdout`），驱动上下文溢出识别与持久配额错误（`provider.quota`/`budget-limit`/`free-limit`/`go-limit` 等）的模型链回退。
-  - **Claude Code**：`claude -p --output-format json [--model] [--effort] [--dangerously-skip-permissions] [--mcp-config json --strict-mcp-config]`，prompt 经 stdin 管道传入；stdout 的 result 信封由 orchestrator 解出正文/`usage`/`total_cost_usd`/`num_turns`。`--timeout`/`--cwd`/`--thinking` 不是通用会话 flag（已移除）；thinking 预算走 `MAX_THINKING_TOKENS`（自适应推理模型需同时设 `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING=1`），输出上限走 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，beta header 走 `ANTHROPIC_BETAS`；`ANTHROPIC_VERSION`/`ANTHROPIC_MAX_TOKENS`/`ANTHROPIC_THINKING_BUDGET_TOKENS`/`ANTHROPIC_BETA` 均不存在于 Claude Code 环境面。沙箱一次性 run 另设 `DISABLE_AUTOUPDATER`/`DISABLE_TELEMETRY`/`DISABLE_ERROR_REPORTING`/`CLAUDE_CODE_DISABLE_TERMINAL_TITLE`。
-  - **Copilot CLI**：面向当前 `copilot` 二进制（`gh copilot suggest` 扩展已弃用）：`copilot --prompt <task> --silent --no-ask-user --no-color --no-auto-update [--model=m] [--effort=e] [--allow-all-tools --allow-all-paths] [--additional-mcp-config=json]`；headless 认证用 `COPILOT_GITHUB_TOKEN`（优先级高于 `GH_TOKEN`/`GITHUB_TOKEN`）。
-  - **pi**：`pi --mode json --approve --no-session [--model provider/id] [--thinking level] -- <task>`；prompt 走位置参数，适配器 `buildStdin()` 返回空串避免 stdin 双写。`--approve` 让 bundle 目录的项目级 `.agents/skills` 在 headless 下通过 trust 门控；`--no-session` 保持一次性 run 无会话残留。配置目录隔离靠 orchestrator 注入的 `PI_CODING_AGENT_DIR`（指向 bundle `.pi-agent/`，含 models.json/settings.json/桥接扩展），另设 `PI_OFFLINE=1`（关更新检查与安装遥测）/`PI_TELEMETRY=0`。
-  - **oh-my-pi**（pi fork）：`omp -p --mode json --auto-approve --no-session [--model provider/id] [--thinking level] -- <task>`；同样位置参数 + 空 stdin。`PI_CODING_AGENT_DIR` 指向 bundle `.omp-agent/`（models.yml/config.yml/mcp.json），原生 MCP 与 `.agents/skills` 发现无需额外 trust 处理。
-  - pi 与 oh-my-pi 输出同族 NDJSON 事件流（`session` 头 + `agent_start`/`turn_*`/`message_*`/`tool_execution_*`/`compaction_*`），orchestrator 用共享提取器：正文取 `message_end` 的 assistant 文本块，usage 只聚合 `message_end.message.usage`（disjoint 计数器，与 kilo 同款折叠），工具调用取 `tool_execution_start` 的 `toolName`/`args`；`message_update` 的累计快照不混入求和。终态 assistant 消息 `stopReason: "error"` 时抛出 `Agent stream error`，让上下文溢出分类与 kilo 顶层 `error` 事件行为一致。
-  - 把 task 放进单个参数的 adapter 通过 `taskTransport: "argv"` 声明传输方式。orchestrator 在任务超过平台安全预算时把完整内容写入 bundle 根部 `.aicr-task.md`，仅传递要求读取该文件的短 prompt；每轮运行先删除旧交接文件。Linux 的单参数上限是 128 KiB，Windows native 的完整命令行上限约 32K UTF-16 code units，因此两条路径使用不同安全预算。stdin adapter 不走文件交接。
-  - effort 映射：AICR `minimal` 档对 Claude Code/Copilot CLI 均映射为 `low`（两家都接受 `low/medium/high/xhigh/max`）；pi/oh-my-pi 原生接受 `off/minimal/low/medium/high/xhigh/max`，AICR 档位直接透传，无映射损耗。
-
-#### 3.7.3 ModelSpec 翻译
-
-- 统一抽象 `ModelSpec` / `thinkingLevel` / provider 级覆盖配置。
-- 再按 provider 翻译为 Azure、Vertex、Bedrock、OpenAI-compatible、Anthropic、Gemini 等原生字段。
-- 可选字段传递时需注意 `exactOptionalPropertyTypes`，避免直接写入 `undefined`。
-- Reasoning effort 档位为 `minimal/low/medium/high/max`：direct-LLM 路径按
-  `reasoningEffort ?? defaultReasoningEffort ?? thinkingLevel` 解析为请求体
-  `reasoning_effort`（`thinkingLevel: max` 映射为 `max`）；Kilo adapter 会把
-  `supportedReasoningEfforts` ∪ `{defaultReasoningEffort, reasoningEffort}` 物化为
-  `.kilo/kilo.json` 模型条目的 `variants`，并在存在
-  `defaultReasoningEffort ?? reasoningEffort` 时给 `kilo run` 追加 `--variant <effort>`
-  （Kilo ≥7 的 `--variant` 只有在模型条目定义了同名 `variants` 时才会生效）。
+`agent.default` 只接受 `builtin`。外部 CLI 在 [M43](milestones/M43.md) 退役。
+`packages/agents/src/builtin-worker.ts` 通过 `ModelRuntime.registerProvider` 注册固定模型，
+由 `createAgentSession` 创建会话。协议、凭据和用量边界见[Provider 与用量](builtin-agent-runtime.md#provider-与用量)。
+跨组件插件化见[目标设计](../design/plugin-platform/sdd.md)，实施进度见[计划](../../Plan.md)。
 
 ### 3.8 SandboxBackend
 
@@ -725,10 +623,10 @@ AICR 采用**两层上下文管理**，两者互补：
 - 尚未完全落地的工具（如 memory/skill recall）不能提前宣传为已实现能力。
 - problem 约定保持最小稳定字段；`message` 讲问题与影响，`suggestion` 给修复建议。
 - 模板渲染与最终发布由输出层统一控制，而不是让 agent 直写各平台方言。
-- Agent CLI 的自由文本 stdout 不是正式审查结果；无法解析出 AICR tool payload 时先触发结构化修复重试，避免中间思考泄露到 IM 通知。
-- `@aicr/mcp-output` 的 stdio 与 Streamable HTTP server 使用同一组稳定工具和 state file 约定；Kilo runtime bundle 默认仍走 stdio，HTTP endpoint 供支持远程/HTTP MCP 的客户端或本地集成测试显式启用。
-- Kilo 等原生 MCP agent 写入 `.aicr-output-state.json` 后，orchestrator 必须读取其中的 problems / summaries / skip、`contextRequests` 和 `attributionRequests`；`contextRequests` 通过 VCS `fetchExtraContext` 执行，`attributionRequests` 通过 VCS `fetchAttribution` 执行，并回灌到 follow-up prompt，而不是只计数或发布“无法访问完整仓库代码”的摘要。
-- Kilo JSON stream 中的 `tool_call` / `tool_use` 事件在 MCP state 缺失时作为兼容回退执行，确保 `aicr.fetch_more_context` 与 `aicr.try_blame` 不会因为 stdout 中没有最终 JSON payload 而丢失。
+- Worker 暂存工具结果，宿主在收到 `agent_settled` 且进程成功退出后才采用。
+  自由文本不能直接发布。独立 stdio 和 Streamable HTTP MCP 入口共用工具契约。
+- 宿主按授权处理 `contextRequests`、`attributionRequests` 与 `reviewDataRequests`，
+  回填后重新核对结论，丢弃待补取轮次的临时结果。
 - 每次 agent run 启动前要清理旧 `.aicr-output-state.json`，避免上一次 repair pass 的工具状态污染下一次输出。
 - 如果 Agent 结构化修复后的自由文本明确表示“无问题 / 无可审查代码”，orchestrator 会归一为 `aicr.skip`，避免把格式修复失败的 fallback 文案发布到 IM；若仍无法解析且不属于无问题语义，则改走直连 LLM 修复兜底。
 - Summary 中声称“发现问题”但没有 `aicr.report_problem` 记录时，也视为未满足输出渠道规范并触发结构化修复，避免 `problemCount=0` 的问题被 `no_problems` 策略静默压掉。
@@ -1150,12 +1048,9 @@ AICR 采用**两层上下文管理**，两者互补：
   `runReviewOrchestration` 在入口 `start()`、finally `finish()`；更新/清理用独立 executionId，
   同一 runId 的重叠 attempt 各占一个 worker 槽位，旧执行不影响新执行。槽位释放后可复用，
   不表示操作系统线程或其他服务实例。registry 同时注入 API 与 orchestration options。
-  native/Docker/Podman 的 `SandboxSpawnOptions.onStdout` 提供解码后的只读流，观察回调失败
-  不改变子进程结果。Kilo/OpenCode 的 `step_finish`、pi/omp 的 assistant `message_end`
-  复用最终解析器生成每轮 usage 预览；不累计 `message_update`，未闭合行最多缓存 1 MiB 字符。
-  最终调用结果替换预览，再计入整个 run，避免双计。其他格式和直连 LLM 完成后才更新；
-  直连 gateway 内部的 retry/fallback 模型在返回前不可见。条目随执行结束或重启消失，
-  已完成的 run 走 `review_runs` 表。
+  当前列表只反映本进程。实时预览与最终用量分别处理，避免重复计数。
+  条目随执行结束或重启消失，完成后的运行记录见 `review_runs`。
+  [可回放时间线](../design/plugin-platform/sdd.md#实时评审详情)是待实施设计。
 - Review run 持久化通过 `persistReviewRunToStore`（成功）和 `persistFailedRunToStore`
   （失败）函数在 `scheduleTriggerProcessing` 和 `handleReviewOrchestration` 中调用。
 - `/metrics` 保持低基数、进程累计语义；高基数查询走 SQLite 持久库。
@@ -1226,9 +1121,7 @@ AICR 采用**两层上下文管理**，两者互补：
   2. **ModelSpec 充实**：把元数据合并进 `ModelSpec`，让 `contextWindow`、
      `supportsToolCall`、`supportsVision`、`supportsCachePrompt` 等字段无需用户
      手填即可生效。
-  3. **Agent/CLI 配置转换**：把元数据正确写入外部 Agent CLI 的模型配置（见
-     §3.13.5），特别是那些**不会自己读取 models.dev、完全依赖用户配置**的自定义
-     provider 路径。
+  3. **内置模型注册**。宿主向 Worker 传递选定的协议、模型能力和有效限制，见 §3.13.5。
 - 数据来源是 models.dev 的 `https://models.dev/api.json`（provider+serving 视图）。
   数据为非 secret 的公开元数据；fetch 只读、只解析 JSON，不执行远端内容。
 
@@ -1339,31 +1232,12 @@ models.dev 的 key 是 `<providerId>/<modelId>`（AI SDK 标识）。自定义 p
 - 合并优先级：**用户在 `llm.providers[]` / `overrides` 里显式写的字段 > catalog
   元数据**。catalog 只填补缺口，用户随时可覆盖。
 
-#### 3.13.5 各 Agent/CLI 的配置转换（关键）
+#### 3.13.5 内置模型配置
 
-不同外部 Agent CLI 对 models.dev 的支持不同，转换策略必须按工具区分，避免“工具本身
-能读 models.dev 时重复注入”或“工具不读 models.dev 时漏注入”：
-
-| Adapter | 是否原生读 models.dev | 转换策略 |
-| --- | --- | --- |
-| **opencode** | 原生 provider 可交给 models.dev；OpenAI 兼容与自定义 Anthropic provider 显式注入 | 按协议指定 SDK，生成 `provider.<provider-id>.models.<model-id>`；transport/auth 放 provider `.options`，请求参数放 model `.options`。仅注入完整的 `limit.{context,output}` / `cost.{input,output}` 对及已知能力；未自定义端点的原生 Anthropic 可委托目录。v2 在加载时归一化这些 v1 形状的块（`npm` 映射到内置原生实现，baseURL 约定不变），并把模型条目的 `attachment`/`reasoning`/`temperature` 视为不支持而丢弃，v2 bundle 不再输出它们。 |
-| **Kilo Code** | 是（OpenCode 派生实现） | OpenAI/Anthropic 兼容 provider 显式指定 SDK；模型注入 `limit.context/output`、`cost.input/output/cache_read/cache_write`、`attachment`、`reasoning`、`tool_call` 等原生字段。完整限额/价格对才写入对应块。 |
-| **Zoo Code** | 否（未验证到原生 models.dev 读取面） | Zoo Code 当前 `.roo/settings.json` 兼容路径的 `apiConfiguration.openAiCustomModelInfo` 注入 `contextWindow`、`maxTokens`、`supportsImages`、`supportsComputerUse`、`supportsPromptCache`、`inputPrice`、`outputPrice`。 |
-| **Claude Code** | 否（依赖内置 Anthropic 目录 + 环境变量） | 无 file 级模型元数据面；有 `maxOutputTokens` 时设置 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，有 `contextWindow` 时设置 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`（对 gateway/自定义 model ID 修正 Claude Code 假定的上下文窗口），价格依赖 Anthropic 内置目录。能力缺失时在 manifest 显式降级。 |
-| **pi** | 否 | `$PI_CODING_AGENT_DIR/models.json` 写自定义 provider：`api` 映射为 `openai-completions`/`anthropic-messages`/`google-generative-ai`，`apiKey` 用 `$ENV` 引用不落盘（keyless provider 写无害占位字面量）。模型条目必填 `contextWindow`/`maxTokens`——catalog 无法提供时适配器直接报错并指引启用 `llm.model_catalog`，不编造限额；cost 未知填 0（仅 CLI 展示用，AICR 成本自算）。 |
-| **oh-my-pi** | 否 | `$PI_CODING_AGENT_DIR/models.yml`（同一 schema，顶级仅 `providers:`）；`apiKey` 值先按 env 名解析（写 env 名即可不落盘），keyless provider 用原生 `auth: none`。`contextWindow`/`maxTokens` 同 pi 必填。 |
-| **Copilot CLI** | 否（Copilot 订阅固定目录） | 模型目录由 Copilot 订阅固定，无注入面；记为 N/A 并在 manifest 标注。 |
-
-- 平台预设只预填 provider 草稿；目录提供元数据，端点与账户权限按官方文档核查。
-  `kind` 决定协议，不能被目录 `providerNpmPackage` 覆盖。Anthropic 根地址不含 `/v1`；
-  OpenCode/Kilo 的 AI SDK 配置补上 `/v1`，直连、Claude Code 和 pi 系列保留根地址。
-  Kilo 的 `KILO_CONFIG` 由 orchestrator 指向沙箱内生成配置，允许凭据引用解析；
-  不得将仓库自带配置作为这个受信任入口。Zoo 当前拒绝 Anthropic 协议。
-
-- 注入只在**自定义/未被工具原生解析**的 provider 路径发生；工具能自己从 models.dev
-  解析时跳过，避免双写冲突。
-- runtime bundle manifest（§3.6.3）记录每个模型“哪些参数被注入、哪些委托给工具
-  原生目录”，能力不支持时显式降级而不是静默丢弃。
+平台预设只预填 provider 草稿，目录提供元数据。协议由 `kind` 决定，不能被
+`providerNpmPackage` 覆盖。宿主固定目的地并注入凭据。Worker 使用宿主提供的模型 ID、
+上下文窗口、输出上限、推理与图像能力，禁用会话创建时的目录刷新。
+端点差异和委派方式见[运行时](builtin-agent-runtime.md#provider-与用量)。
 
 #### 3.13.6 配置、观测与安全
 
@@ -1697,12 +1571,11 @@ M21/M22；复审修复见 [M23](milestones/M23.md)，指定旧版本兼容、CLI
   兼容范围最多保留最近三代，失效代停止发放，已有租约释放后回收。文件哈希使用有界并发，
   批量核对私有前驱的路径、inode、大小、纳秒级时间戳和执行位。重算变化文件哈希并比对完整树摘要。
   持有写锁时直接更新清单中的变化项，省去同步后的整树扫描。
-- 外部 Agent 的 MCP 子进程收到 `AICR_TGREP_INDEX_DIR` 与 `AICR_TGREP_SOURCE_DIR`。
+- 对需要索引路径的 MCP 配置，宿主按沙箱布局设置 `AICR_TGREP_INDEX_DIR` 与 `AICR_TGREP_SOURCE_DIR`。
   Native 沙箱使用宿主路径，Docker/Podman 分别只读挂载 checkout 和索引到
   `/workspace/tgrep-cache/checkout` 与 `/workspace/tgrep-cache/index`。
   容器索引的 `meta.json` 记录容器内绝对路径，数据文件用硬链接共享，必要时复制。
-  Native LLM 在宿主执行 JSON 工具调用，把结果放入后续上下文。自定义 Agent
-  镜像没有 tgrep 时也可用这一条 JSON 路径。
+  宿主也可通过 JSON 工具调用执行查询，把结果放入后续上下文。
 - `aicr.search_code` 支持正则、`literal`、`path_glob`、`case_insensitive` 和
   `max_results`。整个查询默认最多 50 条，硬上限 200 条和 64 KiB。
   结果用于定位源码，提交问题前读取当前评审 revision 的相关代码。索引不可用时，
@@ -1764,17 +1637,9 @@ ID 只作历史索引，新证据直接引用测试文件与断言。
 
 ## 10. 扩展点
 
-### 10.1 Context Provider 插件
-
-- 为 AST、LSP、RAG、跨仓额外上下文等能力预留插件接口。
-- 插件应返回结构化 `ContextChunk`，由 orchestrator 统一参与压缩与 prompt 组装。
-- 外部 MCP server 如果只是上下文提供者，应通过 AICR 的 allowlist 和单一工具面暴露。
-
-### 10.2 Output Pipeline 中间件
-
-- 输出在 dispatch 前可经过 `redact`、`dedupe`、`render`、`rateLimit` 等中间件。
-- 审批流未来以中间件形式扩展，而不是硬编码到 dispatcher。
-- 状态机的新增中间态只在启用审批等能力时可见，对默认部署透明。
+扩展接口、工具授权、结构化上下文和输出策略的目标设计统一维护在
+[插件平台 SDD](../design/plugin-platform/sdd.md)。当前可安装的 Pi 包及限制见
+[Pi 插件商店](pi-plugin-store.md)。
 
 ## 11. 部署概览
 

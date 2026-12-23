@@ -7,12 +7,13 @@
 | 任务 | 首选实现与参考 |
 | --- | --- |
 | 当前待办与验收边界 | [执行计划](../../Plan.md)、[路线图](#路线图)；Workspace 动态配置规则见架构 §3.10、§3.14–3.16 |
+| 插件平台目标设计 | [规格与验收](../design/plugin-platform/spec.md)、[白皮书](../design/plugin-platform/whitepaper.md)、[SDD 及接口分册](../design/plugin-platform/sdd.md)、[拆包](../design/plugin-platform/packages.md)、[分步计划](../design/plugin-platform/plan.md) |
 | 内置 Agent 与外部调用设计 | [Pi 运行时](builtin-agent-runtime.md)、[官方插件商店、作用域与更新](pi-plugin-store.md)、[模型选路与提示词](builtin-agent-routing.md)、[触发 API](review-trigger-api.md)、[调研来源](sources/builtin-agent.md) |
 | 内置 Agent 任务规划与计量提案 | [技术白皮书](builtin-agent-whitepaper.md)、[三档选链示例](../../example/builtin-agent-orchestration.md) |
 | 内置 Agent 自循环改进提案 | [技术白皮书、研究依据与知识库格式](builtin-agent-improvement-loop.md)、[分步执行与验收](../../Plan.md#内置-agent-自循环改进) |
 | 评审质量、跨轮复审与开发者反馈提案 | [评测、独立复核与质量验收](review-quality-plan.md)、[IM 和 VCS 提及、回复、引用与反馈分析](../design/review-feedback.md) |
-| 本轮全部功能的实施与最终验收 | [按功能查实施顺序、源码与测试](review-refactor-implementation.md)、[按同一功能查通过条件、证据与放行检查](review-refactor-acceptance.md)、[功能域与批次入口](../../Plan.md#全功能手册) |
-| 本轮重构的管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
+| 内置 v2 的实施与验收 | [源码与测试](review-refactor-implementation.md)、[通过条件、证据与放行检查](review-refactor-acceptance.md)、[未完成项](../../Plan.md#执行进度) |
+| 现有管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
 | Config / workspace / model groups | `packages/core/src/config.ts`、server bootstrap；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
 | Webhook / 调度 / 去重 / PR 延期 | server runtime/scheduler/deferral-manager；[架构 §3.1](architecture.md#31-触发器与-reviewevent-归一化)、[调度坑点](pitfalls/AGENTS.scheduling.md) |
 | VCS / 多源上下文 / GitHub App | `packages/vcs/src/`、server credential wiring；[架构 §3.2](architecture.md#32-vcs-adapter-与-scoped-fetch)、[VCS 坑点](pitfalls/AGENTS.vcs.md) |
@@ -27,6 +28,13 @@
 | 部署 / 用户示例 | [部署 skill](../../.agents/skills/remote-deployment/SKILL.md)、[Podman](../podman.md)、[示例](../../example/README.md) |
 
 ## 路线图
+
+插件平台从[行为清单和 SDK 验证](../design/plugin-platform/plan.md#批次和依赖)开始。
+优先验证 Pi、Cordis、隔离插件和可回放的完整请求，再逐个迁入现有接入。
+专项委派和缓存按[执行流程](../design/plugin-platform/agent-execution.md)与[缓存管理](../design/plugin-platform/context-cache.md)核对。
+按[基础 SDK](../design/plugin-platform/agent-sdk.md)验证回合、Skill、MCP 与[上下文执行](../design/plugin-platform/context-execution.md)。
+billion-context 只管理会话。Wiki 与 CodeGraph、逐次增量及定期分区轮检按[实现设计](../design/plugin-platform/knowledge-plugins.md)与[覆盖口径](../design/plugin-platform/knowledge-audit.md)验收。
+新平台实施前，当前运行时、模板归属和可用功能仍按现行代码与专题文档核对。
 
 按[评审效率与质量专项](../../Plan.md#评审效率与质量专项)对照重复取证、收尾提示、搜索开销与抽检结论。新版本须保留样本量、来源和未覆盖范围。按固定版本对照[自动提交恢复](review-observability.md#自动提交恢复与交付)的摘要复用和发布交付，复核单次执行与多轮累计的差异。跟踪专项重试后的成功率和预算阻断，按盲审模型链核对实际费用，用自愿抽检校准[独立 AI 盲审](review-observability.md#独立-ai-盲审)的新增位置线索。先核对已评审但跳过发布的零发现样本，再按模型和风险分组比较召回。搜索对照同时计算工具定义与返回文本开销，并单列固定行补读和引用。
 

@@ -122,7 +122,7 @@ SQLite 和 PostgreSQL 的 `014_review_api_requests` 提供幂等唯一键、解�
 
 内置 Agent 使用业务库与部署封存密钥恢复已经提交的补审边界。新 worker 在读入检查点前重新验证当前授权及租约，
 会话内容只以密文写入业务库。模型、提示词或已固定的源发生冲突时停止恢复。已进入 publishing 的任务继续走发布收据，
-无需重新运行模型。见[内置运行时的试用路径](builtin-agent-runtime.md#当前试用路径)。
+无需重新运行模型。见[内置运行时的执行路径](builtin-agent-runtime.md#当前执行路径)。
 
 设置 `AICR_CONFIG_SECRETS_KEY` 后，Git 准入会尝试封存自包含的固定范围 bundle。迁移 025 将密文与请求元数据
 分开存放，最多接受 4 MiB 的原始 bundle。每个 namespace 最多保留 128 条、共 128 MiB 密文。

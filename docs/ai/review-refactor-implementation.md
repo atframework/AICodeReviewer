@@ -1,6 +1,8 @@
 # Code Review 重构全功能分步实施手册
 
-本手册覆盖本轮全部需求及受影响的既有功能。按功能领任务时，搜索对应的功能名或英文标识，依次完成三步；点击批次编号可取得源码入口、前置依赖、详细操作和仓库根目录的定向测试命令。每个功能在[全功能最终验收手册](review-refactor-acceptance.md)有同名签收项。按批次施工时，从[执行计划](../../Plan.md)进入 A、B、O 任务卡，将本批涉及的功能一并交接。
+本手册保留内置 v2 的实现入口、定向测试与[验收断言](review-refactor-acceptance.md)。
+各项状态以[执行计划](../../Plan.md#执行进度)和[交付记录](milestones/M43.md)为准。
+插件平台另按[新计划](../design/plugin-platform/plan.md)实施。
 
 ## 按功能实施
 
@@ -642,19 +644,16 @@ IM 命令使用原请求租约。报告收据落库前，根任务保持执行�
 
 ### A08
 
-**统一使用内置 v2 DAG，退役外部 Agent。** A07 须先证明各入口能在 v2 上完成原任务。切换后所有新 Agent 任务由 v2 编排器准入，简单任务可用单节点 DAG。旧顺序队列只在迁移窗口排空或转换，随后移除旧执行分支。历史配置和报告保留迁移与只读用途。[退役与回滚](builtin-agent-runtime.md#退役与回滚)
-
-早期公网试点通过 `review.routing.orchestration.automatic_review: true` 打开自动评审。切换时核对有效编排为 `enabled: true` 和 `mode: execute`，通过配置发布器新建修订并移除试点字段，同步迁移挂载的 YAML。CLI 的服务、评审试运行、评测与配置校验均要求 v2 设置。旧队列排空后移除顺序执行器及其配置字段，历史记录可查询，重放原请求可取回原收据，新请求返回 `410 use_v2`。业务库升到 031 后，用支持 031 的镜像读取同一份业务库进行回滚，以保留切换期间新增的记录。
+外部 Agent 和旧顺序执行器已退役，切换与备份见 [M43](milestones/M43.md)。
+新评审从 v2 DAG 准入。旧长任务接口保留历史查询和收据重放，新请求返回 `410 use_v2`。
+当前剩余工作见[公网运行观察](../../Plan.md#公网运行观察)。
 
 切换前已经保存评审结果的请求，可以持原固定来源、可读取的配置快照和发布检查点领取 v2 节点来完成剩余发布。恢复使用已保存的评审结果，遵守原发布收据及现行授权。如果该请求没有先前的 v2 运行记录，恢复只记发布结果，新节点不补做旧执行的诊断。[回环恢复验收](../../packages/server/test/hosted-review-v2-live.test.ts)
 
 回滚前暂停新请求和自动调度，核对评审入口与各队列均已排空。旧编排 worker 会扫描所有运行中的编排任务，因此 SQLite 回滚制品在入队暂停后检查编排、长任务、机器 API 和 IM 队列，仍有任务时退出并保留原记录。恢复新版本继续完成这些任务后再做回滚。自动提交队列若使用独立存储，也要单独核对。
 
-| 子步 | 实现动作 | 验证产物与通过条件 |
-| --- | --- | --- |
-| A08.1 | 枚举 factory、配置、CLI、Dockerfile、browser stub、部署探针及文档的旧选择。逐字段将七个 CLI kind 与 native-llm 映射到 builtin 的模型组、权限及 sandbox；为无等价项记录路径。 | 历史配置 dry-run 两次给相同结果，转换可重入；旧报告可查询，旧队列先排空或通过受验映射固定恢复。保留上版镜像和可读数据以便回滚演练。 |
-| A08.2 | 删除已无运行调用者的 CLI adapter、启动/探测、stdout 解析、旧 bridge、镜像全局安装与评审 agent→direct 后备。保留 `packages/llm` 单轮直连入口供非 Agent 宿主流程（triage、已解决判定、作者/目录解析、送评前 diff 压缩、输出修复、任务分类）使用并统一入账，保留共享传输/凭据/历史读取，公开配置仅呈现新入口。同步双语站点、示例、skills、镜像及测试 fixtures。 | 查旧引用按“仍负责读历史”“非 Agent 单轮直连流程”或“可执行旧路径”逐条归类。干净镜像、空 HOME、PATH 中无外部 Agent，CLI/webhook/API 各完成一次评审并核对进程树。旧格式历史数据仍可读。 |
-| A08.3 | 在临时部署内演练回到上版镜像并恢复服务，再重新运行新版。对仍被旧版读取的字段维持兼容，涉及不可逆数据迁移先单独设计恢复。 | 两次版本切换后无丢请求、重发已知收据或重复账单。将可复现的镜像标识、数据版本和复测日志交 A09。 |
+保留启动、旧配置拒绝、恢复和历史记录读取的回归测试。下轮插件平台采用
+[全新部署与可选导入](../design/plugin-platform/plan.md#全新部署与归档)，无需复用旧切换步骤。
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/core/test/config-migration-fixture.test.ts packages/store/test/store-migration-fixture.test.ts packages/cli/test/app.test.ts`。从 repo 根检查 `deploy/Dockerfile` 和 `tests/browser/fixtures/`；对可疑残留沿引用检查实际启动路径。
 

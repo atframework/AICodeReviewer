@@ -2,7 +2,7 @@
 
 本地实现、参数化测试和适用完整门禁通过。2026-12-06，用户确认 Slack、Discord 和 Telegram 的真实平台验收完成。
 平台任务 SDC-10-live 至 SDC-13-live 已归档。[用户确认记录](../ai/milestones/M39.md#用户确认的真实平台验收)
-规范见[接入规范](slack-discord-telegram.md)，任务见[执行步骤](slack-discord-telegram-execution.md)。
+规范见[接入规范](slack-discord-telegram.md)，共享流程见[IM 剩余验收](../../Plan.md#im-剩余验收)。
 表中测试位置相对相应 package 的 `test/`；平台专属协议和发送用例合并到共享 `social-im-*` 文件。
 沿用原 IM 验收作为共享前置，不用同名新编号覆盖原文件中的证据。
 
