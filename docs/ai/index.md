@@ -34,6 +34,7 @@
 并发专项委派与前缀缓存按[执行设计](../design/plugin-platform/agent-execution.md)和[缓存管理](../design/plugin-platform/context-cache.md)核对，
 回合循环、Skill、MCP 与上下文管理按[基础 SDK](../design/plugin-platform/agent-sdk.md)和[上下文执行规程](../design/plugin-platform/context-execution.md)验收。
 `billion-context` 仅负责长会话上下文；LLM Wiki 与 CodeGraph、逐次增量维护及定期分区轮检按[插件实现](../design/plugin-platform/knowledge-plugins.md)和[核查与轮检](../design/plugin-platform/knowledge-audit.md)验收。
+[临时知识](../design/plugin-platform/knowledge.md#未合并代码的知识管理)、[后台预算](../design/plugin-platform/background-budget.md)和[插件数据迁移与清理](../design/plugin-platform/plugin-data.md)按工作区分别验证，覆盖合入、跨日对账和卸载到期后的自动清理。
 在新平台代码落地前，运行时行为、模板归属与可用能力仍以现行代码和专题文档为准。
 
 按[评审效率与质量专项](../../Plan.md#评审效率与质量专项)对照重复取证、收尾提示、搜索开销与抽检结论。新版本须保留样本量、来源和未覆盖范围。按固定版本对照[自动提交恢复](review-observability.md#自动提交恢复与交付)的摘要复用和发布交付，复核单次执行与多轮累计的差异。跟踪专项重试后的成功率和预算阻断，按盲审模型链核对实际费用，用自愿抽检校准[独立 AI 盲审](review-observability.md#独立-ai-盲审)的新增位置线索。先核对已评审但跳过发布的零发现样本，再按模型和风险分组比较召回。搜索对照同时计算工具定义与返回文本开销，并单列固定行补读和引用。

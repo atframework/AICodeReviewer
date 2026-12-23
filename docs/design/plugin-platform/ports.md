@@ -57,6 +57,7 @@
 
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
+| `RevisionSource` 可选能力 | `changeStatus(changeRef, cursor) → state + revision? + targetRevision? + next?` | [核实变更状态](knowledge.md#如何识别同一项变更)。返回 `open`、`integrated`、`closed` 或 `unknown` 及可验证的版本引用。缺少能力或证据时只允许当次使用，不能据此更新目标分支 |
 | `RevisionSource` | `resolve(repo, target) → RevisionSet`<br>`listChanges(base, head, cursor) → Page`<br>`diff(pair, paths, limit) → DiffRef` | 固定仓库、视图、`base`、`head` 和父提交关系，完整保留新增、删除、改名、文件模式、二进制标记、编码和截断状态 |
 | `RevisionSource` | `listTree(TreeQuery) → Page<Entry>`<br>`statMany(Batch) → 逐项元数据结果`<br>`readMany(ReadBatch) → 逐项 BodyRef 结果` | 见[资源增量获取](agent-resources.md#增量获取与完整性)，固定版本与视图；目录枚举独立于 `listChanges`，明确区分版本不符、无权限、内容缺失与截断 |
 | `RevisionSource` | `readRange(revision, path, range) → BodyRef`<br>`history / blame(ref, cursor) → Page`<br>`materialize(snapshot, paths) → TreeRef`<br>`release(tree) → Receipt` | 按具体 VCS 语义校验路径与版本，视图不全时明确返回缺口；其他插件不得直接接触宿主机绝对路径 |
@@ -94,7 +95,7 @@
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
 | `KnowledgeSource` | `enumerateChanges(cursor) → Page`<br>`read(ref) → BodyRef`<br>`verify(ref) → EvidenceState`<br>`revoke(ref) → Receipt` | 每次变更带可幂等复用的 `changeId`，来源撤回同步传播到所有派生引用 |
-| `KnowledgeStore` | `snapshot(scope) → Snapshot`<br>`readVersion(id, version) → Entry`<br>`history(id, cursor) → Page`<br>`commit` / `restore` / `tombstone(Change) → head + Receipt` | 单写主库，所有版本仅追加不覆盖；版本切换只移动可见指针，遇到并发冲突重新读取裁决 |
+| `KnowledgeStore` | `snapshot(scope) → Snapshot`<br>`readVersion(id, version) → Entry`<br>`history(id, cursor) → Page`<br>`commit` / `restore` / `tombstone(Change) → head + Receipt` | 宿主校验临时范围与正式范围，禁止直接将临时版本设为正式版本。正式知识单写主库，所有版本仅追加不覆盖；版本切换只移动可见指针，遇到并发冲突重新读取裁决 |
 | `KnowledgeIndexer` | `applyDelta(changeSet) → offset`<br>`checkpoint` / `lag(index) → Watermark`<br>`rebuild` / `compact` / `drop(index) → Receipt` | 严格按序消费变更日志，发现序号缺口先补齐；支持离线构建候选索引后原子切换 |
 | `Retriever`、`Inspection` | `capabilities` / `pin` / `probe` / `enumerate`<br>`search(query, cursor) → Page`<br>`expand(hit, limit) → Evidence[]`<br>`hydrate(hit) → Ref[]`<br>`cancel(queryId) → Receipt` | 见[知识端口规范](knowledge.md#sdk-端口)与[精确查验](knowledge-plugins.md#绑定和调用)，精确存在性检查独立于相似度检索排序 |
 | `FusionPolicy` | `plan(query) → members`<br>`filter` / `dedupe` / `rank(evidence) → selections`<br>`pack(selections, limit) → segments`<br>`explain(id) → decisions` | 固定阶段输入摘要，输出完整保留全部来源归属与淘汰理由 |
@@ -118,14 +119,15 @@
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
 | `StateStore` | `read(collection, key, version) → Row`<br>`scan(index, range, cursor) → Page`<br>`commit(preconditions, mutations, outbox) → Receipt`<br>`migrate(schema, expected) → revision` | 仅接受已登记的类型化读写操作；CAS、唯一约束、租约、隔离令牌与发件箱在同一事务内提交，严禁跨越远程网络等待持锁 |
+| `DataMigration` | `preflight(step) → estimate`<br>`migrateBatch(batch) → next? + written + receiptRef`<br>`verify(step) → passed + checksRef` | [插件私有数据升级](plugin-data.md#sdk-如何声明迁移能力)使用独立候选范围和可重试批次。控制库结构仍由 `StateStore` 管理 |
 | `ConfigStore` | `get(generation) → Snapshot`<br>`stage(Change) → candidate`<br>`publish(candidate, expected) → Receipt`<br>`history(cursor) → Page` | 候选配置先做完整预检，发布时用 CAS 原子切换活动指针；配置回滚会生成一个新的递增版本 |
 | `Queue` | `enqueue(job, key, due) → Receipt`<br>`claim(filter, ttl)` / `renew(lease) → Lease`<br>`ack` / `retry` / `deadLetter(lease, outcome) → Receipt` | 租约到期允许其他副本接管；`ack` 不能用来确认结果不明的外部副作用；重试保留原去重键与退避时间 |
 | `Cache` | `getMany(namespace, keys) → hits + misses`<br>`put(key, ref, ttl, expectedEpoch) → status`<br>`invalidate(scope, epoch) → Receipt` | 带 TTL、容量上限和 epoch 版本号，只有后端支持条件写时才声明 CAS 能力；缓存异常一律回源 |
 | `BlobStore` | `begin(meta) → upload`<br>`part(upload, index, digest, body) → partRef`<br>`complete(upload, parts, condition) → version`<br>`abort(upload) → Receipt` | 强制内容摘要校验、条件提交与孤儿对象清理；内部对象引用不等于可供用户直接访问的 URL |
 | `BlobStore` | `read(version, range) → stream bytes`<br>`head(version) → Meta`<br>`delete(version)` / `sweep(before) → Receipt` | 删除操作需遍历全部历史版本并记录未完成对象；备份恢复前必须先重放删除清单 |
 | `Telemetry` | `metrics(points)` / `trace(spans)` / `log(records)` / `audit(events) → Ack`<br>`flush(deadline) → pending`<br>`health() → status` | 批次带去重键、低基数资源标签和丢弃计数；普通观测使用有界队列，安全审计走独立持久通道 |
-| `Redactor`、`Quota`、`Pricing` | `redact(bodyRef, policy) → safeRef + classes`<br>`estimate(plan) → Limit`<br>`quote(usage, priceVersion) → money` | 扩展插件只能收紧脱敏规则或缩小配额；价格缺失记为未知而非免费；严禁把明文传给未授权插件 |
-| `Retention`、`Backup` | `enumerate(scope, cutoff) → Page`<br>`purge(Change) → Receipt`<br>`snapshot(scope) → manifest`<br>`verify(manifest) → report` | 所有删除操作须经宿主授权；备份恢复必须逐项验证保留策略、对象完整性、删除标记和活动租约 |
+| `Redactor`、`Quota`、`Pricing` | `redact(bodyRef, policy) → safeRef + classes`<br>`estimate(plan) → Limit`<br>`quote(usage, priceVersion) → money` | [后台预占和结算](background-budget.md#预占结算与接管)由宿主按物理调用登记。扩展插件只能收紧脱敏规则或缩小配额；价格缺失记为未知而非免费；严禁把明文传给未授权插件 |
+| `Retention`、`Backup` | `enumerate(scope, cutoff) → Page`<br>`purge(Change) → Receipt`<br>`snapshot(scope) → manifest`<br>`verify(manifest) → report` | 宿主按[安装记录和期限](plugin-data.md#卸载后如何自动清理)授权删除，卸载后仍能独立执行和核验；备份恢复必须逐项验证保留策略、对象完整性、删除标记和活动租约 |
 | `AdminContribution` | `describe(locale, capabilities) → fields + cards + actions`<br>`preview(config, sample) → View` | 仅返回受控的声明式 UI 组件描述，语言键与操作 ID 对照插件清单校验；严禁注入插件脚本、任意 HTML 或直接查询控制库 |
 
 每种端口实现除正向用例外，都必须针对“最容易误报成功”的边界编写负向测试：例如队列必须证明任务被重新领取后旧持有者的写入会被拒绝；检索必须证明无权访问的文本根本没有发往外部服务；模型插件必须证明流中断不会自动重放已执行的工具；观测插件必须证明出口中断既不阻塞主评审，也不丢失安全审计记录。完整验证矩阵见[执行计划](plan.md)。
