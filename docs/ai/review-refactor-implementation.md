@@ -1,8 +1,8 @@
 # Code Review 重构全功能分步实施手册
 
-本手册保留内置 v2 的实现入口、定向测试与[验收断言](review-refactor-acceptance.md)。
-各项状态以[执行计划](../../Plan.md#执行进度)和[交付记录](milestones/M43.md)为准。
-插件平台另按[新计划](../design/plugin-platform/plan.md)实施。
+本手册保留内置 v2 的源码入口、定向测试与[验收断言](review-refactor-acceptance.md)，
+各项进展以[执行计划](../../Plan.md#执行进度)和[交付记录](milestones/M43.md)为准；
+插件平台重构另按[新执行计划](../design/plugin-platform/plan.md)推进。
 
 ## 按功能实施
 
@@ -644,16 +644,16 @@ IM 命令使用原请求租约。报告收据落库前，根任务保持执行�
 
 ### A08
 
-外部 Agent 和旧顺序执行器已退役，切换与备份见 [M43](milestones/M43.md)。
-新评审从 v2 DAG 准入。旧长任务接口保留历史查询和收据重放，新请求返回 `410 use_v2`。
-当前剩余工作见[公网运行观察](../../Plan.md#公网运行观察)。
+外部 Agent 与旧顺序执行器已退役，切换和备份记录见 [M43](milestones/M43.md)。
+新评审统一由 v2 DAG 受理；旧长任务接口仅保留历史查询和回执重放，新请求返回 `410 use_v2`。
+剩余待办见[公网运行观察](../../Plan.md#公网运行观察)。
 
 切换前已经保存评审结果的请求，可以持原固定来源、可读取的配置快照和发布检查点领取 v2 节点来完成剩余发布。恢复使用已保存的评审结果，遵守原发布收据及现行授权。如果该请求没有先前的 v2 运行记录，恢复只记发布结果，新节点不补做旧执行的诊断。[回环恢复验收](../../packages/server/test/hosted-review-v2-live.test.ts)
 
 回滚前暂停新请求和自动调度，核对评审入口与各队列均已排空。旧编排 worker 会扫描所有运行中的编排任务，因此 SQLite 回滚制品在入队暂停后检查编排、长任务、机器 API 和 IM 队列，仍有任务时退出并保留原记录。恢复新版本继续完成这些任务后再做回滚。自动提交队列若使用独立存储，也要单独核对。
 
-保留启动、旧配置拒绝、恢复和历史记录读取的回归测试。下轮插件平台采用
-[全新部署与可选导入](../design/plugin-platform/plan.md#全新部署与归档)，无需复用旧切换步骤。
+继续保留启动、旧配置拒绝、故障恢复和历史记录读取的回归测试。后续插件平台重构采用
+[全新部署与按需导入](../design/plugin-platform/plan.md#全新部署与归档)，无需复用旧切换步骤。
 
 定向入口 `node node_modules/vitest/vitest.mjs run packages/core/test/config-migration-fixture.test.ts packages/store/test/store-migration-fixture.test.ts packages/cli/test/app.test.ts`。从 repo 根检查 `deploy/Dockerfile` 和 `tests/browser/fixtures/`；对可疑残留沿引用检查实际启动路径。
 

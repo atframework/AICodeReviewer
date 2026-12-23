@@ -29,12 +29,12 @@
 
 ## 路线图
 
-插件平台从[行为清单和 SDK 验证](../design/plugin-platform/plan.md#批次和依赖)开始。
-优先验证 Pi、Cordis、隔离插件和可回放的完整请求，再逐个迁入现有接入。
-专项委派和缓存按[执行流程](../design/plugin-platform/agent-execution.md)与[缓存管理](../design/plugin-platform/context-cache.md)核对。
-按[基础 SDK](../design/plugin-platform/agent-sdk.md)验证回合、Skill、MCP 与[上下文执行](../design/plugin-platform/context-execution.md)。
-billion-context 只管理会话。Wiki 与 CodeGraph、逐次增量及定期分区轮检按[实现设计](../design/plugin-platform/knowledge-plugins.md)与[覆盖口径](../design/plugin-platform/knowledge-audit.md)验收。
-新平台实施前，当前运行时、模板归属和可用功能仍按现行代码与专题文档核对。
+插件平台重构从[现行行为清单与 SDK 验证](../design/plugin-platform/plan.md#批次和依赖)起步：
+先验证 Pi、Cordis、隔离插件与可完整回放的端到端请求，再按领域迁入现有能力。
+并发专项委派与前缀缓存按[执行设计](../design/plugin-platform/agent-execution.md)和[缓存管理](../design/plugin-platform/context-cache.md)核对，
+回合循环、Skill、MCP 与上下文管理按[基础 SDK](../design/plugin-platform/agent-sdk.md)和[上下文执行规程](../design/plugin-platform/context-execution.md)验收。
+`billion-context` 仅负责长会话上下文；LLM Wiki 与 CodeGraph、逐次增量维护及定期分区轮检按[插件实现](../design/plugin-platform/knowledge-plugins.md)和[核查与轮检](../design/plugin-platform/knowledge-audit.md)验收。
+在新平台代码落地前，运行时行为、模板归属与可用能力仍以现行代码和专题文档为准。
 
 按[评审效率与质量专项](../../Plan.md#评审效率与质量专项)对照重复取证、收尾提示、搜索开销与抽检结论。新版本须保留样本量、来源和未覆盖范围。按固定版本对照[自动提交恢复](review-observability.md#自动提交恢复与交付)的摘要复用和发布交付，复核单次执行与多轮累计的差异。跟踪专项重试后的成功率和预算阻断，按盲审模型链核对实际费用，用自愿抽检校准[独立 AI 盲审](review-observability.md#独立-ai-盲审)的新增位置线索。先核对已评审但跳过发布的零发现样本，再按模型和风险分组比较召回。搜索对照同时计算工具定义与返回文本开销，并单列固定行补读和引用。
 

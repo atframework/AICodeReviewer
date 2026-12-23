@@ -491,8 +491,8 @@ AICR 采用**两层上下文管理**，两者互补：
   不会恢复服务：gateway 立即切到 `llm.model_chain` 下一条；普通 429、
   `RESOURCE_EXHAUSTED`、throttling 或共享容量不足仍按 bounded retry 处理，不能仅凭 HTTP
   状态码误判为长期额度耗尽。400/402 也可能携带明确额度错误，必须按业务码和消息分类。
-- 内置评审由宿主代理 Worker 的模型请求。终止、切链和队列重试分别记账。
-  节点续跑只能使用已确认的检查点，详见[内置运行时](builtin-agent-runtime.md)和[选路规则](builtin-agent-routing.md)。
+- 内置评审由宿主代理 Worker 发起模型请求，中断、切换模型链和队列重试分别记账；
+  节点恢复只能基于已确认的检查点，详见[内置运行时](builtin-agent-runtime.md)和[选路规则](builtin-agent-routing.md)。
 - 每日预算、每 provider 覆盖与速率限制独立配置。
 - provider 兼容层要对外暴露统一模型抽象，而不是把厂商字段散落到上层编排代码。
 - **按 token 类别的成本估算**：`ChatCompletionUsage` 携带 `cachedPromptTokens`（缓存命中的输入）
@@ -501,10 +501,9 @@ AICR 采用**两层上下文管理**，两者互补：
   非缓存输入与输出价；只有完全无 catalog 价格时才回落到 `(tokens/1000)*0.002` 占位估算。`promptTokens`
   语义统一为“总输入（含缓存命中）”，由 provider extractor 归一化（Anthropic 把 `cache_read_input_tokens`
   折进 `promptTokens`），保证 `nonCachedInput = promptTokens - cachedPromptTokens` 在所有 provider 下成立。
-- 用量汇总覆盖首轮、补取、修复及切链。直连、Agent 和混合来源分别记作
-  `llm_gateway`、`agent_stdout`、`mixed`。内置 Worker 转发完成的 assistant
-  `message_end` 用量，流中的增量预览不得再次累加。按物理请求对账时，
-  检查请求账本中的节点、阶段、尝试和中断记录。缺少用量时保留缺失状态。
+- 用量汇总覆盖首轮、补充读取、格式修复与切换模型链，直连、Agent 和混合来源分别记作
+  `llm_gateway`、`agent_stdout`、`mixed`。内置 Worker 只转发已完成的 assistant
+  `message_end` 用量，流式增量预览不得重复累加。按物理请求对账时核对请求账本中的节点、阶段、尝试与中断记录，缺失用量保留未知状态。
   若整个 run 都没有真实 usage，dashboard 的 `llm_usage` token 列显示 0/—，同时
   `review_runs.prompt_token_estimate`（本地 prompt 估算，独立存储、不混入 `llm_usage`）作为旁显参考值。
   **不要把 `promptTokenEstimate` 当作真实 usage 写入 `llm_usage.tokensTotal`**。
@@ -560,11 +559,11 @@ AICR 采用**两层上下文管理**，两者互补：
 - `materializeRuntimeBundle()` 接受 adapter、model、instructions、skills、mcpTools 和 env 变量，输出完整文件集和 `manifest.json`。
 - orchestrator 在 `runAgentReview` 中调用 `materializeRuntimeBundle` 替代原来的 `adapter.materializeConfig`，确保每次 agent run 都有完整 bundle。
 - 不得修改开发者的全局 Agent CLI 配置目录。
-- 合并指令写到本次运行的 `AGENTS.md`，技能正文写到 `.agents/skills/<name>/SKILL.md`。
-  规范化后路径冲突应拒绝物化。Worker 显式装载授权资源，关闭默认项目扩展发现。
-- 工具名与 schema 来自注册表。当前内置 Worker 禁用 Pi 自带 MCP 扩展，
-  通过 `pi-mcp-adapter` 的 host-managed 入口把当次工具表交给 Pi，调用经 stdio 回到宿主。
-  见[进程与持久状态](builtin-agent-runtime.md#进程与持久状态)。
+- 合并指令写入本次运行目录的 `AGENTS.md`，技能正文写入 `.agents/skills/<name>/SKILL.md`；
+  路径规范化后若发生冲突则拒绝生成。Worker 只显式加载已授权资源，关闭默认项目扩展发现。
+- 工具名与 schema 来自宿主注册表。当前内置 Worker 禁用 Pi 自带 MCP 扩展，
+  通过 `pi-mcp-adapter` 的 `host-managed` 入口把当次工具目录交给 Pi，调用经 stdio 回传宿主，
+  详见[进程与持久状态](builtin-agent-runtime.md#进程与持久状态)。
 
 ### 3.7 内置 Agent 与模型翻译
 
@@ -623,10 +622,10 @@ AICR 采用**两层上下文管理**，两者互补：
 - 尚未完全落地的工具（如 memory/skill recall）不能提前宣传为已实现能力。
 - problem 约定保持最小稳定字段；`message` 讲问题与影响，`suggestion` 给修复建议。
 - 模板渲染与最终发布由输出层统一控制，而不是让 agent 直写各平台方言。
-- Worker 暂存工具结果，宿主在收到 `agent_settled` 且进程成功退出后才采用。
-  自由文本不能直接发布。独立 stdio 和 Streamable HTTP MCP 入口共用工具契约。
-- 宿主按授权处理 `contextRequests`、`attributionRequests` 与 `reviewDataRequests`，
-  回填后重新核对结论，丢弃待补取轮次的临时结果。
+- Worker 先暂存工具结果，宿主只有在收到 `agent_settled` 且进程正常退出后才采纳；
+  自由文本不得直接发布。独立 stdio 与 Streamable HTTP MCP 入口共用同一套工具接口规范。
+- 宿主按权限处理 `contextRequests`、`attributionRequests` 和 `reviewDataRequests`，
+  回填新上下文后重新核对结论，并丢弃待补充轮次的临时结果。
 - 每次 agent run 启动前要清理旧 `.aicr-output-state.json`，避免上一次 repair pass 的工具状态污染下一次输出。
 - 如果 Agent 结构化修复后的自由文本明确表示“无问题 / 无可审查代码”，orchestrator 会归一为 `aicr.skip`，避免把格式修复失败的 fallback 文案发布到 IM；若仍无法解析且不属于无问题语义，则改走直连 LLM 修复兜底。
 - Summary 中声称“发现问题”但没有 `aicr.report_problem` 记录时，也视为未满足输出渠道规范并触发结构化修复，避免 `problemCount=0` 的问题被 `no_problems` 策略静默压掉。

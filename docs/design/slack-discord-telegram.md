@@ -21,21 +21,21 @@ Bot API 输出、HTTP 四命令和 Slack Socket Mode 已交付。
 | 作者提醒 | 渠道 `author_mappings` 或 member_directory 解析原生用户 ID；支持 slack_api、discord_api 和三平台文件目录，Telegram 无完整成员 API；拒绝 `mention_fallback: all` |
 | 按钮等扩展 | 不实施重新评审按钮、模态框、普通聊天监听、用户目录同步、公开 OAuth 分发、跨频道动态报告路由 |
 
-HTTP 回调需要平台可访问的 HTTPS 地址。没有公网入口时，Slack 可使用 Socket Mode。
-纯输出部署不具备命令接收能力。
+HTTP 回调要求提供平台可访问的 HTTPS 地址；没有公网入口时，Slack 可使用 Socket Mode。
+仅开启输出功能的部署不具备接收命令的能力。
 
 ## 2. 实现与回归边界
 
-三平台复用 outputs 的 `social-im.ts`、`social-im-markdown.ts` 及 server 的
+三个平台共用 `outputs` 下的 `social-im.ts`、`social-im-markdown.ts`，以及 `server` 下的
 `im/protocol-social.ts`、`social-callback.ts`、`social-command-service.ts` 和 `social-identity.ts`。
-Slack Socket Mode 使用固定 SDK。其余平台不启用 Gateway 或轮询。
+Slack Socket Mode 使用锁定 SDK，其余平台不启用 Gateway 或轮询。
 
-- 连接、操作人和会话使用各平台的类型。配置发布拒绝未知种类。
-- 接收端限流并立即确认，不等待 VCS、模型、身份查询或发消息。评审命令必须绑定持久快照。
-- SQLite 和 PostgreSQL 使用相同的收件、请求、发件和租约语义。发布先核对目的地身份，
-  区分已确认、明确拒绝和结果未知。未知结果不可自动重发。
-- [验收矩阵](slack-discord-telegram-acceptance.md)保留协议、回调、回复与发布回归。
-  原平台的重启、目录和授权组合继续见[IM 剩余验收](../../Plan.md#im-剩余验收)。
+- 连接、操作人与会话使用各平台独立类型，配置发布拒绝未知类型。
+- 接收端先限流并立即返回确认，不在回调内等待 VCS、模型、身份查询或发消息；评审命令必须绑定持久快照。
+- SQLite 与 PostgreSQL 保持一致的收件、请求、发件和租约语义；发布前核对目的地身份，
+  严格区分已确认、明确拒绝和结果未知，结果未知时禁止自动重发。
+- [验收矩阵](slack-discord-telegram-acceptance.md)覆盖协议、回调、回复与发布回归；
+  原有 IM 的跨进程重启、目录与授权组合继续在[IM 剩余验收](../../Plan.md#im-剩余验收)跟踪。
 
 ## 3. 配置与身份
 

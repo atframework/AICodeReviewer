@@ -2,11 +2,14 @@
 
 ## 插件平台重构
 
-本轮交付[产品规格与验收](docs/design/plugin-platform/spec.md)、[技术白皮书](docs/design/plugin-platform/whitepaper.md)、
-[软件设计说明书及分册](docs/design/plugin-platform/sdd.md)和[分步执行计划](docs/design/plugin-platform/plan.md)。
-产品代码待实施，从 P01 的现有行为清单开始。首版接入 Wiki 与 CodeGraph，逐次增量与定期分区轮检并行。
-billion-context 作为[会话上下文插件](docs/design/plugin-platform/context-execution.md#billion-context)单独验收。
-新平台允许空库部署，旧数据归档后按需导入知识与历史。下方现行版本的未完成验收独立跟踪。
+插件平台重构已完成[产品规格与验收](docs/design/plugin-platform/spec.md)、[技术白皮书](docs/design/plugin-platform/whitepaper.md)、
+[软件设计说明书及分册](docs/design/plugin-platform/sdd.md)和[分步执行计划](docs/design/plugin-platform/plan.md)的编写。
+产品代码尚未启动实施，后续将从 P01 的现行行为清单开始。首版正式接入 LLM Wiki 与 CodeGraph，逐次增量维护与定期分区轮检并行运行；
+`billion-context` 作为[会话上下文插件](docs/design/plugin-platform/context-execution.md#billion-context)单独验收。
+[技能路由评估](docs/design/plugin-platform/plan.md#技能路由的配对评估)按同一次变更核对技能选择、完整评审和共同遗漏，另用固定回归集做离线消融实验。
+[技能自循环改进](docs/design/plugin-platform/plan.md#技能自动优化和新技能审核)根据复核结果优化摘要、描述和路径规则。发现缺少的技能后生成草稿，经独立验证和人工审核后发布。
+[知识库持续评估](docs/design/plugin-platform/plan.md#知识库持续评估与自动优化)复用技能路由的评估和自循环改进流程，跟踪每次更新的长期收益与多库边际贡献，用蜕变测试复查知识变化，按预设条件自动优化、发布和回退检索与融合策略。
+新平台采用空库全新部署，旧数据归档后按需导入知识与历史记录。下方继续独立跟踪现行版本的未完成验收项。
 
 ## 评审效率与质量专项
 
@@ -23,8 +26,8 @@ billion-context 作为[会话上下文插件](docs/design/plugin-platform/contex
 
 ## 整体进度
 
-内置 v2 切换与恢复演练见 [M43](docs/ai/milestones/M43.md)。继续用独立业务样本和获准模型建立 D05 对照，
-发布后核对真实影子作业、导出故障和原时间桶回填。
+内置 v2 切换与备份恢复演练记录见 [M43](docs/ai/milestones/M43.md)。后续继续用独立业务样本和已授权模型建立 D05 对照，
+并在发布后核对真实影子作业、导出故障与原时间桶回填。
 
 ### 公网运行观察
 

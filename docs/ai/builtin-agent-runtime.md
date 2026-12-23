@@ -1,7 +1,7 @@
 # 内置评审 Agent 运行时设计
 
 当前内置运行时的版本以[工作区依赖](../../packages/agents/package.json)和锁文件为准。
-Pi 1.7.0 的初始试验见[来源记录](sources/builtin-agent.md)。本轮 SDK 调研及目标边界见[插件平台白皮书](../design/plugin-platform/whitepaper.md)。
+Pi 1.7.0 的初始试验见[来源记录](sources/builtin-agent.md)，插件平台 SDK 的调研结论与目标边界见[插件平台白皮书](../design/plugin-platform/whitepaper.md)。
 
 ## 当前执行路径
 
@@ -76,16 +76,16 @@ Admin 或配置文件编辑，数据库覆盖要求格式 4。其他 provider �
 
 | 入口 | 当前职责 |
 | --- | --- |
-| `packages/core/src/config.ts`、`packages/agents/src/factory.ts` | 只允许内置 Agent。 |
-| `packages/server/src/bootstrap.ts`、`review-orchestrator.ts` | 解析工作区和模型链，组织补取、切链、终态及交付。 |
-| `packages/agents/src/builtin-worker.ts`、`runtime-bundle.ts`、`packages/sandbox` | 物化指令和技能，隔离运行目录，创建 Pi 会话，控制超时和清理。 |
-| `packages/agents/src/builtin-mcp.ts`、`packages/mcp-output/src/server.ts` | 对接宿主授权的工具表和结构化评审结果。 |
-| `packages/llm/src/index.ts`、`gateway.ts` | 直连工厂覆盖下方八种 kind。宿主保留分类、压缩、修复等有界调用。 |
+| `packages/core/src/config.ts`、`packages/agents/src/factory.ts` | 仅允许使用内置 Agent。 |
+| `packages/server/src/bootstrap.ts`、`review-orchestrator.ts` | 解析工作区和模型链，编排上下文补读、模型切换、结果结算与外部投递。 |
+| `packages/agents/src/builtin-worker.ts`、`runtime-bundle.ts`、`packages/sandbox` | 生成隔离目录内的指令和技能文件，拉起 Pi 会话，并控制超时与退出清理。 |
+| `packages/agents/src/builtin-mcp.ts`、`packages/mcp-output/src/server.ts` | 桥接宿主授权的工具目录与结构化评审结果。 |
+| `packages/llm/src/index.ts`、`gateway.ts` | 直连工厂覆盖下方 8 种 `kind`，承接宿主侧分类、压缩、修复等有界调用。 |
 
 ## 进程与持久状态
 
-宿主负责按节点预留预算、发放租约、校验产物及提交唯一终态。Worker 通过 start 帧接收阶段指令和工具范围。
-普通评审和长任务的区别见[执行流程](builtin-agent-whitepaper.md#普通评审的执行流程)。
+宿主负责按节点预留额度、发放租约、校验产物并提交唯一最终结果，Worker 通过 `start` 帧接收阶段指令与工具范围。
+普通评审与长任务的差异见[执行流程](builtin-agent-whitepaper.md#普通评审的执行流程)。
 
 1. 宿主接受已绑定 workspace、source、base/head 的任务，固定 config snapshot、插件集版本、system prompt 版本及模型组；根据现有文件过滤、patch 预算产生评审输入。宿主保有 VCS、store、发布凭据和执行租约。将插件视为在 worker 中执行的代码。
 2. 在已选 sandbox 中运行随 AICR 打包的 Node 入口（登记入 `packages/sandbox` 的 `ALLOWED_COMMANDS`），由它 import `@earendil-works/pi-coding-agent` 并调用 `createAgentSession`，固定 `PI_OFFLINE=1`、`PI_TELEMETRY=0`、隔离 `JITI_CACHE` 及只读包目录，打包时保留 `@silvia-odwyer/photon-node` 等 WASM 资产；自定义 shell 工具设 `exposeSessionEnvironment: false` 防止泄漏会话标记。参数显式传 `cwd`、受控 resource loader、settings、session manager、model runtime 和工具集合。网络入口、HTTP 服务进程、可写目录和敏感 env 与 worker 隔离。`native` 与 `docker`/`podman`/`docker_socket` 通过非 TTY 的双向帧化 stdio（容器加 `--interactive` 且禁用 `-t`）或 Linux 受管挂载 Unix domain socket 承载控制帧、MCP 取证与宿主模型 broker，避免依赖容器访问宿主机网络端口；`k8s_pod`、`firecracker` 在启动前做显式通道 preflight，未配置受管双向通道时 fail-closed 返回可诊断错误。native 模式仅装载部署信任的软件，显式容器不可用时禁止静默降级。
@@ -157,7 +157,7 @@ A01 保存同模型、同 revision、同 prompt 的无插件/默认/按需三个
 
 ## 退役与回滚
 
-外部 CLI 与 `native-llm` 评审入口已退役。宿主仍直接调用分类、身份解析、压缩、修复与工单复核等模型链。
-切换和备份验证见 [M43](milestones/M43.md)。各入口的恢复和交付仍按
-[A08](review-refactor-implementation.md#a08)与[公网观察](../../Plan.md#公网运行观察)验收。
-下一次插件平台切换另见[执行计划](../design/plugin-platform/plan.md)。
+外部 CLI 与 `native-llm` 评审入口均已退役，宿主仍保留分类、身份解析、压缩、格式修复与工单复核等直连模型链。
+切换与备份验证记录见 [M43](milestones/M43.md)，各入口的恢复与交付继续按
+[A08](review-refactor-implementation.md#a08)和[公网运行观察](../../Plan.md#公网运行观察)跟踪验收。
+后续插件平台切换计划见[执行计划](../design/plugin-platform/plan.md)。

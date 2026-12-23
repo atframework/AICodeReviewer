@@ -1,15 +1,10 @@
 # 知识 SDK 与 Wiki、CodeGraph 的实现设计
 
-[现有的专项输入](../../../packages/server/src/specialist-review.ts)能告诉我们“这次读到了哪段补丁”。
-维护者还需要知道“为什么约定如此”“哪些调用方受影响”和“本次长会话已经查过什么”。
-前两个问题分别交给 Wiki 和代码图。第三个问题由[会话上下文插件](context-execution.md#billion-context)处理。
-知识库只按**能回答的关系**选择，不用相同的关键词命中率横向打分。
+[现行专项输入](../../../packages/server/src/specialist-review.ts)只能回答“本次改动读到了哪一段补丁”。但在实际评审中，维护者往往还需要弄清三个问题：“项目为什么这样约定”“改动会影响哪些调用方”以及“本次长会话之前已经查过什么”。新平台把前两个问题分别交给 LLM Wiki 与 CodeGraph，第三个问题则交给[会话上下文插件](context-execution.md#billion-context)。选择知识库的核心标准是**它能否回答目标类型的关系**，而不是拿同一套关键词命中率把不同用途的库强行放在一起比较。
 
 ## 绑定和调用
 
-[知识配置](knowledge.md#作用域与实例)选择实例。[审计](knowledge-audit.md)定义检查项。
-本页和[端口规范](ports.md)中的类型是目标协议。所有方法最后一个参数均为宿主生成的 Call。
-时间为 UTC 毫秒，范围为一基闭区间，字节区间为零基左闭右开。ID 是作用域内不透明字符串。
+实例选择见[知识作用域配置](knowledge.md#作用域与实例)，缺口与轮检规则见[遗漏核查规范](knowledge-audit.md)。本文档与[领域端口规范](ports.md)中的类型均为新平台目标协议：所有方法末尾均传入宿主生成的 `Call`，时间戳统一用 UTC 毫秒，文本行区间为从 1 开始的闭区间，字节区间为从 0 开始的左闭右开区间，所有 ID 均为作用域内的不透明字符串。
 
 ```ts
 type Kind = "fact" | "exception" | "symbol" | "edge" | "session"
@@ -43,70 +38,76 @@ interface Inspection {
 }
 ```
 
-- 在清单声明 `knowledge.inspection` 和具体读取端口。不得假设所有插件都支持枚举、精确判空、可写或图扩展。
-  不支持枚举的适配器应在能力协商中声明可选操作缺席。主库必须支持枚举、来源反查和版本提交。
-  精确检查只针对已定义的键空间。别名无法消歧或只有相似度分数时返回 unknown。
-- host 从来源建检查项。并行调用 pin，验证 scope、revision、权限和快照期限。每次 search、probe、hydrate
-  都绑定同一个快照。不可固定的实例仅作探索提示，不进可复现实验。分页游标绑定实例、快照、过滤摘要与顺序。
-- `coverageReceipt` 指向已检查的键空间、索引水位、来源清单、解析失败范围和查询摘要。
-  `absent` 只有在声明支持、范围完整且该关系应存在时才可能成为 content_gap。检索日志另用于诊断排序与投递遗漏。
-- 记录每个物理调用的排队、执行、CPU、峰值内存、IO、网络、存储、模型请求和命中记录。
-  共享建索引费用按实例和代次记一笔，另给每次引用分摊视图。缺少进程级隔离的共享开销标 estimated，禁止重复累加。
+- **显式能力协商**：知识插件在清单中声明 `knowledge.inspection` 和对应的读写端口。宿主不会假设所有插件都支持全量枚举、精确确认缺失、写入或图多跳展开——不支持枚举的后端应在 `capabilities` 中如实声明，主知识库则必须支持枚举、来源反查与版本提交。精确存在性检查仅适用于已明确定义的键空间；当别名无法消歧或后端只能给出相似度分数时，必须返回 `unknown`。
+- **快照固定与绑定**：宿主先基于可信来源构造检查项，再并发调用各适用实例的 `pin` 校验作用域、代码版本、权限和有效期；后续同一任务中的 `search`、`probe` 与 `hydrate` 全部绑定该快照。不支持版本固定的实例只能提供探索性线索，不得进入可复现评测；所有分页游标严格绑定实例、快照、过滤摘要与排序方式。
+- **可核验的缺失依据**：`coverageReceipt` 指向已核查的键空间、索引同步进度、来源清单、解析失败范围以及查询摘要。只有当该库明确声明支持精确查验、扫描范围完整且业务上应覆盖该关系时，`absent` 才能记为 `content_gap`（检索排名与投递遗漏则另由检索日志诊断）。
+- **细粒度资源计费**：每次物理调用独立记录排队时间、执行耗时、CPU、峰值内存、IO、网络、存储、模型请求与命中情况。共享建索引费用按实例和版本记一笔总账，再向每次消费提供分摊视图；缺乏进程隔离的共享内存开销标注为 `estimated`，严禁重复累加。
 
 ## LLM Wiki
 
-按 [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 的原始资料、维护后的页面和规则组织知识。
-本项目实现存储与提交协议。入口为 `plugins/knowledge/llm-wiki`，提供 Store、Indexer、Retriever、Inspection。
-维护模型链由宿主调度，抽取、矛盾裁决与页面渲染资源由插件提供。
+该插件借鉴 [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) 的“原始来源 + 持续维护页面 + 显式规则”模式，在 `plugins/knowledge/llm-wiki` 下实现 `KnowledgeStore`、`KnowledgeIndexer`、`Retriever` 和 `Inspection` 四个端口。维护所用的模型链由宿主统一调度，知识抽取、冲突裁决和页面渲染模板则由插件自带。
 
-| 记录 | 主键与内容 | 读取和修改 |
+| 逻辑表 | 主键与核心字段 | 读写与一致性规则 |
 | --- | --- | --- |
-| page_head | scope、pageId → version、状态 | 事务内核对预期版本，移动可见指针 |
-| page_version | scope、pageId、version → previous、bodyDigest、schemaVersion、decisionId | 仅追加，恢复也生成新版本 |
-| fact | pageVersion、factId → subject、predicate、条件、结论、例外、refs | 以主体、关系、适用条件定位，结论变化保留身份 |
-| source_link | scope、repo、path、anchor、revision、digest → factId、pageVersion | 由变更反查受影响事实。删除旧路径时也能查到 |
-| wiki_change | scope、sequence → changeId、操作、前后版本、物化水位 | 按序更新全文、反向链接、目录和订阅，支持断点恢复 |
+| `page_head` | `scope, pageId → version, status` | 事务内校验预期版本，原子移动当前可见指针 |
+| `page_version` | `scope, pageId, version → previous, bodyDigest, schemaVersion, decisionId` | 仅追加不可变记录；历史回滚同样生成新的递增版本号 |
+| `fact` | `pageVersion, factId → subject, predicate, 条件, 结论, 例外, refs` | 以“主体 + 关系 + 适用条件”作为事实身份，结论更新时保留稳定身份 |
+| `source_link` | `scope, repo, path, anchor, revision, digest → factId, pageVersion` | 支持按代码变更反查所有受影响事实，即使原文件被删除也能准确关联 |
+| `wiki_change` | `scope, sequence → changeId, 操作, 前后版本, 投影进度` | 驱动全文索引、反向链接、目录页面和下游订阅按序消费，支持断点续传 |
 
-1. 启用时从管理员选定版本和路径生成来源清单，先建目录与术语。未处理文件进首轮分区，显示未覆盖。
-   抽取只读原始证据，模型输出结构化 facts 和引用。页面 Markdown 是投影，不能用任意 Markdown 覆盖状态。
-2. 查询先找路径、锚点、术语、别名和反向链接，再用全文检索和相邻页面扩展。按分支与权限过滤。
-   hydrate 返回固定版本段落与行号。probe 查事实键与别名，再查 source_link 和尚未投影的变更。
-3. commit 使用 `scope + operationId` 去重。对象先按摘要条件创建，事务内重验权限与预期 head，写版本、事实、
-   来源、head 和变更日志。多页合并在同一事务内更新。冲突返回当前 head，重新裁决受影响事实。
-   失败未引用对象由清扫器回收。投影落后从事务记录补读。历史版本正文同样受来源撤权约束。
-4. 验收先用错误旧单位与新测试触发 replace，再模拟索引中断、并发改写和撤权。
-   应可查见前后版本、只发生一次生效提交、旧引用不可泄露。索引恢复后用原问题验证新答案。
+1. **冷启动初始化**：启用后按管理员选定的代码版本与路径生成来源清单，先构建主题目录与核心术语，尚未覆盖的文件自动排入首轮分区轮检并明示未覆盖范围。知识抽取只读固定原文，模型输出结构化 `fact` 与源码引用；Markdown 页面只是权威数据的只读投影，严禁直接拿自由 Markdown 文本覆写主库状态。
+2. **多路检索与精确查验**：`search` 优先走路径、锚点、代码符号、术语别名与反向链接精确匹配，再辅以全文检索和相邻页面扩展，严格按分支与权限过滤；`hydrate` 返回固定版本段落与行号。`probe` 依次核查事实键与别名、`source_link` 反向表以及尚未投影进索引的事务变更日志，避免索引延迟造成误判。
+3. **条件提交与投影补偿**：`commit` 以 `scope + operationId` 保证幂等——先按内容摘要条件写入不可变对象，再在同一事务内复核权限与预期 `head`，同步写入新版本、事实条目、来源索引、`head` 指针和 `wiki_change` 日志（跨页合并在同一事务完成）。遇到并发冲突返回最新 `head` 并仅对受影响事实重做裁决；失败残留的无引用对象由后台清理。索引滞后时自动从事务日志补读；历史版本正文同样受来源权限撤销约束。
+4. **验收路径**：先构造“旧页单位写错 + 新单元测试证明正确单位”触发 `replace`，再注入索引中断、并发修改和来源撤销权限，验证前后版本均清晰可查、并发下仅生效一次、被撤来源不再泄漏，且索引恢复后用原问题回归可稳定查出新结论。
 
 ## CodeGraph
 
-[CodeGraph 的程序接口](https://github.com/colbymchenry/codegraph)提供代码符号和调用关系。
-入口为 `plugins/knowledge/codegraph`，提供 Indexer、Retriever、Inspection 和 Search。
-下述 Node 适配以本机可核对的 1.6.0 声明为基线。交付时显式锁定 npm 制品、语法资源和平台二进制，
-不依赖操作员机器上的全局 CLI 或已有的 .codegraph 目录。
+[CodeGraph](https://github.com/colbymchenry/codegraph) 提供跨文件代码符号与调用关系分析，落地在 `plugins/knowledge/codegraph`，实现 `KnowledgeIndexer`、`Retriever`、`Inspection` 与 `Search`。以下 Node 适配基于本机可核对的 `1.6.0` 接口声明；正式交付时必须显式锁定 npm 包版本、Tree-sitter 语法资源和各平台原生二进制，绝不依赖运维机器上的全局 CLI 或仓库中已有的 `.codegraph` 目录。
 
-1. 管理员启用索引后，向 RevisionSource 申请固定版本、已裁去无权路径的只读输入。
-   在隔离区构建独立副本，禁止读入仓库自带索引、配置脚本和外链。索引键含工作区、仓库、视图、
-   权限分区、revision、工具与语法版本、排除规则。没有建库许可时报告未就绪，不隐式建库。
-2. 新副本调用 `CodeGraph.init(root, {index:false})` 后 `indexAll({signal})`。
-   增量只在可证明前驱一致的离线副本上做 `sync({paths})`，输入包含新增、修改、改名两端和删除。
-   检查遗漏、解析错误、悬空边和外部依赖。无法确认删除、跨文件重新解析或视图变化时全量重建。
-   关闭写句柄、验证清单后条件发布新代，旧代等读租约释放再回收。禁止在服务中的快照上 watch。
-3. 只读查询用 `CodeGraph.open(root, {readOnly:true, sync:false})`。按路径用 `getNodesInFile`，
-   名称用 `searchNodes`，校验路径、限定名和签名后才取 `result.node.id`。符号重名时返回多候选。
-   用 `getCallers`、`getCallees`、`getImpactRadius` 有界展开，按边数、深度、字节和时间停止。
-   在 finally 关闭句柄。内部节点 ID 只在当前代有效。
-4. 将图路径映射成 `fromRef, relation, toRef, confidence, indexHead`。每端用 VCS 重读并核对摘要。
-   符号存在性可在已完全解析的文件枚举中检查。动态调用、反射、宏展开或未解析目标缺边记 unknown，
-   以 tgrep 和固定版本测试交叉检查。确认解析漏项则修复索引，不能把模型推测的边写进图。
-5. 同一实例可将图导航暴露成权限受限的工具。交互式 `codegraph_explore` 的文字输出只供探索，
-   结构化评估走适配器。Admin 展示已解析文件、失败语言、旧边、图大小、更新耗时、验证通过的边和引用收益。
+1. **受控只读建图**：管理员启用索引后，插件向 `RevisionSource` 申请固定版本、且已剔除无权限路径的只读源码视图，在宿主隔离目录内独立建图，严禁读取仓库自带索引、配置文件脚本或外部符号链接。索引隔离键涵盖工作区、仓库、视图、权限分区、固定 revision、工具与语法版本以及排除规则；未获建库许可时报告未就绪，不隐式触发建图。
+2. **全量与增量同步**：新建副本先调用 `CodeGraph.init(root, { index: false })`，再执行 `indexAll({ signal })`。只有当离线副本能明确证明前驱状态一致时，才调用 `sync({ paths })` 做增量同步（入参完整包含新增、修改、重命名新旧两侧与删除路径），并复查遗漏文件、语法解析报错、悬空边和外部依赖；若无法确认删除、跨文件重解析或视图变动，直接全量重建。关闭写句柄并核验清单后原子切换新版本，旧版本等所有读租约释放后再回收，严禁在对外服务的快照上开启文件监听（`watch`）。
+3. **只读有界查询**：查询统一使用 `CodeGraph.open(root, { readOnly: true, sync: false })`，并在 `finally` 中确保关闭句柄。按文件定位用 `getNodesInFile`，按名称查找用 `searchNodes`，校验路径、限定名与签名后才取 `result.node.id`（遇到重名符号保留多候选）。调用关系与影响面展开使用 `getCallers`、`getCallees` 和 `getImpactRadius`，严格按边数、深度、字节和超时四重上限截停；内部节点 ID 仅在当前索引版本内有效。
+4. **源码回读与动态调用标注**：图路径映射为 `fromRef, relation, toRef, confidence, indexHead`，每条边在进入正式结论前都须通过 VCS 回读两端固定源码核对摘要。对于已完整解析的文件集合，可精确检查符号存在性；但遇到动态派发、反射、宏展开或未解析目标导致缺边时，必须如实记为 `unknown`，交由 `tgrep` 与固定版本测试交叉核查。确认为解析器漏项时修复索引插件，严禁把模型凭空猜测的调用边写回代码图。
+5. **工具暴露与管理观测**：同一实例可将图查询投影为受控的代码导航工具。交互式 `codegraph_explore` 的纯文本输出仅供探索参考，结构化评估一律走标准适配器端口。Admin 面板展示已解析文件数、解析失败语言分布、陈旧边数量、图索引体积、更新耗时、核验通过边比例及引用收益。
 
-验收使用两个同名函数、一次移动、一次删除和一个动态调用。与洁净重建对照，精确到节点位置和边端点。
-撤掉一个路径后重建授权视图，旧游标、调用路径和缓存都不得显示该路径。未授权安装时不得触碰工作副本。
+验收使用“两个同名函数 + 一次路径移动 + 一次函数删除 + 一处动态调用”的组合场景，与干净全量重建的结果逐节点、逐边端点核对一致；随后撤销其中一条路径的访问权限并重建视图，验证旧游标、调用路径与缓存均不再出现该路径，且未授权时绝不触碰任何工作副本。
 
 ## 如何增加其他知识实现
 
-声明检索关系、作用域、可固定版本、精确查验范围和统计能力，注册相应端口，再用同一套件运行授权过滤、
-空结果、重复来源、过旧索引、撤回、终止、资源耗尽与反例查询。SAG2 的逐跳选择器可实现 expand，
-GraphRAG 的社区报告需返回派生关系和来源撤回方法。只提供查询的服务无须伪造写入和精确存在性检查。
-先在隔离语料比较，再开影子，达到[换库门槛](knowledge.md#如何判断是否换库)才允许改变正式绑定。
+接入新的知识后端时，只需在清单中准确声明支持的知识关系、作用域、版本固定能力、精确查验范围和统计能力，注册对应端口并跑通统一一致性测试（覆盖权限前过滤、空结果、重复来源、索引滞后、来源撤销、主动取消、资源耗尽和否定查询）。例如，SAG2 的逐跳选择器可接入 `Retriever.expand`，GraphRAG 的社区摘要则需返回派生关系并支持来源撤回级联失效；只读型服务无需伪造写入或精确存在性检查接口。所有新后端均须先在隔离固定语料上对照评测，再开启线上影子对照，只有全面达到[换库准入标准](knowledge.md#如何判断是否换库)后，才允许变更正式绑定。
+
+## 知识评估插件
+
+新库接入现有 `Retriever` 和 `Inspection` 后，即可参加[单库、融合与移除对照](knowledge-evaluation.md#方案对比和多库边际贡献)。通用指标由宿主按检查项、引用与费用回执计算。需要评估新关系时，允许同包或独立插件只提供专项评分。评估插件无须实现一套抽样、回放、报表和发布流程。
+
+1. **声明范围**。在清单的 `evaluation` 贡献中登记检查项类型、关系、所需快照能力、指标定义和可选的测试语料引用。测试语料由输入、变换和预期关系组成，只在隔离副本里运行。宿主以声明与实际能力的交集确定可比项。不能在查询前过滤权限时禁止调用，不能固定版本时只做当次观测，不能据此发布。近似检索无命中仍按 `unknown` 处理。
+2. **注册评分方法**。`@aicr/plugin-sdk/contracts/evaluation` 给现有 `Evaluator` 增加仅提供 `score` 的注册方式。清单生成贡献 ID、指标 ID、单位、聚合方式和中英文文案键。插件通过 `ctx.provide(Port.Evaluator, Evaluation.PathCoverage, scorer)` 注册。下面以多跳证据路径为例。
+3. **执行和汇总**。宿主在 `evaluation.run` 执行前核对版本、权限、适用范围、配额和独立依据。固定样本后把匿名的单组观察、获准读取的检查项和对照依据交给评分方法，结束后核验返回值、超时与用量。插件只能提交自己命名空间内的指标，不能覆盖宿主指标、修改分组或裁定自身方案通过。需要模型核验时使用独立评估链，依据不足时保留未决状态。
+4. **展示和升级**。Admin 按清单渲染适用范围、单位、好坏方向、分母、区间与缺失原因。新增关系无需修改宿主或前端枚举。指标定义、语料或适用条件变化时递增版本，不跨版本累加。停用插件后停止新作业，保留已获准存储的指标定义和历史计量。
+
+```ts
+type MetricDefinition = {
+  id: string, version: string, labelKey: string, unit: string,
+  direction: "higher" | "lower", aggregate: "ratio" | "sum" | "distribution",
+  kinds: Kind[], relations: string[]
+}
+type ObservationValue =
+  | { state: "measured", numerator: number, denominator: number }
+  | { state: "measured", value: number }
+  | { state: "irrelevant" | "unknown" | "failed", reasonCode: string }
+type MetricObservation = {
+  metricId: string, version: string, obligationId: string, result: ObservationValue
+}
+type KnowledgeScorer = Pick<Evaluator, "score">
+```
+
+`score({ trial, labels }, call)` 返回的 `Metrics` 包含 `observations: MetricObservation[]` 与 `usageRef`。宿主校验检查项归属、唯一性、数值范围和单位。比率先按检查项去重再合并分子分母，分布保留样本或可合并的直方图。零分母不参与排序。未返回的应评项计入缺失数。未授权的原文、任意标签和脚本均不得写入统计结果。
+
+| 插件或验证样例 | 独立输入 | 专项指标 |
+| --- | --- | --- |
+| LLM Wiki | 同一规则的多个适用版本、覆盖条件与反例 | 当前事实正确率、例外保留率、过期事实误用率 |
+| CodeGraph | 已知调用点、动态派发和文件移动前后的固定代码 | 有依据的边数 / 已核验边数，另列可解析范围和增量与全量重建的差异 |
+| 多跳检索样例 | 每个问题允许多条等价路径，必需的各跳分别有独立依据 | 完整路径覆盖率。10 个可判定问题中有 7 个找齐任一条有效路径的全部依据，记为 7/10。部分命中另列 |
+| 社区摘要样例 | 固定来源集合及撤销其中一个来源后的对照副本 | 可追溯的摘要事实占比、撤销后仍可读的失效事实数 |
+
+首版用后两项验证 SAG2 和 GraphRAG 这类接入方式。外部测试包只依赖 SDK，通过[一致性验证](sdk.md)后与 Wiki、CodeGraph 在同一固定样本上运行。替换或卸载专项评分插件不影响通用指标和既有正式检索。

@@ -1,89 +1,80 @@
 # 插件开发与事件协议
 
-[当前的配置目录](../../../packages/core/src/config-capabilities.ts)列举了渠道，
-[启动装配](../../../packages/server/src/bootstrap.ts)负责把实现接上。
-目标验收用一个新渠道证明插件作者只需发布自己的包，管理员只需授权并发布绑定。
-以下示例约定计划中的 SDK v1，当前 checkout 尚不能安装它。
+在现行代码中，[配置能力目录](../../../packages/core/src/config-capabilities.ts)集中枚举了所有输出渠道，[启动装配逻辑](../../../packages/server/src/bootstrap.ts)再按分支把具体实现接进去。新平台的核心验收标准之一，就是通过新增一个独立渠道插件证明：插件作者只需独立发布自己的包，管理员审核授权并绑定实例后即可上线，全程无需修改宿主代码。
 
-## 从零接入 HTTP 输出
+以下示例基于规划中的 SDK v1 编写，当前仓库尚不能直接安装该包。
 
-- 建立 [output/http 包](packages.md)，只依赖发布的 `@aicr/plugin-sdk` 和自身依赖。
-   包元数据声明 ESM、入口、类型、运行环境、files 和 SDK 兼容范围。
-   放入 [aicr.plugin.json 完整样例](sdd.md#包和入口)，宿主在执行入口前读取清单。
-   入口、schema、模板和语言路径须规范化到包内，拒绝链接逃逸、未知键与重复贡献。
-- 给出以下配置 schema，配置实例使用[渠道示例](extensions.md#输出和远程动作)中的 notify-ci。
-   destination、credential 和 template 为资源绑定，表单从授权目录列候选。凭据用途只允许 delivery.send。
-   模板清单中的 report.hbs 映射到插件的 report，渲染前检查输入版本、变量和输出字节数。
+## HTTP 输出插件接入示例
 
-```json
-{
-  "type": "object",
-  "additionalProperties": false,
-  "required": ["destination", "credential", "method", "template"],
-  "properties": {
-    "destination": { "type": "string", "minLength": 1 },
-    "credential": { "type": "string", "minLength": 1 },
-    "method": { "const": "POST" },
-    "template": { "type": "string", "minLength": 1 }
-  }
-}
-```
+1. **创建独立插件包**：按[包目录规范](packages.md)建立 `plugins/output/http`，生产依赖仅声明已发布的 `@aicr/plugin-sdk` 与自身所需三方库。`package.json` 明确声明 ESM、入口文件、类型定义、运行环境、`files` 与兼容的 SDK 版本范围，并在包根目录放入 `aicr.plugin.json`（完整格式见[清单样例](sdd.md#包和入口)）。宿主在加载代码前会先读取并校验该清单；入口、schema、模板和语言文件路径都必须规范化落在包目录内，拒绝符号链接越界、未知字段和重复贡献。
+2. **声明配置 Schema**：为该插件编写配置 schema（实例绑定参考[输出配置示例](extensions.md#输出和远程动作)中的 `notify-ci`）。其中 `destination`、`credential` 和 `template` 都是受控资源引用，管理端表单直接从已授权目录渲染候选项，且凭据用途限定为 `delivery.send`。清单里的 `report.hbs` 映射到插件模板 `report`，渲染前由宿主校验输入版本、模板变量和输出字节上限。
 
-- 从插件自己的清单生成 contributions 常量，新增渠道不向 SDK 添加枚举。
-   从 schema 生成原始类型，在配置编译时把引用解析成有类型的 BindingId。
-   运行入口示例如下。这里只调用 SDK 的受限出口，端点地址与真实密钥不出宿主。
-   落库的意图已经绑定正文、模板版本和凭据用途，重试从存储读回，不重新渲染。
+   ```json
+   {
+     "type": "object",
+     "additionalProperties": false,
+     "required": ["destination", "credential", "method", "template"],
+     "properties": {
+       "destination": { "type": "string", "minLength": 1 },
+       "credential": { "type": "string", "minLength": 1 },
+       "method": { "const": "POST" },
+       "template": { "type": "string", "minLength": 1 }
+     }
+   }
+   ```
 
-```ts
-import { definePlugin, Port, type BindingId } from "@aicr/plugin-sdk"
-import type { Delivery, Method } from "@aicr/plugin-sdk/contracts/output"
-import { Output } from "./generated/contributions.js"
+   | 配置字段 | 用途 |
+   | --- | --- |
+   | `type` | 限定配置为对象，目标、凭据和模板引用为字符串 |
+   | `additionalProperties` | 设为 `false` 时拒绝未声明的配置项 |
+   | `required` | 列出每个 HTTP 输出实例都必须填写的字段 |
+   | `properties` | 分别定义各字段的校验规则 |
+   | `destination` | 引用获准接收报告的远程目标 |
+   | `credential` | 引用宿主在投递时使用的凭据 |
+   | `method` | 指定请求方法，`const` 将其限定为 `POST` |
+   | `template` | 引用生成请求正文的模板 |
+   | `minLength` | 约束字符串的最短长度，此处禁止空引用 |
 
-type Config = {
-  destination: BindingId, credential: BindingId, method: Method, template: BindingId
-}
+3. **编写插件入口**：插件包根据自身清单自动生成 `contributions` 常量，新增渠道无需改动 SDK 的公共枚举；同时从 schema 生成原始配置类型，并在配置编译期把资源引用解析为带类型的 `BindingId`。以下为激活入口代码：插件仅调用宿主注入的受限出口，真实目标地址与密钥始终留在宿主侧；投递意图落库时已经固化正文、模板版本和凭据用途，后续重试直接复用存储记录，不再重新渲染。
 
-export default definePlugin<Config>({
-  async activate(ctx) {
-    const { destination, credential, method, template } = ctx.config
-    const egress = ctx.use(Port.Egress, destination)
-    const channel: Delivery = {
-      async prepare(input, call) {
-        return egress.prepare({ resultRef: input.resultRef, destination,
-          credential, method, template }, call)
-      },
-      async send(intent, call) {
-        return egress.dispatch({ intentId: intent.id, digest: intent.digest }, call)
-      },
-      async reconcile(intent, call) {
-        return egress.status({ intentId: intent.id, digest: intent.digest }, call)
-      }
-    }
-    ctx.provide(Port.Output, Output.Http, channel)
-  }
-})
-```
+   ```ts
+   import { definePlugin, Port, type BindingId } from "@aicr/plugin-sdk"
+   import type { Delivery, Method } from "@aicr/plugin-sdk/contracts/output"
+   import { Output } from "./generated/contributions.js"
 
-- prepare 只允许离线渲染和校验。宿主核对内容、授权和目标，事务提交后签发只能用于该 intent 的发送句柄。
-   dispatch 校验句柄与存储记录，按登记的响应协议解析回执，status 只查已绑定的状态目标。
-   通用 HTTP 渠道使用该默认映射，业务协议插件可在 prepare 定义结构、在发送后按声明解析限定响应。
-   宿主仍检查目标、幂等键、回执证据和确认条件。
-- 为配置字段、帮助、模板名、状态和错误提供 zh-CN、en 对应键。模板带变量 schema、样本和输出类型。
-   如需钩子，在清单 hooks 中声明 phase、operation、order、timeoutMs、required 与权限。
-   启用期间 ctx.on 注册必须是声明的子集。使用 ctx.effect 打开长连接并返回异步释放器，失败回滚。
-- 在测试宿主创建两个工作区、两个出口、固定时钟和记录接收器。打包后在无工作区依赖的空项目安装，
-   从清单装载，发布实例，经真实评审入口发送。断言接收器只收到一次相同正文、目标和幂等键。
-   断连后用状态查询恢复，取消或撤权后调度零次，换代后原任务仍用旧模板。进程内、隔离与远程跑相同测试向量。
-- 管理员锁制品摘要、信任等级、允许依赖、实例和权限，预检、探活、试发到测试接收器、发布。
-   工作区只能引用已授权 ID。停用时拒绝新任务、排空旧收据、逆序关闭。紧急撤权优先于排空。
-   无业务引用前保留原制品和可解析的审计元数据。
+   type Config = {
+     destination: BindingId, credential: BindingId, method: Method, template: BindingId
+   }
+
+   export default definePlugin<Config>({
+     async activate(ctx) {
+       const { destination, credential, method, template } = ctx.config
+       const egress = ctx.use(Port.Egress, destination)
+       const channel: Delivery = {
+         async prepare(input, call) {
+           return egress.prepare({ resultRef: input.resultRef, destination,
+             credential, method, template }, call)
+         },
+         async send(intent, call) {
+           return egress.dispatch({ intentId: intent.id, digest: intent.digest }, call)
+         },
+         async reconcile(intent, call) {
+           return egress.status({ intentId: intent.id, digest: intent.digest }, call)
+         }
+       }
+       ctx.provide(Port.Output, Output.Http, channel)
+     }
+   })
+   ```
+
+4. **遵循投递与对账边界**：`prepare` 仅执行离线渲染与参数校验。宿主复核内容、权限和目的地，待投递意图落库后，再签发仅对该 `intent` 有效的发送句柄。`dispatch` 校验句柄与存储记录，并按登记的响应协议解析确认结果；`status` 只查询预先登记的状态接口。通用 HTTP 渠道沿用默认映射，专用业务平台插件则可在 `prepare` 中构造协议载荷并在发送后解析平台回执，但目的地、幂等键、确认依据和重试规则仍由宿主统一校验。
+5. **补齐双语资源与生命周期**：为配置字段、帮助说明、模板名称、状态及错误码提供 `zh-CN` 和 `en` 对应键值；模板同时附带变量 schema、脱敏样例和输出格式声明。若插件需要挂载钩子，须先在清单的 `hooks` 中声明 `phase`、`operation`、`order`、`timeoutMs`、`required` 与权限，激活时调用 `ctx.on` 注册的钩子只能是清单声明的子集。长连接或后台句柄通过 `ctx.effect` 打开并返回异步释放函数，激活失败时自动逆序回滚。
+6. **独立打包测试**：在测试宿主中构造两个隔离工作区、两个测试出口、受控时钟和记录型接收器。将插件打包并在不含任何工作区源码依赖的空白项目中安装，从清单加载并发布实例，经真实评审入口触发投递。断言接收器仅收到一次完全一致的正文、目的地和幂等键；验证断连后能通过状态查询恢复，任务取消或权限撤销后调用次数为 0，配置升级后旧任务仍沿用旧模板。进程内、隔离执行器与远程模式均跑同一套测试向量。
+7. **审核发布与下线**：管理员锁定插件包校验摘要、信任等级、允许依赖、实例配置和权限，依次执行预检、健康检查、向测试接收器试发，然后正式发布。工作区只能引用已获批的实例 ID。停用实例时先拒绝新任务、等待旧投递排空，再逆序释放资源；紧急撤销权限优先于平滑排空。在所有业务引用彻底释放前，保留旧插件包与可解析的审计元数据。
 
 ## 成对钩子
 
-**调用端口**有明确的执行者。**前置钩子**在执行前决定放行、收窄或编辑指定字段。
-**后置钩子**接收已记录结果。需要修改返回给下游的内容时另设可失败的变换步骤。
-例如 tool.invoke.after 看到工具实际返回，tool.present.before 可以裁剪给 Agent 的视图。
-两份记录分别保存。事后失败不能把已完成的外部动作改成没发生。
+在事件模型中，**调用端口**承担实际执行，**前置钩子（`before`）**在执行前决定放行、拒绝或收窄允许修改的字段，**后置钩子（`after`）**只读接收已记录的最终结果。如果需要在执行完成后对下游可见内容做改写，应当另设为独立的可失败变换步骤。例如，`tool.invoke.after` 观测的是工具原始返回，而 `tool.present.before` 负责裁剪展示给 Agent 的视图，两份记录分开落库。后置钩子即使报错，也不会把已经发生的外部副作用抹成“未发生”。
 
 ```ts
 type Before<I, P> = (input: Readonly<I>, call: Call) => Promise<
@@ -98,57 +89,47 @@ type After<O> = (event: Readonly<{
 }>, call: Call) => Promise<void>
 ```
 
-每行列出的每个操作都独立生成 `<operation>.before` 和 `<operation>.after`。
-同一操作按 attempt 配对。常量由 schema 生成，例如 Hook.ToolInvokeBefore、Hook.ToolInvokeAfter。
-下表说明可变字段的上限。默认拒绝写其他字段。不得自定义字符串拼接后绕过类型系统。
+下表中列出的每个操作都会自动生成对应的 `<operation>.before` 和 `<operation>.after`，并按 `attemptId` 严格配对。钩子常量由 schema 自动生成（例如 `Hook.ToolInvokeBefore`、`Hook.ToolInvokeAfter`）。表中列出了各阶段允许改动的字段上限，未列出的字段一律拒绝修改，严禁通过手拼字符串绕过类型检查。
 
-| 操作（同一行沿用首项命名空间） | before 可以做什么 | after 记录什么 |
+| 操作（同行共用首项命名空间） | `before` 允许做的操作 | `after` 记录的结果 |
 | --- | --- | --- |
-| ingress.receive、verify、normalize、accept | 限流、选已登记验证器、补规范意图标签、缩小目标。验签前不可改字节 | 来源收据、验签状态、规范意图摘要、受理或重复 |
-| auth.begin、respond、callback、refresh、logout、decide | 校验来源和绑定、增加挑战、缩小权限。禁止拦阻紧急撤权 | 挑战类型、主体引用、决定、失效范围。无认证材料 |
-| route.admit、scope、evidence、classify、plan、score、select、reserve、escalate、retry、verify、deliver、assess、shadow | 仅按[阶段表](extensions.md#选路与专项-agent)增补事实、排序或收窄 | 各阶段入选与淘汰项、理由、预留或失败收据 |
-| source.resolve、lease、listTree、statMany、readMany、materialize、release 和 search.index、query、expand、rerank | 限视图、过滤路径、限制展开和候选范围。释放只读 | 固定版本、租约、覆盖、索引代次、引用、截断 |
-| resource.discover、resolve、snapshot | [资源准备](agent-resources.md)时缩小允许根、校验候选和依赖，可拒绝冲突。不得替换固定版本、隐藏必需项或自行提交 | 版本引用、覆盖范围、增量传输和快照收据。未提交时不得派发模型 |
-| resource.load、release、reconcile、invalidate | 装载前收窄节点、引用和预算。对账必须有权威来源，释放和撤销只读且不可否决 | 实际装载、释放、受影响代次、待清理数及失败原因。禁止记录资源正文 |
-| sandbox.prepare、spawn、collect、dispose | 只减权限、挂载和资源。清理不可否决 | 协商等级、执行身份、退出状态、资源与残留 |
-| specialist.match、prepare、parse 和 task.plan、dispatch、join、verify、compose | 加入已验证信号、候选节点、补充反例、调整可选范围 | 角色、输入、节点状态、去重根因、独立核验与覆盖 |
-| session.open、resume、checkpoint、close | 选已批准扩展、固定叶或缩小工具集。关闭不可否决 | 工具摘要、叶、检查点和退出 |
-| skill.discover、select、activate、read、deactivate | 按[调用策略](skill-invocation.md)过滤来源、角色和引用，缩小工具范围。停用不能否决 | 版本、加载原因、读取范围、令牌和失效记录 |
-| skill.summarize、publish、index | 生成前收窄来源、模型出口和预算。发布前可拒绝派生内容。索引只接受受权投影，不能拦截撤权清理 | [摘要作业](skill-routing.md#版本作业与回退)状态、输入版本、生成费用、发布与索引代次、失败原因，不传正文 |
-| skill.search、describe | 限制当前目录、页大小和可见字段。不得增补外部 ID 或展开正文 | 可见命中、读取范围、用量、截断与回退原因。无隐藏项及其数量 |
-| skill.invalidate、purge、verify | [撤销和清理](skill-summary-lifecycle.md)前置事件仅供观察，不等待插件许可，不允许修改目标代次或否决 | 失效序号、已清数量、未决后端、核验收据和告警状态。观察失败不恢复访问 |
-| skill.invoke、revoke | 校验用户命令并缩短期限。不可代签、添加技能或阻止撤销 | 受理或撤销结果、目标节点、调用记录 ID 和操作者引用 |
-| mcp.connect、discover、call、cancel、close | 只允许登记的服务和工具。取消与关闭不可否决 | 协议、工具表摘要、调用关联、取消和释放状态 |
-| prompt.resolve、patch 和 context.collect、retrieve、filter、rank、pack、compact、restore、extract、expire | 仅具名段和授权引用，可选摘要与缓存策略。过期不能延长 | 资源版本、来源、实际段、前后差异、丢弃原因 |
-| context.measure、cut、validate、checkpoint、fork、recall | 限制读取范围、提出完整切点或加强验证。不可改计数与必保段 | 估算来源、保护集合、候选叶、当前叶、失败原因、补读范围 |
-| input.steer、followUp、consume 和 loop.decide | 校验目标尝试、建议下一步。禁止丢弃已确认人工输入 | 受理、实际消费或丢弃原因、依赖等待与剩余额度 |
-| model.prepare、request、settle | 准备阶段选已授权参数，发送前仅校验最终编码。结算只读 | 最终视图、请求 ID、终态、用量和成本 |
-| loop.run、turn.run、loop.settle | 排入获准输入、缩短预算、建议有界续轮或核验 | 会话、回合、退出和最终收束。结果提交另行授权 |
-| loop.guard、model.retry | [检查进展与重放安全](loop-guard.md)，只能进一步限制动作、剔除候选或延长等待 | 阻断原因、进展收据、计数、尝试序号、下次派发时间 |
-| tool.invoke、present | 分别限制调用参数和编辑可见结果。禁止伪造成功 | 原始工具收据与最终交付内容，含配对 ID |
-| knowledge.pin、search、probe、extract、judge、commit、verify、cycle | 限范围、配额、候选和证据。提交阶段只查版本与权限 | 水位、命中、检查项、裁决、提交版本与轮检收据 |
-| result.validate、commit 和 delivery.prepare、send、reconcile | 验证证据、目标与上限，冻结后禁止改正文 | 结果引用、意图、尝试、确认或不确定状态 |
-| live.action、feedback.apply、evaluation.run、retention.purge | 限定操作对象、语料和评分策略。法定或到期删除不可拦截 | 操作收据、反馈来源、指标和删除清单 |
+| `ingress.receive`、`verify`、`normalize`、`accept` | 限流、选择已登记验证器、补充规范标签、收窄目标（验签前不可改动原始字节） | 来源记录、验签状态、规范意图摘要、受理或重复标记 |
+| `auth.begin`、`respond`、`callback`、`refresh`、`logout`、`decide` | 校验来源与事务绑定、追加认证挑战、收窄权限（严禁阻断紧急撤销权限） | 挑战类型、主体引用、权限裁定与失效范围（不含敏感凭据） |
+| `route.admit`、`scope`、`evidence`、`classify`、`plan`、`score`、`select`、`reserve`、`escalate`、`retry`、`verify`、`deliver`、`assess`、`shadow` | 仅按[路由阶段表](extensions.md#选路与专项-agent)补充核实信息、排序候选或收窄范围 | 各阶段入选与淘汰项、原因码、额度预留或失败记录 |
+| `source.resolve`、`lease`、`listTree`、`statMany`、`readMany`、`materialize`、`release` 及 `search.index`、`query`、`expand`、`rerank` | 限定视图、过滤路径、限制展开深度与候选规模（释放操作只读） | 固定代码版本、租约、覆盖范围、索引版本、引用和截断标记 |
+| `resource.discover`、`resolve`、`snapshot` | [资源准备](agent-resources.md)阶段收窄允许根目录、校验候选与依赖、拒绝冲突（不得替换固定版本、隐藏必需项或自行提交快照） | 版本引用、覆盖范围、增量传输量与快照记录（快照未提交前禁止派发模型） |
+| `resource.load`、`release`、`reconcile`、`invalidate` | 加载前收窄节点、引用范围和字节上限；对账须绑定权威来源；释放与失效只读且不可否决 | 实际加载与释放记录、受影响版本、待清理数及失败原因（不记录原文正文） |
+| `sandbox.prepare`、`spawn`、`collect`、`dispose` | 只能缩减权限、挂载范围与资源限额；清理操作不可否决 | 协商隔离级别、执行身份、退出码、资源用量与残留检查 |
+| `specialist.match`、`prepare`、`parse` 及 `task.plan`、`dispatch`、`join`、`verify`、`compose` | 补充已验证风险信号、候选节点与反证，调整可选专项范围 | 专项角色、输入摘要、节点状态、去重后的根因、独立核验结果与覆盖率 |
+| `session.open`、`resume`、`checkpoint`、`close` | 选择已批准扩展、固定会话节点或缩减工具集；关闭不可否决 | 冻结工具表摘要、会话节点、检查点与退出状态 |
+| `skill.discover`、`select`、`activate`、`read`、`deactivate` | 按[调用策略](skill-invocation.md)过滤来源、角色和引用，缩减工具范围；停用不可否决 | 技能版本、加载原因、读取范围、token 消耗与停用记录 |
+| `skill.summarize`、`publish`、`index` | 生成前收窄来源、模型出口与费用上限；发布前可拒绝派生内容；索引只接收受权投影，不能拦截撤销权限后的清理 | [摘要作业](skill-routing.md#版本作业与回退)状态、输入版本、生成费用、发布与索引版本、失败原因（不含正文） |
+| `skill.search`、`describe` | 限制当前目录范围、每页大小与可见字段（不得夹带外部 ID 或展开正文） | 可见命中、读取范围、用量、截断状态与回退原因（不暴露隐藏项及其数量） |
+| `skill.invalidate`、`purge`、`verify` | [撤销与清理](skill-summary-lifecycle.md)前置钩子仅供只读观察，不等待插件响应，不得改写目标版本或否决 | 撤销序号、已清理数量、待处理后端、核验记录与告警状态（观察报错不恢复访问） |
+| `skill.invoke`、`revoke` | 校验用户命令并缩短有效期（不得代签授权、追加技能或阻断撤销） | 受理或撤销结果、目标节点、调用记录 ID 与操作者引用 |
+| `mcp.connect`、`discover`、`call`、`cancel`、`close` | 仅放行管理员登记的服务与工具；取消和关闭不可否决 | 协议版本、工具目录摘要、调用 ID 关联、取消与释放状态 |
+| `prompt.resolve`、`patch` 及 `context.collect`、`retrieve`、`filter`、`rank`、`pack`、`compact`、`restore`、`extract`、`expire` | 仅可修改具名段和受权引用，或指定摘要与缓存策略；过期清理不可延后 | 资源版本、来源、实际分段、前后差异与丢弃原因 |
+| `context.measure`、`cut`、`validate`、`checkpoint`、`fork`、`recall` | 限制读取范围、提议完整切分点或加强校验（不得修改计数结果或受保护段） | 估算方法、保护集合、候选节点、当前节点、失败原因与补充读取范围 |
+| `input.steer`、`followUp`、`consume` 及 `loop.decide` | 校验目标尝试并提出下一步建议（严禁丢弃已确认的人工输入） | 受理记录、实际消费或丢弃原因、依赖等待与剩余额度 |
+| `model.prepare`、`request`、`settle` | 准备阶段可调整已授权参数，发送前仅校验最终编码；结算只读 | 最终请求视图、物理请求 ID、结束状态、用量与费用 |
+| `loop.run`、`turn.run`、`loop.settle` | 排入已批准输入、缩短上限、建议有界续轮或补充核验 | 会话、回合、退出状态与收尾记录（最终结果提交另行授权） |
+| `loop.guard`、`model.retry` | 见[循环保护与重试](loop-guard.md)，只允许收紧动作、剔除候选模型或推迟重试 | 拦截原因、进展记录、计数值、尝试序号与下次派发时间 |
+| `tool.invoke`、`present` | 分别收紧工具入参和调整 Agent 可见回包（严禁伪造执行成功） | 工具原始执行记录与最终可见回包（带配对 ID） |
+| `knowledge.pin`、`search`、`probe`、`extract`、`judge`、`commit`、`verify`、`cycle` | 收窄检索范围、配额、候选集合与依据来源；提交阶段仅校验版本与权限 | 索引进度、命中项、检查项、裁决结论、提交版本与轮检记录 |
+| `result.validate`、`commit` 及 `delivery.prepare`、`send`、`reconcile` | 校验依据、目标与上限，正文冻结后禁止再次修改 | 结果引用、投递意图、尝试记录、确认回执或未知状态 |
+| `live.action`、`feedback.apply`、`evaluation.run`、`retention.purge` | 限定操作对象、评测样本和评分策略；合规或到期删除不可拦截 | 操作记录、反馈来源、评测指标与删除清单 |
 
-- 先分配 operationId、attemptId、父 ID 和原输入摘要，持久化 started。宿主做初始权限检查。
-  前置按依赖、显式顺序、优先级降序、实例和注册 ID 串行。每个补丁指定上一步摘要和字段白名单。
-  默认不允许两次替换同一段，明确声明可组合的追加按该顺序合并。超限、过时摘要或必需插件错误终止操作。
-  可选的纯增强失败退回上一个有效版本并标记。授权、脱敏、完整性检查永远必需。
-- 重新验证权限、契约、租约和预算后执行一次。写操作发送前另存意图。落结果与 after 事件在同一事务。
-  包括 before 拒绝、超时、取消和未知副作用。崩溃恢复先对账，无法判定记 unknown，后续对账有独立事件。
-  一次 attempt 只有一条逻辑终态。持久订阅可重复投递，消费者按 eventId 和订阅 ID 幂等。
-- after 使用独立短时只读调用上下文，继承当前授权，不能重用取消前的写句柄。返回值不参与业务决策。
-  必须可靠送达的计费、审计、知识和外发写入 outbox，普通观察可采样。禁止在观测或存储实现内部递归触发同一事件。
-- [基础 SDK](agent-sdk.md)使用这些阶段。MCP 的 mcp.call 嵌套在 tool.invoke 内，二者共用同一个物理执行收据。
-  映射到 Pi 原生事件时只能有一个变换执行者。回合结束不等于会话可发布。
-- 未配对的 message.delta、tool.progress、usage.sample、heartbeat 等仅通报进度，带序号和父操作。
-  示例顺序为 tool.invoke.before、tool.progress、tool.invoke.after、tool.present.before、tool.present.after。
-  invoke 被拒绝时无外部调用，仍可由 present 生成安全错误视图。失败的释放器不能阻止其他释放器运行。
+钩子执行遵循以下运行时规则：
+
+- **前置流水线**：操作开始前先分配 `operationId`、`attemptId`、父调用 ID 和原始输入摘要，落库 `started` 状态并完成宿主基础鉴权。前置钩子按依赖关系、`before/after` 相对顺序、优先级降序、实例 ID 与注册 ID 依次串行执行。每个 `patch` 必须匹配上一步的输出摘要且落在白名单字段内；默认禁止重复替换同一内容段，只有明确声明可组合的追加操作才能按序合并。若超出时限、摘要过时或必需插件报错，整个操作立即终止；可选的纯增强钩子失败时则回退到上一个有效版本并标记原因。权限、脱敏与完整性检查永远属于必需项。
+- **单次执行与结果提交**：通过所有前置钩子后，宿主再次校验权限、数据规范、租约与余额，随后执行一次操作（写操作须先持久化意图再发起外部调用）。操作结果与 `after` 事件在同一事务中写入，涵盖前置拒绝、超时、取消和结果不明等所有路径。崩溃恢复时先做外部对账，无法确认则记为 `unknown`，后续对账结果以独立事件追加。单次尝试只产生唯一一条结束状态；持久订阅支持至少一次投递，消费方需按 `eventId + 订阅 ID` 做好幂等。
+- **后置隔离**：`after` 钩子运行在独立的短时只读上下文中，继承当前授权，无法复用操作取消前的写句柄，其返回值不参与业务决策。计费、审计、知识维护和外部投递等必须可靠送达的下游一律走发件箱（outbox），普通监控观察允许按需采样；同时禁止在观测或存储实现内部递归触发同类事件。
+- **与基础 SDK 的衔接**：[基础 SDK](agent-sdk.md)完整复用上述阶段。其中 `mcp.call` 嵌套在 `tool.invoke` 内部，两者共享同一份物理执行记录。映射到 Pi 原生事件时，同一类变换只能有一个执行者，且单轮回合结束并不等于整个会话达到可发布条件。
+- **流式进度帧**：未配对的 `message.delta`、`tool.progress`、`usage.sample`、`heartbeat` 等事件只用于通报进度，附带序号和父操作引用。典型的工具调用时序为：`tool.invoke.before → tool.progress → tool.invoke.after → tool.present.before → tool.present.after`。即使 `tool.invoke` 在前置阶段被拒（零外部调用），仍会经过 `tool.present` 向模型生成安全的错误视图。资源清理阶段，某个释放函数抛错不能阻断其余释放函数执行。
 
 ### 钩子接入例子
 
-另一个只读插件希望限制单次检索工具返回的候选数并统计调用结果。在自身清单声明下面的 hooks 片段。
-两个钩子不在事务内执行网络 IO。该示例的缩小操作属于可选优化，硬上限永远由宿主检查。
+假设一个只读策略插件需要把单次代码搜索工具的返回候选数限制在 `maxHits` 以内，同时统计调用结果分布。它先在插件清单中声明以下钩子（两个钩子都不在事务内执行网络 IO；缩小候选数属于可选优化，最终硬上限仍由宿主强制校验）：
 
 ```json
 {
@@ -159,8 +140,17 @@ type After<O> = (event: Readonly<{
 }
 ```
 
-对应 activate 的核心逻辑如下。SDK 按工具类型收窄参数。maxHits 在插件配置中校验为正整数。
-meter 是该实例已注册释放器的本地计数器，只按终态计数，不接收源码。
+| 钩子字段 | 用途 |
+| --- | --- |
+| `hooks` | 列出插件可以注册的钩子 |
+| `operation` | 指定挂接的操作，此处为工具调用 |
+| `phase` | `before` 在执行前限制候选数，`after` 在执行后统计结果 |
+| `order` | 指定同一操作、同一阶段内的执行顺序 |
+| `timeoutMs` | 限制单个钩子的执行时间，单位为毫秒 |
+| `required` | 设为 `false` 时，可选钩子失败不阻断原操作 |
+| `permissions` | 指定该钩子申请的权限，此处分别用于限制调用和观察结果 |
+
+在 `activate` 中的核心实现如下（SDK 已按工具类型收窄参数类型，`maxHits` 经配置 schema 校验为正整数；`meter` 是随实例登记了释放器的本地计数器，仅统计结束状态，不接触源码正文）：
 
 ```ts
 ctx.on(Hook.ToolInvokeBefore, async input => {
@@ -178,22 +168,13 @@ ctx.on(Hook.ToolInvokeAfter, async event => {
 })
 ```
 
-此处 limit 是统一的执行上限，实际工具参数据此收窄。验证输入 20、配置 8、宿主上限 10 时实际至多取 8，
-输入 3 时仍只取 3。前置尝试改目标路径、代次或预算上限应被拒。模拟后置观察失败时，工具收据和结果不变。
-相对顺序由 before / after 依赖边优先，order 为同级优先级，值高者先执行。
+这里的 `limit` 是统一执行上限，工具实际参数据此收窄。验证时：若原始输入为 20、插件配置 `maxHits` 为 8、宿主硬上限为 10，最终最多返回 8 条；若原始输入为 3，则保持为 3。若前置钩子企图修改目标路径、配置版本或提高总上限，宿主必须拒绝；若后置观察钩子抛错，工具的原始执行记录和返回结果不得受影响。同阶段多个钩子排序时，显式依赖边（`before`/`after`）优先于 `order`，同级 `order` 数值越大越先执行。
 
 ## 隔离协议与测试规范
 
-[传输信封](sdd.md#插件信任与传输)在本地使用四字节大端长度加 UTF-8 JSON。
-远程使用双向认证的 TLS 流，复用同一帧。hello / ready 交换 wire 列表、插件锁、端口版本、schema 摘要、
-maxFrameBytes、maxInFlight 和心跳间隔。取共同最高版本及更小的上限，无交集直接关闭。
-超大帧在分配正文前拒绝。payload 无函数、任意路径、环境变量、原始凭据或数据库连接。
+[跨进程传输信封](sdd.md#插件信任与传输)在本地通道上采用“4 字节大端长度头 + UTF-8 JSON”分帧，在远程通道上复用完全相同的帧格式并承载于双向认证的 TLS 流之上。握手消息 `hello` / `ready` 交换支持的传输协议版本列表、插件锁摘要、端口版本、schema 摘要、`maxFrameBytes`、`maxInFlight` 和心跳间隔，双方协商取共同最高版本与较小上限，无交集则直接断开连接。超长帧在分配正文缓冲区前即刻拒收。所有消息载荷严禁携带函数、任意文件路径、宿主机环境变量、原始凭据或数据库连接。
 
-1. invoke 带 method、input、scopeRef、deadline 和幂等键。宿主签发 scopeRef 并绑定会话、主体、代次、
-   工作区、能力与资源。隔离插件反向调用 use 时也必须提交当前父请求，禁止更换目的地。截止时间取双方较早值。
-2. 每个方向的 chunk 从 1 递增，ack 为最高连续序号。重复片段按摘要去重，跳号或同号异内容拒绝。
-   未确认数达到窗口即暂停读取。大内容经只读分段句柄取回，校验总长和摘要。end 或 error 唯一终止。
-3. cancel 立即停止派发并传播到下游，失联回收句柄与沙箱。只读重试沿用 logicalCallId，写入先 reconcile。
-   远程协议错误映射 SDK 稳定错误码及本地化参数。日志仅含受限识别字段。
-4. 兼容套件必须有成功、拒绝、过期、超限、断连、重复、取消、重启、资源泄漏和异代混入向量。
-   以相同输入对比进程内和跨进程的结果、事件顺序、开销归属与外部副作用。未经握手的功能不得被调用。
+1. **作用域绑定**：`invoke` 携带方法名、输入参数、`scopeRef`、截止时间与幂等键。`scopeRef` 由宿主签发，强绑定会话、操作主体、配置版本、工作区、已授能力与资源范围。隔离插件反向调用 `ctx.use` 时必须附带当前父请求，不得擅自更换目标实例；截止时间始终取双方剩余时间的较小值。
+2. **有序分片与背压**：双向传输的 `chunk` 序号均从 1 开始递增，`ack` 确认最高连续序号。重复分片按摘要去重，跳号或同序号内容不一致一律拒绝。未确认分片数达到窗口上限时暂停读取以实施背压。大体积内容通过只读分段句柄按需拉取，并校验总长度和内容摘要；每次调用由唯一的 `end` 或 `error` 帧结束。
+3. **取消与错误映射**：收到 `cancel` 后立即停止下游派发并逐级传播取消信号，连接失联时自动回收句柄与沙箱进程。只读操作重试沿用原 `logicalCallId`，写操作须先调用 `reconcile` 对账。底层传输错误统一映射为 SDK 标准错误码和本地化参数，运行日志只输出脱敏后的识别字段。
+4. **一致性测试套件**：跨进程兼容性测试必须覆盖成功、权限拒绝、过期、超限、断连、重复消息、取消、重启、资源泄漏以及跨版本消息混入等场景。使用完全相同的测试输入，对照验证进程内与跨进程模式的返回结果、事件顺序、费用归属与外部副作用完全等价，且未经握手协商的能力绝不被调用。
