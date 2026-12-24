@@ -332,6 +332,15 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
   };
 }
 
+export { createP4HookTrigger, type P4HookTriggerConfig } from "./hook-trigger.js";
+export {
+  compileP4StreamView,
+  intersectP4Pattern,
+  p4ChangeViewRow,
+  p4SpecLines,
+  type FixedP4StreamView,
+} from "./p4-stream-view.js";
+
 export default definePlugin<P4RevisionSourceConfig>({
   async activate(ctx) {
     const handle = createP4RevisionSource(ctx.config);

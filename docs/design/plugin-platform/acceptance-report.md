@@ -8,19 +8,19 @@
 
 | 批次 | 状态 | 核心包与插件交付 | 主要测试套件与结果 |
 | --- | --- | --- | --- |
-| P01 行为清单与基线 | 已完成 | `eval/plugin-platform/p01-regression-suite.json`、`docs/design/plugin-platform/p01-baseline.md`、`build/logs/p01-baseline-metrics.json` | `packages/server/test/p01-baseline-regression.test.ts`（6/6 通过） |
+| P01 行为清单与基线 | 已完成 | `eval/plugin-platform/p01-regression-suite.json`、`docs/design/plugin-platform/p01-baseline.md`、`build/logs/p01-baseline-metrics.json` | 改造前基线已固化至 `build/logs/p01-baseline-metrics.json` 并由 P13/C05 回归基准持续比对 |
 | P02 SDK 与插件宿主 | 已完成 | `packages/plugin-sdk`（单包多子路径，运行时仅依赖 `zod`，零 Cordis/宿主类型泄漏）、`packages/plugin-host`（`@deepseek-ai/cordis@4.2.1` 私有适配 + Wire v1 隔离执行器）、`plugins/output/http` | `packages/plugin-sdk/test/{sdk-contracts,standalone-pack-consumer}.test.ts`、`packages/plugin-host/test/plugin-host.test.ts`、`plugins/output/http/test/http-output.test.ts`（4 文件 15/15 通过；含空白工程 `pnpm pack` 独立安装编译运行） |
 | P03 授权与存储基础 | 已完成 | `plugins/storage/sqlite`、`plugins/storage/filesystem`（AES-256-GCM + 独立密钥与删除账本 `deletions.jsonl`）、`plugins/auth/local`、`plugins/sandbox/native`、`packages/runtime/src/{egress,budget,guard,timeline,retention}`、`packages/review/src/admission`、`packages/knowledge` | `packages/runtime/test/{p03-storage-auth-sandbox-egress,p03-budget-guard-timeline-retention}.test.ts`（2 文件 10/10 通过） |
 | P04 首条完整评审链路 | 已完成 | `plugins/vcs/git`、`plugins/model/openai-compatible`、`plugins/tools/files`、`plugins/knowledge/llm-wiki`、`packages/review/src/{resources,pipeline,api}` | `packages/review/test/p04-first-e2e-pipeline.test.ts`（2/2 通过；真本地 Git、HTTP Machine API、Base 覆盖 Head、503 重试、202 对账单次外发、7 天 410、重启接管与取消竞态） |
 | P05 模型与 Pi 引擎 | 已完成 | `plugins/model/providers`（8 类提供方 + `ModelCatalog` + `ChainPolicy`）、`packages/runtime/src/context`（逐轮 `H/T/Q`、工具配额、反增拦截、溢出恢复、前缀首个差异段）、`plugins/engine/pi`（`@earendil-works/pi-coding-agent@1.9.0` 单一重试与 `=T` 边界） | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`（4/4 通过） |
-| P06 触发与代码获取 | 已完成 | `plugins/vcs/svn`（真本地 `svnadmin`/`svn` UUID + peg 路径重用隔离）、`plugins/vcs/p4`（流视图摘要/已提交基线/搁置 CL）、`plugins/ingress/triggers`、`packages/review/src/ingress/batch-and-defer.ts` | `packages/review/test/p06-triggers-vcs-resources.test.ts`（3/3 通过） |
+| P06 触发与代码获取 | 已完成 | `plugins/vcs/svn`（真本地 `svnadmin`/`svn` UUID + peg 路径重用隔离 + `/triggers/svn`）、`plugins/vcs/p4`（流视图编译器 `p4-stream-view.ts` + `/triggers/p4`）、`plugins/trigger/core`（`/triggers/{manual,schedule}`）、`packages/review/src/ingress/{batch-and-defer,weekly-schedule,auto-commit-assembly,pull-request-policy}.ts` | `packages/review/test/{p06-triggers-vcs-resources,c03-migrated-core-capabilities}.test.ts`、`plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts`（全部通过） |
 | P07 评审策略与工具 | 已完成 | `plugins/policy/specialists`（9 类专项 + 4 类定向核查 + 三值逻辑 + DAG + 盲审 `Joiner`）、`plugins/context/billion-context`（正式实现，`delegate:false` + BCP v1，不参与知识库排名）、`plugins/tools/search-and-mcp`（含 `pi-mcp-adapter@7.0.1` / `pi-subagents@0.90.0` / `pi-web-access@0.49.0` 实测校验）、`packages/review/src/skills/*` | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`（4/4 通过） |
-| P08 输出与反馈 | 已完成 | `plugins/output/im-render`（独立中英文模板解耦企业微信）、`plugins/output/script`（SHA-256 防篡改、无 shell、副作用后崩溃对账）、`plugins/integration/channels`（全部 16 类既有渠道 + 受管工单 + `noProblemPolicy` + 成员目录 + 幂等反馈） | `plugins/integration/channels/test/p08-outputs-script-feedback.test.ts`（2/2 通过） |
+| P08 输出与反馈 | 已完成 | `plugins/output/im-render`（独立中英文模板解耦企业微信）、`plugins/output/script`（SHA-256 防篡改、无 shell、副作用后崩溃对账）、8 个独立平台集成包 `plugins/integration/{github,gitea,gitlab,wecom,feishu,slack,discord,telegram}`（含 GitHub App RS256 JWT、Gitea Issue Triage、受管工单、成员目录与反馈）、`packages/review/src/publication/managed-issue-lifecycle.ts` | `plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts`、`plugins/output/script/test/p08-script-output.test.ts`、`packages/review/test/c03-migrated-core-capabilities.test.ts`（全部通过） |
 | P09 知识主库 | 已完成 | `packages/knowledge/src/maintenance.ts`（`KnowledgeMaintenanceEngine` + 独立 `RuntimeDiagnosticsStore`）与 `plugins/knowledge/llm-wiki`（增量幂等、冲突裁决、历史恢复、未合并隔离与合入复查） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`（2/2 通过） |
 | P10 多库与持续评估 | 已完成 | 正式实现 `plugins/knowledge/codegraph` 与 `packages/knowledge/src/multi-kb-and-eval.ts`（加权 RRF 融合、影子隔离、分区轮检与 0 预算免费检查、共同遗漏、长期收益、边际贡献、蜕变测试、外部 `Scorer` 与授权自动灰度/发布/回退） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`（2/2 通过） |
 | P11 实时详情与可观测性 | 已完成 | `packages/runtime/src/live/live-details-server.ts`（跨副本 `Last-Event-ID` SSE 重连、`no-store` 正文补拉与审计、撤权 `403`、7 天到期 `410`）与 `plugins/telemetry/observability`（低基数 Prometheus + OTLP 剥离正文） | `packages/runtime/test/p11-live-details-and-observability.test.ts`（1/1 通过） |
 | P12 管理端与插件生态 | 已完成 | `packages/dashboard`（仅依赖 `@aicr/plugin-sdk/browser`，双语 `zh-CN`/`en` + 建议直接应用 `405`）、`plugins/samples/protocol-samples`（全部 9 项新增后端协议验证样例）、双语公开文档 `docs/site/src/content/docs/{zh-cn,en}/development/plugin-sdk.md` 与 `example/config.plugin-platform.yaml` | `packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`（2/2 通过）+ `docs:check` / `docs:build` / `markdownlint-cli2` 全绿 |
-| P13 替换与切换准备 | 本机与隔离演练已完成（真实生产切换待运维授权） | `packages/server/src/{platform-bootstrap,platform-main}.ts`（空库独立进程启动、零旧表依赖）、`packages/runtime/src/config/platform-config.ts`（`example/config.plugin-platform.yaml` 运行时加载与工作区覆盖解析）、`packages/runtime/src/migration/legacy-importer.ts`（独立导出 `@aicr/runtime/migration`，线上不加载）、`tests/browser/plugin-platform-dashboard.spec.ts`（真实 Chromium 双语与窄屏验收）、`build/logs/p13-post-refactor-metrics.json` | `packages/server/test/p13-deployment-migration-and-acceptance.test.ts`（4/4 通过）+ Playwright 浏览器门禁（74/74 通过） |
+| P13 与 C01–C07 彻底替换与旧单体清理 | 本机与隔离演练全部完成（公网真实环境切流待运维授权） | 薄宿主 `packages/server/src/{bootstrap,http,workers,health}/`（动态路由引擎 `PluginHttpRouter`，零硬编码平台/IM/`tgrep` URL）、`plugins/search/tgrep/`（全部 9 个 tgrep 模块）、`plugins/storage/{postgres,redis}`、`plugins/sandbox/container`、重构后的 `packages/cli`、`deploy/Dockerfile`、`example/config.yaml`、升级后的 `packages/dashboard`（自有 `favicon.svg` 与响应式双语）、切换后的 `tests/browser/` 与 `docs/site/` 校验器；**彻底删除 8 个旧底层包 `packages/{core,agents,llm,outputs,mcp-output,vcs,store,sandbox}`、158 个旧单体服务端文件及 2 个过渡聚合包** | `packages/server/test/{c01-dynamic-plugin-http-router,c05-architecture-topology,p13-deployment-migration-and-acceptance}.test.ts`、`packages/cli/test/c04-cli-platform.test.ts`、`plugins/storage/postgres/test/c03-storage-and-sandbox.test.ts` + 全量 9 项基线门禁（含真实 Chromium 双视口与双语文档站构建校验）全部 0 失败通过 |
 
 ## 2. T01–T96 全量验收追踪矩阵
 
@@ -39,7 +39,7 @@
 | T06 | 所有库共同遗漏检测、独立来源抽取与旧提交防覆盖 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
 | T07 | 分区定期轮检、90%→92% 覆盖率重算、重复回执与断点续跑 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
 | T08 | 前缀缓存首个差异段、用量重算、缺失账单与清空本地缓存 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`、`packages/review/test/p04-first-e2e-pipeline.test.ts` | 已通过（本地自动化）+ 待外部验收 | 真实商用模型提供方线上缓存命中账单待真账号对账 |
-| T09 | 远端失联 202 对账、脚本副作用后异常退出、宿主重启防重 | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`plugins/integration/channels/test/p08-outputs-script-feedback.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过（本地自动化） | 无 |
+| T09 | 远端失联 202 对账、脚本副作用后异常退出、宿主重启防重 | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`plugins/output/script/test/p08-script-output.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过（本地自动化） | 无 |
 | T10 | 多库对比评测、未标注不判胜负、会话插件不计入排名与切换回滚 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化）+ 待外部验收 | 真实代码库长期付费模型质量收益待线上样本积累 |
 | T11 | 多回合循环、技能渐进加载、越界拦截、人工输入与取消 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`plugins/engine/pi/test/p05-models-context-pi-engine.test.ts` | 已通过（本地自动化） | 无 |
 | T12 | MCP 协议版本门控、分页发现、冲突拦截、取消与重连 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 第三方外部 MCP 远端服务待按接入方环境验收 |
@@ -50,13 +50,13 @@
 | T17 | 重复回调去重、未验签拒绝、成员同步防误删与禁用即撤权 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
 | T18 | 分支移动/P4 视图变化/SVN 改名版本固定与沙箱拒绝降级 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
 | T19 | 租约宕机接管、旧 fence 拒绝、孤儿对象清理与观测中断统计 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/runtime/test/p11-live-details-and-observability.test.ts` | 已通过（本地自动化） | 无 |
-| T20 | 双语模板一致性、非法模板阻断、反馈乱序归属与建议隔离 | `plugins/integration/channels/test/p08-outputs-script-feedback.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
+| T20 | 双语模板一致性、非法模板阻断、反馈乱序归属与建议隔离 | `plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
 | T21 | 仅限手动调用技能的自动入口、`force_skills` 与摘要全链路拦截 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
 | T22 | 用户显式激活幂等、节点切换拒绝、分叉/子会话不继承与撤权 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
 | T23 | 重复只读工具去重、ABAB 循环拦截与合法分页放行 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
 | T24 | 连续空转（第 3 轮提示/第 5 轮停止）、回退拒绝与超时取消 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
 | T25 | 503/429（两种 `Retry-After`）最多 3 次、额度耗尽停重试与共享预算 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`、`packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
-| T26 | 截断参数零执行、部分流最多重取一次、写工具不重放与对账 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`、`plugins/integration/channels/test/p08-outputs-script-feedback.test.ts` | 已通过（本地自动化） | 无 |
+| T26 | 截断参数零执行、部分流最多重取一次、写工具不重放与对账 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`、`plugins/output/script/test/p08-script-output.test.ts` | 已通过（本地自动化） | 无 |
 | T27 | 四项常规上限（512/2048/8192/24）与 +20% 向上取整硬上限（615/2458/9831/29） | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
 | T28 | 顶层 `paths` 解析、改名/翻译不变、非法声明拒绝与分页缺失未决 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
 | T29 | 配额配置继承、工作区覆盖、模拟测算零模型调用与紧急收紧 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
@@ -156,20 +156,21 @@
 | 9 类专项 DAG 规划延迟 | `0.264–6.299 ms`（逐项评估） | `0.585 ms`（一次全量三值逻辑规划） | 支持并行扇出与盲审汇聚 |
 | 本地 Git 冷/热读取延迟（Windows） | 冷 `68.167 ms` / 热 `65.908 ms` | 冷 `293.405 ms` / 热 `108.137 ms` | 新 `GitRevisionSource` 在 `resolve` 时显式执行 `rev-parse` + `merge-base` + `show %P` 并分开执行 `--name-status` 与 `--numstat` 以确保根提交/改名/fork 基线安全；Windows 子进程创建放大了单次开销，热路径复用快照缓存后可避免重复 VCS 传输 |
 
-## 4. 旧实现调用方排查与安全退役矩阵
+## 4. 旧单体实现彻底清理与架构拓扑核查（C01–C07 已完成）
 
-按 `plan.md#替换与删除条件`，删除旧实现前必须确认无合法调用方且严禁通过删减既有断言规避门禁。排查结果如下：
+在完成有效业务规则与回归断言迁移（C02–C04）后，本仓库已彻底删除所有旧单体实现与过渡聚合包，并由 `packages/server/test/c05-architecture-topology.test.ts` 自动化固化以下结构不变量：
 
-| 现行旧代码模块 | 新平台目标所有者 | 当前是否已迁移完成 | 当前仍存在的合法调用方 | 允许删除旧文件的退出条件 |
-| --- | --- | --- | --- | --- |
-| `packages/core`（集中配置、schema、config-ui） | `@aicr/plugin-sdk` + `@aicr/runtime` + `@aicr/dashboard` | 已完成新平台等价实现 | `packages/cli`、`docs/site/scripts/validate-config-reference.mjs`（校验 1,091 个旧 schema 路径）、`vitest.config.ts`（100% 覆盖率红线）、既有 314 套回归测试 | 运维完成公网旧服务切流并下线旧 CLI/旧配置参考门禁后整体退役 |
-| `packages/agents` / `packages/llm` | `plugins/engine/pi` + `plugins/model/providers` + `plugins/model/openai-compatible` | 已完成迁移（8 类提供方 + Pi 1.9.0） | `packages/server/src/bootstrap.ts`、既有 agent/llm 测试套件 | 同上，切流后移除旧入口与重复客户端 |
-| `packages/outputs` / `packages/mcp-output` | `plugins/integration/channels` + `plugins/output/{im-render,http,script}` + `plugins/tools/*` | 已完成迁移（16 渠道 + 8 工具） | `packages/server/src/bootstrap.ts`、既有 outputs/mcp-output 测试套件 | 同上 |
-| `packages/vcs` / `packages/store` / `packages/sandbox` | `plugins/vcs/{git,svn,p4}` + `plugins/storage/{sqlite,filesystem}` + `plugins/sandbox/native` | 已完成迁移 | `packages/server/src/bootstrap.ts`、既有 vcs/store/sandbox 测试套件 | 同上 |
-| `packages/server/src/dashboard` | `packages/dashboard`（浏览器安全边界 + 双语） | 已完成迁移 | `tests/browser/` Playwright 门禁、`docs/site/scripts/validate-seo.mjs`（比对 `dashboard/favicon.svg`） | 浏览器门禁与站点品牌图标校验切换指向新管理端后删除旧目录 |
-| 离线历史数据导入器 | `@aicr/runtime/migration` | 已独立分包导出 | 仅由离线运维脚本与 `p13-deployment-migration-and-acceptance.test.ts` 调用；**线上主入口 `packages/server/src/platform-bootstrap.ts` 与 `@aicr/runtime` 主导出均零引用** | 长期保持独立离线子路径 |
+| 已退役旧代码模块 | 新平台目标所有者 | 迁移与清理状态 | 自动化核验手段 |
+| --- | --- | --- | --- |
+| `packages/core`（集中配置、schema、scrubber、周计划、自动提交合批） | `@aicr/plugin-sdk`、`@aicr/runtime`（`platform-config` + `secret-scrubber`）、`@aicr/review`（`weekly-schedule` + `auto-commit-assembly` + `pull-request-policy`） | **已迁移并彻底删除** | `packages/review/test/c03-migrated-core-capabilities.test.ts`、`docs/site/scripts/validate-config-reference.mjs` |
+| `packages/agents` / `packages/llm` | `plugins/engine/pi`（锁定 Pi 1.9.0 / `pi-lens` / `pi-mcp-adapter` / `pi-subagents`）、`plugins/model/{providers,openai-compatible}`（含 `models-dev.json`）、`packages/review/src/compression/diff-compressor.ts` | **已迁移并彻底删除** | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`、`packages/review/test/{p07-specialists-tools-billion-context-skills,c03-migrated-core-capabilities}.test.ts` |
+| `packages/outputs` / `packages/mcp-output` | `plugins/integration/{github,gitea,gitlab,wecom,feishu,slack,discord,telegram}`、`plugins/output/{im-render,http,script}`、`plugins/tools/{files,search-and-mcp}`（锁定 `pi-web-access`）、`packages/review/src/publication/managed-issue-lifecycle.ts` | **已迁移并彻底删除** | `plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts`、`plugins/output/script/test/p08-script-output.test.ts` |
+| `packages/vcs` / `packages/store` / `packages/sandbox` | `plugins/vcs/{git,svn,p4}`（含 `p4-stream-view.ts`）、`plugins/storage/{sqlite,postgres,redis,filesystem}`、`plugins/sandbox/{native,container}`、`packages/review/src/resources/{context-repos,path-filters}.ts` | **已迁移并彻底删除** | `packages/review/test/{p06-triggers-vcs-resources,c03-migrated-core-capabilities}.test.ts`、`plugins/storage/postgres/test/c03-storage-and-sandbox.test.ts` |
+| `packages/server/src/` 158 个旧单体文件（含 `*-webhook.ts`、`im/*`、`tgrep-*.ts`、`dashboard/*`） | 薄宿主 `packages/server/src/{bootstrap,http,workers,health}/` + `plugins/search/tgrep/` + 8 个 `plugins/integration/*` + `packages/dashboard` | **已瘦身并彻底删除旧文件** | `packages/server/test/{c01-dynamic-plugin-http-router,c05-architecture-topology}.test.ts` |
+| 过渡聚合包 `plugins/ingress/triggers` 与 `plugins/integration/channels` | 8 个独立平台集成包 + `plugins/trigger/core` + `plugins/vcs/{svn,p4}` Hook | **已拆分并彻底删除** | `packages/server/test/c05-architecture-topology.test.ts` |
+| 离线历史数据导入器 | `@aicr/runtime/migration`（仅由 `aicr import-legacy` 显式动态加载） | **长期严格离线隔离** | `packages/server/test/{c05-architecture-topology,p13-deployment-migration-and-acceptance}.test.ts`、`packages/cli/test/c04-cli-platform.test.ts` |
 
-本次核查确认：新平台包与全部 23 个插件目录内**无未使用的过渡适配器、无死代码分支、无循环依赖**。
+核查确认：`packages/` 仅包含 `packages.md` 规定的 9 个核心平台包，工作区全部 45 个项目零循环依赖、零插件反向依赖 `@aicr/server`、零残余旧包引用、`@aicr/plugin-sdk` 运行时依赖仅为 `zod`、`@aicr/dashboard` 浏览器渲染器零 `node:*` 导入。
 
 ## 5. 全新空库部署、归档导入、切换与应急回退演练结论
 

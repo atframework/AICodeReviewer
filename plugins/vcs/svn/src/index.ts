@@ -311,6 +311,8 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
   };
 }
 
+export { createSvnHookTrigger, type SvnHookTriggerConfig } from "./hook-trigger.js";
+
 export default definePlugin<SvnRevisionSourceConfig>({
   async activate(ctx) {
     const handle = createSvnRevisionSource(ctx.config);

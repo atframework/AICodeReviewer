@@ -1,6 +1,6 @@
 {
   "name": "@aicr/server",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -11,8 +11,8 @@
       "default": "./dist/index.js"
     },
     "./platform": {
-      "types": "./dist/platform-bootstrap.d.ts",
-      "default": "./dist/platform-bootstrap.js"
+      "types": "./dist/bootstrap/platform-bootstrap.d.ts",
+      "default": "./dist/bootstrap/platform-bootstrap.js"
     },
     "./platform-main": {
       "types": "./dist/platform-main.d.ts",
@@ -20,16 +20,11 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-assets.cjs"
+    "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@aicr/agents": "workspace:*",
-    "@aicr/core": "workspace:*",
     "@aicr/dashboard": "workspace:*",
     "@aicr/knowledge": "workspace:*",
-    "@aicr/llm": "workspace:*",
-    "@aicr/mcp-output": "workspace:*",
-    "@aicr/outputs": "workspace:*",
     "@aicr/plugin-auth-local": "workspace:*",
     "@aicr/plugin-host": "workspace:*",
     "@aicr/plugin-knowledge-codegraph": "workspace:*",
@@ -43,28 +38,6 @@
     "@aicr/plugin-tools-files": "workspace:*",
     "@aicr/plugin-vcs-git": "workspace:*",
     "@aicr/review": "workspace:*",
-    "@aicr/runtime": "workspace:*",
-    "@aicr/sandbox": "workspace:*",
-    "@aicr/store": "workspace:*",
-    "@aicr/vcs": "workspace:*",
-    "@larksuiteoapi/node-sdk": "^1.78.0",
-    "@opentelemetry/api": "1.10.0",
-    "@opentelemetry/otlp-transformer": "0.303.0",
-    "@opentelemetry/resources": "3.2.0",
-    "@opentelemetry/sdk-metrics": "3.2.0",
-    "@slack/socket-mode": "3.2.1",
-    "fast-xml-parser": "^5.12.1",
-    "hono": "^4.13.27",
-    "semver": "7.8.6",
-    "undici": "8.14.1",
-    "ws": "^8.23.4",
-    "zod": "^4.6.7"
-  },
-  "optionalDependencies": {
-    "ioredis": "^6.2.0"
-  },
-  "devDependencies": {
-    "@types/semver": "^7.8.0",
-    "@types/ws": "^8.18.2"
+    "@aicr/runtime": "workspace:*"
   }
 }

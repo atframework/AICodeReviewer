@@ -24,6 +24,7 @@ export {
 
 export {
   createHost,
+  type ContributionListing,
   type GenerationState,
   type HostBindingRegistration,
   type PluginHost,

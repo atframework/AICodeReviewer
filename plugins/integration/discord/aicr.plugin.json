@@ -1,0 +1,19 @@
+{
+  "id": "aicr.integration.discord",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "ingress.trigger", "id": "discord", "version": 1 },
+    { "port": "output.delivery", "id": "discord", "version": 1 },
+    { "port": "feedback.handler", "id": "discord", "version": 1 }
+  ],
+  "requires": [],
+  "permissions": ["ingress:webhook", "egress:http", "storage:state"],
+  "hooks": [],
+  "templates": [],
+  "prompts": [],
+  "locales": {},
+  "data": []
+}

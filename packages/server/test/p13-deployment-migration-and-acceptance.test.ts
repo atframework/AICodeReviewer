@@ -8,12 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { buildKnowledgeScopeKey } from "@aicr/knowledge";
 import { hashApiToken } from "@aicr/plugin-auth-local";
-import {
-  ALL_MIGRATED_CHANNEL_KINDS,
-  createMigratedChannelsDelivery,
-  type ChannelBindingConfig,
-  type ChannelReportData,
-} from "@aicr/plugin-integration-channels";
+import { createDiscordIntegration } from "@aicr/plugin-integration-discord";
+import { createFeishuIntegration } from "@aicr/plugin-integration-feishu";
+import { createGiteaIntegration } from "@aicr/plugin-integration-gitea";
+import { createGithubIntegration } from "@aicr/plugin-integration-github";
+import { createGitlabIntegration } from "@aicr/plugin-integration-gitlab";
+import { createSlackIntegration } from "@aicr/plugin-integration-slack";
+import { createTelegramIntegration } from "@aicr/plugin-integration-telegram";
+import { createWeComIntegration } from "@aicr/plugin-integration-wecom";
 import { createModelProviderForKind } from "@aicr/plugin-model-providers";
 import {
   BUILTIN_SPECIALIST_ROLES,
@@ -47,7 +49,7 @@ import {
   verifyLegacyArchive,
 } from "@aicr/runtime/migration";
 
-import { createPluginPlatformServer } from "../src/platform-bootstrap.js";
+import { createPluginPlatformServer } from "../src/index.js";
 
 const TMP_ROOT = resolve("build/tmp/p13-acceptance");
 
@@ -702,33 +704,114 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
     expect(anth?.inputTokens).toBe(1700);
     expect(anth?.totalTokens).toBe(1850);
 
-    // Benchmark all 16 migrated output channels (fixed WeCom decoupling + GitLab issue channel)
+    // Benchmark all 16 output channels across the 8 independent platform integration plugins
     const sqlite = createSqliteStorageBundle({ dbPath: join(testDir, "bench.sqlite") });
-    const bindings = new Map<string, ChannelBindingConfig>();
-    for (const kind of ALL_MIGRATED_CHANNEL_KINDS) {
-      bindings.set(kind, {
-        channelKind: kind,
-        endpointUrl: `http://127.0.0.1:9999/sink/${kind}`,
-        authHeader: `Bearer tok-${kind}`,
-        noProblemPolicy: "comment",
-      });
-    }
-    const benchReport: ChannelReportData = {
+    const benchReport = {
       runId: "run-bench",
       repo: "org/payments",
       revision: "abc123",
-      locale: "zh-CN",
+      locale: "zh-CN" as const,
       summary: "No issues found.",
       findings: [],
     };
-    const { delivery } = createMigratedChannelsDelivery({
-      bindings,
+    const mockFetch201: typeof fetch = async () => new Response(JSON.stringify({ id: "ok-1", number: 1 }), { status: 201 });
+    const readNone = () => undefined;
+    const gh = createGithubIntegration({
+      readEnvelopeBody: readNone,
       stateStore: sqlite.stateStore,
       resolveReport: async () => benchReport,
-      fetchImpl: async () => new Response(JSON.stringify({ id: "ok-1", number: 1 }), { status: 201 }),
+      fetchImpl: mockFetch201,
+      bindings: new Map([
+        ["github_pr_review", { channelKind: "github_pr_review", endpointUrl: "http://127.0.0.1:9999/gh/pr" }],
+        ["github_issue", { channelKind: "github_issue", endpointUrl: "http://127.0.0.1:9999/gh/issue" }],
+        ["github_problem_issue", { channelKind: "github_problem_issue", endpointUrl: "http://127.0.0.1:9999/gh/prob" }],
+      ]),
     });
+    const gt = createGiteaIntegration({
+      readEnvelopeBody: readNone,
+      stateStore: sqlite.stateStore,
+      resolveReport: async () => benchReport,
+      fetchImpl: mockFetch201,
+      bindings: new Map([
+        ["gitea_pr_review", { channelKind: "gitea_pr_review", endpointUrl: "http://127.0.0.1:9999/gt/pr" }],
+        ["gitea_issue", { channelKind: "gitea_issue", endpointUrl: "http://127.0.0.1:9999/gt/issue" }],
+        ["gitea_problem_issue", { channelKind: "gitea_problem_issue", endpointUrl: "http://127.0.0.1:9999/gt/prob" }],
+      ]),
+    });
+    const gl = createGitlabIntegration({
+      readEnvelopeBody: readNone,
+      stateStore: sqlite.stateStore,
+      resolveReport: async () => benchReport,
+      fetchImpl: mockFetch201,
+      bindings: new Map([
+        ["gitlab_mr_review", { channelKind: "gitlab_mr_review", endpointUrl: "http://127.0.0.1:9999/gl/mr" }],
+        ["gitlab_issue", { channelKind: "gitlab_issue", endpointUrl: "http://127.0.0.1:9999/gl/issue" }],
+        ["gitlab_problem_issue", { channelKind: "gitlab_problem_issue", endpointUrl: "http://127.0.0.1:9999/gl/prob" }],
+      ]),
+    });
+    const wc = createWeComIntegration({
+      readEnvelopeBody: readNone,
+      stateStore: sqlite.stateStore,
+      resolveReport: async () => benchReport,
+      fetchImpl: mockFetch201,
+      bindings: new Map([
+        ["wecom_webhook", { channelKind: "wecom_webhook", endpointUrl: "http://127.0.0.1:9999/wc/hook" }],
+        ["wecom_app", { channelKind: "wecom_app", endpointUrl: "http://127.0.0.1:9999/wc/app" }],
+      ]),
+    });
+    const fsInt = createFeishuIntegration({
+      readEnvelopeBody: readNone,
+      stateStore: sqlite.stateStore,
+      resolveReport: async () => benchReport,
+      fetchImpl: mockFetch201,
+      bindings: new Map([
+        ["feishu_webhook", { channelKind: "feishu_webhook", endpointUrl: "http://127.0.0.1:9999/fs/hook" }],
+        ["feishu_app", { channelKind: "feishu_app", endpointUrl: "http://127.0.0.1:9999/fs/app" }],
+      ]),
+    });
+    const slk = createSlackIntegration({
+      readEnvelopeBody: readNone,
+      stateStore: sqlite.stateStore,
+      resolveReport: async () => benchReport,
+      fetchImpl: mockFetch201,
+      bindings: new Map([["slack_app", { endpointUrl: "http://127.0.0.1:9999/slk" }]]),
+    });
+    const dsc = createDiscordIntegration({
+      readEnvelopeBody: readNone,
+      stateStore: sqlite.stateStore,
+      resolveReport: async () => benchReport,
+      fetchImpl: mockFetch201,
+      bindings: new Map([["discord_bot", { endpointUrl: "http://127.0.0.1:9999/dsc" }]]),
+    });
+    const tg = createTelegramIntegration({
+      readEnvelopeBody: readNone,
+      stateStore: sqlite.stateStore,
+      resolveReport: async () => benchReport,
+      fetchImpl: mockFetch201,
+      bindings: new Map([["telegram_bot", { endpointUrl: "http://127.0.0.1:9999/tg" }]]),
+    });
+
+    const channelDispatchPairs = [
+      ["github_pr_review", gh.delivery],
+      ["github_issue", gh.delivery],
+      ["github_problem_issue", gh.delivery],
+      ["gitea_pr_review", gt.delivery],
+      ["gitea_issue", gt.delivery],
+      ["gitea_problem_issue", gt.delivery],
+      ["gitlab_mr_review", gl.delivery],
+      ["gitlab_issue", gl.delivery],
+      ["gitlab_problem_issue", gl.delivery],
+      ["wecom_webhook", wc.delivery],
+      ["wecom_app", wc.delivery],
+      ["feishu_webhook", fsInt.delivery],
+      ["feishu_app", fsInt.delivery],
+      ["slack_app", slk.delivery],
+      ["discord_bot", dsc.delivery],
+      ["telegram_bot", tg.delivery],
+    ] as const;
+
     const channelLatencies: { readonly kind: string; readonly latencyMs: number }[] = [];
-    for (const kind of ALL_MIGRATED_CHANNEL_KINDS) {
+    for (const [kind, delivery] of channelDispatchPairs) {
       const t0 = performance.now();
       const prepared = await delivery.prepare(
         { resultRef: "rpt-bench", resultVersion: "1", target: kind, action: "deliver", policy: {} },
@@ -810,7 +893,7 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
 
     const runtimeIndex = readFileSync(resolve("packages/runtime/src/index.ts"), "utf8");
     expect(runtimeIndex).not.toMatch(/from\s+["'][^"']*legacy-importer/u);
-    const platformBootstrap = readFileSync(resolve("packages/server/src/platform-bootstrap.ts"), "utf8");
+    const platformBootstrap = readFileSync(resolve("packages/server/src/bootstrap/platform-bootstrap.ts"), "utf8");
     expect(platformBootstrap).not.toMatch(/from\s+["'][^"']*legacy-importer/u);
     expect(platformBootstrap).not.toMatch(/from\s+["']@aicr\/runtime\/migration["']/u);
 

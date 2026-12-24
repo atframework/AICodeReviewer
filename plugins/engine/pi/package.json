@@ -12,6 +12,9 @@
     "@aicr/plugin-sdk": "workspace:*",
     "@aicr/runtime": "workspace:*",
     "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-coding-agent": "1.9.0"
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "pi-lens": "4.7.0",
+    "pi-mcp-adapter": "7.0.1",
+    "pi-subagents": "0.90.0"
   }
 }

@@ -76,3 +76,12 @@ export {
   type PluginPlatformConfig,
   type WorkspacePlatformOverride,
 } from "./config/platform-config.js";
+
+export {
+  scrubDiff,
+  scrubPromptMessages,
+  scrubText,
+  type RedactedKind,
+  type ScrubMatch,
+  type ScrubResult,
+} from "./security/secret-scrubber.js";

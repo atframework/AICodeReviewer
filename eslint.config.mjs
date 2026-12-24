@@ -43,9 +43,8 @@ export default tseslint.config(
     },
   },
   {
-    // Dashboard browser client (P6): plain ESM served verbatim to the
-    // browser; no Node APIs, DOM globals only.
-    files: ["packages/server/src/dashboard/client/**/*.js"],
+    // Dashboard browser renderer: no Node APIs, DOM globals only.
+    files: ["packages/dashboard/src/renderer.ts"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "module",

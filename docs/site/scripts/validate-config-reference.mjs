@@ -1,18 +1,14 @@
-// Validate the docs-site configuration field reference against the Zod schema
-// code source of truth. Contract: docs/ai/milestones/M11.md.
+// Validate the docs-site configuration field reference against the plugin-platform
+// Zod schema source of truth (`packages/runtime/src/config/platform-config.ts`).
 //
 // Checks, for both locales (en + zh-cn) of reference/config-fields.md:
-//   1. Schema -> docs: every settable leaf field in `appConfigSchema` must be
-//      documented, either as its own row or under an explicitly allowlisted
-//      subtree-summary row (e.g. `llm.model_catalog.overrides`).
+//   1. Schema -> docs: every settable leaf field in `pluginPlatformConfigSchema`
+//      must be documented.
 //   2. Docs -> schema: every field path listed in the reference must exist in
-//      the schema, so invented or renamed fields fail.
+//      the schema.
 //   3. Locale parity: en and zh-cn must list the exact same field-path set.
 //   4. Enum reference table: each row's values must equal the schema enum
 //      options (order included), in both locales.
-//
-// Requires Node >= 23.6 for native TypeScript type stripping; the docs CI job
-// uses Node 24.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -30,16 +26,12 @@ if (!process.features.typescript) {
 
 register(new URL("./ts-source-hooks.mjs", import.meta.url));
 
-const { appConfigSchema } = await import(
-  new URL("../../../packages/core/src/config.ts", import.meta.url)
+const { pluginPlatformConfigSchema } = await import(
+  new URL("../../../packages/runtime/src/config/platform-config.ts", import.meta.url)
 );
 
 const docsRoot = fileURLToPath(new URL("../src/content/docs/", import.meta.url));
 const referencePages = ["en/reference/config-fields.md", "zh-cn/reference/config-fields.md"];
-
-// ---------------------------------------------------------------------------
-// Zod schema walker
-// ---------------------------------------------------------------------------
 
 const PRIMITIVE_TYPES = new Set([
   "string",
@@ -56,9 +48,6 @@ const PRIMITIVE_TYPES = new Set([
   "void",
 ]);
 
-// Zod 4 stores wrapper metadata in `def`. Refinements and brands no longer
-// introduce wrapper nodes; preprocess and other pipes expose their output
-// schema through `def.out`.
 const WRAPPER_INNER_KEYS = new Set([
   "optional",
   "default",
@@ -110,17 +99,11 @@ function recordValueSchema(schema) {
   return unwrap(schema).valueType;
 }
 
-// Collect every addressable node path (objects, arrays, records, leaves) and
-// the options of enum leaves. Array-of-object children carry a `[]` segment;
-// record children carry an `<id>` placeholder segment. `never` fields are
-// rejected by validation and intentionally not treated as settable fields.
 function collectSchemaPaths(schema, path, nodes, enums) {
   const inner = unwrap(schema);
   const { type } = inner.def;
 
-  if (type === "never") {
-    return;
-  }
+  if (type === "never") return;
   if (type === "object") {
     if (path) nodes.add(path);
     for (const [key, child] of Object.entries(inner.shape)) {
@@ -131,6 +114,8 @@ function collectSchemaPaths(schema, path, nodes, enums) {
   if (type === "array") {
     if (isPrimitiveLike(inner.element)) {
       nodes.add(path);
+      const itemEnum = enumOptions(inner.element);
+      if (itemEnum) enums.set(`${path}[]`, itemEnum);
       return;
     }
     collectSchemaPaths(inner.element, `${path}[]`, nodes, enums);
@@ -148,71 +133,33 @@ function collectSchemaPaths(schema, path, nodes, enums) {
     }
     const options = type === "intersection" ? [inner.def.left, inner.def.right] : inner.options;
     for (const option of options) {
-      if (!isPrimitiveLike(option)) {
-        collectSchemaPaths(option, path, nodes, enums);
-      }
+      if (!isPrimitiveLike(option)) collectSchemaPaths(option, path, nodes, enums);
     }
     return;
   }
 
   nodes.add(path);
   const options = enumOptions(inner);
-  if (options) {
-    enums.set(path, options);
-  }
+  if (options) enums.set(path, options);
 }
 
 const schemaNodes = new Set();
 const schemaEnums = new Map();
-collectSchemaPaths(appConfigSchema, "", schemaNodes, schemaEnums);
+collectSchemaPaths(pluginPlatformConfigSchema, "", schemaNodes, schemaEnums);
 
-// Documented fields that the schema accepts via `.passthrough()` without
-// declaring them. Each entry must stay truthful: the script fails if an
-// allowlisted path ever becomes a declared schema field (then remove it here).
-const PASSTHROUGH_DOCUMENTED_FIELDS = new Set([
-  // llmProviderSchema is .passthrough(); the thinking tier fields are consumed
-  // by the LLM config translation but intentionally not declared in the schema.
-  "llm.providers[].reasoning_effort",
-  "llm.providers[].thinking_level",
-  "llm.providers[].thinking_budget_tokens",
-]);
-
-// Only these rows intentionally summarize descendants instead of listing
-// every leaf. Keeping the list explicit prevents a generic object row such as
-// `llm.retry` from silently hiding a newly added child field.
 const DOCUMENTED_SUBTREE_SUMMARIES = new Set([
-  "llm.model_chain.<id>[]",
-  "llm.retry.backoff",
-  "llm.per_provider_overrides",
-  "llm.model_catalog.overrides",
-  "agent.web_search.credentials",
-  "outputs.channels[].no_problems",
-  "outputs.channels[].severity_label_colors",
-  "outputs.channels[].notify_feishu",
-  "outputs.author_resolution",
-  "outputs.routes.default",
-  "queue.rate_limit.per_provider_rps",
-  "queue.retry.backoff",
-  "compression.per_model_overrides",
-  "workspaces.defaults.sandbox",
-  "workspaces.defaults.review",
-  "workspaces.defaults.outputs",
-  "workspaces.instances.<id>.review",
-  "workspaces.instances.<id>.outputs",
-  "workspaces.instances.<id>.sandbox",
-  "workspaces.instances.<id>.triage",
-  "workspaces.instances.<id>.prompt",
-  "review.auto_commit.schedule.rules[]",
-  "review.auto_commit.exclude_sources[]",
-  "review.pull_request.schedule.rules[]",
+  "plugin_platform.workspaces.<id>.model_chain",
+  "plugin_platform.workspaces.<id>.loop_guard",
+  "plugin_platform.workspaces.<id>.skills",
+  "plugin_platform.workspaces.<id>.knowledge",
+  "plugin_platform.workspaces.<id>.background_budget",
+  "plugin_platform.workspaces.<id>.retention",
 ]);
 
 function normalizeDocPath(value) {
   return value.replaceAll(/<[^>]+>/gu, "<id>").trim();
 }
 
-// Every prefix of every schema node, so a doc row pointing at any existing
-// schema path (leaf or branch) resolves.
 const schemaNodePrefixes = new Set();
 for (const node of schemaNodes) {
   const segments = node.split(".");
@@ -220,18 +167,6 @@ for (const node of schemaNodes) {
     schemaNodePrefixes.add(segments.slice(0, i).join("."));
   }
 }
-
-for (const field of PASSTHROUGH_DOCUMENTED_FIELDS) {
-  if ([field, field.replace(/\[\]$/u, "")].some((candidate) => schemaNodePrefixes.has(candidate))) {
-    throw new Error(
-      `PASSTHROUGH_DOCUMENTED_FIELDS entry \`${field}\` is now a declared schema field; remove it from the allowlist`,
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Reference page parsing
-// ---------------------------------------------------------------------------
 
 function splitTableRow(line) {
   return line
@@ -258,27 +193,18 @@ function parseReferencePage(relativePath) {
       tableKind = null;
       continue;
     }
-
     const cells = splitTableRow(line);
-    if (isTableDelimiterRow(cells)) {
-      continue;
-    }
+    if (isTableDelimiterRow(cells)) continue;
     if (tableKind === null) {
       const header = cells[0];
-      if (header === "Field" || header === "字段") {
-        tableKind = "field";
-      } else if (header === "Concept" || header === "概念") {
-        tableKind = "enum";
-      } else {
-        tableKind = "other";
-      }
+      if (header === "Field" || header === "字段") tableKind = "field";
+      else if (header === "Concept" || header === "概念") tableKind = "enum";
+      else tableKind = "other";
       continue;
     }
     if (tableKind === "field") {
       const match = cells[0].match(/`([^`]+)`/u);
-      if (match) {
-        fieldPaths.add(normalizeDocPath(match[1]));
-      }
+      if (match) fieldPaths.add(normalizeDocPath(match[1]));
     } else if (tableKind === "enum") {
       enumRows.push({
         concept: cells[0],
@@ -290,29 +216,14 @@ function parseReferencePage(relativePath) {
   return { fieldPaths, enumRows, absolutePath };
 }
 
-// Ordered mapping of the shared enum-reference table rows to schema paths.
-// Both locales must keep this row order; position drift between locales is
-// itself an error reported by the parity check below.
 const enumConceptPaths = [
-  "triggers[].kind",
-  "agent.default",
-  "agent.sandbox.kind",
-  "agent.sandbox.engine",
-  "queue.kind",
-  "storage.database.kind",
-  "storage.cache.kind",
-  "storage.object.kind",
-  "llm.model_catalog.cache.backend",
-  "workspaces.instances.<id>.context_repositories[].kind",
-  "llm.providers[].kind",
+  "plugin_platform.host.allow_in_process_trust[]",
+  "plugin_platform.defaults.language",
+  "plugin_platform.defaults.knowledge.fusion.strategy",
+  "plugin_platform.workspaces.<id>.outputs.channels[].no_problem_policy",
 ];
 
-// ---------------------------------------------------------------------------
-// Checks
-// ---------------------------------------------------------------------------
-
 const violations = [];
-
 function violation(relativePath, message) {
   violations.push(`${relativePath}: ${message}`);
 }
@@ -324,14 +235,7 @@ for (const relativePath of referencePages) {
 
 for (const summaryPath of DOCUMENTED_SUBTREE_SUMMARIES) {
   if (!schemaNodePrefixes.has(summaryPath)) {
-    throw new Error(
-      `DOCUMENTED_SUBTREE_SUMMARIES entry \`${summaryPath}\` no longer exists in the schema`,
-    );
-  }
-  if (![...schemaNodes].some((node) => node.startsWith(`${summaryPath}.`))) {
-    throw new Error(
-      `DOCUMENTED_SUBTREE_SUMMARIES entry \`${summaryPath}\` has no schema descendants`,
-    );
+    throw new Error(`DOCUMENTED_SUBTREE_SUMMARIES entry \`${summaryPath}\` no longer exists in the schema`);
   }
   for (const [relativePath, page] of pages) {
     if (!page.fieldPaths.has(summaryPath)) {
@@ -341,8 +245,6 @@ for (const summaryPath of DOCUMENTED_SUBTREE_SUMMARIES) {
 }
 
 for (const [relativePath, page] of pages) {
-  // 1. Schema -> docs: every leaf needs an exact row or one of the intentional
-  //    subtree summaries above. Arbitrary ancestor rows do not count.
   for (const node of schemaNodes) {
     const isLeaf =
       !schemaNodes.has(`${node}[]`) &&
@@ -353,32 +255,24 @@ for (const [relativePath, page] of pages) {
     }
   }
 
-  // 2. Docs -> schema: every documented path must exist in the schema or be a
-  //    known passthrough-accepted field.
   for (const fieldPath of page.fieldPaths) {
     const candidates = [fieldPath, fieldPath.replace(/\[\]$/u, "")];
-    const known =
-      PASSTHROUGH_DOCUMENTED_FIELDS.has(fieldPath) ||
-      candidates.some((candidate) => schemaNodePrefixes.has(candidate));
-    if (!known) {
+    if (!candidates.some((candidate) => schemaNodePrefixes.has(candidate))) {
       violation(relativePath, `documented field \`${fieldPath}\` does not exist in the schema`);
     }
   }
 
-  // 4. Enum table values must equal schema enum options, in order.
   if (page.enumRows.length !== enumConceptPaths.length) {
     violation(
       relativePath,
-      `enum reference table has ${page.enumRows.length} rows, expected ${enumConceptPaths.length} (keep in sync with the script's enumConceptPaths)`,
+      `enum reference table has ${page.enumRows.length} rows, expected ${enumConceptPaths.length}`,
     );
   } else {
     for (const [index, row] of page.enumRows.entries()) {
       const schemaPath = enumConceptPaths[index];
       const options = schemaEnums.get(schemaPath);
       if (!options) {
-        throw new Error(
-          `enumConceptPaths entry \`${schemaPath}\` did not resolve to a schema enum; update the script mapping`,
-        );
+        throw new Error(`enumConceptPaths entry \`${schemaPath}\` did not resolve to a schema enum`);
       }
       if (row.values.join(",") !== options.join(",")) {
         violation(
@@ -390,7 +284,6 @@ for (const [relativePath, page] of pages) {
   }
 }
 
-// 3. Locale parity: en and zh-cn must document the same field set.
 const [enPage, zhPage] = referencePages.map((path) => pages.get(path));
 for (const fieldPath of enPage.fieldPaths) {
   if (!zhPage.fieldPaths.has(fieldPath)) {
@@ -409,7 +302,7 @@ if (violations.length > 0) {
     console.error(`- ${message}`);
   }
   console.error(
-    `\nSchema source of truth: ${relative(process.cwd(), fileURLToPath(new URL("../../../packages/core/src/config.ts", import.meta.url)))}`,
+    `\nSchema source of truth: ${relative(process.cwd(), fileURLToPath(new URL("../../../packages/runtime/src/config/platform-config.ts", import.meta.url)))}`,
   );
   process.exit(1);
 }

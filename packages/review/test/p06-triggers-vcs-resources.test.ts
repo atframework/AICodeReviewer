@@ -6,13 +6,10 @@ import { pathToFileURL } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  createGiteaTrigger,
-  createGitHubTrigger,
-  createGitLabTrigger,
-  createImCommandTrigger,
-  createVcsHookTrigger,
-} from "@aicr/plugin-ingress-triggers";
+import { createFeishuIntegration } from "@aicr/plugin-integration-feishu";
+import { createGiteaIntegration } from "@aicr/plugin-integration-gitea";
+import { createGithubIntegration } from "@aicr/plugin-integration-github";
+import { createGitlabIntegration } from "@aicr/plugin-integration-gitlab";
 import {
   type AttemptId,
   type Call,
@@ -27,7 +24,7 @@ import type { Envelope, Principal } from "@aicr/plugin-sdk/contracts/ingress";
 import { FakeClock } from "@aicr/plugin-sdk/testing";
 import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
-import { createP4RevisionSource } from "@aicr/plugin-vcs-p4";
+import { createP4HookTrigger, createP4RevisionSource } from "@aicr/plugin-vcs-p4";
 import { createSvnRevisionSource } from "@aicr/plugin-vcs-svn";
 
 import { CommitBatcherAndPrDeferrer } from "../src/ingress/batch-and-defer.js";
@@ -250,7 +247,7 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
     const decodeCfg = { readEnvelopeBody: (id: string) => bodies.get(id), defaultWorkspaceId: "payments" };
 
     // 1. GitHub Fork PR reopened
-    const gh = createGitHubTrigger(decodeCfg);
+    const gh = createGithubIntegration(decodeCfg).trigger;
     const ghIntents = await gh.normalize(
       {
         envelope: makeEnv("gh-1", "/webhooks/github", { "x-github-event": "pull_request", "x-github-delivery": "del-1" }, {
@@ -271,7 +268,7 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
     expect(ghIntents[0]?.sourceRepositoryId).toBe("ext-user/app");
 
     // 2. Gitea /review comment -> rereview with operationId
-    const gitea = createGiteaTrigger(decodeCfg);
+    const gitea = createGiteaIntegration(decodeCfg).trigger;
     const giteaIntents = await gitea.normalize(
       {
         envelope: makeEnv("gt-1", "/webhooks/gitea", { "x-gitea-event": "issue_comment", "x-gitea-delivery": "gt-del-9" }, {
@@ -286,8 +283,8 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
     expect(giteaIntents[0]?.action).toBe("rereview");
     expect(giteaIntents[0]?.operationId).toBe("cmd:gt-del-9");
 
-    // 3. GitLab fork MR, VCS hook shelved CL, IM rereview command
-    const gl = createGitLabTrigger(decodeCfg);
+    // 3. GitLab fork MR, P4 VCS hook shelved CL, Feishu IM rereview command
+    const gl = createGitlabIntegration(decodeCfg).trigger;
     const glIntents = await gl.normalize(
       {
         envelope: makeEnv("gl-1", "/webhooks/gitlab", { "x-gitlab-event": "Merge Request Hook", "x-gitlab-event-uuid": "u-1" }, {
@@ -300,16 +297,16 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
     );
     expect(glIntents[0]?.isFork).toBe(true);
 
-    const vcsHook = createVcsHookTrigger(decodeCfg);
-    const p4Intents = await vcsHook.normalize(
-      { envelope: makeEnv("p4-h", "/webhooks/p4", {}, { repositoryId: "p4/engine", changelist: "1042", shelved: true }), principal },
+    const p4Hook = createP4HookTrigger(decodeCfg);
+    const p4Intents = await p4Hook.normalize(
+      { envelope: makeEnv("p4-h", "/triggers/p4", {}, { stream: "p4/engine", changelist: "1042", shelved: true }), principal },
       call,
     );
     expect(p4Intents[0]?.headRef).toBe("@=1042");
 
-    const im = createImCommandTrigger(decodeCfg);
-    const imIntents = await im.normalize(
-      { envelope: makeEnv("feishu-1", "/webhooks/im/command", {}, { text: "@aicr rereview org/app deadbeef", messageId: "m-1" }), principal },
+    const feishu = createFeishuIntegration(decodeCfg).trigger;
+    const imIntents = await feishu.normalize(
+      { envelope: makeEnv("feishu-1", "/callbacks/im/feishu/main", {}, { text: "aicr review", repositoryId: "org/app", headRef: "deadbeef", header: { event_id: "m-1" } }), principal },
       call,
     );
     expect(imIntents[0]?.action).toBe("rereview");

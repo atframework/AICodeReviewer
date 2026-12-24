@@ -17,6 +17,8 @@
   "dependencies": {
     "@aicr/knowledge": "workspace:*",
     "@aicr/plugin-sdk": "workspace:*",
-    "@aicr/runtime": "workspace:*"
+    "@aicr/runtime": "workspace:*",
+    "re2-wasm": "^1.0.2",
+    "zod": "^4.6.7"
   }
 }

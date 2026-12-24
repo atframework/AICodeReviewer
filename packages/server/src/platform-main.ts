@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 
 import { hashApiToken } from "@aicr/plugin-auth-local";
 
-import { createPluginPlatformServer } from "./platform-bootstrap.js";
+import { createPluginPlatformServer } from "./bootstrap/platform-bootstrap.js";
 
 /**
  * Standalone executable entrypoint for the new AICodeReviewer Plugin Platform (P13).

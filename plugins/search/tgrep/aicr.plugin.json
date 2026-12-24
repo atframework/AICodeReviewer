@@ -1,0 +1,18 @@
+{
+  "id": "aicr.search.tgrep",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "source.indexer", "id": "tgrep", "version": 1 },
+    { "port": "tool.provider", "id": "tgrep", "version": 1 }
+  ],
+  "requires": [],
+  "permissions": ["fs:cache_read", "fs:cache_write", "process:tgrep"],
+  "hooks": [],
+  "templates": [],
+  "prompts": [],
+  "locales": {},
+  "data": []
+}

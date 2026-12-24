@@ -14,13 +14,13 @@
 | 评审质量、跨轮复审与开发者反馈提案 | [评测、独立复核与质量验收](review-quality-plan.md)、[IM 和 VCS 提及、回复、引用与反馈分析](../design/review-feedback.md) |
 | 内置 v2 的实施与验收 | [源码与测试](review-refactor-implementation.md)、[通过条件、证据与放行检查](review-refactor-acceptance.md)、[未完成项](../../Plan.md#执行进度) |
 | 现有管理面板与配置 | [tgrep、选路评估与观测导出](review-observability.md)、[文件/数据库覆盖、网络搜索与模型离线刷新](review-managed-config.md) |
-| Config / workspace / model groups | `packages/core/src/config.ts`、server bootstrap；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
-| Webhook / 调度 / 去重 / PR 延期 | server runtime/scheduler/deferral-manager；[架构 §3.1](architecture.md#31-触发器与-reviewevent-归一化)、[调度坑点](pitfalls/AGENTS.scheduling.md) |
-| VCS / 多源上下文 / GitHub App | `packages/vcs/src/`、server credential wiring；[架构 §3.2](architecture.md#32-vcs-adapter-与-scoped-fetch)、[VCS 坑点](pitfalls/AGENTS.vcs.md) |
-| Prompt / agent / MCP / sandbox | core prompt-manager、agents runtime-bundle、mcp-output；[运行时 skill](../../.agents/skills/agent-runtime-integration/SKILL.md)、架构 §3.6–3.8 |
-| 输出 / 模板 / IM / 问题生命周期 | outputs、server bootstrap；[输出渠道规范](../output-channels.md)、[输出 skill](../../.agents/skills/output-channel-contracts/SKILL.md) |
-| Store / 用量 / 实时面板 | store、server live-runs/observability；[架构 §3.11](architecture.md#311-run-状态与可观测性) |
-| 模型目录 / 压缩 / reflection | llm、server catalog-service、core reflection；架构 §3.3、§3.5、§3.12–3.13 |
+| Config / workspace / model groups | `packages/runtime/src/config/platform-config.ts`、`packages/server/src/bootstrap/platform-bootstrap.ts`；[架构 §3.10](architecture.md#310-配置体系)、[配置坑点](pitfalls/AGENTS.config-and-state.md) |
+| Webhook / 调度 / 去重 / PR 延期 | `packages/server/src/http/plugin-http-router.ts`、`packages/review/src/ingress/`、`plugins/integration/*`；[架构 §3.1](architecture.md#31-触发器与-reviewevent-归一化)、[调度坑点](pitfalls/AGENTS.scheduling.md) |
+| VCS / 多源上下文 / GitHub App | `plugins/vcs/{git,svn,p4}`、`plugins/integration/github`、`packages/review/src/resources/`；[架构 §3.2](architecture.md#32-vcs-adapter-与-scoped-fetch)、[VCS 坑点](pitfalls/AGENTS.vcs.md) |
+| Prompt / agent / MCP / sandbox | `plugins/engine/pi`、`plugins/tools/*`、`plugins/sandbox/{native,container}`、`packages/review/src/resources/`；[运行时 skill](../../.agents/skills/agent-runtime-integration/SKILL.md)、架构 §3.6–3.8 |
+| 输出 / 模板 / IM / 问题生命周期 | `plugins/integration/{github,gitea,gitlab,wecom,feishu,slack,discord,telegram}`、`plugins/output/{http,script,im-render}`、`packages/review/src/publication/`；[输出渠道规范](../output-channels.md)、[输出 skill](../../.agents/skills/output-channel-contracts/SKILL.md) |
+| Store / 用量 / 实时面板 | `plugins/storage/{sqlite,postgres,redis,filesystem}`、`packages/runtime/src/{live,timeline,budget,retention}`、`packages/dashboard`；[架构 §3.11](architecture.md#311-run-状态与可观测性) |
+| 模型目录 / 压缩 / reflection | `plugins/model/{providers,openai-compatible}`、`packages/review/src/compression/`、`packages/knowledge`；架构 §3.3、§3.5、§3.12–3.13 |
 | 验证 / 工具 / 公开文档站 | [基线门禁](AGENTS.repository-baseline.md)、[文档 skill](../../.agents/skills/docs-writing-style/SKILL.md)、[构建坑点](pitfalls/AGENTS.build-and-docs.md) |
 | AI 提示词与 skills 维护 | [维护 skill](../../.agents/skills/ai-agent-maintenance/SKILL.md)、[技能索引](../../.agents/skills/README.md)、[来源地图](source-index.md)、[指引维护验收](../../Plan.md#仓库-agent-指引维护) |
 | 易回归问题 / 设计取舍 | [坑点地图](AGENTS.known-pitfalls.md)、[决策索引](decisions.md)，按议题选择 |
@@ -36,7 +36,7 @@
 `billion-context` 仅负责长会话上下文；LLM Wiki 与 CodeGraph、逐次增量维护及定期分区轮检按[插件实现](../design/plugin-platform/knowledge-plugins.md)和[核查与轮检](../design/plugin-platform/knowledge-audit.md)验收。
 [技能修改建议](../design/plugin-platform/skill-optimization.md)只在隔离环境中验证，由维护者手动修改或提交。按[跨模块验收](../design/plugin-platform/plan.md#跨模块验收)核对版本、去重、取消、清理和发布权限。
 [临时知识](../design/plugin-platform/knowledge.md#未合并代码的知识管理)、[后台预算](../design/plugin-platform/background-budget.md)和[插件数据迁移与清理](../design/plugin-platform/plugin-data.md)按工作区分别验证，覆盖合入、跨日对账和卸载到期后的自动清理。
-插件平台重构 P01–P13 工程实施与本地自动化验收（T01–T96）已落地至新平台包（`packages/{plugin-sdk,plugin-host,runtime,knowledge,review,dashboard}`）与 `plugins/*/*`（23 个内置插件及 9 项新增后端协议验证样例），完整核对记录、改造前后对比、旧代码调用方排查及待外部环境验收清单见[验收与交接报告](../design/plugin-platform/acceptance-report.md)。公网正式切流前，现有线上的旧实现入口及[公网运行观察](../../Plan.md#公网运行观察)仍保持运行与独立跟踪。
+插件平台重构 P01–P13 与彻底替换清理阶段（C01–C07）已全部完成并落地：`packages/` 仅保留目标 9 个核心平台包（`plugin-sdk`、`plugin-host`、`review`、`runtime`、`knowledge`、`server`、`dashboard`、`cli`、`eval`），`packages/server/src/` 已瘦身为薄宿主（零硬编码平台/IM/`tgrep` 代码，外部 HTTP 路由全部由插件经 `Port.Trigger.routes()` 动态挂载），8 个平台已拆分为 `plugins/integration/{github,gitea,gitlab,wecom,feishu,slack,discord,telegram}`，`tgrep` 已迁入 `plugins/search/tgrep/`，旧底层包 `packages/{core,agents,llm,outputs,mcp-output,vcs,store,sandbox}` 与过渡聚合包已全部退役删除。完整核对记录、T01–T96 验收矩阵、改造前后对比及待外部环境验收清单见[验收与交接报告](../design/plugin-platform/acceptance-report.md)。
 
 按[评审效率与质量专项](../../Plan.md#评审效率与质量专项)对照重复取证、收尾提示、搜索开销与抽检结论。新版本须保留样本量、来源和未覆盖范围。按固定版本对照[自动提交恢复](review-observability.md#自动提交恢复与交付)的摘要复用和发布交付，复核单次执行与多轮累计的差异。跟踪专项重试后的成功率和预算阻断，按盲审模型链核对实际费用，用自愿抽检校准[独立 AI 盲审](review-observability.md#独立-ai-盲审)的新增位置线索。先核对已评审但跳过发布的零发现样本，再按模型和风险分组比较召回。搜索对照同时计算工具定义与返回文本开销，并单列固定行补读和引用。
 

@@ -120,17 +120,21 @@ describe("deploy assets", () => {
     expect(dockerfile).toContain("apt-get install -y --no-install-recommends \\\n  apt-transport-https \\\n  ca-certificates \\\n  curl \\\n  gnupg; \\");
   });
 
-  it("ships operational server scripts in the runtime image", () => {
+  it("ships built server runtime without legacy monolith scripts", () => {
     const dockerfile = readRepoFile("deploy/Dockerfile");
 
-    expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/server/scripts ./packages/server/scripts");
+    expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/server/dist ./packages/server/dist");
+    expect(dockerfile).not.toContain("/app/packages/server/scripts");
   });
 
-  it("copies sandbox and eval workspace dependencies into the runtime image", () => {
+  it("copies plugin platform core packages and plugins into the runtime image without retired legacy packages", () => {
     const dockerfile = readRepoFile("deploy/Dockerfile");
 
-    expect(dockerfile).toContain("&& mkdir -p packages/sandbox/node_modules packages/eval/node_modules");
-    expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/sandbox/node_modules ./packages/sandbox/node_modules");
+    expect(dockerfile).toContain("&& mkdir -p packages/eval/node_modules packages/plugin-sdk/node_modules packages/plugin-host/node_modules");
+    expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/plugins ./plugins");
+    expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/plugin-sdk/dist ./packages/plugin-sdk/dist");
     expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/eval/node_modules ./packages/eval/node_modules");
+    expect(dockerfile).not.toContain("/app/packages/core/");
+    expect(dockerfile).not.toContain("/app/packages/sandbox/");
   });
 });

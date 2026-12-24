@@ -17,7 +17,7 @@ await copyFile(iconPath, join(siteRoot, "src", "assets", "brand-mark.svg"));
 // docs/site. The brand export keeps both copies byte-for-byte identical.
 await copyFile(
   iconPath,
-  join(siteRoot, "..", "..", "packages", "server", "src", "dashboard", "favicon.svg"),
+  join(siteRoot, "..", "..", "packages", "dashboard", "src", "favicon.svg"),
 );
 
 for (const [name, size] of [

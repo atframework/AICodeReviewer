@@ -777,6 +777,14 @@ export function createChainPolicy(config: ChainPolicyConfig): ChainPolicy {
   };
 }
 
+export {
+  loadBundledModelCatalog,
+  parseModelsDevApiJson,
+  resolveCatalogEntry,
+  type BundledModelCatalogEntry,
+  type CatalogModelStatus,
+} from "./model-catalog.js";
+
 export default definePlugin<{ readonly providers?: readonly ProviderEndpointConfig[] }>({
   async activate(ctx) {
     ctx.provide(Port.ModelCatalog, "builtin" as ContributionId, createModelCatalog());

@@ -21,7 +21,7 @@ if (service === "feishu") {
   for (const [name, field] of Object.entries({
     APP_ID: "app_id", APP_SECRET: "app_secret", RECEIVE_ID: "receive_id",
   })) env[`AICR_FEISHU_TEST_${name}`] = secret(`.channel.feishu_app.${field}`);
-  test = "packages/outputs/test/feishu-app-live.test.ts";
+  test = "plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts";
 } else {
   const prefix = `AICR_${service.toUpperCase()}_TEST_`;
   const field = service === "zhipu" ? "zhipu" : "kimi_coding_backup";
@@ -41,7 +41,7 @@ if (service === "feishu") {
   for (const key of Object.keys(env)) {
     if (key.startsWith(`AICR_${service === "zhipu" ? "KIMI" : "ZHIPU"}_TEST_`)) delete env[key];
   }
-  test = "packages/llm/test/providers-live.test.ts";
+  test = "plugins/engine/pi/test/p05-model-and-pi-engine.test.ts";
 }
 const child = spawn(process.execPath, ["node_modules/vitest/vitest.mjs", "run", test, "--maxWorkers=1", "--reporter=verbose", "--silent=false"],
   { env, stdio: "inherit", windowsHide: true });

@@ -245,10 +245,11 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
   it("Controlled web_search, Governed MCP Connector (T12) & Pinned Pi Extension Packages verification", async () => {
     const call = makeCall();
 
-    // Verify all 3 pinned Pi extension packages are physically present in workspace node_modules
-    expect(existsSync(resolve("packages/agents/node_modules/pi-mcp-adapter/package.json"))).toBe(true);
-    expect(existsSync(resolve("packages/agents/node_modules/pi-subagents/package.json"))).toBe(true);
-    expect(existsSync(resolve("packages/agents/node_modules/pi-web-access/package.json"))).toBe(true);
+    // Verify all pinned Pi extension packages are physically present in their new plugin owner node_modules
+    expect(existsSync(resolve("plugins/engine/pi/node_modules/pi-lens/package.json"))).toBe(true);
+    expect(existsSync(resolve("plugins/engine/pi/node_modules/pi-mcp-adapter/package.json"))).toBe(true);
+    expect(existsSync(resolve("plugins/engine/pi/node_modules/pi-subagents/package.json"))).toBe(true);
+    expect(existsSync(resolve("plugins/tools/search-and-mcp/node_modules/pi-web-access/package.json"))).toBe(true);
 
     // Controlled web_search: forbids direct URL fetch, strips secrets, falls back brave -> tavily, marks untrustedExternal
     let sentQuery = "";

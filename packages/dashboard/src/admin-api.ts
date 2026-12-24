@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { fileURLToPath } from "node:url";
 
 import {
   digestStructured,
@@ -24,6 +26,7 @@ export interface AdminControlPlaneOptions {
   readonly requestVerifier: RequestVerifier;
   readonly authorizer: Authorizer;
   readonly listPlugins: () => readonly AdminContributionView[];
+  readonly listMountedRoutes?: () => readonly { readonly method: string; readonly path: string; readonly contributionId: string }[];
   readonly listTemplates: () => DashboardRenderState["templates"];
   readonly listSkillSuggestions: () => readonly { readonly suggestionId: string; readonly kind: string; readonly status: string; readonly rationale: string; readonly diff: string }[];
   readonly getBudgetSummary: () => DashboardRenderState["budget"];
@@ -109,6 +112,18 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
     const workspaceUid = ((req.headers["x-aicr-workspace"] as string | undefined) ?? parsed.searchParams.get("workspace") ?? "default") as WorkspaceUid;
 
     try {
+      if (method === "GET" && pathname === "/favicon.svg") {
+        const candidates = [
+          fileURLToPath(new URL("./favicon.svg", import.meta.url)),
+          fileURLToPath(new URL("../src/favicon.svg", import.meta.url)),
+        ];
+        const found = candidates.find((p) => existsSync(p));
+        const svg = found ? readFileSync(found, "utf8") : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"></svg>';
+        res.writeHead(200, { "content-type": "image/svg+xml; charset=utf-8", "cache-control": "public, max-age=3600" });
+        res.end(svg);
+        return;
+      }
+
       // Declarative bilingual Admin HTML page (zh-CN / en)
       if (method === "GET" && (pathname === "/admin" || pathname === "/")) {
         const locale: LocaleCode = parsed.searchParams.get("locale") === "en" ? "en" : "zh-CN";
@@ -116,6 +131,7 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
           locale,
           activeGeneration: currentGeneration,
           plugins: options.listPlugins(),
+          ...(options.listMountedRoutes ? { mountedRoutes: options.listMountedRoutes() } : {}),
           templates: options.listTemplates(),
           skillSuggestions: options.listSkillSuggestions(),
           budget: options.getBudgetSummary(),

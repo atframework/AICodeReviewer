@@ -186,7 +186,7 @@ for (const [name, size] of BRAND_ICON_SIZES) {
 
 const siteIconPath = join(publicDir, "favicon.svg");
 const navIconPath = join(siteRoot, "src", "assets", "brand-mark.svg");
-const dashboardIconPath = join(siteRoot, "..", "..", "packages", "server", "src", "dashboard", "favicon.svg");
+const dashboardIconPath = join(siteRoot, "..", "..", "packages", "dashboard", "src", "favicon.svg");
 if (!existsSync(siteIconPath) || !readFileSync(siteIconPath, "utf8").startsWith("<svg ")) {
   violations.push("public/favicon.svg: missing, invalid, or not hydrated from LFS");
 } else if (!existsSync(navIconPath) || readFileSync(navIconPath, "utf8") !== readFileSync(siteIconPath, "utf8")) {

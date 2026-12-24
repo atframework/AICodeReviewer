@@ -1,6 +1,6 @@
 {
   "name": "@aicr/cli",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "bin": {
@@ -19,14 +19,17 @@
     "dev": "tsx src/index.ts"
   },
   "dependencies": {
-    "@aicr/agents": "workspace:*",
-    "@aicr/core": "workspace:*",
     "@aicr/eval": "workspace:*",
-    "@aicr/llm": "workspace:*",
-    "@aicr/outputs": "workspace:*",
-    "@aicr/sandbox": "workspace:*",
-    "@aicr/server": "workspace:*",
-    "@aicr/store": "workspace:*",
-    "@aicr/vcs": "workspace:*"
+    "@aicr/knowledge": "workspace:*",
+    "@aicr/plugin-auth-local": "workspace:*",
+    "@aicr/plugin-host": "workspace:*",
+    "@aicr/plugin-knowledge-llm-wiki": "workspace:*",
+    "@aicr/plugin-sdk": "workspace:*",
+    "@aicr/plugin-storage-filesystem": "workspace:*",
+    "@aicr/plugin-storage-sqlite": "workspace:*",
+    "@aicr/plugin-vcs-git": "workspace:*",
+    "@aicr/review": "workspace:*",
+    "@aicr/runtime": "workspace:*",
+    "@aicr/server": "workspace:*"
   }
 }

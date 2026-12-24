@@ -1,0 +1,20 @@
+{
+  "id": "aicr.integration.telegram",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "ingress.trigger", "id": "telegram", "version": 1 },
+    { "port": "ingress.verifier", "id": "telegram", "version": 1 },
+    { "port": "output.delivery", "id": "telegram", "version": 1 },
+    { "port": "feedback.handler", "id": "telegram", "version": 1 }
+  ],
+  "requires": [],
+  "permissions": ["ingress:webhook", "egress:http", "storage:state"],
+  "hooks": [],
+  "templates": [],
+  "prompts": [],
+  "locales": {},
+  "data": []
+}

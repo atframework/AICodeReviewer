@@ -83,6 +83,13 @@ export interface PluginHostOptions {
   readonly sdkVersion?: string;
 }
 
+export interface ContributionListing<K extends keyof Ports = keyof Ports> {
+  readonly workspaceId: WorkspaceId;
+  readonly instanceId: InstanceId;
+  readonly contributionId: ContributionId;
+  readonly impl: Ports[K];
+}
+
 export interface PluginHost {
   registerHostBinding<K extends keyof Ports>(reg: HostBindingRegistration<K>): void;
   stage(input: {
@@ -108,6 +115,11 @@ export interface PluginHost {
     id: ContributionId,
     options: { readonly workspaceId: WorkspaceId; readonly generation?: GenerationId },
   ): Ports[K];
+  listContributions<K extends keyof Ports>(
+    port: K,
+    options?: { readonly workspaceId?: WorkspaceId; readonly generation?: GenerationId },
+  ): readonly ContributionListing<K>[];
+  isAuthorized(workspaceId: WorkspaceId, instanceId?: InstanceId): boolean;
   runPairedOperation<I extends Record<string, unknown>, O>(
     operation: HookOperation,
     input: I,
@@ -507,6 +519,39 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
       }
       checkNotRevoked(opts.workspaceId, found.instanceId);
       return wrapWithRevocationGuard(found.impl, () => checkNotRevoked(opts.workspaceId, found.instanceId)) as Ports[K];
+    },
+
+    listContributions<K extends keyof Ports>(
+      port: K,
+      opts: { readonly workspaceId?: WorkspaceId; readonly generation?: GenerationId } = {},
+    ): readonly ContributionListing<K>[] {
+      const genId = opts.generation ?? activeGeneration;
+      if (!genId) return [];
+      const record = generations.get(genId);
+      if (!record || record.state === "disposed") return [];
+      const out: ContributionListing<K>[] = [];
+      for (const [key, entry] of record.contributions.entries()) {
+        // key format: `${workspaceId}:${port}:${contributionId}`
+        const prefix = `${entry.workspaceId}:${port}:`;
+        if (!key.startsWith(prefix)) continue;
+        if (opts.workspaceId && entry.workspaceId !== opts.workspaceId) continue;
+        if (revokedWorkspaces.has(entry.workspaceId)) continue;
+        if (revokedInstances.has(`${entry.workspaceId}/${entry.instanceId}`)) continue;
+        const contributionId = key.slice(prefix.length) as ContributionId;
+        out.push({
+          workspaceId: entry.workspaceId,
+          instanceId: entry.instanceId,
+          contributionId,
+          impl: wrapWithRevocationGuard(entry.impl, () => checkNotRevoked(entry.workspaceId, entry.instanceId)) as Ports[K],
+        });
+      }
+      return out;
+    },
+
+    isAuthorized(workspaceId: WorkspaceId, instanceId?: InstanceId): boolean {
+      if (revokedWorkspaces.has(workspaceId)) return false;
+      if (instanceId && revokedInstances.has(`${workspaceId}/${instanceId}`)) return false;
+      return true;
     },
 
     async runPairedOperation(operation, input, call, execute, opts) {

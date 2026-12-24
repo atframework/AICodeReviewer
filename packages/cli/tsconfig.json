@@ -7,15 +7,18 @@
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
   "references": [
-    { "path": "../agents" },
-    { "path": "../core" },
     { "path": "../eval" },
-    { "path": "../llm" },
-    { "path": "../outputs" },
-    { "path": "../sandbox" },
+    { "path": "../knowledge" },
+    { "path": "../plugin-host" },
+    { "path": "../plugin-sdk" },
+    { "path": "../review" },
+    { "path": "../runtime" },
     { "path": "../server" },
-    { "path": "../store" },
-    { "path": "../vcs" }
+    { "path": "../../plugins/auth/local" },
+    { "path": "../../plugins/knowledge/llm-wiki" },
+    { "path": "../../plugins/storage/filesystem" },
+    { "path": "../../plugins/storage/sqlite" },
+    { "path": "../../plugins/vcs/git" }
   ],
   "include": ["src/**/*.ts"]
 }

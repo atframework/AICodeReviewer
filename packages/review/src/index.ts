@@ -70,3 +70,102 @@ export {
   type SkillSuggestionKind,
   type SkillSuggestionRecord,
 } from "./skills/skill-routing-and-eval.js";
+
+export {
+  compileWeeklySchedule,
+  getLocalParts,
+  isAllowedInstant,
+  isValidTimeZone,
+  localMinuteToUtcCandidates,
+  nextAllowedInstant,
+  parseWindowMinutes,
+  SCHEDULE_WEEKDAYS,
+  type CompiledWeeklySchedule,
+  type LocalParts,
+  type ScheduleRuleGroupInput,
+  type ScheduleWeekday,
+  type ScheduleWindowInput,
+  type WeeklyScheduleInput,
+} from "./ingress/weekly-schedule.js";
+
+export {
+  AUTO_COMMIT_BATCH_LIMITS,
+  AUTO_COMMIT_EXCLUSION_LIMITS,
+  AUTO_COMMIT_MAX_BATCH_MEMBERS,
+  autoCommitExcludeSourcesSchema,
+  compileExclusionRules,
+  compileRe2Matcher,
+  computeMemberId,
+  computeSourceKey,
+  computeStreamId,
+  cutAutoCommitBatches,
+  decideExclusion,
+  EXCLUSION_VCS_FIELDS,
+  globToConfigRegexSource,
+  hashStructured,
+  type AssemblyCandidate,
+  type AssemblyCut,
+  type AssemblyCutReason,
+  type AssemblyResult,
+  type AutoCommitVcsKind,
+  type CompiledExclusionPolicy,
+  type ExclusionDecision,
+  type ExclusionField,
+  type ExclusionFieldInput,
+  type ExclusionMatcherConfig,
+  type ExclusionRuleConfig,
+  type SourceFieldStatus,
+  type SourceKeyFields,
+  type StreamKeyInput,
+} from "./ingress/auto-commit-assembly.js";
+
+export {
+  resolvePullRequestSchedule,
+  resolvePullRequestTargetBranches,
+  type PullRequestPolicyConfig,
+  type PullRequestScheduleConfig,
+} from "./ingress/pull-request-policy.js";
+
+export {
+  buildCompactedDiff,
+  compressDiff,
+  estimatePromptTokenCount,
+  MAX_DIFF_SUMMARY_REQUESTS,
+  scoreAndSelectHunks,
+  shouldTriggerCompression,
+  type CompressDiffOptions,
+  type CompressionConfig,
+  type CompressionModelInfo,
+  type CompressionResult,
+  type DiffFile,
+  type DiffHunk,
+  type DiffHunkLine,
+  type ParsedDiffDocument,
+  type ScoredHunk,
+} from "./compression/diff-compressor.js";
+
+export {
+  filterFilesByPatterns,
+  filterFilesByWatchPath,
+  normalizeChangedPath,
+  normalizePath,
+} from "./resources/path-filters.js";
+
+export {
+  materializeContextRepositories,
+  type ContextRepoCommandResult,
+  type ContextRepoCommandRunner,
+  type ContextRepoMaterialization,
+  type ContextRepositorySpec,
+  type MaterializeContextReposOptions,
+} from "./resources/context-repos.js";
+
+export {
+  formatPublicationMarker,
+  reconcileManagedFindings,
+  validatePublicationTargetScope,
+  type ManagedFindingInput,
+  type ManagedFindingLedgerEntry,
+  type ManagedFindingState,
+  type ManagedIssueReconciliation,
+} from "./publication/managed-issue-lifecycle.js";
