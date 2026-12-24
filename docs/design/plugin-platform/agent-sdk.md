@@ -1,13 +1,13 @@
 # Agent 基础 SDK
 
-在现有实现中，[内置 Worker](../../../packages/agents/src/builtin-worker.ts) 需要在单次会话里统一加载项目规则、技能、扩展包和工具，把模型请求转发回宿主，并等待 Pi 正常收尾与进程退出；[包解析器](../../../packages/agents/src/builtin-pi-packages.ts) 负责校验固定扩展包与资源路径；[工具桥](../../../packages/agents/src/builtin-mcp.ts) 负责在首轮请求前交付冻结的工具目录。如果只暴露一个 `AgentEngine.run` 加零散事件，插件作者无法独立控制这几个核心环节。
+[Pi 引擎](../../../plugins/engine/pi/src/index.ts)已经使用会话和设置管理器。下一步由 Pi SDK 推进模型与工具回合，由宿主管理准入、预算、恢复和结果验收。技能、资源、MCP 和上下文插件通过下列端口参与各阶段。
 
 为此，`@aicr/plugin-sdk` 将这五个基础能力拆分为独立子路径，脱离服务端应用单独发布。每个子路径均提供端口接口、请求与响应 schema、事件常量以及一致性测试向量。下文给出的 TypeScript 签名省略了公共类型导入，所有方法共享同一套 [Call、Receipt 与错误规范](ports.md#共享类型和错误)。所有回调均由宿主调度，插件无法直接触及底层 Pi 会话对象、宿主机文件句柄或密钥。[成对钩子协议](sdk.md#成对钩子)为每个操作统一生成 `before` 与 `after`，只读进度帧不具备修改权。
 
 | SDK 子路径 | 单选实现 | 可组合扩展 | 宿主统一掌管的边界 |
 | --- | --- | --- | --- |
 | `./agent-resources` | `ResourceSnapshot`、`ResourceMaterializer` | `ResourceDiscovery`、`ResourceResolver`、`ResourceLifecycle` | 来源信任判定、快照提交、节点权限控制与跨插件失效 |
-| `./agent` | 每节点一个 `AgentEngine` | `LoopPolicy`、`ProgressPolicy`、输入建议、收尾校验器 | 唯一主循环、取消、租约、配额记账与最终状态提交 |
+| `./agent` | 每个多轮节点绑定一个 `AgentEngine` | `LoopPolicy`、`ProgressPolicy`、输入建议、收尾校验器 | 唯一主循环、取消、租约、配额记账与最终状态提交 |
 | `./skills` | 按绑定选择 `SkillSource`、`SkillSummarizer`、`SkillIndex`、`SkillSummaryRetention` | `SkillSelector`、资源过滤器 | 可见范围、版本固定、目录合成、激活加载、撤销与清理核验 |
 | `./mcp` | 每个服务实例一个 `McpConnector` | `ToolProvider`、工具名称映射与回包投影 | 协议握手、工具目录冻结、调用 ID 关联、授权与执行记录 |
 | `./context` | 每个会话节点绑定一个 `Compactor` 与一个 `SessionMemory` | `ContextContributor`、`ContextPolicy`、`ToolPresenter`、`PrefixPolicy` | 最终序列化编码、窗口上限、检查点提交与失效清理 |
@@ -66,16 +66,107 @@ flowchart TD
   I -->|依赖就绪| A
   H -->|候选草稿就绪| J[核验引用与必需检查]
   J -->|限次补充核查| B
-  J -->|通过| K[Pi 收尾、进程退出与宿主验收]
+  J -->|通过| K[Pi 收尾、会话关闭与宿主验收]
   H -->|中止或额度耗尽| L[停止派发、对账并清理]
   B -->|权限撤销或取消| L
 ```
 
-1. **单一主循环**：宿主在 `session.open` 或 `session.resume` 阶段装配可信扩展、绑定事件监听器，随后启动一次 `run`。底层回合由 Pi 推进，`LoopPolicy` 只能在允许的切入点提出建议，任何插件不得在内部另起一套模型请求循环。同一时刻，每个逻辑节点最多只有一个活动运行持有当前 `fence`。
+1. **单一主循环**。宿主通过 `open` 或 `resume` 装配可信扩展和监听器，一次启动或恢复只调用一次 `AgentEngine.run`。引擎通过 [Pi SDK](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/docs/sdk.md) 的 `createAgentSession` 创建会话，显式提供受控资源加载器、工具、设置和会话管理器，禁用工作目录隐式发现。首轮提交任务，后续回合由 Pi 推进。`LoopPolicy` 只在允许的切入点提出建议。
 2. **输入优先级**：每轮开始先检查强制取消与超时，再按顺序处理人工纠偏（`steer`）、工具返回、依赖结果和追问（`followUp`）。人工纠偏在可安全中断的边界注入，已派发的工具调用先完成结果落库；追问则在本轮工作收尾后开启下一回合，只要存在未消费的人工输入，就禁止任务静默结束。
 3. **与 Pi 1.9.0 事件映射**：对照 [Pi 扩展类型定义](https://github.com/earendil-works/pi/blob/v1.9.0/packages/coding-agent/src/core/extensions/types.ts)，`before_agent_start` 只接收宿主合成后的最终补丁；`context` 与 `context_with_system` 共享同一变换版本；`tool_call` 允许拦截调用，允许修改的参数在宿主桥内校验后生效；`tool_result` 只负责投影 Agent 可见的回包视图；`message_update` 仅用于流式回放，`message_end` 不对已经结算过的请求重复计费。
-4. **继续、等待与收尾**：每轮 `turn.run` 结束后，宿主检查是否产生新信息、还有哪些未决检查项以及剩余次数。选择 `wait` 时必须声明可达的依赖 ID 与截止时间，等待期间释放模型并发槽；选择 `continue` 时必须有新资料、新人工输入或明确的修复目标。宿主按[循环与重试规则](loop-guard.md)拦截工具死循环、流程无效回退和连续停滞——达到软阈值时最多允许一次禁用工具的收尾总结，达到硬上限立刻停止新派发。只有必需校验器全部通过且没有未结工具时才允许 `settle`；`agent_before_settle` 可提出补充核查建议，最终只有 `agent_settled` 与 Worker 正常退出同时满足，宿主才进入报告验收。若进程异常退出，候选草稿仅保留供排障，严禁发布。
-5. **中断与恢复**：取消操作先落库取消状态，再用独立的清理时限通知引擎、MCP 服务和子任务；故障恢复只能基于已提交的会话节点和已核实的执行记录。旧尝试迟到的事件一律归入诊断日志，已发出但结果不明的外部写操作绝不自动重放。
+4. **继续、等待与收尾**：每轮 `turn.run` 结束后，宿主检查是否产生新信息、还有哪些未决检查项以及剩余次数。选择 `wait` 时必须声明可达的依赖 ID 与截止时间，等待期间释放模型并发槽；选择 `continue` 时必须有新资料、新人工输入或明确的修复目标。宿主按[循环与重试规则](loop-guard.md)拦截工具死循环、流程无效回退和连续停滞——达到软阈值时最多允许一次禁用工具的收尾总结，达到硬上限立刻停止新派发。只有必需校验器全部通过且没有未结工具时才允许 `settle`；`agent_before_settle` 可提出补充核查建议，收到 `agent_settled` 并确认会话正常关闭后，宿主才验收草稿。使用隔离进程时还须验证该进程正常退出。负责领取任务的服务 Worker 继续运行。异常退出时不能直接发布草稿。
+5. **中断与恢复**。取消先落库并关闭请求出口，再按清理时限通知引擎、MCP 服务和子任务。失去租约的进程不得提交检查点，迟到回执只交给当前持有者对账。
+
+### 会话与工具的调用关系
+
+图中展示多轮主审和专项共用的调用路径。实线表示调用，虚线表示输入或返回的记录。单次结构化专项从宿主直接调用同一个模型端口，跳过会话初始化。
+
+```mermaid
+flowchart TD
+  N[Graph 派发已授权节点] --> Mode{执行方式}
+  Mode -->|多轮| E[AgentEngine 打开或恢复会话]
+  Mode -->|单次| Provider[受控 ModelProvider]
+  E --> Pi[createAgentSession]
+  Snapshot[可信指令、技能目录和固定快照] -.-> Pi
+  Pi --> Context[按回合处理上下文与压缩]
+  Context --> Provider
+  Provider --> Model[pi-ai 或厂商适配器]
+  Model -.->|响应和用量| Host[宿主记录与检查点]
+  Pi --> Tools[冻结的工具目录]
+  Tools --> Auth[工具前置检查与参数验证]
+  Auth --> File[本地文件与固定版本检索]
+  Auth --> MCP[pi-mcp-adapter 与宿主 MCP 客户端]
+  Auth --> Web[受控公网查询]
+  MCP --> Remote[已登记的外部 MCP 服务]
+  File -.-> Host
+  Remote -.-> Host
+  Web -.-> Host
+  Host -.->|经授权的可见结果| Pi
+```
+
+| 边界 | 谁决定能否继续 | 哪些信息回到会话 |
+| --- | --- | --- |
+| 资源与技能 | 宿主按固定快照、角色和最新权限过滤。仅手动触发的技能需要本节点的显式授权 | 初始提供可见目录。选择并复验后才交付正文，附属材料按需读取 |
+| 模型与缓存 | 宿主核对限额和请求出口。上下文插件按[逐次请求规则](context-execution.md#每次请求的状态机)组装稳定前缀与本轮增量 | 记录最终请求、模型返回和提供方报告的缓存用量。不能把本地复用的内容当成模型缓存命中 |
+| 工具与 MCP | Pi 工具名和 MCP 方法名映射到同一个工具。执行前再校验路径、效果、授权和租约 | 只交付通过展示策略处理的回包。公网查询不取得仓库文件权限，文件读取不自动获得公网访问权 |
+| 循环与汇总 | Pi 推进单个会话，宿主在派发点和回合边界检查取消、进展与总期限 | 返回核查结果或明确的未覆盖范围。任何会话都不能直接提交正式报告 |
+
+### 从 Pi 事件到宿主记录
+
+| 执行位置 | 接入方法 | 可验证的结果 |
+| --- | --- | --- |
+| 模型 | `ModelRuntime.registerProvider` 将会话模型绑定到宿主授权的模型端口。优先使用 `pi-ai` 的请求转换和流式解析，直连结构化请求也经过同一出口 | 调用前核对取消、租约、权限、预算和逻辑请求号。禁用会话、厂商 SDK 与传输层的叠加重试，退避只使用 `SharedRetryBudget` |
+| 工具 | 将唯一工具定义映射到 Pi。`tool_call` 和 `tool_result` 分别承接执行前检查与执行后投影。使用底层 [Agent Core](https://github.com/earendil-works/pi/blob/v1.9.0/packages/agent/README.md) 时对应 `beforeToolCall` 和 `afterToolCall`，同一调用只经过一组钩子 | 拒绝调用时返回受控错误。并行工具按实际完成时间记录，给下一轮的结果按原调用顺序和 `toolCallId` 配对。保存授权范围内的原始结果和模型可见版本 |
+| 回合结束 | 在回合边界检查停止条件，底层适配使用 `finishTurn`。出口在每次交给传输层前再次检查 `AbortSignal` 和有效租约 | 即使 SDK 在取消后又进入流式回调也不向外发送。压缩只交给一个已选策略，禁止 SDK 与宿主重复压缩、重复记账 |
+| 会话结束 | 解绑事件，释放工具和凭据句柄，核对用量并关闭会话 | 实时事件、检查点和结算记录使用同一组调用 ID。引擎只返回草稿和结束原因 |
+
+### 工具调用与中断恢复
+
+以[回放设计稿](spec.md#计划修订和回放)中的 `tool-27` 为例。上游工具读取了 180 行，模型本轮只需其中第 32–56 行。是否把这段内容带到下一轮，要等上下文组装完成后才能确认。
+
+```mermaid
+sequenceDiagram
+    participant P as Pi 会话
+    participant H as 宿主工具入口
+    participant T as 文件或 MCP 工具
+    participant L as 回执与内容存储
+    P->>H: tool_call，附调用 ID 与参数
+    H->>H: 执行 tool.invoke.before，复核授权与作用范围
+    alt 拒绝调用
+        H->>L: 记录拒绝原因，保留原调用 ID
+        H-->>P: 返回受控错误，不执行工具
+    else 放行
+        H->>L: 登记派发意图及读写属性
+        H->>T: 发送请求并关联传输 ID
+        T-->>H: 返回原始结果
+        H->>L: 保存脱敏原始结果和执行回执
+        H->>H: tool.invoke.after 只读观察
+        H->>H: 运行 tool.present 并校验可见范围
+        H->>L: 保存展示片段、来源与后续读取引用
+        H-->>P: tool_result，按原 ID 配对
+        P->>H: 汇总本轮所有工具回包
+        H->>L: 保存完整回合与当前分支
+        H->>H: 复核取消、额度、压缩和窗口
+        H->>L: 允许发送时才登记下一次请求清单
+    end
+```
+
+| 中断时留下的记录 | 下一步 | 禁止的动作 |
+| --- | --- | --- |
+| 只有工具参数，尚未完整解析 | 保留中断标记，按模型重试规则恢复 | 执行半截参数 |
+| 已有派发意图，未收到回执 | 先核实是否发出和是否生效。不能确认的写入转对账 | 把连接中断当作执行失败并自动重写 |
+| 已有原始结果，尚无可见回包 | 复验当前权限，再从原结果运行展示步骤 | 重新调用已完成的外部工具 |
+| 快工具已完成，慢工具仍在等待 | 逐个核对本轮调用，补齐结果后按原调用顺序交付 | 按完成顺序错配调用 ID，或重复执行快工具 |
+| 回包齐全，下一轮尚未发送 | 从保存的会话分支继续。被撤权的内容按资源规则停止使用 | 重发初始提示词，或把下一轮预览记为已经发送 |
+
+超长、二进制、分页和截断规则见[工具输出处理](context-execution.md#工具输出如何进入模型)。原始回包、展示回包与最终输入分别验证 T04、T13、T26、T105–T107、T110。
+
+### 跨进程继续会话
+
+1. 保存会话头、增量条目和当前 `leaf`，同时记录计划版本、节点尝试、上一条已提交事件序号、压缩边界、人工输入消费位置以及工具和费用账本引用。内容按工作区存放，先写不可变正文，再在有效租约内提交引用和进度。进程内缓存丢失不影响恢复。
+2. 接管后校验固定版本、插件锁、授权和剩余额度，按当前分支重建 `SessionManager`。核对最后一条完整消息以及该回合的全部工具 ID。已经完成压缩的分支从已保存的摘要和保留区间继续，未提交的压缩结果丢弃。
+3. 工具回包齐全后，从该检查点调用 `session.agent.continue()`，不重发初始提示。只有助手的调用消息时，先查每个工具的派发记录。已确认的调用补入原回包，未发出的调用重新校验后执行。已发出且结果未知的写操作先对账，无法判定就阻塞。固定版本的只读调用满足重试条件时才可重试。
+4. 已收尾的会话只恢复验收和提交。断流残片保留供诊断，不作为完整消息继续。检查点、正文和索引按[详情保留规则](sdd.md#日志流和清理)清理，撤权立即停止访问。
 
 ## Skill
 
@@ -122,7 +213,9 @@ interface SkillSelector {
 
 ## MCP
 
-[项目依赖清单](../../../packages/mcp-output/package.json)锁定本地 MCP SDK 为 `1.32.3`，对应声明的最高协议版本为 `2025-11-25`。本版协议桥固定遵循该版本的[生命周期初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、[工具定义](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)与[取消机制](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation)。由于[后续新版 MCP 协议](https://modelcontextprotocol.io/specification/latest/basic/lifecycle)已区分逐请求元数据与早期握手流程，不能将本版握手逻辑强套给所有外部服务。
+[依赖锁](../../../pnpm-lock.yaml)中的 MCP SDK 为 `1.32.3`，对应声明的最高协议版本为 `2025-11-25`。本版协议桥固定遵循该版本的[生命周期初始化](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)、[工具定义](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)与[取消机制](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation)。由于[后续新版 MCP 协议](https://modelcontextprotocol.io/specification/latest/basic/lifecycle)已区分逐请求元数据与早期握手流程，不能将本版握手逻辑强套给所有外部服务。
+
+[搜索与 MCP 插件](../../../plugins/tools/search-and-mcp/package.json)直接声明并锁定所用的 [MCP TypeScript SDK](https://raw.githubusercontent.com/modelcontextprotocol/typescript-sdk/v1.x/docs/client.md)，由它处理 stdio、Streamable HTTP、初始化、分页和取消。宿主只维护一次授权工具目录，`pi-mcp-adapter` 和非 Pi 客户端共享工具 ID、参数校验和调用记录。协议协商失败时禁用该实例，不能回落到无鉴权的直连。
 
 ```ts
 interface McpConnector {

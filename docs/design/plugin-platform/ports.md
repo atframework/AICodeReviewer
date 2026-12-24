@@ -75,7 +75,7 @@
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
 | `RoutePolicy` | `evaluate(stage, facts, candidates, remaining) → pass / exclude / propose + reason + evidenceIds` | 每个路由阶段在清单中声明可读写字段；同输入重放排序可解释，调用模型做分类时需记录输出版本 |
-| `Specialist`、`Planner`、`Joiner` | `describe` / `match` / `prepare` / `parse`<br>`propose` / `revise`<br>`group` / `verify` / `compose` | 角色声明、报告结构、分歧保留、依赖图和局部重试见[专项注册与编排](agent-execution.md#专项注册) |
+| `Specialist`、`Planner`、`Joiner` | `describe` / `match` / `prepare` / `parse`<br>`propose` / `revise`<br>`group` / `verify` / `compose` | 计划统一使用 `ReviewPlan` 和 `PlanNode`，由[轻量 Graph 编排器](sdd.md#轻量-graph-编排器)执行。角色和报告见[专项注册与编排](agent-execution.md#专项注册) |
 | `PromptSource` | `list(owner, cursor) → Page`<br>`resolve(resource, version, locale) → Resource`<br>`preview(resource, vars) → Rendered` | 远端标签在配置发布时解析为具体版本，运行期读取校验摘要；预览使用脱敏样本和同一套渲染器 |
 | `PromptPatch` | `apply(blockId, baseDigest, patch) → Block` | 只允许对许可段执行 `prepend`、`append`、`replace`、`remove`；受保护段禁止改写，变量不匹配或基线摘要漂移时拒绝 |
 | `SkillSource`、`SkillSelector` | `list` / `resolve` / `read`<br>`match` | 见[Skill 规范](agent-sdk.md#skill)，分开管理来源、加载和引用分页读取；选择器只看自动目录，[用户手动调用](skill-invocation.md)由宿主独立受理与撤销 |
@@ -119,10 +119,10 @@
 
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
-| `StateStore` | `read(collection, key, version) → Row`<br>`scan(index, range, cursor) → Page`<br>`commit(preconditions, mutations, outbox) → Receipt`<br>`migrate(schema, expected) → revision` | 仅接受已登记的类型化读写操作；CAS、唯一约束、租约、隔离令牌与发件箱在同一事务内提交，严禁跨越远程网络等待持锁 |
+| `StateStore` | `read(collection, key, version) → Row`<br>`scan(index, range, cursor) → Page`<br>`commit(preconditions, mutations, outbox) → Receipt`<br>`migrate(schema, expected) → revision` | 同一事务核对版本、当前有效租约和去重键，写入事实和可领取的发件箱任务。网络调用在事务外执行 |
 | `DataMigration` | `preflight(step) → estimate`<br>`migrateBatch(batch) → next? + written + receiptRef`<br>`verify(step) → passed + checksRef` | [插件私有数据升级](plugin-data.md#sdk-如何声明迁移能力)使用独立候选范围和可重试批次。控制库结构仍由 `StateStore` 管理 |
 | `ConfigStore` | `get(generation) → Snapshot`<br>`stage(Change) → candidate`<br>`publish(candidate, expected) → Receipt`<br>`history(cursor) → Page` | 候选配置先做完整预检，发布时用 CAS 原子切换活动指针；配置回滚会生成一个新的递增版本 |
-| `Queue` | `enqueue(job, key, due) → Receipt`<br>`claim(filter, ttl)` / `renew(lease) → Lease`<br>`ack` / `retry` / `deadLetter(lease, outcome) → Receipt` | 租约到期允许其他副本接管；`ack` 不能用来确认结果不明的外部副作用；重试保留原去重键与退避时间 |
+| `Queue` | `enqueue(job, key, due) → Receipt`<br>`claim(filter, ttl)` / `renew(lease) → Lease`<br>`ack` / `retry` / `deadLetter(lease, outcome) → Receipt` | 按工作区、主题和到期时间领取。按[同一租约规则](sdd.md#sqlite-与-postgresql-共用的执行流程)校验持有者、序号和有效期。结果不明先对账，重试沿用去重键和退避时间 |
 | `Cache` | `getMany(namespace, keys) → hits + misses`<br>`put(key, ref, ttl, expectedEpoch) → status`<br>`invalidate(scope, epoch) → Receipt` | 带 TTL、容量上限和 epoch 版本号，只有后端支持条件写时才声明 CAS 能力；缓存异常一律回源 |
 | `BlobStore` | `begin(meta) → upload`<br>`part(upload, index, digest, body) → partRef`<br>`complete(upload, parts, condition) → version`<br>`abort(upload) → Receipt` | 强制内容摘要校验、条件提交与孤儿对象清理；内部对象引用不等于可供用户直接访问的 URL |
 | `BlobStore` | `read(version, range) → stream bytes`<br>`head(version) → Meta`<br>`delete(version)` / `sweep(before) → Receipt` | 删除操作需遍历全部历史版本并记录未完成对象；按[存储能力检查](plugin-data.md#存储能力检查)验证撤销、到期与备份恢复 |
