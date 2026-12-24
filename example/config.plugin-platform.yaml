@@ -1,0 +1,131 @@
+# AICodeReviewer 新插件平台参考配置（示例）
+# 说明：所有核心运行项均支持全局默认值（defaults）与按工作区独立覆盖（workspaces.<id>）。
+# 请勿在本文件中直接填写真实密钥；请使用 *_env 或受控密钥存储注入。
+
+plugin_platform:
+  schema_version: "1.0.0"
+
+  # 宿主插件锁定与隔离策略
+  host:
+    lockfile: "./plugins.lock.json"
+    # 内置与管理员审核通过的插件允许进程内运行；其余外部插件强制走隔离执行器或远程协议
+    allow_in_process_trust:
+      - builtin
+      - admin_reviewed
+    default_isolated_executor: "wire-v1-subprocess"
+
+  # 全局默认配置（工作区未覆盖时继承）
+  defaults:
+    language: "zh-CN"
+
+    # 模型链与统一重试策略（由 AICR 统一调度，Pi 原生重试保持关闭以避免双重重试）
+    model_chain:
+      primary: "anthropic-claude"
+      fallbacks:
+        - "openai-compatible-backup"
+      retry:
+        max_attempts: 3
+        pi_native_retry_enabled: false
+
+    # Pi 执行引擎与上下文/缓存策略
+    engine:
+      plugin_id: "@aicr/plugin-engine-pi"
+      # 独立会话压缩插件，仅管理长会话上下文，不参与知识库检索效果排名
+      session_context_plugin: "@aicr/plugin-context-billion-context"
+      delegate: false
+
+    # 循环保护与冗余预留额度（默认额外预留 ceil(20%)，禁止擅自收紧）
+    loop_guard:
+      max_turns: 24
+      max_tool_calls: 64
+      max_replan_rounds: 3
+      redundancy_reserve_ratio: 0.20
+
+    # 技能路由、渐进式披露与评估配置
+    skills:
+      # 默认开启技能路由：75% 正式评审由模型选技能，25% 规则对照
+      routing_enabled: true
+      model_routing_ratio: 0.75
+      shadow_selection_ratio: 0.20
+      full_paired_eval_ratio: 0.05
+      consistent_spot_check_ratio: 0.10
+      # 渐进式披露：默认只给作者说明与获准摘要，按需加载正文；仅手动技能禁止自动加载与 force_skills 绕过
+      progressive_disclosure: true
+      summary_generation:
+        enabled: true
+        workspace_isolated: true
+      # 技能自循环仅允许产出修改建议和新技能草稿，严禁系统自动应用、提交或灰度发布
+      optimization:
+        mode: "suggestion_and_draft_only"
+        allow_auto_apply: false
+        allow_auto_commit: false
+        allow_auto_rollout: false
+
+    # 知识主库（默认 LLM Wiki）与多库融合（正式 CodeGraph）
+    knowledge:
+      primary_kb: "@aicr/plugin-knowledge-llm-wiki"
+      enabled_kbs:
+        - "@aicr/plugin-knowledge-llm-wiki"
+        - "@aicr/plugin-knowledge-codegraph"
+      fusion:
+        strategy: "weighted_rrf"
+        # 仅知识检索与融合策略允许在授权条件下自动验证、灰度、发布与回退
+        auto_optimize_authorized: true
+      unmerged_isolation:
+        enabled: true
+        reverify_on_merge: true
+      periodic_audit:
+        enabled: true
+        run_free_checks_on_zero_budget: true
+
+    # 统一后台任务资源预算（无正式评审费用时额外维护额度为 0）
+    background_budget:
+      model_cost_ratio: 0.30
+      concurrency_ratio: 0.25
+      zero_review_extra_allowance_micros: 0
+
+    # 完整执行详情与插件数据生命周期
+    retention:
+      # 执行详情从分析结束起算默认保留 7 天，到期返回 410 并自动清理
+      execution_details_days: 7
+      # 插件卸载后数据默认保留 7 天，到期由后台无人值守自动清理
+      plugin_uninstall_days: 7
+
+  # 工作区独立覆盖示例（按需覆盖全局默认值）
+  workspaces:
+    payments-core:
+      language: "zh-CN"
+      # 为关键交易仓库开启更高比例的完整配对抽样，但仍禁止自动应用技能建议
+      skills:
+        model_routing_ratio: 0.80
+        full_paired_eval_ratio: 0.10
+      knowledge:
+        enabled_kbs:
+          - "@aicr/plugin-knowledge-llm-wiki"
+          - "@aicr/plugin-knowledge-codegraph"
+      outputs:
+        channels:
+          - id: "github-pr-main"
+            plugin_id: "@aicr/plugin-integration-channels"
+            no_problem_policy: "summary_only"
+          - id: "webhook-audit-sink"
+            plugin_id: "@aicr/plugin-output-http"
+            endpoint: "https://audit.internal.example/aicr/receipt"
+            token_env: "AICR_AUDIT_SINK_TOKEN"
+            reconcile_enabled: true
+      retention:
+        execution_details_days: 7
+
+    docs-sandbox:
+      language: "en"
+      # 低变更仓库可单独调整后台预算比例上限（不得突破部署硬上限）
+      background_budget:
+        model_cost_ratio: 0.20
+        concurrency_ratio: 0.20
+      outputs:
+        channels:
+          - id: "local-audit-script"
+            plugin_id: "@aicr/plugin-output-script"
+            script_path: "/opt/aicr/scripts/notify.mjs"
+            sha256: "replace-with-verified-script-sha256"
+            timeout_ms: 15000

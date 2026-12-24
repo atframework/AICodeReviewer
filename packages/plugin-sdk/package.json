@@ -1,0 +1,125 @@
+{
+  "name": "@aicr/plugin-sdk",
+  "version": "1.0.0",
+  "description": "Standalone SDK for building, validating, and testing AICodeReviewer plugins.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./manifest": {
+      "types": "./dist/manifest/index.d.ts",
+      "default": "./dist/manifest/index.js"
+    },
+    "./agent": {
+      "types": "./dist/agent/index.d.ts",
+      "default": "./dist/agent/index.js"
+    },
+    "./agent-resources": {
+      "types": "./dist/agent-resources/index.d.ts",
+      "default": "./dist/agent-resources/index.js"
+    },
+    "./skills": {
+      "types": "./dist/skills/index.d.ts",
+      "default": "./dist/skills/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
+    },
+    "./context": {
+      "types": "./dist/context/index.d.ts",
+      "default": "./dist/context/index.js"
+    },
+    "./contracts/model": {
+      "types": "./dist/contracts/model.d.ts",
+      "default": "./dist/contracts/model.js"
+    },
+    "./contracts/ingress": {
+      "types": "./dist/contracts/ingress.d.ts",
+      "default": "./dist/contracts/ingress.js"
+    },
+    "./contracts/auth": {
+      "types": "./dist/contracts/auth.d.ts",
+      "default": "./dist/contracts/auth.js"
+    },
+    "./contracts/source": {
+      "types": "./dist/contracts/source.d.ts",
+      "default": "./dist/contracts/source.js"
+    },
+    "./contracts/routing": {
+      "types": "./dist/contracts/routing.d.ts",
+      "default": "./dist/contracts/routing.js"
+    },
+    "./contracts/prompt": {
+      "types": "./dist/contracts/prompt.d.ts",
+      "default": "./dist/contracts/prompt.js"
+    },
+    "./contracts/tool": {
+      "types": "./dist/contracts/tool.d.ts",
+      "default": "./dist/contracts/tool.js"
+    },
+    "./contracts/knowledge": {
+      "types": "./dist/contracts/knowledge.d.ts",
+      "default": "./dist/contracts/knowledge.js"
+    },
+    "./contracts/evaluation": {
+      "types": "./dist/contracts/evaluation.d.ts",
+      "default": "./dist/contracts/evaluation.js"
+    },
+    "./contracts/output": {
+      "types": "./dist/contracts/output.d.ts",
+      "default": "./dist/contracts/output.js"
+    },
+    "./contracts/feedback": {
+      "types": "./dist/contracts/feedback.d.ts",
+      "default": "./dist/contracts/feedback.js"
+    },
+    "./contracts/live": {
+      "types": "./dist/contracts/live.d.ts",
+      "default": "./dist/contracts/live.js"
+    },
+    "./contracts/storage": {
+      "types": "./dist/contracts/storage.d.ts",
+      "default": "./dist/contracts/storage.js"
+    },
+    "./contracts/telemetry": {
+      "types": "./dist/contracts/telemetry.d.ts",
+      "default": "./dist/contracts/telemetry.js"
+    },
+    "./transport": {
+      "types": "./dist/transport/index.d.ts",
+      "default": "./dist/transport/index.js"
+    },
+    "./resources": {
+      "types": "./dist/resources/index.d.ts",
+      "default": "./dist/resources/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.ts",
+      "default": "./dist/browser/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

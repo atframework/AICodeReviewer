@@ -1,0 +1,17 @@
+{
+  "name": "@aicr/plugin-engine-pi",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aicr/plugin-sdk": "workspace:*",
+    "@aicr/runtime": "workspace:*",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0"
+  }
+}

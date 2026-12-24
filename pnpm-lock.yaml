@@ -183,7 +183,22 @@ importers:
         specifier: ^8.23.1
         version: 8.23.1
 
+  packages/dashboard:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+
   packages/eval: {}
+
+  packages/knowledge:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@aicr/runtime':
+        specifier: workspace:*
+        version: link:../runtime
 
   packages/llm:
     dependencies:
@@ -239,6 +254,45 @@ importers:
         specifier: ^4.7.10
         version: 4.7.10
 
+  packages/plugin-host:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@deepseek-ai/cordis':
+        specifier: 4.2.1
+        version: 4.2.1
+
+  packages/plugin-sdk:
+    dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
+  packages/review:
+    dependencies:
+      '@aicr/knowledge':
+        specifier: workspace:*
+        version: link:../knowledge
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@aicr/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
+  packages/runtime:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/sandbox: {}
 
   packages/server:
@@ -249,6 +303,12 @@ importers:
       '@aicr/core':
         specifier: workspace:*
         version: link:../core
+      '@aicr/dashboard':
+        specifier: workspace:*
+        version: link:../dashboard
+      '@aicr/knowledge':
+        specifier: workspace:*
+        version: link:../knowledge
       '@aicr/llm':
         specifier: workspace:*
         version: link:../llm
@@ -258,6 +318,48 @@ importers:
       '@aicr/outputs':
         specifier: workspace:*
         version: link:../outputs
+      '@aicr/plugin-auth-local':
+        specifier: workspace:*
+        version: link:../../plugins/auth/local
+      '@aicr/plugin-host':
+        specifier: workspace:*
+        version: link:../plugin-host
+      '@aicr/plugin-knowledge-codegraph':
+        specifier: workspace:*
+        version: link:../../plugins/knowledge/codegraph
+      '@aicr/plugin-knowledge-llm-wiki':
+        specifier: workspace:*
+        version: link:../../plugins/knowledge/llm-wiki
+      '@aicr/plugin-model-openai-compatible':
+        specifier: workspace:*
+        version: link:../../plugins/model/openai-compatible
+      '@aicr/plugin-output-http':
+        specifier: workspace:*
+        version: link:../../plugins/output/http
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
+      '@aicr/plugin-storage-filesystem':
+        specifier: workspace:*
+        version: link:../../plugins/storage/filesystem
+      '@aicr/plugin-storage-sqlite':
+        specifier: workspace:*
+        version: link:../../plugins/storage/sqlite
+      '@aicr/plugin-telemetry-observability':
+        specifier: workspace:*
+        version: link:../../plugins/telemetry/observability
+      '@aicr/plugin-tools-files':
+        specifier: workspace:*
+        version: link:../../plugins/tools/files
+      '@aicr/plugin-vcs-git':
+        specifier: workspace:*
+        version: link:../../plugins/vcs/git
+      '@aicr/review':
+        specifier: workspace:*
+        version: link:../review
+      '@aicr/runtime':
+        specifier: workspace:*
+        version: link:../runtime
       '@aicr/sandbox':
         specifier: workspace:*
         version: link:../sandbox
@@ -342,6 +444,172 @@ importers:
       '@aicr/core':
         specifier: workspace:*
         version: link:../core
+
+  plugins/auth/local:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/context/billion-context:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/engine/pi:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+      '@aicr/runtime':
+        specifier: workspace:*
+        version: link:../../../packages/runtime
+      '@earendil-works/pi-ai':
+        specifier: 1.9.0
+        version: 1.9.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
+      '@earendil-works/pi-coding-agent':
+        specifier: 1.9.0
+        version: 1.9.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(ws@8.23.4)(zod@4.6.7)
+
+  plugins/ingress/triggers:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/integration/channels:
+    dependencies:
+      '@aicr/plugin-output-im-render':
+        specifier: workspace:*
+        version: link:../../output/im-render
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/knowledge/codegraph:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/knowledge/llm-wiki:
+    dependencies:
+      '@aicr/knowledge':
+        specifier: workspace:*
+        version: link:../../../packages/knowledge
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/model/openai-compatible:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/model/providers:
+    dependencies:
+      '@aicr/plugin-model-openai-compatible':
+        specifier: workspace:*
+        version: link:../openai-compatible
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+      '@aicr/runtime':
+        specifier: workspace:*
+        version: link:../../../packages/runtime
+
+  plugins/output/http:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/output/im-render:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/output/script:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/policy/specialists:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/samples/protocol-samples:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/sandbox/native:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/storage/filesystem:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/storage/sqlite:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+      better-sqlite3:
+        specifier: 13.2.0
+        version: 13.2.0
+    devDependencies:
+      '@types/better-sqlite3':
+        specifier: ^9.6.0
+        version: 9.6.0
+
+  plugins/telemetry/observability:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/tools/files:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/tools/search-and-mcp:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/vcs/git:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/vcs/p4:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+
+  plugins/vcs/svn:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
 
 packages:
 
@@ -913,6 +1181,21 @@ packages:
     resolution: {integrity: sha512-2UDbkHfMvSXVPLkj7VEwS9NMtu/miOOwkHGn7loA8zxUROlwpJF1UYqXfaIHIaHD4o5a80ouir6QyXbimLk9fg==}
     engines: {node: '>=14'}
 
+  '@deepseek-ai/cordis@4.2.1':
+    resolution: {integrity: sha512-Rjk4v00CUpqyKhH9jdvK+Y8nPLQs249EiCz363d+rApBuGsPGTreV6zP3UAsS+7D2MAmwhT4S6kk20S2Pv8Irw==}
+    hasBin: true
+    peerDependencies:
+      '@deepseek-ai/cordis-plugin-include': ~1.2.1
+      '@deepseek-ai/cordis-plugin-loader': ~1.2.1
+    peerDependenciesMeta:
+      '@deepseek-ai/cordis-plugin-include':
+        optional: true
+      '@deepseek-ai/cordis-plugin-loader':
+        optional: true
+
+  '@deepseek-ai/cosmokit@1.10.1':
+    resolution: {integrity: sha512-Bt+qKeTm3T+07KAgycJ4CovtSOBeb3XVxqDGa6tKj/UR7qaw2qFeXvGEzdfziQ2pBNSEO21myoREMI6Yy4XyxA==}
+
   '@earendil-works/pi-agent-core@1.11.0':
     resolution: {integrity: sha512-boAyTmukKuMKiLKhwI23OOiJhADYvlEW7S+hgvZwuSUTwjeBQnuYvfGS6thK02ea5aT9jG3/qX2VEZWhfGKa0A==}
     engines: {node: '>=22.19.0'}
@@ -1330,7 +1613,6 @@ packages:
     resolution: {integrity: sha512-3VGDsRGFGVidz6AIeLWYxNlo6yZizVkEr0O3dgex6rsNHtCm6jgIj6bseSfOamn8Nq/Hcw6JZ9TxTT5ASjy+Sg==}
     cpu: [x64]
     os: [linux]
-    libc: [glibc]
 
   '@img/sharp-libvips-linuxmusl-arm64@1.3.5':
     resolution: {integrity: sha512-9HL8D3phclHet2O7tYDc2iCvXWwK53K2Aq8vAhyRP0sGlaaPkNrjPSIHB0Zv70OV/k2XEOfM/R/TOQZf5YqTuA==}
@@ -2155,6 +2437,9 @@ packages:
   '@smithy/types@4.21.0':
     resolution: {integrity: sha512-4zXqqxCPZFUQ5ByaqaCrMCiaKo2aJ7df05sVEy+hdWMtDzNXIkPoy8S0ZpgYZSrBAii/3YtLAAkfq92lNeEd0g==}
     engines: {node: '>=18.0.0'}
+
+  '@standard-schema/spec@1.1.0':
+    resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -3878,6 +4163,7 @@ packages:
     engines: {node: '>= 12.0.0'}
     cpu: [x64]
     os: [linux]
+    libc: [musl]
 
   lightningcss-win32-arm64-msvc@1.33.0:
     resolution: {integrity: sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA==}
@@ -6286,6 +6572,13 @@ snapshots:
 
   '@ctrl/tinycolor@4.3.2': {}
 
+  '@deepseek-ai/cordis@4.2.1':
+    dependencies:
+      '@deepseek-ai/cosmokit': 1.10.1
+      '@standard-schema/spec': 1.1.0
+
+  '@deepseek-ai/cosmokit@1.10.1': {}
+
   '@earendil-works/pi-agent-core@1.11.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
       '@earendil-works/pi-ai': 1.11.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7)
@@ -7514,6 +7807,8 @@ snapshots:
   '@smithy/types@4.21.0':
     dependencies:
       tslib: 2.9.1
+
+  '@standard-schema/spec@1.1.0': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aicr.ingress.triggers",
+  "version": "1.0.0",
+  "sdk": ">=1.0.0 <2.0.0",
+  "kind": "ingress",
+  "trust": "builtin",
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "aicr.ingress.trigger", "id": "github" },
+    { "port": "aicr.ingress.trigger", "id": "gitea" },
+    { "port": "aicr.ingress.trigger", "id": "gitlab" },
+    { "port": "aicr.ingress.trigger", "id": "vcs-hook" },
+    { "port": "aicr.ingress.trigger", "id": "im-command" },
+    { "port": "aicr.ingress.trigger", "id": "manual" }
+  ],
+  "permissions": ["ingress:http"]
+}

@@ -1,0 +1,185 @@
+import { z } from "zod";
+
+import { mergeLayeredFields, type BodyRef, type Call, type Change, type LayeredConfigResolution, type Page, type RangeRef, type Receipt } from "../schemas/index.js";
+
+// ---------------------------------------------------------------------------
+// Plugin Data Policy Config (docs/design/plugin-platform/plugin-data.md)
+// ---------------------------------------------------------------------------
+
+export const pluginDataConfigSchema = z.object({
+  uninstall_retention_days: z.number().int().min(0).max(30).default(7),
+  migration_batch_size: z.number().int().positive().default(1000),
+}).strict();
+
+export type PluginDataConfig = z.infer<typeof pluginDataConfigSchema>;
+export const DEFAULT_PLUGIN_DATA_CONFIG: PluginDataConfig = pluginDataConfigSchema.parse({});
+
+export function mergePluginDataConfig(layers: {
+  readonly deployment?: Partial<PluginDataConfig>;
+  readonly workspaceDefaults?: Partial<PluginDataConfig>;
+  readonly workspaceInstance?: Partial<PluginDataConfig>;
+}): LayeredConfigResolution<PluginDataConfig> {
+  const merged = mergeLayeredFields(DEFAULT_PLUGIN_DATA_CONFIG, layers);
+  return {
+    effective: pluginDataConfigSchema.parse(merged.effective),
+    sources: merged.sources,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Storage Capability Report & DataMigration Port
+// ---------------------------------------------------------------------------
+
+export interface StorageCapabilityReport {
+  readonly backendId: string;
+  readonly independentRevocation: boolean;
+  readonly expiryDecryptionDenied: boolean;
+  readonly historyPurgeSupported: boolean;
+  readonly externalDeletionLedger: boolean;
+  readonly eligibleForPrivateContent: boolean;
+  readonly missingCapabilities: readonly string[];
+}
+
+export interface MigrationStep {
+  readonly datasetRef: string;
+  readonly sourceRef: string;
+  readonly targetRef: string;
+  readonly from: number;
+  readonly to: number;
+  readonly operationId: string;
+}
+
+export interface DataMigration {
+  preflight(step: MigrationStep, call: Call): Promise<{
+    readonly supported: boolean;
+    readonly requiredBytes: number;
+    readonly reasonCode?: string;
+  }>;
+  migrateBatch(
+    input: MigrationStep & { readonly cursor?: string; readonly limit: number; readonly batchId: string },
+    call: Call,
+  ): Promise<{ readonly next?: string; readonly written: number; readonly receiptRef: string }>;
+  verify(step: MigrationStep, call: Call): Promise<{
+    readonly passed: boolean;
+    readonly checksRef: string;
+  }>;
+}
+
+// ---------------------------------------------------------------------------
+// StateStore, ConfigStore, Queue, Cache, BlobStore
+// ---------------------------------------------------------------------------
+
+export interface StateMutation {
+  readonly collection: string;
+  readonly op: "put" | "delete";
+  readonly key: string;
+  readonly value?: unknown;
+  readonly expectedVersion?: number | null;
+}
+
+export interface StatePrecondition {
+  readonly collection: string;
+  readonly key: string;
+  readonly expectedVersion: number | null;
+  readonly expectedFence?: number;
+}
+
+export interface OutboxEntry {
+  readonly key: string;
+  readonly topic: string;
+  readonly payload: unknown;
+  readonly dueAt: number;
+}
+
+export interface StateRow<T = unknown> {
+  readonly key: string;
+  readonly version: number;
+  readonly fence?: number;
+  readonly value: T;
+  readonly updatedAt: number;
+}
+
+export interface StateStore {
+  read<T = unknown>(input: { readonly collection: string; readonly key: string; readonly version?: number }, call: Call): Promise<StateRow<T> | null>;
+  scan<T = unknown>(input: { readonly collection: string; readonly prefix?: string; readonly cursor?: string; readonly limit?: number }, call: Call): Promise<Page<StateRow<T>>>;
+  commit(input: { readonly preconditions: readonly StatePrecondition[]; readonly mutations: readonly StateMutation[]; readonly outbox?: readonly OutboxEntry[] }, call: Call): Promise<Receipt>;
+  migrate(input: { readonly schema: string; readonly expected: number }, call: Call): Promise<{ readonly revision: number }>;
+  capabilities?(call: Call): Promise<StorageCapabilityReport>;
+}
+
+export interface ConfigSnapshot {
+  readonly generation: string;
+  readonly revision: number;
+  readonly digest: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly publishedAt: number;
+}
+
+export interface ConfigStore {
+  get(generation: string, call: Call): Promise<ConfigSnapshot | null>;
+  stage(change: Change<Readonly<Record<string, unknown>>>, call: Call): Promise<{ readonly candidateId: string; readonly digest: string }>;
+  publish(input: { readonly candidateId: string; readonly expectedGeneration: string | null }, call: Call): Promise<Receipt>;
+  history(cursor: string | undefined, call: Call): Promise<Page<ConfigSnapshot>>;
+}
+
+export interface QueueJob {
+  readonly jobId: string;
+  readonly topic: string;
+  readonly key: string;
+  readonly payload: unknown;
+  readonly dueAt: number;
+  readonly priority: number;
+  readonly attempts: number;
+}
+
+export interface QueueLease {
+  readonly job: QueueJob;
+  readonly leaseId: string;
+  readonly holderId: string;
+  readonly fence: number;
+  readonly expiresAt: number;
+}
+
+export interface Queue {
+  enqueue(input: { readonly topic: string; readonly key: string; readonly payload: unknown; readonly dueAt: number; readonly priority?: number }, call: Call): Promise<Receipt>;
+  claim(input: { readonly topics?: readonly string[]; readonly holderId: string; readonly ttlMs: number }, call: Call): Promise<QueueLease | null>;
+  renew(input: { readonly leaseId: string; readonly fence: number; readonly ttlMs: number }, call: Call): Promise<QueueLease>;
+  ack(input: { readonly leaseId: string; readonly fence: number }, call: Call): Promise<Receipt>;
+  retry(input: { readonly leaseId: string; readonly fence: number; readonly nextDueAt: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
+  deadLetter(input: { readonly leaseId: string; readonly fence: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
+}
+
+export interface Cache {
+  getMany(input: { readonly namespace: string; readonly keys: readonly string[] }, call: Call): Promise<{ readonly hits: Readonly<Record<string, BodyRef>>; readonly misses: readonly string[] }>;
+  put(input: { readonly namespace: string; readonly key: string; readonly ref: BodyRef; readonly ttlMs: number; readonly expectedEpoch?: number }, call: Call): Promise<{ readonly stored: boolean; readonly epoch: number }>;
+  invalidate(input: { readonly scope: string; readonly epoch: number }, call: Call): Promise<Receipt>;
+}
+
+export interface BlobUpload {
+  readonly uploadId: string;
+  readonly scope: string;
+  readonly mediaType: string;
+  readonly expiresAt?: number;
+}
+
+export interface BlobMeta {
+  readonly version: string;
+  readonly digest: string;
+  readonly byteLength: number;
+  readonly mediaType: string;
+  readonly scope: string;
+  readonly expiresAt?: number;
+  readonly deleted?: boolean;
+}
+
+export interface BlobStore {
+  begin(meta: { readonly scope: string; readonly mediaType: string; readonly expiresAt?: number }, call: Call): Promise<BlobUpload>;
+  part(input: { readonly uploadId: string; readonly index: number; readonly digest: string; readonly body: Uint8Array }, call: Call): Promise<{ readonly partRef: string }>;
+  complete(input: { readonly uploadId: string; readonly parts: readonly string[]; readonly condition?: "if_not_exists" | "always" }, call: Call): Promise<{ readonly version: string; readonly ref: BodyRef }>;
+  abort(uploadId: string, call: Call): Promise<Receipt>;
+  read(input: { readonly version: string; readonly range?: RangeRef }, call: Call): AsyncIterable<Uint8Array>;
+  head(version: string, call: Call): Promise<BlobMeta | null>;
+  delete(version: string, call: Call): Promise<Receipt>;
+  sweep(beforeMs: number, call: Call): Promise<Receipt>;
+  capabilities?(call: Call): Promise<StorageCapabilityReport>;
+}

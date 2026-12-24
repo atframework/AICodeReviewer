@@ -1,0 +1,10 @@
+{
+  "plugin.name": "远程 HTTP 输出",
+  "plugin.description": "将脱敏后的评审结果发送到管理员预登记的远程 HTTP 接收端。",
+  "config.destination.label": "目标端点",
+  "config.destination.help": "引用获准接收报告的远程目标（{{destination}}）。",
+  "config.credential.label": "投递凭据",
+  "config.method.label": "请求方法",
+  "config.template.label": "请求正文模板",
+  "template.report.name": "默认 JSON 报告模板"
+}

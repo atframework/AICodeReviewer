@@ -9,12 +9,28 @@
   "references": [
     { "path": "../agents" },
     { "path": "../core" },
+    { "path": "../dashboard" },
+    { "path": "../knowledge" },
     { "path": "../llm" },
     { "path": "../mcp-output" },
     { "path": "../outputs" },
+    { "path": "../plugin-host" },
+    { "path": "../plugin-sdk" },
+    { "path": "../review" },
+    { "path": "../runtime" },
     { "path": "../sandbox" },
     { "path": "../store" },
-    { "path": "../vcs" }
+    { "path": "../vcs" },
+    { "path": "../../plugins/auth/local" },
+    { "path": "../../plugins/knowledge/codegraph" },
+    { "path": "../../plugins/knowledge/llm-wiki" },
+    { "path": "../../plugins/model/openai-compatible" },
+    { "path": "../../plugins/output/http" },
+    { "path": "../../plugins/storage/filesystem" },
+    { "path": "../../plugins/storage/sqlite" },
+    { "path": "../../plugins/telemetry/observability" },
+    { "path": "../../plugins/tools/files" },
+    { "path": "../../plugins/vcs/git" }
   ],
   "include": ["src/**/*.ts"]
 }

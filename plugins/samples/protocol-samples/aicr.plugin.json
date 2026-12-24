@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aicr.samples.protocol-verification",
+  "version": "1.0.0",
+  "sdk": ">=1.0.0 <2.0.0",
+  "kind": "sample",
+  "trust": "verified",
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "aicr.auth.authenticator", "id": "sample-ldap" },
+    { "port": "aicr.auth.authenticator", "id": "sample-saml" },
+    { "port": "aicr.auth.authenticator", "id": "sample-oidc" },
+    { "port": "aicr.telemetry.sink", "id": "sample-langfuse" },
+    { "port": "aicr.storage.blob", "id": "sample-s3" },
+    { "port": "aicr.storage.blob", "id": "sample-rustfs" },
+    { "port": "aicr.source.sandbox", "id": "sample-restricted-process" },
+    { "port": "aicr.knowledge.retriever", "id": "sample-sag2" },
+    { "port": "aicr.knowledge.retriever", "id": "sample-graphrag" }
+  ],
+  "permissions": ["sample:verification_only"]
+}

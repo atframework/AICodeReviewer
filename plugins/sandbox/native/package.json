@@ -1,0 +1,25 @@
+{
+  "name": "@aicr/plugin-sandbox-native",
+  "version": "1.0.0",
+  "description": "AICR native trusted-code sandbox adapter with strict isolation negotiation and process-tree teardown.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aicr/plugin-sdk": "workspace:*"
+  }
+}

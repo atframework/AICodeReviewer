@@ -9,7 +9,8 @@ description: 仓库布局、开发环境搭建、测试与验证矩阵，以及�
 
 | 路径 | 用途 |
 | --- | --- |
-| `packages/*` | 运行时 TypeScript 包（CLI、core、server、agents、sandbox、outputs、mcp-output、llm、vcs、store、eval）。用 pnpm workspace 和 TypeScript project references 管理。 |
+| `packages/*` | 运行时与平台 TypeScript 包（plugin-sdk、plugin-host、runtime、knowledge、review、dashboard、CLI、core、server、agents、sandbox、outputs、mcp-output、llm、vcs、store、eval）。用 pnpm workspace 和 TypeScript project references 管理。 |
+| `plugins/*/*` | 基于 `@aicr/plugin-sdk` 实现的内置插件与协议验证样例（模型、Pi 引擎、VCS、触发入口、专项策略、工具、知识库、`billion-context`、输出渠道、存储、认证、沙箱、可观测性与 `samples/protocol-samples`）。 |
 | `docs/site` | 本文档站点（Astro Starlight，English + 简体中文）。独立的 workspace 包，不属于运行时。 |
 | `docs/`（其他） | 专题参考模块（如输出通道），编写本站页面时参考。 |
 | `example/` | 部署样例：`config.yaml`、`.env.sample`、Compose 栈、trigger 脚本。 |

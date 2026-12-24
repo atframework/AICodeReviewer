@@ -7,8 +7,8 @@
     "node": ">=22.23.4"
   },
   "scripts": {
-    "build": "pnpm --filter \"./packages/*\" -r run build",
-    "clean": "pnpm --filter \"./packages/*\" -r exec rimraf dist coverage .turbo",
+    "build": "pnpm --filter \"./packages/*\" --filter \"./plugins/*/*\" -r run build",
+    "clean": "pnpm --filter \"./packages/*\" --filter \"./plugins/*/*\" -r exec rimraf dist coverage .turbo",
     "dev:cli": "pnpm --filter @aicr/cli dev",
     "docs:dev": "pnpm --filter @aicr/docs-site dev",
     "docs:build": "pnpm --filter @aicr/docs-site build",

@@ -13,7 +13,8 @@ codebase pitfalls to avoid reintroducing — read it before larger changes.
 
 | Path | Purpose |
 | --- | --- |
-| `packages/*` | Runtime TypeScript packages (CLI, core, server, agents, sandbox, outputs, mcp-output, llm, vcs, store, eval). Managed with pnpm workspaces and TypeScript project references. |
+| `packages/*` | Runtime and platform TypeScript packages (plugin-sdk, plugin-host, runtime, knowledge, review, dashboard, CLI, core, server, agents, sandbox, outputs, mcp-output, llm, vcs, store, eval). Managed with pnpm workspaces and TypeScript project references. |
+| `plugins/*/*` | Built-in plugins and protocol verification samples built on `@aicr/plugin-sdk` (models, Pi engine, VCS, triggers, specialist policies, tools, knowledge bases, `billion-context`, outputs, storage, auth, sandboxes, telemetry, and `samples/protocol-samples`). |
 | `docs/site` | This documentation site (Astro Starlight, English + 简体中文). An isolated workspace package; not part of the runtime. |
 | `docs/` (other) | Topical reference modules (e.g. output channels) consulted while writing these pages. |
 | `example/` | Deployment sample: `config.yaml`, `.env.sample`, Compose stack, trigger scripts. |

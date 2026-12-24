@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aicr.knowledge.llm-wiki",
+  "version": "1.0.0",
+  "sdk": ">=1.0.0 <2.0.0",
+  "kind": "knowledge",
+  "trust": "builtin",
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "aicr.knowledge.store", "id": "llm-wiki" },
+    { "port": "aicr.knowledge.retriever", "id": "llm-wiki" },
+    { "port": "aicr.knowledge.inspection", "id": "llm-wiki" }
+  ],
+  "datasets": [
+    { "id": "wiki_pages", "kind": "durable", "schemaVersion": 1, "retention": "workspace_default" }
+  ],
+  "permissions": ["storage:state"]
+}

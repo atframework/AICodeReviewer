@@ -122,6 +122,7 @@ WORKDIR /app
 
 COPY --chown=node:node package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tsconfig.json ./
 COPY --chown=node:node packages ./packages
+COPY --chown=node:node plugins ./plugins
 COPY --chown=node:node prompts ./prompts
 COPY --chown=node:node templates ./templates
 COPY --chown=node:node .markdownlint.json ./
@@ -133,7 +134,7 @@ COPY --chown=node:node .markdownlint.json ./
 # (see package.json) and will not build the docs site.
 
 RUN pnpm install --frozen-lockfile \
-  && mkdir -p packages/sandbox/node_modules packages/eval/node_modules
+  && mkdir -p packages/sandbox/node_modules packages/eval/node_modules packages/plugin-sdk/node_modules packages/plugin-host/node_modules packages/dashboard/node_modules packages/knowledge/node_modules packages/review/node_modules packages/runtime/node_modules
 RUN pnpm build
 
 # ---------- Runtime stage ----------
@@ -414,6 +415,13 @@ COPY --from=build --chown=node:node /app/packages/sandbox/package.json ./package
 COPY --from=build --chown=node:node /app/packages/agents/package.json ./packages/agents/package.json
 COPY --from=build --chown=node:node /app/packages/store/package.json ./packages/store/package.json
 COPY --from=build --chown=node:node /app/packages/eval/package.json ./packages/eval/package.json
+COPY --from=build --chown=node:node /app/packages/plugin-sdk/package.json ./packages/plugin-sdk/package.json
+COPY --from=build --chown=node:node /app/packages/plugin-host/package.json ./packages/plugin-host/package.json
+COPY --from=build --chown=node:node /app/packages/dashboard/package.json ./packages/dashboard/package.json
+COPY --from=build --chown=node:node /app/packages/knowledge/package.json ./packages/knowledge/package.json
+COPY --from=build --chown=node:node /app/packages/review/package.json ./packages/review/package.json
+COPY --from=build --chown=node:node /app/packages/runtime/package.json ./packages/runtime/package.json
+COPY --from=build --chown=node:node /app/plugins ./plugins
 COPY --from=build --chown=node:node /app/packages/cli/dist ./packages/cli/dist
 COPY --from=build --chown=node:node /app/packages/core/dist ./packages/core/dist
 COPY --from=build --chown=node:node /app/packages/server/dist ./packages/server/dist
@@ -427,6 +435,12 @@ COPY --from=build --chown=node:node /app/packages/sandbox/dist ./packages/sandbo
 COPY --from=build --chown=node:node /app/packages/agents/dist ./packages/agents/dist
 COPY --from=build --chown=node:node /app/packages/store/dist ./packages/store/dist
 COPY --from=build --chown=node:node /app/packages/eval/dist ./packages/eval/dist
+COPY --from=build --chown=node:node /app/packages/plugin-sdk/dist ./packages/plugin-sdk/dist
+COPY --from=build --chown=node:node /app/packages/plugin-host/dist ./packages/plugin-host/dist
+COPY --from=build --chown=node:node /app/packages/dashboard/dist ./packages/dashboard/dist
+COPY --from=build --chown=node:node /app/packages/knowledge/dist ./packages/knowledge/dist
+COPY --from=build --chown=node:node /app/packages/review/dist ./packages/review/dist
+COPY --from=build --chown=node:node /app/packages/runtime/dist ./packages/runtime/dist
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/packages/cli/node_modules ./packages/cli/node_modules
 COPY --from=build --chown=node:node /app/packages/core/node_modules ./packages/core/node_modules
@@ -439,6 +453,12 @@ COPY --from=build --chown=node:node /app/packages/sandbox/node_modules ./package
 COPY --from=build --chown=node:node /app/packages/agents/node_modules ./packages/agents/node_modules
 COPY --from=build --chown=node:node /app/packages/store/node_modules ./packages/store/node_modules
 COPY --from=build --chown=node:node /app/packages/eval/node_modules ./packages/eval/node_modules
+COPY --from=build --chown=node:node /app/packages/plugin-sdk/node_modules ./packages/plugin-sdk/node_modules
+COPY --from=build --chown=node:node /app/packages/plugin-host/node_modules ./packages/plugin-host/node_modules
+COPY --from=build --chown=node:node /app/packages/dashboard/node_modules ./packages/dashboard/node_modules
+COPY --from=build --chown=node:node /app/packages/knowledge/node_modules ./packages/knowledge/node_modules
+COPY --from=build --chown=node:node /app/packages/review/node_modules ./packages/review/node_modules
+COPY --from=build --chown=node:node /app/packages/runtime/node_modules ./packages/runtime/node_modules
 COPY --from=build --chown=node:node /app/prompts ./prompts
 COPY --from=build --chown=node:node /app/templates ./templates
 

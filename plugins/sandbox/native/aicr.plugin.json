@@ -1,0 +1,12 @@
+{
+  "id": "aicr.sandbox.native",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "sandbox", "id": "native", "version": 1 }
+  ],
+  "requires": [],
+  "permissions": ["sandbox.spawn"]
+}

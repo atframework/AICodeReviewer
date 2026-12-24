@@ -1,0 +1,15 @@
+{
+  "id": "aicr.storage.sqlite",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "stateStore", "id": "sqlite", "version": 1 },
+    { "port": "configStore", "id": "sqlite", "version": 1 },
+    { "port": "queue", "id": "sqlite", "version": 1 },
+    { "port": "sessionStore", "id": "sqlite", "version": 1 }
+  ],
+  "requires": [],
+  "permissions": ["storage.read", "storage.write", "storage.migrate"]
+}

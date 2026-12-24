@@ -178,6 +178,10 @@ export default defineConfig({
           translations: { "zh-CN": "开发" },
           items: [
             { slug: "development", translations: { "zh-CN": "贡献指南" } },
+            {
+              slug: "development/plugin-sdk",
+              translations: { "zh-CN": "插件 SDK 与平台架构" },
+            },
           ],
         },
       ],

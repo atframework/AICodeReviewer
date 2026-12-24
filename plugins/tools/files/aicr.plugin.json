@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aicr.tools.files",
+  "version": "1.0.0",
+  "sdk": ">=1.0.0 <2.0.0",
+  "kind": "tool",
+  "trust": "builtin",
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "aicr.tool.provider", "id": "files" }
+  ],
+  "permissions": ["vcs:read_pinned"]
+}

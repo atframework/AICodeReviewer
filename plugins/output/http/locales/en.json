@@ -1,0 +1,10 @@
+{
+  "plugin.name": "Remote HTTP Output",
+  "plugin.description": "Delivers redacted review reports to an administrator-approved HTTP endpoint.",
+  "config.destination.label": "Destination Endpoint",
+  "config.destination.help": "References an approved remote destination ({{destination}}).",
+  "config.credential.label": "Delivery Credential",
+  "config.method.label": "HTTP Method",
+  "config.template.label": "Request Body Template",
+  "template.report.name": "Default JSON Report Template"
+}

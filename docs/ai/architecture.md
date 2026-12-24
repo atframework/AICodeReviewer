@@ -65,6 +65,18 @@ PostgreSQL 后端见 [M17](milestones/M17.md)，来源合并、路由图与发�
 - `docs/ai/milestones/*.md`：已完成阶段归档
 - `docs/output-channels.md`、`docs/podman.md`、`docs/prompt-research.md`：专题文档
 
+### 2.4 插件平台包拓扑与边界（P01–P13 已落地）
+
+新插件平台采用严格无环依赖 DAG，独立空库启动由 `packages/server/src/platform-bootstrap.ts`（`createPluginPlatformServer`）装配：
+
+- `packages/plugin-sdk`（`@aicr/plugin-sdk`）：单包多子路径公共契约（主入口、`/browser`、`/mcp`、`/resources`、`/testing`），运行时仅依赖 `zod`，严禁泄漏 Cordis 或宿主内部类型。
+- `packages/plugin-host`（`@aicr/plugin-host`）：私有封装 `@deepseek-ai/cordis@4.2.1` 容器、版本锁校验、依赖图编译、执行前后钩子与 Wire v1 隔离执行器。
+- `packages/runtime`（`@aicr/runtime`）：受限出口、统一后台预算账本、并发仲裁、循环保护与冗余预留、7 天执行时间线、插件数据迁移与无人值守清理、实时 SSE 详情服务；离线历史归档与选择性导入器仅从 `@aicr/runtime/migration` 导出，线上主入口不加载。
+- `packages/knowledge`（`@aicr/knowledge`）：知识作用域键、评审增量维护引擎、独立运行诊断存储、多库 RRF 融合、定期分区轮检、长期收益与边际贡献评测及授权自动策略优化。
+- `packages/review`（`@aicr/review`）：受理去重、可信资源快照管理器、端到端评审管线、Machine API、自动提交合批与 PR 延期、技能治理/路由/配对与消融评估及仅建议与草稿自循环引擎。
+- `packages/dashboard`（`@aicr/dashboard`）：浏览器安全边界渲染器（仅依赖 `@aicr/plugin-sdk/browser`，零 `node:*` 导入）与中英文统一管理端控制面（对技能建议直接应用返回 `405`）。
+- `plugins/*/*`：全部 23 个内置插件包与 9 项新增后端协议验证样例（模型、Pi 1.9.0 引擎、Git/SVN/P4、触发入口、9 类专项+4 类核查、正式 `billion-context`、工具与 MCP、正式 LLM Wiki 与 CodeGraph、16 既有渠道与独立 IM 渲染/脚本/HTTP 输出、SQLite 与加密文件系统存储、本地认证、原生沙箱、低基数 Prometheus/OTLP 与 `samples/protocol-samples`）。
+
 ## 3. 核心组件约定
 
 ### 3.1 触发器与 ReviewEvent 归一化

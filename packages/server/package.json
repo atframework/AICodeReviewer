@@ -9,6 +9,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./platform": {
+      "types": "./dist/platform-bootstrap.d.ts",
+      "default": "./dist/platform-bootstrap.js"
+    },
+    "./platform-main": {
+      "types": "./dist/platform-main.d.ts",
+      "default": "./dist/platform-main.js"
     }
   },
   "scripts": {
@@ -17,9 +25,25 @@
   "dependencies": {
     "@aicr/agents": "workspace:*",
     "@aicr/core": "workspace:*",
+    "@aicr/dashboard": "workspace:*",
+    "@aicr/knowledge": "workspace:*",
     "@aicr/llm": "workspace:*",
     "@aicr/mcp-output": "workspace:*",
     "@aicr/outputs": "workspace:*",
+    "@aicr/plugin-auth-local": "workspace:*",
+    "@aicr/plugin-host": "workspace:*",
+    "@aicr/plugin-knowledge-codegraph": "workspace:*",
+    "@aicr/plugin-knowledge-llm-wiki": "workspace:*",
+    "@aicr/plugin-model-openai-compatible": "workspace:*",
+    "@aicr/plugin-output-http": "workspace:*",
+    "@aicr/plugin-sdk": "workspace:*",
+    "@aicr/plugin-storage-filesystem": "workspace:*",
+    "@aicr/plugin-storage-sqlite": "workspace:*",
+    "@aicr/plugin-telemetry-observability": "workspace:*",
+    "@aicr/plugin-tools-files": "workspace:*",
+    "@aicr/plugin-vcs-git": "workspace:*",
+    "@aicr/review": "workspace:*",
+    "@aicr/runtime": "workspace:*",
     "@aicr/sandbox": "workspace:*",
     "@aicr/store": "workspace:*",
     "@aicr/vcs": "workspace:*",

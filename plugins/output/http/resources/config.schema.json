@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["destination", "credential", "method", "template"],
+  "properties": {
+    "destination": { "type": "string", "minLength": 1 },
+    "credential": { "type": "string", "minLength": 1 },
+    "method": { "const": "POST" },
+    "template": { "type": "string", "minLength": 1 }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aicr.knowledge.codegraph",
+  "version": "1.0.0",
+  "sdk": ">=1.0.0 <2.0.0",
+  "kind": "knowledge",
+  "trust": "builtin",
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "aicr.knowledge.retriever", "id": "codegraph" },
+    { "port": "aicr.knowledge.inspection", "id": "codegraph" },
+    { "port": "aicr.source.indexer", "id": "codegraph" }
+  ],
+  "datasets": [
+    { "id": "codegraph_index", "kind": "rebuildable", "schemaVersion": 1, "retention": "workspace_default" }
+  ],
+  "permissions": ["vcs:read_pinned"]
+}

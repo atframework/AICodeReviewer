@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aicr.context.billion-context",
+  "version": "1.0.0",
+  "sdk": ">=1.0.0 <2.0.0",
+  "kind": "context",
+  "trust": "builtin",
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "aicr.context.memory", "id": "billion-context" },
+    { "port": "aicr.context.compactor", "id": "billion-context" }
+  ],
+  "datasets": [
+    { "id": "acp_blocks", "kind": "rebuildable", "schemaVersion": 1, "retention": "session_7d" }
+  ],
+  "permissions": ["storage:run_private"]
+}

@@ -1,5 +1,6 @@
 packages:
   - "packages/*"
+  - "plugins/*/*"
   - "docs/site"
 overrides:
   # better-sqlite3 13.x bundles N-API prebuilds (prebuilds/<platform>.node) and

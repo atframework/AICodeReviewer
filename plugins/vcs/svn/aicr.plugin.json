@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0",
+  "id": "aicr.vcs.svn",
+  "version": "1.0.0",
+  "sdk": ">=1.0.0 <2.0.0",
+  "kind": "vcs",
+  "trust": "builtin",
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "aicr.source.revision", "id": "svn" }
+  ],
+  "permissions": ["vcs:svn_read"]
+}

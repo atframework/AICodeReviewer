@@ -1,0 +1,20 @@
+{
+  "id": "aicr.output.http",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "output", "id": "http", "version": 1 }
+  ],
+  "requires": [
+    { "port": "egress", "version": 1 }
+  ],
+  "permissions": ["delivery.send"],
+  "configSchema": "./resources/config.schema.json",
+  "templates": ["./resources/templates/report.hbs"],
+  "locales": {
+    "zh-CN": "./locales/zh-CN.json",
+    "en": "./locales/en.json"
+  }
+}
