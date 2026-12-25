@@ -5,6 +5,7 @@ dist
 coverage
 build
 *.tsbuildinfo
+**/*.tsbuildinfo
 .env
 .env.*
 !.env.sample
