@@ -16,6 +16,8 @@
 
 模型请求统一采用 `modelRef, purpose, messages, tools, limits, outputSchema?, transportOptions?`，各厂商的专有选项必须在各自插件的 schema 下显式声明。响应事件流统一归一化为 `started → delta/tool → usage → completed | interrupted | failed`，保留必要的厂商元数据与工具调用 ID。切换模型时，只有结构兼容且可恢复的状态才能跨模型延续，同一工具调用只能交付一次；若无法无损迁移，则基于已确认的源码依据和任务摘要重建会话并标记分支。
 
+正式入口目前可注册 OpenAI 兼容、Ollama 和 Anthropic 模型绑定。宿主调用现有 `ModelProvider` 适配器，并由发送边界限制工作区、凭据和端点。工具名称超出厂商限制时转换成稳定别名，调用 ID 保持原值。Anthropic 的已完成工具调用随助手消息发送，结果按调用 ID 紧接其后。尚未通过厂商真实流式接口的用例继续单独核验。[Anthropic 工具回包格式](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)
+
 模型链支持嵌套引用子链，配置发布前会完整展开并校验是否存在循环引用、超深嵌套、重复候选、凭据不可用或能力缺失。例如 `review.fast → review.full` 表示按风险升级档位，而 `review.full = [regional, backup]` 表示同档容错切换。因跨文件依赖触发升级时，保留已获取的源码和已产生的费用，同时清除低档位的暂定结论。遭遇普通限流时，遵循 `Retry-After` 与剩余时间决定等待或切换；确认账户额度耗尽时切换到下一个独立配额的已授权候选；若因凭据与目标端点不匹配被拒，则直接阻断，不能借切换模型链绕过安全限制。
 
 模型调用失败按超时、首 token 前失败、部分响应中断、工具已执行后中断和输出格式错误分别归类；部分流中断后先核对工具执行记录与检查点再决定下一步。模型配额涵盖规划、主审、压缩、工具内模型、专项、修复、知识维护和离线评测，每类都有独立用途标识和上限。所有重试调度统一归宿主，底层 SDK 的透明自动重试一律关闭（或显式接入逐次许可）。用量缺失、价格缺失和免费模型分开统计，互不混淆。
@@ -23,6 +25,14 @@
 ## 触发、身份与授权
 
 触发插件需声明路由表、HTTP 方法、内容类型、请求体上限、认证方式、原始字节验签需求、响应时限、事件归一化函数以及防重放键。宿主在启动阶段校验路由归属，防止插件路由遮蔽 Admin 接口、健康检查或其他插件实例。请求到达时，宿主先执行限流和体积限制，保留原始字节完成验签后再解析业务载荷。
+
+签名路由使用当前触发实例注册的 `RequestVerifier`；令牌路由可以使用平台验证器，令牌受众仍须绑定触发实例。发布后，正在归一化或受理的请求保持原路由版本，结束后释放版本引用。路由表尚未同步时，新请求收到可重试的 503。撤权优先于旧版本引用，归一化、受理和应答之间都会复核权限。
+
+GitLab 使用 `whsec_` 签名令牌时，由 Standard Webhooks 库校验原始正文及时间戳，已验签的 `webhook-id` 用于受理去重。使用旧式 Secret token 的部署按该路由的已绑定令牌校验。两种配置均需校验工作区和仓库。 [GitLab Webhook 签名令牌](https://docs.gitlab.com/user/project/integrations/webhooks/#signing-tokens)
+
+签名插件在清单中声明 `requestBodyReader` 端口依赖和 `ingress:body:read` 权限，经授权后通过 `ctx.use(Port.RequestBodyReader, HttpRequestBody.Binding)` 获取原文。`read(bodyRef, call)` 返回 Base64 编码的原始字节。宿主将读取限定为同一个 HTTP 请求、工作区、插件实例与发布版本，并在应答、超时或撤权后移除引用。
+
+正式 HTTP 入口分别触发 `ingress.verify`、`ingress.normalize`、`ingress.accept` 的前置和后置钩子。前置钩子收到路由及正文摘要，可拒绝当前操作。后置钩子收到成功、拒绝或失败状态及可用的受理回执引用。原始正文、认证凭据和解析后的身份留在原调用内。已提交受理后，观察钩子失败仍返回原回执。
 
 所有触发入口最终产出统一的 `Principal + ReviewIntent`，包含来源实例、请求 ID、工作区、仓库、目标对象、基线版本、待审版本、操作者和投递范围。任何来自外部请求体的权限声明都必须由宿主重新映射核验；只有受理记录与固定版本引用落库后，才向外部回复受理成功。
 
@@ -73,7 +83,7 @@
 
 完整的匹配、任务拆分、并发调度、取消、故障恢复、根因去重和汇合流程见[专项执行设计](agent-execution.md)。每个专项角色通过清单声明 `roleId, when, priority, mode, executor, chain, promptRef, toolSet, outputSchema, maxCalls, timeoutMs, conflicts`。触发条件使用声明式的 `all`/`any`/`not` 表达式，可基于触发入口、语言、路径、变更类型、风险标签、规模与已核实信息求值；复杂条件由经授权的纯判定插件返回依据。调度时先匹配，再按必需优先、优先级降序、互斥规则和资源上限排序，支持影子观察、并行复核与必需校验三种模式（可选专项失败标记未覆盖，必需校验失败阻断发布）。专项输出包含代码依据、置信说明与检查覆盖范围，只回传给主审或独立核验器，无权自行发布、递归委派或扩大文件读权限。
 
-例如，当代码变更触及 `migrations/**` 且包含破坏性删列操作时，`migration` 专项会使用数据库专用模型链核查回滚方案与数据丢失风险，工具集仅限查询提交和补充读取源码；若因配额不足未能执行，状态记为“已匹配但跳过”并附具体原因，绝不计为“已检查”。现有 `access`、`deployment`、`concurrency`、`compatibility`、`configuration`、`performance`、`migration`、`recovery`、`memory_safety` 九类专项将完整迁入，主审发起的 `evidence`、`contract`、`state`、`fix` 四类定向核查则与专项分开统计。原有[路由生命周期回归](../../ai/builtin-agent-routing.md#一次路由的生命周期)和[专项实现基线](../../../packages/server/src/specialist-review.ts)继续保留为回归对照。
+例如，当代码变更触及 `migrations/**` 且包含破坏性删列操作时，`migration` 专项用授权的模型链核查回滚方案与数据丢失风险，工具集限于查询提交和补充读取源码。配额不足时记录“已匹配但跳过”和具体原因。[专项插件](../../../plugins/policy/specialists/src/index.ts)定义 `access`、`deployment`、`concurrency`、`compatibility`、`configuration`、`performance`、`migration`、`recovery`、`memory_safety` 九类专项。主审发起的 `evidence`、`contract`、`state`、`fix` 四类定向核查与专项分开统计，验收沿用[路由生命周期](../../ai/builtin-agent-routing.md#一次路由的生命周期)。
 
 ## Pi 循环、上下文和工具
 
@@ -101,7 +111,9 @@
 | --- | --- | --- |
 | `review` | `aicr.report_problem`、`aicr.publish_summary`、`aicr.skip` | 仅暂存并做结构校验，最终发布权归宿主 |
 | `review-data` | `aicr.get_review_commits`、`aicr.get_review_context`、`aicr.fetch_more_context`、`aicr.try_blame` | 绑定固定代码版本、范围、分页和补充读取；补读新内容后清除旧暂定结论再重新核验 |
-| `search` | `aicr.search_code` 与代码结构导航工具 | 基于 `tgrep` 或已启用的代码图索引查询，引用前必须回读固定源码核实 |
+| `search` | `aicr.search_code` 与代码结构导航工具 | Git 可用 `tgrep` 选候选路径，宿主以固定版本回读确认。无候选或索引失败时扫描 VCS，随结果返回读取缺口及续页游标 |
+
+固定版本的文本搜索按页返回 `hits`、`filesExamined`、`fileReadGaps`、`truncated` 和可用的 `nextCursor`。匹配到回包上限时，缩小路径或查询范围。出现读取缺口或尚有后续页时，空命中只代表已检查的部分。SVN 仓库不可达、权限失败或取消时返回错误，只有固定版本中确实缺少目标子路径才返回空树。
 | `web-search` | `web_search` | 仅放行已授权的 Brave、Exa、Tavily、SearXNG；公开搜索权限不等于任意网页抓取权限 |
 | `files` | 目录枚举、按行读取、临时区写入与补丁生成 | 普通评审仅限只读固定源；写入操作须显式授权到隔离临时目录并防路径穿越/符号链接逃逸，严禁直接改动源仓库 |
 | `delegation` | 受控前台核查、子任务委派与 Pi 包工具 | 按子任务重新裁剪工具集、配额、目标端点和提示词；第三方扩展包无权直接注册宿主服务 |
@@ -110,7 +122,7 @@
 
 管理端的资源总目录在配置发布时由“公共路径 + 各插件清单”合并生成。插件自带的默认提示词和输出模板存放在各自包内的 `resources/prompts/`、`resources/templates/`，字段文案、错误提示和界面翻译存放在 `locales/`。管理端支持按所有者、资源类型、实例、语言、状态、来源和版本检索所有资源，即使插件已停用仍可查看其默认版本和引用状态；支持差异预览、影响范围检查、创建覆盖层、发布与回滚（包内默认文件始终只读，所有编辑均生成版本化覆盖层）。
 
-- **公共与共享模板归属**：公共系统提示词 `prompts/system/code-reviewer.system.md` 与公共输出模板 `templates/builtin/{problem,summary}.hbs` 保持原位；Gitea 与飞书专用模板随各自集成插件迁移。鉴于[现有模板引擎](../../../packages/outputs/src/template-engine.ts)让 Slack、Discord、Telegram 复用了企业微信的摘要模板，重构后把该共享摘要模板迁入独立的 `im-render` 插件并由四个渠道显式引用，这样停用企业微信后其余三个渠道仍能正常渲染；企业微信独有的模板则留在企微插件内。
+- **公共与共享模板归属**。公共系统提示词和公共输出模板仍在原位。Gitea、飞书和企业微信的专用模板随各自包维护。Slack、Discord、Telegram 和企业微信的公共摘要由各渠道显式引用独立的 [`im-render` 包](../../../plugins/output/im-render)，停用某个渠道时其他渠道仍可渲染。
 - **专用提示词归属**：专项、子代理、Pi Worker、搜索、任务分类、复核、反馈、会话压缩及知识维护等专用提示词随各自所属插件迁移，多角色共用的基础片段归对应领域插件。迁移前逐个建立旧文件路径、调用方、目标所有者、资源 ID、变量清单与基线渲染输出。
 - **解析优先级与远端版本固定**：资源采用 `owner/kind/name@version+locale` 标识，解析顺序依次为：所有者默认文件 → 部署级覆盖 → 工作区覆盖 → 已固定的远端版本 → 按序应用的显式补丁。远端提示源只在对应槽位启用时生效，并明确展示最终来源。接入 Langfuse 时，按其[版本与标签机制](https://langfuse.com/docs/prompt-management/features/prompt-version-control)在配置发布阶段把标签解析为具体版本号并缓存摘要，运行中绝不跟随远端标签漂移；远端不可用时只能使用经校验的固定版本或明确声明的本地回退。
 - **模板安全与占位符保护**：宿主在最终发送前会复核系统保护段、工具规范、输出 schema 与授权规则。补丁仅允许对许可段执行替换、前插、后插或按摘要打补丁；目标段缺失、占位符类型改变或企图覆盖受保护段都会阻断发布。保留 `{{REPO_INSTRUCTION_SUMMARIES}}`、`{{ACTIVE_SKILL_SUMMARIES}}`、`{{MEMORY_HINTS}}` 和 `{{TASK_CONTEXT}}` 占位符。来自仓库源码和工具输出的文本仅作为纯数据单次插入，严禁再次执行模板求值。
@@ -133,6 +145,8 @@
 ## 输出和远程动作
 
 输出体系按职责拆分为目标解析、发送策略、收件人映射、内容格式化、附件处理、实际投递、事后对账、开发者反馈和受管工单生命周期，每个输出目标独立确认。重构完整保留现有的行级评论与总评摘要、无问题策略、引用定位、成员提及、工单复开与关闭、作者通知、图片回退、回复关联以及编辑撤回能力；路由范围始终由宿主校验，插件不能擅自向未授权目标扩发。
+
+接入已审核的 HTTP 输出插件时，在工作区 `plugin_instances` 登记包和实例，在 `outputs.channels` 用 `binding.instance_id`、`binding.contribution_id` 绑定 `Port.Output`。锁文件把通道 ID 列入 `allowedDestinations`，插件通过 `ctx.use(Port.Egress, channelId)` 取得该目的地。宿主固定包摘要、实例参数和通道配置，在报告提交后按原绑定执行。重启时从已保存的意图恢复对账，实例更换后已外发的旧意图等待原渠道核对。
 
 | 集成插件包 | 迁入的既有渠道 ID |
 | --- | --- |

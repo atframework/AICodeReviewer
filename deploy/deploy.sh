@@ -402,7 +402,7 @@ fi
 # via `git archive` or from a clone without `git lfs pull` ships a 130-byte
 # pointer instead of the real JSON, which would silently disable the bundled
 # catalog fallback inside the image. Fail fast with an actionable message.
-MODEL_CATALOG_SNAPSHOT="$DEPLOY_DIR/source/packages/llm/assets/model-catalog/models-dev.json"
+MODEL_CATALOG_SNAPSHOT="$DEPLOY_DIR/source/plugins/model/providers/assets/models-dev.json"
 if [ -f "$MODEL_CATALOG_SNAPSHOT" ] && head -c 44 "$MODEL_CATALOG_SNAPSHOT" | grep -q "version https://git-lfs"; then
   echo "ERROR: $MODEL_CATALOG_SNAPSHOT is a Git LFS pointer, not the real snapshot." >&2
   echo "       Run 'git lfs pull' on the source checkout and re-sync with the tar workflow" >&2
@@ -619,7 +619,7 @@ for attempt in $(seq 1 30); do
   sleep 1
 done
 
-P4_PORT="$(sed -n '/name: p4-main/,$p' "$DEPLOY_DIR/config.yaml" | sed -n 's/^[[:space:]]*port:[[:space:]]*["'"'"']\{0,1\}\([^"'"'"']*\)["'"'"']\{0,1\}.*/\1/p' | head -1)"
+P4_PORT="$(sed -n '/p4_repositories:/,$p' "$DEPLOY_DIR/config.yaml" | sed -n 's/^[[:space:]]*port:[[:space:]]*["'"'"']\{0,1\}\([^"'"'"']*\)["'"'"']\{0,1\}.*/\1/p' | head -1)"
 if [ -n "$P4_PORT" ] && "$ENGINE_CMD" "${ENGINE_ARGS[@]}" exec "$CONTAINER_NAME" test -x /usr/bin/p4 >/dev/null 2>&1; then
   "$ENGINE_CMD" "${ENGINE_ARGS[@]}" exec "$CONTAINER_NAME" p4 -p "$P4_PORT" trust -y -f >/dev/null 2>&1 || true
 fi

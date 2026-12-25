@@ -48,6 +48,7 @@ export interface SpecialistRoleDescriptor {
   readonly maxCalls: number;
   readonly timeoutMs: number;
   readonly conflicts: readonly string[];
+  readonly dependsOnRoles?: readonly string[];
 }
 
 export interface SpecialistFinding {
@@ -69,6 +70,7 @@ export interface SpecialistReport {
   readonly findings: readonly SpecialistFinding[];
   readonly counterEvidence: readonly string[];
   readonly uncoveredScopes: readonly string[];
+  readonly checkedRefs?: readonly Ref[];
   readonly usageRef?: string;
 }
 
@@ -85,17 +87,20 @@ export interface PlanNode {
   readonly roleId: string;
   readonly mode: SpecialistMode;
   readonly dependsOn: readonly string[];
+  readonly evidenceRef?: Ref & { readonly line?: number; readonly roleId?: string; readonly dependsOn?: readonly string[] };
 }
 
 export interface ReviewPlan {
   readonly planVersion: number;
   readonly nodes: readonly PlanNode[];
   readonly skippedRoles: readonly { readonly roleId: string; readonly reasonCode: string }[];
+  readonly skillChoices?: Readonly<Record<string, readonly string[]>>;
+  readonly revisionBasisRef?: Ref & { readonly line?: number; readonly roleId?: string; readonly dependsOn?: readonly string[] };
 }
 
 export interface Planner {
-  propose(input: { readonly facts: Readonly<Record<string, unknown>>; readonly roles: readonly SpecialistRoleDescriptor[] }, call: Call): Promise<ReviewPlan>;
-  revise(input: { readonly current: ReviewPlan; readonly newEvidenceRef: Ref }, call: Call): Promise<ReviewPlan>;
+  propose(input: { readonly facts: Readonly<Record<string, unknown>>; readonly roles: readonly SpecialistRoleDescriptor[]; readonly catalogs?: Readonly<Record<string, readonly string[]>> }, call: Call): Promise<ReviewPlan>;
+  revise(input: { readonly current: ReviewPlan; readonly newEvidenceRef: Ref & { readonly line?: number; readonly roleId?: string; readonly dependsOn?: readonly string[] }; readonly catalogs?: Readonly<Record<string, readonly string[]>> }, call: Call): Promise<ReviewPlan>;
 }
 
 export interface Joiner {

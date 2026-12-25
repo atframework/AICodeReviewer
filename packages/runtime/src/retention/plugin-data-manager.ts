@@ -1,21 +1,42 @@
-import { randomUUID } from "node:crypto";
-
 import {
   createSdkError,
+  digestStructured,
   ErrorCode,
+  SdkError,
   type Call,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
-import type {
-  DataMigration,
-  MigrationStep,
-  StateStore,
-  StorageCapabilityReport,
+import {
+  DEFAULT_PLUGIN_DATA_CONFIG,
+  MAX_PLUGIN_UNINSTALL_RETENTION_DAYS,
+  type DataMigration,
+  type MigrationStep,
+  type StateCommit,
+  type StatePrecondition,
+  type StateRow,
+  type StateStore,
+  type StorageCapabilityReport,
 } from "@aicr/plugin-sdk/contracts/storage";
 
 const DATASET_COLLECTION = "plugin_dataset";
 const MIGRATION_COLLECTION = "migration_step";
+const MIGRATION_BATCH_COLLECTION = "migration_batch";
 const PURGE_COLLECTION = "purge_job";
+const DAY_MS = 86_400_000;
+const purgeJobId = (ownershipKey: string) => `purge-${digestStructured(ownershipKey)}`;
+type DatasetRegistration = Pick<PluginDatasetOwnership, "workspaceUid" | "pluginId" | "instanceId" | "installationId" |
+  "datasetId" | "kind" | "schemaVersion" | "storageLocations">;
+type DatasetUninstall = { readonly ownershipKey: string; readonly retentionDays?: number; readonly backendIds: readonly string[] };
+
+interface MigrationProgress {
+  readonly step: MigrationStep;
+  readonly sourceVersion: number;
+  readonly batchSize: number;
+  readonly cursor?: string;
+  readonly totalWritten: number;
+  readonly readyToVerify: boolean;
+  readonly switched?: PluginDatasetOwnership;
+}
 
 export interface PluginDatasetOwnership {
   readonly ownershipKey: string;
@@ -45,6 +66,7 @@ export interface PurgeJobRecord {
   readonly revocationSeq: number;
   readonly state: "scheduled" | "access_blocked_pending_backends" | "verified_purged";
   readonly backendChecks: Readonly<Record<string, "pending" | "verified" | "failed">>;
+  readonly keyCutoffPending?: true;
   readonly lastError?: string;
 }
 
@@ -81,32 +103,32 @@ export interface PurgeBackendAdapter {
 export class PluginDataManager {
   private readonly store: StateStore;
   private readonly now: () => number;
-  private readonly onShortenKeyExpiry?: (scope: string, cutoffMs: number) => void;
-  private readonly onDestroyKey?: (scope: string) => void;
+  private readonly retentionDays: (workspaceUid: WorkspaceUid) => number | undefined;
+  private readonly onShortenKeyExpiry?: (scope: string, cutoffMs: number) => void | Promise<unknown>;
+  private readonly onDestroyKey?: (scope: string) => void | Promise<unknown>;
 
   constructor(options: {
     readonly store: StateStore;
     readonly now?: () => number;
-    readonly onShortenKeyExpiry?: (scope: string, cutoffMs: number) => void;
-    readonly onDestroyKey?: (scope: string) => void;
+    readonly retentionDays?: (workspaceUid: WorkspaceUid) => number | undefined;
+    readonly onShortenKeyExpiry?: (scope: string, cutoffMs: number) => void | Promise<unknown>;
+    readonly onDestroyKey?: (scope: string) => void | Promise<unknown>;
   }) {
     this.store = options.store;
     this.now = options.now ?? Date.now;
+    this.retentionDays = options.retentionDays ?? (() => DEFAULT_PLUGIN_DATA_CONFIG.uninstall_retention_days);
     if (options.onShortenKeyExpiry) this.onShortenKeyExpiry = options.onShortenKeyExpiry;
     if (options.onDestroyKey) this.onDestroyKey = options.onDestroyKey;
   }
 
-  async registerDataset(input: {
-    readonly workspaceUid: WorkspaceUid;
-    readonly pluginId: string;
-    readonly instanceId: string;
-    readonly installationId: string;
-    readonly datasetId: string;
-    readonly kind: "durable" | "rebuildable";
-    readonly schemaVersion: number;
-    readonly storageLocations: readonly string[];
-  }, call: Call): Promise<PluginDatasetOwnership> {
+  async registerDataset(input: DatasetRegistration, call: Call, installation?: StatePrecondition): Promise<PluginDatasetOwnership> {
     const ownershipKey = `${input.workspaceUid}:${input.pluginId}:${input.instanceId}:${input.installationId}:${input.datasetId}`;
+    const key = { collection: DATASET_COLLECTION, key: ownershipKey };
+    if (input.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+    }
+    const existing = await this.store.read<PluginDatasetOwnership>(key, call);
+    if (existing) return verifyRegistration(existing.value);
     const record: PluginDatasetOwnership = {
       ownershipKey,
       workspaceUid: input.workspaceUid,
@@ -123,14 +145,24 @@ export class PluginDataManager {
       storageLocations: [...input.storageLocations],
       keyScope: `plugin_data:${ownershipKey}`,
     };
-    await this.store.commit(
-      {
-        preconditions: [{ collection: DATASET_COLLECTION, key: ownershipKey, expectedVersion: null }],
-        mutations: [{ collection: DATASET_COLLECTION, op: "put", key: ownershipKey, value: record }],
-      },
-      call,
-    );
+    try {
+      await this.store.commit({ preconditions: [{ ...key, expectedVersion: null }, ...(installation ? [installation] : [])],
+        mutations: [{ ...key, op: "put", value: record }] }, call);
+    } catch (error) {
+      if (!(error instanceof SdkError && error.code === ErrorCode.Conflict)) throw error;
+      const winner = await this.store.read<PluginDatasetOwnership>(key, call);
+      if (!winner) throw error;
+      return verifyRegistration(winner.value);
+    }
     return record;
+
+    function verifyRegistration(current: PluginDatasetOwnership) {
+      if (current.status !== "active" || current.schemaVersion !== input.schemaVersion || current.kind !== input.kind ||
+          digestStructured(current.storageLocations) !== digestStructured(input.storageLocations)) {
+        throw createSdkError(ErrorCode.Conflict, "errors.dataset_registration_changed");
+      }
+      return current;
+    }
   }
 
   /**
@@ -145,57 +177,68 @@ export class PluginDataManager {
     readonly operationId: string;
     readonly maxBatchesBeforeInterrupt?: number;
   }, call: Call): Promise<{ readonly completed: boolean; readonly totalWritten: number; readonly nextCursor?: string; readonly ownership: PluginDatasetOwnership }> {
-    const row = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: input.ownershipKey }, call);
-    if (!row || row.value.status !== "active") {
-      throw createSdkError(ErrorCode.Denied, "errors.dataset_not_active", { args: { ownershipKey: input.ownershipKey } });
+    if (!Number.isSafeInteger(input.batchSize) || input.batchSize <= 0 || !Number.isSafeInteger(input.targetSchemaVersion) ||
+        input.targetSchemaVersion <= 0 || !input.operationId || input.operationId.length > 128) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.migration_request_invalid");
+    }
+    const dataset = { collection: DATASET_COLLECTION, key: input.ownershipKey };
+    const row = await this.store.read<PluginDatasetOwnership>(dataset, call);
+    if (!row || row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.Denied, "errors.dataset_not_active");
     }
     const owner = row.value;
-    const step: MigrationStep = {
-      datasetRef: owner.datasetId,
-      sourceRef: owner.activeDataPointer,
-      targetRef: `${owner.ownershipKey}:v${input.targetSchemaVersion}:cand:${input.operationId}`,
-      from: owner.schemaVersion,
-      to: input.targetSchemaVersion,
-      operationId: input.operationId,
-    };
-
-    const pre = await input.migration.preflight(step, call);
-    if (!pre.supported) {
-      throw createSdkError(ErrorCode.InvalidContract, pre.reasonCode ?? "errors.migration_unsupported");
+    const source = { ...dataset, expectedVersion: row.version };
+    const progressKey = { collection: MIGRATION_COLLECTION, key: `${digestStructured(input.ownershipKey)}:${digestStructured(input.operationId)}` };
+    let progress = await this.store.read<MigrationProgress>(progressKey, call);
+    if (progress && (progress.value.step.to !== input.targetSchemaVersion || progress.value.batchSize !== input.batchSize)) {
+      throw createSdkError(ErrorCode.Conflict, "errors.migration_operation_changed");
     }
-
-    const progressKey = `${input.ownershipKey}:${input.operationId}`;
-    const prevProgress = await this.store.read<{ readonly cursor?: string; readonly totalWritten: number }>(
-      { collection: MIGRATION_COLLECTION, key: progressKey },
-      call,
-    );
-    let cursor = prevProgress?.value.cursor;
-    let totalWritten = prevProgress?.value.totalWritten ?? 0;
+    if (progress?.value.switched) return { completed: true, totalWritten: progress.value.totalWritten, ownership: progress.value.switched };
+    if (owner.status !== "active" || (progress && progress.value.sourceVersion !== row.version)) {
+      throw createSdkError(ErrorCode.Conflict, "errors.migration_source_changed");
+    }
+    if (!progress) {
+      const step: MigrationStep = {
+        datasetRef: owner.datasetId, sourceRef: owner.activeDataPointer, targetRef: `${owner.ownershipKey}:v${input.targetSchemaVersion}:cand:${input.operationId}`,
+        from: owner.schemaVersion, to: input.targetSchemaVersion, operationId: input.operationId,
+      };
+      const preflight = await input.migration.preflight(step, call);
+      if (!preflight.supported) throw createSdkError(ErrorCode.InvalidContract, preflight.reasonCode ?? "errors.migration_unsupported");
+      await this.store.commit({ preconditions: [source, { ...progressKey, expectedVersion: null }], mutations: [{
+        ...progressKey, op: "put", value: { step, sourceVersion: row.version, batchSize: input.batchSize, totalWritten: 0,
+          readyToVerify: false } satisfies MigrationProgress,
+      }] }, call);
+      progress = await this.store.read<MigrationProgress>(progressKey, call);
+      if (!progress) throw createSdkError(ErrorCode.NotFound, "errors.migration_progress_missing");
+    }
+    const step = progress.value.step;
     let batchesRun = 0;
-
-    while (true) {
+    while (!progress.value.readyToVerify) {
+      const { cursor, totalWritten } = progress.value;
       if (input.maxBatchesBeforeInterrupt !== undefined && batchesRun >= input.maxBatchesBeforeInterrupt) {
         return { completed: false, totalWritten, ...(cursor ? { nextCursor: cursor } : {}), ownership: owner };
       }
-      const batchId = `${input.operationId}:${owner.datasetId}:${step.from}->${step.to}:${cursor ?? "start"}`;
-      const res = await input.migration.migrateBatch({ ...step, ...(cursor ? { cursor } : {}), limit: input.batchSize, batchId }, call);
-      totalWritten += res.written;
-      cursor = res.next;
-      batchesRun += 1;
-
-      const progressRow = await this.store.read<{ readonly cursor?: string; readonly totalWritten: number }>(
-        { collection: MIGRATION_COLLECTION, key: progressKey },
-        call,
-      );
-      await this.store.commit(
-        {
-          preconditions: [{ collection: MIGRATION_COLLECTION, key: progressKey, expectedVersion: progressRow ? progressRow.version : null }],
-          mutations: [{ collection: MIGRATION_COLLECTION, op: "put", key: progressKey, value: { ...(cursor ? { cursor } : {}), totalWritten } }],
-        },
-        call,
-      );
-
-      if (!cursor) break;
+      const batchId = digestStructured([progressKey.key, cursor ?? null]);
+      const batch = { collection: MIGRATION_BATCH_COLLECTION, key: `${progressKey.key}:${batchId}` };
+      if (await this.store.read(batch, call)) throw createSdkError(ErrorCode.Conflict, "errors.migration_cursor_cycle");
+      call.signal.throwIfAborted();
+      await this.store.commit({ preconditions: [source, { ...progressKey, expectedVersion: progress.version }], mutations: [] }, call);
+      const { written, next, receiptRef } = await input.migration.migrateBatch({ ...step, ...(cursor ? { cursor } : {}), limit: input.batchSize, batchId }, call);
+      if (next !== undefined && (typeof next !== "string" || next.length === 0 || next.length > 4096 || next === cursor)) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.migration_cursor_invalid");
+      }
+      if (typeof receiptRef !== "string" || !receiptRef || receiptRef.length > 4096 || !Number.isSafeInteger(written) || written < 0 ||
+          written > input.batchSize || !Number.isSafeInteger(totalWritten + written)) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.migration_batch_receipt_invalid");
+      }
+      const nextProgress: MigrationProgress = { step, sourceVersion: row.version, batchSize: input.batchSize,
+        ...(next === undefined ? {} : { cursor: next }), totalWritten: totalWritten + written, readyToVerify: next === undefined };
+      await this.store.commit({ preconditions: [source, { ...progressKey, expectedVersion: progress.version }, { ...batch, expectedVersion: null }],
+        mutations: [{ ...progressKey, op: "put", value: nextProgress }, { ...batch, op: "put", value: { receiptDigest: digestStructured(receiptRef), written } }] }, call);
+      progress = await this.store.read<MigrationProgress>(progressKey, call);
+      if (!progress) throw createSdkError(ErrorCode.NotFound, "errors.migration_progress_missing");
+      if (progress.value.switched) return { completed: true, totalWritten: progress.value.totalWritten, ownership: progress.value.switched };
+      batchesRun++;
     }
 
     const verification = await input.migration.verify(step, call);
@@ -205,40 +248,53 @@ export class PluginDataManager {
       });
     }
 
-    // Re-read ownership to ensure no revocation or concurrent write invalidated our migration.
-    const latest = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: input.ownershipKey }, call);
-    if (!latest || latest.value.revocationSeq !== owner.revocationSeq || latest.value.status !== "active") {
-      throw createSdkError(ErrorCode.Conflict, "errors.migration_revoked_midflight");
-    }
-
     const switched: PluginDatasetOwnership = {
-      ...latest.value,
+      ...owner,
       schemaVersion: input.targetSchemaVersion,
       activeDataPointer: step.targetRef,
       postSwitchWrites: 0,
     };
     await this.store.commit(
       {
-        preconditions: [{ collection: DATASET_COLLECTION, key: input.ownershipKey, expectedVersion: latest.version }],
-        mutations: [{ collection: DATASET_COLLECTION, op: "put", key: input.ownershipKey, value: switched }],
+        preconditions: [source, { ...progressKey, expectedVersion: progress.version }],
+        mutations: [{ ...dataset, op: "put", value: switched },
+          { ...progressKey, op: "put", value: { ...progress.value, switched } }],
       },
       call,
     );
-    return { completed: true, totalWritten, ownership: switched };
+    return { completed: true, totalWritten: progress.value.totalWritten, ownership: switched };
+  }
+
+  private async deleteMigrationRecords(ownershipKey: string, call: Call): Promise<void> {
+    const prefix = `${digestStructured(ownershipKey)}:`;
+    for (const collection of [MIGRATION_COLLECTION, MIGRATION_BATCH_COLLECTION]) {
+      let cursor: string | undefined;
+      do {
+        const page = await this.store.scan({ collection, prefix, limit: 100, ...(cursor ? { cursor } : {}) }, call);
+        if (page.items.length) await this.store.commit({
+          preconditions: page.items.map(({ key, version }) => ({ collection, key, expectedVersion: version })),
+          mutations: page.items.map(({ key }) => ({ collection, key, op: "delete" })),
+        }, call);
+        cursor = page.next;
+      } while (cursor);
+    }
   }
 
   async recordPostSwitchWrite(ownershipKey: string, call: Call): Promise<void> {
-    const row = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: ownershipKey }, call);
-    if (!row || row.value.status !== "active") {
-      throw createSdkError(ErrorCode.Denied, "errors.dataset_not_active");
+    const key = { collection: DATASET_COLLECTION, key: ownershipKey };
+    for (let attempt = 0; ; attempt++) {
+      const row = await this.store.read<PluginDatasetOwnership>(key, call);
+      if (!row || row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId) || row.value.status !== "active") {
+        throw createSdkError(ErrorCode.Denied, "errors.dataset_not_active");
+      }
+      try {
+        await this.store.commit({ preconditions: [{ ...key, expectedVersion: row.version }],
+          mutations: [{ ...key, op: "put", value: { ...row.value, postSwitchWrites: row.value.postSwitchWrites + 1 } }] }, call);
+        return;
+      } catch (error) {
+        if (attempt >= 7 || !(error instanceof SdkError && error.code === ErrorCode.Conflict)) throw error;
+      }
     }
-    await this.store.commit(
-      {
-        preconditions: [{ collection: DATASET_COLLECTION, key: ownershipKey, expectedVersion: row.version }],
-        mutations: [{ collection: DATASET_COLLECTION, op: "put", key: ownershipKey, value: { ...row.value, postSwitchWrites: row.value.postSwitchWrites + 1 } }],
-      },
-      call,
-    );
   }
 
   /**
@@ -252,7 +308,10 @@ export class PluginDataManager {
     readonly canPreservePostSwitchWrites: boolean;
   }, call: Call): Promise<PluginDatasetOwnership> {
     const row = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: input.ownershipKey }, call);
-    if (!row) throw createSdkError(ErrorCode.NotFound, "errors.dataset_not_found");
+    if (!row || row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.NotFound, "errors.dataset_not_found");
+    }
+    if (row.value.status !== "active") throw createSdkError(ErrorCode.Denied, "errors.dataset_not_active");
     if (row.value.postSwitchWrites > 0 && !input.canPreservePostSwitchWrites) {
       throw createSdkError(ErrorCode.Conflict, "errors.unsafe_rollback_post_switch_writes", {
         args: { postSwitchWrites: row.value.postSwitchWrites },
@@ -277,22 +336,34 @@ export class PluginDataManager {
    * Seal dataset on uninstall and schedule unattended host purge (T85, T86).
    * `retentionDays = 0` immediately blocks recovery and marks purge due now.
    */
-  async uninstallDataset(input: {
-    readonly ownershipKey: string;
-    readonly retentionDays: number;
-    readonly backendIds: readonly string[];
-  }, call: Call): Promise<{ readonly ownership: PluginDatasetOwnership; readonly purgeJob: PurgeJobRecord }> {
-    const row = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: input.ownershipKey }, call);
-    if (!row) throw createSdkError(ErrorCode.NotFound, "errors.dataset_not_found");
-    const at = this.now();
-    const effectiveDays = row.value.kind === "rebuildable" ? 0 : input.retentionDays;
-    const purgeAt = at + effectiveDays * 86_400_000;
-    const nextRevSeq = row.value.revocationSeq + 1;
+  async uninstallDataset(input: DatasetUninstall, call: Call): Promise<{ readonly ownership: PluginDatasetOwnership; readonly purgeJob: PurgeJobRecord }> {
+    const plan = await this.prepareDatasetUninstall(input, call);
+    if (plan.transaction) await this.store.commit(plan.transaction, call);
+    const persisted = await this.store.read<PurgeJobRecord>({ collection: PURGE_COLLECTION, key: plan.purgeJob.jobId }, call);
+    if (!persisted) throw createSdkError(ErrorCode.NotFound, "errors.dataset_purge_job_missing");
+    return { ownership: plan.ownership, purgeJob: (await this.applyPendingKeyCutoff(plan.ownership, persisted, call)).value };
+  }
 
-    this.onShortenKeyExpiry?.(row.value.keyScope, purgeAt);
-    if (effectiveDays === 0) {
-      this.onDestroyKey?.(row.value.keyScope);
+  async prepareDatasetUninstall(input: DatasetUninstall, call: Call, at = this.now()): Promise<{
+    readonly ownership: PluginDatasetOwnership; readonly purgeJob: PurgeJobRecord; readonly transaction?: StateCommit;
+  }> {
+    const row = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: input.ownershipKey }, call);
+    if (!row || row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.NotFound, "errors.dataset_not_found");
     }
+    const jobId = purgeJobId(input.ownershipKey);
+    const previous = await this.store.read<PurgeJobRecord>({ collection: PURGE_COLLECTION, key: jobId }, call);
+    if (previous) return { ownership: row.value, purgeJob: previous.value };
+    if (row.value.status !== "active") throw createSdkError(ErrorCode.Denied, "errors.dataset_not_active");
+    const configuredDays = this.retentionDays(row.value.workspaceUid) ?? DEFAULT_PLUGIN_DATA_CONFIG.uninstall_retention_days;
+    const requestedDays = input.retentionDays ?? configuredDays;
+    const effectiveDays = row.value.kind === "rebuildable" ? 0 : Math.min(requestedDays, configuredDays);
+    const purgeAt = at + effectiveDays * DAY_MS;
+    if (!Number.isSafeInteger(requestedDays) || requestedDays < 0 || requestedDays > MAX_PLUGIN_UNINSTALL_RETENTION_DAYS ||
+        !Number.isSafeInteger(effectiveDays) || effectiveDays < 0 || !Number.isSafeInteger(purgeAt) || !input.backendIds.length) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_dataset_purge_policy");
+    }
+    const nextRevSeq = row.value.revocationSeq + 1;
 
     const updated: PluginDatasetOwnership = {
       ...row.value,
@@ -301,7 +372,6 @@ export class PluginDataManager {
       uninstalledAt: at,
       purgeAt,
     };
-    const jobId = `purge-${randomUUID()}`;
     const backendChecks: Record<string, "pending" | "verified" | "failed"> = {};
     for (const b of input.backendIds) backendChecks[b] = "pending";
     const purgeJob: PurgeJobRecord = {
@@ -313,19 +383,19 @@ export class PluginDataManager {
       revocationSeq: nextRevSeq,
       state: effectiveDays === 0 ? "access_blocked_pending_backends" : "scheduled",
       backendChecks,
+      keyCutoffPending: true,
     };
 
-    await this.store.commit(
-      {
-        preconditions: [{ collection: DATASET_COLLECTION, key: input.ownershipKey, expectedVersion: row.version }],
+    return { ownership: updated, purgeJob, transaction: {
+        preconditions: [
+          { collection: DATASET_COLLECTION, key: input.ownershipKey, expectedVersion: row.version },
+          { collection: PURGE_COLLECTION, key: jobId, expectedVersion: null },
+        ],
         mutations: [
           { collection: DATASET_COLLECTION, op: "put", key: input.ownershipKey, value: updated },
           { collection: PURGE_COLLECTION, op: "put", key: jobId, value: purgeJob },
         ],
-      },
-      call,
-    );
-    return { ownership: updated, purgeJob };
+    } };
   }
 
   /**
@@ -335,18 +405,27 @@ export class PluginDataManager {
     readonly ownershipKey: string;
     readonly newRetentionDays: number;
   }, call: Call): Promise<PluginDatasetOwnership> {
+    if (!Number.isSafeInteger(input.newRetentionDays) || input.newRetentionDays < 0 ||
+        input.newRetentionDays > MAX_PLUGIN_UNINSTALL_RETENTION_DAYS) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_dataset_purge_policy");
+    }
     const row = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: input.ownershipKey }, call);
-    if (!row || row.value.uninstalledAt === undefined) {
+    if (!row || row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId) ||
+        row.value.uninstalledAt === undefined || row.value.status === "purged") {
       throw createSdkError(ErrorCode.NotFound, "errors.sealed_dataset_not_found");
     }
-    const candidatePurgeAt = row.value.uninstalledAt + input.newRetentionDays * 86_400_000;
+    const policyDays = this.retentionDays(row.value.workspaceUid);
+    const candidatePurgeAt = row.value.uninstalledAt + Math.min(input.newRetentionDays, policyDays ?? Infinity) * DAY_MS;
     const effectivePurgeAt =
       row.value.purgeAt !== undefined ? Math.min(row.value.purgeAt, candidatePurgeAt) : candidatePurgeAt;
 
-    this.onShortenKeyExpiry?.(row.value.keyScope, effectivePurgeAt);
     const expiredNow = this.now() >= effectivePurgeAt;
-    if (expiredNow) {
-      this.onDestroyKey?.(row.value.keyScope);
+    const jobKey = { collection: PURGE_COLLECTION, key: purgeJobId(input.ownershipKey) };
+    const matchingJob = await this.store.read<PurgeJobRecord>(jobKey, call);
+    if (!matchingJob) throw createSdkError(ErrorCode.NotFound, "errors.dataset_purge_job_missing");
+    if (effectivePurgeAt === row.value.purgeAt) {
+      await this.applyPendingKeyCutoff(row.value, matchingJob, call);
+      return row.value;
     }
 
     const updated: PluginDatasetOwnership = {
@@ -355,21 +434,24 @@ export class PluginDataManager {
       revocationSeq: row.value.revocationSeq + 1,
       status: expiredNow ? "purging" : row.value.status,
     };
-    const jobs = await this.store.scan<PurgeJobRecord>({ collection: PURGE_COLLECTION, limit: 500 }, call);
-    const matchingJob = jobs.items.find((j) => j.value.ownershipKey === input.ownershipKey);
-
     await this.store.commit(
       {
-        preconditions: [{ collection: DATASET_COLLECTION, key: input.ownershipKey, expectedVersion: row.version }],
+        preconditions: [
+          { collection: DATASET_COLLECTION, key: input.ownershipKey, expectedVersion: row.version },
+          { ...jobKey, expectedVersion: matchingJob.version },
+        ],
         mutations: [
           { collection: DATASET_COLLECTION, op: "put", key: input.ownershipKey, value: updated },
-          ...(matchingJob
-            ? [{ collection: PURGE_COLLECTION, op: "put" as const, key: matchingJob.key, value: { ...matchingJob.value, purgeAt: effectivePurgeAt } }]
-            : []),
+          { ...jobKey, op: "put", value: { ...matchingJob.value, purgeAt: effectivePurgeAt, revocationSeq: updated.revocationSeq,
+            state: expiredNow ? "access_blocked_pending_backends" : matchingJob.value.state,
+            keyCutoffPending: true } satisfies PurgeJobRecord },
         ],
       },
       call,
     );
+    const persisted = await this.store.read<PurgeJobRecord>(jobKey, call);
+    if (!persisted) throw createSdkError(ErrorCode.NotFound, "errors.dataset_purge_job_missing");
+    await this.applyPendingKeyCutoff(updated, persisted, call);
     return updated;
   }
 
@@ -381,14 +463,21 @@ export class PluginDataManager {
     readonly newInstallationId: string;
   }, call: Call): Promise<PluginDatasetOwnership> {
     const row = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: input.ownershipKey }, call);
-    if (!row) throw createSdkError(ErrorCode.NotFound, "errors.dataset_not_found");
+    if (!row || row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.NotFound, "errors.dataset_not_found");
+    }
     const owner = row.value;
     if (owner.status !== "sealed") {
       throw createSdkError(ErrorCode.Expired, "errors.dataset_recovery_unavailable");
     }
-    if (owner.purgeAt !== undefined && this.now() >= owner.purgeAt) {
+    const policyDays = this.retentionDays(owner.workspaceUid);
+    const policyCutoff = owner.uninstalledAt === undefined || policyDays === undefined ? Infinity :
+      owner.uninstalledAt + policyDays * DAY_MS;
+    if (this.now() >= Math.min(owner.purgeAt ?? Infinity, policyCutoff)) {
       throw createSdkError(ErrorCode.Expired, "errors.dataset_recovery_expired");
     }
+    const purgeJob = await this.store.read<PurgeJobRecord>({ collection: PURGE_COLLECTION, key: purgeJobId(input.ownershipKey) }, call);
+    if (!purgeJob || purgeJob.value.keyCutoffPending) throw createSdkError(ErrorCode.Conflict, "errors.dataset_key_cutoff_pending");
     const newKey = `${owner.workspaceUid}:${owner.pluginId}:${owner.instanceId}:${input.newInstallationId}:${owner.datasetId}`;
     const recovered: PluginDatasetOwnership = {
       ...owner,
@@ -421,22 +510,49 @@ export class PluginDataManager {
   ): Promise<{ readonly verifiedPurged: readonly string[]; readonly pendingBacklog: readonly string[] }> {
     const currentMs = this.now();
     const backendMap = new Map(backends.map((b) => [b.backendId, b]));
-    const jobs = await this.store.scan<PurgeJobRecord>({ collection: PURGE_COLLECTION, limit: 500 }, call);
-
     const verifiedPurged: string[] = [];
     const pendingBacklog: string[] = [];
-
-    for (const row of jobs.items) {
-      const job = row.value;
+    for await (const pending of this.scanPurgeJobs(call)) {
+      let row = pending;
+      let job = row.value;
       if (job.state === "verified_purged") continue;
+      const ownerKey = { collection: DATASET_COLLECTION, key: job.ownershipKey };
+      let ownerRow = await this.store.read<PluginDatasetOwnership>(ownerKey, call);
+      if (!ownerRow) {
+        pendingBacklog.push(job.jobId);
+        continue;
+      }
+      try {
+        const retentionDays = this.retentionDays(ownerRow.value.workspaceUid);
+        if (retentionDays !== undefined && ownerRow.value.uninstalledAt !== undefined &&
+            ownerRow.value.uninstalledAt + retentionDays * DAY_MS < job.purgeAt) {
+          const workspaceUid = ownerRow.value.workspaceUid;
+          const workspaceCall = { ...call, scope: { ...call.scope, workspaceId: String(workspaceUid), workspaceUid } };
+          // Reuse the manual shortening operation so startup reconciliation
+          // records the earlier deadline before contacting the key service.
+          await this.shortenRetention({ ownershipKey: job.ownershipKey, newRetentionDays: retentionDays }, workspaceCall);
+          const refreshed = await this.store.read<PurgeJobRecord>({ collection: PURGE_COLLECTION, key: job.jobId }, call);
+          ownerRow = await this.store.read<PluginDatasetOwnership>(ownerKey, call);
+          if (!refreshed || !ownerRow || refreshed.value.state === "verified_purged") continue;
+          row = refreshed;
+          job = row.value;
+        }
+        if (currentMs < job.purgeAt && !job.keyCutoffPending) continue;
+        if (job.keyCutoffPending) {
+          row = await this.applyPendingKeyCutoff(ownerRow.value, row, call);
+          job = row.value;
+        } else {
+          await this.onDestroyKey?.(ownerRow.value.keyScope);
+        }
+      } catch (error) {
+        call.signal.throwIfAborted();
+        if (error instanceof SdkError && error.code === ErrorCode.LostLease) throw error;
+        pendingBacklog.push(job.jobId);
+        continue;
+      }
       if (currentMs < job.purgeAt) continue;
 
-      const ownerRow = await this.store.read<PluginDatasetOwnership>({ collection: DATASET_COLLECTION, key: job.ownershipKey }, call);
-      const owner = ownerRow?.value;
-      if (owner) {
-        this.onDestroyKey?.(owner.keyScope);
-      }
-
+      const owner = ownerRow.value;
       const nextChecks: Record<string, "pending" | "verified" | "failed"> = { ...job.backendChecks };
       let lastError: string | undefined;
 
@@ -450,12 +566,12 @@ export class PluginDataManager {
         }
         try {
           await adapter.deleteScope({
-            scope: owner?.keyScope ?? job.ownershipKey,
-            locations: owner?.storageLocations ?? [],
+            scope: owner.keyScope,
+            locations: owner.storageLocations,
           });
           const clean = await adapter.verifyPurged({
-            scope: owner?.keyScope ?? job.ownershipKey,
-            locations: owner?.storageLocations ?? [],
+            scope: owner.keyScope,
+            locations: owner.storageLocations,
           });
           nextChecks[backendId] = clean ? "verified" : "failed";
           if (!clean) lastError = `backend_residual_found:${backendId}`;
@@ -465,7 +581,17 @@ export class PluginDataManager {
         }
       }
 
-      const allVerified = Object.values(nextChecks).every((s) => s === "verified");
+      let allVerified = Object.values(nextChecks).every((s) => s === "verified");
+      if (allVerified) {
+        try {
+          await this.deleteMigrationRecords(owner.ownershipKey, call);
+        } catch (error) {
+          call.signal.throwIfAborted();
+          if (error instanceof SdkError && error.code === ErrorCode.LostLease) throw error;
+          allVerified = false;
+          lastError = "migration_state_cleanup_failed";
+        }
+      }
       const nextJob: PurgeJobRecord = {
         ...job,
         state: allVerified ? "verified_purged" : "access_blocked_pending_backends",
@@ -473,28 +599,93 @@ export class PluginDataManager {
         ...(lastError ? { lastError } : {}),
       };
 
-      await this.store.commit(
-        {
-          preconditions: [{ collection: PURGE_COLLECTION, key: job.jobId, expectedVersion: row.version }],
-          mutations: [
-            { collection: PURGE_COLLECTION, op: "put", key: job.jobId, value: nextJob },
-            ...(ownerRow && owner
-              ? [{
-                  collection: DATASET_COLLECTION,
-                  op: "put" as const,
-                  key: owner.ownershipKey,
-                  value: { ...owner, status: allVerified ? ("purged" as const) : ("purging" as const) },
-                }]
-              : []),
-          ],
-        },
-        call,
-      );
+      try {
+        await this.store.commit(
+          {
+            preconditions: [
+              { collection: PURGE_COLLECTION, key: job.jobId, expectedVersion: row.version },
+              { collection: DATASET_COLLECTION, key: job.ownershipKey, expectedVersion: ownerRow.version },
+            ],
+            mutations: [
+              { collection: PURGE_COLLECTION, op: "put", key: job.jobId, value: nextJob },
+              { collection: DATASET_COLLECTION, op: "put", key: owner.ownershipKey,
+                value: { ...owner, status: allVerified ? "purged" : "purging" } satisfies PluginDatasetOwnership },
+            ],
+          },
+          call,
+        );
+      } catch (error) {
+        if (error instanceof SdkError && error.code === ErrorCode.Conflict) continue;
+        throw error;
+      }
 
       if (allVerified) verifiedPurged.push(job.jobId);
       else pendingBacklog.push(job.jobId);
     }
 
     return { verifiedPurged, pendingBacklog };
+  }
+
+  private async applyPendingKeyCutoff(owner: PluginDatasetOwnership, row: StateRow<PurgeJobRecord>, call: Call): Promise<StateRow<PurgeJobRecord>> {
+    if (!row.value.keyCutoffPending) return row;
+    // Persist logical revocation and the deadline before contacting the key
+    // service. An interrupted uninstall leaves a job the host can resume.
+    if (this.now() >= row.value.purgeAt) await this.onDestroyKey?.(owner.keyScope);
+    else await this.onShortenKeyExpiry?.(owner.keyScope, row.value.purgeAt);
+    const { keyCutoffPending: _pending, ...confirmed } = row.value;
+    const key = { collection: PURGE_COLLECTION, key: row.key };
+    await this.store.commit({
+      preconditions: [{ ...key, expectedVersion: row.version }],
+      mutations: [{ ...key, op: "put", value: confirmed }],
+    }, call);
+    const next = await this.store.read<PurgeJobRecord>(key, call);
+    if (!next) throw createSdkError(ErrorCode.NotFound, "errors.dataset_purge_job_missing");
+    return next;
+  }
+
+  async getPurgeSummary(call: Call): Promise<{ readonly pending: number; readonly verified: number }> {
+    const workspace = call.scope.workspaceUid ?? call.scope.workspaceId;
+    let pending = 0;
+    let verified = 0;
+    for await (const { value } of this.scanPurgeJobs(call)) {
+      if (value.workspaceUid !== workspace) continue;
+      if (value.state === "verified_purged") verified++;
+      else pending++;
+    }
+    return { pending, verified };
+  }
+
+  async listDatasetsForInstallation(
+    installationId: string,
+    call: Call,
+  ): Promise<readonly { readonly ownership: PluginDatasetOwnership; readonly purgeJob?: PurgeJobRecord }[]> {
+    const workspace = call.scope.workspaceUid ?? call.scope.workspaceId;
+    const prefix = `${workspace}:`;
+    const results: { readonly ownership: PluginDatasetOwnership; readonly purgeJob?: PurgeJobRecord }[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.scan<PluginDatasetOwnership>(
+        { collection: DATASET_COLLECTION, prefix, ...(cursor ? { cursor } : {}), limit: 200 },
+        call,
+      );
+      for (const item of page.items) {
+        if (item.value.installationId !== installationId) continue;
+        const job = await this.store.read<PurgeJobRecord>({ collection: PURGE_COLLECTION, key: purgeJobId(item.value.ownershipKey) }, call);
+        results.push({ ownership: item.value, ...(job ? { purgeJob: job.value } : {}) });
+      }
+      cursor = page.next;
+    } while (cursor);
+    return results;
+  }
+
+  private async *scanPurgeJobs(call: Call) {
+    let cursor: string | undefined;
+    do {
+      const page = await this.store.scan<PurgeJobRecord>(
+        { collection: PURGE_COLLECTION, ...(cursor ? { cursor } : {}), limit: 500 }, call,
+      );
+      yield* page.items;
+      cursor = page.next;
+    } while (cursor);
   }
 }

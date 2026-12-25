@@ -19,6 +19,7 @@ export const Port = {
   Trigger: "trigger",
   Subscription: "subscription",
   RequestVerifier: "requestVerifier",
+  RequestBodyReader: "requestBodyReader",
   Authenticator: "authenticator",
   Directory: "directory",
   Authorizer: "authorizer",
@@ -158,6 +159,10 @@ export type HookName = `${HookOperation}.${HookPhase}`;
 export const Hook = {
   IngressReceiveBefore: "ingress.receive.before",
   IngressReceiveAfter: "ingress.receive.after",
+  IngressVerifyBefore: "ingress.verify.before",
+  IngressVerifyAfter: "ingress.verify.after",
+  IngressNormalizeBefore: "ingress.normalize.before",
+  IngressNormalizeAfter: "ingress.normalize.after",
   IngressAcceptBefore: "ingress.accept.before",
   IngressAcceptAfter: "ingress.accept.after",
   AuthDecideBefore: "auth.decide.before",

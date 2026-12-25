@@ -1,6 +1,6 @@
 # 上下文管理与模型前缀缓存
 
-在现行实现中，[`compactBuiltinReads`](../../../packages/agents/src/builtin.ts) 通过保留首次完整读取、缩短后续重复读取来减少发送文本，而[模型网关](../../../packages/llm/src/gateway.ts)则记录模型提供方返回的缓存读写 token 与对应单价。前者节省的是本地构造的输入体积，后者反映的是上游服务端真实复用的前缀计算。Admin 统计面板必须把这两类收益严格分开。
+[Pi 工具回包视图](../../../plugins/engine/pi/src/tool-visibility.ts)控制送给模型的输入体积。[模型适配器](../../../plugins/model/providers/src/index.ts)记录提供方报告的缓存读写 token 与对应单价。Admin 分列本地减少的输入量和上游已复用的前缀用量。
 
 工具回包裁剪、阈值公式、压缩算法与故障恢复由[上下文执行规程](context-execution.md)规定；本文档专门约定本地多级缓存与模型提供方前缀缓存。任何缓存策略都无权删除必要代码依据，也无权自行提交会话节点。
 
@@ -134,7 +134,7 @@ context:
 | `GET /api/admin/context/requests/{id}` | 按工作区评审查看权打开实际发送视图、上一次相同前缀对比及用量明细；跨运行对比需两侧均获授权，过期后仅展示聚合汇总 |
 | `POST /api/admin/context/invalidate` | 校验管理权、作用域、缓存层、原因、`expectedVersion` 与 `operationId`；先递增本地 `epoch` 再清对象，返回清理记录与待清计数；远端缓存仅如实汇报实际支持的动作 |
 
-不同协议对输入总量的计量口径并不一致：[Anthropic 适配器](../../../packages/llm/src/anthropic.ts)需要将独立返回的缓存读写 token 加回输入总量，[Copilot 适配器](../../../packages/llm/src/github-copilot.ts)汇总 Pi 返回的 `input`、`cacheRead` 与 `cacheWrite`，而 OpenAI 风格的 `prompt_tokens` 已经包含缓存明细，绝不能重复相加。每个模型适配器必须记录所用字段映射版本，最终结算按请求 ID 去重。缺失字段保持未知；一旦发现“缓存读 + 缓存写 > 总输入”、负值或流中断导致缺少结算，立即标为异常样本，从比率分母中剔除并单独展示异常数量。
+[Anthropic 适配器](../../../plugins/model/providers/src/index.ts)将独立返回的缓存读写 token 加回输入总量。[OpenAI 兼容适配器](../../../plugins/model/openai-compatible/src/index.ts)直接采用已包含缓存明细的 `prompt_tokens`，Copilot 的兼容路径也沿用这个口径。每个模型适配器记录字段映射版本，最终结算按请求 ID 去重。缺字段、负值、缓存读写合计超过输入量或流中断后缺少账单时，单列异常数量，从比率分母剔除。
 
 - **核心指标口径**：**缓存读占比** = 可核对样本的 `Σread / ΣinputTotal`；**请求命中率** = `read > 0` 的请求数 / 明确返回读数的请求数。报表同时列出达到厂商最小缓存长度的合格子集、用量可观测率、缓存写入量、首 token 延迟（p50/p95）、完整请求耗时以及单次有效评审费用。
 - **费用核算**：在互斥计费分类下，`普通输入 = 总输入 − 缓存读 − 缓存写`，各类 token 分别乘以对应价目单价后，再加上输出及其他计费项。例如总输入 10,000、缓存读 6,000、缓存写 1,000 时，普通输入为 3,000；若下一次请求缺失缓存明细，不得按 0 填充，避免把首条 60% 的读占比稀释失真。“同等总量的全额普通输入假设费用”与“实付费用”之差仅作为缓存估算节省，而本地去重省略重复工具文本带来的节省则另列统计。

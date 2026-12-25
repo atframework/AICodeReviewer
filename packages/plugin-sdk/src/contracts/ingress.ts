@@ -1,4 +1,14 @@
-import type { BodyRef, Call, Receipt } from "../schemas/index.js";
+import type { BindingId, BodyRef, Call, Receipt } from "../schemas/index.js";
+
+export const HttpRequestBody = {
+  Binding: "aicr.ingress.request-body" as BindingId,
+  Permission: "ingress:body:read",
+} as const;
+
+export interface RequestBodyReader {
+  /** Return the exact request bytes using a JSON-safe representation. */
+  read(ref: BodyRef, call: Call): Promise<{ readonly base64: string }>;
+}
 
 export interface Route {
   readonly method: "GET" | "POST" | "PUT" | "DELETE";
@@ -29,6 +39,11 @@ export interface Principal {
   readonly scopes: readonly string[];
 }
 
+export interface IssueReviewInput {
+  readonly title: string;
+  readonly body: string;
+}
+
 export interface ReviewIntent {
   readonly sourceInstanceId: string;
   readonly sourceEventId: string;
@@ -48,6 +63,8 @@ export interface ReviewIntent {
   readonly operator?: Principal;
   readonly outputPolicy?: string;
   readonly isFork?: boolean;
+  /** Untrusted issue text supplied by an authenticated trigger. The host stores it with execution details. */
+  readonly issue?: IssueReviewInput;
   readonly payloadDigest: string;
 }
 

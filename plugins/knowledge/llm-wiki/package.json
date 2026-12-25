@@ -11,5 +11,10 @@
   "dependencies": {
     "@aicr/knowledge": "workspace:*",
     "@aicr/plugin-sdk": "workspace:*"
-  }
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json",
+    "templates"
+  ]
 }

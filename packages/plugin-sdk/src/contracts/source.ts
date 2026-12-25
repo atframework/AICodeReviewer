@@ -50,8 +50,10 @@ export interface RevisionSet {
   readonly baseRevision?: string;
   readonly diffBaseRevision?: string;
   readonly headRevision: string;
+  readonly headTimestampMs?: number;
   readonly parentRevisions?: readonly string[];
   readonly repositoryUuid?: string;
+  readonly repositoryPath?: string;
   readonly pegRevision?: string;
   readonly streamName?: string;
   readonly isFork?: boolean;
@@ -87,19 +89,24 @@ export interface TreeRef {
   readonly readOnly: boolean;
 }
 
+interface RepositorySelection {
+  readonly repo: string;
+  readonly repositoryPath?: string;
+}
+
 export interface RevisionSource {
   resolve(input: { readonly repo: string; readonly target: Readonly<Record<string, unknown>> }, call: Call): Promise<RevisionSet>;
-  listChanges(input: { readonly base?: string; readonly head: string; readonly cursor?: string; readonly limit?: Limit }, call: Call): Promise<Page<ChangedFileEntry>>;
-  diff(input: { readonly base?: string; readonly head: string; readonly paths?: readonly string[]; readonly limit: Limit }, call: Call): Promise<BodyRef>;
+  listChanges(input: RepositorySelection & { readonly base?: string; readonly head: string; readonly cursor?: string; readonly limit?: Limit }, call: Call): Promise<Page<ChangedFileEntry>>;
+  diff(input: RepositorySelection & { readonly base?: string; readonly head: string; readonly paths?: readonly string[]; readonly limit: Limit }, call: Call): Promise<BodyRef>;
   listTree(input: TreeQuery, call: Call): Promise<Page<Entry>>;
   statMany(input: Batch, call: Call): Promise<readonly Item<Entry>[]>;
   readMany(input: ReadBatch, call: Call): Promise<readonly Item<BodyRef>[]>;
-  readRange(input: { readonly revision: string; readonly path: string; readonly range?: RangeRef }, call: Call): Promise<BodyRef>;
+  readRange(input: RepositorySelection & { readonly revision: string; readonly path: string; readonly range?: RangeRef }, call: Call): Promise<BodyRef>;
   history?(input: { readonly ref: Ref; readonly cursor?: string }, call: Call): Promise<Page<{ readonly revision: string; readonly author?: string; readonly committedAt?: number }>>;
-  blame?(input: { readonly revision: string; readonly path: string; readonly range?: RangeRef }, call: Call): Promise<Page<AttributionLine>>;
-  materialize(input: { readonly snapshot: string; readonly paths: readonly string[] }, call: Call): Promise<TreeRef>;
+  blame?(input: RepositorySelection & { readonly revision: string; readonly path: string; readonly range?: RangeRef }, call: Call): Promise<Page<AttributionLine>>;
+  materialize(input: RepositorySelection & { readonly snapshot: string; readonly paths: readonly string[]; readonly maxBytes?: number }, call: Call): Promise<TreeRef>;
   release(tree: TreeRef, call: Call): Promise<Receipt>;
-  changeStatus?(input: { readonly changeRef: Ref; readonly cursor?: string }, call: Call): Promise<ChangeStatusResult>;
+  changeStatus?(input: RepositorySelection & { readonly changeRef: Ref; readonly cursor?: string }, call: Call): Promise<ChangeStatusResult>;
 }
 
 export interface Lease {
@@ -127,8 +134,8 @@ export interface IndexRef {
 }
 
 export interface Indexer {
-  build(input: { readonly tree: TreeRef; readonly version: string }, call: Call): Promise<IndexRef>;
-  incremental(input: { readonly previous: IndexRef; readonly deltaRef: Ref }, call: Call): Promise<IndexRef>;
+  build(input: { readonly tree: TreeRef; readonly version: string; readonly knowledgeScope?: string }, call: Call): Promise<IndexRef>;
+  incremental(input: { readonly previous: IndexRef; readonly deltaRef: Ref; readonly tree?: TreeRef }, call: Call): Promise<IndexRef>;
   verify(input: { readonly index: IndexRef; readonly snapshot: string }, call: Call): Promise<{ readonly complete: boolean; readonly coverageRatio: number }>;
   stats(index: IndexRef, call: Call): Promise<{ readonly files: number; readonly bytes: number; readonly builtAt: number }>;
   expire(index: IndexRef, call: Call): Promise<Receipt>;

@@ -1,6 +1,6 @@
 # Skill 的发现、用户调用与撤销
 
-在现行代码中，[评审准备模块](../../../packages/core/src/review-preparation.ts)会把 `forceSkills` 传给[仓库资源发现器](../../../packages/core/src/prompt-manager.ts)。当前发现器不仅通过正文里的 `## Applies To` 挑选技能，还会把 `forceSkills` 点名的条目强制拉回；随后 [Worker](../../../packages/agents/src/builtin-worker.ts) 直接把技能正文追加到系统提示词中。这就导致一个隐患：即便 Pi 在模型目录里隐藏了某条技能，它的完整正文仍然可能绕道进入模型上下文。
+[评审技能入口](../../../packages/review/src/skills/runtime-skills.ts)读取可信资源快照。它分别准备自动选择的目录和用户手动调用的条目，启用后才加载正文。授权检查适用于路径匹配、技能路由和强制选择。
 
 **核心设计决定**：当技能声明了 `disable-model-invocation: true` 时，系统依然会扫描其元数据、校验格式并登记版本，但**只有经授权用户主动发起调用后**，才允许向指定节点加载该技能。在用户显式调用之前，绝不向模型暴露其名称、说明、路径、引用资料或触发入口，也不允许自动路径匹配、`force_skills` 或其他技能依赖将其带入。无人值守的自动评审同样严格遵守这条规则。
 
@@ -39,10 +39,10 @@ disable-model-invocation: false
 
 ## 路径匹配和 `force_skills` 是什么
 
-[现有单元测试](../../../packages/core/test/prompt-manager.test.ts)以 `security-audit` 为例，演示了迁移前的两种自动选择机制（假定其 `SKILL.md` 在 `## Applies To` 下声明了 `src/auth/**`）：
+[技能回归用例](../../../packages/review/test/p07-specialists-tools-billion-context-skills.test.ts)从可信目录固定技能和路径规则。以 `security-audit` 为例，在 `SKILL.md` 文件头的 `paths` 声明了 `src/auth/**` 后，可用以下两种自动选择方式。
 
 - **路径匹配**：将本次改动的文件路径与技能声明的通配规则逐一比对，只要任意改动文件命中任意规则，该技能就进入候选（未声明路径时视作全仓适用）。
-- **按名称强制选择**：由[工作区配置](../../../packages/core/src/config.ts)控制，[服务启动逻辑](../../../packages/server/src/bootstrap.ts)读取 `prompt.force_skills`（例如 `prompt.force_skills: [security-audit]`）。发现器按 `SKILL.md` 中的 `name` 把因路径未命中而跳过的技能重新选入；已选中的不重复加入，未安装或未发现的技能不会凭空生效。
+- **按名称强制选择**。在[全局默认或工作区配置](../../../packages/runtime/src/config/platform-config.ts)中设置 `skills.force_skills: [security-audit]`。宿主在已发现且可自动调用的技能中按 `name` 查找，允许跳过路径条件，同一技能只加入一次。
 
 | 本次改动的文件 | 是否配置 `force_skills: [security-audit]` | 普通技能的选择结果 |
 | --- | --- | --- |
@@ -51,13 +51,13 @@ disable-model-invocation: false
 | 仅 `README.md` | 是 | 跳过路径限制，按名称强制选中 |
 | `src/auth/login.ts` | 是 | 仍只选中一次，不重复加入 |
 
-上表反映的是现行发现器的行为（“选中”代表进入候选，随后 `assemblePrompt` 还会按配额裁剪）。在新平台中，路径命中只产生候选资格：按[全局与工作区开关](skill-routing.md#全局默认值与工作区开关)分流后，规则组按固定顺序和上限加载，路由组交由模型决定是否加载正文；而经批准的 `force_skills` 由宿主直接列入加载计划，模型无权将其移除（若必需绑定缺失则按规则阻塞）。
+路径命中只产生候选资格。按[全局与工作区开关](skill-routing.md#全局默认值与工作区开关)分流后，规则组按固定顺序和上限加载，路由组由模型在候选内选择正文。宿主直接安排已授权的强制项，必需绑定缺失时按配置阻塞。
 
 需要特别注意：**无论是路径匹配还是 `force_skills`，都没有证明用户针对本次评审主动发起了调用**。因此在新平台中，一旦上述技能被设为仅限手动调用，表中的四种情况全都不会自动加载——工作区静态配置不能替代某次评审中的用户显式确认。
 
-## 现状和可复现实验
+## 迁移前实验与当前回归
 
-将前文的顶层 `paths` 格式示例直接输入现行代码测试时，当前 AICR 对 `src/auth/login.ts` 和 `README.md` 均判定为全仓适用；而本机安装的 Pi 1.9.0 能发现该技能，但返回的技能对象不含 `paths`。因此必须等目标宿主解析器落地后，再迁移仓库内的技能文件。
+迁移前把顶层 `paths` 交给旧版 AICR 时，两个路径都被判定为全仓适用。Pi 1.9.0 能发现该技能，但它返回的技能对象没有 `paths`。现在由 AICR 宿主解析顶层路径，Pi 接收已经筛选的候选。
 
 下面用迁移前的正文规则构造可复现对照：新建 `.agents/skills/demo-manual/SKILL.md`（做集成测试时可在正文附加一段唯一标记，用于检查最终发往模型的报文）：
 
@@ -76,14 +76,14 @@ disable-model-invocation: true
 - `src/auth/**`
 ```
 
-| 测试输入 | 当前代码 / 依赖的实测行为 | 迁至 `paths` 后的目标行为 |
+| 测试输入 | 迁移前实测行为 | 迁至 `paths` 后的目标行为 |
 | --- | --- | --- |
 | `discoverRepoPromptAssets`，变更 `src/auth/demo.ts` | 被选中 | 仅登记到管理清单，自动候选为空 |
 | 变更改为 `src/test/demo.ts` | 未选中 | 仅登记到管理清单，自动候选为空 |
 | 上一输入叠加 `forceSkills: ["demo-manual"]` | 再次被选中 | 依然不选中，并记录配置规则冲突 |
 | Pi 1.9.0 `loadSkills` 与 `formatSkillsForPrompt` | 识别 `true`，模型目录不含该项 | 保持该行为，并同步封堵 AICR 正文拼接路径 |
 
-上述实验分别直接调用了两个发现器，未发起真实模型请求。后续回归须继续保留[现有普通技能强制选择测试](../../../packages/core/test/prompt-manager.test.ts)，并新增端到端用例核查 Worker 发出的最终模型请求、工具目录和实际文件读取次数——仅检查发现器的命中列表不足以证明正文未被隐式注入。
+迁移前实验直接调用发现器。[当前正式入口回归](../../../packages/server/test/p13-deployment-migration-and-acceptance.test.ts)也核对 Pi 发出的模型请求与用户手动调用后的执行记录，验证未授权的技能不会进入模型输入。
 
 ## 目录可见性、调用方式与授权规则
 
@@ -111,7 +111,7 @@ disable-model-invocation: true
 
 ## 用户怎样启动一次调用
 
-[现行内置控制协议](../../../packages/agents/src/builtin-protocol.ts)禁止以 `/` 开头的纠偏与追问文本。经查 [Pi 1.9.0 会话源码](https://raw.githubusercontent.com/earendil-works/pi/v1.9.0/packages/coding-agent/src/core/agent-session.ts)，输入展开存在两个入口：首次 `prompt` 可通过 `expandPromptTemplates: false` 关闭展开，但 `steer` 和 `followUp` 经过 `_queueUserInput` 后依然会按技能命令展开。因此，仅仅关闭首次展开无法堵住整场会话的漏洞。
+[评审输入入口](../../../packages/review/src/pipeline/review-input.ts)禁止以 `/` 开头的纠偏与追问文本。Pi 1.9.0 的首次 `prompt`、`steer` 和 `followUp` 都可能展开命令。宿主以类型区分普通输入和操作员确认的技能调用，并关闭 Pi 的额外技能目录扫描。
 
 新平台适配器彻底关闭初始命令展开、保留控制文本拦截，并接管 Pi 资源加载器：仅限手动调用的技能根本不进入 Pi 可按名检索的 `getSkills` 列表，用户授权后由宿主按固定内容摘要直接注入具名段，后续输入处理器严禁将普通文本改写为技能命令。验收测试会分别从 `prompt`、`steer`、`followUp` 及扩展改写后的输入投递同一条 `/skill:...` 文本，验证不会触发任何额外资源读取。
 
@@ -124,6 +124,8 @@ disable-model-invocation: true
 | `GET /skills` | `nodeId`、`executionId`、`expectedLeaf`、`cursor` | 返回按当前用户权限过滤的手动技能菜单（含 ID、版本摘要、来源、适用提示、参数 schema 与依赖），绝不将其充当模型自动目录 |
 | `POST /skill-invocations` | 下述 `SkillCommand`，须经身份认证与防重放校验 | 返回 `202`、`invocationId` 与受理记录；同幂等键同载荷返回原记录；版本/节点漂移或同键异参返回 `409`，无权限返回 `403`，参数非法返回 `422` |
 | `DELETE /skill-invocations/{id}` | `operationId` 与预期版本 | 撤销尚未消费的队列命令，或令活动授权在下一次调用前失效；返回最终状态，重复撤销幂等 |
+
+当前 Admin 客户端以 `nodeId`、`planVersion`、`expectedLeaf` 查询菜单，响应包含 `executionId`。提交和撤销使用 `{command, confirmation}`。本地账号从 `plugin_platform.host.local_review_operators` 读取，工作区控制令牌和本地账号分别核验。操作员账号密码摘要由 `password_hash_env` 注入，口令只用于本次确认。仓库技能未声明参数校验时传入空的 `args`。菜单只显示当前节点可确认的版本和依赖，待消费命令、正文与审计信息随评审详情到期清理。
 
 ```ts
 type SkillCommand = {
@@ -149,5 +151,7 @@ type SkillActivation = {
 3. **安全边界激活**：在下一个安全的 `input.consume` 边界，宿主复核会话节点、用户权限、版本摘要与依赖链。若等待期间节点已经推进或操作者权限被撤销，命令记为 `discarded` 并提示界面重新确认。通过校验后，宿主把用户显式命令与自动选择结果合并，按来源、技能与摘要去重并检查上下文空间——如果装不下用户显式要求的内容，先走[上下文压缩流程](context-execution.md)腾出空间，仍装不下则明确失败而不假报已消费。正文引用、授权 ID、输入序号与检查点同事务提交，后续同一请求的重放或网络重试均复用该版本正文。
 4. **作用域与禁止继承**：一次用户显式授权的有效期止于“本次人工指令收尾、授权到期、目标节点结束或用户主动撤销”四者中最早发生者。同一执行的后续回合、起始节点的直系后继及当次压缩可以沿用该激活状态（检查点恢复前须复核授权与节点祖先关系）；但新尝试更换 `executionId`、会话分叉、重规划替换节点、下一次独立追问以及派生的子 Agent 一律不继承。所有相关消息、派生摘要与缓存均标注来源，每次 `skill.read` 和模型发送前再次核验，防止普通目录或工具绕开权限。
 5. **立即撤销与清理**：调用 `skill.revoke` 后凭证立即失效，宿主阻断后续模型发送并尽力取消在途调用，随后由 `skill.deactivate` 回收读取句柄与挂载，且失效后的迟到响应不能提交新结论。下一轮上下文从不含该技能的安全节点重建，若无法彻底剥离派生内容则直接中止该节点。已经发往远端模型的历史报文无法追回，按[回放保留规则](sdd.md)经密钥遮蔽后保留至到期供审计，绝不再作新上下文；如果触发了[技能删除或版本更新](skill-summary-lifecycle.md)，则立刻封锁回放中的受影响摘要片段并启动清理。
+
+Pi 当前在队列消费、工具派发、模型请求前后和报告提交时核对有效授权。会话已经包含手动技能时，撤销或超期使该节点停止，并记录已经发送的模型费用。报告事务校验依赖的调用记录版本，避免撤销与提交交错。当前会话包含手动技能时，独立追问和子任务委派需要干净会话，恢复与分叉继续按 T22 验收。
 
 最后需要明确边界：仅限手动调用属于行为控制而非代码保密机制。如果待审代码提交本身修改了仓库中的 `SKILL.md`，评审依然需要查看该文件的 diff，但它仅作为不可信待审代码呈现，绝不会被解析为调用意图或注册为生效技能。真正需要保密的内部技能正文，必须存放在宿主隔离资源存储中，绝不挂载给通用文件工具；验收时需分开检查代码依据段与指令段，且不对模型从公开源码自行推断出的信息作保密承诺。

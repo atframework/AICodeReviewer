@@ -19,31 +19,48 @@ per-provider setup; the auth mechanism for each is summarized in
 
 ### Gitea / Forgejo
 
-Add a trigger and point a repository webhook at AICR.
+Bind the local Git repository, webhook secret, and comment channel to the workspace.
 
 ```yaml
-triggers:
-  - name: gitea
-    kind: gitea              # use "forgejo" for Forgejo instances
-    base_url: https://git.example.com
-    token_env: AICR_GITEA_TOKEN                 # outbound (post comments, read files)
-    webhook_secret_env: AICR_WEBHOOK_SECRET      # inbound (HMAC verification)
-    # Optional file filters (omit = analyze everything):
-    # watch_path: ["src/", "include/"]
-    # include_cr_file: ["**/*.cpp", "**/*.h"]
-    # exclude_cr_file: ["**/*.gen.cpp"]
+plugin_platform:
+  schema_version: "1.0.0"
+  defaults: {}
+  workspaces:
+    payments:
+      # Map the full Gitea repository name to an existing local Git repository.
+      git_repositories: { "org/payments": ./repositories/payments }
+      webhooks:
+        - provider: gitea
+          # This environment variable holds the webhook signing secret.
+          secret_env: AICR_WEBHOOK_SECRET
+          # Accept callbacks for these repositories.
+          repositories: ["org/payments"]
+      knowledge:
+        # Pin issue triage to this trusted branch at admission.
+        trusted_integration_ref: refs/heads/main
+      outputs:
+        channels:
+          - id: gitea-comments
+            plugin_id: "@aicr/plugin-integration-gitea"
+            # Use the Gitea API base URL, including /api/v1.
+            endpoint: https://git.example.com/api/v1
+            repository_id: org/payments
+            # This environment variable holds a token with comment permission.
+            token_env: AICR_GITEA_TOKEN
 ```
 
 Webhook setup in Gitea:
 
 1. **Repository → Settings → Webhooks → Add Webhook → Gitea**
-2. **Target URL**: `http://<aicr-host>:8080/webhooks/gitea`
+2. **Target URL**: `https://<aicr-host>/webhooks/payments/gitea`. Append `/forgejo` for Forgejo webhooks.
 3. **Content type**: `application/json`
 4. **Secret**: the same value as `AICR_WEBHOOK_SECRET`
-5. **Events**: check **Pull Request**. For automatic re-review when a reviewer
+5. **Events**: select **Pull Request**, **Push**, or **Issues** as needed. For automatic re-review when a reviewer
    is requested, also enable the `pull_request_review_request` event; AICR
    triggers on the `review_requested` action and ignores
    `review_request_removed`.
+
+For opened or reopened issues, AICR pins the trusted branch, redacts credentials from the issue text, and sends the analysis back to the same issue through the configured channel. Redelivery returns the original admission receipt. See the [Gitea webhook documentation](https://docs.gitea.com/usage/repository/webhooks/) for callback and signature fields.
 
 ### GitHub
 

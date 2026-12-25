@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
 
 import { createSdkError, ErrorCode } from "../errors/index.js";
-import { ALL_PORTS, HOOK_OPERATIONS, type HookOperation, type PortName } from "../events/index.js";
+import { ALL_PORTS, HOOK_OPERATIONS, Port, type HookOperation, type PortName } from "../events/index.js";
 import { validateContract } from "../schemas/index.js";
 
 const pluginIdPattern = /^[a-z][a-z0-9]*(?:\.[a-z0-9][a-z0-9-]*)+$/u;
@@ -58,6 +58,16 @@ export const pluginDataDeclarationSchema = z.object({
 
 export type PluginDataDeclaration = z.infer<typeof pluginDataDeclarationSchema>;
 
+const evaluationContributionSchema = z.strictObject({
+  contribution: z.string().min(1).max(128),
+  metricVersion: z.string().regex(semverPattern),
+  points: z.array(z.strictObject({
+    key: z.string().regex(/^[a-z][a-z0-9_.-]{0,159}$/u),
+    version: z.string().regex(semverPattern),
+    unit: z.enum(["ratio", "count", "ms", "usd_micros"]),
+  })).min(1).max(32),
+});
+
 export const pluginManifestSchema = z.object({
   id: z.string().regex(pluginIdPattern, "plugin id must be dot-separated lowercase segments"),
   version: z.string().regex(semverPattern, "version must be valid semver"),
@@ -73,6 +83,7 @@ export const pluginManifestSchema = z.object({
   prompts: z.array(z.string().regex(relativeFilePattern)).default([]),
   locales: z.record(z.string().min(1), z.string().regex(relativeFilePattern)).default({}),
   data: z.array(pluginDataDeclarationSchema).default([]),
+  evaluation: z.array(evaluationContributionSchema).max(8).optional(),
 }).strict().superRefine((manifest, ctx) => {
   const providedKeys = new Set<string>();
   for (const [index, entry] of manifest.provides.entries()) {
@@ -96,6 +107,20 @@ export const pluginManifestSchema = z.object({
       });
     }
     datasetIds.add(dataset.id);
+  }
+  const scorerIds = new Set<string>();
+  for (const [index, scorer] of (manifest.evaluation ?? []).entries()) {
+    if (scorerIds.has(scorer.contribution) || !providedKeys.has(Port.Scorer + ":" + scorer.contribution)) {
+      ctx.addIssue({ code: "custom", path: ["evaluation", index, "contribution"], message: "evaluation requires a unique scorer contribution" });
+    }
+    scorerIds.add(scorer.contribution);
+    const metricIds = new Set<string>();
+    for (const [pointIndex, point] of scorer.points.entries()) {
+      if (!point.key.startsWith(manifest.id + ".") || metricIds.has(point.key)) {
+        ctx.addIssue({ code: "custom", path: ["evaluation", index, "points", pointIndex, "key"], message: "metric key must be unique in the plugin namespace" });
+      }
+      metricIds.add(point.key);
+    }
   }
 });
 

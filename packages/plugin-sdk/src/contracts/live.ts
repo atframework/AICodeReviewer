@@ -24,6 +24,15 @@ export function mergeReviewDetailsRetentionConfig(layers: {
   };
 }
 
+export type TimelineNodeState = "succeeded" | "failed" | "blocked" | "reused";
+
+export interface ReusedAttemptOrigin {
+  readonly planVersion: number;
+  readonly executionId: string;
+  readonly attemptId: string;
+  readonly seq?: number;
+}
+
 export interface TimelineEventHeader {
   readonly runId: string;
   readonly seq: number;
@@ -31,6 +40,8 @@ export interface TimelineEventHeader {
   readonly executionId: string;
   readonly attemptId: string;
   readonly nodeId: string;
+  readonly nodeState?: TimelineNodeState;
+  readonly reusedFrom?: ReusedAttemptOrigin;
   readonly sessionId?: string;
   readonly turnId?: string;
   readonly parentId?: string;

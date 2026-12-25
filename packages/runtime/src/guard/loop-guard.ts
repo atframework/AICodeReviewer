@@ -11,6 +11,8 @@ import {
   type LoopGuardConfig,
 } from "@aicr/plugin-sdk/contracts/telemetry";
 
+export { parseRetryAfterMs } from "@aicr/plugin-sdk/contracts/model";
+
 export type GuardDimension = "node_turns" | "run_model_sends" | "run_tool_intents" | "run_replans";
 
 export interface DimensionCounter {
@@ -36,6 +38,7 @@ export interface GuardLedgerState {
     readonly turns: DimensionCounter;
     readonly stalledTurns: number;
     readonly finalizeConsumed: boolean;
+    readonly lastOutcome?: { readonly turn: number; readonly action: TurnOutcome };
     readonly recentActions: readonly {
       readonly intentKey: string;
       readonly resultKey: string;
@@ -52,6 +55,8 @@ export interface GuardLedgerState {
     readonly reasonCode: string;
   }>>;
 }
+
+type TurnOutcome = "continue" | "warn_stall" | "force_finalize" | "stop";
 
 const GUARD_COLLECTION = "guard_state";
 const RETRY_COLLECTION = "retry_window";
@@ -76,22 +81,6 @@ function initialGuardState(runId: string, config: LoopGuardConfig): GuardLedgerS
     nodes: {},
     receipts: {},
   };
-}
-
-/**
- * Parse RFC 9110 §10.2.3 Retry-After header (delay-seconds or HTTP-date).
- */
-export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs: number): number | undefined {
-  if (!headerValue) return undefined;
-  const trimmed = headerValue.trim();
-  if (/^\d+$/u.test(trimmed)) {
-    return Number.parseInt(trimmed, 10) * 1000;
-  }
-  const parsedDate = Date.parse(trimmed);
-  if (!Number.isNaN(parsedDate)) {
-    return Math.max(0, parsedDate - nowMs);
-  }
-  return undefined;
 }
 
 /**
@@ -320,58 +309,72 @@ export class LoopGuardLedger {
     readonly runId: string;
     readonly nodeId: string;
     readonly madeProgress: boolean;
+    readonly turn?: number;
     readonly toolAction?: { readonly intentKey: string; readonly resultKey: string; readonly obligationId: string };
     readonly config?: LoopGuardConfig;
-  }, call: Call): Promise<{ readonly action: "continue" | "warn_stall" | "force_finalize" | "stop"; readonly stalledTurns: number }> {
+  }, call: Call): Promise<{ readonly action: TurnOutcome; readonly stalledTurns: number }> {
     const cfg = input.config ?? DEFAULT_LOOP_GUARD_CONFIG;
-    const existing = await this.store.read<GuardLedgerState>({ collection: GUARD_COLLECTION, key: input.runId }, call);
-    const current = existing?.value ?? initialGuardState(input.runId, cfg);
-    const node = current.nodes[input.nodeId] ?? {
-      turns: makeCounter(current.config.max_node_turns, current.config.redundancy_reserve_ratio),
-      stalledTurns: 0,
-      finalizeConsumed: false,
-      recentActions: [],
-    };
-
-    const nextStalled = input.madeProgress ? 0 : node.stalledTurns + 1;
-    const nextRecent = input.toolAction
-      ? [...node.recentActions, { ...input.toolAction, madeProgress: input.madeProgress }].slice(-32)
-      : node.recentActions;
-
-    let action: "continue" | "warn_stall" | "force_finalize" | "stop" = "continue";
-    let finalizeConsumed = node.finalizeConsumed;
-    if (nextStalled >= current.config.stall_stop_turns) {
-      if (!finalizeConsumed) {
-        action = "force_finalize";
-        finalizeConsumed = true;
-      } else {
-        action = "stop";
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const existing = await this.store.read<GuardLedgerState>({ collection: GUARD_COLLECTION, key: input.runId }, call);
+      const current = existing?.value ?? initialGuardState(input.runId, cfg);
+      const node = current.nodes[input.nodeId] ?? {
+        turns: makeCounter(current.config.max_node_turns, current.config.redundancy_reserve_ratio),
+        stalledTurns: 0,
+        finalizeConsumed: false,
+        recentActions: [],
+      };
+      if (input.turn !== undefined && node.lastOutcome) {
+        if (input.turn === node.lastOutcome.turn) return { action: node.lastOutcome.action, stalledTurns: node.stalledTurns };
+        if (input.turn < node.lastOutcome.turn) throw createSdkError(ErrorCode.Conflict, "errors.guard_turn_regressed");
       }
-    } else if (nextStalled >= current.config.stall_warn_turns) {
-      action = "warn_stall";
-    }
 
-    const nextState: GuardLedgerState = {
-      ...current,
-      nodes: {
-        ...current.nodes,
-        [input.nodeId]: {
-          ...node,
-          stalledTurns: nextStalled,
-          finalizeConsumed,
-          recentActions: nextRecent,
+      const nextStalled = input.madeProgress ? 0 : node.stalledTurns + 1;
+      const nextRecent = input.toolAction
+        ? [...node.recentActions, { ...input.toolAction, madeProgress: input.madeProgress }].slice(-32)
+        : node.recentActions;
+
+      let action: TurnOutcome = "continue";
+      let finalizeConsumed = node.finalizeConsumed;
+      if (nextStalled >= current.config.stall_stop_turns) {
+        if (!finalizeConsumed) {
+          action = "force_finalize";
+          finalizeConsumed = true;
+        } else {
+          action = "stop";
+        }
+      } else if (nextStalled >= current.config.stall_warn_turns) {
+        action = "warn_stall";
+      }
+
+      const nextState: GuardLedgerState = {
+        ...current,
+        nodes: {
+          ...current.nodes,
+          [input.nodeId]: {
+            ...node,
+            stalledTurns: nextStalled,
+            finalizeConsumed,
+            recentActions: nextRecent,
+            ...(input.turn !== undefined ? { lastOutcome: { turn: input.turn, action } } : {}),
+          },
         },
-      },
-    };
+      };
 
-    await this.store.commit(
-      {
-        preconditions: [{ collection: GUARD_COLLECTION, key: input.runId, expectedVersion: existing ? existing.version : null }],
-        mutations: [{ collection: GUARD_COLLECTION, op: "put", key: input.runId, value: nextState }],
-      },
-      call,
-    );
-    return { action, stalledTurns: nextStalled };
+      try {
+        await this.store.commit(
+          {
+            preconditions: [{ collection: GUARD_COLLECTION, key: input.runId, expectedVersion: existing ? existing.version : null }],
+            mutations: [{ collection: GUARD_COLLECTION, op: "put", key: input.runId, value: nextState }],
+          },
+          call,
+        );
+        return { action, stalledTurns: nextStalled };
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(ErrorCode.Conflict)) continue;
+        throw error;
+      }
+    }
+    throw createSdkError(ErrorCode.Conflict, "errors.guard_cas_exhausted");
   }
 }
 
@@ -397,7 +400,20 @@ export class SharedRetryBudget {
     this.now = options.now ?? Date.now;
   }
 
+  async cooldownUntil(scopeKey: string, call: Call): Promise<number> {
+    const row = await this.store.read<RetryBucketState>({ collection: RETRY_COLLECTION, key: digestStructured({ scopeKey }) }, call);
+    return row?.value.cooldownUntilMs ?? 0;
+  }
+
   async tryConsume(scopeKey: string, call: Call, cooldownMs = 0): Promise<{ readonly allowed: boolean; readonly notBeforeMs: number }> {
+    return this.update(scopeKey, call, cooldownMs, true);
+  }
+
+  async rememberCooldown(scopeKey: string, call: Call, cooldownMs: number): Promise<void> {
+    if (cooldownMs > 0) await this.update(scopeKey, call, cooldownMs, false);
+  }
+
+  private async update(scopeKey: string, call: Call, cooldownMs: number, consume: boolean): Promise<{ readonly allowed: boolean; readonly notBeforeMs: number }> {
     const key = digestStructured({ scopeKey });
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const currentMs = this.now();
@@ -412,12 +428,12 @@ export class SharedRetryBudget {
       const availableTokens = Math.min(this.burst, prev.tokens + refilled);
       const effectiveCooldown = Math.max(prev.cooldownUntilMs, cooldownMs > 0 ? currentMs + cooldownMs : 0);
 
-      if (availableTokens < 1) {
-        return { allowed: false, notBeforeMs: Math.max(effectiveCooldown, currentMs + Math.ceil(60_000 / this.refillPerMinute)) };
-      }
+      const allowed = !consume || availableTokens >= 1;
+      const notBeforeMs = allowed ? effectiveCooldown : Math.max(effectiveCooldown, currentMs + Math.ceil(60_000 / this.refillPerMinute));
+      if ((!consume || !allowed) && effectiveCooldown === prev.cooldownUntilMs) return { allowed, notBeforeMs };
 
       const nextState: RetryBucketState = {
-        tokens: availableTokens - 1,
+        tokens: consume && allowed ? availableTokens - 1 : availableTokens,
         lastRefillMs: currentMs,
         cooldownUntilMs: effectiveCooldown,
       };
@@ -429,7 +445,7 @@ export class SharedRetryBudget {
           },
           call,
         );
-        return { allowed: true, notBeforeMs: effectiveCooldown };
+        return { allowed, notBeforeMs };
       } catch (error) {
         if (error instanceof Error && error.message.includes(ErrorCode.Conflict)) continue;
         throw error;

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { renameSync, statSync } from "node:fs";
+import { renameSync } from "node:fs";
 import {
   copyFile,
   link,
@@ -433,7 +433,7 @@ export class TgrepIndexManager {
       await publishJson(join(snapshot, READY_FILE), meta);
     };
     try {
-      if (!scope) await this.run("tgrep", ["--version"], signal);
+      if (!scope) await this.toolVersion(signal);
       await mkdir(checkoutDir);
       await this.archive(input.sourceRoot, input.revision, checkoutDir, signal);
       let fullOutcome: "unsupported" | "unavailable" | "isolation_unavailable" | "fallback" = "unavailable";
@@ -480,7 +480,7 @@ export class TgrepIndexManager {
   }
 
   private runIndex(checkoutDir: string, indexDir: string, signal: AbortSignal): Promise<void> {
-    return this.run("tgrep", ["index", "--no-ignore", "--hidden", "--index-path", indexDir, checkoutDir], signal);
+    return this.run(this.config.executable ?? "tgrep", ["index", "--no-ignore", "--hidden", "--index-path", indexDir, checkoutDir], signal);
   }
 
   private async createSandboxIndex(
@@ -531,7 +531,7 @@ export class TgrepIndexManager {
 
   private async toolVersion(signal?: AbortSignal): Promise<string> {
     const deadline = AbortSignal.timeout(3000);
-    const child = this.spawnProcess("tgrep", ["--version"], {
+    const child = this.spawnProcess(this.config.executable ?? "tgrep", ["--version"], {
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
     });
@@ -554,6 +554,7 @@ export class TgrepIndexManager {
     const producer = this.spawnProcess(
       "git",
       [
+        "--no-replace-objects",
         "-C",
         sourceRoot,
         "archive",
@@ -751,11 +752,8 @@ export class TgrepIndexManager {
             if (!cacheIdentity) continue;
             const retired = join(cacheRoot, `${RETIRED_PREFIX}${randomUUID()}`);
             const moved = await this.snapshotLeases.retire({ root: cacheIdentity.id, snapshot: basename(snapshot.path) }, () => {
-              const ready = statSync(join(snapshot.path, READY_FILE), { throwIfNoEntry: false });
-              const lastUsed = ready ?? statSync(snapshot.path, { throwIfNoEntry: false });
-              if (!lastUsed) return false;
-              const staleAfter = ready ? this.config.cleanupAfterMs : Math.max(this.config.buildTimeoutMs, this.config.cleanupAfterMs);
-              if (!snapshot.invalid && !superseded && this.now() - lastUsed.mtimeMs < staleAfter) return false;
+              // Once sealed there are no active readers. The cache name is
+              // unique, so a missing path means that another sweep retired it.
               try {
                 renameSync(snapshot.path, retired);
                 return true;

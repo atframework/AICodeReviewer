@@ -23,15 +23,20 @@ import type {
   SessionMemory,
 } from "@aicr/plugin-sdk/context";
 
+import { BillionContextTool } from "./recall.js";
+
+export { prepareBillionContextCandidate, supportsBillionContextIsolation } from "./upstream.js";
+export { BillionContextTool, createBillionContextRecallTools } from "./recall.js";
+
 /**
  * Allowed tool surface for `billion-context` (context-execution.md §billion-context, T16).
  * Delegation (`delegate: false`) is ALWAYS enforced so AICR has only ONE subagent scheduler!
  */
 export const BILLION_CONTEXT_ALLOWED_TOOLS = [
-  "compress",
-  "decompress",
-  "search_context",
-  "acp_status",
+  BillionContextTool.Compress,
+  BillionContextTool.Decompress,
+  BillionContextTool.Search,
+  BillionContextTool.Status,
 ] as const;
 
 export interface BcpBlockV1 {

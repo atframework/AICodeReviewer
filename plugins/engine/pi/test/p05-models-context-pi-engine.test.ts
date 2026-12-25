@@ -9,6 +9,7 @@ import {
   createModelProviderForKind,
   type ProviderKind,
 } from "@aicr/plugin-model-providers";
+import { resolveChatCompletionsEndpoint } from "@aicr/plugin-model-openai-compatible";
 import {
   ErrorCode,
   RetryClass,
@@ -423,5 +424,16 @@ describe("P05 — All 8 Model Providers, Chain Fallback, Context Execution Engin
     const exit = await engine.close(session, call);
     expect(exit.state).toBe("settled");
     await engine.close(resumed, call);
+  });
+
+  it("normalizes versioned OpenAI-compatible and Anthropic base URLs without doubling version segments", () => {
+    expect(resolveChatCompletionsEndpoint("http://127.0.0.1:8080")).toBe("http://127.0.0.1:8080/v1/chat/completions");
+    expect(resolveChatCompletionsEndpoint("https://api.openai.com/v1")).toBe("https://api.openai.com/v1/chat/completions");
+    expect(resolveChatCompletionsEndpoint("https://open.bigmodel.cn/api/coding/paas/v4/")).toBe(
+      "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions",
+    );
+    expect(resolveChatCompletionsEndpoint("https://api.kimi.com/coding/v1/chat/completions")).toBe(
+      "https://api.kimi.com/coding/v1/chat/completions",
+    );
   });
 });

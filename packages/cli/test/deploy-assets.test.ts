@@ -134,6 +134,7 @@ describe("deploy assets", () => {
     expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/plugins ./plugins");
     expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/plugin-sdk/dist ./packages/plugin-sdk/dist");
     expect(dockerfile).toContain("COPY --from=build --chown=node:node /app/packages/eval/node_modules ./packages/eval/node_modules");
+    expect(dockerfile).toContain('CMD ["serve", "--config", "/app/config.yaml", "--data-dir", "/app/data", "--host", "0.0.0.0", "--port", "8080"]');
     expect(dockerfile).not.toContain("/app/packages/core/");
     expect(dockerfile).not.toContain("/app/packages/sandbox/");
   });

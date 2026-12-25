@@ -4,10 +4,13 @@ import {
   type Call,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
-import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { StateCommit, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import type { BackgroundBudgetConfig } from "@aicr/plugin-sdk/contracts/telemetry";
 
+import { maxBackgroundSlots } from "./model-capacity.js";
+
 export type BudgetPurpose = "formal" | "maintenance" | "evaluation" | "experiment";
+export const BACKGROUND_MODEL_DEFERRED = "errors.background_model_deferred";
 
 export interface BudgetLedgerEntry {
   readonly physicalCallId: string;
@@ -18,6 +21,7 @@ export interface BudgetLedgerEntry {
   readonly unknownCost?: boolean;
   readonly state: "reserved" | "settled" | "released";
   readonly revision: number;
+  readonly receiptRevision?: number;
 }
 
 export interface DailyBudgetRecord {
@@ -25,6 +29,7 @@ export interface DailyBudgetRecord {
   readonly utcDate: string;
   readonly currency: string;
   readonly formalSettledMicros: number;
+  readonly formalSettledCalls?: number;
   readonly backgroundSettledByPurpose: {
     readonly maintenance: number;
     readonly evaluation: number;
@@ -43,17 +48,46 @@ export interface BudgetSnapshot {
   readonly utcDate: string;
   readonly currency: string;
   readonly formalSettledMicros: number;
+  readonly formalSettledCalls: number;
   readonly ratioAllowanceMicros: number;
   readonly maintenanceAllowanceMicros: number;
   readonly totalBackgroundLimitMicros: number;
   readonly evalAndExperimentLimitMicros: number;
   readonly backgroundSettledMicros: number;
   readonly backgroundReservedMicros: number;
+  readonly carriedBackgroundReservedMicros: number;
   readonly availableForPurposeMicros: Readonly<Record<Exclude<BudgetPurpose, "formal">, number>>;
   readonly unknownCostCalls: number;
 }
 
 const COLLECTION = "background_budget";
+const PENDING_COLLECTION = "background_budget_pending";
+const countFormalSettlements = (record: DailyBudgetRecord) => record.formalSettledCalls ??
+  Object.values(record.calls).filter(({ purpose, state }) => purpose === "formal" && state === "settled").length;
+type PurposeTotals = DailyBudgetRecord["backgroundReservedByPurpose"];
+type PendingReservations = Readonly<Record<string, { readonly utcDate: string; readonly purpose: keyof PurposeTotals; readonly estimatedMicros: number }>>;
+
+function carriedReservations(pending: PendingReservations | undefined, utcDate: string): PurposeTotals {
+  const total = { maintenance: 0, evaluation: 0, experiment: 0 };
+  for (const hold of Object.values(pending ?? {})) {
+    if (hold.utcDate < utcDate) total[hold.purpose] += hold.estimatedMicros;
+  }
+  return total;
+}
+
+function validateReceipt(revision: number, amount: number) {
+  if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(amount) || amount < 0) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.budget_receipt_invalid");
+  }
+}
+
+function mayApplyReceipt(prior: BudgetLedgerEntry, revision: number, unknown: boolean): boolean {
+  if (prior.state === "released") return false;
+  if (prior.state === "reserved") return true;
+  if (unknown) return false;
+  const previous = prior.receiptRevision ?? 1;
+  return revision > previous || (prior.unknownCost === true && revision === previous);
+}
 
 export function toUtcDateString(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10);
@@ -65,6 +99,7 @@ function emptyDailyRecord(workspaceUid: string, utcDate: string, currency: strin
     utcDate,
     currency,
     formalSettledMicros: 0,
+    formalSettledCalls: 0,
     backgroundSettledByPurpose: { maintenance: 0, evaluation: 0, experiment: 0 },
     backgroundReservedByPurpose: { maintenance: 0, evaluation: 0, experiment: 0 },
     unknownCostCalls: 0,
@@ -75,6 +110,7 @@ function emptyDailyRecord(workspaceUid: string, utcDate: string, currency: strin
 export function computeDailyBudgetLimits(
   record: DailyBudgetRecord,
   policy: BackgroundBudgetConfig,
+  carried: PurposeTotals = { maintenance: 0, evaluation: 0, experiment: 0 },
 ): BudgetSnapshot {
   // R = floor(F * model_cost_ratio); M = maintenance allowance; A = optional daily_cap_micros
   // Total background <= max(R, M) (and <= A if set).
@@ -93,26 +129,29 @@ export function computeDailyBudgetLimits(
     record.backgroundReservedByPurpose.maintenance +
     record.backgroundReservedByPurpose.evaluation +
     record.backgroundReservedByPurpose.experiment;
+  const carriedTotal = carried.maintenance + carried.evaluation + carried.experiment;
 
   const evalExpUsed =
     record.backgroundSettledByPurpose.evaluation +
     record.backgroundSettledByPurpose.experiment +
     record.backgroundReservedByPurpose.evaluation +
-    record.backgroundReservedByPurpose.experiment;
+    record.backgroundReservedByPurpose.experiment + carried.evaluation + carried.experiment;
 
-  const remainingTotal = Math.max(0, totalLimit - settledTotal - reservedTotal);
+  const remainingTotal = Math.max(0, totalLimit - settledTotal - reservedTotal - carriedTotal);
   const remainingEvalExp = Math.min(remainingTotal, Math.max(0, evalExpLimit - evalExpUsed));
 
   return {
     utcDate: record.utcDate,
     currency: record.currency,
     formalSettledMicros: record.formalSettledMicros,
+    formalSettledCalls: countFormalSettlements(record),
     ratioAllowanceMicros: R,
     maintenanceAllowanceMicros: M,
     totalBackgroundLimitMicros: totalLimit,
     evalAndExperimentLimitMicros: evalExpLimit,
     backgroundSettledMicros: settledTotal,
     backgroundReservedMicros: reservedTotal,
+    carriedBackgroundReservedMicros: carriedTotal,
     availableForPurposeMicros: {
       maintenance: remainingTotal,
       evaluation: remainingEvalExp,
@@ -136,12 +175,7 @@ export class ConcurrencyArbiter {
   }
 
   maxBackgroundSlots(concurrencyRatio: number): number {
-    if (concurrencyRatio <= 0) return 0;
-    const computed = Math.floor(this.totalSlots * concurrencyRatio);
-    if (computed > 0) return computed;
-    // When ratio > 0 yields < 1 slot (e.g. single-slot workspace), allow 1 background
-    // call ONLY when formal queue is completely idle (no active & no waiting formal).
-    return this.activeFormal === 0 && this.waitingFormal === 0 ? 1 : 0;
+    return maxBackgroundSlots(this.totalSlots, concurrencyRatio, this.activeFormal, this.waitingFormal);
   }
 
   tryAcquireFormal(): boolean {
@@ -206,6 +240,10 @@ export class BackgroundBudgetLedger {
     return `${workspaceUid}:${utcDate}:${currency}`;
   }
 
+  private pendingKey(workspaceUid: WorkspaceUid, currency: string) {
+    return { collection: PENDING_COLLECTION, key: `${workspaceUid}:${currency}` };
+  }
+
   async getSnapshot(
     workspaceUid: WorkspaceUid,
     policy: BackgroundBudgetConfig,
@@ -213,9 +251,12 @@ export class BackgroundBudgetLedger {
     utcDate = toUtcDateString(this.now()),
   ): Promise<BudgetSnapshot> {
     const key = this.rowKey(workspaceUid, utcDate, policy.currency);
-    const row = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
+    const [row, pending] = await Promise.all([
+      this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call),
+      this.store.read<PendingReservations>(this.pendingKey(workspaceUid, policy.currency), call),
+    ]);
     const record = row?.value ?? emptyDailyRecord(workspaceUid, utcDate, policy.currency);
-    return computeDailyBudgetLimits(record, policy);
+    return computeDailyBudgetLimits(record, policy, carriedReservations(pending?.value, utcDate));
   }
 
   async recordFormalSettlement(input: {
@@ -225,18 +266,20 @@ export class BackgroundBudgetLedger {
     readonly currency: string;
     readonly utcDate?: string;
     readonly unknownCost?: boolean;
+    readonly receiptRevision?: number;
   }, call: Call): Promise<DailyBudgetRecord> {
     const utcDate = input.utcDate ?? toUtcDateString(this.now());
     const key = this.rowKey(input.workspaceUid, utcDate, input.currency);
+    const receiptRevision = input.receiptRevision ?? 1;
+    validateReceipt(receiptRevision, input.actualMicros);
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
       const current = existing?.value ?? emptyDailyRecord(input.workspaceUid, utcDate, input.currency);
       const prevCall = current.calls[input.physicalCallId];
-      if (prevCall && prevCall.state === "settled") {
-        // Idempotent duplicate settlement receipt: never double-count!
-        return current;
-      }
+      if (prevCall?.purpose && prevCall.purpose !== "formal") throw createSdkError(ErrorCode.Conflict, "errors.budget_call_purpose_conflict");
+      if (prevCall && !mayApplyReceipt(prevCall, receiptRevision, input.unknownCost === true)) return current;
+      const settled = input.unknownCost ? 0 : input.actualMicros;
       const nextCalls = {
         ...current.calls,
         [input.physicalCallId]: {
@@ -244,16 +287,18 @@ export class BackgroundBudgetLedger {
           purpose: "formal" as const,
           utcDate,
           estimatedMicros: input.actualMicros,
-          settledMicros: input.actualMicros,
+          settledMicros: settled,
           ...(input.unknownCost ? { unknownCost: true } : {}),
           state: "settled" as const,
-          revision: 1,
+          revision: (prevCall?.revision ?? 0) + 1,
+          receiptRevision,
         },
       };
       const nextRecord: DailyBudgetRecord = {
         ...current,
-        formalSettledMicros: current.formalSettledMicros + (input.unknownCost ? 0 : input.actualMicros),
-        unknownCostCalls: current.unknownCostCalls + (input.unknownCost ? 1 : 0),
+        formalSettledMicros: current.formalSettledMicros + settled - (prevCall?.settledMicros ?? 0),
+        formalSettledCalls: countFormalSettlements(current) + Number(!prevCall),
+        unknownCostCalls: current.unknownCostCalls + Number(input.unknownCost === true) - Number(prevCall?.unknownCost === true),
         calls: nextCalls,
       };
       try {
@@ -280,26 +325,33 @@ export class BackgroundBudgetLedger {
     readonly estimatedMicros: number;
     readonly policy: BackgroundBudgetConfig;
     readonly utcDate?: string;
-  }, call: Call): Promise<{ readonly reserved: boolean; readonly remainingMicros: number; readonly reasonCode?: string }> {
+  }, call: Call, prepareCapacity?: () => Promise<Pick<StateCommit, "preconditions" | "mutations"> | undefined>): Promise<{
+    readonly reserved: boolean; readonly remainingMicros: number; readonly reasonCode?: string;
+  }> {
     if (input.estimatedMicros < 0) {
       throw createSdkError(ErrorCode.InvalidContract, "errors.negative_cost_estimate");
     }
     const utcDate = input.utcDate ?? toUtcDateString(this.now());
     const key = this.rowKey(input.workspaceUid, utcDate, input.policy.currency);
+    const pendingKey = this.pendingKey(input.workspaceUid, input.policy.currency);
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
       const current = existing?.value ?? emptyDailyRecord(input.workspaceUid, utcDate, input.policy.currency);
+      const pending = await this.store.read<PendingReservations>(pendingKey, call);
+      const carried = carriedReservations(pending?.value, utcDate);
+      const snap = computeDailyBudgetLimits(current, input.policy, carried);
 
       // Idempotent check for same physicalCallId
       const existingEntry = current.calls[input.physicalCallId];
       if (existingEntry) {
-        const snap = computeDailyBudgetLimits(current, input.policy);
-        return { reserved: existingEntry.state !== "released", remainingMicros: snap.availableForPurposeMicros[input.purpose] };
+        return { reserved: existingEntry.state === "reserved", remainingMicros: snap.availableForPurposeMicros[input.purpose] };
+      }
+      if (pending?.value[input.physicalCallId]) {
+        return { reserved: false, remainingMicros: snap.availableForPurposeMicros[input.purpose], reasonCode: "background_request_pending" };
       }
 
       // Free checks (0 cost) always pass budget gate (still subject to concurrency limits).
-      const snap = computeDailyBudgetLimits(current, input.policy);
       const available = snap.availableForPurposeMicros[input.purpose];
       if (input.estimatedMicros > 0 && input.estimatedMicros > available) {
         return {
@@ -308,6 +360,9 @@ export class BackgroundBudgetLedger {
           reasonCode: input.purpose === "maintenance" ? "maintenance_budget_exhausted" : "background_ratio_budget_exhausted",
         };
       }
+
+      const capacity = await prepareCapacity?.();
+      if (prepareCapacity && !capacity) return { reserved: false, remainingMicros: available, reasonCode: "background_concurrency_full" };
 
       const nextReserved = {
         ...current.backgroundReservedByPurpose,
@@ -328,16 +383,22 @@ export class BackgroundBudgetLedger {
           },
         },
       };
+      const hold = {
+        ...pending?.value,
+        [input.physicalCallId]: { utcDate, purpose: input.purpose, estimatedMicros: input.estimatedMicros },
+      };
 
       try {
         await this.store.commit(
           {
-            preconditions: [{ collection: COLLECTION, key, expectedVersion: existing ? existing.version : null }],
-            mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord }],
+            preconditions: [{ collection: COLLECTION, key, expectedVersion: existing ? existing.version : null },
+              { ...pendingKey, expectedVersion: pending?.version ?? null }, ...(capacity?.preconditions ?? [])],
+            mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord },
+              { ...pendingKey, op: "put", value: hold }, ...(capacity?.mutations ?? [])],
           },
           call,
         );
-        const afterSnap = computeDailyBudgetLimits(nextRecord, input.policy);
+        const afterSnap = computeDailyBudgetLimits(nextRecord, input.policy, carried);
         return { reserved: true, remainingMicros: afterSnap.availableForPurposeMicros[input.purpose] };
       } catch (error) {
         if (error instanceof Error && error.message.includes(ErrorCode.Conflict)) continue;
@@ -360,8 +421,13 @@ export class BackgroundBudgetLedger {
     readonly actualMicros: number;
     readonly confirmedNotSent?: boolean;
     readonly unknownCost?: boolean;
+    readonly receiptRevision?: number;
   }, call: Call): Promise<DailyBudgetRecord> {
     const key = this.rowKey(input.workspaceUid, input.utcDate, input.currency);
+    const receiptRevision = input.receiptRevision ?? 1;
+    validateReceipt(receiptRevision, input.actualMicros);
+    const pendingKey = this.pendingKey(input.workspaceUid, input.currency);
+    if (input.confirmedNotSent && input.unknownCost) throw createSdkError(ErrorCode.InvalidContract, "errors.budget_receipt_conflict");
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
@@ -375,12 +441,17 @@ export class BackgroundBudgetLedger {
           args: { physicalCallId: input.physicalCallId },
         });
       }
-      if (entry.state === "settled" || entry.state === "released") {
-        // Idempotent duplicate receipt
-        return current;
+      if (entry.state === "settled" && !entry.unknownCost && input.confirmedNotSent) {
+        throw createSdkError(ErrorCode.Conflict, "errors.budget_receipt_conflict");
       }
+      if (!mayApplyReceipt(entry, receiptRevision, input.unknownCost === true)) return current;
+      const pending = input.unknownCost ? null : await this.store.read<PendingReservations>(pendingKey, call);
+      const removeHold = pending?.value[input.physicalCallId]?.utcDate === input.utcDate;
+      const nextPending = removeHold ? { ...pending.value } : undefined;
+      if (nextPending) delete nextPending[input.physicalCallId];
+      const { unknownCost: priorUnknown, ...prior } = entry;
       const purpose = entry.purpose;
-      const releasedReserve = input.unknownCost ? 0 : entry.estimatedMicros;
+      const releasedReserve = !input.unknownCost && (entry.state === "reserved" || priorUnknown) ? entry.estimatedMicros : 0;
       const addedSettled = input.confirmedNotSent || input.unknownCost ? 0 : input.actualMicros;
       const nextRecord: DailyBudgetRecord = {
         ...current,
@@ -390,25 +461,28 @@ export class BackgroundBudgetLedger {
         },
         backgroundSettledByPurpose: {
           ...current.backgroundSettledByPurpose,
-          [purpose]: current.backgroundSettledByPurpose[purpose] + addedSettled,
+          [purpose]: current.backgroundSettledByPurpose[purpose] + addedSettled - (entry.settledMicros ?? 0),
         },
-        unknownCostCalls: current.unknownCostCalls + (input.unknownCost ? 1 : 0),
+        unknownCostCalls: current.unknownCostCalls + Number(input.unknownCost === true) - Number(priorUnknown === true),
         calls: {
           ...current.calls,
           [input.physicalCallId]: {
-            ...entry,
+            ...prior,
             settledMicros: addedSettled,
             ...(input.unknownCost ? { unknownCost: true } : {}),
             state: input.confirmedNotSent ? "released" : "settled",
             revision: entry.revision + 1,
+            receiptRevision,
           },
         },
       };
       try {
         await this.store.commit(
           {
-            preconditions: [{ collection: COLLECTION, key, expectedVersion: existing.version }],
-            mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord }],
+            preconditions: [{ collection: COLLECTION, key, expectedVersion: existing.version },
+              ...(removeHold ? [{ ...pendingKey, expectedVersion: pending.version }] : [])],
+            mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord },
+              ...(nextPending ? [{ ...pendingKey, op: "put" as const, value: nextPending }] : [])],
           },
           call,
         );

@@ -1,0 +1,19 @@
+{
+  "id": "aicr.policy.skills",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "skillSummarizer", "id": "author-hints", "version": 1 },
+    { "port": "skillSelector", "id": "hint-selection", "version": 1 }
+  ],
+  "permissions": ["skills:summary"],
+  "prompts": [
+    "./templates/summary.system.md",
+    "./templates/selection.system.md",
+    "./templates/audit-coverage.system.md",
+    "./templates/description-evidence.system.md",
+    "./templates/missing-skill-draft.system.md"
+  ]
+}

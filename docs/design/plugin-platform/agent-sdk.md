@@ -48,6 +48,12 @@ interface AgentEngine {
 
 `SessionSpec` 在会话创建前固定资源快照 ID 与指纹、角色、配置版本、模型绑定、技能清单、工具目录、上下文策略、沙箱租约和配额上限。`AgentEvent` 携带本地序号、节点 ID、尝试号、会话节点（`leaf`）、回合号、父调用 ID、事件类型和受限内容引用。`InputCommand` 包含 `operationId`、`executionId`、`expectedLeaf`、正文引用和过期时间，宿主只接受发给当前活动尝试的人工输入；接口返回 `accepted` 仅表示命令已持久化入队，真正并入上下文时再记录 `consumedAt` 和对应回合，因节点变更或取消而未执行的命令则记为 `discarded` 并注明原因。
 
+### 正式入口的人工输入
+
+Admin 在 `/api/admin/runs/<id>/inputs` 获取当前计划里可接收输入的主审与专项节点。提交时指定 `nodeId`、`planVersion`、`expectedLeaf`、`operationId`、`kind` 和 `text`。调用者须有工作区评审查看权限及对应的 `review:steer` 或 `review:followUp` 权限。服务遮蔽正文中的密钥并将正文加密存入评审详情。同一操作 ID 和相同内容返回已有回执。节点位置或正文发生冲突时返回 `409`。待处理命令保留 30 分钟，消费前复核操作者权限。
+
+Pi 在工具批次完成后读取纠偏，追问等当前会话循环结束。宿主把已进入 Pi 分支的输入 ID 和会话检查点一起提交。进程恢复时沿用同一输入记录。节点关闭和接收输入检查同一行的版本，防止报告提交时遗落已受理命令。取消或失败后的待处理条目在管理端显示为作废。命令正文、检查点和临时节点数据随评审详情到期删除。
+
 ```mermaid
 flowchart TD
   A[打开或恢复已固定的会话节点] --> B[检查取消与待处理人工输入]
@@ -234,8 +240,10 @@ type ToolRequest = {
 1. **客户端握手与能力收紧**：管理员预先登记外部 MCP 的 stdio 可执行程序或 Streamable HTTP 端点、允许的协议版本、凭据用途、工具白名单与资源上限。首版连接依次发送 `initialize`、核对协议版本与服务端能力、回发 `initialized` 通知，不兼容组合直接拒绝；支持更新协议时须接入独立且经验证的连接器。未经显式授权的 `sampling`、`roots`、`elicitation`、资源与提示词反向请求一律默认拒绝。
 2. **工具目录冻结**：分页拉取 `tools/list`，校验游标不循环、条目数和总字节有界且输入输出 schema 合法。本地 `ToolProvider` 与远程 MCP 工具统一映射到 `instance + canonicalId + version`，在首轮模型请求前冻结 Pi 工具名、MCP 工具名与目录摘要。收到工具列表变更通知时只准备下一版本，权限撤销则立即阻断调用；必需工具未就绪时拒绝启动会话。
 3. **服务端投影与双重映射**：AICR 作为 MCP 服务端对外投影工具时，每次 `tools/call` 都重新鉴权，绝不信任客户端传入的身份、目标 URL 或路径策略。JSON-RPC `requestId` 与模型 `toolCallId` 严格映射但保持命名空间独立；调用前校验参数与读写属性，写操作须先持久化意图，工具自称只读不能替代管理员部署策略。
-4. **回包校验与错误区分**：进度事件单独转发，最终回包校验 `content`、`structuredContent`、`isError` 及输出 schema，协议传输错误与工具业务失败分开记录。[超长结果](context-execution.md#工具输出如何进入模型)先落受控存储再生成可见视图。连接断开后，只读调用可按冻结参数安全重试，结果不明的写操作必须先查执行记录，绝不因 MCP 返回传输错误就推定未执行。
+4. **回包校验与错误区分**：进度事件单独转发，最终回包校验 `content`、`structuredContent`、`isError` 及输出 schema，协议传输错误与工具业务失败分开记录。[超长结果](context-execution.md#工具输出如何进入模型)先落受控存储再生成可见视图。带旧会话 ID 的 Streamable HTTP 请求收到 `404` 时，使用无会话 ID 的请求重新初始化，再核对协议和完整授权目录。核对一致后，本次只读调用最多再发一次，仍使用原模型工具调用 ID。超时和回复丢失保留未知结果，写操作先查执行记录。[MCP 会话管理](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management)
 5. **取消与清理**：运行中的普通请求按协议发送 `notifications/cancelled`；初始化失败直接关闭传输；首版不启用 task-augmented 请求。超时时吊销句柄并终止子进程，迟到的远端回复不能覆盖已落库的结束状态；关闭会话时完整释放订阅、句柄、临时目录与租约。
+
+正式 Streamable HTTP 入口只开放工作区审批的只读工具。同一工具表重新分页时按稳定工具 ID 比较。收到目录变更通知后重新核对，已见目录有差异时结束该连接上的后续调用，并丢弃受影响的迟到结果。新目录在下一次评审重新发现。[MCP 工具列表变更通知](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#list-changed-notification)
 
 ## 上下文
 

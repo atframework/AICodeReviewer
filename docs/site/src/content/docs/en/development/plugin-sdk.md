@@ -99,6 +99,8 @@ node node_modules/vitest/vitest.mjs run packages/plugin-sdk/test packages/plugin
 - **Data migration and uninstall purge**: Plugins declare private datasets and version migrations through the SDK. Uninstalling starts a default 7-day retention window, after which unattended cleanup deletes data across every backend and verifies deletion so backup restores do not resurrect removed payloads.
 - **Skill optimization boundary**: Skill self-improvement produces modification suggestions and new skill drafts with isolated replay and diff export. The Admin API returns `405` on direct apply attempts; maintainers edit and commit skill sources before re-verification.
 
+In Admin, load a workspace to preview and uninstall an approved trigger without private datasets, hooks, or dependent instances. The API under `/api/admin/workspaces/{id}/plugin-data` stores the receipt and blocks any further callback admission for that installation. Uninstall requires `plugin-data:uninstall`; reading the receipt requires `plugin-data:read`.
+
 ## Protocol verification samples
 
 For the nine additional backends scoped as protocol verification samples in the first release, `plugins/samples/protocol-samples` provides runnable SDK implementations covering contract shape, permission boundaries, error semantics, and isolation behavior:

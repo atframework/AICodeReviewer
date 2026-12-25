@@ -108,7 +108,7 @@ Podman, curl, node and timeout available:
 
 ```bash
 bash tests/services/with-gitea.sh \
-  pnpm exec vitest run packages/outputs/test/gitea-assignment-live.test.ts --maxWorkers=1
+  pnpm exec vitest run packages/server/test/p13-deployment-migration-and-acceptance.test.ts --maxWorkers=1
 ```
 
 The wrapper pins Gitea 1.25.4 with SQLite, limits it to 1 CPU / 512 MiB and
@@ -119,20 +119,21 @@ image on exit. The service also has a 900-second lifetime limit. Logs stay under
 `build/logs/gitea-*`. After interruption, verify owned resources were removed;
 SIGKILL cannot run directory cleanup. These results cover the pinned Gitea version.
 
-`packages/core/test/config-examples.test.ts` always validates the deployment
-config and configuration YAML blocks across repository documentation, including
-both locales. Malformed configuration blocks fail instead of being skipped.
+`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` and
+`packages/cli/test/c04-cli-platform.test.ts` always validate the deployment
+config and bilingual docs-site configuration reference; malformed blocks fail
+instead of being skipped.
 
 The SVN wrapper uses a pinned Debian image and Subversion 1.14.5-3, with
 1 CPU / 256 MiB, a random loopback port and the same 900-second cleanup policy.
 It provides `AICR_SVN_TEST_URL`; the test process needs `svn` on PATH.
 The tests check auxiliary repository content, diff and failure cleanup, then
-run analysis and publication through the orchestrator with a deterministic model fixture.
+run analysis and publication through the plugin-platform review pipeline with
+a deterministic model fixture.
 
 ```bash
 bash tests/services/with-svn.sh \
-  pnpm exec vitest run packages/vcs/test/svn-context-live.test.ts \
-    packages/server/test/svn-analysis-live.test.ts --maxWorkers=1
+  pnpm exec vitest run packages/review/test/p06-triggers-vcs-resources.test.ts --maxWorkers=1
 ```
 
 For PostgreSQL SCRAM/TLS/roles, Redis TLS/ACL/AOF and SVN HTTPS/authz/hooks,
@@ -161,8 +162,8 @@ fail. They never read a credential file automatically. Use a test group/account.
 
 | Required variables | Test and optional settings |
 | --- | --- |
-| `AICR_FEISHU_TEST_APP_ID`, `AICR_FEISHU_TEST_APP_SECRET`, `AICR_FEISHU_TEST_RECEIVE_ID` | `packages/outputs/test/feishu-app-live.test.ts`: read members/profiles, send one card and recall it. `AICR_FEISHU_TEST_DIRECTORY_CHAT_ID` selects another source group; `AICR_FEISHU_TEST_MENTION_OPEN_ID` opts into notifying one approved member. |
-| `AICR_ZHIPU_TEST_BASE_URL`, `AICR_ZHIPU_TEST_API_KEY` | `packages/llm/test/providers-live.test.ts`: glm-5.3-flash; `AICR_ZHIPU_TEST_KIND` selects `openai_compatible` (default) or `anthropic`. |
+| `AICR_FEISHU_TEST_APP_ID`, `AICR_FEISHU_TEST_APP_SECRET`, `AICR_FEISHU_TEST_RECEIVE_ID` | `plugins/integration/feishu`: read members/profiles, send one card and recall it. `AICR_FEISHU_TEST_DIRECTORY_CHAT_ID` selects another source group; `AICR_FEISHU_TEST_MENTION_OPEN_ID` opts into notifying one approved member. |
+| `AICR_ZHIPU_TEST_BASE_URL`, `AICR_ZHIPU_TEST_API_KEY` | `plugins/model/providers`: glm-5.3-flash; `AICR_ZHIPU_TEST_KIND` selects `openai_compatible` (default) or `anthropic`. |
 | `AICR_KIMI_TEST_BASE_URL`, `AICR_KIMI_TEST_API_KEY` | Same test, kimi-for-coding; `AICR_KIMI_TEST_KIND` selects the protocol. |
 
 For `anthropic`, the base URL is the protocol root without `/v1`.
@@ -203,13 +204,21 @@ variables directly. Keep these calls separate from routine coverage runs.
    package introduces a native module (pnpm 10 gates native builds behind
    `onlyBuiltDependencies`).
 
+## Loading an administrator-approved plugin package
+
+1. Unpack the release and run `aicr inspect-plugin <package-directory>`. Review the files and the `aicr.plugin.json` manifest. The command prints the content digest and manifest without importing the plugin.
+2. In the deployment lockfile, record the exact plugin ID, version, digest, `in_process` trust, approved permissions, and allowed workspaces. Put the reviewed directory under `host.artifact_dir` using the hex portion of its digest as the directory name. Give the service read-only access to the artifact.
+3. Create an entry under the workspace's `plugin_instances` with `plugin_id`, `version`, and optional `config`. The plugin must declare a JSON Schema 2020-12 file if it accepts settings. Start the service and check the workspace's authenticated plugins and routes endpoints.
+
+See the [plugin instance fields](/en/reference/config-fields/) for the configuration paths.
+
 ## Adding or changing a config field
 
-The Zod schema in `packages/core/src/config.ts` is the source of truth.
+The Zod schema in `packages/runtime/src/config/platform-config.ts` is the source of truth.
 
 1. Update the schema (and any `superRefine` cross-field validation).
-2. Add or update a test in `packages/core/test/config.test.ts`.
-3. Update `example/config.yaml` with a commented example.
+2. Add or update tests in `packages/server/test/p13-deployment-migration-and-acceptance.test.ts` and `packages/cli/test/c04-cli-platform.test.ts`.
+3. Update `example/config.yaml` and `example/config.plugin-platform.yaml` with commented examples.
 4. Update the relevant narrative page under `docs/site/src/content/docs/.../configuration/`
    and the field table in
    [Configuration fields](/en/reference/config-fields/) — in **both** locales.
@@ -220,21 +229,15 @@ The Zod schema in `packages/core/src/config.ts` is the source of truth.
    matching topical doc.
 
 Workspace config files cannot write system-level fields; respect the
-`cache` / `defaults` / `instances` three-part shape and the
-global → workspace-default → workspace-instance override order.
+`defaults` / `workspaces` global-default and per-workspace override order.
 
 ## Adding an output channel
 
-1. Implement the dispatcher in `packages/outputs/src/` and register it in the
-   output registry. The channel `kind` is a free-form string constrained by
-   the registry (not a closed enum).
-2. Add built-in Handlebars templates for the problem and summary variants
-   under the template engine.
-3. Add tests, including the IM-markdown transformer if the channel is an IM
+, including the IM-markdown transformer if the channel is an IM
    bot (table regexes must not use the `g` flag with `.test()`).
 4. Document the channel in [Output channels](/en/integrations/output-channels/)
    and add its fields to [Configuration fields](/en/reference/config-fields/).
-5. Update `example/config.yaml` with a commented example.
+5. Update `example/config.yaml` and `example/config.plugin-platform.yaml` with commented examples.
 
 See [Output channels](/en/integrations/output-channels/) for the problem
 schema, summary schema, channel mapping, and the no-problems policy that
@@ -278,7 +281,7 @@ both locales' relevant pages in the same change.
   benchmark output) go under `build/`, never in the repository root, `eval/`,
   or a package directory.
 - Public/shared modules (`packages/cli/src`, `ReviewEvent`, template context)
-  must stay platform-neutral — import canonical schemas from `@aicr/core`
+  must stay platform-neutral — import canonical contracts from `@aicr/plugin-sdk`
   and keep provider/channel-specific names inside config contracts, docs,
   tests, and platform-specific adapters.
 

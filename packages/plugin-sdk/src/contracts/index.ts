@@ -8,7 +8,7 @@ import type { SkillIndex, SkillSelector, SkillSource, SkillSummarizer, SkillSumm
 import type { Authenticator, Authorizer, Directory, SessionStore } from "./auth.js";
 import type { Evaluator, Scorer } from "./evaluation.js";
 import type { Feedback, Improvement, Quality } from "./feedback.js";
-import type { RequestVerifier, Subscription, Trigger } from "./ingress.js";
+import type { RequestBodyReader, RequestVerifier, Subscription, Trigger } from "./ingress.js";
 import type { Embedding, Extractor, FusionPolicy, Inspection, Judge, KnowledgeIndexer, KnowledgeSource, KnowledgeStore, Reranker, Retriever } from "./knowledge.js";
 import type { LiveAction, LiveAdvisor, LiveObserver, LiveProjection } from "./live.js";
 import type { ChainPolicy, CredentialSource, ModelCatalog, ModelProvider } from "./model.js";
@@ -36,6 +36,7 @@ export interface Ports {
   readonly [Port.Trigger]: Trigger;
   readonly [Port.Subscription]: Subscription;
   readonly [Port.RequestVerifier]: RequestVerifier;
+  readonly [Port.RequestBodyReader]: RequestBodyReader;
   readonly [Port.Authenticator]: Authenticator;
   readonly [Port.Directory]: Directory;
   readonly [Port.Authorizer]: Authorizer;

@@ -1,16 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import { DASHBOARD_ASSETS } from "@aicr/dashboard";
 import type { PluginHost } from "@aicr/plugin-host";
 import {
   createSdkError,
   ErrorCode,
   Port,
+  SdkError,
   type AttemptId,
   type BodyRef,
   type Call,
   type ContributionId,
   type GenerationId,
+  type HookOperation,
   type InstanceId,
   type PermissionHandle,
   type Receipt,
@@ -26,6 +29,18 @@ import type {
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
 
+const HOST_ROUTES = ["/", "/admin", "/healthz", "/readyz", "/metrics", "/favicon.svg", ...DASHBOARD_ASSETS];
+const HOST_ROUTE_PREFIXES = ["/api/admin", "/api/reviews"];
+const ROUTE_REVOKED = "plugin_route_authorization_revoked";
+const ROUTE_FAILURE_STATUS: Partial<Record<ErrorCode, number>> = {
+  [ErrorCode.Denied]: 401,
+  [ErrorCode.HookDenied]: 403,
+  [ErrorCode.Timeout]: 504,
+  [ErrorCode.Conflict]: 409,
+  [ErrorCode.InvalidContract]: 400,
+};
+const INGRESS_HOOK_PATCH_FIELDS = new Set<string>();
+
 /**
  * Dynamic Plugin HTTP Router (C01).
  *
@@ -37,6 +52,7 @@ import type {
  */
 
 export interface MountedPluginRoute {
+  readonly generation: GenerationId;
   readonly method: Route["method"];
   readonly path: string;
   readonly normalizedPattern: string;
@@ -64,10 +80,11 @@ export interface MountedRouteSummary {
 
 export interface PluginHttpRouterOptions {
   readonly pluginHost: PluginHost;
+  readonly assertRouteActive?: (route: MountedRouteSummary, call: Call) => Promise<void>;
   /** Shared raw-body lookup store so trigger plugins can decode `envelope.bodyRef.id`. */
-  readonly storeRawBody: (bodyId: string, bytes: Buffer) => void;
+  readonly storeRawBody: (bodyId: string, bytes: Buffer, ref: BodyRef, call: Call) => void;
   readonly deleteRawBody?: (bodyId: string) => void;
-  /** Optional fallback request verifier when a trigger plugin doesn't register its own verifier. */
+  /** Platform token verifier for token routes that do not declare their own. */
   readonly defaultVerifier?: RequestVerifier;
   /** Called for each normalized `ReviewIntent` produced by a trigger plugin. */
   readonly onIntents: (
@@ -128,11 +145,20 @@ function compileRoutePattern(rawPath: string): {
   };
 }
 
+function routeSegmentsOverlap(pattern: string, prefix: string): boolean {
+  const segments = pattern.split("/");
+  const required = prefix.split("/");
+  return segments.length >= required.length && required.every((part, index) =>
+    segments[index] === ":*" || part === ":*" || segments[index] === part);
+}
+
 function normalizeHeaders(req: IncomingMessage): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(req.headers)) {
-    if (typeof v === "string") headers[k.toLowerCase()] = v;
-    else if (Array.isArray(v)) headers[k.toLowerCase()] = v.join(", ");
+    const name = k.toLowerCase();
+    if (name.startsWith("x-aicr-route-param-") || name === "x-aicr-query") continue;
+    if (typeof v === "string") headers[name] = v;
+    else if (Array.isArray(v)) headers[name] = v.join(", ");
   }
   return headers;
 }
@@ -175,8 +201,7 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
   const now = options.now ?? Date.now;
   let mounted: MountedPluginRoute[] = [];
 
-  function makeCall(workspaceId: WorkspaceId, instanceId: InstanceId, generation: GenerationId, timeoutMs: number): Call {
-    const controller = new AbortController();
+  function makeCall(workspaceId: WorkspaceId, instanceId: InstanceId, generation: GenerationId, timeoutMs: number, signal = AbortSignal.timeout(timeoutMs)): Call {
     const deadlineMs = now() + timeoutMs;
     const opId = `http-${randomUUID()}`;
     return {
@@ -191,11 +216,11 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         instanceId,
         generation,
         deadlineMs,
-        signal: controller.signal,
+        signal,
       },
       fence: 0,
       deadlineMs,
-      signal: controller.signal,
+      signal,
     };
   }
 
@@ -220,40 +245,44 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
 
       const triggers = options.pluginHost.listContributions(Port.Trigger, { generation: genId });
       const verifiers = options.pluginHost.listContributions(Port.RequestVerifier, { generation: genId });
-      const verifierByInstance = new Map<string, RequestVerifier>();
-      const verifierByWorkspace = new Map<string, RequestVerifier>();
+      const verifierByInstance = new Map<string, RequestVerifier[]>();
       for (const v of verifiers) {
-        verifierByInstance.set(`${v.workspaceId}/${v.instanceId}`, v.impl);
-        verifierByWorkspace.set(v.workspaceId, v.impl);
+        const key = `${v.workspaceId}/${v.instanceId}`;
+        const entries = verifierByInstance.get(key) ?? [];
+        entries.push(v.impl);
+        verifierByInstance.set(key, entries);
       }
 
       const nextRoutes: MountedPluginRoute[] = [];
-      const seenKeys = new Map<string, string>();
-
       for (const t of triggers) {
         const call = makeCall(t.workspaceId, t.instanceId, genId, 10_000);
         const declared = await t.impl.routes(call);
-        const verifier =
-          verifierByInstance.get(`${t.workspaceId}/${t.instanceId}`) ??
-          verifierByWorkspace.get(t.workspaceId) ??
-          options.defaultVerifier;
-
         for (const r of declared) {
+          const candidates = (verifierByInstance.get(`${t.workspaceId}/${t.instanceId}`) ?? []).filter((verifier) =>
+            r.authMode === "signature" ? verifier.verifyRaw : r.authMode === "token" && verifier.verifyToken);
+          if (candidates.length > 1) {
+            throw createSdkError(ErrorCode.Conflict, "errors.plugin_route_verifier_ambiguous", { args: { path: r.path } });
+          }
+          const verifier = candidates[0] ?? (r.authMode === "token" ? options.defaultVerifier : undefined);
           const compiled = compileRoutePattern(r.path);
-          const collisionKey = `${r.method}:${compiled.normalizedPattern}`;
-          const existingOwner = seenKeys.get(collisionKey);
-          if (existingOwner) {
+          if (HOST_ROUTES.some((path) => compiled.regex.test(path)) ||
+              HOST_ROUTE_PREFIXES.some((prefix) => routeSegmentsOverlap(compiled.normalizedPattern, prefix))) {
+            throw createSdkError(ErrorCode.Conflict, "errors.plugin_route_reserved", { args: { path: r.path } });
+          }
+          const existing = nextRoutes.find((route) => route.method === r.method &&
+            routeSegmentsOverlap(compiled.normalizedPattern, route.normalizedPattern) && routeSegmentsOverlap(route.normalizedPattern, compiled.normalizedPattern));
+          if (existing) {
             throw createSdkError(ErrorCode.Conflict, "errors.duplicate_plugin_route", {
               args: {
                 method: r.method,
                 path: r.path,
-                existingOwner,
+                existingOwner: `${existing.workspaceId}/${existing.instanceId}`,
                 conflictingOwner: `${t.workspaceId}/${t.instanceId}`,
               },
             });
           }
-          seenKeys.set(collisionKey, `${t.workspaceId}/${t.instanceId}`);
           nextRoutes.push({
+            generation: genId,
             method: r.method,
             path: r.path,
             normalizedPattern: compiled.normalizedPattern,
@@ -277,7 +306,8 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
     },
 
     listMountedRoutes(): readonly MountedRouteSummary[] {
-      return mounted.filter((r) => options.pluginHost.isAuthorized(r.workspaceId, r.instanceId)).map(toSummary);
+      const active = options.pluginHost.getActiveGeneration();
+      return mounted.filter((r) => r.generation === active && options.pluginHost.isAuthorized(r.workspaceId, r.instanceId)).map(toSummary);
     },
 
     async handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -305,17 +335,30 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
       if (!options.pluginHost.isAuthorized(matched.workspaceId, matched.instanceId)) {
         sendJson(res, 403, {
           code: ErrorCode.Denied,
-          message: "plugin_route_authorization_revoked",
+          message: ROUTE_REVOKED,
         });
         return true;
       }
+      if (options.assertRouteActive) {
+        try {
+          await options.assertRouteActive(toSummary(matched), makeCall(matched.workspaceId, matched.instanceId, matched.generation, matched.timeoutMs));
+        } catch (error) {
+          const denied = error instanceof SdkError && error.code === ErrorCode.Denied;
+          sendJson(res, denied ? 403 : 503, { code: denied ? ErrorCode.Denied : ErrorCode.TransportError,
+            message: denied ? ROUTE_REVOKED : "plugin_route_binding_unavailable" });
+          return true;
+        }
+      }
 
       const headers = normalizeHeaders(req);
-      // Expose matched URL params cleanly in normalized headers for plugin decode
-      for (let i = 0; i < matched.paramNames.length; i += 1) {
-        const paramName = matched.paramNames[i]!;
-        const value = decodeURIComponent(matchGroups[i + 1] ?? "");
-        headers[`x-aicr-route-param-${paramName.toLowerCase()}`] = value;
+      try {
+        for (let i = 0; i < matched.paramNames.length; i += 1) {
+          const paramName = matched.paramNames[i]!;
+          headers[`x-aicr-route-param-${paramName.toLowerCase()}`] = decodeURIComponent(matchGroups[i + 1] ?? "");
+        }
+      } catch {
+        sendJson(res, 400, { code: ErrorCode.InvalidContract, message: "invalid_route_parameter" });
+        return true;
       }
       // Preserve query string for callback verification endpoints (e.g., WeCom/Feishu GET echo)
       if (parsedUrl.search) {
@@ -339,12 +382,11 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
       try {
         rawBody = await readBoundedBody(req, matched.maxBodyBytes);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes("request_body_too_large")) {
+        if (err instanceof SdkError && err.messageKey === "errors.request_body_too_large") {
           sendJson(res, 413, { code: ErrorCode.InvalidContract, message: "request_body_too_large" });
           return true;
         }
-        sendJson(res, 400, { code: ErrorCode.InvalidContract, message: msg });
+        sendJson(res, 400, { code: ErrorCode.InvalidContract, message: "request_body_unavailable" });
         return true;
       }
 
@@ -358,60 +400,78 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         mediaType: (headers["content-type"] ?? "application/octet-stream").split(";")[0]!.trim(),
         scope: `workspace:${matched.workspaceId}`,
       };
-      options.storeRawBody(bodyId, rawBody);
-
-      const genId = options.pluginHost.getActiveGeneration() ?? ("gen-0" as GenerationId);
-      const call = makeCall(matched.workspaceId, matched.instanceId, genId, matched.timeoutMs);
+      const route = matched;
+      if (route.generation !== options.pluginHost.getActiveGeneration()) {
+        sendJson(res, 503, { code: ErrorCode.Conflict, message: "plugin_routes_reloading" });
+        return true;
+      }
+      const pinId = `plugin-http-${randomUUID()}`;
 
       try {
-        const runWithTimeout = async <T>(work: Promise<T>): Promise<T> => {
-          let timer: ReturnType<typeof setTimeout> | undefined;
+        const pin = options.pluginHost.acquireRunPin(pinId, route.workspaceId, route.generation);
+        const timeout = AbortSignal.timeout(route.timeoutMs);
+        const signal = AbortSignal.any([pin.signal, timeout]);
+        const call = makeCall(route.workspaceId, route.instanceId, pin.generation, route.timeoutMs, signal);
+        options.storeRawBody(bodyId, rawBody, bodyRef, call);
+        const stopped = () => timeout.aborted ? createSdkError(ErrorCode.Timeout, "errors.plugin_route_timeout")
+          : createSdkError(ErrorCode.Denied, ROUTE_REVOKED);
+        const check = async () => {
           try {
-            return await Promise.race([
-              work,
-              new Promise<never>((_res, rej) => {
-                timer = setTimeout(
-                  () => rej(createSdkError(ErrorCode.Timeout, "errors.plugin_route_timeout")),
-                  matched!.timeoutMs,
-                );
-              }),
-            ]);
+            await options.assertRouteActive?.(toSummary(route), call);
+          } catch (error) {
+            if (error instanceof SdkError && error.code === ErrorCode.Denied) throw stopped();
+            throw error;
+          }
+          if (signal.aborted || !options.pluginHost.isAuthorized(route.workspaceId, route.instanceId)) throw stopped();
+        };
+        const dispatch = async <T>(work: () => Promise<T>): Promise<T> => {
+          await check();
+          let stop: () => void = () => {};
+          try {
+            const aborted = new Promise<never>((_resolve, reject) => { stop = () => reject(stopped()); });
+            signal.addEventListener("abort", stop, { once: true });
+            signal.throwIfAborted();
+            const result = await Promise.race([aborted, Promise.resolve().then(work)]);
+            await check();
+            return result;
           } finally {
-            if (timer) clearTimeout(timer);
+            signal.removeEventListener("abort", stop);
           }
         };
+        const hookInput = { method, route: route.path, authMode: route.authMode, bodyBytes: bodyRef.byteLength, bodyDigest };
+        async function paired<T>(operation: HookOperation, work: () => Promise<T>, receipt?: (value: T) => string): Promise<T> {
+          let actual: T | undefined;
+          const outcome = await dispatch(() => options.pluginHost.runPairedOperation(operation, hookInput, {
+            ...call, operationId: `${call.operationId}/${operation}`,
+          }, async () => {
+            actual = await dispatch(work);
+            // Provide outcome metadata without copying credentials, verified
+            // identities or normalized request bodies into observer hooks.
+            return { receiptId: receipt?.(actual) };
+          }, { allowedPatchFields: INGRESS_HOOK_PATCH_FIELDS, receiptRef: ({ receiptId }) => receiptId }));
+          if (outcome.state !== "ok") {
+            if (outcome.error) throw new SdkError(outcome.error);
+            throw createSdkError(ErrorCode.InternalError, "errors.ingress_hook_outcome_missing");
+          }
+          return actual!;
+        }
 
         // 1. Authenticate / verify signature BEFORE invoking plugin `normalize()`
-        let principal: Principal;
-        if (matched.authMode === "none") {
-          principal = {
-            domain: "public",
-            externalId: req.socket.remoteAddress ?? "anonymous",
-            authStrength: "signature",
-            scopes: ["trigger:invoke"],
-          };
-        } else if (matched.authMode === "signature") {
-          if (!matched.verifier?.verifyRaw) {
-            sendJson(res, 401, { code: ErrorCode.Denied, message: "missing_signature_verifier" });
-            return true;
+        const principal = await paired<Principal>("ingress.verify", async () => {
+          if (route.authMode === "none") {
+            return { domain: "public", externalId: req.socket.remoteAddress ?? "anonymous", authStrength: "signature", scopes: ["trigger:invoke"] };
           }
-          principal = await runWithTimeout(
-            matched.verifier.verifyRaw({ bodyRef, headers, at: now() }, call),
-          );
-        } else {
-          // authMode === "token"
+          if (route.authMode === "signature") {
+            if (!route.verifier?.verifyRaw) throw createSdkError(ErrorCode.Denied, "errors.missing_signature_verifier");
+            return route.verifier.verifyRaw({ bodyRef, headers, at: now() }, call);
+          }
           const authHeader = headers["authorization"] ?? "";
           const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
           const tokenHandle =
             bearer || headers["x-gitlab-token"] || headers["x-aicr-token"] || "";
-          if (!tokenHandle || !matched.verifier?.verifyToken) {
-            sendJson(res, 401, { code: ErrorCode.Denied, message: "missing_or_invalid_token" });
-            return true;
-          }
-          principal = await runWithTimeout(
-            matched.verifier.verifyToken({ tokenHandle, audience: matched.instanceId }, call),
-          );
-        }
+          if (!tokenHandle || !route.verifier?.verifyToken) throw createSdkError(ErrorCode.Denied, "errors.missing_or_invalid_token");
+          return route.verifier.verifyToken({ tokenHandle, audience: route.instanceId }, call);
+        });
 
         // 2. Construct immutable Envelope & call plugin `normalize()`
         const envelope: Envelope = {
@@ -424,29 +484,26 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
           ...(req.socket.remoteAddress ? { remoteAddress: req.socket.remoteAddress } : {}),
         };
 
-        const intents = await runWithTimeout(matched.trigger.normalize({ envelope, principal }, call));
-        const receipt = await runWithTimeout(
-          options.onIntents(intents, { route: toSummary(matched), envelope, principal }, call),
+        const intents = await paired("ingress.normalize", () => route.trigger.normalize({ envelope, principal }, call));
+        const receipt = await paired("ingress.accept",
+          () => options.onIntents(intents, { route: toSummary(route), envelope, principal }, call),
+          (accepted) => accepted.id,
         );
-        const reply = await runWithTimeout(matched.trigger.ack(receipt, call));
+        const reply = await dispatch(() => route.trigger.ack(receipt, call));
         sendJson(res, reply.status, reply.body, reply.headers);
         return true;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes(ErrorCode.Denied) || msg.includes("invalid_signature") || msg.includes("unauthorized")) {
-          sendJson(res, 401, { code: ErrorCode.Denied, message: msg });
-        } else if (msg.includes(ErrorCode.Timeout)) {
-          sendJson(res, 504, { code: ErrorCode.Timeout, message: msg });
-        } else if (msg.includes(ErrorCode.Conflict)) {
-          sendJson(res, 409, { code: ErrorCode.Conflict, message: msg });
-        } else if (msg.includes(ErrorCode.InvalidContract)) {
-          sendJson(res, 400, { code: ErrorCode.InvalidContract, message: msg });
+        if (!options.pluginHost.isAuthorized(route.workspaceId, route.instanceId) ||
+            (err instanceof SdkError && err.messageKey === ROUTE_REVOKED)) {
+          sendJson(res, 403, { code: ErrorCode.Denied, message: ROUTE_REVOKED });
         } else {
-          sendJson(res, 500, { code: ErrorCode.InternalError, message: msg });
+          const code = err instanceof SdkError ? err.code : ErrorCode.InternalError;
+          sendJson(res, ROUTE_FAILURE_STATUS[code] ?? 500, { code, message: err instanceof SdkError ? err.messageKey : "plugin_route_failed" });
         }
         return true;
       } finally {
         options.deleteRawBody?.(bodyId);
+        await options.pluginHost.releaseRunPin(pinId);
       }
     },
   };

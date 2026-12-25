@@ -8,7 +8,8 @@ import {
   type Receipt,
 } from "@aicr/plugin-sdk";
 import type { RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
-import { BuiltinTool, type ToolDefinition, type ToolDescriptor, type ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
+import { BuiltinTool, findingCauseInputSchema, findingCauseSchema,
+  type FindingCause, type ToolDefinition, type ToolDescriptor, type ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
 import type { ToolEvent } from "@aicr/plugin-sdk/mcp";
 
 export interface PinnedFileToolsOptions {
@@ -25,6 +26,7 @@ export interface StagedReviewFinding {
   readonly title: string;
   readonly description: string;
   readonly suggestion?: string;
+  readonly cause?: FindingCause;
 }
 
 export interface PinnedFileToolsBundle {
@@ -38,6 +40,10 @@ export interface PinnedFileToolsBundle {
 
 export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFileToolsBundle {
   const maxBytes = options.maxResultBytes ?? 64 * 1024;
+  const repository = {
+    repo: options.revisions.repositoryId,
+    ...(options.revisions.repositoryPath ? { repositoryPath: options.revisions.repositoryPath } : {}),
+  };
   const stagedFindings: StagedReviewFinding[] = [];
   const stagedSummaries: string[] = [];
   const skipReasons: string[] = [];
@@ -65,6 +71,7 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       const limitBytes = Math.min(req.maxBytes ?? maxBytes, maxBytes);
       const changes = await options.source.listChanges(
         {
+          ...repository,
           ...(options.revisions.baseRevision ? { base: options.revisions.baseRevision } : {}),
           head: options.revisions.headRevision,
         },
@@ -72,6 +79,7 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       );
       const diffRef = await options.source.diff(
         {
+          ...repository,
           ...(options.revisions.baseRevision ? { base: options.revisions.baseRevision } : {}),
           head: options.revisions.headRevision,
           limit: { currency: "USD", maxBytes: limitBytes },
@@ -96,7 +104,7 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       return descriptors[1]!;
     },
     async *invoke(args, call): AsyncIterable<ToolEvent> {
-      const req = (args ?? {}) as { readonly path?: string; readonly startLine?: number; readonly endLine?: number; readonly side?: "head" | "base" };
+      const req = (args ?? {}) as { readonly path?: string; readonly startLine?: number; readonly endLine?: number; readonly side?: "head" | "base"; readonly maxBytes?: number };
       if (!req.path) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.tool_missing_path");
       }
@@ -104,13 +112,25 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       const start = Math.max(1, req.startLine ?? 1);
       const end = Math.max(start, req.endLine ?? start + 200);
       const ref = await options.source.readRange(
-        { revision: rev, path: req.path, range: { start, end, unit: "lines" } },
+        { ...repository, revision: rev, path: req.path, range: { start, end, unit: "lines" } },
         call,
       );
-      const raw = options.readBody(ref.id)?.toString("utf8") ?? "";
-      const truncated = Buffer.byteLength(raw, "utf8") > maxBytes;
-      const content = truncated ? raw.slice(0, maxBytes) : raw;
-      yield emitResult(call.callId, { revision: rev, path: req.path, startLine: start, endLine: end, truncated, content });
+      const raw = options.readBody(ref.id) ?? Buffer.alloc(0);
+      const limit = Math.min(maxBytes, Math.max(1, req.maxBytes ?? maxBytes));
+      const truncated = raw.length > limit;
+      const preview = raw.subarray(0, limit);
+      // A partial line cannot substantiate a finding. Keep the next line address
+      // so the model can request the omitted portion from the pinned source.
+      const boundary = preview.lastIndexOf(10);
+      const complete = truncated ? preview.subarray(0, Math.max(0, boundary)) : preview;
+      const content = complete.toString("utf8");
+      const lineCount = truncated
+        ? boundary >= 0 ? content.split(/\r?\n/u).length : 0
+        : content ? content.replace(/\r?\n$/u, "").split(/\r?\n/u).length : 0;
+      yield emitResult(call.callId, {
+        revision: rev, path: req.path, startLine: start, endLine: start + lineCount - 1, truncated, content,
+        ...(truncated ? { nextLine: start + lineCount, omittedBytes: raw.length - complete.length } : {}),
+      });
     },
     async cancel(toolCallId, call): Promise<Receipt> {
       return { id: toolCallId, operationId: call.operationId, state: "confirmed", at: Date.now(), digest: digestStructured({ toolCallId }) };
@@ -129,6 +149,7 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       }
       const res = await options.source.blame(
         {
+          ...repository,
           revision: options.revisions.headRevision,
           path: req.path,
           range: { start: req.startLine ?? 1, end: req.endLine ?? 50, unit: "lines" },
@@ -150,6 +171,9 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       const f = args as StagedReviewFinding;
       if (!f?.file || typeof f.line !== "number" || !f.title) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_finding_payload");
+      }
+      if (f.cause !== undefined && !findingCauseSchema.safeParse(f.cause).success) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_finding_cause");
       }
       stagedFindings.push(f);
       yield emitResult(call.callId, { staged: true, findingCount: stagedFindings.length });
@@ -208,7 +232,10 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       inputSchema: {
         type: "object",
         required: ["path"],
-        properties: { path: { type: "string" }, startLine: { type: "number" }, endLine: { type: "number" }, side: { type: "string", enum: ["head", "base"] } },
+        properties: {
+          path: { type: "string" }, startLine: { type: "integer", minimum: 1 }, endLine: { type: "integer", minimum: 1 },
+          side: { type: "string", enum: ["head", "base"] }, maxBytes: { type: "integer", minimum: 1 },
+        },
         additionalProperties: false,
       },
       effects: "read",
@@ -234,7 +261,7 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
     {
       name: BuiltinTool.ReportProblem,
       version: "1.0.0",
-      description: "Stage a verified code review finding with pinned file path and line number.",
+      description: "Stage a finding at a pinned file and line. If a different changed line causes the symptom, provide its file, line, and a short mechanism identifier in cause.",
       inputSchema: {
         type: "object",
         required: ["file", "line", "severity", "title", "description"],
@@ -245,6 +272,7 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
           title: { type: "string" },
           description: { type: "string" },
           suggestion: { type: "string" },
+          cause: findingCauseInputSchema,
         },
         additionalProperties: false,
       },

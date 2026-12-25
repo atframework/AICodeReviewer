@@ -107,6 +107,7 @@ describe("P11 — Live Execution Details SSE/Reconnect/Replay, Audit, Expiry 410
     const call = makeCall(ws);
 
     const viewerToken = "tok_viewer_payments";
+    const streamingToken = "tok_streaming_payments";
     const otherWsToken = "tok_viewer_game";
     const auth = createLocalAuthBundle({
       now: () => clock.now(),
@@ -114,18 +115,25 @@ describe("P11 — Live Execution Details SSE/Reconnect/Replay, Audit, Expiry 410
       apiTokens: [
         { tokenId: "v-pay", tokenSha256: hashApiToken(viewerToken), audience: "admin-api", workspaces: ["payments"], scopes: ["workspace_viewer"] },
         { tokenId: "v-game", tokenSha256: hashApiToken(otherWsToken), audience: "admin-api", workspaces: ["game"], scopes: ["workspace_viewer"] },
+        { tokenId: "v-stream", tokenSha256: hashApiToken(streamingToken), audience: "admin-api", workspaces: ["payments"], scopes: ["workspace_viewer"] },
       ],
     });
 
     // Record metrics (attempting to pass high-cardinality runId MUST be stripped!) & OTLP spans (prompt stripped!)
     await obs.telemetry.metrics([{ name: "aicr_reviews_total", value: 1, labels: { workspace: "payments", status: "completed", runId: "run-secret-123" } }], call);
     await obs.telemetry.trace([{ name: "review.model_call", model: "gpt-4o-mini", prompt: "CONFIDENTIAL_PROMPT_MUST_STRIP" }], call);
-    await obs.telemetry.flush(5_000, call);
+    await obs.telemetry.flush(Date.now() + 5_000, call);
 
-    const promText = obs.renderPrometheusText();
-    expect(promText).toContain('aicr_reviews_total{status="completed",workspace="payments"} 1');
+    const promText = await obs.renderPrometheusText();
+    expect(promText).toContain('aicr_reviews_total{status="completed"} 1');
     expect(promText).not.toContain("run-secret-123"); // Low-cardinality guard verified!
     expect(otlpReceived).toHaveLength(1);
+    expect(otlpReceived[0]).toMatchObject({ resourceSpans: [{ scopeSpans: [{ spans: [{
+      traceId: expect.stringMatching(/^[a-f0-9]{32}$/u),
+      spanId: expect.stringMatching(/^[a-f0-9]{16}$/u),
+      name: "review.model_call",
+      startTimeUnixNano: expect.stringMatching(/^\d+$/u),
+    }] }] }] });
     expect(JSON.stringify(otlpReceived[0])).not.toContain("CONFIDENTIAL_PROMPT_MUST_STRIP");
 
     // Emit 3 timeline events on Replica A (including a leaked secret that MUST be redacted!)
@@ -177,6 +185,39 @@ describe("P11 — Live Execution Details SSE/Reconnect/Replay, Audit, Expiry 410
       expect(sseText).toContain("id: 2\n");
       expect(sseText).toContain("id: 3\n");
 
+      // Subscribe on B before A publishes. Revocation closes the already open stream before the next batch.
+      await tlA.initRun({ runId: "run-live-2", workspaceUid: ws, retentionDays: 7 }, call);
+      const live = await fetch(`http://127.0.0.1:${portB}/api/admin/runs/run-live-2/stream`, {
+        headers: { authorization: `Bearer ${streamingToken}`, "x-aicr-workspace": "payments" },
+      });
+      expect(live.status).toBe(200);
+      const reader = live.body!.getReader();
+      const decoder = new TextDecoder();
+      try {
+        await tlA.appendEvent({ runId: "run-live-2", workspaceUid: ws, producerId: "w1", localSeq: 1,
+          executionId: "ex2", attemptId: "a1", nodeId: "primary", type: "model.request" }, call);
+        let streamed = "";
+        while (!streamed.includes("id: 1\n")) {
+          const received = await reader.read();
+          if (received.done) break;
+          streamed += decoder.decode(received.value, { stream: true });
+        }
+        expect(streamed).toContain("event: model.request");
+        auth.revokeToken("v-stream");
+        await tlA.appendEvent({ runId: "run-live-2", workspaceUid: ws, producerId: "w1", localSeq: 2,
+          executionId: "ex2", attemptId: "a1", nodeId: "primary", type: "private.event" }, call);
+        for (;;) {
+          const received = await reader.read();
+          if (received.done) break;
+          streamed += decoder.decode(received.value, { stream: true });
+        }
+        expect(streamed).toContain("event: subscription.closed");
+        expect(streamed).toContain('"status":403');
+        expect(streamed).not.toContain("id: 2\n");
+      } finally {
+        await reader.cancel();
+      }
+
       // 5. Advance 7 days -> immediate 410 Gone on Replica B!
       clock.advance(7 * 86_400_000 + 1_000);
       const expiredResp = await fetch(`http://127.0.0.1:${portB}/api/admin/runs/run-live-1/timeline`, {
@@ -191,6 +232,7 @@ describe("P11 — Live Execution Details SSE/Reconnect/Replay, Audit, Expiry 410
       });
       expect(revokedResp.status).toBe(403);
     } finally {
+      await obs.shutdown();
       sqliteA.close();
       sqliteB.close();
     }

@@ -713,7 +713,7 @@ When v2 orchestration is enabled in `execute` mode for the workspace, a new
 review runs as a fixed v2 node on the built-in agent. If the Agent Improvement
 Loop is enabled, diagnosis waits until the IM request has a recorded review and
 publication outcome. Administrators can inspect it with the original IM
-request ID in the v2 task endpoint. [Agent Improvement Loop](/en/start/dashboard/#v2-long-tasks)
+request ID in the v2 task endpoint.
 
 `aicr status` reveals a request only to its original actor on the original
 connection and conversation, while its repository remains allowed by the

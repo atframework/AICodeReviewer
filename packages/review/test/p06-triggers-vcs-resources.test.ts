@@ -10,6 +10,7 @@ import { createFeishuIntegration } from "@aicr/plugin-integration-feishu";
 import { createGiteaIntegration } from "@aicr/plugin-integration-gitea";
 import { createGithubIntegration } from "@aicr/plugin-integration-github";
 import { createGitlabIntegration } from "@aicr/plugin-integration-gitlab";
+import { createGitRevisionSource } from "@aicr/plugin-vcs-git";
 import {
   type AttemptId,
   type Call,
@@ -99,8 +100,16 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
     expect(revSet.baseRevision).toBe("1");
     expect(revSet.headRevision).toBe("3");
 
-    const changes = await svn.source.listChanges({ base: "1", head: "3" }, call);
+    const changes = await svn.source.listChanges({ repo: revSet.repositoryId, base: "1", head: "3" }, call);
     expect(changes.items.some((c) => c.path === "src/game.ts")).toBe(true);
+
+    const listing = { pin: { binding: "svn", repository: revSet.repositoryId, version: revSet.headRevision, viewDigest: revSet.viewDigest,
+      kind: "svn" as const, proof: { id: "svn-pegged", kind: "vcs_pin", digest: revSet.viewDigest, byteLength: 0, mediaType: "application/json", scope: "fixture" } },
+      root: "missing-dir", limit: { currency: "USD" },
+    };
+    expect(await svn.source.listTree(listing, call)).toMatchObject({ items: [], truncated: false });
+    const offline = createSvnRevisionSource({ repositories: { "svn/game": `${repoUrl}-absent` } });
+    await expect(offline.source.listTree(listing, call)).rejects.toMatchObject({ messageKey: "errors.vcs_svn_command_failed" });
 
     const sqlite = createSqliteStorageBundle({ dbPath: join(testDir, "svn.sqlite") });
     const { blobStore } = createFilesystemBlobStore({ rootDir: join(testDir, "svn-blobs") });
@@ -147,6 +156,9 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
 
   it("Perforce (P4) stream view, shelved CL baseline & changeStatus lifecycle (T45, T77, T78)", async () => {
     let clSubmitted = false;
+    let replacedShelf = false;
+    let replacedPatchOnly = false;
+    const shelfText = () => replacedShelf ? "int changed() { return 7; }\n" : "int send_packet() { return 0; }\n";
     const p4 = createP4RevisionSource({
       repositories: {
         "p4/engine": {
@@ -157,6 +169,14 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
       },
       runCommand: async (args) => {
         const cmd = args[0]!;
+        if (cmd === "-Mj") {
+          const body = shelfText();
+          return Buffer.from(JSON.stringify({
+            change: "1042", status: "pending", shelved: "", depotFile0: "//depot/main/src/net.cpp",
+            action0: "edit", type0: "text", rev0: "9", fileSize0: String(Buffer.byteLength(body)),
+            digest0: createHash("md5").update(body).digest("hex"),
+          }));
+        }
         if (cmd === "changes") return Buffer.from("Change 1040 on 2026/04/09 by dev@ws 'committed base'\n", "utf8");
         if (cmd === "files") {
           return Buffer.from(
@@ -165,12 +185,18 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
           );
         }
         if (cmd === "print") {
-          const target = args[2] ?? "";
+          const target = args.at(-1) ?? "";
           if (target.includes("AGENTS.md@1040")) return Buffer.from("# P4 COMMITTED BASE RULE @1040\n", "utf8");
           if (target.includes("AGENTS.md@=1042")) return Buffer.from("# UNTRUSTED SHELVED OVERRIDE\n", "utf8");
-          return Buffer.from("int send_packet() { return 0; }\n", "utf8");
+          return Buffer.from(shelfText(), "utf8");
         }
         if (cmd === "describe") {
+          if (args.includes("-du")) return Buffer.from([
+            "Change 1042 by alice@ws *pending*", "", "Differences ...", "",
+            "==== //depot/main/src/net.cpp#9 (text) ====", "", "@@ -1 +1 @@", "-old value",
+            replacedShelf || replacedPatchOnly ? "+replacement" : "+pinned value", "",
+            "==== //depot/another/src/other.cpp#2 (text) ====", "", "@@ -1 +1 @@", "-old foreign value", "+foreign value",
+          ].join("\n"), "utf8");
           if (args.includes("-S")) {
             return Buffer.from("Change 1042 by alice@ws *pending*\n... //depot/main/src/net.cpp#9 edit\n", "utf8");
           }
@@ -188,14 +214,36 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
     const call = makeCall();
     const revSet = await p4.source.resolve({ repo: "p4/engine", target: { changelist: "1042", shelved: true } }, call);
     expect(revSet.baseRevision).toBe("@1040");
-    expect(revSet.headRevision).toBe("@=1042");
+    expect(revSet.headRevision).toMatch(/^@=1042~[a-f0-9]{64}~[a-f0-9]{64}$/u);
     expect(revSet.streamName).toBe("//depot/main");
+    const diff = await p4.source.diff({
+      repo: revSet.repositoryId, base: revSet.baseRevision!, head: revSet.headRevision, limit: { currency: "USD" },
+    }, call);
+    const visible = p4.readCachedBody(diff.id)?.toString("utf8");
+    expect(visible).toContain("+++ b/src/net.cpp");
+    expect(visible).toContain("+pinned value");
+    expect(visible).not.toContain("foreign value");
+    const read = async (revision: string) => p4.source.readRange({ repo: revSet.repositoryId, revision, path: "src/net.cpp" }, call);
+    expect(p4.readCachedBody((await read(revSet.headRevision)).id)?.toString()).toBe(shelfText());
+    replacedPatchOnly = true;
+    await expect(p4.source.diff({ repo: revSet.repositoryId, head: revSet.headRevision, limit: { currency: "USD" } }, call))
+      .rejects.toThrow("errors.vcs_p4_shelf_changed");
+    replacedPatchOnly = false;
+    replacedShelf = true;
+    await expect(read(revSet.headRevision)).rejects.toThrow("errors.vcs_p4_shelf_changed");
+    await expect(p4.source.diff({ repo: revSet.repositoryId, head: revSet.headRevision, limit: { currency: "USD" } }, call))
+      .rejects.toThrow("errors.vcs_p4_shelf_changed");
+    const replacement = await p4.source.resolve({ repo: revSet.repositoryId, target: { changelist: "1042", shelved: true } }, call);
+    expect(replacement.headRevision).not.toBe(revSet.headRevision);
+    expect(replacement.viewDigest).toBe(revSet.viewDigest);
+    expect(p4.readCachedBody((await read(replacement.headRevision)).id)?.toString()).toBe(shelfText());
+    replacedShelf = false;
 
     // Shelved CL starts as open -> transitions to integrated once submitted (T78)
     const refObj = { id: "cl-1042", kind: "p4_cl", digest: "d", byteLength: 0, mediaType: "text/plain", scope: "ws", revision: "@=1042" };
-    expect((await p4.source.changeStatus!({ changeRef: refObj }, call)).state).toBe("open");
+    expect((await p4.source.changeStatus!({ repo: revSet.repositoryId, changeRef: refObj }, call)).state).toBe("open");
     clSubmitted = true;
-    expect((await p4.source.changeStatus!({ changeRef: refObj }, call)).state).toBe("integrated");
+    expect((await p4.source.changeStatus!({ repo: revSet.repositoryId, changeRef: refObj }, call)).state).toBe("integrated");
 
     // AgentResourceManager loads committed @1040 AGENTS.md, never shelved override
     const sqlite = createSqliteStorageBundle({ dbPath: join(testDir, "p4.sqlite") });
@@ -218,6 +266,47 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
     } finally {
       sqlite.close();
     }
+  });
+
+  it("T43: keeps Git merge base, root files, Unicode paths, renames and binary status", async () => {
+    const repo = join(testDir, "git-file-status");
+    mkdirSync(repo);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", windowsHide: true }).trim();
+    git("init", "-b", "main");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    writeFileSync(join(repo, "旧名.md"), "unchanged rename target\n");
+    writeFileSync(join(repo, "image.bin"), Buffer.from([0, 1, 2, 3]));
+    git("add", ".");
+    git("commit", "-m", "Fixture root");
+    const root = git("rev-parse", "HEAD");
+    git("switch", "-c", "review");
+    git("mv", "旧名.md", "含空格 的新名.md");
+    writeFileSync(join(repo, "image.bin"), Buffer.from([0, 1, 2, 4]));
+    git("commit", "-am", "Fixture rename and binary update");
+    git("switch", "main");
+    writeFileSync(join(repo, "AGENTS.md"), "Current target rules");
+    git("add", ".");
+    git("commit", "-m", "Move target independently");
+    const source = createGitRevisionSource({ repositories: { fixture: repo } }).source;
+    const call = makeCall();
+    const review = await source.resolve({ repo: "fixture", target: { base: "main", head: "review" } }, call);
+    expect(review.baseRevision).toBe(git("rev-parse", "main"));
+    expect(review.diffBaseRevision).toBe(root);
+    const page = await source.listChanges({ repo: "fixture", base: root, head: review.headRevision }, call);
+    expect(page.items).toHaveLength(2);
+    expect(page.items).toEqual(expect.arrayContaining([
+      { path: "image.bin", status: "modified", binary: true },
+      { path: "含空格 的新名.md", oldPath: "旧名.md", status: "renamed", binary: false },
+    ]));
+    const initial = await source.listChanges({ repo: "fixture", head: root }, call);
+    expect(initial.items).toEqual(expect.arrayContaining([
+      { path: "image.bin", status: "added", binary: true },
+      { path: "旧名.md", status: "added", binary: false },
+    ]));
+    const same = await source.resolve({ repo: "fixture", target: { base: "main", head: "main" } }, call);
+    expect(same.diffBaseRevision).toBe(same.headRevision);
+    await expect(source.resolve({ repo: "fixture", target: { head: "main..review" } }, call)).rejects.toThrow("errors.vcs_git_commit_required");
   });
 
   it("Triggers (GitHub/Gitea/GitLab/VCS-Hook/IM) & CommitBatcherAndPrDeferrer (T77-T79, T88, T89)", async () => {

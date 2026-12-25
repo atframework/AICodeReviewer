@@ -1,5 +1,11 @@
 import { readFile } from "node:fs/promises";
 
+import { agentResourcesConfigSchema, agentResourcesLimitsSchema, DEFAULT_AGENT_RESOURCES_CONFIG } from "@aicr/plugin-sdk/agent-resources";
+import { ContextBackend, contextExecutionConfigSchema, contextExecutionOverridesSchema, DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
+import { unmergedKnowledgeConfigSchema } from "@aicr/plugin-sdk/contracts/knowledge";
+import { DEFAULT_PLUGIN_DATA_CONFIG, pluginDataConfigSchema } from "@aicr/plugin-sdk/contracts/storage";
+import { DEFAULT_BACKGROUND_BUDGET_CONFIG, DEFAULT_LOOP_GUARD_CONFIG, loopGuardConfigSchema, type BackgroundBudgetConfig } from "@aicr/plugin-sdk/contracts/telemetry";
+import { pluginLockEntrySchema } from "@aicr/plugin-sdk/manifest";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
@@ -13,15 +19,58 @@ import { z } from "zod";
  * - `skills.optimization.allow_auto_apply / allow_auto_commit / allow_auto_rollout` MUST be `false`.
  */
 
+const modelBindingSchema = z.strictObject({
+  provider: z.enum(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "vertex_ai", "bedrock", "copilot"]),
+  endpoint: z.url().refine((value) => {
+    const url = URL.parse(value);
+    if (!url) return false;
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    return (url.protocol === "https:" || (url.protocol === "http:" && loopback)) &&
+      !url.username && !url.password && !url.search && !url.hash;
+  }),
+  model: z.string().trim().min(1),
+  api_key_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+  api_version: z.string().trim().min(1).optional(),
+  vertex_project: z.string().trim().min(1).optional(),
+  vertex_location: z.string().trim().min(1).optional(),
+  aws_region: z.string().trim().min(1).optional(),
+  workspaces: z.array(z.string().min(1)).min(1),
+  input_per_mtok_micros: z.number().int().nonnegative(),
+  output_per_mtok_micros: z.number().int().nonnegative(),
+  cache_read_per_mtok_micros: z.number().int().nonnegative().optional(),
+  cache_write_per_mtok_micros: z.number().int().nonnegative().optional(),
+}).refine(({ provider, api_key_env }) => provider !== "anthropic" || api_key_env !== undefined, {
+  path: ["api_key_env"],
+}).refine(({ provider, cache_write_per_mtok_micros }) =>
+  provider === "anthropic" || provider === "bedrock" || cache_write_per_mtok_micros === undefined, {
+  path: ["cache_write_per_mtok_micros"],
+});
+
 const hostConfigSchema = z.object({
   lockfile: z.string().min(1).default("./plugins.lock.json"),
+  artifact_dir: z.string().min(1).default("./plugin-artifacts"),
+  tgrep_executable: z.string().min(1).optional(),
+  model_bindings: z.record(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/u), modelBindingSchema).optional(),
+  local_review_operators: z.record(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u), z.strictObject({
+    password_hash_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+    workspaces: z.array(z.string().min(1)).min(1),
+  })).optional(),
   allow_in_process_trust: z.array(z.enum(["builtin", "admin_reviewed"])).default(["builtin", "admin_reviewed"]),
   default_isolated_executor: z.string().min(1).default("wire-v1-subprocess"),
 });
 
+const storageConfigSchema = z.discriminatedUnion("backend", [
+  z.object({ backend: z.literal("sqlite") }).strict(),
+  z.object({
+    backend: z.literal("postgres"),
+    connection_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+  }).strict(),
+]);
+
 const modelChainSchema = z.object({
   primary: z.string().min(1).default("anthropic-claude"),
   fallbacks: z.array(z.string().min(1)).default([]),
+  rate_limit_pools: z.record(z.string().trim().min(1), z.string().trim().min(1)).default({}),
   retry: z
     .object({
       max_attempts: z.number().int().min(1).max(10).default(3),
@@ -31,100 +80,200 @@ const modelChainSchema = z.object({
 });
 
 const engineSchema = z.object({
-  plugin_id: z.string().min(1).default("@aicr/plugin-engine-pi"),
-  session_context_plugin: z.string().min(1).default("@aicr/plugin-context-billion-context"),
+  plugin_id: z.string().min(1).default(ContextBackend.Pi),
+  session_context_plugin: z.string().min(1).default(ContextBackend.Pi),
   delegate: z.literal(false).default(false),
+  allow_delegation: z.boolean().default(false),
+  max_delegations: z.number().int().min(0).max(128).default(24),
 });
 
-const loopGuardSchema = z.object({
-  max_turns: z.number().int().min(1).default(24),
-  max_tool_calls: z.number().int().min(1).default(64),
-  max_replan_rounds: z.number().int().min(0).default(3),
-  redundancy_reserve_ratio: z.number().min(0).max(1).default(0.2),
-});
+const specialistConfigSchema = z.object({
+  enabled_roles: z.array(z.string().min(1)).default([]),
+  max_parallel: z.number().int().positive().default(4),
+  chain_models: z.record(z.string().trim().min(1), z.string().trim().min(1)).default({}),
+}).strict();
+
+const guardFields = loopGuardConfigSchema.shape;
+const loopGuardOverridesSchema = z.strictObject({
+  max_node_turns: guardFields.max_node_turns.unwrap(),
+  max_model_requests: guardFields.max_model_requests.unwrap(),
+  max_tool_intents: guardFields.max_tool_intents.unwrap(),
+  max_replans: guardFields.max_replans.unwrap(),
+  total_timeout_ms: guardFields.total_timeout_ms.unwrap(),
+  stall_warn_turns: guardFields.stall_warn_turns.unwrap(),
+  stall_stop_turns: guardFields.stall_stop_turns.unwrap(),
+  redundancy_reserve_ratio: guardFields.redundancy_reserve_ratio.unwrap(),
+  max_logical_decision_attempts: guardFields.max_logical_decision_attempts.unwrap(),
+}).partial();
 
 const skillsOptimizationSchema = z.object({
   mode: z.literal("suggestion_and_draft_only").default("suggestion_and_draft_only"),
+  analyze: z.boolean().default(true),
+  propose: z.boolean().default(false),
+  draft_missing: z.boolean().default(false),
+  model_chain: z.string().trim().min(1).optional(),
   allow_auto_apply: z.literal(false).default(false),
   allow_auto_commit: z.literal(false).default(false),
   allow_auto_rollout: z.literal(false).default(false),
 });
 
+const summaryGenerationSchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  workspace_isolated: z.literal(true).default(true),
+  model_chain: z.string().trim().min(1).optional(),
+  trusted_ref: z.string().trim().min(1).optional(),
+});
+
 const skillsSchema = z.object({
   routing_enabled: z.boolean().default(true),
+  routing_chain: z.string().trim().min(1).optional(),
+  audit_chain: z.string().trim().min(1).optional(),
+  force_skills: z.array(z.string().min(1)).default([]),
   model_routing_ratio: z.number().min(0).max(1).default(0.75),
   shadow_selection_ratio: z.number().min(0).max(1).default(0.2),
   full_paired_eval_ratio: z.number().min(0).max(1).default(0.05),
   consistent_spot_check_ratio: z.number().min(0).max(1).default(0.1),
   progressive_disclosure: z.boolean().default(true),
-  summary_generation: z
-    .object({
-      enabled: z.boolean().default(true),
-      workspace_isolated: z.literal(true).default(true),
-    })
-    .default({ enabled: true, workspace_isolated: true }),
+  summary_generation: summaryGenerationSchema.default({ enabled: true, workspace_isolated: true }),
   optimization: skillsOptimizationSchema.default({
     mode: "suggestion_and_draft_only",
+    analyze: true,
+    propose: false,
+    draft_missing: false,
     allow_auto_apply: false,
     allow_auto_commit: false,
     allow_auto_rollout: false,
   }),
 });
 
+const knowledgeEvaluationSchema = z.strictObject({
+  shadow_kbs: z.array(z.string().min(1)).default([]),
+  retrieval_shadow_percent: z.number().min(0).max(100).multipleOf(0.01).default(20),
+  review_shadow_percent: z.number().min(0).max(100).multipleOf(0.01).default(5),
+  agreement_audit_percent: z.number().min(0).max(100).multipleOf(0.01).default(10),
+  update_gain_percent: z.number().min(0).max(100).multipleOf(0.01).default(10),
+  audit_chain: z.string().trim().min(1).optional(),
+  compare_member_removal: z.boolean().default(false),
+  scorers: z.array(z.strictObject({ instance_id: z.string().min(1), contribution_id: z.string().min(1) }))
+    .max(8).refine((scorers) => new Set(scorers.map(({ contribution_id }) => contribution_id)).size === scorers.length,
+      "errors.knowledge_scorer_duplicate").default([]),
+});
+const defaultKnowledgeEvaluation = knowledgeEvaluationSchema.parse({});
+const knowledgeEvaluationOverridesSchema = z.strictObject({
+  shadow_kbs: knowledgeEvaluationSchema.shape.shadow_kbs.unwrap().optional(),
+  retrieval_shadow_percent: knowledgeEvaluationSchema.shape.retrieval_shadow_percent.unwrap().optional(),
+  review_shadow_percent: knowledgeEvaluationSchema.shape.review_shadow_percent.unwrap().optional(),
+  agreement_audit_percent: knowledgeEvaluationSchema.shape.agreement_audit_percent.unwrap().optional(),
+  update_gain_percent: knowledgeEvaluationSchema.shape.update_gain_percent.unwrap().optional(),
+  audit_chain: knowledgeEvaluationSchema.shape.audit_chain,
+  compare_member_removal: knowledgeEvaluationSchema.shape.compare_member_removal.unwrap().optional(),
+  scorers: knowledgeEvaluationSchema.shape.scorers.unwrap().optional(),
+});
+
+const knowledgeOptimizationSchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  canary_percent: z.number().min(0).max(100).multipleOf(0.01).default(10),
+  targets: z.array(z.enum(["query", "ranking", "fusion", "packing"])).default(["ranking", "fusion"]),
+});
+const defaultKnowledgeOptimization = knowledgeOptimizationSchema.parse({});
+const knowledgeOptimizationOverridesSchema = z.strictObject({
+  enabled: knowledgeOptimizationSchema.shape.enabled.unwrap().optional(),
+  canary_percent: knowledgeOptimizationSchema.shape.canary_percent.unwrap().optional(),
+  targets: knowledgeOptimizationSchema.shape.targets.unwrap().optional(),
+});
+
+const periodicKnowledgeAuditSchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  run_free_checks_on_zero_budget: z.boolean().default(true),
+  interval_minutes: z.number().int().min(1).max(7 * 24 * 60).default(15),
+  cycle_days: z.number().int().min(1).max(365).default(30),
+  units_per_tick: z.number().int().min(1).max(512).default(64),
+  max_file_read_bytes: z.number().int().min(65_536).max(67_108_864).default(33_554_432),
+  extractor_chain: z.string().trim().min(1).optional(),
+});
+const defaultPeriodicKnowledgeAudit = periodicKnowledgeAuditSchema.parse({});
+const unmergedIsolationSchema = z.strictObject({
+  enabled: unmergedKnowledgeConfigSchema.shape.enabled,
+  reverify_on_merge: z.boolean().default(true),
+  same_repo_pr_reuse: unmergedKnowledgeConfigSchema.shape.same_repo_pr_reuse,
+  ttl_days: unmergedKnowledgeConfigSchema.shape.ttl_days,
+});
+const defaultUnmergedIsolation = unmergedIsolationSchema.parse({});
+const unmergedIsolationOverridesSchema = z.strictObject({
+  enabled: unmergedIsolationSchema.shape.enabled.unwrap().optional(),
+  reverify_on_merge: unmergedIsolationSchema.shape.reverify_on_merge.unwrap().optional(),
+  same_repo_pr_reuse: unmergedIsolationSchema.shape.same_repo_pr_reuse.unwrap().optional(),
+  ttl_days: unmergedIsolationSchema.shape.ttl_days.unwrap().optional(),
+});
+
 const knowledgeSchema = z.object({
   primary_kb: z.string().min(1).default("@aicr/plugin-knowledge-llm-wiki"),
   enabled_kbs: z.array(z.string().min(1)).min(1).default(["@aicr/plugin-knowledge-llm-wiki"]),
+  maintenance_chain: z.string().trim().min(1).optional(),
+  evaluation: knowledgeEvaluationSchema.default(defaultKnowledgeEvaluation),
+  optimization: knowledgeOptimizationSchema.default(defaultKnowledgeOptimization),
+  trusted_integration_ref: z.string().regex(/^refs\/heads\/[a-zA-Z0-9_./-]+$/u).default("refs/heads/main"),
   fusion: z
     .object({
-      strategy: z.enum(["weighted_rrf", "primary_only"]).default("weighted_rrf"),
+      strategy: z.enum(["weighted_rrf", "primary_only", "fallback"]).default("weighted_rrf"),
       auto_optimize_authorized: z.boolean().default(true),
     })
     .default({ strategy: "weighted_rrf", auto_optimize_authorized: true }),
-  unmerged_isolation: z
-    .object({
-      enabled: z.boolean().default(true),
-      reverify_on_merge: z.boolean().default(true),
-    })
-    .default({ enabled: true, reverify_on_merge: true }),
-  periodic_audit: z
-    .object({
-      enabled: z.boolean().default(true),
-      run_free_checks_on_zero_budget: z.boolean().default(true),
-    })
-    .default({ enabled: true, run_free_checks_on_zero_budget: true }),
+  unmerged_isolation: unmergedIsolationSchema.default(defaultUnmergedIsolation),
+  periodic_audit: periodicKnowledgeAuditSchema.default(defaultPeriodicKnowledgeAudit),
 });
+
+export const DEFAULT_WORKSPACE_MODEL_SLOTS = 64;
+export const DEFAULT_DEPLOYMENT_MODEL_SLOTS = 256;
+export const DEFAULT_REVIEW_WORKERS = 4;
 
 const backgroundBudgetSchema = z.object({
   model_cost_ratio: z.number().min(0).max(1).default(0.3),
   concurrency_ratio: z.number().min(0).max(1).default(0.25),
+  model_slots: z.number().int().positive().default(DEFAULT_WORKSPACE_MODEL_SLOTS),
   zero_review_extra_allowance_micros: z.number().int().min(0).default(0),
+  daily_cost_micros: z.number().int().min(0).optional(),
 });
+
+export function resolveBackgroundBudgetPolicy(config?: z.infer<typeof backgroundBudgetSchema>): BackgroundBudgetConfig {
+  if (!config) return DEFAULT_BACKGROUND_BUDGET_CONFIG;
+  return {
+    currency: DEFAULT_BACKGROUND_BUDGET_CONFIG.currency,
+    model_cost_ratio: config.model_cost_ratio,
+    concurrency_ratio: config.concurrency_ratio,
+    daily_maintenance_allowance_micros: config.zero_review_extra_allowance_micros,
+    ...(config.daily_cost_micros !== undefined ? { daily_cap_micros: config.daily_cost_micros } : {}),
+  };
+}
 
 const retentionSchema = z.object({
   execution_details_days: z.number().int().min(0).max(365).default(7),
-  plugin_uninstall_days: z.number().int().min(0).max(365).default(7),
+  plugin_uninstall_days: pluginDataConfigSchema.shape.uninstall_retention_days,
 });
 
 const defaultsSchema = z.object({
   language: z.enum(["zh-CN", "en"]).default("zh-CN"),
+  tgrep_enabled: z.boolean().default(true),
   model_chain: modelChainSchema.default({
     primary: "anthropic-claude",
     fallbacks: [],
+    rate_limit_pools: {},
     retry: { max_attempts: 3, pi_native_retry_enabled: false },
   }),
   engine: engineSchema.default({
-    plugin_id: "@aicr/plugin-engine-pi",
-    session_context_plugin: "@aicr/plugin-context-billion-context",
+    plugin_id: ContextBackend.Pi,
+    session_context_plugin: ContextBackend.Pi,
     delegate: false,
+    allow_delegation: false,
+    max_delegations: 24,
   }),
-  loop_guard: loopGuardSchema.default({
-    max_turns: 24,
-    max_tool_calls: 64,
-    max_replan_rounds: 3,
-    redundancy_reserve_ratio: 0.2,
-  }),
+  agent_resources: agentResourcesConfigSchema.default(DEFAULT_AGENT_RESOURCES_CONFIG),
+  context: contextExecutionConfigSchema.default(DEFAULT_CONTEXT_EXECUTION_CONFIG),
+  specialists: specialistConfigSchema.default({ enabled_roles: [], max_parallel: 4, chain_models: {} }),
+  loop_guard: loopGuardConfigSchema.default(DEFAULT_LOOP_GUARD_CONFIG),
   skills: skillsSchema.default({
     routing_enabled: true,
+    force_skills: [],
     model_routing_ratio: 0.75,
     shadow_selection_ratio: 0.2,
     full_paired_eval_ratio: 0.05,
@@ -133,6 +282,9 @@ const defaultsSchema = z.object({
     summary_generation: { enabled: true, workspace_isolated: true },
     optimization: {
       mode: "suggestion_and_draft_only",
+      analyze: true,
+      propose: false,
+      draft_missing: false,
       allow_auto_apply: false,
       allow_auto_commit: false,
       allow_auto_rollout: false,
@@ -141,39 +293,157 @@ const defaultsSchema = z.object({
   knowledge: knowledgeSchema.default({
     primary_kb: "@aicr/plugin-knowledge-llm-wiki",
     enabled_kbs: ["@aicr/plugin-knowledge-llm-wiki"],
+    evaluation: defaultKnowledgeEvaluation,
+    optimization: defaultKnowledgeOptimization,
+    trusted_integration_ref: "refs/heads/main",
     fusion: { strategy: "weighted_rrf", auto_optimize_authorized: true },
-    unmerged_isolation: { enabled: true, reverify_on_merge: true },
-    periodic_audit: { enabled: true, run_free_checks_on_zero_budget: true },
+    unmerged_isolation: defaultUnmergedIsolation,
+    periodic_audit: defaultPeriodicKnowledgeAudit,
   }),
   background_budget: backgroundBudgetSchema.default({
     model_cost_ratio: 0.3,
     concurrency_ratio: 0.25,
+    model_slots: DEFAULT_WORKSPACE_MODEL_SLOTS,
     zero_review_extra_allowance_micros: 0,
   }),
   retention: retentionSchema.default({
     execution_details_days: 7,
-    plugin_uninstall_days: 7,
+    plugin_uninstall_days: DEFAULT_PLUGIN_DATA_CONFIG.uninstall_retention_days,
   }),
 });
 
+export const IM_WEBHOOK_OUTPUT_PLUGIN = {
+  Slack: "@aicr/plugin-integration-slack",
+  Discord: "@aicr/plugin-integration-discord",
+  Feishu: "@aicr/plugin-integration-feishu",
+  Telegram: "@aicr/plugin-integration-telegram",
+  WeCom: "@aicr/plugin-integration-wecom",
+} as const;
+
 const workspaceOutputChannelSchema = z.object({
   id: z.string().min(1),
+  enabled: z.boolean().default(true),
   plugin_id: z.string().min(1),
+  binding: z.strictObject({
+    instance_id: z.string().min(1),
+    contribution_id: z.string().min(1),
+  }).optional(),
   no_problem_policy: z.enum(["summary_only", "comment", "skip"]).optional(),
+  mode: z.enum(["comment", "problem_issue"]).optional(),
   endpoint: z.string().url().optional(),
-  token_env: z.string().min(1).optional(),
+  webhook_url_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+  webhook_signing_secret_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+  telegram_chat_id: z.string().regex(/^-?[1-9][0-9]{0,15}$/u)
+    .refine((id) => Math.abs(Number(id)) < 2 ** 52, "errors.output_im_webhook_channel_invalid").optional(),
+  repository_id: z.string().regex(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/u).optional(),
+  status_endpoint: z.string().url().optional(),
+  token_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+  app_id: z.string().min(1).optional(),
+  private_key_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+  allow_private_network: z.boolean().default(false),
   reconcile_enabled: z.boolean().optional(),
   script_path: z.string().min(1).optional(),
   sha256: z.string().min(1).optional(),
   timeout_ms: z.number().int().positive().optional(),
+}).strict().superRefine((channel, ctx) => {
+  if (!channel.enabled) return;
+  const isImWebhook = !channel.binding && Object.values(IM_WEBHOOK_OUTPUT_PLUGIN).some((id) => id === channel.plugin_id);
+  if (isImWebhook || channel.webhook_url_env || channel.webhook_signing_secret_env || channel.telegram_chat_id) {
+    if (!isImWebhook || !channel.webhook_url_env || channel.endpoint || channel.repository_id ||
+        channel.token_env || channel.status_endpoint || channel.reconcile_enabled || channel.script_path || channel.sha256) {
+      ctx.addIssue({ code: "custom", path: ["webhook_url_env"], message: "errors.output_im_webhook_channel_invalid" });
+    }
+    if (channel.webhook_signing_secret_env && channel.plugin_id !== IM_WEBHOOK_OUTPUT_PLUGIN.Feishu) {
+      ctx.addIssue({ code: "custom", path: ["webhook_signing_secret_env"], message: "errors.output_im_webhook_channel_invalid" });
+    }
+    if ((channel.plugin_id === IM_WEBHOOK_OUTPUT_PLUGIN.Telegram) !== Boolean(channel.telegram_chat_id)) {
+      ctx.addIssue({ code: "custom", path: ["telegram_chat_id"], message: "errors.output_im_webhook_channel_invalid" });
+    }
+    return;
+  }
+  if (channel.binding) {
+    if (!channel.endpoint || channel.repository_id || channel.script_path || channel.sha256 ||
+        (channel.reconcile_enabled && !channel.status_endpoint)) {
+      ctx.addIssue({ code: "custom", path: ["binding"], message: "errors.output_hosted_channel_invalid" });
+    }
+  }
+  if (channel.binding || channel.plugin_id === "@aicr/plugin-output-http") {
+    if (!channel.endpoint || (channel.reconcile_enabled && !channel.status_endpoint)) {
+      ctx.addIssue({ code: "custom", path: ["endpoint"], message: "HTTP delivery needs an endpoint and a status endpoint when reconciliation is enabled" });
+    }
+    if (channel.endpoint && channel.status_endpoint && URL.canParse(channel.endpoint) && URL.canParse(channel.status_endpoint) &&
+        new URL(channel.endpoint).origin !== new URL(channel.status_endpoint).origin) {
+      ctx.addIssue({ code: "custom", path: ["status_endpoint"], message: "Delivery and status endpoints must use the same origin" });
+    }
+  } else if (
+    channel.plugin_id === "@aicr/plugin-integration-github" ||
+    channel.plugin_id === "@aicr/plugin-integration-gitea" ||
+    channel.plugin_id === "@aicr/plugin-integration-gitlab"
+  ) {
+    const usesGithubApp = channel.plugin_id === "@aicr/plugin-integration-github" && Boolean(channel.app_id && channel.private_key_env);
+    if ((channel.app_id || channel.private_key_env) && !usesGithubApp) {
+      ctx.addIssue({ code: "custom", path: ["app_id"], message: "GitHub App authentication requires both app_id and private_key_env on @aicr/plugin-integration-github" });
+    }
+    if (!channel.endpoint || !channel.repository_id || (!channel.token_env && !usesGithubApp)) {
+      ctx.addIssue({ code: "custom", path: ["endpoint"], message: "A comment channel needs an API base URL, repository ID and token or GitHub App credentials" });
+    }
+  } else if (channel.plugin_id === "@aicr/plugin-output-script") {
+    if (!channel.script_path || !/^[0-9a-f]{64}$/u.test(channel.sha256 ?? "")) {
+      ctx.addIssue({ code: "custom", path: ["sha256"], message: "Script delivery needs an approved path and SHA-256 digest" });
+    }
+  }
 });
 
 const workspaceOverrideSchema = z.object({
   language: z.enum(["zh-CN", "en"]).optional(),
+  tgrep_enabled: z.boolean().optional(),
+  context: contextExecutionOverridesSchema.optional(),
+  git_repositories: z.record(z.string().min(1), z.string().min(1)).optional(),
+  svn_repositories: z.record(z.string().min(1), z.string().url().refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return ["file:", "https:", "http:", "svn:", "svn+ssh:"].includes(url.protocol) &&
+      !url.username && !url.password && !url.search && !url.hash;
+  })).optional(),
+  p4_repositories: z.record(z.string().min(1), z.strictObject({
+    port: z.string().min(1),
+    user: z.string().min(1),
+    depot_prefix: z.string().regex(/^\/\/[^\s#@*%]+$/u),
+    stream_name: z.string().min(1),
+    fixed_view: z.strictObject({
+      client: z.string().regex(/^aicr-fixed-[a-z0-9]+$/u),
+      insensitive: z.boolean().default(false),
+      mappings: z.array(z.string().min(1)).min(1),
+      limits: z.array(z.strictObject({ pattern: z.string().min(1), change: z.string().min(1), label_view: z.array(z.string()).optional() })).default([]),
+    }).optional(),
+  })).optional(),
+  specialists: z.strictObject({
+    enabled_roles: specialistConfigSchema.shape.enabled_roles.unwrap(),
+    max_parallel: specialistConfigSchema.shape.max_parallel.unwrap(),
+    chain_models: specialistConfigSchema.shape.chain_models.unwrap(),
+  }).partial().optional(),
+  engine: z.strictObject({
+    session_context_plugin: engineSchema.shape.session_context_plugin.unwrap(),
+    allow_delegation: engineSchema.shape.allow_delegation.unwrap(),
+    max_delegations: engineSchema.shape.max_delegations.unwrap(),
+  }).partial().optional(),
+  agent_resources: z.strictObject({
+    enabled_providers: agentResourcesConfigSchema.shape.enabled_providers.unwrap().optional(),
+    source: agentResourcesConfigSchema.shape.source.unwrap().optional(),
+    extra_sources: agentResourcesConfigSchema.shape.extra_sources.unwrap().optional(),
+    required: agentResourcesConfigSchema.shape.required.unwrap().optional(),
+    limits: z.strictObject({
+      max_entries: agentResourcesLimitsSchema.shape.max_entries.unwrap().optional(),
+      max_bytes: agentResourcesLimitsSchema.shape.max_bytes.unwrap().optional(),
+      page_size: agentResourcesLimitsSchema.shape.page_size.unwrap().optional(),
+      deadline_ms: agentResourcesLimitsSchema.shape.deadline_ms.unwrap().optional(),
+    }).optional(),
+  }).optional(),
   model_chain: z
     .object({
       primary: z.string().min(1).optional(),
       fallbacks: z.array(z.string().min(1)).optional(),
+      rate_limit_pools: modelChainSchema.shape.rate_limit_pools.unwrap().optional(),
       retry: z
         .object({
           max_attempts: z.number().int().min(1).max(10).optional(),
@@ -182,24 +452,25 @@ const workspaceOverrideSchema = z.object({
         .optional(),
     })
     .optional(),
-  loop_guard: z
-    .object({
-      max_turns: z.number().int().min(1).optional(),
-      max_tool_calls: z.number().int().min(1).optional(),
-      max_replan_rounds: z.number().int().min(0).optional(),
-      redundancy_reserve_ratio: z.number().min(0).max(1).optional(),
-    })
-    .optional(),
+  loop_guard: loopGuardOverridesSchema.optional(),
   skills: z
     .object({
       routing_enabled: z.boolean().optional(),
+      routing_chain: skillsSchema.shape.routing_chain,
+      audit_chain: skillsSchema.shape.audit_chain,
+      force_skills: z.array(z.string().min(1)).optional(),
       model_routing_ratio: z.number().min(0).max(1).optional(),
       shadow_selection_ratio: z.number().min(0).max(1).optional(),
       full_paired_eval_ratio: z.number().min(0).max(1).optional(),
       consistent_spot_check_ratio: z.number().min(0).max(1).optional(),
+      summary_generation: summaryGenerationSchema.partial().optional(),
       optimization: z
         .object({
           mode: z.literal("suggestion_and_draft_only").optional(),
+          analyze: z.boolean().optional(),
+          propose: z.boolean().optional(),
+          draft_missing: z.boolean().optional(),
+          model_chain: skillsOptimizationSchema.shape.model_chain,
           allow_auto_apply: z.literal(false).optional(),
           allow_auto_commit: z.literal(false).optional(),
           allow_auto_rollout: z.literal(false).optional(),
@@ -211,19 +482,28 @@ const workspaceOverrideSchema = z.object({
     .object({
       primary_kb: z.string().min(1).optional(),
       enabled_kbs: z.array(z.string().min(1)).min(1).optional(),
+      maintenance_chain: knowledgeSchema.shape.maintenance_chain,
+      evaluation: knowledgeEvaluationOverridesSchema.optional(),
+      optimization: knowledgeOptimizationOverridesSchema.optional(),
+      trusted_integration_ref: knowledgeSchema.shape.trusted_integration_ref.unwrap().optional(),
+      fusion: knowledgeSchema.shape.fusion.unwrap().partial().optional(),
+      periodic_audit: periodicKnowledgeAuditSchema.partial().optional(),
+      unmerged_isolation: unmergedIsolationOverridesSchema.optional(),
     })
     .optional(),
   background_budget: z
     .object({
       model_cost_ratio: z.number().min(0).max(1).optional(),
       concurrency_ratio: z.number().min(0).max(1).optional(),
+      model_slots: backgroundBudgetSchema.shape.model_slots.unwrap().optional(),
       zero_review_extra_allowance_micros: z.number().int().min(0).optional(),
+      daily_cost_micros: backgroundBudgetSchema.shape.daily_cost_micros,
     })
     .optional(),
   retention: z
     .object({
       execution_details_days: z.number().int().min(0).max(365).optional(),
-      plugin_uninstall_days: z.number().int().min(0).max(365).optional(),
+      plugin_uninstall_days: retentionSchema.shape.plugin_uninstall_days.unwrap().optional(),
     })
     .optional(),
   outputs: z
@@ -231,16 +511,43 @@ const workspaceOverrideSchema = z.object({
       channels: z.array(workspaceOutputChannelSchema).default([]),
     })
     .optional(),
+  plugin_instances: z.record(z.string().regex(/^[a-z][a-z0-9_-]*$/u), z.strictObject({
+    plugin_id: pluginLockEntrySchema.shape.pluginId,
+    version: pluginLockEntrySchema.shape.version,
+    config: z.record(z.string(), z.unknown()).default({}),
+  })).optional(),
+  webhooks: z.array(z.strictObject({
+    provider: z.enum(["github", "gitea", "gitlab", "wecom", "feishu", "slack", "discord", "telegram"]),
+    secret_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+    repositories: z.array(z.string().min(1)).min(1),
+  })).optional(),
+  mcp_servers: z.record(z.string().regex(/^[a-z][a-z0-9_-]*$/u), z.strictObject({
+    endpoint: z.string().url(),
+    token_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+    tools: z.array(z.string().min(1)).min(1),
+    max_response_bytes: z.number().int().positive().default(1_048_576),
+  })).optional(),
+  web_search: z.strictObject({
+    searxng_base_url: z.url(),
+  }).optional(),
 });
 
 export const pluginPlatformConfigSchema = z.object({
   plugin_platform: z.object({
     schema_version: z.literal("1.0.0"),
+    model_slots: z.number().int().positive().default(DEFAULT_DEPLOYMENT_MODEL_SLOTS),
+    review_workers: z.number().int().min(1).max(256).default(DEFAULT_REVIEW_WORKERS),
     host: hostConfigSchema.default({
       lockfile: "./plugins.lock.json",
+      artifact_dir: "./plugin-artifacts",
       allow_in_process_trust: ["builtin", "admin_reviewed"],
       default_isolated_executor: "wire-v1-subprocess",
     }),
+    storage: storageConfigSchema.optional(),
+    telemetry: z.strictObject({
+      otlp_traces_endpoint: z.string().url(),
+      token_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+    }).optional(),
     defaults: defaultsSchema,
     workspaces: z.record(z.string(), workspaceOverrideSchema).default({}),
   }),
@@ -254,7 +561,11 @@ export interface EffectiveWorkspacePlatformConfig {
   readonly language: "zh-CN" | "en";
   readonly model_chain: z.infer<typeof modelChainSchema>;
   readonly engine: z.infer<typeof engineSchema>;
-  readonly loop_guard: z.infer<typeof loopGuardSchema>;
+  readonly context: z.infer<typeof contextExecutionConfigSchema>;
+  readonly tgrep_enabled: boolean;
+  readonly agent_resources: z.infer<typeof agentResourcesConfigSchema>;
+  readonly specialists: z.infer<typeof specialistConfigSchema>;
+  readonly loop_guard: z.infer<typeof loopGuardConfigSchema>;
   readonly skills: z.infer<typeof skillsSchema>;
   readonly knowledge: z.infer<typeof knowledgeSchema>;
   readonly background_budget: z.infer<typeof backgroundBudgetSchema>;
@@ -303,14 +614,38 @@ export function resolveWorkspacePlatformConfig(
   const ov = config.plugin_platform.workspaces[workspaceId];
   const sources: Record<string, "default" | "workspace"> = {
     language: ov?.language !== undefined ? "workspace" : "default",
+    tgrep_enabled: ov?.tgrep_enabled !== undefined ? "workspace" : "default",
+    "agent_resources.source": ov?.agent_resources?.source !== undefined ? "workspace" : "default",
+    "context.model_window_tokens": ov?.context?.model_window_tokens !== undefined ? "workspace" : "default",
+    "context.max_input_tokens": ov?.context?.max_input_tokens !== undefined ? "workspace" : "default",
+    "knowledge.evaluation.audit_chain": ov?.knowledge?.evaluation?.audit_chain !== undefined ? "workspace" : "default",
     "skills.model_routing_ratio": ov?.skills?.model_routing_ratio !== undefined ? "workspace" : "default",
+    "skills.audit_chain": ov?.skills?.audit_chain !== undefined ? "workspace" : "default",
+    "skills.optimization.analyze": ov?.skills?.optimization?.analyze !== undefined ? "workspace" : "default",
+    "skills.optimization.propose": ov?.skills?.optimization?.propose !== undefined ? "workspace" : "default",
+    "skills.optimization.draft_missing": ov?.skills?.optimization?.draft_missing !== undefined ? "workspace" : "default",
+    "skills.optimization.model_chain": ov?.skills?.optimization?.model_chain !== undefined ? "workspace" : "default",
     "skills.full_paired_eval_ratio": ov?.skills?.full_paired_eval_ratio !== undefined ? "workspace" : "default",
     "knowledge.enabled_kbs": ov?.knowledge?.enabled_kbs !== undefined ? "workspace" : "default",
+    "knowledge.maintenance_chain": ov?.knowledge?.maintenance_chain !== undefined ? "workspace" : "default",
+    "knowledge.trusted_integration_ref": ov?.knowledge?.trusted_integration_ref !== undefined ? "workspace" : "default",
     "background_budget.model_cost_ratio": ov?.background_budget?.model_cost_ratio !== undefined ? "workspace" : "default",
     "background_budget.concurrency_ratio": ov?.background_budget?.concurrency_ratio !== undefined ? "workspace" : "default",
+    "background_budget.model_slots": ov?.background_budget?.model_slots !== undefined ? "workspace" : "default",
+    "background_budget.daily_cost_micros": ov?.background_budget?.daily_cost_micros !== undefined ? "workspace" : "default",
     "retention.execution_details_days": ov?.retention?.execution_details_days !== undefined ? "workspace" : "default",
     "retention.plugin_uninstall_days": ov?.retention?.plugin_uninstall_days !== undefined ? "workspace" : "default",
   };
+  for (const field of ["reserve", "compaction"] as const) {
+    const overridden = new Set(Object.keys(ov?.context?.[field] ?? {}));
+    for (const key of Object.keys(defaults.context[field])) sources[`context.${field}.${key}`] = overridden.has(key) ? "workspace" : "default";
+  }
+  for (const field of ["evaluation", "optimization", "fusion", "unmerged_isolation"] as const) {
+    const overrides = ov?.knowledge?.[field] ?? {};
+    for (const key of new Set([...Object.keys(defaults.knowledge[field]), ...Object.keys(overrides)])) {
+      sources[`knowledge.${field}.${key}`] = Object.hasOwn(overrides, key) ? "workspace" : "default";
+    }
+  }
 
   return {
     workspaceId,
@@ -318,23 +653,53 @@ export function resolveWorkspacePlatformConfig(
     model_chain: {
       primary: ov?.model_chain?.primary ?? defaults.model_chain.primary,
       fallbacks: ov?.model_chain?.fallbacks ?? defaults.model_chain.fallbacks,
+      rate_limit_pools: { ...defaults.model_chain.rate_limit_pools, ...ov?.model_chain?.rate_limit_pools },
       retry: mergeDefined(defaults.model_chain.retry, ov?.model_chain?.retry),
     },
-    engine: defaults.engine,
-    loop_guard: mergeDefined(defaults.loop_guard, ov?.loop_guard),
+    engine: mergeDefined(defaults.engine, ov?.engine),
+    tgrep_enabled: ov?.tgrep_enabled ?? defaults.tgrep_enabled,
+    context: contextExecutionConfigSchema.parse({
+      model_window_tokens: ov?.context?.model_window_tokens ?? defaults.context.model_window_tokens,
+      max_input_tokens: ov?.context?.max_input_tokens ?? defaults.context.max_input_tokens,
+      reserve: mergeDefined(defaults.context.reserve, ov?.context?.reserve),
+      compaction: mergeDefined(defaults.context.compaction, ov?.context?.compaction),
+    }),
+    agent_resources: {
+      enabled_providers: ov?.agent_resources?.enabled_providers ?? defaults.agent_resources.enabled_providers,
+      source: ov?.agent_resources?.source ?? defaults.agent_resources.source,
+      extra_sources: ov?.agent_resources?.extra_sources ?? defaults.agent_resources.extra_sources,
+      required: ov?.agent_resources?.required ?? defaults.agent_resources.required,
+      limits: mergeDefined(defaults.agent_resources.limits, ov?.agent_resources?.limits),
+    },
+    specialists: {
+      ...mergeDefined(defaults.specialists, ov?.specialists),
+      chain_models: { ...defaults.specialists.chain_models, ...ov?.specialists?.chain_models },
+    },
+    loop_guard: loopGuardConfigSchema.parse(mergeDefined(defaults.loop_guard, ov?.loop_guard)),
     skills: {
       ...defaults.skills,
       ...(ov?.skills?.routing_enabled !== undefined ? { routing_enabled: ov.skills.routing_enabled } : {}),
+      ...(ov?.skills?.routing_chain !== undefined ? { routing_chain: ov.skills.routing_chain } : {}),
+      ...(ov?.skills?.audit_chain !== undefined ? { audit_chain: ov.skills.audit_chain } : {}),
+      ...(ov?.skills?.force_skills !== undefined ? { force_skills: ov.skills.force_skills } : {}),
       ...(ov?.skills?.model_routing_ratio !== undefined ? { model_routing_ratio: ov.skills.model_routing_ratio } : {}),
       ...(ov?.skills?.shadow_selection_ratio !== undefined ? { shadow_selection_ratio: ov.skills.shadow_selection_ratio } : {}),
       ...(ov?.skills?.full_paired_eval_ratio !== undefined ? { full_paired_eval_ratio: ov.skills.full_paired_eval_ratio } : {}),
       ...(ov?.skills?.consistent_spot_check_ratio !== undefined ? { consistent_spot_check_ratio: ov.skills.consistent_spot_check_ratio } : {}),
+      summary_generation: mergeDefined(defaults.skills.summary_generation, ov?.skills?.summary_generation),
       optimization: mergeDefined(defaults.skills.optimization, ov?.skills?.optimization),
     },
     knowledge: {
       ...defaults.knowledge,
       ...(ov?.knowledge?.primary_kb !== undefined ? { primary_kb: ov.knowledge.primary_kb } : {}),
       ...(ov?.knowledge?.enabled_kbs !== undefined ? { enabled_kbs: ov.knowledge.enabled_kbs } : {}),
+      ...(ov?.knowledge?.maintenance_chain !== undefined ? { maintenance_chain: ov.knowledge.maintenance_chain } : {}),
+      ...(ov?.knowledge?.trusted_integration_ref !== undefined ? { trusted_integration_ref: ov.knowledge.trusted_integration_ref } : {}),
+      fusion: mergeDefined(defaults.knowledge.fusion, ov?.knowledge?.fusion),
+      evaluation: mergeDefined(defaults.knowledge.evaluation, ov?.knowledge?.evaluation),
+      optimization: mergeDefined(defaults.knowledge.optimization, ov?.knowledge?.optimization),
+      periodic_audit: mergeDefined(defaults.knowledge.periodic_audit, ov?.knowledge?.periodic_audit),
+      unmerged_isolation: mergeDefined(defaults.knowledge.unmerged_isolation, ov?.knowledge?.unmerged_isolation),
     },
     background_budget: mergeDefined(defaults.background_budget, ov?.background_budget),
     retention: mergeDefined(defaults.retention, ov?.retention),

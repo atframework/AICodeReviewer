@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
+import { parseManifest } from "@aicr/plugin-sdk/manifest";
 import { describe, expect, it } from "vitest";
 
 const REPO_ROOT = resolve(".");
@@ -21,6 +22,26 @@ function walkTsFiles(dir: string): string[] {
 }
 
 describe("C05 — Strict Plugin Platform Topology & Zero Legacy Monolith Invariants", () => {
+  it("validates the shipping manifests and their declared templates, prompts and locales", () => {
+    const ids = new Set<string>();
+    const manifests = globSync("plugins/*/*/aicr.plugin.json", { cwd: REPO_ROOT });
+    expect(manifests.length).toBeGreaterThan(30);
+    for (const path of manifests) {
+      const manifest = parseManifest(JSON.parse(readFileSync(join(REPO_ROOT, path), "utf8")));
+      expect(ids.has(manifest.id), path).toBe(false);
+      ids.add(manifest.id);
+      for (const asset of [...manifest.templates, ...manifest.prompts, ...Object.values(manifest.locales)]) {
+        expect(existsSync(join(REPO_ROOT, dirname(path), asset)), `${path} references ${asset}`).toBe(true);
+      }
+      const pkg = JSON.parse(readFileSync(join(REPO_ROOT, dirname(path), "package.json"), "utf8")) as {
+        readonly files?: readonly string[];
+      };
+      expect(pkg.files, `${path} package.json must whitelist dist and aicr.plugin.json for release packs`).toEqual(
+        expect.arrayContaining(["dist", "aicr.plugin.json"]),
+      );
+    }
+  });
+
   it("retains ONLY the 9 target core packages under packages/ per docs/design/plugin-platform/packages.md", () => {
     const dirs = readdirSync(join(REPO_ROOT, "packages"), { withFileTypes: true })
       .filter((e) => e.isDirectory())
@@ -82,8 +103,10 @@ describe("C05 — Strict Plugin Platform Topology & Zero Legacy Monolith Invaria
     };
     expect(Object.keys(sdkPkg.dependencies ?? {})).toEqual(["zod"]);
 
-    const rendererCode = readFileSync(join(REPO_ROOT, "packages/dashboard/src/renderer.ts"), "utf8");
-    expect(rendererCode).not.toMatch(/from\s+["']node:/u);
+    for (const browserFile of ["renderer.ts", "live-review.ts", "eval-panels.ts", "plugin-data-panel.ts", "locales.ts"]) {
+      const src = readFileSync(join(REPO_ROOT, "packages/dashboard/src", browserFile), "utf8");
+      expect(src, `packages/dashboard/src/${browserFile} must remain browser-safe with ZERO node:* imports`).not.toMatch(/from\s+["']node:/u);
+    }
 
     // Collect all workspace package.json dependency edges and verify acyclicity & no retired/forbidden deps
     const retiredPkgs = new Set([

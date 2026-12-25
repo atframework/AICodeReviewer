@@ -1,18 +1,23 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.knowledge.llm-wiki",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "knowledge",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.knowledge.store", "id": "llm-wiki" },
-    { "port": "aicr.knowledge.retriever", "id": "llm-wiki" },
-    { "port": "aicr.knowledge.inspection", "id": "llm-wiki" }
+    { "port": "knowledgeStore", "id": "llm-wiki", "version": 1 },
+    { "port": "retriever", "id": "llm-wiki", "version": 1 },
+    { "port": "inspection", "id": "llm-wiki", "version": 1 }
   ],
-  "datasets": [
-    { "id": "wiki_pages", "kind": "durable", "schemaVersion": 1, "retention": "workspace_default" }
+  "permissions": [
+    "storage:state"
   ],
-  "permissions": ["storage:state"]
+  "prompts": [
+    "./templates/maintenance.system.md",
+    "./templates/audit-extraction.system.md",
+    "./templates/audit-coverage.system.md"
+  ],
+  "data": [
+    { "id": "wiki-pages", "kind": "durable", "schemaVersion": 1, "storage": "business-db" }
+  ]
 }

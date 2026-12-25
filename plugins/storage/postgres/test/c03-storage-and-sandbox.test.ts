@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import { createContainerSandbox, preflightContainerEngine } from "@aicr/plugin-sandbox-container";
@@ -13,7 +15,7 @@ import {
 } from "@aicr/plugin-sdk";
 import { createRedisStorageBundle, type RedisClientLike } from "@aicr/plugin-storage-redis";
 
-import { createPostgresStorageBundle, type PgPoolLike, type PgQueryable } from "../src/index.js";
+import { createPostgresStorageBundle } from "../src/index.js";
 
 function makeCall(fence = 1): Call {
   const signal = new AbortController().signal;
@@ -62,123 +64,46 @@ function createFakeRedis(): RedisClientLike {
   };
 }
 
-function createFakePgPool(): PgPoolLike {
-  const rows = new Map<string, { row_key: string; version: number; fence: number; value_json: unknown; updated_at: number }>();
-  const jobs = new Map<string, Record<string, unknown>>();
-  const executedSql: string[] = [];
-
-  const queryImpl: PgQueryable["query"] = async <T extends Record<string, unknown>>(text: string, values: readonly unknown[] = []) => {
-    executedSql.push(text.trim());
-    if (text.startsWith("BEGIN") || text.startsWith("COMMIT") || text.startsWith("ROLLBACK") || text.includes("CREATE TABLE")) {
-      return { rows: [] as T[], rowCount: 0 };
-    }
-    if (text.includes("SELECT version, fence FROM aicr_state_rows")) {
-      const k = `${String(values[0])}:${String(values[1])}:${String(values[2])}`;
-      const r = rows.get(k);
-      return { rows: (r ? [{ version: r.version, fence: r.fence }] : []) as unknown as T[], rowCount: r ? 1 : 0 };
-    }
-    if (text.includes("SELECT row_key, version, fence, value_json, updated_at FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key = $3")) {
-      const k = `${String(values[0])}:${String(values[1])}:${String(values[2])}`;
-      const r = rows.get(k);
-      return { rows: (r ? [r] : []) as unknown as T[], rowCount: r ? 1 : 0 };
-    }
-    if (text.includes("INSERT INTO aicr_state_rows")) {
-      const k = `${String(values[0])}:${String(values[1])}:${String(values[2])}`;
-      const prev = rows.get(k);
-      rows.set(k, {
-        row_key: String(values[2]),
-        version: (prev?.version ?? 0) + 1,
-        fence: Number(values[3]),
-        value_json: JSON.parse(String(values[4])),
-        updated_at: Number(values[5]),
-      });
-      return { rows: [] as T[], rowCount: 1 };
-    }
-    if (text.includes("INSERT INTO aicr_queue_jobs")) {
-      const key = `${String(values[2])}:${String(values[3])}`;
-      if (!jobs.has(key)) {
-        jobs.set(key, {
-          job_id: values[1],
-          topic: values[2],
-          job_key: values[3],
-          payload_json: JSON.parse(String(values[4])),
-          due_at: Number(values[5]),
-          priority: Number(values[6]),
-          attempts: 0,
-          status: "queued",
-          fence: 0,
-        });
-      }
-      return { rows: [] as T[], rowCount: 1 };
-    }
-    if (text.includes("FROM aicr_queue_jobs")) {
-      const found = [...jobs.values()].find((j) => j["status"] === "queued" && Number(j["due_at"]) <= Number(values[1]));
-      return { rows: (found ? [found] : []) as unknown as T[], rowCount: found ? 1 : 0 };
-    }
-    if (text.includes("UPDATE aicr_queue_jobs SET status = 'leased'")) {
-      const found = [...jobs.values()].find((j) => j["job_id"] === values[6]);
-      if (found) {
-        found["status"] = "leased";
-        found["lease_id"] = values[0];
-        found["holder_id"] = values[1];
-        found["fence"] = values[2];
-        found["attempts"] = values[3];
-        found["expires_at"] = values[4];
-      }
-      return { rows: [] as T[], rowCount: found ? 1 : 0 };
-    }
-    if (text.includes("UPDATE aicr_queue_jobs SET status = 'acked'")) {
-      const found = [...jobs.values()].find((j) => j["lease_id"] === values[1] && j["fence"] === values[2] && j["status"] === "leased");
-      if (found) found["status"] = "acked";
-      return { rows: [] as T[], rowCount: found ? 1 : 0 };
-    }
-    return { rows: [] as T[], rowCount: 0 };
-  };
-
-  return {
-    query: queryImpl,
-    async connect() {
-      return { query: queryImpl, release() {} };
-    },
-    async end() {},
-  };
-}
-
 describe("C03 — PostgreSQL Storage, Redis Storage & Container Sandbox Plugins", () => {
-  it("verifies PostgreSQL plugin StateStore CAS conflict, Queue lease fencing, and schema bootstrap", async () => {
-    const pgBundle = createPostgresStorageBundle({ pool: createFakePgPool(), namespace: "c03" });
-    const call = makeCall(1);
-    await pgBundle.ensureSchema();
+  const pgUrl = process.env["AICR_PG_TEST_URL"];
+  it.skipIf(!pgUrl)("verifies PostgreSQL plugin StateStore CAS conflict, Queue lease fencing, and schema bootstrap", async () => {
+    const pgBundle = createPostgresStorageBundle({ connectionString: pgUrl!, namespace: `c03-${randomUUID()}` });
+    try {
+      const call = makeCall(1);
+      await pgBundle.ensureSchema();
 
-    await pgBundle.stateStore.commit(
-      {
-        preconditions: [{ collection: "runs", key: "r1", expectedVersion: null }],
-        mutations: [{ collection: "runs", op: "put", key: "r1", value: { status: "running" } }],
-      },
-      call,
-    );
-    const row = await pgBundle.stateStore.read<{ status: string }>({ collection: "runs", key: "r1" }, call);
-    expect(row?.version).toBe(1);
-    expect(row?.value.status).toBe("running");
-
-    // CAS mismatch -> ErrorCode.Conflict
-    await expect(
-      pgBundle.stateStore.commit(
+      await pgBundle.stateStore.commit(
         {
-          preconditions: [{ collection: "runs", key: "r1", expectedVersion: 99 }],
-          mutations: [{ collection: "runs", op: "put", key: "r1", value: { status: "stale" } }],
+          preconditions: [{ collection: "runs", key: "r1", expectedVersion: null }],
+          mutations: [{ collection: "runs", op: "put", key: "r1", value: { status: "running" } }],
         },
         call,
-      ),
-    ).rejects.toMatchObject({ code: ErrorCode.Conflict });
+      );
+      const row = await pgBundle.stateStore.read<{ status: string }>({ collection: "runs", key: "r1" }, call);
+      expect(row?.version).toBe(1);
+      expect(row?.value.status).toBe("running");
 
-    // Queue enqueue -> claim -> stale fence rejected -> valid fence acked
-    await pgBundle.queue.enqueue({ topic: "review", key: "k1", payload: { rev: "abc" }, dueAt: Date.now() - 10 }, call);
-    const lease = await pgBundle.queue.claim({ holderId: "w1", ttlMs: 30_000 }, call);
-    expect(lease?.fence).toBe(1);
-    await expect(pgBundle.queue.ack({ leaseId: lease!.leaseId, fence: 999 }, call)).rejects.toMatchObject({ code: ErrorCode.LostLease });
-    const acked = await pgBundle.queue.ack({ leaseId: lease!.leaseId, fence: lease!.fence }, call);
-    expect(acked.state).toBe("confirmed");
+      // CAS mismatch -> ErrorCode.Conflict
+      await expect(
+        pgBundle.stateStore.commit(
+          {
+            preconditions: [{ collection: "runs", key: "r1", expectedVersion: 99 }],
+            mutations: [{ collection: "runs", op: "put", key: "r1", value: { status: "stale" } }],
+          },
+          call,
+        ),
+      ).rejects.toMatchObject({ code: ErrorCode.Conflict });
+
+      // Queue enqueue -> claim -> stale fence rejected -> valid fence acked
+      await pgBundle.queue.enqueue({ topic: "review", key: "k1", payload: { rev: "abc" }, dueAt: Date.now() - 10 }, call);
+      const lease = await pgBundle.queue.claim({ holderId: "w1", ttlMs: 30_000 }, call);
+      expect(lease?.fence).toBe(1);
+      await expect(pgBundle.queue.ack({ leaseId: lease!.leaseId, fence: 999 }, call)).rejects.toMatchObject({ code: ErrorCode.LostLease });
+      const acked = await pgBundle.queue.ack({ leaseId: lease!.leaseId, fence: lease!.fence }, call);
+      expect(acked.state).toBe("confirmed");
+    } finally {
+      await pgBundle.close();
+    }
   });
 
   it("verifies Redis plugin StateStore CAS, Queue lease renewal/retry/DLQ, and Cache epoch invalidation", async () => {
@@ -211,16 +136,48 @@ describe("C03 — PostgreSQL Storage, Redis Storage & Container Sandbox Plugins"
     expect(stalePut.stored).toBe(false);
     expect(stalePut.epoch).toBe(5);
 
-    // Queue claim -> retry -> reclaim -> deadLetter
-    await redisBundle.queue.enqueue({ topic: "t", key: "j1", payload: {}, dueAt: clock }, call);
+    // Queue claim -> expiry boundary rejects renew/ack even with no takeover -> reclaim -> retry -> deadLetter
+    await redisBundle.queue.enqueue({ topic: "t", key: "j1", payload: { v: 1 }, dueAt: clock }, call);
+    await expect(
+      redisBundle.queue.enqueue({ topic: "t", key: "j1", payload: { v: 2 }, dueAt: clock }, call),
+    ).rejects.toMatchObject({ code: ErrorCode.Conflict });
+    const l0 = await redisBundle.queue.claim({ holderId: "w0", ttlMs: 1000 }, call);
+    expect(l0?.fence).toBe(1);
+    clock += 1000;
+    await expect(redisBundle.queue.renew({ leaseId: l0!.leaseId, fence: 1, ttlMs: 1000 }, call)).rejects.toMatchObject({ code: ErrorCode.LostLease });
+    await expect(redisBundle.queue.ack({ leaseId: l0!.leaseId, fence: 1 }, call)).rejects.toMatchObject({ code: ErrorCode.LostLease });
     const l1 = await redisBundle.queue.claim({ holderId: "w1", ttlMs: 1000 }, call);
-    expect(l1?.fence).toBe(1);
-    await redisBundle.queue.retry({ leaseId: l1!.leaseId, fence: 1, nextDueAt: clock + 500, reasonCode: "transient" }, call);
+    expect(l1?.fence).toBe(2);
+    await redisBundle.queue.retry({ leaseId: l1!.leaseId, fence: 2, nextDueAt: clock + 500, reasonCode: "transient" }, call);
     clock += 600;
     const l2 = await redisBundle.queue.claim({ holderId: "w2", ttlMs: 1000 }, call);
-    expect(l2?.fence).toBe(2);
-    const dlq = await redisBundle.queue.deadLetter({ leaseId: l2!.leaseId, fence: 2, reasonCode: "exhausted" }, call);
+    expect(l2?.fence).toBe(3);
+    const dlq = await redisBundle.queue.deadLetter({ leaseId: l2!.leaseId, fence: 3, reasonCode: "exhausted" }, call);
     expect(dlq.state).toBe("confirmed");
+  });
+
+  const redisUrl = process.env["AICR_REDIS_TEST_URL"];
+  it.skipIf(!redisUrl)("verifies real Redis server StateStore, Queue lease expiry, and Cache epoch invalidation", async () => {
+    let clock = 50_000;
+    const realRedis = createRedisStorageBundle({ url: redisUrl!, keyPrefix: `c03-${randomUUID()}`, now: () => clock });
+    try {
+      const call = makeCall(1);
+      await realRedis.stateStore.commit({
+        preconditions: [{ collection: "r", key: "k", expectedVersion: null }],
+        mutations: [{ collection: "r", op: "put", key: "k", value: { ok: 1 } }],
+      }, call);
+      expect((await realRedis.stateStore.read<{ ok: number }>({ collection: "r", key: "k" }, call))?.value.ok).toBe(1);
+      await realRedis.queue.enqueue({ topic: "real", key: "j1", payload: { n: 1 }, dueAt: clock }, call);
+      const lease = await realRedis.queue.claim({ holderId: "rw1", ttlMs: 500 }, call);
+      expect(lease?.fence).toBe(1);
+      clock += 500;
+      await expect(realRedis.queue.ack({ leaseId: lease!.leaseId, fence: 1 }, call)).rejects.toMatchObject({ code: ErrorCode.LostLease });
+      const reclaimed = await realRedis.queue.claim({ holderId: "rw2", ttlMs: 500 }, call);
+      expect(reclaimed?.fence).toBe(2);
+      await realRedis.queue.ack({ leaseId: reclaimed!.leaseId, fence: 2 }, call);
+    } finally {
+      await realRedis.close();
+    }
   });
 
   it("verifies Container Sandbox plugin enforces --network none, --read-only, ro source mount, program allowlist, and cleanup", async () => {

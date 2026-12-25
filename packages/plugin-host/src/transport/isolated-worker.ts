@@ -18,6 +18,7 @@ import {
   DEFAULT_MAX_IN_FLIGHT,
   FrameDecoder,
   FramedRpcPeer,
+  helloPayloadSchema,
   negotiateHandshake,
   WIRE_PROTOCOL_VERSION,
   type HelloPayload,
@@ -61,7 +62,7 @@ function resolveWorkerEntryPath(): { readonly execPath: string; readonly args: s
   throw createSdkError(ErrorCode.InternalError, "errors.worker_entry_not_found");
 }
 
-function killProcessTree(child: ChildProcess): void {
+function killWorker(child: ChildProcess): void {
   if (!child.pid || child.killed) return;
   try {
     child.kill("SIGKILL");
@@ -71,9 +72,8 @@ function killProcessTree(child: ChildProcess): void {
 }
 
 /**
- * Spawns an isolated child process for an untrusted/isolated plugin, performs
- * Wire v1 handshake negotiation, builds port proxies identical to in-process
- * plugins, and guarantees full process-tree cleanup on dispose or timeout.
+ * Runs the Wire v1 transport over a child process. The deployment supplies
+ * OS-level isolation before using this transport for untrusted plugins.
  */
 export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promise<IsolatedPluginHandle> {
   const scopeRef = `scope:${options.workspaceId}:${options.instanceId}:${options.generation}:${randomUUID()}`;
@@ -112,25 +112,25 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
       }),
     },
   });
+  // A failed spawn also closes stdio. The handshake reports that close to its caller.
+  child.on("error", () => {});
 
   if (!child.stdin || !child.stdout) {
-    killProcessTree(child);
+    killWorker(child);
     throw createSdkError(ErrorCode.TransportError, "errors.worker_missing_stdio");
   }
 
-  let stderrBuffer = "";
-  child.stderr?.on("data", (chunk: Buffer) => {
-    if (stderrBuffer.length < 4096) stderrBuffer += chunk.toString("utf8");
-  });
+  // Worker stderr can contain private configuration or request data.
+  child.stderr?.resume();
 
   // Step 1: Wait for the child's `hello` frame within handshake timeout.
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? 15_000;
-  const peerHello = await new Promise<HelloPayload & { readonly exportedMethods?: Record<string, string[]> }>(
+  const peerHello = await new Promise<HelloPayload>(
     (resolveHello, rejectHello) => {
       const decoder = new FrameDecoder(DEFAULT_MAX_FRAME_BYTES);
       const timer = setTimeout(() => {
         cleanup();
-        killProcessTree(child);
+        killWorker(child);
         rejectHello(createSdkError(ErrorCode.Timeout, "errors.worker_handshake_timeout"));
       }, handshakeTimeoutMs);
 
@@ -138,15 +138,19 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
         try {
           const frames = decoder.push(chunk);
           for (const frame of frames) {
-            if (frame.kind === "hello") {
-              cleanup();
-              resolveHello(frame.payload as HelloPayload & { readonly exportedMethods?: Record<string, string[]> });
-              return;
+            if (frame.kind !== "hello" || frame.instanceId !== options.instanceId || frame.generation !== options.generation ||
+                frame.scopeRef !== scopeRef || frame.fence !== options.fence) {
+              throw createSdkError(ErrorCode.TransportError, "errors.worker_handshake_scope_mismatch");
             }
+            const hello = helloPayloadSchema.safeParse(frame.payload);
+            if (!hello.success) throw createSdkError(ErrorCode.InvalidContract, "errors.worker_invalid_hello");
+            cleanup();
+            resolveHello(hello.data);
+            return;
           }
         } catch (err) {
           cleanup();
-          killProcessTree(child);
+          killWorker(child);
           rejectHello(err);
         }
       };
@@ -155,7 +159,7 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
         cleanup();
         rejectHello(
           createSdkError(ErrorCode.TransportError, "errors.worker_exited_during_handshake", {
-            args: { exitCode: code ?? -1, stderr: stderrBuffer.trim().slice(0, 300) },
+            args: { exitCode: code ?? -1 },
           }),
         );
       };
@@ -163,11 +167,11 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
       const cleanup = () => {
         clearTimeout(timer);
         child.stdout?.off("data", onData);
-        child.off("exit", onExit);
+        child.off("close", onExit);
       };
 
       child.stdout?.on("data", onData);
-      child.once("exit", onExit);
+      child.once("close", onExit);
     },
   );
 
@@ -188,8 +192,11 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
   let ready: ReadyPayload;
   try {
     ready = negotiateHandshake(hostHello, peerHello);
+    if (peerHello.schemaDigest !== hostHello.schemaDigest || Object.keys(hostPortVersions).some((key) => !ready.negotiatedPorts[key])) {
+      throw createSdkError(ErrorCode.VersionMismatch, "errors.worker_contribution_version_mismatch");
+    }
   } catch (err) {
-    killProcessTree(child);
+    killWorker(child);
     throw err;
   }
 
@@ -208,9 +215,12 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
       if (!payload.method.startsWith("use::")) {
         throw createSdkError(ErrorCode.Denied, "errors.worker_unauthorized_reverse_call");
       }
-      const [, port, binding, methodName] = payload.method.split("::");
-      if (!port || !binding || !methodName) {
+      const [, port, binding, methodName, trailing] = payload.method.split("::");
+      if (!port || !binding || !methodName || trailing !== undefined) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.wire_invalid_method");
+      }
+      if (!availableUseCapabilities[`${port}:${binding}`]?.includes(methodName)) {
+        throw createSdkError(ErrorCode.Denied, "errors.undeclared_port_dependency");
       }
       const impl = options.resolveHostBinding(port as PortName, binding);
       if (!impl || typeof impl[methodName] !== "function") {
@@ -240,7 +250,13 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
     },
   });
 
-  await peer.invoke({ method: "__handshake__", args: ready }, { deadlineMs: Date.now() + handshakeTimeoutMs });
+  try {
+    await peer.invoke({ method: "__handshake__", args: ready }, { deadlineMs: Date.now() + handshakeTimeoutMs });
+  } catch (error) {
+    peer.close();
+    killWorker(child);
+    throw error;
+  }
 
   // Step 4: Build transparent Port proxies matching the exact negotiated method surface.
   const exportedContributions = new Map<string, unknown>();
@@ -248,7 +264,7 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
   for (const provide of options.manifest.provides) {
     const key = `${provide.port}:${provide.id}`;
     const methods = methodMap[key] ?? [];
-    const proxyObj: Record<string, unknown> = {};
+    const proxyObj: Record<string, unknown> = Object.create(null);
     for (const methodName of methods) {
       proxyObj[methodName] = async (args: unknown, call: Call) => {
         options.checkAuthorized();
@@ -289,7 +305,7 @@ export async function startIsolatedPlugin(options: IsolatedPluginOptions): Promi
         // Force kill on timeout/disconnect
       }
       peer.close();
-      killProcessTree(child);
+      killWorker(child);
     },
   };
 }

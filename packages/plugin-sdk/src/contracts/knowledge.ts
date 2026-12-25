@@ -16,6 +16,7 @@ export const unmergedKnowledgeConfigSchema = z.object({
 
 export type UnmergedKnowledgeConfig = z.infer<typeof unmergedKnowledgeConfigSchema>;
 export const DEFAULT_UNMERGED_KNOWLEDGE_CONFIG: UnmergedKnowledgeConfig = unmergedKnowledgeConfigSchema.parse({});
+export const MAX_AGREEMENT_EVIDENCE_BYTES = 64 * 1024;
 
 export function mergeUnmergedKnowledgeConfig(layers: {
   readonly deployment?: Partial<UnmergedKnowledgeConfig>;
@@ -65,11 +66,12 @@ export interface KnowledgeSource {
 
 export interface KnowledgeStore {
   snapshot(scope: string, call: Call): Promise<KnowledgeSnapshot>;
-  readVersion(input: { readonly id: string; readonly version: number }, call: Call): Promise<KnowledgeEntry | null>;
-  history(input: { readonly id: string; readonly cursor?: string }, call: Call): Promise<Page<KnowledgeEntry>>;
+  readLatest(input: { readonly scope: string; readonly id: string }, call: Call): Promise<KnowledgeEntry | null>;
+  readVersion(input: { readonly scope: string; readonly id: string; readonly version: number }, call: Call): Promise<KnowledgeEntry | null>;
+  history(input: { readonly scope: string; readonly id: string; readonly cursor?: string }, call: Call): Promise<Page<KnowledgeEntry>>;
   commit(change: Change<KnowledgeEntry>, call: Call): Promise<{ readonly head: number; readonly receipt: Receipt }>;
-  restore(change: Change<{ readonly id: string; readonly targetVersion: number }>, call: Call): Promise<{ readonly head: number; readonly receipt: Receipt }>;
-  tombstone(change: Change<{ readonly id: string; readonly reasonCode: string }>, call: Call): Promise<{ readonly head: number; readonly receipt: Receipt }>;
+  restore(change: Change<{ readonly scope: string; readonly id: string; readonly targetVersion: number }>, call: Call): Promise<{ readonly head: number; readonly receipt: Receipt }>;
+  tombstone(change: Change<{ readonly scope: string; readonly id: string; readonly reasonCode: string }>, call: Call): Promise<{ readonly head: number; readonly receipt: Receipt }>;
 }
 
 export interface IndexWatermark {
@@ -98,6 +100,7 @@ export interface RetrieverCaps {
 
 export interface KnowledgeEvidence {
   readonly entryId: string;
+  readonly scope?: string;
   readonly backendId: string;
   readonly version: number;
   readonly score: number;
@@ -106,18 +109,46 @@ export interface KnowledgeEvidence {
   readonly relationType: string;
 }
 
+export interface KnowledgeRetrievalParameters {
+  readonly topK: number;
+  readonly rrfK: number;
+  readonly memberWeights: Readonly<Record<string, number>>;
+  readonly packing?: "prefix" | "fit";
+}
+
+export interface KnowledgeStrategySelection {
+  readonly scope: string;
+  readonly authorization: string;
+  readonly policyVersion: number;
+  readonly stable: KnowledgeRetrievalParameters;
+  readonly trial?: { readonly id: string; readonly assigned: boolean; readonly candidate: KnowledgeRetrievalParameters };
+}
+
+export interface KnowledgeStrategyUse {
+  readonly policyVersion: number;
+  readonly trialId?: string;
+  readonly assignedCandidate: boolean;
+  readonly used: "candidate" | "stable" | "fallback";
+}
+
 export interface Retriever {
   capabilities(call: Call): Promise<RetrieverCaps>;
   pin(input: { readonly scope: string; readonly revision: string }, call: Call): Promise<KnowledgeSnapshot>;
-  search(input: { readonly query: string; readonly snapshot: KnowledgeSnapshot; readonly cursor?: string; readonly limit: Limit }, call: Call): Promise<Page<KnowledgeEvidence>>;
+  search(input: { readonly query: string; readonly paths?: readonly string[]; readonly snapshot: KnowledgeSnapshot; readonly cursor?: string; readonly limit: Limit }, call: Call): Promise<Page<KnowledgeEvidence>>;
   expand(input: { readonly hit: KnowledgeEvidence; readonly limit: Limit }, call: Call): Promise<readonly KnowledgeEvidence[]>;
   hydrate(hit: KnowledgeEvidence, call: Call): Promise<readonly Ref[]>;
   cancel(queryId: string, call: Call): Promise<Receipt>;
 }
 
 export interface Inspection {
-  probe(input: { readonly obligationId: string; readonly query: string; readonly snapshot: KnowledgeSnapshot }, call: Call): Promise<{
-    readonly state: "present" | "missing" | "stale" | "inapplicable" | "denied" | "lagging";
+  probe(input: {
+    readonly obligationId: string;
+    readonly query: string;
+    readonly snapshot: KnowledgeSnapshot;
+    /** Backend-issued entry key. A free-text query cannot establish exact absence. */
+    readonly exactEntryId?: string;
+  }, call: Call): Promise<{
+    readonly state: "present" | "missing" | "stale" | "inapplicable" | "denied" | "lagging" | "unknown";
     readonly entryIds: readonly string[];
     readonly reasonCode?: string;
   }>;
@@ -162,6 +193,7 @@ export interface JudgeDecision {
 }
 
 export interface Judge {
+  evaluateDelta?(input: { readonly obligations: readonly KnowledgeObligation[]; readonly entries: readonly KnowledgeEntry[] }, call: Call): Promise<readonly JudgeDecision[]>;
   checkFreshness(input: { readonly obligations: readonly KnowledgeObligation[]; readonly entries: readonly KnowledgeEntry[] }, call: Call): Promise<readonly JudgeDecision[]>;
   findGaps(input: { readonly obligations: readonly KnowledgeObligation[]; readonly observations: readonly unknown[] }, call: Call): Promise<readonly JudgeDecision[]>;
   resolveConflict(input: { readonly existing: KnowledgeEntry; readonly candidate: KnowledgeEntry; readonly sources: readonly Ref[] }, call: Call): Promise<JudgeDecision>;

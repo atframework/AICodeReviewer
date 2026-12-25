@@ -253,16 +253,16 @@ Docker/Podman 沙箱 run 必须把容器 workdir 设为可写的 agent 挂载。
 
 ## 传输方式
 
-`@aicr/mcp-output` 包提供一个 review executor 使用的进程内工具注册表，外加两个共享同一工具集和 `.aicr-output-state.json` 约定的 server 传输：
+`@aicr/plugin-tools-search-and-mcp` 与 `packages/review/src/pipeline/review-tool-guard.ts` 共用同一套只读工具注册表和租约校验，并通过官方 `@modelcontextprotocol/sdk` 支持两种受控传输方式：
 
-- **stdio**（运行时 bundle 默认）：每个 agent 运行时 bundle 物化本地 stdio `aicr-output` MCP server 配置，agent 通过其原生 MCP client 与之通信。
-- **Streamable HTTP**（测试 / 远程 MCP client）：通过本地 HTTP endpoint 启动同一组工具：
+- **进程内工具目录**（评审引擎默认）：Pi 会话直接通过受控工具守卫调用内置只读工具（`aicr.report_problem`、`aicr.publish_summary`、`aicr.fetch_more_context` 等），无需额外状态文件。
+- **Streamable HTTP**（远程只读 MCP 端点）：在工作区 `mcp_servers` 中声明管理员批准的远程 MCP 端点后，通过 `plugins/tools/search-and-mcp/src/mcp-client.ts` 完成握手、分页目录发现与会话失效自动重连：
 
   ```bash
-  node packages/mcp-output/dist/server.js --transport http --host 127.0.0.1 --port 3000
+  node packages/cli/dist/index.js serve --config example/config.plugin-platform.yaml
   ```
 
-  用于 agent 之外的传输级冒烟测试，或只支持 HTTP MCP 的 client。生产 agent 运行时 bundle 仍使用 stdio，除非适配器显式选择 HTTP。
+  远程调用在发送前复查当前工作区授权、目录摘要与租约有效性。
 
 ## Kilo MCP 工具名归一化
 

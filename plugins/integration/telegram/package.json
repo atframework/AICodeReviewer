@@ -5,6 +5,7 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": ["dist", "aicr.plugin.json"],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

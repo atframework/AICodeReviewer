@@ -1,7 +1,15 @@
 ---
 title: 存储
-description: 配置 storage 命名空间下的 database、cache、object 三类后端与 retention 保留策略。
+description: 选择插件平台的事务库，并辨认归档配置中的旧存储字段。
 ---
+
+## 插件平台的事务库
+
+带 `plugin_platform` 的配置通过 `plugin_platform.storage` 选择事务库。单机默认使用数据目录中的 `platform.sqlite`，可以自行领取评审和投递作业。配置 `backend: postgres` 时，服务从 `connection_env` 指定的环境变量读取连接串。缺少该变量会中止启动。多个实例共享事务库时还需要共用受权的正文存储与密钥服务。
+
+## 归档的存储配置
+
+以下章节记录旧版 AICR 配置中的存储字段，供离线迁移时核对数据来源。
 
 `storage` 命名空间配置三个相互独立的后端——数据库、缓存和对象存储——外加一项保留
 策略。它们支撑可观测性看板、模型元数据目录和反思记忆。当配置了 admin 鉴权、

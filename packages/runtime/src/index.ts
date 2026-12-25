@@ -1,3 +1,7 @@
+export { createQueueWorker, withLeaseHeartbeat } from "./jobs/queue-worker.js";
+export { evaluationFamilyGroup, splitSamplesByFamily, type FamilySample } from "./evaluation/case-sampling.js";
+export { readyReviewNodes, runReviewGraph, validateReviewGraph, type ReviewGraphScope, type ReviewNodeOutcome, type ReviewNodeResult } from "./graph/review-graph.js";
+
 export {
   createRestrictedEgress,
   isPrivateIpAddress,
@@ -6,6 +10,7 @@ export {
 } from "./egress/restricted-egress.js";
 
 export {
+  BACKGROUND_MODEL_DEFERRED,
   BackgroundBudgetLedger,
   computeDailyBudgetLimits,
   ConcurrencyArbiter,
@@ -15,6 +20,7 @@ export {
   type BudgetSnapshot,
   type DailyBudgetRecord,
 } from "./budget/background-budget.js";
+export { ModelCapacityLedger } from "./budget/model-capacity.js";
 
 export {
   computeRetryDelayMs,
@@ -68,7 +74,12 @@ export {
 } from "./context/context-engine.js";
 
 export {
+  DEFAULT_DEPLOYMENT_MODEL_SLOTS,
+  DEFAULT_REVIEW_WORKERS,
+  DEFAULT_WORKSPACE_MODEL_SLOTS,
+  IM_WEBHOOK_OUTPUT_PLUGIN,
   loadPluginPlatformConfig,
+  resolveBackgroundBudgetPolicy,
   parsePluginPlatformConfig,
   pluginPlatformConfigSchema,
   resolveWorkspacePlatformConfig,
@@ -85,3 +96,4 @@ export {
   type ScrubMatch,
   type ScrubResult,
 } from "./security/secret-scrubber.js";
+export { compileRepositoryPathRule } from "./routing/repository-path.js";

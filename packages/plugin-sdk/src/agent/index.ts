@@ -97,12 +97,18 @@ export interface InputCommand {
   readonly expiresAt: number;
 }
 
+export const ReviewInputKind = { Steer: "steer", FollowUp: "followUp", ManualSkill: "manualSkill" } as const;
+export type ReviewInputKind = typeof ReviewInputKind[keyof typeof ReviewInputKind];
+export const REVIEW_MANUAL_SKILL_ACTION = `review:${ReviewInputKind.ManualSkill}` as const;
+
 export interface Checkpoint {
+  readonly runId?: string;
   readonly sessionId: string;
   readonly leaf: string;
   readonly digest: string;
   readonly confirmedCallIds: readonly string[];
   readonly pendingInputIds: readonly string[];
+  readonly consumedInputIds?: readonly string[];
   readonly resourceSnapshotId: string;
   readonly savedAt: number;
 }

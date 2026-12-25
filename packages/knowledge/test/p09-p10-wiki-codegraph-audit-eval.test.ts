@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -18,6 +19,7 @@ import {
 import type { Scorer } from "@aicr/plugin-sdk/contracts/evaluation";
 import type { Judge, KnowledgeEntry, Retriever } from "@aicr/plugin-sdk/contracts/knowledge";
 import { FakeClock } from "@aicr/plugin-sdk/testing";
+import { createPostgresStorageBundle } from "@aicr/plugin-storage-postgres";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { BackgroundBudgetLedger } from "@aicr/runtime";
 
@@ -75,6 +77,65 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
     rmSync(testDir, { recursive: true, force: true });
   });
 
+  it("T100: completes a judged Wiki update from its first write receipt without asking the judge again", async () => {
+    const file = join(testDir, "resume.sqlite");
+    const workspace = "payments" as WorkspaceUid;
+    const call = makeCall(workspace);
+    const repositoryId = "org/recovery";
+    const scope = buildKnowledgeScopeKey({ workspaceUid: workspace, repositoryId, purpose: "formal", permissionDomain: "default" });
+    const revision = "committed-fixture";
+    const source = makeSourceRef("config/service.ts", revision, scope);
+    let judgeCalls = 0;
+    const first = createSqliteStorageBundle({ dbPath: file });
+    const judge = {
+      async evaluateDelta() {
+        judgeCalls++;
+        return ["timeout", "heartbeat"].map((id) => ({
+          action: "add" as const, reasonCode: "code_change", citations: [source],
+          proposedEntry: {
+            id, scope, version: 0, title: id, fact: `Approved rule for ${id}.`, citations: [source],
+            status: "active" as const, purpose: "formal" as const, createdAt: 0,
+          },
+        }));
+      },
+    };
+    let key: string;
+    try {
+      const wiki = createLlmWikiBundle({ stateStore: first.stateStore });
+      const engine = new KnowledgeMaintenanceEngine({ stateStore: first.stateStore, judge, primaryStore: {
+        ...wiki.store,
+        async commit(change, scope) {
+          await wiki.store.commit(change, scope);
+          throw Error("fixture stopped after committed Wiki write");
+        },
+      } });
+      key = (await engine.recordReviewDelta({
+        workspaceUid: workspace, repositoryId, rootRunId: "knowledge-recovery", sourceRevision: revision, isUnmerged: false,
+        finishReason: "no_findings", changedPaths: ["config/service.ts"], hitEntryIds: [], missedQueries: [],
+        obligations: [{ id: "config", question: "Review changed service rules", sourceRefs: [source], relationType: "project_rule" }],
+      }, call)).deltaKey;
+      await expect(engine.runIncrementalMaintenance({ deltaKey: key }, call)).rejects.toThrow("stopped after committed Wiki write");
+      expect((await wiki.store.snapshot(scope, call)).version).toBe(1);
+    } finally {
+      first.close();
+    }
+
+    const successor = createSqliteStorageBundle({ dbPath: file });
+    try {
+      const wiki = createLlmWikiBundle({ stateStore: successor.stateStore });
+      const engine = new KnowledgeMaintenanceEngine({ stateStore: successor.stateStore, primaryStore: wiki.store, judge });
+      const result = await engine.runIncrementalMaintenance({ deltaKey: key }, { ...call, callId: "successor", fence: 2 });
+      expect(result).toMatchObject({ status: "completed", committedEntries: ["timeout", "heartbeat"], versions: [
+        { id: "timeout", previous: null, head: 1 }, { id: "heartbeat", previous: null, head: 2 },
+      ] });
+      expect(judgeCalls).toBe(1);
+      expect((await wiki.store.snapshot(scope, call)).version).toBe(2);
+      for (const id of result.committedEntries) expect((await wiki.store.history({ scope, id }, call)).items).toHaveLength(1);
+    } finally {
+      successor.close();
+    }
+  });
+
   it("P09 (T06, T09, T77-T79, T82, T91): LLM Wiki incremental maintenance, conflict resolution, late-commit protection, unmerged isolation -> merge verify & isolated diagnostics", async () => {
     const clock = new FakeClock(Date.parse("2026-04-10T10:00:00Z"));
     const sqlite = createSqliteStorageBundle({ dbPath: join(testDir, "p09.sqlite"), now: () => clock.now() });
@@ -86,6 +147,7 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
 
     try {
       const formalScope = buildKnowledgeScopeKey({ workspaceUid: ws, purpose: "formal", permissionDomain: "default", repositoryId: "org/app" });
+      const emptySnapshot = await wiki.retriever.pin({ scope: formalScope, revision: "rev-1" }, call);
 
       // 1. Seed initial Wiki fact: default timeout is 30s
       await wiki.store.commit(
@@ -108,6 +170,11 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
         },
         call,
       );
+      const firstSnapshot = await wiki.retriever.pin({ scope: formalScope, revision: "rev-1" }, call);
+      const stranger = makeCall("another-workspace" as WorkspaceUid);
+      await expect(wiki.store.history({ scope: formalScope, id: "config-timeout" }, stranger)).rejects.toThrow(ErrorCode.Denied);
+      await expect(wiki.retriever.search({ query: "timeout", snapshot: firstSnapshot, limit: { currency: "USD" } }, stranger))
+        .rejects.toThrow(ErrorCode.Denied);
 
       // Record a runtime diagnostic failure -> MUST NOT appear in Wiki knowledge retrieval!
       await diagStore.record({ workspaceUid: ws, runId: "r-err", category: "tool_timeout", summary: "Timeout hitting 30s during sandbox probe" }, call);
@@ -207,10 +274,16 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
       expect(m1.committedEntries).toEqual(["config-timeout", "config-env-override"]);
 
       // Verify v1 history preserved AND latest is v2 (3 seconds); restore v1 works via new v3 commit!
-      const hist = await wiki.store.history({ id: "config-timeout" }, call);
+      const hist = await wiki.store.history({ scope: formalScope, id: "config-timeout" }, call);
       expect(hist.items).toHaveLength(2);
       expect(hist.items[0]!.fact).toContain("30 seconds");
       expect(hist.items[1]!.fact).toContain("3 seconds");
+      const query = { query: "timeout", limit: { currency: "USD" } };
+      expect((await wiki.retriever.search({ ...query, snapshot: emptySnapshot }, call)).items).toEqual([]);
+      const prior = await wiki.retriever.search({ ...query, snapshot: firstSnapshot }, call);
+      expect(prior.items.map(({ version, text }) => ({ version, text }))).toEqual([
+        { version: 1, text: expect.stringContaining("30 seconds") },
+      ]);
 
       // 3. Late-arriving older commit (rev-0, older timestamp) MUST NOT overwrite 3s back to 30s!
       const dStale = await engine.recordReviewDelta(
@@ -233,7 +306,7 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
       );
       const mStale = await engine.runIncrementalMaintenance({ deltaKey: dStale.deltaKey }, call);
       expect(mStale.skippedStaleOverwrites).toEqual(["config-timeout"]);
-      expect((await wiki.store.readVersion({ id: "config-timeout", version: 2 }, call))?.fact).toContain("3 seconds");
+      expect((await wiki.store.readVersion({ scope: formalScope, id: "config-timeout", version: 2 }, call))?.fact).toContain("3 seconds");
 
       // 4. Cancelled run triggers ZERO Judge calls! (T91)
       const callsBeforeCancel = judgeCalls;
@@ -308,22 +381,51 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
       mkdirSync(join(srcDir, "a"), { recursive: true });
       mkdirSync(join(srcDir, "b"), { recursive: true });
       writeFileSync(join(srcDir, "a/auth.ts"), "export function verify(tok: string) {\n  return checkToken(tok);\n}\nexport function checkToken(t: string) {\n  return t.length > 0;\n}\n", "utf8");
-      writeFileSync(join(srcDir, "b/handler.ts"), "export function verify(req: any) {\n  return handlers[req.kind](req);\n}\nexport function handleLogin(t: string) {\n  return checkToken(t);\n}\n", "utf8");
+      writeFileSync(join(srcDir, "b/handler.ts"), "import { checkToken } from '../a/auth';\nexport function verify(req: any) {\n  return handlers[req.kind](req);\n}\nexport function handleLogin(t: string) {\n  return checkToken(t);\n}\n", "utf8");
 
-      const cg = createCodeGraphPlugin({ maxDepth: 4, now: () => clock.now() });
-      const idx1 = await cg.indexer.build({ tree: { treeId: "t1", rootRef: srcDir, snapshotDigest: "s1", readOnly: true }, version: "rev-1" }, call);
-      expect(cg.getCallers(idx1.indexId, "checkToken").length).toBe(2);
+      const rootDir = join(testDir, "native-indices");
+      const cg = createCodeGraphPlugin({ rootDir, now: () => clock.now() });
+      const graphScope = buildKnowledgeScopeKey({ workspaceUid: ws, purpose: "formal", permissionDomain: "default", repositoryId: "org/app" });
+      const idx1 = await cg.indexer.build({ tree: { treeId: "t1", rootRef: srcDir, snapshotDigest: "s1", readOnly: true }, version: "rev-1", knowledgeScope: graphScope }, call);
+      expect(idx1.parserVersion).toBe("codegraph-1.6.0");
+      const pinnedGraph = await cg.retriever.pin({ scope: graphScope, revision: "rev-1" }, call);
+      const graphQuery = { snapshot: pinnedGraph, query: "handleLogin", limit: { currency: "USD" as const } };
+      const search = await cg.retriever.search(graphQuery, call);
+      expect(search.items).toHaveLength(1);
+      const tokenSymbol = (await cg.retriever.search({ ...graphQuery, query: "checkToken" }, call)).items.find((hit) => hit.citations[0]?.path === "a/auth.ts");
+      expect(tokenSymbol).toBeDefined();
+      const callers = await cg.retriever.expand({ hit: tokenSymbol!, limit: graphQuery.limit }, call);
+      expect([...new Set(callers.map(({ citations }) => citations[0]?.path))].sort()).toEqual(["a/auth.ts", "b/handler.ts"]);
+      expect(callers.some(({ text }) => text.includes("handleLogin"))).toBe(true);
+      expect(await cg.inspection.probe({ snapshot: pinnedGraph, obligationId: "verification", query: "dynamic_dispatch:verify" }, call))
+        .toMatchObject({ state: "inapplicable", reasonCode: "dynamic_dispatch_unknown" });
+      const otherWorkspace = makeCall("other");
+      expect((await cg.retriever.search(graphQuery, otherWorkspace)).items).toHaveLength(0);
+      expect(await cg.retriever.expand({ hit: search.items[0]!, limit: graphQuery.limit }, otherWorkspace)).toHaveLength(0);
+      expect(await cg.retriever.hydrate(search.items[0]!, otherWorkspace)).toHaveLength(0);
+      expect((await cg.retriever.search({ ...graphQuery, snapshot: { ...pinnedGraph, revision: "rev-2" } }, call)).items).toHaveLength(0);
 
       // Update b/handler.ts and delete a/auth.ts -> incremental sync matches clean full rebuild digest 100%!
       rmSync(join(srcDir, "a/auth.ts"));
-      writeFileSync(join(srcDir, "b/handler.ts"), "export function handleLogin(t: string) {\n  return t.trim();\n}\n", "utf8");
-      const idxInc = cg.syncPaths(idx1.indexId, srcDir, ["a/auth.ts", "b/handler.ts"], "rev-2");
-      const idxClean = await cg.indexer.build({ tree: { treeId: "t2", rootRef: srcDir, snapshotDigest: "s2", readOnly: true }, version: "rev-2" }, call);
+      rmSync(join(srcDir, "b/handler.ts"));
+      writeFileSync(join(srcDir, "b/service.ts"), "export function handleLogin(t: string) {\n  return t.trim();\n}\n", "utf8");
+      clock.advance(1000);
+      const tree = { treeId: "t2", rootRef: srcDir, snapshotDigest: "s2", readOnly: true };
+      const idxInc = await cg.indexer.incremental({ previous: idx1, tree, deltaRef: makeSourceRef("b/service.ts", "rev-2", graphScope) }, call);
+      const idxClean = await cg.indexer.build({ tree, version: "rev-2", knowledgeScope: graphScope }, call);
       expect(idxInc.manifestDigest).toBe(idxClean.manifestDigest);
+      const snapshotFor = (snapshotId: string) => ({ ...pinnedGraph, snapshotId, revision: "rev-2" });
+      const reopened = createCodeGraphPlugin({ rootDir });
+      const incremental = await reopened.retriever.search({ ...graphQuery, snapshot: snapshotFor(idxInc.indexId) }, call);
+      const clean = await cg.retriever.search({ ...graphQuery, snapshot: snapshotFor(idxClean.indexId) }, call);
+      expect(incremental.items.map(({ text, citations }) => ({ text, citations }))).toEqual(clean.items.map(({ text, citations }) => ({ text, citations })));
+      expect(incremental.items[0]?.citations[0]?.path).toBe("b/service.ts");
+      expect((await cg.retriever.search({ ...graphQuery, query: "checkToken", snapshot: snapshotFor(idxInc.indexId) }, call)).items).toHaveLength(0);
 
       // Revoking b/handler.ts immediately clears its nodes from CodeGraph!
-      cg.revokePath("b/handler.ts");
-      expect(cg.getNodesInFile(idxInc.indexId, "b/handler.ts")).toHaveLength(0);
+      await cg.revokePath("b/handler.ts", call);
+      expect((await reopened.retriever.search(graphQuery, call)).items).toHaveLength(0);
+      expect(await cg.retriever.hydrate(search.items[0]!, call)).toHaveLength(0);
 
       // 2. Weighted RRF Fusion exact worked example (knowledge.md): A=[X,Y], B=[Y,Z], k=60 -> Y > X > Z; shadow isolated!
       const makeStubRetriever = (backendId: string, ids: readonly string[]): Retriever => ({
@@ -371,9 +473,59 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
       );
       expect(fusedRes.formalEvidence.map((e) => e.entryId)).toEqual(["Y", "X", "Z"]);
       expect(fusedRes.formalEvidence[0]!.score).toBeCloseTo(1 / 62 + 1 / 61, 6);
+      expect(fusedRes.formalEvidence[0]!.citations).toHaveLength(1);
       expect(fusedRes.shadowEvidenceByBackend["shadow-rag"]?.map((e) => e.entryId)).toEqual(["Z", "W"]);
       // billion-context NEVER participates in knowledge fusion!
       expect(fusedRes.formalEvidence.some((e) => e.backendId === "billion-context")).toBe(false);
+
+      const wikiRetriever = rMap.get("llm-wiki")!;
+      const graphRetriever = rMap.get("codegraph")!;
+      async function transform(mode: "duplicate" | "conflict" | "revoked") {
+        const retrievers = new Map(rMap);
+        if (mode === "duplicate") retrievers.set("llm-wiki", {
+          ...wikiRetriever,
+          async search(query, call) {
+            const page = await wikiRetriever.search(query, call);
+            const first = page.items[0]!;
+            return { ...page, items: [first, { ...first, entryId: "duplicate-id", text: " Fact  X " }, ...page.items.slice(1)] };
+          },
+        });
+        if (mode === "conflict") retrievers.set("codegraph", {
+          ...graphRetriever,
+          async search(query, call) {
+            const page = await graphRetriever.search(query, call);
+            return { ...page, items: page.items.map((item) => item.entryId === "Y" ? { ...item, text: "Conflicting fact Y" } : item) };
+          },
+        });
+        const fusionPolicy = createWeightedRrfFusionPolicy({
+          memberWeights: { "llm-wiki": 1, codegraph: 1 },
+          shadowBackends: ["shadow-rag"],
+          ...(mode === "revoked" ? { isSourceRevoked: (path: string) => path === "src/Y.ts" } : {}),
+        });
+        return (await queryMultiKnowledgeBases({
+          mode: "fusion", primaryId: "llm-wiki", retrievers, snapshots: sMap, fusionPolicy, query: "test", limit: { currency: "USD", maxCalls: 10 },
+        }, call)).formalEvidence;
+      }
+      const duplicated = await transform("duplicate");
+      const conflicting = await transform("conflict");
+      const revoked = await transform("revoked");
+      const metamorphicResults = evaluateMetamorphicSuite([
+        {
+          caseId: "duplicate-source", transformation: "duplicate_source",
+          passed: JSON.stringify(duplicated) === JSON.stringify(fusedRes.formalEvidence), blocksRolloutOnFailure: false,
+        },
+        {
+          caseId: "separate-conflicting-facts", transformation: "conflict_isolation",
+          passed: conflicting.filter(({ entryId }) => entryId === "Y").map(({ text }) => text).sort().join("|") === "Conflicting fact Y|Fact Y",
+          blocksRolloutOnFailure: false,
+        },
+        {
+          caseId: "revoked-source", transformation: "revocation_non_resurrection",
+          passed: revoked.length === 2 && revoked.every(({ citations }) => citations.every(({ path }) => path !== "src/Y.ts")),
+          blocksRolloutOnFailure: true,
+        },
+      ]);
+      expect(metamorphicResults).toEqual({ violationRate: 0, blockedByCriticalFailure: false, failedCaseIds: [] });
 
       // 3. Periodic Partitioned Audit Scheduler: free check when 0 paid budget -> blocked_budget -> resumes cleanly when budget returns! (T06, T07, T10, T93)
       const scheduler = new PeriodicPartitionedAuditScheduler(sqlite.stateStore, () => clock.now());
@@ -423,12 +575,25 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
 
       // Shared gap detection: all applicable confirm missing -> all_missing!
       const wikiBundle = createLlmWikiBundle({ stateStore: sqlite.stateStore, now: () => clock.now() });
-      const wSnap = await wikiBundle.retriever.pin({ scope: "empty-scope", revision: "rev-1" }, call);
+      const emptyScope = buildKnowledgeScopeKey({ workspaceUid: ws, purpose: "formal", permissionDomain: "default", repositoryId: "empty" });
+      const wSnap = await wikiBundle.retriever.pin({ scope: emptyScope, revision: "rev-1" }, call);
+      const wikiInspection = { backendId: "llm-wiki", inspection: wikiBundle.inspection, snapshot: wSnap };
       const sharedGap = await detectSharedKnowledgeGap(
-        { obligationId: "ob-missing", query: "nonexistent_symbol_xyz", inspections: [{ backendId: "llm-wiki", inspection: wikiBundle.inspection, snapshot: wSnap }] },
+        { obligationId: "ob-missing", query: "nonexistent_symbol_xyz", inspections: [{ ...wikiInspection, exactEntryId: "fixture-key" }] },
         call,
       );
       expect(sharedGap.classification).toBe("all_missing");
+      const noProof = await detectSharedKnowledgeGap(
+        { obligationId: "ob-unknown", query: "nonexistent_symbol_xyz", inspections: [wikiInspection] }, call,
+      );
+      expect(noProof).toEqual({ classification: "unknown", perBackend: { "llm-wiki": "unknown" } });
+      const otherBackend = { ...wikiInspection, backendId: "another-backend", inspection: { async probe() {
+        return { state: "present" as const, entryIds: ["verified-fixture"] };
+      } } };
+      const crossCheck = await detectSharedKnowledgeGap(
+        { obligationId: "ob-unknown", query: "nonexistent_symbol_xyz", inspections: [wikiInspection, otherBackend] }, call,
+      );
+      expect(crossCheck.classification).toBe("unknown");
 
       // 4. Continuous Evaluation, Long-Term Gain, Marginal Contribution, Metamorphic, External Scorer & Authorized Auto-Optimization (T66-T75, T96)
       const sampling = sampleKnowledgeEvaluations({ workspaceUid: ws, rootRunId: "r-10", applicableUpdateIds: ["upd-1", "upd-2"] });
@@ -458,62 +623,144 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
       ]);
       expect(metaFail.blockedByCriticalFailure).toBe(true);
 
-      // External Scorer-only plugin (Pick<Evaluator, "score">) runs cleanly! (T72)
+      // A scorer sees labeled trial results and returns only approved metric points.
       const extScorer: Scorer = {
         async score(input) {
+          const matches = new Set(input.trial.data?.["covered"] as string[]);
+          const numerator = input.labels.checklistIds.filter((id) => matches.has(id)).length;
+          const denominator = input.labels.checklistIds.length;
           return {
             trialId: input.trial.trialId,
             scorerId: "ext.scorer",
             metricVersion: "1.0.0",
             comparable: true,
-            points: [{ key: "ext.path_coverage", version: "1.0", numerator: 7, denominator: 10, value: 0.7, unit: "ratio" }],
+            points: [{ key: "ext.path_coverage", version: "1.0", numerator, denominator, value: numerator / denominator, unit: "ratio" }],
           };
         },
       };
-      const scored = await runExternalScorerPlugin(
-        extScorer,
-        { trial: { trialId: "t1", caseId: "c1", changeId: "ch1", arm: "fusion", status: "completed", usageRefs: [], costMicros: 100, durationMs: 50 }, labels: { caseId: "c1", checklistIds: [], confirmedDefectIds: [] } },
-        call,
-      );
+      const checklistIds = Array.from({ length: 10 }, (_, index) => "check-" + index);
+      const scoreInput = {
+        trial: { trialId: "t1", caseId: "c1", changeId: "ch1", arm: "fusion", status: "completed" as const,
+          usageRefs: [], costMicros: 100, durationMs: 50, data: { covered: checklistIds.slice(0, 7) } },
+        labels: { caseId: "c1", checklistIds, confirmedDefectIds: [] },
+      };
+      const approval = { scorerId: "ext.scorer", metricVersion: "1.0.0",
+        points: [{ key: "ext.path_coverage", version: "1.0", unit: "ratio" as const }] };
+      const scored = await runExternalScorerPlugin(extScorer, scoreInput, approval, call);
       expect(scored.points[0]?.value).toBe(0.7);
+      const declaredPoint = scored.points[0]!;
+      for (const report of [
+        { ...scored, trialId: "foreign" },
+        { ...scored, metricVersion: "unapproved" },
+        { ...scored, points: [{ ...declaredPoint, key: "host.metric" }] },
+        { ...scored, points: [{ ...declaredPoint, value: 1 }] },
+        { ...scored, points: [{ ...declaredPoint, numerator: 12 }] },
+        { ...scored, points: [{ ...declaredPoint, version: "0.9" }] },
+      ]) {
+        await expect(runExternalScorerPlugin({ score: async () => report }, scoreInput, approval, call))
+          .rejects.toThrow(ErrorCode.InvalidContract);
+      }
+      const unsolicited = { ...scored, points: [{ ...declaredPoint, privateLabel: "do not carry into statistics" }] };
+      expect(await runExternalScorerPlugin({ score: async () => unsolicited }, scoreInput, approval, call)).toEqual(scored);
 
-      // Authorized Auto-Optimization for Knowledge Retrieval & Fusion (T73, T74, T96):
-      // auto-canary -> auto-promote AND auto-rollback on severe regression WITHOUT manual approval!
-      const stratOpt = new KnowledgeStrategyOptimizer(sqlite.stateStore, () => clock.now());
-      await stratOpt.initializePolicy("scope:app", { topK: 48, rrfK: 60, memberWeights: { "llm-wiki": 1, codegraph: 1 }, canaryPercent: 0 }, call);
-      const bounds = { allowedTargets: ["fusion", "ranking"] as const, topKRange: [16, 64] as const, rrfKRange: [20, 100] as const, canaryPercent: 10 };
-
-      // Out-of-bounds topK=128 rejected!
-      await expect(
-        stratOpt.evaluateAndAutoTransition({ scopeKey: "scope:app", bounds, candidate: { topK: 128, rrfK: 60, memberWeights: { "llm-wiki": 1 } }, shadowGain: 0.1, metamorphicBlocked: false }, call),
-      ).rejects.toThrow(ErrorCode.InvalidContract);
-
-      // Metamorphic failure rejects candidate automatically!
-      const rej = await stratOpt.evaluateAndAutoTransition({ scopeKey: "scope:app", bounds, candidate: { topK: 64, rrfK: 50, memberWeights: { "llm-wiki": 1, codegraph: 1.2 } }, shadowGain: 0.1, metamorphicBlocked: true }, call);
-      expect(rej.action).toBe("rejected");
-
-      // Valid gain -> automatically starts 10% canary -> then auto-promotes on positive canary!
-      const canary = await stratOpt.evaluateAndAutoTransition({ scopeKey: "scope:app", bounds, candidate: { topK: 64, rrfK: 50, memberWeights: { "llm-wiki": 1, codegraph: 1.2 } }, shadowGain: 0.1, metamorphicBlocked: false }, call);
-      expect(canary.action).toBe("started_canary");
-      expect(canary.activePolicy.canaryPercent).toBe(10);
-
-      const promoted = await stratOpt.evaluateAndAutoTransition(
-        { scopeKey: "scope:app", bounds, candidate: { topK: 64, rrfK: 50, memberWeights: { "llm-wiki": 1, codegraph: 1.2 } }, shadowGain: 0.1, metamorphicBlocked: false, canaryMetrics: { netGain: 0.08, severeRegression: false, sufficientSamples: true } },
-        call,
-      );
-      expect(promoted.action).toBe("promoted");
-      expect(promoted.activePolicy.policyVersion).toBe(2);
-      expect(promoted.activePolicy.topK).toBe(64);
-
-      // Severe regression -> automatically rolls back immediately!
-      const rolled = await stratOpt.evaluateAndAutoTransition(
-        { scopeKey: "scope:app", bounds, candidate: { topK: 32, rrfK: 40, memberWeights: { "llm-wiki": 1 } }, shadowGain: 0.05, metamorphicBlocked: false, canaryMetrics: { netGain: -0.1, severeRegression: true, sufficientSamples: false } },
-        call,
-      );
-      expect(rolled.action).toBe("rolled_back");
-      expect(rolled.activePolicy.canaryPercent).toBe(0);
     } finally {
       sqlite.close();
     }
   });
+
+  const postgresUrl = process.env["AICR_PG_TEST_URL"];
+  async function verifyCanary(connectionString?: string) {
+    const clock = new FakeClock(Date.now());
+    const bundle = connectionString
+      ? createPostgresStorageBundle({ connectionString, namespace: `kb-canary-${randomUUID()}` })
+      : createSqliteStorageBundle({ dbPath: join(testDir, "strategy.sqlite") });
+    const call = makeCall();
+    try {
+      if ("ensureSchema" in bundle) await bundle.ensureSchema();
+      const optimizer = new KnowledgeStrategyOptimizer(bundle.stateStore, () => clock.now());
+      const scopeKey = "formal:repo";
+      const stable = { topK: 48, rrfK: 60, memberWeights: { "llm-wiki": 1, codegraph: 1 } };
+      await optimizer.initializePolicy(scopeKey, stable, "generation-1", call);
+      const bounds = { allowedTargets: ["ranking", "fusion"] as const, topKRange: [16, 64] as const, rrfKRange: [20, 100] as const, canaryPercent: 10 };
+      const start = { scopeKey, bounds, expectedPolicyVersion: 1, candidate: { ...stable, topK: 64 }, authorization: "generation-1",
+        expiresAt: clock.now() + 100_000, shadowGain: 0.2, evidenceComplete: true, metamorphicBlocked: false };
+      const metrics = { netGain: 0.08, severeRegression: false, sufficientSamples: true, completeUsage: true };
+      const settle = { scopeKey, authorization: start.authorization, metrics };
+      const read = () => bundle.stateStore.read({ collection: "knowledge_retrieval_strategy", key: scopeKey }, call);
+
+      expect(await optimizer.settleCanary({ ...settle, trialId: "absent" }, call)).toBe("stale");
+      expect(await optimizer.startCanary({ ...start, evidenceComplete: false }, call)).toBeUndefined();
+      expect(await optimizer.startCanary({ ...start, metamorphicBlocked: true }, call)).toBeUndefined();
+      expect(await optimizer.startCanary({ ...start, bounds: { ...bounds, canaryPercent: 0 } }, call)).toBeUndefined();
+      for (const candidate of [
+        { ...start.candidate, topK: 128 },
+        { ...start.candidate, topK: Number.NaN },
+        { ...start.candidate, memberWeights: { "llm-wiki": 1, unbound: 1 } },
+        { ...start.candidate, memberWeights: { ...stable.memberWeights, codegraph: 0 } },
+      ]) {
+        await expect(optimizer.startCanary({ ...start, candidate }, call)).rejects.toThrow(ErrorCode.InvalidContract);
+      }
+      await expect(optimizer.startCanary({ ...start, bounds: { ...bounds, allowedTargets: ["fusion"] } }, call))
+        .rejects.toThrow(ErrorCode.InvalidContract);
+
+      const trial = await optimizer.startCanary(start, call);
+      expect(trial).toMatchObject({ percent: 10, candidate: start.candidate });
+      expect((await read())?.value).toMatchObject({ ...stable, status: "canary", trial });
+      const sample = async () => {
+        const selected = [];
+        for (let index = 0; index < 200; index++) {
+          const pick = await optimizer.selectForReview(scopeKey, start.authorization, "review-" + index, 10, call);
+          if (pick?.trial?.assigned) selected.push(pick);
+        }
+        expect(selected.length).toBeGreaterThan(4);
+        expect(selected.length).toBeLessThan(40);
+        return selected[0]!;
+      };
+      const selected = await sample();
+      expect(await optimizer.parametersForReview(selected, call)).toEqual(start.candidate);
+      expect(await optimizer.selectForReview(scopeKey, "generation-2", "review-1", 10, call)).toBeUndefined();
+      expect(await optimizer.startCanary({ ...start, candidate: { ...stable, rrfK: 70 } }, call)).toBeUndefined();
+      expect(await optimizer.settleCanary({ ...settle, trialId: "another-trial" }, call)).toBe("stale");
+      expect(await optimizer.settleCanary({ ...settle, trialId: trial!.id, metrics: { ...metrics, completeUsage: false } }, call)).toBe("waiting");
+      expect(await optimizer.settleCanary({ ...settle, trialId: trial!.id, metrics: { ...metrics, sufficientSamples: false } }, call)).toBe("waiting");
+      expect((await read())?.value).toMatchObject({ ...stable, status: "canary", trial });
+
+      const restarted = new KnowledgeStrategyOptimizer(bundle.stateStore, () => clock.now());
+      expect(await restarted.settleCanary({ ...settle, trialId: trial!.id }, call)).toBe("promoted");
+      expect((await read())?.value).toMatchObject({ ...start.candidate, policyVersion: 2, status: "active" });
+      expect(await restarted.parametersForReview(selected, call)).toEqual(start.candidate);
+      expect(await restarted.startCanary(start, call)).toBeUndefined();
+      const retry = { ...start, expectedPolicyVersion: 2, candidate: { ...stable, rrfK: 50 } };
+      const second = await restarted.startCanary(retry, call);
+      const rejected = await sample();
+      expect(await restarted.settleCanary({ ...settle, trialId: trial!.id }, call)).toBe("stale");
+      expect(await restarted.settleCanary({ ...settle, trialId: second!.id,
+        metrics: { ...metrics, severeRegression: true, sufficientSamples: false, completeUsage: false } }, call)).toBe("rolled_back");
+      expect((await read())?.value).toEqual({ ...start.candidate, authorization: start.authorization,
+        policyVersion: 3, status: "rolled_back", updatedAt: clock.now() });
+      expect(await restarted.parametersForReview(rejected, call)).toEqual(start.candidate);
+      const third = await restarted.startCanary({ ...retry, expectedPolicyVersion: 3 }, call);
+      expect(await restarted.settleCanary({ ...settle, trialId: third!.id, authorization: "generation-2" }, call)).toBe("rolled_back");
+      const last = await restarted.startCanary({ ...retry, expectedPolicyVersion: 4 }, call);
+      clock.advance(100_000);
+      expect(await restarted.settleCanary({ ...settle, trialId: last!.id }, call)).toBe("rolled_back");
+      expect((await read())?.value).toMatchObject({ ...start.candidate, policyVersion: 5, status: "rolled_back" });
+      const receipts = (await bundle.stateStore.scan<{ reason: string }>({
+        collection: "knowledge_retrieval_decisions", prefix: scopeKey + ":",
+      }, call)).items;
+      expect(receipts.map(({ value }) => value.reason).sort()).toEqual(["accepted", "authorization_changed", "expired", "severe_regression"]);
+      const packingTrial = { ...start, expectedPolicyVersion: 5, candidate: { ...start.candidate, packing: "fit" as const },
+        expiresAt: clock.now() + 60_000 };
+      await expect(restarted.startCanary(packingTrial, call)).rejects.toThrow(ErrorCode.InvalidContract);
+      const pack = await restarted.startCanary({ ...packingTrial, bounds: { ...bounds, allowedTargets: ["packing"] } }, call);
+      expect(await restarted.settleCanary({ ...settle, trialId: pack!.id }, call)).toBe("promoted");
+      const packedPolicy = await restarted.selectForReview(scopeKey, start.authorization, "next-review", 10, call);
+      expect(packedPolicy?.stable).toEqual(packingTrial.candidate);
+    } finally {
+      await bundle.close();
+    }
+  }
+
+  it("T74 (SQLite): settles only the persisted trial and protects the stable policy", () => verifyCanary());
+  it.skipIf(!postgresUrl)("T74 (PostgreSQL): settles only the persisted trial and protects the stable policy", () => verifyCanary(postgresUrl));
 });

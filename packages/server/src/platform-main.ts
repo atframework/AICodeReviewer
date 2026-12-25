@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { hashApiToken } from "@aicr/plugin-auth-local";
+import { loadPluginPlatformConfig } from "@aicr/runtime";
 
 import { createPluginPlatformServer } from "./bootstrap/platform-bootstrap.js";
 
@@ -39,6 +40,9 @@ async function main(): Promise<void> {
 
   const adminToken = values["admin-token"] || process.env["AICR_PLATFORM_ADMIN_TOKEN"] || "";
   const apiToken = values["api-token"] || process.env["AICR_PLATFORM_API_TOKEN"] || "";
+  const configPath = values.config ? resolve(values.config) : undefined;
+  const platformConfig = configPath ? await loadPluginPlatformConfig(configPath) : undefined;
+  const workspaces = ["default", ...Object.keys(platformConfig?.plugin_platform.workspaces ?? {})];
   const apiTokens = [
     ...(adminToken
       ? [
@@ -46,7 +50,7 @@ async function main(): Promise<void> {
             tokenId: "platform-admin",
             tokenSha256: hashApiToken(adminToken),
             audience: "admin-api",
-            workspaces: ["default", "payments", "payments-core", "docs-sandbox"],
+            workspaces,
             scopes: ["platform_admin", "workspace_admin", "review:read"],
           },
         ]
@@ -57,7 +61,7 @@ async function main(): Promise<void> {
             tokenId: "platform-api",
             tokenSha256: hashApiToken(apiToken),
             audience: "machine-api",
-            workspaces: ["default", "payments", "payments-core", "docs-sandbox"],
+            workspaces,
             scopes: ["review:create", "review:read", "review:cancel"],
           },
         ]
@@ -66,8 +70,8 @@ async function main(): Promise<void> {
 
   const handle = await createPluginPlatformServer({
     dataDir,
-    ...(values.config ? { configPath: resolve(values.config) } : {}),
-    repositories: {},
+    ...(configPath ? { configPath } : {}),
+    ...(platformConfig ? { platformConfig } : {}),
     auth: { users: [], apiTokens },
     modelEndpoint: {
       baseUrl: values["model-base-url"],

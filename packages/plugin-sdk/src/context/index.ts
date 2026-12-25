@@ -3,6 +3,56 @@ import { z } from "zod";
 import type { Checkpoint, Turn } from "../agent/index.js";
 import type { Call, Limit, Page, Receipt } from "../schemas/index.js";
 
+export const CONTEXT_SUMMARY_PURPOSE = "review_context_summary";
+export const ContextBackend = {
+  Pi: "@aicr/plugin-engine-pi",
+  BillionContext: "@aicr/plugin-context-billion-context",
+} as const;
+
+const contextReserveSchema = z.strictObject({
+  output_tokens: z.number().int().positive().default(4_096),
+  safety_tokens: z.number().int().nonnegative().default(1_024),
+  tool_tokens: z.number().int().nonnegative().default(2_048),
+});
+const contextCompactionSchema = z.strictObject({
+  auto: z.boolean().default(true),
+  trigger_tokens: z.number().int().positive().default(1_048_576),
+  threshold_percent: z.number().positive().max(100).default(75),
+  target_ratio: z.number().positive().max(1).default(0.75),
+  max_summary_calls: z.number().int().positive().default(16),
+});
+
+const contextExecutionFields = z.strictObject({
+  model_window_tokens: z.number().int().positive().default(128_000),
+  max_input_tokens: z.number().int().positive().optional(),
+  reserve: contextReserveSchema.default(() => contextReserveSchema.parse({})),
+  compaction: contextCompactionSchema.default(() => contextCompactionSchema.parse({})),
+});
+
+export const contextExecutionConfigSchema = contextExecutionFields.refine(({ model_window_tokens: window, max_input_tokens: input, reserve }) =>
+  Math.min(input ?? window, window - reserve.output_tokens) > reserve.safety_tokens,
+{ message: "The model window must have space for input after output and safety reserves" });
+
+export const contextExecutionOverridesSchema = z.strictObject({
+  model_window_tokens: contextExecutionFields.shape.model_window_tokens.unwrap(),
+  max_input_tokens: contextExecutionFields.shape.max_input_tokens.unwrap(),
+  reserve: z.strictObject({
+    output_tokens: contextReserveSchema.shape.output_tokens.unwrap(),
+    safety_tokens: contextReserveSchema.shape.safety_tokens.unwrap(),
+    tool_tokens: contextReserveSchema.shape.tool_tokens.unwrap(),
+  }).partial(),
+  compaction: z.strictObject({
+    auto: contextCompactionSchema.shape.auto.unwrap(),
+    trigger_tokens: contextCompactionSchema.shape.trigger_tokens.unwrap(),
+    threshold_percent: contextCompactionSchema.shape.threshold_percent.unwrap(),
+    target_ratio: contextCompactionSchema.shape.target_ratio.unwrap(),
+    max_summary_calls: contextCompactionSchema.shape.max_summary_calls.unwrap(),
+  }).partial(),
+}).partial();
+
+export type ContextExecutionConfig = z.infer<typeof contextExecutionConfigSchema>;
+export const DEFAULT_CONTEXT_EXECUTION_CONFIG = contextExecutionConfigSchema.parse({});
+
 export const contextStageSchema = z.enum(["filter", "rank", "pack"]);
 export type ContextStage = z.infer<typeof contextStageSchema>;
 

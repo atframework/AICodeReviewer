@@ -12,5 +12,9 @@
     "@aicr/plugin-model-openai-compatible": "workspace:*",
     "@aicr/plugin-sdk": "workspace:*",
     "@aicr/runtime": "workspace:*"
-  }
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json"
+  ]
 }

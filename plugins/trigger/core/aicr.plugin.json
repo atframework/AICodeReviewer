@@ -1,0 +1,12 @@
+{
+  "id": "aicr.trigger.core",
+  "version": "1.0.0",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    { "port": "trigger", "id": "manual", "version": 1 },
+    { "port": "trigger", "id": "schedule", "version": 1 }
+  ],
+  "permissions": ["ingress:webhook"]
+}

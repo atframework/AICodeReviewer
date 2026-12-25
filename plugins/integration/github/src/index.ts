@@ -85,6 +85,14 @@ const CORRELATION_COLLECTION = "github_external_correlation";
 const MANAGED_ISSUE_COLLECTION = "github_managed_problem_issue";
 const FEEDBACK_COLLECTION = "github_feedback_events";
 
+export function renderGithubReviewComment(report: Pick<GithubReportData, "locale" | "revision" | "summary" | "findings">): string {
+  const loc = GITHUB_LOCALES[report.locale ?? "zh-CN"];
+  const findings = report.findings
+    .map((finding) => `- **[${finding.severity.toUpperCase()}]** \`${finding.file}:${finding.line}\` — ${finding.title} (\`${finding.fingerprint}\`)`)
+    .join("\n");
+  return `### ${loc["github.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || loc["github.review.no_issues"]}`;
+}
+
 export function verifyGithubLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(GITHUB_LOCALES["zh-CN"], GITHUB_LOCALES.en);
   return { ok: res.ok, missing: [...res.missingInEn, ...res.missingInZhCn] };
@@ -241,14 +249,10 @@ export function createGithubIntegration(config: GithubPluginConfig): {
   };
 
   function buildPayload(binding: GithubChannelBinding, report: GithubReportData): Record<string, unknown> {
-    const loc = GITHUB_LOCALES[report.locale ?? "zh-CN"];
-    const findingsMd = report.findings
-      .map((f) => `- **[${f.severity.toUpperCase()}]** \`${f.file}:${f.line}\` — ${f.title} (\`${f.fingerprint}\`)`)
-      .join("\n");
     return {
       channel_kind: binding.channelKind,
       title: `[AICR] ${report.repo} @ ${report.revision.slice(0, 8)} (${report.findings.length})`,
-      body: `### ${loc["github.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findingsMd || loc["github.review.no_issues"]}`,
+      body: renderGithubReviewComment(report),
       findings: report.findings,
     };
   }

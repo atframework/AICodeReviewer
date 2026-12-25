@@ -12,6 +12,10 @@ export interface AdmissionKeys {
   readonly businessDedupKey: string;
 }
 
+export function computeSourceEventKey(workspaceUid: WorkspaceUid, intent: ReviewIntent): string {
+  return digestStructured([workspaceUid, intent.sourceInstanceId, intent.sourceEventId]);
+}
+
 /**
  * Compute deterministic admission & deduplication keys per docs/design/plugin-platform/operations.md:
  * - sourceEventKey isolates by workspaceUid + sourceInstanceId + sourceEventId (detects redelivery & 409 conflicts).
@@ -23,9 +27,10 @@ export function computeAdmissionKeys(input: {
   readonly authScopeDigest: string;
   readonly intent: ReviewIntent;
   readonly revisions: RevisionSet;
+  readonly outputScopeDigest?: string;
 }): AdmissionKeys {
   const { workspaceUid, authScopeDigest, intent, revisions } = input;
-  const sourceEventKey = `${workspaceUid}:${intent.sourceInstanceId}:${intent.sourceEventId}`;
+  const sourceEventKey = computeSourceEventKey(workspaceUid, intent);
   const isExplicitRereview = intent.action === "rereview" || Boolean(intent.operationId);
 
   const businessDedupKey = digestStructured({
@@ -41,6 +46,7 @@ export function computeAdmissionKeys(input: {
     headRevision: revisions.headRevision,
     action: intent.action,
     outputPolicy: intent.outputPolicy ?? "default",
+    outputScopeDigest: input.outputScopeDigest,
     ...(isExplicitRereview ? { operationId: intent.operationId ?? intent.sourceEventId } : {}),
   });
 

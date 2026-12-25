@@ -17,5 +17,9 @@
   "dependencies": {
     "@aicr/plugin-sdk": "workspace:*",
     "zod": "^4.6.7"
-  }
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json"
+  ]
 }

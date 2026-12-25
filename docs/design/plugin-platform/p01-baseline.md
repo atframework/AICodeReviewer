@@ -3,7 +3,7 @@
 本记录为插件平台重构 **P01 批次**的可复核基线，采集于提交 `b68d2ffd`（Node `v26.14.0`，Windows `win32`，Vitest `5.1.2`，pnpm `10.20.0`）。所有数量、入口、行为和耗时均由现行源码及可重复回归套件直接验证：
 
 - 固定回归样本：[p01-regression-suite.json](../../../eval/plugin-platform/p01-regression-suite.json)
-- 自动化回归与基准测试：[p01-baseline-regression.test.ts](../../../packages/server/test/p01-baseline-regression.test.ts)
+- 原基准回归存于 `60682e99:packages/server/test/p01-baseline-regression.test.ts`。当前复测见[本机负载复查](plan.md#本机负载复查)。
 - 最近一次运行指标日志：`build/logs/p01-baseline-metrics.json`
 
 ## 改造前仓库基线门禁

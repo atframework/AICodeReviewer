@@ -1,13 +1,15 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.vcs.p4",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "vcs",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.source.revision", "id": "p4" }
+    { "port": "revisionSource", "id": "p4", "version": 1 },
+    { "port": "trigger", "id": "p4", "version": 1 }
   ],
-  "permissions": ["vcs:p4_read"]
+  "permissions": [
+    "vcs:p4_read",
+    "ingress:webhook"
+  ]
 }

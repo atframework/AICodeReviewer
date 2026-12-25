@@ -85,7 +85,7 @@ Gitea 验收在 Linux 或 WSL Debian 的仓库根目录运行，需有 rootless 
 
 ```bash
 bash tests/services/with-gitea.sh \
-  pnpm exec vitest run packages/outputs/test/gitea-assignment-live.test.ts --maxWorkers=1
+  pnpm exec vitest run packages/server/test/p13-deployment-migration-and-acceptance.test.ts --maxWorkers=1
 ```
 
 脚本固定 Gitea 1.25.4 与 SQLite，限制 1 CPU / 512 MiB，绑定随机回环端口。
@@ -94,18 +94,16 @@ bash tests/services/with-gitea.sh \
 服务另设 900 秒运行上限。日志保留在 `build/logs/gitea-*`。
 中断后仍须检查自有资源已清理；SIGKILL 无法执行目录清理。这些结果只覆盖固定 Gitea 版本。
 
-`packages/core/test/config-examples.test.ts` 始终校验部署配置及仓库文档的配置 YAML
-片段，包含两种语言；畸形配置片段明确失败，不会被跳过。
+`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` 与 `packages/cli/test/c04-cli-platform.test.ts` 始终校验部署配置与双语文档站配置参考，畸形配置片段明确失败，不会被跳过。
 
 SVN 脚本使用固定 Debian 镜像和 Subversion 1.14.5-3，限额 1 CPU / 256 MiB，
 回环随机端口，采用同样的 900 秒生命周期和清理规则。脚本提供 `AICR_SVN_TEST_URL`；
 测试进程的 PATH 需有 `svn`。用例核验辅助仓库内容、diff 与失败清理，
-并通过 orchestrator 和确定性模型 fixture 执行分析与发布。
+并通过插件平台评审流水线与确定性模型 fixture 执行分析与发布。
 
 ```bash
 bash tests/services/with-svn.sh \
-  pnpm exec vitest run packages/vcs/test/svn-context-live.test.ts \
-    packages/server/test/svn-analysis-live.test.ts --maxWorkers=1
+  pnpm exec vitest run packages/review/test/p06-triggers-vcs-resources.test.ts --maxWorkers=1
 ```
 
 PostgreSQL SCRAM/TLS/角色、Redis TLS/ACL/AOF 与 SVN HTTPS/authz/hook 使用部署 fixture。
@@ -133,8 +131,8 @@ bash tests/services/with-deployment-services.sh \
 
 | 必需变量 | 用例与可选设置 |
 | --- | --- |
-| `AICR_FEISHU_TEST_APP_ID`、`AICR_FEISHU_TEST_APP_SECRET`、`AICR_FEISHU_TEST_RECEIVE_ID` | `packages/outputs/test/feishu-app-live.test.ts`：读取成员/资料，发送一张卡片并撤回。`AICR_FEISHU_TEST_DIRECTORY_CHAT_ID` 选择另一来源群；`AICR_FEISHU_TEST_MENTION_OPEN_ID` 启用对一个获准成员的通知。 |
-| `AICR_ZHIPU_TEST_BASE_URL`、`AICR_ZHIPU_TEST_API_KEY` | `packages/llm/test/providers-live.test.ts`：glm-5.3-flash；`AICR_ZHIPU_TEST_KIND` 选择 `openai_compatible`（默认）或 `anthropic`。 |
+| `AICR_FEISHU_TEST_APP_ID`、`AICR_FEISHU_TEST_APP_SECRET`、`AICR_FEISHU_TEST_RECEIVE_ID` | `plugins/integration/feishu`：读取成员/资料，发送一张卡片并撤回。`AICR_FEISHU_TEST_DIRECTORY_CHAT_ID` 选择另一来源群；`AICR_FEISHU_TEST_MENTION_OPEN_ID` 启用对一个获准成员的通知。 |
+| `AICR_ZHIPU_TEST_BASE_URL`、`AICR_ZHIPU_TEST_API_KEY` | `plugins/model/providers`：glm-5.3-flash；`AICR_ZHIPU_TEST_KIND` 选择 `openai_compatible`（默认）或 `anthropic`。 |
 | `AICR_KIMI_TEST_BASE_URL`、`AICR_KIMI_TEST_API_KEY` | 同一用例，kimi-for-coding；`AICR_KIMI_TEST_KIND` 选择协议。 |
 
 `anthropic` 的 base URL 填写协议根地址，不带 `/v1`。
@@ -167,25 +165,33 @@ node tests/services/with-local-secrets.mjs kimi anthropic
 4. 至少加一个 `test/index.test.ts`，让包有测试面，即使只导出一个常量。
 5. 如果包引入了原生模块，把新的 `onlyBuiltDependencies` 条目加入 `pnpm-workspace.yaml`（pnpm 10 用 `onlyBuiltDependencies` 门控原生构建）。
 
+## 加载管理员审核的插件包
+
+1. 解包后运行 `aicr inspect-plugin <插件包目录>`，审核包内容和 `aicr.plugin.json` 清单。命令只输出内容摘要与清单，不加载插件入口。
+2. 在部署锁文件登记确切的插件 ID、版本、摘要、`in_process` 信任级别、允许的权限和工作区。将审核后的目录放入 `host.artifact_dir`，子目录名使用摘要的十六进制部分，服务只需读取权限。
+3. 在对应工作区的 `plugin_instances` 记录 `plugin_id`、`version` 和可选的 `config`。插件有实例参数时须声明 JSON Schema 2020-12 文件。启动服务后通过工作区已有权限查询插件和路由。
+
+配置路径见[配置项参考](/zh-cn/reference/config-fields/)。
+
 ## 新增或修改配置字段
 
-`packages/core/src/config.ts` 中的 Zod schema 是真源。
+`packages/runtime/src/config/platform-config.ts` 中的 Zod schema 是真源。
 
 1. 更新 schema（以及任何 `superRefine` 跨字段校验）。
-2. 在 `packages/core/test/config.test.ts` 加或更新测试。
-3. 在 `example/config.yaml` 加带注释的示例。
+2. 在 `packages/server/test/p13-deployment-migration-and-acceptance.test.ts` 与 `packages/cli/test/c04-cli-platform.test.ts` 加或更新测试。
+3. 在 `example/config.yaml` 与 `example/config.plugin-platform.yaml` 加带注释的示例。
 4. 更新 `docs/site/src/content/docs/.../configuration/` 下相关叙述页，以及[配置字段参考](/zh-cn/reference/config-fields/)中的字段表——**两个 locale 都要改**。字段表漏掉 schema 字段、写了不存在的字段、或中英两表漂移时，`pnpm docs:build` 会直接失败并指出缺什么。
 5. 如果字段改变运行时行为，更新 `example/README.md` 和对应专题文档。
 
-workspace 配置文件不能写系统级字段；遵守 `cache` / `defaults` / `instances` 三段式 shape 和 global → workspace-default → workspace-instance 的覆盖顺序。
+workspace 配置文件不能写系统级字段；遵守 `defaults` / `workspaces` 的全局默认与按工作区覆盖顺序。
 
 ## 新增输出通道
 
-1. 在 `packages/outputs/src/` 实现 dispatcher，并在输出注册表中注册。channel `kind` 是受注册表约束的自由字符串（不是封闭枚举）。
-2. 在模板引擎下为 problem 和 summary 变体加内置 Handlebars 模板。
+1. 在 `plugins/integration/<name>/` 或 `plugins/output/<name>/` 基于 `@aicr/plugin-sdk` 实现 `Port.Output` 贡献并声明 `aicr.plugin.json`。
+2. 在插件目录或 `plugins/output/im-render` 下为 problem 和 summary 变体加内置模板与双语资源。
 3. 加测试；如果 channel 是 IM bot，还要加 IM-markdown 转换器测试（表格正则不能在 `.test()` 上用 `g` flag）。
 4. 在[输出通道](/zh-cn/integrations/output-channels/)文档化该 channel，并把字段加进[配置字段参考](/zh-cn/reference/config-fields/)。
-5. 在 `example/config.yaml` 加带注释的示例。
+5. 在 `example/config.yaml` 与 `example/config.plugin-platform.yaml` 加带注释的示例。
 
 每个 channel 必须遵守的 problem schema、summary schema、channel 映射和 no-problems 策略，参见[输出通道](/zh-cn/integrations/output-channels/)。
 
@@ -204,6 +210,6 @@ workspace 配置文件不能写系统级字段；遵守 `cache` / `defaults` / `
 
 - 保持编辑最小且外科手术式；不要为了通过而削弱 lint、类型检查、测试或 markdown 门控。
 - 所有临时任务产物（草稿脚本、调试日志、一次性报告、benchmark 输出）都放在 `build/` 下，绝不放在仓库根目录、`eval/` 或任何包目录。
-- 公共/共享模块（`packages/cli/src`、`ReviewEvent`、模板上下文）必须保持平台中立——从 `@aicr/core` 导入规范 schema/常量，把 provider/channel 专属名称限制在配置约定、文档、测试和平台专属适配器内。
+- 公共/共享模块（`packages/cli/src`、`ReviewEvent`、模板上下文）必须保持平台中立——从 `@aicr/plugin-sdk` 导入规范契约与常量，把 provider/channel 专属名称限制在配置约定、文档、测试和平台专属插件内。
 
 完整、常驻的贡献者规则——包括需要避免重新引入的已知代码陷阱编号列表——请阅读仓库根目录的 `AGENTS.md`。

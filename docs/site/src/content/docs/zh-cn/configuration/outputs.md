@@ -21,6 +21,91 @@ outputs:
       summary: [gitea-pr-review]
 ```
 
+## 插件平台的 GitHub、Gitea 和 GitLab 评论
+
+在工作区的 `outputs.channels` 登记评论目标。每个通道对应一个已获准仓库。任务受理后，宿主固定仓库、目标类型、编号和通道绑定，报告提交后再回复。普通推送交给其他已经绑定的输出通道。 [GitHub 评论接口](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment) [Gitea 评论接口](https://docs.gitea.com/api/1.26/operations/issue-create-comment/)
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          # 工作区内的通道名称。
+          - id: github-comment
+            # 指定平台插件。Gitea 使用 @aicr/plugin-integration-gitea。
+            plugin_id: '@aicr/plugin-integration-github'
+            # API 基地址。Gitea 的地址包含 /api/v1。
+            endpoint: https://api.github.com
+            # 该通道允许回复的仓库。
+            repository_id: org/payments
+            # 从部署环境读取具备评论权限的凭据。
+            token_env: AICR_PAYMENTS_GITHUB_COMMENT_TOKEN
+            # 无发现时可以发摘要。设为 skip 时跳过。
+            no_problem_policy: summary_only
+```
+
+GitLab 使用 `@aicr/plugin-integration-gitlab`，API 基地址包含 `/api/v4`。仓库使用包含子组的完整路径。宿主用 `PRIVATE-TOKEN` 提供已配置的项目令牌，并按受理时固定的类型选择合并请求或 issue 的评论接口。 [GitLab Notes API](https://docs.gitlab.com/api/notes/) [GitLab 令牌认证](https://docs.gitlab.com/api/rest/authentication/#personal-project-and-group-access-tokens)
+
+已验签且仓库获准的普通工单在创建或重开时会进入分析。平台读取工作区的可信版本，使用项目内工单编号投递回复。保密标记为真或缺省时，平台确认收到事件并跳过分析。 [GitLab 工单事件](https://docs.gitlab.com/user/project/integrations/webhook_events/#work-item-events)
+
+服务记录平台返回的评论 ID。若请求断开且没有已配置的对账接口，投递保留结果未知的状态，等待可信回执或核对。
+
+## 通过 IM Webhook 发送摘要
+
+在工作区配置 Slack、Discord、飞书或企业微信通道。把完整 Webhook URL 放在部署环境变量中，包括路径或查询参数中的凭据。AICR 核对 Slack 的 `200 ok` 回应。Discord 请求带 `wait=true`，成功后记录消息 ID。飞书和企业微信通过回应正文报告状态。无法核实的回应保留为待确认，系统不会自动重发。
+[Slack Webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+[Discord Webhook](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+[飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)
+[企业微信群 Webhook 设置](https://cloud.tencent.com/document/product/1759/128391)
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          # 工作区内的通道名称。
+          - id: slack-review
+            # Discord 改用 @aicr/plugin-integration-discord。
+            plugin_id: '@aicr/plugin-integration-slack'
+            # 完整 Webhook URL 的部署环境变量。
+            webhook_url_env: AICR_PAYMENTS_SLACK_WEBHOOK_URL
+            # 评审没有发现时也发送简要摘要。
+            no_problem_policy: summary_only
+```
+
+正式通道使用 HTTPS。HTTP 只用于显式放行的本机测试。更换 URL 并重启后，新评审使用新通道，已有投递保留受理时的绑定。摘要不会触发成员提及。
+
+飞书使用 `@aicr/plugin-integration-feishu`。机器人启用签名校验时，用 `webhook_signing_secret_env` 指定存放签名密钥的环境变量。AICR 在发送前生成签名。企业微信群使用 `@aicr/plugin-integration-wecom`，URL 包含 `key` 查询参数。
+
+Telegram 使用 `@aicr/plugin-integration-telegram`。`webhook_url_env` 指向存放完整 `sendMessage` URL 的环境变量，URL 包含机器人令牌。将数字聊天 ID 加引号填入 `telegram_chat_id`。回执同时返回配置的聊天 ID 和大于零的消息 ID 时，AICR 才确认投递。[Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
+
+## 绑定已审核的 SDK 输出插件
+
+从 `plugin_instances` 选择经部署锁文件批准的实例。插件清单声明 `output` 贡献和 `egress` 依赖，锁文件的 `allowedDestinations` 列出通道 ID。插件使用通道 ID 获取 `Port.Egress`，宿主用自己保存的评审报告生成 JSON 请求，按已登记的地址发送。插件依次实现 `prepare`、`send`，以及可选的 `reconcile`。开启对账时同时配置同源的 `status_endpoint`。
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          # 锁文件允许此插件使用的通道 ID。
+          - id: quality-gate
+            # 锁文件和插件清单中的 ID。
+            plugin_id: example.quality-gate
+            binding:
+              # 引用该工作区已配置的插件实例。
+              instance_id: gate
+              # 该实例在清单中公开的输出贡献。
+              contribution_id: report
+            # 经过批准的报告接收地址。
+            endpoint: https://quality.example/aicr/reports
+```
+
+重启后继续按保存的意图查询原回执。变更插件包、实例参数或目的地后，旧投递保留原状态与绑定。
+
 ## `outputs.template_engine`
 
 | 取值 | 说明 |

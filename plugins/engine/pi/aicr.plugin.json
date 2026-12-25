@@ -1,13 +1,13 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.engine.pi",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "engine",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.agent.engine", "id": "pi" }
+    { "port": "agentEngine", "id": "pi", "version": 1 }
   ],
-  "permissions": ["agent:session"]
+  "permissions": [
+    "agent:session"
+  ]
 }

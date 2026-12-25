@@ -1,6 +1,6 @@
 # Agent Resource SDK 与评审前资源快照
 
-在现有流程中，[评审编排器](../../../packages/server/src/review-orchestrator.ts)只把过滤后的变更路径交给 `fetchScoped`，[评审准备模块](../../../packages/core/src/review-preparation.ts)再从本地目录树发现指令与技能，并按路径和名称从 `policyRoot` 补缺；[Git 适配器](../../../packages/vcs/src/git.ts)则对部分 PR 额外从 Base 分支读取 `REVIEW.md`。然而，当一次提交只修改了 `src/auth/login.cpp` 时，根目录指令、模块规则和鉴权技能往往根本不在变更文件列表里。
+当一次提交只修改了 `src/auth/login.cpp` 时，根目录指令、模块规则和鉴权技能往往都在变更之外。[评审入口](../../../packages/review/src/pipeline/review-pipeline.ts)固定可信版本后，[资源准备模块](../../../packages/review/src/resources/agent-resource-manager.ts)从该版本独立发现这些资源。Git 的资源读取走同一份[源码端口](../../../packages/plugin-sdk/src/contracts/source.ts)。
 
 本文档是[产品规格](spec.md)与[软件设计说明书](sdd.md)关于评审前资源准备的执行规范。每次评审在进入任务分类、规划、专项匹配和第一轮模型调用之前，都必须先完成资源发现、增量拉取和资源快照提交。所有触发入口（含人工重评、延期任务和批量评审）均走同一路径；如果变更集为空且按规则直接跳过，则只记录跳过原因，不创建 Agent 会话。后续重试与故障恢复严格对照原资源快照，不重新解析浮动分支。
 
@@ -107,7 +107,7 @@ workspaces:
 
 ## Git、SVN 和 P4 的版本边界
 
-[现有固定目标定义](../../../packages/vcs/src/contracts.ts)已经携带了 Git 比较端点、SVN 的 UUID 与 peg revision、P4 逐文件修订号及可选流视图。Agent Resource SDK 在此基础上进一步保存每个资源来源的完整树或视图指纹，避免仅凭个别变更文件推测整棵资源树的状态。
+[源码端口](../../../packages/plugin-sdk/src/contracts/source.ts)固定评审两端与来源视图。[Agent Resource SDK](../../../packages/plugin-sdk/src/agent-resources/index.ts)单独固定每个资源来源的树或视图指纹。以下分别列出 Git、SVN 和 P4 的版本证明。
 
 ### Git
 
@@ -122,6 +122,7 @@ workspaces:
 ### P4
 
 - **已提交基线固定**：固定 P4 服务器身份、已授权的 depot 范围、已提交的资源基线 CL、stream 名称以及视图指纹。对单个已提交 CL，取该提交之前可证明的已提交仓库状态；对区间评审取明确的前置边界。严禁拿变更文件各自的 `#rev-1`、客户端 `have` 列表或未经核验的 `CL - 1` 冒充整棵资源树。`shelved` 或 `pending` 变更仅作为待审代码，缺少可信基线时按缺口处理。
+- **搁置内容固定**：宿主在受理前固定授权视图内的搁置文件清单和差异摘要。读取正文时再核对文件内容。原编号被重新搁置后，旧评审仍可查询原回执，无法读取原内容时停止取得该版本的代码。新评审可以读取新版本。资源基线和视图没变时，沿用已校验的 Base 缓存。
 - **历史流视图还原**：对于 stream 仓库，通过 [`p4 client`](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_client.html) `-o -S <stream> -c <change>` 获取当时生效的历史映射，并固定 `ChangeView` 中的可移动标签与受限导入边界。先与授权 depot 范围求交集再枚举，正确处理排除规则、覆盖映射与路径冲突（正如[现有 P4 注意事项](../../ai/pitfalls/AGENTS.vcs.md#p4-diagnostics-and-recovery)指出的，只指定文件修订号仍可能读到当前最新映射）。
 - **时点状态与单次变更区分**：严格遵循 [Perforce filespec 语义](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/filespecs.html)，区分 `@CL`（该时点的完整树状态）与 `@=CL`（仅该 CL 改动的文件）。使用 [`p4 files`](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_files.html) 配合受限 depot 路径与 `@CL` 枚举当时有效文件，用 [`p4 fstat`](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_fstat.html) 补充元数据，再用 [`p4 print`](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_print.html) `-q` 按已确认的 depot 路径与 `#rev` 读取内容，绝不把当前 `headRev` 当作历史版本。同时明确区分 `delete`、`move/delete`、`purge`、`archive` 与无权访问——缺失内容绝不冒充空文件，二进制类型不按普通文本解码。
 

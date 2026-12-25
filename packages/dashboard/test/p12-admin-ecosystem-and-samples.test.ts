@@ -84,10 +84,13 @@ describe("P12 — Decoupled Bilingual Dashboard, Admin Control Plane & All 9 Bac
 
     const sqlite = createSqliteStorageBundle({ dbPath: join(testDir, "admin.sqlite") });
     const adminToken = "tok_admin_payments";
+    const configReaderToken = "tok_config_reader_payments";
+    const suggestion = { suggestionId: "sug-1", kind: "paths", status: "verified_isolated", rationale: "Expand gateway path" };
     const auth = createLocalAuthBundle({
       users: [],
       apiTokens: [
         { tokenId: "adm-1", tokenSha256: hashApiToken(adminToken), audience: "admin-api", workspaces: ["payments"], scopes: ["workspace_admin"] },
+        { tokenId: "cfg-1", tokenSha256: hashApiToken(configReaderToken), audience: "admin-api", workspaces: ["payments"], scopes: ["config:read"] },
       ],
     });
 
@@ -106,7 +109,11 @@ describe("P12 — Decoupled Bilingual Dashboard, Admin Control Plane & All 9 Bac
           },
         ],
         listTemplates: () => [{ owner: "aicr.output.im-render", name: "im-summary", locales: ["zh-CN", "en"], parityOk: true }],
-        listSkillSuggestions: () => [{ suggestionId: "sug-1", kind: "paths", status: "verified_isolated", rationale: "Expand gateway path", diff: "+ src/gateway/**" }],
+        skillSuggestions: {
+          list: async (workspace) => workspace === "payments" ? [suggestion] : [],
+          read: async (id, call) => id === suggestion.suggestionId && call.scope.workspaceUid === "payments"
+            ? { ...suggestion, diff: "+ src/gateway/**" } : undefined,
+        },
         getBudgetSummary: () => ({ formal: "$100.00", limit: "$20.00", settled: "$12.00", reserved: "$5.00" }),
         getRetentionSummary: () => ({ pending: 1, verified: 3, days: 7 }),
       }),
@@ -121,6 +128,8 @@ describe("P12 — Decoupled Bilingual Dashboard, Admin Control Plane & All 9 Bac
       expect(zhHtml).toContain("AICodeReviewer 插件平台管理端");
       expect(zhHtml).toContain("external.vendor.custom-output");
       expect(zhHtml).toContain("系统不自动应用或提交代码");
+      expect(zhHtml).not.toContain(suggestion.rationale);
+      expect(zhHtml).not.toContain(suggestion.suggestionId);
 
       const enHtml = await (await fetch(`http://127.0.0.1:${port}/admin?locale=en`)).text();
       expect(enHtml).toContain("AICodeReviewer Plugin Platform Admin");
@@ -145,9 +154,17 @@ describe("P12 — Decoupled Bilingual Dashboard, Admin Control Plane & All 9 Bac
       expect(rb.generation).toBe("gen-3");
       expect(rb.rolledBackTo).toBe("gen-1");
 
-      // Skill suggestion diff export works, while ANY /apply request returns 405!
+      const skills = `http://127.0.0.1:${port}/api/admin/skills/optimizations`;
+      const listed = await fetch(skills, { headers: hdrs });
+      expect(listed.status).toBe(200);
+      expect(await listed.json()).toEqual({ items: [suggestion] });
+      expect((await fetch(skills)).status).toBe(403);
+      expect((await fetch(skills, { headers: { ...hdrs, authorization: `Bearer ${configReaderToken}` } })).status).toBe(403);
+      expect((await fetch(skills, { headers: { ...hdrs, "x-aicr-workspace": "other" } })).status).toBe(403);
       const diffResp = await fetch(`http://127.0.0.1:${port}/api/admin/skills/optimizations/sug-1/diff`, { headers: hdrs });
       expect(diffResp.status).toBe(200);
+      expect(diffResp.headers.get("cache-control")).toBe("no-store");
+      expect(await diffResp.json()).toMatchObject({ diff: "+ src/gateway/**", rationale: suggestion.rationale });
       const applyResp = await fetch(`http://127.0.0.1:${port}/api/admin/skills/optimizations/sug-1/apply`, { method: "POST", headers: hdrs });
       expect(applyResp.status).toBe(405);
     } finally {

@@ -42,6 +42,7 @@ export interface RedisStorageBundle {
 }
 
 interface StoredQueueRecord {
+  readonly workspace: string;
   readonly job: QueueJob;
   readonly status: "queued" | "leased" | "acked" | "dead";
   readonly leaseId?: string;
@@ -93,6 +94,9 @@ export function createRedisStorageBundle(config: RedisStorageConfig = {}): Redis
     },
 
     async commit(input, call): Promise<Receipt> {
+      if (input.lease || call.queueLease || input.outbox?.length) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.storage_requires_transaction");
+      }
       const ts = now();
       for (const pre of input.preconditions) {
         const raw = await client.hget(colKey(pre.collection), pre.key);
@@ -149,40 +153,65 @@ export function createRedisStorageBundle(config: RedisStorageConfig = {}): Redis
     },
   };
 
+  const workspaceKey = (call: { readonly scope: { readonly workspaceUid?: string; readonly workspaceId: string } }) =>
+    call.scope.workspaceUid ?? call.scope.workspaceId;
+
+  const isLeaseActive = (rec: StoredQueueRecord, workspace: string, leaseId: string, fence: number, ts: number): boolean =>
+    rec.workspace === workspace &&
+    rec.status === "leased" &&
+    rec.leaseId === leaseId &&
+    rec.fence === fence &&
+    rec.expiresAt !== undefined &&
+    ts < rec.expiresAt;
+
   const queue: Queue = {
     async enqueue(input, call): Promise<Receipt> {
+      const workspace = workspaceKey(call);
       const id = `redis-job-${randomUUID()}`;
-      const dedupeKey = `${input.topic}:${input.key}`;
-      const existing = await client.hget(queueHash, dedupeKey);
-      if (!existing) {
-        const record: StoredQueueRecord = {
-          job: {
-            jobId: id,
-            topic: input.topic,
-            key: input.key,
-            payload: input.payload,
-            dueAt: input.dueAt,
-            priority: input.priority ?? 0,
-            attempts: 0,
-          },
-          status: "queued",
-          fence: 0,
-        };
-        await client.hset(queueHash, dedupeKey, JSON.stringify(record));
+      const dedupeKey = `${workspace}:${input.topic}:${input.key}`;
+      const payloadDigest = digestStructured(input.payload ?? null);
+      const existingRaw = await client.hget(queueHash, dedupeKey);
+      if (existingRaw) {
+        const existing = JSON.parse(existingRaw) as StoredQueueRecord;
+        if (digestStructured(existing.job.payload ?? null) !== payloadDigest) {
+          throw createSdkError(ErrorCode.Conflict, "errors.queue_key_conflict");
+        }
+        return { id: existing.job.jobId, operationId: call.operationId, state: "confirmed", at: now(), digest: payloadDigest, reasonCode: "deduplicated" };
       }
-      return { id, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured({ dedupeKey }) };
+      const record: StoredQueueRecord = {
+        workspace,
+        job: {
+          jobId: id,
+          topic: input.topic,
+          key: input.key,
+          payload: input.payload,
+          dueAt: input.dueAt,
+          priority: input.priority ?? 0,
+          attempts: 0,
+        },
+        status: "queued",
+        fence: 0,
+      };
+      await client.hset(queueHash, dedupeKey, JSON.stringify(record));
+      return { id, operationId: call.operationId, state: "confirmed", at: now(), digest: payloadDigest };
     },
 
-    async claim(input): Promise<QueueLease | null> {
+    async claim(input, call): Promise<QueueLease | null> {
+      const workspace = workspaceKey(call);
+      if (input.allWorkspaces && (workspace !== "system" || call.scope.workspaceUid !== undefined)) {
+        throw createSdkError(ErrorCode.Denied, "errors.queue_workspace");
+      }
+      if (input.topics?.length === 0) return null;
       const ts = now();
       const all = await client.hgetall(queueHash);
       const candidates = Object.entries(all)
         .map(([k, v]) => ({ k, r: JSON.parse(v) as StoredQueueRecord }))
         .filter(({ r }) => {
+          if (!input.allWorkspaces && r.workspace !== workspace) return false;
           if (input.topics && input.topics.length > 0 && !input.topics.includes(r.job.topic)) return false;
           return (r.status === "queued" && r.job.dueAt <= ts) || (r.status === "leased" && (r.expiresAt ?? 0) <= ts);
         })
-        .sort((a, b) => b.r.job.priority - a.r.job.priority || a.r.job.dueAt - b.r.job.dueAt);
+        .sort((a, b) => a.r.job.dueAt - b.r.job.dueAt || b.r.job.priority - a.r.job.priority || a.r.job.jobId.localeCompare(b.r.job.jobId));
 
       const pick = candidates[0];
       if (!pick) return null;
@@ -191,6 +220,7 @@ export function createRedisStorageBundle(config: RedisStorageConfig = {}): Redis
       const expiresAt = ts + input.ttlMs;
       const nextJob: QueueJob = { ...pick.r.job, attempts: pick.r.job.attempts + 1 };
       const updated: StoredQueueRecord = {
+        workspace: pick.r.workspace,
         job: nextJob,
         status: "leased",
         leaseId,
@@ -202,12 +232,14 @@ export function createRedisStorageBundle(config: RedisStorageConfig = {}): Redis
       return { job: nextJob, leaseId, holderId: input.holderId, fence: nextFence, expiresAt };
     },
 
-    async renew(input): Promise<QueueLease> {
+    async renew(input, call): Promise<QueueLease> {
+      const workspace = workspaceKey(call);
+      const ts = now();
       const all = await client.hgetall(queueHash);
       for (const [k, v] of Object.entries(all)) {
         const rec = JSON.parse(v) as StoredQueueRecord;
-        if (rec.status === "leased" && rec.leaseId === input.leaseId && rec.fence === input.fence) {
-          const expiresAt = now() + input.ttlMs;
+        if (isLeaseActive(rec, workspace, input.leaseId, input.fence, ts)) {
+          const expiresAt = ts + input.ttlMs;
           const updated: StoredQueueRecord = { ...rec, expiresAt };
           await client.hset(queueHash, k, JSON.stringify(updated));
           return { job: rec.job, leaseId: input.leaseId, holderId: rec.holderId ?? "", fence: input.fence, expiresAt };
@@ -217,40 +249,58 @@ export function createRedisStorageBundle(config: RedisStorageConfig = {}): Redis
     },
 
     async ack(input, call): Promise<Receipt> {
+      const workspace = workspaceKey(call);
+      const ts = now();
       const all = await client.hgetall(queueHash);
       for (const [k, v] of Object.entries(all)) {
         const rec = JSON.parse(v) as StoredQueueRecord;
-        if (rec.status === "leased" && rec.leaseId === input.leaseId && rec.fence === input.fence) {
-          await client.hset(queueHash, k, JSON.stringify({ ...rec, status: "acked" }));
-          return { id: `redis-ack-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(input) };
+        if (isLeaseActive(rec, workspace, input.leaseId, input.fence, ts)) {
+          await client.hset(queueHash, k, JSON.stringify({ ...rec, status: "acked", leaseId: undefined, holderId: undefined, expiresAt: undefined }));
+          return { id: `redis-ack-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: ts, digest: digestStructured(input) };
         }
       }
       throw createSdkError(ErrorCode.LostLease, "errors.redis_queue_lease_lost");
     },
 
     async retry(input, call): Promise<Receipt> {
+      const workspace = workspaceKey(call);
+      const ts = now();
       const all = await client.hgetall(queueHash);
       for (const [k, v] of Object.entries(all)) {
         const rec = JSON.parse(v) as StoredQueueRecord;
-        if (rec.leaseId === input.leaseId && rec.fence === input.fence) {
+        if (isLeaseActive(rec, workspace, input.leaseId, input.fence, ts)) {
           await client.hset(
             queueHash,
             k,
-            JSON.stringify({ ...rec, status: "queued", job: { ...rec.job, dueAt: input.nextDueAt }, reasonCode: input.reasonCode }),
+            JSON.stringify({
+              ...rec,
+              status: "queued",
+              leaseId: undefined,
+              holderId: undefined,
+              expiresAt: undefined,
+              job: { ...rec.job, dueAt: input.nextDueAt },
+              reasonCode: input.reasonCode,
+            }),
           );
-          return { id: `redis-retry-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(input) };
+          return { id: `redis-retry-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: ts, digest: digestStructured(input) };
         }
       }
       throw createSdkError(ErrorCode.LostLease, "errors.redis_queue_lease_lost");
     },
 
     async deadLetter(input, call): Promise<Receipt> {
+      const workspace = workspaceKey(call);
+      const ts = now();
       const all = await client.hgetall(queueHash);
       for (const [k, v] of Object.entries(all)) {
         const rec = JSON.parse(v) as StoredQueueRecord;
-        if (rec.leaseId === input.leaseId && rec.fence === input.fence) {
-          await client.hset(queueHash, k, JSON.stringify({ ...rec, status: "dead", reasonCode: input.reasonCode }));
-          return { id: `redis-dlq-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(input) };
+        if (isLeaseActive(rec, workspace, input.leaseId, input.fence, ts)) {
+          await client.hset(
+            queueHash,
+            k,
+            JSON.stringify({ ...rec, status: "dead", leaseId: undefined, holderId: undefined, expiresAt: undefined, reasonCode: input.reasonCode }),
+          );
+          return { id: `redis-dlq-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: ts, digest: digestStructured(input) };
         }
       }
       throw createSdkError(ErrorCode.LostLease, "errors.redis_queue_lease_lost");

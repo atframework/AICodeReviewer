@@ -37,6 +37,7 @@ export default defineConfig({
       { find: "@aicr/plugin-output-http", replacement: fileURLToPath(new URL("./plugins/output/http/src/index.ts", import.meta.url)) },
       { find: "@aicr/plugin-output-im-render", replacement: fileURLToPath(new URL("./plugins/output/im-render/src/index.ts", import.meta.url)) },
       { find: "@aicr/plugin-output-script", replacement: fileURLToPath(new URL("./plugins/output/script/src/index.ts", import.meta.url)) },
+      { find: "@aicr/plugin-policy-skills", replacement: fileURLToPath(new URL("./plugins/policy/skills/src/index.ts", import.meta.url)) },
       { find: "@aicr/plugin-policy-specialists", replacement: fileURLToPath(new URL("./plugins/policy/specialists/src/index.ts", import.meta.url)) },
       { find: "@aicr/plugin-protocol-samples", replacement: fileURLToPath(new URL("./plugins/samples/protocol-samples/src/index.ts", import.meta.url)) },
       { find: "@aicr/plugin-sandbox-container", replacement: fileURLToPath(new URL("./plugins/sandbox/container/src/index.ts", import.meta.url)) },

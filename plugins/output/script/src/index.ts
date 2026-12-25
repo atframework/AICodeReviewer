@@ -8,6 +8,7 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  type Call,
   type ContributionId,
   type Receipt,
 } from "@aicr/plugin-sdk";
@@ -27,7 +28,7 @@ export interface ApprovedScriptSpec {
 
 export interface ScriptOutputConfig {
   readonly approvedScripts: ReadonlyMap<string, ApprovedScriptSpec>;
-  readonly resolvePayload: (resultRef: string) => Promise<string>;
+  readonly resolvePayload: (resultRef: string, call: Call) => Promise<string>;
   readonly checkAuthorized?: (scriptId: string) => void;
   readonly now?: () => number;
 }
@@ -45,7 +46,7 @@ export function sha256File(filePath: string): string {
  */
 export function createControlledScriptDelivery(config: ScriptOutputConfig): Delivery {
   const now = config.now ?? Date.now;
-  const preparedPayloads = new Map<string, { readonly scriptId: string; readonly payloadJson: string }>();
+  const MAX_RECEIPT_BYTES = 64 * 1024;
 
   function verifyScript(scriptId: string): ApprovedScriptSpec {
     config.checkAuthorized?.(scriptId);
@@ -66,24 +67,38 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
     spec: ApprovedScriptSpec,
     stdinObj: Record<string, unknown>,
     signal: AbortSignal,
-  ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string; readonly timedOut: boolean }> {
+  ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly timedOut: boolean; readonly outputLimited: boolean }> {
+    signal.throwIfAborted();
     return new Promise((resolvePromise) => {
+      const isPosix = process.platform !== "win32";
       const child = spawn(spec.executable, [...spec.args, spec.scriptFilePath], {
         shell: false,
+        detached: isPosix,
         stdio: ["pipe", "pipe", "pipe"],
         env: { PATH: process.env["PATH"] ?? "", SystemRoot: process.env["SystemRoot"] ?? "" },
         windowsHide: true,
       });
 
       const outChunks: Buffer[] = [];
-      const errChunks: Buffer[] = [];
       let timedOut = false;
+      let receivedBytes = 0;
 
       const killChild = () => {
         try {
-          child.kill("SIGKILL");
+          if (isPosix && child.pid) {
+            process.kill(-child.pid, "SIGKILL");
+          } else if (process.platform === "win32" && child.pid) {
+            spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { shell: false, stdio: "ignore", windowsHide: true }).unref();
+            child.kill("SIGKILL");
+          } else {
+            child.kill("SIGKILL");
+          }
         } catch {
-          // ignore
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
         }
       };
       const timer = setTimeout(() => {
@@ -94,24 +109,30 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
       const onAbort = () => killChild();
       signal.addEventListener("abort", onAbort, { once: true });
 
-      child.stdout?.on("data", (c: Buffer) => outChunks.push(c));
-      child.stderr?.on("data", (c: Buffer) => errChunks.push(c));
+      const account = (chunk: Buffer) => {
+        receivedBytes += chunk.length;
+        if (receivedBytes > MAX_RECEIPT_BYTES) killChild();
+        return receivedBytes <= MAX_RECEIPT_BYTES;
+      };
+      child.stdout?.on("data", (chunk: Buffer) => { if (account(chunk)) outChunks.push(chunk); });
+      child.stderr?.on("data", account);
       child.on("close", (code) => {
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         resolvePromise({
           exitCode: code ?? -1,
           stdout: Buffer.concat(outChunks).toString("utf8"),
-          stderr: Buffer.concat(errChunks).toString("utf8"),
           timedOut,
+          outputLimited: receivedBytes > MAX_RECEIPT_BYTES,
         });
       });
       child.on("error", () => {
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
-        resolvePromise({ exitCode: -1, stdout: "", stderr: "spawn_error", timedOut: false });
+        resolvePromise({ exitCode: -1, stdout: "", timedOut: false, outputLimited: false });
       });
 
+      child.stdin?.on("error", () => { /* Process exit governs the receipt when stdin closes early. */ });
       child.stdin?.end(JSON.stringify(stdinObj));
     });
   }
@@ -119,7 +140,7 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
   const base: Delivery = {
     async prepare(input, call): Promise<Intent> {
       verifyScript(input.target);
-      const payloadJson = await config.resolvePayload(input.resultRef);
+      const payloadJson = await config.resolvePayload(input.resultRef, call);
       const digest = digestStructured({ target: input.target, resultRef: input.resultRef, payloadJson });
       const id = `scr-${randomUUID()}`;
       const intent: Intent = {
@@ -133,14 +154,15 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
         credentialPurpose: "script.deliver",
         digest,
       };
-      preparedPayloads.set(id, { scriptId: input.target, payloadJson });
       return intent;
     },
 
     async send(intent: StoredIntent, call): Promise<Receipt> {
       const spec = verifyScript(intent.destination);
-      const saved = preparedPayloads.get(intent.id);
-      const payloadJson = saved?.payloadJson ?? (await config.resolvePayload(intent.targetObject));
+      const payloadJson = await config.resolvePayload(intent.targetObject, call);
+      if (digestStructured({ target: intent.destination, resultRef: intent.targetObject, payloadJson }) !== intent.digest) {
+        throw createSdkError(ErrorCode.Conflict, "errors.script_output_payload_changed");
+      }
 
       const execRes = await execScript(
         spec,
@@ -148,14 +170,14 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
         call.signal,
       );
 
-      if (execRes.timedOut) {
+      if (execRes.timedOut || execRes.outputLimited) {
         return {
           id: `rcpt-timeout-${intent.id}`,
           operationId: call.operationId,
           state: "unknown",
           at: now(),
           digest: intent.digest,
-          reasonCode: "script_timed_out_uncertain",
+          reasonCode: execRes.timedOut ? "script_timed_out_uncertain" : "script_output_limited_uncertain",
         };
       }
 
@@ -212,6 +234,7 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
         call.signal,
       );
       try {
+        if (execRes.exitCode !== 0 || execRes.timedOut || execRes.outputLimited) throw new Error("Script status process did not complete");
         const parsed = JSON.parse(execRes.stdout.trim()) as { readonly state?: string; readonly remoteRef?: string; readonly reasonCode?: string };
         const state = parsed.state === "confirmed" ? "confirmed" : parsed.state === "rejected" ? "rejected" : "unknown";
         return {

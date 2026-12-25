@@ -274,6 +274,12 @@ describe("@aicr/plugin-host: lockfile, dependency graph, Cordis lifecycle, hooks
       retentionDays: 7,
     });
     expect(uninstallRec.purgeAt - uninstallRec.uninstalledAt).toBe(7 * 86_400_000);
+    await expect(host.uninstallInstance({
+      workspaceId: "ws-b" as WorkspaceId, instanceId: "inst-b" as InstanceId, pluginId: "aicr.test.versioned", retentionDays: 0,
+    })).resolves.toEqual(uninstallRec);
+    await expect(host.uninstallInstance({
+      workspaceId: "ws-b" as WorkspaceId, instanceId: "inst-b" as InstanceId, pluginId: "aicr.test.other", retentionDays: 7,
+    })).rejects.toThrow("errors.plugin_installation_not_found");
     expect(host.listUninstallSchedules("ws-b" as WorkspaceId)).toHaveLength(1);
 
     await host.dispose();

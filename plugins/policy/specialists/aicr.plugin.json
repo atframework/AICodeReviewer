@@ -1,14 +1,30 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.policy.specialists",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "policy",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.routing.planner", "id": "dag" },
-    { "port": "aicr.routing.joiner", "id": "root-cause" }
+    { "port": "planner", "id": "dag", "version": 1 },
+    { "port": "joiner", "id": "root-cause", "version": 1 }
   ],
-  "permissions": ["review:plan"]
+  "permissions": [
+    "review:plan"
+  ],
+  "prompts": [
+    "./templates/access.system.md",
+    "./templates/compatibility.system.md",
+    "./templates/concurrency.system.md",
+    "./templates/contract.system.md",
+    "./templates/configuration.system.md",
+    "./templates/deployment.system.md",
+    "./templates/evidence.system.md",
+    "./templates/fix.system.md",
+    "./templates/memory_safety.system.md",
+    "./templates/migration.system.md",
+    "./templates/performance.system.md",
+    "./templates/recovery.system.md",
+    "./templates/state.system.md",
+    "./templates/verifier.system.md"
+  ]
 }

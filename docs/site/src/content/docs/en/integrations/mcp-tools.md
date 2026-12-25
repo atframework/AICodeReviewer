@@ -322,23 +322,23 @@ the orchestrator misses the structured results. See
 
 ## Transports
 
-The `@aicr/mcp-output` package provides one in-process tool registry used by
-the review executor, plus two server transports that share the same tool set
-and `.aicr-output-state.json` contract:
+`@aicr/plugin-tools-search-and-mcp` and `packages/review/src/pipeline/review-tool-guard.ts`
+share one read-only tool registry and lease guard, using the official
+`@modelcontextprotocol/sdk` for two controlled transports:
 
-- **stdio** (default for runtime bundles): each agent runtime bundle
-  materializes a local stdio `aicr-output` MCP server config and the agent
-  talks to it over its native MCP client.
-- **Streamable HTTP** (testing / remote-MCP clients): start the same tools
-  over a local HTTP endpoint:
+- **In-process tool catalog** (default for review engine): Pi sessions invoke
+  built-in tools (`aicr.report_problem`, `aicr.publish_summary`,
+  `aicr.fetch_more_context`, etc.) directly through the review tool guard.
+- **Streamable HTTP** (approved remote read-only MCP endpoints): declare
+  workspace `mcp_servers` entries and `plugins/tools/search-and-mcp/src/mcp-client.ts`
+  handles initialization, paginated tool discovery, and session renewal:
 
   ```bash
-  node packages/mcp-output/dist/server.js --transport http --host 127.0.0.1 --port 3000
+  node packages/cli/dist/index.js serve --config example/config.plugin-platform.yaml
   ```
 
-  Use this for transport-level smoke tests outside an agent, or for clients
-  that only speak HTTP MCP. Production agent runtime bundles still use stdio
-  unless an adapter explicitly chooses HTTP.
+  Each remote call re-verifies workspace authorization, catalog digest, and
+  active lease validity before dispatch.
 
 ## Kilo MCP tool-name normalization
 

@@ -1,6 +1,6 @@
 # 工具与流程循环保护、模型请求重试
 
-在现行代码中，[内置进程的 `reviewProgressHints`](../../../packages/server/src/builtin-agent-process.ts) 会在连续 3 轮未发现新信息时提醒模型收尾，也会在临近超时时给出提示；[内置读取压缩](../../../packages/agents/src/builtin.ts)能够缩短重复读取的返回文本，但这两项机制都无法强制拦停失控的工具调用。在网络容错侧，内置进程通过 `retryOfTurn` 关联失败请求，[模型网关](../../../packages/llm/src/gateway.ts)处理退避、限流和额度报错，[内置 Worker](../../../packages/agents/src/builtin-worker.ts) 则关闭了 Pi 会话自身的自动重试。本文档以这些实现为起点，定义新平台在每次实际派发前强制执行的循环保护与统一重试规则。
+[工具保护](../../../packages/review/src/pipeline/review-tool-guard.ts)阻止重复的固定源码读取和周期性工具循环。[宿主入口](../../../packages/review/src/pipeline/review-pipeline.ts)在发送前校验本次评审配额，处理模型调用的分类、退避与候选切换。[Pi 运行器](../../../plugins/engine/pi/src/index.ts)由宿主控制重试。
 
 ## 三种重复要分开处理
 
@@ -212,7 +212,7 @@ workspaces:
 
 ## 模型 API 出错时如何重试
 
-[现有核心配置](../../../packages/core/src/config.ts)已区分尝试次数与退避时长，[网关测试](../../../packages/llm/test/gateway.test.ts)覆盖了额度、限流和取消。参照 [AWS 超时、重试与抖动退避实践](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)，新平台只在宿主保留唯一一处重试调度，采用带随机抖动的指数退避并严格区分副作用；参照 [Google SRE 级联故障防护](https://sre.google/sre-book/addressing-cascading-failures/)，引入跨副本共享的重试预算防止故障放大；同时遵循 [OpenAI 错误码说明](https://developers.openai.com/api/docs/guides/error-codes)——由于频率限制与账户额度耗尽都可能返回 HTTP `429`，分类时绝不能只看状态码。
+[循环保护配置](../../../packages/plugin-sdk/src/contracts/telemetry.ts)分别定义尝试次数和时限，[双数据库回归](../../../packages/server/test/p13-deployment-migration-and-acceptance.test.ts)核对限流、模型切换和取消。宿主统一重试调度，按错误类型和副作用状态决定能否重试，采用带随机抖动的指数退避和跨实例共享的重试预算。频率限制与账户额度耗尽都可能返回 HTTP `429`，需要进一步解析错误类型。[AWS 超时与抖动退避](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)、[Google SRE 级联故障防护](https://sre.google/sre-book/addressing-cascading-failures/)、[OpenAI 错误码](https://developers.openai.com/api/docs/guides/error-codes)。
 
 | 故障分类 | 允许的后续动作 | 必须立即停止的条件 |
 | --- | --- | --- |
@@ -229,6 +229,8 @@ workspaces:
 3. **跨副本共享冷却与令牌桶**：同一提供方、配额主体和限流范围在多副本间共享冷却截止时刻与原子令牌桶（默认最大突发 `10` 次附加发送，每分钟补充 `30` 个，桶容量上限 `10`），新请求同样遵守冷却与并发上限；若共享限流存储不可用，直接禁止重试以防故障放大。当等待时长超出剩余期限时，只允许切换至权限、数据驻留边界、输入模态和成本均合规且不共享同一限流池的候选（候选顺序固定，离开链路的候选不再回流）；无法切换则显式失败，切换前重新核算上下文窗口、缓存和单价。
 4. **持久化唤醒时间**：随机计算出的等待时刻以 `notBefore` 持久化保存，等待期间释放执行槽且不持有数据库事务。唤醒后必须重新校验取消标记、`fence`、权限、冷却时间、余额与剩余窗口，任一不通过即取消发送；队列重新领取任务时不得重新生成更短的等待时间。网络退避不计为无进展回合；重试耗尽后该逻辑请求彻底终止，不能借 Worker 重启或更换节点 ID 重新领取。
 5. **重试时序示例**：首次请求收到 `503`，随机抽得 400 ms 退避；第 2 次收到限流 `429` 且 `Retry-After: 2`（2 秒），再抽得 600 ms 抖动，于是第 3 次最早在第 2 次失败后 2,600 ms 发出。若第 3 次成功，总计消耗 1 个逻辑回合、3 次发送、2 个附加发送名额，停滞计数仅按最终决策更新一次；若第 3 次仍失败则立即停止；若在 2,600 ms 等待期间收到取消，出口实际观测到的请求数只有 2 次。
+
+正式入口从工作区 `model_chain` 固定允许的模型、限流池和尝试上限。`host.model_bindings` 中同一网关的绑定默认共用限流池，工作区可为配额已确认独立的账户覆盖池名。模型再次发出前复核共享冷却，切换后把所选绑定和原因写入回放，并将已选模型随会话检查点保存。独立回环网关已验证 OpenAI 兼容接口与 Anthropic Messages 之间延续已配对的工具记录和按绑定计价。模型能力协商、接管时复用原等待时间和外部账单还需验收。
 
 ## SDK、持久化与排障
 

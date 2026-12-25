@@ -5,14 +5,18 @@
   "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "ingress.trigger", "id": "wecom", "version": 1 },
-    { "port": "ingress.verifier", "id": "wecom", "version": 1 },
-    { "port": "ingress.subscription", "id": "wecom-ws", "version": 1 },
-    { "port": "output.delivery", "id": "wecom", "version": 1 },
-    { "port": "feedback.handler", "id": "wecom", "version": 1 }
+    { "port": "trigger", "id": "wecom", "version": 1 },
+    { "port": "requestVerifier", "id": "wecom", "version": 1 },
+    { "port": "subscription", "id": "wecom-ws", "version": 1 },
+    { "port": "output", "id": "wecom", "version": 1 },
+    { "port": "feedback", "id": "wecom", "version": 1 }
   ],
   "requires": [],
-  "permissions": ["ingress:webhook", "egress:http", "storage:state"],
+  "permissions": [
+    "ingress:webhook",
+    "egress:http",
+    "storage:state"
+  ],
   "hooks": [],
   "templates": [],
   "prompts": [],

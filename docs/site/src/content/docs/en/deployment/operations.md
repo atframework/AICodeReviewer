@@ -68,6 +68,13 @@ node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(p
 The server exposes a Prometheus-compatible `/metrics` endpoint. Scrape it from
 your existing Prometheus/Grafana stack alongside `/healthz` for liveness.
 
+`aicr_knowledge_backend_queries_total` counts dispatched knowledge searches.
+`aicr_knowledge_backend_query_duration_seconds` measures their elapsed time.
+Filter by `backend`, `purpose` and `status` to compare Wiki and CodeGraph
+across formal reviews, comparisons and temporary knowledge. The overall
+`aicr_knowledge_retrieval_duration_seconds` still measures the full retrieval
+step, including the effect of parallel queries.
+
 `aicr_tgrep_snapshot_lookups_total` separates snapshot reuse (`hit`), rebuilds (`miss`), lookup errors, and bypasses. Calculate the cache hit rate as hits divided by hits plus misses over the same window. The `aicr_tgrep_build_duration_seconds` and `aicr_tgrep_snapshot_wait_duration_seconds` histograms report build and wait times. Tool calls executed in the server process also report `aicr_tgrep_queries_total`, `aicr_tgrep_query_duration_seconds`, and `aicr_tgrep_queries_truncated_total`. These metrics accumulate per process.
 
 After a successful inventory, `aicr_tgrep_cache_bytes` reports logical bytes for checkout, index, and residual data. It counts each hard-linked file once across the roots sampled by the server. `aicr_tgrep_cache_sample_timestamp_seconds` identifies the recorded sample. A cap/timeout can instead produce a partial sample: `aicr_tgrep_cache_inventory_complete` is `0`, bytes use `accounting="logical_unique_partial"`, and snapshots use `accounting="partial"`. Inventory errors are logged separately from cache sweep failures.
@@ -76,33 +83,25 @@ If a temporary file lock blocks publication of a shared cache identity, the serv
 
 ## Store (SQLite / PostgreSQL)
 
-The built-in store supports two backends, selected by
-`storage.database.kind`. SQLite + Drizzle at `storage.database.sqlite.path`
-(default `/app/data/aicr.sqlite`) is the default. PostgreSQL is wired end to
-end — stats, webhook events, review deferrals, reflection memory, and the
-model catalog all dispatch on the backend — so a single instance can share one
-database across restarts without local state:
+The plugin platform uses SQLite by default. The database is `platform.sqlite`
+under `--data-dir`. To use PostgreSQL, configure the transaction store in
+the plugin platform settings.
 
 ```yaml
-storage:
-  database:
-    kind: postgres
-    postgres:
-      url_env: AICR_DATABASE_URL   # env var holding the PostgreSQL DSN
-    migrate: auto                  # or: verify
+plugin_platform:
+  # Configuration format version
+  schema_version: '1.0.0'
+  # Transaction store for reviews and job queues
+  storage:
+    # Backend used for transactions
+    backend: postgres
+    # Environment variable holding the PostgreSQL connection string
+    connection_env: AICR_DATABASE_URL
 ```
 
-`storage.database.postgres.url_env` names the environment variable that holds
-the connection string (a plaintext `storage.database.postgres.url` fallback is
-honored when `url_env` is absent). `storage.database.migrate: auto` applies
-pending schema migrations at open; `verify` refuses to start when the
-migration ledger is behind, drifted, or newer than this program. The `redis`
-cache kind is wired in and used by the model catalog's Redis backend. The
-schema also reserves S3-compatible object storage under
-`storage.object.*`, which is not wired yet. See
-[Storage](/en/configuration/storage/).
-
-Keep secrets in `.env`; `config.yaml` should contain env-var names only.
+Both backends use the same review and job execution logic. Replicas sharing
+PostgreSQL also need access to the same authorized content storage and keys.
+Set the connection string in the service environment. [Storage](/en/configuration/storage/)
 
 ## Secret scrubber
 

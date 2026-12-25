@@ -1,13 +1,11 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.output.im-render",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "output",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.prompt.template", "id": "im-summary" }
+    { "port": "promptSource", "id": "im-summary", "version": 1 }
   ],
   "permissions": []
 }

@@ -10,7 +10,9 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  SdkError,
   type BodyRef,
+  type Call,
   type ContributionId,
   type Page,
   type Receipt,
@@ -28,7 +30,8 @@ const execFileAsync = promisify(execFile);
 
 export interface SvnRevisionSourceConfig {
   /** Map from repositoryId -> SVN repo URL (e.g. file:///... or https://...). */
-  readonly repositories: Readonly<Record<string, string>>;
+  readonly repositories?: Readonly<Record<string, string>>;
+  readonly workspaceRepositories?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly svnBinary?: string;
   readonly materializeRootDir?: string;
   readonly now?: () => number;
@@ -36,7 +39,7 @@ export interface SvnRevisionSourceConfig {
 
 export interface SvnRevisionSourceHandle {
   readonly source: RevisionSource;
-  readCachedBody(bodyId: string): Buffer | undefined;
+  readCachedBody(bodyId: string, consume?: boolean): Buffer | undefined;
 }
 
 function cleanSvnPath(p: string): string {
@@ -56,22 +59,19 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
   const now = config.now ?? Date.now;
   const bodies = new Map<string, Buffer>();
   const materialized = new Map<string, string>();
-  const repoUrlByRev = new Map<string, string>();
 
-  function getRepoUrl(repoId: string): string {
-    const url = config.repositories[repoId];
+  function getRepoUrl(repoId: string, call: Call, subpath = ""): string {
+    const workspace = call.scope.workspaceUid ?? call.scope.workspaceId;
+    const repositories = config.workspaceRepositories
+      ? Object.hasOwn(config.workspaceRepositories, workspace) ? config.workspaceRepositories[workspace] : undefined
+      : config.repositories;
+    const url = repositories && Object.hasOwn(repositories, repoId) ? repositories[repoId] : undefined;
     if (!url) {
       throw createSdkError(ErrorCode.NotFound, "errors.vcs_svn_repo_not_configured", { args: { repoId } });
     }
-    return url.replace(/\/+$/u, "");
-  }
-
-  function findRepoUrlForRev(rev: string): string {
-    const known = repoUrlByRev.get(rev);
-    if (known) return known;
-    const first = Object.values(config.repositories)[0];
-    if (!first) throw createSdkError(ErrorCode.NotFound, "errors.vcs_no_repositories");
-    return first.replace(/\/+$/u, "");
+    const base = url.replace(/\/+$/u, "");
+    const path = cleanSvnPath(subpath);
+    return path ? `${base}/${path.split("/").map(encodeURIComponent).join("/")}` : base;
   }
 
   async function runSvn(args: readonly string[], signal?: AbortSignal): Promise<Buffer> {
@@ -97,7 +97,7 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
 
   function storeBody(buf: Buffer, mediaType: string, scope: string, revision?: string, path?: string): BodyRef {
     const digest = createHash("sha256").update(buf).digest("hex");
-    const id = `svnbody-${digest.slice(0, 24)}-${bodies.size + 1}`;
+    const id = `svnbody-${randomUUID()}`;
     bodies.set(id, buf);
     return {
       id,
@@ -113,11 +113,13 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
 
   const source: RevisionSource = {
     async resolve(input, call): Promise<RevisionSet> {
-      const repoUrl = getRepoUrl(input.repo);
       const subpath = typeof input.target["subpath"] === "string" ? cleanSvnPath(input.target["subpath"]) : "";
-      const targetUrl = subpath ? `${repoUrl}/${subpath}` : repoUrl;
+      const targetUrl = getRepoUrl(input.repo, call, subpath);
       const headArg = input.target["head"] !== undefined ? String(input.target["head"]) : "HEAD";
       const baseArg = input.target["base"] !== undefined ? String(input.target["base"]) : undefined;
+      if (baseArg !== undefined && !/^\d+$/u.test(baseArg)) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_svn_base_revision_invalid");
+      }
 
       const infoXml = (await runSvn(["info", "--xml", "-r", headArg, `${targetUrl}@${headArg}`], call.signal)).toString("utf8");
       const revMatch = /revision="(\d+)"/u.exec(infoXml);
@@ -128,12 +130,11 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
       const headRev = revMatch[1]!;
       const repositoryUuid = uuidMatch?.[1] ?? "unknown-uuid";
       const baseRev = baseArg ?? String(Math.max(0, Number.parseInt(headRev, 10) - 1));
-      repoUrlByRev.set(headRev, targetUrl);
-      repoUrlByRev.set(baseRev, targetUrl);
 
       return {
         kind: "svn",
         repositoryId: input.repo,
+        ...(subpath ? { repositoryPath: subpath } : {}),
         repositoryUuid,
         pegRevision: headRev,
         baseRevision: baseRev,
@@ -144,7 +145,7 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
     },
 
     async listChanges(input, call): Promise<Page<ChangedFileEntry>> {
-      const repoUrl = findRepoUrlForRev(input.head);
+      const repoUrl = getRepoUrl(input.repo, call, input.repositoryPath);
       const base = input.base ?? String(Math.max(0, Number.parseInt(input.head, 10) - 1));
       const xml = (await runSvn(["diff", "--summarize", "--xml", `${repoUrl}@${base}`, `${repoUrl}@${input.head}`], call.signal)).toString("utf8");
       const entries: ChangedFileEntry[] = [];
@@ -166,7 +167,7 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
     },
 
     async diff(input, call): Promise<BodyRef> {
-      const repoUrl = findRepoUrlForRev(input.head);
+      const repoUrl = getRepoUrl(input.repo, call, input.repositoryPath);
       const base = input.base ?? String(Math.max(0, Number.parseInt(input.head, 10) - 1));
       let buf = await runSvn(["diff", `${repoUrl}@${base}`, `${repoUrl}@${input.head}`], call.signal);
       if (input.limit.maxBytes !== undefined && buf.byteLength > input.limit.maxBytes) {
@@ -176,14 +177,20 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
     },
 
     async listTree(input, call): Promise<Page<Entry>> {
-      const repoUrl = getRepoUrl(input.pin.repository);
+      const repoUrl = getRepoUrl(input.pin.repository, call, input.pin.repositoryPath);
       const rootClean = cleanSvnPath(input.root);
-      const targetUrl = rootClean ? `${repoUrl}/${rootClean}` : repoUrl;
+      const targetUrl = rootClean ? `${repoUrl}/${rootClean.split("/").map(encodeURIComponent).join("/")}` : repoUrl;
       let xml: string;
       try {
         xml = (await runSvn(["list", "-R", "--xml", `${targetUrl}@${input.pin.version}`], call.signal)).toString("utf8");
-      } catch {
-        return { items: [], snapshot: input.pin.version, truncated: false };
+      } catch (error) {
+        const command = error instanceof SdkError ? error.cause as { stderr?: Buffer } | undefined : undefined;
+        // A missing child is an empty tree at this peg revision. An unavailable
+        // repository, permission failure or cancellation cannot prove absence.
+        if (rootClean && command?.stderr && /\b[EW]160013:/u.test(command.stderr.toString())) {
+          return { items: [], snapshot: input.pin.version, truncated: false };
+        }
+        throw error;
       }
 
       const items: Entry[] = [];
@@ -215,7 +222,7 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
     },
 
     async statMany(input, call): Promise<readonly Item<Entry>[]> {
-      const repoUrl = getRepoUrl(input.pin.repository);
+      const repoUrl = getRepoUrl(input.pin.repository, call, input.pin.repositoryPath);
       const out: Item<Entry>[] = [];
       for (const raw of input.paths) {
         const clean = cleanSvnPath(raw);
@@ -233,7 +240,7 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
     },
 
     async readMany(input, call): Promise<readonly Item<BodyRef>[]> {
-      const repoUrl = getRepoUrl(input.pin.repository);
+      const repoUrl = getRepoUrl(input.pin.repository, call, input.pin.repositoryPath);
       const out: Item<BodyRef>[] = [];
       let used = 0;
       for (const req of input.items) {
@@ -259,7 +266,7 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
     },
 
     async readRange(input, call): Promise<BodyRef> {
-      const repoUrl = findRepoUrlForRev(input.revision);
+      const repoUrl = getRepoUrl(input.repo, call, input.repositoryPath);
       const clean = cleanSvnPath(input.path);
       const raw = await runSvn(["cat", `${repoUrl}/${clean}@${input.revision}`], call.signal);
       let slice = raw;
@@ -279,13 +286,21 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
       const treeId = `svn-tree-${randomUUID()}`;
       const dir = join(rootBase, treeId);
       mkdirSync(dir, { recursive: true });
-      const repoUrl = findRepoUrlForRev(input.snapshot);
-      for (const raw of input.paths) {
-        const clean = cleanSvnPath(raw);
-        const buf = await runSvn(["cat", `${repoUrl}/${clean}@${input.snapshot}`], call.signal);
-        const full = join(dir, clean);
-        mkdirSync(dirname(full), { recursive: true });
-        writeFileSync(full, buf);
+      try {
+        const repoUrl = getRepoUrl(input.repo, call, input.repositoryPath);
+        let bytes = 0;
+        for (const raw of input.paths) {
+          const clean = cleanSvnPath(raw);
+          const buf = await runSvn(["cat", `${repoUrl}/${clean}@${input.snapshot}`], call.signal);
+          bytes += buf.byteLength;
+          if (bytes > (input.maxBytes ?? Infinity)) throw createSdkError(ErrorCode.QuotaExceeded, "errors.vcs_materialize_bytes_exceeded");
+          const full = join(dir, clean);
+          mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
+          writeFileSync(full, buf, { mode: 0o600 });
+        }
+      } catch (error) {
+        rmSync(dir, { recursive: true, force: true });
+        throw error;
       }
       materialized.set(treeId, dir);
       return { treeId, rootRef: dir, snapshotDigest: digestStructured({ snapshot: input.snapshot, paths: input.paths }), readOnly: true };
@@ -300,14 +315,19 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
       return { id: `rel-${tree.treeId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: tree.snapshotDigest };
     },
 
-    async changeStatus(input): Promise<ChangeStatusResult> {
+    async changeStatus(input, call): Promise<ChangeStatusResult> {
+      getRepoUrl(input.repo, call, input.repositoryPath);
       return { state: "integrated", ...(input.changeRef.revision ? { revision: input.changeRef.revision } : {}) };
     },
   };
 
   return {
     source,
-    readCachedBody: (id) => bodies.get(id),
+    readCachedBody(id, consume) {
+      const body = bodies.get(id);
+      if (consume) bodies.delete(id);
+      return body;
+    },
   };
 }
 

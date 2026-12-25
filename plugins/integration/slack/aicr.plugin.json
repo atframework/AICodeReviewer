@@ -5,14 +5,18 @@
   "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "ingress.trigger", "id": "slack", "version": 1 },
-    { "port": "ingress.verifier", "id": "slack", "version": 1 },
-    { "port": "ingress.subscription", "id": "slack-socket", "version": 1 },
-    { "port": "output.delivery", "id": "slack", "version": 1 },
-    { "port": "feedback.handler", "id": "slack", "version": 1 }
+    { "port": "trigger", "id": "slack", "version": 1 },
+    { "port": "requestVerifier", "id": "slack", "version": 1 },
+    { "port": "subscription", "id": "slack-socket", "version": 1 },
+    { "port": "output", "id": "slack", "version": 1 },
+    { "port": "feedback", "id": "slack", "version": 1 }
   ],
   "requires": [],
-  "permissions": ["ingress:webhook", "egress:http", "storage:state"],
+  "permissions": [
+    "ingress:webhook",
+    "egress:http",
+    "storage:state"
+  ],
   "hooks": [],
   "templates": [],
   "prompts": [],

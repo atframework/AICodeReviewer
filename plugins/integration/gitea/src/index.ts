@@ -42,10 +42,12 @@ export type GiteaChannelKind = "gitea_pr_review" | "gitea_issue" | "gitea_proble
 export const GITEA_LOCALES = {
   "zh-CN": {
     "gitea.review.header": "AICR Gitea/Forgejo 评审报告",
+    "gitea.issue.header": "AICR Gitea/Forgejo 工单分析",
     "gitea.review.no_issues": "本次变更未发现问题。",
   },
   en: {
     "gitea.review.header": "AICR Gitea/Forgejo Review Report",
+    "gitea.issue.header": "AICR Gitea/Forgejo Issue Triage",
     "gitea.review.no_issues": "No issues found in this change.",
   },
 } as const;
@@ -88,6 +90,17 @@ export interface GiteaPluginConfig {
 const CORRELATION_COLLECTION = "gitea_external_correlation";
 const MANAGED_ISSUE_COLLECTION = "gitea_managed_problem_issue";
 const FEEDBACK_COLLECTION = "gitea_feedback_events";
+
+export function renderGiteaReviewComment(report: Pick<GiteaReportData, "locale" | "revision" | "summary" | "findings"> & { readonly issueTriage?: boolean }): string {
+  const loc = GITEA_LOCALES[report.locale ?? "zh-CN"];
+  const findings = report.findings
+    .map((finding) => `- **[${finding.severity.toUpperCase()}]** \`${finding.file}:${finding.line}\` — ${finding.title} (\`${finding.fingerprint}\`)`)
+    .join("\n");
+  if (report.issueTriage) {
+    return `### ${loc["gitea.issue.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}`;
+  }
+  return `### ${loc["gitea.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || loc["gitea.review.no_issues"]}`;
+}
 
 export function verifyGiteaLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(GITEA_LOCALES["zh-CN"], GITEA_LOCALES.en);
@@ -206,8 +219,10 @@ export function createGiteaIntegration(config: GiteaPluginConfig): {
 
       if (event === "issues") {
         const action = String(payload["action"] ?? "");
-        const issue = payload["issue"] as { readonly number?: number } | undefined;
-        if (!issue?.number || !["opened", "reopened"].includes(action)) return [];
+        const issue = payload["issue"] as { readonly number?: number; readonly title?: unknown; readonly body?: unknown; readonly pull_request?: unknown } | undefined;
+        const number = issue?.number ?? payload["number"];
+        if (!Number.isSafeInteger(number) || Number(number) <= 0 || !issue || issue.pull_request ||
+            typeof issue.title !== "string" || !["opened", "reopened"].includes(action)) return [];
         return [
           {
             sourceInstanceId: envelope.sourceInstanceId,
@@ -215,9 +230,11 @@ export function createGiteaIntegration(config: GiteaPluginConfig): {
             workspaceId,
             repositoryId: repo,
             targetKind: "issue",
-            targetId: String(issue.number),
-            headRef: `issue/${issue.number}`,
+            targetId: String(number),
+            headRef: `issue/${number}`,
             action: "triage",
+            issue: { title: issue.title, body: typeof issue.body === "string" ? issue.body : "" },
+            operationId: `triage:${delivery}`,
             operator: principal,
             payloadDigest: envelope.bodyRef.digest,
           },
@@ -258,14 +275,10 @@ export function createGiteaIntegration(config: GiteaPluginConfig): {
   };
 
   function buildPayload(binding: GiteaChannelBinding, report: GiteaReportData): Record<string, unknown> {
-    const loc = GITEA_LOCALES[report.locale ?? "zh-CN"];
-    const findingsMd = report.findings
-      .map((f) => `- **[${f.severity.toUpperCase()}]** \`${f.file}:${f.line}\` — ${f.title} (\`${f.fingerprint}\`)`)
-      .join("\n");
     return {
       channel_kind: binding.channelKind,
       title: `[AICR] ${report.repo} @ ${report.revision.slice(0, 8)} (${report.findings.length})`,
-      body: `### ${loc["gitea.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findingsMd || loc["gitea.review.no_issues"]}`,
+      body: renderGiteaReviewComment(report),
       findings: report.findings,
     };
   }

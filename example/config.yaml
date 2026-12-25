@@ -4,10 +4,21 @@
 
 plugin_platform:
   schema_version: "1.0.0"
+  # 每个服务进程同时领取的正式评审任务数。
+  review_workers: 4
 
   # 宿主插件锁定与隔离策略
   host:
     lockfile: "./plugins.lock.json"
+    # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
+    # tgrep_executable: "/usr/local/bin/tgrep"
+    # 允许在评审详情中确认手动技能的本地操作员。
+    # local_review_operators:
+      # reviewer:
+        # 从指定的环境变量读取 scrypt 密码摘要。
+        # password_hash_env: AICR_REVIEWER_PASSWORD_HASH
+        # 操作员可确认调用的工作区。
+        # workspaces: [default]
     # 内置与管理员审核通过的插件允许进程内运行；其余外部插件强制走隔离执行器或远程协议
     allow_in_process_trust:
       - builtin
@@ -17,6 +28,8 @@ plugin_platform:
   # 全局默认配置（工作区未覆盖时继承）
   defaults:
     language: "zh-CN"
+    # 配有 tgrep_executable 时，允许 Git 评审优先查询固定版本索引。
+    tgrep_enabled: true
 
     # 模型链与统一重试策略（由 AICR 统一调度，Pi 原生重试保持关闭以避免双重重试）
     model_chain:
@@ -36,9 +49,17 @@ plugin_platform:
 
     # 循环保护与冗余预留额度（默认额外预留 ceil(20%)，禁止擅自收紧）
     loop_guard:
-      max_turns: 24
-      max_tool_calls: 64
-      max_replan_rounds: 3
+      # 每个节点的常规模型回合额度。
+      max_node_turns: 512
+      # 整次评审的常规模型发送额度。
+      max_model_requests: 2048
+      # 整次评审的常规工具意图额度。
+      max_tool_intents: 8192
+      # 整次评审的常规重规划额度。
+      max_replans: 24
+      # 从受理开始计时，包含排队与接管时间，默认 8 小时。
+      total_timeout_ms: 28800000
+      # 四项常规次数的冗余预留比例。
       redundancy_reserve_ratio: 0.20
 
     # 技能路由、渐进式披露与评估配置
@@ -46,6 +67,10 @@ plugin_platform:
       # 默认开启技能路由：75% 正式评审由模型选技能，25% 规则对照
       routing_enabled: true
       model_routing_ratio: 0.75
+      # 可选。配置获准的独立模型，根据工作区私有摘要预选技能。
+      # routing_chain: "skills-routing"
+      # 可选。使用获准的独立模型从固定源码核对共同漏选。
+      # audit_chain: "skills-audit"
       shadow_selection_ratio: 0.20
       full_paired_eval_ratio: 0.05
       consistent_spot_check_ratio: 0.10
@@ -67,16 +92,39 @@ plugin_platform:
       enabled_kbs:
         - "@aicr/plugin-knowledge-llm-wiki"
         - "@aicr/plugin-knowledge-codegraph"
+      evaluation:
+        # 可用来做影子检索的已启用知识库。列表为空时不运行对照。
+        shadow_kbs: []
+        # 在已配置对照的评审中，按此百分比抽取固定查询。
+        retrieval_shadow_percent: 20
+        # 在有对照配置的评审中，独立抽取此比例执行一份完整的知识库对照评审。
+        review_shadow_percent: 5
       fusion:
         strategy: "weighted_rrf"
         # 仅知识检索与融合策略允许在授权条件下自动验证、灰度、发布与回退
         auto_optimize_authorized: true
       unmerged_isolation:
+        # 独立保存未合入的知识。关闭时停止登记临时知识。
         enabled: true
+        # 合并时按可信目标版本重验条目。
         reverify_on_merge: true
+        # 同仓 Git PR 是否可用经鉴权且版本完全一致的临时知识。工作区可以覆盖。
+        same_repo_pr_reuse: true
+        # 未合并知识从同一范围最后一次新版本起保留的天数。
+        ttl_days: 7
       periodic_audit:
+        # 定期核对已配置仓库的可信版本。
         enabled: true
+        # 付费额度不足时只核对固定来源，单独统计。
         run_free_checks_on_zero_budget: true
+        # 同一仓库两次轮转之间的最短间隔（分钟）。
+        interval_minutes: 15
+        # 从上个周期的开始算起，安排下次全量核查（天）。
+        cycle_days: 30
+        # 一次轮转最多检查的文件数。
+        units_per_tick: 64
+        # 可选。配置获准的独立模型提取核查所需事实。
+        # extractor_chain: "wiki-audit-extract"
 
     # 统一后台任务资源预算（无正式评审费用时额外维护额度为 0）
     background_budget:
@@ -95,6 +143,9 @@ plugin_platform:
   workspaces:
     payments-core:
       language: "zh-CN"
+      # 网页搜索只使用当前工作区获准的 SearXNG 服务。
+      # web_search:
+      #   searxng_base_url: "https://search.internal.example"
       # 为关键交易仓库开启更高比例的完整配对抽样，但仍禁止自动应用技能建议
       skills:
         model_routing_ratio: 0.80
@@ -106,18 +157,38 @@ plugin_platform:
       outputs:
         channels:
           - id: "github-pr-main"
-            plugin_id: "@aicr/plugin-integration-channels"
+            # 启用前为该仓库配置具备评论权限的令牌。
+            enabled: false
+            plugin_id: "@aicr/plugin-integration-github"
+            endpoint: "https://api.github.com"
+            repository_id: "org/payments"
+            token_env: "AICR_PAYMENTS_GITHUB_COMMENT_TOKEN"
             no_problem_policy: "summary_only"
           - id: "webhook-audit-sink"
+            # 示例地址不可直接使用，填写实际接收端后启用。
+            enabled: false
             plugin_id: "@aicr/plugin-output-http"
             endpoint: "https://audit.internal.example/aicr/receipt"
             token_env: "AICR_AUDIT_SINK_TOKEN"
             reconcile_enabled: true
+            # 异步投递的同源状态接口，可用意图 ID 查询。
+            status_endpoint: "https://audit.internal.example/aicr/receipt/{{intentId}}"
+          # 已审核的输出实例由 plugin_instances 登记后，再取消注释。
+          # - id: "quality-gate"
+          #   plugin_id: "example.quality-gate"
+          #   binding:
+          #     # 当前工作区的安装实例。
+          #     instance_id: "gate"
+          #     # 插件清单注册的输出贡献。
+          #     contribution_id: "report"
+          #   endpoint: "https://quality.example/aicr/reports"
       retention:
         execution_details_days: 7
 
     docs-sandbox:
       language: "en"
+      # 此工作区仅使用固定版本的 VCS 文本搜索。
+      tgrep_enabled: false
       # 低变更仓库可单独调整后台预算比例上限（不得突破部署硬上限）
       background_budget:
         model_cost_ratio: 0.20
@@ -125,6 +196,8 @@ plugin_platform:
       outputs:
         channels:
           - id: "local-audit-script"
+            # 核对脚本路径和真实 SHA-256 后再启用。
+            enabled: false
             plugin_id: "@aicr/plugin-output-script"
             script_path: "/opt/aicr/scripts/notify.mjs"
             sha256: "replace-with-verified-script-sha256"

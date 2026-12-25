@@ -21,6 +21,8 @@ export * from "./tgrep-index-seal.js";
 export * from "./tgrep-index.js";
 export * from "./tgrep-reconcile-runner.js";
 export * from "./tgrep-strategy-evaluation.js";
+export { createSearchSnapshotLeases } from "./snapshot-leases.js";
+export { findTgrepCandidatePaths } from "./literal-search.js";
 export * from "./types.js";
 
 export interface TgrepPluginConfig {

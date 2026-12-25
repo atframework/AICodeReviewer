@@ -22,5 +22,9 @@
   "dependencies": {
     "@aicr/plugin-sdk": "workspace:*",
     "ioredis": "^6.2.0"
-  }
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json"
+  ]
 }

@@ -1,13 +1,15 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.vcs.svn",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "vcs",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.source.revision", "id": "svn" }
+    { "port": "revisionSource", "id": "svn", "version": 1 },
+    { "port": "trigger", "id": "svn", "version": 1 }
   ],
-  "permissions": ["vcs:svn_read"]
+  "permissions": [
+    "vcs:svn_read",
+    "ingress:webhook"
+  ]
 }

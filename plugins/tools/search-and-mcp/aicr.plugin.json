@@ -1,15 +1,17 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.tools.search-and-mcp",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "tool",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.tool.definition", "id": "search-code" },
-    { "port": "aicr.tool.definition", "id": "web-search" },
-    { "port": "aicr.mcp.connector", "id": "default" }
+    { "port": "toolDefinition", "id": "search-code", "version": 1 },
+    { "port": "toolDefinition", "id": "web-search", "version": 1 },
+    { "port": "mcpConnector", "id": "default", "version": 1 }
   ],
-  "permissions": ["vcs:read_pinned", "egress:web_search", "mcp:connect"]
+  "permissions": [
+    "vcs:read_pinned",
+    "egress:web_search",
+    "mcp:connect"
+  ]
 }

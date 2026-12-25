@@ -16,5 +16,9 @@
     "pi-lens": "4.7.0",
     "pi-mcp-adapter": "7.0.1",
     "pi-subagents": "0.90.0"
-  }
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json"
+  ]
 }

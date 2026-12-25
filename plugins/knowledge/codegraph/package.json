@@ -9,6 +9,11 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@aicr/plugin-sdk": "workspace:*"
-  }
+    "@aicr/plugin-sdk": "workspace:*",
+    "@colbymchenry/codegraph": "1.6.0"
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json"
+  ]
 }

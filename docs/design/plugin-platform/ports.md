@@ -57,10 +57,10 @@
 
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
-| `RevisionSource` 可选能力 | `changeStatus(changeRef, cursor) → state + revision? + targetRevision? + next?` | [核实变更状态](knowledge.md#如何识别同一项变更)。返回 `open`、`integrated`、`closed` 或 `unknown` 及可验证的版本引用。缺少能力或证据时只允许当次使用，不能据此更新目标分支 |
-| `RevisionSource` | `resolve(repo, target) → RevisionSet`<br>`listChanges(base, head, cursor) → Page`<br>`diff(pair, paths, limit) → DiffRef` | 固定仓库、视图、`base`、`head` 和父提交关系，完整保留新增、删除、改名、文件模式、二进制标记、编码和截断状态 |
+| `RevisionSource` 可选能力 | `changeStatus(repo, changeRef, cursor) → state + revision? + targetRevision? + next?` | [核实变更状态](knowledge.md#如何识别同一项变更)。返回 `open`、`integrated`、`closed` 或 `unknown` 及可验证的版本引用。缺少能力或证据时只允许当次使用，不能据此更新目标分支 |
+| `RevisionSource` | `resolve(repo, target) → RevisionSet`<br>`listChanges(repo, base, head, cursor) → Page`<br>`diff(repo, pair, paths, limit) → DiffRef` | 固定仓库、视图、`base`、`head` 和父提交关系，完整保留新增、删除、改名、文件模式、二进制标记、编码和截断状态 |
 | `RevisionSource` | `listTree(TreeQuery) → Page<Entry>`<br>`statMany(Batch) → 逐项元数据结果`<br>`readMany(ReadBatch) → 逐项 BodyRef 结果` | 见[资源增量获取](agent-resources.md#增量获取与完整性)，固定版本与视图；目录枚举独立于 `listChanges`，明确区分版本不符、无权限、内容缺失与截断 |
-| `RevisionSource` | `readRange(revision, path, range) → BodyRef`<br>`history / blame(ref, cursor) → Page`<br>`materialize(snapshot, paths) → TreeRef`<br>`release(tree) → Receipt` | 按具体 VCS 语义校验路径与版本，视图不全时明确返回缺口；其他插件不得直接接触宿主机绝对路径 |
+| `RevisionSource` | `readRange(repo, revision, path, range) → BodyRef`<br>`blame(repo, revision, path, range) → Page`<br>`history(ref, cursor) → Page`<br>`materialize(repo, snapshot, paths) → TreeRef`<br>`release(tree) → Receipt` | 按具体 VCS 语义校验路径与版本，视图不全时明确返回缺口；其他插件不得直接接触宿主机绝对路径 |
 | `ResourceDiscovery`、`ResourceResolver` | `declare(DiscoveryInput) → ResourceRule[]`<br>`resolve(rules, candidates, coverage) → accepted + conflicts + gaps` | 见[Agent Resource SDK](agent-resources.md#sdk-接口与接入步骤)，汇总插件资源声明并做冲突解析；可信版本由宿主裁定，解析器不能扩大来源范围 |
 | `ResourceSnapshot`、`ResourceMaterializer` | `stage` / `open`<br>`load` / `release` | 仅宿主有权提交快照与评审任务的绑定；各执行节点按固定版本、当前权限和配额按需加载，释放操作幂等 |
 | `ResourceLifecycle` | `reconcile(binding, previous, current, authority) → affected + cursor`<br>`invalidate(event, cursor) → Receipt` | 仅可信发布或完整对账才能推进当前版本；消费方按目标版本失效，历史评审、分页不全或影子结果均不能触发删除 |
@@ -95,7 +95,7 @@
 | 端口 | 方法签名 | 实现约束 |
 | --- | --- | --- |
 | `KnowledgeSource` | `enumerateChanges(cursor) → Page`<br>`read(ref) → BodyRef`<br>`verify(ref) → EvidenceState`<br>`revoke(ref) → Receipt` | 每次变更带可幂等复用的 `changeId`，来源撤回同步传播到所有派生引用 |
-| `KnowledgeStore` | `snapshot(scope) → Snapshot`<br>`readVersion(id, version) → Entry`<br>`history(id, cursor) → Page`<br>`commit` / `restore` / `tombstone(Change) → head + Receipt` | 宿主校验临时范围与正式范围，禁止直接将临时版本设为正式版本。正式知识单写主库，所有版本仅追加不覆盖；版本切换只移动可见指针，遇到并发冲突重新读取裁决 |
+| `KnowledgeStore` | `snapshot(scope) → Snapshot`<br>`readLatest(scope, id) → Entry`<br>`readVersion(scope, id, version) → Entry`<br>`history(scope, id, cursor) → Page`<br>`commit` / `restore` / `tombstone(Change) → head + Receipt` | 宿主校验工作区、临时范围与正式范围。正式知识单写主库，各范围内同名条目独立版本化，更新与恢复追加版本。读取快照按范围版本取各条目的最新可见版本。并发冲突重新读取裁决 |
 | `KnowledgeIndexer` | `applyDelta(changeSet) → offset`<br>`checkpoint` / `lag(index) → Watermark`<br>`rebuild` / `compact` / `drop(index) → Receipt` | 严格按序消费变更日志，发现序号缺口先补齐；支持离线构建候选索引后原子切换 |
 | `Retriever`、`Inspection` | `capabilities` / `pin` / `probe`，可选 `enumerate`<br>`search(query, cursor) → Page`<br>`expand(hit, limit) → Evidence[]`<br>`hydrate(hit) → Ref[]`<br>`cancel(queryId) → Receipt` | 见[知识端口规范](knowledge.md#sdk-端口)与[精确查验](knowledge-plugins.md#绑定和调用)，精确存在性检查独立于相似度检索排序 |
 | `FusionPolicy` | `plan(query) → members`<br>`filter` / `dedupe` / `rank(evidence) → selections`<br>`pack(selections, limit) → segments`<br>`explain(id) → decisions` | 固定阶段输入摘要，输出完整保留全部来源归属与淘汰理由 |

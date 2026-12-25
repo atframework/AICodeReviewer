@@ -21,6 +21,7 @@ node packages/cli/dist/index.js <command> [options]
 | [`review`](#review) | 运行本地仓库差异检查或 dry-run 评审 |
 | [`eval`](#eval) | 校验评测样本或离线对比路由/质量采集结果 |
 | [`lint`](#lint) | 校验插件平台 YAML 配置或单遍模板渲染 |
+| [`inspect-plugin`](#inspect-plugin) | 读取插件清单并计算完整包摘要 |
 | [`doctor`](#doctor) | 打印运行环境、工具与配置诊断信息 |
 | [`import-legacy`](#import-legacy) | 离线预览并选择性导入历史归档数据 |
 | [`migrate`](#migrate) | 检查或初始化 `platform-v1` SQLite 数据库结构 |
@@ -62,6 +63,8 @@ node packages/cli/dist/index.js serve \
 
 收到 SIGTERM 或 SIGINT 时，`serve` 停止新请求受理，排空在途请求与后台清理任务，
 关闭存储并输出 `AICR server drained and closed.`。
+
+向插件平台的 `POST /api/reviews` 提交时，可以使用 `intent.sourceEventId`，也可以在省略该字段时发送 `Idempotency-Key`。网络重试沿用原键和请求内容。服务会返回原评审，即使原 Git 分支已移除。同一键对应不同内容时返回 409。仅有提交权限的令牌在重投时收到受理回执。
 
 ## review
 
@@ -109,6 +112,16 @@ node packages/cli/dist/index.js lint --config example/config.yaml
 | 参数 | 说明 |
 | --- | --- |
 | `--template <path>` | 使用单遍安全渲染器校验指定模板文件 |
+
+## inspect-plugin
+
+读取解包目录中的插件清单并计算完整内容摘要，不导入插件代码。
+
+```bash
+aicr inspect-plugin ./unpacked-plugin
+```
+
+JSON 输出包含清单和可填入部署锁文件的 `sha256:` 摘要。安装方法见[加载管理员审核的插件包](/zh-cn/development/#加载管理员审核的插件包)。
 
 ## doctor
 

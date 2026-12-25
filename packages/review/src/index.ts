@@ -14,16 +14,29 @@ export {
 } from "./resources/agent-resource-manager.js";
 
 export {
+  REVIEW_DETAIL_COLLECTIONS,
   ReviewPipeline,
+  normalizedKnowledgeTextKey,
   type DeliveryRecord,
   type ReviewFindingRecord,
+  type ReviewKnowledgePlan,
+  type KnowledgeRetrievalObservation,
+  type KnowledgeUpdateStudy,
+  type ReviewMaintenanceJob,
+  type ReviewOutputTarget,
   type ReviewPipelineOptions,
   type ReviewReportRecord,
   type ReviewRunRecord,
   type ReviewRunStatus,
+  type ReviewShadowCase,
+  type SkillSelectionEvaluationCase,
   type SubmitReviewInput,
   type SubmitReviewResult,
 } from "./pipeline/review-pipeline.js";
+export { runSingleModelSpecialist } from "./pipeline/single-model-specialist.js";
+export { groupedFindingKey } from "./pipeline/review-finding-join.js";
+export { skillSelectionShadowArtifact, wikiUpdateComparisonArtifact, type ReviewKnowledgeComparison,
+  type SharedSkillSelection, type WikiUpdateComparison } from "./pipeline/review-comparison.js";
 
 export {
   createMachineApiHandler,
@@ -54,21 +67,29 @@ export {
   type UpstreamSkillFormat,
 } from "./skills/skill-governance.js";
 
+export { parseSkillResources, projectSkillSelection, type SkillSelectionProjection } from "./skills/runtime-skills.js";
+
 export {
   assignSkillRolloutForRun,
+  checkSampleRatioMismatch,
+  computeClusteredBootstrapCi,
+  computeWeightedMissSelectionEstimate,
   runSkillAblation,
   SkillOptimizationEngine,
   splitSamplesByFamily,
   summarizePairedSkillEvaluations,
   validateSkillOptimizationPolicy,
+  type ClusteredBootstrapCiResult,
   type FamilySample,
   type PairedSkillEvalSample,
   type PairedSkillEvalSummary,
   type RolloutVariant,
+  type SampleRatioMismatchResult,
   type SkillOptimizationPolicy,
   type SkillRolloutAssignment,
   type SkillSuggestionKind,
   type SkillSuggestionRecord,
+  type WeightedMissSelectionEstimate,
 } from "./skills/skill-routing-and-eval.js";
 
 export {

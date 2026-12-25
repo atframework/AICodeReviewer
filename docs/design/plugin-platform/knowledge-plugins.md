@@ -1,6 +1,6 @@
 # 知识 SDK 与 Wiki、CodeGraph 的实现设计
 
-[现行专项输入](../../../packages/server/src/specialist-review.ts)只能回答“本次改动读到了哪一段补丁”。但在实际评审中，维护者往往还需要弄清三个问题：“项目为什么这样约定”“改动会影响哪些调用方”以及“本次长会话之前已经查过什么”。新平台把前两个问题分别交给 LLM Wiki 与 CodeGraph，第三个问题则交给[会话上下文插件](context-execution.md#billion-context)。选择知识库的核心标准是**它能否回答目标类型的关系**，而不是拿同一套关键词命中率把不同用途的库强行放在一起比较。
+专项从[固定补丁和经授权的知识](../../../packages/review/src/pipeline/single-model-specialist.ts)查找依据。项目为何作出某项约定可问 LLM Wiki，改动涉及哪些调用方可查 CodeGraph，长会话中已经读过的资料由[会话上下文插件](context-execution.md#billion-context)找回。按每种来源擅长回答的问题设置检查项，再比较实际评审结果。
 
 ## 绑定和调用
 
@@ -79,6 +79,10 @@ interface Inspection {
 ## 知识评估插件
 
 新库接入现有 `Retriever` 和 `Inspection` 后，即可参加[单库、融合与移除对照](knowledge-evaluation.md#方案对比和多库边际贡献)。通用指标由宿主按检查项、引用与费用回执计算。需要评估新关系时，允许同包或独立插件只提供专项评分。评估插件无须实现一套抽样、回放、报表和发布流程。
+
+发行包可在 `plugin_platform.defaults.knowledge.evaluation.scorers` 登记默认评分实例，并在工作区 `knowledge.evaluation.scorers` 整组覆盖。每项以 `instance_id` 绑定获批实例，以 `contribution_id` 选择该实例注册的 `Port.Scorer`。清单的 `evaluation[]` 为贡献声明 `contribution`、`metricVersion` 与 `points`。每个指标声明 `key`、`version` 和 `unit`，其中 `key` 位于插件自己的命名空间。
+
+目前，已有的共同遗漏评估把去掉源码、路径和事实正文的核验状态交给评分插件。宿主沿用 `evaluation.run` 的前后钩子和原作业提交，校验报告的试验、贡献、版本、指标及分母。插件报告在 Admin 工作区统计中按插件、贡献和版本分开累计。伪造的指标不会进入统计，费用仍按独立评估链实际调用入账。多跳与社区摘要的隔离语料、扩展指标文案和发布联动继续按本分册验收。
 
 1. **声明范围**。在清单的 `evaluation` 贡献中登记检查项类型、关系、所需快照能力、指标定义和可选的测试语料引用。测试语料由输入、变换和预期关系组成，只在隔离副本里运行。宿主以声明与实际能力的交集确定可比项。不能在查询前过滤权限时禁止调用，不能固定版本时只做当次观测，不能据此发布。近似检索无命中仍按 `unknown` 处理。
 2. **注册评分方法**。`@aicr/plugin-sdk/contracts/evaluation` 导出 `Evaluator` 和 `Scorer`。前者由宿主统一调度，后者只需要实现 `score`。插件清单声明贡献 ID、指标 ID、单位、聚合方式和中英文文案键。以下以多跳证据路径为例。

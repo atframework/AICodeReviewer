@@ -442,8 +442,9 @@ The most useful override fields:
 | `family` | string | Model family. |
 
 The schema also accepts many more optional fields (modalities, reasoning
-efforts, latency class, rate-limit tier, knowledge cutoff, …). See the
-`modelCatalogOverrideSchema` in `packages/core/src/config.ts` for the full list.
+efforts, latency class, rate-limit tier, knowledge cutoff, …). See
+`modelBindingSchema` in `packages/runtime/src/config/platform-config.ts` and
+`plugins/model/providers/src/index.ts` for the full list.
 
 :::caution[Redis cache prerequisites]
 Choosing `cache.backend: redis` enables two validations at config-load time:

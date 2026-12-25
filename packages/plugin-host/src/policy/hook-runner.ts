@@ -176,6 +176,7 @@ export class HookRunner {
     execute: (effectiveInput: I) => Promise<O>,
     options: {
       readonly allowedPatchFields?: ReadonlySet<string>;
+      readonly validatePatch?: (previous: I, effective: I) => void;
       readonly receiptRef?: (value: O) => string | undefined;
     } = {},
   ): Promise<PairedOperationResult<O>> {
@@ -245,7 +246,9 @@ export class HookRunner {
               throw createSdkError(ErrorCode.HookInvalidPatch, "errors.hook_duplicate_patch_conflict", { args: { field: key } });
             }
           }
-          currentInput = { ...currentInput, ...changes };
+          const candidate = { ...currentInput, ...changes };
+          options.validatePatch?.(currentInput as I, candidate as I);
+          currentInput = candidate;
           currentDigest = digestStructured(currentInput);
           for (const key of Object.keys(changes)) patchedKeys.add(key);
         }

@@ -10,6 +10,7 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  type Call,
   type ContributionId,
   type Page,
   type Receipt,
@@ -18,9 +19,11 @@ import type { SessionRef, SessionStore } from "@aicr/plugin-sdk/contracts/auth";
 import type {
   ConfigSnapshot,
   ConfigStore,
+  OutboxEntry,
   Queue,
   QueueJob,
   QueueLease,
+  StateCommit,
   StateRow,
   StateStore,
   StorageCapabilityReport,
@@ -49,15 +52,6 @@ CREATE TABLE IF NOT EXISTS state_rows (
   PRIMARY KEY (collection, row_key)
 );
 
-CREATE TABLE IF NOT EXISTS state_outbox (
-  outbox_key TEXT PRIMARY KEY,
-  topic TEXT NOT NULL,
-  payload_json TEXT NOT NULL,
-  due_at INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
-  dispatched_at INTEGER
-);
-
 CREATE TABLE IF NOT EXISTS config_staged (
   candidate_id TEXT PRIMARY KEY,
   operation_id TEXT UNIQUE NOT NULL,
@@ -83,7 +77,8 @@ INSERT OR IGNORE INTO config_head (head_id, active_generation) VALUES (1, NULL);
 CREATE TABLE IF NOT EXISTS queue_jobs (
   job_id TEXT PRIMARY KEY,
   topic TEXT NOT NULL,
-  dedup_key TEXT UNIQUE NOT NULL,
+  workspace TEXT NOT NULL,
+  dedup_key TEXT NOT NULL,
   payload_json TEXT NOT NULL,
   due_at INTEGER NOT NULL,
   priority INTEGER NOT NULL DEFAULT 0,
@@ -94,9 +89,11 @@ CREATE TABLE IF NOT EXISTS queue_jobs (
   fence INTEGER NOT NULL DEFAULT 0,
   lease_expires_at INTEGER,
   last_reason TEXT,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  UNIQUE (workspace, topic, dedup_key)
 );
 CREATE INDEX IF NOT EXISTS idx_queue_claim ON queue_jobs (status, due_at, priority DESC, job_id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_queue_lease ON queue_jobs (lease_id);
 
 CREATE TABLE IF NOT EXISTS auth_sessions (
   session_id TEXT PRIMARY KEY,
@@ -115,14 +112,19 @@ export interface SqliteStorageBundle {
   readonly configStore: ConfigStore;
   readonly queue: Queue;
   readonly sessionStore: SessionStore;
-  listPendingOutbox(limit?: number): readonly {
-    readonly key: string;
-    readonly topic: string;
-    readonly payload: unknown;
-    readonly dueAt: number;
-  }[];
-  markOutboxDispatched(key: string): void;
   close(): void;
+}
+
+interface JobRow {
+  readonly job_id: string;
+  readonly topic: string;
+  readonly dedup_key: string;
+  readonly payload_json: string;
+  readonly due_at: number;
+  readonly priority: number;
+  readonly attempts: number;
+  readonly fence: number;
+  readonly holder_id: string;
 }
 
 export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteStorageBundle {
@@ -152,111 +154,116 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
     "INSERT INTO state_rows (collection, row_key, version, fence, value_json, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(collection, row_key) DO UPDATE SET version = excluded.version, fence = excluded.fence, value_json = excluded.value_json, updated_at = excluded.updated_at",
   );
   const deleteStmt = db.prepare("DELETE FROM state_rows WHERE collection = ? AND row_key = ?");
-  const insertOutboxStmt = db.prepare(
-    "INSERT OR IGNORE INTO state_outbox (outbox_key, topic, payload_json, due_at, created_at) VALUES (?, ?, ?, ?, ?)",
-  );
+  const dbTime = db.prepare("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS value");
+  const queueNow = config.now ?? (() => (dbTime.get() as { value: number }).value);
+  const workspaceKey = (call: Call) => call.scope.workspaceUid ?? call.scope.workspaceId;
 
-  const commitTx = db.transaction(
-    (input: {
-      readonly preconditions: readonly {
-        readonly collection: string;
-        readonly key: string;
-        readonly expectedVersion: number | null;
-        readonly expectedFence?: number;
-      }[];
-      readonly mutations: readonly {
-        readonly collection: string;
-        readonly op: "put" | "delete";
-        readonly key: string;
-        readonly value?: unknown;
-        readonly expectedVersion?: number | null;
-      }[];
-      readonly outbox?: readonly {
-        readonly key: string;
-        readonly topic: string;
-        readonly payload: unknown;
-        readonly dueAt: number;
-      }[];
-      readonly fence: number;
-      readonly at: number;
-    }) => {
-      for (const pre of input.preconditions) {
-        const existing = readStmt.get(pre.collection, pre.key) as
-          | { readonly version: number; readonly fence: number }
-          | undefined;
-        if (pre.expectedVersion === null) {
-          if (existing) {
-            throw createSdkError(ErrorCode.Conflict, "errors.state_already_exists", {
-              args: { collection: pre.collection, key: pre.key },
-            });
-          }
-        } else {
-          if (!existing || existing.version !== pre.expectedVersion) {
-            throw createSdkError(ErrorCode.Conflict, "errors.state_version_mismatch", {
-              args: {
-                collection: pre.collection,
-                key: pre.key,
-                expected: pre.expectedVersion,
-                actual: existing?.version ?? -1,
-              },
-            });
-          }
-          if (pre.expectedFence !== undefined && existing.fence > pre.expectedFence) {
-            throw createSdkError(ErrorCode.LostLease, "errors.state_stale_fence", {
-              args: { collection: pre.collection, key: pre.key, expectedFence: pre.expectedFence, actualFence: existing.fence },
-            });
-          }
+  function putJob(entry: OutboxEntry, workspace: string, at: number) {
+    const payloadJson = JSON.stringify(entry.payload ?? null);
+    const existing = db.prepare(
+      "SELECT job_id, payload_json FROM queue_jobs WHERE workspace = ? AND topic = ? AND dedup_key = ?",
+    ).get(workspace, entry.topic, entry.key) as { job_id: string; payload_json: string } | undefined;
+    if (existing) {
+      if (digestStructured(JSON.parse(existing.payload_json)) !== digestStructured(JSON.parse(payloadJson))) {
+        throw createSdkError(ErrorCode.Conflict, "errors.queue_key_conflict");
+      }
+      return { id: existing.job_id, reasonCode: "deduplicated" };
+    }
+    const id = `job-${randomUUID()}`;
+    db.prepare(
+      "INSERT INTO queue_jobs (job_id, workspace, topic, dedup_key, payload_json, due_at, priority, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(id, workspace, entry.topic, entry.key, payloadJson, entry.dueAt, entry.priority ?? 0, at);
+    return { id };
+  }
+
+  function activeLease(lease: { leaseId: string; fence: number }, workspace: string, at: number): JobRow {
+    const row = db.prepare(
+      "SELECT * FROM queue_jobs WHERE workspace = ? AND lease_id = ? AND fence = ? AND status = 'running' AND lease_expires_at > ?",
+    ).get(workspace, lease.leaseId, lease.fence, at) as JobRow | undefined;
+    if (!row) throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease");
+    return row;
+  }
+
+  const commitTx = db.transaction((input: StateCommit, call: Call) => {
+    const at = queueNow();
+    const lease = call.queueLease ?? input.lease;
+    if (lease) {
+      const row = activeLease(lease, workspaceKey(call), at);
+      if (row.job_id !== lease.jobId || row.holder_id !== lease.holderId || row.fence !== call.fence) {
+        throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease");
+      }
+    }
+    for (const pre of input.preconditions) {
+      const existing = readStmt.get(pre.collection, pre.key) as
+        | { readonly version: number; readonly fence: number }
+        | undefined;
+      if (pre.expectedVersion === null) {
+        if (existing) {
+          throw createSdkError(ErrorCode.Conflict, "errors.state_already_exists", {
+            args: { collection: pre.collection, key: pre.key },
+          });
+        }
+      } else {
+        if (!existing || existing.version !== pre.expectedVersion) {
+          throw createSdkError(ErrorCode.Conflict, "errors.state_version_mismatch", {
+            args: {
+              collection: pre.collection,
+              key: pre.key,
+              expected: pre.expectedVersion,
+              actual: existing?.version ?? -1,
+            },
+          });
+        }
+        if (pre.expectedFence !== undefined && existing.fence !== pre.expectedFence) {
+          throw createSdkError(ErrorCode.LostLease, "errors.state_stale_fence", {
+            args: { collection: pre.collection, key: pre.key, expectedFence: pre.expectedFence, actualFence: existing.fence },
+          });
         }
       }
+    }
 
-      for (const mut of input.mutations) {
-        const existing = readStmt.get(mut.collection, mut.key) as
-          | { readonly version: number; readonly fence: number }
-          | undefined;
-        if (mut.expectedVersion !== undefined) {
-          if (mut.expectedVersion === null && existing) {
-            throw createSdkError(ErrorCode.Conflict, "errors.state_already_exists", {
-              args: { collection: mut.collection, key: mut.key },
-            });
-          }
-          if (mut.expectedVersion !== null && existing?.version !== mut.expectedVersion) {
-            throw createSdkError(ErrorCode.Conflict, "errors.state_version_mismatch", {
-              args: { collection: mut.collection, key: mut.key },
-            });
-          }
-        }
-        if (existing && input.fence > 0 && existing.fence > input.fence) {
-          throw createSdkError(ErrorCode.LostLease, "errors.state_stale_fence", {
+    for (const mut of input.mutations) {
+      const existing = readStmt.get(mut.collection, mut.key) as
+        | { readonly version: number; readonly fence: number }
+        | undefined;
+      if (mut.expectedVersion !== undefined) {
+        if (mut.expectedVersion === null && existing) {
+          throw createSdkError(ErrorCode.Conflict, "errors.state_already_exists", {
             args: { collection: mut.collection, key: mut.key },
           });
         }
-        if (mut.op === "delete") {
-          deleteStmt.run(mut.collection, mut.key);
-        } else {
-          const nextVersion = (existing?.version ?? 0) + 1;
-          const nextFence = Math.max(existing?.fence ?? 0, input.fence);
-          putStmt.run(
-            mut.collection,
-            mut.key,
-            nextVersion,
-            nextFence,
-            JSON.stringify(mut.value ?? null),
-            input.at,
-          );
+        if (mut.expectedVersion !== null && existing?.version !== mut.expectedVersion) {
+          throw createSdkError(ErrorCode.Conflict, "errors.state_version_mismatch", {
+            args: { collection: mut.collection, key: mut.key },
+          });
         }
       }
-
-      for (const entry of input.outbox ?? []) {
-        insertOutboxStmt.run(
-          entry.key,
-          entry.topic,
-          JSON.stringify(entry.payload ?? null),
-          entry.dueAt,
-          input.at,
+      if (!lease && existing && call.fence > 0 && existing.fence > call.fence) {
+        throw createSdkError(ErrorCode.LostLease, "errors.state_stale_fence", {
+          args: { collection: mut.collection, key: mut.key },
+        });
+      }
+      if (mut.op === "delete") {
+        deleteStmt.run(mut.collection, mut.key);
+      } else {
+        const nextVersion = (existing?.version ?? 0) + 1;
+        const nextFence = Math.max(existing?.fence ?? 0, call.fence);
+        putStmt.run(
+          mut.collection,
+          mut.key,
+          nextVersion,
+          nextFence,
+          JSON.stringify(mut.value ?? null),
+          at,
         );
       }
-    },
-  );
+    }
+
+    // The job row is the outbox record and can be claimed after this transaction commits.
+    for (const entry of input.outbox ?? []) putJob(entry, workspaceKey(call), at);
+    if (lease) activeLease(lease, workspaceKey(call), queueNow());
+    return at;
+  });
 
   const stateStore: StateStore = {
     async read<T = unknown>(input: { readonly collection: string; readonly key: string; readonly version?: number }): Promise<StateRow<T> | null> {
@@ -303,14 +310,7 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
     },
 
     async commit(input, call): Promise<Receipt> {
-      const at = now();
-      commitTx({
-        preconditions: input.preconditions,
-        mutations: input.mutations,
-        ...(input.outbox ? { outbox: input.outbox } : {}),
-        fence: call.fence,
-        at,
-      });
+      const at = commitTx.immediate(input, call);
       return {
         id: `tx-${randomUUID()}`,
         operationId: call.operationId,
@@ -462,164 +462,92 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
     },
   };
 
-  const queue: Queue = {
-    async enqueue(input, call): Promise<Receipt> {
-      const at = now();
-      const existing = db
-        .prepare("SELECT job_id, payload_json FROM queue_jobs WHERE dedup_key = ?")
-        .get(input.key) as { readonly job_id: string; readonly payload_json: string } | undefined;
-      if (existing) {
-        return {
-          id: existing.job_id,
-          operationId: call.operationId,
-          state: "confirmed",
-          at,
-          digest: digestStructured(existing.payload_json),
-          reasonCode: "deduplicated",
-        };
-      }
-      const jobId = `job-${randomUUID()}`;
-      const payloadJson = JSON.stringify(input.payload ?? null);
+  function toLease(row: JobRow, leaseId: string, holderId: string, fence: number, expiresAt: number, attempts = row.attempts): QueueLease {
+    const job: QueueJob = {
+      jobId: row.job_id,
+      topic: row.topic,
+      key: row.dedup_key,
+      payload: JSON.parse(row.payload_json),
+      dueAt: row.due_at,
+      priority: row.priority,
+      attempts,
+    };
+    return { job, leaseId, holderId, fence, expiresAt };
+  }
+
+  function finishLease(
+    input: { readonly leaseId: string; readonly fence: number },
+    call: Call,
+    status: "completed" | "queued" | "dead_letter",
+    nextDueAt?: number,
+    reasonCode?: string,
+  ): Receipt {
+    return db.transaction(() => {
+      const at = queueNow();
+      const row = activeLease(input, workspaceKey(call), at);
       db.prepare(
-        "INSERT INTO queue_jobs (job_id, topic, dedup_key, payload_json, due_at, priority, attempts, status, fence, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 'queued', 0, ?)",
-      ).run(jobId, input.topic, input.key, payloadJson, input.dueAt, input.priority ?? 0, at);
-      return {
-        id: jobId,
-        operationId: call.operationId,
-        state: "confirmed",
-        at,
-        digest: digestStructured(payloadJson),
-      };
+        "UPDATE queue_jobs SET status = ?, due_at = ?, last_reason = ?, lease_id = NULL, holder_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE job_id = ?",
+      ).run(status, nextDueAt ?? row.due_at, reasonCode ?? null, at, row.job_id);
+      return { id: input.leaseId, operationId: call.operationId, state: "confirmed" as const, at, digest: digestStructured(input) };
+    }).immediate();
+  }
+
+  const queue: Queue = {
+    async enqueue(input, call) {
+      return db.transaction(() => {
+        const at = queueNow();
+        return { ...putJob(input, workspaceKey(call), at), operationId: call.operationId, state: "confirmed" as const, at, digest: digestStructured(input.payload ?? null) };
+      }).immediate();
     },
 
-    async claim(input): Promise<QueueLease | null> {
-      const at = now();
-      const claimTx = db.transaction((): QueueLease | null => {
-        // Claim either due queued jobs OR expired running leases (takeover increments fence!).
-        const topicFilter = input.topics && input.topics.length > 0
-          ? `AND topic IN (${input.topics.map(() => "?").join(",")})`
-          : "";
-        const params: unknown[] = [at, at, ...(input.topics ?? [])];
-        const row = db
-          .prepare(
-            `SELECT job_id, topic, dedup_key, payload_json, due_at, priority, attempts, fence
-             FROM queue_jobs
-             WHERE ((status = 'queued' AND due_at <= ?) OR (status = 'running' AND lease_expires_at <= ?))
-             ${topicFilter}
-             ORDER BY priority DESC, due_at ASC, job_id ASC
-             LIMIT 1`,
-          )
-          .get(...params) as
-          | {
-              readonly job_id: string;
-              readonly topic: string;
-              readonly dedup_key: string;
-              readonly payload_json: string;
-              readonly due_at: number;
-              readonly priority: number;
-              readonly attempts: number;
-              readonly fence: number;
-            }
-          | undefined;
+    async claim(input, call) {
+      const workspace = workspaceKey(call);
+      if (input.allWorkspaces && (workspace !== "system" || call.scope.workspaceUid !== undefined)) {
+        throw createSdkError(ErrorCode.Denied, "errors.queue_workspace");
+      }
+      if (input.topics?.length === 0) return null;
+      return db.transaction(() => {
+        const at = queueNow();
+        const topicFilter = input.topics ? `AND topic IN (${input.topics.map(() => "?").join(",")})` : "";
+        const workspaceFilter = input.allWorkspaces ? "" : "AND workspace = ?";
+        const row = db.prepare(
+          `SELECT * FROM queue_jobs
+           WHERE ((status = 'queued' AND due_at <= ?) OR (status = 'running' AND lease_expires_at <= ?))
+           ${workspaceFilter} ${topicFilter}
+           ORDER BY due_at ASC, priority DESC, job_id ASC LIMIT 1`,
+        ).get(at, at, ...(input.allWorkspaces ? [] : [workspace]), ...(input.topics ?? [])) as JobRow | undefined;
         if (!row) return null;
-
-        const nextFence = row.fence + 1;
-        const nextAttempts = row.attempts + 1;
+        const fence = row.fence + 1;
+        const attempts = row.attempts + 1;
         const leaseId = `lease-${randomUUID()}`;
         const expiresAt = at + input.ttlMs;
         db.prepare(
           "UPDATE queue_jobs SET status = 'running', lease_id = ?, holder_id = ?, fence = ?, attempts = ?, lease_expires_at = ?, updated_at = ? WHERE job_id = ?",
-        ).run(leaseId, input.holderId, nextFence, nextAttempts, expiresAt, at, row.job_id);
-
-        const job: QueueJob = {
-          jobId: row.job_id,
-          topic: row.topic,
-          key: row.dedup_key,
-          payload: JSON.parse(row.payload_json),
-          dueAt: row.due_at,
-          priority: row.priority,
-          attempts: nextAttempts,
-        };
-        return { job, leaseId, holderId: input.holderId, fence: nextFence, expiresAt };
-      });
-      return claimTx();
+        ).run(leaseId, input.holderId, fence, attempts, expiresAt, at, row.job_id);
+        return toLease(row, leaseId, input.holderId, fence, expiresAt, attempts);
+      }).immediate();
     },
 
-    async renew(input): Promise<QueueLease> {
-      const at = now();
-      const row = db
-        .prepare("SELECT job_id, topic, dedup_key, payload_json, due_at, priority, attempts, holder_id, fence FROM queue_jobs WHERE lease_id = ? AND status = 'running'")
-        .get(input.leaseId) as
-        | {
-            readonly job_id: string;
-            readonly topic: string;
-            readonly dedup_key: string;
-            readonly payload_json: string;
-            readonly due_at: number;
-            readonly priority: number;
-            readonly attempts: number;
-            readonly holder_id: string;
-            readonly fence: number;
-          }
-        | undefined;
-      if (!row || row.fence !== input.fence) {
-        throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease", { args: { leaseId: input.leaseId } });
-      }
-      const expiresAt = at + input.ttlMs;
-      db.prepare("UPDATE queue_jobs SET lease_expires_at = ?, updated_at = ? WHERE lease_id = ? AND fence = ?").run(
-        expiresAt,
-        at,
-        input.leaseId,
-        input.fence,
-      );
-      return {
-        job: {
-          jobId: row.job_id,
-          topic: row.topic,
-          key: row.dedup_key,
-          payload: JSON.parse(row.payload_json),
-          dueAt: row.due_at,
-          priority: row.priority,
-          attempts: row.attempts,
-        },
-        leaseId: input.leaseId,
-        holderId: row.holder_id,
-        fence: row.fence,
-        expiresAt,
-      };
+    async renew(input, call) {
+      return db.transaction(() => {
+        const at = queueNow();
+        const row = activeLease(input, workspaceKey(call), at);
+        const expiresAt = at + input.ttlMs;
+        db.prepare("UPDATE queue_jobs SET lease_expires_at = ?, updated_at = ? WHERE job_id = ?").run(expiresAt, at, row.job_id);
+        return toLease(row, input.leaseId, row.holder_id, row.fence, expiresAt);
+      }).immediate();
     },
 
-    async ack(input, call): Promise<Receipt> {
-      const at = now();
-      const res = db
-        .prepare("UPDATE queue_jobs SET status = 'completed', updated_at = ? WHERE lease_id = ? AND fence = ? AND status = 'running'")
-        .run(at, input.leaseId, input.fence);
-      if (res.changes !== 1) {
-        throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease", { args: { leaseId: input.leaseId } });
-      }
-      return { id: input.leaseId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured(input) };
+    async ack(input, call) {
+      return finishLease(input, call, "completed");
     },
 
-    async retry(input, call): Promise<Receipt> {
-      const at = now();
-      const res = db
-        .prepare("UPDATE queue_jobs SET status = 'queued', due_at = ?, last_reason = ?, lease_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE lease_id = ? AND fence = ? AND status = 'running'")
-        .run(input.nextDueAt, input.reasonCode, at, input.leaseId, input.fence);
-      if (res.changes !== 1) {
-        throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease", { args: { leaseId: input.leaseId } });
-      }
-      return { id: input.leaseId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured(input) };
+    async retry(input, call) {
+      return finishLease(input, call, "queued", input.nextDueAt, input.reasonCode);
     },
 
-    async deadLetter(input, call): Promise<Receipt> {
-      const at = now();
-      const res = db
-        .prepare("UPDATE queue_jobs SET status = 'dead_letter', last_reason = ?, updated_at = ? WHERE lease_id = ? AND fence = ? AND status = 'running'")
-        .run(input.reasonCode, at, input.leaseId, input.fence);
-      if (res.changes !== 1) {
-        throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease", { args: { leaseId: input.leaseId } });
-      }
-      return { id: input.leaseId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured(input) };
+    async deadLetter(input, call) {
+      return finishLease(input, call, "dead_letter", undefined, input.reasonCode);
     },
   };
 
@@ -688,20 +616,6 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
     configStore,
     queue,
     sessionStore,
-    listPendingOutbox(limit = 100) {
-      const rows = db
-        .prepare("SELECT outbox_key, topic, payload_json, due_at FROM state_outbox WHERE dispatched_at IS NULL ORDER BY due_at ASC LIMIT ?")
-        .all(limit) as { readonly outbox_key: string; readonly topic: string; readonly payload_json: string; readonly due_at: number }[];
-      return rows.map((r) => ({
-        key: r.outbox_key,
-        topic: r.topic,
-        payload: JSON.parse(r.payload_json),
-        dueAt: r.due_at,
-      }));
-    },
-    markOutboxDispatched(key: string) {
-      db.prepare("UPDATE state_outbox SET dispatched_at = ? WHERE outbox_key = ?").run(now(), key);
-    },
     close() {
       db.close();
     },

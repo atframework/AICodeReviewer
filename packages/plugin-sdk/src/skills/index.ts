@@ -67,6 +67,16 @@ export interface Selection {
   readonly reasonCode: string;
 }
 
+export interface SkillAuditCandidate {
+  readonly id: string;
+  readonly description: string;
+  readonly eligible: boolean;
+  readonly pathExclusion?: { readonly name: string; readonly digest: string; readonly rules: readonly string[] };
+  readonly descriptionVersion?: string;
+}
+
+export const MAX_SKILL_MODEL_SOURCE_BYTES = 128 * 1024;
+
 export interface SkillSource {
   list(input: { readonly snapshot: string; readonly cursor?: string }, call: Call): Promise<Page<Skill>>;
   resolve(input: { readonly id: string; readonly digest: string }, call: Call): Promise<Skill>;
@@ -186,7 +196,7 @@ export function mergeSkillRouteConfig(layers: {
 export function computeDeterministicSlot(seed: string): number {
   const digest = createHash("sha256").update(seed, "utf8").digest();
   const value = digest.readUInt32BE(0);
-  return value % 10_000;
+  return Math.floor((value * 10_000) / 4_294_967_296);
 }
 
 export function isSlotInPercentage(slot: number, percent: number): boolean {

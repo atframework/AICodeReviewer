@@ -99,6 +99,8 @@ node node_modules/vitest/vitest.mjs run packages/plugin-sdk/test packages/plugin
 - **数据迁移与卸载清理**：插件通过 SDK 声明自有数据集与版本迁移任务；卸载后进入默认 7 天保留窗口，到期由后台无人值守清理作业逐后端删除数据并核验结果，避免备份恢复后复活已删内容。
 - **技能改进边界**：技能自循环只产出修改建议与新技能草稿，支持隔离回放与差异导出；管理端 API 对直接应用建议路径明确返回 `405`，由维护者手工修改并提交仓库后再复查。
 
+在管理端加载工作区后，可预览并卸载已审核且没有私有数据集、钩子和依赖方的触发实例。`/api/admin/workspaces/{id}/plugin-data` 下的接口保存卸载回执并阻止原实例继续受理回调。卸载需要 `plugin-data:uninstall`，读取回执需要 `plugin-data:read`。
+
 ## 新增后端协议验证样例
 
 针对首版暂不作为生产完整实现的 9 类新增后端，`plugins/samples/protocol-samples` 提供符合 SDK 契约且可运行的协议验证样例，用于核验接口形态、权限边界、错误语义与隔离要求：

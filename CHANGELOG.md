@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-25
+
+### Breaking Changes
+
+- Replaced the legacy monolith packages (`packages/{core,agents,llm,outputs,mcp-output,vcs,store,sandbox}`) and legacy `config.yaml` schema with the standalone plugin platform architecture (`plugin_platform`, `schema_version: "1.0.0"`). No legacy runtime compatibility layer is retained; legacy databases and histories are archived independently and imported read-only via the isolated offline `@aicr/runtime/migration` subpath (`aicr import-legacy`).
+- Slimmed `packages/server` into a thin host (`bootstrap`, `http`, `workers`, `health`) with zero hardcoded platform routes. All external webhooks, IM callbacks, VCS hooks, model providers, knowledge stores, sandboxes, and outputs mount dynamically through `@aicr/plugin-host` and `@aicr/plugin-sdk`.
+
+### Added
+
+- Standalone `@aicr/plugin-sdk` (single package with explicit subpath exports, `zod`-only runtime dependency, zero Cordis/host type leakage) and `@aicr/plugin-host` (private Cordis adapter + Wire v1 isolated subprocess executor + lockfile/digest enforcement + dataset migration & 7-day unattended purge lifecycle).
+- Lightweight DAG Graph orchestrator (`packages/runtime/src/graph`) with parallel specialists (all 9 roles + 4 targeted subagents), `waiting_retry` slot release, two-version plan revision with `reusedFrom` provenance, independent verification, blind root-cause joining, and shadow specialist isolation.
+- Pi Coding Agent SDK 1.9.0 session execution (`plugins/engine/pi`) with single-retry scheduling, context compaction validation, three-segment prompt-cache diagnostics, cross-process checkpoint recovery, unpaired tool-call guards, and official `billion-context` session compression plugin (`delegate: false`).
+- Unified SQLite (single-node without Redis) and PostgreSQL (multi-instance shared state/queue) transactional outbox, lease heartbeats, fence validation, and background budget ledger (30% cost / 25% concurrency / 0 default idle allowance).
+- First-class LLM Wiki + CodeGraph multi-KB fusion (weighted RRF), unmerged temporary knowledge isolation & merge reverification, periodic partitioned repo audits, skill routing (75%/20%/5%/10% progressive disclosure + suggestion/draft-only self-improvement with HTTP `405` auto-apply block), and shared evaluation/canary optimization infrastructure.
+- Split platform integration plugins (`github` with RS256 App JWT installation tokens & shared `/webhooks/github` routing, `gitea`, `gitlab`, `wecom`, `feishu`, `slack`, `discord`, `telegram`), `tgrep 1.2.7` indexed search plugin, controlled HTTP/script outputs with async reconciliation, official MCP `stdio` & Streamable HTTP connectors, and 9 runnable protocol samples (LDAP/SAML/OIDC/Langfuse/S3/RustFS/restricted process sandbox/SAG2/GraphRAG).
+- Bilingual (`zh-CN`/`en`) browser-only Admin Dashboard (`packages/dashboard`) implementing live execution details, two-version plan replay, skill routing comparison, knowledge comparison, config preview/publish/rollback, and 7-day detail retention (`410`).
+
+### Fixed
+
+- Normalized versioned OpenAI-compatible (`/v1`, `/paas/v4`) and Anthropic base URLs without doubling version path segments.
+- Fixed container startup defaults (`--data-dir /app/data --host 0.0.0.0 --port 8080`), Git cross-UID `safe.directory` & missing-commit `origin` fetch, and `deploy/deploy.sh` model catalog LFS snapshot path.
+
 ## [0.7.0]
 
 ### Added

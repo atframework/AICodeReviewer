@@ -23,6 +23,108 @@ outputs:
       summary: [gitea-pr-review]
 ```
 
+## GitHub, Gitea, and GitLab comments on the plugin platform
+
+Register a comment channel under the workspace's `outputs.channels`. Each channel is bound to one approved repository. At admission, the host pins the repository, target kind, target number, and output binding. It sends the comment after committing the report. Push reviews continue through their other configured channels. [GitHub comment API](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment) [Gitea comment API](https://docs.gitea.com/api/1.26/operations/issue-create-comment/)
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          # Channel name within this workspace.
+          - id: github-comment
+            # Platform plugin. For Gitea, use @aicr/plugin-integration-gitea.
+            plugin_id: '@aicr/plugin-integration-github'
+            # API base URL. Include /api/v1 in the Gitea base URL.
+            endpoint: https://api.github.com
+            # The repository this channel may reply to.
+            repository_id: org/payments
+            # Deployment environment variable for the comment credential.
+            token_env: AICR_PAYMENTS_GITHUB_COMMENT_TOKEN
+            # Send a summary for a clean review. Set skip to omit it.
+            no_problem_policy: summary_only
+```
+
+For GitLab, use `@aicr/plugin-integration-gitlab` and include `/api/v4` in the base address. Use the full repository path, including subgroups. The host supplies the configured project token in the `PRIVATE-TOKEN` header and selects the notes endpoint for the pinned target kind. [GitLab Notes API](https://docs.gitlab.com/api/notes/) [GitLab token authentication](https://docs.gitlab.com/api/rest/authentication/#personal-project-and-group-access-tokens)
+
+Verified events for new or reopened issues in authorized repositories start triage. The platform reads the workspace's trusted revision and posts using the project-local issue number. If the confidentiality flag is true or absent, the platform acknowledges the event and skips triage. [GitLab issue events](https://docs.gitlab.com/user/project/integrations/webhook_events/#work-item-events)
+
+The service records the comment ID returned by the platform. If the request disconnects without a configured reconciliation endpoint, the delivery stays unknown pending a trusted receipt or verification.
+
+## Incoming webhooks for IM summaries
+
+Use a workspace output channel to send a short review summary. Store the
+complete Slack, Discord, Feishu, or WeCom webhook URL in a deployment
+environment variable, including any secret path or query value. AICR checks
+Slack's `200 ok` reply. For Discord it requests `wait=true` and records the
+returned message ID. Feishu and WeCom return a status in the response body.
+An ambiguous reply leaves the delivery unknown and AICR does not resend it
+automatically.
+[Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
+[Discord execute webhook](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+[Feishu custom bots](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)
+[WeCom webhook setup](https://cloud.tencent.com/document/product/1759/128391)
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          # Channel name within this workspace.
+          - id: slack-review
+            # Use @aicr/plugin-integration-discord for a Discord webhook.
+            plugin_id: '@aicr/plugin-integration-slack'
+            # Environment variable holding the complete webhook URL.
+            webhook_url_env: AICR_PAYMENTS_SLACK_WEBHOOK_URL
+            # Send a brief summary when the review has no findings.
+            no_problem_policy: summary_only
+```
+
+Use HTTPS. HTTP is limited to explicitly enabled loopback fixtures. URL
+rotation applies to new deliveries on restart. Existing deliveries stay
+bound to the URL approved when their review was accepted. Mentions are
+disabled for summaries.
+
+For Feishu, use `@aicr/plugin-integration-feishu`. If signature verification
+is enabled on the bot, set `webhook_signing_secret_env` to the environment
+variable holding the signing secret. AICR signs each request when it sends
+it. For a WeCom group webhook, use `@aicr/plugin-integration-wecom` with the
+complete URL, including its `key` query parameter.
+
+For Telegram, select `@aicr/plugin-integration-telegram`. Set
+`webhook_url_env` to the environment variable holding the full `sendMessage`
+URL, including the bot token. Set `telegram_chat_id` to the numeric chat ID
+as a quoted string. AICR confirms delivery only when Telegram returns the
+configured chat ID and a positive message ID. [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
+
+## Bind an approved SDK output plugin
+
+Select an instance in `plugin_instances` approved by the deployment lockfile. Declare the `output` contribution and the `egress` dependency in the manifest. Add the channel ID to the lockfile's `allowedDestinations`. The plugin uses the channel ID to acquire `Port.Egress`, and the host builds a JSON request from the committed report and sends it to the configured destination. The plugin implements `prepare`, `send`, and optionally `reconcile`. Enable reconciliation together with a same-origin `status_endpoint`.
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          # Channel ID allowed by the deployment lockfile.
+          - id: quality-gate
+            # Plugin ID in the manifest and lockfile.
+            plugin_id: example.quality-gate
+            binding:
+              # Configured instance in this workspace.
+              instance_id: gate
+              # Output contribution exposed by the instance.
+              contribution_id: report
+            # Approved endpoint for committed reports.
+            endpoint: https://quality.example/aicr/reports
+```
+
+After a restart, status queries use the stored intent. Changing the package, instance configuration, or destination leaves old deliveries attached to their original binding and state.
+
 ## `outputs.template_engine`
 
 | Value | Description |

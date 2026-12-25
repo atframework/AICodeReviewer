@@ -10,5 +10,9 @@
   },
   "dependencies": {
     "@aicr/plugin-sdk": "workspace:*"
-  }
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json"
+  ]
 }

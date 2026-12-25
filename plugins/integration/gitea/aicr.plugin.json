@@ -5,10 +5,10 @@
   "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "ingress.trigger", "id": "gitea", "version": 1 },
-    { "port": "ingress.verifier", "id": "gitea", "version": 1 },
-    { "port": "output.delivery", "id": "gitea", "version": 1 },
-    { "port": "feedback.handler", "id": "gitea", "version": 1 }
+    { "port": "trigger", "id": "gitea", "version": 1 },
+    { "port": "requestVerifier", "id": "gitea", "version": 1 },
+    { "port": "output", "id": "gitea", "version": 1 },
+    { "port": "feedback", "id": "gitea", "version": 1 }
   ],
   "requires": [],
   "permissions": ["ingress:webhook", "egress:http", "storage:state"],

@@ -7,11 +7,12 @@ import {
   type Call,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
-import type { Evaluator, Metrics, Scorer } from "@aicr/plugin-sdk/contracts/evaluation";
+import type { Evaluator, MetricPoint, Metrics, Scorer } from "@aicr/plugin-sdk/contracts/evaluation";
 import type {
   FusionPolicy,
   Inspection,
   KnowledgeEvidence,
+  KnowledgeRetrievalParameters,
   KnowledgeSnapshot,
   Retriever,
 } from "@aicr/plugin-sdk/contracts/knowledge";
@@ -29,8 +30,18 @@ export interface RrfFusionConfig {
   readonly shadowBackends?: readonly string[];
   /** RRF smoothing constant k (default 60). */
   readonly rrfK?: number;
+  readonly packing?: KnowledgeRetrievalParameters["packing"];
   /** Optional revoked source check stripping revoked citations from all backends! */
   readonly isSourceRevoked?: (refPath: string) => boolean;
+}
+
+function factKey(hit: KnowledgeEvidence): string {
+  const scopes = hit.scope ? [hit.scope] : [...new Set(hit.citations.map(({ scope }) => scope))].sort();
+  return digestStructured([scopes, hit.relationType, hit.text.trim().replace(/\s+/gu, " ")]);
+}
+
+function distinctCitations(citations: KnowledgeEvidence["citations"]): KnowledgeEvidence["citations"] {
+  return [...new Map(citations.map((ref) => [digestStructured(ref), ref])).values()];
 }
 
 export function createWeightedRrfFusionPolicy(config: RrfFusionConfig): FusionPolicy {
@@ -58,16 +69,14 @@ export function createWeightedRrfFusionPolicy(config: RrfFusionConfig): FusionPo
     },
 
     async dedupe(evidence) {
-      // Keep highest rank per (backendId, entryId) before cross-backend RRF scoring
-      const seen = new Set<string>();
-      const out: KnowledgeEvidence[] = [];
+      const entries = new Map<string, KnowledgeEvidence>();
       for (const ev of evidence) {
-        const key = `${ev.backendId}::${ev.entryId}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(ev);
+        const key = digestStructured([ev.backendId, factKey(ev)]);
+        const earlier = entries.get(key);
+        // Preserve the first result's rank and all distinct evidence for this fact.
+        entries.set(key, earlier ? { ...earlier, citations: distinctCitations([...earlier.citations, ...ev.citations]) } : ev);
       }
-      return out;
+      return [...entries.values()];
     },
 
     async rank(evidence) {
@@ -82,21 +91,24 @@ export function createWeightedRrfFusionPolicy(config: RrfFusionConfig): FusionPo
         const weight = config.memberWeights[ev.backendId] ?? 1;
         const contribution = weight / (k + nextRank);
 
-        const existing = fused.get(ev.entryId);
+        // Entry IDs belong to a backend. A shared ID cannot make conflicting text agree.
+        const key = factKey(ev);
+        const existing = fused.get(key);
         if (existing) {
           existing.score += contribution;
           existing.citations.push(...ev.citations);
         } else {
-          fused.set(ev.entryId, { score: contribution, representative: ev, citations: [...ev.citations] });
+          fused.set(key, { score: contribution, representative: ev, citations: [...ev.citations] });
         }
       }
 
       const ranked = [...fused.values()]
-        .sort((a, b) => b.score - a.score || a.representative.entryId.localeCompare(b.representative.entryId))
+        .sort((a, b) => b.score - a.score || a.representative.entryId.localeCompare(b.representative.entryId) ||
+          a.representative.backendId.localeCompare(b.representative.backendId))
         .map((item) => ({
           ...item.representative,
           score: item.score,
-          citations: item.citations,
+          citations: distinctCitations(item.citations),
         }));
 
       decisions.set("latest", { k, count: ranked.length, topIds: ranked.slice(0, 5).map((r) => r.entryId) });
@@ -111,7 +123,10 @@ export function createWeightedRrfFusionPolicy(config: RrfFusionConfig): FusionPo
       for (const sel of input.selections) {
         if (packed.length >= maxItems) break;
         const tokens = Math.max(1, Math.ceil(sel.text.length / 4));
-        if (used + tokens > maxTokens) break;
+        if (used + tokens > maxTokens) {
+          if (config.packing === "fit") continue;
+          break;
+        }
         used += tokens;
         packed.push({ entryId: sel.entryId, backendId: sel.backendId, tokens, text: sel.text });
       }
@@ -134,11 +149,14 @@ export async function queryMultiKnowledgeBases(input: {
   readonly snapshots: ReadonlyMap<string, KnowledgeSnapshot>;
   readonly fusionPolicy: FusionPolicy;
   readonly query: string;
+  readonly paths?: readonly string[];
   readonly limit: { readonly currency: string; readonly maxTokens?: number; readonly maxCalls?: number };
 }, call: Call): Promise<{
   readonly formalEvidence: readonly KnowledgeEvidence[];
   readonly shadowEvidenceByBackend: Readonly<Record<string, readonly KnowledgeEvidence[]>>;
   readonly degradedBackends: readonly string[];
+  readonly memberQueries: readonly { readonly backendId: string; readonly elapsedMs: number;
+    readonly status: "completed" | "failed" | "cancelled" }[];
 }> {
   const capsList = await Promise.all([...input.retrievers.values()].map((r) => r.capabilities(call)));
   const plan = await input.fusionPolicy.plan({ query: input.query, availableBackends: capsList }, call);
@@ -146,25 +164,39 @@ export async function queryMultiKnowledgeBases(input: {
   const degradedBackends: string[] = [];
   const formalRaw: KnowledgeEvidence[] = [];
   const shadowEvidenceByBackend: Record<string, readonly KnowledgeEvidence[]> = {};
+  const memberQueries: { backendId: string; elapsedMs: number; status: "completed" | "failed" | "cancelled" }[] = [];
+  const search = async (backendId: string, r: Retriever, snapshot: KnowledgeSnapshot) => {
+    const startedAt = performance.now();
+    let status: typeof memberQueries[number]["status"] = "completed";
+    try {
+      return await r.search({ query: input.query, ...(input.paths ? { paths: input.paths } : {}), snapshot, limit: input.limit }, call);
+    } catch (error) {
+      status = call.signal.aborted ? "cancelled" : "failed";
+      throw error;
+    } finally {
+      memberQueries.push({ backendId, elapsedMs: performance.now() - startedAt, status });
+    }
+  };
 
   if (input.mode === "primary") {
     const r = input.retrievers.get(input.primaryId);
     const snap = input.snapshots.get(input.primaryId);
     if (r && snap) {
       try {
-        const res = await r.search({ query: input.query, snapshot: snap, limit: input.limit }, call);
+        const res = await search(input.primaryId, r, snap);
         formalRaw.push(...res.items);
       } catch {
         degradedBackends.push(input.primaryId);
       }
     }
   } else if (input.mode === "fallback") {
-    for (const id of plan.members) {
+    const fallbackOrder = [input.primaryId, ...plan.members.filter((id) => id !== input.primaryId)];
+    for (const id of fallbackOrder) {
       const r = input.retrievers.get(id);
       const snap = input.snapshots.get(id);
       if (!r || !snap) continue;
       try {
-        const res = await r.search({ query: input.query, snapshot: snap, limit: input.limit }, call);
+        const res = await search(id, r, snap);
         if (res.items.length > 0) {
           formalRaw.push(...res.items);
           break;
@@ -181,7 +213,7 @@ export async function queryMultiKnowledgeBases(input: {
         const snap = input.snapshots.get(id);
         if (!r || !snap) return [];
         try {
-          return (await r.search({ query: input.query, snapshot: snap, limit: input.limit }, call)).items;
+          return (await search(id, r, snap)).items;
         } catch {
           degradedBackends.push(id);
           return [];
@@ -198,7 +230,7 @@ export async function queryMultiKnowledgeBases(input: {
       const snap = input.snapshots.get(id);
       if (!r || !snap) return;
       try {
-        const res = await r.search({ query: input.query, snapshot: snap, limit: input.limit }, call);
+        const res = await search(id, r, snap);
         shadowEvidenceByBackend[id] = res.items;
       } catch {
         shadowEvidenceByBackend[id] = [];
@@ -209,7 +241,7 @@ export async function queryMultiKnowledgeBases(input: {
   const filtered = await input.fusionPolicy.filter(formalRaw, call);
   const deduped = await input.fusionPolicy.dedupe(filtered, call);
   const ranked = await input.fusionPolicy.rank(deduped, call);
-  return { formalEvidence: ranked, shadowEvidenceByBackend, degradedBackends };
+  return { formalEvidence: ranked, shadowEvidenceByBackend, degradedBackends, memberQueries };
 }
 
 // ---------------------------------------------------------------------------
@@ -218,6 +250,13 @@ export async function queryMultiKnowledgeBases(input: {
 
 const AUDIT_CYCLE_COLLECTION = "knowledge_audit_cycle";
 
+export interface AuditSourceSlice {
+  readonly byteStart: number;
+  readonly byteEnd: number;
+  readonly firstLine: number;
+  readonly firstOwnedLine: number;
+}
+
 export interface AuditSourceUnit {
   readonly unitId: string;
   readonly module: string;
@@ -225,6 +264,7 @@ export interface AuditSourceUnit {
   readonly bytes: number;
   readonly revision: string;
   readonly contentDigest: string;
+  readonly slice?: AuditSourceSlice;
 }
 
 export interface AuditUnitReceipt {
@@ -232,6 +272,8 @@ export interface AuditUnitReceipt {
   readonly partitionId: string;
   readonly state: "pending" | "blocked_budget" | "blocked_denied" | "failed" | "verified";
   readonly obligationsChecked: number;
+  readonly obligationsTotal?: number;
+  readonly sourceChecked?: boolean;
   readonly allMissingCount: number;
   readonly updatedAt: number;
 }
@@ -250,14 +292,20 @@ export interface AuditCycleRecord {
 }
 
 export interface AuditCoverageMetrics {
-  readonly unitCoverage: number;
-  readonly byteCoverage: number;
-  readonly partitionCoverage: number;
-  readonly factVerificationRate: number;
+  readonly unitCoverage: number | null;
+  readonly byteCoverage: number | null;
+  readonly partitionCoverage: number | null;
+  readonly factVerificationRate: number | null;
   readonly verifiedUnits: number;
   readonly totalUnits: number;
   readonly blockedBudgetUnits: number;
+  readonly sourceCheckedUnits: number;
+  readonly verifiedBytes: number;
+  readonly totalBytes: number;
+  readonly verifiedPartitions: number;
+  readonly totalPartitions: number;
   readonly obligationsChecked: number;
+  readonly obligationsTotal: number;
   readonly allMissingCount: number;
 }
 
@@ -268,7 +316,9 @@ export function computeAuditCoverageMetrics(cycle: AuditCycleRecord): AuditCover
   let verifiedUnits = 0;
   let verifiedBytes = 0;
   let blockedBudgetUnits = 0;
+  let sourceCheckedUnits = 0;
   let obligationsChecked = 0;
+  let obligationsTotal = 0;
   let allMissingCount = 0;
 
   for (const u of unitList) {
@@ -279,7 +329,9 @@ export function computeAuditCoverageMetrics(cycle: AuditCycleRecord): AuditCover
     } else if (r?.state === "blocked_budget") {
       blockedBudgetUnits += 1;
     }
+    if (r?.sourceChecked || r?.state === "verified") sourceCheckedUnits += 1;
     obligationsChecked += r?.obligationsChecked ?? 0;
+    obligationsTotal += r?.obligationsTotal ?? r?.obligationsChecked ?? 0;
     allMissingCount += r?.allMissingCount ?? 0;
   }
 
@@ -287,14 +339,20 @@ export function computeAuditCoverageMetrics(cycle: AuditCycleRecord): AuditCover
   const verifiedPartitions = parts.filter((p) => p.unitIds.every((uid) => cycle.receipts[uid]?.state === "verified")).length;
 
   return {
-    unitCoverage: totalUnits > 0 ? verifiedUnits / totalUnits : 1,
-    byteCoverage: totalBytes > 0 ? verifiedBytes / totalBytes : 1,
-    partitionCoverage: parts.length > 0 ? verifiedPartitions / parts.length : 1,
-    factVerificationRate: totalUnits > 0 ? verifiedUnits / totalUnits : 1,
+    unitCoverage: totalUnits ? verifiedUnits / totalUnits : null,
+    byteCoverage: totalBytes ? verifiedBytes / totalBytes : null,
+    partitionCoverage: parts.length ? verifiedPartitions / parts.length : null,
+    factVerificationRate: obligationsTotal ? obligationsChecked / obligationsTotal : null,
     verifiedUnits,
     totalUnits,
     blockedBudgetUnits,
+    sourceCheckedUnits,
+    verifiedBytes,
+    totalBytes,
+    verifiedPartitions,
+    totalPartitions: parts.length,
     obligationsChecked,
+    obligationsTotal,
     allMissingCount,
   };
 }
@@ -306,7 +364,12 @@ export function computeAuditCoverageMetrics(cycle: AuditCycleRecord): AuditCover
 export async function detectSharedKnowledgeGap(input: {
   readonly obligationId: string;
   readonly query: string;
-  readonly inspections: readonly { readonly backendId: string; readonly inspection: Inspection; readonly snapshot: KnowledgeSnapshot }[];
+  readonly inspections: readonly {
+    readonly backendId: string;
+    readonly inspection: Inspection;
+    readonly snapshot: KnowledgeSnapshot;
+    readonly exactEntryId?: string;
+  }[];
 }, call: Call): Promise<{
   readonly classification: "covered" | "partial_gap" | "all_missing" | "unknown" | "unsupported_scope";
   readonly perBackend: Readonly<Record<string, string>>;
@@ -322,7 +385,10 @@ export async function detectSharedKnowledgeGap(input: {
 
   for (const item of input.inspections) {
     const res = await item.inspection.probe(
-      { obligationId: input.obligationId, query: input.query, snapshot: item.snapshot },
+      {
+        obligationId: input.obligationId, query: input.query, snapshot: item.snapshot,
+        ...(item.exactEntryId ? { exactEntryId: item.exactEntryId } : {}),
+      },
       call,
     );
     perBackend[item.backendId] = res.state;
@@ -336,7 +402,7 @@ export async function detectSharedKnowledgeGap(input: {
   if (applicableCount === 0) return { classification: "unsupported_scope", perBackend };
   if (presentCount === applicableCount) return { classification: "covered", perBackend };
   if (missingCount === applicableCount && unknownCount === 0) return { classification: "all_missing", perBackend };
-  if (presentCount > 0) return { classification: "partial_gap", perBackend };
+  if (presentCount > 0 && missingCount > 0) return { classification: "partial_gap", perBackend };
   return { classification: "unknown", perBackend };
 }
 
@@ -349,17 +415,37 @@ export class PeriodicPartitionedAuditScheduler {
     this.now = now;
   }
 
+  async getCycle(cycleId: string, call: Call): Promise<AuditCycleRecord | undefined> {
+    const row = await this.store.read<AuditCycleRecord>({ collection: AUDIT_CYCLE_COLLECTION, key: cycleId }, call);
+    if (row && row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.Denied, "errors.audit_cycle_scope_denied");
+    }
+    return row?.value;
+  }
+
   /**
    * Freeze manifest and deterministically partition by module + file/byte caps (T06, T07).
    */
   async startCycle(input: {
     readonly workspaceUid: WorkspaceUid;
+    readonly cycleId?: string;
     readonly repositoryId: string;
     readonly revision: string;
     readonly units: readonly AuditSourceUnit[];
     readonly maxFilesPerPartition?: number;
     readonly maxBytesPerPartition?: number;
   }, call: Call): Promise<AuditCycleRecord> {
+    if (input.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.Denied, "errors.audit_cycle_scope_denied");
+    }
+    const cycleId = input.cycleId ?? `audit-${randomUUID().slice(0, 12)}`;
+    const existing = await this.getCycle(cycleId, call);
+    if (existing) {
+      if (existing.revision !== input.revision || existing.repositoryId !== input.repositoryId) {
+        throw createSdkError(ErrorCode.Conflict, "errors.audit_cycle_revision_conflict");
+      }
+      return existing;
+    }
     const maxFiles = input.maxFilesPerPartition ?? 2048;
     const maxBytes = input.maxBytesPerPartition ?? 64 * 1024 * 1024;
     const sorted = [...input.units].sort((a, b) => a.module.localeCompare(b.module) || a.path.localeCompare(b.path));
@@ -401,7 +487,6 @@ export class PeriodicPartitionedAuditScheduler {
       flush();
     }
 
-    const cycleId = `audit-${randomUUID().slice(0, 12)}`;
     const record: AuditCycleRecord = {
       cycleId,
       workspaceUid: input.workspaceUid,
@@ -434,11 +519,21 @@ export class PeriodicPartitionedAuditScheduler {
     readonly cycleId: string;
     readonly maxUnitsThisTick: number;
     readonly paidBudgetAvailable: boolean;
-    readonly inspectUnit: (unit: AuditSourceUnit) => Promise<{ readonly obligationsChecked: number; readonly allMissingCount: number; readonly requiresPaidModel: boolean }>;
+    readonly inspectUnit: (unit: AuditSourceUnit) => Promise<{
+      readonly obligationsChecked: number;
+      readonly obligationsTotal?: number;
+      readonly sourceChecked?: boolean;
+      readonly allMissingCount: number;
+      readonly requiresPaidModel: boolean;
+      readonly state?: AuditUnitReceipt["state"];
+    }>;
   }, call: Call): Promise<{ readonly cycle: AuditCycleRecord; readonly metrics: AuditCoverageMetrics; readonly processedUnitIds: readonly string[] }> {
     const row = await this.store.read<AuditCycleRecord>({ collection: AUDIT_CYCLE_COLLECTION, key: input.cycleId }, call);
     if (!row) throw createSdkError(ErrorCode.NotFound, "errors.audit_cycle_not_found");
     const cycle = row.value;
+    if (cycle.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.Denied, "errors.audit_cycle_scope_denied");
+    }
 
     const incompletePartitions = Object.values(cycle.partitions)
       .filter((p) => p.unitIds.some((uid) => cycle.receipts[uid]?.state !== "verified"))
@@ -450,7 +545,8 @@ export class PeriodicPartitionedAuditScheduler {
 
     for (const part of incompletePartitions) {
       if (processedUnitIds.length >= input.maxUnitsThisTick) break;
-      for (const uid of part.unitIds) {
+      const oldestFirst = [...part.unitIds].sort((left, right) => nextReceipts[left]!.updatedAt - nextReceipts[right]!.updatedAt);
+      for (const uid of oldestFirst) {
         if (processedUnitIds.length >= input.maxUnitsThisTick) break;
         const cur = nextReceipts[uid];
         if (!cur || cur.state === "verified") continue;
@@ -459,12 +555,14 @@ export class PeriodicPartitionedAuditScheduler {
         processedUnitIds.push(uid);
 
         if (res.requiresPaidModel && !input.paidBudgetAvailable) {
-          nextReceipts[uid] = { ...cur, state: "blocked_budget", updatedAt: this.now() };
+          nextReceipts[uid] = { ...cur, state: "blocked_budget", sourceChecked: cur.sourceChecked || res.sourceChecked || false, updatedAt: this.now() };
         } else {
           nextReceipts[uid] = {
             ...cur,
-            state: "verified",
+            state: res.state ?? "verified",
             obligationsChecked: res.obligationsChecked,
+            obligationsTotal: res.obligationsTotal ?? res.obligationsChecked,
+            sourceChecked: cur.sourceChecked || res.sourceChecked || false,
             allMissingCount: res.allMissingCount,
             updatedAt: this.now(),
           };
@@ -584,6 +682,188 @@ export function computeLongTermUpdateGain(input: {
   };
 }
 
+export type KnowledgeLossStage =
+  | "missing_in_store"
+  | "stale_index"
+  | "not_retrieved"
+  | "fusion_dropped"
+  | "packing_dropped"
+  | "unused_by_model"
+  | "unknown";
+
+export interface KnowledgeLossLocalizationInput {
+  readonly probeState: "present" | "missing" | "lagging" | "denied" | "inapplicable" | "unknown";
+  readonly indexBehindBase?: boolean;
+  readonly presentInRawRetrieval: boolean;
+  readonly presentAfterFusion: boolean;
+  readonly presentInPackedContext: boolean;
+  readonly citedOrAdoptedByModel: boolean;
+}
+
+/**
+ * Unified per-stage knowledge loss localizer (knowledge-evaluation.md):
+ * Accurately distinguishes store absence, stale index, retrieval miss, fusion drop,
+ * packing drop, model non-adoption, and unknown/inapplicable states.
+ */
+export function localizeKnowledgeLoss(input: KnowledgeLossLocalizationInput): KnowledgeLossStage | "adopted" {
+  if (input.citedOrAdoptedByModel) return "adopted";
+  if (input.presentInPackedContext) return "unused_by_model";
+  if (input.presentAfterFusion) return "packing_dropped";
+  if (input.presentInRawRetrieval) return "fusion_dropped";
+  if (input.indexBehindBase || input.probeState === "lagging") return "stale_index";
+  if (input.probeState === "missing") return "missing_in_store";
+  if (input.probeState === "present") return "not_retrieved";
+  return "unknown";
+}
+
+export interface MultiKbSchemeInput {
+  readonly schemeId: string;
+  readonly label: string;
+  readonly detectedDefectIds: readonly string[];
+  readonly totalCostMicros: number | null;
+  readonly medianLatencyMs: number | null;
+  readonly totalTokens: number | null;
+}
+
+export interface MultiKbSchemeComparisonRow {
+  readonly schemeId: string;
+  readonly label: string;
+  readonly detectedCount: number;
+  readonly totalBenchDefects: number;
+  readonly recallRate: number | null;
+  readonly addedVsBaseline: readonly string[];
+  readonly lostVsBaseline: readonly string[];
+  readonly netDeltaVsBaseline: number;
+  readonly totalCostMicros: number | null;
+  readonly costStatus: "exact" | "unknown";
+  readonly medianLatencyMs: number | null;
+  readonly totalTokens: number | null;
+}
+
+/**
+ * Multi-KB 4-arm comparison & bidirectional marginal contribution evaluator (T70, knowledge-comparison.svg):
+ * Computes exact detected counts, Added/Lost/Net relative to ANY chosen baseline scheme,
+ * and bidirectional marginal contributions (e.g. `Q(Wiki+CG) - Q(Wiki) = +6`, `Q(Wiki+CG) - Q(CG) = +8`).
+ */
+export function evaluateMultiKbSchemes(input: {
+  readonly benchmarkDefectIds: readonly string[];
+  readonly schemes: readonly MultiKbSchemeInput[];
+  readonly baselineSchemeId: string;
+  readonly combinedSchemeId?: string;
+}): {
+  readonly totalBenchDefects: number;
+  readonly baselineSchemeId: string;
+  readonly rows: readonly MultiKbSchemeComparisonRow[];
+  readonly marginalContributions: Readonly<Record<string, number>>;
+} {
+  const benchSet = new Set(input.benchmarkDefectIds);
+  const totalBenchDefects = benchSet.size;
+  const baseline = input.schemes.find((s) => s.schemeId === input.baselineSchemeId) ?? input.schemes[0];
+  const baseDetected = new Set((baseline?.detectedDefectIds ?? []).filter((id) => benchSet.has(id)));
+
+  const rows: MultiKbSchemeComparisonRow[] = input.schemes.map((scheme) => {
+    const det = new Set(scheme.detectedDefectIds.filter((id) => benchSet.has(id)));
+    const added = [...det].filter((id) => !baseDetected.has(id)).sort();
+    const lost = [...baseDetected].filter((id) => !det.has(id)).sort();
+    return {
+      schemeId: scheme.schemeId,
+      label: scheme.label,
+      detectedCount: det.size,
+      totalBenchDefects,
+      recallRate: totalBenchDefects > 0 ? Number((det.size / totalBenchDefects).toFixed(6)) : null,
+      addedVsBaseline: added,
+      lostVsBaseline: lost,
+      netDeltaVsBaseline: added.length - lost.length,
+      totalCostMicros: scheme.totalCostMicros,
+      costStatus: scheme.totalCostMicros !== null ? "exact" : "unknown",
+      medianLatencyMs: scheme.medianLatencyMs,
+      totalTokens: scheme.totalTokens,
+    };
+  });
+
+  const marginalContributions: Record<string, number> = {};
+  const combined = input.combinedSchemeId
+    ? rows.find((r) => r.schemeId === input.combinedSchemeId)
+    : undefined;
+  if (combined) {
+    for (const row of rows) {
+      if (row.schemeId !== combined.schemeId) {
+        marginalContributions[row.schemeId] = combined.detectedCount - row.detectedCount;
+      }
+    }
+  }
+
+  return {
+    totalBenchDefects,
+    baselineSchemeId: baseline?.schemeId ?? input.baselineSchemeId,
+    rows,
+    marginalContributions,
+  };
+}
+
+export interface KnowledgeLearningImpactResult {
+  readonly updateId: string;
+  readonly status: "observing" | "insufficient_evidence" | "no_applicable_opportunities" | "confirmed_gain" | "no_gain" | "regressed";
+  readonly uniqueOpportunities: number;
+  readonly retrievedCount: number;
+  readonly adoptedCorrectlyCount: number;
+  readonly adoptionRate: number | null;
+  readonly pairedAddedDefects: number;
+  readonly pairedLostDefects: number;
+  readonly pairedNetDefectDelta: number;
+}
+
+/**
+ * Long-term knowledge learning impact calculator (T69, knowledge-comparison.svg):
+ * Computes exact adoption rate (e.g. `40 / 100 = 40%`), paired added/lost/net defects (`3 / 1`, `+2`),
+ * and explicit non-fabricated status when opportunities or labels are insufficient.
+ */
+export function computeKnowledgeLearningImpact(input: {
+  readonly updateId: string;
+  readonly observedDays: number;
+  readonly requiredWindowDays: number;
+  readonly opportunities: readonly UpdateOpportunityObservation[];
+  readonly minPairedSamples?: number;
+}): KnowledgeLearningImpactResult {
+  const uniq = [...new Map(input.opportunities.map((o) => [o.changeId, o])).values()];
+  const total = uniq.length;
+  const retrievedCount = uniq.filter((o) => o.retrieved).length;
+  const adoptedCorrectlyCount = uniq.filter((o) => o.adoptedCorrectly).length;
+  const paired = uniq.filter((o) => o.pairedEvaluated);
+
+  let pairedAddedDefects = 0;
+  let pairedLostDefects = 0;
+  for (const o of paired) {
+    if (o.defectsWithUpdate > o.defectsWithoutUpdate) pairedAddedDefects += o.defectsWithUpdate - o.defectsWithoutUpdate;
+    if (o.defectsWithoutUpdate > o.defectsWithUpdate) pairedLostDefects += o.defectsWithoutUpdate - o.defectsWithUpdate;
+  }
+  const pairedNetDefectDelta = pairedAddedDefects - pairedLostDefects;
+  const minPaired = input.minPairedSamples ?? 1;
+
+  let status: KnowledgeLearningImpactResult["status"];
+  if (total === 0) {
+    status = "no_applicable_opportunities";
+  } else if (input.observedDays < input.requiredWindowDays) {
+    status = "observing";
+  } else if (paired.length < minPaired) {
+    status = "insufficient_evidence";
+  } else {
+    status = pairedNetDefectDelta > 0 ? "confirmed_gain" : pairedNetDefectDelta < 0 ? "regressed" : "no_gain";
+  }
+
+  return {
+    updateId: input.updateId,
+    status,
+    uniqueOpportunities: total,
+    retrievedCount,
+    adoptedCorrectlyCount,
+    adoptionRate: total > 0 ? Number((adoptedCorrectlyCount / total).toFixed(6)) : null,
+    pairedAddedDefects,
+    pairedLostDefects,
+    pairedNetDefectDelta,
+  };
+}
+
 /**
  * Multi-KB marginal contribution calculator: `Q(S + B) - Q(S)` and `Q(S) - Q(S - B)` (T70).
  */
@@ -604,7 +884,8 @@ export function computeMarginalContribution(input: {
 
 export interface MetamorphicCaseResult {
   readonly caseId: string;
-  readonly transformation: "distractor_stability" | "timeout_override" | "revocation_non_resurrection" | "file_move_consistency";
+  readonly transformation: "distractor_stability" | "timeout_override" | "revocation_non_resurrection" | "file_move_consistency"
+    | "duplicate_source" | "conflict_isolation";
   readonly passed: boolean;
   readonly blocksRolloutOnFailure: boolean;
 }
@@ -625,142 +906,36 @@ export function evaluateMetamorphicSuite(results: readonly MetamorphicCaseResult
 export async function runExternalScorerPlugin(
   scorer: Scorer,
   input: Parameters<Evaluator["score"]>[0],
+  approval: {
+    readonly scorerId: string;
+    readonly metricVersion: string;
+    readonly points: readonly Pick<MetricPoint, "key" | "version" | "unit">[];
+  },
   call: Call,
 ): Promise<Metrics> {
-  return scorer.score(input, call);
-}
-
-// ---------------------------------------------------------------------------
-// Authorized Auto-Optimization / Canary / Rollout / Rollback for Knowledge Retrieval & Fusion (T73, T74, T96)
-// Unlike Skill Optimization (suggestions ONLY), Knowledge Retrieval & Fusion policies auto-validate,
-// canary, promote, and rollback within authorized workspace bounds WITHOUT manual approval!
-// ---------------------------------------------------------------------------
-
-const KB_STRATEGY_COLLECTION = "knowledge_retrieval_strategy";
-
-export interface KnowledgeRetrievalPolicy {
-  readonly policyVersion: number;
-  readonly topK: number;
-  readonly rrfK: number;
-  readonly memberWeights: Readonly<Record<string, number>>;
-  readonly status: "active" | "canary" | "rolled_back";
-  readonly canaryPercent: number;
-  readonly updatedAt: number;
-}
-
-export interface KnowledgePolicyBounds {
-  readonly allowedTargets: readonly ("query" | "ranking" | "fusion" | "packing")[];
-  readonly topKRange: readonly [number, number];
-  readonly rrfKRange: readonly [number, number];
-  readonly canaryPercent: number;
-}
-
-export class KnowledgeStrategyOptimizer {
-  private readonly store: StateStore;
-  private readonly now: () => number;
-
-  constructor(store: StateStore, now: () => number = Date.now) {
-    this.store = store;
-    this.now = now;
-  }
-
-  async initializePolicy(scopeKey: string, initial: Omit<KnowledgeRetrievalPolicy, "policyVersion" | "status" | "updatedAt">, call: Call): Promise<KnowledgeRetrievalPolicy> {
-    const rec: KnowledgeRetrievalPolicy = { ...initial, policyVersion: 1, status: "active", updatedAt: this.now() };
-    await this.store.commit(
-      {
-        preconditions: [{ collection: KB_STRATEGY_COLLECTION, key: scopeKey, expectedVersion: null }],
-        mutations: [{ collection: KB_STRATEGY_COLLECTION, op: "put", key: scopeKey, value: rec }],
-      },
-      call,
-    );
-    return rec;
-  }
-
-  /**
-   * Automatically validate -> canary -> promote OR rollback a retrieval/fusion parameter candidate
-   * within authorized bounds WITHOUT manual approval (T73, T74, T96).
-   */
-  async evaluateAndAutoTransition(input: {
-    readonly scopeKey: string;
-    readonly bounds: KnowledgePolicyBounds;
-    readonly candidate: { readonly topK: number; readonly rrfK: number; readonly memberWeights: Readonly<Record<string, number>> };
-    readonly shadowGain: number;
-    readonly metamorphicBlocked: boolean;
-    readonly canaryMetrics?: { readonly netGain: number; readonly severeRegression: boolean; readonly sufficientSamples: boolean };
-  }, call: Call): Promise<{ readonly action: "rejected" | "started_canary" | "promoted" | "rolled_back"; readonly activePolicy: KnowledgeRetrievalPolicy }> {
-    const row = await this.store.read<KnowledgeRetrievalPolicy>({ collection: KB_STRATEGY_COLLECTION, key: input.scopeKey }, call);
-    if (!row) throw createSdkError(ErrorCode.NotFound, "errors.kb_strategy_not_initialized");
-    const current = row.value;
-
-    // 1. Validate bounds strictly!
-    if (
-      input.candidate.topK < input.bounds.topKRange[0] ||
-      input.candidate.topK > input.bounds.topKRange[1] ||
-      input.candidate.rrfK < input.bounds.rrfKRange[0] ||
-      input.candidate.rrfK > input.bounds.rrfKRange[1]
-    ) {
-      throw createSdkError(ErrorCode.InvalidContract, "errors.kb_strategy_out_of_authorized_bounds");
-    }
-
-    // 2. Hard safety block: metamorphic revocation failure or shadow non-improvement keeps current active policy!
-    if (input.metamorphicBlocked || input.shadowGain <= 0) {
-      return { action: "rejected", activePolicy: current };
-    }
-
-    // 3. If canaryMetrics provided, auto-promote OR auto-rollback immediately!
-    if (input.canaryMetrics) {
-      if (input.canaryMetrics.severeRegression || (input.canaryMetrics.sufficientSamples && input.canaryMetrics.netGain <= 0)) {
-        const rolledBack: KnowledgeRetrievalPolicy = {
-          ...current,
-          status: "rolled_back",
-          canaryPercent: 0,
-          updatedAt: this.now(),
-        };
-        await this.store.commit(
-          {
-            preconditions: [{ collection: KB_STRATEGY_COLLECTION, key: input.scopeKey, expectedVersion: row.version }],
-            mutations: [{ collection: KB_STRATEGY_COLLECTION, op: "put", key: input.scopeKey, value: rolledBack }],
-          },
-          call,
-        );
-        return { action: "rolled_back", activePolicy: rolledBack };
-      }
-
-      if (input.canaryMetrics.sufficientSamples && input.canaryMetrics.netGain > 0) {
-        const promoted: KnowledgeRetrievalPolicy = {
-          policyVersion: current.policyVersion + 1,
-          topK: input.candidate.topK,
-          rrfK: input.candidate.rrfK,
-          memberWeights: input.candidate.memberWeights,
-          status: "active",
-          canaryPercent: 100,
-          updatedAt: this.now(),
-        };
-        await this.store.commit(
-          {
-            preconditions: [{ collection: KB_STRATEGY_COLLECTION, key: input.scopeKey, expectedVersion: row.version }],
-            mutations: [{ collection: KB_STRATEGY_COLLECTION, op: "put", key: input.scopeKey, value: promoted }],
-          },
-          call,
-        );
-        return { action: "promoted", activePolicy: promoted };
-      }
-    }
-
-    // 4. Otherwise automatically enter canary at bounds.canaryPercent (default 10%)!
-    const canaryPolicy: KnowledgeRetrievalPolicy = {
-      ...current,
-      status: "canary",
-      canaryPercent: input.bounds.canaryPercent,
-      updatedAt: this.now(),
-    };
-    await this.store.commit(
-      {
-        preconditions: [{ collection: KB_STRATEGY_COLLECTION, key: input.scopeKey, expectedVersion: row.version }],
-        mutations: [{ collection: KB_STRATEGY_COLLECTION, op: "put", key: input.scopeKey, value: canaryPolicy }],
-      },
-      call,
-    );
-    return { action: "started_canary", activePolicy: canaryPolicy };
-  }
+  const invalid = () => createSdkError(ErrorCode.InvalidContract, "errors.knowledge_score_invalid");
+  if (input.trial.caseId !== input.labels.caseId) throw invalid();
+  call.signal.throwIfAborted();
+  const reported = await scorer.score(input, call);
+  call.signal.throwIfAborted();
+  if (reported?.trialId !== input.trial.trialId || reported.scorerId !== approval.scorerId ||
+      reported.metricVersion !== approval.metricVersion || typeof reported.comparable !== "boolean" ||
+      !Array.isArray(reported.points) || reported.points.length > approval.points.length) throw invalid();
+  const declared = new Map(approval.points.map((point) => [point.key, point]));
+  const nonnegative = (amount: number) => Number.isFinite(amount) && amount >= 0;
+  const points = reported.points.map((point): MetricPoint => {
+    if (!point || typeof point !== "object") throw invalid();
+    const { key, version, unit, numerator, denominator, value, unknownCount } = point;
+    const declaration = declared.get(key);
+    if (!declaration || declaration.version !== version || declaration.unit !== unit ||
+        !nonnegative(numerator) || !nonnegative(denominator) || (value !== null && !nonnegative(value)) ||
+        (unknownCount !== undefined && (!Number.isSafeInteger(unknownCount) || unknownCount < 0))) throw invalid();
+    if (unit === "ratio" && (!Number.isSafeInteger(numerator) || !Number.isSafeInteger(denominator) ||
+        numerator > denominator || (denominator > 0 ? value !== numerator / denominator : value !== null))) throw invalid();
+    declared.delete(key);
+    // Only preserve the declared number and its unit. Plugin fields cannot add labels or other data.
+    return { key, version, unit, numerator, denominator, value, ...(unknownCount !== undefined ? { unknownCount } : {}) };
+  });
+  return { trialId: input.trial.trialId, scorerId: approval.scorerId, metricVersion: approval.metricVersion,
+    points, comparable: reported.comparable && points.length === approval.points.length };
 }

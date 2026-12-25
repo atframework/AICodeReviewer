@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -13,6 +14,7 @@ import type { DataMigration } from "@aicr/plugin-sdk/contracts/storage";
 import { DEFAULT_LOOP_GUARD_CONFIG, type BackgroundBudgetConfig } from "@aicr/plugin-sdk/contracts/telemetry";
 import { FakeClock } from "@aicr/plugin-sdk/testing";
 import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
+import { createPostgresStorageBundle } from "@aicr/plugin-storage-postgres";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 
 import { BackgroundBudgetLedger, ConcurrencyArbiter } from "../src/budget/background-budget.js";
@@ -105,6 +107,7 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
       // Duplicate settlement receipt is idempotent
       await ledger.settleBackground({ workspaceUid: ws, physicalCallId: winnerId, utcDate: "2026-04-10", currency: "USD", actualMicros: 2 * ONE_USD }, call);
       const snapAfter = await ledger.getSnapshot(ws, policyT80, call, "2026-04-10");
+      expect(snapAfter.formalSettledCalls).toBe(1);
       expect(snapAfter.backgroundSettledMicros).toBe(14 * ONE_USD);
       expect(snapAfter.backgroundReservedMicros).toBe(5 * ONE_USD);
       expect(snapAfter.availableForPurposeMicros.evaluation).toBe(1 * ONE_USD);
@@ -117,6 +120,7 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
       expect(day10.backgroundSettledMicros).toBe(18 * ONE_USD);
       expect(day10.backgroundReservedMicros).toBe(0);
       expect(day11.backgroundSettledMicros).toBe(0);
+      expect(day11.formalSettledCalls).toBe(0);
 
       // T82: No formal spend on day 11 -> default floor=0 allows free checks (0 cost), blocks paid maintenance/eval;
       // with $2 maintenance allowance, maintenance gets $2 while eval/experiment stays $0;
@@ -346,13 +350,78 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
     }
   });
 
-  it("PluginDataManager (T83-T87, T95): capability gate, resumable migration, unsafe rollback guard, retention shortening & unattended multi-backend purge", async () => {
+  it("T57/T64: an evaluation artifact can commit while the formal review finishes", async () => {
+    const clock = new FakeClock(Date.parse("2026-04-10T12:00:00Z"));
+    const bundle = createSqliteStorageBundle({ dbPath: join(testDir, "concurrent-timeline.sqlite"), now: () => clock.now() });
+    const call = makeCall();
+    const workspaceUid = call.scope.workspaceUid!;
+    const { blobStore } = createFilesystemBlobStore({ rootDir: join(testDir, "concurrent-timeline-blobs"), now: () => clock.now() });
+    let uploads = 0;
+    const original = new TimelineStore({ stateStore: bundle.stateStore, blobStore, now: () => clock.now() });
+    const runId = "formal-with-evaluation";
+    let finished = false;
+    const concurrent = new TimelineStore({
+      blobStore: { ...blobStore, async begin(input, scope) { uploads++; return blobStore.begin(input, scope); } },
+      stateStore: { ...bundle.stateStore, async commit(plan, scope) {
+        if (!finished) {
+          finished = true;
+          await original.markAnalysisFinished(runId, scope);
+        }
+        return bundle.stateStore.commit(plan, scope);
+      } }, now: () => clock.now(),
+    });
+    try {
+      await original.initRun({ runId, workspaceUid }, call);
+      await concurrent.savePrivateArtifact(runId, "check-evidence", "verified review evidence", call, { allowFinished: true });
+      expect(finished).toBe(true);
+      expect(uploads).toBe(1);
+      expect(await concurrent.readPrivateArtifact(runId, "check-evidence", call)).toBe("verified review evidence");
+      expect(await concurrent.retentionCutoff(runId, clock.now(), call)).toBe(clock.now() + 7 * 86_400_000);
+    } finally {
+      bundle.close();
+    }
+  });
+
+  it("T04/T94: paginates large timelines and cleans expired details beyond the first page of runs", async () => {
+    const clock = new FakeClock(100_000);
+    const sqlite = createSqliteStorageBundle({ dbPath: join(testDir, "large-timeline.sqlite") });
+    const { blobStore } = createFilesystemBlobStore({ rootDir: join(testDir, "large-blobs") });
+    const call = makeCall();
+    const workspaceUid = "ws-payments" as WorkspaceUid;
+    const timeline = new TimelineStore({ stateStore: sqlite.stateStore, blobStore, now: () => clock.now(), retentionDays: () => 1 });
+    const runId = "last-run";
+    const earlyRuns = Array.from({ length: 1000 }, (_, i) => timeline.prepareNewRun({ runId: `first-${i}`, workspaceUid }));
+    try {
+      await sqlite.stateStore.commit({
+        preconditions: earlyRuns.flatMap((run) => run.preconditions), mutations: earlyRuns.flatMap((run) => run.mutations),
+      }, call);
+      await timeline.initRun({ runId, workspaceUid }, call);
+      const input = { runId, workspaceUid, producerId: "test", executionId: runId, attemptId: "1", nodeId: "primary", type: "tool.completed" };
+      for (let localSeq = 1; localSeq <= 1001; localSeq++) await timeline.appendEvent({ ...input, localSeq }, call);
+      expect(await timeline.appendEvent({ ...input, localSeq: 1001 }, call)).toMatchObject({ seq: 1001 });
+      const { events } = await timeline.readTimeline({ runId, workspaceUid, actor: "test", afterSeq: 999 }, call);
+      expect(events.map((event) => event.seq)).toEqual([1000, 1001]);
+      const finished = await timeline.markAnalysisFinished(runId, call);
+      expect(finished.expiresAt).toBe(clock.now() + 86_400_000);
+      clock.advance(86_400_000);
+      expect((await timeline.purgeExpired(call)).purgedRunIds).toEqual([runId]);
+      expect((await sqlite.stateStore.scan({ collection: "timeline_events", prefix: `${runId}:` }, call)).items).toHaveLength(0);
+      await expect(timeline.appendEvent({ ...input, localSeq: 1002 }, call)).rejects.toMatchObject({ code: ErrorCode.Expired });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  async function verifyDataLifecycle(connectionString?: string) {
     const clock = new FakeClock(Date.parse("2026-04-10T00:00:00Z"));
-    const bundle = createSqliteStorageBundle({ dbPath: join(testDir, "pdata.sqlite"), now: () => clock.now() });
+    const bundle = connectionString
+      ? createPostgresStorageBundle({ connectionString, namespace: `migration-${randomUUID()}`, now: () => clock.now() })
+      : createSqliteStorageBundle({ dbPath: join(testDir, "pdata.sqlite"), now: () => clock.now() });
     const call = makeCall();
     const ws = "ws-payments" as WorkspaceUid;
 
     try {
+      if ("ensureSchema" in bundle) await bundle.ensureSchema();
       // T95: storage capability gate rejects backend missing independent revocation/ledger
       expect(() =>
         assertStorageEligibleForPrivateContent({
@@ -391,28 +460,29 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
 
       // T83: Resumable batch migration interrupted after 1 batch, then resumed to completion
       const sourceItems = ["p1", "p2", "p3", "p4", "p5"];
-      const writtenBatches = new Set<string>();
+      const writtenBatches = new Map<string, Awaited<ReturnType<DataMigration["migrateBatch"]>>>();
       const migratedItems: string[] = [];
+      let verificationReady = false;
+      let attempts = 0;
       const migration: DataMigration = {
         async preflight() {
-          return { supported: true, estimatedItems: sourceItems.length };
+          return { supported: true, requiredBytes: 10 };
         },
         async migrateBatch(input) {
-          if (writtenBatches.has(input.batchId)) {
-            return { written: 0, ...(input.cursor ? { next: input.cursor } : {}) };
-          }
-          writtenBatches.add(input.batchId);
+          attempts++;
+          const prior = writtenBatches.get(input.batchId);
+          if (prior) return prior;
           const start = input.cursor ? Number.parseInt(input.cursor, 10) : 0;
           const slice = sourceItems.slice(start, start + input.limit);
           migratedItems.push(...slice);
           const nextIdx = start + slice.length;
-          return { written: slice.length, ...(nextIdx < sourceItems.length ? { next: String(nextIdx) } : {}) };
+          const result = { written: slice.length, receiptRef: `written-${input.batchId}`,
+            ...(nextIdx < sourceItems.length ? { next: String(nextIdx) } : {}) };
+          writtenBatches.set(input.batchId, result);
+          return result;
         },
         async verify() {
-          return { passed: migratedItems.length === sourceItems.length, checksRef: "chk-ok" };
-        },
-        async rollback() {
-          return { id: "rb", operationId: "op", state: "confirmed", at: clock.now(), digest: "d" };
+          return { passed: verificationReady && migratedItems.length === sourceItems.length, checksRef: "fixture-verification" };
         },
       };
 
@@ -423,13 +493,28 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
       expect(interrupted.completed).toBe(false);
       expect(interrupted.totalWritten).toBe(2);
 
-      const resumed = await mgr.upgradeDataset(
-        { ownershipKey: owner.ownershipKey, targetSchemaVersion: 2, migration, batchSize: 2, operationId: "mig-1" },
-        call,
-      );
+      const upgrade = { ownershipKey: owner.ownershipKey, targetSchemaVersion: 2, migration, batchSize: 2, operationId: "mig-1" };
+      await expect(mgr.upgradeDataset(upgrade, call)).rejects.toThrow("errors.migration_verification_failed");
+      expect(attempts).toBe(3);
+      await expect(mgr.upgradeDataset({ ...upgrade, targetSchemaVersion: 3 }, call)).rejects.toThrow("errors.migration_operation_changed");
+      verificationReady = true;
+      const resumed = await mgr.upgradeDataset(upgrade, call);
       expect(resumed.completed).toBe(true);
       expect(resumed.totalWritten).toBe(5);
       expect(resumed.ownership.schemaVersion).toBe(2);
+      expect(await mgr.upgradeDataset(upgrade, call)).toEqual(resumed);
+      expect(attempts).toBe(3);
+
+      const cycling: DataMigration = { ...migration, async migrateBatch({ cursor }) {
+        return { written: 0, next: cursor === "first" ? "second" : "first", receiptRef: "cycle-fixture" };
+      } };
+      await expect(mgr.upgradeDataset({ ...upgrade, migration: cycling, targetSchemaVersion: 3, operationId: "cycle" }, call))
+        .rejects.toThrow("errors.migration_cursor_cycle");
+
+      const draft = { ...upgrade, targetSchemaVersion: 3, operationId: "changed-source", maxBatchesBeforeInterrupt: 1 };
+      expect((await mgr.upgradeDataset(draft, call)).completed).toBe(false);
+      await mgr.recordPostSwitchWrite(owner.ownershipKey, call);
+      await expect(mgr.upgradeDataset(draft, call)).rejects.toThrow("errors.migration_source_changed");
 
       // T84: New write after pointer switch -> blind rollback MUST fail!
       await mgr.recordPostSwitchWrite(owner.ownershipKey, call);
@@ -483,8 +568,15 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
       const sweep2 = await mgr.runUnattendedPurgeSweep([sqliteAdapter, fsAdapter], call);
       expect(sweep2.verifiedPurged).toHaveLength(1);
       expect(sweep2.pendingBacklog).toHaveLength(0);
+      for (const collection of ["migration_step", "migration_batch"]) {
+        expect((await bundle.stateStore.scan({ collection }, call)).items).toHaveLength(0);
+      }
     } finally {
-      bundle.close();
+      await bundle.close();
     }
-  });
+  }
+
+  it("T83–T87 and T95: SQLite resumes migration verification and purges expired dataset state", () => verifyDataLifecycle());
+  it.skipIf(!process.env["AICR_PG_TEST_URL"])("T83–T87 and T95: PostgreSQL uses the same migration and purge contract",
+    () => verifyDataLifecycle(process.env["AICR_PG_TEST_URL"]));
 });

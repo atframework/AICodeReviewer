@@ -53,44 +53,43 @@ the config admin API, the core `config-ui-*` paradigm modules, or
 
 ## Real-service test endpoints
 
-Redis/PostgreSQL contract tests skip unless the endpoint env vars are set.
-For backend/migration work run the sequence with both exported so skips do
-not masquerade as passes. `vitest.config.ts` sets `testTimeout: 15000`:
+PostgreSQL contract tests skip unless a test endpoint is set. For backend
+and migration work, run the sequence with that endpoint and check discovery.
+Run the Redis TLS, ACL, persistence and OOM service checks with the deployment
+fixture when these behaviors are in scope. `vitest.config.ts` sets `testTimeout: 15000`:
 live-service suites exceed the 5s vitest default under full-suite worker
 load on many-core hosts. A standalone pass alone does not establish a load flake:
 retain the failure log, investigate service/resource state, then rerun the unchanged
 applicable gate. Do not dismiss assertion failures or weaken checks. The endpoint
 variables:
 
-- `AICR_REDIS_TEST_URL`(如 `redis://127.0.0.1:6379`):redis config store、
-  queue、auto-commit、catalog live 测试共用专用测试实例。重复全量验收用
-  新建的临时实例或仅清理本轮拥有的前缀,禁止 `FLUSHDB`:残留键会让
-  `scanCount` 极小的 live 扫描按全库键数放大往返并超时,见
+- `AICR_REDIS_TEST_URL` 和 `AICR_REDIS_OOM_TEST_URL` 由部署验收脚本为临时服务提供。
+  OOM 注入必须使用独立实例，因为 `CONFIG SET maxmemory` 作用于整个服务。
+  重复运行使用新实例或清理本轮拥有的前缀，见
   [config/state pitfalls](pitfalls/AGENTS.config-and-state.md)。
-- `AICR_REDIS_OOM_TEST_URL`:只供 OOM 故障注入的独立 Redis 实例。
-  `CONFIG SET maxmemory` 影响整个服务,不能仅换逻辑 DB 来隔离;
-  用例恢复原始内存上限和淘汰策略。未设置时该用例明确跳过。
 - `AICR_PG_TEST_URL`(如 `postgres://aicr@127.0.0.1:5432/aicr_test`):
-  pg store / pg config store 测试;M08 低权限用例需要该角色具备
-  `CREATE ROLE`(否则该用例失败而非 skip)。
-- `AICR_SVN_TEST_EXECUTABLE`：本机 SVN CLI，旁边需有 `svnadmin`、
-  `svnserve`；真实 hook 用例创建独立仓库与回环服务。
-- `AICR_P4D_TEST_EXECUTABLE`：本机 p4d，`p4` 客户端需在 PATH 中；
-  用例创建独立测试服务。先检查已有可执行文件，再把缺少工具记录为跳过。
-- `AICR_GITEA_TEST_URL` / `AICR_GITEA_TEST_TOKEN`：仅用于独立回环 Gitea；
-  真实发布后检查 assignees，测试会创建/删除合成用户与私有仓库。
-  两者都不设才跳过；[临时服务脚本](../testing-services.md)负责限额、启动与清理。
+  用于 P13–P15、存储契约和插件数据生命周期回归。
+- 当前 SVN 用例从 PATH 调用 `svn` 和 `svnadmin`，使用测试创建的本机仓库。
+  P4 的原生轮检使用独立的 `p4d` 和 `p4`。记录本机实际具备的工具和已跑场景。
+- `AICR_GITEA_TEST_URL` / `AICR_GITEA_TEST_TOKEN` 由独立回环 Gitea 的
+  [临时服务脚本](../testing-services.md)提供。核对正式投递时用平台读回评论或工单。
 - `AICR_GITLAB_TEST_URL` / `AICR_GITLAB_TEST_TOKEN`：仅用于独立回环 GitLab CE
   （仅 `http://127.0.0.1`，镜像固定 `gitlab/gitlab-ce:19.4.0-ce.0`）；
   `tests/services/with-gitlab.sh` 负责建容器、注入 PAT、开启
   `allow_local_requests_from_web_hooks_and_services` 并清理，失败时保留
-  webhook 投递日志。验收命令：
-  `bash tests/services/with-gitlab.sh bash -c 'pnpm build && pnpm --filter @aicr/outputs exec vitest run test/gitlab-assignment-live.test.ts && pnpm --filter @aicr/server exec vitest run test/gitlab-flow-live.test.ts'`。
-- `AICR_SVN_TEST_URL`：`with-svn.sh` 的只读网络仓库；本机需有 `svn` 客户端。
-  核验辅助仓库的固定 revision、HEAD、diff、失败清理及确定性模型分析/发布链路。
-- `AICR_FEISHU_TEST_*`、`AICR_ZHIPU_TEST_*`、`AICR_KIMI_TEST_*`：真实账户验收，
-  完整变量及调用上限见[服务指南](../testing-services.md)。默认跳过，部分配置失败。
-  普通门禁不读取本地 secret YAML；手动验收与全量覆盖率分开运行，避免重复通知/付费。
+  webhook 投递日志。签名和正式回复的本机用例见 P13 的 `T17/T89/T112`。
+  GitLab CE 的回调、工单指派和状态写入保留真实服务验收要求。
+- `AICR_SVN_TEST_URL` 由 `with-svn.sh` 提供独立只读网络仓库。按固定版本
+  核验网络 diff、辅助仓库物化及失败清理。P13 的 T44 单独核查本机路径。
+- 真实账户验收与普通门禁分开。环境变量及调用上限见
+  [服务指南](../testing-services.md)。普通门禁不读取本地 secret YAML。
+
+Plugin-platform servers claim PostgreSQL jobs across workspaces. Give each
+isolated server test a distinct `postgresNamespace` on the test database, or
+allocate separate databases. Replicas and restarts in the same test share its
+namespace. A run that fails with
+`errors.review_total_deadline_exceeded` before recording its first timeline
+event is one symptom of a test clock mismatch.
 
 WSL 部署认证、TLS、权限与持久化使用 `tests/services/with-deployment-services.sh`；
 可将完整测试命令作为子命令，自动注入专用 PG/Redis/OOM 端点与临时 CA，结束清理。

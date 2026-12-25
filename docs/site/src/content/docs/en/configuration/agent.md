@@ -184,7 +184,6 @@ investigation.
 An invalid directory or a damaged export ends the affected diagnosis with
 `library_path_invalid` or `library_validation_failed`. A temporary storage error
 can retry the export after the finding has been committed.
-[Inspect diagnosis status](/en/start/dashboard/#v2-long-tasks).
 
 The host groups interruptions for the same phase and model by recorded cause. Unclassified events keep their original grouping. The diagnostic model cites evidence and suggests a possible cause. The host supplies the verification steps.
 
@@ -228,30 +227,82 @@ Set the model’s context window in `llm.model_catalog.overrides` if it is missi
 | `trigger_tokens` | `262144` | Absolute trigger in tokens. |
 | `prune` | `true` | Keep the first complete read in the current context. For identical read tools, arguments and text of at least 256 characters, send a short reminder on subsequent occurrences. Disable to keep full duplicates. |
 
-## `agent.web_search` — agent web search control
+## Pi context on the plugin platform
 
-Web search defaults to disabled. Enable it to let the embedded Agent send
-public-source queries through Brave, Exa, Tavily, or a configured SearXNG server.
-Providers are tried in order after applying `exclude`. The host sends each
-request and holds the configured credentials.
+Set the shared defaults under `plugin_platform.defaults.context`. A workspace can override individual
+fields under `plugin_platform.workspaces.<id>.context`. A review keeps its effective settings from admission through worker takeover.
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `model_window_tokens` | `128000` | Context window of the model binding. Set it to the model's actual window if different. |
+| `max_input_tokens` | Unset | An additional input cap specified by the provider. |
+| `reserve.output_tokens` | `4096` | Tokens reserved for model output. |
+| `reserve.tool_tokens` | `2048` | Tokens reserved for the next tool batch when planning the compaction target. |
+| `reserve.safety_tokens` | `1024` | Allowance for token estimation error. |
+| `compaction.auto` | `true` | Enable automatic Pi compaction. The hard input cap always applies. |
+| `compaction.trigger_tokens` | `1048576` | Absolute trigger, bounded by the window percentage and hard input cap. |
+| `compaction.threshold_percent` | `75` | Context window percentage used to compute the trigger. |
+| `compaction.target_ratio` | `0.75` | Fraction of the effective trigger used to plan the summary size. |
+| `compaction.max_summary_calls` | `16` | Maximum summary requests in one compaction. |
+
+Summary requests count toward review model usage. The host saves completed tool results before summarizing and commits the new
+checkpoint before sending again. Review details in Admin record compaction start, commit and rejection events.
+
+Pi is the default compaction backend. Set the global or workspace `engine.session_context_plugin` to `@aicr/plugin-context-billion-context` to validate candidates through an isolated ACP process. Enable it on a Node runtime that can deny network access, filesystem writes, and subprocess creation. The host stores each validated block with the session checkpoint. The model can use `search_context` to find earlier blocks, `decompress` to read one page, and `acp_status` to list recent blocks. Each read checks that the current branch and repository still allow access.
+
+## Model fallback on the plugin platform
+
+Configure primary and fallback models in `plugin_platform.defaults.model_chain` or the workspace's `model_chain`. Machine submissions use the workspace primary by default. An explicit `modelRef` must be in the workspace's primary or fallback list.
+
+To use multiple gateways, register `openai_compatible`, `ollama`, or `anthropic` bindings under `plugin_platform.host.model_bindings`. Set the endpoint, model ID, credential environment variable, approved workspaces, and prices. Main reviews, specialist reviews, and background jobs reference binding names. Review admission records the binding configuration. After a restart, an unfinished review stops if those bindings changed. With the entire `model_bindings` section omitted, the CLI uses the single compatibility gateway from its launch settings.
+
+Bindings on the same gateway share a rate-limit pool by default. After verifying that quotas are independent, you can assign different names in `rate_limit_pools`. If the review deadline leaves too little time to wait for a rate limit, the host can try another approved pool. The smaller of `model_chain.retry.max_attempts` and `loop_guard.max_logical_decision_attempts` limits sends for one decision. The node continues on the selected fallback. Set the context budget for the smallest model window in the chain.
+
+## Repository text search
+
+`aicr.search_code` searches the pinned review revision. To accelerate Git searches,
+set `plugin_platform.host.tgrep_executable` to an approved tgrep 1.2.7 binary.
+`defaults.tgrep_enabled` can be overridden per workspace. Every index hit is
+verified against the committed file. Follow `nextCursor` to continue in version
+control, which can also find files omitted from a Git archive. Git without a
+usable index, SVN, and P4 use the bounded version-control scan.
+
+## Web search
+
+Bind an approved SearXNG server to a workspace to make `web_search` available
+during review. Enable JSON output on the server. Use HTTPS for an external
+server or an explicit loopback address for a local server.
 
 ```yaml
-agent:
-  web_search:
-    enabled: true
-    providers: ["tavily"]
-    timeout_seconds: 30
-    credentials: { tavily: AICR_SEARCH_TAVILY_KEY }
+plugin_platform:
+  workspaces:
+    payments:
+      web_search:
+        # Approved SearXNG base URL for this workspace.
+        searxng_base_url: https://search.example.com
 ```
 
-For the embedded agent, set `searxng.endpoint` to an HTTPS base URL or a
-loopback HTTP URL, and enable JSON output on the server. A base path is
-supported. The host sends requests to its `/search` API and rejects redirects.
-Use `credentials.searxng_token` or both Basic credential fields when the
-reverse proxy requires authentication. Selecting a new endpoint in a narrower
-scope clears inherited SearXNG credentials. Enter that endpoint and its key in
-YAML or in **Admin → Workspaces → View → Workspace web search overrides**.
-File-owned workspace SearXNG overrides require database config format 4.
+The host uses the pinned `pi-web-access` MCP server in retrieval-only mode and
+passes a bounded search query to the configured provider. Search text is marked
+as untrusted evidence and recorded with the corresponding tool call.
+[pi-web-access v0.49.0 MCP documentation](https://github.com/nicobailon/pi-web-access/blob/v0.49.0/README.md#use-from-other-agents-mcp)
+
+## Workspace MCP tools
+
+Use `mcp_servers` for approved read-only workspace tools. When a session
+expires, the host opens a new one and checks the original protocol and approved
+catalog. If a request carrying the old session ID received a 404 and the checks
+pass, the host retries the read once. The next review discovers any catalog
+changes.
+
+## Delegated checks
+
+Set `engine.allow_delegation` to `true` in the platform defaults or a workspace to let
+the main reviewer ask a child session to check a line it already read. The
+configured `engine.max_delegations` limits distinct requests per review. The
+child has a restricted view around the cited line and runs while the parent
+waits, including when the review has one execution slot. Select the delegated
+check in Admin to inspect its model and tool events.
 
 ## `agent.sandbox` — isolation backend
 

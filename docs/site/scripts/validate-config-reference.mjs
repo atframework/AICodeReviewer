@@ -150,6 +150,10 @@ collectSchemaPaths(pluginPlatformConfigSchema, "", schemaNodes, schemaEnums);
 const DOCUMENTED_SUBTREE_SUMMARIES = new Set([
   "plugin_platform.workspaces.<id>.model_chain",
   "plugin_platform.workspaces.<id>.loop_guard",
+  "plugin_platform.workspaces.<id>.git_repositories",
+  "plugin_platform.workspaces.<id>.svn_repositories",
+  "plugin_platform.workspaces.<id>.p4_repositories",
+  "plugin_platform.workspaces.<id>.specialists",
   "plugin_platform.workspaces.<id>.skills",
   "plugin_platform.workspaces.<id>.knowledge",
   "plugin_platform.workspaces.<id>.background_budget",
@@ -203,8 +207,7 @@ function parseReferencePage(relativePath) {
       continue;
     }
     if (tableKind === "field") {
-      const match = cells[0].match(/`([^`]+)`/u);
-      if (match) fieldPaths.add(normalizeDocPath(match[1]));
+      for (const match of cells[0].matchAll(/`([^`]+)`/gu)) fieldPaths.add(normalizeDocPath(match[1]));
     } else if (tableKind === "enum") {
       enumRows.push({
         concept: cells[0],

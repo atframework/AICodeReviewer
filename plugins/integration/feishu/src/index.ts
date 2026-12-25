@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 
 import { renderImSummaryMessage } from "@aicr/plugin-output-im-render";
 import {
@@ -74,6 +74,26 @@ export interface FeishuPluginConfig {
 
 const CORRELATION_COLLECTION = "feishu_external_correlation";
 const FEEDBACK_COLLECTION = "feishu_feedback_events";
+// Reserve space for the JSON envelope and a signature below Feishu's 20 KiB body limit.
+const FEISHU_WEBHOOK_TEXT_LIMIT = 3000;
+
+export const feishuIncomingWebhook = {
+  payload(text: string) {
+    return { msg_type: "text", content: {
+      text: text.replaceAll("<", "＜").replaceAll(">", "＞").slice(0, FEISHU_WEBHOOK_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/u, ""),
+    } };
+  },
+  sign(body: string, secret: string, now: number): string {
+    const timestamp = String(Math.floor(now / 1000));
+    const sign = createHmac("sha256", `${timestamp}\n${secret}`).digest("base64");
+    return JSON.stringify({ ...(JSON.parse(body) as Record<string, unknown>), timestamp, sign });
+  },
+  confirm(status: number, body: string) {
+    if (status !== 200) return undefined;
+    const result = JSON.parse(body) as { readonly code?: unknown } | null;
+    return result?.code === 0 ? {} : undefined;
+  },
+} as const;
 
 export function verifyFeishuLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(FEISHU_LOCALES["zh-CN"], FEISHU_LOCALES.en);

@@ -37,11 +37,20 @@ if (service === "feishu") {
   env[`${prefix}BASE_URL`] = baseUrl;
   env[`${prefix}API_KEY`] = secret(`.llm.provider.${field}.token`);
   env[`${prefix}KIND`] = protocol;
-  // Keep each manual invocation limited to its selected provider.
-  for (const key of Object.keys(env)) {
-    if (key.startsWith(`AICR_${service === "zhipu" ? "KIMI" : "ZHIPU"}_TEST_`)) delete env[key];
+  const upper = service.toUpperCase();
+  if (protocol === "anthropic") {
+    env[`AICR_${upper}_ANTHROPIC_URL`] = baseUrl;
+    delete env[`AICR_${upper}_OPENAI_URL`];
+  } else {
+    env[`AICR_${upper}_OPENAI_URL`] = baseUrl;
+    delete env[`AICR_${upper}_ANTHROPIC_URL`];
   }
-  test = "plugins/engine/pi/test/p05-model-and-pi-engine.test.ts";
+  // Keep each manual invocation limited to its selected provider.
+  const other = service === "zhipu" ? "KIMI" : "ZHIPU";
+  for (const key of Object.keys(env)) {
+    if (key.startsWith(`AICR_${other}_`)) delete env[key];
+  }
+  test = "packages/server/test/p19-real-commercial-llm-live.test.ts";
 }
 const child = spawn(process.execPath, ["node_modules/vitest/vitest.mjs", "run", test, "--maxWorkers=1", "--reporter=verbose", "--silent=false"],
   { env, stdio: "inherit", windowsHide: true });

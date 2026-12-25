@@ -24,11 +24,11 @@ export default defineConfig({
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } } },
     // Both projects share one stateful fixture namespace, so entity-writing
-    // specs would collide across projects. Narrow runs the read-only
-    // responsive-layout spec; desktop covers the full CRUD/conflict matrix.
+    // Review fixtures distinguish the project in their event and target IDs.
+    // The config lifecycle still runs once in the desktop project.
     {
       name: "narrow",
-      grep: /narrow viewport/u,
+      grep: /narrow viewport|opens execution details|localized follow-up|confirmed skill|uninstalls an approved trigger/u,
       use: { ...devices["Desktop Chrome"], viewport: { width: 420, height: 800 } },
     },
   ],

@@ -5,30 +5,74 @@ import {
   ErrorCode,
   Port,
   type ContributionId,
-  type Page,
   type Receipt,
+  type Call,
 } from "@aicr/plugin-sdk";
+import type { Entry, SourcePin } from "@aicr/plugin-sdk/agent-resources";
 import type { RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
-import { BuiltinTool, type ToolDefinition, type ToolDescriptor } from "@aicr/plugin-sdk/contracts/tool";
-import {
-  MCP_PROTOCOL_VERSION,
-  type McpConnector,
-  type ServerBinding,
-  type ServerCaps,
-  type ToolEvent,
-  type ToolRequest,
-  type ToolSpec,
-} from "@aicr/plugin-sdk/mcp";
+import { BuiltinTool, CODE_SEARCH_HIT_LIMIT, type ToolDefinition, type ToolDescriptor, type ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
+import type { ToolEvent } from "@aicr/plugin-sdk/mcp";
+
+import { createGovernedMcpConnector, type McpServerBackend } from "./connector.js";
+
+export { createGovernedMcpConnector, type McpServerBackend } from "./connector.js";
+
+export {
+  createOfficialMcpBackend,
+  createOfficialStdioMcpBackend,
+  type OfficialMcpOptions,
+  type OfficialStdioMcpOptions,
+} from "./mcp-client.js";
+export { addReadOnlyMcpTools } from "./review-tools.js";
+export { createPiWebSearchBackend } from "./pi-web-search.js";
 
 // ---------------------------------------------------------------------------
 // 1. Pinned Repository Code Search (`aicr.search_code`)
 // ---------------------------------------------------------------------------
 
 export interface CodeSearchToolOptions {
-  readonly source: RevisionSource;
+  readonly source: Pick<RevisionSource, "listTree" | "readMany">;
   readonly revisions: RevisionSet;
   readonly readBody: (bodyId: string) => Buffer | undefined;
   readonly maxResultBytes?: number;
+  readonly index?: {
+    readonly assertAccess: (call: Call) => void;
+    readonly findCandidates: (request: { readonly query: string; readonly pathPrefix?: string; readonly maxHits: number }, call: Call) => Promise<readonly string[]>;
+    readonly statMany: RevisionSource["statMany"];
+  };
+}
+
+const SEARCH_FILE_PAGE_SIZE = 256;
+const SEARCH_PAGE_BYTES = 16 * 1024 * 1024;
+
+async function scanFiles(options: CodeSearchToolOptions, pin: SourcePin, entries: readonly Entry[], query: string, maxHits: number, call: Call) {
+  const readRes = await options.source.readMany(
+    { pin, items: entries.map(({ path, objectId }) => ({ path, objectId })), limit: { currency: "USD", maxBytes: SEARCH_PAGE_BYTES } },
+    call,
+  );
+  call.signal.throwIfAborted();
+  const hits: { readonly path: string; readonly line: number; readonly preview: string }[] = [];
+  const needle = query.toLowerCase();
+  const remainingPaths = new Set(entries.map(({ path }) => path));
+  let filesExamined = 0;
+  let fileReadGaps = 0;
+  for (const item of readRes) {
+    const bytes = item.state === "ok" ? options.readBody(item.value.id) : undefined;
+    if (!remainingPaths.delete(item.path) || (item.state === "ok" &&
+        ((item.value.path !== undefined && item.value.path !== item.path) ||
+        (item.value.revision !== undefined && item.value.revision !== pin.version)))) {
+      throw createSdkError(ErrorCode.Conflict, "errors.search_unexpected_read_scope");
+    }
+    if (!bytes) { fileReadGaps++; continue; }
+    // Drain body references even if the match limit is reached.
+    if (hits.length >= maxHits || bytes.includes(0)) continue;
+    filesExamined++;
+    const lines = bytes.toString("utf8").split(/\r?\n/u);
+    for (let i = 0; i < lines.length && hits.length < maxHits; i += 1) {
+      if (lines[i]!.toLowerCase().includes(needle)) hits.push({ path: item.path, line: i + 1, preview: lines[i]!.slice(0, 200) });
+    }
+  }
+  return { hits, filesExamined, fileReadGaps: fileReadGaps + remainingPaths.size };
 }
 
 export function createPinnedCodeSearchTool(options: CodeSearchToolOptions): ToolDefinition {
@@ -36,14 +80,15 @@ export function createPinnedCodeSearchTool(options: CodeSearchToolOptions): Tool
   const descriptor: ToolDescriptor = {
     name: BuiltinTool.SearchCode,
     version: "1.0.0",
-    description: "Search files in the pinned revision snapshot by substring or regex.",
+    description: "Search text at the pinned revision. Index hits are checked against source. Follow nextCursor or narrow the path for more coverage.",
     inputSchema: {
       type: "object",
       required: ["query"],
       properties: {
         query: { type: "string" },
         pathPrefix: { type: "string" },
-        maxHits: { type: "number" },
+        maxHits: { type: "integer", minimum: 1, maximum: CODE_SEARCH_HIT_LIMIT.Max },
+        cursor: { type: "string", pattern: "^[0-9]+$" },
       },
       additionalProperties: false,
     },
@@ -58,47 +103,64 @@ export function createPinnedCodeSearchTool(options: CodeSearchToolOptions): Tool
       return descriptor;
     },
     async *invoke(args, call): AsyncIterable<ToolEvent> {
-      const req = (args ?? {}) as { readonly query?: string; readonly pathPrefix?: string; readonly maxHits?: number };
-      if (!req.query) throw createSdkError(ErrorCode.InvalidContract, "errors.search_query_required");
-      const maxHits = Math.min(Math.max(req.maxHits ?? 20, 1), 100);
+      options.index?.assertAccess(call);
+      const req = (args ?? {}) as { readonly query?: string; readonly pathPrefix?: string; readonly maxHits?: number; readonly cursor?: string };
+      if (typeof req.query !== "string" || !req.query.trim() || Buffer.byteLength(req.query) > 2048) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.search_query_required");
+      }
+      const maxHits = req.maxHits ?? CODE_SEARCH_HIT_LIMIT.Default;
+      if (!Number.isSafeInteger(maxHits) || maxHits < 1 || maxHits > CODE_SEARCH_HIT_LIMIT.Max ||
+          (req.cursor !== undefined && (typeof req.cursor !== "string" || !/^\d{1,12}$/u.test(req.cursor))) ||
+          (req.pathPrefix !== undefined && (typeof req.pathPrefix !== "string" || Buffer.byteLength(req.pathPrefix) > 2048))) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.search_scope_invalid");
+      }
       const pinDigest = digestStructured({ repo: options.revisions.repositoryId, rev: options.revisions.headRevision });
       const pin = {
         binding: "primary-vcs",
         repository: options.revisions.repositoryId,
+        ...(options.revisions.repositoryPath ? { repositoryPath: options.revisions.repositoryPath } : {}),
         version: options.revisions.headRevision,
         viewDigest: options.revisions.viewDigest,
         kind: options.revisions.kind,
         proof: { id: "search-pin", kind: "vcs_pin", digest: pinDigest, byteLength: 0, mediaType: "application/json", scope: "search" },
       } as const;
 
-      const tree = await options.source.listTree({ pin, root: req.pathPrefix ?? ".", limit: { currency: "USD", maxCalls: 500 } }, call);
-      const fileEntries = tree.items.filter((e) => e.type === "file").slice(0, 100);
-      const readRes = await options.source.readMany(
-        { pin, items: fileEntries.map((e) => ({ path: e.path, objectId: e.objectId })), limit: { currency: "USD", maxBytes: 4 * 1024 * 1024 } },
-        call,
-      );
-
-      const hits: { readonly path: string; readonly line: number; readonly preview: string }[] = [];
-      const needle = req.query.toLowerCase();
-      for (const item of readRes) {
-        if (item.state !== "ok") continue;
-        const text = options.readBody(item.value.id)?.toString("utf8") ?? "";
-        const lines = text.split(/\r?\n/u);
-        for (let i = 0; i < lines.length && hits.length < maxHits; i += 1) {
-          if (lines[i]!.toLowerCase().includes(needle)) {
-            hits.push({ path: item.path, line: i + 1, preview: lines[i]!.slice(0, 200) });
-          }
+      let indexed: Awaited<ReturnType<typeof scanFiles>> | undefined;
+      if (options.index && req.cursor === undefined) {
+        const paths = await options.index.findCandidates({
+          query: req.query, maxHits, ...(req.pathPrefix !== undefined ? { pathPrefix: req.pathPrefix } : {}),
+        }, call);
+        if (paths.length) {
+          const stats = await options.index.statMany({ pin, paths, limit: { currency: "USD", maxCalls: maxHits } }, call);
+          const entries = stats.flatMap((item) =>
+            item.state === "ok" && item.value.type === "file" && item.value.path === item.path && paths.includes(item.path) ? [item.value] : []);
+          indexed = await scanFiles(options, pin, entries, req.query, maxHits, call);
         }
-        if (hits.length >= maxHits) break;
       }
-
-      const summary = JSON.stringify({ revision: options.revisions.headRevision, query: req.query, hits });
+      // Git archives can intentionally exclude paths. A positive candidate is a
+      // shortcut and the cursor starts the authoritative VCS search.
+      let result: Awaited<ReturnType<typeof scanFiles>> & { backend: string; truncated: boolean; nextCursor?: string };
+      if (indexed?.hits.length) {
+        result = { ...indexed, backend: "tgrep", truncated: true, nextCursor: "0" };
+      } else {
+        const tree = await options.source.listTree({ pin, root: req.pathPrefix ?? ".", ...(req.cursor !== undefined ? { cursor: req.cursor } : {}),
+          limit: { currency: "USD", maxCalls: SEARCH_FILE_PAGE_SIZE },
+        }, call);
+        if (tree.snapshot !== pin.version) throw createSdkError(ErrorCode.Conflict, "errors.search_revision_changed");
+        const scan = await scanFiles(options, pin, tree.items.filter((entry) => entry.type === "file"), req.query, maxHits, call);
+        result = { ...scan, backend: "vcs", truncated: tree.truncated || scan.fileReadGaps > 0 || scan.hits.length >= maxHits,
+          ...(tree.next !== undefined ? { nextCursor: tree.next } : {}) };
+      }
+      const summary = JSON.stringify({ revision: pin.version, query: req.query, ...result });
+      options.index?.assertAccess(call);
       yield {
         kind: "result",
         toolCallId: call.callId,
-        contentRef: `search-${digestStructured(hits).slice(0, 16)}`,
+        contentRef: `search-${digestStructured(summary).slice(0, 16)}`,
         isError: false,
-        summary: summary.slice(0, maxBytes),
+        summary: Buffer.byteLength(summary) <= maxBytes ? summary : JSON.stringify({
+          revision: options.revisions.headRevision, hits: [], truncated: true, reasonCode: "search_result_too_large",
+        }),
       };
     },
     async cancel(toolCallId, call): Promise<Receipt> {
@@ -129,8 +191,9 @@ export interface ControlledWebSearchConfig {
     query: string,
     limit: number,
     signal: AbortSignal,
-  ) => Promise<readonly Omit<WebSearchResultItem, "source" | "fetchedAt" | "untrustedExternal">[]>;
+  ) => Promise<readonly Omit<WebSearchResultItem, "source" | "fetchedAt" | "untrustedExternal">[] | string>;
   readonly now?: () => number;
+  readonly beforeRequest?: (call: Call) => Promise<void>;
 }
 
 const SENSITIVE_QUERY_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+\S+)\b/gu;
@@ -170,16 +233,22 @@ export function createControlledWebSearchTool(config: ControlledWebSearchConfig)
       return descriptor;
     },
     async *invoke(args, call): AsyncIterable<ToolEvent> {
-      const req = (args ?? {}) as Record<string, unknown>;
+      if (!args || typeof args !== "object" || Array.isArray(args)) throw createSdkError(ErrorCode.InvalidContract, "errors.web_search_query_required");
+      const req = args as Record<string, unknown>;
       if ("url" in req || "fetchUrl" in req || "proxy" in req) {
         throw createSdkError(ErrorCode.Denied, "errors.web_search_direct_url_forbidden");
       }
       const rawQuery = typeof req["query"] === "string" ? req["query"].trim() : "";
       if (!rawQuery) throw createSdkError(ErrorCode.InvalidContract, "errors.web_search_query_required");
+      if (Buffer.byteLength(rawQuery) > 2048) throw createSdkError(ErrorCode.QuotaExceeded, "errors.web_search_query_too_long");
       const sanitizedQuery = rawQuery.replace(SENSITIVE_QUERY_RE, "").trim();
       if (!sanitizedQuery) throw createSdkError(ErrorCode.Denied, "errors.web_search_secret_only_query");
 
-      const limit = Math.min(Math.max(typeof req["limit"] === "number" ? req["limit"] : 5, 1), 10);
+      const requestedLimit = req["limit"] ?? 5;
+      if (typeof requestedLimit !== "number" || !Number.isSafeInteger(requestedLimit)) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.web_search_limit_invalid");
+      }
+      const limit = Math.min(Math.max(requestedLimit, 1), 10);
       const hint = typeof req["providerHint"] === "string" ? (req["providerHint"] as AllowedWebSearchProvider) : undefined;
       if (hint && !config.allowedProviders.includes(hint)) {
         throw createSdkError(ErrorCode.Denied, "errors.web_search_provider_not_allowed", { args: { provider: hint } });
@@ -192,14 +261,13 @@ export function createControlledWebSearchTool(config: ControlledWebSearchConfig)
       for (const provider of ordered) {
         if (call.signal.aborted) throw createSdkError(ErrorCode.Cancelled, "errors.web_search_cancelled");
         try {
+          await config.beforeRequest?.(call);
           const rawItems = await config.executeProviderQuery(provider, sanitizedQuery, limit, call.signal);
-          const items: WebSearchResultItem[] = rawItems.slice(0, limit).map((it) => ({
-            ...it,
-            source: provider,
-            fetchedAt: now(),
-            untrustedExternal: true,
-          }));
-          const summary = JSON.stringify({ provider, query: sanitizedQuery, items });
+          const summary = typeof rawItems === "string"
+            ? JSON.stringify({ provider, query: sanitizedQuery, untrustedExternal: true, text: rawItems.slice(0, 4_500), truncated: rawItems.length > 4_500 })
+            : JSON.stringify({ provider, query: sanitizedQuery, items: rawItems.slice(0, limit).map((item): WebSearchResultItem => ({
+                ...item, source: provider, fetchedAt: now(), untrustedExternal: true,
+              })) });
           yield {
             kind: "result",
             toolCallId: call.callId,
@@ -209,6 +277,7 @@ export function createControlledWebSearchTool(config: ControlledWebSearchConfig)
           };
           return;
         } catch (err) {
+          call.signal.throwIfAborted();
           lastErr = err;
         }
       }
@@ -220,121 +289,45 @@ export function createControlledWebSearchTool(config: ControlledWebSearchConfig)
   };
 }
 
+export function addSearchTools(base: ToolProvider, definitions: readonly ToolDefinition[]): ToolProvider {
+  if (!definitions.length) return base;
+  return {
+    async list(input, call) {
+      const [page, additions] = await Promise.all([
+        base.list(input, call), Promise.all(definitions.map((tool) => tool.describe(call))),
+      ]);
+      const items = [...page.items, ...additions];
+      if (new Set(items.map(({ name }) => name)).size !== items.length) {
+        throw createSdkError(ErrorCode.DuplicateRegistration, "errors.search_tool_duplicate");
+      }
+      return { ...page, items, snapshot: digestStructured(items) };
+    },
+    async resolve(input, call) {
+      for (const tool of definitions) {
+        const descriptor = await tool.describe(call);
+        if (descriptor.name !== input.toolId) continue;
+        if (descriptor.version !== input.version) throw createSdkError(ErrorCode.VersionMismatch, "errors.search_tool_version_changed");
+        return tool;
+      }
+      return base.resolve(input, call);
+    },
+    dispose: (session, call) => base.dispose(session, call),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // 3. Governed MCP Connector (T12: pre-turn discovery, frozen catalog, cancel & shutdown)
 // ---------------------------------------------------------------------------
 
-export interface McpServerBackend {
-  readonly protocolVersion?: string;
-  listTools(): Promise<readonly ToolSpec[]>;
-  invoke(method: string, args: unknown, signal: AbortSignal): Promise<unknown>;
-  close?(): Promise<void>;
-}
-
-export function createGovernedMcpConnector(backends: ReadonlyMap<string, McpServerBackend>, now: () => number = Date.now): McpConnector {
-  const initialized = new Map<string, { readonly binding: ServerBinding; readonly catalogDigest: string; readonly tools: readonly ToolSpec[]; readonly inFlight: Map<string, AbortController> }>();
-
-  return {
-    async initialize(binding): Promise<ServerCaps> {
-      const backend = backends.get(binding.serverId);
-      if (!backend) {
-        throw createSdkError(ErrorCode.NotFound, "errors.mcp_server_not_registered", { args: { serverId: binding.serverId } });
-      }
-      const proto = backend.protocolVersion ?? MCP_PROTOCOL_VERSION;
-      if (!binding.allowedProtocolVersions.includes(proto)) {
-        throw createSdkError(ErrorCode.VersionMismatch, "errors.mcp_protocol_version_unsupported", { args: { protocolVersion: proto } });
-      }
-      const rawTools = await backend.listTools();
-      // Reject duplicate tool names and enforce allowlist!
-      const seenNames = new Set<string>();
-      const filtered: ToolSpec[] = [];
-      for (const tool of rawTools) {
-        if (seenNames.has(tool.name) || seenNames.has(tool.canonicalId)) {
-          throw createSdkError(ErrorCode.DuplicateRegistration, "errors.mcp_duplicate_tool", { args: { tool: tool.name } });
-        }
-        seenNames.add(tool.name);
-        seenNames.add(tool.canonicalId);
-        if (binding.toolAllowlist && !binding.toolAllowlist.includes(tool.name) && !binding.toolAllowlist.includes(tool.canonicalId)) {
-          continue;
-        }
-        filtered.push(tool);
-      }
-      const catalogDigest = digestStructured(filtered.map((t) => ({ id: t.canonicalId, v: t.version, schema: t.inputSchema })));
-      initialized.set(binding.serverId, { binding, catalogDigest, tools: filtered, inFlight: new Map() });
-      return {
-        serverId: binding.serverId,
-        protocolVersion: proto,
-        supportsToolsListChanged: false,
-        supportsCancellation: true,
-      };
-    },
-
-    async listTools(input): Promise<Page<ToolSpec>> {
-      const state = initialized.get(input.server);
-      if (!state) {
-        throw createSdkError(ErrorCode.InvalidContract, "errors.mcp_not_initialized", { args: { server: input.server } });
-      }
-      return { items: state.tools, snapshot: state.catalogDigest, truncated: false };
-    },
-
-    async *invoke(input: ToolRequest, call): AsyncIterable<ToolEvent> {
-      const state = initialized.get(input.server);
-      const backend = backends.get(input.server);
-      if (!state || !backend) {
-        throw createSdkError(ErrorCode.InvalidContract, "errors.mcp_not_initialized", { args: { server: input.server } });
-      }
-      // Reject catalog drift mid-session! (T12)
-      if (input.catalogDigest !== state.catalogDigest) {
-        throw createSdkError(ErrorCode.Conflict, "errors.mcp_catalog_changed_mid_session");
-      }
-      const spec = state.tools.find((t) => t.name === input.method || t.canonicalId === input.method);
-      if (!spec) {
-        throw createSdkError(ErrorCode.Denied, "errors.mcp_tool_not_authorized", { args: { method: input.method } });
-      }
-      const ac = new AbortController();
-      state.inFlight.set(input.requestId, ac);
-      const combined = AbortSignal.any([call.signal, ac.signal]);
-      try {
-        const result = await backend.invoke(spec.name, input.args, combined);
-        const serialized = JSON.stringify(result ?? {});
-        const limitBytes = Math.min(input.maxBytes, state.binding.maxResponseBytes);
-        if (Buffer.byteLength(serialized, "utf8") > limitBytes) {
-          throw createSdkError(ErrorCode.FrameTooLarge, "errors.mcp_response_too_large", { args: { limitBytes } });
-        }
-        yield {
-          kind: "result",
-          toolCallId: input.toolCallId,
-          contentRef: `mcp-${digestStructured({ req: input.requestId, serialized }).slice(0, 16)}`,
-          isError: false,
-          summary: serialized,
-        };
-      } finally {
-        state.inFlight.delete(input.requestId);
-      }
-    },
-
-    async cancel(input, call): Promise<Receipt> {
-      const state = initialized.get(input.server);
-      state?.inFlight.get(input.requestId)?.abort("mcp_cancelled");
-      state?.inFlight.delete(input.requestId);
-      return { id: `mcp-cancel-${input.requestId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(input) };
-    },
-
-    async shutdown(server, call): Promise<Receipt> {
-      const state = initialized.get(server);
-      if (state) {
-        for (const ac of state.inFlight.values()) ac.abort("mcp_shutdown");
-        state.inFlight.clear();
-        initialized.delete(server);
-      }
-      await backends.get(server)?.close?.();
-      return { id: `mcp-shut-${server}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured({ server }) };
-    },
-  };
-}
-
-export default definePlugin<{ readonly webSearch?: ControlledWebSearchConfig; readonly mcpBackends?: ReadonlyMap<string, McpServerBackend> }>({
+export default definePlugin<{
+  readonly codeSearch?: CodeSearchToolOptions;
+  readonly webSearch?: ControlledWebSearchConfig;
+  readonly mcpBackends?: ReadonlyMap<string, McpServerBackend>;
+}>({
   async activate(ctx) {
+    if (ctx.config.codeSearch) {
+      ctx.provide(Port.ToolDefinition, "search-code" as ContributionId, createPinnedCodeSearchTool(ctx.config.codeSearch));
+    }
     if (ctx.config.webSearch) {
       ctx.provide(Port.ToolDefinition, "web-search" as ContributionId, createControlledWebSearchTool(ctx.config.webSearch));
     }

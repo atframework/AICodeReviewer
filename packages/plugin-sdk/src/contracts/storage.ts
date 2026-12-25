@@ -1,13 +1,15 @@
 import { z } from "zod";
 
-import { mergeLayeredFields, type BodyRef, type Call, type Change, type LayeredConfigResolution, type Page, type RangeRef, type Receipt } from "../schemas/index.js";
+import { mergeLayeredFields, type BodyRef, type Call, type Change, type LayeredConfigResolution, type Page, type QueueLeaseGuard, type RangeRef, type Receipt } from "../schemas/index.js";
 
 // ---------------------------------------------------------------------------
 // Plugin Data Policy Config (docs/design/plugin-platform/plugin-data.md)
 // ---------------------------------------------------------------------------
 
+export const MAX_PLUGIN_UNINSTALL_RETENTION_DAYS = 30;
+
 export const pluginDataConfigSchema = z.object({
-  uninstall_retention_days: z.number().int().min(0).max(30).default(7),
+  uninstall_retention_days: z.number().int().min(0).max(MAX_PLUGIN_UNINSTALL_RETENTION_DAYS).default(7),
   migration_batch_size: z.number().int().positive().default(1000),
 }).strict();
 
@@ -89,6 +91,14 @@ export interface OutboxEntry {
   readonly topic: string;
   readonly payload: unknown;
   readonly dueAt: number;
+  readonly priority?: number;
+}
+
+export interface StateCommit {
+  readonly preconditions: readonly StatePrecondition[];
+  readonly mutations: readonly StateMutation[];
+  readonly outbox?: readonly OutboxEntry[];
+  readonly lease?: QueueLeaseGuard;
 }
 
 export interface StateRow<T = unknown> {
@@ -102,7 +112,7 @@ export interface StateRow<T = unknown> {
 export interface StateStore {
   read<T = unknown>(input: { readonly collection: string; readonly key: string; readonly version?: number }, call: Call): Promise<StateRow<T> | null>;
   scan<T = unknown>(input: { readonly collection: string; readonly prefix?: string; readonly cursor?: string; readonly limit?: number }, call: Call): Promise<Page<StateRow<T>>>;
-  commit(input: { readonly preconditions: readonly StatePrecondition[]; readonly mutations: readonly StateMutation[]; readonly outbox?: readonly OutboxEntry[] }, call: Call): Promise<Receipt>;
+  commit(input: StateCommit, call: Call): Promise<Receipt>;
   migrate(input: { readonly schema: string; readonly expected: number }, call: Call): Promise<{ readonly revision: number }>;
   capabilities?(call: Call): Promise<StorageCapabilityReport>;
 }
@@ -141,8 +151,9 @@ export interface QueueLease {
 }
 
 export interface Queue {
-  enqueue(input: { readonly topic: string; readonly key: string; readonly payload: unknown; readonly dueAt: number; readonly priority?: number }, call: Call): Promise<Receipt>;
-  claim(input: { readonly topics?: readonly string[]; readonly holderId: string; readonly ttlMs: number }, call: Call): Promise<QueueLease | null>;
+  enqueue(input: OutboxEntry, call: Call): Promise<Receipt>;
+  /** Only the host scheduler can claim across its workspaces. Other calls use their bound workspace. */
+  claim(input: { readonly topics?: readonly string[]; readonly holderId: string; readonly ttlMs: number; readonly allWorkspaces?: boolean }, call: Call): Promise<QueueLease | null>;
   renew(input: { readonly leaseId: string; readonly fence: number; readonly ttlMs: number }, call: Call): Promise<QueueLease>;
   ack(input: { readonly leaseId: string; readonly fence: number }, call: Call): Promise<Receipt>;
   retry(input: { readonly leaseId: string; readonly fence: number; readonly nextDueAt: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
@@ -154,6 +165,8 @@ export interface Cache {
   put(input: { readonly namespace: string; readonly key: string; readonly ref: BodyRef; readonly ttlMs: number; readonly expectedEpoch?: number }, call: Call): Promise<{ readonly stored: boolean; readonly epoch: number }>;
   invalidate(input: { readonly scope: string; readonly epoch: number }, call: Call): Promise<Receipt>;
 }
+
+export const PluginDataBlob = { Permission: "storage:plugin-data" } as const;
 
 export interface BlobUpload {
   readonly uploadId: string;

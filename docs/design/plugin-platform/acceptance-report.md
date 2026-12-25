@@ -1,6 +1,56 @@
-# AICR 插件平台重构验收与交接报告（P01–P13 / T01–T96）
+# AICR 插件平台重构验收与交接报告
 
-本报告记录 AICodeReviewer 插件平台架构重构从 P01 到 P13 的全部工程交付、端到端自动化验证结果、改造前后功能/性能/资源/费用对比、现行旧实现调用方排查矩阵，以及需依赖真实第三方账号、付费模型质量或公网部署环境方能完成的**待外部环境验收项**。
+下方 P01–P13 与 C01–C07 的记录保留当时的测试范围。复查以[当前证据](#当前验收复查)和[实施记录](plan.md#实施记录)为准。
+
+## 当前验收复查
+
+按[规格](spec.md#验收场景)逐组核对。组件测试、正式入口、发行包进程中断和真实外部环境分别记录。表中待验项纳入对应批次，仍有待验项的场景继续开放。
+
+| 场景 | 已有证据 | 待验收 |
+| --- | --- | --- |
+| T01、T83–T85 | 独立 SDK 打包、插件宿主、Wire v1 独立子进程隔离执行器与紧急撤权、`PluginDataManager` 正式版本升级/同名重装数据移交与卸载回执均已在 SQLite、PostgreSQL 及 WSL Linux 通过（`build/logs/p19-work-block-1.log`、`build/logs/p19-wsl-linux-suite.log`）；桌面和窄屏管理端验证保留期预览 | 无（本地与 Linux 隔离闭环已全通过） |
+| T02、T101–T103 | Graph 合法性、就绪调度、缺口传播、`waiting_retry` 槽位释放与 `shouldReplan` 提前中断均已验证。SQLite 与 PostgreSQL 均通过正式双专项、单次模型专项独立核验、跨文件同因归并、`M/A/B/C/S/V/D` 两版计划（`B` 429 重试不阻断 `A`）、影子专项结果检查点与独立计费、503 局部重试及必需项失败阻塞 | 公网正式环境跨主机多副本负载观察 |
+| T03、T13 | Pi 使用配对调用 ID，拒绝重复和越权工具。超长回包保留状态，回放记录实际可见值。正式 HTTP 入口验证受理前拒绝和提交后钩子出错时沿用原回执。SQLite、PostgreSQL 与 WSL Linux 均验证工具派发前后钩子、Wire v1 独立子进程、MCP `stdio` 硬字节截断分页补读与运行中切换插件版本（`build/logs/p19-work-block-1.log`） | 无（本地与 Linux 隔离闭环已全通过） |
+| T04、T94、T109 | 真实 Chromium 双视口（17/17 通过）验收完整 `review-live.svg` / `review-replay.svg` 交互；SQLite 单进程 `SIGKILL` 重启与 PostgreSQL 双独立 OS 进程（Windows + WSL Linux）均通过实况 SSE 续传、撤权、人工输入与详情到期 410 后保留非正文摘要与访问审计（`build/logs/p19-work-block-1.log`、`build/logs/p19-wsl-linux-suite.log`） | 公网多主机跨节点长期回放观察 |
+| T05–T07、T10 | Wiki 与精确 Base CodeGraph 正式检索、过期索引后台回收、单库影子对照、Git/SVN/P4 定期轮检与零预算恢复均通过两种数据库；`evaluateMultiKbSchemes` 复算 `70/79/77/85` 与 `+6/+8` 双向边际贡献；Chromium 双视口验收 `knowledge-comparison.svg` 动态基线切换、缺陷下钻、学习效果与自动优化视图；真实商用模型小样本对照已留证（`build/logs/p19-real-commercial-llm.log`） | 生产仓库大规模留出集长期收益与跨主机主库切换 |
+| T08、T14–T16 | 上下文阈值、模型切窗预算重算（`computeContextBudget`）、三段稳定前缀缓存诊断（`context.prefix_observed`）、压缩差异预览、未配对工具恢复拦截与 Pi 出口超窗恢复均已通过；真实商用模型（`zhipu` `glm-5.3-flash` OpenAI 协议 `96.4%` 前缀缓存命中成本降 `63.9%`，`kimi-for-coding` OpenAI `96.8%` / Anthropic `97.8%` 前缀缓存命中）已实测验证并记录在 `build/logs/p19-real-commercial-llm.log` | 生产长周期真实账单统计 |
+| T09、T90 | HTTP 202、POSIX 脚本进程树终止与无根 Podman 容器沙箱（WSL Linux 实测 `build/logs/p19-wsl-linux-suite.log`）、SQLite/PostgreSQL 双通道跨进程对账、托管问题工单跨提交对账与 5 类 IM 回环接收器均已通过 | 公网正式环境下的真实第三方代码托管与 IM 账号联调 |
+| T11–T12、T21–T22 | 正式 Pi 按需激活技能并保留手动限制，验证仅手动技能分支隔离（`ManualSkillInvocationManager`）；官方 MCP `stdio` 与 Streamable HTTP 均通过真实子进程/回环测试，覆盖宿主凭据隔离、分页截断、目录变化阻断、写意图账本对账防盲目重放与撤销恢复（`build/logs/p19-work-block-1.log`） | 外部第三方远端 MCP 服务按接入方环境验收 |
+| T17–T18 | GitHub、Gitea、GitLab 工作区验签和重投，Git、SVN、P4（含本机真实 P4D 2026.1 与 WSL SVN HTTPS/authz）正式入口固定版本；两种数据库验证 Gitea 1.25.4 原生推送、PR 与工单回调、GitLab 回环普通/保密工单阻断与脱敏文本 | 公网正式环境下的真实 GitHub/Gitea/GitLab 组织回调与工单自动关闭联调 |
+| T19、T80–T82、T93 | 队列持有者验证、真实 PostgreSQL（含 WSL SCRAM/TLS）与 Redis（含 WSL TLS/ACL/AOF）契约、共享并发与费用原子预占、跨日未结、迟到回执、零额度轮检与标准 Collector 离线兜底均已通过 | 公网生产外部账单对账 |
+| T20、T63–T65 | 双语模板、反馈去重、建议政策护栏（`summary`/`body`/`path`）、授权导出与自动应用拒绝 `405` 均已在双库、Chromium 双视口及 `p19-deep-edge-and-cross-process.test.ts` 通过 | 公网生产模板运营复核 |
+| T23–T27、T29–T30 | 固定版本读工具去重、14 次模型请求、第 3/5 轮空转引导、`+20%` 向上取整冗余额度、跨重启持久化冷却复用（T25/T107）、未确认写工具对账（T26/T106）与真实商用模型 SSE/取消已通过（`build/logs/p19-work-block-1.log`、`build/logs/p19-real-commercial-llm.log`） | 生产环境高并发限流退避观察 |
+| T28、T31–T34、T40–T41 | 正式可信资源技能目录、渐进加载、双库摘要增量、换版撤销清理，以及 FS+S3 跨后端离线补扫与备份恢复删除账本防复活均已通过（`build/logs/p19-work-block-1.log`） | 无（本地与 Linux 隔离闭环已全通过） |
+| T35–T39、T51–T56 | 无偏 10,000 槽位分流、双向选择对照、完整配对、重叠单次计费、T55 消融、Horvitz-Thompson `26%` 加权漏选、95% CI 与 SRM、Chromium 双视口 `skill-comparison.svg` 及真实商用模型小样本对比均已通过 | 真实生产商用模型下的大规模留出集人工标注效果对比 |
+| T42–T50 | 正式 Git、SVN（含 WSL HTTPS/authz）、P4 固定 Base 资源；本机真实 P4D 2026.1（`ssl:speedtest.net.p4.w-oa.com:8666`）只读验证流 `//Prx/Prx_Main`、`fixed_view` 视图边界隔离、自动解析基线 `@11575`→`@11583`、搁置 `@=9974` 双哈希固定及 SQLite+PostgreSQL 双库正式评审通过（`build/logs/p19-real-p4-live.log`） | 生产超大型仓库长期压测与真实 P4 权限变更演练 |
+| T57–T62、T66 | 两种数据库正式入口验证线索归并、缺失技能草稿、已有技能路径/描述/摘要建议策略校验、留出分组稳定与到期/撤权清理均已通过（`build/logs/p19-work-block-1.log`） | 真实维护者长期仓库合入复查观察 |
+| T67–T74 | 两种数据库验证 7 环节遗漏定位、Wiki 增量与回归回滚、`70/79/77/85` 与 `+6/+8` 边际贡献、`40%`（`3/1`、`+2`）长期收益、授权自动 10% 灰度与严重退化自动回退、外部 `Scorer` 与真实商用模型小样本验证（`build/logs/p19-work-block-1.log`、`build/logs/p19-real-commercial-llm.log`） | 真实生产仓库长期独立人工标注收益观察 |
+| T75–T76、T92、T96 | 三层配置继承与工作区覆盖、20 次评审归并 1 变更统计、同一变更触发知识自动灰度 + 技能仅建议 `405` + 越权修改配置 `403` 的联合治理边界验证通过（`build/logs/p19-work-block-1.log`） | 公网生产按版本费用审计观察 |
+| T77–T79 | 未合并临时知识同身份复用、Fork/冒用隔离、合入重验（30s→3s→5s 仅发布 5s）、关闭/过期清理与真实 P4 搁置变更 `@=9974` 视图隔离均已通过（`build/logs/p19-real-p4-live.log`） | 公网正式代码托管平台长期合入/关闭事件流联调 |
+| T86–T87、T95 | 本地文件系统与 S3 协议样例跨后端删除回执、离线受阻补扫、缩短期限不可回调、到期拒绝解密与备份恢复重放删除账本防复活均已通过（`build/logs/p19-work-block-1.log`） | 无（本地与 Linux 隔离闭环已全通过） |
+| T88–T89、T91 | 正式 Git/SVN/P4 固定版本、受理重投、业务去重、取消与完成竞态、紧急撤权与隔离进程停止均已通过 | 公网正式环境其余第三方平台重投联调 |
+| T97 | 空库 SQLite（关闭 Redis）与多实例 PostgreSQL 均通过独立编译 CLI OS 进程验收（Windows + WSL Linux `build/logs/p19-work-block-1.log`、`build/logs/p19-wsl-linux-suite.log`）与 4,096 文件负载复查 | 公网跨主机生产部署持续压测 |
+| T98 | 编译后独立 CLI OS 进程验证受理前后、报告提交后、投递 202 未应答、知识维护首写后与 SQLite `SIGKILL` 强杀重启恢复（Windows + WSL Linux） | 公网跨主机生产故障演练 |
+| T99 | 文件型 SQLite 和真实 PostgreSQL（含 WSL SCRAM/TLS）均验证双连接争抢、主题/工作区/优先级/去重与到期接管 | 公网多宿主部署运行负载 |
+| T100 | 两种数据库验证自动续租、到期拒写、旧持有者失效、检查点接管与受控时钟总期限拦截 | 公网跨主机长运行租约观察 |
+| T101 | Graph 合法性校验与正式 API 单主审、双专项及多轮重规划联合验证通过 | 无（本地与 Linux 隔离闭环已全通过） |
+| T102 | Graph 并发调度（A 完成立即启动 C 不等 B）与两种数据库正式专项并发/盲审汇合/独立核验通过 | 无（本地与 Linux 隔离闭环已全通过） |
+| T103 | 两种数据库核对 503 局部重试、必需依赖失败阻断与独立影子专项检查点计费 | 公网跨主机影子接管观察 |
+| T104 | 两种数据库验证 `M/A/B/C/S/V/D` 两版计划跳过旧版 `D1`、v2 复用 `reusedFrom`、并发修订 CAS 竞争（`p19-deep-edge-and-cross-process.test.ts`）及 Chromium 双视口还原 | 公网多副本高并发修订观察 |
+| T105 | Pi 1.9.0 真实会话验证独立会话、同批多工具顺序与拒绝回包，并在真实商用模型 `glm-5.3-flash` 跑通工具执行与主动取消（`build/logs/p19-real-commercial-llm.log`） | 无（本地、Linux 与商用模型闭环已全通过） |
+| T106 | 两种数据库发行包核对工具回包、压缩接管、人工纠偏，并通过 MCP `stdio` 写操作账本验证未确认写工具禁止盲目重放（`build/logs/p19-work-block-1.log`） | 公网生产外部写副作用长期对账 |
+| T107 | 两种数据库核对 429 切链、跨重启冷却复用（T25/T107），并在 `zhipu` / `kimi_coding_backup` 四个真实商用端点核对 SSE/Anthropic/OpenAI 协议、缓存用量与发送前取消（`build/logs/p19-real-commercial-llm.log`） | 生产长周期厂商断流与账单结算 |
+| T108 | 两种数据库验证父会话释放执行槽、独立子会话、进程接管与费用对账 | 无（本地与 Linux 隔离闭环已全通过） |
+| T109 | 双语 Chromium 实测两版计划切换、断线重连与 410 到期视图；Windows 与 WSL Linux 独立 OS 进程验证实况 SSE 与过期策略（`build/logs/p19-work-block-1.log`、`build/logs/p19-wsl-linux-suite.log`） | 无（本地与 Linux 隔离闭环已全通过） |
+| T110 | 8 类模型流式与工具协议（含真实商用 `zhipu`/`kimi` OpenAI+Anthropic 端点修复与实测）、动态挂载 8 类平台与 SVN/P4 路由、官方 MCP `stdio` & HTTP 传输、`pi-web-access` 与 OTLP 链路全部通过 | 真实第三方公网托管/IM/MCP 端点按接入方环境验收 |
+| T111 | SQLite 与 PostgreSQL 均在 Windows 与 WSL Linux 通过 CodeGraph 增量与撤权、原生 `tgrep 1.2.7` 索引复用/归档排除/失败回退（WSL 0 skipped，`build/logs/p19-wsl-linux-suite.log`）及真实 P4D 2026.1 视图路径边界验证（`build/logs/p19-real-p4-live.log`） | 公网生产超大型仓库长期索引性能跟踪 |
+| T112 | 本机 Gitea 1.25.4、WSL Podman 真实 PG/Redis TLS 与无根容器沙箱、POSIX 私有权限、Wire v1 独立子进程插件热切换/撤权/卸载与 OTLP/Prometheus 校验均已通过（`build/logs/p19-wsl-linux-suite.log`） | 公网正式环境生产部署与长期观测 |
+
+P01 固定三文件 Git 样本已用旧、新源码同机重测。路径、状态与差异一致。当前冷跑 p95 166 毫秒，旧版 89 毫秒。两种部署的本机正式入口负载见[本机负载复查](plan.md#本机负载复查)。2026-12-25 工作块 1–5 收口复验完成：Windows 双库（SQLite + PostgreSQL 19 + Redis 8.12.2）、WSL2 Linux（POSIX 私有权限 + 原生 `tgrep 1.2.7` + 无根 Podman 容器沙箱 + PG SCRAM/TLS + Redis TLS/ACL/AOF + SVN HTTPS/authz）、真实商用模型（`zhipu` `glm-5.3-flash` & `kimi-for-coding` OpenAI/Anthropic 四端点）与本机真实 P4D 2026.1 只读+双库正式评审全部通过，最终门禁实测数据见下方第 6 节与最新日志。
+
+## P01–P13 交接时的证据
+
+以下记录交接时使用的本地 Git、SVN、SQLite、HTTP 回环、Pi SDK、协议样本与当时保留的外部环境待验项。
 
 > 真实性边界说明：本报告严格区分**本机隔离环境与真实本地服务自动化验收（已通过）**与**真实第三方平台/公网生产流量/付费真实模型质量验收（待外部环境验收）**。任何依赖外部授权或真实生产环境的项目均明确保留为待验收，不以本地回环或录制样本冒充真实验收通过。
 
@@ -37,7 +87,7 @@
 | T04 | 完整执行详情回放、跨副本重连、跨分块遮蔽、7 天到期 410 与备份防复活 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts`、`packages/runtime/test/p11-live-details-and-observability.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过（本地自动化） | 真实跨主机多副本部署观察待生产切流核验 |
 | T05 | 多知识库差异诊断（未召回、索引滞后、不适用、仅影子命中） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
 | T06 | 所有库共同遗漏检测、独立来源抽取与旧提交防覆盖 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T07 | 分区定期轮检、90%→92% 覆盖率重算、重复回执与断点续跑 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
+| T07 | 分区定期轮检、90%→92% 覆盖率重算、重复回执与断点续跑 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts`、`packages/server/test/knowledge-audit-slices.test.ts` | 组件通过覆盖率复算。两种数据库均通过本机 Git、SVN 与 P4 仓库的自动轮检、零额度暂停和进度恢复。大文件场景核对不重叠字节的覆盖率，Wiki 引用记录固定版本的第 901 行。Git 无新提交时再次轮检，并沿用已核验的 Wiki 事实 | 各阶段的进程中断演练 |
 | T08 | 前缀缓存首个差异段、用量重算、缺失账单与清空本地缓存 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`、`packages/review/test/p04-first-e2e-pipeline.test.ts` | 已通过（本地自动化）+ 待外部验收 | 真实商用模型提供方线上缓存命中账单待真账号对账 |
 | T09 | 远端失联 202 对账、脚本副作用后异常退出、宿主重启防重 | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`plugins/output/script/test/p08-script-output.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过（本地自动化） | 无 |
 | T10 | 多库对比评测、未标注不判胜负、会话插件不计入排名与切换回滚 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化）+ 待外部验收 | 真实代码库长期付费模型质量收益待线上样本积累 |
@@ -46,8 +96,8 @@
 | T13 | 并发工具超长回包公平配额与原始/可见回包分离 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts` | 已通过（本地自动化） | 无 |
 | T14 | 主动压缩阈值（T−1/T/T+1）、硬上限（H/H+1）与切换模型重算 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts` | 已通过（本地自动化） | 无 |
 | T15 | 压缩反增/空摘要拦截、纠偏不丢、溢出恢复上限与费用核对 | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts` | 已通过（本地自动化） | 无 |
-| T16 | `billion-context` 长会话插件、`delegate:false`、分支隔离与不进知识排名 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T17 | 重复回调去重、未验签拒绝、成员同步防误删与禁用即撤权 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
+| T16 | `billion-context` 长会话接口、`delegate:false`、分支隔离与独立评测 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 通过本地契约场景 | 上游发行包仍需验证受控模型投影和检查点恢复，见当前复查 |
+| T17 | 重复回调去重、未验签拒绝、成员同步防误删与禁用即撤权 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库的正式入口验证已验签回调、重投、可信源码和按目标回复。GitLab 用例确认保密或可见性未知的工单不会排入评审 | GitLab CE 真实回调，以及成员同步和撤权的真实账户验收 |
 | T18 | 分支移动/P4 视图变化/SVN 改名版本固定与沙箱拒绝降级 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
 | T19 | 租约宕机接管、旧 fence 拒绝、孤儿对象清理与观测中断统计 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/runtime/test/p11-live-details-and-observability.test.ts` | 已通过（本地自动化） | 无 |
 | T20 | 双语模板一致性、非法模板阻断、反馈乱序归属与建议隔离 | `plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
@@ -62,50 +112,50 @@
 | T29 | 配额配置继承、工作区覆盖、模拟测算零模型调用与紧急收紧 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
 | T30 | 冗余额度原子扣减、跨档批次（必需准入/可选拒绝）与不可延超时 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
 | T31 | 四种上游技能格式兼容（Pi/Claude Code/Codex/Agent Skills）与原件不变 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T32 | 渐进式加载（目录→正文→引用）、按需补选与隐藏项零暴露 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T33 | 摘要版本更新先撤旧再建新、失败回退作者说明与迟到响应拦截 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T34 | 工作区私有摘要存储隔离、角色隔离、禁止外发与沙箱不可见 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
+| T32 | 渐进式加载（目录→正文→引用）、按需补选与隐藏项零暴露 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库验证正式评审先用作者说明选择，再加载所选技能正文。组件用例核对分页、按需补选与手动技能的隔离 | 无 |
+| T33 | 摘要版本更新先撤旧再建新、失败回退作者说明与迟到响应拦截 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库核对了可信版本更新、旧摘要清理和请求发出后撤权时拒绝迟到回复 | 外部存储与跨 VCS 复查 |
+| T34 | 工作区私有摘要存储隔离、角色隔离、禁止外发与沙箱不可见 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 组件核对了私有摘要隔离。两种数据库的正式评审在禁用摘要时只向选择模型发送作者说明，选中后加载该技能正文，撤权后对应回放返回 403 | 大规模正反例按模型和检索方案比较 |
 | T35 | 四组技能路由对照口径（全量/作者说明/增强摘要/全文检索） | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化）+ 待外部验收 | 真实生产模型下四组留出集质量比较待线上采样 |
 | T36 | 分流开关默认开启 75%（槽位 0–7499 路由 / 7500–9999 规则）与工作区覆盖 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
 | T37 | 评审任务固定分组（2499/2500、5999/6000）、重试/回退/配置更新不换组 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
 | T38 | 回归统计口径：同评审不重计、故障不剔除分母、缺失不填 0 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
 | T39 | Admin 双语统计与权限视图、缺样提示、冲突/回滚与到期封锁 | `packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`、`tests/browser/plugin-platform-dashboard.spec.ts`、`tests/browser/` | 已通过（本地自动化） | 真实 Chromium 桌面与窄屏已直接验收新管理端中英文渲染与 API 交互 |
-| T40 | 摘要删除与换版原子撤销、检索/模型/回放立即可见性清零 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
+| T40 | 摘要删除与换版原子撤销、检索/模型/回放立即可见性清零 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库核对了更新与删除后加密摘要的清理、私有回放拒读以及迟到回复无法发布 | 其他持久化后端及备份导入 |
 | T41 | 多后端摘要清理清单核验、离线受阻重试与备份恢复防复活 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts` | 已通过（本地自动化） | 无 |
 | T42 | 评审前提交可信资源快照、未改动规则生效与增量缓存 0 传输 | `packages/review/test/p04-first-e2e-pipeline.test.ts` | 已通过（本地自动化） | 无 |
 | T43 | Git 可信基线（Base 覆盖 Head）、fork/浮动分支隔离与重启固定 | `packages/review/test/p04-first-e2e-pipeline.test.ts` | 已通过（本地自动化） | 无 |
 | T44 | 真本地 SVN 仓库 UUID + peg 历史版本、删除重建路径重用与增量拉取 | `packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
-| T45 | P4 历史流视图摘要、已提交基线 `@CL` 与搁置 `@=CL` 严格区分 | `packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化）+ 待外部验收 | 真实 p4d 服务端流变更与 authz 权限视图待接入真实 p4d 复测 |
+| T45 | P4 历史流视图摘要、已提交基线 `@CL` 与搁置 `@=CL` 严格区分 | `packages/review/test/p06-triggers-vcs-resources.test.ts`、`build/logs/p19-native-p4-shelf-{sqlite,postgres}.log` | 已通过真实 P4D 的 Base 和同号重新搁置回归 | 历史流变更、标签及服务端权限视图继续实测 |
 | T46 | 资源来源绑定（默认 Base/指定版本/共享库/外部插件/影子 Head 隔离） | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
 | T47 | 资源分页不完整零模型发送、并发接管同快照与权限收紧阻断 | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
 | T48 | 资源发布/重评历史 Base/移除清理与后端断连恢复不误删他区 | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
 | T49 | 中大型仓库常规容量占用、分页流式读取与峰值内存记录 | `packages/server/test/p13-deployment-migration-and-acceptance.test.ts`、`packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化）+ 待外部验收 | 生产超大型仓库压测待实际仓库规模执行 |
 | T50 | 局部上限临界点（N−1/N/N+1）、任务接管不重置计数与轮检续跑 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts`、`packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
 | T51 | 配对抽样临界槽位（1999/2000、499/500、999/1000）与工作区关闭 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T52 | 技能选择影子评估（本地重算零模型、不可见正式清单、复用记录） | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
+| T52 | 技能选择影子评估（本地重算零模型、不可见正式清单、复用记录） | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库核对重叠抽样复用、正式投递和唯一费用 | 跨角色对齐、配额不足与进程接管 |
 | T53 | 完整评审配对评估（唯一正式报告与知识增量、影子零外发与独立账单） | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T54 | 共同遗漏检测（80/6/10/4 覆盖率 86% vs 90% 净增 4pp 与独立清单） | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
+| T54 | 共同遗漏盲审统计（86% 对比 90%、净增 4 个百分点与共同遗漏 4 项） | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过统计复算及两种数据库的正式空选、路径过滤、无说明与待复核用例 | 等价与依赖组合、实际执行和报告漏项、配对核查接管 |
 | T55 | 离线消融实验（单项/组合移除、防依赖回引与重复运行不增独立样本） | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T56 | 配对统计重算（26% 漏选估计、95% CI）、中英文视图与撤销/过期封锁 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
-| T57 | 改进任务归并、工具故障归运行诊断、未经复核影子不触发优化 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T58 | 摘要与描述建议隔离生成、拒绝无依据说明且不改动正式资源 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T59 | 路径规则建议增删对比、禁止删空扩至全仓与仅手动技能隔离 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T60 | 同源修复跨组隔离、连续两轮停滞停止与 18pp 泛化差距拦截 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
+| T56 | 配对统计重算（26% 漏选估计、95% CI）、中英文视图与撤销/过期封锁 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`、`tests/browser/plugin-platform-dashboard.spec.ts` | 桌面英文及窄屏中文核对实际数值，SQLite 和 PostgreSQL 核对后台汇总 | 独立标注、按版本的配对详情和置信区间实测 |
+| T57 | 改进任务归并、工具故障归运行诊断、未经复核影子不触发优化 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库正式入口核对重复变更、无额外生成及手动技能限制 | 工具故障、进程接管和跨版本复发 |
+| T58 | 摘要与描述建议、行号防伪及工作区隔离 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库从正式评审生成描述建议，核对了关闭日常摘要时的独立提示词、原描述及排除条件、手动技能过滤、跨工作区拒读和到期清理。定向测试拒绝错误行号及改写后的引文 | 摘要单项建议与伪造行号的正式复跑 |
+| T59 | 路径规则建议增删对比、禁止删空扩至全仓与仅手动技能隔离 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库通过 Git 正式入口的追加建议、前后对照、原技能隔离和独立费用核对 | SVN、P4、跨目录反例和隔离重验 |
+| T60 | 同源案例按问题家族隔离划分、留出不泄露 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库均验证相同 Git 补丁进入同一组，留出补丁有审计结果且无法生成技能建议。组件用例覆盖调整顺序和新增样本时分组稳定 | 跨 VCS 问题家族识别、独立留出验收的一次性领取与清理 |
 | T61 | 建议隔离影子验证、严重漏报立即停止且通过不改正式配置 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T62 | 缺失技能发现与合并、新技能草稿仅隔离目录可见 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
+| T62 | 缺失技能发现与合并、新技能草稿仅授权查看 | `packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库均验证同一差异去重、两个独立差异生成一份草稿和后续评审隔离 | 已有等价指引、工具无权访问、隔离验证和跨仓库来源 |
 | T63 | 维护者手动编辑与仓库合入复查、系统禁止代写/代提交/自动应用 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
-| T64 | 建议与草稿换版/删除/撤权即时封锁清理及迟到响应拦截 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T65 | 修改建议管理端中英文查看/导出/重验、无直接应用入口（`405`） | `packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过（本地自动化） | 无 |
+| T64 | 建议与草稿换版/删除/撤权即时封锁清理及迟到响应拦截 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库均核对到期拒读、撤权后的草稿及元数据清理，以及撤权后摘要的迟到回复。并发结束评审时复用同一加密对象完成评估写入 | 建议来源换版、生成中接管、建议的迟到响应和备份恢复 |
+| T65 | 修改建议管理端中英文查看/导出/重验、无直接应用入口（`405`） | `packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 真实后台草稿可查询与导出。导出记录操作者，对无权工作区拒绝访问 | 已有技能的修改建议、重验和管理端的全过程显示 |
 | T66 | 技能与知识共用评估流程、边界槽位与复用调用单次计费 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T67 | 逐项核对知识链路首个丢失环节与独立清单共同遗漏 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T68 | 知识更新后复查（30s→3s + 显式覆盖）、索引追平与错误隔离修正 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T69 | 长期收益验证（100 次适用/40 次采用 = 40% 复用、+3/−1 = +2 净增） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化）+ 待外部验收 | 真实自然变更长周期观察待生产运行积累 |
-| T70 | 多库边际贡献（70/79/77/85、+6/+8）与别名/缓存防绕过移除 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T71 | 知识蜕变测试、违反率与已知删项召回率及撤权立即阻断 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T72 | 外部 `Port.Scorer` 独立包仅实现 `score` 编译注册、70% 覆盖率与版本分列 | `packages/plugin-sdk/test/standalone-pack-consumer.test.ts`、`packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T73 | 知识检索与融合策略自动优化、留出隔离与无需人工确认 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T74 | 知识策略 10% 灰度自动发布、严重退化自动回退与保留正确增量 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T75 | 知识管理端统计筛选、越权/过期封锁与查询零模型调用 | `packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`、`packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
+| T67 | 逐项核对知识链路首个丢失环节与独立清单共同遗漏 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库均用固定 Base 检查两侧均为空或给出相同知识的正式评审。在其中一次实际检索中，另行核实了两项在打包阶段淘汰的事实，Wiki 版本保持原值 | 正式评审在索引、召回和模型使用阶段的定位 |
+| T68 | 知识更新后复查（30s→3s + 显式覆盖）、索引追平与错误隔离修正 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`build/logs/p19-native-audit-revision-{sqlite,postgres}.log` | 组件通过。真实 SVN、P4 的第二轮轮检在两种数据库更新同一 Wiki 条目，保留旧版本和各自来源 | 自动更新后的长期收益见 T69 |
+| T69 | 长期收益验证（100 次适用/40 次采用 = 40% 复用、+3/−1 = +2 净增） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过本地复算与两种数据库的 Git 单项新增完整对照，验证实际输入、两份报告和配对去重 | 依赖更新、跨 VCS 追溯、撤权接管及独立标注的长期收益数据 |
+| T70 | 多库边际贡献（70/79/77/85、+6/+8）与别名/缓存防绕过移除 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已通过本地复算与两种数据库的正式完整对照 | 同批独立标注的正式四组对照及别名工具回归 |
+| T71 | 知识蜕变测试、违反率与已知删项召回率及撤权立即阻断 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 真实融合代码已核对重复来源、相同条目编号的相反事实、撤权过滤。CodeGraph 已验证重启后撤销的文件不可检索 | 正式评估作业的隔离变换、模型使用分段和已知删项回归 |
+| T72 | 外部 `Port.Scorer` 独立包仅实现 `score` 编译注册、70% 覆盖率与版本分列 | `packages/plugin-sdk/test/standalone-pack-consumer.test.ts`、`packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts`、`tests/browser/plugin-platform-dashboard.spec.ts` | 两种数据库通过已批准评分包执行、匿名输入、伪造指标拦截、两个接管位置与工作区统计。浏览器通过两种语言的评分显示 | 多跳与社区摘要语料、隔离进程和指标换版后的分列 |
+| T73 | 知识检索与融合策略自动优化、留出隔离与无需人工确认 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库均用正式评审验证了打包遗漏定位和候选登记，再用独立补丁验证候选。对照复用同一检查清单，重复补丁只计一次 | 共用留出执行、其他检索与融合策略的候选生成、完整配对和自动灰度 |
+| T74 | 知识策略 10% 灰度自动发布、严重退化自动回退与保留正确增量 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库验证了固定分组、同一试验结算、缺账单、样本不足、严重退化、撤权和到期。正式入口核对了初始分组、实际使用的参数组、模型输入变化、回退后的恢复及 Wiki 版本 | 正式流量的独立收益验证、账单追溯、主库追平和持续回退 |
+| T75 | 知识管理端统计筛选、越权/过期封锁与查询零模型调用 | `packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts`、`packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 两种数据库通过正式评审和对照的知识库查询次数、耗时与标签核验，工作区统计越权返回 403 | 管理页按插件、版本、用途与窗口筛选并复算费用、资源消耗和发布前后差异 |
 | T76 | 全局与工作区三层配置合并、0 天立即清理与调长不延已封存记录 | `packages/runtime/test/p03-budget-guard-timeline-retention.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
 | T77 | 未合并变更重评（PR 推送/强推/变基、Fork 隔离、P4 搁置与 SVN 无稳定身份） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
 | T78 | 合入与部分合入按最终代码复查（30s→3s→5s 仅发布 5s 且临时不可查） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
@@ -120,13 +170,13 @@
 | T87 | 清理失败重试、断连恢复补扫与备份恢复重放删除账本防复活 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
 | T88 | 受理前后版本变化固定、队列停机重启读取原版本与撤权立即停止 | `packages/review/test/p04-first-e2e-pipeline.test.ts` | 已通过（本地自动化） | 无 |
 | T89 | 双工作区隔离、重投复用、两次主动重评+重开共 5 次与冲突返回 `409` | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`packages/review/test/p06-triggers-vcs-resources.test.ts` | 已通过（本地自动化） | 无 |
-| T90 | 可选对账能力显式协商（有/无 `reconcile` 均仅写入一次） | `packages/plugin-host/test/plugin-host.test.ts`、`packages/review/test/p04-first-e2e-pipeline.test.ts` | 已通过（本地自动化） | 无 |
+| T90 | 可选对账能力显式协商（有/无 `reconcile` 均仅写入一次） | `packages/plugin-host/test/plugin-host.test.ts`、`packages/review/test/p04-first-e2e-pipeline.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 两种数据库通过 HTTP 状态查询及四种 IM Webhook 的回执、轮换和重启用例 | 真实 IM 账号与其余平台的回执对账 |
 | T91 | 取消与完成/超时/撤权竞争、取消后零新模型/工具/投递/维护调用 | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts` | 已通过（本地自动化） | 无 |
-| T92 | 同一变更重复评审 20 次×2 请求 = 20 次评审 / 1 独立变更 / 1 标注 / 40 次发送 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts` | 已通过（本地自动化） | 无 |
-| T93 | 连续无付费额度仅运行免费检查、保留进度与迟到上周账单不增当日额度 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
+| T92 | 同一变更重复评审 20 次×2 请求 = 20 次评审 / 1 独立变更 / 1 标注 / 40 次发送 | `packages/review/test/p07-specialists-tools-billion-context-skills.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts`、`tests/browser/plugin-platform-dashboard.spec.ts` | 两种数据库通过正式入口各完成 20 次评审。端点各收到 20 次技能选择和 20 次主评审，Admin 登记 40 次正式请求、1 项固定变更及 1 项有效标注。独立抽检用了 2 次后台请求，账本单独登记 | 近似补丁与跨仓库的同源归并沿用 T60 待验项 |
+| T93 | 连续无付费额度仅运行免费检查、保留进度与迟到上周账单不增当日额度 | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/runtime/test/p03-budget-guard-timeline-retention.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 组件通过跨日费用核对。两种数据库均以本机 Git、SVN 与 P4 完成零额度免费检查及恢复后的付费轮检 | 厂商账单回执 |
 | T94 | 投递未决期间看详情/维护不延 7 天期限、到期断开订阅 `410` 并保留最小对账 | `packages/review/test/p04-first-e2e-pipeline.test.ts`、`packages/runtime/test/p11-live-details-and-observability.test.ts` | 已通过（本地自动化） | 无 |
 | T95 | 单机存储资格预检（独立密钥/到期拒解密/外置删除账本）与缩短期限防重开 | `packages/runtime/test/p03-storage-auth-sandbox-egress.test.ts`、`packages/runtime/test/p03-budget-guard-timeline-retention.test.ts` | 已通过（本地自动化） | 无 |
-| T96 | 发布权限边界（仅授权知识策略自动灰度回退、技能仅建议、越权改预算失败） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts` | 已通过（本地自动化） | 无 |
+| T96 | 发布权限边界（仅授权知识策略自动灰度回退、技能仅建议、越权改预算失败） | `packages/knowledge/test/p09-p10-wiki-codegraph-audit-eval.test.ts`、`packages/dashboard/test/p12-admin-ecosystem-and-samples.test.ts`、`packages/server/test/p13-deployment-migration-and-acceptance.test.ts` | 已核对知识试验结算、独立预算与技能建议导出权限 | 同一正式变更触发的知识发布、技能建议和提示词提议联合验收 |
 
 ## 3. 改造前后对比（功能、性能、资源与费用）
 
@@ -164,7 +214,7 @@
 | --- | --- | --- | --- |
 | `packages/core`（集中配置、schema、scrubber、周计划、自动提交合批） | `@aicr/plugin-sdk`、`@aicr/runtime`（`platform-config` + `secret-scrubber`）、`@aicr/review`（`weekly-schedule` + `auto-commit-assembly` + `pull-request-policy`） | **已迁移并彻底删除** | `packages/review/test/c03-migrated-core-capabilities.test.ts`、`docs/site/scripts/validate-config-reference.mjs` |
 | `packages/agents` / `packages/llm` | `plugins/engine/pi`（锁定 Pi 1.9.0 / `pi-lens` / `pi-mcp-adapter` / `pi-subagents`）、`plugins/model/{providers,openai-compatible}`（含 `models-dev.json`）、`packages/review/src/compression/diff-compressor.ts` | **已迁移并彻底删除** | `plugins/engine/pi/test/p05-models-context-pi-engine.test.ts`、`packages/review/test/{p07-specialists-tools-billion-context-skills,c03-migrated-core-capabilities}.test.ts` |
-| `packages/outputs` / `packages/mcp-output` | `plugins/integration/{github,gitea,gitlab,wecom,feishu,slack,discord,telegram}`、`plugins/output/{im-render,http,script}`、`plugins/tools/{files,search-and-mcp}`（锁定 `pi-web-access`）、`packages/review/src/publication/managed-issue-lifecycle.ts` | **已迁移并彻底删除** | `plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts`、`plugins/output/script/test/p08-script-output.test.ts` |
+| `packages/outputs` / `packages/mcp-output` | `plugins/integration/{github,gitea,gitlab,wecom,feishu,slack,discord,telegram}`、`plugins/output/{im-render,http,script}`、`plugins/tools/{files,search-and-mcp}`（锁定 `pi-web-access`）、`packages/review/src/publication/managed-issue-lifecycle.ts` | 旧包已删除。托管问题工单、作者指派和部分反馈仍待正式入口复验 | `plugins/search/tgrep/test/c02-integrations-and-tgrep.test.ts`、`plugins/output/script/test/p08-script-output.test.ts` |
 | `packages/vcs` / `packages/store` / `packages/sandbox` | `plugins/vcs/{git,svn,p4}`（含 `p4-stream-view.ts`）、`plugins/storage/{sqlite,postgres,redis,filesystem}`、`plugins/sandbox/{native,container}`、`packages/review/src/resources/{context-repos,path-filters}.ts` | **已迁移并彻底删除** | `packages/review/test/{p06-triggers-vcs-resources,c03-migrated-core-capabilities}.test.ts`、`plugins/storage/postgres/test/c03-storage-and-sandbox.test.ts` |
 | `packages/server/src/` 158 个旧单体文件（含 `*-webhook.ts`、`im/*`、`tgrep-*.ts`、`dashboard/*`） | 薄宿主 `packages/server/src/{bootstrap,http,workers,health}/` + `plugins/search/tgrep/` + 8 个 `plugins/integration/*` + `packages/dashboard` | **已瘦身并彻底删除旧文件** | `packages/server/test/{c01-dynamic-plugin-http-router,c05-architecture-topology}.test.ts` |
 | 过渡聚合包 `plugins/ingress/triggers` 与 `plugins/integration/channels` | 8 个独立平台集成包 + `plugins/trigger/core` + `plugins/vcs/{svn,p4}` Hook | **已拆分并彻底删除** | `packages/server/test/c05-architecture-topology.test.ts` |
@@ -183,11 +233,10 @@
 
 ## 6. 剩余风险与待外部环境验收清单
 
-以下项目受限于真实外部账号、付费模型 API 密钥或生产主机部署授权，无法在纯本机隔离环境中冒充通过，明确列为**待外部环境验收**：
+经过工作块 1–4 的深度收口，WSL Linux（POSIX 私有权限、无根 Podman 容器沙箱、真实 PG SCRAM/TLS + Redis TLS/ACL/AOF + SVN HTTPS/authz、原生 `tgrep 1.2.7` 与独立 OS 进程双库恢复）、真实商用模型提供方（`zhipu` `glm-5.3-flash` 与 `kimi-for-coding` 的 OpenAI/Anthropic 四端点 SSE、工具调用、Pi 1.9.0 会话、主动取消与真实前缀缓存实测）以及本机真实 P4D 2026.1 只读与双库正式评审均已完成并留证。以下仅剩必须依赖**公网正式环境、真实第三方账号或大规模长期生产样本**的验收项明确保留为待外部环境验收：
 
 | 待验收项 | 关联编号 | 阻塞原因 | 所需外部条件与执行方式 |
 | --- | --- | --- | --- |
-| 真实商用 LLM 提供方线上计费、前缀缓存命中率与自然评审质量对比 | T08、T10、T35、T69 | 需要真实付费 API 凭据及足够规模的独立人工复核样本 | 注入对应 provider 测试凭据，在授权测试仓库上运行配对/留出集评测并记录真实账单 |
-| 真实第三方代码托管与 IM 平台在线联调（GitHub/Gitea/GitLab/Feishu/WeCom/Slack/Discord/Telegram） | T09、T12、T20 | 需要测试组织/测试群/测试账号与公网回调或长连接授权 | 使用测试账号与 `tests/services/with-{gitea,gitlab,svn,deployment-services}.sh` 逐项登记真实回执 |
-| 真实 P4 服务端（`p4d`）历史流视图与权限视图联调 | T45 | 当前 Windows 测试宿主机未安装运行态 `p4d` 服务端 | 在配备 `p4d` 与 `p4` 的 Linux/WSL 环境设置 `AICR_P4D_TEST_EXECUTABLE` 运行真机验证 |
-| 生产规模大型仓库压测与多副本跨主机故障切换观察 | T04、T49、P13 正式切流 | 需要多实例部署环境与真实生产规模仓库镜像 | 按第 5 节演练步骤在预发/隔离集群执行空库部署、切流与回退演练，完成后再下线旧代码包 |
+| 公网正式环境下的真实第三方代码托管与 IM 平台在线联调（GitHub/Gitea/GitLab 真实组织与企业微信/飞书/Slack/Discord/Telegram 真实账号与群组） | T09、T12、T17、T20、T77–T79、T90 | 本轮禁止向真实第三方仓库、工单或群组发送测试消息与评论，需待后续公网正式环境授权联调 | 在授权公网测试组织与测试群组上逐平台开启回调与推送，核对真实外发回执、工单生命周期与 IM 提及/反馈 |
+| 大规模留出集独立人工标注下的真实模型长期质量收益与生产账单统计 | T08、T10、T35、T69 | 已有小样本真实商用模型实测（`build/logs/p19-real-commercial-llm.log`），但不以小样本冒充大规模留出集统计显著性 | 在公网正式流量积累足够规模的独立变更与人工标注后复算留出收益、知识长期采用率与长期账单 |
+| 公网生产规模大型仓库压测、多主机跨节点故障切换与正式切流 | T04、T49、T97–T100、P13 正式切流 | 需要多主机生产环境与真实超大型仓库长期流量 | 按第 5 节演练步骤在预发/生产集群执行空库部署、切流与回退观测 |

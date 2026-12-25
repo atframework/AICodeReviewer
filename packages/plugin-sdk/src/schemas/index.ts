@@ -35,6 +35,13 @@ export interface Scope {
   readonly signal: AbortSignal;
 }
 
+export interface QueueLeaseGuard {
+  readonly jobId: string;
+  readonly leaseId: string;
+  readonly holderId: string;
+  readonly fence: number;
+}
+
 export interface Call {
   readonly scope: Scope;
   readonly callId: string;
@@ -44,6 +51,8 @@ export interface Call {
   readonly attemptId: AttemptId;
   readonly permissionHandle: PermissionHandle;
   readonly fence: number;
+  /** Host-only lease identity used by transactional storage for worker writes. */
+  readonly queueLease?: QueueLeaseGuard;
   readonly deadlineMs: number;
   readonly signal: AbortSignal;
   readonly idempotencyKey?: string;
@@ -67,6 +76,7 @@ export const refSchema = z.object({
   expiresAt: z.number().int().nonnegative().optional(),
   revision: z.string().min(1).optional(),
   path: z.string().min(1).optional(),
+  range: rangeRefSchema.optional(),
 }).strict();
 
 export type Ref = z.infer<typeof refSchema>;

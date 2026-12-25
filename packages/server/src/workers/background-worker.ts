@@ -1,10 +1,19 @@
 import type { Call } from "@aicr/plugin-sdk";
-import type { PluginDataManager, TimelineStore } from "@aicr/runtime";
+import type { BlobStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { PluginDataManager, PurgeBackendAdapter, TimelineStore } from "@aicr/runtime";
 
 export interface BackgroundWorkerOptions {
   readonly timelineStore: TimelineStore;
   readonly pluginDataManager: PluginDataManager;
+  readonly blobStore: BlobStore;
+  readonly purgeBackends: readonly PurgeBackendAdapter[];
   readonly makeSystemCall: () => Call;
+  readonly sweepSkills?: (call: Call) => Promise<void>;
+  readonly sweepRepositorySearch?: () => Promise<void>;
+  readonly sweepCodeGraph?: () => Promise<void>;
+  readonly scheduleKnowledgeAudits?: (call: Call) => Promise<void>;
+  readonly sweepTemporaryKnowledge?: (call: Call) => Promise<void>;
+  readonly sweepPluginInstallations?: () => Promise<void>;
   readonly intervalMs?: number;
   readonly now?: () => number;
 }
@@ -38,10 +47,45 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
         // Non-fatal background sweep error; retry next cycle.
       }
       try {
-        const due = await options.pluginDataManager.runUnattendedPurgeSweep([], call);
+        const due = await options.pluginDataManager.runUnattendedPurgeSweep(options.purgeBackends, call);
         pluginDataSwept = due.verifiedPurged.length;
       } catch {
         // Non-fatal background sweep error; retry next cycle.
+      }
+      try {
+        await options.blobStore.sweep((options.now ?? Date.now)(), call);
+      } catch {
+        // Non-fatal background sweep error; retry next cycle.
+      }
+      try {
+        await options.sweepSkills?.(call);
+      } catch {
+        // An unfinished stage remains registered for the next sweep.
+      }
+      try {
+        await options.sweepRepositorySearch?.();
+      } catch {
+        // Snapshot retirement is retried on the next sweep.
+      }
+      try {
+        await options.sweepCodeGraph?.();
+      } catch {
+        // Superseded CodeGraph indexes are retried on the next sweep.
+      }
+      try {
+        await options.scheduleKnowledgeAudits?.(call);
+      } catch {
+        // The next sweep checks the durable schedule again.
+      }
+      try {
+        await options.sweepTemporaryKnowledge?.(call);
+      } catch {
+        // Sealed scopes remain inaccessible while purge is retried.
+      }
+      try {
+        await options.sweepPluginInstallations?.();
+      } catch {
+        // Durable authorization still blocks revoked routes until reload succeeds.
       }
       return { timelinesSwept, pluginDataSwept };
     })().finally(() => {

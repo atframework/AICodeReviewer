@@ -1,13 +1,13 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.output.script",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "output",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.output.delivery", "id": "script" }
+    { "port": "output", "id": "script", "version": 1 }
   ],
-  "permissions": ["sandbox:approved_script"]
+  "permissions": [
+    "sandbox:approved_script"
+  ]
 }

@@ -51,6 +51,24 @@ export interface DiscordPluginConfig {
 
 const CORRELATION_COLLECTION = "discord_external_correlation";
 const FEEDBACK_COLLECTION = "discord_feedback_events";
+const DISCORD_WEBHOOK_TEXT_LIMIT = 2000;
+const DISCORD_SUPPRESS_EMBEDS = 1 << 2;
+
+export const discordIncomingWebhook = {
+  payload(text: string) {
+    return { content: text.slice(0, DISCORD_WEBHOOK_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/u, ""),
+      allowed_mentions: { parse: [] }, flags: DISCORD_SUPPRESS_EMBEDS };
+  },
+  confirm(status: number, body: string) {
+    if (status !== 200) return undefined;
+    try {
+      const result = JSON.parse(body) as { readonly id?: unknown } | null;
+      return typeof result?.id === "string" && /^[1-9][0-9]{0,19}$/u.test(result.id) ? { remoteRef: result.id } : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+} as const;
 
 export function verifyDiscordLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(DISCORD_LOCALES["zh-CN"], DISCORD_LOCALES.en);

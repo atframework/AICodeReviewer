@@ -4,6 +4,7 @@ import {
   createSdkError,
   digestStructured,
   ErrorCode,
+  SdkError,
   type Call,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
@@ -23,7 +24,7 @@ const REVOCATION_COLLECTION = "resource_revocation";
 
 export interface CommittedResourceAsset {
   readonly id: string;
-  readonly kind: "instruction" | "skill" | "prompt" | "agent_rule";
+  readonly kind: "instruction" | "skill" | "skill_policy" | "prompt" | "agent_rule";
   readonly path: string;
   readonly objectId: string;
   readonly revision: string;
@@ -44,8 +45,9 @@ export interface ResourcePhaseStats {
 export interface CommittedResourceSnapshot {
   readonly manifest: ResourceManifest;
   readonly sourceMode: AgentResourcesConfig["source"]["mode"];
-  readonly trustedRevision: string;
+  readonly trustedRevision?: string;
   readonly assets: readonly CommittedResourceAsset[];
+  readonly gaps?: readonly { readonly id: string; readonly reason: string }[];
   readonly stats: ResourcePhaseStats;
   readonly committedAt: number;
 }
@@ -63,6 +65,8 @@ function classifyResourcePath(path: string): CommittedResourceAsset["kind"] | nu
   ) {
     return "skill";
   }
+  if ((lower.startsWith(".agents/skills/") || lower.startsWith(".codex/skills/")) &&
+      lower.endsWith("/agents/openai.yaml")) return "skill_policy";
   if (lower.startsWith(".cursor/rules/") && (lower.endsWith(".md") || lower.endsWith(".mdc"))) {
     return "agent_rule";
   }
@@ -104,172 +108,180 @@ export class AgentResourceManager {
     readonly readVcsBody: (bodyId: string) => Buffer | undefined;
     readonly revisions: RevisionSet;
     readonly config?: AgentResourcesConfig;
+    readonly trustedRevisions?: RevisionSet;
+    readonly extraRevisions?: readonly { readonly binding: string; readonly namespace: string; readonly revisions: RevisionSet }[];
+    readonly sourceGaps?: readonly { readonly id: string; readonly reason: string }[];
   }, call: Call): Promise<CommittedResourceSnapshot> {
     const cfg = input.config ?? DEFAULT_AGENT_RESOURCES_CONFIG;
-    // Enforce Base-vs-Head trust boundary: default "base" pins to baseRevision (falls back to head only on root commit with no base).
-    const trustedRevision =
-      cfg.source.mode === "trusted_head" || cfg.source.mode === "shadow_head"
-        ? input.revisions.headRevision
-        : input.revisions.baseRevision ?? input.revisions.headRevision;
-
-    const pinDigest = digestStructured({
-      repo: input.revisions.repositoryId,
-      version: trustedRevision,
-      viewDigest: input.revisions.viewDigest,
-    });
-    const pin: SourcePin = {
-      binding: "primary-vcs",
-      repository: input.revisions.repositoryId,
-      version: trustedRevision,
-      viewDigest: input.revisions.viewDigest,
-      kind: input.revisions.kind,
-      proof: {
-        id: `pin-${pinDigest.slice(0, 16)}`,
-        kind: "vcs_pin",
-        digest: pinDigest,
-        byteLength: 0,
-        mediaType: "application/json",
-        scope: `workspace:${input.workspaceUid}`,
-        revision: trustedRevision,
-      },
-    };
-
-    // Phase 1: DISCOVERY — enumerate tree at pinned trustedRevision without mutating working tree
-    const discovered: { readonly entry: Entry; readonly kind: CommittedResourceAsset["kind"] }[] = [];
-    let cursor: string | undefined;
-    let scannedEntries = 0;
-
-    do {
-      const page = await input.source.listTree(
-        {
-          pin,
-          root: ".",
-          ...(cursor ? { cursor } : {}),
-          limit: { currency: "USD", maxCalls: cfg.limits.page_size, maxBytes: cfg.limits.max_bytes },
+    const manifestId = `res-snap-${input.runId}`;
+    const previous = await this.stateStore.read<CommittedResourceSnapshot>({ collection: SNAPSHOT_COLLECTION, key: manifestId }, call);
+    if (previous) {
+      await this.assertSnapshotAccess(previous.value, input.workspaceUid, call);
+      return previous.value;
+    }
+    if (input.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.Denied, "errors.resource_workspace_denied");
+    }
+    const deadlineMs = Math.min(call.deadlineMs, this.now() + cfg.limits.deadline_ms);
+    const signal = AbortSignal.any([call.signal, AbortSignal.timeout(Math.max(1, deadlineMs - this.now()))]);
+    call = { ...call, deadlineMs, signal, scope: { ...call.scope, deadlineMs, signal } };
+    const revocationKey = { collection: REVOCATION_COLLECTION, key: input.workspaceUid };
+    const revRow = await this.stateStore.read<{ readonly seq: number }>(revocationKey, call);
+    if (cfg.source.mode === "trusted_ref" && !input.trustedRevisions) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.resource_trusted_ref_missing");
+    }
+    const primary = input.trustedRevisions ?? input.revisions;
+    // Head in shadow mode belongs to a separate review. A root commit has no Base resources.
+    const trustedRevision = cfg.source.mode === "trusted_ref" || cfg.source.mode === "trusted_head"
+      ? primary.headRevision : primary.baseRevision;
+    const sources = [
+      ...(trustedRevision ? [{
+        revisions: primary, version: trustedRevision,
+        binding: cfg.source.mode === "trusted_ref" ? cfg.source.binding : "primary-vcs", namespace: "",
+      }] : []),
+      ...(input.extraRevisions ?? []).map(({ revisions, binding, namespace }) => ({ revisions, binding, namespace, version: revisions.headRevision })),
+    ];
+    const pins = sources.map(({ revisions, version, binding, namespace }) => {
+      const pinDigest = digestStructured([revisions.repositoryId, revisions.viewDigest, version, binding, namespace]);
+      const pin: SourcePin = {
+        binding, repository: revisions.repositoryId, ...(revisions.repositoryPath ? { repositoryPath: revisions.repositoryPath } : {}),
+        version, viewDigest: revisions.viewDigest, kind: revisions.kind,
+        proof: {
+          id: `pin-${pinDigest.slice(0, 16)}`, kind: "vcs_pin", digest: pinDigest, byteLength: 0,
+          mediaType: "application/json", scope: `workspace:${input.workspaceUid}`, revision: version,
         },
-        call,
-      );
-      for (const entry of page.items) {
-        scannedEntries += 1;
-        if (scannedEntries > cfg.limits.max_entries) {
-          throw createSdkError(ErrorCode.QuotaExceeded, "errors.resource_max_entries_exceeded");
+      };
+      return { pin, namespace };
+    });
+
+    type Discovered = Pick<CommittedResourceAsset, "id" | "kind"> & { readonly entry: Entry };
+    const discovered = new Map<SourcePin, Discovered[]>();
+    const ids = new Set<string>();
+    const enabled = new Set(cfg.enabled_providers);
+    const providers = { instruction: "instructions", agent_rule: "instructions", skill: "skills", skill_policy: "skills", prompt: "prompts" };
+    let scannedEntries = 0;
+    for (const { pin, namespace } of pins) {
+      const entries: Discovered[] = [];
+      discovered.set(pin, entries);
+      const cursors = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        signal.throwIfAborted();
+        const page = await input.source.listTree({
+          pin, root: ".", ...(cursor ? { cursor } : {}),
+          limit: { currency: "USD", maxCalls: cfg.limits.page_size, maxBytes: cfg.limits.max_bytes },
+        }, call);
+        for (const entry of page.items) {
+          if (++scannedEntries > cfg.limits.max_entries) throw createSdkError(ErrorCode.QuotaExceeded, "errors.resource_max_entries_exceeded");
+          if (entry.type !== "file") continue;
+          const kind = classifyResourcePath(entry.path);
+          if (!kind || !enabled.has(providers[kind])) continue;
+          const id = `${namespace ? `${namespace}/` : ""}${kind}:${entry.path}`;
+          if (ids.has(id)) throw createSdkError(ErrorCode.Conflict, "errors.resource_id_duplicate", { args: { id } });
+          ids.add(id);
+          entries.push({ entry, kind, id });
         }
-        if (entry.type !== "file") continue;
-        const kind = classifyResourcePath(entry.path);
-        if (kind) {
-          discovered.push({ entry, kind });
-        }
-      }
-      cursor = page.next;
-    } while (cursor);
+        cursor = page.next;
+        if (cursor && cursors.has(cursor)) throw createSdkError(ErrorCode.Conflict, "errors.resource_tree_cursor_repeated");
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+    }
 
     // Phase 2: INCREMENTAL TRANSFER — reuse cached blobs by (workspaceUid, objectId)
     let transferFetchedFromVcs = 0;
     let transferCacheHits = 0;
     let transferBytes = 0;
     const assets: CommittedResourceAsset[] = [];
-    const toFetch: { readonly entry: Entry; readonly kind: CommittedResourceAsset["kind"] }[] = [];
-
-    for (const item of discovered) {
-      const cacheKey = `${input.workspaceUid}:${input.revisions.repositoryId}:${item.entry.objectId}`;
-      const cached = await this.stateStore.read<{ readonly blobVersion: string; readonly digest: string; readonly byteLength: number }>(
-        { collection: BLOB_CACHE_COLLECTION, key: cacheKey },
-        call,
-      );
-      if (cached) {
-        const stillExists = await this.blobStore.head(cached.value.blobVersion, call);
-        if (stillExists) {
-          transferCacheHits += 1;
-          assets.push({
-            id: `${item.kind}:${item.entry.path}`,
-            kind: item.kind,
-            path: item.entry.path,
-            objectId: item.entry.objectId,
-            revision: trustedRevision,
-            blobVersion: cached.value.blobVersion,
-            digest: cached.value.digest,
-            byteLength: cached.value.byteLength,
-          });
-          continue;
+    type CachedBody = Pick<CommittedResourceAsset, "blobVersion" | "digest" | "byteLength">;
+    const gaps = [...(input.sourceGaps ?? [])];
+    const cacheFor = (pin: SourcePin, entry: Entry) => ({
+      collection: BLOB_CACHE_COLLECTION,
+      key: digestStructured([input.workspaceUid, pin.kind, pin.repository, pin.repositoryPath ?? "", entry.objectId]),
+    });
+    const assemble = (pin: SourcePin, item: Discovered, body: CachedBody): CommittedResourceAsset => ({
+      id: item.id, kind: item.kind, path: item.entry.path, objectId: item.entry.objectId, revision: pin.version, ...body,
+    });
+    const batchSize = Math.min(128, cfg.limits.page_size);
+    for (const [pin, entries] of discovered) {
+      const toFetch = [];
+      for (const entry of entries) {
+        signal.throwIfAborted();
+        const cached = await this.stateStore.read<CachedBody>(cacheFor(pin, entry.entry), call);
+        if (cached && await this.blobStore.head(cached.value.blobVersion, call)) {
+          assets.push(assemble(pin, entry, cached.value));
+          transferCacheHits++;
+        } else {
+          toFetch.push(entry);
         }
       }
-      toFetch.push(item);
-    }
-
-    if (toFetch.length > 0) {
-      const readItems = await input.source.readMany(
-        {
-          pin,
-          items: toFetch.map((t) => ({ path: t.entry.path, objectId: t.entry.objectId })),
-          limit: { currency: "USD", maxBytes: cfg.limits.max_bytes },
-        },
-        call,
-      );
-      for (let i = 0; i < toFetch.length; i += 1) {
-        const target = toFetch[i]!;
-        const readRes = readItems[i];
-        if (!readRes || readRes.state !== "ok") continue;
-        const buf = input.readVcsBody(readRes.value.id);
-        if (!buf) continue;
-        transferFetchedFromVcs += 1;
-        transferBytes += buf.byteLength;
-
-        const digest = createHash("sha256").update(buf).digest("hex");
-        const upload = await this.blobStore.begin(
-          {
-            scope: `resources:${input.workspaceUid}:${input.revisions.repositoryId}`,
-            mediaType: "text/markdown; charset=utf-8",
-          },
-          call,
-        );
-        const part = await this.blobStore.part({ uploadId: upload.uploadId, index: 1, digest, body: buf }, call);
-        const completed = await this.blobStore.complete({ uploadId: upload.uploadId, parts: [part.partRef] }, call);
-
-        const cacheKey = `${input.workspaceUid}:${input.revisions.repositoryId}:${target.entry.objectId}`;
-        const existingCache = await this.stateStore.read({ collection: BLOB_CACHE_COLLECTION, key: cacheKey }, call);
-        await this.stateStore.commit(
-          {
-            preconditions: [{ collection: BLOB_CACHE_COLLECTION, key: cacheKey, expectedVersion: existingCache ? existingCache.version : null }],
-            mutations: [
-              {
-                collection: BLOB_CACHE_COLLECTION,
-                op: "put",
-                key: cacheKey,
-                value: { blobVersion: completed.version, digest, byteLength: buf.byteLength },
-              },
-            ],
-          },
-          call,
-        );
-
-        assets.push({
-          id: `${target.kind}:${target.entry.path}`,
-          kind: target.kind,
-          path: target.entry.path,
-          objectId: target.entry.objectId,
-          revision: trustedRevision,
-          blobVersion: completed.version,
-          digest,
-          byteLength: buf.byteLength,
-        });
+      for (let i = 0; i < toFetch.length; i += batchSize) {
+        signal.throwIfAborted();
+        const batch = toFetch.slice(i, i + batchSize);
+        const remaining = cfg.limits.max_bytes - transferBytes;
+        if (remaining <= 0) {
+          for (const { id } of batch) gaps.push({ id, reason: "resource_max_bytes_exceeded" });
+          continue;
+        }
+        const read = await input.source.readMany({
+          pin, items: batch.map(({ entry }) => ({ path: entry.path, objectId: entry.objectId })),
+          limit: { currency: "USD", maxBytes: remaining },
+        }, call);
+        for (const [index, item] of batch.entries()) {
+          const result = read[index];
+          const body = result?.state === "ok" && result.path === item.entry.path ? input.readVcsBody(result.value.id) : undefined;
+          if (!body || transferBytes + body.byteLength > cfg.limits.max_bytes) {
+            gaps.push({ id: item.id, reason: body ? "resource_max_bytes_exceeded" : "resource_content_unavailable" });
+            continue;
+          }
+          transferBytes += body.byteLength;
+          transferFetchedFromVcs++;
+          const digest = createHash("sha256").update(body).digest("hex");
+          const upload = await this.blobStore.begin({
+            scope: `resources:${encodeURIComponent(input.workspaceUid)}:${encodeURIComponent(pin.repository)}`, mediaType: "text/markdown; charset=utf-8",
+          }, call);
+          const part = await this.blobStore.part({ uploadId: upload.uploadId, index: 1, digest, body }, call);
+          const { version } = await this.blobStore.complete({ uploadId: upload.uploadId, parts: [part.partRef] }, call);
+          const cache = cacheFor(pin, item.entry);
+          const existing = await this.stateStore.read<CachedBody>(cache, call);
+          let value: CachedBody = { blobVersion: version, digest, byteLength: body.byteLength };
+          if (existing?.value.digest === digest && await this.blobStore.head(existing.value.blobVersion, call)) {
+            await this.blobStore.delete(version, call);
+            assets.push(assemble(pin, item, existing.value));
+            continue;
+          }
+          try {
+            await this.stateStore.commit({
+              preconditions: [{ ...cache, expectedVersion: existing?.version ?? null }],
+              mutations: [{ ...cache, op: "put", value }],
+            }, call);
+          } catch (error) {
+            await this.blobStore.delete(version, call);
+            if (!(error instanceof SdkError) || error.code !== ErrorCode.Conflict) throw error;
+            const saved = await this.stateStore.read<CachedBody>(cache, call);
+            if (!saved || saved.value.digest !== digest) throw error;
+            value = saved.value;
+          }
+          assets.push(assemble(pin, item, value));
+        }
       }
+    }
+    const loadedIds = new Set(assets.map(({ id }) => id));
+    if (assets.some(({ id }) => /^instruction:(?:agents|claude)\.md$/iu.test(id))) loadedIds.add("instructions/root");
+    for (const required of cfg.required) {
+      if (!loadedIds.has(required)) throw createSdkError(ErrorCode.NotFound, "errors.resource_required_missing", { args: { required } });
     }
 
     // Sort deterministically for prefix-cache stability
-    assets.sort((a, b) => a.path.localeCompare(b.path));
+    assets.sort((a, b) => a.id.localeCompare(b.id));
 
-    const revRow = await this.stateStore.read<{ readonly seq: number }>(
-      { collection: REVOCATION_COLLECTION, key: input.workspaceUid },
-      call,
-    );
     const revocationSeq = revRow?.value.seq ?? 0;
 
-    const manifestId = `res-snap-${input.runId}`;
     const manifestDigest = digestStructured({
       runId: input.runId,
-      trustedRevision,
+      pins: pins.map(({ pin }) => pin.proof.digest),
       assets: assets.map((a) => ({ id: a.id, objectId: a.objectId, digest: a.digest })),
       revocationSeq,
+      gaps,
     });
     const scopeStr = `workspace:${input.workspaceUid}`;
     const manifest: ResourceManifest = {
@@ -277,21 +289,22 @@ export class AgentResourceManager {
       digest: manifestDigest,
       configVersion: input.configVersion,
       rootRunId: input.runId,
-      pins: [pin],
+      pins: pins.map(({ pin }) => pin),
       entries: { id: `${manifestId}:entries`, kind: "resource_entries", digest: manifestDigest, byteLength: 0, mediaType: "application/json", scope: scopeStr },
       coverage: { id: `${manifestId}:coverage`, kind: "resource_coverage", digest: digestStructured({ scannedEntries }), byteLength: 0, mediaType: "application/json", scope: scopeStr },
       revocationSeq,
-      gaps: { id: `${manifestId}:gaps`, kind: "resource_gaps", digest: digestStructured([]), byteLength: 0, mediaType: "application/json", scope: scopeStr },
+      gaps: { id: `${manifestId}:gaps`, kind: "resource_gaps", digest: digestStructured(gaps), byteLength: 0, mediaType: "application/json", scope: scopeStr },
     };
 
     const committed: CommittedResourceSnapshot = {
       manifest,
       sourceMode: cfg.source.mode,
-      trustedRevision,
+      ...(trustedRevision ? { trustedRevision } : {}),
       assets,
+      gaps,
       stats: {
         discoveryScannedEntries: scannedEntries,
-        discoveryMatchedAssets: assets.length,
+        discoveryMatchedAssets: ids.size,
         transferFetchedFromVcs,
         transferCacheHits,
         transferBytes,
@@ -300,10 +313,12 @@ export class AgentResourceManager {
       committedAt: this.now(),
     };
 
-    const existingSnap = await this.stateStore.read({ collection: SNAPSHOT_COLLECTION, key: manifestId }, call);
     await this.stateStore.commit(
       {
-        preconditions: [{ collection: SNAPSHOT_COLLECTION, key: manifestId, expectedVersion: existingSnap ? existingSnap.version : null }],
+        preconditions: [
+          { collection: SNAPSHOT_COLLECTION, key: manifestId, expectedVersion: null },
+          { ...revocationKey, expectedVersion: revRow?.version ?? null },
+        ],
         mutations: [{ collection: SNAPSHOT_COLLECTION, op: "put", key: manifestId, value: committed }],
       },
       call,
@@ -322,25 +337,8 @@ export class AgentResourceManager {
     readonly kinds?: readonly CommittedResourceAsset["kind"][];
     readonly assetIds?: readonly string[];
   }, call: Call): Promise<readonly { readonly asset: CommittedResourceAsset; readonly content: string }[]> {
-    const row = await this.stateStore.read<CommittedResourceSnapshot>(
-      { collection: SNAPSHOT_COLLECTION, key: input.manifestId },
-      call,
-    );
-    if (!row) {
-      throw createSdkError(ErrorCode.NotFound, "errors.resource_snapshot_not_found", { args: { id: input.manifestId } });
-    }
-    const revRow = await this.stateStore.read<{ readonly seq: number }>(
-      { collection: REVOCATION_COLLECTION, key: input.workspaceUid },
-      call,
-    );
-    const currentRevSeq = revRow?.value.seq ?? 0;
-    if (currentRevSeq > row.value.manifest.revocationSeq) {
-      throw createSdkError(ErrorCode.Denied, "errors.resource_snapshot_revoked", {
-        args: { id: input.manifestId, currentRevSeq, snapshotRevSeq: row.value.manifest.revocationSeq },
-      });
-    }
-
-    const selected = row.value.assets.filter((a) => {
+    const snapshot = await this.readSnapshot(input, call);
+    const selected = snapshot.assets.filter((a) => {
       if (input.kinds && !input.kinds.includes(a.kind)) return false;
       if (input.assetIds && !input.assetIds.includes(a.id)) return false;
       return true;
@@ -354,7 +352,28 @@ export class AgentResourceManager {
       }
       out.push({ asset, content: Buffer.concat(chunks).toString("utf8") });
     }
+    await this.assertSnapshotAccess(snapshot, input.workspaceUid, call);
     return out;
+  }
+
+  async readSnapshot(input: { readonly workspaceUid: WorkspaceUid; readonly manifestId: string }, call: Call): Promise<CommittedResourceSnapshot> {
+    const row = await this.stateStore.read<CommittedResourceSnapshot>({ collection: SNAPSHOT_COLLECTION, key: input.manifestId }, call);
+    if (!row) throw createSdkError(ErrorCode.NotFound, "errors.resource_snapshot_not_found", { args: { id: input.manifestId } });
+    await this.assertSnapshotAccess(row.value, input.workspaceUid, call);
+    return row.value;
+  }
+
+  async assertSnapshotAccess(snapshot: CommittedResourceSnapshot, workspaceUid: WorkspaceUid, call: Call): Promise<void> {
+    if (snapshot.manifest.entries.scope !== `workspace:${workspaceUid}` || workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.Denied, "errors.resource_workspace_denied");
+    }
+    const revRow = await this.stateStore.read<{ readonly seq: number }>({ collection: REVOCATION_COLLECTION, key: workspaceUid }, call);
+    const currentRevSeq = revRow?.value.seq ?? 0;
+    if (currentRevSeq > snapshot.manifest.revocationSeq) {
+      throw createSdkError(ErrorCode.Denied, "errors.resource_snapshot_revoked", {
+        args: { id: snapshot.manifest.id, currentRevSeq, snapshotRevSeq: snapshot.manifest.revocationSeq },
+      });
+    }
   }
 
   async revokeWorkspaceResources(workspaceUid: WorkspaceUid, call: Call): Promise<number> {

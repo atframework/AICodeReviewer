@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -51,6 +51,22 @@ describe("P03 — SQLite storage, encrypted filesystem blobs, local auth, native
 
   afterEach(() => {
     rmSync(testDir, { recursive: true, force: true });
+  });
+
+  it("an already running filesystem replica sees subsequently created keys and revocations", async () => {
+    const rootDir = join(testDir, "shared-content");
+    const a = createFilesystemBlobStore({ rootDir }).keyService;
+    const b = createFilesystemBlobStore({ rootDir }).keyService;
+    const first = await a.getOrCreateScopeKey("scope-a");
+    const second = await b.getOrCreateScopeKey("scope-b");
+    expect(b.resolveDecryptKey("scope-a")).toEqual(first);
+    expect(a.resolveDecryptKey("scope-b")).toEqual(second);
+    expect(await b.getOrCreateScopeKey("scope-a")).toEqual(first);
+
+    await b.revokeAndDestroyScopeKey("scope-a");
+    expect(() => a.resolveDecryptKey("scope-a")).toThrow(ErrorCode.Denied);
+    await expect(a.getOrCreateScopeKey("scope-a")).rejects.toThrow(ErrorCode.Denied);
+    expect(a.resolveDecryptKey("scope-b")).toEqual(second);
   });
 
   it("SQLite StateStore/ConfigStore/Queue/SessionStore: CAS rollback, lease takeover fencing, and restart recovery", async () => {
@@ -116,7 +132,8 @@ describe("P03 — SQLite storage, encrypted filesystem blobs, local auth, native
     // Worker-B writes state with fence=2; stale Worker-A (fence=1) is rejected on both queue ack and state commit
     await bundle1.stateStore.commit(
       {
-        preconditions: [{ collection: "reviews", key: "payments:r1", expectedVersion: 1, expectedFence: 2 }],
+        preconditions: [{ collection: "reviews", key: "payments:r1", expectedVersion: 1, expectedFence: 1 }],
+        lease: { jobId: lease2!.job.jobId, leaseId: lease2!.leaseId, holderId: lease2!.holderId, fence: lease2!.fence },
         mutations: [{ collection: "reviews", op: "put", key: "payments:r1", value: { status: "running", owner: "worker-B" } }],
       },
       makeCall({ fence: 2 }),
@@ -168,7 +185,9 @@ describe("P03 — SQLite storage, encrypted filesystem blobs, local auth, native
       );
       expect(recoveredRow?.value.owner).toBe("worker-B");
       expect(recoveredRow?.fence).toBe(2);
-      expect(bundle2.listPendingOutbox()).toHaveLength(1);
+      const queuedOutbox = await bundle2.queue.claim({ holderId: "worker-B", ttlMs: 5_000, topics: ["review.execute"] }, call);
+      expect(queuedOutbox?.job.key).toBe("out-r1");
+      await bundle2.queue.ack(queuedOutbox!, call);
       const snap = await bundle2.configStore.get("gen-1", call);
       expect(snap?.payload).toEqual({ maxTurns: 512 });
 
@@ -309,13 +328,14 @@ describe("P03 — SQLite storage, encrypted filesystem blobs, local auth, native
       { uploadId: upload.uploadId, index: 2, digest: createHash("sha256").update(p2).digest("hex"), body: p2 },
       call,
     );
+    expect(readdirSync(join(blobRoot, "uploads"))).toHaveLength(0);
     const completed = await blobStore.complete(
       { uploadId: upload.uploadId, parts: [ref1.partRef, ref2.partRef], condition: "if_not_exists" },
       call,
     );
 
     // Raw ciphertext on disk MUST NOT contain plaintext!
-    const rawOnDisk = readFileSync(join(blobRoot, "objects", `${completed.version}.enc`)).toString("utf8");
+    const rawOnDisk = readFileSync(join(blobRoot, "objects", completed.version, "body.enc")).toString("utf8");
     expect(rawOnDisk).not.toContain("confidential payment token");
 
     // Line-range read returns exact lines 2..3
@@ -332,7 +352,7 @@ describe("P03 — SQLite storage, encrypted filesystem blobs, local auth, native
     cpSync(keyDir, backupKeys, { recursive: true });
 
     // Shorten expiry to 1 day from now -> after 2 days decryption MUST fail even before physical sweep
-    keyService.shortenScopeExpiry("ws:payments:plugin:wiki", clock.now() + 86_400_000);
+    await keyService.shortenScopeExpiry("ws:payments:plugin:wiki", clock.now() + 86_400_000);
     clock.advance(2 * 86_400_000);
     await expect(async () => {
       for await (const _c of blobStore.read({ version: completed.version }, call)) {

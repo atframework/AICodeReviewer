@@ -20,15 +20,11 @@ Sources: `packages/core/src/prompt-manager.ts`,
 - Tool names/schema come from `createAicrOutputToolRegistry`, not prompt prose.
   Only advertise implemented tools. Preserve the base-prompt placeholders
   and test assembly after prompt edits.
-- For the current embedded runtime, keep all system prompts (including risk specialists in `prompts/system/specialists/`,
-  delegated subagents in `prompts/system/subagents/`, embedded worker defaults,
-  verifier, feedback, author identity, triage, resolution, diff summary, JSON
-  tool contract, follow-up, and progress hints) as `.system.md` files under
-  `prompts/system/`. Load them via `loadSystemPromptTemplate` /
-  `loadSystemPromptTemplateSync` (or `packages/agents/src/prompt-loader.ts`) so
-  YAML frontmatter is stripped and CRLF is normalized to LF for deterministic
-  cross-platform `promptDigest` hashes; verify asset loading in
-  `packages/server/test/prompt-assets.test.ts`.
+- Keep shared review assets under `prompts/system/`. The [built-in specialist
+  plugin](../../../plugins/policy/specialists/src/index.ts) loads its own focus
+  prompts and verifier from `plugins/policy/specialists/templates/`. Strip YAML
+  frontmatter and normalize line endings before adding the body to a session.
+  Verify the actual model input with `packages/server/test/p13-deployment-migration-and-acceptance.test.ts`.
 - During the [plugin migration](../../design/plugin-platform/extensions.md#模板常量和语言),
   move each plugin's private resources with its loader, registry, tests and
   packaging. Keep shared assets in place and verify Admin can resolve every

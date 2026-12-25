@@ -7,13 +7,14 @@ import {
   Port,
   type ContributionId,
 } from "@aicr/plugin-sdk";
+import { REVIEW_MANUAL_SKILL_ACTION } from "@aicr/plugin-sdk/agent";
 import type { AuthDecision, Authenticator, Authorizer, LoginStep } from "@aicr/plugin-sdk/contracts/auth";
 import type { Principal, RequestVerifier } from "@aicr/plugin-sdk/contracts/ingress";
 
 export interface LocalUserRecord {
   readonly username: string;
   readonly passwordHash: string;
-  readonly role: "platform_admin" | "workspace_admin" | "workspace_viewer";
+  readonly role: "platform_admin" | "workspace_admin" | "workspace_viewer" | "review_operator";
   readonly workspaces: readonly string[];
   readonly disabled?: boolean;
 }
@@ -208,7 +209,12 @@ export function createLocalAuthBundle(config: LocalAuthConfig): LocalAuthBundle 
         return { effect: "deny", scopes: [], reasonCode: "principal_expired" };
       }
 
-      const scopes = new Set(input.subject.scopes);
+      const confirmLocal = input.action === REVIEW_MANUAL_SKILL_ACTION && input.subject.domain === "local";
+      const localUser = confirmLocal ? usersByName.get(input.subject.externalId) : undefined;
+      if (confirmLocal && (!localUser || localUser.disabled)) {
+        return { effect: "deny", scopes: [], reasonCode: "user_disabled_or_missing" };
+      }
+      const scopes = new Set(localUser ? [localUser.role, ...localUser.workspaces.map((workspace) => `workspace:${workspace}`)] : input.subject.scopes);
       // Platform admin cannot be granted by workspace-scoped tokens/roles.
       if (input.action.startsWith("platform:")) {
         if (scopes.has("platform_admin")) {
@@ -230,6 +236,8 @@ export function createLocalAuthBundle(config: LocalAuthConfig): LocalAuthBundle 
         input.action.includes(":cancel") ||
         input.action.includes(":publish") ||
         input.action.includes(":steer") ||
+        input.action.includes(":followUp") ||
+        input.action === REVIEW_MANUAL_SKILL_ACTION ||
         input.action.includes(":uninstall") ||
         input.action.includes(":create");
 
@@ -238,6 +246,9 @@ export function createLocalAuthBundle(config: LocalAuthConfig): LocalAuthBundle 
       }
       if (scopes.has(input.action)) {
         return { effect: "allow", scopes: [...scopes], reasonCode: "explicit_scope_authorized" };
+      }
+      if (scopes.has("review_operator") && (input.action === REVIEW_MANUAL_SKILL_ACTION || input.action === "review:read")) {
+        return { effect: "allow", scopes: [...scopes], reasonCode: "review_operator_authorized" };
       }
       if (!isWriteAction && scopes.has("workspace_viewer")) {
         return { effect: "allow", scopes: [...scopes], reasonCode: "viewer_read_authorized" };

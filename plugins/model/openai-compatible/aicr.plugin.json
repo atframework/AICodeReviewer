@@ -1,13 +1,13 @@
 {
-  "schemaVersion": "1.0",
   "id": "aicr.model.openai-compatible",
   "version": "1.0.0",
-  "sdk": ">=1.0.0 <2.0.0",
-  "kind": "model",
-  "trust": "builtin",
+  "sdk": "^1.0.0",
+  "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "aicr.model.provider", "id": "openai-compatible" }
+    { "port": "modelProvider", "id": "openai-compatible", "version": 1 }
   ],
-  "permissions": ["egress:model"]
+  "permissions": [
+    "egress:model"
+  ]
 }

@@ -35,6 +35,7 @@ plugins/
   vcs/{git,svn,p4}/
   sandbox/{native,container,...}/
   policy/specialists/       # 角色、规划与汇合策略
+  policy/skills/            # 技能摘要插件和默认提示词
   agent-resources/{instructions,skills,specialists,prompts,mcp-descriptors}/
   skills/{bundled,repository,package,summary,index,selector}/
   context/{pi,billion-context,tool-presenter,packing}/
@@ -59,7 +60,7 @@ CLI 和 HTTP 服务统一调用同一套宿主业务用例。`dashboard` 只通�
 
 一个 SDK 包通过子路径分别导出领域接口和测试工具。只给确有替换或组合需求的能力定义端口，内部辅助函数留在所属模块。Cordis 只在 `plugin-host` 内装配和释放实例。Pi 运行单个会话，AICR 管理任务依赖、授权与恢复。技能和知识共用 `runtime/src/evaluation` 的抽样、回放、统计和预算。专项评分只实现 [Scorer](ports.md#knowledgeevaluation)，无需单独的 SDK 包或调度器。
 
-[轻量 Graph 编排器](sdd.md#轻量-graph-编排器)留在 `runtime/src/graph`，只处理计划校验、就绪判断和调度。`runtime/src/jobs` 调用存储端口领取任务、续租和恢复。`review` 提供业务规则，`server` 装配并启动 Worker。规划插件只依赖 `plugin-sdk/contracts/routing` 中的公开类型。Admin 从同一份计划和尝试记录绘图。无需独立的工作流包、图数据库或第二套任务状态。
+[轻量 Graph 编排器](sdd.md#轻量-graph-编排器)留在 `runtime/src/graph`，只处理计划校验、就绪判断和调度。`runtime/src/jobs` 调用存储端口领取任务、续租和恢复。`review` 提供业务规则，`server` 装配并启动 Worker。规划插件通过 `plugin-sdk/contracts/routing` 交换计划。内置专项和技能复用 `runtime/src/routing` 的路径匹配规则。Admin 从同一份计划和尝试记录绘图。无需独立的工作流包、图数据库或第二套任务状态。
 
 ## 允许的包依赖
 

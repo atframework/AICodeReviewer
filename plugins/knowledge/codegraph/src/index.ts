@@ -1,522 +1,368 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve, toNamespacedPath } from "node:path";
 
-import {
-  createSdkError,
-  definePlugin,
-  digestStructured,
-  ErrorCode,
-  Port,
-  type ContributionId,
-  type Page,
-  type Receipt,
-  type Ref,
-} from "@aicr/plugin-sdk";
-import type {
-  Inspection,
-  KnowledgeEvidence,
-  KnowledgeSnapshot,
-  Retriever,
-  RetrieverCaps,
-} from "@aicr/plugin-sdk/contracts/knowledge";
-import type { Indexer, IndexRef } from "@aicr/plugin-sdk/contracts/source";
+import type { CodeGraph, Node as GraphNode } from "@colbymchenry/codegraph";
+import type * as NativeCodeGraph from "@colbymchenry/codegraph";
+import { createSdkError, definePlugin, digestStructured, ErrorCode, Port, type Call, type ContributionId, type Ref } from "@aicr/plugin-sdk";
+import type { Inspection, KnowledgeEvidence, KnowledgeSnapshot, Retriever } from "@aicr/plugin-sdk/contracts/knowledge";
+import type { Indexer, IndexRef, TreeRef } from "@aicr/plugin-sdk/contracts/source";
 
-export interface GraphSymbolNode {
-  readonly nodeId: string;
-  readonly name: string;
-  readonly kind: "function" | "class" | "method" | "const";
+const require = createRequire(import.meta.url);
+const BACKEND = "codegraph";
+const VERSION = "1.6.0";
+const NATIVE_INDEX_DIR = ".codegraph";
+const MANIFEST = "index.json";
+const EXCLUDED = new Set([NATIVE_INDEX_DIR, ".git", "node_modules"]);
+const indexIdPattern = /^cg-[a-f0-9-]{36}$/u;
+const workspaceFor = (call: Call) => call.scope.workspaceUid ?? call.scope.workspaceId;
+
+interface SourceFile {
   readonly path: string;
-  readonly line: number;
-  readonly revision: string;
+  readonly digest: string;
+  readonly bytes: number;
 }
 
-export interface GraphCallEdge {
-  readonly fromNodeId: string;
-  readonly toName: string;
-  readonly toNodeId?: string;
-  readonly path: string;
-  readonly line: number;
-  readonly relation: "calls" | "dynamic_dispatch";
-  readonly confidence: "exact" | "unknown";
-}
-
-export interface CodeGraphSnapshotData {
-  readonly indexRef: IndexRef;
-  readonly scope: string;
-  readonly rootDir: string;
-  readonly files: Map<string, { readonly contentDigest: string; readonly bytes: number; readonly nodes: GraphSymbolNode[]; readonly edges: GraphCallEdge[] }>;
+interface Manifest {
+  readonly index: IndexRef;
+  readonly files: readonly SourceFile[];
   readonly builtAt: number;
+  readonly buildMs: number;
+  readonly indexedFiles: number;
+  readonly failedFiles: number;
+  readonly indexedBytes: number;
+  readonly coverage: number;
 }
 
 export interface CodeGraphConfig {
-  readonly maxDepth?: number;
-  readonly allowedPathsFilter?: (relPath: string) => boolean;
+  readonly rootDir: string;
+  readonly allowedPathsFilter?: (path: string) => boolean;
   readonly now?: () => number;
 }
 
-export interface CodeGraphBundle {
-  readonly indexer: Indexer;
-  readonly retriever: Retriever;
-  readonly inspection: Inspection;
-  /** Get callers of a symbol name within a specific pinned indexId (bounded by maxDepth). */
-  getCallers(indexId: string, symbolName: string, maxDepth?: number): readonly GraphCallEdge[];
-  /** Get all symbol nodes in a file within a pinned indexId. */
-  getNodesInFile(indexId: string, relPath: string): readonly GraphSymbolNode[];
-  /** Apply incremental delta (added/modified/deleted/renamed files) on top of an existing index! */
-  syncPaths(indexId: string, rootDir: string, paths: readonly string[], newRevision: string): IndexRef;
-  /** Revoke access to a path immediately across all active indexes (T05, T10). */
-  revokePath(relPath: string): number;
+function readJson<T>(path: string): T | undefined {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
-const SUPPORTED_EXT_RE = /\.(?:ts|tsx|mts|js|jsx|mjs|py|cpp|cc|c|h|hpp|rs|go)$/u;
+function nativeLibrary(): typeof NativeCodeGraph {
+  return require("@colbymchenry/codegraph") as typeof NativeCodeGraph;
+}
 
-function walkSourceFiles(rootDir: string, allowed?: (rel: string) => boolean): string[] {
-  const out: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      // NEVER read repository's own .codegraph or .git or node_modules or symlinks! (knowledge-plugins.md)
-      if (entry.isSymbolicLink()) continue;
-      if (entry.name === ".git" || entry.name === ".codegraph" || entry.name === "node_modules") continue;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-      } else if (entry.isFile() && SUPPORTED_EXT_RE.test(entry.name)) {
-        const rel = relative(rootDir, full).replaceAll("\\", "/");
-        if (!allowed || allowed(rel)) out.push(rel);
-      }
+export function createCodeGraphPlugin(config: CodeGraphConfig) {
+  const root = resolve(config.rootDir);
+  const now = config.now ?? Date.now;
+  // Keep the SQLite WAL path short and preserve long paths for the native Windows adapter.
+  const workspaceDir = (call: Call) => join(root, digestStructured(workspaceFor(call)).slice(0, 40));
+  const graphDir = (indexId: string, call: Call) => join(workspaceDir(call), indexId, "source");
+  const pointerPath = (scope: string, revision: string, call: Call) => join(workspaceDir(call), "by-revision", digestStructured([scope, revision]));
+  const revokedDir = (call: Call) => join(workspaceDir(call), "revoked");
+  const isAllowed = (path: string, call: Call) =>
+    config.allowedPathsFilter?.(path) !== false && !readJson<{ revoked: true }>(join(revokedDir(call), digestStructured(path)));
+
+  function manifests(call: Call): readonly Manifest[] {
+    try {
+      return readdirSync(workspaceDir(call)).flatMap((entry) => lookup(entry, call) ?? []);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
     }
-  };
-  if (existsSync(rootDir)) walk(rootDir);
-  return out.sort();
-}
+  }
 
-/**
- * Deterministic multi-language symbol & call-edge extractor:
- * - Extracts named functions, classes, methods, and exported arrow functions with exact 1-based line numbers.
- * - Extracts static call sites AND explicitly marks dynamic/bracket/callback dispatch as `confidence: "unknown"`!
- */
-function parseFileSymbolsAndEdges(
-  relPath: string,
-  content: string,
-  revision: string,
-): { readonly nodes: GraphSymbolNode[]; readonly edges: GraphCallEdge[] } {
-  const lines = content.split(/\r?\n/u);
-  const nodes: GraphSymbolNode[] = [];
-  const rawCalls: { readonly fromIdx: number; readonly callee: string; readonly line: number; readonly dynamic: boolean }[] = [];
-  let currentNodeIdx = -1;
+  function lookup(indexId: string, call: Call): Manifest | undefined {
+    if (!indexIdPattern.test(indexId)) return undefined;
+    return readJson<Manifest>(join(workspaceDir(call), indexId, MANIFEST));
+  }
 
-  const fnRe = /(?:export\s+)?(?:async\s+)?(?:function|def|fn|func)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/u;
-  const classRe = /(?:export\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\b/u;
-  const arrowRe = /(?:export\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>/u;
-  const callRe = /\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/gu;
-  const dynamicRe = /\[\s*[A-Za-z0-9_$.]+\s*\]\s*\(|\b(?:eval|apply|call|Reflect\.apply)\s*\(/u;
-  const keywords = new Set(["if", "for", "while", "switch", "catch", "return", "new", "function", "typeof", "await", "super", "constructor"]);
+  function pinned(snapshot: KnowledgeSnapshot, call: Call): Manifest | undefined {
+    const manifest = lookup(snapshot.snapshotId, call);
+    return manifest?.index.permissionPartition === snapshot.scope && manifest.index.syncedRevision === snapshot.revision ? manifest : undefined;
+  }
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const lineNum = i + 1;
-    const text = lines[i]!;
-    const fnMatch = fnRe.exec(text);
-    const clsMatch = classRe.exec(text);
-    const arrMatch = arrowRe.exec(text);
+  function authorizedScope(scope: string, call: Call): boolean {
+    const workspace = encodeURIComponent(workspaceFor(call));
+    return scope.startsWith(`${workspace}:formal:`) || scope.startsWith(`${workspace}:temporary:`);
+  }
 
-    if (fnMatch) {
-      const name = fnMatch[1]!;
-      currentNodeIdx = nodes.length;
-      nodes.push({ nodeId: `${relPath}#${name}@${lineNum}`, name, kind: "function", path: relPath, line: lineNum, revision });
-    } else if (clsMatch) {
-      const name = clsMatch[1]!;
-      currentNodeIdx = nodes.length;
-      nodes.push({ nodeId: `${relPath}#${name}@${lineNum}`, name, kind: "class", path: relPath, line: lineNum, revision });
-    } else if (arrMatch) {
-      const name = arrMatch[1]!;
-      currentNodeIdx = nodes.length;
-      nodes.push({ nodeId: `${relPath}#${name}@${lineNum}`, name, kind: "const", path: relPath, line: lineNum, revision });
-    } else if (currentNodeIdx >= 0) {
-      if (dynamicRe.test(text)) {
-        rawCalls.push({ fromIdx: currentNodeIdx, callee: "<dynamic>", line: lineNum, dynamic: true });
-      }
-      callRe.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = callRe.exec(text)) !== null) {
-        const callee = m[1]!;
-        if (!keywords.has(callee)) {
-          rawCalls.push({ fromIdx: currentNodeIdx, callee, line: lineNum, dynamic: false });
+  /** Copy only approved regular files to the private directory CodeGraph can index. */
+  function materializeTree(source: string, target: string, call: Call): SourceFile[] {
+    const files: SourceFile[] = [];
+    const visit = (dir: string, prefix: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        call.signal.throwIfAborted();
+        if (EXCLUDED.has(entry.name.toLowerCase()) || entry.isSymbolicLink()) continue;
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) visit(fullPath, path);
+        else if (entry.isFile() && isAllowed(path, call)) {
+          const contents = readFileSync(fullPath);
+          const destination = join(target, path);
+          mkdirSync(dirname(destination), { recursive: true, mode: 0o700 });
+          writeFileSync(destination, contents, { mode: 0o600 });
+          files.push({ path, bytes: contents.length, digest: createHash("sha256").update(contents).digest("hex") });
         }
       }
-    }
+    };
+    visit(source, "");
+    return files.sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  const edges: GraphCallEdge[] = rawCalls.map((c) => ({
-    fromNodeId: nodes[c.fromIdx]!.nodeId,
-    toName: c.callee,
-    path: relPath,
-    line: c.line,
-    relation: c.dynamic ? "dynamic_dispatch" : "calls",
-    confidence: c.dynamic ? "unknown" : "exact",
-  }));
-
-  return { nodes, edges };
-}
-
-function linkCrossFileEdges(files: CodeGraphSnapshotData["files"]): void {
-  const nodesByName = new Map<string, GraphSymbolNode[]>();
-  for (const f of files.values()) {
-    for (const n of f.nodes) {
-      const list = nodesByName.get(n.name) ?? [];
-      list.push(n);
-      nodesByName.set(n.name, list);
-    }
-  }
-  for (const f of files.values()) {
-    for (let i = 0; i < f.edges.length; i += 1) {
-      const e = f.edges[i]!;
-      if (e.relation === "dynamic_dispatch") continue;
-      const targets = nodesByName.get(e.toName);
-      if (targets && targets.length > 0) {
-        f.edges[i] = { ...e, toNodeId: targets[0]!.nodeId };
-      } else {
-        const { toNodeId: _removed, ...rest } = e;
-        f.edges[i] = rest;
+  async function build(tree: TreeRef, scope: string, revision: string, call: Call, previous?: Manifest): Promise<IndexRef> {
+    if (!tree.readOnly || !authorizedScope(scope, call)) throw createSdkError(ErrorCode.Denied, "errors.codegraph_scope_mismatch");
+    const library = nativeLibrary();
+    const indexId = `cg-${randomUUID()}`;
+    const output = graphDir(indexId, call);
+    mkdirSync(output, { recursive: true, mode: 0o700 });
+    const startedAt = now();
+    try {
+      const files = materializeTree(resolve(tree.rootRef), output, call);
+      const previousFiles = new Map(previous?.files.map((file) => [file.path, file.digest]));
+      const changed = files.filter((file) => previousFiles.get(file.path) !== file.digest).map((file) => file.path);
+      const kept = new Set(files.map((file) => file.path));
+      const removed = [...previousFiles.keys()].filter((path) => !kept.has(path));
+      const canSync = previous?.coverage === 1;
+      if (canSync) cpSync(join(graphDir(previous.index.indexId, call), NATIVE_INDEX_DIR), join(output, NATIVE_INDEX_DIR), { recursive: true });
+      const nativeRoot = toNamespacedPath(output);
+      const graph = canSync ? await library.CodeGraph.open(nativeRoot, { sync: false }) : await library.CodeGraph.init(nativeRoot, { index: false });
+      let stats: ReturnType<CodeGraph["getStats"]>;
+      let failedFiles = 0;
+      let discovered = 0;
+      try {
+        if (canSync) {
+          const paths = [...changed, ...removed];
+          if (paths.length) await graph.sync({ paths, signal: call.signal });
+          failedFiles = changed.filter((path) => {
+            const language = library.detectLanguage(path);
+            return language && library.isLanguageSupported(language) && !graph.getFile(path);
+          }).length;
+        } else {
+          const full = await graph.indexAll({ signal: call.signal });
+          discovered = full.filesDiscovered ?? full.filesIndexed + full.filesErrored + full.filesSkipped;
+          failedFiles = Math.max(full.filesErrored, discovered - full.filesIndexed - full.filesSkipped);
+          if (!full.success && !failedFiles) throw createSdkError(ErrorCode.InternalError, "errors.codegraph_index_failed");
+        }
+        stats = graph.getStats();
+      } finally {
+        graph.close();
       }
+      // Queries reopen the native database without syncing. Incremental builds
+      // get a new source tree, so the staged plaintext need not survive indexing.
+      for (const entry of readdirSync(output)) {
+        if (entry !== NATIVE_INDEX_DIR) rmSync(join(output, entry), { recursive: true, force: true, maxRetries: 3 });
+      }
+      call.signal.throwIfAborted();
+      if (files.some(({ path }) => !isAllowed(path, call))) throw createSdkError(ErrorCode.Denied, "errors.codegraph_scope_changed");
+      const index: IndexRef = {
+        indexId, source: tree.treeId, permissionPartition: scope, parserVersion: `codegraph-${VERSION}`,
+        manifestDigest: digestStructured(files), syncedRevision: revision,
+      };
+      const manifest: Manifest = {
+        index, files, builtAt: now(), buildMs: now() - startedAt,
+        indexedFiles: stats.fileCount, indexedBytes: stats.dbSizeBytes, failedFiles,
+        coverage: failedFiles ? stats.fileCount / Math.max(discovered, stats.fileCount + failedFiles) : 1,
+      };
+      const pending = join(dirname(output), `${MANIFEST}.tmp`);
+      writeFileSync(pending, JSON.stringify(manifest), { encoding: "utf8", mode: 0o600, flush: true });
+      renameSync(pending, join(dirname(output), MANIFEST));
+      const pointer = pointerPath(scope, revision, call);
+      const pendingPointer = `${pointer}.${indexId}`;
+      mkdirSync(dirname(pointer), { recursive: true, mode: 0o700 });
+      try {
+        writeFileSync(pendingPointer, JSON.stringify(indexId), { encoding: "utf8", mode: 0o600, flush: true });
+        renameSync(pendingPointer, pointer);
+      } finally {
+        rmSync(pendingPointer, { force: true });
+      }
+      return index;
+    } catch (error) {
+      rmSync(dirname(output), { recursive: true, force: true });
+      throw error;
     }
   }
-}
 
-/**
- * Formal first-release CodeGraph knowledge plugin (`plugins/knowledge/codegraph`, T05, T10):
- * - Independent read-only build from pinned TreeRef (never reads repo `.codegraph/` or symlinks!)
- * - Incremental path sync matching full clean rebuild node-for-node & edge-for-edge
- * - Explicit `unknown` marking for dynamic dispatch (never fabricates call edges!)
- * - Immediate path permission revocation & index expiry cleanup!
- */
-export function createCodeGraphPlugin(config: CodeGraphConfig = {}): CodeGraphBundle {
-  const now = config.now ?? Date.now;
-  const maxDepthDefault = config.maxDepth ?? 4;
-  const snapshots = new Map<string, CodeGraphSnapshotData>();
-  const latestIndexByScope = new Map<string, string>();
-  const revokedPaths = new Set<string>();
-
-  function isPathAllowed(relPath: string): boolean {
-    if (revokedPaths.has(relPath)) return false;
-    return config.allowedPathsFilter ? config.allowedPathsFilter(relPath) : true;
+  async function withIndex<T>(manifest: Manifest, call: Call, query: (graph: CodeGraph) => T): Promise<T> {
+    call.signal.throwIfAborted();
+    const graph = await nativeLibrary().CodeGraph.open(toNamespacedPath(graphDir(manifest.index.indexId, call)), { readOnly: true, sync: false });
+    try {
+      call.signal.throwIfAborted();
+      return query(graph);
+    } finally {
+      graph.close();
+    }
   }
 
-  function computeManifestDigest(files: CodeGraphSnapshotData["files"]): string {
-    const entries = [...files.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([path, f]) => ({
-        path,
-        digest: f.contentDigest,
-        nodes: f.nodes.map((n) => `${n.name}@${n.line}`),
-        edges: f.edges.map((e) => `${e.fromNodeId}->${e.toName}:${e.relation}:${e.toNodeId ?? ""}`),
-      }));
-    return digestStructured(entries);
+  function citation(manifest: Manifest, node: GraphNode, call: Call): Ref | undefined {
+    const path = node.filePath.replaceAll("\\", "/");
+    const file = manifest.files.find((source) => source.path === path);
+    if (!file || !isAllowed(path, call)) return undefined;
+    return {
+      id: node.id, kind: "symbol", digest: file.digest, byteLength: file.bytes, mediaType: "text/plain",
+      path, scope: manifest.index.permissionPartition, revision: manifest.index.syncedRevision,
+    };
+  }
+
+  function evidence(manifest: Manifest, node: GraphNode, call: Call, score: number, relationType = "symbol", note = ""): KnowledgeEvidence[] {
+    const cite = citation(manifest, node, call);
+    if (!cite) return [];
+    return [{
+      entryId: `${manifest.index.indexId}:${node.id}`, backendId: BACKEND, version: 1, score, relationType,
+      text: `${node.kind} ${node.qualifiedName} (${cite.path}:${node.startLine})${note}`, citations: [cite],
+    }];
   }
 
   const indexer: Indexer = {
-    async build(input, call): Promise<IndexRef> {
-      const rootDir = resolve(input.tree.rootRef);
-      const relFiles = walkSourceFiles(rootDir, isPathAllowed);
-      const files: CodeGraphSnapshotData["files"] = new Map();
-
-      for (const rel of relFiles) {
-        const full = join(rootDir, rel);
-        const buf = readFileSync(full);
-        const content = buf.toString("utf8");
-        const parsed = parseFileSymbolsAndEdges(rel, content, input.version);
-        files.set(rel, {
-          contentDigest: digestStructured({ rel, content }),
-          bytes: statSync(full).size,
-          nodes: parsed.nodes,
-          edges: parsed.edges,
-        });
+    build: ({ tree, version, knowledgeScope }, call) => build(tree, knowledgeScope ?? "", version, call),
+    async incremental({ previous, deltaRef, tree }, call) {
+      const manifest = lookup(previous.indexId, call);
+      if (!manifest || !tree || !deltaRef.revision || deltaRef.scope !== manifest.index.permissionPartition) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.codegraph_incremental_snapshot_required");
       }
-      linkCrossFileEdges(files);
-
-      const indexId = `cg-${randomUUID().slice(0, 12)}`;
-      const scope = `workspace:${call.scope.workspaceUid ?? call.scope.workspaceId}`;
-      const ref: IndexRef = {
-        indexId,
-        source: input.tree.treeId,
-        permissionPartition: scope,
-        parserVersion: "codegraph-1.6.0",
-        manifestDigest: computeManifestDigest(files),
-        syncedRevision: input.version,
-      };
-      snapshots.set(indexId, { indexRef: ref, scope, rootDir, files, builtAt: now() });
-      latestIndexByScope.set(scope, indexId);
-      return ref;
+      return build(tree, manifest.index.permissionPartition, deltaRef.revision, call, manifest);
     },
-
-    async incremental(input): Promise<IndexRef> {
-      const prev = snapshots.get(input.previous.indexId);
-      if (!prev) {
-        throw createSdkError(ErrorCode.NotFound, "errors.codegraph_index_not_found");
-      }
-      const changedPaths = input.deltaRef.path ? input.deltaRef.path.split(",").filter(Boolean) : [];
-      return syncPathsInternal(input.previous.indexId, prev.rootDir, changedPaths, input.deltaRef.revision ?? input.previous.syncedRevision);
+    async verify({ index, snapshot }, call) {
+      const manifest = lookup(index.indexId, call);
+      const valid = manifest?.index.syncedRevision === snapshot && manifest.index.manifestDigest === index.manifestDigest;
+      const coverage = valid ? manifest.coverage : 0;
+      return { complete: coverage === 1, coverageRatio: coverage };
     },
-
-    async verify(input): Promise<{ readonly complete: boolean; readonly coverageRatio: number }> {
-      const snap = snapshots.get(input.index.indexId);
-      if (!snap) return { complete: false, coverageRatio: 0 };
-      return { complete: true, coverageRatio: snap.files.size > 0 ? 1 : 0 };
+    async stats(index, call) {
+      const manifest = lookup(index.indexId, call);
+      return { files: manifest?.indexedFiles ?? 0, bytes: manifest?.indexedBytes ?? 0, builtAt: manifest?.builtAt ?? 0 };
     },
-
-    async stats(index): Promise<{ readonly files: number; readonly bytes: number; readonly builtAt: number }> {
-      const snap = snapshots.get(index.indexId);
-      if (!snap) return { files: 0, bytes: 0, builtAt: 0 };
-      let bytes = 0;
-      for (const f of snap.files.values()) bytes += f.bytes;
-      return { files: snap.files.size, bytes, builtAt: snap.builtAt };
-    },
-
-    async expire(index, call): Promise<Receipt> {
-      snapshots.delete(index.indexId);
-      return { id: `cg-exp-${index.indexId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: index.manifestDigest };
+    async expire(index, call) {
+      if (lookup(index.indexId, call)) rmSync(dirname(graphDir(index.indexId, call)), { recursive: true, force: true });
+      return { id: index.indexId, operationId: call.operationId, state: "confirmed", at: now(), digest: index.manifestDigest };
     },
   };
 
-  function syncPathsInternal(indexId: string, rootDir: string, paths: readonly string[], newRevision: string): IndexRef {
-    const prev = snapshots.get(indexId);
-    if (!prev) throw createSdkError(ErrorCode.NotFound, "errors.codegraph_index_not_found");
-
-    // Clone previous map so the old immutable index snapshot stays intact!
-    const nextFiles: CodeGraphSnapshotData["files"] = new Map();
-    for (const [k, v] of prev.files.entries()) {
-      if (!isPathAllowed(k)) continue;
-      nextFiles.set(k, {
-        contentDigest: v.contentDigest,
-        bytes: v.bytes,
-        nodes: v.nodes.map((n) => ({ ...n })),
-        edges: v.edges.map((e) => ({ ...e })),
-      });
-    }
-
-    for (const rawRel of paths) {
-      const rel = rawRel.replaceAll("\\", "/");
-      const full = join(rootDir, rel);
-      if (!existsSync(full) || !isPathAllowed(rel)) {
-        nextFiles.delete(rel);
-      } else {
-        const buf = readFileSync(full);
-        const content = buf.toString("utf8");
-        const parsed = parseFileSymbolsAndEdges(rel, content, newRevision);
-        nextFiles.set(rel, {
-          contentDigest: digestStructured({ rel, content }),
-          bytes: buf.byteLength,
-          nodes: parsed.nodes,
-          edges: parsed.edges,
-        });
-      }
-    }
-    linkCrossFileEdges(nextFiles);
-
-    const nextIndexId = `cg-${randomUUID().slice(0, 12)}`;
-    const nextRef: IndexRef = {
-      ...prev.indexRef,
-      indexId: nextIndexId,
-      manifestDigest: computeManifestDigest(nextFiles),
-      syncedRevision: newRevision,
-    };
-    snapshots.set(nextIndexId, { indexRef: nextRef, scope: prev.scope, rootDir, files: nextFiles, builtAt: now() });
-    latestIndexByScope.set(prev.scope, nextIndexId);
-    return nextRef;
-  }
-
-  function findSnapshotForKnowledgeSnap(kSnap: KnowledgeSnapshot): CodeGraphSnapshotData | undefined {
-    const direct = snapshots.get(kSnap.snapshotId);
-    if (direct) return direct;
-    const byScope = latestIndexByScope.get(kSnap.scope);
-    if (byScope) return snapshots.get(byScope);
-    return [...snapshots.values()].find((s) => s.indexRef.syncedRevision === kSnap.revision);
-  }
-
   const retriever: Retriever = {
-    async capabilities(): Promise<RetrieverCaps> {
-      return {
-        backendId: "codegraph",
-        relationTypes: ["symbol", "calls", "impact_radius"],
-        supportsExactProbe: true,
-        supportsEnumerate: true,
-        readOnly: true,
-      };
+    async capabilities() {
+      return { backendId: BACKEND, relationTypes: ["symbol", "calls"], supportsExactProbe: true, supportsEnumerate: false, readOnly: true };
     },
-
-    async pin(input): Promise<KnowledgeSnapshot> {
-      const matching = [...snapshots.values()].find((s) => s.indexRef.syncedRevision === input.revision)
-        ?? (latestIndexByScope.get(input.scope) ? snapshots.get(latestIndexByScope.get(input.scope)!) : undefined);
-      const id = matching?.indexRef.indexId ?? `cg-unbuilt-${input.revision}`;
-      return {
-        snapshotId: id,
-        scope: input.scope,
-        version: 1,
-        revision: input.revision,
-        purpose: input.scope.includes(":temporary:") ? "temporary" : "formal",
-      };
+    async pin({ scope, revision }, call) {
+      const indexId = authorizedScope(scope, call) ? readJson<string>(pointerPath(scope, revision, call)) : undefined;
+      const manifest = indexId && lookup(indexId, call);
+      return { snapshotId: manifest ? manifest.index.indexId : "unbuilt", scope, revision, version: 1, purpose: scope.includes(":temporary:") ? "temporary" : "formal" };
     },
-
-    async search(input): Promise<Page<KnowledgeEvidence>> {
-      const snap = findSnapshotForKnowledgeSnap(input.snapshot);
-      if (!snap) return { items: [], snapshot: input.snapshot.snapshotId, truncated: false };
-
-      const tokens = input.query.toLowerCase().split(/[^a-z0-9_]+/u).filter((t) => t.length >= 2);
-      const hits: KnowledgeEvidence[] = [];
-      for (const [relPath, fileData] of snap.files.entries()) {
-        if (!isPathAllowed(relPath)) continue;
-        for (const node of fileData.nodes) {
-          const matched = tokens.length === 0 || tokens.some((t) => node.name.toLowerCase().includes(t) || relPath.toLowerCase().includes(t));
-          if (!matched) continue;
-          const outgoing = fileData.edges.filter((e) => e.fromNodeId === node.nodeId);
-          const dynamicNotes = outgoing.filter((e) => e.confidence === "unknown").length;
-          const cite: Ref = {
-            id: node.nodeId,
-            kind: "symbol",
-            digest: fileData.contentDigest,
-            byteLength: fileData.bytes,
-            mediaType: "text/plain",
-            scope: snap.scope,
-            revision: node.revision,
-            path: relPath,
-          };
-          hits.push({
-            entryId: node.nodeId,
-            backendId: "codegraph",
-            version: 1,
-            score: node.name.toLowerCase() === input.query.toLowerCase() ? 1.0 : 0.75,
-            text: `${node.kind} ${node.name} (${relPath}:${node.line}) calls=[${outgoing.map((e) => e.toName).join(",")}]${dynamicNotes > 0 ? " dynamic_dispatch=unknown" : ""}`,
-            citations: [cite],
-            relationType: "symbol",
-          });
-        }
-      }
-      hits.sort((a, b) => b.score - a.score || a.entryId.localeCompare(b.entryId));
-      const max = input.limit.maxCalls ?? 20;
-      return { items: hits.slice(0, max), snapshot: snap.indexRef.indexId, truncated: hits.length > max };
+    async search({ query, paths, snapshot, cursor, limit }, call) {
+      const manifest = pinned(snapshot, call);
+      if (!manifest) return { items: [], snapshot: snapshot.snapshotId, truncated: false };
+      const size = Math.max(1, Math.min(200, limit.maxCalls ?? 20));
+      const offset = cursor && /^\d{1,9}$/u.test(cursor) ? Number(cursor) : 0;
+      return withIndex(manifest, call, (graph) => {
+        const matches = paths?.length
+          ? paths.flatMap((path) => isAllowed(path, call) ? graph.getNodesInFile(path) : [])
+              .filter((node) => node.kind !== "file")
+              .slice(offset, offset + size + 1)
+              .map((node, rank) => ({ node, score: 1 / (1 + offset + rank) }))
+          : graph.searchNodes(query, { limit: size + 1, offset });
+        return {
+          items: matches.slice(0, size).flatMap(({ node, score }) => evidence(manifest, node, call, score)),
+          snapshot: snapshot.snapshotId, truncated: matches.length > size,
+          ...(matches.length > size ? { next: String(offset + size) } : {}),
+        };
+      });
     },
-
-    async expand(input): Promise<readonly KnowledgeEvidence[]> {
-      const snap = [...snapshots.values()].find((s) =>
-        [...s.files.values()].some((f) => f.nodes.some((n) => n.nodeId === input.hit.entryId)),
-      );
-      if (!snap) return [];
-      const targetNode = [...snap.files.values()].flatMap((f) => f.nodes).find((n) => n.nodeId === input.hit.entryId);
-      if (!targetNode) return [];
-
-      const callers = getCallersInternal(snap.indexRef.indexId, targetNode.name, maxDepthDefault);
-      return callers.slice(0, input.limit.maxCalls ?? 10).map((edge) => ({
-        entryId: `${edge.fromNodeId}->${edge.toName}`,
-        backendId: "codegraph",
-        version: 1,
-        score: edge.confidence === "exact" ? 0.9 : 0.3,
-        text: `${edge.fromNodeId} ${edge.relation} ${edge.toName} at ${edge.path}:${edge.line} (confidence=${edge.confidence})`,
-        citations: [
-          {
-            id: `${edge.path}:${edge.line}`,
-            kind: "edge",
-            digest: snap.files.get(edge.path)?.contentDigest ?? "",
-            byteLength: 0,
-            mediaType: "text/plain",
-            scope: snap.scope,
-            revision: snap.indexRef.syncedRevision,
-            path: edge.path,
-          },
-        ],
-        relationType: edge.relation,
-      }));
+    async expand({ hit, limit }, call) {
+      const [indexId, ...parts] = hit.entryId.split(":");
+      const manifest = lookup(indexId ?? "", call);
+      if (!manifest) return [];
+      return withIndex(manifest, call, (graph) => {
+        const target = graph.getNode(parts.join(":"));
+        if (!target || !citation(manifest, target, call)) return [];
+        return graph.getCallers(target.id, 1).slice(0, limit.maxCalls ?? 10).flatMap(({ node, edge }) =>
+          evidence(manifest, node, call, 0.75, "calls", ` → ${target.qualifiedName} (static graph, confirm against pinned source; provenance=${edge.provenance ?? "unknown"})`),
+        );
+      });
     },
-
-    async hydrate(hit): Promise<readonly Ref[]> {
-      return hit.citations;
+    async hydrate(hit, call) {
+      const manifest = lookup(hit.entryId.split(":", 1)[0] ?? "", call);
+      if (!manifest) return [];
+      return hit.citations.filter((ref) => ref.scope === manifest.index.permissionPartition && ref.revision === manifest.index.syncedRevision &&
+        ref.path !== undefined && isAllowed(ref.path, call) && manifest.files.some((file) => file.path === ref.path && file.digest === ref.digest));
     },
-
-    async cancel(queryId, call): Promise<Receipt> {
-      return { id: `cg-cancel-${queryId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured({ queryId }) };
+    async cancel(queryId, call) {
+      return { id: queryId, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(queryId) };
     },
   };
 
   const inspection: Inspection = {
-    async probe(input) {
-      const snap = findSnapshotForKnowledgeSnap(input.snapshot);
-      if (!snap) return { state: "lagging", entryIds: [], reasonCode: "codegraph_not_built" };
-      const allNodes = [...snap.files.values()].flatMap((f) => f.nodes).filter((n) => isPathAllowed(n.path));
-      const allEdges = [...snap.files.values()].flatMap((f) => f.edges).filter((e) => isPathAllowed(e.path));
-
-      // Dynamic dispatch queries MUST return "unknown" (never falsely claim absent! T05)
-      if (input.query.includes("dynamic") || allEdges.some((e) => e.confidence === "unknown" && input.query.includes(e.path))) {
-        return { state: "inapplicable", entryIds: [], reasonCode: "dynamic_dispatch_unknown" };
-      }
-
-      const matched = allNodes.filter((n) => n.name === input.query || `${n.path}#${n.name}` === input.query);
-      if (matched.length === 0) {
-        return { state: "missing", entryIds: [], reasonCode: "symbol_absent_in_parsed_graph" };
-      }
-      return { state: "present", entryIds: matched.map((m) => m.nodeId) };
-    },
-
-    async enumerate(input) {
-      const snap = findSnapshotForKnowledgeSnap(input.snapshot);
-      if (!snap) return { items: [], snapshot: input.snapshot.snapshotId, truncated: false };
-      const items = [...snap.files.values()]
-        .flatMap((f) => f.nodes)
-        .filter((n) => isPathAllowed(n.path))
-        .map((n) => ({ id: n.nodeId, version: 1 }));
-      return { items, snapshot: snap.indexRef.indexId, truncated: false };
+    async probe({ snapshot, query }, call) {
+      const manifest = pinned(snapshot, call);
+      if (!manifest) return { state: "lagging", entryIds: [], reasonCode: "codegraph_not_built" };
+      if (query.startsWith("dynamic_dispatch:")) return { state: "inapplicable", entryIds: [], reasonCode: "dynamic_dispatch_unknown" };
+      return withIndex(manifest, call, (graph) => {
+        const [path, symbol] = query.includes("#") ? query.split("#", 2) : [undefined, query];
+        if (path && !isAllowed(path, call)) return { state: "denied", entryIds: [] };
+        const entryIds = graph.getNodesByName(symbol ?? "")
+          .filter((node) => (!path || node.filePath.replaceAll("\\", "/") === path) && citation(manifest, node, call))
+          .map(({ id }) => `${manifest.index.indexId}:${id}`);
+        if (entryIds.length) return { state: "present", entryIds };
+        if (manifest.coverage < 1 || !path || !graph.getFile(path)) return { state: "inapplicable", entryIds, reasonCode: "codegraph_absence_unverified" };
+        return { state: "missing", entryIds };
+      });
     },
   };
 
-  function getCallersInternal(indexId: string, symbolName: string, maxDepth = maxDepthDefault): readonly GraphCallEdge[] {
-    const snap = snapshots.get(indexId);
-    if (!snap) return [];
-    const visited = new Set<string>([symbolName]);
-    const collected: GraphCallEdge[] = [];
-    let frontier = [symbolName];
-
-    for (let depth = 0; depth < maxDepth && frontier.length > 0; depth += 1) {
-      const nextFrontier: string[] = [];
-      for (const target of frontier) {
-        for (const [relPath, fileData] of snap.files.entries()) {
-          if (!isPathAllowed(relPath)) continue;
-          for (const edge of fileData.edges) {
-            if (edge.toName === target) {
-              collected.push(edge);
-              const callerNode = fileData.nodes.find((n) => n.nodeId === edge.fromNodeId);
-              if (callerNode && !visited.has(callerNode.name)) {
-                visited.add(callerNode.name);
-                nextFrontier.push(callerNode.name);
-              }
-            }
+  return {
+    indexer, retriever, inspection,
+    supportsPath(path: string) {
+      if (path.split("/").some((segment) => EXCLUDED.has(segment.toLowerCase()))) return false;
+      const library = nativeLibrary();
+      const language = library.detectLanguage(path);
+      return language !== undefined && library.isLanguageSupported(language);
+    },
+    async revokePath(path: string, call: Call) {
+      mkdirSync(revokedDir(call), { recursive: true, mode: 0o700 });
+      writeFileSync(join(revokedDir(call), digestStructured(path)), JSON.stringify({ revoked: true }), { mode: 0o600, flush: true });
+      for (const record of manifests(call)) {
+        if (record.files.some((file) => file.path === path)) await indexer.expire(record.index, call);
+      }
+    },
+    /** Garbage-collect superseded CodeGraph index directories no longer pinned by any active revision pointer. */
+    async sweepStaleIndexes(maxAgeMs: number): Promise<number> {
+      let swept = 0;
+      let workspaceDirs: string[];
+      try {
+        workspaceDirs = readdirSync(root);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+        throw error;
+      }
+      const cutoff = now() - maxAgeMs;
+      for (const wsEntry of workspaceDirs) {
+        const wsPath = join(root, wsEntry);
+        const pinnedIds = new Set<string>();
+        const pointerDir = join(wsPath, "by-revision");
+        try {
+          for (const pFile of readdirSync(pointerDir)) {
+            const targetId = readJson<string>(join(pointerDir, pFile));
+            if (targetId) pinnedIds.add(targetId);
+          }
+        } catch {
+          // no pointers yet
+        }
+        let entries: string[];
+        try {
+          entries = readdirSync(wsPath);
+        } catch {
+          continue;
+        }
+        for (const entry of entries) {
+          if (!indexIdPattern.test(entry) || pinnedIds.has(entry)) continue;
+          const manifest = readJson<Manifest>(join(wsPath, entry, MANIFEST));
+          if (!manifest || manifest.builtAt <= cutoff) {
+            rmSync(join(wsPath, entry), { recursive: true, force: true });
+            swept++;
           }
         }
       }
-      frontier = nextFrontier;
-    }
-    return collected;
-  }
-
-  return {
-    indexer,
-    retriever,
-    inspection,
-    getCallers: getCallersInternal,
-    getNodesInFile(indexId: string, relPath: string): readonly GraphSymbolNode[] {
-      const snap = snapshots.get(indexId);
-      if (!snap || !isPathAllowed(relPath)) return [];
-      return snap.files.get(relPath)?.nodes ?? [];
-    },
-    syncPaths: syncPathsInternal,
-    revokePath(relPath: string): number {
-      const clean = relPath.replaceAll("\\", "/");
-      revokedPaths.add(clean);
-      let removed = 0;
-      for (const snap of snapshots.values()) {
-        if (snap.files.delete(clean)) {
-          removed += 1;
-          linkCrossFileEdges(snap.files);
-        }
-      }
-      return removed;
+      return swept;
     },
   };
 }
@@ -524,8 +370,8 @@ export function createCodeGraphPlugin(config: CodeGraphConfig = {}): CodeGraphBu
 export default definePlugin<CodeGraphConfig>({
   async activate(ctx) {
     const bundle = createCodeGraphPlugin(ctx.config);
-    ctx.provide(Port.Indexer, "codegraph" as ContributionId, bundle.indexer);
-    ctx.provide(Port.Retriever, "codegraph" as ContributionId, bundle.retriever);
-    ctx.provide(Port.Inspection, "codegraph" as ContributionId, bundle.inspection);
+    ctx.provide(Port.Indexer, BACKEND as ContributionId, bundle.indexer);
+    ctx.provide(Port.Retriever, BACKEND as ContributionId, bundle.retriever);
+    ctx.provide(Port.Inspection, BACKEND as ContributionId, bundle.inspection);
   },
 });

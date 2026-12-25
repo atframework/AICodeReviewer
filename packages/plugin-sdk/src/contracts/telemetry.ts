@@ -84,6 +84,25 @@ export interface TelemetryAck {
   readonly dropped: number;
 }
 
+export const ReviewMetric = {
+  Reviews: "aicr_reviews_total",
+  Completed: "aicr_reviews_completed_total",
+  Duration: "aicr_review_duration_seconds",
+  KnowledgeQueries: "aicr_knowledge_queries_total",
+  KnowledgeRetrievalDuration: "aicr_knowledge_retrieval_duration_seconds",
+  KnowledgeBackendQueries: "aicr_knowledge_backend_queries_total",
+  KnowledgeBackendDuration: "aicr_knowledge_backend_query_duration_seconds",
+  KnowledgeIndexBytes: "aicr_knowledge_index_bytes_total",
+  KnowledgeIndexDuration: "aicr_knowledge_index_duration_seconds",
+} as const;
+
+export const ReviewSpan = {
+  Run: "review.run",
+  ModelCall: "review.model_call",
+  KnowledgeRetrieve: "knowledge.retrieve",
+  KnowledgeIndex: "knowledge.index",
+} as const;
+
 export interface Telemetry {
   metrics(points: readonly Readonly<Record<string, unknown>>[], call: Call): Promise<TelemetryAck>;
   trace(spans: readonly Readonly<Record<string, unknown>>[], call: Call): Promise<TelemetryAck>;

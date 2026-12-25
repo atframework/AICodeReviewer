@@ -64,6 +64,7 @@ export function mergeAgentResourcesConfig(layers: {
 export const sourcePinSchema = z.object({
   binding: z.string().min(1),
   repository: z.string().min(1),
+  repositoryPath: z.string().min(1).optional(),
   version: z.string().min(1),
   viewDigest: z.string().min(1),
   kind: z.enum(["git", "svn", "p4", "package", "published"]),

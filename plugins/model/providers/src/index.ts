@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 
 import { createOpenAiCompatibleProvider } from "@aicr/plugin-model-openai-compatible";
 import {
@@ -18,6 +18,7 @@ import type {
   ModelCatalog,
   ModelDescriptor,
   ModelFrame,
+  ModelMessage,
   ModelProvider,
   ModelReply,
 } from "@aicr/plugin-sdk/contracts/model";
@@ -41,6 +42,9 @@ export interface ProviderEndpointConfig {
   readonly anthropicVersion?: string;
   readonly anthropicBeta?: readonly string[];
   readonly awsRegion?: string;
+  readonly awsAccessKeyId?: string;
+  readonly awsSecretAccessKey?: string;
+  readonly awsSessionToken?: string;
   readonly vertexProject?: string;
   readonly vertexLocation?: string;
   readonly getAccessToken?: () => Promise<string>;
@@ -105,6 +109,111 @@ function computeCostMicros(
   );
 }
 
+async function* parseSseStream(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): AsyncIterable<{ readonly event?: string; readonly data: string }> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent: string | undefined;
+  let dataLines: string[] = [];
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx = buffer.indexOf("\n");
+      while (idx >= 0) {
+        const line = buffer.slice(0, idx).replace(/\r$/u, "");
+        buffer = buffer.slice(idx + 1);
+        if (line === "") {
+          if (dataLines.length > 0) {
+            yield { ...(currentEvent ? { event: currentEvent } : {}), data: dataLines.join("\n") };
+            dataLines = [];
+          }
+          currentEvent = undefined;
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+        idx = buffer.indexOf("\n");
+      }
+    }
+    if (dataLines.length > 0) {
+      yield { ...(currentEvent ? { event: currentEvent } : {}), data: dataLines.join("\n") };
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function signAwsSigV4(input: {
+  readonly method: string;
+  readonly url: string;
+  readonly region: string;
+  readonly service: string;
+  readonly body: string;
+  readonly accessKeyId: string;
+  readonly secretAccessKey: string;
+  readonly sessionToken?: string;
+  readonly nowDate?: Date;
+}): Record<string, string> {
+  const parsed = new URL(input.url);
+  const now = input.nowDate ?? new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/gu, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const payloadHash = createHash("sha256").update(input.body, "utf8").digest("hex");
+  const canonicalHeadersList: [string, string][] = [
+    ["content-type", "application/json"],
+    ["host", parsed.host],
+    ["x-amz-content-sha256", payloadHash],
+    ["x-amz-date", amzDate],
+    ...(input.sessionToken ? [["x-amz-security-token", input.sessionToken] as [string, string]] : []),
+  ];
+  canonicalHeadersList.sort((a, b) => a[0].localeCompare(b[0]));
+  const canonicalHeaders = canonicalHeadersList.map(([k, v]) => `${k}:${v}\n`).join("");
+  const signedHeaders = canonicalHeadersList.map(([k]) => k).join(";");
+  const canonicalUri = parsed.pathname
+    .split("/")
+    .map((seg) => encodeURIComponent(decodeURIComponent(seg)))
+    .join("/");
+  const canonicalQuery = [...parsed.searchParams.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join("&");
+  const canonicalRequest = [
+    input.method.toUpperCase(),
+    canonicalUri || "/",
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+  const credentialScope = `${dateStamp}/${input.region}/${input.service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    createHash("sha256").update(canonicalRequest, "utf8").digest("hex"),
+  ].join("\n");
+  const hmac = (key: string | Buffer, data: string) => createHmac("sha256", key).update(data, "utf8").digest();
+  const kDate = hmac(`AWS4${input.secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, input.region);
+  const kService = hmac(kRegion, input.service);
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
+  return {
+    "content-type": "application/json",
+    "x-amz-date": amzDate,
+    "x-amz-content-sha256": payloadHash,
+    ...(input.sessionToken ? { "x-amz-security-token": input.sessionToken } : {}),
+    authorization: `AWS4-HMAC-SHA256 Credential=${input.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+  };
+}
+
 async function* replyToFrames(reply: ModelReply): AsyncIterable<ModelFrame> {
   let seq = 1;
   yield { requestId: reply.requestId, seq: seq++, kind: "started" };
@@ -117,13 +226,42 @@ async function* replyToFrames(reply: ModelReply): AsyncIterable<ModelFrame> {
   yield { requestId: reply.requestId, seq, kind: "completed", finishReason: reply.finishReason };
 }
 
+function anthropicMessages(messages: readonly ModelMessage[]) {
+  type ContentBlock =
+    | { readonly type: "text"; readonly text: string }
+    | { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: unknown }
+    | { readonly type: "tool_result"; readonly tool_use_id: string; readonly content: string };
+  const result: { role: "user" | "assistant"; content: ContentBlock[] }[] = [];
+  for (const message of messages) {
+    if (message.role === "system") continue;
+    const role = message.role === "assistant" ? "assistant" : "user";
+    const blocks: ContentBlock[] = message.role === "tool"
+      ? [{ type: "tool_result", tool_use_id: message.toolCallId ?? "", content: message.content }]
+      : [
+        ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
+        ...(message.toolCalls ?? []).map(({ id, name, args }) => ({ type: "tool_use" as const, id, name, input: args })),
+      ];
+    if (!blocks.length) continue;
+    const previous = result.at(-1);
+    // Consecutive tool results belong to the user turn following tool_use.
+    if (previous?.role === role) previous.content.push(...blocks);
+    else result.push({ role, content: blocks });
+  }
+  return result;
+}
+
 /**
  * Anthropic Messages API provider (fixes pre-refactor gap: adds cache_read + cache_creation
  * into inputTokens AND always synthesizes totalTokens = inputTokens + outputTokens!).
  */
 export function createAnthropicProvider(config: ProviderEndpointConfig): ModelProvider {
   const fetchImpl = config.fetchImpl ?? globalThis.fetch;
-  const endpoint = `${(config.baseUrl ?? "https://api.anthropic.com").replace(/\/+$/u, "")}/v1/messages`;
+  const trimmedBase = (config.baseUrl ?? "https://api.anthropic.com").replace(/\/+$/u, "");
+  const endpoint = /\/messages$/u.test(trimmedBase)
+    ? trimmedBase
+    : /\/v\d+$/u.test(trimmedBase)
+      ? `${trimmedBase}/messages`
+      : `${trimmedBase}/v1/messages`;
 
   function normalizeAnthropicUsage(raw: Record<string, unknown> | undefined): CacheUsage {
     if (!raw) return { usageMissing: true };
@@ -170,20 +308,11 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
     },
     async complete(request, call): Promise<ModelReply> {
       const systemTexts = request.messages.filter((m) => m.role === "system").map((m) => m.content);
-      const nonSystem = request.messages
-        .filter((m) => m.role !== "system")
-        .map((m) => ({
-          role: m.role === "tool" ? "user" : m.role,
-          content:
-            m.role === "tool"
-              ? [{ type: "tool_result", tool_use_id: m.toolCallId ?? "", content: m.content }]
-              : m.content,
-        }));
       const useCacheControl = Boolean(request.cacheHint?.stablePrefixSegments);
       const body: Record<string, unknown> = {
         model: request.modelRef,
         max_tokens: request.limits.maxTokens ?? 4096,
-        messages: nonSystem,
+        messages: anthropicMessages(request.messages),
         ...(systemTexts.length > 0
           ? {
               system: systemTexts.map((t, idx) => ({
@@ -210,11 +339,15 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
         ...(config.anthropicBeta && config.anthropicBeta.length > 0 ? { "anthropic-beta": config.anthropicBeta.join(",") } : {}),
         ...(config.defaultHeaders ?? {}),
       };
-      const resp = await fetchImpl(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: call.signal });
+      const resp = await fetchImpl(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: call.signal }).catch((cause: unknown) => {
+        call.signal.throwIfAborted();
+        throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
+      });
       if (!resp.ok) {
         const errText = await resp.text().catch(() => "");
         const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, { args: f.args, ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}) });
+        throw createSdkError(f.code, f.messageKey, { args: f.args, retryClass: f.retryClass,
+          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}) });
       }
       const json = (await resp.json()) as {
         readonly id?: string;
@@ -241,7 +374,153 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
       };
     },
     async *stream(request, call) {
-      yield* replyToFrames(await provider.complete(request, call));
+      const systemTexts = request.messages.filter((m) => m.role === "system").map((m) => m.content);
+      const useCacheControl = Boolean(request.cacheHint?.stablePrefixSegments);
+      const body: Record<string, unknown> = {
+        model: request.modelRef,
+        max_tokens: request.limits.maxTokens ?? 4096,
+        stream: true,
+        messages: anthropicMessages(request.messages),
+        ...(systemTexts.length > 0
+          ? {
+              system: systemTexts.map((t, idx) => ({
+                type: "text",
+                text: t,
+                ...(useCacheControl && idx === systemTexts.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
+              })),
+            }
+          : {}),
+        ...(request.tools && request.tools.length > 0
+          ? {
+              tools: request.tools.map((t) => ({
+                name: t.name,
+                description: t.description,
+                input_schema: t.inputSchema,
+              })),
+            }
+          : {}),
+      };
+      const headers: Record<string, string> = {
+        "content-type": "application/json",
+        accept: "text/event-stream, application/json",
+        "anthropic-version": config.anthropicVersion ?? "2023-06-01",
+        ...(config.apiKey ? { "x-api-key": config.apiKey } : {}),
+        ...(config.anthropicBeta && config.anthropicBeta.length > 0 ? { "anthropic-beta": config.anthropicBeta.join(",") } : {}),
+        ...(config.defaultHeaders ?? {}),
+      };
+      const resp = await fetchImpl(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: call.signal }).catch((cause: unknown) => {
+        call.signal.throwIfAborted();
+        throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
+        throw createSdkError(f.code, f.messageKey, {
+          args: f.args,
+          retryClass: f.retryClass,
+          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
+        });
+      }
+      const contentType = resp.headers.get("content-type") ?? "";
+      if (!contentType.includes("text/event-stream") || !resp.body) {
+        const json = (await resp.json()) as {
+          readonly id?: string;
+          readonly stop_reason?: string;
+          readonly content?: readonly { readonly type?: string; readonly text?: string; readonly id?: string; readonly name?: string; readonly input?: unknown }[];
+          readonly usage?: Record<string, unknown>;
+        };
+        const texts: string[] = [];
+        const toolCalls: { readonly id: string; readonly name: string; readonly args: unknown }[] = [];
+        for (const blk of json.content ?? []) {
+          if (blk.type === "text" && typeof blk.text === "string") texts.push(blk.text);
+          if (blk.type === "tool_use" && blk.name) {
+            toolCalls.push({ id: blk.id ?? `tu-${toolCalls.length}`, name: blk.name, args: blk.input ?? {} });
+          }
+        }
+        const finishReason: ModelReply["finishReason"] =
+          json.stop_reason === "tool_use" ? "tool_calls" : json.stop_reason === "max_tokens" ? "length" : "stop";
+        yield* replyToFrames({
+          requestId: json.id ?? `ant-${randomUUID()}`,
+          content: texts.join(""),
+          toolCalls,
+          finishReason,
+          usage: normalizeAnthropicUsage(json.usage),
+        });
+        return;
+      }
+
+      let requestId = `ant-${randomUUID()}`;
+      let seq = 1;
+      let started = false;
+      let stopReason: string | undefined;
+      const usageAcc: Record<string, unknown> = {};
+      const activeTools = new Map<number, { id: string; name: string; argsText: string }>();
+
+      for await (const sse of parseSseStream(resp.body, call.signal)) {
+        if (!sse.data || sse.data === "[DONE]") continue;
+        let evt: Record<string, unknown>;
+        try {
+          evt = JSON.parse(sse.data) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const type = typeof evt["type"] === "string" ? evt["type"] : sse.event;
+        if (type === "message_start") {
+          const msg = evt["message"] as { readonly id?: string; readonly usage?: Record<string, unknown> } | undefined;
+          if (msg?.id) requestId = msg.id;
+          if (msg?.usage) Object.assign(usageAcc, msg.usage);
+          if (!started) {
+            started = true;
+            yield { requestId, seq: seq++, kind: "started" };
+          }
+        } else if (type === "content_block_start") {
+          const index = typeof evt["index"] === "number" ? evt["index"] : 0;
+          const cb = evt["content_block"] as { readonly type?: string; readonly id?: string; readonly name?: string } | undefined;
+          if (cb?.type === "tool_use" && cb.name) {
+            activeTools.set(index, { id: cb.id ?? `tu-${index}`, name: cb.name, argsText: "" });
+          }
+        } else if (type === "content_block_delta") {
+          if (!started) {
+            started = true;
+            yield { requestId, seq: seq++, kind: "started" };
+          }
+          const index = typeof evt["index"] === "number" ? evt["index"] : 0;
+          const delta = evt["delta"] as { readonly type?: string; readonly text?: string; readonly thinking?: string; readonly partial_json?: string } | undefined;
+          if (delta?.type === "text_delta" && delta.text) {
+            yield { requestId, seq: seq++, kind: "text_delta", content: delta.text };
+          } else if (delta?.type === "thinking_delta" && delta.thinking) {
+            yield { requestId, seq: seq++, kind: "reasoning_delta", content: delta.thinking };
+          } else if (delta?.type === "input_json_delta" && delta.partial_json) {
+            const tc = activeTools.get(index);
+            if (tc) tc.argsText += delta.partial_json;
+          }
+        } else if (type === "content_block_stop") {
+          const index = typeof evt["index"] === "number" ? evt["index"] : 0;
+          const tc = activeTools.get(index);
+          if (tc) {
+            activeTools.delete(index);
+            let parsedArgs: unknown;
+            try {
+              parsedArgs = tc.argsText ? JSON.parse(tc.argsText) : {};
+            } catch {
+              parsedArgs = { _raw: tc.argsText };
+            }
+            yield { requestId, seq: seq++, kind: "tool_call", toolCallId: tc.id, toolName: tc.name, toolArgs: parsedArgs };
+          }
+        } else if (type === "message_delta") {
+          const delta = evt["delta"] as { readonly stop_reason?: string } | undefined;
+          if (delta?.stop_reason) stopReason = delta.stop_reason;
+          const u = evt["usage"] as Record<string, unknown> | undefined;
+          if (u) Object.assign(usageAcc, u);
+        }
+      }
+      if (!started) yield { requestId, seq: seq++, kind: "started" };
+      if (Object.keys(usageAcc).length > 0) {
+        yield { requestId, seq: seq++, kind: "usage", usage: normalizeAnthropicUsage(usageAcc) };
+      }
+      const finishReason: ModelReply["finishReason"] =
+        stopReason === "tool_use" ? "tool_calls" : stopReason === "max_tokens" ? "length" : "stop";
+      yield { requestId, seq, kind: "completed", finishReason };
     },
     async classifyError(input) {
       return classifyProviderHttpError(input.status, input.body ?? "");
@@ -291,6 +570,84 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
     };
   }
 
+  function buildGeminiPayload(request: Parameters<ModelProvider["complete"]>[0]): Record<string, unknown> {
+    const systemText = request.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+    const toolNameByCallId = new Map<string, string>();
+    const contents: { role: "user" | "model"; parts: Record<string, unknown>[] }[] = [];
+    for (const m of request.messages) {
+      if (m.role === "system") continue;
+      const role = m.role === "assistant" ? "model" : "user";
+      const parts: Record<string, unknown>[] = [];
+      if (m.role === "tool") {
+        const fnName = (m.toolCallId && toolNameByCallId.get(m.toolCallId)) ?? "tool";
+        let responseObj: unknown;
+        try {
+          responseObj = JSON.parse(m.content);
+        } catch {
+          responseObj = { result: m.content };
+        }
+        parts.push({
+          functionResponse: {
+            name: fnName,
+            response: typeof responseObj === "object" && responseObj !== null && !Array.isArray(responseObj)
+              ? responseObj
+              : { result: responseObj },
+          },
+        });
+      } else {
+        if (m.content) parts.push({ text: m.content });
+        for (const tc of m.toolCalls ?? []) {
+          toolNameByCallId.set(tc.id, tc.name);
+          parts.push({ functionCall: { name: tc.name, args: tc.args ?? {} } });
+        }
+      }
+      if (!parts.length) continue;
+      const prev = contents.at(-1);
+      if (prev?.role === role) prev.parts.push(...parts);
+      else contents.push({ role, parts });
+    }
+    return {
+      ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+      contents,
+      ...(request.tools && request.tools.length > 0
+        ? {
+            tools: [
+              {
+                functionDeclarations: request.tools.map((t) => ({
+                  name: t.name,
+                  description: t.description,
+                  parameters: t.inputSchema,
+                })),
+              },
+            ],
+          }
+        : {}),
+      ...(request.limits.maxTokens ? { generationConfig: { maxOutputTokens: request.limits.maxTokens } } : {}),
+    };
+  }
+
+  function buildGeminiUrl(modelRef: string, streaming: boolean): string {
+    const modelName = modelRef.replace(/^models\//u, "");
+    const action = streaming ? "streamGenerateContent?alt=sse" : "generateContent";
+    return isVertex
+      ? `${(config.baseUrl ?? `https://${config.vertexLocation ?? "us-central1"}-aiplatform.googleapis.com`).replace(/\/+$/u, "")}/v1/projects/${encodeURIComponent(config.vertexProject ?? "default")}/locations/${encodeURIComponent(config.vertexLocation ?? "us-central1")}/publishers/google/models/${encodeURIComponent(modelName)}:${action}`
+      : `${(config.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/u, "")}/models/${encodeURIComponent(modelName)}:${action}`;
+  }
+
+  async function buildGeminiHeaders(): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...(config.defaultHeaders ?? {}),
+    };
+    if (isVertex) {
+      const token = (await config.getAccessToken?.()) ?? config.apiKey;
+      if (token) headers["authorization"] = `Bearer ${token}`;
+    } else if (config.apiKey) {
+      headers["x-goog-api-key"] = config.apiKey;
+    }
+    return headers;
+  }
+
   const provider: ModelProvider = {
     async capabilities(): Promise<ModelCaps> {
       return {
@@ -305,66 +662,139 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
       return !req.modelRef ? ["modelRef required"] : [];
     },
     async complete(request, call): Promise<ModelReply> {
-      const modelName = request.modelRef.replace(/^models\//u, "");
-      const url = isVertex
-        ? `${(config.baseUrl ?? `https://${config.vertexLocation ?? "us-central1"}-aiplatform.googleapis.com`).replace(/\/+$/u, "")}/v1/projects/${encodeURIComponent(config.vertexProject ?? "default")}/locations/${encodeURIComponent(config.vertexLocation ?? "us-central1")}/publishers/google/models/${encodeURIComponent(modelName)}:generateContent`
-        : `${(config.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/u, "")}/models/${encodeURIComponent(modelName)}:generateContent`;
-
-      const systemText = request.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
-      const contents = request.messages
-        .filter((m) => m.role !== "system")
-        .map((m) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.content }],
-        }));
-      const headers: Record<string, string> = {
-        "content-type": "application/json",
-        ...(config.defaultHeaders ?? {}),
-      };
-      if (isVertex) {
-        const token = (await config.getAccessToken?.()) ?? config.apiKey;
-        if (token) headers["authorization"] = `Bearer ${token}`;
-      } else if (config.apiKey) {
-        headers["x-goog-api-key"] = config.apiKey;
-      }
-
+      const url = buildGeminiUrl(request.modelRef, false);
+      const headers = await buildGeminiHeaders();
       const resp = await fetchImpl(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-          ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
-          contents,
-          ...(request.limits.maxTokens ? { generationConfig: { maxOutputTokens: request.limits.maxTokens } } : {}),
-        }),
+        body: JSON.stringify(buildGeminiPayload(request)),
         signal: call.signal,
+      }).catch((cause: unknown) => {
+        call.signal.throwIfAborted();
+        throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
       });
       if (!resp.ok) {
         const errText = await resp.text().catch(() => "");
         const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, { args: f.args, ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}) });
+        throw createSdkError(f.code, f.messageKey, {
+          args: f.args,
+          retryClass: f.retryClass,
+          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
+        });
       }
       const json = (await resp.json()) as {
         readonly candidates?: readonly {
           readonly finishReason?: string;
-          readonly content?: { readonly parts?: readonly { readonly text?: string; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
+          readonly content?: { readonly parts?: readonly { readonly text?: string; readonly thought?: boolean; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
         }[];
         readonly usageMetadata?: Record<string, unknown>;
       };
       const parts = json.candidates?.[0]?.content?.parts ?? [];
-      const text = parts.filter((p) => typeof p.text === "string").map((p) => p.text!).join("");
+      const text = parts.filter((p) => typeof p.text === "string" && !p.thought).map((p) => p.text!).join("");
+      const reasoning = parts.filter((p) => typeof p.text === "string" && p.thought).map((p) => p.text!).join("");
       const toolCalls = parts
         .filter((p) => p.functionCall)
         .map((p, idx) => ({ id: `gfc-${idx}`, name: p.functionCall!.name, args: p.functionCall!.args ?? {} }));
+      const rawFinish = json.candidates?.[0]?.finishReason;
+      const finishReason: ModelReply["finishReason"] =
+        toolCalls.length > 0 ? "tool_calls" : rawFinish === "MAX_TOKENS" ? "length" : "stop";
       return {
         requestId: `gem-${randomUUID()}`,
         content: text,
+        ...(reasoning ? { reasoning } : {}),
         toolCalls,
-        finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
+        finishReason,
         usage: normalizeGeminiUsage(json.usageMetadata),
       };
     },
     async *stream(request, call) {
-      yield* replyToFrames(await provider.complete(request, call));
+      const url = buildGeminiUrl(request.modelRef, true);
+      const headers = { ...(await buildGeminiHeaders()), accept: "text/event-stream, application/json" };
+      const resp = await fetchImpl(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(buildGeminiPayload(request)),
+        signal: call.signal,
+      }).catch((cause: unknown) => {
+        call.signal.throwIfAborted();
+        throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => "");
+        const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
+        throw createSdkError(f.code, f.messageKey, {
+          args: f.args,
+          retryClass: f.retryClass,
+          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
+        });
+      }
+      const contentType = resp.headers.get("content-type") ?? "";
+      if (!contentType.includes("text/event-stream") || !resp.body) {
+        const json = (await resp.json()) as {
+          readonly candidates?: readonly {
+            readonly finishReason?: string;
+            readonly content?: { readonly parts?: readonly { readonly text?: string; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
+          }[];
+          readonly usageMetadata?: Record<string, unknown>;
+        };
+        const parts = json.candidates?.[0]?.content?.parts ?? [];
+        const text = parts.filter((p) => typeof p.text === "string").map((p) => p.text!).join("");
+        const toolCalls = parts
+          .filter((p) => p.functionCall)
+          .map((p, idx) => ({ id: `gfc-${idx}`, name: p.functionCall!.name, args: p.functionCall!.args ?? {} }));
+        yield* replyToFrames({
+          requestId: `gem-${randomUUID()}`,
+          content: text,
+          toolCalls,
+          finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
+          usage: normalizeGeminiUsage(json.usageMetadata),
+        });
+        return;
+      }
+
+      const requestId = `gem-${randomUUID()}`;
+      let seq = 1;
+      let toolCount = 0;
+      let lastUsage: Record<string, unknown> | undefined;
+      let rawFinish: string | undefined;
+      yield { requestId, seq: seq++, kind: "started" };
+      for await (const sse of parseSseStream(resp.body, call.signal)) {
+        if (!sse.data || sse.data === "[DONE]") continue;
+        let chunk: {
+          readonly candidates?: readonly {
+            readonly finishReason?: string;
+            readonly content?: { readonly parts?: readonly { readonly text?: string; readonly thought?: boolean; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
+          }[];
+          readonly usageMetadata?: Record<string, unknown>;
+        };
+        try {
+          chunk = JSON.parse(sse.data) as typeof chunk;
+        } catch {
+          continue;
+        }
+        if (chunk.usageMetadata) lastUsage = chunk.usageMetadata;
+        const cand = chunk.candidates?.[0];
+        if (cand?.finishReason) rawFinish = cand.finishReason;
+        for (const p of cand?.content?.parts ?? []) {
+          if (typeof p.text === "string" && p.text) {
+            yield { requestId, seq: seq++, kind: p.thought ? "reasoning_delta" : "text_delta", content: p.text };
+          }
+          if (p.functionCall) {
+            yield {
+              requestId,
+              seq: seq++,
+              kind: "tool_call",
+              toolCallId: `gfc-${toolCount++}`,
+              toolName: p.functionCall.name,
+              toolArgs: p.functionCall.args ?? {},
+            };
+          }
+        }
+      }
+      if (lastUsage) yield { requestId, seq: seq++, kind: "usage", usage: normalizeGeminiUsage(lastUsage) };
+      const finishReason: ModelReply["finishReason"] =
+        toolCount > 0 ? "tool_calls" : rawFinish === "MAX_TOKENS" ? "length" : "stop";
+      yield { requestId, seq, kind: "completed", finishReason };
     },
     async classifyError(input) {
       return classifyProviderHttpError(input.status, input.body ?? "");
@@ -430,28 +860,96 @@ export function createBedrockProvider(config: ProviderEndpointConfig): ModelProv
     async complete(request, call): Promise<ModelReply> {
       const base = (config.baseUrl ?? `https://bedrock-runtime.${region}.amazonaws.com`).replace(/\/+$/u, "");
       const url = `${base}/model/${encodeURIComponent(request.modelRef)}/converse`;
-      const system = request.messages.filter((m) => m.role === "system").map((m) => ({ text: m.content }));
-      const messages = request.messages
-        .filter((m) => m.role !== "system")
-        .map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: [{ text: m.content }] }));
+      const useCachePoint = Boolean(request.cacheHint?.stablePrefixSegments);
+      const systemTexts = request.messages.filter((m) => m.role === "system").map((m) => m.content);
+      const system: Record<string, unknown>[] = systemTexts.map((text) => ({ text }));
+      if (useCachePoint && system.length > 0) system.push({ cachePoint: { type: "default" } });
+
+      const messages: { role: "user" | "assistant"; content: Record<string, unknown>[] }[] = [];
+      for (const m of request.messages) {
+        if (m.role === "system") continue;
+        const role = m.role === "assistant" ? "assistant" : "user";
+        const content: Record<string, unknown>[] = [];
+        if (m.role === "tool") {
+          content.push({
+            toolResult: {
+              toolUseId: m.toolCallId ?? "",
+              content: [{ text: m.content }],
+            },
+          });
+        } else {
+          if (m.content) content.push({ text: m.content });
+          for (const tc of m.toolCalls ?? []) {
+            content.push({
+              toolUse: {
+                toolUseId: tc.id,
+                name: tc.name,
+                input: tc.args ?? {},
+              },
+            });
+          }
+        }
+        if (!content.length) continue;
+        const prev = messages.at(-1);
+        if (prev?.role === role) prev.content.push(...content);
+        else messages.push({ role, content });
+      }
+
+      const payloadObj: Record<string, unknown> = {
+        ...(system.length > 0 ? { system } : {}),
+        messages,
+        ...(request.tools && request.tools.length > 0
+          ? {
+              toolConfig: {
+                tools: request.tools.map((t) => ({
+                  toolSpec: {
+                    name: t.name,
+                    description: t.description,
+                    inputSchema: { json: t.inputSchema },
+                  },
+                })),
+              },
+            }
+          : {}),
+        ...(request.limits.maxTokens ? { inferenceConfig: { maxTokens: request.limits.maxTokens } } : {}),
+      };
+      const serializedBody = JSON.stringify(payloadObj);
+      const authHeaders = config.awsAccessKeyId && config.awsSecretAccessKey
+        ? signAwsSigV4({
+            method: "POST",
+            url,
+            region,
+            service: "bedrock",
+            body: serializedBody,
+            accessKeyId: config.awsAccessKeyId,
+            secretAccessKey: config.awsSecretAccessKey,
+            ...(config.awsSessionToken ? { sessionToken: config.awsSessionToken } : {}),
+          })
+        : {
+            "content-type": "application/json",
+            ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
+          };
+
       const resp = await fetchImpl(url, {
         method: "POST",
         headers: {
-          "content-type": "application/json",
-          ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
+          ...authHeaders,
           ...(config.defaultHeaders ?? {}),
         },
-        body: JSON.stringify({
-          ...(system.length > 0 ? { system } : {}),
-          messages,
-          ...(request.limits.maxTokens ? { inferenceConfig: { maxTokens: request.limits.maxTokens } } : {}),
-        }),
+        body: serializedBody,
         signal: call.signal,
+      }).catch((cause: unknown) => {
+        call.signal.throwIfAborted();
+        throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
       });
       if (!resp.ok) {
         const errText = await resp.text().catch(() => "");
         const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, { args: f.args, ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}) });
+        throw createSdkError(f.code, f.messageKey, {
+          args: f.args,
+          retryClass: f.retryClass,
+          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
+        });
       }
       const json = (await resp.json()) as {
         readonly stopReason?: string;
@@ -467,7 +965,7 @@ export function createBedrockProvider(config: ProviderEndpointConfig): ModelProv
         requestId: `bdr-${randomUUID()}`,
         content: text,
         toolCalls,
-        finishReason: json.stopReason === "tool_use" ? "tool_calls" : "stop",
+        finishReason: json.stopReason === "tool_use" ? "tool_calls" : json.stopReason === "max_tokens" ? "length" : "stop",
         usage: normalizeBedrockUsage(json.usage),
       };
     },
@@ -502,8 +1000,10 @@ export function createModelProviderForKind(config: ProviderEndpointConfig): Mode
     case "ollama":
       return createOpenAiCompatibleProvider({
         baseUrl: config.baseUrl ?? "http://127.0.0.1:11434",
+        ...(config.apiKey ? { apiKey: config.apiKey } : {}),
         inputPerMTokMicros: config.inputPerMTokMicros ?? 0,
         outputPerMTokMicros: config.outputPerMTokMicros ?? 0,
+        ...(config.cacheReadPerMTokMicros !== undefined ? { cacheReadPerMTokMicros: config.cacheReadPerMTokMicros } : {}),
         ...(config.defaultHeaders ? { defaultHeaders: config.defaultHeaders } : {}),
         ...(config.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
       });
@@ -785,12 +1285,19 @@ export {
   type CatalogModelStatus,
 } from "./model-catalog.js";
 
-export default definePlugin<{ readonly providers?: readonly ProviderEndpointConfig[] }>({
+export default definePlugin<{
+  readonly providers?: readonly ProviderEndpointConfig[];
+  readonly chains?: ChainPolicyConfig["chains"];
+}>({
   async activate(ctx) {
-    ctx.provide(Port.ModelCatalog, "builtin" as ContributionId, createModelCatalog());
+    const catalog = createModelCatalog();
+    ctx.provide(Port.ModelCatalog, "builtin" as ContributionId, catalog);
     for (const p of ctx.config.providers ?? []) {
       const id = p.kind.replaceAll("_", "-") as ContributionId;
       ctx.provide(Port.ModelProvider, id, createModelProviderForKind(p));
+    }
+    if (ctx.config.chains) {
+      ctx.provide(Port.ChainPolicy, "default" as ContributionId, createChainPolicy({ chains: ctx.config.chains, catalog }));
     }
   },
 });

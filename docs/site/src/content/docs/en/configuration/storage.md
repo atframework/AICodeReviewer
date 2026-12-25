@@ -1,7 +1,15 @@
 ---
 title: Storage
-description: Configure the database, cache, and object storage backends.
+description: Choose the plugin platform transaction store and identify archived storage settings.
 ---
+
+## Plugin platform transaction store
+
+In a configuration with `plugin_platform`, set `plugin_platform.storage` to select the transaction store. A single instance defaults to `platform.sqlite` in its data directory, where it claims review and delivery jobs. With `backend: postgres`, the service reads the connection string from the environment variable named by `connection_env`. Startup fails if that variable is missing. Replicas sharing a transaction store also need shared, authorized content storage and key access.
+
+## Archived storage configuration
+
+The remaining sections describe the storage fields found in legacy AICR configurations. Refer to them when identifying data for an offline migration.
 
 The `storage` namespace configures three independent backends — a database, a
 cache, and an object store — plus a retention policy. These back the

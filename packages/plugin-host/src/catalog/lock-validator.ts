@@ -1,9 +1,11 @@
 import {
   createSdkError,
   ErrorCode,
+  Port,
   SDK_VERSION,
   type PortName,
 } from "@aicr/plugin-sdk";
+import { HttpRequestBody } from "@aicr/plugin-sdk/contracts/ingress";
 import {
   isSdkVersionCompatible,
   parseLockfile,
@@ -43,7 +45,9 @@ export function validateLock(
   const lockfile = parseLockfile(rawLockfile);
   const byPluginKey = new Map<string, PluginLockEntry>();
   for (const entry of lockfile.plugins) {
-    byPluginKey.set(`${entry.pluginId}@${entry.version}`, entry);
+    const key = `${entry.pluginId}@${entry.version}`;
+    if (byPluginKey.has(key)) throw createSdkError(ErrorCode.DuplicateRegistration, "errors.plugin_lock_entry_duplicate", { args: { key } });
+    byPluginKey.set(key, entry);
   }
 
   const matchedEntries = new Map<string, PluginLockEntry>();
@@ -84,6 +88,14 @@ export function validateLock(
     }
 
     const allowedPermissions = new Set(lockEntry.allowedPermissions);
+    if (manifest.requires.some(({ port }) => port === Port.RequestBodyReader) && !manifest.permissions.includes(HttpRequestBody.Permission)) {
+      throw createSdkError(ErrorCode.Denied, "errors.request_body_permission_not_declared", { args: { pluginId: manifest.id } });
+    }
+    for (const hook of manifest.hooks) {
+      if (hook.permissions.some((permission) => !manifest.permissions.includes(permission))) {
+        throw createSdkError(ErrorCode.Denied, "errors.hook_permission_not_declared", { args: { pluginId: manifest.id, operation: hook.operation } });
+      }
+    }
     for (const permission of manifest.permissions) {
       if (!allowedPermissions.has(permission)) {
         throw createSdkError(ErrorCode.Denied, "errors.permission_not_approved", {

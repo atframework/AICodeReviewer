@@ -48,6 +48,7 @@ export const helloPayloadSchema = z.object({
   maxFrameBytes: z.number().int().positive(),
   maxInFlight: z.number().int().positive(),
   heartbeatMs: z.number().int().positive(),
+  exportedMethods: z.record(z.string().min(1), z.array(z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/u)).max(64)).optional(),
 }).strict();
 
 export type HelloPayload = z.infer<typeof helloPayloadSchema>;
@@ -224,11 +225,12 @@ export class FramedRpcPeer {
     options.input.on("data", (chunk: Buffer) => {
       this.handleData(chunk);
     });
-    options.input.on("close", () => {
-      this.failAllPending(createSdkError(ErrorCode.TransportError, "errors.wire_closed"));
-    });
+    options.input.on("close", () => this.close());
     options.input.on("error", (err) => {
-      this.failAllPending(createSdkError(ErrorCode.TransportError, "errors.wire_stream_error", { cause: err }));
+      this.closeWithError(createSdkError(ErrorCode.TransportError, "errors.wire_stream_error", { cause: err }));
+    });
+    options.output.on("error", (err) => {
+      this.closeWithError(createSdkError(ErrorCode.TransportError, "errors.wire_stream_error", { cause: err }));
     });
   }
 
@@ -268,19 +270,22 @@ export class FramedRpcPeer {
     if (this.closed) {
       throw createSdkError(ErrorCode.TransportError, "errors.wire_closed");
     }
+    if (options.signal?.aborted) throw createSdkError(ErrorCode.Cancelled, "errors.cancelled");
+    const remainingMs = options.deadlineMs - Date.now();
+    if (remainingMs <= 0) throw createSdkError(ErrorCode.Timeout, "errors.wire_timeout");
     if (this.pendingOutbound.size >= this.maxInFlight) {
       throw createSdkError(ErrorCode.RateLimited, "errors.wire_max_inflight", {
         args: { maxInFlight: this.maxInFlight },
       });
     }
     const requestId = randomUUID();
-    const remainingMs = Math.max(1, options.deadlineMs - Date.now());
 
     return new Promise((resolvePromise, rejectPromise) => {
       const cleanup = () => {
         const entry = this.pendingOutbound.get(requestId);
         if (entry?.timer) clearTimeout(entry.timer);
         this.pendingOutbound.delete(requestId);
+        options.signal?.removeEventListener("abort", onAbort);
       };
 
       const onAbort = () => {
@@ -299,10 +304,6 @@ export class FramedRpcPeer {
         rejectPromise(createSdkError(ErrorCode.Cancelled, "errors.cancelled"));
       };
 
-      if (options.signal?.aborted) {
-        onAbort();
-        return;
-      }
       options.signal?.addEventListener("abort", onAbort, { once: true });
 
       const timer = setTimeout(() => {
@@ -319,16 +320,14 @@ export class FramedRpcPeer {
           // ignore
         }
         rejectPromise(createSdkError(ErrorCode.Timeout, "errors.wire_timeout"));
-      }, remainingMs);
+      }, Math.min(remainingMs, 2_147_483_647));
 
       this.pendingOutbound.set(requestId, {
         resolve: (value) => {
-          options.signal?.removeEventListener("abort", onAbort);
           cleanup();
           resolvePromise(value);
         },
         reject: (err) => {
-          options.signal?.removeEventListener("abort", onAbort);
           cleanup();
           rejectPromise(err);
         },
@@ -338,24 +337,32 @@ export class FramedRpcPeer {
         seenChunkDigests: new Map(),
       });
 
-      this.sendEnvelope({
-        kind: "invoke",
-        requestId,
-        ...(options.parentId ? { parentId: options.parentId } : {}),
-        deadline: options.deadlineMs,
-        payload,
-      });
+      try {
+        this.sendEnvelope({
+          kind: "invoke",
+          requestId,
+          ...(options.parentId ? { parentId: options.parentId } : {}),
+          deadline: options.deadlineMs,
+          payload,
+        });
+      } catch (error) {
+        this.pendingOutbound.get(requestId)?.reject(error);
+      }
     });
   }
 
   close(): void {
+    this.closeWithError(createSdkError(ErrorCode.TransportError, "errors.wire_closed"));
+  }
+
+  private closeWithError(error: unknown): void {
     if (this.closed) return;
     this.closed = true;
     for (const controller of this.activeInbound.values()) {
       controller.abort("peer_closed");
     }
     this.activeInbound.clear();
-    this.failAllPending(createSdkError(ErrorCode.TransportError, "errors.wire_closed"));
+    this.failAllPending(error);
   }
 
   private failAllPending(error: unknown): void {
@@ -367,24 +374,27 @@ export class FramedRpcPeer {
   }
 
   private handleData(chunk: Buffer): void {
+    if (this.closed) return;
     let frames: WireEnvelope[];
     try {
       frames = this.decoder.push(chunk);
     } catch (error) {
       const failure = toFailure(error);
       this.options.onProtocolError?.(failure);
-      this.failAllPending(error);
+      this.closeWithError(error);
       return;
     }
 
     for (const frame of frames) {
+      if (this.closed) break;
       if (frame.version !== WIRE_PROTOCOL_VERSION) {
         this.options.onProtocolError?.(
           createSdkError(ErrorCode.VersionMismatch, "errors.wire_version_mismatch").toFailure(),
         );
         continue;
       }
-      if (frame.scopeRef !== this.options.scopeRef) {
+      if (frame.scopeRef !== this.options.scopeRef || frame.instanceId !== this.options.instanceId ||
+          frame.generation !== this.options.generation) {
         this.options.onProtocolError?.(
           createSdkError(ErrorCode.Denied, "errors.wire_scope_mismatch").toFailure(),
         );
@@ -464,7 +474,21 @@ export class FramedRpcPeer {
   }
 
   private async handleInboundInvoke(frame: WireEnvelope): Promise<void> {
+    if (this.activeInbound.has(frame.requestId)) return;
+    const remainingMs = frame.deadline - Date.now();
+    if (remainingMs <= 0 || this.activeInbound.size >= this.maxInFlight) {
+      const error = remainingMs <= 0
+        ? createSdkError(ErrorCode.Timeout, "errors.wire_timeout")
+        : createSdkError(ErrorCode.RateLimited, "errors.wire_max_inflight", { args: { maxInFlight: this.maxInFlight } });
+      try {
+        this.sendEnvelope({ kind: "error", requestId: frame.requestId, deadline: frame.deadline, payload: error.toFailure() });
+      } catch {
+        // The connection may close while reporting a rejected call.
+      }
+      return;
+    }
     const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort("deadline_reached"), Math.min(remainingMs, 2_147_483_647));
     this.activeInbound.set(frame.requestId, controller);
     try {
       const payload = frame.payload as RpcInvokePayload;
@@ -497,6 +521,7 @@ export class FramedRpcPeer {
         // Ignore write error if stream already closed.
       }
     } finally {
+      clearTimeout(deadline);
       this.activeInbound.delete(frame.requestId);
     }
   }

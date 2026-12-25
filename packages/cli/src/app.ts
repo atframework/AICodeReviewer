@@ -15,7 +15,8 @@ import {
   type EvalExample,
   type EvalValidationIssue,
 } from "@aicr/eval";
-import { hashApiToken } from "@aicr/plugin-auth-local";
+import { hashApiToken, hashPassword } from "@aicr/plugin-auth-local";
+import { readPluginArtifact } from "@aicr/plugin-host";
 import {
   type AttemptId,
   type Call,
@@ -49,6 +50,7 @@ Commands:
   review         Run a local repository diff inspection or dry-run review
   eval           Validate eval fixtures or compare offline routing/quality captures
   lint           Validate plugin-platform YAML config or template syntax
+  inspect-plugin  Print the manifest and content digest of an unpacked plugin
   doctor         Print runtime, tool, and configuration diagnostics
   import-legacy  Offline archive preview and selective import from legacy exports
   migrate        Inspect or initialize the platform-v1 storage schema
@@ -226,6 +228,22 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     return 0;
   }
 
+  if (command === "inspect-plugin") {
+    const path = parsed.positionals[1];
+    if (!path || parsed.positionals.length !== 2) {
+      io.stderr.write("Usage: aicr inspect-plugin <package-directory>\n");
+      return 2;
+    }
+    try {
+      const { digest, manifest } = readPluginArtifact(path);
+      io.stdout.write(`${JSON.stringify({ digest, manifest }, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      io.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+      return 2;
+    }
+  }
+
   if (command === "serve") {
     const dataDir = resolve(typeof values["data-dir"] === "string" ? values["data-dir"] : "build/tmp/plugin-platform-data");
     mkdirSync(dataDir, { recursive: true });
@@ -237,13 +255,26 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
       return 2;
     }
 
-    const adminToken = (typeof values["admin-token"] === "string" ? values["admin-token"] : "") || process.env["AICR_PLATFORM_ADMIN_TOKEN"] || "";
-    const apiToken = (typeof values["api-token"] === "string" ? values["api-token"] : "") || process.env["AICR_PLATFORM_API_TOKEN"] || "";
+    const adminToken = (typeof values["admin-token"] === "string" ? values["admin-token"] : "")
+      || process.env["AICR_PLATFORM_ADMIN_TOKEN"]
+      || process.env["AICR_ADMIN_PASSWORD"]
+      || "";
+    const apiToken = (typeof values["api-token"] === "string" ? values["api-token"] : "")
+      || process.env["AICR_PLATFORM_API_TOKEN"]
+      || process.env["AICR_API_KEY"]
+      || "";
     const configPath = typeof values["config"] === "string" ? resolve(values["config"]) : undefined;
     const loadedCfg = configPath ? await loadPluginPlatformConfig(configPath) : undefined;
     const allWorkspaces = loadedCfg
       ? ["default", ...Object.keys(loadedCfg.plugin_platform.workspaces)]
       : ["default", "payments", "payments-core", "docs-sandbox"];
+
+    const adminUser = process.env["AICR_ADMIN_USERNAME"]?.trim();
+    const adminPasswordHash = process.env["AICR_ADMIN_PASSWORD_HASH"]?.trim()
+      || (process.env["AICR_ADMIN_PASSWORD"] ? hashPassword(process.env["AICR_ADMIN_PASSWORD"]) : "");
+    const users = adminUser && adminPasswordHash
+      ? [{ username: adminUser, passwordHash: adminPasswordHash, role: "platform_admin" as const, workspaces: allWorkspaces }]
+      : [];
 
     const apiTokens = [
       ...(adminToken
@@ -272,9 +303,10 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
 
     const handle = await createPluginPlatformServer({
       dataDir,
+      ...(configPath ? { configPath } : {}),
       ...(loadedCfg ? { platformConfig: loadedCfg } : {}),
-      repositories: {},
-      auth: { users: [], apiTokens },
+      ...(process.env["AICR_POSTGRES_NAMESPACE"] ? { postgresNamespace: process.env["AICR_POSTGRES_NAMESPACE"] } : {}),
+      auth: { users, apiTokens },
       modelEndpoint: {
         baseUrl: typeof values["model-base-url"] === "string" ? values["model-base-url"] : "http://127.0.0.1:11434/v1",
         apiKey: process.env["AICR_MODEL_API_KEY"] ?? "unconfigured",

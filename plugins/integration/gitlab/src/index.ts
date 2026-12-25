@@ -22,16 +22,19 @@ import type {
 import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
+import { Webhook } from "standardwebhooks";
 
 export type GitlabChannelKind = "gitlab_mr_review" | "gitlab_issue" | "gitlab_problem_issue";
 
 export const GITLAB_LOCALES = {
   "zh-CN": {
     "gitlab.review.header": "AICR GitLab 评审报告",
+    "gitlab.issue.header": "AICR GitLab 工单分析",
     "gitlab.review.no_issues": "本次变更未发现问题。",
   },
   en: {
     "gitlab.review.header": "AICR GitLab Review Report",
+    "gitlab.issue.header": "AICR GitLab Issue Analysis",
     "gitlab.review.no_issues": "No issues found in this change.",
   },
 } as const;
@@ -42,6 +45,7 @@ export interface GitlabReportData {
   readonly revision: string;
   readonly locale?: "zh-CN" | "en";
   readonly summary: string;
+  readonly issueTriage?: true;
   readonly findings: readonly {
     readonly fingerprint: string;
     readonly file: string;
@@ -61,6 +65,7 @@ export interface GitlabChannelBinding {
 export interface GitlabPluginConfig {
   readonly webhookPath?: string;
   readonly webhookToken?: string;
+  readonly signingToken?: string;
   readonly defaultWorkspaceId?: string;
   readonly readEnvelopeBody: (bodyRefId: string) => Buffer | undefined;
   readonly stateStore?: StateStore;
@@ -73,6 +78,21 @@ export interface GitlabPluginConfig {
 const CORRELATION_COLLECTION = "gitlab_external_correlation";
 const MANAGED_ISSUE_COLLECTION = "gitlab_managed_problem_issue";
 const FEEDBACK_COLLECTION = "gitlab_feedback_events";
+const WEBHOOK_ID = "webhook-id";
+const EVENT_UUID = "x-gitlab-event-uuid";
+const GITLAB_WEBHOOK_PRINCIPAL = { domain: "gitlab", externalId: "gitlab-webhook", scopes: ["trigger:invoke"] } as const;
+
+export function renderGitlabReviewNote(report: Pick<GitlabReportData, "locale" | "revision" | "summary" | "findings" | "issueTriage">): string {
+  const loc = GITLAB_LOCALES[report.locale ?? "zh-CN"];
+  const findings = report.findings
+    .map((finding) => `- **[${finding.severity.toUpperCase()}]** \`${finding.file}:${finding.line}\` — ${finding.title} (\`${finding.fingerprint}\`)`)
+    .join("\n");
+  const heading = report.issueTriage ? loc["gitlab.issue.header"] : loc["gitlab.review.header"];
+  const details = findings || (report.issueTriage ? "" : loc["gitlab.review.no_issues"]);
+  return [`### ${heading} (${report.revision.slice(0, 12)})`, report.summary, details].filter(Boolean).join("\n\n")
+    // GitLab treats slash lines in notes as commands. Review text must stay text.
+    .replace(/(^|\r?\n)([\t ]*)\//gu, "$1$2\\/");
+}
 
 export function verifyGitlabLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(GITLAB_LOCALES["zh-CN"], GITLAB_LOCALES.en);
@@ -89,24 +109,38 @@ export function createGitlabIntegration(config: GitlabPluginConfig): {
   const webhookPath = config.webhookPath ?? "/webhooks/gitlab";
   const fetchImpl = config.fetchImpl ?? globalThis.fetch;
   const now = config.now ?? Date.now;
+  const signed = config.signingToken ? new Webhook(config.signingToken) : undefined;
+  const deliveryId = (envelope: Envelope) => (signed ? envelope.headers[WEBHOOK_ID] : envelope.headers[EVENT_UUID]) ??
+    envelope.eventId ?? envelope.bodyRef.digest;
   const prepared = new Map<
     string,
     { readonly binding: GitlabChannelBinding; readonly report: GitlabReportData; readonly body: Record<string, unknown>; readonly skip: boolean }
   >();
 
   const verifier: RequestVerifier = {
+    ...(signed ? {
+      async verifyRaw({ bodyRef, headers }: Parameters<NonNullable<RequestVerifier["verifyRaw"]>>[0]): Promise<Principal> {
+        const raw = config.readEnvelopeBody(bodyRef.id);
+        if (!raw) throw createSdkError(ErrorCode.Denied, "errors.gitlab_body_unavailable");
+        try {
+          signed.verify(raw, { ...headers }, { jsonParse: false });
+        } catch (cause) {
+          throw createSdkError(ErrorCode.Denied, "errors.gitlab_invalid_signature", { cause });
+        }
+        return { ...GITLAB_WEBHOOK_PRINCIPAL, authStrength: "signature" };
+      },
+    } : {}),
     async verifyToken({ tokenHandle }): Promise<Principal> {
       const expected = config.webhookToken;
-      if (!expected) {
-        return { domain: "gitlab", externalId: "gitlab-webhook", authStrength: "token", scopes: ["trigger:invoke"] };
-      }
-      if (tokenHandle.length !== expected.length || !timingSafeEqual(Buffer.from(tokenHandle), Buffer.from(expected))) {
+      const supplied = Buffer.from(tokenHandle, "utf8");
+      const credential = Buffer.from(expected ?? "", "utf8");
+      if (!expected || supplied.byteLength !== credential.byteLength || !timingSafeEqual(supplied, credential)) {
         throw createSdkError(ErrorCode.Denied, "errors.gitlab_invalid_token");
       }
-      return { domain: "gitlab", externalId: "gitlab-webhook", authStrength: "token", scopes: ["trigger:invoke"] };
+      return { ...GITLAB_WEBHOOK_PRINCIPAL, authStrength: "token" };
     },
     async replayKey(envelope) {
-      const uuid = envelope.headers["x-gitlab-event-uuid"] ?? envelope.bodyRef.digest;
+      const uuid = deliveryId(envelope);
       return { key: `gitlab:${uuid}`, expiresAt: now() + 86_400_000 };
     },
   };
@@ -119,19 +153,44 @@ export function createGitlabIntegration(config: GitlabPluginConfig): {
           path: webhookPath,
           contentTypes: ["application/json"],
           maxBodyBytes: 4 * 1024 * 1024,
-          authMode: config.webhookToken ? "token" : "none",
+          authMode: signed ? "signature" : config.webhookToken ? "token" : "none",
           timeoutMs: 10_000,
         },
       ];
     },
     async normalize({ envelope, principal }): Promise<readonly ReviewIntent[]> {
       const event = (envelope.headers["x-gitlab-event"] ?? "").toLowerCase();
-      const delivery = envelope.headers["x-gitlab-event-uuid"] ?? envelope.eventId ?? envelope.bodyRef.digest;
+      const delivery = deliveryId(envelope);
       const raw = config.readEnvelopeBody(envelope.bodyRef.id);
       const payload = raw ? (JSON.parse(raw.toString("utf8")) as Record<string, unknown>) : {};
       const project = payload["project"] as { readonly id?: number; readonly path_with_namespace?: string } | undefined;
       const repo = project?.path_with_namespace ?? (project?.id !== undefined ? String(project.id) : "unknown/repo");
       const workspaceId = envelope.headers["x-aicr-workspace"] ?? defaultWs;
+
+      if (payload["object_kind"] === "issue") {
+        const issue = payload["object_attributes"] as {
+          readonly iid?: number; readonly type?: string; readonly action?: string;
+          readonly confidential?: boolean; readonly title?: unknown; readonly description?: unknown;
+        } | undefined;
+        // Confidential issues need an issue-level grant. A project webhook grant is insufficient.
+        if (!issue || issue.confidential !== false || (issue.type !== undefined && issue.type !== "Issue") ||
+            (issue.action !== "open" && issue.action !== "reopen") || !issue.iid || !Number.isSafeInteger(issue.iid) || issue.iid <= 0 ||
+            typeof issue.title !== "string" || !issue.title.trim()) return [];
+        return [{
+          sourceInstanceId: envelope.sourceInstanceId,
+          sourceEventId: delivery,
+          workspaceId,
+          repositoryId: repo,
+          targetKind: "issue",
+          targetId: String(issue.iid),
+          headRef: `issue/${issue.iid}`,
+          action: "triage",
+          issue: { title: issue.title, body: typeof issue.description === "string" ? issue.description : "" },
+          operationId: `triage:${delivery}`,
+          operator: principal,
+          payloadDigest: envelope.bodyRef.digest,
+        }];
+      }
 
       if (event === "merge request hook" || payload["object_kind"] === "merge_request") {
         const attrs = payload["object_attributes"] as
@@ -226,14 +285,10 @@ export function createGitlabIntegration(config: GitlabPluginConfig): {
   };
 
   function buildPayload(binding: GitlabChannelBinding, report: GitlabReportData): Record<string, unknown> {
-    const loc = GITLAB_LOCALES[report.locale ?? "zh-CN"];
-    const findingsMd = report.findings
-      .map((f) => `- **[${f.severity.toUpperCase()}]** \`${f.file}:${f.line}\` — ${f.title} (\`${f.fingerprint}\`)`)
-      .join("\n");
     return {
       channel_kind: binding.channelKind,
       title: `[AICR] ${report.repo} @ ${report.revision.slice(0, 8)} (${report.findings.length})`,
-      body: `### ${loc["gitlab.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findingsMd || loc["gitlab.review.no_issues"]}`,
+      body: renderGitlabReviewNote(report),
       findings: report.findings,
     };
   }

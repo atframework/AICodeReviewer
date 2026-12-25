@@ -59,6 +59,11 @@ node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(p
 服务端暴露了一个 Prometheus 兼容的 `/metrics` 端点。在你现有的 Prometheus/Grafana 技术栈中，把它与
 `/healthz`（用于存活检测）一起抓取即可。
 
+`aicr_knowledge_backend_queries_total` 统计实际发出的知识检索，
+`aicr_knowledge_backend_query_duration_seconds` 记录单次耗时。
+用 `backend`、`purpose` 和 `status` 分开核对 Wiki、CodeGraph 在正式评审、后台对照和临时知识中的表现。
+`aicr_knowledge_retrieval_duration_seconds` 继续记录包含并行查询在内的整个检索步骤耗时。
+
 `aicr_tgrep_snapshot_lookups_total` 分别统计快照复用（`hit`）、需要重建（`miss`）、查找异常和跳过。命中率用同一时间窗口内的 hit 除以 hit 与 miss 之和。`aicr_tgrep_build_duration_seconds` 和 `aicr_tgrep_snapshot_wait_duration_seconds` 汇总构建和等待耗时。服务端进程内执行的工具查询还提供 `aicr_tgrep_queries_total`、`aicr_tgrep_query_duration_seconds` 和 `aicr_tgrep_queries_truncated_total`。这些指标按进程累计。
 
 盘点成功后，`aicr_tgrep_cache_bytes` 显示 checkout、索引和残留数据的逻辑字节数，同一次采样覆盖的目录内对硬链接去重。`aicr_tgrep_cache_sample_timestamp_seconds` 标记当前采样时间。达到条目上限或超时会改为部分样本：`aicr_tgrep_cache_inventory_complete` 为 `0`，字节指标带 `accounting="logical_unique_partial"`，快照指标带 `accounting="partial"`。盘点错误与缓存清理错误分别记录。
@@ -67,27 +72,23 @@ node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(p
 
 ## 存储（SQLite / PostgreSQL）
 
-内置存储支持两种后端，由 `storage.database.kind` 选择。默认是 SQLite + Drizzle，路径由
-`storage.database.sqlite.path` 控制（默认 `/app/data/aicr.sqlite`）。PostgreSQL 已端到端接入——
-统计、webhook 事件、review 延期、reflection 记忆和 model catalog 都按后端分发——因此实例
-重启后可以共享同一个数据库而不依赖本地状态：
+插件平台默认使用 SQLite，数据库为 `--data-dir` 下的 `platform.sqlite`。
+使用 PostgreSQL 时，在插件平台配置中选择事务库。
 
 ```yaml
-storage:
-  database:
-    kind: postgres
-    postgres:
-      url_env: AICR_DATABASE_URL   # 存放 PostgreSQL DSN 的环境变量
-    migrate: auto                  # 或：verify
+plugin_platform:
+  # 配置格式版本
+  schema_version: '1.0.0'
+  # 评审与作业队列使用的事务库
+  storage:
+    # 事务库后端
+    backend: postgres
+    # 存放 PostgreSQL 连接串的环境变量
+    connection_env: AICR_DATABASE_URL
 ```
 
-`storage.database.postgres.url_env` 指定存放连接串的环境变量名（未设置 `url_env` 时支持明文
-`storage.database.postgres.url` 兜底）。`storage.database.migrate: auto` 在打开时应用待执行的
-schema 迁移；`verify` 在迁移账本落后、漂移或比当前程序更新时拒绝启动。`redis` 缓存类型已接入，
-供 model catalog 的 Redis 后端使用。schema 还在 `storage.object.*` 下预留了 S3 兼容对象存储，
-但尚未接入。见 [存储](/zh-cn/configuration/storage/)。
-
-密钥请保留在 `.env` 中；`config.yaml` 应只包含环境变量名。
+两种后端共用评审和作业执行流程。多个实例共享 PostgreSQL 时，还需访问同一套获准的正文存储和密钥。
+将连接串放入服务环境变量。[存储](/zh-cn/configuration/storage/)
 
 ## Secret scrubber
 

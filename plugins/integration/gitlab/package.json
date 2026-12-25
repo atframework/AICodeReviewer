@@ -15,6 +15,11 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@aicr/plugin-sdk": "workspace:*"
-  }
+    "@aicr/plugin-sdk": "workspace:*",
+    "standardwebhooks": "1.4.2"
+  },
+  "files": [
+    "dist",
+    "aicr.plugin.json"
+  ]
 }

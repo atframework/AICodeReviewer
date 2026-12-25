@@ -17,30 +17,47 @@ AICR 从两类来源接入评审事件：
 
 ### Gitea / Forgejo
 
-添加 trigger，并把仓库 webhook 指向 AICR。
+在工作区绑定本地 Git 仓库、验签密钥和评论渠道。
 
 ```yaml
-triggers:
-  - name: gitea
-    kind: gitea              # Forgejo 实例用 "forgejo"
-    base_url: https://git.example.com
-    token_env: AICR_GITEA_TOKEN                 # 出站（发评论、读文件）
-    webhook_secret_env: AICR_WEBHOOK_SECRET      # 入站（HMAC 校验）
-    # 可选文件过滤（省略 = 全部分析）：
-    # watch_path: ["src/", "include/"]
-    # include_cr_file: ["**/*.cpp", "**/*.h"]
-    # exclude_cr_file: ["**/*.gen.cpp"]
+plugin_platform:
+  schema_version: "1.0.0"
+  defaults: {}
+  workspaces:
+    payments:
+      # 将 Gitea 仓库全名绑定到已有本地 Git 仓库。
+      git_repositories: { "org/payments": ./repositories/payments }
+      webhooks:
+        - provider: gitea
+          # 此环境变量保存 Webhook 验签密钥。
+          secret_env: AICR_WEBHOOK_SECRET
+          # 只受理此列表中的仓库。
+          repositories: ["org/payments"]
+      knowledge:
+        # 工单分析在受理时固定该可信分支的版本。
+        trusted_integration_ref: refs/heads/main
+      outputs:
+        channels:
+          - id: gitea-comments
+            plugin_id: "@aicr/plugin-integration-gitea"
+            # 使用 Gitea 的 API 基地址，包含 /api/v1。
+            endpoint: https://git.example.com/api/v1
+            repository_id: org/payments
+            # 此环境变量保存有评论权限的令牌。
+            token_env: AICR_GITEA_TOKEN
 ```
 
 Gitea 中配置 webhook：
 
 1. **仓库 → Settings → Webhooks → Add Webhook → Gitea**
-2. **Target URL**：`http://<aicr-host>:8080/webhooks/gitea`
+2. **Target URL**：`https://<aicr-host>/webhooks/payments/gitea`。Forgejo 使用同一路径下的 `/forgejo`。
 3. **Content type**：`application/json`
 4. **Secret**：与 `AICR_WEBHOOK_SECRET` 相同的值
-5. **Events**：勾选 **Pull Request**。如需在指定 reviewer 时自动重审，还需启用
+5. **Events**：按需勾选 **Pull Request**、**Push** 或 **Issues**。如需在指定 reviewer 时自动重审，还需启用
    `pull_request_review_request` 事件；AICR 在 `review_requested` 动作上触发，
    忽略 `review_request_removed`。
+
+新建或重开的工单根据可信分支分析。宿主先遮蔽正文中的凭据，分析结论通过配置的渠道发回原工单。重复投递会返回原受理记录。回调与签名字段见 [Gitea Webhook 文档](https://docs.gitea.com/usage/repository/webhooks/)。
 
 ### GitHub
 

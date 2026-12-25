@@ -78,6 +78,21 @@ export interface WeComPluginConfig {
 
 const CORRELATION_COLLECTION = "wecom_external_correlation";
 const FEEDBACK_COLLECTION = "wecom_feedback_events";
+const WECOM_WEBHOOK_TEXT_BYTES = 2048;
+
+export const wecomIncomingWebhook = {
+  payload(text: string) {
+    const bytes = Buffer.from(text, "utf8");
+    // A streaming decode discards a partial final UTF-8 character at the limit.
+    const content = new TextDecoder().decode(bytes.subarray(0, WECOM_WEBHOOK_TEXT_BYTES), { stream: true });
+    return { msgtype: "text", text: { content } };
+  },
+  confirm(status: number, body: string) {
+    if (status !== 200) return undefined;
+    const result = JSON.parse(body) as { readonly errcode?: unknown } | null;
+    return result?.errcode === 0 ? {} : undefined;
+  },
+} as const;
 
 export function verifyWeComLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(WECOM_LOCALES["zh-CN"], WECOM_LOCALES.en);

@@ -12,6 +12,7 @@ import type { TgrepCacheFootprint } from "./tgrep-cache-footprint.js";
 
 export interface ResolvedSearchTgrepConfig {
   readonly enabled: boolean;
+  readonly executable?: string;
   readonly incremental?: boolean;
   readonly dataDir?: string;
   readonly indexTtlMs: number;
@@ -151,6 +152,7 @@ export interface SearchSnapshotLease {
 
 export interface SearchSnapshotLeases {
   acquire(key: SearchSnapshotKey): Promise<SearchSnapshotLease>;
+  /** move returns false when the unique cache path is already absent. */
   retire(key: SearchSnapshotKey, move: () => boolean): Promise<boolean>;
   prune(): Promise<void>;
 }

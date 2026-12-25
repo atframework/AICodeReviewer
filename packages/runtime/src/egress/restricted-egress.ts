@@ -11,6 +11,10 @@ import {
   type Receipt,
 } from "@aicr/plugin-sdk";
 import type { Egress, Intent } from "@aicr/plugin-sdk/contracts/output";
+import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
+
+const PREPARED_EGRESS = "prepared_egress";
+const MAX_RECEIPT_BODY_BYTES = 64 * 1024;
 
 export interface ApprovedDestination {
   readonly id: BindingId;
@@ -24,8 +28,11 @@ export interface ApprovedDestination {
 export interface RestrictedEgressOptions {
   readonly destinations: ReadonlyMap<string, ApprovedDestination>;
   readonly resolveCredential: (credentialBinding: string, purpose: string, destinationId: string) => Promise<Record<string, string>>;
-  readonly renderPayload: (input: { readonly resultRef: string; readonly template: BindingId }) => Promise<string>;
+  readonly renderPayload: (input: { readonly resultRef: string; readonly template: BindingId }, call: Call) => Promise<string>;
+  readonly confirmResponse?: (status: number, body: string) => { readonly remoteRef?: string } | undefined;
+  readonly signPayload?: (body: string) => string;
   readonly checkAuthorized: (call: Call, destinationId: string) => void;
+  readonly stateStore?: StateStore;
   readonly fetchImpl?: typeof fetch;
   readonly dnsLookup?: (hostname: string) => Promise<{ readonly address: string }>;
   readonly now?: () => number;
@@ -60,6 +67,29 @@ interface PreparedEgressRecord {
   readonly serializedBody: string;
 }
 
+type StoredEgressRecord = Omit<PreparedEgressRecord, "destination"> & {
+  readonly workspace: string;
+  readonly destinationDigest: string;
+};
+
+async function readReceiptBody(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let body = "";
+  let bytes = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return body + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > MAX_RECEIPT_BODY_BYTES) {
+      await reader.cancel();
+      throw createSdkError(ErrorCode.QuotaExceeded, "errors.egress_response_too_large");
+    }
+    body += decoder.decode(value, { stream: true });
+  }
+}
+
 /**
  * Host-controlled restricted network Egress enforcing:
  * - pre-registered destination allowlist
@@ -75,7 +105,27 @@ export function createRestrictedEgress(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const dnsLookup = options.dnsLookup ?? ((host: string) => lookup(host));
   const now = options.now ?? Date.now;
-  const prepared = new Map<string, PreparedEgressRecord>();
+  const prepared = new Map<string, StoredEgressRecord>();
+
+  async function loadPrepared(input: { intentId: string; digest: string }, call: Call): Promise<PreparedEgressRecord> {
+    const record = options.stateStore
+      ? (await options.stateStore.read<StoredEgressRecord>({ collection: PREPARED_EGRESS, key: input.intentId }, call))?.value
+      : prepared.get(input.intentId);
+    if (!record || record.intent.digest !== input.digest || record.workspace !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.egress_intent_mismatch");
+    }
+    const destination = options.destinations.get(record.intent.destination as BindingId);
+    if (!destination || digestStructured(destination) !== record.destinationDigest) {
+      throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
+    }
+    return { ...record, destination };
+  }
+
+  async function verifyDispatch(call: Call, destinationId: BindingId) {
+    options.checkAuthorized(call, destinationId);
+    if (call.queueLease) await options.stateStore?.commit({ preconditions: [], mutations: [] }, call);
+    call.signal.throwIfAborted();
+  }
 
   async function verifyDestinationIp(dest: ApprovedDestination): Promise<URL> {
     const parsed = new URL(dest.url);
@@ -109,7 +159,7 @@ export function createRestrictedEgress(
       const serializedBody = await options.renderPayload({
         resultRef: input.resultRef,
         template: input.template,
-      });
+      }, call);
       const digest = digestStructured({
         destination: dest.id,
         method: input.method,
@@ -128,21 +178,27 @@ export function createRestrictedEgress(
         credentialPurpose: "delivery.send",
         digest,
       };
-      prepared.set(id, {
+      const frozen = {
         intent,
-        destination: dest,
+        destinationDigest: digestStructured(dest),
+        workspace: call.scope.workspaceUid ?? call.scope.workspaceId,
         credential: input.credential,
         method: input.method,
         serializedBody,
-      });
+      };
+      if (options.stateStore) {
+        await options.stateStore.commit({
+          preconditions: [{ collection: PREPARED_EGRESS, key: id, expectedVersion: null }],
+          mutations: [{ collection: PREPARED_EGRESS, key: id, op: "put", value: frozen }],
+        }, call);
+      } else {
+        prepared.set(id, frozen);
+      }
       return intent;
     },
 
     async dispatch(input, call): Promise<Receipt> {
-      const record = prepared.get(input.intentId);
-      if (!record || record.intent.digest !== input.digest) {
-        throw createSdkError(ErrorCode.InvalidContract, "errors.egress_intent_mismatch");
-      }
+      const record = await loadPrepared(input, call);
       options.checkAuthorized(call, record.destination.id);
       if (call.signal.aborted) {
         throw createSdkError(ErrorCode.Cancelled, "errors.cancelled");
@@ -155,6 +211,7 @@ export function createRestrictedEgress(
       );
       const timeoutMs = record.destination.timeoutMs ?? 15_000;
       const signal = AbortSignal.any([call.signal, AbortSignal.timeout(timeoutMs)]);
+      await verifyDispatch(call, record.destination.id);
 
       try {
         const resp = await fetchImpl(url.toString(), {
@@ -165,17 +222,31 @@ export function createRestrictedEgress(
             "x-aicr-intent-id": record.intent.id,
             ...authHeaders,
           },
-          body: record.serializedBody,
+          body: options.signPayload?.(record.serializedBody) ?? record.serializedBody,
           redirect: "error",
           signal,
         });
         if (resp.status === 200 || resp.status === 201 || resp.status === 204) {
           let remoteRef: string | undefined;
-          try {
-            const json = (await resp.json()) as { readonly id?: string };
-            if (typeof json?.id === "string") remoteRef = json.id;
-          } catch {
-            // 204 or non-JSON ok response
+          if (options.confirmResponse) {
+            const proof = options.confirmResponse(resp.status, await readReceiptBody(resp));
+            if (!proof) return {
+              id: `rcpt-uncertain-${record.intent.id}`,
+              operationId: call.operationId,
+              state: "unknown",
+              at: now(),
+              digest: record.intent.digest,
+              reasonCode: "response_unverified",
+            };
+            remoteRef = proof.remoteRef;
+          } else {
+            try {
+              const json = (await resp.json()) as { readonly id?: string | number };
+              if (typeof json?.id === "string") remoteRef = json.id;
+              else if (typeof json?.id === "number" && Number.isSafeInteger(json.id) && json.id > 0) remoteRef = String(json.id);
+            } catch {
+              // 204 or non-JSON ok response
+            }
           }
           return {
             id: `rcpt-${record.intent.id}`,
@@ -253,10 +324,7 @@ export function createRestrictedEgress(
   return {
     ...baseEgress,
     async status(input, call): Promise<Receipt> {
-      const record = prepared.get(input.intentId);
-      if (!record || record.intent.digest !== input.digest) {
-        throw createSdkError(ErrorCode.InvalidContract, "errors.egress_intent_mismatch");
-      }
+      const record = await loadPrepared(input, call);
       if (!record.destination.statusUrlTemplate) {
         throw createSdkError(ErrorCode.NotFound, "errors.egress_status_unsupported");
       }
@@ -270,11 +338,12 @@ export function createRestrictedEgress(
         "delivery.status",
         record.destination.id,
       );
+      await verifyDispatch(call, record.destination.id);
       const resp = await fetchImpl(statusUrl, {
         method: "GET",
         headers: { ...authHeaders },
         redirect: "error",
-        signal: call.signal,
+        signal: AbortSignal.any([call.signal, AbortSignal.timeout(record.destination.timeoutMs ?? 15_000)]),
       });
       if (!resp.ok) {
         return {

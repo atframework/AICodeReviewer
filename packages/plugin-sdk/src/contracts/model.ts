@@ -1,6 +1,19 @@
 import type { Failure } from "../errors/index.js";
 import type { Call, Limit, Page, Receipt } from "../schemas/index.js";
 
+/** RFC 9110 Retry-After allows a delay in seconds or an HTTP date. */
+export function parseRetryAfterMs(value: string | null | undefined, nowMs: number): number | undefined {
+  if (!value?.trim()) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/u.test(trimmed)) {
+    const ms = Number(trimmed) * 1000;
+    return Number.isSafeInteger(ms) ? ms : undefined;
+  }
+  if (!/[A-Za-z]/u.test(trimmed)) return undefined;
+  const date = Date.parse(trimmed);
+  return Number.isFinite(date) ? Math.max(0, date - nowMs) : undefined;
+}
+
 export interface CacheCaps {
   readonly supportsPromptCache: boolean;
   readonly supportsCacheWrite?: boolean;
@@ -80,6 +93,7 @@ export interface ModelFrame {
 
 export interface ModelReply {
   readonly requestId: string;
+  readonly modelRef?: string;
   readonly content: string;
   readonly reasoning?: string;
   readonly toolCalls: readonly { readonly id: string; readonly name: string; readonly args: unknown }[];

@@ -22,6 +22,7 @@ Show usage at any time with `--help` / `-h`.
 | [`review`](#review) | Run a local repository diff inspection or dry-run review |
 | [`eval`](#eval) | Validate eval fixtures or compare offline captures |
 | [`lint`](#lint) | Validate plugin-platform YAML config or template syntax |
+| [`inspect-plugin`](#inspect-plugin) | Read a plugin manifest and compute its package digest |
 | [`doctor`](#doctor) | Print runtime, tool, and configuration diagnostics |
 | [`import-legacy`](#import-legacy) | Preview or selectively import from an offline legacy archive |
 | [`migrate`](#migrate) | Inspect or initialize the `platform-v1` SQLite schema |
@@ -64,6 +65,12 @@ node packages/cli/dist/index.js serve \
 On SIGTERM or SIGINT, `serve` stops new intake, drains in-flight requests and
 background sweeps, and closes storage before printing
 `AICR server drained and closed.`.
+
+For `POST /api/reviews` on the plugin platform, supply `intent.sourceEventId`
+or use the `Idempotency-Key` header when that field is absent. Keep the same key
+and payload when retrying a submission. AICR returns the previous review even
+if the Git branch was deleted. Reusing a key with a different request returns
+409. Tokens with submission permission only receive a receipt on replay.
 
 ## review
 
@@ -114,6 +121,16 @@ node packages/cli/dist/index.js lint --config example/config.yaml
 | Flag | Description |
 | --- | --- |
 | `--template <path>` | Template file to validate with safe single-pass rendering |
+
+## inspect-plugin
+
+Read the manifest and compute the full content digest of a plugin package directory without importing its code.
+
+```bash
+aicr inspect-plugin ./unpacked-plugin
+```
+
+The JSON output contains the manifest and a `sha256:` digest for the deployment lockfile. See [approved plugin packages](/en/development/#loading-an-administrator-approved-plugin-package) for installation.
 
 ## doctor
 

@@ -140,6 +140,9 @@ importers:
       '@deepseek-ai/cordis':
         specifier: 4.2.1
         version: 4.2.1
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
 
   packages/plugin-sdk:
     dependencies:
@@ -161,6 +164,9 @@ importers:
       re2-wasm:
         specifier: ^1.0.2
         version: 1.0.2
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -170,6 +176,9 @@ importers:
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk
+      minimatch:
+        specifier: 11.0.21
+        version: 11.0.21
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -188,9 +197,39 @@ importers:
       '@aicr/plugin-auth-local':
         specifier: workspace:*
         version: link:../../plugins/auth/local
+      '@aicr/plugin-context-billion-context':
+        specifier: workspace:*
+        version: link:../../plugins/context/billion-context
+      '@aicr/plugin-engine-pi':
+        specifier: workspace:*
+        version: link:../../plugins/engine/pi
       '@aicr/plugin-host':
         specifier: workspace:*
         version: link:../plugin-host
+      '@aicr/plugin-integration-discord':
+        specifier: workspace:*
+        version: link:../../plugins/integration/discord
+      '@aicr/plugin-integration-feishu':
+        specifier: workspace:*
+        version: link:../../plugins/integration/feishu
+      '@aicr/plugin-integration-gitea':
+        specifier: workspace:*
+        version: link:../../plugins/integration/gitea
+      '@aicr/plugin-integration-github':
+        specifier: workspace:*
+        version: link:../../plugins/integration/github
+      '@aicr/plugin-integration-gitlab':
+        specifier: workspace:*
+        version: link:../../plugins/integration/gitlab
+      '@aicr/plugin-integration-slack':
+        specifier: workspace:*
+        version: link:../../plugins/integration/slack
+      '@aicr/plugin-integration-telegram':
+        specifier: workspace:*
+        version: link:../../plugins/integration/telegram
+      '@aicr/plugin-integration-wecom':
+        specifier: workspace:*
+        version: link:../../plugins/integration/wecom
       '@aicr/plugin-knowledge-codegraph':
         specifier: workspace:*
         version: link:../../plugins/knowledge/codegraph
@@ -200,15 +239,36 @@ importers:
       '@aicr/plugin-model-openai-compatible':
         specifier: workspace:*
         version: link:../../plugins/model/openai-compatible
+      '@aicr/plugin-model-providers':
+        specifier: workspace:*
+        version: link:../../plugins/model/providers
       '@aicr/plugin-output-http':
         specifier: workspace:*
         version: link:../../plugins/output/http
+      '@aicr/plugin-output-im-render':
+        specifier: workspace:*
+        version: link:../../plugins/output/im-render
+      '@aicr/plugin-output-script':
+        specifier: workspace:*
+        version: link:../../plugins/output/script
+      '@aicr/plugin-policy-skills':
+        specifier: workspace:*
+        version: link:../../plugins/policy/skills
+      '@aicr/plugin-policy-specialists':
+        specifier: workspace:*
+        version: link:../../plugins/policy/specialists
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../plugin-sdk
+      '@aicr/plugin-search-tgrep':
+        specifier: workspace:*
+        version: link:../../plugins/search/tgrep
       '@aicr/plugin-storage-filesystem':
         specifier: workspace:*
         version: link:../../plugins/storage/filesystem
+      '@aicr/plugin-storage-postgres':
+        specifier: workspace:*
+        version: link:../../plugins/storage/postgres
       '@aicr/plugin-storage-sqlite':
         specifier: workspace:*
         version: link:../../plugins/storage/sqlite
@@ -218,9 +278,18 @@ importers:
       '@aicr/plugin-tools-files':
         specifier: workspace:*
         version: link:../../plugins/tools/files
+      '@aicr/plugin-tools-search-and-mcp':
+        specifier: workspace:*
+        version: link:../../plugins/tools/search-and-mcp
       '@aicr/plugin-vcs-git':
         specifier: workspace:*
         version: link:../../plugins/vcs/git
+      '@aicr/plugin-vcs-p4':
+        specifier: workspace:*
+        version: link:../../plugins/vcs/p4
+      '@aicr/plugin-vcs-svn':
+        specifier: workspace:*
+        version: link:../../plugins/vcs/svn
       '@aicr/review':
         specifier: workspace:*
         version: link:../review
@@ -239,6 +308,15 @@ importers:
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-sdk
+      '@earendil-works/pi-coding-agent':
+        specifier: 1.9.0
+        version: 1.9.0
+      billion-context-pi:
+        specifier: 0.1.83
+        version: 0.1.83(@earendil-works/pi-coding-agent@1.9.0)(typebox@1.3.27)
+      typebox:
+        specifier: 1.3.27
+        version: 1.3.27
 
   plugins/engine/pi:
     dependencies:
@@ -299,6 +377,9 @@ importers:
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-sdk
+      standardwebhooks:
+        specifier: 1.4.2
+        version: 1.4.2
 
   plugins/integration/slack:
     dependencies:
@@ -332,6 +413,9 @@ importers:
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-sdk
+      '@colbymchenry/codegraph':
+        specifier: 1.6.0
+        version: 1.6.0
 
   plugins/knowledge/llm-wiki:
     dependencies:
@@ -378,11 +462,23 @@ importers:
         specifier: workspace:*
         version: link:../../../packages/plugin-sdk
 
+  plugins/policy/skills:
+    dependencies:
+      '@aicr/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../../packages/plugin-sdk
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   plugins/policy/specialists:
     dependencies:
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-sdk
+      '@aicr/runtime':
+        specifier: workspace:*
+        version: link:../../../packages/runtime
 
   plugins/samples/protocol-samples:
     dependencies:
@@ -457,6 +553,18 @@ importers:
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-sdk
+      '@opentelemetry/api':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@opentelemetry/exporter-trace-otlp-http':
+        specifier: 0.303.0
+        version: 0.303.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-trace':
+        specifier: 3.2.0
+        version: 3.2.0(@opentelemetry/api@1.10.0)
+      prom-client:
+        specifier: 15.1.3
+        version: 15.1.3
 
   plugins/tools/files:
     dependencies:
@@ -469,6 +577,9 @@ importers:
       '@aicr/plugin-sdk':
         specifier: workspace:*
         version: link:../../../packages/plugin-sdk
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.3
+        version: 1.32.3(zod@4.6.7)
       pi-web-access:
         specifier: 0.49.0
         version: 0.49.0(@earendil-works/pi-ai@1.9.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(undici@8.14.1)(ws@8.23.4)(zod@4.6.7))(@earendil-works/pi-coding-agent@1.9.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(ws@8.23.4)(zod@4.6.7))(@earendil-works/pi-tui@1.9.0)(typebox@1.3.27)(zod@4.6.7)
@@ -1059,6 +1170,40 @@ packages:
     resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
     engines: {node: '>= 20.12.0'}
 
+  '@colbymchenry/codegraph-darwin-arm64@1.6.0':
+    resolution: {integrity: sha512-usYVM30d7kH2Fm3ZPkiE84J8bWAicPsw/3Kh8LjbwvHkBkU3IlEYRQFkTDAf+HSRLLs8h5w/5WHkx/FvNKRZ/g==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@colbymchenry/codegraph-darwin-x64@1.6.0':
+    resolution: {integrity: sha512-MMYFseqAmytsj47ZsGZI+0OVDTYsEktHg6x42tB6y+8MWUjvH1ivz5Yk6RtX6iFAnNJeMSlV+SJepfP7pvbNbQ==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@colbymchenry/codegraph-linux-arm64@1.6.0':
+    resolution: {integrity: sha512-Uk2xKPh/DP/B0r4tg/uNZFwMsJDB+uKSbTN+Pcbf2F7PjolrqiFiR/9uqj8rndTjWmWDnxEK6IafJ1AOW4TpLA==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@colbymchenry/codegraph-linux-x64@1.6.0':
+    resolution: {integrity: sha512-zQMtxLdFBB5tNSuCIk5zLW281I/AMyfWqwjIcg1h7n521174Es54xlnWuEhmTPWKYSmMuOpInKeE6YpOPtERuQ==}
+    cpu: [x64]
+    os: [linux]
+
+  '@colbymchenry/codegraph-win32-arm64@1.6.0':
+    resolution: {integrity: sha512-O5/xEp8RDiJh3cbto2Dg94uk02zO70UCq5OuvP1aJV9ZQmMKKFTnOWNyeZi+LSHMO5CQOv3kfskrORmGAB5+xw==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@colbymchenry/codegraph-win32-x64@1.6.0':
+    resolution: {integrity: sha512-zSjrLgkE2j2UYsPp6ThlVKL4xoZ1WnMkOfNH8i3XFGNXBS8p500WFA9bh0JJJ+IQx6vhtltTxTTdlVmVICGYsw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@colbymchenry/codegraph@1.6.0':
+    resolution: {integrity: sha512-nCN40MqmYxF7gH1QTKqlxJ1d2mzwhw3fzSdGV2wjnQKsymjM3JZnH/5rpGqhBkcUEom0qWq0WjDRvOZh2t8mFA==}
+    hasBin: true
+
   '@ctrl/tinycolor@4.3.2':
     resolution: {integrity: sha512-2UDbkHfMvSXVPLkj7VEwS9NMtu/miOOwkHGn7loA8zxUROlwpJF1UYqXfaIHIaHD4o5a80ouir6QyXbimLk9fg==}
     engines: {node: '>=14'}
@@ -1502,6 +1647,7 @@ packages:
     engines: {node: '>=20.9.0'}
     cpu: [s390x]
     os: [linux]
+    libc: [glibc]
 
   '@img/sharp-linux-x64@0.35.6':
     resolution: {integrity: sha512-z3/TzV7HWy04uyYKJwZPoUIbiKeFhDZCfDbnSs8QidcXNT+EIWm5TqveYCRqcpN3prdZsG4rp58ImdPZXmeKQQ==}
@@ -1520,6 +1666,7 @@ packages:
     engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [linux]
+    libc: [musl]
 
   '@img/sharp-wasm32@0.35.6':
     resolution: {integrity: sha512-rHnklXQRJbyqcbSXK6mKSep9M9XM70xtiYQfwmlgzlWDgXutzvDXRL8Si2lYleuypW1VENqZoupsiKJEaS0kjg==}
@@ -1553,9 +1700,6 @@ packages:
 
   '@ioredis/commands@2.4.0':
     resolution: {integrity: sha512-fyu7ZM5RvtsYZ3pz4DFlPqSGB3aoVD9ir0vL6/TLtRo8EMuC7f0Z+qGBskDkUL/gJs5fzelxityZAfNNUCrVrQ==}
-
-  '@isaacs/nonrecursive-glob-match@1.1.0':
-    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
 
   '@isaacs/nonrecursive-glob-match@1.1.9':
     resolution: {integrity: sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==}
@@ -1731,6 +1875,62 @@ packages:
   '@opentelemetry/api@1.10.0':
     resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
     engines: {node: '>=8.0.0'}
+
+  '@opentelemetry/api@1.9.0':
+    resolution: {integrity: sha512-3giAOQvZiH5F9bMlMiv8+GSPMeqg0dbaeo58/0SlA9sxSqZhnUtxzX9/2FzyhS9sWQf5S0GJE0AKBrFqjpeYcg==}
+    engines: {node: '>=8.0.0'}
+
+  '@opentelemetry/core@3.2.0':
+    resolution: {integrity: sha512-Hh6syhhRVNkgHAnFbW8Hcw/To9OfPkPhJpM6YHLloVZA9qNpnhTozadMFZf0yk6rEea05vymb4zWHnZfYEi+Qg==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.10.0 <1.11.0'
+
+  '@opentelemetry/exporter-trace-otlp-http@0.303.0':
+    resolution: {integrity: sha512-w05aFlzZa08fTfqmRPXK9/5t7ncPsqfpws9r7Hv3JqHHP18hIETszt5lG9nI9ue4C5PLRNEKRKJuJZu67ZX7ow==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': ^1.10.0
+
+  '@opentelemetry/otlp-exporter-base@0.303.0':
+    resolution: {integrity: sha512-K/gTSRau7NC3H7FTg0aY1mRNTMdwwhZtvoUCkDS2jv7EltRkDIrQHEfx3LRwZIOgvUQxXZEHGvbkWJKp7oLaoQ==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': ^1.10.0
+
+  '@opentelemetry/otlp-transformer@0.303.0':
+    resolution: {integrity: sha512-K+U69Hqx0dzgWo7Y1UhE3Y2W3JFAhO2kw++0eHcMMQNBBtooVf5RrvbwWfIrQV5iPitEQEBkp87eTMFz8bBwlA==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.10.0 <1.11.0'
+
+  '@opentelemetry/resources@3.2.0':
+    resolution: {integrity: sha512-eMWIdtAd3Yu41Tk+a4dUJT8lq9jkfNZcvDPyml2cuwKDUUNUdlHeuGwX/TnEH7dxpfagHgideFrLK2D0ly+rEg==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.10.0 <1.11.0'
+
+  '@opentelemetry/sdk-logs@3.2.0':
+    resolution: {integrity: sha512-bo2Z99Bpefm8m5h78kitE0LwM1wSvasZYBwteeVgLOyjIbmvrraKxOmDzd8eLa9lgEwH3n374MK/gBFeKUowdQ==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.10.0 <1.11.0'
+
+  '@opentelemetry/sdk-metrics@3.2.0':
+    resolution: {integrity: sha512-dHwuqtMX6F+4FyaZ0PFuaD6NLWQICMb5bCxc4lq5y3Ho++NkK0+Do1NjPMh/ZzsBSJf5x9Y1rOmU2JiM2Gj3dQ==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.10.0 <1.11.0'
+
+  '@opentelemetry/sdk-trace@3.2.0':
+    resolution: {integrity: sha512-l8haEKX6004e121EPakzaiifhpvhU0skl4/HMh+8BNfN1AWuswSZXMgFLXdjEvAbDnqrwMAKbDD1oRPlEp86NA==}
+    engines: {node: '>=22.15.0'}
+    peerDependencies:
+      '@opentelemetry/api': '>=1.10.0 <1.11.0'
+
+  '@opentelemetry/semantic-conventions@1.45.0':
+    resolution: {integrity: sha512-aOP45mbcOKbQVvFWfQmgoOPT8R2iwbbbgl83k4CujGV9BrJhFr3qG55MFpwFs4YLabpuW3HhzUY9eQxPlDqaZw==}
+    engines: {node: '>=14'}
 
   '@oslojs/encoding@1.1.0':
     resolution: {integrity: sha512-70wQhgYmndg4GCPxPPxPGevRKqTIJ2Nh4OkiMWmDAVYsTQ+Ta7Sq+rPevXyXGdzr30/qZBnyOalCszoMxlyldQ==}
@@ -2423,6 +2623,16 @@ packages:
 
   bignumber.js@9.3.1:
     resolution: {integrity: sha512-Ko0uX15oIUS7wJ3Rb30Fs6SkVbLmPBAKdlm7q9+ak9bbIeFf0MwuBsQV6z7+X768/cHsfg+WlysDWJcmthjsjQ==}
+
+  billion-context-pi@0.1.83:
+    resolution: {integrity: sha512-122CcPmZvC5Yqqbj75UMppOFlkdAN8kbzvJ4OugV6xBPW6wbiHbaZ9YDYWQwDy4hJ/Vc98eOREGkWLWKflbnZw==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@earendil-works/pi-coding-agent': '*'
+      typebox: '*'
+
+  bintrees@1.0.2:
+    resolution: {integrity: sha512-VOMgTMwjAaUG580SXn3LacVgjurrbMme7ZZNYGSSV7mmtY6QQRh0Eg3pwIcntQ77DErK1L0NxkbetjcoXzVwKw==}
 
   body-parser@2.4.0:
     resolution: {integrity: sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ==}
@@ -3572,7 +3782,6 @@ packages:
     engines: {node: '>= 12.0.0'}
     cpu: [x64]
     os: [linux]
-    libc: [musl]
 
   lightningcss-win32-arm64-msvc@1.33.0:
     resolution: {integrity: sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA==}
@@ -4196,6 +4405,10 @@ packages:
     resolution: {integrity: sha512-tGqJW/UnclpYASFcM6Xh8D8l/BMtaQ9+CSG0vlJSJTcdMM4lDRv4c6H0Pdcsfted+bVczdYSfk2fdukg2gQkZg==}
     engines: {node: '>=18.0.0'}
 
+  prom-client@15.1.3:
+    resolution: {integrity: sha512-6ZiOBfCywsD4k1BN9IX0uZhF+tJkV8q8llP64G5Hajs4JOeVLPCwpPVcpXy3BwYiUGgyJzsJJQeOIv7+hDSq8g==}
+    engines: {node: ^16 || ^18 || >=20}
+
   promise.try@2.0.2:
     resolution: {integrity: sha512-v52t0zwjhZX4x52T69jDMO11oKAt6l7NosmY+H+3MD7s16iXUYbFrA+DOcW5rvl+mBIWJAFbbTaExDxPUgaowg==}
     engines: {node: '>= 0.4'}
@@ -4574,6 +4787,9 @@ packages:
   synckit@0.11.11:
     resolution: {integrity: sha512-MeQTA1r0litLUf0Rp/iisCaL8761lKAZHaimlbGK4j0HysC4PLfqygQj9srcs0m2RdtDYnF8UuYyKpbjHYp7Jw==}
     engines: {node: ^14.18.0 || >=16.0.0}
+
+  tdigest@0.1.3:
+    resolution: {integrity: sha512-zbRt+lT+/H4fRItHshczHErVCQnitJk8MfMT24MqFJf3YL7SJJPqGIGeuOdvxXxM/AHFzKBl7WoyaYwqO9s3Kw==}
 
   temml@0.13.5:
     resolution: {integrity: sha512-aPkDDgunanpLNL0ql32HbolqLep+w8DRcVXRql7rWrMt/PhczdLgL4UBYYVU3BYjCNjkGq4EqwIicu/zWr1iOg==}
@@ -5816,6 +6032,33 @@ snapshots:
       fast-wrap-ansi: 0.2.4
       sisteransi: 2.0.1
 
+  '@colbymchenry/codegraph-darwin-arm64@1.6.0':
+    optional: true
+
+  '@colbymchenry/codegraph-darwin-x64@1.6.0':
+    optional: true
+
+  '@colbymchenry/codegraph-linux-arm64@1.6.0':
+    optional: true
+
+  '@colbymchenry/codegraph-linux-x64@1.6.0':
+    optional: true
+
+  '@colbymchenry/codegraph-win32-arm64@1.6.0':
+    optional: true
+
+  '@colbymchenry/codegraph-win32-x64@1.6.0':
+    optional: true
+
+  '@colbymchenry/codegraph@1.6.0':
+    optionalDependencies:
+      '@colbymchenry/codegraph-darwin-arm64': 1.6.0
+      '@colbymchenry/codegraph-darwin-x64': 1.6.0
+      '@colbymchenry/codegraph-linux-arm64': 1.6.0
+      '@colbymchenry/codegraph-linux-x64': 1.6.0
+      '@colbymchenry/codegraph-win32-arm64': 1.6.0
+      '@colbymchenry/codegraph-win32-x64': 1.6.0
+
   '@ctrl/tinycolor@4.3.2': {}
 
   '@deepseek-ai/cordis@4.2.1':
@@ -5859,6 +6102,23 @@ snapshots:
       - ws
       - zod
     optional: true
+
+  '@earendil-works/pi-agent-core@1.9.0(undici@8.12.4)':
+    dependencies:
+      '@earendil-works/pi-ai': 1.9.0(undici@8.12.4)
+      '@earendil-works/pi-schema': 1.9.0
+    transitivePeerDependencies:
+      - '@modelcontextprotocol/sdk'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - bufferutil
+      - google-auth-library
+      - kerberos
+      - supports-color
+      - undici
+      - utf-8-validate
+      - ws
+      - zod
 
   '@earendil-works/pi-ai@1.9.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(undici@8.12.4)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
@@ -5912,9 +6172,72 @@ snapshots:
       - ws
       - zod
 
+  '@earendil-works/pi-ai@1.9.0(undici@8.12.4)':
+    dependencies:
+      '@anthropic-ai/sdk': 0.129.0(zod@4.6.7)
+      '@aws-sdk/client-bedrock-runtime': 3.1127.0
+      '@aws-sdk/credential-provider-node': 3.972.82
+      '@earendil-works/pi-schema': 1.9.0
+      '@earendil-works/pi-telemetry': 1.9.0
+      '@google/genai': 3.6.1(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))
+      '@smithy/node-http-handler': 4.12.1
+      http-proxy-agent: 9.1.0
+      https-proxy-agent: 9.1.0
+      openai: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(undici@8.12.4)(ws@8.23.4)(zod@4.6.7)
+      partial-json: 0.1.7
+    transitivePeerDependencies:
+      - '@modelcontextprotocol/sdk'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - bufferutil
+      - google-auth-library
+      - kerberos
+      - supports-color
+      - undici
+      - utf-8-validate
+      - ws
+      - zod
+
   '@earendil-works/pi-codemode@1.9.0':
     dependencies:
       quickjs-wasi: 3.6.2
+
+  '@earendil-works/pi-coding-agent@1.9.0':
+    dependencies:
+      '@earendil-works/pi-agent-core': 1.9.0(undici@8.12.4)
+      '@earendil-works/pi-ai': 1.9.0(undici@8.12.4)
+      '@earendil-works/pi-codemode': 1.9.0
+      '@earendil-works/pi-mcp': 1.9.0
+      '@earendil-works/pi-schema': 1.9.0
+      '@earendil-works/pi-tui': 1.9.0
+      '@silvia-odwyer/photon-node': 0.3.4
+      brace-expansion: 5.0.12
+      chalk: 6.0.0
+      cross-spawn: 7.1.2
+      diff: 8.0.4
+      highlight.js: 10.7.3
+      hosted-git-info: 9.0.3
+      ignore: 7.0.8
+      jiti: 2.7.0
+      lovely-mermaid: 0.3.3
+      minimatch: 11.0.9
+      proper-lockfile: 4.1.2
+      quickjs-wasi: 3.6.2
+      semver: 7.8.5
+      typebox: 1.3.27
+      undici: 8.12.4
+      yaml: 2.9.0
+    transitivePeerDependencies:
+      - '@modelcontextprotocol/sdk'
+      - '@smithy/hash-node'
+      - '@smithy/signature-v4'
+      - bufferutil
+      - google-auth-library
+      - kerberos
+      - supports-color
+      - utf-8-validate
+      - ws
+      - zod
 
   '@earendil-works/pi-coding-agent@1.9.0(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(@smithy/signature-v4@5.7.6)(google-auth-library@11.4.1)(ws@8.23.4)(zod@4.6.7)':
     dependencies:
@@ -6125,7 +6448,7 @@ snapshots:
     dependencies:
       '@eslint/object-schema': 3.0.5
       debug: 4.4.3
-      minimatch: 11.0.9
+      minimatch: 11.0.21
     transitivePeerDependencies:
       - supports-color
 
@@ -6317,8 +6640,6 @@ snapshots:
 
   '@ioredis/commands@2.4.0': {}
 
-  '@isaacs/nonrecursive-glob-match@1.1.0': {}
-
   '@isaacs/nonrecursive-glob-match@1.1.9': {}
 
   '@jridgewell/resolve-uri@3.1.3': {}
@@ -6407,7 +6728,6 @@ snapshots:
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
-    optional: true
 
   '@mozilla/readability@0.6.0': {}
 
@@ -6501,8 +6821,64 @@ snapshots:
       '@nodelib/fs.scandir': 2.1.5
       fastq: 1.20.5
 
-  '@opentelemetry/api@1.10.0':
-    optional: true
+  '@opentelemetry/api@1.10.0': {}
+
+  '@opentelemetry/api@1.9.0': {}
+
+  '@opentelemetry/core@3.2.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/semantic-conventions': 1.45.0
+
+  '@opentelemetry/exporter-trace-otlp-http@0.303.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/otlp-exporter-base': 0.303.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
+
+  '@opentelemetry/otlp-exporter-base@0.303.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/otlp-transformer': 0.303.0(@opentelemetry/api@1.10.0)
+
+  '@opentelemetry/otlp-transformer@0.303.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-logs': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-metrics': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-trace': 3.2.0(@opentelemetry/api@1.10.0)
+
+  '@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/semantic-conventions': 1.45.0
+
+  '@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/semantic-conventions': 1.45.0
+
+  '@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
+
+  '@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@opentelemetry/core': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources': 3.2.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/semantic-conventions': 1.45.0
+
+  '@opentelemetry/semantic-conventions@1.45.0': {}
 
   '@oslojs/encoding@1.1.0': {}
 
@@ -6882,7 +7258,7 @@ snapshots:
       '@typescript-eslint/types': 8.77.0
       '@typescript-eslint/visitor-keys': 8.77.0
       debug: 4.4.3
-      minimatch: 11.0.9
+      minimatch: 11.0.21
       semver: 7.8.6
       tinyglobby: 0.2.17
       ts-api-utils: 2.5.0(typescript@6.0.3)
@@ -7207,6 +7583,13 @@ snapshots:
       node-addon-api: 8.9.2
 
   bignumber.js@9.3.1: {}
+
+  billion-context-pi@0.1.83(@earendil-works/pi-coding-agent@1.9.0)(typebox@1.3.27):
+    dependencies:
+      '@earendil-works/pi-coding-agent': 1.9.0
+      typebox: 1.3.27
+
+  bintrees@1.0.2: {}
 
   body-parser@2.4.0:
     dependencies:
@@ -8950,8 +9333,8 @@ snapshots:
 
   minimatch@11.0.9:
     dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.0
-      brace-expansion: 5.0.12
+      '@isaacs/nonrecursive-glob-match': 1.1.9
+      brace-expansion: 5.1.6
 
   mri@1.2.0: {}
 
@@ -9305,6 +9688,11 @@ snapshots:
   prismjs@1.30.0: {}
 
   process-ancestry@0.1.0: {}
+
+  prom-client@15.1.3:
+    dependencies:
+      '@opentelemetry/api': 1.9.0
+      tdigest: 0.1.3
 
   promise.try@2.0.2:
     dependencies:
@@ -9827,6 +10215,10 @@ snapshots:
   synckit@0.11.11:
     dependencies:
       '@pkgr/core': 0.2.10
+
+  tdigest@0.1.3:
+    dependencies:
+      bintrees: 1.0.2
 
   temml@0.13.5:
     optional: true

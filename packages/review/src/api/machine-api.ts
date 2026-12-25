@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   ErrorCode,
+  SdkError,
   type AttemptId,
   type Call,
   type GenerationId,
@@ -111,22 +112,36 @@ export function createMachineApiHandler(options: MachineApiHandlerOptions) {
       // POST /api/reviews
       if (method === "POST" && pathname === "/api/reviews") {
         const body = await readJsonBody(req);
-        const intent = body["intent"] as ReviewIntent | undefined;
+        const requested = body["intent"] as ReviewIntent | undefined;
+        const requestKey = req.headers["idempotency-key"];
+        const eventId = typeof requested?.sourceEventId === "string" && requested.sourceEventId.trim()
+          ? requested.sourceEventId : typeof requestKey === "string" ? requestKey.trim() : "";
         const targetRef = (body["targetRef"] as Record<string, unknown> | undefined) ?? {};
-        const modelRef = typeof body["modelRef"] === "string" ? body["modelRef"] : "gpt-4o-mini";
+        const modelRef = typeof body["modelRef"] === "string" ? body["modelRef"] : undefined;
         const outputTarget = body["outputTarget"] as ReviewOutputTarget | undefined;
-        if (!intent || !intent.repositoryId || !intent.sourceEventId) {
-          sendJson(res, 400, { code: ErrorCode.InvalidContract, message: "intent.repositoryId and intent.sourceEventId are required" });
+        if (!requested?.repositoryId || typeof requested.sourceInstanceId !== "string" || !requested.sourceInstanceId.trim() || !eventId) {
+          sendJson(res, 400, { code: ErrorCode.InvalidContract, message: "errors.review_admission_identity_required" });
           return;
         }
+        const intent: ReviewIntent = { ...requested, sourceEventId: eventId };
         const result = await options.pipeline.submitReview({
           workspaceUid,
           principal,
           intent,
           targetRef,
-          modelRef,
+          ...(modelRef !== undefined ? { modelRef } : {}),
           ...(outputTarget ? { outputTarget } : {}),
         });
+        if (result.deduplicated) {
+          try {
+            await options.pipeline.getRun(result.runId, workspaceUid, principal);
+          } catch (error) {
+            if (!(error instanceof SdkError) || error.code !== ErrorCode.Denied) throw error;
+            const { run: _run, ...receipt } = result;
+            sendJson(res, 200, receipt);
+            return;
+          }
+        }
         sendJson(res, result.deduplicated ? 200 : 202, result);
         return;
       }

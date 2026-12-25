@@ -61,6 +61,18 @@ export interface SlackPluginConfig {
 
 const CORRELATION_COLLECTION = "slack_external_correlation";
 const FEEDBACK_COLLECTION = "slack_feedback_events";
+const SLACK_WEBHOOK_TEXT_LIMIT = 4000;
+
+export const slackIncomingWebhook = {
+  payload(text: string) {
+    const escaped = text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    return { text: escaped.slice(0, SLACK_WEBHOOK_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/u, ""),
+      mrkdwn: false, unfurl_links: false, unfurl_media: false };
+  },
+  confirm(status: number, body: string) {
+    return status === 200 && body.trim() === "ok" ? {} : undefined;
+  },
+} as const;
 
 export function verifySlackLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(SLACK_LOCALES["zh-CN"], SLACK_LOCALES.en);
@@ -141,7 +153,20 @@ export function createSlackIntegration(config: SlackPluginConfig): {
         return [{ sourceInstanceId: envelope.sourceInstanceId, sourceEventId: eventId, workspaceId, repositoryId: repo, targetKind: "manual", targetId, headRef: targetId, action: "cancel", operator: principal, payloadDigest: envelope.bodyRef.digest }];
       }
       if (/\breview\b/iu.test(text)) {
-        return [{ sourceInstanceId: envelope.sourceInstanceId, sourceEventId: eventId, operationId: `slack-cmd:${eventId}`, workspaceId, repositoryId: repo, targetKind: "manual", targetId, headRef: String(ev["headRef"] ?? targetId), action: "rereview", operator: principal, payloadDigest: envelope.bodyRef.digest }];
+        return [{
+          sourceInstanceId: envelope.sourceInstanceId,
+          sourceEventId: eventId,
+          operationId: `slack-cmd:${eventId}`,
+          workspaceId,
+          repositoryId: repo,
+          targetKind: "manual",
+          targetId,
+          ...(typeof ev["baseRef"] === "string" ? { baseRef: ev["baseRef"] } : {}),
+          headRef: String(ev["headRef"] ?? targetId),
+          action: "rereview",
+          operator: principal,
+          payloadDigest: envelope.bodyRef.digest,
+        }];
       }
       return [];
     },

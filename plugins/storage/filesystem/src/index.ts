@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   createSdkError,
@@ -40,197 +41,177 @@ export interface DeletionRecord {
   readonly revocationSeq: number;
 }
 
+function readJsonFile<T>(file: string): T | undefined {
+  try {
+    return JSON.parse(readFileSync(join(file, "record.json"), "utf8")) as T;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+// A directory rename publishes the complete record on both Windows and POSIX.
+// A winner always leaves a non-empty directory, which rename cannot overwrite.
+async function renamePublishedDirectory(source: string, destination: string, isPublished: () => boolean): Promise<boolean> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(source, destination);
+      return true;
+    } catch (error) {
+      if (isPublished()) return false;
+      const code = (error as NodeJS.ErrnoException).code;
+      // Windows can hold a directory open briefly after flushing its files.
+      if (process.platform !== "win32" || attempt === 8 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      await delay(25 * attempt);
+    }
+  }
+}
+
+async function publishJsonFile(file: string, value: unknown): Promise<void> {
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  mkdirSync(tmp, { mode: 0o700 });
+  try {
+    writeFileSync(join(tmp, "record.json"), JSON.stringify(value), { encoding: "utf8", flag: "wx", mode: 0o600, flush: true });
+    await renamePublishedDirectory(tmp, file, () => existsSync(join(file, "record.json")));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 export class LocalKeyAndDeletionService {
-  private readonly keyFile: string;
-  private readonly ledgerFile: string;
+  private readonly keyDir: string;
+  private readonly ledgerDir: string;
   private readonly now: () => number;
-  private keys = new Map<string, KeyRecord>();
-  private deletions: DeletionRecord[] = [];
   private seq = 0;
 
   constructor(options: { readonly keyStoreDir: string; readonly deletionLedgerDir: string; readonly now?: () => number }) {
-    mkdirSync(options.keyStoreDir, { recursive: true });
-    mkdirSync(options.deletionLedgerDir, { recursive: true });
-    this.keyFile = join(options.keyStoreDir, "keys.json");
-    this.ledgerFile = join(options.deletionLedgerDir, "deletions.jsonl");
+    this.keyDir = options.keyStoreDir;
+    this.ledgerDir = options.deletionLedgerDir;
+    mkdirSync(this.keyDir, { recursive: true });
+    mkdirSync(this.ledgerDir, { recursive: true });
     this.now = options.now ?? Date.now;
-    this.reload();
-  }
-
-  reload(): void {
-    this.keys.clear();
-    this.deletions = [];
-    if (existsSync(this.keyFile)) {
-      const parsed = JSON.parse(readFileSync(this.keyFile, "utf8")) as KeyRecord[];
-      for (const rec of parsed) {
-        this.keys.set(rec.scope, rec);
-        this.seq = Math.max(this.seq, rec.revocationSeq);
-      }
-    }
-    if (existsSync(this.ledgerFile)) {
-      const lines = readFileSync(this.ledgerFile, "utf8").split(/\r?\n/u).filter(Boolean);
-      for (const line of lines) {
-        const rec = JSON.parse(line) as DeletionRecord;
-        this.deletions.push(rec);
-        this.seq = Math.max(this.seq, rec.revocationSeq);
-      }
-    }
-    // Replay deletion ledger against loaded keys (guarantees old backups cannot resurrect deleted/shortened keys!).
     this.replayDeletionLedger();
   }
 
-  replayDeletionLedger(): number {
-    let applied = 0;
-    for (const del of this.deletions) {
-      if (del.kind === "scope_revoke") {
-        const k = this.keys.get(del.target);
-        if (k && k.revokedAt === undefined) {
-          k.revokedAt = del.effectiveCutoffMs;
-          k.revocationSeq = Math.max(k.revocationSeq, del.revocationSeq);
-          applied += 1;
-        }
-      } else if (del.kind === "scope_shorten") {
-        const k = this.keys.get(del.target);
-        if (k && (k.expiresAt === undefined || del.effectiveCutoffMs < k.expiresAt)) {
-          k.expiresAt = del.effectiveCutoffMs;
-          k.revocationSeq = Math.max(k.revocationSeq, del.revocationSeq);
-          applied += 1;
-        }
-      }
-    }
-    if (applied > 0) this.persistKeys();
-    return applied;
+  private keyPath(scope: string): string {
+    return join(this.keyDir, `${digestStructured(scope)}.json`);
   }
 
-  getOrCreateScopeKey(scope: string, expiresAt?: number): Buffer {
-    const existing = this.keys.get(scope);
-    const currentMs = this.now();
-    if (existing) {
-      if (existing.revokedAt !== undefined) {
-        throw createSdkError(ErrorCode.Denied, "errors.key_revoked", { args: { scope } });
+  private ledgerPath(target: string, kind: "scope" | "version"): string {
+    return join(this.ledgerDir, `${kind}-${digestStructured(target)}`);
+  }
+
+  replayDeletionLedger(): number {
+    let removed = 0;
+    for (const record of this.listDeletions()) {
+      this.seq = Math.max(this.seq, record.revocationSeq);
+      if (record.kind === "scope_revoke" && existsSync(this.keyPath(record.target))) {
+        rmSync(this.keyPath(record.target), { recursive: true, force: true });
+        removed++;
       }
-      if (existing.expiresAt !== undefined && currentMs >= existing.expiresAt) {
+    }
+    return removed;
+  }
+
+  async getOrCreateScopeKey(scope: string, expiresAt?: number): Promise<Buffer> {
+    const currentMs = this.now();
+    this.assertLedgerAllowsScope(scope, currentMs);
+    const file = this.keyPath(scope);
+    if (!existsSync(file)) {
+      if (expiresAt !== undefined && expiresAt <= currentMs) {
         throw createSdkError(ErrorCode.Expired, "errors.key_expired", { args: { scope } });
       }
-      // Check external ledger too in case another process revoked/shortened it.
-      this.assertLedgerAllowsScope(scope, currentMs);
-      return Buffer.from(existing.keyHex, "hex");
+      await publishJsonFile(file, {
+        scope,
+        keyHex: randomBytes(32).toString("hex"),
+        createdAt: currentMs,
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        revocationSeq: this.seq,
+      } satisfies KeyRecord);
     }
-    this.assertLedgerAllowsScope(scope, currentMs);
-    const keyBuf = randomBytes(32);
-    const record: KeyRecord = {
-      scope,
-      keyHex: keyBuf.toString("hex"),
-      createdAt: currentMs,
-      ...(expiresAt !== undefined ? { expiresAt } : {}),
-      revocationSeq: this.seq,
-    };
-    this.keys.set(scope, record);
-    this.persistKeys();
-    return keyBuf;
+    // Even if another process won publication, everyone reads its key.
+    return this.resolveDecryptKey(scope);
   }
 
   resolveDecryptKey(scope: string): Buffer {
+    const rec = readJsonFile<KeyRecord>(this.keyPath(scope));
     const currentMs = this.now();
     this.assertLedgerAllowsScope(scope, currentMs);
-    const rec = this.keys.get(scope);
-    if (!rec) {
-      throw createSdkError(ErrorCode.Denied, "errors.key_destroyed", { args: { scope } });
-    }
-    if (rec.revokedAt !== undefined) {
-      throw createSdkError(ErrorCode.Denied, "errors.key_revoked", { args: { scope } });
-    }
+    if (!rec) throw createSdkError(ErrorCode.Denied, "errors.key_destroyed", { args: { scope } });
+    if (rec.revokedAt !== undefined) throw createSdkError(ErrorCode.Denied, "errors.key_revoked", { args: { scope } });
     if (rec.expiresAt !== undefined && currentMs >= rec.expiresAt) {
       throw createSdkError(ErrorCode.Expired, "errors.key_expired", { args: { scope } });
     }
     return Buffer.from(rec.keyHex, "hex");
   }
 
-  /**
-   * Shorten key expiry (never extends an already shorter deadline!).
-   * Persists to the independent deletion ledger BEFORE reporting success (T95).
-   */
-  shortenScopeExpiry(scope: string, newExpiresAt: number): DeletionRecord {
-    const at = this.now();
-    this.seq += 1;
-    const rec = this.keys.get(scope);
-    const effectiveExpiry = rec?.expiresAt !== undefined ? Math.min(rec.expiresAt, newExpiresAt) : newExpiresAt;
-    if (rec) {
-      rec.expiresAt = effectiveExpiry;
-      rec.revocationSeq = this.seq;
-      this.persistKeys();
-    }
-    const del: DeletionRecord = {
-      recordId: `del-${randomUUID()}`,
-      kind: "scope_shorten",
-      target: scope,
-      effectiveCutoffMs: effectiveExpiry,
-      recordedAt: at,
-      revocationSeq: this.seq,
-    };
-    this.appendDeletion(del);
-    return del;
+  shortenScopeExpiry(scope: string, newExpiresAt: number): Promise<DeletionRecord> {
+    const dir = this.ledgerPath(scope, "scope");
+    const cutoff = this.scopeCutoff(dir);
+    const key = readJsonFile<KeyRecord>(this.keyPath(scope));
+    const expiry = Math.min(cutoff, key?.expiresAt ?? Infinity, newExpiresAt);
+    return this.record(dir, `cutoff-${expiry}.json`, scope, "scope_shorten", expiry);
   }
 
-  revokeAndDestroyScopeKey(scope: string): DeletionRecord {
-    const at = this.now();
-    this.seq += 1;
-    this.keys.delete(scope);
-    this.persistKeys();
-    const del: DeletionRecord = {
-      recordId: `del-${randomUUID()}`,
-      kind: "scope_revoke",
-      target: scope,
-      effectiveCutoffMs: at,
-      recordedAt: at,
-      revocationSeq: this.seq,
-    };
-    this.appendDeletion(del);
-    return del;
+  async revokeAndDestroyScopeKey(scope: string): Promise<DeletionRecord> {
+    const record = await this.record(this.ledgerPath(scope, "scope"), "revoked.json", scope, "scope_revoke", this.now());
+    rmSync(this.keyPath(scope), { recursive: true, force: true });
+    return record;
   }
 
-  recordVersionDeletion(version: string): DeletionRecord {
-    const at = this.now();
-    this.seq += 1;
-    const del: DeletionRecord = {
-      recordId: `del-${randomUUID()}`,
-      kind: "version_delete",
-      target: version,
-      effectiveCutoffMs: at,
-      recordedAt: at,
-      revocationSeq: this.seq,
-    };
-    this.appendDeletion(del);
-    return del;
+  recordVersionDeletion(version: string): Promise<DeletionRecord> {
+    return this.record(this.ledgerPath(version, "version"), "deleted.json", version, "version_delete", this.now());
   }
 
   isVersionDeleted(version: string): boolean {
-    return this.deletions.some((d) => d.kind === "version_delete" && d.target === version);
+    return existsSync(join(this.ledgerPath(version, "version"), "deleted.json"));
   }
 
   listDeletions(): readonly DeletionRecord[] {
-    return [...this.deletions];
+    return readdirSync(this.ledgerDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .flatMap((entry) => {
+        const dir = join(this.ledgerDir, entry.name);
+        return this.recordNames(dir).flatMap((file) => readJsonFile<DeletionRecord>(join(dir, file)) ?? []);
+      });
   }
 
-  private assertLedgerAllowsScope(scope: string, currentMs: number): void {
-    for (const del of this.deletions) {
-      if (del.target !== scope) continue;
-      if (del.kind === "scope_revoke") {
-        throw createSdkError(ErrorCode.Denied, "errors.key_revoked", { args: { scope } });
-      }
-      if (del.kind === "scope_shorten" && currentMs >= del.effectiveCutoffMs) {
-        throw createSdkError(ErrorCode.Expired, "errors.key_expired", { args: { scope } });
-      }
+  private recordNames(dir: string): string[] {
+    try {
+      return readdirSync(dir).filter((file) => file.endsWith(".json"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
     }
   }
 
-  private persistKeys(): void {
-    writeFileSync(this.keyFile, JSON.stringify([...this.keys.values()], null, 2), "utf8");
+  private scopeCutoff(dir: string): number {
+    return this.recordNames(dir).reduce((min, file) => {
+      const cutoff = /^cutoff-(\d+)\.json$/u.exec(file);
+      return cutoff ? Math.min(min, Number(cutoff[1])) : min;
+    }, Infinity);
   }
 
-  private appendDeletion(rec: DeletionRecord): void {
-    this.deletions.push(rec);
-    writeFileSync(this.ledgerFile, this.deletions.map((d) => JSON.stringify(d)).join("\n") + "\n", "utf8");
+  private assertLedgerAllowsScope(scope: string, currentMs: number): void {
+    const dir = this.ledgerPath(scope, "scope");
+    if (existsSync(join(dir, "revoked.json"))) {
+      rmSync(this.keyPath(scope), { recursive: true, force: true });
+      throw createSdkError(ErrorCode.Denied, "errors.key_revoked", { args: { scope } });
+    }
+    if (currentMs >= this.scopeCutoff(dir)) {
+      throw createSdkError(ErrorCode.Expired, "errors.key_expired", { args: { scope } });
+    }
+  }
+
+  private async record(dir: string, name: string, target: string, kind: DeletionRecord["kind"], effectiveCutoffMs: number): Promise<DeletionRecord> {
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, name);
+    const recordedAt = this.now();
+    this.seq = Math.max(this.seq + 1, recordedAt);
+    await publishJsonFile(file, {
+      recordId: `del-${randomUUID()}`, kind, target, effectiveCutoffMs, recordedAt, revocationSeq: this.seq,
+    } satisfies DeletionRecord);
+    return readJsonFile<DeletionRecord>(file)!;
   }
 }
 
@@ -257,7 +238,17 @@ interface StoredBlobEnvelope {
 export interface FilesystemBlobStoreHandle {
   readonly blobStore: BlobStore;
   readonly keyService: LocalKeyAndDeletionService;
+  getUploadScope(uploadId: string): string | undefined;
+  readonly purgeAdapter: {
+    readonly backendId: "filesystem";
+    deleteScope(input: { readonly scope: string }): Promise<void>;
+    verifyPurged(input: { readonly scope: string }): Promise<boolean>;
+  };
 }
+
+const BLOB_METADATA_FILE = "record.json";
+const BLOB_CIPHERTEXT_FILE = "body.enc";
+const UPLOAD_STAGING_AGE_MS = 300_000;
 
 export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): FilesystemBlobStoreHandle {
   const rootDir = resolve(config.rootDir);
@@ -276,10 +267,25 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
   const activeUploads = new Map<string, { readonly meta: BlobUpload; readonly createdAt: number; readonly parts: Map<number, { readonly ref: string; readonly body: Uint8Array; readonly digest: string }> }>();
 
   function safeVersionName(version: string): string {
-    if (!/^[A-Za-z0-9._-]+$/u.test(version)) {
+    if (!/^v-[a-f0-9]+(?:-[a-f0-9]+)*$/u.test(version)) {
       throw createSdkError(ErrorCode.InvalidContract, "errors.blob_invalid_version", { args: { version } });
     }
     return version;
+  }
+
+  async function deleteObject(version: string): Promise<void> {
+    const safeVersion = safeVersionName(version);
+    await keyService.recordVersionDeletion(safeVersion);
+    rmSync(join(objectsDir, safeVersion), { recursive: true, force: true });
+  }
+
+  function* storedObjects() {
+    for (const entry of readdirSync(objectsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const version = safeVersionName(entry.name);
+      const meta = readJsonFile<StoredBlobEnvelope>(join(objectsDir, version));
+      if (meta) yield { version, meta };
+    }
   }
 
   const blobStore: BlobStore = {
@@ -292,7 +298,6 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         ...(meta.expiresAt !== undefined ? { expiresAt: meta.expiresAt } : {}),
       };
       activeUploads.set(uploadId, { meta: upload, createdAt: now(), parts: new Map() });
-      mkdirSync(join(uploadsDir, uploadId), { recursive: true });
       return upload;
     },
 
@@ -308,7 +313,6 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         });
       }
       const partRef = `${input.uploadId}:part:${input.index}:${computed.slice(0, 12)}`;
-      writeFileSync(join(uploadsDir, input.uploadId, `${input.index}.part`), input.body);
       upload.parts.set(input.index, { ref: partRef, body: new Uint8Array(input.body), digest: computed });
       return { partRef };
     },
@@ -319,20 +323,19 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         throw createSdkError(ErrorCode.NotFound, "errors.blob_upload_not_found", { args: { uploadId: input.uploadId } });
       }
       const orderedParts = [...upload.parts.entries()].sort((a, b) => a[0] - b[0]);
-      if (orderedParts.length !== input.parts.length) {
+      if (orderedParts.length !== input.parts.length || orderedParts.some(([, part], i) => part.ref !== input.parts[i])) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.blob_parts_count_mismatch");
       }
       const plaintext = Buffer.concat(orderedParts.map(([, p]) => Buffer.from(p.body)));
       const digest = createHash("sha256").update(plaintext).digest("hex");
-      const version = input.condition === "if_not_exists" ? `v-${digest.slice(0, 24)}` : `v-${randomUUID()}`;
-      const metaPath = join(objectsDir, `${safeVersionName(version)}.meta.json`);
-      const dataPath = join(objectsDir, `${safeVersionName(version)}.enc`);
-
-      if (input.condition === "if_not_exists" && existsSync(metaPath)) {
+      const version = input.condition === "if_not_exists" ? `v-${digestStructured([upload.meta.scope, digest]).slice(0, 24)}` : `v-${randomUUID()}`;
+      const objectDir = join(objectsDir, safeVersionName(version));
+      if (keyService.isVersionDeleted(version)) throw createSdkError(ErrorCode.Expired, "errors.blob_deleted", { args: { version } });
+      if (existsSync(objectDir)) {
         throw createSdkError(ErrorCode.Conflict, "errors.blob_already_exists", { args: { version } });
       }
 
-      const key = keyService.getOrCreateScopeKey(upload.meta.scope, upload.meta.expiresAt);
+      const key = await keyService.getOrCreateScopeKey(upload.meta.scope, upload.meta.expiresAt);
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
       const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
@@ -350,10 +353,26 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         ...(upload.meta.expiresAt !== undefined ? { expiresAt: upload.meta.expiresAt } : {}),
       };
 
-      writeFileSync(dataPath, encrypted);
-      writeFileSync(metaPath, JSON.stringify(envelope, null, 2), "utf8");
-      rmSync(join(uploadsDir, input.uploadId), { recursive: true, force: true });
-      activeUploads.delete(input.uploadId);
+      // Publish metadata and ciphertext together. A crash or concurrent writer cannot leave a mixed object.
+      const staging = join(uploadsDir, input.uploadId);
+      mkdirSync(staging, { mode: 0o700 });
+      try {
+        writeFileSync(join(staging, BLOB_CIPHERTEXT_FILE), encrypted, { mode: 0o600, flush: true });
+        writeFileSync(join(staging, BLOB_METADATA_FILE), JSON.stringify(envelope), { encoding: "utf8", mode: 0o600, flush: true });
+        if (!await renamePublishedDirectory(staging, objectDir, () => existsSync(objectDir))) {
+          throw createSdkError(ErrorCode.Conflict, "errors.blob_already_exists", { args: { version } });
+        }
+        try {
+          keyService.resolveDecryptKey(upload.meta.scope);
+          if (keyService.isVersionDeleted(version)) throw createSdkError(ErrorCode.Expired, "errors.blob_deleted", { args: { version } });
+        } catch (error) {
+          rmSync(objectDir, { recursive: true, force: true });
+          throw error;
+        }
+      } finally {
+        rmSync(staging, { recursive: true, force: true });
+        activeUploads.delete(input.uploadId);
+      }
 
       const ref: BodyRef = {
         id: version,
@@ -369,7 +388,6 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
 
     async abort(uploadId, call): Promise<Receipt> {
       activeUploads.delete(uploadId);
-      rmSync(join(uploadsDir, uploadId), { recursive: true, force: true });
       return {
         id: uploadId,
         operationId: call.operationId,
@@ -384,17 +402,16 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
       if (keyService.isVersionDeleted(safeVer)) {
         throw createSdkError(ErrorCode.Expired, "errors.blob_deleted", { args: { version: safeVer } });
       }
-      const metaPath = join(objectsDir, `${safeVer}.meta.json`);
-      const dataPath = join(objectsDir, `${safeVer}.enc`);
-      if (!existsSync(metaPath) || !existsSync(dataPath)) {
+      const objectDir = join(objectsDir, safeVer);
+      const meta = readJsonFile<StoredBlobEnvelope>(objectDir);
+      if (!meta) {
         throw createSdkError(ErrorCode.NotFound, "errors.blob_not_found", { args: { version: safeVer } });
       }
-      const meta = JSON.parse(readFileSync(metaPath, "utf8")) as StoredBlobEnvelope;
       if (meta.expiresAt !== undefined && now() >= meta.expiresAt) {
         throw createSdkError(ErrorCode.Expired, "errors.blob_expired", { args: { version: safeVer } });
       }
       const key = keyService.resolveDecryptKey(meta.scope);
-      const encrypted = readFileSync(dataPath);
+      const encrypted = readFileSync(join(objectDir, BLOB_CIPHERTEXT_FILE));
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(meta.ivHex, "hex"));
       decipher.setAuthTag(Buffer.from(meta.authTagHex, "hex"));
       const plaintext = Buffer.concat([decipher.update(encrypted), decipher.final()]);
@@ -418,9 +435,8 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
     async head(version): Promise<BlobMeta | null> {
       const safeVer = safeVersionName(version);
       if (keyService.isVersionDeleted(safeVer)) return null;
-      const metaPath = join(objectsDir, `${safeVer}.meta.json`);
-      if (!existsSync(metaPath)) return null;
-      const meta = JSON.parse(readFileSync(metaPath, "utf8")) as StoredBlobEnvelope;
+      const meta = readJsonFile<StoredBlobEnvelope>(join(objectsDir, safeVer));
+      if (!meta) return null;
       return {
         version: meta.version,
         digest: meta.digest,
@@ -432,41 +448,41 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
     },
 
     async delete(version, call): Promise<Receipt> {
-      const safeVer = safeVersionName(version);
-      keyService.recordVersionDeletion(safeVer);
-      rmSync(join(objectsDir, `${safeVer}.meta.json`), { force: true });
-      rmSync(join(objectsDir, `${safeVer}.enc`), { force: true });
+      await deleteObject(version);
       return {
-        id: safeVer,
+        id: version,
         operationId: call.operationId,
         state: "confirmed",
         at: now(),
-        digest: digestStructured({ version: safeVer, deleted: true }),
+        digest: digestStructured({ version, deleted: true }),
       };
     },
 
     async sweep(beforeMs, call): Promise<Receipt> {
       let sweptCount = 0;
       // 1. Clean expired objects and replayed deletions
-      for (const file of readdirSync(objectsDir)) {
-        if (!file.endsWith(".meta.json")) continue;
-        const metaPath = join(objectsDir, file);
-        const meta = JSON.parse(readFileSync(metaPath, "utf8")) as StoredBlobEnvelope;
+      for (const { version, meta } of storedObjects()) {
         const shouldRemove =
-          keyService.isVersionDeleted(meta.version) ||
+          keyService.isVersionDeleted(version) ||
           (meta.expiresAt !== undefined && meta.expiresAt <= beforeMs);
         if (shouldRemove) {
-          keyService.recordVersionDeletion(meta.version);
-          rmSync(metaPath, { force: true });
-          rmSync(join(objectsDir, `${meta.version}.enc`), { force: true });
+          await deleteObject(version);
           sweptCount += 1;
         }
       }
       // 2. Clean orphaned incomplete uploads older than beforeMs
       for (const [uploadId, entry] of activeUploads.entries()) {
-        if (entry.createdAt <= beforeMs) {
+        if (entry.createdAt + UPLOAD_STAGING_AGE_MS <= beforeMs) {
           activeUploads.delete(uploadId);
-          rmSync(join(uploadsDir, uploadId), { recursive: true, force: true });
+          sweptCount += 1;
+        }
+      }
+      for (const entry of readdirSync(uploadsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^upl-[a-f0-9-]+$/u.test(entry.name)) continue;
+        const dir = join(uploadsDir, entry.name);
+        const stats = lstatSync(dir, { throwIfNoEntry: false });
+        if (stats && stats.mtimeMs + UPLOAD_STAGING_AGE_MS <= beforeMs) {
+          rmSync(dir, { recursive: true, force: true });
           sweptCount += 1;
         }
       }
@@ -493,7 +509,21 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
     },
   };
 
-  return { blobStore, keyService };
+  return {
+    blobStore, keyService,
+    getUploadScope: (id) => activeUploads.get(id)?.meta.scope,
+    purgeAdapter: {
+      backendId: "filesystem",
+      async deleteScope({ scope }) {
+        await keyService.revokeAndDestroyScopeKey(scope);
+        for (const { version, meta } of storedObjects()) if (meta.scope === scope) await deleteObject(version);
+      },
+      async verifyPurged({ scope }) {
+        for (const { meta } of storedObjects()) if (meta.scope === scope) return false;
+        return true;
+      },
+    },
+  };
 }
 
 export default definePlugin<FilesystemBlobStoreConfig>({

@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 
 import {
   createSdkError,
+  digestStructured,
   ErrorCode,
+  Port,
   SDK_VERSION,
+  type AfterHandler,
   type BindingId,
+  type BeforeHandler,
   type Call,
   type ContributionId,
   type Dispose,
@@ -19,6 +23,8 @@ import {
   type Scope,
   type WorkspaceId,
 } from "@aicr/plugin-sdk";
+import type { RequestBodyReader } from "@aicr/plugin-sdk/contracts/ingress";
+import { MAX_PLUGIN_UNINSTALL_RETENTION_DAYS } from "@aicr/plugin-sdk/contracts/storage";
 import type { PluginLockfile, PluginManifest } from "@aicr/plugin-sdk/manifest";
 
 import {
@@ -36,6 +42,7 @@ export type GenerationState = "staging" | "ready" | "active" | "draining" | "dis
 export interface PluginInstanceSpec<C = Record<string, unknown>> {
   readonly workspaceId: WorkspaceId;
   readonly instanceId: InstanceId;
+  readonly installationId?: string;
   readonly manifest: PluginManifest;
   readonly digest: string;
   readonly config: C;
@@ -49,6 +56,7 @@ export interface PluginInstanceSpec<C = Record<string, unknown>> {
 
 export interface HostBindingRegistration<K extends keyof Ports = keyof Ports> {
   readonly workspaceId: WorkspaceId | "*";
+  readonly instanceId?: InstanceId;
   readonly port: K;
   readonly binding: BindingId;
   readonly version: number;
@@ -75,7 +83,7 @@ interface GenerationRecord {
   readonly isolatedHandles: IsolatedPluginHandle[];
   readonly pinnedRuns: Set<string>;
   readonly runControllers: Map<string, { readonly workspaceId: WorkspaceId; readonly controller: AbortController }>;
-  readonly installationIds: Map<string, string>;
+  readonly installationIds: Map<string, { readonly id: string; readonly pluginId: string; readonly revision: string }>;
 }
 
 export interface PluginHostOptions {
@@ -87,6 +95,7 @@ export interface ContributionListing<K extends keyof Ports = keyof Ports> {
   readonly workspaceId: WorkspaceId;
   readonly instanceId: InstanceId;
   readonly contributionId: ContributionId;
+  readonly installationRevision: string;
   readonly impl: Ports[K];
 }
 
@@ -104,6 +113,7 @@ export interface PluginHost {
   }>;
   getActiveGeneration(): GenerationId | null;
   getGenerationState(generation: GenerationId): GenerationState | undefined;
+  getHookGeneration(workspaceId: WorkspaceId, operations: readonly HookOperation[], generation?: GenerationId): GenerationId | undefined;
   acquireRunPin(runId: string, workspaceId: WorkspaceId, generation?: GenerationId): {
     readonly generation: GenerationId;
     readonly signal: AbortSignal;
@@ -127,6 +137,7 @@ export interface PluginHost {
     execute: (effectiveInput: I) => Promise<O>,
     options?: {
       readonly allowedPatchFields?: ReadonlySet<string>;
+      readonly validatePatch?: (previous: I, effective: I) => void;
       readonly receiptRef?: (value: O) => string | undefined;
     },
   ): Promise<PairedOperationResult<O>>;
@@ -174,8 +185,9 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
     }
   }
 
-  function findHostBinding(workspaceId: WorkspaceId, port: PortName, binding: string): HostBindingRegistration | undefined {
-    return hostBindings.get(`${workspaceId}:${port}:${binding}`) ?? hostBindings.get(`*:${port}:${binding}`);
+  function findHostBinding(workspaceId: WorkspaceId, port: PortName, binding: string, instanceId?: InstanceId): HostBindingRegistration | undefined {
+    return (instanceId && hostBindings.get(`${workspaceId}:${instanceId}:${port}:${binding}`)) ||
+      hostBindings.get(`${workspaceId}:*:${port}:${binding}`) || hostBindings.get(`*:*:${port}:${binding}`);
   }
 
   async function finalizeGenerationDispose(record: GenerationRecord): Promise<void> {
@@ -192,7 +204,7 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
 
   return {
     registerHostBinding<K extends keyof Ports>(reg: HostBindingRegistration<K>): void {
-      hostBindings.set(`${reg.workspaceId}:${reg.port}:${reg.binding}`, reg as HostBindingRegistration);
+      hostBindings.set(`${reg.workspaceId}:${reg.instanceId ?? "*"}:${reg.port}:${reg.binding}`, reg as HostBindingRegistration);
       hostPortVersions.set(reg.port, reg.version);
     },
 
@@ -250,7 +262,9 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
           const spec = specByNodeKey.get(node.nodeKey)!;
           const lockEntry = lockValidation.matchedEntries.get(node.nodeKey)!;
           const pluginScope = generationScope.createPluginScope(spec.instanceId);
-          record.installationIds.set(node.nodeKey, randomUUID());
+          const installationId = spec.installationId ?? randomUUID();
+          record.installationIds.set(node.nodeKey, { id: installationId, pluginId: spec.manifest.id,
+            revision: digestStructured([installationId, spec.digest, spec.config ?? {}]) });
 
           if (lockEntry.trust === "isolated") {
             if (!spec.entryPath) {
@@ -261,7 +275,7 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
             const isolated = await startIsolatedPlugin({
               entryPath: spec.entryPath,
               manifest: spec.manifest,
-              config: spec.config as Record<string, unknown>,
+              config: (spec.config ?? {}) as Record<string, unknown>,
               workspaceId: spec.workspaceId,
               instanceId: spec.instanceId,
               generation: input.generation,
@@ -269,7 +283,7 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
               fence: 1,
               resolveHostBinding: (port, binding) => {
                 checkNotRevoked(spec.workspaceId, spec.instanceId);
-                const reg = findHostBinding(spec.workspaceId, port, binding);
+                const reg = findHostBinding(spec.workspaceId, port, binding, spec.instanceId);
                 if (reg) return reg.impl as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
                 const intra = record.contributions.get(`${spec.workspaceId}:${port}:${binding}`);
                 return intra?.impl as Record<string, (...args: unknown[]) => Promise<unknown>> | undefined;
@@ -291,6 +305,9 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
             continue;
           }
 
+          if (lockEntry.trust !== "in_process") {
+            throw createSdkError(ErrorCode.InvalidContract, "errors.remote_plugin_transport_unavailable", { args: { instanceId: spec.instanceId } });
+          }
           if (!spec.plugin) {
             throw createSdkError(ErrorCode.InvalidContract, "errors.in_process_plugin_missing_impl", {
               args: { instanceId: spec.instanceId },
@@ -321,7 +338,21 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
                   args: { instanceId: spec.instanceId, port, binding },
                 });
               }
-              const hostReg = findHostBinding(spec.workspaceId, port, binding);
+              const hostReg = findHostBinding(spec.workspaceId, port, binding, spec.instanceId);
+              if (hostReg && port === Port.RequestBodyReader) {
+                const reader = hostReg.impl as RequestBodyReader;
+                const scoped: RequestBodyReader = {
+                  read(ref, call) {
+                    checkNotRevoked(spec.workspaceId, spec.instanceId);
+                    if (call.scope.workspaceId !== spec.workspaceId || call.scope.instanceId !== spec.instanceId ||
+                        call.scope.generation !== input.generation) {
+                      throw createSdkError(ErrorCode.Denied, "errors.request_body_scope_mismatch");
+                    }
+                    return reader.read(ref, call);
+                  },
+                };
+                return scoped as Ports[K];
+              }
               if (hostReg) {
                 return wrapWithRevocationGuard(hostReg.impl, () => checkNotRevoked(spec.workspaceId, spec.instanceId)) as Ports[K];
               }
@@ -363,6 +394,10 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
                   args: { instanceId: spec.instanceId, hook },
                 });
               }
+              const authorize = <I, R>(invoke: (event: I, call: Call) => Promise<R>) => (event: I, call: Call) => {
+                checkNotRevoked(spec.workspaceId, spec.instanceId);
+                return invoke(event, call);
+              };
               const unregister = hookRunner.register({
                 id: `${spec.instanceId}:${hook}:${randomUUID()}`,
                 instanceId: spec.instanceId,
@@ -374,7 +409,7 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
                 timeoutMs: decl.timeoutMs,
                 required: decl.required,
                 composable: decl.composable === true,
-                handler: handler as never,
+                handler: decl.phase === "before" ? authorize(handler as BeforeHandler) : authorize(handler as AfterHandler),
               });
               stagedHooks.push(unregister);
               let released = false;
@@ -467,6 +502,14 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
       return generations.get(generation)?.state;
     },
 
+    getHookGeneration(workspaceId, operations, generation) {
+      const selected = generation ?? activeGeneration;
+      const record = selected && generations.get(selected);
+      if (!record || record.state === "disposed") return undefined;
+      return operations.some((operation) => record.hookRunner.listHooks(`${operation}.before`, workspaceId).length ||
+        record.hookRunner.listHooks(`${operation}.after`, workspaceId).length) ? record.generation : undefined;
+    },
+
     acquireRunPin(runId, workspaceId, requestedGeneration) {
       checkNotRevoked(workspaceId);
       const genId = requestedGeneration ?? activeGeneration;
@@ -537,11 +580,14 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
         if (opts.workspaceId && entry.workspaceId !== opts.workspaceId) continue;
         if (revokedWorkspaces.has(entry.workspaceId)) continue;
         if (revokedInstances.has(`${entry.workspaceId}/${entry.instanceId}`)) continue;
+        const installation = record.installationIds.get(`${entry.workspaceId}/${entry.instanceId}`);
+        if (!installation) continue;
         const contributionId = key.slice(prefix.length) as ContributionId;
         out.push({
           workspaceId: entry.workspaceId,
           instanceId: entry.instanceId,
           contributionId,
+          installationRevision: installation.revision,
           impl: wrapWithRevocationGuard(entry.impl, () => checkNotRevoked(entry.workspaceId, entry.instanceId)) as Ports[K],
         });
       }
@@ -583,24 +629,23 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
     },
 
     async uninstallInstance(input) {
-      if (!Number.isInteger(input.retentionDays) || input.retentionDays < 0 || input.retentionDays > 30) {
+      if (!Number.isInteger(input.retentionDays) || input.retentionDays < 0 || input.retentionDays > MAX_PLUGIN_UNINSTALL_RETENTION_DAYS) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_retention_days", {
           args: { retentionDays: input.retentionDays },
         });
       }
-      revocationSeq += 1;
       const key = `${input.workspaceId}/${input.instanceId}`;
+      const installation = activeGeneration ? generations.get(activeGeneration)?.installationIds.get(key) : undefined;
+      if (!installation || installation.pluginId !== input.pluginId) {
+        throw createSdkError(ErrorCode.NotFound, "errors.plugin_installation_not_found");
+      }
+      const { id: installationId } = installation;
+      const existingSchedule = uninstallSchedules.get(installationId);
+      if (existingSchedule) return existingSchedule;
+      revocationSeq += 1;
       revokedInstances.set(key, revocationSeq);
       const uninstalledAt = now();
       const purgeAt = uninstalledAt + input.retentionDays * 86_400_000;
-      let installationId: string = randomUUID();
-      for (const record of generations.values()) {
-        const foundId = record.installationIds.get(key);
-        if (foundId) {
-          installationId = foundId;
-          break;
-        }
-      }
       const schedule: UninstallScheduleRecord = {
         workspaceId: input.workspaceId,
         instanceId: input.instanceId,

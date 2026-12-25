@@ -23,7 +23,7 @@
 
 作者意图和工具正文只提供待核实信息。固定基线的路径规则补充审查重点。主审可按风险选择一个专项复核者，分别判断缺陷和建议，宿主再核对证据引用。见[评审流程与角色](ai/builtin-agent-whitepaper.md#普通评审的执行流程)。
 
-[专项提示词](../prompts/system/specialists/base.system.md)（各角色专注规则见 `prompts/system/specialists/*.system.md`，加载逻辑在 [specialist-review.ts](../packages/server/src/specialist-review.ts)）按迁移、恢复、权限、部署、并发、兼容性、配置、性能或内存安全限定核查机制。宿主按 `specialist_max_roles`（默认 4，范围 1–9）选择角色。可选的 CI 状态仅帮助定位，不证明因果。[独立核验提示词](../prompts/system/candidate-verification.system.md)接收单一主张与编号证据，区分新增行和只读调用方，分别判定问题与修复。会话内受限核查子 Agent（`prompts/system/subagents/*.system.md`）、嵌入式 worker 默认提示、反馈分类、作者归属、Issue 分诊、问题解决复核、大差异摘要与 JSON/follow-up 契约也统一维护在 `prompts/system/` 下，不在源码中硬编码。变更提示词需更新输入摘要并复测跨角色标签、同根因归并、无效引用、部分失败和[配对得失](ai/review-quality-plan.md#离线配对回放)。
+[专项插件](../plugins/policy/specialists/src/index.ts)从自身的 `templates/` 目录加载角色提示词。[正式评审核验](../plugins/policy/specialists/templates/verifier.system.md)只接收候选主张，从固定源码回读对应位置。工作区用 `specialists.enabled_roles` 启用多轮专项。公共评审提示词和会话内定向核查模板仍位于 `prompts/system/`。修改提示词后复测跨角色归并、无效引用、部分失败和[配对得失](ai/review-quality-plan.md#离线配对回放)。
 
 | 目标 | 当前约束 | 验证入口 |
 | --- | --- | --- |

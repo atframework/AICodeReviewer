@@ -5,13 +5,17 @@
   "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "ingress.trigger", "id": "feishu", "version": 1 },
-    { "port": "ingress.verifier", "id": "feishu", "version": 1 },
-    { "port": "output.delivery", "id": "feishu", "version": 1 },
-    { "port": "feedback.handler", "id": "feishu", "version": 1 }
+    { "port": "trigger", "id": "feishu", "version": 1 },
+    { "port": "requestVerifier", "id": "feishu", "version": 1 },
+    { "port": "output", "id": "feishu", "version": 1 },
+    { "port": "feedback", "id": "feishu", "version": 1 }
   ],
   "requires": [],
-  "permissions": ["ingress:webhook", "egress:http", "storage:state"],
+  "permissions": [
+    "ingress:webhook",
+    "egress:http",
+    "storage:state"
+  ],
   "hooks": [],
   "templates": [],
   "prompts": [],

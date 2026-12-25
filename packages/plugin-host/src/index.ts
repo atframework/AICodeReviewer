@@ -7,6 +7,8 @@ export {
   type PluginArtifactCandidate,
 } from "./catalog/lock-validator.js";
 
+export { prepareTrustedPlugin, readPluginArtifact, validateArtifactConfig } from "./catalog/package-artifact.js";
+
 export {
   BoundedObserverQueue,
   dispatchAuthorize,

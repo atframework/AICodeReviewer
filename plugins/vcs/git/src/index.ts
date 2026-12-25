@@ -6,11 +6,13 @@ import { promisify } from "node:util";
 
 import {
   createSdkError,
+  SdkError,
   definePlugin,
   digestStructured,
   ErrorCode,
   Port,
   type BodyRef,
+  type Call,
   type ContributionId,
   type Page,
   type Receipt,
@@ -25,11 +27,28 @@ import type {
   TreeRef,
 } from "@aicr/plugin-sdk/contracts/source";
 
+import { parseGitChangedFiles } from "./changed-files.js";
+
 const execFileAsync = promisify(execFile);
+const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+
+function gitExitCode(error: unknown): number | undefined {
+  const cause: unknown = error instanceof SdkError ? error.cause : undefined;
+  return typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "number" ? cause.code : undefined;
+}
+
+function asCommit(ref: string): string {
+  if (ref.startsWith("^") || ref.startsWith("-") || ref.includes("..") || /\^(?:@|!|-)/u.test(ref)) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_git_commit_required");
+  }
+  return `${ref}^{commit}`;
+}
 
 export interface GitRevisionSourceConfig {
   /** Map from logical repositoryId -> local bare or non-bare Git repository directory. */
-  readonly repositories: Readonly<Record<string, string>>;
+  readonly repositories?: Readonly<Record<string, string>>;
+  /** When present, repository IDs resolve only in the caller's workspace. */
+  readonly workspaceRepositories?: Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly materializeRootDir?: string;
   readonly gitBinary?: string;
   readonly now?: () => number;
@@ -38,7 +57,7 @@ export interface GitRevisionSourceConfig {
 export interface GitRevisionSourceHandle {
   readonly source: RevisionSource;
   /** Resolve an inline or stored body by BodyRef id (used by tools/resource loader). */
-  readCachedBody(bodyId: string): Buffer | undefined;
+  readCachedBody(bodyId: string, consume?: boolean): Buffer | undefined;
 }
 
 function sanitizeRepoPath(relPath: string): string {
@@ -55,11 +74,19 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
   const bodies = new Map<string, Buffer>();
   const materializedTrees = new Map<string, string>();
   const repoPathById = new Map<string, string>(
-    Object.entries(config.repositories).map(([id, dir]) => [id, resolve(dir)]),
+    Object.entries(config.repositories ?? {}).map(([id, dir]) => [id, resolve(dir)]),
+  );
+  const workspaceRepoPaths = config.workspaceRepositories && new Map(
+    Object.entries(config.workspaceRepositories).map(([workspace, repositories]) => [
+      workspace,
+      new Map(Object.entries(repositories).map(([id, dir]) => [id, resolve(dir)])),
+    ]),
   );
 
-  function resolveRepoDir(repoId: string): string {
-    const dir = repoPathById.get(repoId);
+  function resolveRepoDir(repoId: string, call: Call): string {
+    const dir = workspaceRepoPaths
+      ? workspaceRepoPaths.get(call.scope.workspaceUid ?? call.scope.workspaceId)?.get(repoId)
+      : repoPathById.get(repoId);
     if (!dir) {
       throw createSdkError(ErrorCode.NotFound, "errors.vcs_repo_not_configured", { args: { repoId } });
     }
@@ -68,7 +95,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
 
   async function runGit(repoDir: string, args: readonly string[], signal?: AbortSignal): Promise<Buffer> {
     try {
-      const { stdout } = await execFileAsync(gitBin, [...args], {
+      const { stdout } = await execFileAsync(gitBin, ["-c", "safe.directory=*", "--literal-pathspecs", "--no-replace-objects", ...args], {
         cwd: repoDir,
         encoding: "buffer",
         maxBuffer: 64 * 1024 * 1024,
@@ -90,7 +117,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
 
   function storeBody(buf: Buffer, mediaType: string, scope: string, revision?: string, path?: string): BodyRef {
     const digest = createHash("sha256").update(buf).digest("hex");
-    const id = `gitbody-${digest.slice(0, 24)}-${bodies.size + 1}`;
+    const id = `gitbody-${randomUUID()}`;
     bodies.set(id, buf);
     return {
       id,
@@ -104,54 +131,53 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     };
   }
 
-  // Keep track of which repoDir owns each revision sha so readRange/listChanges work cleanly.
-  const repoByRevision = new Map<string, string>();
-
-  function findRepoForRevision(revision: string): string {
-    const known = repoByRevision.get(revision);
-    if (known) return known;
-    const first = repoPathById.values().next().value as string | undefined;
-    if (!first) {
-      throw createSdkError(ErrorCode.NotFound, "errors.vcs_no_repositories");
-    }
-    return first;
-  }
-
   const source: RevisionSource = {
     async resolve(input, call): Promise<RevisionSet> {
-      const repoDir = resolveRepoDir(input.repo);
+      const repoDir = resolveRepoDir(input.repo, call);
       const headRef = String(input.target["head"] ?? "HEAD");
       const baseRef = typeof input.target["base"] === "string" ? input.target["base"] : undefined;
 
-      const headSha = (await runGit(repoDir, ["rev-parse", "--verify", `${headRef}^{commit}`], call.signal))
-        .toString("utf8")
-        .trim();
-      repoByRevision.set(headSha, repoDir);
-
-      let baseSha: string | undefined;
-      let diffBaseSha: string | undefined;
-      if (baseRef) {
-        baseSha = (await runGit(repoDir, ["rev-parse", "--verify", `${baseRef}^{commit}`], call.signal))
-          .toString("utf8")
-          .trim();
-        repoByRevision.set(baseSha, repoDir);
+      const refs = baseRef ? [asCommit(headRef), asCommit(baseRef)] : [asCommit(headRef)];
+      let logOutput: Buffer;
+      try {
+        logOutput = await runGit(repoDir, ["log", "--no-walk=unsorted", "--no-notes", "--no-show-signature",
+          "--format=%H%x09%ct%x09%P", "--end-of-options", ...refs, "--"], call.signal);
+      } catch (firstErr) {
+        // When a deployed clone does not yet have a newly pushed commit locally,
+        // fetch from origin once (without failing local-only repositories that have no remote).
+        let fetched = false;
+        try {
+          const origin = (await runGit(repoDir, ["remote", "get-url", "origin"], call.signal)).toString("utf8").trim();
+          if (origin) {
+            await runGit(repoDir, ["-c", "credential.helper=", "fetch", "--no-tags", "origin"], call.signal);
+            fetched = true;
+          }
+        } catch {
+          fetched = false;
+        }
+        if (!fetched) throw firstErr;
+        logOutput = await runGit(repoDir, ["log", "--no-walk=unsorted", "--no-notes", "--no-show-signature",
+          "--format=%H%x09%ct%x09%P", "--end-of-options", ...refs, "--"], call.signal);
+      }
+      const rows = logOutput.toString("utf8").trimEnd().split(/\r?\n/u);
+      const [headSha, commitTime, parentsLine] = rows[0]?.split("\t") ?? [];
+      const parentRevisions = parentsLine?.split(" ") ?? [];
+      const headTimestampMs = Number(commitTime) * 1_000;
+      // No-walk deduplicates equal commits. Both arguments have already been
+      // resolved as commits, so a single row with an explicit base is valid.
+      const baseSha = baseRef ? rows[1]?.split("\t")[0] ?? headSha : parentRevisions[0];
+      if (!headSha || !GIT_OBJECT_ID.test(headSha) || (baseSha && !GIT_OBJECT_ID.test(baseSha)) || rows.length > refs.length) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_git_commit_required");
+      }
+      let diffBaseSha = baseSha;
+      if (baseRef && baseSha && baseSha !== headSha && !parentRevisions.includes(baseSha)) {
         try {
           diffBaseSha = (await runGit(repoDir, ["merge-base", baseSha, headSha], call.signal))
             .toString("utf8")
             .trim();
-        } catch {
-          diffBaseSha = baseSha;
+        } catch (error) {
+          if (gitExitCode(error) !== 1) throw error;
         }
-      }
-
-      const parentsLine = (await runGit(repoDir, ["show", "-s", "--format=%P", headSha], call.signal))
-        .toString("utf8")
-        .trim();
-      const parentRevisions = parentsLine ? parentsLine.split(/\s+/u).filter(Boolean) : [];
-      if (!baseSha && parentRevisions.length > 0) {
-        baseSha = parentRevisions[0];
-        diffBaseSha = parentRevisions[0];
-        if (baseSha) repoByRevision.set(baseSha, repoDir);
       }
 
       const viewDigest = digestStructured({
@@ -159,6 +185,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
         repositoryId: input.repo,
         baseRevision: baseSha ?? "",
         headRevision: headSha,
+        ...(Number.isSafeInteger(headTimestampMs) ? { headTimestampMs } : {}),
         isFork: Boolean(input.target["isFork"]),
       });
 
@@ -175,48 +202,11 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async listChanges(input, call): Promise<Page<ChangedFileEntry>> {
-      const repoDir = findRepoForRevision(input.head);
-      // Use name-status separately from numstat for unambiguous parsing
-      const statusOut = (
-        await runGit(
-          repoDir,
-          input.base
-            ? ["diff", "--name-status", "-M", `${input.base}..${input.head}`]
-            : ["diff-tree", "--no-commit-id", "--name-status", "-r", "-M", input.head],
-          call.signal,
-        )
-      ).toString("utf8");
-      const numstatOut = (
-        await runGit(
-          repoDir,
-          input.base
-            ? ["diff", "--numstat", "-M", `${input.base}..${input.head}`]
-            : ["diff-tree", "--no-commit-id", "--numstat", "-r", "-M", input.head],
-          call.signal,
-        )
-      ).toString("utf8");
-      const binaryPaths = new Set<string>();
-      for (const line of numstatOut.split(/\r?\n/u)) {
-        const parts = line.split("\t");
-        if (parts.length >= 3 && parts[0] === "-" && parts[1] === "-") {
-          binaryPaths.add(parts[parts.length - 1]!);
-        }
-      }
-
-      const entries: ChangedFileEntry[] = [];
-      for (const line of statusOut.split(/\r?\n/u)) {
-        if (!line.trim()) continue;
-        const parts = line.split("\t");
-        const code = parts[0] ?? "";
-        if (code.startsWith("R") && parts.length >= 3) {
-          entries.push({ path: parts[2]!, oldPath: parts[1]!, status: "renamed", binary: binaryPaths.has(parts[2]!) });
-        } else if (code.startsWith("C") && parts.length >= 3) {
-          entries.push({ path: parts[2]!, oldPath: parts[1]!, status: "copied", binary: binaryPaths.has(parts[2]!) });
-        } else if (parts.length >= 2) {
-          const status = code === "A" ? "added" : code === "D" ? "deleted" : "modified";
-          entries.push({ path: parts[1]!, status, binary: binaryPaths.has(parts[1]!) });
-        }
-      }
+      const repoDir = resolveRepoDir(input.repo, call);
+      const format = ["--raw", "--numstat", "-z", "-M"];
+      const args = input.base ? ["diff", ...format, `${input.base}..${input.head}`, "--"]
+        : ["diff-tree", "--root", "--no-commit-id", "-r", ...format, input.head, "--"];
+      const entries = parseGitChangedFiles(await runGit(repoDir, args, call.signal));
 
       const start = input.cursor ? Number.parseInt(input.cursor, 10) : 0;
       const maxItems = input.limit?.maxCalls ?? 2048;
@@ -231,7 +221,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async diff(input, call): Promise<BodyRef> {
-      const repoDir = findRepoForRevision(input.head);
+      const repoDir = resolveRepoDir(input.repo, call);
       const args = input.base
         ? ["diff", "--unified=3", "-M", `${input.base}..${input.head}`]
         : ["show", "--format=", "--unified=3", input.head];
@@ -246,21 +236,15 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async listTree(input, call): Promise<Page<Entry>> {
-      const repoDir = resolveRepoDir(input.pin.repository);
+      const repoDir = resolveRepoDir(input.pin.repository, call);
       const cleanRoot = input.root === "." || input.root === "" ? "" : sanitizeRepoPath(input.root);
-      const args = ["ls-tree", "-r", "-l", input.pin.version];
+      const args = ["ls-tree", "-r", "-l", "-z", input.pin.version];
       if (cleanRoot) args.push("--", cleanRoot);
 
-      let out: string;
-      try {
-        out = (await runGit(repoDir, args, call.signal)).toString("utf8");
-      } catch {
-        // Missing root subtree yields empty list cleanly
-        return { items: [], snapshot: input.pin.version, truncated: false };
-      }
+      const out = (await runGit(repoDir, args, call.signal)).toString("utf8");
 
       const all: Entry[] = [];
-      for (const line of out.split(/\r?\n/u)) {
+      for (const line of out.split("\0")) {
         if (!line.trim()) continue;
         // Format: <mode> <type> <object> <size>\t<path>
         const tabIdx = line.indexOf("\t");
@@ -295,7 +279,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async statMany(input, call): Promise<readonly Item<Entry>[]> {
-      const repoDir = resolveRepoDir(input.pin.repository);
+      const repoDir = resolveRepoDir(input.pin.repository, call);
       const results: Item<Entry>[] = [];
       for (const rawPath of input.paths) {
         const clean = sanitizeRepoPath(rawPath);
@@ -333,7 +317,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async readMany(input, call): Promise<readonly Item<BodyRef>[]> {
-      const repoDir = resolveRepoDir(input.pin.repository);
+      const repoDir = resolveRepoDir(input.pin.repository, call);
       const results: Item<BodyRef>[] = [];
       let usedBytes = 0;
       for (const req of input.items) {
@@ -366,7 +350,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async readRange(input, call): Promise<BodyRef> {
-      const repoDir = findRepoForRevision(input.revision);
+      const repoDir = resolveRepoDir(input.repo, call);
       const clean = sanitizeRepoPath(input.path);
       const raw = await runGit(repoDir, ["show", `${input.revision}:${clean}`], call.signal);
       let slice = raw;
@@ -383,7 +367,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async blame(input, call): Promise<Page<AttributionLine>> {
-      const repoDir = findRepoForRevision(input.revision);
+      const repoDir = resolveRepoDir(input.repo, call);
       const clean = sanitizeRepoPath(input.path);
       const args = ["blame", "--porcelain"];
       if (input.range && input.range.unit === "lines") {
@@ -422,17 +406,25 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     },
 
     async materialize(input, call): Promise<TreeRef> {
+      const repoDir = resolveRepoDir(input.repo, call);
       const rootBase = config.materializeRootDir ?? resolve("build/tmp/git-trees");
       const treeId = `tree-${randomUUID()}`;
       const dir = join(rootBase, treeId);
       mkdirSync(dir, { recursive: true });
-      const repoDir = findRepoForRevision(input.snapshot);
-      for (const rawPath of input.paths) {
-        const clean = sanitizeRepoPath(rawPath);
-        const content = await runGit(repoDir, ["show", `${input.snapshot}:${clean}`], call.signal);
-        const full = join(dir, clean);
-        mkdirSync(dirname(full), { recursive: true });
-        writeFileSync(full, content);
+      try {
+        let bytes = 0;
+        for (const rawPath of input.paths) {
+          const clean = sanitizeRepoPath(rawPath);
+          const content = await runGit(repoDir, ["cat-file", "blob", `${input.snapshot}:${clean}`], call.signal);
+          bytes += content.byteLength;
+          if (bytes > (input.maxBytes ?? Infinity)) throw createSdkError(ErrorCode.QuotaExceeded, "errors.vcs_materialize_bytes_exceeded");
+          const full = join(dir, clean);
+          mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
+          writeFileSync(full, content, { mode: 0o600 });
+        }
+      } catch (error) {
+        rmSync(dir, { recursive: true, force: true });
+        throw error;
       }
       materializedTrees.set(treeId, dir);
       return {
@@ -460,23 +452,34 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
 
     async changeStatus(input, call): Promise<ChangeStatusResult> {
       const rev = input.changeRef.revision;
-      if (!rev) return { state: "unknown" };
-      const repoDir = findRepoForRevision(rev);
+      if (!rev || !GIT_OBJECT_ID.test(rev)) return { state: "unknown" };
+      const repoDir = resolveRepoDir(input.repo, call);
       const targetBranch = input.changeRef.path ?? "HEAD";
       try {
-        await runGit(repoDir, ["merge-base", "--is-ancestor", rev, targetBranch], call.signal);
-        const targetSha = (await runGit(repoDir, ["rev-parse", targetBranch], call.signal)).toString("utf8").trim();
+        const targetSha = (await runGit(repoDir,
+          ["rev-parse", "--verify", "--end-of-options", `${targetBranch}^{commit}`], call.signal)).toString("utf8").trim();
+        try {
+          await runGit(repoDir, ["merge-base", "--is-ancestor", rev, targetSha], call.signal);
+        } catch (error) {
+          // Exit 1 is a verified non-ancestor only with complete history.
+          if (gitExitCode(error) !== 1) throw error;
+          const shallow = (await runGit(repoDir, ["rev-parse", "--is-shallow-repository"], call.signal)).toString("utf8").trim();
+          return shallow === "false" ? { state: "open", revision: rev, targetRevision: targetSha } : { state: "unknown" };
+        }
         return { state: "integrated", revision: rev, targetRevision: targetSha };
       } catch {
-        return { state: "open", revision: rev };
+        call.signal.throwIfAborted();
+        return { state: "unknown" };
       }
     },
   };
 
   return {
     source,
-    readCachedBody(bodyId: string): Buffer | undefined {
-      return bodies.get(bodyId);
+    readCachedBody(bodyId: string, consume?: boolean): Buffer | undefined {
+      const body = bodies.get(bodyId);
+      if (consume) bodies.delete(bodyId);
+      return body;
     },
   };
 }

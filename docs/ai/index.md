@@ -7,7 +7,7 @@
 | 任务 | 首选实现与参考 |
 | --- | --- |
 | 当前待办与验收边界 | [执行计划](../../Plan.md)、[路线图](#路线图)；Workspace 动态配置规则见架构 §3.10、§3.14–3.16 |
-| 插件平台目标设计与验收 | [规格与验收](../design/plugin-platform/spec.md)、[白皮书](../design/plugin-platform/whitepaper.md)、[SDD 及接口分册](../design/plugin-platform/sdd.md)、[拆包](../design/plugin-platform/packages.md)、[分步计划](../design/plugin-platform/plan.md)、[P01–P13 与 T01–T96 验收报告](../design/plugin-platform/acceptance-report.md) |
+| 插件平台目标设计与验收 | [规格与验收](../design/plugin-platform/spec.md)、[白皮书](../design/plugin-platform/whitepaper.md)、[SDD 及接口分册](../design/plugin-platform/sdd.md)、[拆包](../design/plugin-platform/packages.md)、[分步计划](../design/plugin-platform/plan.md)、[T01–T112 验收记录](../design/plugin-platform/acceptance-report.md) |
 | 内置 Agent 与外部调用设计 | [Pi 运行时](builtin-agent-runtime.md)、[官方插件商店、作用域与更新](pi-plugin-store.md)、[模型选路与提示词](builtin-agent-routing.md)、[触发 API](review-trigger-api.md)、[调研来源](sources/builtin-agent.md) |
 | 内置 Agent 任务规划与计量提案 | [技术白皮书](builtin-agent-whitepaper.md)、[三档选链示例](../../example/builtin-agent-orchestration.md) |
 | 内置 Agent 自循环改进提案 | [技术白皮书、研究依据与知识库格式](builtin-agent-improvement-loop.md)、[分步执行与验收](../../Plan.md#内置-agent-自循环改进) |
@@ -29,14 +29,13 @@
 
 ## 路线图
 
-下一步按[执行计划 P14–P19](../design/plugin-platform/plan.md#轻量-graph-与组件复用)补齐服务自动领取、续租和跨进程恢复。
-单机 SQLite 与多实例 PostgreSQL 共用[轻量 Graph 编排器](../design/plugin-platform/sdd.md#轻量-graph-编排器)和 Pi 会话执行流程，按同一组 T97–T112 场景验收。
-并发专项委派与前缀缓存按[执行设计](../design/plugin-platform/agent-execution.md)和[缓存管理](../design/plugin-platform/context-cache.md)核对，
-回合循环、Skill、MCP 与上下文管理按[基础 SDK](../design/plugin-platform/agent-sdk.md)和[上下文执行规程](../design/plugin-platform/context-execution.md)验收。
-`billion-context` 仅负责长会话上下文；LLM Wiki 与 CodeGraph、逐次增量维护及定期分区轮检按[插件实现](../design/plugin-platform/knowledge-plugins.md)和[核查与轮检](../design/plugin-platform/knowledge-audit.md)验收。
-[技能修改建议](../design/plugin-platform/skill-optimization.md)只在隔离环境中验证，由维护者手动修改或提交。按[跨模块验收](../design/plugin-platform/plan.md#跨模块验收)核对版本、去重、取消、清理和发布权限。
-[临时知识](../design/plugin-platform/knowledge.md#未合并代码的知识管理)、[后台预算](../design/plugin-platform/background-budget.md)和[插件数据迁移与清理](../design/plugin-platform/plugin-data.md)按工作区分别验证，覆盖合入、跨日对账和卸载到期后的自动清理。
-P01–P13 和旧代码清理阶段 C01–C07 的记录见[验收与交接报告](../design/plugin-platform/acceptance-report.md)。组件测试和模拟存储结果不能替代两种部署的整体验收。
+[执行计划 P14–P19](../design/plugin-platform/plan.md#轻量-graph-与组件复用)已全面完成实施与实测收口（覆盖 T01–T112 本地双库与独立 OS 进程恢复、WSL2 Linux POSIX/原生 `tgrep 1.2.7`/无根 Podman 沙箱/PG+Redis TLS、真实商用模型 `zhipu`/`kimi` OpenAI 与 Anthropic 四端点 SSE 与前缀缓存实测、本机真实 P4D 2026.1 只读与双库评审，以及 4 张 Admin 设计稿双视口 Chromium 实测），仅剩余“公网正式环境下的真实第三方代码托管与 IM 平台联调、大规模留出集长期收益与跨主机生产切流”项集中在[验收与交接报告](../design/plugin-platform/acceptance-report.md#6-剩余风险与待外部环境验收清单)持续跟踪。
+单机 SQLite 与多实例 PostgreSQL 共用[轻量 Graph 编排器](../design/plugin-platform/sdd.md#轻量-graph-编排器)、Pi 会话、自动派发与租约续期恢复，并发专项委派与前缀缓存按[执行设计](../design/plugin-platform/agent-execution.md)和[缓存管理](../design/plugin-platform/context-cache.md)运行，
+回合循环、Skill、MCP 与上下文管理按[基础 SDK](../design/plugin-platform/agent-sdk.md)和[上下文执行规程](../design/plugin-platform/context-execution.md)执行。
+`billion-context` 仅负责长会话上下文；LLM Wiki 与 CodeGraph、逐次增量维护、定期分区轮检及授权自动灰度按[插件实现](../design/plugin-platform/knowledge-plugins.md)和[核查与轮检](../design/plugin-platform/knowledge-audit.md)执行。
+[技能修改建议](../design/plugin-platform/skill-optimization.md)只在隔离环境中验证，由维护者手动修改或提交（接口拒绝直接应用返回 `405`）。
+[临时知识](../design/plugin-platform/knowledge.md#未合并代码的知识管理)、[后台预算](../design/plugin-platform/background-budget.md)和[插件数据迁移与清理](../design/plugin-platform/plugin-data.md)按工作区隔离运行，覆盖合入复查、跨日对账与卸载到期自动清理。
+P01–P13、C01–C07 与 P14–P19 的完整证据及外部待验项见[验收与交接报告](../design/plugin-platform/acceptance-report.md)。
 
 按[评审效率与质量专项](../../Plan.md#评审效率与质量专项)对照重复取证、收尾提示、搜索开销与抽检结论。新版本须保留样本量、来源和未覆盖范围。按固定版本对照[自动提交恢复](review-observability.md#自动提交恢复与交付)的摘要复用和发布交付，复核单次执行与多轮累计的差异。跟踪专项重试后的成功率和预算阻断，按盲审模型链核对实际费用，用自愿抽检校准[独立 AI 盲审](review-observability.md#独立-ai-盲审)的新增位置线索。先核对已评审但跳过发布的零发现样本，再按模型和风险分组比较召回。搜索对照同时计算工具定义与返回文本开销，并单列固定行补读和引用。
 

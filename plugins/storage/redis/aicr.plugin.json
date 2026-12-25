@@ -5,13 +5,17 @@
   "wire": [1],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "state_store", "id": "redis", "version": 1 },
+    { "port": "stateStore", "id": "redis", "version": 1 },
     { "port": "queue", "id": "redis", "version": 1 },
     { "port": "cache", "id": "redis", "version": 1 }
   ],
   "requires": [],
+  "permissions": [
+    "storage:state",
+    "storage:queue",
+    "storage:cache"
+  ],
   "hooks": [],
-  "permissions": ["storage:state", "storage:queue", "storage:cache"],
   "templates": [],
   "prompts": [],
   "locales": {},

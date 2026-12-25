@@ -218,9 +218,199 @@ export function summarizePairedSkillEvaluations(samples: readonly PairedSkillEva
   };
 }
 
+export interface WeightedMissSelectionEstimate {
+  readonly diffAudited: number;
+  readonly diffMissed: number;
+  readonly diffSampleProb: number;
+  readonly sameAudited: number;
+  readonly sameMissed: number;
+  readonly sameSampleProb: number;
+  readonly weightedMissed: number;
+  readonly weightedTotal: number;
+  readonly estimatedMissRate: number | null;
+}
+
+/**
+ * Horvitz-Thompson inverse-probability-weighted miss-selection estimator (skill-routing.md & skill-comparison.svg):
+ * `rate = (m_diff / p_diff + m_same / p_same) / (n_diff / p_diff + n_same / p_same)`.
+ * With default `p_diff = 1`, `p_same = 0.1`, reproduces `(6 + 2 * 10) / (20 + 8 * 10) = 26%`.
+ */
+export function computeWeightedMissSelectionEstimate(input: {
+  readonly diffAudited: number;
+  readonly diffMissed: number;
+  readonly diffSampleProb?: number;
+  readonly sameAudited: number;
+  readonly sameMissed: number;
+  readonly sameSampleProb?: number;
+}): WeightedMissSelectionEstimate {
+  const diffProb = input.diffSampleProb ?? 1;
+  const sameProb = input.sameSampleProb ?? 0.1;
+  if (!(diffProb > 0 && diffProb <= 1) || !(sameProb > 0 && sameProb <= 1)) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.skill_eval_probability_invalid");
+  }
+  const weightedMissed = input.diffMissed / diffProb + input.sameMissed / sameProb;
+  const weightedTotal = input.diffAudited / diffProb + input.sameAudited / sameProb;
+  return {
+    diffAudited: input.diffAudited,
+    diffMissed: input.diffMissed,
+    diffSampleProb: diffProb,
+    sameAudited: input.sameAudited,
+    sameMissed: input.sameMissed,
+    sameSampleProb: sameProb,
+    weightedMissed: Number(weightedMissed.toFixed(6)),
+    weightedTotal: Number(weightedTotal.toFixed(6)),
+    estimatedMissRate: weightedTotal > 0 ? Number((weightedMissed / weightedTotal).toFixed(6)) : null,
+  };
+}
+
+export interface ClusteredBootstrapCiResult {
+  readonly clusterCount: number;
+  readonly pointEstimate: number | null;
+  readonly lower95: number | null;
+  readonly upper95: number | null;
+  readonly sufficientSamples: boolean;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+/**
+ * Deterministic change-clustered bootstrap 95% confidence interval for paired metric deltas
+ * (T54, T92 — clusters by unique `changeId` so retries/rereviews never narrow the CI!).
+ */
+export function computeClusteredBootstrapCi(
+  clusters: readonly { readonly changeId: string; readonly delta: number }[],
+  options: { readonly iterations?: number; readonly minClusters?: number } = {},
+): ClusteredBootstrapCiResult {
+  // Deduplicate by unique changeId
+  const uniq = [...new Map(clusters.map((c) => [c.changeId, c.delta])).entries()]
+    .sort(([a], [b]) => a.localeCompare(b));
+  const n = uniq.length;
+  const minClusters = options.minClusters ?? 5;
+  if (n === 0) {
+    return { clusterCount: 0, pointEstimate: null, lower95: null, upper95: null, sufficientSamples: false };
+  }
+  const values = uniq.map(([, d]) => d);
+  const pointEstimate = values.reduce((a, b) => a + b, 0) / n;
+  if (n < minClusters) {
+    return {
+      clusterCount: n,
+      pointEstimate: Number(pointEstimate.toFixed(6)),
+      lower95: null,
+      upper95: null,
+      sufficientSamples: false,
+    };
+  }
+  const iterations = options.iterations ?? 1000;
+  const seedHex = digestStructured(uniq).slice(0, 8);
+  const rand = mulberry32(Number.parseInt(seedHex, 16));
+  const means: number[] = [];
+  for (let b = 0; b < iterations; b++) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      sum += values[Math.floor(rand() * n)]!;
+    }
+    means.push(sum / n);
+  }
+  means.sort((a, b) => a - b);
+  const lowerIdx = Math.max(0, Math.floor(0.025 * (iterations - 1)));
+  const upperIdx = Math.min(iterations - 1, Math.ceil(0.975 * (iterations - 1)));
+  return {
+    clusterCount: n,
+    pointEstimate: Number(pointEstimate.toFixed(6)),
+    lower95: Number(means[lowerIdx]!.toFixed(6)),
+    upper95: Number(means[upperIdx]!.toFixed(6)),
+    sufficientSamples: true,
+  };
+}
+
+export interface SampleRatioMismatchResult {
+  readonly observedRouting: number;
+  readonly observedRules: number;
+  readonly total: number;
+  readonly targetRatio: number;
+  readonly observedRatio: number | null;
+  readonly chiSquared: number | null;
+  readonly pValue: number | null;
+  readonly srmDetected: boolean;
+}
+
+function erfcApprox(x: number): number {
+  const z = Math.abs(x);
+  const t = 1 / (1 + 0.5 * z);
+  const ans =
+    t *
+    Math.exp(
+      -z * z -
+        1.26551223 +
+        t *
+          (1.00002368 +
+            t *
+              (0.37409196 +
+                t *
+                  (0.09678418 +
+                    t *
+                      (-0.18628806 +
+                        t *
+                          (0.27886807 +
+                            t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))),
+    );
+  return x >= 0 ? ans : 2 - ans;
+}
+
+/**
+ * Sample Ratio Mismatch (SRM) chi-squared goodness-of-fit test (1 df, threshold p < 0.001).
+ */
+export function checkSampleRatioMismatch(input: {
+  readonly observedRouting: number;
+  readonly observedRules: number;
+  readonly targetRatio: number;
+  readonly alpha?: number;
+}): SampleRatioMismatchResult {
+  const total = input.observedRouting + input.observedRules;
+  if (total === 0 || input.targetRatio <= 0 || input.targetRatio >= 1) {
+    return {
+      observedRouting: input.observedRouting,
+      observedRules: input.observedRules,
+      total,
+      targetRatio: input.targetRatio,
+      observedRatio: total > 0 ? input.observedRouting / total : null,
+      chiSquared: null,
+      pValue: null,
+      srmDetected: false,
+    };
+  }
+  const expRouting = total * input.targetRatio;
+  const expRules = total * (1 - input.targetRatio);
+  const chiSquared =
+    (input.observedRouting - expRouting) ** 2 / expRouting +
+    (input.observedRules - expRules) ** 2 / expRules;
+  // For df = 1, P(chi^2 >= x) = erfc(sqrt(x / 2))
+  const pValue = erfcApprox(Math.sqrt(chiSquared / 2));
+  const alpha = input.alpha ?? 0.001;
+  return {
+    observedRouting: input.observedRouting,
+    observedRules: input.observedRules,
+    total,
+    targetRatio: input.targetRatio,
+    observedRatio: Number((input.observedRouting / total).toFixed(6)),
+    chiSquared: Number(chiSquared.toFixed(6)),
+    pValue: Number(pValue.toFixed(8)),
+    srmDetected: pValue < alpha,
+  };
+}
+
 /**
  * Offline single & combined skill ablation runner (T55):
- * Strictly prevents removed skills from being silently re-enabled via `requires` dependencies!
+ * Strictly prevents removed skills from being silently re-enabled via `requires` dependencies,
+ * and marks dependent skills whose required skill was removed as `inapplicable` instead of mutating `requires`!
  */
 export async function runSkillAblation(input: {
   readonly baseSkills: readonly Skill[];
@@ -229,21 +419,37 @@ export async function runSkillAblation(input: {
 }): Promise<{
   readonly removedIds: readonly string[];
   readonly activeIds: readonly string[];
+  readonly inapplicableSkillIds: readonly string[];
+  readonly inapplicableReason?: "required_dependency_removed";
   readonly baseline: { readonly recall: number; readonly costMicros: number };
   readonly ablated: { readonly recall: number; readonly costMicros: number };
   readonly recallDrop: number;
 }> {
   const removed = new Set(input.removeSkillIds);
-  // Strip removed skills AND strip them from remaining skills' `requires` so dependencies never re-add them!
-  const remaining = input.baseSkills
-    .filter((s) => !removed.has(s.id))
-    .map((s) => ({ ...s, requires: s.requires.filter((dep) => !removed.has(dep)) }));
+  // Transitively mark any skill whose `requires` references a removed or inapplicable skill as inapplicable (T55).
+  const unavailable = new Set<string>(removed);
+  const inapplicable = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const s of input.baseSkills) {
+      if (unavailable.has(s.id)) continue;
+      if (s.requires.some((dep) => unavailable.has(dep))) {
+        unavailable.add(s.id);
+        inapplicable.add(s.id);
+        changed = true;
+      }
+    }
+  }
+  const remaining = input.baseSkills.filter((s) => !unavailable.has(s.id));
 
   const baseline = await input.evaluateSet(input.baseSkills);
   const ablated = await input.evaluateSet(remaining);
   return {
     removedIds: [...removed],
     activeIds: remaining.map((s) => s.id),
+    inapplicableSkillIds: [...inapplicable],
+    ...(inapplicable.size > 0 ? { inapplicableReason: "required_dependency_removed" as const } : {}),
     baseline,
     ablated,
     recallDrop: baseline.recall - ablated.recall,
@@ -282,41 +488,7 @@ export function validateSkillOptimizationPolicy(raw: Readonly<Record<string, unk
   };
 }
 
-export interface FamilySample {
-  readonly sampleId: string;
-  readonly familyId: string;
-  readonly isPositive: boolean;
-}
-
-/**
- * Family-grouped stratified 60% / 20% / 20% split ensuring near-duplicate commits/fixes
- * in the same `familyId` NEVER cross between optimize, validate, and host-locked holdout (T60)!
- */
-export function splitSamplesByFamily(samples: readonly FamilySample[]): {
-  readonly optimize: readonly FamilySample[];
-  readonly validate: readonly FamilySample[];
-  readonly holdout: readonly FamilySample[];
-} {
-  const byFamily = new Map<string, FamilySample[]>();
-  for (const s of samples) {
-    const arr = byFamily.get(s.familyId) ?? [];
-    arr.push(s);
-    byFamily.set(s.familyId, arr);
-  }
-  const families = [...byFamily.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const optimize: FamilySample[] = [];
-  const validate: FamilySample[] = [];
-  const holdout: FamilySample[] = [];
-
-  for (let i = 0; i < families.length; i += 1) {
-    const bucket = i % 5; // 3 of 5 = 60% optimize, 1 of 5 = 20% validate, 1 of 5 = 20% holdout
-    const items = families[i]![1];
-    if (bucket < 3) optimize.push(...items);
-    else if (bucket === 3) validate.push(...items);
-    else holdout.push(...items);
-  }
-  return { optimize, validate, holdout };
-}
+export { splitSamplesByFamily, type FamilySample } from "@aicr/runtime";
 
 export type SkillSuggestionKind = "summary" | "description" | "paths" | "body" | "new_skill";
 

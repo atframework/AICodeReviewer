@@ -4,10 +4,83 @@
 
 plugin_platform:
   schema_version: "1.0.0"
+  # 所有服务实例共享的模型并发上限。正式评审和后台调用合计。
+  model_slots: 256
+  # 每个服务进程同时领取的正式评审任务数。模型并发仍由部署和工作区配额控制。
+  review_workers: 4
+
+  # 整个服务共用的事务库，单机默认使用本地 SQLite
+  storage:
+    # 设为 postgres 时使用共享事务库
+    backend: sqlite
+    # PostgreSQL 的连接串由指定的环境变量提供
+    # connection_env: AICR_PLATFORM_POSTGRES_URL
+
+  # 可选的部署级链路接收端，启用后发送脱敏的运行统计。
+  # telemetry:
+    # 使用支持 HTTP/JSON 的链路接收地址。
+    # otlp_traces_endpoint: "https://collector.internal.example/v1/traces"
+    # 可选，由此环境变量提供接收端令牌。
+    # token_env: AICR_OTLP_TOKEN
 
   # 宿主插件锁定与隔离策略
   host:
+    # 管理员批准的插件版本、摘要、权限和可用工作区。
     lockfile: "./plugins.lock.json"
+    # 已解包的只读插件目录。每个包放入以其 SHA-256 十六进制值命名的子目录。
+    artifact_dir: "./plugin-artifacts"
+    # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
+    # tgrep_executable: "/usr/local/bin/tgrep"
+    # 可选的部署级模型绑定。启用后，模型链只能引用工作区获准的绑定。
+    # model_bindings:
+      # anthropic-claude:
+        # 绑定使用的厂商协议（支持 openai_compatible、ollama、azure_openai、anthropic、google_ai_studio、vertex_ai、bedrock、copilot）。
+        # provider: anthropic
+        # API 基础地址。只接受 HTTPS 或本机回环 HTTP。
+        # endpoint: "https://api.anthropic.com"
+        # 网关 API 接受的模型 ID。
+        # model: "claude-sonnet-4-6"
+        # 可选，Azure OpenAI API 版本号（仅 azure_openai 使用）。
+        # api_version: "2024-10-21"
+        # 可选，Vertex AI 项目与区域（仅 vertex_ai 使用）。
+        # vertex_project: "my-gcp-project"
+        # vertex_location: "us-central1"
+        # 可选，AWS Bedrock 区域（仅 bedrock 使用，配合 SigV4 签名）。
+        # aws_region: "us-east-1"
+        # 宿主从此环境变量获取 API 密钥。
+        # api_key_env: AICR_ANTHROPIC_API_KEY
+        # 哪些工作区可以使用此绑定。
+        # workspaces: [default]
+        # 每百万普通输入 token 的美元微元费率。
+        # input_per_mtok_micros: 3000000
+        # 每百万输出 token 的美元微元费率。
+        # output_per_mtok_micros: 15000000
+        # 可选，缓存读取每百万 token 费率。缺省使用普通输入费率。
+        # cache_read_per_mtok_micros: 300000
+        # 可选，Anthropic 缓存写入每百万 token 费率。缺省使用普通输入费率。
+        # cache_write_per_mtok_micros: 3750000
+      # openai-compatible-backup:
+        # 使用 Chat Completions 兼容协议。
+        # provider: openai_compatible
+        # API 基础地址。
+        # endpoint: "https://model-gateway.example"
+        # 网关 API 接受的后备模型 ID。
+        # model: "review-backup"
+        # 宿主从此环境变量获取 API 密钥。
+        # api_key_env: AICR_BACKUP_MODEL_API_KEY
+        # 可以使用后备绑定的工作区。
+        # workspaces: [default]
+        # 替换为网关的普通输入费率，单位为美元微元／百万 token。
+        # input_per_mtok_micros: 2000000
+        # 替换为网关的输出费率，单位为美元微元／百万 token。
+        # output_per_mtok_micros: 6000000
+    # 允许在评审详情中确认手动技能的本地操作员。
+    # local_review_operators:
+      # reviewer:
+        # 从指定的环境变量读取 scrypt 密码摘要。
+        # password_hash_env: AICR_REVIEWER_PASSWORD_HASH
+        # 操作员可确认调用的工作区。
+        # workspaces: [default]
     # 内置与管理员审核通过的插件允许进程内运行；其余外部插件强制走隔离执行器或远程协议
     allow_in_process_trust:
       - builtin
@@ -17,35 +90,95 @@ plugin_platform:
   # 全局默认配置（工作区未覆盖时继承）
   defaults:
     language: "zh-CN"
+    # 配有 tgrep_executable 时，允许 Git 评审优先查询固定版本索引。
+    tgrep_enabled: true
 
     # 模型链与统一重试策略（由 AICR 统一调度，Pi 原生重试保持关闭以避免双重重试）
     model_chain:
+      # 评审默认使用的模型绑定。
       primary: "anthropic-claude"
+      # 主模型在剩余期限内无法使用时，可按顺序选择的授权绑定。
       fallbacks:
         - "openai-compatible-backup"
+      # 同一网关默认共用限流池。确认账户配额独立时才覆盖名称。
+      rate_limit_pools: {}
       retry:
+        # 一次模型决策的总尝试次数，包含第一次发送和所有回退。
         max_attempts: 3
+        # 关闭 Pi 的重复重试，由宿主统一控制。
         pi_native_retry_enabled: false
 
     # Pi 执行引擎与上下文/缓存策略
     engine:
       plugin_id: "@aicr/plugin-engine-pi"
-      # 独立会话压缩插件，仅管理长会话上下文，不参与知识库检索效果排名
-      session_context_plugin: "@aicr/plugin-context-billion-context"
+      # 默认使用 Pi 压缩。可选 billion-context 通过隔离进程校验压缩候选。
+      session_context_plugin: "@aicr/plugin-engine-pi"
+      # 上下文插件的内部委派固定关闭。
       delegate: false
+      # 是否允许主审委派已读代码行的临时核查。
+      allow_delegation: false
+      # 每次评审最多接受的临时核查数量。
+      max_delegations: 24
+
+    # 上下文边界随评审冻结。以下各项均可由工作区覆盖。
+    context:
+      # 当前模型绑定的总窗口，单位为 token。
+      model_window_tokens: 128000
+      # 若提供方还单独限制输入长度，可声明该上限。
+      # max_input_tokens: 120000
+      reserve:
+        # 给本轮模型输出预留的 token 数。
+        output_tokens: 4096
+        # 给下一批工具回包规划使用的 token 数。
+        tool_tokens: 2048
+        # 吸收分词估算偏差的 token 数。
+        safety_tokens: 1024
+      compaction:
+        # 允许 Pi 自动尝试压缩已结束的工具组和历史交互。
+        auto: true
+        # 主动压缩阈值，同时受窗口比例和输入硬上限约束。
+        trigger_tokens: 1048576
+        # 按窗口百分比设置压缩阈值。
+        threshold_percent: 75
+        # 按生效阈值的比例规划摘要输出空间。
+        target_ratio: 0.75
+        # 限制一次压缩中发起的摘要请求数量。
+        max_summary_calls: 16
+
+    # 管理员按工作区启用专项。空列表只运行主审。
+    specialists:
+      enabled_roles: []
+      # 单次评审中可同时运行的任务节点数，包含主审。
+      max_parallel: 4
+      # 按专项声明的模型链名绑定模型。没有绑定时沿用主审模型。
+      chain_models: {}
 
     # 循环保护与冗余预留额度（默认额外预留 ceil(20%)，禁止擅自收紧）
     loop_guard:
-      max_turns: 24
-      max_tool_calls: 64
-      max_replan_rounds: 3
+      # 每个节点的常规模型回合额度。
+      max_node_turns: 512
+      # 整次评审的常规模型发送额度。
+      max_model_requests: 2048
+      # 整次评审的常规工具意图额度。
+      max_tool_intents: 8192
+      # 整次评审的常规重规划额度。
+      max_replans: 24
+      # 从受理开始计时，包含排队与接管时间，默认 8 小时。
+      total_timeout_ms: 28800000
+      # 四项常规次数的冗余预留比例。
       redundancy_reserve_ratio: 0.20
 
     # 技能路由、渐进式披露与评估配置
     skills:
       # 默认开启技能路由：75% 正式评审由模型选技能，25% 规则对照
       routing_enabled: true
+      # 指定必需技能的 ID 或唯一名称。仅限可自动加载的技能。
+      force_skills: []
       model_routing_ratio: 0.75
+      # 可选。由独立模型使用工作区私有摘要预选技能。未配置时按作者说明选择。
+      # routing_chain: "skills-routing"
+      # 可选。使用获准的独立模型从固定源码核对共同漏选。
+      # audit_chain: "skills-audit"
       shadow_selection_ratio: 0.20
       full_paired_eval_ratio: 0.05
       consistent_spot_check_ratio: 0.10
@@ -54,8 +187,20 @@ plugin_platform:
       summary_generation:
         enabled: true
         workspace_isolated: true
+        # 配置获准的后台模型后，才生成工作区私有摘要。
+        # model_chain: "skills-maintenance"
+        # 正式发布引用。未填时使用知识库的可信集成引用。
+        # trusted_ref: "refs/heads/main"
       # 技能自循环仅允许产出修改建议和新技能草稿，严禁系统自动应用、提交或灰度发布
       optimization:
+        # 将独立核查过的漏选归并为改进线索。
+        analyze: true
+        # 允许为已有技能生成路径等修改建议。
+        propose: false
+        # 获准的模型链可为确认缺失的检查方法起草技能。
+        draft_missing: false
+        # 启用建议或草稿后，使用已授权的模型链。
+        # model_chain: "skill-optimizer"
         mode: "suggestion_and_draft_only"
         allow_auto_apply: false
         allow_auto_commit: false
@@ -64,67 +209,234 @@ plugin_platform:
     # 知识主库（默认 LLM Wiki）与多库融合（正式 CodeGraph）
     knowledge:
       primary_kb: "@aicr/plugin-knowledge-llm-wiki"
+      # 配置知识核查专用模型后，后台按预算评估评审涉及的事实。
+      # maintenance_chain: "wiki-maintenance"
+      # 只有包含固定评审版本的可信分支用于更新正式知识库。
+      trusted_integration_ref: "refs/heads/main"
+      # 默认只查 Wiki。取消 CodeGraph 行的注释后，后台会为固定 Base 建图。
       enabled_kbs:
         - "@aicr/plugin-knowledge-llm-wiki"
-        - "@aicr/plugin-knowledge-codegraph"
+        # - "@aicr/plugin-knowledge-codegraph"
+      evaluation:
+        # 可用来做单库影子检索的已启用知识库。
+        shadow_kbs: []
+        # 在已配置对照的评审中，按此百分比抽取固定查询。
+        retrieval_shadow_percent: 20
+        # 在有对照配置的评审中，独立抽取此比例执行一份完整的知识库对照评审。
+        review_shadow_percent: 5
+        # 从检索一致的可比样本中抽查此比例。当前正式入口覆盖两侧均无结果的样本。
+        agreement_audit_percent: 10
+        # 从可独立验证的后续评审中抽取此比例，比较移除一项新增知识后的检索和完整报告。
+        update_gain_percent: 10
+        # 可选。按固定源码核对遗漏所用的独立评估模型绑定。
+        # audit_chain: knowledge-audit
+        # 多库融合时，在同一批抽样查询上逐一移除一个成员后重查。
+        compare_member_removal: false
       fusion:
+        # weighted_rrf 合并已有固定版本的结果，fallback 顺序回退，primary_only 只查 Wiki。
         strategy: "weighted_rrf"
         # 仅知识检索与融合策略允许在授权条件下自动验证、灰度、发布与回退
         auto_optimize_authorized: true
       unmerged_isolation:
+        # 独立保存未合入的知识。关闭时停止登记临时知识。
         enabled: true
+        # 合并时按可信目标版本重验条目。
         reverify_on_merge: true
+        # 同仓 Git PR 是否可用经鉴权且版本完全一致的临时知识。工作区可以覆盖。
+        same_repo_pr_reuse: true
+        # 未合并知识从同一范围最后一次新版本起保留的天数。
+        ttl_days: 7
       periodic_audit:
+        # 定期核对已配置仓库的可信版本，无需等待新的评审。
         enabled: true
+        # 付费额度不足时继续核对固定来源。
         run_free_checks_on_zero_budget: true
+        # 同一仓库两次轮转之间的最短间隔（分钟）。
+        interval_minutes: 15
+        # 从上个周期的开始算起，安排下次全量核查（天）。
+        cycle_days: 30
+        # 一次轮转最多检查的文件数。
+        units_per_tick: 64
+        # 轮检允许读取并切片的单文件字节上限。
+        max_file_read_bytes: 33554432
+        # 可选。独立模型先从可信源码提取事实，维护模型再核查和更新。
+        # extractor_chain: "wiki-audit-extract"
 
     # 统一后台任务资源预算（无正式评审费用时额外维护额度为 0）
     background_budget:
+      # 后台费用额度占当天正式评审费用的比例。
       model_cost_ratio: 0.30
+      # 正式评审与后台调用共用的工作区模型名额数。
+      model_slots: 64
+      # 后台最多可用的工作区名额比例。
       concurrency_ratio: 0.25
+      # 无正式费用时，只给维护任务使用的每日费用额度。
       zero_review_extra_allowance_micros: 0
+      # 可选的 UTC 日总费用上限，单位为百万分之一美元。省略时仍执行比例和用途限额。
+      # daily_cost_micros: 20000000
 
     # 完整执行详情与插件数据生命周期
     retention:
       # 执行详情从分析结束起算默认保留 7 天，到期返回 410 并自动清理
       execution_details_days: 7
-      # 插件卸载后数据默认保留 7 天，到期由后台无人值守自动清理
+      # 插件卸载后数据默认保留 7 天，可设 0 至 30 天，到期由后台自动清理
       plugin_uninstall_days: 7
+
+    # 评审受理时固定资源来源，工作区可覆盖来源和额度。
+    agent_resources:
+      # 默认使用已固定的 Base；根提交使用空基线。
+      source: { mode: base }
+      # 默认发现这些类型的资源。
+      enabled_providers: [instructions, skills, specialists, prompts, mcp-descriptors]
+      # 可附加管理员批准的资源仓库或引用。
+      extra_sources: []
+      # 缺失时停止准备的资源 ID。
+      required: []
+      limits:
+        # 一次评审允许检查的树条目数。
+        max_entries: 262144
+        # 一次评审所有来源合计允许传输的字节数。
+        max_bytes: 1073741824
+        # 每页发现的最大条目数。
+        page_size: 2048
+        # 资源准备时间上限，单位毫秒。
+        deadline_ms: 1800000
 
   # 工作区独立覆盖示例（按需覆盖全局默认值）
   workspaces:
     payments-core:
       language: "zh-CN"
+      # 仅选择部署锁文件已向本工作区授权的插件实例。
+      # plugin_instances:
+      #   payment-callback:
+      #     # 锁文件中的插件 ID。
+      #     plugin_id: example.payment-callback
+      #     # 锁文件中的版本。
+      #     version: "1.0.0"
+      #     # 实例参数由插件的 JSON Schema 校验。
+      #     config: { path: "/webhooks/payments/custom" }
+      # 需要时取消注释，按内置规则匹配迁移或并发专项。
+      # specialists:
+      #   # 选择本工作区允许运行的专项。
+      #   enabled_roles: [migration, concurrency]
+      #   # 覆盖对应的专项模型链绑定。
+      #   chain_models: { data-review: review-model }
+      # 本工作区可使用的 Git 仓库。取消注释后填写本地目录，相对路径以此配置文件为准。
+      # git_repositories:
+      #   org/payments: "../repositories/payments.git"
+      # SVN 仓库按工作区绑定，评审请求可选固定子路径。
+      # svn_repositories:
+      #   org/payments-svn: "https://svn.internal.example/payments"
+      # P4 仓库按工作区绑定，默认限定在登记的 depot 前缀。
+      # p4_repositories:
+      #   org/payments-p4:
+      #     # 已授权的 P4 服务地址。
+      #     port: "ssl:p4.internal.example:1666"
+      #     # 服务端读取已登录 P4 账号的凭据。
+      #     user: "aicr-review"
+      #     # 工作区可见的 depot 路径前缀。
+      #     depot_prefix: "//depot/payments"
+      #     # 固定视图对应的 stream 名称。
+      #     stream_name: "//depot/payments"
+      # 为工作区启用经过验签的平台回调。
+      # webhooks:
+      #   # 平台类型决定插件及回调路径，支持 github、gitea、gitlab、wecom、feishu、slack、discord 或 telegram。
+      #   - provider: "github"
+      #     # 部署方注入签名密钥。GitLab 签名令牌保留 whsec_ 前缀。
+      #     secret_env: "AICR_PAYMENTS_GITHUB_WEBHOOK_SECRET"
+      #     # 只允许这个回调提交已授权的仓库。
+      #     repositories: ["org/payments"]
+      # 仅启用部署方审核过的只读 MCP 工具。
+      # mcp_servers:
+      #   docs:
+      #     # 已授权的 Streamable HTTP 地址。
+      #     endpoint: "https://docs.internal.example/mcp"
+      #     # 可选访问凭据，按工作区的服务权限配置。
+      #     token_env: "AICR_PAYMENTS_MCP_DOCS_TOKEN"
+      #     # 审批通过的远程工具名称。
+      #     tools: ["lookup_docs"]
+      #     # HTTP 单次响应的字节上限。
+      #     max_response_bytes: 1048576
+      # 网页搜索只使用当前工作区获准的 SearXNG 服务。
+      # web_search:
+      #   searxng_base_url: "https://search.internal.example"
       # 为关键交易仓库开启更高比例的完整配对抽样，但仍禁止自动应用技能建议
       skills:
         model_routing_ratio: 0.80
         full_paired_eval_ratio: 0.10
       knowledge:
+        # 此工作区同时允许 Wiki 与 CodeGraph 参与正式检索。
         enabled_kbs:
           - "@aicr/plugin-knowledge-llm-wiki"
           - "@aicr/plugin-knowledge-codegraph"
       outputs:
         channels:
-          - id: "github-pr-main"
-            plugin_id: "@aicr/plugin-integration-channels"
+          # 将评审摘要回复到当前工作区仓库的 PR 或 issue。
+          - id: "github-comment"
+            # 启用前先为工作区绑定经过授权的平台账号。
+            enabled: false
+            # 使用 GitHub 评论插件。Gitea 和 GitLab 使用各自的集成插件。
+            plugin_id: "@aicr/plugin-integration-github"
+            # 指定可投递的仓库，与当前工作区的仓库绑定一致。
+            repository_id: "org/payments"
+            # 指定 API 基地址。Gitea 包含 /api/v1，GitLab 包含 /api/v4。
+            endpoint: "https://api.github.com"
+            # 从部署环境读取具备评论权限的令牌。
+            token_env: "AICR_PAYMENTS_GITHUB_COMMENT_TOKEN"
+            # 投递模式：comment（回复评论）或 problem_issue（托管问题工单，自动跨提交追踪开启/关闭/复发）。
+            mode: "comment"
+            # 无发现时仅发布摘要。设为 skip 时不发送。
             no_problem_policy: "summary_only"
+          # Slack 摘要通道。配置凭据后再启用。
+          - id: payments-slack-summary
+            # Discord 改用 @aicr/plugin-integration-discord。
+            plugin_id: "@aicr/plugin-integration-slack"
+            # 示例默认不依赖外部 Webhook 凭据。
+            enabled: false
+            # 部署环境中保存完整的 Webhook URL。
+            webhook_url_env: "AICR_PAYMENTS_SLACK_WEBHOOK_URL"
           - id: "webhook-audit-sink"
+            # 示例地址不可直接使用，填写实际接收端后启用。
+            enabled: false
             plugin_id: "@aicr/plugin-output-http"
             endpoint: "https://audit.internal.example/aicr/receipt"
             token_env: "AICR_AUDIT_SINK_TOKEN"
             reconcile_enabled: true
+            # 异步投递的同源状态接口，可使用意图 ID 查询结果。
+            status_endpoint: "https://audit.internal.example/aicr/receipt/{{intentId}}"
+            # 仅部署管理员明确批准本地接收端时，才允许访问私有地址。
+            allow_private_network: false
+          # 已审核的输出实例由 plugin_instances 登记后，再取消注释。
+          # - id: "quality-gate"
+          #   plugin_id: "example.quality-gate"
+          #   binding:
+          #     # 当前工作区的安装实例。
+          #     instance_id: "gate"
+          #     # 插件清单注册的输出贡献。
+          #     contribution_id: "report"
+          #   endpoint: "https://quality.example/aicr/reports"
       retention:
         execution_details_days: 7
 
     docs-sandbox:
       language: "en"
+      skills:
+        optimization:
+          # 此工作区停用技能改进线索归并。
+          analyze: false
+      # 此工作区仅使用固定版本的 VCS 文本搜索。
+      tgrep_enabled: false
       # 低变更仓库可单独调整后台预算比例上限（不得突破部署硬上限）
       background_budget:
+        # 将该工作区的后台费用比例降为 20%。
         model_cost_ratio: 0.20
+        # 将该工作区的后台并发比例降为 20%。
         concurrency_ratio: 0.20
       outputs:
         channels:
           - id: "local-audit-script"
+            # 填写经过审核的脚本路径和 SHA-256 后启用。
+            enabled: false
             plugin_id: "@aicr/plugin-output-script"
             script_path: "/opt/aicr/scripts/notify.mjs"
             sha256: "replace-with-verified-script-sha256"

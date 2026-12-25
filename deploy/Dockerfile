@@ -453,4 +453,4 @@ VOLUME ["/app/workspaces", "/app/data", "/app/logs"]
 EXPOSE 8080
 
 ENTRYPOINT ["node", "packages/cli/dist/index.js"]
-CMD ["serve", "--config", "/app/config.yaml", "--port", "8080"]
+CMD ["serve", "--config", "/app/config.yaml", "--data-dir", "/app/data", "--host", "0.0.0.0", "--port", "8080"]

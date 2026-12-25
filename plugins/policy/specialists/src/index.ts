@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+
 import {
   createSdkError,
   definePlugin,
+  digestStructured,
   ErrorCode,
   Port,
   type Call,
@@ -14,9 +17,9 @@ import type {
   ReviewPlan,
   SpecialistFinding,
   SpecialistMode,
-  SpecialistReport,
   SpecialistRoleDescriptor,
 } from "@aicr/plugin-sdk/contracts/routing";
+import { compileRepositoryPathRule } from "@aicr/runtime";
 
 export type TriBool = "yes" | "no" | "unknown";
 
@@ -25,22 +28,6 @@ export type MatchExpr =
   | { readonly any: readonly MatchExpr[] }
   | { readonly not: MatchExpr }
   | { readonly field: string; readonly op: "anyGlob" | "contains" | "eq"; readonly value: string };
-
-/**
- * Simple glob matcher (`*`, `?`, `**` segment) matching repository relative `/` paths (including dotfiles).
- */
-export function matchRepoGlob(pattern: string, path: string): boolean {
-  const regexStr = pattern
-    .replaceAll("\\", "/")
-    .replace(/[.+^${}()|[\]]/gu, "\\$&")
-    .replace(/\*\*\//gu, "\u0001")
-    .replace(/\*\*/gu, "\u0002")
-    .replace(/\*/gu, "[^/]*")
-    .replace(/\?/gu, "[^/]")
-    .replaceAll("\u0001", "(?:.*/)?")
-    .replaceAll("\u0002", ".*");
-  return new RegExp(`^${regexStr}$`, "u").test(path.replaceAll("\\", "/"));
-}
 
 /**
  * Kleene three-valued logic evaluator (`yes` / `no` / `unknown`, agent-execution.md).
@@ -84,7 +71,7 @@ export function evaluateMatchExpr(expr: MatchExpr, facts: Readonly<Record<string
   }
   // anyGlob: checks both new path and oldPath (when rename pairs provided)
   const paths = Array.isArray(raw) ? raw.map(String) : [String(raw)];
-  return paths.some((p) => matchRepoGlob(expr.value, p)) ? "yes" : "no";
+  return paths.some(compileRepositoryPathRule(expr.value)) ? "yes" : "no";
 }
 
 export interface BuiltinSpecialistRule extends SpecialistRoleDescriptor {
@@ -171,7 +158,10 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 64,
     timeoutMs: 3_600_000,
     conflicts: [],
-    when: { any: [{ field: "risks", op: "contains", value: "performance" }] },
+    when: { any: [{ field: "risks", op: "contains", value: "performance" },
+      { field: "paths", op: "anyGlob", value: "**/benchmarks/**" },
+      { field: "paths", op: "anyGlob", value: "**/*benchmark*" },
+    ] },
   },
   {
     roleId: "migration",
@@ -215,6 +205,28 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
 ];
 
 export const TARGETED_SUBAGENT_ROLES = ["evidence", "contract", "state", "fix"] as const;
+
+export function readBuiltinSpecialistPrompt(roleId: string): string {
+  if (roleId !== "verifier" && !TARGETED_SUBAGENT_ROLES.some((role) => role === roleId) && !BUILTIN_SPECIALIST_ROLES.some((role) => role.roleId === roleId)) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.specialist_role_not_configured", { args: { roleId } });
+  }
+  const file = roleId === "access_control" ? "access" : roleId;
+  const text = readFileSync(new URL(`../templates/${file}.system.md`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const end = text.startsWith("---\n") ? text.indexOf("\n---\n", 4) : -1;
+  return (end < 0 ? text : text.slice(end + 5)).trim();
+}
+
+const PRIMARY_NODE: PlanNode = { nodeId: "primary", kind: "main", roleId: "primary", mode: "required", dependsOn: [] };
+
+function withFinalSteps(nodes: readonly PlanNode[]): PlanNode[] {
+  const dependencies = nodes.filter(({ mode }) => mode !== "shadow").map(({ nodeId }) => nodeId);
+  return dependencies.length === 1 ? [...nodes] : [
+    ...nodes,
+    { nodeId: "join", kind: "join", roleId: "joiner", mode: "required", dependsOn: dependencies },
+    { nodeId: "verify", kind: "verify", roleId: "verifier", mode: "required", dependsOn: ["join"] },
+    { nodeId: "compose", kind: "compose", roleId: "primary", mode: "required", dependsOn: ["verify"] },
+  ];
+}
 
 export function createDagPlanner(rules: readonly BuiltinSpecialistRule[] = BUILTIN_SPECIALIST_ROLES): Planner {
   const ruleMap = new Map(rules.map((r) => [r.roleId, r]));
@@ -261,139 +273,46 @@ export function createDagPlanner(rules: readonly BuiltinSpecialistRule[] = BUILT
         accepted.push(role);
       }
 
-      // Single-node fast path when no specialists matched!
-      if (accepted.length === 0) {
+      const acceptedIds = new Set(accepted.map((r) => r.roleId));
+      const specialists = accepted.map((role): PlanNode => {
+        const deps = (role.dependsOnRoles ?? [])
+          .filter((depRole) => depRole !== role.roleId && acceptedIds.has(depRole))
+          .map((depRole) => `spec:${depRole}`);
         return {
-          planVersion: 1,
-          nodes: [{ nodeId: "primary", kind: "main", roleId: "primary", mode: "required", dependsOn: [] }],
-          skippedRoles: skipped,
+          nodeId: `spec:${role.roleId}`, kind: "specialist", roleId: role.roleId, mode: role.mode, dependsOn: deps,
         };
-      }
-
-      const nodes: PlanNode[] = [];
-      const formalSpecialistNodeIds: string[] = [];
-      for (const role of accepted) {
-        const nodeId = `spec:${role.roleId}`;
-        nodes.push({ nodeId, kind: "specialist", roleId: role.roleId, mode: role.mode, dependsOn: [] });
-        // Shadow nodes NEVER participate in formal join/verify!
-        if (role.mode !== "shadow") {
-          formalSpecialistNodeIds.push(nodeId);
-        }
-      }
-
-      if (formalSpecialistNodeIds.length > 0) {
-        nodes.push({ nodeId: "verify", kind: "verify", roleId: "verifier", mode: "required", dependsOn: formalSpecialistNodeIds });
-        nodes.push({ nodeId: "compose", kind: "compose", roleId: "primary", mode: "required", dependsOn: ["verify"] });
-      } else {
-        nodes.push({ nodeId: "primary", kind: "main", roleId: "primary", mode: "required", dependsOn: [] });
-      }
-
-      return { planVersion: 1, nodes, skippedRoles: skipped };
+      });
+      return { planVersion: 1, nodes: withFinalSteps([PRIMARY_NODE, ...specialists]), skippedRoles: skipped };
     },
 
     async revise({ current, newEvidenceRef }): Promise<ReviewPlan> {
-      // Append targeted verification node without mutating existing completed node IDs!
-      const extraId = `recheck:${newEvidenceRef.id.slice(0, 12)}`;
-      if (current.nodes.some((n) => n.nodeId === extraId)) return current;
-      const specIds = current.nodes.filter((n) => n.kind === "specialist" && n.mode !== "shadow").map((n) => n.nodeId);
-      const nextNodes: PlanNode[] = current.nodes.map((n) =>
-        n.kind === "compose" ? { ...n, dependsOn: [...new Set([...n.dependsOn, extraId])] } : n,
-      );
-      nextNodes.push({ nodeId: extraId, kind: "verify", roleId: "evidence", mode: "parallel", dependsOn: specIds });
+      const requestedRole = newEvidenceRef.roleId ?? "evidence";
+      const evidenceDigest = digestStructured([
+        newEvidenceRef.scope, newEvidenceRef.revision ?? null, newEvidenceRef.id, newEvidenceRef.digest, requestedRole,
+      ]);
+      const extraId = requestedRole === "evidence" ? `recheck:${evidenceDigest}` : `recheck:${requestedRole}:${evidenceDigest.slice(0, 12)}`;
+      if (current.nodes.some((n) => n.nodeId === extraId || n.evidenceRef?.id === newEvidenceRef.id)) return current;
+      const checks = current.nodes.filter((node) => node.kind === "main" || node.kind === "specialist");
+      const main = checks.find(({ kind }) => kind === "main");
+      if (!main) throw createSdkError(ErrorCode.InvalidContract, "errors.graph_main_or_final_invalid");
+      const validIds = new Set(checks.filter(({ mode }) => mode !== "shadow").map(({ nodeId }) => nodeId));
+      const explicitDeps = (newEvidenceRef.dependsOn ?? []).filter((id) => validIds.has(id));
+      const dependsOn = explicitDeps.length ? [...new Set(explicitDeps)] : [main.nodeId];
+      // Rebuild aggregates so the new check is always reachable from the final result.
+      const nextNodes = withFinalSteps([...checks, {
+        nodeId: extraId, kind: "specialist", roleId: requestedRole, mode: "required", dependsOn, evidenceRef: newEvidenceRef,
+      }]);
       return {
         planVersion: current.planVersion + 1,
         nodes: nextNodes,
         skippedRoles: current.skippedRoles,
+        ...(current.skillChoices ? { skillChoices: current.skillChoices } : {}),
+        revisionBasisRef: newEvidenceRef,
       };
     },
   };
 }
 
-/**
- * Execute a ReviewPlan concurrently (bounded by maxParallel) while:
- * - skipping already-completed nodes on retry/revise (T02)
- * - blocking final compose if ANY required node failed/timed_out (T03)
- * - continuing gracefully if an optional node failed (recording uncoveredScopes)
- * - keeping `shadow` reports strictly separated from formal findings!
- */
-export async function executeSpecialistPlan(input: {
-  readonly plan: ReviewPlan;
-  readonly maxParallel: number;
-  readonly completedNodeReports?: ReadonlyMap<string, SpecialistReport>;
-  readonly runNode: (node: PlanNode) => Promise<SpecialistReport>;
-}): Promise<{
-  readonly formalReports: readonly SpecialistReport[];
-  readonly shadowReports: readonly SpecialistReport[];
-  readonly blockedByRequiredFailure: readonly string[];
-  readonly uncoveredScopes: readonly string[];
-}> {
-  const reports = new Map<string, SpecialistReport>(input.completedNodeReports ?? []);
-  const pending = new Set(input.plan.nodes.filter((n) => n.kind === "specialist" && !reports.has(n.nodeId)).map((n) => n.nodeId));
-  const byId = new Map(input.plan.nodes.map((n) => [n.nodeId, n]));
-  const maxPar = Math.max(1, input.maxParallel);
-
-  while (pending.size > 0) {
-    const ready: PlanNode[] = [];
-    for (const id of pending) {
-      const node = byId.get(id)!;
-      if (node.dependsOn.every((dep) => reports.has(dep))) {
-        ready.push(node);
-      }
-    }
-    if (ready.length === 0) {
-      throw createSdkError(ErrorCode.DependencyCycle, "errors.plan_dag_cycle_detected");
-    }
-    const batch = ready.slice(0, maxPar);
-    const results = await Promise.all(
-      batch.map(async (node) => {
-        try {
-          return { node, report: await input.runNode(node) };
-        } catch {
-          return {
-            node,
-            report: {
-              roleId: node.roleId,
-              state: "failed" as const,
-              findings: [],
-              counterEvidence: [],
-              uncoveredScopes: [`specialist:${node.roleId}`],
-            },
-          };
-        }
-      }),
-    );
-    for (const { node, report } of results) {
-      reports.set(node.nodeId, report);
-      pending.delete(node.nodeId);
-    }
-  }
-
-  const formalReports: SpecialistReport[] = [];
-  const shadowReports: SpecialistReport[] = [];
-  const blockedByRequiredFailure: string[] = [];
-  const uncoveredScopes: string[] = [];
-
-  for (const node of input.plan.nodes) {
-    if (node.kind !== "specialist") continue;
-    const rep = reports.get(node.nodeId);
-    if (!rep) continue;
-    if (node.mode === "shadow") {
-      shadowReports.push(rep);
-      continue;
-    }
-    formalReports.push(rep);
-    uncoveredScopes.push(...rep.uncoveredScopes);
-    if (rep.state !== "completed") {
-      if (node.mode === "required") {
-        blockedByRequiredFailure.push(node.roleId);
-      } else if (!uncoveredScopes.includes(`specialist:${node.roleId}`)) {
-        uncoveredScopes.push(`specialist:${node.roleId}`);
-      }
-    }
-  }
-
-  return { formalReports, shadowReports, blockedByRequiredFailure, uncoveredScopes };
-}
 
 /**
  * Root-Cause Joiner + Blind Independent Verifier (agent-execution.md §计划、并发和汇合):
@@ -438,7 +357,7 @@ export function createRootCauseJoiner(options: {
       if (blindPayload.evidenceRefs.length === 0) {
         return { verdict: "insufficient", reasonCode: "missing_source_evidence", evidenceRefs: [] };
       }
-      return { verdict: "confirmed", reasonCode: "evidence_verified", evidenceRefs: blindPayload.evidenceRefs };
+      return { verdict: "insufficient", reasonCode: "verifier_not_configured", evidenceRefs: [] };
     },
 
     async compose(input) {

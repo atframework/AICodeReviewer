@@ -52,6 +52,27 @@ export interface TelegramPluginConfig {
 
 const CORRELATION_COLLECTION = "telegram_external_correlation";
 const FEEDBACK_COLLECTION = "telegram_feedback_events";
+const TELEGRAM_TEXT_CHARS = 4096;
+
+export function telegramBotOutput(chatId: string) {
+  return {
+    payload(text: string) {
+      // Plain text can still turn an @username into a mention.
+      const safeText = [...text.replace(/@(?=[a-z][a-z0-9_]{4,}\b)/giu, "＠")].slice(0, TELEGRAM_TEXT_CHARS).join("");
+      return { chat_id: chatId, text: safeText, link_preview_options: { is_disabled: true } };
+    },
+    confirm(status: number, body: string) {
+      if (status !== 200) return undefined;
+      const reply = JSON.parse(body) as { readonly ok?: unknown; readonly result?: {
+        readonly message_id?: unknown; readonly chat?: { readonly id?: unknown };
+      } } | null;
+      const messageId = reply?.result?.message_id;
+      if (reply?.ok !== true || reply.result?.chat?.id !== Number(chatId) ||
+          typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0) return undefined;
+      return { remoteRef: chatId + ":" + messageId };
+    },
+  };
+}
 
 export function verifyTelegramLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
   const res = validateBilingualParity(TELEGRAM_LOCALES["zh-CN"], TELEGRAM_LOCALES.en);

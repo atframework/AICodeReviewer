@@ -393,7 +393,7 @@ llm:
 | `family` | string | 模型家族。 |
 
 schema 还接受更多可选字段（模态、推理强度档位、延迟等级、限流等级、知识截止时间
-等）。完整列表见 `packages/core/src/config.ts` 中的 `modelCatalogOverrideSchema`。
+等）。完整列表见 `packages/runtime/src/config/platform-config.ts` 中的 `modelBindingSchema` 与 `plugins/model/providers/src/index.ts`。
 
 :::caution[Redis 缓存前置条件]
 选择 `cache.backend: redis` 会在加载配置时触发两处校验：

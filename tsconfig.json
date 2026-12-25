@@ -28,6 +28,7 @@
     { "path": "./plugins/output/http" },
     { "path": "./plugins/output/im-render" },
     { "path": "./plugins/output/script" },
+    { "path": "./plugins/policy/skills" },
     { "path": "./plugins/policy/specialists" },
     { "path": "./plugins/samples/protocol-samples" },
     { "path": "./plugins/sandbox/container" },

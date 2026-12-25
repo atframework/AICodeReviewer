@@ -150,7 +150,6 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 最新版校验通过后清理旧版，校验失败时保留旧文件供排查。闲置超过 24 小时的导出临时目录也会被清理。
 目录无效或导出文件损坏时，本次诊断以 `library_path_invalid` 或 `library_validation_failed` 结束。
 暂时的存储故障可在问题卡入库后重试导出。
-[查看分析状态](/zh-cn/start/dashboard/#v2-长任务)。
 
 同一阶段、同一模型的中断按已知原因分别归并。原因不明的旧记录保留原归类。诊断模型只需引用证据并给出可能原因，宿主附上验证步骤。
 诊断失败时，`model_unavailable` 表示调用异常，`model_budget_exceeded` 表示网关返回预算耗尽，`invalid_model_output` 表示回复未通过校验，`timeout` 表示超时。历史 `model_or_output_unavailable` 无法区分这些情况。诊断失败不会重发评审。
@@ -192,25 +191,72 @@ agent:
 | `trigger_tokens` | `262144` | 触发压缩的 token 上限。 |
 | `prune` | `true` | 内置 Agent 每次请求保留当前上下文中首份完整只读结果，对工具、参数和文本完全一致且至少 256 字符的重复结果改传提示。关闭后传完整历史。 |
 
-## `agent.web_search` —— agent 网页搜索控制
+## 插件平台的 Pi 上下文
 
-搜索默认关闭。启用后可通过 Brave、Exa、Tavily 或自托管 SearXNG 查询公开资料。
-按配置顺序使用后端并先应用 `exclude`。宿主发送请求并保管凭据。
+在 `plugin_platform.defaults.context` 设置全局默认值。按工作区在
+`plugin_platform.workspaces.<id>.context` 覆盖其中任意字段。受理评审时固定这组配置，进程接手后沿用。
+
+| 字段 | 默认值 | 作用 |
+| --- | --- | --- |
+| `model_window_tokens` | `128000` | 当前模型绑定的上下文窗口。绑定到其他容量的模型时按实际窗口配置。 |
+| `max_input_tokens` | 未设置 | 提供方额外规定的输入上限。 |
+| `reserve.output_tokens` | `4096` | 为模型本轮输出预留的 token 数。 |
+| `reserve.tool_tokens` | `2048` | 计算压缩目标时为下一批工具回包预留的 token 数。 |
+| `reserve.safety_tokens` | `1024` | 为估算误差预留的 token 数。 |
+| `compaction.auto` | `true` | 允许 Pi 自动压缩。硬上限检查始终生效。 |
+| `compaction.trigger_tokens` | `1048576` | 主动压缩阈值，同时受窗口比例和输入硬上限约束。 |
+| `compaction.threshold_percent` | `75` | 按模型窗口比例确定压缩阈值。 |
+| `compaction.target_ratio` | `0.75` | 按生效阈值的比例规划摘要输出空间。 |
+| `compaction.max_summary_calls` | `16` | 一次压缩可发起的摘要请求数量上限。 |
+
+摘要调用计入评审模型用量。宿主保存完整工具回包后才生成摘要，新检查点提交后才继续发送。
+Admin 评审详情列出压缩开始、提交和拒绝事件。
+
+默认使用 Pi 压缩。将全局或工作区的 `engine.session_context_plugin` 设为 `@aicr/plugin-context-billion-context`，可让独立的 ACP 进程核验压缩候选。启用前确认部署的 Node 运行时支持禁止网络、文件写入与子进程的权限模式。宿主将通过校验的压缩块和会话节点一起保存。模型可用 `search_context` 查找旧块，用 `decompress` 分页读取原文，用 `acp_status` 查看最近的块。每次读取都核对当前分支和仓库访问权限。
+
+## 插件平台的模型回退
+
+在 `plugin_platform.defaults.model_chain` 或工作区的 `model_chain` 配置主模型和备用模型。机器入口默认用工作区主模型。显式传入的 `modelRef` 必须在工作区的主模型或备用列表内。
+
+需要用多个网关时，在 `plugin_platform.host.model_bindings` 注册 `openai_compatible`、`ollama` 或 `anthropic` 绑定，填写端点、模型 ID、凭据环境变量、使用工作区和费率。主审、专项和后台模型引用绑定名。正式评审在受理时固定绑定。重启后绑定有变化的未完成评审会停止。省略整段 `model_bindings` 时，CLI 按启动参数使用单个兼容网关。
+
+同一个网关默认共用限流池。确认配额独立时，可在 `rate_limit_pools` 中配置不同名称。收到限流且无法在任务期限内等待时，宿主尝试另一个已授权的池。一次决策的发送次数同时受 `model_chain.retry.max_attempts` 和 `loop_guard.max_logical_decision_attempts` 限制。切换后的节点继续使用已选模型。请按链中可用的最小模型窗口配置上下文预算。
+
+## 仓库文本搜索
+
+`aicr.search_code` 查询本次评审的固定版本。将审核过的 tgrep 1.2.7 路径填入
+`plugin_platform.host.tgrep_executable` 可加速 Git 搜索。工作区可覆盖
+`defaults.tgrep_enabled`。索引命中会回读已提交文件确认，使用 `nextCursor`
+可继续查找 Git 归档排除的文件。索引不可用时，Git、SVN 和 P4 都可分批读取固定版本。
+
+## 网页搜索
+
+为工作区配置获准的 SearXNG 服务，即可在评审中使用 `web_search`。请在服务端启用
+JSON 输出。外部服务使用 HTTPS，本机服务可使用显式回环地址。
 
 ```yaml
-agent:
-  web_search:
-    enabled: true
-    providers: ["tavily"]
-    timeout_seconds: 30
-    credentials: { tavily: AICR_SEARCH_TAVILY_KEY }
+plugin_platform:
+  workspaces:
+    payments:
+      web_search:
+        # 当前工作区获准的 SearXNG 地址。
+        searxng_base_url: https://search.example.com
 ```
 
-内置 Agent 的 `searxng.endpoint` 支持 HTTPS 或回环 HTTP，可带部署路径。请在
-SearXNG 服务启用 JSON 输出。宿主访问其 `/search` 并拒绝重定向。反向代理需要鉴权时，
-配置 `credentials.searxng_token`，或同时配置 Basic 用户名和密码。较窄作用域改用另一端点时，
-不会继承上层端点的 SearXNG 凭据。可通过 YAML 或 **Admin → Workspaces → View → Workspace web search overrides**
-配置该端点和对应凭据。文件工作区的 SearXNG 覆盖要求数据库配置格式 4。
+宿主通过锁定版本的 `pi-web-access` MCP 服务执行有限长度的查询，开启仅检索模式。
+返回文本带有外部证据标记，并随工具调用记录。
+[pi-web-access v0.49.0 MCP 文档](https://github.com/nicobailon/pi-web-access/blob/v0.49.0/README.md#use-from-other-agents-mcp)
+
+## 工作区 MCP 工具
+
+已审批的工作区只读工具通过 `mcp_servers` 接入。会话失效时，宿主重新握手并核对原协议和授权目录。带旧会话 ID 的请求收到 404 且核对一致时，宿主重发一次只读调用。目录变化时，下一次评审重新发现工具。
+
+## 临时核查
+
+在平台默认值或工作区配置中将 `engine.allow_delegation` 设为 `true`，主审可委派已读代码行的
+核查。每次评审最多受理 `engine.max_delegations` 项不同请求。子会话只读指定行周围的
+范围，在父会话等待期间执行。评审只有一个执行槽时也适用。可在 Admin 的评审详情中展开
+临时核查，查看对应的模型和工具事件。
 
 ## `agent.sandbox` —— 隔离后端
 

@@ -4,12 +4,12 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createBillionContextPlugin } from "@aicr/plugin-context-billion-context";
+import { selectDescriptionExcerpts } from "@aicr/plugin-policy-skills";
 import {
   BUILTIN_SPECIALIST_ROLES,
   createDagPlanner,
   createRootCauseJoiner,
   evaluateMatchExpr,
-  executeSpecialistPlan,
   TARGETED_SUBAGENT_ROLES,
 } from "@aicr/plugin-policy-specialists";
 import {
@@ -24,8 +24,13 @@ import {
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
 import { MCP_PROTOCOL_VERSION } from "@aicr/plugin-sdk/mcp";
+import type { SpecialistReport } from "@aicr/plugin-sdk/contracts/routing";
+import type { ModelRequest } from "@aicr/plugin-sdk/contracts/model";
+import { BuiltinTool, type ToolDescriptor } from "@aicr/plugin-sdk/contracts/tool";
 import { DEFAULT_SKILL_ROUTE_CONFIG } from "@aicr/plugin-sdk/skills";
+import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
+import { runReviewGraph } from "@aicr/runtime";
 import {
   createControlledWebSearchTool,
   createGovernedMcpConnector,
@@ -35,6 +40,7 @@ import {
   buildSeparatedSkillCatalogs,
   createInMemorySummaryRetentionBackend,
   ManualSkillInvocationManager,
+  matchSkillPathGlob,
   parseUpstreamSkill,
   WorkspaceSkillSummaryManager,
 } from "../src/skills/skill-governance.js";
@@ -46,6 +52,7 @@ import {
   summarizePairedSkillEvaluations,
   validateSkillOptimizationPolicy,
 } from "../src/skills/skill-routing-and-eval.js";
+import { createReviewToolGuard } from "../src/pipeline/review-tool-guard.js";
 
 const TMP_ROOT = resolve("build/tmp/p07-review-strategy");
 
@@ -84,6 +91,79 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
     rmSync(testDir, { recursive: true, force: true });
   });
 
+  it("T58: description advice rejects false line numbers and altered source quotes", async () => {
+    const author = { description: "Check timeout changes.", origin: "frontmatter" as const, sourceFormat: "agent-skills" as const };
+    const body = "Compare the downstream request deadline.\nNever prescribe silent retries.\n";
+    const claims = [{ line: 1, quote: "Compare the downstream request deadline." }, { line: 2, quote: "Never prescribe silent retries." }];
+    const run = (excerpts: typeof claims) => selectDescriptionExcerpts({
+      author, body, modelRef: "advice-model",
+      model: { async complete(request: ModelRequest) {
+        expect(request.purpose).toBe("skill_description_advice");
+        expect(request.tools).toEqual([]);
+        expect(JSON.parse(request.messages[1]!.content)).toEqual({ author, body });
+        return { requestId: "description", content: JSON.stringify({ excerpts }), toolCalls: [], finishReason: "stop" };
+      } },
+    }, makeCall());
+    expect(await run(claims)).toEqual(claims.map(({ quote }) => quote));
+    await expect(run([{ ...claims[0]!, line: 10 }])).rejects.toThrow(ErrorCode.InvalidContract);
+    await expect(run([{ line: 2, quote: "Prescribe silent retries." }])).rejects.toThrow(ErrorCode.InvalidContract);
+  });
+
+  it("T23: reuses pinned reads and blocks a repeated tool cycle before source dispatch", async () => {
+    const descriptor: ToolDescriptor = {
+      name: BuiltinTool.FetchMoreContext, version: "1", description: "pinned range",
+      inputSchema: {}, effects: "read", capabilities: ["vcs:read_pinned"], maxResultBytes: 1000, idempotent: true,
+    };
+    const call = makeCall();
+    let reads = 0;
+    const guard = createReviewToolGuard({
+      tools: [descriptor], beforeInvoke: async () => {},
+      provider: {
+        list: async () => ({ items: [descriptor], snapshot: "one", truncated: false }),
+        dispose: async () => { throw new Error("Unexpected dispose"); },
+        resolve: async () => ({
+          describe: async () => descriptor,
+          cancel: async () => { throw new Error("Unexpected cancel"); },
+          async *invoke(args, scope) {
+            reads++;
+            const path = (args as { path: string }).path;
+            yield { kind: "result", toolCallId: scope.callId, contentRef: path, isError: false, summary: JSON.stringify({ path, content: "const setting = 1;" }) };
+          },
+        }),
+      },
+    });
+    const tool = await guard.provider.resolve({ toolId: descriptor.name, version: descriptor.version }, call);
+    const invoke = async (path: string) => {
+      for await (const event of tool.invoke({ path }, call)) if (event.kind === "result") return event;
+      throw new Error("Missing tool result");
+    };
+    await invoke("a.ts");
+    expect(guard.consumeProgress()).toBe(true);
+    for (let i = 0; i < 2; i++) {
+      expect((await invoke("a.ts")).isError).toBe(false);
+      expect(guard.consumeProgress()).toBe(false);
+    }
+    expect(await invoke("a.ts")).toMatchObject({ isError: true, summary: '{"code":"tool_loop_detected","period":1}' });
+    expect(reads).toBe(1);
+    expect((await invoke("b.ts")).isError).toBe(false);
+    expect(guard.consumeProgress()).toBe(true);
+    expect(reads).toBe(2);
+  });
+
+  it("T111: skill selection and specialist rules agree on hidden, renamed and relative paths", () => {
+    const pattern = "**/.review/config?.yaml";
+    const renamed = [".review/config1.yaml", "review/config1.yaml"];
+    const paths = ["src\\.review\\config2.yaml", "/.review/config0.yaml", "../.review/config0.yaml", "C:/repo/.review/config0.yaml"];
+    expect(paths.map((path) => matchSkillPathGlob(pattern, path))).toEqual([true, false, false, false]);
+    const expr = { field: "paths", op: "anyGlob", value: pattern } as const;
+    expect(paths.map((path) => evaluateMatchExpr(expr, { paths: [path] }))).toEqual(["yes", "no", "no", "no"]);
+    expect(evaluateMatchExpr(expr, { paths: renamed })).toBe("yes");
+    for (const rule of ["../*.yaml", "//stream/.review/**", "src/{a,b}/**", "src/foo**/config.yaml"]) {
+      expect(() => matchSkillPathGlob(rule, renamed[0]!)).toThrow();
+      expect(() => evaluateMatchExpr({ ...expr, value: rule }, { paths: renamed })).toThrow();
+    }
+  });
+
   it("Specialists (T02, T03): 9 roles + 4 subagents, 3-valued logic, concurrent fan-out, required failure blocks publish, optional continues, blind verify", async () => {
     expect(BUILTIN_SPECIALIST_ROLES).toHaveLength(9);
     expect(TARGETED_SUBAGENT_ROLES).toEqual(["evidence", "contract", "state", "fix"]);
@@ -105,68 +185,65 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
     // Should match migration (required), recovery (parallel), performance (shadow)
     const specNodes = plan.nodes.filter((n) => n.kind === "specialist");
     expect(specNodes.map((n) => n.roleId).sort()).toEqual(["migration", "performance", "recovery"]);
+    expect(plan.nodes.find((n) => n.kind === "join")?.dependsOn).toEqual(["primary", "spec:migration", "spec:recovery"]);
+    expect(plan.nodes.find((n) => n.kind === "verify")?.dependsOn).toEqual(["join"]);
 
-    // Run 1: migration (required) succeeds, recovery (parallel) fails -> NOT blocked, recovery recorded in uncoveredScopes; shadow isolated!
+    const single = await planner.propose({ facts: {}, roles: [] }, call);
+    const evidence = {
+      id: "evidence-ref", digest: "fixed-digest", scope: "payments", revision: "git-sha",
+      kind: "code", mediaType: "text/plain", byteLength: 10,
+    };
+    const revised = await planner.revise({ current: single, newEvidenceRef: evidence }, call);
+    const added = revised.nodes.find((n) => n.nodeId.startsWith("recheck:"));
+    expect(added?.dependsOn).toEqual(["primary"]);
+    expect(revised.nodes.find((n) => n.kind === "join")?.dependsOn).toEqual(["primary", added?.nodeId]);
+    expect(revised.nodes.find((n) => n.kind === "compose")?.dependsOn).toEqual(["verify"]);
+    expect(revised.planVersion).toBe(single.planVersion + 1);
+    expect(await planner.revise({ current: revised, newEvidenceRef: evidence }, call)).toBe(revised);
+
     const executedIds: string[] = [];
-    const run1 = await executeSpecialistPlan({
-      plan,
-      maxParallel: 3,
-      runNode: async (node) => {
+    const graphOptions = {
+      plan, maxParallel: 3, signal: call.signal, scope: { canRun: () => true }, save: async () => {},
+    };
+    const run1 = await runReviewGraph<SpecialistReport>({
+      ...graphOptions,
+      execute: async (node) => {
         executedIds.push(node.nodeId);
-        if (node.roleId === "recovery") throw new Error("timeout");
+        if (node.roleId === "recovery") return { state: "failed", reason: "timeout" };
         return {
-          roleId: node.roleId,
-          state: "completed",
-          findings: [
-            {
-              id: `f-${node.roleId}`,
-              roleId: node.roleId,
-              file: "migrations/002_drop_col.sql",
-              line: 3,
-              severity: "high",
-              mechanism: "column_drop_breaks_readers",
-              claim: "Dropping column breaks active readers",
-              evidenceRefs: ["migrations/002_drop_col.sql:3"],
-              rootCauseKey: "drop-col-users",
-            },
-          ],
-          counterEvidence: [],
-          uncoveredScopes: [],
+          state: "succeeded",
+          value: {
+            roleId: node.roleId, state: "completed", counterEvidence: [], uncoveredScopes: [],
+            findings: node.kind === "specialist" ? [{
+              id: `f-${node.roleId}`, roleId: node.roleId, file: "migrations/002_drop_col.sql", line: 3,
+              severity: "high", mechanism: "column_drop_breaks_readers", claim: "Dropping column breaks active readers",
+              evidenceRefs: ["migrations/002_drop_col.sql:3"], rootCauseKey: "drop-col-users",
+            }] : [],
+          },
         };
       },
     });
-    expect(run1.blockedByRequiredFailure).toHaveLength(0);
-    expect(run1.uncoveredScopes).toContain("specialist:recovery");
-    expect(run1.shadowReports).toHaveLength(1);
-    expect(run1.formalReports).toHaveLength(2);
+    expect(run1.terminal.state).toBe("succeeded");
+    expect(run1.results.get("spec:recovery")?.state).toBe("failed");
+    expect(executedIds).not.toContain("spec:performance");
 
-    // Run 2: retry ONLY failed node when completed siblings are preserved (T02)
-    const completedMap = new Map([["spec:migration", run1.formalReports.find((r) => r.roleId === "migration")!]]);
     const retriedNodes: string[] = [];
-    await executeSpecialistPlan({
-      plan,
-      maxParallel: 2,
-      completedNodeReports: completedMap,
-      runNode: async (node) => {
+    await runReviewGraph<SpecialistReport>({
+      ...graphOptions,
+      initial: new Map([["spec:migration", run1.results.get("spec:migration")!]]),
+      execute: async (node) => {
         retriedNodes.push(node.nodeId);
-        return { roleId: node.roleId, state: "completed", findings: [], counterEvidence: [], uncoveredScopes: [] };
+        return { state: "succeeded", value: { roleId: node.roleId, state: "completed", findings: [], counterEvidence: [], uncoveredScopes: [] } };
       },
     });
-    expect(retriedNodes).not.toContain("spec:migration"); // Already-succeeded sibling NOT re-run!
-
-    // Required failure MUST block publish!
-    const runBlocked = await executeSpecialistPlan({
-      plan,
-      maxParallel: 2,
-      runNode: async (node) => ({
-        roleId: node.roleId,
-        state: node.roleId === "migration" ? "timed_out" : "completed",
-        findings: [],
-        counterEvidence: [],
-        uncoveredScopes: [],
-      }),
+    expect(retriedNodes).not.toContain("spec:migration");
+    const runBlocked = await runReviewGraph<SpecialistReport>({
+      ...graphOptions,
+      execute: async (node) => node.roleId === "migration" ? { state: "failed", reason: "timeout" } : {
+        state: "succeeded", value: { roleId: node.roleId, state: "completed", findings: [], counterEvidence: [], uncoveredScopes: [] },
+      },
     });
-    expect(runBlocked.blockedByRequiredFailure).toEqual(["migration"]);
+    expect(runBlocked.terminal.state).toBe("blocked");
 
     // Blind independent verifier receives NO roleId / role count metadata!
     let sawRoleIdInVerifier = false;
@@ -176,7 +253,7 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
         return { verdict: "confirmed", reasonCode: "code_confirmed", evidenceRefs: blind.evidenceRefs };
       },
     });
-    const groups = await joiner.group(run1.formalReports, call);
+    const groups = await joiner.group([...run1.results.values()].flatMap((result) => result.state === "succeeded" ? [result.value] : []), call);
     expect(groups).toHaveLength(1);
     const v = await joiner.verify(
       { rootCauseKey: groups[0]!.rootCauseKey, finding: groups[0]!.findings[0]!, sourceRef: { id: "s", kind: "source", digest: "d", byteLength: 0, mediaType: "text/plain", scope: "ws" } },
@@ -396,8 +473,7 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
         ),
       ).rejects.toThrow(ErrorCode.Denied);
 
-      const act = await manualMgr.invokeManual(
-        {
+      const manual = {
           command: {
             operationId: "op2",
             executionId: "exec-1",
@@ -411,16 +487,35 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
           },
           currentLeaf: "leaf-1",
           availableSkills: [dependentSkill, manualSkill],
-        },
-        call,
-      );
+      };
+      const act = await manualMgr.invokeManual(manual, call);
+      const middle = { ...authSkill, id: "sk-middle", name: "intermediate", requires: [manualSkill.name] };
+      const outer = { ...dependentSkill, requires: [middle.name] };
+      const transitive = {
+        ...manual,
+        command: { ...manual.command, operationId: "transitive", selections: [manual.command.selections[0]!] },
+        availableSkills: [outer, middle, manualSkill],
+      };
+      await expect(manualMgr.invokeManual(transitive, call)).rejects.toMatchObject({ code: ErrorCode.Denied });
+      await expect(manualMgr.invokeManual({
+        ...transitive, command: { ...transitive.command, selections: manual.command.selections },
+      }, call)).resolves.toMatchObject({ skillIds: ["sk-rotate", "sk-middle", "sk-dep"] });
+      await expect(manualMgr.invokeManual({
+        ...transitive, command: { ...transitive.command, operationId: "cycle" },
+        availableSkills: [outer, { ...middle, requires: [outer.id] }, manualSkill],
+      }, call)).rejects.toMatchObject({ code: ErrorCode.InvalidContract });
+      expect(await manualMgr.invokeManual({ ...manual, currentLeaf: "later-leaf" }, call)).toEqual(act);
       expect(await manualMgr.isActivationValid({ invocationId: act.invocationId, executionId: "exec-1", nodeId: "primary" }, call)).toBe(true);
       expect(await manualMgr.isActivationValid({ invocationId: act.invocationId, executionId: "exec-fork", nodeId: "primary" }, call)).toBe(false);
+      const foreignCall = makeCall("game" as WorkspaceUid);
+      expect(await manualMgr.isActivationValid({ invocationId: act.invocationId, executionId: "exec-1", nodeId: "primary" }, foreignCall)).toBe(false);
+      await expect(manualMgr.revokeActivation(act.invocationId, foreignCall)).rejects.toThrow(ErrorCode.Denied);
       await manualMgr.revokeActivation(act.invocationId, call);
       expect(await manualMgr.isActivationValid({ invocationId: act.invocationId, executionId: "exec-1", nodeId: "primary" }, call)).toBe(false);
 
       // 4. Workspace-private summaries + immediate revocation & multi-backend verified purge (T33, T40, T41)
-      const sumMgr = new WorkspaceSkillSummaryManager(sqlite.stateStore);
+      const privateSummary = createFilesystemBlobStore({ rootDir: join(testDir, "skill-summary") });
+      const sumMgr = new WorkspaceSkillSummaryManager(sqlite.stateStore, { blobs: privateSummary.blobStore, purgeBackend: privateSummary.purgeAdapter });
       const authBody = "Line 1: Verify tenant_id check.\nLine 2: Skip pure comment edits.\n";
       // Manual-only skill rejected from summary publishing!
       await expect(
@@ -430,9 +525,8 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
         ),
       ).rejects.toThrow(ErrorCode.Denied);
 
-      const idxKeys = new Set(["payments:repo:sk-auth:v1", "game:repo:sk-auth:v1"]);
-      await sumMgr.publishSummary(
-        {
+      const idxKeys = new Set(["payments:repo:sk-auth:v1", "game:repo:sk-auth:v1", "payments:repo:sk-auth:v2"]);
+      const summary = {
           workspaceUid: "payments" as WorkspaceUid,
           scopeUid: "repo",
           skill: authSkill,
@@ -440,9 +534,14 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
           sourceGeneration: 1,
           locale: "en",
           hints: { summary: "Verify tenant_id", applicableConditions: ["auth"], nonApplicableConditions: ["comment only"], keywords: ["tenant_id"], lineCitations: [{ claim: "tenant_id", lineStart: 1, lineEnd: 1 }], sourceVersion: "1" },
-        },
-        call,
-      );
+      };
+      await sumMgr.publishSummary(summary, call);
+      const { items: summaryRows } = await sqlite.stateStore.scan<{ readonly blobVersion: string }>({ collection: "skill_private_summary" }, call);
+      expect(summaryRows).toHaveLength(1);
+      expect(JSON.stringify(summaryRows[0])).not.toContain("Verify tenant_id");
+      const oldBlob = summaryRows[0]!.value.blobVersion;
+      const objectPath = join(testDir, "skill-summary", "objects", oldBlob, "body.enc");
+      expect(readFileSync(objectPath).includes("Verify tenant_id")).toBe(false);
       await sumMgr.publishSummary(
         {
           workspaceUid: "game" as WorkspaceUid,
@@ -468,10 +567,22 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
         call,
       );
       expect(purgeRes.status).toBe("verified");
+      expect(existsSync(objectPath)).toBe(false);
+      expect(await privateSummary.blobStore.head(oldBlob, call)).toBeNull();
       expect(await sumMgr.readActiveSummary({ workspaceUid: "payments" as WorkspaceUid, scopeUid: "repo", skillUid: "sk-auth", expectedSourceGen: 1 }, call)).toBeNull();
       expect(await sumMgr.readActiveSummary({ workspaceUid: "game" as WorkspaceUid, scopeUid: "repo", skillUid: "sk-auth", expectedSourceGen: 1 }, makeCall("game" as WorkspaceUid))).not.toBeNull();
+      expect(await sumMgr.readActiveSummary({ workspaceUid: "game" as WorkspaceUid, scopeUid: "repo", skillUid: "sk-auth", expectedSourceGen: 1 }, call)).toBeNull();
+      await expect(sumMgr.publishSummary(summary, call)).rejects.toThrow(ErrorCode.Conflict);
       expect(idxKeys.has("game:repo:sk-auth:v1")).toBe(true);
       expect(idxKeys.has("payments:repo:sk-auth:v1")).toBe(false);
+      expect(idxKeys.has("payments:repo:sk-auth:v2")).toBe(true);
+      const replacement = await sumMgr.publishSummary({ ...summary, sourceGeneration: 2, hints: { ...summary.hints, sourceVersion: "2" } }, call);
+      expect(replacement.summaryGeneration).toBe(2);
+      await sumMgr.revokeAndPurge({
+        workspaceUid: "payments" as WorkspaceUid, scopeUid: "repo", skillUid: "sk-auth", revokedUpToSourceGen: 1,
+        retentionBackends: [createInMemorySummaryRetentionBackend("idx", idxKeys)],
+      }, call);
+      expect(await sumMgr.readActiveSummary({ workspaceUid: "payments" as WorkspaceUid, scopeUid: "repo", skillUid: "sk-auth", expectedSourceGen: 2 }, call)).toEqual(replacement);
 
       // 5. 75% rollout + 20%/5%/10% sampling stability across retries + paired eval & offline ablation (T36, T51-T56, T92)
       let routedCount = 0;
@@ -504,24 +615,34 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
         removeSkillIds: ["sk-rotate"],
         evaluateSet: async (active) => ({ recall: active.some((s) => s.id === "sk-rotate") ? 1 : 0.4, costMicros: 100 }),
       });
-      expect(ablated.activeIds).toEqual(["sk-dep"]);
+      expect(ablated.activeIds).toEqual([]);
+      expect(ablated.inapplicableSkillIds).toEqual(["sk-dep"]);
+      expect(ablated.inapplicableReason).toBe("required_dependency_removed");
       expect(ablated.recallDrop).toBeCloseTo(0.6);
 
       // 6. Suggestion & Draft-Only Self-Improvement Engine (T57-T65)
       expect(() => validateSkillOptimizationPolicy({ auto_apply: true })).toThrow(ErrorCode.Denied);
       expect(() => validateSkillOptimizationPolicy({ auto_commit: true })).toThrow(ErrorCode.Denied);
 
-      const splits = splitSamplesByFamily([
+      const samples = [
         { sampleId: "s1", familyId: "fam-a", isPositive: true },
         { sampleId: "s2", familyId: "fam-a", isPositive: true },
         { sampleId: "s3", familyId: "fam-b", isPositive: false },
         { sampleId: "s4", familyId: "fam-c", isPositive: true },
         { sampleId: "s5", familyId: "fam-d", isPositive: true },
         { sampleId: "s6", familyId: "fam-e", isPositive: false },
-      ]);
+      ];
+      const splits = splitSamplesByFamily(samples);
       // Family fam-a NEVER split across optimize/validate/holdout!
       const famASets = [splits.optimize, splits.validate, splits.holdout].filter((arr) => arr.some((x) => x.familyId === "fam-a"));
       expect(famASets).toHaveLength(1);
+      const groups = (data: typeof splits) => Object.fromEntries(Object.entries(data).flatMap(([group, entries]) =>
+        entries.map(({ sampleId }) => [sampleId, group])));
+      const extended = splitSamplesByFamily([{ sampleId: "new", familyId: "fam-0", isPositive: true }, ...samples.toReversed(), samples[0]!]);
+      expect(groups(extended)).toMatchObject(groups(splits));
+      expect(extended.optimize.length + extended.validate.length + extended.holdout.length).toBe(samples.length + 1);
+      expect(() => splitSamplesByFamily([...samples, { ...samples[0]!, familyId: "fam-other" }]))
+        .toThrow(ErrorCode.Conflict);
 
       const optEngine = new SkillOptimizationEngine(sqlite.stateStore);
       const optPolicy = validateSkillOptimizationPolicy({ analyze: true, propose: true, draft_missing: true });

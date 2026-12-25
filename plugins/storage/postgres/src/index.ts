@@ -8,15 +8,19 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  type Call,
   type ContributionId,
   type Page,
   type Receipt,
 } from "@aicr/plugin-sdk";
+import type { SessionRef, SessionStore } from "@aicr/plugin-sdk/contracts/auth";
 import type {
   ConfigSnapshot,
   ConfigStore,
+  OutboxEntry,
   Queue,
   QueueLease,
+  StatePrecondition,
   StateRow,
   StateStore,
   StorageCapabilityReport,
@@ -52,15 +56,6 @@ CREATE TABLE IF NOT EXISTS aicr_state_rows (
   updated_at BIGINT NOT NULL,
   PRIMARY KEY (namespace, collection, row_key)
 );
-CREATE TABLE IF NOT EXISTS aicr_outbox (
-  namespace TEXT NOT NULL,
-  outbox_key TEXT NOT NULL,
-  topic TEXT NOT NULL,
-  payload_json JSONB NOT NULL,
-  due_at BIGINT NOT NULL,
-  created_at BIGINT NOT NULL,
-  PRIMARY KEY (namespace, outbox_key)
-);
 CREATE TABLE IF NOT EXISTS aicr_config_snapshots (
   namespace TEXT NOT NULL,
   generation TEXT NOT NULL,
@@ -70,9 +65,38 @@ CREATE TABLE IF NOT EXISTS aicr_config_snapshots (
   published_at BIGINT NOT NULL,
   PRIMARY KEY (namespace, generation)
 );
+CREATE TABLE IF NOT EXISTS aicr_config_staged (
+  namespace TEXT NOT NULL,
+  candidate_id TEXT NOT NULL,
+  operation_id TEXT NOT NULL,
+  input_digest TEXT NOT NULL,
+  payload_json JSONB NOT NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (namespace, candidate_id),
+  UNIQUE (namespace, operation_id)
+);
+CREATE TABLE IF NOT EXISTS aicr_schema_migrations (
+  namespace TEXT NOT NULL,
+  schema_name TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  applied_at BIGINT NOT NULL,
+  PRIMARY KEY (namespace, schema_name)
+);
+CREATE TABLE IF NOT EXISTS aicr_auth_sessions (
+  namespace TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  principal_key TEXT NOT NULL,
+  principal_json JSONB NOT NULL,
+  version INTEGER NOT NULL,
+  expires_at BIGINT NOT NULL,
+  revoked_at BIGINT,
+  PRIMARY KEY (namespace, session_id)
+);
+CREATE INDEX IF NOT EXISTS aicr_auth_sessions_principal ON aicr_auth_sessions (namespace, principal_key);
 CREATE TABLE IF NOT EXISTS aicr_queue_jobs (
   namespace TEXT NOT NULL,
   job_id TEXT NOT NULL,
+  workspace TEXT NOT NULL,
   topic TEXT NOT NULL,
   job_key TEXT NOT NULL,
   payload_json JSONB NOT NULL,
@@ -86,16 +110,36 @@ CREATE TABLE IF NOT EXISTS aicr_queue_jobs (
   expires_at BIGINT,
   reason_code TEXT,
   PRIMARY KEY (namespace, job_id),
-  UNIQUE (namespace, topic, job_key)
+  UNIQUE (namespace, workspace, topic, job_key)
 );
+CREATE INDEX IF NOT EXISTS aicr_queue_claim ON aicr_queue_jobs (namespace, status, due_at, priority DESC, job_id);
+CREATE UNIQUE INDEX IF NOT EXISTS aicr_queue_lease ON aicr_queue_jobs (lease_id);
 `;
+
+type JobRow = {
+  readonly job_id: string;
+  readonly topic: string;
+  readonly job_key: string;
+  readonly payload_json: unknown;
+  readonly due_at: string | number;
+  readonly priority: number;
+  readonly attempts: number;
+  readonly fence: number;
+  readonly holder_id: string;
+  readonly expires_at: string | number;
+};
 
 export interface PostgresStorageBundle {
   readonly stateStore: StateStore;
   readonly configStore: ConfigStore;
   readonly queue: Queue;
+  readonly sessionStore: SessionStore;
   ensureSchema(): Promise<void>;
   close(): Promise<void>;
+}
+
+function escapeLikePrefix(prefix: string): string {
+  return prefix.replace(/[\\%_]/gu, "\\$&");
 }
 
 export function createPostgresStorageBundle(config: PostgresStorageConfig): PostgresStorageBundle {
@@ -107,8 +151,6 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     (new pg.Pool({
       ...(config.connectionString ? { connectionString: config.connectionString } : {}),
     }) as unknown as PgPoolLike);
-
-  const stagedConfigs = new Map<string, { readonly payload: Readonly<Record<string, unknown>>; readonly digest: string }>();
 
   async function withTx<T>(fn: (client: PgQueryable) => Promise<T>): Promise<T> {
     const client = await pool.connect();
@@ -125,8 +167,49 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     }
   }
 
+  const workspaceKey = (call: Call) => call.scope.workspaceUid ?? call.scope.workspaceId;
+
+  async function queueNow(client: PgQueryable): Promise<number> {
+    if (config.now) return config.now();
+    const row = await client.query<{ value: string }>("SELECT floor(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint AS value");
+    return Number(row.rows[0]!.value);
+  }
+
+  async function putJob(client: PgQueryable, entry: OutboxEntry, workspace: string) {
+    const id = `pg-job-${randomUUID()}`;
+    const payloadJson = JSON.stringify(entry.payload ?? null);
+    const inserted = await client.query(
+      `INSERT INTO aicr_queue_jobs (namespace, job_id, workspace, topic, job_key, payload_json, due_at, priority)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8)
+       ON CONFLICT (namespace, workspace, topic, job_key) DO NOTHING`,
+      [ns, id, workspace, entry.topic, entry.key, payloadJson, entry.dueAt, entry.priority ?? 0],
+    );
+    if (inserted.rowCount) return { id };
+    const { rows } = await client.query<{ job_id: string; payload_json: unknown }>(
+      "SELECT job_id, payload_json FROM aicr_queue_jobs WHERE namespace = $1 AND workspace = $2 AND topic = $3 AND job_key = $4",
+      [ns, workspace, entry.topic, entry.key],
+    );
+    const existing = rows[0];
+    if (!existing || digestStructured(existing.payload_json) !== digestStructured(JSON.parse(payloadJson))) {
+      throw createSdkError(ErrorCode.Conflict, "errors.queue_key_conflict");
+    }
+    return { id: existing.job_id, reasonCode: "deduplicated" };
+  }
+
+  async function lockLease(client: PgQueryable, input: { leaseId: string; fence: number }, call: Call) {
+    const { rows } = await client.query<JobRow>(
+      "SELECT * FROM aicr_queue_jobs WHERE namespace = $1 AND workspace = $2 AND lease_id = $3 AND fence = $4 AND status = 'leased' FOR UPDATE",
+      [ns, workspaceKey(call), input.leaseId, input.fence],
+    );
+    // Check time after the row lock. A transaction may wait until after expiry.
+    const at = await queueNow(client);
+    const row = rows[0];
+    if (!row || at >= Number(row.expires_at)) throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease");
+    return { row, at };
+  }
+
   const stateStore: StateStore = {
-    async read<T = unknown>(input: { readonly collection: string; readonly key: string }): Promise<StateRow<T> | null> {
+    async read<T = unknown>(input: { readonly collection: string; readonly key: string; readonly version?: number }): Promise<StateRow<T> | null> {
       const res = await pool.query<{
         row_key: string;
         version: number;
@@ -139,9 +222,11 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
       );
       const row = res.rows[0];
       if (!row) return null;
+      const version = Number(row.version);
+      if (input.version !== undefined && version !== input.version) return null;
       return {
         key: row.row_key,
-        version: Number(row.version),
+        version,
         fence: Number(row.fence),
         value: row.value_json,
         updatedAt: Number(row.updated_at),
@@ -156,6 +241,7 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     }): Promise<Page<StateRow<T>>> {
       const limit = Math.min(Math.max(1, input.limit ?? 100), 1000);
       const prefix = input.prefix ?? "";
+      const escapedPrefix = escapeLikePrefix(prefix);
       const res = await pool.query<{
         row_key: string;
         version: number;
@@ -163,8 +249,8 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
         value_json: T;
         updated_at: string | number;
       }>(
-        "SELECT row_key, version, fence, value_json, updated_at FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key LIKE $3 AND ($4::text IS NULL OR row_key > $4) ORDER BY row_key ASC LIMIT $5",
-        [ns, input.collection, `${prefix}%`, input.cursor ?? null, limit + 1],
+        "SELECT row_key, version, fence, value_json, updated_at FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key LIKE $3 ESCAPE '\\' AND ($4::text IS NULL OR row_key > $4) ORDER BY row_key ASC LIMIT $5",
+        [ns, input.collection, `${escapedPrefix}%`, input.cursor ?? null, limit + 1],
       );
       const truncated = res.rows.length > limit;
       const items = res.rows.slice(0, limit).map((row) => ({
@@ -183,27 +269,40 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     },
 
     async commit(input, call): Promise<Receipt> {
-      const ts = now();
-      await withTx(async (client) => {
-        for (const pre of input.preconditions) {
+      const ts = await withTx(async (client) => {
+        const guard = call.queueLease ?? input.lease;
+        const lease = guard ? await lockLease(client, guard, call) : undefined;
+        if (guard && lease && (lease.row.job_id !== guard.jobId || lease.row.holder_id !== guard.holderId || lease.row.fence !== call.fence)) {
+          throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease");
+        }
+        // FOR UPDATE does not lock missing rows. Lock each logical key to make
+        // expectedVersion:null safe when two transactions create the same key.
+        const keys = new Set([...input.preconditions, ...input.mutations].map(({ collection, key }) => JSON.stringify([ns, collection, key])));
+        for (const key of [...keys].sort()) {
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+        }
+        const at = await queueNow(client);
+        async function check(pre: Pick<StatePrecondition, "collection" | "key" | "expectedFence"> & { expectedVersion?: number | null }, checkStale: boolean) {
           const cur = await client.query<{ version: number; fence: number }>(
             "SELECT version, fence FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key = $3 FOR UPDATE",
             [ns, pre.collection, pre.key],
           );
           const existing = cur.rows[0];
-          const actualVersion = existing ? Number(existing.version) : null;
-          if (actualVersion !== pre.expectedVersion) {
+          if (pre.expectedVersion !== undefined && (existing ? Number(existing.version) : null) !== pre.expectedVersion) {
             throw createSdkError(ErrorCode.Conflict, "errors.pg_state_version_conflict", {
               args: { collection: pre.collection, key: pre.key },
             });
           }
-          if (pre.expectedFence !== undefined && existing && Number(existing.fence) !== pre.expectedFence) {
+          if (existing && ((pre.expectedFence !== undefined && Number(existing.fence) !== pre.expectedFence) ||
+              (checkStale && !guard && call.fence > 0 && Number(existing.fence) > call.fence))) {
             throw createSdkError(ErrorCode.LostLease, "errors.pg_state_fence_conflict", {
               args: { collection: pre.collection, key: pre.key },
             });
           }
         }
+        for (const pre of input.preconditions) await check(pre, false);
         for (const mut of input.mutations) {
+          await check(mut, true);
           if (mut.op === "delete") {
             await client.query(
               "DELETE FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key = $3",
@@ -213,20 +312,18 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
             await client.query(
               `INSERT INTO aicr_state_rows (namespace, collection, row_key, version, fence, value_json, updated_at)
                VALUES ($1, $2, $3, 1, $4, $5::jsonb, $6)
-               ON CONFLICT (namespace, collection, row_key)
-               DO UPDATE SET version = aicr_state_rows.version + 1, fence = EXCLUDED.fence, value_json = EXCLUDED.value_json, updated_at = EXCLUDED.updated_at`,
-              [ns, mut.collection, mut.key, call.fence, JSON.stringify(mut.value ?? null), ts],
+               ON CONFLICT (namespace, collection, row_key) DO UPDATE SET version = aicr_state_rows.version + 1,
+                 fence = GREATEST(aicr_state_rows.fence, EXCLUDED.fence), value_json = EXCLUDED.value_json, updated_at = EXCLUDED.updated_at`,
+              [ns, mut.collection, mut.key, call.fence, JSON.stringify(mut.value ?? null), at],
             );
           }
         }
-        for (const entry of input.outbox ?? []) {
-          await client.query(
-            `INSERT INTO aicr_outbox (namespace, outbox_key, topic, payload_json, due_at, created_at)
-             VALUES ($1, $2, $3, $4::jsonb, $5, $6)
-             ON CONFLICT (namespace, outbox_key) DO NOTHING`,
-            [ns, entry.key, entry.topic, JSON.stringify(entry.payload ?? null), entry.dueAt, ts],
-          );
+        // The same row serves as both durable outbox and claimable job.
+        for (const entry of input.outbox ?? []) await putJob(client, entry, workspaceKey(call));
+        if (lease && await queueNow(client) >= Number(lease.row.expires_at)) {
+          throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease");
         }
+        return at;
       });
       return {
         id: `pg-commit-${randomUUID()}`,
@@ -238,8 +335,27 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     },
 
     async migrate(input): Promise<{ readonly revision: number }> {
-      await pool.query(POSTGRES_PLATFORM_SCHEMA_SQL);
-      return { revision: input.expected };
+      await ensureSchema();
+      return withTx(async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`aicr:migrate:${ns}:${input.schema}`]);
+        const cur = await client.query<{ revision: number }>(
+          "SELECT revision FROM aicr_schema_migrations WHERE namespace = $1 AND schema_name = $2 FOR UPDATE",
+          [ns, input.schema],
+        );
+        const current = cur.rows[0] ? Number(cur.rows[0].revision) : 0;
+        if (current > input.expected) {
+          throw createSdkError(ErrorCode.Conflict, "errors.schema_revision_ahead", {
+            args: { schema: input.schema, current, expected: input.expected },
+          });
+        }
+        await client.query(
+          `INSERT INTO aicr_schema_migrations (namespace, schema_name, revision, applied_at)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (namespace, schema_name) DO UPDATE SET revision = EXCLUDED.revision, applied_at = EXCLUDED.applied_at`,
+          [ns, input.schema, input.expected, now()],
+        );
+        return { revision: input.expected };
+      });
     },
 
     async capabilities(): Promise<StorageCapabilityReport> {
@@ -280,16 +396,38 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
 
     async stage(change): Promise<{ readonly candidateId: string; readonly digest: string }> {
       const candidateId = `pg-cfg-${randomUUID().slice(0, 12)}`;
-      const digest = digestStructured(change.payload);
-      stagedConfigs.set(candidateId, { payload: change.payload, digest });
-      return { candidateId, digest };
+      const digest = change.inputDigest || digestStructured(change.payload);
+      return withTx(async (client) => {
+        const existing = await client.query<{ candidate_id: string; input_digest: string }>(
+          "SELECT candidate_id, input_digest FROM aicr_config_staged WHERE namespace = $1 AND operation_id = $2",
+          [ns, change.operationId],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].input_digest !== digest) {
+            throw createSdkError(ErrorCode.Conflict, "errors.config_stage_conflict", {
+              args: { operationId: change.operationId },
+            });
+          }
+          return { candidateId: existing.rows[0].candidate_id, digest: existing.rows[0].input_digest };
+        }
+        await client.query(
+          "INSERT INTO aicr_config_staged (namespace, candidate_id, operation_id, input_digest, payload_json, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)",
+          [ns, candidateId, change.operationId, digest, JSON.stringify(change.payload), now()],
+        );
+        return { candidateId, digest };
+      });
     },
 
     async publish(input, call): Promise<Receipt> {
-      const staged = stagedConfigs.get(input.candidateId);
-      if (!staged) throw createSdkError(ErrorCode.NotFound, "errors.config_candidate_not_found");
       const ts = now();
-      await withTx(async (client) => {
+      const published = await withTx(async (client) => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`aicr:config-publish:${ns}`]);
+        const stagedRes = await client.query<{ input_digest: string; payload_json: Readonly<Record<string, unknown>> }>(
+          "SELECT input_digest, payload_json FROM aicr_config_staged WHERE namespace = $1 AND candidate_id = $2 FOR UPDATE",
+          [ns, input.candidateId],
+        );
+        const staged = stagedRes.rows[0];
+        if (!staged) throw createSdkError(ErrorCode.NotFound, "errors.config_candidate_not_found");
         const latest = await client.query<{ generation: string; revision: number }>(
           "SELECT generation, revision FROM aicr_config_snapshots WHERE namespace = $1 ORDER BY revision DESC LIMIT 1 FOR UPDATE",
           [ns],
@@ -299,22 +437,25 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
           throw createSdkError(ErrorCode.Conflict, "errors.config_generation_conflict");
         }
         const nextRev = (latest.rows[0] ? Number(latest.rows[0].revision) : 0) + 1;
+        const generation = `gen-${nextRev}`;
         await client.query(
           "INSERT INTO aicr_config_snapshots (namespace, generation, revision, digest, payload_json, published_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)",
-          [ns, `gen-${nextRev}`, nextRev, staged.digest, JSON.stringify(staged.payload), ts],
+          [ns, generation, nextRev, staged.input_digest, JSON.stringify(staged.payload_json), ts],
         );
+        await client.query("DELETE FROM aicr_config_staged WHERE namespace = $1 AND candidate_id = $2", [ns, input.candidateId]);
+        return { generation, digest: staged.input_digest };
       });
-      stagedConfigs.delete(input.candidateId);
       return {
-        id: `pg-cfg-pub-${randomUUID()}`,
+        id: published.generation,
         operationId: call.operationId,
         state: "confirmed",
         at: ts,
-        digest: staged.digest,
+        digest: published.digest,
       };
     },
 
-    async history(): Promise<Page<ConfigSnapshot>> {
+    async history(cursor): Promise<Page<ConfigSnapshot>> {
+      const afterRev = cursor ? Number.parseInt(cursor, 10) : 2_147_483_647;
       const res = await pool.query<{
         generation: string;
         revision: number;
@@ -322,158 +463,206 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
         payload_json: Readonly<Record<string, unknown>>;
         published_at: string | number;
       }>(
-        "SELECT generation, revision, digest, payload_json, published_at FROM aicr_config_snapshots WHERE namespace = $1 ORDER BY revision DESC LIMIT 50",
-        [ns],
+        "SELECT generation, revision, digest, payload_json, published_at FROM aicr_config_snapshots WHERE namespace = $1 AND revision < $2 ORDER BY revision DESC LIMIT 51",
+        [ns, Number.isFinite(afterRev) ? afterRev : 2_147_483_647],
       );
+      const truncated = res.rows.length > 50;
+      const slice = truncated ? res.rows.slice(0, 50) : res.rows;
       return {
-        items: res.rows.map((r) => ({
+        items: slice.map((r) => ({
           generation: r.generation,
           revision: Number(r.revision),
           digest: r.digest,
           payload: r.payload_json,
           publishedAt: Number(r.published_at),
         })),
+        ...(truncated && slice.length > 0 ? { next: String(slice[slice.length - 1]!.revision) } : {}),
         snapshot: `pg-cfg:${ns}`,
-        truncated: false,
+        truncated,
       };
     },
   };
 
-  const queue: Queue = {
-    async enqueue(input, call): Promise<Receipt> {
-      const jobId = `pg-job-${randomUUID()}`;
-      await pool.query(
-        `INSERT INTO aicr_queue_jobs (namespace, job_id, topic, job_key, payload_json, due_at, priority, status)
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, 'queued')
-         ON CONFLICT (namespace, topic, job_key) DO NOTHING`,
-        [ns, jobId, input.topic, input.key, JSON.stringify(input.payload ?? null), input.dueAt, input.priority ?? 0],
+  function toLease(row: JobRow, leaseId: string, holderId: string, fence: number, expiresAt: number, attempts = row.attempts): QueueLease {
+    return {
+      job: {
+        jobId: row.job_id, topic: row.topic, key: row.job_key, payload: row.payload_json,
+        dueAt: Number(row.due_at), priority: row.priority, attempts,
+      },
+      leaseId, holderId, fence, expiresAt,
+    };
+  }
+
+  async function finishLease(
+    input: { readonly leaseId: string; readonly fence: number },
+    call: Call,
+    status: "acked" | "queued" | "dead_letter",
+    nextDueAt?: number,
+    reasonCode?: string,
+  ): Promise<Receipt> {
+    return withTx(async (client) => {
+      const { row, at } = await lockLease(client, input, call);
+      await client.query(
+        `UPDATE aicr_queue_jobs SET status = $3, due_at = $4, reason_code = $5, lease_id = NULL, holder_id = NULL, expires_at = NULL
+         WHERE namespace = $1 AND job_id = $2`,
+        [ns, row.job_id, status, nextDueAt ?? row.due_at, reasonCode ?? null],
       );
+      return { id: input.leaseId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured(input) };
+    });
+  }
+
+  const queue: Queue = {
+    async enqueue(input, call) {
       return {
-        id: jobId,
+        ...await putJob(pool, input, workspaceKey(call)),
         operationId: call.operationId,
         state: "confirmed",
-        at: now(),
-        digest: digestStructured({ topic: input.topic, key: input.key }),
+        at: await queueNow(pool),
+        digest: digestStructured(input.payload ?? null),
       };
     },
 
-    async claim(input): Promise<QueueLease | null> {
-      const ts = now();
-      const leaseId = `pg-lease-${randomUUID()}`;
-      const expiresAt = ts + input.ttlMs;
+    async claim(input, call) {
+      const workspace = workspaceKey(call);
+      if (input.allWorkspaces && (workspace !== "system" || call.scope.workspaceUid !== undefined)) {
+        throw createSdkError(ErrorCode.Denied, "errors.queue_workspace");
+      }
+      if (input.topics?.length === 0) return null;
       return withTx(async (client) => {
-        const res = await client.query<{
-          job_id: string;
-          topic: string;
-          job_key: string;
-          payload_json: unknown;
-          due_at: string | number;
-          priority: number;
-          attempts: number;
-          fence: number;
-        }>(
-          `SELECT job_id, topic, job_key, payload_json, due_at, priority, attempts, fence
-           FROM aicr_queue_jobs
+        const ts = await queueNow(client);
+        const res = await client.query<JobRow>(
+          `SELECT * FROM aicr_queue_jobs
            WHERE namespace = $1 AND ((status = 'queued' AND due_at <= $2) OR (status = 'leased' AND expires_at <= $2))
-           ORDER BY priority DESC, due_at ASC
+             AND ($3::text IS NULL OR workspace = $3)
+             AND ($4::text[] IS NULL OR topic = ANY($4))
+           ORDER BY due_at ASC, priority DESC, job_id ASC
            LIMIT 1 FOR UPDATE SKIP LOCKED`,
-          [ns, ts],
+          [ns, ts, input.allWorkspaces ? null : workspace, input.topics ?? null],
         );
         const row = res.rows[0];
         if (!row) return null;
-        const nextFence = Number(row.fence) + 1;
-        const nextAttempts = Number(row.attempts) + 1;
+        const fence = row.fence + 1;
+        const attempts = row.attempts + 1;
+        const leaseId = `pg-lease-${randomUUID()}`;
+        const expiresAt = await queueNow(client) + input.ttlMs;
         await client.query(
           "UPDATE aicr_queue_jobs SET status = 'leased', lease_id = $1, holder_id = $2, fence = $3, attempts = $4, expires_at = $5 WHERE namespace = $6 AND job_id = $7",
-          [leaseId, input.holderId, nextFence, nextAttempts, expiresAt, ns, row.job_id],
+          [leaseId, input.holderId, fence, attempts, expiresAt, ns, row.job_id],
         );
-        return {
-          job: {
-            jobId: row.job_id,
-            topic: row.topic,
-            key: row.job_key,
-            payload: row.payload_json,
-            dueAt: Number(row.due_at),
-            priority: Number(row.priority),
-            attempts: nextAttempts,
-          },
-          leaseId,
-          holderId: input.holderId,
-          fence: nextFence,
-          expiresAt,
-        };
+        return toLease(row, leaseId, input.holderId, fence, expiresAt, attempts);
       });
     },
 
-    async renew(input): Promise<QueueLease> {
-      const expiresAt = now() + input.ttlMs;
-      const res = await pool.query<{
-        job_id: string;
-        topic: string;
-        job_key: string;
-        payload_json: unknown;
-        due_at: string | number;
-        priority: number;
-        attempts: number;
-        holder_id: string;
-      }>(
-        "UPDATE aicr_queue_jobs SET expires_at = $1 WHERE namespace = $2 AND lease_id = $3 AND fence = $4 AND status = 'leased' RETURNING job_id, topic, job_key, payload_json, due_at, priority, attempts, holder_id",
-        [expiresAt, ns, input.leaseId, input.fence],
-      );
-      const row = res.rows[0];
-      if (!row) throw createSdkError(ErrorCode.LostLease, "errors.pg_queue_lease_lost");
-      return {
-        job: {
-          jobId: row.job_id,
-          topic: row.topic,
-          key: row.job_key,
-          payload: row.payload_json,
-          dueAt: Number(row.due_at),
-          priority: Number(row.priority),
-          attempts: Number(row.attempts),
-        },
-        leaseId: input.leaseId,
-        holderId: row.holder_id,
-        fence: input.fence,
-        expiresAt,
-      };
+    async renew(input, call) {
+      return withTx(async (client) => {
+        const { row, at } = await lockLease(client, input, call);
+        const expiresAt = at + input.ttlMs;
+        await client.query("UPDATE aicr_queue_jobs SET expires_at = $3 WHERE namespace = $1 AND job_id = $2", [ns, row.job_id, expiresAt]);
+        return toLease(row, input.leaseId, row.holder_id, row.fence, expiresAt);
+      });
     },
 
-    async ack(input, call): Promise<Receipt> {
-      const res = await pool.query(
-        "UPDATE aicr_queue_jobs SET status = 'acked' WHERE namespace = $1 AND lease_id = $2 AND fence = $3 AND status = 'leased'",
-        [ns, input.leaseId, input.fence],
-      );
-      if (!res.rowCount) throw createSdkError(ErrorCode.LostLease, "errors.pg_queue_lease_lost");
-      return { id: `pg-ack-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(input) };
+    async ack(input, call) {
+      return finishLease(input, call, "acked");
     },
 
-    async retry(input, call): Promise<Receipt> {
-      const res = await pool.query(
-        "UPDATE aicr_queue_jobs SET status = 'queued', due_at = $1, reason_code = $2, lease_id = NULL WHERE namespace = $3 AND lease_id = $4 AND fence = $5",
-        [input.nextDueAt, input.reasonCode, ns, input.leaseId, input.fence],
-      );
-      if (!res.rowCount) throw createSdkError(ErrorCode.LostLease, "errors.pg_queue_lease_lost");
-      return { id: `pg-retry-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(input) };
+    async retry(input, call) {
+      return finishLease(input, call, "queued", input.nextDueAt, input.reasonCode);
     },
 
-    async deadLetter(input, call): Promise<Receipt> {
-      const res = await pool.query(
-        "UPDATE aicr_queue_jobs SET status = 'dead', reason_code = $1 WHERE namespace = $2 AND lease_id = $3 AND fence = $4",
-        [input.reasonCode, ns, input.leaseId, input.fence],
-      );
-      if (!res.rowCount) throw createSdkError(ErrorCode.LostLease, "errors.pg_queue_lease_lost");
-      return { id: `pg-dlq-${input.leaseId}`, operationId: call.operationId, state: "confirmed", at: now(), digest: digestStructured(input) };
+    async deadLetter(input, call) {
+      return finishLease(input, call, "dead_letter", undefined, input.reasonCode);
     },
   };
+
+  const sessionStore: SessionStore = {
+    async issue(input): Promise<SessionRef> {
+      const sessionId = `pg-sess-${randomUUID()}`;
+      const principalKey = `${input.principal.domain}:${input.principal.externalId}`;
+      await pool.query(
+        "INSERT INTO aicr_auth_sessions (namespace, session_id, principal_key, principal_json, version, expires_at) VALUES ($1, $2, $3, $4::jsonb, 1, $5)",
+        [ns, sessionId, principalKey, JSON.stringify(input.principal), input.expiresAt],
+      );
+      return { sessionId, principal: input.principal, version: 1, expiresAt: input.expiresAt };
+    },
+
+    async rotate(input): Promise<SessionRef> {
+      return withTx(async (client) => {
+        const at = now();
+        const res = await client.query<{
+          principal_key: string;
+          principal_json: SessionRef["principal"];
+          version: number;
+          expires_at: string | number;
+          revoked_at: string | number | null;
+        }>(
+          "SELECT principal_key, principal_json, version, expires_at, revoked_at FROM aicr_auth_sessions WHERE namespace = $1 AND session_id = $2 FOR UPDATE",
+          [ns, input.sessionId],
+        );
+        const existing = res.rows[0];
+        if (!existing || existing.revoked_at !== null || Number(existing.expires_at) <= at) {
+          throw createSdkError(ErrorCode.Denied, "errors.session_invalid");
+        }
+        const curVersion = Number(existing.version);
+        if (curVersion !== input.expectedVersion) {
+          throw createSdkError(ErrorCode.Conflict, "errors.session_version_conflict");
+        }
+        const newSessionId = `pg-sess-${randomUUID()}`;
+        const nextVersion = curVersion + 1;
+        await client.query(
+          "UPDATE aicr_auth_sessions SET revoked_at = $3 WHERE namespace = $1 AND session_id = $2",
+          [ns, input.sessionId, at],
+        );
+        await client.query(
+          "INSERT INTO aicr_auth_sessions (namespace, session_id, principal_key, principal_json, version, expires_at) VALUES ($1, $2, $3, $4::jsonb, $5, $6)",
+          [ns, newSessionId, existing.principal_key, JSON.stringify(existing.principal_json), nextVersion, input.expiresAt],
+        );
+        return { sessionId: newSessionId, principal: existing.principal_json, version: nextVersion, expiresAt: input.expiresAt };
+      });
+    },
+
+    async revoke(sessionId, call): Promise<Receipt> {
+      const at = now();
+      await pool.query(
+        "UPDATE aicr_auth_sessions SET revoked_at = $3 WHERE namespace = $1 AND session_id = $2 AND revoked_at IS NULL",
+        [ns, sessionId, at],
+      );
+      return { id: sessionId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured({ sessionId }) };
+    },
+
+    async invalidatePrincipal(principalKey, call): Promise<Receipt> {
+      const at = now();
+      await pool.query(
+        "UPDATE aicr_auth_sessions SET revoked_at = $3 WHERE namespace = $1 AND principal_key = $2 AND revoked_at IS NULL",
+        [ns, principalKey, at],
+      );
+      return { id: principalKey, operationId: call.operationId, state: "confirmed", at, digest: digestStructured({ principalKey }) };
+    },
+
+    async sweep(beforeMs, call): Promise<Receipt> {
+      const at = now();
+      const res = await pool.query(
+        "DELETE FROM aicr_auth_sessions WHERE namespace = $1 AND (expires_at <= $2 OR (revoked_at IS NOT NULL AND revoked_at <= $2))",
+        [ns, beforeMs],
+      );
+      return { id: `pg-sweep-${at}`, operationId: call.operationId, state: "confirmed", at, digest: digestStructured({ deleted: res.rowCount ?? 0 }) };
+    },
+  };
+
+  async function ensureSchema(): Promise<void> {
+    await withTx(async (client) => {
+      // All replicas share the same tables even when their data namespaces differ.
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["aicr:platform-schema"]);
+      await client.query(POSTGRES_PLATFORM_SCHEMA_SQL);
+    });
+  }
 
   return {
     stateStore,
     configStore,
     queue,
-    async ensureSchema() {
-      await pool.query(POSTGRES_PLATFORM_SCHEMA_SQL);
-    },
+    sessionStore,
+    ensureSchema,
     async close() {
       if (ownsPool) await pool.end();
     },
@@ -487,5 +676,6 @@ export default definePlugin<PostgresStorageConfig>({
     ctx.provide(Port.StateStore, "postgres" as ContributionId, bundle.stateStore);
     ctx.provide(Port.ConfigStore, "postgres" as ContributionId, bundle.configStore);
     ctx.provide(Port.Queue, "postgres" as ContributionId, bundle.queue);
+    ctx.provide(Port.SessionStore, "postgres" as ContributionId, bundle.sessionStore);
   },
 });
