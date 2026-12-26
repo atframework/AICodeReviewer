@@ -307,10 +307,9 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
       ...(loadedCfg ? { platformConfig: loadedCfg } : {}),
       ...(process.env["AICR_POSTGRES_NAMESPACE"] ? { postgresNamespace: process.env["AICR_POSTGRES_NAMESPACE"] } : {}),
       auth: { users, apiTokens },
-      modelEndpoint: {
-        baseUrl: typeof values["model-base-url"] === "string" ? values["model-base-url"] : "http://127.0.0.1:11434/v1",
-        apiKey: process.env["AICR_MODEL_API_KEY"] ?? "unconfigured",
-      },
+      ...(typeof values["model-base-url"] === "string" ? {
+        modelEndpoint: { baseUrl: values["model-base-url"], apiKey: process.env["AICR_MODEL_API_KEY"] ?? "" },
+      } : {}),
       host,
       port,
     });

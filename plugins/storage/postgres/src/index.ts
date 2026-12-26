@@ -77,6 +77,14 @@ CREATE TABLE IF NOT EXISTS aicr_config_staged (
   PRIMARY KEY (namespace, candidate_id),
   UNIQUE (namespace, operation_id)
 );
+CREATE TABLE IF NOT EXISTS aicr_config_confirmations (
+  namespace TEXT NOT NULL,
+  candidate_id TEXT NOT NULL,
+  generation TEXT,
+  PRIMARY KEY (namespace, candidate_id),
+  UNIQUE (namespace, generation)
+);
+CREATE INDEX IF NOT EXISTS aicr_config_revisions ON aicr_config_snapshots(namespace, revision DESC);
 CREATE TABLE IF NOT EXISTS aicr_schema_migrations (
   namespace TEXT NOT NULL,
   schema_name TEXT NOT NULL,
@@ -374,6 +382,20 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
   };
 
   const configStore: ConfigStore = {
+    async head() {
+      const result = await pool.query<{ generation: string }>(
+        "SELECT generation FROM aicr_config_snapshots WHERE namespace = $1 ORDER BY revision DESC LIMIT 1", [ns]);
+      return result.rows[0]?.generation ?? null;
+    },
+
+    async candidate(candidateId) {
+      const result = await pool.query<{ input_digest: string; payload_json: Record<string, unknown>; generation: string | null }>(
+        `SELECT input_digest, payload_json, generation FROM aicr_config_staged
+         JOIN aicr_config_confirmations USING (namespace, candidate_id) WHERE namespace = $1 AND candidate_id = $2`, [ns, candidateId]);
+      const row = result.rows[0];
+      return row ? { digest: row.input_digest, payload: row.payload_json, generation: row.generation } : null;
+    },
+
     async get(generation): Promise<ConfigSnapshot | null> {
       const res = await pool.query<{
         generation: string;
@@ -381,8 +403,11 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
         digest: string;
         payload_json: Readonly<Record<string, unknown>>;
         published_at: string | number;
+        candidate_id: string | null;
       }>(
-        "SELECT generation, revision, digest, payload_json, published_at FROM aicr_config_snapshots WHERE namespace = $1 AND generation = $2",
+        `SELECT generation, revision, digest, payload_json, published_at, candidate_id
+         FROM aicr_config_snapshots LEFT JOIN aicr_config_confirmations USING (namespace, generation)
+         WHERE namespace = $1 AND generation = $2`,
         [ns, generation],
       );
       const row = res.rows[0];
@@ -392,20 +417,24 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
         revision: Number(row.revision),
         digest: row.digest,
         payload: row.payload_json,
+        ...(row.candidate_id ? { managed: true } : {}),
         publishedAt: Number(row.published_at),
       };
     },
 
     async stage(change): Promise<{ readonly candidateId: string; readonly digest: string }> {
-      const candidateId = `pg-cfg-${randomUUID().slice(0, 12)}`;
+      const candidateId = `pg-cfg-${randomUUID()}`;
       const digest = change.inputDigest || digestStructured(change.payload);
       return withTx(async (client) => {
-        const existing = await client.query<{ candidate_id: string; input_digest: string }>(
-          "SELECT candidate_id, input_digest FROM aicr_config_staged WHERE namespace = $1 AND operation_id = $2",
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`aicr:config-stage:${ns}:${change.operationId}`]);
+        const existing = await client.query<{ candidate_id: string; input_digest: string; managed: string | null }>(
+          `SELECT candidate_id, input_digest, aicr_config_confirmations.candidate_id AS managed
+           FROM aicr_config_staged LEFT JOIN aicr_config_confirmations USING (namespace, candidate_id)
+           WHERE namespace = $1 AND operation_id = $2`,
           [ns, change.operationId],
         );
         if (existing.rows[0]) {
-          if (existing.rows[0].input_digest !== digest) {
+          if (existing.rows[0].input_digest !== digest || Boolean(existing.rows[0].managed) !== Boolean(change.managed)) {
             throw createSdkError(ErrorCode.Conflict, "errors.config_stage_conflict", {
               args: { operationId: change.operationId },
             });
@@ -416,6 +445,8 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
           "INSERT INTO aicr_config_staged (namespace, candidate_id, operation_id, input_digest, payload_json, created_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)",
           [ns, candidateId, change.operationId, digest, JSON.stringify(change.payload), now()],
         );
+        if (change.managed) await client.query(
+          "INSERT INTO aicr_config_confirmations (namespace, candidate_id) VALUES ($1, $2)", [ns, candidateId]);
         return { candidateId, digest };
       });
     },
@@ -430,6 +461,13 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
         );
         const staged = stagedRes.rows[0];
         if (!staged) throw createSdkError(ErrorCode.NotFound, "errors.config_candidate_not_found");
+        const confirmation = (await client.query<{ generation: string | null }>(
+          "SELECT generation FROM aicr_config_confirmations WHERE namespace = $1 AND candidate_id = $2 FOR UPDATE",
+          [ns, input.candidateId])).rows[0];
+        if (confirmation ? input.digest !== staged.input_digest : input.digest !== undefined) {
+          throw createSdkError(ErrorCode.Conflict, "errors.config_candidate_conflict");
+        }
+        if (confirmation?.generation) return { generation: confirmation.generation, digest: staged.input_digest };
         const latest = await client.query<{ generation: string; revision: number }>(
           "SELECT generation, revision FROM aicr_config_snapshots WHERE namespace = $1 ORDER BY revision DESC LIMIT 1 FOR UPDATE",
           [ns],
@@ -444,7 +482,12 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
           "INSERT INTO aicr_config_snapshots (namespace, generation, revision, digest, payload_json, published_at) VALUES ($1, $2, $3, $4, $5::jsonb, $6)",
           [ns, generation, nextRev, staged.input_digest, JSON.stringify(staged.payload_json), ts],
         );
-        await client.query("DELETE FROM aicr_config_staged WHERE namespace = $1 AND candidate_id = $2", [ns, input.candidateId]);
+        if (confirmation) {
+          await client.query("UPDATE aicr_config_confirmations SET generation = $3 WHERE namespace = $1 AND candidate_id = $2",
+            [ns, input.candidateId, generation]);
+        } else {
+          await client.query("DELETE FROM aicr_config_staged WHERE namespace = $1 AND candidate_id = $2", [ns, input.candidateId]);
+        }
         return { generation, digest: staged.input_digest };
       });
       return {
@@ -464,8 +507,11 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
         digest: string;
         payload_json: Readonly<Record<string, unknown>>;
         published_at: string | number;
+        candidate_id: string | null;
       }>(
-        "SELECT generation, revision, digest, payload_json, published_at FROM aicr_config_snapshots WHERE namespace = $1 AND revision < $2 ORDER BY revision DESC LIMIT 51",
+        `SELECT generation, revision, digest, payload_json, published_at, candidate_id
+         FROM aicr_config_snapshots LEFT JOIN aicr_config_confirmations USING (namespace, generation)
+         WHERE namespace = $1 AND revision < $2 ORDER BY revision DESC LIMIT 51`,
         [ns, Number.isFinite(afterRev) ? afterRev : 2_147_483_647],
       );
       const truncated = res.rows.length > 50;
@@ -476,6 +522,7 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
           revision: Number(r.revision),
           digest: r.digest,
           payload: r.payload_json,
+          ...(r.candidate_id ? { managed: true } : {}),
           publishedAt: Number(r.published_at),
         })),
         ...(truncated && slice.length > 0 ? { next: String(slice[slice.length - 1]!.revision) } : {}),

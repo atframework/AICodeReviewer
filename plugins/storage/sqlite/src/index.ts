@@ -62,6 +62,11 @@ CREATE TABLE IF NOT EXISTS config_staged (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS config_confirmations (
+  candidate_id TEXT PRIMARY KEY,
+  generation TEXT UNIQUE
+);
+
 CREATE TABLE IF NOT EXISTS config_snapshots (
   generation TEXT PRIMARY KEY,
   revision INTEGER UNIQUE NOT NULL,
@@ -363,11 +368,24 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
   };
 
   const configStore: ConfigStore = {
+    async head() {
+      const row = db.prepare("SELECT active_generation FROM config_head WHERE head_id = 1").get() as { active_generation: string | null };
+      return row.active_generation;
+    },
+
+    async candidate(candidateId) {
+      const row = db.prepare(`SELECT input_digest, payload_json, generation
+        FROM config_staged JOIN config_confirmations USING (candidate_id) WHERE candidate_id = ?`)
+        .get(candidateId) as { input_digest: string; payload_json: string; generation: string | null } | undefined;
+      return row ? { digest: row.input_digest, payload: JSON.parse(row.payload_json), generation: row.generation } : null;
+    },
+
     async get(generation): Promise<ConfigSnapshot | null> {
       const row = db
-        .prepare("SELECT generation, revision, digest, payload_json, published_at FROM config_snapshots WHERE generation = ?")
+        .prepare(`SELECT generation, revision, digest, payload_json, published_at, candidate_id
+          FROM config_snapshots LEFT JOIN config_confirmations USING (generation) WHERE generation = ?`)
         .get(generation) as
-        | { readonly generation: string; readonly revision: number; readonly digest: string; readonly payload_json: string; readonly published_at: number }
+        | { readonly generation: string; readonly revision: number; readonly digest: string; readonly payload_json: string; readonly published_at: number; candidate_id: string | null }
         | undefined;
       if (!row) return null;
       return {
@@ -375,27 +393,30 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
         revision: row.revision,
         digest: row.digest,
         payload: JSON.parse(row.payload_json) as Record<string, unknown>,
+        ...(row.candidate_id ? { managed: true } : {}),
         publishedAt: row.published_at,
       };
     },
 
     async stage(change): Promise<{ readonly candidateId: string; readonly digest: string }> {
-      const existing = db
-        .prepare("SELECT candidate_id, input_digest FROM config_staged WHERE operation_id = ?")
-        .get(change.operationId) as { readonly candidate_id: string; readonly input_digest: string } | undefined;
-      if (existing) {
-        if (existing.input_digest !== change.inputDigest) {
-          throw createSdkError(ErrorCode.Conflict, "errors.config_stage_conflict", {
-            args: { operationId: change.operationId },
-          });
+      return db.transaction(() => {
+        const existing = db
+          .prepare(`SELECT candidate_id, input_digest, config_confirmations.candidate_id AS managed
+            FROM config_staged LEFT JOIN config_confirmations USING (candidate_id) WHERE operation_id = ?`)
+          .get(change.operationId) as { candidate_id: string; input_digest: string; managed: string | null } | undefined;
+        if (existing) {
+          if (existing.input_digest !== change.inputDigest || Boolean(existing.managed) !== Boolean(change.managed)) {
+            throw createSdkError(ErrorCode.Conflict, "errors.config_stage_conflict");
+          }
+          return { candidateId: existing.candidate_id, digest: existing.input_digest };
         }
-        return { candidateId: existing.candidate_id, digest: existing.input_digest };
-      }
-      const candidateId = `cand-${randomUUID()}`;
-      db.prepare(
-        "INSERT INTO config_staged (candidate_id, operation_id, input_digest, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-      ).run(candidateId, change.operationId, change.inputDigest, JSON.stringify(change.payload), now());
-      return { candidateId, digest: change.inputDigest };
+        const candidateId = `cand-${randomUUID()}`;
+        db.prepare(
+          "INSERT INTO config_staged (candidate_id, operation_id, input_digest, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
+        ).run(candidateId, change.operationId, change.inputDigest, JSON.stringify(change.payload), now());
+        if (change.managed) db.prepare("INSERT INTO config_confirmations (candidate_id) VALUES (?)").run(candidateId);
+        return { candidateId, digest: change.inputDigest };
+      }).immediate();
     },
 
     async publish(input, call): Promise<Receipt> {
@@ -409,6 +430,12 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
             args: { candidateId: input.candidateId },
           });
         }
+        const confirmation = db.prepare("SELECT generation FROM config_confirmations WHERE candidate_id = ?")
+          .get(input.candidateId) as { generation: string | null } | undefined;
+        if (confirmation ? input.digest !== staged.input_digest : input.digest !== undefined) {
+          throw createSdkError(ErrorCode.Conflict, "errors.config_candidate_conflict");
+        }
+        if (confirmation?.generation) return { generation: confirmation.generation, digest: staged.input_digest };
         const head = db.prepare("SELECT active_generation FROM config_head WHERE head_id = 1").get() as {
           readonly active_generation: string | null;
         };
@@ -424,9 +451,10 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
           "INSERT INTO config_snapshots (generation, revision, digest, payload_json, published_at) VALUES (?, ?, ?, ?, ?)",
         ).run(generation, nextRev, staged.input_digest, staged.payload_json, at);
         db.prepare("UPDATE config_head SET active_generation = ? WHERE head_id = 1").run(generation);
+        if (confirmation) db.prepare("UPDATE config_confirmations SET generation = ? WHERE candidate_id = ?").run(generation, input.candidateId);
         return { generation, digest: staged.input_digest };
       });
-      const published = publishTx();
+      const published = publishTx.immediate();
       return {
         id: published.generation,
         operationId: call.operationId,
@@ -439,13 +467,15 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
     async history(cursor): Promise<Page<ConfigSnapshot>> {
       const afterRev = cursor ? Number.parseInt(cursor, 10) : Number.MAX_SAFE_INTEGER;
       const rows = db
-        .prepare("SELECT generation, revision, digest, payload_json, published_at FROM config_snapshots WHERE revision < ? ORDER BY revision DESC LIMIT 51")
+        .prepare(`SELECT generation, revision, digest, payload_json, published_at, candidate_id
+          FROM config_snapshots LEFT JOIN config_confirmations USING (generation) WHERE revision < ? ORDER BY revision DESC LIMIT 51`)
         .all(afterRev) as {
           readonly generation: string;
           readonly revision: number;
           readonly digest: string;
           readonly payload_json: string;
           readonly published_at: number;
+          readonly candidate_id: string | null;
         }[];
       const truncated = rows.length > 50;
       const slice = truncated ? rows.slice(0, 50) : rows;
@@ -455,6 +485,7 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
           revision: r.revision,
           digest: r.digest,
           payload: JSON.parse(r.payload_json) as Record<string, unknown>,
+          ...(r.candidate_id ? { managed: true } : {}),
           publishedAt: r.published_at,
         })),
         ...(truncated && slice.length > 0 ? { next: String(slice[slice.length - 1]!.revision) } : {}),

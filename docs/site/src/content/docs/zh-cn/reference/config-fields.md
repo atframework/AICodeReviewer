@@ -66,9 +66,9 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | --- | --- | --- | --- |
 | `plugin_platform.defaults.language` | enum | `"zh-CN"` | 默认评审输出与界面语言（`zh-CN` 或 `en`） |
 | `plugin_platform.defaults.tgrep_enabled` | boolean | `true` | 部署配置了 tgrep 时，允许 Git 评审优先查询固定版本索引。 |
-| `plugin_platform.defaults.model_chain.primary` | string | `"anthropic-claude"` | 主模型提供方绑定 ID |
-| `plugin_platform.defaults.model_chain.fallbacks` | string[] | `[]` | 按序回退的备用模型提供方绑定 ID 列表 |
-| `plugin_platform.defaults.model_chain.rate_limit_pools`、`plugin_platform.defaults.model_chain.rate_limit_pools.<id>` | 字符串映射 | `{}` | 模型绑定对应的限流池。同一网关默认共享冷却。工作区可按键覆盖。 |
+| `plugin_platform.defaults.model_chain.primary` | 绑定或链 | 省略 | 关闭分层路由时的主链。 |
+| `plugin_platform.defaults.model_chain.fallbacks[]` | 候选 | `[]` | 按序回退的备用模型提供方绑定 ID 列表 |
+| `plugin_platform.defaults.model_chain.rate_limit_pools`、`plugin_platform.defaults.model_chain.rate_limit_pools.<id>` | 字符串映射 | `{}` | 模型绑定对应的限流池。同一网关默认共享冷却。工作区不能重命名已配置的共享池。 |
 | `plugin_platform.defaults.model_chain.retry.max_attempts` | int 1..10 | `3` | 由宿主统一重试调度器管理的单次模型调用最大尝试次数 |
 | `plugin_platform.defaults.model_chain.retry.pi_native_retry_enabled` | 字面量 | `false` | 固定为 `false`，禁止 Pi 启动第二套重叠重试循环 |
 | `plugin_platform.defaults.engine.plugin_id` | string | `"@aicr/plugin-engine-pi"` | 当前启用的评审执行引擎插件 ID |
@@ -78,7 +78,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.engine.max_delegations`、`plugin_platform.workspaces.<id>.engine.max_delegations` | integer 0..128 | `24` | 每次评审可受理的不同临时核查数量 |
 | `plugin_platform.defaults.context.model_window_tokens`, `plugin_platform.workspaces.<id>.context.model_window_tokens` | int ≥ 1 | `128000` | 当前绑定模型的上下文窗口，单位为 token。 |
 | `plugin_platform.defaults.context.max_input_tokens`, `plugin_platform.workspaces.<id>.context.max_input_tokens` | int ≥ 1 | 未设置 | 提供方额外规定的输入上限。 |
-| `plugin_platform.defaults.context.reserve.output_tokens`, `plugin_platform.workspaces.<id>.context.reserve.output_tokens` | int ≥ 1 | `4096` | 为本轮模型输出预留的 token 数。 |
+| `plugin_platform.defaults.context.reserve.output_tokens`, `plugin_platform.workspaces.<id>.context.reserve.output_tokens` | int ≥ 1 | `4096` | 用于规划压缩时机，实际生成上限另行计算。 |
 | `plugin_platform.defaults.context.reserve.tool_tokens`, `plugin_platform.workspaces.<id>.context.reserve.tool_tokens` | int ≥ 0 | `2048` | 计算压缩目标时为下一批工具回包预留的 token 数。 |
 | `plugin_platform.defaults.context.reserve.safety_tokens`, `plugin_platform.workspaces.<id>.context.reserve.safety_tokens` | int ≥ 0 | `1024` | 为 token 估算误差预留的空间。 |
 | `plugin_platform.defaults.context.compaction.auto`, `plugin_platform.workspaces.<id>.context.compaction.auto` | boolean | `true` | 允许 Pi 自动执行会话压缩。 |
@@ -88,7 +88,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.context.compaction.max_summary_calls`, `plugin_platform.workspaces.<id>.context.compaction.max_summary_calls` | int ≥ 1 | `16` | 一次压缩可以发起的摘要请求数量上限。 |
 | `plugin_platform.defaults.loop_guard.max_node_turns` | int ≥ 1 | `512` | 每个评审节点的常规模型轮次上限 |
 | `plugin_platform.defaults.specialists.enabled_roles` | 字符串数组 | `[]` | 管理员批准的单次模型或多轮专项。空列表只运行主审。 |
-| `plugin_platform.defaults.specialists.max_parallel` | int ≥ 1 | `4` | 单次评审可并发运行的任务数，包含主审。 |
+| `plugin_platform.defaults.specialists.max_parallel` | int ≥ 1 | `8` | 单次评审可并发运行的任务数，包含主审。 |
 | `plugin_platform.defaults.specialists.chain_models`、`plugin_platform.defaults.specialists.chain_models.<id>` | 字符串映射 | `{}` | 将专项声明的模型链名绑定到模型。缺少绑定时沿用主审模型。工作区可覆盖指定键。 |
 | `plugin_platform.defaults.loop_guard.max_model_requests` | int ≥ 1 | `2048` | 整次评审的常规模型发送上限 |
 | `plugin_platform.defaults.loop_guard.max_tool_intents` | int ≥ 1 | `8192` | 整次评审的常规工具意图上限 |
@@ -153,6 +153,120 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.background_budget.daily_cost_micros`, `plugin_platform.workspaces.<id>.background_budget.daily_cost_micros` | int ≥ 0 | 未设置 | 可选的 UTC 日总费用上限，单位为百万分之一美元。设为 0 时暂停后台付费模型调用。 |
 | `plugin_platform.defaults.retention.execution_details_days` | int 0..365 | `7` | 完整执行详情自分析结束起算的默认保留天数 |
 | `plugin_platform.defaults.retention.plugin_uninstall_days` | int 0..30 | `7` | 插件卸载后数据在后台无人值守清理前的保留天数。设为 0 时立即封锁访问并开始清理。工作区可覆盖 |
+
+## 模型链、路由与反馈
+
+使用 `defaults.model_chains` 定义共享链。工作区整体替换同名链，其余设置继续继承。槽位可引用链名、单个绑定，或内联有序数组及 `primary` 与 `fallbacks` 对象。候选可简写为绑定别名。所有内联位置沿用相同字段。
+
+<details>
+<summary>按配置位置查看完整字段路径、类型及默认值</summary>
+
+| 字段 | 类型 | 默认 | 用途 |
+| --- | --- | --- | --- |
+| `plugin_platform.admin.public_base_url` | URL | 省略 | 部署的管理页面根地址，用于需登录的长报告链接。 |
+| `plugin_platform.host.model_bindings.<id>.supported_reasoning_efforts` | string[] | 省略 | 仅列出此模型和协议均支持的值。为空时不显示选择器。 |
+| `plugin_platform.host.model_bindings.<id>.max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.host.model_bindings.<id>.context_window_tokens` | int ≥ 1 | 省略 | 绑定实际支持的输入与输出总窗口。 |
+| `plugin_platform.host.model_bindings.<id>.supports_tools` | boolean | 省略 | 模型是否接受工具定义及回包。 |
+| `plugin_platform.defaults.model_chains.<id>[].binding`、`plugin_platform.defaults.model_chains.<id>.primary.binding`、`plugin_platform.defaults.model_chains.<id>.fallbacks[].binding`、`plugin_platform.workspaces.<id>.model_chains.<id>[].binding`、`plugin_platform.workspaces.<id>.model_chains.<id>.primary.binding`、`plugin_platform.workspaces.<id>.model_chains.<id>.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.model_chains.<id>[].reasoning_effort`、`plugin_platform.defaults.model_chains.<id>.primary.reasoning_effort`、`plugin_platform.defaults.model_chains.<id>.fallbacks[].reasoning_effort`、`plugin_platform.workspaces.<id>.model_chains.<id>[].reasoning_effort`、`plugin_platform.workspaces.<id>.model_chains.<id>.primary.reasoning_effort`、`plugin_platform.workspaces.<id>.model_chains.<id>.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.model_chains.<id>[].max_output_tokens`、`plugin_platform.defaults.model_chains.<id>.primary.max_output_tokens`、`plugin_platform.defaults.model_chains.<id>.fallbacks[].max_output_tokens`、`plugin_platform.workspaces.<id>.model_chains.<id>[].max_output_tokens`、`plugin_platform.workspaces.<id>.model_chains.<id>.primary.max_output_tokens`、`plugin_platform.workspaces.<id>.model_chains.<id>.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.model_chains.<id>.retry.max_attempts`、`plugin_platform.workspaces.<id>.model_chains.<id>.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.rate_limit_pool_policies.<id>.max_parallel` | int ≥ 1 | 省略 | 同一订阅池跨工作区和副本的并发上限。 |
+| `plugin_platform.defaults.rate_limit_pool_policies.<id>.priority.purpose` | string | 省略 | 优先请求的用途。三个条件均匹配时生效。 |
+| `plugin_platform.defaults.rate_limit_pool_policies.<id>.priority.role` | string | 省略 | 优先请求的角色。 |
+| `plugin_platform.defaults.rate_limit_pool_policies.<id>.priority.complexity` | string | 省略 | 优先请求的复杂度。 |
+| `plugin_platform.defaults.review_routing.enabled`、`plugin_platform.workspaces.<id>.review_routing.enabled` | boolean | `false` | 启用分类和按档路由。需要分类链及全部三档映射。 |
+| `plugin_platform.defaults.review_routing.chain[].binding`、`plugin_platform.defaults.review_routing.chain.primary.binding`、`plugin_platform.defaults.review_routing.chain.fallbacks[].binding`、`plugin_platform.workspaces.<id>.review_routing.chain[].binding`、`plugin_platform.workspaces.<id>.review_routing.chain.primary.binding`、`plugin_platform.workspaces.<id>.review_routing.chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.review_routing.chain[].reasoning_effort`、`plugin_platform.defaults.review_routing.chain.primary.reasoning_effort`、`plugin_platform.defaults.review_routing.chain.fallbacks[].reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.chain[].reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.chain.primary.reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.review_routing.chain[].max_output_tokens`、`plugin_platform.defaults.review_routing.chain.primary.max_output_tokens`、`plugin_platform.defaults.review_routing.chain.fallbacks[].max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.chain[].max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.chain.primary.max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.review_routing.chain.retry.max_attempts`、`plugin_platform.workspaces.<id>.review_routing.chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.review_routing.tier_chains.<id>[].binding`、`plugin_platform.defaults.review_routing.tier_chains.<id>.primary.binding`、`plugin_platform.defaults.review_routing.tier_chains.<id>.fallbacks[].binding`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>[].binding`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>.primary.binding`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.review_routing.tier_chains.<id>[].reasoning_effort`、`plugin_platform.defaults.review_routing.tier_chains.<id>.primary.reasoning_effort`、`plugin_platform.defaults.review_routing.tier_chains.<id>.fallbacks[].reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>[].reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>.primary.reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.review_routing.tier_chains.<id>[].max_output_tokens`、`plugin_platform.defaults.review_routing.tier_chains.<id>.primary.max_output_tokens`、`plugin_platform.defaults.review_routing.tier_chains.<id>.fallbacks[].max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>[].max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>.primary.max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.review_routing.tier_chains.<id>.retry.max_attempts`、`plugin_platform.workspaces.<id>.review_routing.tier_chains.<id>.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.review_routing.fallback_tier`、`plugin_platform.workspaces.<id>.review_routing.fallback_tier` | string | `medium` | 分类失败时的最低档位，可选 `medium` 或 `high`。 |
+| `plugin_platform.defaults.review_routing.timeout_ms`、`plugin_platform.workspaces.<id>.review_routing.timeout_ms` | 1–120000 | `15000` | 分类调用超时，单位毫秒。 |
+| `plugin_platform.defaults.review_routing.eval_candidates[].id`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].id` | string | 必填 | 本评估维度内唯一的候选组 ID。 |
+| `plugin_platform.defaults.review_routing.eval_candidates[].chain[].binding`、`plugin_platform.defaults.review_routing.eval_candidates[].chain.primary.binding`、`plugin_platform.defaults.review_routing.eval_candidates[].chain.fallbacks[].binding`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain[].binding`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain.primary.binding`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.review_routing.eval_candidates[].chain[].reasoning_effort`、`plugin_platform.defaults.review_routing.eval_candidates[].chain.primary.reasoning_effort`、`plugin_platform.defaults.review_routing.eval_candidates[].chain.fallbacks[].reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain[].reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain.primary.reasoning_effort`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.review_routing.eval_candidates[].chain[].max_output_tokens`、`plugin_platform.defaults.review_routing.eval_candidates[].chain.primary.max_output_tokens`、`plugin_platform.defaults.review_routing.eval_candidates[].chain.fallbacks[].max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain[].max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain.primary.max_output_tokens`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.review_routing.eval_candidates[].chain.retry.max_attempts`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.review_routing.eval_candidates[].weight`、`plugin_platform.workspaces.<id>.review_routing.eval_candidates[].weight` | number ≥ 0 | 必填 | 零权重不参与新抽样。同一维度权重之和必须为正。 |
+| `plugin_platform.defaults.feedback.classification_chain[].binding`、`plugin_platform.defaults.feedback.classification_chain.primary.binding`、`plugin_platform.defaults.feedback.classification_chain.fallbacks[].binding`、`plugin_platform.workspaces.<id>.feedback.classification_chain[].binding`、`plugin_platform.workspaces.<id>.feedback.classification_chain.primary.binding`、`plugin_platform.workspaces.<id>.feedback.classification_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.feedback.classification_chain[].reasoning_effort`、`plugin_platform.defaults.feedback.classification_chain.primary.reasoning_effort`、`plugin_platform.defaults.feedback.classification_chain.fallbacks[].reasoning_effort`、`plugin_platform.workspaces.<id>.feedback.classification_chain[].reasoning_effort`、`plugin_platform.workspaces.<id>.feedback.classification_chain.primary.reasoning_effort`、`plugin_platform.workspaces.<id>.feedback.classification_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.feedback.classification_chain[].max_output_tokens`、`plugin_platform.defaults.feedback.classification_chain.primary.max_output_tokens`、`plugin_platform.defaults.feedback.classification_chain.fallbacks[].max_output_tokens`、`plugin_platform.workspaces.<id>.feedback.classification_chain[].max_output_tokens`、`plugin_platform.workspaces.<id>.feedback.classification_chain.primary.max_output_tokens`、`plugin_platform.workspaces.<id>.feedback.classification_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.feedback.classification_chain.retry.max_attempts`、`plugin_platform.workspaces.<id>.feedback.classification_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.feedback.confidence_threshold`、`plugin_platform.workspaces.<id>.feedback.confidence_threshold` | 0–1 | `0.8` | 低于阈值的自然语言判读送人工复核。 |
+| `plugin_platform.defaults.feedback.authorized_members.<id>.<id>`、`plugin_platform.workspaces.<id>.feedback.authorized_members.<id>.<id>` | map | 省略 | 平台、已验证外部账号到稳定成员 ID 的映射。 |
+| `plugin_platform.defaults.feedback.application_ids.<id>`、`plugin_platform.workspaces.<id>.feedback.application_ids.<id>` | map | 省略 | 各平台应用身份，用于识别提及。 |
+| `plugin_platform.defaults.model_chain.primary.binding`、`plugin_platform.defaults.model_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.model_chain.primary.reasoning_effort`、`plugin_platform.defaults.model_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.model_chain.primary.max_output_tokens`、`plugin_platform.defaults.model_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.engine.delegation_complexity_tiers`、`plugin_platform.workspaces.<id>.engine.delegation_complexity_tiers` | string[] | 省略 | 限制临时委派的档位，独立于追加专项。 |
+| `plugin_platform.defaults.specialists.max_per_review` | int ≥ 1 | `6` | 按正式角色去重的软上限。高危及必需项保留。 |
+| `plugin_platform.defaults.specialists.eval_candidates[].id` | string | 必填 | 本评估维度内唯一的候选组 ID。 |
+| `plugin_platform.defaults.specialists.eval_candidates[].chain[].binding`、`plugin_platform.defaults.specialists.eval_candidates[].chain.primary.binding`、`plugin_platform.defaults.specialists.eval_candidates[].chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.specialists.eval_candidates[].chain[].reasoning_effort`、`plugin_platform.defaults.specialists.eval_candidates[].chain.primary.reasoning_effort`、`plugin_platform.defaults.specialists.eval_candidates[].chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.specialists.eval_candidates[].chain[].max_output_tokens`、`plugin_platform.defaults.specialists.eval_candidates[].chain.primary.max_output_tokens`、`plugin_platform.defaults.specialists.eval_candidates[].chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.specialists.eval_candidates[].chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.specialists.eval_candidates[].weight` | number ≥ 0 | 必填 | 零权重不参与新抽样。同一维度权重之和必须为正。 |
+| `plugin_platform.defaults.specialists.role_overrides.<id>.extra_paths` | string[] | 省略 | 同时匹配重命名前后的仓库路径。 |
+| `plugin_platform.defaults.specialists.role_overrides.<id>.mode` | string | 省略 | 角色执行模式，可选 `required`、`parallel` 或 `shadow`。 |
+| `plugin_platform.defaults.specialists.role_overrides.<id>.chain` | string | 省略 | 引用 `chain_models` 中的组。 |
+| `plugin_platform.defaults.specialists.chain_models.<id>[].binding`、`plugin_platform.defaults.specialists.chain_models.<id>.primary.binding`、`plugin_platform.defaults.specialists.chain_models.<id>.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.specialists.chain_models.<id>[].reasoning_effort`、`plugin_platform.defaults.specialists.chain_models.<id>.primary.reasoning_effort`、`plugin_platform.defaults.specialists.chain_models.<id>.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.specialists.chain_models.<id>[].max_output_tokens`、`plugin_platform.defaults.specialists.chain_models.<id>.primary.max_output_tokens`、`plugin_platform.defaults.specialists.chain_models.<id>.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.specialists.chain_models.<id>.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.skills.routing_eval_candidates[].id` | string | 必填 | 本评估维度内唯一的候选组 ID。 |
+| `plugin_platform.defaults.skills.routing_eval_candidates[].chain[].binding`、`plugin_platform.defaults.skills.routing_eval_candidates[].chain.primary.binding`、`plugin_platform.defaults.skills.routing_eval_candidates[].chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.skills.routing_eval_candidates[].chain[].reasoning_effort`、`plugin_platform.defaults.skills.routing_eval_candidates[].chain.primary.reasoning_effort`、`plugin_platform.defaults.skills.routing_eval_candidates[].chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.skills.routing_eval_candidates[].chain[].max_output_tokens`、`plugin_platform.defaults.skills.routing_eval_candidates[].chain.primary.max_output_tokens`、`plugin_platform.defaults.skills.routing_eval_candidates[].chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.skills.routing_eval_candidates[].chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.skills.routing_eval_candidates[].weight` | number ≥ 0 | 必填 | 零权重不参与新抽样。同一维度权重之和必须为正。 |
+| `plugin_platform.defaults.skills.routing_chain[].binding`、`plugin_platform.defaults.skills.routing_chain.primary.binding`、`plugin_platform.defaults.skills.routing_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.skills.routing_chain[].reasoning_effort`、`plugin_platform.defaults.skills.routing_chain.primary.reasoning_effort`、`plugin_platform.defaults.skills.routing_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.skills.routing_chain[].max_output_tokens`、`plugin_platform.defaults.skills.routing_chain.primary.max_output_tokens`、`plugin_platform.defaults.skills.routing_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.skills.routing_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.skills.audit_chain[].binding`、`plugin_platform.defaults.skills.audit_chain.primary.binding`、`plugin_platform.defaults.skills.audit_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.skills.audit_chain[].reasoning_effort`、`plugin_platform.defaults.skills.audit_chain.primary.reasoning_effort`、`plugin_platform.defaults.skills.audit_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.skills.audit_chain[].max_output_tokens`、`plugin_platform.defaults.skills.audit_chain.primary.max_output_tokens`、`plugin_platform.defaults.skills.audit_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.skills.audit_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.skills.summary_generation.model_chain[].binding`、`plugin_platform.defaults.skills.summary_generation.model_chain.primary.binding`、`plugin_platform.defaults.skills.summary_generation.model_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.skills.summary_generation.model_chain[].reasoning_effort`、`plugin_platform.defaults.skills.summary_generation.model_chain.primary.reasoning_effort`、`plugin_platform.defaults.skills.summary_generation.model_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.skills.summary_generation.model_chain[].max_output_tokens`、`plugin_platform.defaults.skills.summary_generation.model_chain.primary.max_output_tokens`、`plugin_platform.defaults.skills.summary_generation.model_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.skills.summary_generation.model_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.skills.optimization.model_chain[].binding`、`plugin_platform.defaults.skills.optimization.model_chain.primary.binding`、`plugin_platform.defaults.skills.optimization.model_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.skills.optimization.model_chain[].reasoning_effort`、`plugin_platform.defaults.skills.optimization.model_chain.primary.reasoning_effort`、`plugin_platform.defaults.skills.optimization.model_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.skills.optimization.model_chain[].max_output_tokens`、`plugin_platform.defaults.skills.optimization.model_chain.primary.max_output_tokens`、`plugin_platform.defaults.skills.optimization.model_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.skills.optimization.model_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.knowledge.maintenance_chain[].binding`、`plugin_platform.defaults.knowledge.maintenance_chain.primary.binding`、`plugin_platform.defaults.knowledge.maintenance_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.knowledge.maintenance_chain[].reasoning_effort`、`plugin_platform.defaults.knowledge.maintenance_chain.primary.reasoning_effort`、`plugin_platform.defaults.knowledge.maintenance_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.knowledge.maintenance_chain[].max_output_tokens`、`plugin_platform.defaults.knowledge.maintenance_chain.primary.max_output_tokens`、`plugin_platform.defaults.knowledge.maintenance_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.knowledge.maintenance_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.knowledge.evaluation.eval_candidates[].id` | string | 必填 | 本评估维度内唯一的候选组 ID。 |
+| `plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain[].binding`、`plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.primary.binding`、`plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain[].reasoning_effort`、`plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.primary.reasoning_effort`、`plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain[].max_output_tokens`、`plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.primary.max_output_tokens`、`plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.knowledge.evaluation.eval_candidates[].weight` | number ≥ 0 | 必填 | 零权重不参与新抽样。同一维度权重之和必须为正。 |
+| `plugin_platform.defaults.knowledge.evaluation.audit_chain[].binding`、`plugin_platform.defaults.knowledge.evaluation.audit_chain.primary.binding`、`plugin_platform.defaults.knowledge.evaluation.audit_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.knowledge.evaluation.audit_chain[].reasoning_effort`、`plugin_platform.defaults.knowledge.evaluation.audit_chain.primary.reasoning_effort`、`plugin_platform.defaults.knowledge.evaluation.audit_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.knowledge.evaluation.audit_chain[].max_output_tokens`、`plugin_platform.defaults.knowledge.evaluation.audit_chain.primary.max_output_tokens`、`plugin_platform.defaults.knowledge.evaluation.audit_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.knowledge.evaluation.audit_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].id` | string | 必填 | 本评估维度内唯一的候选组 ID。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain[].binding`、`plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.primary.binding`、`plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain[].reasoning_effort`、`plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.primary.reasoning_effort`、`plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain[].max_output_tokens`、`plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.primary.max_output_tokens`、`plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].weight` | number ≥ 0 | 必填 | 零权重不参与新抽样。同一维度权重之和必须为正。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.extractor_chain[].binding`、`plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.primary.binding`、`plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.extractor_chain[].reasoning_effort`、`plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.primary.reasoning_effort`、`plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.extractor_chain[].max_output_tokens`、`plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.primary.max_output_tokens`、`plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
+| `plugin_platform.workspaces.<id>.webhooks[].encrypt_key_env` | string | 省略 | 应用回调加密密钥的环境变量名。 |
+
+</details>
 
 ## workspaces
 

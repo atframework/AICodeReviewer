@@ -9,9 +9,8 @@ import {
   type ContributionId,
   type Receipt,
 } from "@aicr/plugin-sdk";
-import type { Feedback, FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
+import { verifiedFeedback, type Feedback, type FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
 import type {
-  Envelope,
   Principal,
   ProtocolReply,
   RequestVerifier,
@@ -19,9 +18,10 @@ import type {
   Route,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
+import { giteaFeedback } from "./feedback.js";
 
 export {
   GiteaApiClient,
@@ -52,7 +52,7 @@ export const GITEA_LOCALES = {
   },
 } as const;
 
-export interface GiteaReportData {
+export interface GiteaReportData extends DeliveryNotice {
   readonly runId: string;
   readonly repo: string;
   readonly revision: string;
@@ -91,15 +91,15 @@ const CORRELATION_COLLECTION = "gitea_external_correlation";
 const MANAGED_ISSUE_COLLECTION = "gitea_managed_problem_issue";
 const FEEDBACK_COLLECTION = "gitea_feedback_events";
 
-export function renderGiteaReviewComment(report: Pick<GiteaReportData, "locale" | "revision" | "summary" | "findings"> & { readonly issueTriage?: boolean }): string {
+export function renderGiteaReviewComment(report: Omit<DeliveryNotice, "findings"> & Pick<GiteaReportData, "locale" | "revision" | "summary" | "findings"> & { readonly issueTriage?: boolean }): string {
   const loc = GITEA_LOCALES[report.locale ?? "zh-CN"];
   const findings = report.findings
     .map((finding) => `- **[${finding.severity.toUpperCase()}]** \`${finding.file}:${finding.line}\` — ${finding.title} (\`${finding.fingerprint}\`)`)
     .join("\n");
   if (report.issueTriage) {
-    return `### ${loc["gitea.issue.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}`;
+    return formatDeliveryNotice(`### ${loc["gitea.issue.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}`, 60_000, report);
   }
-  return `### ${loc["gitea.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || loc["gitea.review.no_issues"]}`;
+  return formatDeliveryNotice(`### ${loc["gitea.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || (report.uncoveredNodes?.length ? "" : loc["gitea.review.no_issues"])}`, 60_000, report);
 }
 
 export function verifyGiteaLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
@@ -129,10 +129,11 @@ export function createGiteaIntegration(config: GiteaPluginConfig): {
       if (!secret) {
         return { domain: "gitea", externalId: "gitea-webhook", authStrength: "signature", scopes: ["trigger:invoke"] };
       }
-      const raw = config.readEnvelopeBody(bodyRef.id) ?? Buffer.alloc(0);
+      const raw = config.readEnvelopeBody(bodyRef.id);
+      if (!raw) throw createSdkError(ErrorCode.Denied, "errors.gitea_body_unavailable");
       const sig = (headers["x-gitea-signature-256"] ?? headers["x-gitea-signature"] ?? "").replace(/^sha256=/u, "");
       const expected = createHmac("sha256", secret).update(raw).digest("hex");
-      if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
+      if (Buffer.byteLength(sig) !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) {
         throw createSdkError(ErrorCode.Denied, "errors.gitea_invalid_signature");
       }
       return { domain: "gitea", externalId: "gitea-webhook", authStrength: "signature", scopes: ["trigger:invoke"] };
@@ -197,6 +198,7 @@ export function createGiteaIntegration(config: GiteaPluginConfig): {
       }
 
       if (event === "issue_comment") {
+        if (payload["action"] && payload["action"] !== "created") return [];
         const commentBody = String((payload["comment"] as { readonly body?: string } | undefined)?.body ?? "").trim();
         const issue = payload["issue"] as { readonly number?: number; readonly pull_request?: unknown } | undefined;
         if (!issue?.pull_request || !/^\/(?:aicr|review)\b/iu.test(commentBody)) return [];
@@ -289,7 +291,7 @@ export function createGiteaIntegration(config: GiteaPluginConfig): {
       if (!binding) throw createSdkError(ErrorCode.NotFound, "errors.gitea_binding_not_found");
       if (!config.resolveReport) throw createSdkError(ErrorCode.InvalidContract, "errors.gitea_report_resolver_missing");
       const report = await config.resolveReport(input.resultRef);
-      const skip = report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
+      const skip = !report.uncoveredNodes?.length && report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
       const body = buildPayload(binding, report);
       const digest = digestStructured({ target: input.target, kind: binding.channelKind, body, skip });
       const id = `gt-${randomUUID()}`;
@@ -378,16 +380,11 @@ export function createGiteaIntegration(config: GiteaPluginConfig): {
   };
 
   const feedback: Feedback = {
-    async normalize(envelope: Envelope): Promise<FeedbackEvent> {
-      return {
-        sourceEventId: envelope.eventId ?? envelope.bodyRef.digest,
-        externalObjectId: envelope.headers["x-aicr-external-id"] ?? "unknown",
-        actor: { domain: "gitea", externalId: envelope.headers["x-aicr-actor"] ?? "user", authStrength: "signature", scopes: ["feedback:write"] },
-        action: (envelope.headers["x-aicr-feedback-action"] ?? "comment") as FeedbackEvent["action"],
-        ...(envelope.headers["x-aicr-feedback-text"] ? { text: envelope.headers["x-aicr-feedback-text"] } : {}),
-        at: envelope.receivedAt,
-      };
-    },
+    ...verifiedFeedback("gitea", (input) => {
+      if (!config.webhookSecret || input.principal.authStrength !== "signature") return null;
+      const raw = config.readEnvelopeBody(input.envelope.bodyRef.id);
+      return raw ? giteaFeedback(input, raw) : null;
+    }),
     async correlate(externalObjectId, call) {
       if (!config.stateStore) return null;
       const row = await config.stateStore.read<{ readonly resultRef: string; readonly runId: string }>(

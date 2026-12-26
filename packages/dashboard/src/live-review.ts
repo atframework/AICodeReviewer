@@ -1,7 +1,9 @@
-import type { AdminSessionView, SkillSuggestionSummary, WorkspaceOperationsView } from "@aicr/plugin-sdk/browser";
+import type { AdminFeedbackView, AdminSessionView, SkillSuggestionSummary, WorkspaceOperationsView } from "@aicr/plugin-sdk/browser";
 import type { TimelineEventHeader } from "@aicr/plugin-sdk/contracts/live";
 import type { ReviewPlan } from "@aicr/plugin-sdk/contracts/routing";
 
+import { feedbackDetails } from "./analytics-panels.js";
+import { el, object } from "./form-fields.js";
 import { mountEvalPanels } from "./eval-panels.js";
 import { mountOpsPanels } from "./ops-panels.js";
 import { mountPluginDataPanel } from "./plugin-data-panel.js";
@@ -165,6 +167,8 @@ function mountDashboardApp() {
   let activeGeneration: string | null = document.body.dataset["activeGeneration"] || null;
   let baselineVersion = document.body.dataset["baselineVersion"] || "1.0.0";
   let activeMainTab = "overview";
+  let currentRole = "";
+  let reportLink: { runId: string; reportId: string } | undefined;
   let loadedRuns: ReviewItem[] = [];
   const runButtonMap = new Map<string, HTMLButtonElement>();
   let next: string | undefined;
@@ -186,6 +190,10 @@ function mountDashboardApp() {
     const params = new URLSearchParams();
     params.set("locale", currentLocale);
     if (workspace) params.set("workspace", workspace);
+    if (reportLink && activeMainTab === "live") {
+      params.set("run", reportLink.runId);
+      params.set("report", reportLink.reportId);
+    }
     const nextUrl = `/admin?${params.toString()}#${activeMainTab}`;
     window.history.replaceState(null, "", nextUrl);
   }
@@ -203,6 +211,7 @@ function mountDashboardApp() {
       panel.hidden = !activePanel;
     }
     if (updateHash) updateBrowserUrl();
+    if (currentRole) opsPanels.show(target);
   }
 
   for (const btn of mainTabButtons) {
@@ -213,7 +222,6 @@ function mountDashboardApp() {
   }
 
   const initialHash = window.location.hash.replace(/^#/u, "");
-  switchMainTab(initialHash || "overview", false);
 
   window.addEventListener("hashchange", () => {
     const nextHash = window.location.hash.replace(/^#/u, "");
@@ -284,6 +292,8 @@ function mountDashboardApp() {
     t,
     summarize,
     getWorkspace: () => workspace,
+    getTab: () => activeMainTab,
+    canWrite: () => currentRole === "platform_admin" || currentRole === "workspace_admin",
     onSwitchWorkspace: (nextWs) => {
       if (nextWs && nextWs !== workspace) {
         selectWorkspace(nextWs);
@@ -301,6 +311,8 @@ function mountDashboardApp() {
       renderGenerationBadge();
     },
   });
+
+  switchMainTab(initialHash || "overview", false);
 
   function applyLocaleInPlace(locale: string) {
     const dict = allLocales[locale];
@@ -625,7 +637,36 @@ function mountDashboardApp() {
     const bufferedOutOfOrder = new Map<number, TimelineEventHeader>();
     const plans = new Map<string, { readonly plan: ReviewPlan; readonly seq: number }>();
     let runSummary: ReviewSummaryResponse | undefined;
-    let activeTab = "tasks";
+    if (reportLink && reportLink.runId !== runId) {
+      reportLink = undefined;
+      updateBrowserUrl();
+    }
+    let activeTab = reportLink ? "report" : "tasks";
+    let reportBusy = false;
+    let reportError = false;
+    let reportData: Pick<ReviewSummaryResponse, "report" | "deliveries"> | undefined;
+    let feedback: AdminFeedbackView | undefined;
+
+    async function loadReport() {
+      if (reportBusy || reportError || reportData) return;
+      reportBusy = true;
+      try {
+        const result = await request(path + "/report", controller.signal);
+        const data = await result.json() as Pick<ReviewSummaryResponse, "report" | "deliveries">;
+        if (controller.signal.aborted) return;
+        reportData = data;
+        void request("/api/admin/feedback?runId=" + encodeURIComponent(runId), controller.signal)
+          .then((response) => response.json() as Promise<AdminFeedbackView>).then((items) => {
+            if (controller.signal.aborted) return;
+            feedback = items;
+            if (activeTab === "report") renderRunHeaderAndTab();
+          }).catch(() => {});
+      } catch { reportError = true; }
+      finally {
+        reportBusy = false;
+        if (!controller.signal.aborted && activeTab === "report") renderRunHeaderAndTab();
+      }
+    }
     let followLive = true;
     let bodyVersion = 0;
     let selectedNode = "";
@@ -662,6 +703,50 @@ function mountDashboardApp() {
     };
     eventFilter.onchange = () => render();
 
+    // Only request audited bodies on explicit expansion. Never mirror entire
+    // model responses (which may include tool inputs) into the replay list.
+    const replayKeys: Record<string, readonly string[]> = {
+      "review.routing": ["complexity", "reason", "risks", "highRisks", "sources", "incomplete", "fallbackReason"],
+      "specialists.selected": ["selections", "decision", "plan"],
+      "model.dispatched": ["purpose", "turn", "attempt", "requestedChain", "executedBinding", "executedProvider",
+        "requestedModel", "reasoningEffort", "maxOutputTokens", "fallbackDepth", "fallbackFrom"],
+      "model.fallback_selected": ["turn", "attempt", "previous", "modelRef", "reason"],
+      "model.retry_scheduled": ["turn", "attempt", "httpStatus", "retryAfterMs", "notBeforeMs", "waitMs"],
+      "model.response": ["modelRef", "executedModel", "finishReason", "outputContinuation", "usage"],
+      "model.incomplete": ["requestId", "finishReason", "continuation"],
+    };
+    const replayRows = new Map<number, HTMLDetailsElement>();
+    function renderReplay() {
+      const box = el("div", { class: "stats-group", "data-testid": "model-replay" },
+        el("h3", {}, t("live.routeEvents")), el("p", { class: "muted" }, t("live.routeHint")));
+      for (const event of timeline) {
+        if (!Object.hasOwn(replayKeys, event.type) || !event.bodyRef) continue;
+        let row = replayRows.get(event.seq);
+        if (!row) {
+          const pre = el("pre", { class: "code-preview" });
+          const detail = el("details", { class: "sub-panel", "data-event": event.type }, el("summary"), pre);
+          detail.ontoggle = async () => {
+            if (!detail.open) return;
+            pre.textContent = t("live.loading");
+            try {
+              const result = await request(path + "/content/" + encodeURIComponent(event.bodyRef!), controller.signal);
+              const data: unknown = await result.json();
+              if (controller.signal.aborted || !object(data)) return;
+              const fields = replayKeys[event.type]!;
+              pre.textContent = JSON.stringify(Object.fromEntries(fields.map((key) => [key, data[key]])), null, 2);
+            } catch (error) {
+              if (!controller.signal.aborted) pre.textContent = t(errorStatus(error).status === 410 ? "live.scope_revoked" : "ops.failed");
+            }
+          };
+          replayRows.set(event.seq, detail);
+          row = detail;
+        }
+        row.querySelector("summary")!.textContent = [event.seq, event.nodeId, t("live." + event.type)].join(" · ");
+        box.append(row);
+      }
+      runTabPanel.append(box);
+    }
+
     function renderRunHeaderAndTab() {
       if (runSummary) {
         runHeader.hidden = false;
@@ -687,9 +772,29 @@ function mountDashboardApp() {
         const pre = document.createElement("pre");
         pre.style.whiteSpace = "pre-wrap";
         pre.style.overflowWrap = "anywhere";
-        if (activeTab === "models") pre.textContent = JSON.stringify(runSummary.usage ?? {}, null, 2);
+        if (activeTab === "models") {
+          renderReplay();
+          pre.textContent = JSON.stringify(runSummary.usage ?? {}, null, 2);
+        }
         else if (activeTab === "snapshot") pre.textContent = JSON.stringify(runSummary.snapshot ?? {}, null, 2);
-        else if (activeTab === "report") pre.textContent = JSON.stringify({ report: runSummary.report, deliveries: runSummary.deliveries }, null, 2);
+        else if (activeTab === "report") {
+          if (!reportData) {
+            pre.textContent = t(reportError ? "ops.failed" : "live.loading");
+            if (!reportError) void loadReport();
+          } else if (!reportData.report || reportLink && reportData.report.reportId !== reportLink.reportId) {
+            pre.textContent = t(reportLink ? "ops.mismatch" : "ops.empty");
+          } else {
+            const report = reportData.report;
+            const text = el("div", { class: "report-text", "data-testid": "full-report" }, report.summary);
+            runTabPanel.append(el("h3", {}, t("ops.summary") + " · " + report.reportId), text,
+              el("pre", { class: "code-preview" }, JSON.stringify(report.findings, null, 2)),
+              el("details", {}, el("summary", {}, t("ops.receipts")),
+                el("pre", { class: "code-preview" }, JSON.stringify(reportData.deliveries, null, 2))));
+            if (feedback?.items.length) runTabPanel.append(el("h3", {}, t("ops.feedback")),
+              ...feedback.items.map((item) => feedbackDetails(item, t)));
+            return;
+          }
+        }
         else if (activeTab === "knowledge") pre.textContent = JSON.stringify(runSummary.knowledge ?? {}, null, 2);
         runTabPanel.append(pre);
       }
@@ -714,6 +819,7 @@ function mountDashboardApp() {
         const res = await request(path, controller.signal);
         const data = await res.json() as ReviewSummaryResponse;
         if (controller.signal.aborted) return;
+        if (runSummary?.status !== data.status && reportData && !reportData.report) reportData = undefined;
         runSummary = data;
         renderRunHeaderAndTab();
       } catch {
@@ -1190,7 +1296,12 @@ function mountDashboardApp() {
   }
 
   function selectWorkspace(nextWs: string) {
+    if (!opsPanels.canDiscard()) {
+      workspaceSelect.value = workspace;
+      return;
+    }
     workspace = nextWs;
+    reportLink = undefined;
     if ([...workspaceSelect.options].some((o) => o.value === nextWs)) {
       workspaceSelect.value = nextWs;
     }
@@ -1227,6 +1338,7 @@ function mountDashboardApp() {
       if (session.principal) {
         currentUserBadge.textContent = `${session.principal.displayName}${session.role ? ` (${session.role})` : ""}`;
       }
+      currentRole = session.role ?? "";
       const listWs = session.workspaces.length ? session.workspaces : ["default"];
       const urlWs = new URLSearchParams(window.location.search).get("workspace");
       const chosen = urlWs && listWs.includes(urlWs) ? urlWs
@@ -1234,8 +1346,16 @@ function mountDashboardApp() {
           : listWs[0]!;
       workspaceSelect.replaceChildren(...listWs.map((ws) => new Option(ws, ws, false, ws === chosen)));
       workspace = chosen;
+      const params = new URLSearchParams(window.location.search);
+      const runId = params.get("run");
+      const reportId = params.get("report");
+      if (runId && reportId && (!urlWs || chosen === urlWs)) {
+        reportLink = { runId, reportId };
+        switchMainTab("live", false);
+      }
       updateBrowserUrl();
       loadWorkspaceData();
+      if (reportLink) openRun(reportLink.runId);
     })
     .catch(() => {
       loadWorkspaceData();

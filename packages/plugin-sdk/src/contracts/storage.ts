@@ -118,6 +118,8 @@ export interface StateStore {
 }
 
 export interface ConfigSnapshot {
+  /** Set by a committed managed candidate, never inferred from arbitrary legacy JSON. */
+  readonly managed?: boolean;
   readonly generation: string;
   readonly revision: number;
   readonly digest: string;
@@ -126,9 +128,16 @@ export interface ConfigSnapshot {
 }
 
 export interface ConfigStore {
+  head(call: Call): Promise<string | null>;
   get(generation: string, call: Call): Promise<ConfigSnapshot | null>;
-  stage(change: Change<Readonly<Record<string, unknown>>>, call: Call): Promise<{ readonly candidateId: string; readonly digest: string }>;
-  publish(input: { readonly candidateId: string; readonly expectedGeneration: string | null }, call: Call): Promise<Receipt>;
+  stage(change: Change<Readonly<Record<string, unknown>>> & { readonly managed?: boolean }, call: Call): Promise<{ readonly candidateId: string; readonly digest: string }>;
+  /** A managed candidate persists as its own idempotency receipt after publication. */
+  candidate(candidateId: string, call: Call): Promise<{
+    readonly digest: string;
+    readonly payload: Readonly<Record<string, unknown>>;
+    readonly generation: string | null;
+  } | null>;
+  publish(input: { readonly candidateId: string; readonly expectedGeneration: string | null; readonly digest?: string }, call: Call): Promise<Receipt>;
   history(cursor: string | undefined, call: Call): Promise<Page<ConfigSnapshot>>;
 }
 

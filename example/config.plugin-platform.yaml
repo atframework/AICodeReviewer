@@ -19,6 +19,8 @@ plugin_platform:
   # 可选的管理端登录会话策略（未设置时默认 28800 秒 / 8 小时，也可通过 AICR_ADMIN_SESSION_TTL_SECONDS 覆盖）
   # admin:
     # session_ttl_seconds: 28800
+    # 超长输出使用需要登录的完整报告链接，填入本部署的公开地址。
+    # public_base_url: "https://reviews.example"
 
   # 可选的部署级链路接收端，启用后发送脱敏的运行统计。
   # telemetry:
@@ -41,9 +43,14 @@ plugin_platform:
         # 绑定使用的厂商协议（支持 openai_compatible、ollama、azure_openai、anthropic、google_ai_studio、vertex_ai、bedrock、copilot）。
         # provider: anthropic
         # API 基础地址。只接受 HTTPS 或本机回环 HTTP。
-        # endpoint: "https://api.anthropic.com"
+        # endpoint: "https://messages.example"
         # 网关 API 接受的模型 ID。
-        # model: "claude-sonnet-4-6"
+        # model: "review-primary"
+        # 以下仅演示模型能力，按实际网关核对后填写。无强度选项时省略列表。
+        # supported_reasoning_efforts: [normal, deep]
+        # context_window_tokens: 128000
+        # max_output_tokens: 32000
+        # supports_tools: true
         # 可选，Azure OpenAI API 版本号（仅 azure_openai 使用）。
         # api_version: "2024-10-21"
         # 可选，Vertex AI 项目与区域（仅 vertex_ai 使用）。
@@ -54,7 +61,7 @@ plugin_platform:
         # 宿主从此环境变量获取 API 密钥。
         # api_key_env: AICR_ANTHROPIC_API_KEY
         # 哪些工作区可以使用此绑定。
-        # workspaces: [default]
+        # workspaces: [payments-core, docs-sandbox]
         # 每百万普通输入 token 的美元微元费率。
         # input_per_mtok_micros: 3000000
         # 每百万输出 token 的美元微元费率。
@@ -70,10 +77,14 @@ plugin_platform:
         # endpoint: "https://model-gateway.example"
         # 网关 API 接受的后备模型 ID。
         # model: "review-backup"
+        # supported_reasoning_efforts: [brief, detailed]
+        # context_window_tokens: 96000
+        # max_output_tokens: 24000
+        # supports_tools: true
         # 宿主从此环境变量获取 API 密钥。
         # api_key_env: AICR_BACKUP_MODEL_API_KEY
         # 可以使用后备绑定的工作区。
-        # workspaces: [default]
+        # workspaces: [payments-core, docs-sandbox]
         # 替换为网关的普通输入费率，单位为美元微元／百万 token。
         # input_per_mtok_micros: 2000000
         # 替换为网关的输出费率，单位为美元微元／百万 token。
@@ -84,7 +95,7 @@ plugin_platform:
         # 从指定的环境变量读取 scrypt 密码摘要。
         # password_hash_env: AICR_REVIEWER_PASSWORD_HASH
         # 操作员可确认调用的工作区。
-        # workspaces: [default]
+        # workspaces: [payments-core, docs-sandbox]
     # 内置与管理员审核通过的插件允许进程内运行；其余外部插件强制走隔离执行器或远程协议
     allow_in_process_trust:
       - builtin
@@ -112,6 +123,33 @@ plugin_platform:
         # 关闭 Pi 的重复重试，由宿主统一控制。
         pi_native_retry_enabled: false
 
+    # 启用上方演示绑定后，可去掉 model_chain.primary 与 fallbacks，改用分层路由。
+    # 只在 defaults 定义链，工作区按需整体替换同名链。单次输出默认动态计算。
+    # model_chains:
+    #   thorough:
+    #     primary: { binding: anthropic-claude, reasoning_effort: deep }
+    #     fallbacks: [{ binding: openai-compatible-backup, reasoning_effort: detailed }]
+    #   quick:
+    #     - { binding: openai-compatible-backup, reasoning_effort: brief }
+    #     - { binding: anthropic-claude, reasoning_effort: normal, max_output_tokens: 24000 }
+    # review_routing:
+    #   enabled: true
+    #   chain: quick
+    #   tier_chains: { simple: quick, medium: thorough, high: thorough }
+    #   fallback_tier: medium
+    #   eval_candidates:
+    #     - { id: control, weight: 80, chain: quick }
+    #     - { id: reverse, weight: 20, chain: [{ binding: anthropic-claude, reasoning_effort: normal, max_output_tokens: 24000 }, { binding: openai-compatible-backup, reasoning_effort: brief }] }
+    # 将同一账户的所有绑定映射到 model_chain.rate_limit_pools 中同一池名。
+    # rate_limit_pool_policies:
+    #   subscription:
+    #     max_parallel: 2
+    #     priority: { purpose: formal_review, role: primary, complexity: high }
+    # feedback:
+    #   classification_chain: quick
+    #   application_ids: { github: review-app }
+    #   authorized_members: { github: { "123456": reviewer-one } }
+
     # Pi 执行引擎与上下文/缓存策略
     engine:
       plugin_id: "@aicr/plugin-engine-pi"
@@ -131,7 +169,7 @@ plugin_platform:
       # 若提供方还单独限制输入长度，可声明该上限。
       # max_input_tokens: 120000
       reserve:
-        # 给本轮模型输出预留的 token 数。
+        # 只用于上下文规划和压缩。实际输出上限随候选、输入与预算变化。
         output_tokens: 4096
         # 给下一批工具回包规划使用的 token 数。
         tool_tokens: 2048
@@ -153,8 +191,13 @@ plugin_platform:
     specialists:
       enabled_roles: []
       # 单次评审中可同时运行的任务节点数，包含主审。
-      max_parallel: 4
-      # 按专项声明的模型链名绑定模型。没有绑定时沿用主审模型。
+      max_parallel: 8
+      # 必需项和高危专项可突破此软上限，仍受并行度、期限和预算约束。
+      max_per_review: 6
+      # role_overrides:
+      #   reliability: { mode: parallel, extra_paths: ["services/**"], chain: reliability-review }
+      # 可在 chain_models 里设置 default、concurrency-review 和 reliability-review。
+      # 开启后台专项评估时，eval_candidates 的格式与 review_routing 相同。
       chain_models: {}
 
     # 循环保护与冗余预留额度（默认额外预留 ceil(20%)，禁止擅自收紧）
@@ -180,7 +223,8 @@ plugin_platform:
       force_skills: []
       model_routing_ratio: 0.75
       # 可选。由独立模型使用工作区私有摘要预选技能。未配置时按作者说明选择。
-      # routing_chain: "skills-routing"
+      # routing_chain: quick
+      # routing_eval_candidates: [{ id: control, weight: 1, chain: quick }]
       # 可选。使用获准的独立模型从固定源码核对共同漏选。
       # audit_chain: "skills-audit"
       shadow_selection_ratio: 0.20
@@ -233,7 +277,8 @@ plugin_platform:
         # 从可独立验证的后续评审中抽取此比例，比较移除一项新增知识后的检索和完整报告。
         update_gain_percent: 10
         # 可选。按固定源码核对遗漏所用的独立评估模型绑定。
-        # audit_chain: knowledge-audit
+        # audit_chain: thorough
+        # eval_candidates: [{ id: control, weight: 1, chain: thorough }]
         # 多库融合时，在同一批抽样查询上逐一移除一个成员后重查。
         compare_member_removal: false
       fusion:
@@ -264,7 +309,8 @@ plugin_platform:
         # 轮检允许读取并切片的单文件字节上限。
         max_file_read_bytes: 33554432
         # 可选。独立模型先从可信源码提取事实，维护模型再核查和更新。
-        # extractor_chain: "wiki-audit-extract"
+        # extractor_chain: quick
+        # eval_candidates: [{ id: control, weight: 1, chain: quick }]
 
     # 统一后台任务资源预算（无正式评审费用时额外维护额度为 0）
     background_budget:

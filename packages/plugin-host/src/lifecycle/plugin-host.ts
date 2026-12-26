@@ -107,6 +107,11 @@ export interface PluginHost {
     readonly instances: readonly PluginInstanceSpec[];
     readonly probe?: (resolve: <K extends keyof Ports>(port: K, id: ContributionId, workspaceId: WorkspaceId) => Ports[K]) => Promise<void>;
   }): Promise<{ readonly generation: GenerationId; readonly state: GenerationState }>;
+  /** Commit a fully staged generation in the same synchronous step as its host bindings. */
+  activatePrepared(input: { readonly generation: GenerationId; readonly expectedGeneration: GenerationId | null }): {
+    readonly activeGeneration: GenerationId;
+    readonly previousGeneration: GenerationId | null;
+  };
   publish(input: { readonly generation: GenerationId; readonly expectedGeneration: GenerationId | null }): Promise<{
     readonly activeGeneration: GenerationId;
     readonly previousGeneration: GenerationId | null;
@@ -467,7 +472,9 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
       }
     },
 
-    async publish(input) {
+    async publish(input) { return this.activatePrepared(input); },
+
+    activatePrepared(input) {
       const candidate = generations.get(input.generation);
       if (!candidate || candidate.state !== "ready") {
         throw createSdkError(ErrorCode.InvalidContract, "errors.generation_not_ready", {

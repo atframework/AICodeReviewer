@@ -1,3 +1,4 @@
+export { MAX_CONTINUATIONS, mergeOutput, nextOutputPrompt } from "./budget/continuation.js";
 export { createQueueWorker, withLeaseHeartbeat } from "./jobs/queue-worker.js";
 export { evaluationFamilyGroup, splitSamplesByFamily, type FamilySample } from "./evaluation/case-sampling.js";
 export { readyReviewNodes, runReviewGraph, validateReviewGraph, type ReviewGraphScope, type ReviewNodeOutcome, type ReviewNodeResult } from "./graph/review-graph.js";
@@ -87,6 +88,14 @@ export {
   type PluginPlatformConfig,
   type WorkspacePlatformOverride,
 } from "./config/platform-config.js";
+export {
+  assignEvaluation, type ModelCandidate, type ResolvedModelChain, type ReviewComplexity, type PoolPolicies,
+} from "./config/model-chains.js";
+export { createRuntimeConfig, readConfigSecret } from "./config/admin-config.js";
+export { dispatchChain, poolKey, type ChainDispatch } from "./budget/chain-dispatch.js";
+export { admitRetry, cleanupBackgroundRetries, decodeReply, encodeReply, nodeWindow, openDecision, replyKey, REVIEW_RETRY_COLLECTION } from "./budget/model-retry.js";
+export { SubscriptionPools, type PoolDemand } from "./budget/subscription-pools.js";
+export { prepareModelRequest, measureModelInput, type ModelLimits } from "./budget/model-request.js";
 
 export {
   scrubDiff,

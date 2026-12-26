@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { BindingId, BodyRef, Call, Receipt } from "../schemas/index.js";
+import { digestStructured, type BindingId, type BodyRef, type Call, type Receipt } from "../schemas/index.js";
 
 export const httpMethodSchema = z.enum(["POST", "PUT", "PATCH"]);
 export type Method = z.infer<typeof httpMethodSchema>;
@@ -58,4 +58,72 @@ export interface Egress {
   prepare(input: EgressPrepareInput, call: Call): Promise<Intent>;
   dispatch(input: { readonly intentId: string; readonly digest: string }, call: Call): Promise<Receipt>;
   status?(input: { readonly intentId: string; readonly digest: string }, call: Call): Promise<Receipt>;
+}
+
+/** Only the host supplies the public base. Never derive it from an inbound Host header or a model. */
+export interface DeliveryNotice {
+  readonly uncoveredNodes?: readonly string[];
+  readonly runId?: string;
+  readonly reportId?: string;
+  readonly workspaceUid?: string;
+  readonly publicBaseUrl?: string;
+  readonly locale?: "zh-CN" | "en";
+  readonly findings: readonly { readonly fingerprint: string }[];
+}
+
+export function reportAnchor(reportId: string): string {
+  return "AICR-" + digestStructured(reportId).slice(0, 12);
+}
+
+/** Acknowledging a send does not certify the parent of a future IM reply.
+ * Only a receipt with the actual sender, destination and message can do so. */
+export function imReplyProof(provider: string, appDigest: string, chatDigest: string, messageId: string) {
+  return digestStructured(["im-reply", provider, appDigest, chatDigest, messageId]);
+}
+
+export function imReceiptReference(provider: string, id: unknown, app: unknown, chat: unknown): { remoteRef?: string; proofRef?: string } {
+  const valid = (value: unknown): value is string => typeof value === "string" && /^[\w.-]{1,128}$/u.test(value);
+  if (!valid(id)) return {};
+  return valid(app) && valid(chat)
+    ? { remoteRef: id, proofRef: imReplyProof(provider, digestStructured(app), digestStructured(chat), id) }
+    : { remoteRef: id };
+}
+
+/** Reserve space for the trusted reference before shortening untrusted text.
+ * One message per intent keeps retries tied to the original receipt. */
+export function formatDeliveryNotice(
+  text: string, maxBytes: number, notice?: DeliveryNotice, escape: (text: string) => string = (value) => value,
+): string {
+  const rendered = escape(text);
+  if (!notice && Buffer.byteLength(rendered) <= maxBytes) return rendered;
+  const english = notice?.locale === "en";
+  const reportId = notice?.reportId ?? (notice?.runId ? "rpt-" + notice.runId : undefined);
+  const anchor = reportId ? reportAnchor(reportId) : "";
+  const ids = notice?.findings.slice(0, 6).map(({ fingerprint }) => fingerprint).filter((id) => /^[a-zA-Z0-9_-]{1,32}$/u.test(id)) ?? [];
+  const more = (notice?.findings.length ?? 0) - ids.length;
+  const references = ids.length ? " · " + (english ? "Findings " : "问题 ") + ids.join(", ") + (more > 0 ? " +" + more : "") : "";
+  const header = anchor ? anchor + references + "\n" : "";
+  if (Buffer.byteLength(header + rendered) <= maxBytes) return header + rendered;
+
+  let link = "";
+  if (notice?.runId && reportId) {
+    const params = new URLSearchParams({
+      ...(notice.workspaceUid ? { workspace: notice.workspaceUid } : {}),
+      run: notice.runId, report: reportId,
+    });
+    const path = "/admin?" + params;
+    const base = notice.publicBaseUrl && URL.parse(notice.publicBaseUrl);
+    const trusted = base && base.protocol === "https:" && !base.username && !base.password && !base.hash && !base.search;
+    const address = trusted ? base.href.replace(/\/+$/u, "") + path : path;
+    link = escape((english ? "Full report after signing in to AICR · " : "登录 AICR 查看完整报告 · ") + address) + "\n";
+  }
+  // An excessively long configured base must not displace the report reference.
+  if (Buffer.byteLength(header + link) > maxBytes / 2) {
+    link = english ? "Sign in to AICR and open this report.\n" : "请登录 AICR 按编号查看完整报告。\n";
+  }
+  const suffix = english ? "\n… (excerpt)" : "\n…（节选）";
+  const available = maxBytes - Buffer.byteLength(header + link + suffix);
+  const bytes = Buffer.from(rendered);
+  const excerpt = new TextDecoder().decode(bytes.subarray(0, Math.max(0, available)), { stream: true });
+  return header + link + excerpt + suffix;
 }

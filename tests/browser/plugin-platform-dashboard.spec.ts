@@ -1,5 +1,6 @@
+import { createHmac, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
-import type { WorkspaceOperationsView } from "@aicr/plugin-sdk/browser";
+import type { AdminFeedbackView, WorkspaceOperationsView } from "@aicr/plugin-sdk/browser";
 
 const ADMIN_TOKEN = "tok_pw_plugin_platform_admin";
 const API_TOKEN = "tok_pw_plugin_platform_api";
@@ -12,6 +13,8 @@ const ALL_MAIN_TABS = [
   "live",
   "events",
   "models",
+  "analytics",
+  "audit",
   "plugins",
   "skills",
   "knowledge",
@@ -45,7 +48,7 @@ async function switchTab(page: Page, tab: (typeof ALL_MAIN_TABS)[number]) {
 }
 
 test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E)", () => {
-  test("enforces login gate zero-leak, session persistence across reload, logout invalidation, workspace & language switch, and renders all 11 admin tabs cleanly on desktop and narrow viewport", async ({ page }, info) => {
+  test("enforces login gate zero-leak, session persistence across reload, logout invalidation, workspace & language switch, and renders all 13 admin tabs cleanly on desktop and narrow viewport", async ({ page }, info) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
     const initialLocale = info.project.name === "narrow" ? "zh-CN" : "en";
@@ -53,6 +56,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     // 1. Unauthenticated GET /admin MUST render ONLY #login-view with ZERO backend metadata leak!
     const unauthRes = await page.goto(`/admin?locale=${initialLocale}`, { waitUntil: "domcontentloaded" });
     expect(unauthRes?.status()).toBe(200);
+    await expect(page).toHaveTitle(initialLocale === "zh-CN" ? "AICodeReviewer 管理后台登录" : "AICodeReviewer Admin Sign In");
     const rawHtml = await page.content();
     await expect(page.getByTestId("login-view")).toBeVisible();
     for (const forbidden of [
@@ -73,7 +77,12 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
 
     // Check login page narrow overflow & language toggle
     const loginOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    expect(loginOverflow).toBeLessThanOrEqual(2);
+    expect(loginOverflow).toBe(0);
+    const anonymousHome = await page.request.get("/");
+    expect(anonymousHome.status()).toBe(200);
+    const home = await anonymousHome.text();
+    expect(home).toContain("AICodeReviewer");
+    expect(home).not.toContain("payments-core");
 
     // 2. Wrong password shows error and stays on login gate
     await page.locator("#login-form [name=username]").fill(ADMIN_USER);
@@ -86,7 +95,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await page.locator("#login-form [name=password]").fill(ADMIN_PASS);
     await page.getByTestId("login-submit").click();
     await expect(page.getByTestId("app-title")).toHaveText(
-      initialLocale === "zh-CN" ? "AICodeReviewer 插件平台管理端" : "AICodeReviewer Plugin Platform Admin",
+      initialLocale === "zh-CN" ? "AICodeReviewer 管理后台" : "AICodeReviewer Admin Console",
     );
     await expect(page.getByTestId("current-user")).toContainText(ADMIN_USER);
     await expect(page.getByTestId("active-generation")).not.toContainText(/uninitialized/iu);
@@ -97,12 +106,23 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByTestId("app-title")).toBeVisible();
     await expect(page.getByTestId("login-view")).toHaveCount(0);
+    const origin = new URL(page.url()).origin;
+    const sessionHeaders = { "x-aicr-csrf": "1", "x-aicr-workspace": "default" };
+    const crossOrigin = await page.request.post("/api/admin/config/preview", {
+      headers: { ...sessionHeaders, origin: "https://cross-origin.invalid" },
+      data: { scope: "workspace", action: "edit", payload: { language: "en" } },
+    });
+    expect(crossOrigin.status()).toBe(403);
+    const apply = await page.request.post("/api/admin/skills/optimizations/sug-1/apply", {
+      headers: { ...sessionHeaders, origin }, data: {},
+    });
+    expect(apply.status()).toBe(405);
 
     // 4. Switch language zh-CN <-> en in place without losing session
     const nextLangTestId = initialLocale === "zh-CN" ? "lang-en" : "lang-zh";
     await page.getByTestId(nextLangTestId).click();
     await expect(page.getByTestId("app-title")).toHaveText(
-      initialLocale === "zh-CN" ? "AICodeReviewer Plugin Platform Admin" : "AICodeReviewer 插件平台管理端",
+      initialLocale === "zh-CN" ? "AICodeReviewer Admin Console" : "AICodeReviewer 管理后台",
     );
     const restoreLangTestId = initialLocale === "zh-CN" ? "lang-zh" : "lang-en";
     await page.getByTestId(restoreLangTestId).click();
@@ -111,12 +131,27 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await page.getByTestId("workspace-select").selectOption("payments-core");
     await expect(page.getByTestId("workspace-select")).toHaveValue("payments-core");
 
-    // 6. Visit ALL 11 tabs and verify visible rendering + ZERO horizontal overflow
-    for (const tab of ALL_MAIN_TABS) {
-      await switchTab(page, tab);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      expect(overflow, `horizontal overflow on tab ${tab} (${info.project.name})`).toBeLessThanOrEqual(2);
+    // 6. Visit ALL 13 tabs and verify visible rendering + ZERO horizontal overflow
+    for (const lang of ["zh", "en"] as const) {
+      await page.getByTestId("lang-" + lang).click();
+      await expect(page).toHaveTitle(lang === "zh" ? "AICodeReviewer 管理后台" : "AICodeReviewer Admin Console");
+      for (const tab of ALL_MAIN_TABS) {
+        await switchTab(page, tab);
+        const bounds = await page.evaluate(() => {
+          const buttons = [...document.querySelectorAll<HTMLElement>(".topbar button, .main-tab-btn, .inline-control span, .sub-tabs button, .panel-bar button")];
+          return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            invalid: buttons.filter((button) => {
+              const rect = button.getBoundingClientRect();
+              if (!rect.width || button.closest("#live li")) return false;
+              const text = document.createRange();
+              text.selectNodeContents(button);
+              return rect.left < 0 || rect.right > innerWidth || [...text.getClientRects()].length > 1;
+            }).map((button) => button.textContent) };
+        });
+        expect(bounds, tab + " " + lang + " " + info.project.name).toEqual({ overflow: 0, invalid: [] });
+      }
     }
+    await page.getByTestId(restoreLangTestId).click();
 
     // 7. Verify key data in Models, Plugins & Routes, Templates, Config
     await switchTab(page, "models");
@@ -129,13 +164,19 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(page.locator("#plugins")).toContainText("@aicr/plugin-knowledge-llm-wiki");
     await expect(page.locator("#plugins")).toContainText("@aicr/plugin-knowledge-codegraph");
     await expect(page.getByTestId("mounted-routes-table")).toBeVisible();
-    await expect(page.getByTestId("mounted-routes-table")).toContainText("/webhooks/github");
+    const routes = page.getByTestId("mounted-routes-table");
+    await expect(routes).toContainText("/webhooks/github");
+    await page.getByTestId("routes-scope-select").selectOption("workspace");
+    await expect(routes).not.toContainText("/integration/plugins-narrow");
+    await page.getByTestId("routes-scope-select").selectOption("all");
+    await expect(routes).toContainText("/integration/plugins-narrow");
     const routeCount = Number((await page.getByTestId("routes-count").textContent()) ?? "0");
     expect(routeCount).toBeGreaterThanOrEqual(1);
 
     await switchTab(page, "templates");
     await expect(page.getByTestId("templates-table")).toBeVisible();
     await expect(page.getByTestId("templates-table")).not.toContainText("MISMATCH");
+    await expect(page.getByTestId("templates-table")).toContainText("reliability");
     await expect(page.getByTestId("templates-summary")).toContainText("0");
     await page.locator('[data-template-preview="aicr.policy.skills/audit-coverage"]').click();
     await expect(page.getByTestId("template-preview-box")).toContainText("zh-CN");
@@ -144,6 +185,15 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await switchTab(page, "config");
     await expect(page.getByTestId("config-inheritance-table")).toContainText("skills.model_routing_ratio");
     await expect(page.getByTestId("config-inheritance-table")).toContainText("0.8");
+    const download = page.waitForEvent("download");
+    await page.getByTestId("config-export").click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe("config-workspace.yaml");
+    const exported = await (await file.createReadStream()).toArray();
+    const yaml = Buffer.concat(exported).toString("utf8");
+    expect(yaml).toContain("payments-core");
+    expect(yaml).not.toContain("AICR_FIXTURE_GH_SECRET");
+    expect(yaml).not.toContain("fixture-gh-webhook-secret");
 
     await switchTab(page, "skills");
     await expect(page.getByTestId("skill-policy-notice")).toContainText(
@@ -423,19 +473,32 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(page.locator('[data-template="aicr.policy.skills/description-evidence"]')).toHaveCount(1);
   });
 
-  test("enforces config preview/publish/CAS 409 conflict/rollback in UI and API, 405 skill auto-apply block, Prometheus metrics, and auth isolation", async ({ page }) => {
+  test("enforces config preview/publish/CAS 409 conflict/rollback in UI and API, 405 skill auto-apply block, Prometheus metrics, and auth isolation on desktop and narrow viewport", async ({ page }) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
 
     // 1. UI Config Preview -> Publish -> History -> Rollback loop via cookie session
     await loginAsAdmin(page, { locale: "en", workspace: "payments-core", tab: "config" });
-    await page.getByTestId("config-draft-input").fill(JSON.stringify({ rolloutPercent: 75, uiTest: true }, null, 2));
+    await page.locator("[data-config-draft] details > summary").last().click();
+    await page.getByTestId("config-draft-input").fill(JSON.stringify({ skills: { model_routing_ratio: 0.76 } }, null, 2));
     await page.getByTestId("config-preview-btn").click();
     await expect(page.getByTestId("config-action-status")).toContainText("cand-");
+    const stale = await page.context().newPage();
+    await stale.goto("/admin?locale=en&workspace=payments-core#config");
+    await stale.getByTestId("config-group").selectOption("skills");
+    await stale.locator('[data-field="skills.model_routing_ratio"]').fill("0.71");
+    await stale.getByTestId("config-preview-btn").click();
+    await expect(stale.getByTestId("config-action-status")).toContainText("cand-");
     await page.getByTestId("config-publish-btn").click();
     await expect(page.getByTestId("config-action-status")).toContainText("gen-");
     await expect(page.getByTestId("config-history-table")).toContainText("gen-");
     await expect(page.getByTestId("active-generation")).toContainText("gen-");
+    const rejected = stale.waitForResponse((r) => r.url().includes("/config/publish"));
+    await stale.getByTestId("config-publish-btn").click();
+    expect((await rejected).status()).toBe(409);
+    await expect(stale.getByTestId("config-action-status")).toContainText("409");
+    await expect(stale.getByTestId("config-publish-btn")).toBeDisabled();
+    await stale.close();
 
     // 2. API CAS 409 conflict, publish gen-next, rollback, 405 auto-apply, Prometheus metrics, Bearer auth isolation
     const apiResult = await page.evaluate(
@@ -454,13 +517,13 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
         const p2 = await fetch("/api/admin/config/preview", {
           method: "POST",
           headers: adminHdrs,
-          body: JSON.stringify({ payload: { rolloutPercent: 80 } }),
+          body: JSON.stringify({ expectedGeneration: latestGen, payload: { skills: { model_routing_ratio: 0.78 } } }),
         }).then((r) => r.json());
         const conflictStatus = (
           await fetch("/api/admin/config/publish", {
             method: "POST",
             headers: adminHdrs,
-            body: JSON.stringify({ candidateId: p2.candidateId, expectedGeneration: null }),
+            body: JSON.stringify({ candidateId: p2.candidateId, digest: p2.digest, operationId: p2.operationId, expectedGeneration: null }),
           })
         ).status;
 
@@ -468,12 +531,17 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
         const pub2 = await fetch("/api/admin/config/publish", {
           method: "POST",
           headers: adminHdrs,
-          body: JSON.stringify({ candidateId: p2.candidateId, expectedGeneration: latestGen }),
+          body: JSON.stringify({ candidateId: p2.candidateId, digest: p2.digest, operationId: p2.operationId, expectedGeneration: latestGen }),
+        }).then((r) => r.json());
+        const stagedRollback = await fetch("/api/admin/config/preview", {
+          method: "POST", headers: adminHdrs,
+          body: JSON.stringify({ action: "rollback", targetGeneration: latestGen, expectedGeneration: pub2.generation }),
         }).then((r) => r.json());
         const rb = await fetch("/api/admin/config/rollback", {
           method: "POST",
           headers: adminHdrs,
-          body: JSON.stringify({ targetGeneration: latestGen }),
+          body: JSON.stringify({ candidateId: stagedRollback.candidateId, digest: stagedRollback.digest,
+            operationId: stagedRollback.operationId, expectedGeneration: pub2.generation }),
         }).then((r) => r.json());
 
         // Skill auto-apply MUST return 405
@@ -502,7 +570,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
           gen2: pub2.generation,
           rolledBackTo: rb.rolledBackTo,
           applyStatus,
-          hasMetrics: metricsText.includes("# HELP") || metricsText.includes("aicr_") || metricsText.length >= 0,
+          hasMetrics: metricsText.includes("# HELP") || metricsText.includes("aicr_"),
           machineAuthDenied,
           machineNotFound,
         };
@@ -520,6 +588,25 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     expect(apiResult.hasMetrics).toBe(true);
     expect(apiResult.machineAuthDenied).toBe(403);
     expect(apiResult.machineNotFound).toBe(404);
+    // Restore the baseline for the next viewport through the same reviewed UI.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const target = page.getByTestId("config-history-table").locator("tbody tr").filter({ has: page.getByText(apiResult.gen2, { exact: true }) });
+    await target.getByRole("button").click();
+    await expect(page.getByTestId("config-diff-table")).toContainText("0.78");
+    await page.getByTestId("config-publish-btn").click();
+    await expect(page.getByTestId("config-inheritance-table")).toContainText("0.78");
+    await page.getByTestId("config-group").selectOption("skills");
+    await page.getByTestId("config-inherit").click();
+    await page.getByTestId("config-preview-btn").click();
+    await expect(page.getByTestId("config-diff-table")).toContainText("0.75");
+    await page.getByTestId("config-publish-btn").click();
+    const inherited = page.getByTestId("config-inheritance-table").locator("tbody tr").filter({ hasText: "skills.model_routing_ratio" });
+    await expect(inherited).toContainText("0.75");
+    await expect(inherited).toContainText("Default");
+    await page.getByTestId("config-reset").click();
+    await expect(page.getByTestId("config-diff-table")).toContainText("model_routing_ratio");
+    await page.getByTestId("config-publish-btn").click();
+    await expect(page.getByTestId("config-action-status")).toContainText("gen-");
     expect(pageErrors).toEqual([]);
   });
 
@@ -719,12 +806,259 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     const otherLang = locale === "zh-CN" ? "lang-en" : "lang-zh";
     await page.getByTestId(otherLang).click();
     await expect(page.getByTestId("app-title")).toHaveText(
-      locale === "zh-CN" ? "AICodeReviewer Plugin Platform Admin" : "AICodeReviewer 插件平台管理端",
+      locale === "zh-CN" ? "AICodeReviewer Admin Console" : "AICodeReviewer 管理后台",
     );
     await expect(page.locator("#review-header")).toBeVisible();
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    expect(overflow).toBeLessThanOrEqual(2);
+    expect(overflow).toBe(0);
     expect(pageErrors).toEqual([]);
+  });
+
+  test("previews legacy migration and publishes an inherited candidate chain with live long-report replay on desktop and narrow viewport", async ({ page, request }, info) => {
+    const locale = info.project.name === "narrow" ? "zh-CN" : "en";
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await loginAsAdmin(page, { locale, workspace: "default", tab: "config" });
+    const status = page.getByTestId("config-action-status");
+    const publish = page.getByTestId("config-publish-btn");
+    const diff = page.getByTestId("config-diff-table");
+    const reset = async () => {
+      await page.getByTestId("config-reset").click();
+      await expect(diff).toBeVisible();
+      await publish.click();
+      await expect(status).toContainText("gen-");
+      await expect(diff).toHaveCount(0);
+    };
+    const legacy = page.getByTestId("config-history-table").locator("tbody tr").filter({ hasText: /gen-1\D/u });
+    await legacy.getByRole("button").click();
+    const migration = page.getByTestId("config-migration-table");
+    await expect(migration.getByLabel("workspaces.default.unsupported")).toBeDisabled();
+    await expect(publish).toBeDisabled();
+    await migration.getByLabel("workspaces.default.skills.model_routing_ratio").check();
+    await page.getByTestId("config-convert-btn").click();
+    await expect(diff).toContainText("0.67");
+    await expect(diff).not.toContainText("unsupported");
+    await expect(migration.getByLabel("workspaces.default.skills.model_routing_ratio")).toBeChecked();
+    await publish.click();
+    await expect(status).toContainText("gen-");
+    await expect(page.getByTestId("config-inheritance-table")).toContainText("0.67");
+    await reset();
+    const scope = page.getByTestId("config-scope");
+    await scope.selectOption("defaults");
+    const group = page.getByTestId("config-group");
+    await group.selectOption("model_chains");
+    const key = page.locator('[data-new-key="model_chains"]');
+    await key.fill("browserchain");
+    await key.locator("..").getByRole("button").click();
+    const chain = page.locator('[data-chain="model_chains.browserchain"]');
+    const primary = chain.locator('[data-candidate="0"]');
+    await primary.locator("select").first().selectOption("anthropic-claude");
+    await primary.locator("select").nth(1).selectOption("fixture-b");
+    await primary.locator('input[type="number"]').fill("20000");
+    await chain.locator(":scope > .inline-form > button").click();
+    const backup = chain.locator('[data-candidate="1"]');
+    await backup.locator("select").first().selectOption("openai-compatible-backup");
+    const efforts = backup.locator("select").nth(1);
+    await expect(efforts).not.toContainText("fixture-b");
+    await efforts.selectOption("fixture-c");
+    await expect(backup.locator('input[type="number"]')).toHaveValue("");
+    await group.selectOption("model_chain");
+    await page.locator('input[data-field="model_chain.primary"]').fill("browserchain");
+    await page.locator('[data-field="model_chain.fallbacks"] .inline-form button').last().click();
+    const poolKey = page.locator('[data-new-key="model_chain.rate_limit_pools"]');
+    await page.locator('details[data-field="model_chain.rate_limit_pools"] > summary').click();
+    await poolKey.fill("anthropic-claude");
+    await poolKey.locator("..").getByRole("button").click();
+    await page.locator('input[data-field="model_chain.rate_limit_pools.anthropic-claude"]').fill("fixture-pool");
+    await group.selectOption("rate_limit_pool_policies");
+    const policyName = page.locator('[data-new-key="rate_limit_pool_policies"]');
+    await policyName.fill("fixture-pool");
+    await policyName.locator("..").getByRole("button").click();
+    const path = "rate_limit_pool_policies.fixture-pool";
+    await page.locator('details[data-field="' + path + '"] > summary').click();
+    await page.locator('details[data-field="' + path + '.priority"] > summary').click();
+    await page.locator('input[data-field="' + path + '.priority.role"]').fill("primary");
+    await page.locator('input[data-field="' + path + '.priority.purpose"]').fill("formal_review");
+    await page.locator('select[data-field="' + path + '.priority.complexity"]').selectOption("high");
+    await page.getByTestId("config-preview-btn").click();
+    await expect(diff).toContainText("browserchain");
+    await publish.click();
+    await expect(status).toContainText("gen-");
+    await expect(diff).toHaveCount(0);
+    await scope.selectOption("workspace");
+    await expect(page.getByTestId("config-inheritance-table")).toContainText("browserchain");
+    const targetId = "hot-" + info.project.name;
+    const submitted = await request.post("/api/reviews", {
+      headers: { authorization: `Bearer ${API_TOKEN}` },
+      data: {
+        intent: { sourceInstanceId: "browser-fixture", sourceEventId: targetId, repositoryId: "browser/long-report",
+          targetKind: "manual", targetId, action: "review" },
+        targetRef: { head: "HEAD" },
+      },
+    });
+    expect(submitted.status()).toBe(202);
+    const { runId } = await submitted.json() as { runId: string };
+    const getReport = async () => {
+      const result = await request.get(`/api/admin/runs/${runId}/report`, { headers: { authorization: `Bearer ${ADMIN_TOKEN}` } });
+      return (await result.json() as { report?: { reportId: string; summary: string } }).report;
+    };
+    await expect.poll(async () => (await getReport())?.summary?.slice(0, 65))
+      .toContain("Browser wire / fixture-primary / fixture-b / 20000");
+    const report = (await getReport())!;
+    expect(report.summary).toMatch(/REPORT_END$/u);
+    await page.goto("/admin?" + new URLSearchParams({ locale, workspace: "default", run: runId, report: report.reportId }));
+    const text = page.getByTestId("full-report");
+    await expect(text).toContainText("REPORT_END");
+    expect(await text.textContent()).toBe(report.summary);
+    await expect(page.locator('[data-run-tab="report"]')).toHaveAttribute("aria-selected", "true");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await page.locator('[data-run-tab="models"]').click();
+    const replay = page.getByTestId("model-replay");
+    const dispatched = replay.locator('[data-event="model.dispatched"]').first();
+    await dispatched.locator("summary").click();
+    await expect(dispatched).toContainText("fixture-b");
+    await expect(dispatched).toContainText("20000");
+    const answer = replay.locator('[data-event="model.response"]').first();
+    await answer.locator("summary").click();
+    await expect(answer).toContainText("stop");
+    await expect(answer).not.toContainText("REPORT_END");
+    await switchTab(page, "models");
+    await expect(page.getByTestId("telemetry-table")).toContainText("fixture-b");
+    await expect(page.getByTestId("telemetry-table")).toContainText("fixture-primary");
+    await expect(page.getByTestId("pool-status")).toContainText("fixture-pool");
+    await expect(page.getByTestId("pool-status")).toContainText("primary · formal_review · high");
+    await expect(page.getByTestId("models-chains")).toContainText("fixture-c");
+    await switchTab(page, "analytics");
+    const analytics = page.locator("[data-analytics-root]");
+    await analytics.locator("select").first().selectOption("all");
+    await analytics.locator("select").nth(1).selectOption("7d");
+    await expect(analytics.getByTestId("global-projects")).toContainText("payments-core");
+    await expect(analytics.getByTestId("global-feedback")).toBeVisible();
+    await expect(analytics.getByTestId("needs-review")).toBeVisible();
+    await switchTab(page, "audit");
+    const audit = page.locator("[data-audit-root]");
+    await audit.locator("select").nth(1).selectOption("config");
+    await expect(audit.getByTestId("audit-log").first()).toContainText("publish");
+    await switchTab(page, "config");
+    await scope.selectOption("defaults");
+    await reset();
+    expect(errors).toEqual([]);
+  });
+
+  test("recalculates quality after reviewing a signed low-confidence GitHub reply on desktop and narrow viewport", async ({ request, page }, info) => {
+    const workspace = "browser-feedback";
+    const repositoryId = "browser/feedback";
+    const zh = info.project.name === "narrow";
+    const issue = zh ? 52 : 51;
+    const headers = { authorization: `Bearer ${API_TOKEN}`, "x-aicr-workspace": workspace };
+    const submitted = await request.post("/api/reviews", {
+      headers,
+      data: {
+        intent: { sourceInstanceId: "browser-fixture", sourceEventId: "issue-" + issue, repositoryId,
+          targetKind: "pull_request", targetId: String(issue), action: "review" },
+        targetRef: { base: "HEAD^", head: "HEAD" },
+      },
+    });
+    expect(submitted.status()).toBe(202);
+    const { runId } = await submitted.json() as { runId: string };
+    await expect.poll(async () => {
+      const status = await request.get("/api/reviews/" + runId, { headers });
+      const { run, deliveries } = await status.json();
+      return [run.status, run.report?.findings.length, deliveries.filter((item: { state: string }) => item.state === "confirmed").length];
+    }).toEqual(["completed", 1, 1]);
+    const data = JSON.stringify({
+      repository: { full_name: repositoryId }, sender: { id: 27 }, issue: { number: issue, pull_request: {} }, action: "created",
+      comment: { id: issue * 10, user: { id: 27 }, body: "@review-bot This may be intentional. " + issue },
+    });
+    const response = await request.post("/webhooks/github", {
+      data,
+      headers: {
+        "x-github-event": "issue_comment", "x-github-delivery": randomUUID(), "content-type": "application/json",
+        "x-hub-signature-256": "sha256=" + createHmac("sha256", "browser-feedback-signing-fixture").update(data).digest("hex"),
+      },
+    });
+    expect(response.status()).toBe(202);
+    const feedback = async () => {
+      const result = await request.get("/api/admin/feedback", {
+        headers: { authorization: `Bearer ${ADMIN_TOKEN}`, "x-aicr-workspace": workspace },
+      });
+      expect(result.status()).toBe(200);
+      return await result.json() as AdminFeedbackView;
+    };
+    await expect.poll(async () => (await feedback()).items.find((item) => item.runId === runId)?.status).toBe("needs_review");
+    const pending = await feedback();
+    const item = pending.items.find((item) => item.runId === runId)!;
+    expect(item.confidence).toBe(0.3);
+    await loginAsAdmin(page, { workspace, locale: zh ? "zh-CN" : "en", tab: "analytics" });
+    const panel = page.locator("[data-feedback-review]");
+    await expect(panel.locator('[data-kpi="review"] .kpi-value')).toHaveText("1");
+    const card = page.locator('[data-feedback-id="' + item.id + '"]');
+    await expect(card).toContainText("Ambiguous fixture reply");
+    await card.locator("select").selectOption("false_positive");
+    const saved = page.waitForResponse((res) => res.url().endsWith("/review") && res.request().method() === "POST");
+    await card.locator(".btn-row button").nth(1).click();
+    expect((await saved).status()).toBe(200);
+    await expect(panel.locator('[data-kpi="review"] .kpi-value')).toHaveText("0");
+    await expect(panel.locator('[data-kpi="rejected"] .kpi-value')).toHaveText("100.0%");
+    await expect(card.locator("select")).toHaveCount(0);
+    const updated = await feedback();
+    expect(updated.summary.falsePositive).toBe(pending.summary.falsePositive + 1);
+    expect(updated.summary.sampleSize).toBe(pending.summary.sampleSize + 1);
+    await card.getByRole("button").click();
+    await page.locator('[data-run-tab="report"]').click();
+    await expect(page.locator("#review-tab-panel [data-feedback-id]")).toContainText("Ambiguous fixture reply");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  });
+
+  test("preserves inherited inline chains when editing evaluation weights on desktop and narrow viewport", async ({ page }, info) => {
+    const workspace = "docs-sandbox";
+    await loginAsAdmin(page, { workspace, locale: info.project.name === "desktop" ? "en" : "zh-CN", tab: "config" });
+    const group = page.getByTestId("config-group");
+    await group.selectOption("review_routing");
+    const row = "review_routing.eval_candidates.0";
+    const chain = page.locator('[data-chain="' + row + '.chain"]');
+    const primary = chain.locator('[data-candidate="0"]');
+    const effort = primary.locator("select").nth(1);
+    await page.locator('details[data-field="' + row + '"] > summary').click();
+    await expect(effort).toHaveValue("fixture-a");
+    await expect(primary.locator('input[type="number"]')).toHaveValue("16000");
+    await page.locator('input[data-field="' + row + '.weight"]').fill("7");
+    const draft = page.getByTestId("config-draft-input");
+    const expected = [
+      { id: "object", weight: 7, chain: {
+        primary: { binding: "anthropic-claude", reasoning_effort: "fixture-a", max_output_tokens: 16000 },
+        fallbacks: [{ binding: "openai-compatible-backup", reasoning_effort: "fixture-c" }], retry: { max_attempts: 2 },
+      } },
+      { id: "list", weight: 2, chain: ["openai-compatible-backup", { binding: "anthropic-claude", reasoning_effort: "fixture-b" }] },
+    ];
+    const check = async () => {
+      expect(JSON.parse(await draft.inputValue())).toEqual({ review_routing: { eval_candidates: expected } });
+      await page.getByTestId("config-preview-btn").click();
+      const diff = page.getByTestId("config-diff-table");
+      await expect(diff).toContainText("fixture-c");
+      await expect(diff).not.toContainText("inline:");
+      await page.getByTestId("config-publish-btn").click();
+      await expect(page.getByTestId("config-action-status")).toContainText("gen-");
+      const active = await page.request.get("/api/admin/effective-config?workspace=" + workspace);
+      expect(active.status()).toBe(200);
+      const config = await active.json();
+      expect(config.layer.review_routing.eval_candidates).toEqual(expected);
+      expect(config.editorValues.review_routing.eval_candidates).toEqual(expected);
+      expect(config.review_routing.eval_candidates[0].chain).toMatch(/^inline:/u);
+    };
+    await check();
+    await expect(effort).toHaveValue("fixture-a");
+    await page.locator('details[data-field="' + row + '"] > summary').click();
+    await effort.selectOption("fixture-b");
+    expected[0]!.chain = {
+      primary: { binding: "anthropic-claude", reasoning_effort: "fixture-b", max_output_tokens: 16000 },
+      fallbacks: [{ binding: "openai-compatible-backup", reasoning_effort: "fixture-c" }], retry: { max_attempts: 2 },
+    };
+    await check();
+    await page.getByTestId("config-reset").click();
+    await expect(page.getByTestId("config-diff-table")).toContainText("fixture-b");
+    await page.getByTestId("config-publish-btn").click();
+    await expect(page.getByTestId("config-action-status")).toContainText("gen-");
   });
 });

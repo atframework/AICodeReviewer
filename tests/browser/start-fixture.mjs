@@ -11,12 +11,26 @@ import { join, resolve } from "node:path";
 
 import { hashPassword } from "../../plugins/auth/local/dist/index.js";
 import { readPluginArtifact } from "../../packages/plugin-host/dist/index.js";
-import { Port, SDK_VERSION } from "../../packages/plugin-sdk/dist/index.js";
+import { digestStructured, Port, SDK_VERSION } from "../../packages/plugin-sdk/dist/index.js";
+import { createTestCall } from "../../packages/plugin-sdk/dist/testing/index.js";
+import { createSqliteStorageBundle } from "../../plugins/storage/sqlite/dist/index.js";
 import { PluginDataBlob } from "../../packages/plugin-sdk/dist/contracts/storage.js";
 
 const dataDir = resolve("build/tmp/playwright-platform-data");
 rmSync(dataDir, { recursive: true, force: true });
 mkdirSync(dataDir, { recursive: true });
+// A v1.1 untyped record must be visible for migration but must not be active.
+const initial = createSqliteStorageBundle({ dbPath: join(dataDir, "platform.sqlite") });
+try {
+  const payload = { workspaces: { default: { skills: { model_routing_ratio: 0.67 }, unsupported: true } } };
+  const call = createTestCall();
+  const staged = await initial.configStore.stage({
+    payload, inputDigest: digestStructured(payload), expectedVersion: null, operationId: "browser-legacy",
+  }, call);
+  await initial.configStore.publish({ candidateId: staged.candidateId, expectedGeneration: null }, call);
+} finally {
+  initial.close();
+}
 const repository = join(dataDir, "review-fixture");
 mkdirSync(repository);
 const git = (...args) => execFileSync("git", args, { cwd: repository, windowsHide: true });
@@ -77,7 +91,12 @@ const model = createServer((req, res) => {
   const chunks = [];
   req.on("data", (chunk) => chunks.push(chunk));
   req.once("end", () => {
-    const { messages, tools: reqTools = [] } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (req.url?.startsWith("/github/")) {
+      res.writeHead(201, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: 55 }));
+      return;
+    }
+    const { messages, model: requestedModel, reasoning_effort: requestedEffort, max_tokens: requestedLimit, tools: reqTools = [] } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const wireToolName = (logicalName) => {
       const match = reqTools.find((t) =>
         t?.function?.name === logicalName || (t?.function?.description ?? "").startsWith(`[${logicalName}] `)
@@ -85,13 +104,19 @@ const model = createServer((req, res) => {
       return match?.function?.name ?? logicalName;
     };
     const text = messages.filter(({ role }) => role === "user").map(({ content }) => content).join("\n");
+    const feedback = text.includes("Review repository browser/feedback");
+    const classify = requestedModel === "fixture-backup";
+    const longReport = text.includes("Review repository browser/long-report");
     const manual = text.includes("Review repository browser/skill");
     const approved = text.includes("BROWSER_CONFIRMED_GREETING_POLICY");
     const planning = text.includes("Review repository browser/plan");
     const evidence = text.includes("Independently inspect sample.ts at line 1");
     const toolResults = messages.filter(({ role }) => role === "tool").length;
     let tool;
-    if (manual && !approved) tool = { name: "aicr.get_review_context", args: {} };
+    if (feedback && !toolResults) tool = { name: "aicr.report_problem", args: {
+      file: "sample.ts", line: 1, title: "Changed greeting", description: "Initial value changed", severity: "medium",
+    } };
+    else if (manual && !approved) tool = { name: "aicr.get_review_context", args: {} };
     else if ((planning || evidence) && toolResults === 0) tool = {
       name: "aicr.fetch_more_context", args: { path: "sample.ts", startLine: 1, endLine: 1 },
     };
@@ -102,12 +127,13 @@ const model = createServer((req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
         id: "browser-review", choices: [{ finish_reason: tools.length ? "tool_calls" : "stop", message: {
-          content: approved ? "Browser review used the confirmed skill"
+          content: classify ? JSON.stringify({ category: "confirmed", confidence: 0.3, reason: "Ambiguous fixture reply" }) : longReport ? ["Browser wire", requestedModel, requestedEffort, requestedLimit, "Review 🙂 ".repeat(1500), "REPORT_END"].join(" / ")
+            : approved ? "Browser review used the confirmed skill"
             : text.includes("Verify the greeting output.") ? "Browser review after follow-up"
               : evidence ? "Browser evidence check finished" : "Browser test review result",
           ...(tools.length ? { tool_calls: tools } : {}),
         } }],
-        usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 },
+        usage: { prompt_tokens: feedback ? 40000 : 100, completion_tokens: 5, total_tokens: feedback ? 40005 : 105 },
       }));
     };
     if ((manual && !approved) || (text.includes("Review repository browser/interactive") && !text.includes("Verify the greeting output."))) {
@@ -118,12 +144,15 @@ const model = createServer((req, res) => {
 model.listen(0, "127.0.0.1");
 await once(model, "listening");
 const modelEndpoint = `http://127.0.0.1:${model.address().port}/v1`;
-const allFixtureWs = "[default, payments-core, docs-sandbox, plugins-desktop, plugins-narrow]";
+const allFixtureWs = "[browser-feedback, default, payments-core, docs-sandbox, plugins-desktop, plugins-narrow]";
 const modelBindingsYaml = `    model_bindings:
       anthropic-claude:
         provider: openai_compatible
         endpoint: "${modelEndpoint}"
         model: "fixture-primary"
+        supported_reasoning_efforts: [fixture-a, fixture-b]
+        context_window_tokens: 131072
+        max_output_tokens: 32768
         api_key_env: AICR_FIXTURE_MODEL_KEY
         workspaces: ${allFixtureWs}
         input_per_mtok_micros: 3000000
@@ -132,16 +161,57 @@ const modelBindingsYaml = `    model_bindings:
         provider: openai_compatible
         endpoint: "${modelEndpoint}"
         model: "fixture-backup"
+        supported_reasoning_efforts: [fixture-c]
+        context_window_tokens: 131072
+        max_output_tokens: 32768
         api_key_env: AICR_FIXTURE_MODEL_KEY
         workspaces: ${allFixtureWs}
         input_per_mtok_micros: 1000000
         output_per_mtok_micros: 4000000
 `;
+const feedbackConfig = `    browser-feedback:
+      git_repositories:
+        browser/feedback: ./review-fixture
+      feedback:
+        classification_chain: "openai-compatible-backup"
+        confidence_threshold: 0.8
+        application_ids:
+          github: review-bot
+        authorized_members:
+          github:
+            "27": fixture-member
+      webhooks:
+        - provider: "github"
+          secret_env: AICR_BROWSER_FEEDBACK_SECRET
+          repositories: ["browser/feedback"]
+      outputs:
+        channels:
+          - id: "browser-feedback"
+            plugin_id: "@aicr/plugin-integration-github"
+            enabled: true
+            allow_private_network: true
+            endpoint: "${new URL(modelEndpoint).origin}/github"
+            repository_id: "browser/feedback"
+            token_env: AICR_BROWSER_FEEDBACK_SECRET
+`;
 writeFileSync(configPath, readFileSync(resolve("example/config.plugin-platform.yaml"), "utf8")
   .replaceAll("\r\n", "\n")
+  .replace("  defaults:\n", `  defaults:
+    review_routing:
+      eval_candidates:
+        - id: "object"
+          weight: 8
+          chain:
+            primary: { binding: anthropic-claude, reasoning_effort: fixture-a, max_output_tokens: 16000 }
+            fallbacks: [{ binding: openai-compatible-backup, reasoning_effort: fixture-c }]
+            retry: { max_attempts: 2 }
+        - id: "list"
+          weight: 2
+          chain: [openai-compatible-backup, { binding: anthropic-claude, reasoning_effort: fixture-b }]
+`)
   .replace("  host:\n", `  host:\n${modelBindingsYaml}    local_review_operators:\n      browser-operator:\n        password_hash_env: AICR_BROWSER_OPERATOR_HASH\n        workspaces: [default]\n`)
   .replace("    payments-core:\n", `    payments-core:\n      webhooks:\n        - provider: "github"\n          secret_env: "AICR_FIXTURE_GH_SECRET"\n          repositories: ["org/payments"]\n`)
-  .replace("  workspaces:\n", `  workspaces:\n${pluginConfig}    default:\n      git_repositories:\n        browser/review: ./review-fixture\n        browser/interactive: ./review-fixture\n        browser/skill: ./review-fixture\n        browser/plan: ./review-fixture\n`));
+  .replace("  workspaces:\n", `  workspaces:\n${pluginConfig}${feedbackConfig}    default:\n      git_repositories:\n        browser/review: ./review-fixture\n        browser/long-report: ./review-fixture\n        browser/interactive: ./review-fixture\n        browser/skill: ./review-fixture\n        browser/plan: ./review-fixture\n`));
 
 const child = spawn(
   process.execPath,
@@ -172,6 +242,7 @@ const child = spawn(
       AICR_ADMIN_USERNAME: "pw-admin",
       AICR_ADMIN_PASSWORD: "pw-admin-secret",
       AICR_FIXTURE_MODEL_KEY: "fixture-secret-key-do-not-leak",
+      AICR_BROWSER_FEEDBACK_SECRET: "browser-feedback-signing-fixture",
       AICR_FIXTURE_GH_SECRET: "fixture-gh-webhook-secret",
     },
   },

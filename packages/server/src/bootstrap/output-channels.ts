@@ -14,7 +14,7 @@ import { renderImSummaryMessage } from "@aicr/plugin-output-im-render";
 import { createControlledScriptDelivery } from "@aicr/plugin-output-script";
 import { createSdkError, digestStructured, ErrorCode, type BindingId, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { ReviewIntent } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery } from "@aicr/plugin-sdk/contracts/output";
+import type { Delivery, DeliveryNotice } from "@aicr/plugin-sdk/contracts/output";
 import type { PluginLockEntry } from "@aicr/plugin-sdk/manifest";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import {
@@ -24,7 +24,7 @@ import {
   type ReviewPipelineOptions,
   type ReviewReportRecord,
 } from "@aicr/review";
-import { createRestrictedEgress, IM_WEBHOOK_OUTPUT_PLUGIN, redactSecrets, type ApprovedDestination, type PluginPlatformConfig,
+import { createRestrictedEgress, IM_WEBHOOK_OUTPUT_PLUGIN, readConfigSecret, redactSecrets, resolveWorkspacePlatformConfig, type ApprovedDestination, type PluginPlatformConfig,
   type RestrictedEgressOptions } from "@aicr/runtime";
 
 import { mountHostedOutput } from "./hosted-output.js";
@@ -66,7 +66,7 @@ const commentFormats = {
 } as const;
 const isCommentTarget = (target: string) => /^[1-9][0-9]{0,14}$/u.test(target);
 const webhookFormats = new Map<string, {
-  readonly payload: (text: string) => Record<string, unknown>;
+  readonly payload: (text: string, notice?: DeliveryNotice) => Record<string, unknown>;
   readonly confirm: NonNullable<RestrictedEgressOptions["confirmResponse"]>;
 }>([
   [IM_WEBHOOK_OUTPUT_PLUGIN.Slack, slackIncomingWebhook],
@@ -106,6 +106,18 @@ export function configureOutputChannels(input: {
   const hostedChannels: ((instances: readonly Installed[], lock: ReadonlyMap<string, PluginLockEntry>) => ReturnType<typeof mountHostedOutput>)[] = [];
   const payload = async (resultRef: string, call: Call) => JSON.stringify(await input.readReport(resultRef, call));
 
+  // Both the feedback lookup and the managed issue ledger use these stable IDs.
+  function reportNotice(report: ReviewReportRecord, workspaceUid: string, locale: "zh-CN" | "en") {
+    const publicBaseUrl = input.config?.plugin_platform.admin?.public_base_url;
+    return {
+      workspaceUid, locale, runId: report.runId, reportId: report.reportId,
+      ...(publicBaseUrl ? { publicBaseUrl } : {}),
+      findings: report.findings.map((finding) => ({
+        ...finding, fingerprint: digestStructured({ file: finding.file, line: finding.line, title: finding.title }).slice(0, 16),
+      })),
+    } satisfies DeliveryNotice;
+  }
+
   function restricted(destination: ApprovedDestination, workspace?: string, tokenEnv?: string, options?: {
     readonly renderPayload: typeof payload;
     readonly resolveToken?: () => Promise<string>;
@@ -128,7 +140,7 @@ export function configureOutputChannels(input: {
         if (options?.resolveToken) {
           token = await options.resolveToken();
         } else if (tokenEnv) {
-          token = process.env[tokenEnv]?.trim();
+          token = readConfigSecret(input.config, tokenEnv)?.trim();
         } else {
           return {};
         }
@@ -152,22 +164,25 @@ export function configureOutputChannels(input: {
 
   for (const [workspace, config] of Object.entries(input.config?.plugin_platform.workspaces ?? {})) {
     const channels = new Map<string, Channel>();
+    const applications = input.config ? resolveWorkspacePlatformConfig(input.config, workspace).feedback.application_ids : undefined;
     for (const channel of config.outputs?.channels ?? []) {
       if (!channel.enabled) continue;
       if (channels.has(channel.id)) throw createSdkError(ErrorCode.Conflict, "errors.output_binding_duplicate", { args: { workspace, id: channel.id } });
       const binding = digestStructured([workspace, channel]);
       const id = channel.id;
+      const application = applications?.[channel.plugin_id.replace(/^@aicr\/plugin-integration-/u, "")];
       const target = {
         destination: id, channel: channel.plugin_id, externalId: id, binding,
+        ...(application ? { feedbackAppDigest: digestStructured(application) } : {}),
         ...(channel.no_problem_policy === "skip" ? { skipWithoutFindings: true } : {}),
       };
       const webhook = channel.plugin_id === IM_WEBHOOK_OUTPUT_PLUGIN.Telegram && channel.telegram_chat_id
         ? telegramBotOutput(channel.telegram_chat_id) : webhookFormats.get(channel.plugin_id);
       if (webhook && channel.webhook_url_env) {
         const environment = channel.webhook_url_env;
-        const configured = process.env[environment]?.trim();
+        const configured = readConfigSecret(input.config, environment)?.trim();
         const signingEnv = channel.webhook_signing_secret_env;
-        const signingSecret = signingEnv ? process.env[signingEnv]?.trim() : undefined;
+        const signingSecret = signingEnv ? readConfigSecret(input.config, signingEnv)?.trim() : undefined;
         if (!configured || (signingEnv && !signingSecret)) {
           throw createSdkError(ErrorCode.Denied, "errors.output_credential_missing", { args: { workspace, id } });
         }
@@ -187,7 +202,8 @@ export function configureOutputChannels(input: {
         channels.set(id, { target: { ...target, binding: webhookBinding }, forWebhook(repository) {
           return http(destination, workspace, undefined, {
             assertCurrentDestination() {
-              if (process.env[environment]?.trim() !== configured || (signingEnv && process.env[signingEnv]?.trim() !== signingSecret)) {
+              if (readConfigSecret(input.config, environment)?.trim() !== configured ||
+                  (signingEnv && readConfigSecret(input.config, signingEnv)?.trim() !== signingSecret)) {
                 throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
               }
             },
@@ -197,9 +213,9 @@ export function configureOutputChannels(input: {
               const report = await input.readReport(resultRef, call);
               const text = renderImSummaryMessage({
                 locale, repo: redactSecrets(repository).redacted, revision: report.revision,
-                findingCount: report.findings.length, summary: redactSecrets(report.summary).redacted,
+                findingCount: report.findings.length, incomplete: !!report.uncoveredNodes?.length, summary: redactSecrets(report.summary).redacted,
               });
-              return JSON.stringify(webhook.payload(text));
+              return JSON.stringify(webhook.payload(text, reportNotice(report, workspace, locale)));
             },
           });
         } });
@@ -239,7 +255,7 @@ export function configureOutputChannels(input: {
         let githubAppService: GithubAppTokenService | undefined;
         const resolveGithubAppToken = usesGithubApp
           ? async () => {
-              const rawKey = process.env[channel.private_key_env!]?.trim();
+              const rawKey = readConfigSecret(input.config, channel.private_key_env!)?.trim();
               if (!rawKey) throw createSdkError(ErrorCode.Denied, "errors.output_credential_missing", { args: { workspace, id } });
               githubAppService ??= new GithubAppTokenService({
                 appId: channel.app_id!,
@@ -306,14 +322,7 @@ export function configureOutputChannels(input: {
                       } satisfies ManagedIssueLedgerRecord,
                     }],
                   }, call);
-                  const rendered = format.render({
-                    ...report,
-                    locale,
-                    findings: report.findings.map((finding) => ({
-                      ...finding,
-                      fingerprint: digestStructured({ file: finding.file, line: finding.line, title: finding.title }).slice(0, 16),
-                    })),
-                  });
+                  const rendered = format.render({ ...report, ...reportNotice(report, workspace, locale) });
                   const lifecycleSummary = `opened=${reconciled.opened.length} resolved=${reconciled.resolved.length} reopened=${reconciled.reopened.length} state=${nextState}`;
                   const title = `[AICR] Managed Problem Issue — ${repository} (${report.revision.slice(0, 12)})`;
                   const body = `${rendered}\n\n${lifecycleSummary}\n${reconciled.marker}`;
@@ -343,11 +352,10 @@ export function configureOutputChannels(input: {
             ...format,
             ...(resolveGithubAppToken ? { resolveToken: resolveGithubAppToken } : {}),
             async renderPayload(resultRef, call) {
-            const report = await input.readReport(resultRef, call);
-            return JSON.stringify({ body: format.render({
-              ...report, locale, findings: report.findings.map((finding) => ({ ...finding, fingerprint: digestStructured(finding).slice(0, 16) })),
-            }) });
-          } });
+              const report = await input.readReport(resultRef, call);
+              return JSON.stringify({ body: format.render({ ...report, ...reportNotice(report, workspace, locale) }) });
+            },
+          });
         } });
         continue;
       }

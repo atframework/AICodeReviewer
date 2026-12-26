@@ -78,9 +78,14 @@ export interface BuiltinSpecialistRule extends SpecialistRoleDescriptor {
   readonly when: MatchExpr;
 }
 
-/**
- * All 9 migrated AICR specialist roles + 4 targeted subagent roles (agent-execution.md, P01 inventory).
- */
+// Paths are positive hints for callers without semantic routing. A filename
+// extension alone says little about whether the implementation is at risk.
+function risk(roleId: string, ...paths: string[]): MatchExpr {
+  const signal: MatchExpr = { field: "risks", op: "contains", value: roleId };
+  if (!paths.length) return signal;
+  return { any: [signal, ...paths.map((value): MatchExpr => ({ field: "paths", op: "anyGlob", value }))] };
+}
+
 export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
   {
     roleId: "access_control",
@@ -93,7 +98,7 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 640,
     timeoutMs: 21_600_000,
     conflicts: [],
-    when: { any: [{ field: "paths", op: "anyGlob", value: "**/auth/**" }, { field: "paths", op: "anyGlob", value: "**/permission/**" }, { field: "risks", op: "contains", value: "access_control" }] },
+    when: risk("access_control", "**/auth/**", "**/permission/**"),
   },
   {
     roleId: "deployment",
@@ -106,20 +111,20 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 64,
     timeoutMs: 3_600_000,
     conflicts: [],
-    when: { any: [{ field: "paths", op: "anyGlob", value: "deploy/**" }, { field: "paths", op: "anyGlob", value: "**/Dockerfile*" }, { field: "risks", op: "contains", value: "deployment" }] },
+    when: risk("deployment", "**/deploy/**", "**/Dockerfile*"),
   },
   {
     roleId: "concurrency",
     priority: 90,
     mode: "parallel",
     executor: "pi_subsession",
-    chain: "default",
+    chain: "concurrency-review",
     promptRef: "aicr.policy.specialists/concurrency",
     toolSet: ["aicr.get_review_context", "aicr.fetch_more_context", "aicr.search_code"],
     maxCalls: 640,
     timeoutMs: 21_600_000,
     conflicts: [],
-    when: { any: [{ field: "risks", op: "contains", value: "concurrency" }, { field: "paths", op: "anyGlob", value: "**/queue/**" }] },
+    when: risk("concurrency", "**/queue/**"),
   },
   {
     roleId: "compatibility",
@@ -132,7 +137,7 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 64,
     timeoutMs: 3_600_000,
     conflicts: [],
-    when: { any: [{ field: "risks", op: "contains", value: "compatibility" }, { field: "paths", op: "anyGlob", value: "**/contracts/**" }] },
+    when: risk("compatibility", "**/contracts/**"),
   },
   {
     roleId: "configuration",
@@ -145,7 +150,7 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 64,
     timeoutMs: 3_600_000,
     conflicts: [],
-    when: { any: [{ field: "paths", op: "anyGlob", value: "**/*.yaml" }, { field: "paths", op: "anyGlob", value: "**/config*.ts" }, { field: "risks", op: "contains", value: "configuration" }] },
+    when: risk("configuration", "**/config*", "**/config/**", "**/*-config.*", "**/*.config.*", "**/*_config.*"),
   },
   {
     roleId: "performance",
@@ -158,10 +163,7 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 64,
     timeoutMs: 3_600_000,
     conflicts: [],
-    when: { any: [{ field: "risks", op: "contains", value: "performance" },
-      { field: "paths", op: "anyGlob", value: "**/benchmarks/**" },
-      { field: "paths", op: "anyGlob", value: "**/*benchmark*" },
-    ] },
+    when: risk("performance", "**/benchmarks/**", "**/*benchmark*"),
   },
   {
     roleId: "migration",
@@ -174,7 +176,7 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 640,
     timeoutMs: 21_600_000,
     conflicts: [],
-    when: { any: [{ field: "paths", op: "anyGlob", value: "migrations/**" }, { field: "paths", op: "anyGlob", value: "**/migrations/**" }, { field: "risks", op: "contains", value: "migration" }] },
+    when: risk("migration", "**/migrations/**"),
   },
   {
     roleId: "recovery",
@@ -187,7 +189,7 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 640,
     timeoutMs: 21_600_000,
     conflicts: [],
-    when: { any: [{ field: "paths", op: "anyGlob", value: "**/rollback*" }, { field: "paths", op: "anyGlob", value: "**/backup*" }, { field: "risks", op: "contains", value: "recovery" }] },
+    when: risk("recovery", "**/rollback*", "**/backup*"),
   },
   {
     roleId: "memory_safety",
@@ -200,9 +202,53 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
     maxCalls: 640,
     timeoutMs: 21_600_000,
     conflicts: [],
-    when: { any: [{ field: "paths", op: "anyGlob", value: "**/*.cpp" }, { field: "paths", op: "anyGlob", value: "**/*.c" }, { field: "paths", op: "anyGlob", value: "**/*.rs" }, { field: "risks", op: "contains", value: "memory_safety" }] },
+    when: risk("memory_safety"),
+  },
+  {
+    roleId: "reliability",
+    priority: 88,
+    mode: "parallel",
+    executor: "pi_subsession",
+    chain: "reliability-review",
+    promptRef: "aicr.policy.specialists/reliability",
+    toolSet: ["aicr.get_review_context", "aicr.fetch_more_context", "aicr.search_code"],
+    maxCalls: 640,
+    timeoutMs: 21_600_000,
+    conflicts: [],
+    when: risk("reliability"),
   },
 ];
+
+export function resolveBuiltinSpecialistRoles(
+  enabledRoles: readonly string[],
+  overrides: Readonly<Record<string, {
+    readonly mode?: SpecialistMode | undefined;
+    readonly chain?: string | undefined;
+    readonly extra_paths?: readonly string[] | undefined;
+  }>> = {},
+): readonly BuiltinSpecialistRule[] {
+  const byId = new Map(BUILTIN_SPECIALIST_ROLES.map((role) => [role.roleId, role]));
+  for (const [roleId, config] of Object.entries(overrides)) {
+    if (!byId.has(roleId) || (config.chain !== undefined && !config.chain.trim()) ||
+        (config.mode !== undefined && !["required", "parallel", "shadow"].includes(config.mode))) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.specialist_override_invalid", { args: { roleId } });
+    }
+    // Reject invalid patterns at configuration time, even for temporarily disabled roles.
+    for (const glob of config.extra_paths ?? []) compileRepositoryPathRule(glob);
+  }
+  return [...new Set(enabledRoles)].map((roleId) => {
+    const role = byId.get(roleId);
+    if (!role) throw createSdkError(ErrorCode.InvalidContract, "errors.specialist_role_not_configured", { args: { roleId } });
+    const config = overrides[roleId];
+    const mode = config?.mode ?? role.mode;
+    return {
+      ...role, mode, chain: config?.chain ?? role.chain,
+      ...(config?.extra_paths ? { extraPaths: [...new Set(config.extra_paths)] } : {}),
+      // The shadow worker has no Pi session or tool authority.
+      ...(mode === "shadow" ? { executor: "single_model" as const, toolSet: [] } : {}),
+    };
+  });
+}
 
 export const TARGETED_SUBAGENT_ROLES = ["evidence", "contract", "state", "fix"] as const;
 
@@ -275,57 +321,113 @@ export function createDagPlanner(rules: readonly BuiltinSpecialistRule[] = BUILT
   const ruleMap = new Map(rules.map((r) => [r.roleId, r]));
 
   return {
-    async propose({ facts, roles }): Promise<ReviewPlan> {
-      const matched: SpecialistRoleDescriptor[] = [];
-      const skipped: { readonly roleId: string; readonly reasonCode: string }[] = [];
-
-      for (const role of roles) {
-        const rule = ruleMap.get(role.roleId);
-        const tri: TriBool = rule ? evaluateMatchExpr(rule.when, facts) : "yes";
-        if (tri === "no") {
-          skipped.push({ roleId: role.roleId, reasonCode: "when_not_matched" });
-          continue;
-        }
-        if (tri === "unknown" && role.mode === "required") {
-          throw createSdkError(ErrorCode.Conflict, "errors.required_specialist_match_unknown", { args: { roleId: role.roleId } });
-        }
-        if (tri === "yes") {
-          matched.push(role);
+    async propose({ facts, roles, current }): Promise<ReviewPlan> {
+      const requestedLimit = facts.maxPerReview ?? 6;
+      if (typeof requestedLimit !== "number" || !Number.isSafeInteger(requestedLimit) || requestedLimit < 1) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.specialist_limit_invalid");
+      }
+      const limit = requestedLimit;
+      const selected = new Set(Array.isArray(facts.selectedRoles) ? facts.selectedRoles : []);
+      const high = new Set(Array.isArray(facts.highRisks) ? facts.highRisks : []);
+      const simple = facts.complexity === "simple";
+      const enabled = new Map(roles.map((role) => [role.roleId, role]));
+      const checks = current?.nodes.filter((node) => node.kind === "main" || node.kind === "specialist") ?? [];
+      const admitted = new Map<string, SpecialistRoleDescriptor>();
+      for (const node of checks) {
+        if (node.kind !== "specialist" || node.evidenceRef) continue;
+        const role = enabled.get(node.roleId);
+        if (!role || role.mode !== node.mode) throw createSdkError(ErrorCode.Denied, "errors.graph_node_denied");
+        admitted.set(role.roleId, role);
+      }
+      const skipped = new Map<string, string>();
+      const matched = new Map<string, SpecialistRoleDescriptor>();
+      for (const role of enabled.values()) {
+        const id = role.roleId;
+        if (admitted.has(id)) continue;
+        const rule = ruleMap.get(id);
+        const extra = (role.extraPaths ?? []).map((value): MatchExpr => ({ field: "paths", op: "anyGlob", value }));
+        const tri = rule ? evaluateMatchExpr({ any: [rule.when, ...extra] }, facts) : "yes";
+        const requested = role.mode !== "shadow" && selected.has(id);
+        if (tri !== "yes" && !requested && !high.has(id)) {
+          const unknown = tri === "unknown" || facts.incomplete === true;
+          if (unknown && role.mode === "required") {
+            throw createSdkError(ErrorCode.Conflict, "errors.required_specialist_match_unknown", { args: { roleId: id } });
+          }
+          skipped.set(id, unknown ? "when_unknown_optional" : "when_not_matched");
+        } else if ((simple || facts.selectedRoles !== undefined) && role.mode === "parallel" && !requested && !high.has(id)) {
+          skipped.set(id, facts.selectedRoles === undefined ? "awaiting_main_selection" : "not_selected");
         } else {
-          skipped.push({ roleId: role.roleId, reasonCode: "when_unknown_optional" });
+          matched.set(id, role);
         }
       }
 
-      // Deterministic sort: required first, then priority desc, then roleId asc
-      const modeWeight = (m: SpecialistMode) => (m === "required" ? 3 : m === "parallel" ? 2 : 1);
-      matched.sort((a, b) => modeWeight(b.mode) - modeWeight(a.mode) || b.priority - a.priority || a.roleId.localeCompare(b.roleId));
-
-      // Conflict check: mutually exclusive required roles reject plan; conflicting optional role is dropped!
-      const accepted: SpecialistRoleDescriptor[] = [];
-      for (const role of matched) {
-        const conflictWith = accepted.find((a) => a.conflicts.includes(role.roleId) || role.conflicts.includes(a.roleId));
-        if (conflictWith) {
-          if (role.mode === "required" && conflictWith.mode === "required") {
+      // Scheduled checks retain their original node identities and count towards
+      // the same soft limit across replans. Shadow work has a separate budget.
+      const priority = (role: SpecialistRoleDescriptor) =>
+        role.mode === "required" ? 3 : role.mode === "shadow" ? 0 : high.has(role.roleId) ? 2 : 1;
+      const ordered = [...matched.values()].sort((a, b) =>
+        priority(b) - priority(a) || b.priority - a.priority || a.roleId.localeCompare(b.roleId));
+      let formalCount = [...admitted.values()].filter(({ mode }) => mode !== "shadow").length;
+      const exceptions = [...(current?.limitExceptions ?? [])];
+      const added: PlanNode[] = [];
+      const pending = new Set<string>();
+      function admit(role: SpecialistRoleDescriptor): boolean {
+        const id = role.roleId;
+        if (admitted.has(id)) return true;
+        if (skipped.has(id)) return false;
+        if (pending.has(id)) throw createSdkError(ErrorCode.DependencyCycle, "errors.plan_dag_cycle_detected");
+        pending.add(id);
+        const dependencies = [...new Set(role.dependsOnRoles)];
+        for (const dep of dependencies) {
+          const dependency = admitted.get(dep) ?? matched.get(dep);
+          if (!dependency || (role.mode !== "shadow" && dependency.mode === "shadow") || !admit(dependency)) {
+            if (priority(role) >= 2) throw createSdkError(ErrorCode.Conflict, "errors.graph_dependency_invalid");
+            skipped.set(id, "dependency_unavailable");
+            return false;
+          }
+        }
+        pending.delete(id);
+        const conflict = [...admitted.values()].find((other) => other.conflicts.includes(id) || role.conflicts.includes(other.roleId));
+        if (conflict) {
+          if (priority(role) >= 2) {
             throw createSdkError(ErrorCode.Conflict, "errors.mutually_exclusive_required_specialists", {
-              args: { a: conflictWith.roleId, b: role.roleId },
+              args: { a: conflict.roleId, b: id },
             });
           }
-          skipped.push({ roleId: role.roleId, reasonCode: `conflict_with_${conflictWith.roleId}` });
-          continue;
+          skipped.set(id, `conflict_with_${conflict.roleId}`);
+          return false;
         }
-        accepted.push(role);
+        if (role.mode !== "shadow") {
+          if (formalCount >= limit) {
+            if (priority(role) < 2) {
+              skipped.set(id, "max_per_review");
+              return false;
+            }
+            exceptions.push({ roleId: id, reasonCode: role.mode === "required" ? "required" : "high_risk" });
+          }
+          formalCount++;
+        }
+        admitted.set(id, role);
+        added.push({
+          nodeId: `spec:${id}`, kind: "specialist", roleId: id, mode: role.mode,
+          dependsOn: dependencies.map((dep) => `spec:${dep}`),
+        });
+        return true;
       }
+      for (const role of ordered) admit(role);
+      if (current && !added.length) return current;
 
-      const acceptedIds = new Set(accepted.map((r) => r.roleId));
-      const specialists = accepted.map((role): PlanNode => {
-        const deps = (role.dependsOnRoles ?? [])
-          .filter((depRole) => depRole !== role.roleId && acceptedIds.has(depRole))
-          .map((depRole) => `spec:${depRole}`);
-        return {
-          nodeId: `spec:${role.roleId}`, kind: "specialist", roleId: role.roleId, mode: role.mode, dependsOn: deps,
-        };
-      });
-      return { planVersion: 1, nodes: withFinalSteps([PRIMARY_NODE, ...specialists]), skippedRoles: skipped };
+      if (!current) {
+        const required = added.filter((node) => node.mode === "required").map((node) => node.nodeId);
+        checks.push(simple && required.length ? { ...PRIMARY_NODE, dependsOn: required } : PRIMARY_NODE);
+      }
+      return {
+        ...current,
+        planVersion: (current?.planVersion ?? 0) + 1,
+        nodes: withFinalSteps([...checks, ...added]),
+        skippedRoles: [...skipped].map(([roleId, reasonCode]) => ({ roleId, reasonCode })),
+        ...(exceptions.length ? { limitExceptions: exceptions } : {}),
+      };
     },
 
     async revise({ current, newEvidenceRef }): Promise<ReviewPlan> {
@@ -346,10 +448,9 @@ export function createDagPlanner(rules: readonly BuiltinSpecialistRule[] = BUILT
         nodeId: extraId, kind: "specialist", roleId: requestedRole, mode: "required", dependsOn, evidenceRef: newEvidenceRef,
       }]);
       return {
+        ...current,
         planVersion: current.planVersion + 1,
         nodes: nextNodes,
-        skippedRoles: current.skippedRoles,
-        ...(current.skillChoices ? { skillChoices: current.skillChoices } : {}),
         revisionBasisRef: newEvidenceRef,
       };
     },

@@ -32,7 +32,9 @@ function mountLoginView() {
       const next = link.dataset["switchLocale"];
       if (!next || !locales[next]) return;
       ev.preventDefault();
-      window.history.replaceState(null, "", `/admin?locale=${encodeURIComponent(next)}`);
+      const params = new URLSearchParams(window.location.search);
+      params.set("locale", next);
+      window.history.replaceState(null, "", "/admin?" + params.toString() + window.location.hash);
       applyLocale(next);
     });
   }

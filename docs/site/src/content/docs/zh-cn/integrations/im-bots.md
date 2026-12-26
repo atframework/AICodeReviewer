@@ -623,27 +623,50 @@ v2 节点执行新评审。启用自循环改进后，诊断会等待 IM 请求�
 
 ## 回复原报告
 
-飞书群聊或 Telegram 中，单条问题直接回复原报告 `误判`，多条问题用 `#2 误判` 指定第二条。所有参与者都可以反馈，无需命令权限。服务使用已有的验签消息事件和持久化存储。只发消息的 Webhook 无法接收回复。未设置 `review_feedback` 时默认接收。以下配置仅用于显式绑定的命令。
+v1.2 插件平台支持授权成员在飞书和企业微信中直接回复评审消息。单条问题可以回复“这是误报，调用方已检查空值”。多条问题请写明原报告序号，例如“第 2 条已修复”。每条消息只讨论一个问题。新反馈不会发起重审或向群聊发送消息。
+
+先核对发送回执。插件必须能从可信回执中取得**发送应用、实际会话和消息 ID**。飞书读取 `data.message_id`、`data.chat_id` 和应用发送者 `data.sender.id` 或 `data.app_id`。企业微信读取 `msgid`、`chatid` 和 `aibotid`。只返回成功码的群机器人可以发送报告，但无法证明回复指向哪条消息。此时请改在[对应的 VCS 评论](/zh-cn/integrations/vcs-providers/#评审反馈)中提及应用。
+
+### 配置回调和成员
+
+下面是 `plugin_platform` 的局部示例。保留已有存储、仓库、输出通道和模型配置。将 `feedback-review` 换成已定义的链引用。示例中的两个平台账号属于同一位获授权的成员。密钥只使用环境变量名。
+
+```yaml
+plugin_platform:
+  defaults:
+    feedback:
+      classification_chain: feedback-review
+      confidence_threshold: 0.8
+  workspaces:
+    payments:
+      feedback:
+        application_ids:
+          feishu: cli_example
+          wecom: bot_example
+        authorized_members:
+          feishu:
+            ou_example: maintainer-01
+          wecom:
+            employee_27: maintainer-01
+      webhooks:
+        - provider: feishu
+          secret_env: AICR_FEISHU_VERIFY_TOKEN
+          encrypt_key_env: AICR_FEISHU_ENCRYPT_KEY
+          repositories: [org/payments]
+        - provider: wecom
+          secret_env: AICR_WECOM_TOKEN
+          encrypt_key_env: AICR_WECOM_ENCODING_AES_KEY
+          repositories: [org/payments]
+```
+
+- **飞书** 使用 `/webhooks/payments/feishu`。在[事件订阅](https://open.feishu.cn/document/event-subscription-guide/callback-subscription/receive-and-handle-callbacks)中配置 Verification Token 和 Encrypt Key，订阅 `im.message.receive_v1`。应用 ID 取 `header.app_id`，成员 ID 取 `sender.sender_id.open_id`。只处理用户文本直接回复的 `parent_id`。订阅 [`im.message.recalled_v1`](https://open.feishu.cn/document/server-docs/im-v1/message/events/recalled) 后，匹配到原应用、会话和消息的撤回会移除其统计贡献。当前不自动同步文本编辑。
+- **企业微信** 使用 `/webhooks/payments/wecom`，配置 Token 和 EncodingAESKey。应用 ID 取机器人回调中的 `aibotid`，成员 ID 取 `from.userid`。必须能核对 `quote.msgid`。只有引用文本的回调无法验证直接父消息。当前不自动同步编辑和撤回。请按[企业微信机器人 SDK](https://github.com/WecomTeam/aibot-node-sdk)及实际部署的回调协议核对字段。
 
 ## 对 PR 摘要提交反馈
 
-飞书或企业微信群里，可在反馈命令前提及一次机器人。原有发送者和会话限制仍生效。父消息和撤回都早于迁移 041 时，撤回优先。
+直接回复收到的报告，并保留原会话。转发、复制 `AICR-` 编号或只在同一话题中发言都不能代替直接回复。缺少回执、应用已更换或会话不符的回复不会进入质量统计。旧版 `aicr feedback F-…` 命令和 `im.command_bindings` 不用于这条链路。Slack、Discord 和 Telegram 不在本版自然语言反馈的验收范围内。
 
-先启用[签名 PR 反馈](/zh-cn/configuration/agent/#对-pr-摘要提供反馈)，将持久化业务库迁移至 `045_review_issue_closures`。在 `im.command_bindings` 单独添加一条 `commands: [feedback]` 绑定。明确账号类型和 ID、允许的会话及 1 至 32 个仓库别名。每个别名须匹配静态工作区、触发器和仓库全名。此命令不支持范围匹配器和 `allow_all_repositories: true`。
-
-从新发布的托管 PR 摘要中复制未解决问题的短码。飞书或企业微信发送单行 `aicr feedback F-0123456789ABCDEF fixed`。Slack 使用 `/aicr feedback F-0123456789ABCDEF fixed`。Discord 在命令参数中输入 `feedback F-0123456789ABCDEF fixed`。Telegram 群内使用 `/aicr@YourBot feedback F-0123456789ABCDEF fixed`。请替换实际短码和机器人名。支持 `confirmed`、`false_positive`、`fixed`、`missed`、`harmful_suggestion`。将 `false_positive` 换成单独的 `误判`、`误报`、`誤判` 或 `誤報` 也可。请勿附加说明，避免将否定句计为误判。
-
-在原会话发送 `aicr feedback F-0123456789ABCDEF withdraw`，替换为实际短码。仅撤回同一授权和账号此前已接收的 IM 陈述。重投该撤回不会删除后来提交的反馈。
-
-授权仓库内仅有一个已确认引用匹配时才记录陈述。反馈不会触发评审或模型调用。Discord 私密确认收到请求，不透露匹配结果。撤销绑定后，宿主后续读取会隐藏历史陈述。
-
-飞书中可直接回复本人在原会话中尚未撤回的反馈，输入 `aicr feedback fixed` 或 `aicr feedback withdraw`。原授权和短码须仍然有效。转发文字和话题根消息不能代替直接父消息。
-
-飞书群聊可订阅 `im.message.recalled_v1`。原作者撤回消息时，系统只撤销这条反馈。HTTP 回调和长连接都支持。管理员代撤和私聊不自动处理。先到的撤回最多等待 24 小时，每个命名空间与其他待合并修订共用 1024 条上限。旧消息没有群聊定位摘要时，请使用显式撤回命令。
-
-[Telegram](/zh-cn/integrations/telegram/#回复和修订反馈) 也支持直接回复自己的有效反馈，可选订阅编辑。[Slack](/zh-cn/integrations/slack/#频道反馈) 可选同步频道反馈及其编辑与删除。
-
-飞书应用（`chat_id`）和 Telegram 还支持直接回复同一会话中只有一个问题的机器人报告，命令与回复本人时相同。需要已确认的报告和通知回执。没有回执、问题不唯一或跨会话时，请填写短码。
+在管理后台查看反馈状态。`budget_deferred` 会等后台预算或订阅池恢复，`unresolved` 需要先检查关联证据。只有置信度低于阈值的有效判读进入 `needs_review`。管理员可以确认、更正或忽略。IM 和 VCS 对同一报告同一问题的重复意见只计一次，互相矛盾的意见单列争议。
 
 ## 公共字段
 

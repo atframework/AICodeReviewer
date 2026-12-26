@@ -1,6 +1,6 @@
 {
   "id": "aicr.policy.specialists",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "sdk": "^1.0.0",
   "wire": [
     1
@@ -46,6 +46,8 @@
     "./templates/performance.zh-CN.system.md",
     "./templates/recovery.system.md",
     "./templates/recovery.zh-CN.system.md",
+    "./templates/reliability.system.md",
+    "./templates/reliability.zh-CN.system.md",
     "./templates/state.system.md",
     "./templates/state.zh-CN.system.md",
     "./templates/verifier.system.md",

@@ -74,6 +74,7 @@ export function createReviewToolGuard(input: {
     readonly revision: string;
     readonly paths: ReadonlySet<string>;
     readonly maxRequests: number;
+    readonly roles?: ReadonlySet<string>;
     readonly initial?: readonly EvidenceCheck[];
   };
   readonly delegate?: {
@@ -148,6 +149,9 @@ export function createReviewToolGuard(input: {
               throw createSdkError(ErrorCode.Denied, "errors.evidence_check_source_not_read");
             }
             const cleanRole = typeof roleId === "string" && roleId.trim().length > 0 ? roleId.trim() : undefined;
+            if (cleanRole && check.roles && !check.roles.has(cleanRole)) {
+              throw createSdkError(ErrorCode.Denied, "errors.graph_node_denied");
+            }
             const cleanDeps = Array.isArray(dependsOn) && dependsOn.every((d): d is string => typeof d === "string" && d.length > 0)
               ? [...new Set(dependsOn)]
               : undefined;

@@ -1,8 +1,8 @@
 import { createOpenAiCompatibleProvider } from "@aicr/plugin-model-openai-compatible";
-import { createModelProviderForKind } from "@aicr/plugin-model-providers";
+import { createModelProviderForKind, registeredProtocol } from "@aicr/plugin-model-providers";
 import { createSdkError, digestStructured, ErrorCode, type Call } from "@aicr/plugin-sdk";
 import type { ModelProvider, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
-import type { PluginPlatformConfig } from "@aicr/runtime";
+import { readConfigSecret, type PluginPlatformConfig } from "@aicr/runtime";
 
 export interface ModelEndpointOptions {
   readonly baseUrl: string;
@@ -34,7 +34,7 @@ function providerRequest(request: ModelRequest, modelRef: string) {
     return name === tool.name ? tool : { ...tool, name, description: `[${tool.name}] ${tool.description}` };
   });
   return {
-    request: { ...request, modelRef, messages, ...(tools ? { tools } : {}) },
+    request: { ...request, modelRef, bindingRef: request.modelRef, messages, ...(tools ? { tools } : {}) },
     toolName(wire: string) {
       const original = exposed.get(wire);
       if (!original) throw createSdkError(ErrorCode.InvalidContract, "errors.model_provider_unknown_tool");
@@ -44,36 +44,50 @@ function providerRequest(request: ModelRequest, modelRef: string) {
 }
 
 export function configureModelBindings(config: PluginPlatformConfig | undefined, endpoint?: ModelEndpointOptions) {
-  const safeEndpoint: ModelEndpointOptions = endpoint ?? { baseUrl: "http://127.0.0.1:0", apiKey: "unconfigured" };
   const fallbackPrice = {
-    inputPerMTokMicros: safeEndpoint.inputPerMTokMicros ?? 2_000_000,
-    outputPerMTokMicros: safeEndpoint.outputPerMTokMicros ?? 6_000_000,
+    inputPerMTokMicros: endpoint?.inputPerMTokMicros ?? 2_000_000,
+    outputPerMTokMicros: endpoint?.outputPerMTokMicros ?? 6_000_000,
   };
-  const fallback = createOpenAiCompatibleProvider({
-    ...safeEndpoint, ...fallbackPrice, cacheReadPerMTokMicros: safeEndpoint.cacheReadPerMTokMicros ?? 500_000, fetchImpl: noRedirect,
-  });
+  const fallback = endpoint ? createOpenAiCompatibleProvider({
+    ...endpoint, ...fallbackPrice, cacheReadPerMTokMicros: endpoint?.cacheReadPerMTokMicros ?? 500_000, fetchImpl: noRedirect,
+  }) : undefined;
+  function legacyEndpoint() {
+    if (!fallback) throw createSdkError(ErrorCode.InvalidContract, "errors.model_endpoint_required");
+    return fallback;
+  }
   const configured = config?.plugin_platform.host.model_bindings;
   const entries = new Map(Object.entries(configured ?? {}).map(([alias, binding]) => {
     const baseUrl = new URL(binding.endpoint).href.replace(/\/+$/u, "");
-    const apiKey = binding.api_key_env ? process.env[binding.api_key_env]?.trim() : undefined;
+    const apiKey = binding.api_key_env ? readConfigSecret(config, binding.api_key_env)?.trim() : undefined;
     const pricing = {
       inputPerMTokMicros: binding.input_per_mtok_micros,
       outputPerMTokMicros: binding.output_per_mtok_micros,
       ...(binding.cache_read_per_mtok_micros !== undefined ? { cacheReadPerMTokMicros: binding.cache_read_per_mtok_micros } : {}),
       ...(binding.cache_write_per_mtok_micros !== undefined ? { cacheWritePerMTokMicros: binding.cache_write_per_mtok_micros } : {}),
     };
+    const identity = { ...binding, endpoint: baseUrl, workspaces: [...new Set(binding.workspaces)].sort() };
+    // v1.1 pinned the complete binding before capability metadata existed.
+    // Compare every field the old worker could see, including its authorization list.
+    const { supported_reasoning_efforts: _efforts, max_output_tokens: _max, context_window_tokens: _window,
+      supports_tools: _tools, ...legacy } = identity;
     return [alias, {
       workspaces: new Set(binding.workspaces), model: binding.model,
-      digest: digestStructured({ ...binding, endpoint: baseUrl, workspaces: [...new Set(binding.workspaces)].sort() }),
+      digest: digestStructured(identity), legacyDigest: digestStructured(legacy),
       // Aliases on the same gateway share cooldown unless explicitly assigned a pool.
       pool: digestStructured(new URL(baseUrl).origin),
       credentialMissing: binding.api_key_env !== undefined && !apiKey,
       budgetPrice: {
+        provider: binding.provider, model: binding.model, pool: digestStructured(new URL(baseUrl).origin),
+        ...(binding.context_window_tokens ? { contextWindow: binding.context_window_tokens } : {}),
+        ...(binding.max_output_tokens ? { maxOutputTokens: binding.max_output_tokens } : {}),
+        ...(binding.supports_tools !== undefined ? { supportsTools: binding.supports_tools } : {}),
         inputPerMTokMicros: Math.max(pricing.inputPerMTokMicros, pricing.cacheReadPerMTokMicros ?? 0, pricing.cacheWritePerMTokMicros ?? 0),
         outputPerMTokMicros: pricing.outputPerMTokMicros,
       },
       provider: createModelProviderForKind({
-        kind: binding.provider, baseUrl, fetchImpl: noRedirect, ...pricing,
+        kind: registeredProtocol(binding.provider, binding.supported_reasoning_efforts), baseUrl, fetchImpl: noRedirect, ...pricing,
+        supportedReasoningEfforts: binding.supported_reasoning_efforts ?? [],
+        ...(binding.max_output_tokens ? { maxOutputTokens: binding.max_output_tokens } : {}),
         ...(apiKey ? { apiKey } : {}),
         ...(binding.api_version ? { apiVersion: binding.api_version } : {}),
         ...(binding.vertex_project ? { vertexProject: binding.vertex_project } : {}),
@@ -96,9 +110,10 @@ export function configureModelBindings(config: PluginPlatformConfig | undefined,
   const revision = (workspace: string) => configured === undefined ? undefined
     : digestStructured(workspaceBindings(workspace).map(([alias, binding]) => [alias, binding.digest]));
   const choose = (alias: string, call: Call) => configured === undefined
-    ? { provider: fallback, model: alias } : bindingFor(call.scope.workspaceId, alias);
+    ? { provider: legacyEndpoint(), model: alias } : bindingFor(call.scope.workspaceId, alias);
   const modelProvider: ModelProvider = {
-    ...fallback,
+    classifyError: (input, call) => legacyEndpoint().classifyError(input, call),
+    normalizeUsage: (input, call) => legacyEndpoint().normalizeUsage(input, call),
     capabilities(alias, call) {
       const { provider, model } = choose(alias, call);
       return provider.capabilities(model, call);
@@ -136,10 +151,14 @@ export function configureModelBindings(config: PluginPlatformConfig | undefined,
     pools: (workspace: string) => Object.fromEntries(workspaceBindings(workspace).map(([alias, binding]) => [alias, binding.pool])),
     pin(workspace: string, aliases: readonly string[]) {
       if (configured !== undefined) for (const alias of aliases) bindingFor(workspace, alias);
+      else if (aliases.length) legacyEndpoint();
       return revision(workspace);
     },
-    assertRevision(workspace: string, saved: string | undefined) {
-      if (saved !== revision(workspace)) throw createSdkError(ErrorCode.Denied, "errors.review_model_bindings_changed");
+    assertRevision(workspace: string, saved: string | undefined, legacyMaintenance = false) {
+      if (saved === revision(workspace)) return;
+      if (legacyMaintenance && configured && saved &&
+          saved === digestStructured(workspaceBindings(workspace).map(([alias, binding]) => [alias, binding.legacyDigest]))) return;
+      throw createSdkError(ErrorCode.Denied, "errors.review_model_bindings_changed");
     },
   };
 }

@@ -30,7 +30,19 @@ export function configureRepositorySearch(input: {
   const executable = input.executable && resolve(input.configDir, input.executable);
   const dataDir = join(input.dataDir, "search", "tgrep");
   const leases = createSearchSnapshotLeases(input.stateStore, input.makeCall, input.now);
+  const metrics = new Map<string, { indexed: Set<string>; snapshotReuse: number; searches: number; fallbacks: number }>();
+  function counters(workspace: string) {
+    let value = metrics.get(workspace);
+    if (!value) {
+      value = { indexed: new Set(), snapshotReuse: 0, searches: 0, fallbacks: 0 };
+      metrics.set(workspace, value);
+    }
+    return value;
+  }
   const manager = new TgrepIndexManager({
+    observe(event) {
+      if (event.kind === "lookup" && event.outcome === "hit") counters(event.workspace).snapshotReuse++;
+    },
     config: { enabled: Boolean(executable), ...(executable ? { executable } : {}), dataDir, indexTtlMs: CLEANUP_AFTER_MS, cleanupAfterMs: CLEANUP_AFTER_MS,
       buildTimeoutMs: 2 * MINUTE_MS },
     snapshotLeases: leases,
@@ -52,6 +64,12 @@ export function configureRepositorySearch(input: {
   }
 
   return {
+    async status(workspaceUid: string, repositories: readonly string[]) {
+      const { indexed, snapshotReuse, searches, fallbacks } = counters(workspaceUid);
+      return { workspaceUid, enabled: input.isEnabled(workspaceUid), available: await verifyExecutable(),
+        expectedVersion: PINNED_TGREP_VERSION, repositories: repositories.length,
+        indexedRepositories: repositories.filter((repo) => indexed.has(repo)).length, snapshotReuse, searches, fallbacks };
+    },
     pin(revisions: RevisionSet, call: Call): string | undefined {
       const workspace = call.scope.workspaceUid ?? call.scope.workspaceId;
       if (!executable || revisions.kind !== "git" || !input.isEnabled(workspace)) return undefined;
@@ -71,20 +89,31 @@ export function configureRepositorySearch(input: {
         async findCandidates(request, call) {
           assertAccess(call);
           const workspaceId = call.scope.workspaceUid ?? call.scope.workspaceId;
+          const activity = counters(workspaceId);
+          activity.searches++;
           const sourceRoot = input.vcs.gitRoot(workspaceId, revisions.repositoryId);
-          if (!executable || !sourceRoot || !input.isEnabled(workspaceId) || !await verifyExecutable()) return [];
+          if (!executable || !sourceRoot || !input.isEnabled(workspaceId) || !await verifyExecutable()) {
+            activity.fallbacks++;
+            return [];
+          }
           const instanceRoot = join(dataDir, binding);
           const handle = await manager.prepare({ workspaceId, sourceRoot, revision: revisions.headRevision, signal: call.signal,
             layout: { instanceRoot, sourceRoot, agentDir: instanceRoot, tmpDir: instanceRoot },
           });
           try {
-            if (handle.state !== "ready") return [];
+            if (handle.state !== "ready") {
+              activity.fallbacks++;
+              activity.indexed.delete(revisions.repositoryId);
+              return [];
+            }
+            activity.indexed.add(revisions.repositoryId);
             return await findTgrepCandidatePaths({
               executable, checkoutDir: handle.checkoutDir, indexDir: handle.indexDir, signal: call.signal,
               timeoutMs: Math.max(1, Math.min(10_000, call.deadlineMs - input.now())), ...request,
             });
           } catch {
             call.signal.throwIfAborted();
+            activity.fallbacks++;
             return [];
           } finally {
             await handle.release?.();

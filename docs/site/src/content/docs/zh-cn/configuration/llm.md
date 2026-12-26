@@ -3,6 +3,55 @@ title: LLM 提供方与模型
 description: 配置 LLM 提供方、模型链、重试/退避、费用预算，以及可选开启的 models.dev 元数据目录。
 ---
 
+## 插件平台的共享模型链
+
+在 `plugin_platform.host.model_bindings` 注册协议、端点、模型 ID、工作区白名单和费率。按网关实际能力替换示例中的占位值。没有可选思考档位时省略 `supported_reasoning_efforts` 和 `reasoning_effort`。密钥通过环境变量传入。
+
+```yaml
+plugin_platform:
+  schema_version: "1.0.0"
+  host:
+    model_bindings:
+      first:
+        provider: openai_compatible
+        endpoint: https://gateway.example/v1
+        api_key_env: AICR_FIRST_KEY
+        model: review-model
+        workspaces: [team]
+        supported_reasoning_efforts: [brief, detailed]
+        context_window_tokens: 128000
+        max_output_tokens: 32000
+        supports_tools: true
+        input_per_mtok_micros: 1000000
+        output_per_mtok_micros: 4000000
+  defaults:
+    model_chains:
+      quick: [{ binding: first, reasoning_effort: brief }]
+      deep: [{ binding: first, reasoning_effort: detailed }]
+    review_routing:
+      enabled: true
+      chain: quick
+      tier_chains: { simple: quick, medium: deep, high: deep }
+      fallback_tier: medium
+    specialists:
+      enabled_roles: [concurrency, reliability]
+      chain_models: { default: deep }
+  workspaces:
+    team: {}
+```
+
+`defaults` 中的链由全部获授权工作区继承。工作区只需写差异。覆盖同名链会替换整条定义。使用 `primary` 与 `fallbacks` 对象可为链单独设置 `retry.max_attempts`。省略候选的 `max_output_tokens` 时，每次请求都按模型能力、剩余上下文与可用预算计算。上下文输出预留只影响压缩。截断时保留有效内容，安全续写仍未完成的报告会显示缺口。
+
+模型触及输出上限时，评审可在剩余调用次数、期限和费用预算内最多续写两次。每次续写都计入用量，保存前会合并首尾重叠的文本。可设置[长报告投递](/zh-cn/configuration/outputs/)，方便收件人查看保存的全文。
+
+同一订阅的所有绑定在共享 `model_chain.rate_limit_pools` 中使用同一池名。用 `rate_limit_pool_policies` 配置并发和优先请求的用途、角色与复杂度。管理员可以在模型页核对实际请求、回退、冷却和待对账费用。没有可信余额时显示未知。
+
+后台评估分别在 `review_routing`、`specialists`、`knowledge.periodic_audit`、`knowledge.evaluation` 设置 `eval_candidates`，技能路由使用 `skills.routing_eval_candidates`。每项提供唯一 `id`、`chain` 和非负 `weight`。权重为零只停止新抽样。评估遵守后台预算。比较相同难度和角色的样本，留意混合回退、延期与待复核数量。
+
+## 旧版配置参考
+
+以下 `llm` 字段保留给历史配置查阅。插件平台启动时使用上方的 `plugin_platform` 配置。
+
 在 `llm` 命名空间配置提供方和命名模型组。本页覆盖 `llm.providers`、`llm.model_chain`、
 `llm.triage_model_chain`、`llm.retry`、`llm.budget`，以及模型元数据目录
 （`llm.model_catalog`）。

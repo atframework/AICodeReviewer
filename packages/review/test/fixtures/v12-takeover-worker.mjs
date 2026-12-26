@@ -1,0 +1,144 @@
+// Use the compiled platform and separate OS processes so a process.exit here
+// cannot leave a live Pi session, a timer, or any in-memory retry state.
+import { randomUUID } from "node:crypto";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+
+import { REVIEW_DETAIL_COLLECTIONS, ReviewPipeline } from "../../dist/index.js";
+import { BackgroundBudgetLedger, LoopGuardLedger, TimelineStore } from "../../../runtime/dist/index.js";
+import { createSdkError, ErrorCode, RetryClass } from "../../../plugin-sdk/dist/index.js";
+import { DEFAULT_LOOP_GUARD_CONFIG } from "../../../plugin-sdk/dist/contracts/telemetry.js";
+import { BuiltinTool } from "../../../plugin-sdk/dist/contracts/tool.js";
+import { createLocalAuthBundle } from "../../../../plugins/auth/local/dist/index.js";
+import { createPiAgentEngine } from "../../../../plugins/engine/pi/dist/index.js";
+import { createDagPlanner, createRootCauseJoiner, readBuiltinSpecialistPrompt, resolveBuiltinSpecialistRoles } from "../../../../plugins/policy/specialists/dist/index.js";
+import { createFilesystemBlobStore } from "../../../../plugins/storage/filesystem/dist/index.js";
+import { createPostgresStorageBundle } from "../../../../plugins/storage/postgres/dist/index.js";
+import { createSqliteStorageBundle } from "../../../../plugins/storage/sqlite/dist/index.js";
+import { createPinnedFileTools } from "../../../../plugins/tools/files/dist/index.js";
+import { createGitRevisionSource } from "../../../../plugins/vcs/git/dist/index.js";
+
+const [dir, backend, scenario, phase, base, head] = process.argv.slice(2);
+const now = () => Date.now() + Number(phase) * 10_000;
+const log = (data) => appendFileSync(join(dir, "events"), JSON.stringify({ phase, ...data }) + "\n");
+const db = backend === "sqlite"
+  ? createSqliteStorageBundle({ dbPath: join(dir, "takeover.sqlite"), now })
+  : createPostgresStorageBundle({ namespace: basename(dir), connectionString: process.env.AICR_PG_TEST_URL, now });
+await db.ensureSchema?.();
+const { blobStore } = createFilesystemBlobStore({ rootDir: join(dir, "blobs"), now });
+const git = createGitRevisionSource({ repositories: { demo: join(dir, "repo") }, now });
+const workspaceUid = "takeover";
+const principal = { domain: "local", externalId: "admin", authStrength: "password", scopes: ["workspace_admin", "workspace:takeover"] };
+const pools = { a: "one", b: "two", c: "one", d: "two" };
+const chainLimit = scenario === "chain_limit" ? 2 : scenario === "default" ? 3 : 4;
+const guardLimit = scenario === "guard_limit" ? 2 : scenario === "default" ? 3 : 4;
+const chain = (requestedChain, primary, ...fallbacks) => ({
+  requestedChain, primary, fallbacks, maxAttempts: chainLimit,
+  candidates: [primary, ...fallbacks].map((binding) => ({ binding, reasoning_effort: "effort-" + binding })),
+});
+const plan = {
+  chains: { quick: chain("quick", "a", "b", "c", "d"), elevated: chain("elevated", "e"), route: chain("route", "r") },
+  guardAttempts: guardLimit, maxAttempts: chainLimit, policies: {}, pools, locale: "en",
+  routing: { enabled: true, chain: "route", timeout_ms: 5_000, fallback_tier: "medium", eval_candidates: [],
+    tier_chains: { simple: "quick", medium: "elevated", high: "elevated" } },
+};
+const interrupted = scenario === "interrupted";
+const roles = resolveBuiltinSpecialistRoles(["configuration", "reliability", "compatibility"], {
+  configuration: { mode: "required" },
+});
+const stateStore = {
+  ...db.stateStore,
+  async commit(input, call) {
+    const receipt = await db.stateStore.commit(input, call);
+    for (const mutation of input.mutations) {
+      if (mutation.collection === "background_budget") {
+        log({ settled: mutation.value.formalSettledMicros, calls: mutation.value.formalSettledCalls,
+          detached: !call.queueLease && !call.signal.aborted && call.fence === 0 });
+      }
+      if (mutation.collection !== "review_model_retry" || !mutation.value?.logicalCallId) continue;
+      const { status, modelIndex, attempt, notBeforeMs, deadlineMs, history, logicalCallId } = mutation.value;
+      log({ status, modelIndex, attempt, notBeforeMs, deadlineMs, history, logicalCallId });
+      if (scenario === "route" && phase === "0" && status === "settled" && logicalCallId.includes(":short:")) process.exit(84);
+      if (interrupted && phase === "1" && status === "waiting_retry") process.exit(81);
+      if (!interrupted && phase === "0" && status === "ready" && modelIndex === 1) process.exit(82);
+    }
+    return receipt;
+  },
+};
+const opts = {
+  now, leaseTtlMs: 5_000, stateStore, queue: db.queue, blobStore,
+  timelineStore: new TimelineStore({ stateStore, blobStore, now, detailCollections: REVIEW_DETAIL_COLLECTIONS }),
+  budgetLedger: new BackgroundBudgetLedger(stateStore, now),
+  loopGuard: new LoopGuardLedger(stateStore),
+  resolveGuardConfig: () => ({ ...DEFAULT_LOOP_GUARD_CONFIG, max_logical_decision_attempts: guardLimit }),
+  authorizer: createLocalAuthBundle({ users: [], now }).authorizer,
+  revisionSource: git.source, readVcsBody: (id) => git.readCachedBody(id),
+  resolveModelPolicy: () => plan,
+  resolveModelChain: () => ({ ...plan.chains.quick, rateLimitPools: pools }),
+  specialistPolicy: {
+    planner: createDagPlanner(), joiner: createRootCauseJoiner(), promptFor: readBuiltinSpecialistPrompt,
+    resolve: () => ({ roles, maxParallel: 8, maxPerReview: 6 }),
+  },
+  createAgentEngine: (options) => createPiAgentEngine({
+    ...options,
+    recordEvent(event) {
+      if (event.type === "tool.completed") log({ tool: event.payload.name, failed: event.payload.failed });
+      return options.recordEvent(event);
+    },
+  }),
+  createToolsForRun(revisions) {
+    const tools = createPinnedFileTools({ source: git.source, revisions, readBody: (id) => git.readCachedBody(id) });
+    return { provider: tools.provider, getStagedFindings: () => tools.stagedFindings,
+      getStagedSummary: () => tools.stagedSummaries[0], getSkipReason: () => tools.skipReasons[0] };
+  },
+  modelProvider: {
+    async complete(request) {
+      const role = request.attribution.role;
+      const previous = request.messages.filter(({ role }) => role === "tool").length;
+      const choices = request.tools?.find(({ name }) => name === BuiltinTool.PublishSummary)
+        ?.inputSchema.properties.additionalSpecialists?.items.properties.roleId.enum;
+      const upstream = request.messages.some(({ content }) => content.includes("Configuration examined."));
+      log({ role, previous, upstream, choices, model: request.modelRef, effort: request.providerOptions?.reasoning_effort, sentAt: now() });
+      const reply = (content, toolCalls = []) => ({ content, requestId: randomUUID(), toolCalls,
+        finishReason: toolCalls.length ? "tool_calls" : "stop", usage: { inputTokens: 10, outputTokens: 2, costMicros: 3 } });
+      if (role === "routing") return reply(JSON.stringify({ complexity: "simple", risks: ["configuration"], reason: "one setting" }));
+      if (role === "configuration") return reply(JSON.stringify({ summary: "Configuration examined.", findings: [] }));
+      if (role === "compatibility") return reply(JSON.stringify({ summary: "Compatibility examined.", findings: [] }));
+      if (role === "reliability") return reply("Recovery examined.");
+      if (scenario === "late_reply") {
+        await pipeline.cancelReview({ runId: request.attribution.runId, workspaceUid, principal, reason: "cancelled" });
+        return reply("A late reply must be charged once but must not publish a report.");
+      }
+      if (scenario === "in_flight" && phase === "0") process.exit(83);
+      if (interrupted && !previous) return reply("", [{ id: "summary-call", name: BuiltinTool.PublishSummary, args: {
+        summary: "Main review.", additionalSpecialists: [
+          { roleId: "reliability", reason: "inspect retry", evidence: "unbounded retry for writes" },
+          { roleId: "compatibility", reason: "inspect schema", evidence: "configuration version" },
+        ],
+      } }]);
+      if (interrupted && phase === "1") throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable",
+        { retryClass: RetryClass.Transient, retryAfterMs: 500 });
+      if (interrupted || scenario === "route" || (scenario === "fourth" && request.modelRef === "d")) return reply("Finished.");
+      throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable",
+        { retryClass: RetryClass.Transient, args: { reasonCode: "model_unavailable" } });
+    },
+  },
+  async onPhaseCheckpoint(name) {
+    if (interrupted && phase === "0" && name === "after_first_model_call") process.exit(80);
+  },
+};
+const pipeline = new ReviewPipeline(opts);
+try {
+  if (phase === "0") {
+    const { runId } = await pipeline.submitReview({
+      workspaceUid, principal, targetRef: { base, head },
+      intent: { sourceInstanceId: "api", sourceEventId: "retry", repositoryId: "demo", targetKind: "commit", targetId: head, action: "review" },
+    });
+    writeFileSync(join(dir, "run"), runId);
+  }
+  const result = await pipeline.processNextJob("worker-" + phase);
+  const { run } = await pipeline.getRun(readFileSync(join(dir, "run"), "utf8"), workspaceUid, principal);
+  log({ result, report: run.report, routing: run.routing, selection: run.specialistSelection, error: run.errorCode });
+} finally {
+  await db.close();
+}

@@ -9,6 +9,11 @@ import { pluginLockEntrySchema } from "@aicr/plugin-sdk/manifest";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
+import {
+  attemptsSchema, chainReferenceSchema, complexitySchema, createChainResolver, evaluationCandidatesSchema,
+  modelCandidateSchema, namedChainsSchema, poolPoliciesSchema,
+} from "./model-chains.js";
+
 /**
  * Runtime configuration schema, loader, and global-default + per-workspace override
  * resolver for the AICR Plugin Platform (`example/config.plugin-platform.yaml`).
@@ -20,7 +25,7 @@ import { z } from "zod";
  */
 
 const modelBindingSchema = z.strictObject({
-  provider: z.enum(["openai_compatible", "ollama", "azure_openai", "anthropic", "google_ai_studio", "vertex_ai", "bedrock", "copilot"]),
+  provider: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/u),
   endpoint: z.url().refine((value) => {
     const url = URL.parse(value);
     if (!url) return false;
@@ -29,6 +34,10 @@ const modelBindingSchema = z.strictObject({
       !url.username && !url.password && !url.search && !url.hash;
   }),
   model: z.string().trim().min(1),
+  supported_reasoning_efforts: z.array(z.string().trim().min(1).max(64)).optional(),
+  max_output_tokens: z.number().int().positive().optional(),
+  context_window_tokens: z.number().int().positive().optional(),
+  supports_tools: z.boolean().optional(),
   api_key_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
   api_version: z.string().trim().min(1).optional(),
   vertex_project: z.string().trim().min(1).optional(),
@@ -67,19 +76,35 @@ const storageConfigSchema = z.discriminatedUnion("backend", [
   }).strict(),
 ]);
 
-const modelChainSchema = z.object({
-  primary: z.string().min(1).default("anthropic-claude"),
-  fallbacks: z.array(z.string().min(1)).default([]),
+const modelChainSchema = z.strictObject({
+  primary: modelCandidateSchema.optional(),
+  fallbacks: z.array(modelCandidateSchema).default([]),
   rate_limit_pools: z.record(z.string().trim().min(1), z.string().trim().min(1)).default({}),
   retry: z
     .object({
-      max_attempts: z.number().int().min(1).max(10).default(3),
+      max_attempts: attemptsSchema.default(3),
       pi_native_retry_enabled: z.literal(false).default(false),
     })
     .default({ max_attempts: 3, pi_native_retry_enabled: false }),
 });
 
+const reviewRoutingSchema = z.strictObject({
+  enabled: z.boolean().default(false),
+  chain: chainReferenceSchema.optional(),
+  tier_chains: z.partialRecord(complexitySchema, chainReferenceSchema).optional(),
+  fallback_tier: complexitySchema.exclude(["simple"]).default("medium"),
+  timeout_ms: z.number().int().positive().max(120_000).default(15_000),
+  eval_candidates: evaluationCandidatesSchema.optional(),
+});
+const feedbackSchema = z.strictObject({
+  classification_chain: chainReferenceSchema.optional(),
+  confidence_threshold: z.number().min(0).max(1).default(0.8),
+  authorized_members: z.record(z.string().min(1), z.record(z.string().min(1), z.string().min(1))).optional(),
+  application_ids: z.record(z.string().min(1), z.string().min(1)).optional(),
+});
+
 const engineSchema = z.object({
+  delegation_complexity_tiers: z.array(complexitySchema).optional(),
   plugin_id: z.string().min(1).default(ContextBackend.Pi),
   session_context_plugin: z.string().min(1).default(ContextBackend.Pi),
   delegate: z.literal(false).default(false),
@@ -89,8 +114,15 @@ const engineSchema = z.object({
 
 const specialistConfigSchema = z.object({
   enabled_roles: z.array(z.string().min(1)).default([]),
-  max_parallel: z.number().int().positive().default(4),
-  chain_models: z.record(z.string().trim().min(1), z.string().trim().min(1)).default({}),
+  max_parallel: z.number().int().positive().default(8),
+  max_per_review: z.number().int().positive().default(6),
+  eval_candidates: evaluationCandidatesSchema.optional(),
+  role_overrides: z.record(z.string().min(1), z.strictObject({
+    extra_paths: z.array(z.string().trim().min(1)).optional(),
+    mode: z.enum(["required", "parallel", "shadow"]).optional(),
+    chain: z.string().trim().min(1).optional(),
+  })).optional(),
+  chain_models: z.record(z.string().trim().min(1), chainReferenceSchema).default({}),
 }).strict();
 
 const guardFields = loopGuardConfigSchema.shape;
@@ -111,7 +143,7 @@ const skillsOptimizationSchema = z.object({
   analyze: z.boolean().default(true),
   propose: z.boolean().default(false),
   draft_missing: z.boolean().default(false),
-  model_chain: z.string().trim().min(1).optional(),
+  model_chain: chainReferenceSchema.optional(),
   allow_auto_apply: z.literal(false).default(false),
   allow_auto_commit: z.literal(false).default(false),
   allow_auto_rollout: z.literal(false).default(false),
@@ -120,14 +152,15 @@ const skillsOptimizationSchema = z.object({
 const summaryGenerationSchema = z.strictObject({
   enabled: z.boolean().default(true),
   workspace_isolated: z.literal(true).default(true),
-  model_chain: z.string().trim().min(1).optional(),
+  model_chain: chainReferenceSchema.optional(),
   trusted_ref: z.string().trim().min(1).optional(),
 });
 
 const skillsSchema = z.object({
+  routing_eval_candidates: evaluationCandidatesSchema.optional(),
   routing_enabled: z.boolean().default(true),
-  routing_chain: z.string().trim().min(1).optional(),
-  audit_chain: z.string().trim().min(1).optional(),
+  routing_chain: chainReferenceSchema.optional(),
+  audit_chain: chainReferenceSchema.optional(),
   force_skills: z.array(z.string().min(1)).default([]),
   model_routing_ratio: z.number().min(0).max(1).default(0.75),
   shadow_selection_ratio: z.number().min(0).max(1).default(0.2),
@@ -147,12 +180,13 @@ const skillsSchema = z.object({
 });
 
 const knowledgeEvaluationSchema = z.strictObject({
+  eval_candidates: evaluationCandidatesSchema.optional(),
   shadow_kbs: z.array(z.string().min(1)).default([]),
   retrieval_shadow_percent: z.number().min(0).max(100).multipleOf(0.01).default(20),
   review_shadow_percent: z.number().min(0).max(100).multipleOf(0.01).default(5),
   agreement_audit_percent: z.number().min(0).max(100).multipleOf(0.01).default(10),
   update_gain_percent: z.number().min(0).max(100).multipleOf(0.01).default(10),
-  audit_chain: z.string().trim().min(1).optional(),
+  audit_chain: chainReferenceSchema.optional(),
   compare_member_removal: z.boolean().default(false),
   scorers: z.array(z.strictObject({ instance_id: z.string().min(1), contribution_id: z.string().min(1) }))
     .max(8).refine((scorers) => new Set(scorers.map(({ contribution_id }) => contribution_id)).size === scorers.length,
@@ -160,6 +194,7 @@ const knowledgeEvaluationSchema = z.strictObject({
 });
 const defaultKnowledgeEvaluation = knowledgeEvaluationSchema.parse({});
 const knowledgeEvaluationOverridesSchema = z.strictObject({
+  eval_candidates: evaluationCandidatesSchema.optional(),
   shadow_kbs: knowledgeEvaluationSchema.shape.shadow_kbs.unwrap().optional(),
   retrieval_shadow_percent: knowledgeEvaluationSchema.shape.retrieval_shadow_percent.unwrap().optional(),
   review_shadow_percent: knowledgeEvaluationSchema.shape.review_shadow_percent.unwrap().optional(),
@@ -183,13 +218,14 @@ const knowledgeOptimizationOverridesSchema = z.strictObject({
 });
 
 const periodicKnowledgeAuditSchema = z.strictObject({
+  eval_candidates: evaluationCandidatesSchema.optional(),
   enabled: z.boolean().default(true),
   run_free_checks_on_zero_budget: z.boolean().default(true),
   interval_minutes: z.number().int().min(1).max(7 * 24 * 60).default(15),
   cycle_days: z.number().int().min(1).max(365).default(30),
   units_per_tick: z.number().int().min(1).max(512).default(64),
   max_file_read_bytes: z.number().int().min(65_536).max(67_108_864).default(33_554_432),
-  extractor_chain: z.string().trim().min(1).optional(),
+  extractor_chain: chainReferenceSchema.optional(),
 });
 const defaultPeriodicKnowledgeAudit = periodicKnowledgeAuditSchema.parse({});
 const unmergedIsolationSchema = z.strictObject({
@@ -209,7 +245,7 @@ const unmergedIsolationOverridesSchema = z.strictObject({
 const knowledgeSchema = z.object({
   primary_kb: z.string().min(1).default("@aicr/plugin-knowledge-llm-wiki"),
   enabled_kbs: z.array(z.string().min(1)).min(1).default(["@aicr/plugin-knowledge-llm-wiki"]),
-  maintenance_chain: z.string().trim().min(1).optional(),
+  maintenance_chain: chainReferenceSchema.optional(),
   evaluation: knowledgeEvaluationSchema.default(defaultKnowledgeEvaluation),
   optimization: knowledgeOptimizationSchema.default(defaultKnowledgeOptimization),
   trusted_integration_ref: z.string().regex(/^refs\/heads\/[a-zA-Z0-9_./-]+$/u).default("refs/heads/main"),
@@ -254,8 +290,11 @@ const retentionSchema = z.object({
 const defaultsSchema = z.object({
   language: z.enum(["zh-CN", "en"]).default("zh-CN"),
   tgrep_enabled: z.boolean().default(true),
+  model_chains: namedChainsSchema.optional(),
+  rate_limit_pool_policies: poolPoliciesSchema.optional(),
+  review_routing: reviewRoutingSchema.default(reviewRoutingSchema.parse({})),
+  feedback: feedbackSchema.default(feedbackSchema.parse({})),
   model_chain: modelChainSchema.default({
-    primary: "anthropic-claude",
     fallbacks: [],
     rate_limit_pools: {},
     retry: { max_attempts: 3, pi_native_retry_enabled: false },
@@ -269,7 +308,7 @@ const defaultsSchema = z.object({
   }),
   agent_resources: agentResourcesConfigSchema.default(DEFAULT_AGENT_RESOURCES_CONFIG),
   context: contextExecutionConfigSchema.default(DEFAULT_CONTEXT_EXECUTION_CONFIG),
-  specialists: specialistConfigSchema.default({ enabled_roles: [], max_parallel: 4, chain_models: {} }),
+  specialists: specialistConfigSchema.default(specialistConfigSchema.parse({})),
   loop_guard: loopGuardConfigSchema.default(DEFAULT_LOOP_GUARD_CONFIG),
   skills: skillsSchema.default({
     routing_enabled: true,
@@ -395,6 +434,14 @@ const workspaceOutputChannelSchema = z.object({
 });
 
 const workspaceOverrideSchema = z.object({
+  model_chains: namedChainsSchema.optional(),
+  review_routing: z.strictObject({
+    ...reviewRoutingSchema.shape,
+    enabled: z.boolean(),
+    fallback_tier: reviewRoutingSchema.shape.fallback_tier.unwrap(),
+    timeout_ms: reviewRoutingSchema.shape.timeout_ms.unwrap(),
+  }).partial().optional(),
+  feedback: feedbackSchema.extend({ confidence_threshold: feedbackSchema.shape.confidence_threshold.unwrap() }).partial().optional(),
   language: z.enum(["zh-CN", "en"]).optional(),
   tgrep_enabled: z.boolean().optional(),
   context: contextExecutionOverridesSchema.optional(),
@@ -420,11 +467,15 @@ const workspaceOverrideSchema = z.object({
   specialists: z.strictObject({
     enabled_roles: specialistConfigSchema.shape.enabled_roles.unwrap(),
     max_parallel: specialistConfigSchema.shape.max_parallel.unwrap(),
+    max_per_review: specialistConfigSchema.shape.max_per_review.unwrap(),
+    role_overrides: specialistConfigSchema.shape.role_overrides,
+    eval_candidates: specialistConfigSchema.shape.eval_candidates,
     chain_models: specialistConfigSchema.shape.chain_models.unwrap(),
   }).partial().optional(),
   engine: z.strictObject({
     session_context_plugin: engineSchema.shape.session_context_plugin.unwrap(),
     allow_delegation: engineSchema.shape.allow_delegation.unwrap(),
+    delegation_complexity_tiers: engineSchema.shape.delegation_complexity_tiers,
     max_delegations: engineSchema.shape.max_delegations.unwrap(),
   }).partial().optional(),
   agent_resources: z.strictObject({
@@ -441,12 +492,12 @@ const workspaceOverrideSchema = z.object({
   }).optional(),
   model_chain: z
     .object({
-      primary: z.string().min(1).optional(),
-      fallbacks: z.array(z.string().min(1)).optional(),
+      primary: modelCandidateSchema.optional(),
+      fallbacks: z.array(modelCandidateSchema).optional(),
       rate_limit_pools: modelChainSchema.shape.rate_limit_pools.unwrap().optional(),
       retry: z
         .object({
-          max_attempts: z.number().int().min(1).max(10).optional(),
+          max_attempts: attemptsSchema.optional(),
           pi_native_retry_enabled: z.literal(false).optional(),
         })
         .optional(),
@@ -457,6 +508,7 @@ const workspaceOverrideSchema = z.object({
     .object({
       routing_enabled: z.boolean().optional(),
       routing_chain: skillsSchema.shape.routing_chain,
+      routing_eval_candidates: evaluationCandidatesSchema.optional(),
       audit_chain: skillsSchema.shape.audit_chain,
       force_skills: z.array(z.string().min(1)).optional(),
       model_routing_ratio: z.number().min(0).max(1).optional(),
@@ -518,6 +570,7 @@ const workspaceOverrideSchema = z.object({
   })).optional(),
   webhooks: z.array(z.strictObject({
     provider: z.enum(["github", "gitea", "gitlab", "wecom", "feishu", "slack", "discord", "telegram"]),
+    encrypt_key_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
     secret_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
     repositories: z.array(z.string().min(1)).min(1),
   })).optional(),
@@ -533,6 +586,10 @@ const workspaceOverrideSchema = z.object({
 });
 
 const adminConfigSchema = z.strictObject({
+  public_base_url: z.url().refine((value) => {
+    const url = URL.parse(value);
+    return url?.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
+  }).optional(),
   session_ttl_seconds: z.number().int().min(60).max(2_592_000).default(28_800),
 });
 
@@ -561,23 +618,7 @@ export const pluginPlatformConfigSchema = z.object({
 export type PluginPlatformConfig = z.infer<typeof pluginPlatformConfigSchema>;
 export type WorkspacePlatformOverride = z.infer<typeof workspaceOverrideSchema>;
 
-export interface EffectiveWorkspacePlatformConfig {
-  readonly workspaceId: string;
-  readonly language: "zh-CN" | "en";
-  readonly model_chain: z.infer<typeof modelChainSchema>;
-  readonly engine: z.infer<typeof engineSchema>;
-  readonly context: z.infer<typeof contextExecutionConfigSchema>;
-  readonly tgrep_enabled: boolean;
-  readonly agent_resources: z.infer<typeof agentResourcesConfigSchema>;
-  readonly specialists: z.infer<typeof specialistConfigSchema>;
-  readonly loop_guard: z.infer<typeof loopGuardConfigSchema>;
-  readonly skills: z.infer<typeof skillsSchema>;
-  readonly knowledge: z.infer<typeof knowledgeSchema>;
-  readonly background_budget: z.infer<typeof backgroundBudgetSchema>;
-  readonly retention: z.infer<typeof retentionSchema>;
-  readonly outputChannels: readonly z.infer<typeof workspaceOutputChannelSchema>[];
-  readonly sources: Readonly<Record<string, "default" | "workspace">>;
-}
+export type EffectiveWorkspacePlatformConfig = ReturnType<typeof resolveWorkspacePlatformConfig>;
 
 /**
  * Parses and validates plugin-platform YAML text strictly against `pluginPlatformConfigSchema`.
@@ -614,7 +655,7 @@ function mergeDefined<T extends Record<string, unknown>>(
 export function resolveWorkspacePlatformConfig(
   config: PluginPlatformConfig,
   workspaceId: string,
-): EffectiveWorkspacePlatformConfig {
+) {
   const defaults = config.plugin_platform.defaults;
   const ov = config.plugin_platform.workspaces[workspaceId];
   const sources: Record<string, "default" | "workspace"> = {
@@ -652,14 +693,64 @@ export function resolveWorkspacePlatformConfig(
     }
   }
 
+  const retry = mergeDefined(defaults.model_chain.retry, ov?.model_chain?.retry);
+  const definitions = { ...defaults.model_chains, ...ov?.model_chains };
+  const { resolve, optional, chains, evaluations } = createChainResolver(
+    definitions, config.plugin_platform.host.model_bindings, workspaceId, retry.max_attempts,
+  );
+  const routing = mergeDefined(defaults.review_routing, ov?.review_routing);
+  const tiers = { ...defaults.review_routing.tier_chains, ...ov?.review_routing?.tier_chains };
+  const tierChains = {
+    simple: optional(tiers.simple, "review_routing.tier_chains.simple"),
+    medium: optional(tiers.medium, "review_routing.tier_chains.medium"),
+    high: optional(tiers.high, "review_routing.tier_chains.high"),
+  };
+  if (routing.enabled && (!routing.chain || Object.values(tierChains).some((chain) => !chain))) {
+    throw new Error("errors.incomplete_review_routing");
+  }
+  const primary = ov?.model_chain?.primary ?? defaults.model_chain.primary;
+  const fallbacks = ov?.model_chain?.fallbacks ?? defaults.model_chain.fallbacks;
+  if (!primary && fallbacks.length) throw new Error("errors.empty_chain model_chain.primary");
+  const main = routing.enabled ? tierChains[routing.fallback_tier]
+    : primary ? resolve(typeof primary === "string" && !fallbacks.length ? primary : { primary, fallbacks }, "model_chain") : undefined;
+  const pools = { ...defaults.model_chain.rate_limit_pools };
+  for (const [binding, pool] of Object.entries(ov?.model_chain?.rate_limit_pools ?? {})) {
+    if ((pools[binding] && pools[binding] !== pool) || (defaults.rate_limit_pool_policies && !pools[binding])) {
+      throw new Error("errors.shared_pool_override");
+    }
+    pools[binding] = pool;
+  }
+  const specialists = mergeDefined(defaults.specialists, ov?.specialists);
+  const roles = { ...defaults.specialists.role_overrides, ...ov?.specialists?.role_overrides };
+  const roleChains = { ...defaults.specialists.chain_models, ...ov?.specialists?.chain_models };
+  for (const { chain } of Object.values(roles)) {
+    if (chain && !Object.hasOwn(roleChains, chain)) roleChains[chain] = chain;
+  }
+  const feedback = mergeDefined(defaults.feedback, ov?.feedback);
+  const skills = mergeDefined(defaults.skills, { ...ov?.skills, summary_generation: undefined, optimization: undefined });
+  const summary = mergeDefined(defaults.skills.summary_generation, ov?.skills?.summary_generation);
+  const optimization = mergeDefined(defaults.skills.optimization, ov?.skills?.optimization);
+  const evaluation = mergeDefined(defaults.knowledge.evaluation, ov?.knowledge?.evaluation);
+  const audit = mergeDefined(defaults.knowledge.periodic_audit, ov?.knowledge?.periodic_audit);
+  for (const name of Object.keys(definitions)) sources[`model_chains.${name}`] =
+    Object.hasOwn(ov?.model_chains ?? {}, name) ? "workspace" : "default";
   return {
     workspaceId,
+    model_chains: definitions,
+    resolvedChains: chains,
+    rate_limit_pool_policies: defaults.rate_limit_pool_policies ?? {},
+    feedback: { ...feedback, classification_chain: optional(feedback.classification_chain, "feedback.classification_chain") },
+    review_routing: {
+      ...routing, chain: optional(routing.chain, "review_routing.chain"), tier_chains: tierChains,
+      eval_candidates: evaluations(routing.eval_candidates, "review_routing.eval_candidates"),
+    },
     language: ov?.language ?? defaults.language,
     model_chain: {
-      primary: ov?.model_chain?.primary ?? defaults.model_chain.primary,
-      fallbacks: ov?.model_chain?.fallbacks ?? defaults.model_chain.fallbacks,
-      rate_limit_pools: { ...defaults.model_chain.rate_limit_pools, ...ov?.model_chain?.rate_limit_pools },
-      retry: mergeDefined(defaults.model_chain.retry, ov?.model_chain?.retry),
+      requestedChain: main,
+      primary: main ? chains[main]!.primary : undefined,
+      fallbacks: main ? chains[main]!.fallbacks : [],
+      rate_limit_pools: pools,
+      retry,
     },
     engine: mergeDefined(defaults.engine, ov?.engine),
     tgrep_enabled: ov?.tgrep_enabled ?? defaults.tgrep_enabled,
@@ -677,33 +768,33 @@ export function resolveWorkspacePlatformConfig(
       limits: mergeDefined(defaults.agent_resources.limits, ov?.agent_resources?.limits),
     },
     specialists: {
-      ...mergeDefined(defaults.specialists, ov?.specialists),
-      chain_models: { ...defaults.specialists.chain_models, ...ov?.specialists?.chain_models },
+      ...specialists,
+      role_overrides: roles,
+      eval_candidates: evaluations(specialists.eval_candidates, "specialists.eval_candidates"),
+      chain_models: Object.fromEntries(Object.entries(roleChains).map(([name, chain]) =>
+        [name, resolve(chain, "specialists.chain_models." + name)])),
     },
     loop_guard: loopGuardConfigSchema.parse(mergeDefined(defaults.loop_guard, ov?.loop_guard)),
     skills: {
-      ...defaults.skills,
-      ...(ov?.skills?.routing_enabled !== undefined ? { routing_enabled: ov.skills.routing_enabled } : {}),
-      ...(ov?.skills?.routing_chain !== undefined ? { routing_chain: ov.skills.routing_chain } : {}),
-      ...(ov?.skills?.audit_chain !== undefined ? { audit_chain: ov.skills.audit_chain } : {}),
-      ...(ov?.skills?.force_skills !== undefined ? { force_skills: ov.skills.force_skills } : {}),
-      ...(ov?.skills?.model_routing_ratio !== undefined ? { model_routing_ratio: ov.skills.model_routing_ratio } : {}),
-      ...(ov?.skills?.shadow_selection_ratio !== undefined ? { shadow_selection_ratio: ov.skills.shadow_selection_ratio } : {}),
-      ...(ov?.skills?.full_paired_eval_ratio !== undefined ? { full_paired_eval_ratio: ov.skills.full_paired_eval_ratio } : {}),
-      ...(ov?.skills?.consistent_spot_check_ratio !== undefined ? { consistent_spot_check_ratio: ov.skills.consistent_spot_check_ratio } : {}),
-      summary_generation: mergeDefined(defaults.skills.summary_generation, ov?.skills?.summary_generation),
-      optimization: mergeDefined(defaults.skills.optimization, ov?.skills?.optimization),
+      ...skills,
+      routing_chain: optional(skills.routing_chain, "skills.routing_chain"),
+      routing_eval_candidates: evaluations(skills.routing_eval_candidates, "skills.routing_eval_candidates"),
+      audit_chain: optional(skills.audit_chain, "skills.audit_chain"),
+      summary_generation: { ...summary, model_chain: optional(summary.model_chain, "skills.summary_generation.model_chain") },
+      optimization: { ...optimization, model_chain: optional(optimization.model_chain, "skills.optimization.model_chain") },
     },
     knowledge: {
       ...defaults.knowledge,
       ...(ov?.knowledge?.primary_kb !== undefined ? { primary_kb: ov.knowledge.primary_kb } : {}),
       ...(ov?.knowledge?.enabled_kbs !== undefined ? { enabled_kbs: ov.knowledge.enabled_kbs } : {}),
-      ...(ov?.knowledge?.maintenance_chain !== undefined ? { maintenance_chain: ov.knowledge.maintenance_chain } : {}),
+      maintenance_chain: optional(ov?.knowledge?.maintenance_chain ?? defaults.knowledge.maintenance_chain, "knowledge.maintenance_chain"),
       ...(ov?.knowledge?.trusted_integration_ref !== undefined ? { trusted_integration_ref: ov.knowledge.trusted_integration_ref } : {}),
       fusion: mergeDefined(defaults.knowledge.fusion, ov?.knowledge?.fusion),
-      evaluation: mergeDefined(defaults.knowledge.evaluation, ov?.knowledge?.evaluation),
+      evaluation: { ...evaluation, audit_chain: optional(evaluation.audit_chain, "knowledge.evaluation.audit_chain"),
+        eval_candidates: evaluations(evaluation.eval_candidates, "knowledge.evaluation.eval_candidates") },
       optimization: mergeDefined(defaults.knowledge.optimization, ov?.knowledge?.optimization),
-      periodic_audit: mergeDefined(defaults.knowledge.periodic_audit, ov?.knowledge?.periodic_audit),
+      periodic_audit: { ...audit, extractor_chain: optional(audit.extractor_chain, "knowledge.periodic_audit.extractor_chain"),
+        eval_candidates: evaluations(audit.eval_candidates, "knowledge.periodic_audit.eval_candidates") },
       unmerged_isolation: mergeDefined(defaults.knowledge.unmerged_isolation, ov?.knowledge?.unmerged_isolation),
     },
     background_budget: mergeDefined(defaults.background_budget, ov?.background_budget),

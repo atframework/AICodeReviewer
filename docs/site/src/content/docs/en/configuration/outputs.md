@@ -23,6 +23,12 @@ outputs:
       summary: [gitea-pr-review]
 ```
 
+## Long reports on the plugin platform
+
+Set `plugin_platform.admin.public_base_url` to the dashboard's HTTPS base address without credentials, query parameters or a fragment. When an IM message or repository comment exceeds the channel limit, it includes an excerpt, a short report number and a link to the saved report. Without a base address, the message uses a relative `/admin` path. Recipients must sign in and have access to the workspace.
+
+The channel option `no_problem_policy: skip` suppresses notifications for completed reviews with no findings. A coverage gap still produces a warning even when the review found no problems.
+
 ## GitHub, Gitea, and GitLab comments on the plugin platform
 
 Register a comment channel under the workspace's `outputs.channels`. Each channel is bound to one approved repository. At admission, the host pins the repository, target kind, target number, and output binding. It sends the comment after committing the report. Push reviews continue through their other configured channels. [GitHub comment API](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment) [Gitea comment API](https://docs.gitea.com/api/1.26/operations/issue-create-comment/)

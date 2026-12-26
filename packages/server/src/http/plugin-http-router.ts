@@ -117,6 +117,7 @@ export interface PluginHttpRouterOptions {
 
 export interface PluginHttpRouter {
   /** Reloads all mounted HTTP routes from the active (or specified) `PluginHost` generation. */
+  prepareRoutes(generation: GenerationId): Promise<() => void>;
   syncFromHost(generation?: GenerationId): Promise<readonly MountedRouteSummary[]>;
   /** Lists all currently mounted plugin-contributed HTTP routes. */
   listMountedRoutes(): readonly MountedRouteSummary[];
@@ -186,7 +187,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extraHeade
     "cache-control": "no-store",
     ...extraHeaders,
   });
-  res.end(JSON.stringify(body));
+  res.end(typeof body === "string" && extraHeaders["content-type"] === "text/plain; charset=utf-8" ? body : JSON.stringify(body));
 }
 
 function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
@@ -268,6 +269,12 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         return [];
       }
 
+      const activate = await this.prepareRoutes(genId);
+      activate();
+      return mounted.map(toSummary);
+    },
+
+    async prepareRoutes(genId) {
       const triggers = options.pluginHost.listContributions(Port.Trigger, { generation: genId });
       const verifiers = options.pluginHost.listContributions(Port.RequestVerifier, { generation: genId });
       const verifierByInstance = new Map<string, RequestVerifier[]>();
@@ -326,8 +333,7 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         }
       }
 
-      mounted = nextRoutes;
-      return mounted.map(toSummary);
+      return () => { mounted = nextRoutes; };
     },
 
     listMountedRoutes(): readonly MountedRouteSummary[] {

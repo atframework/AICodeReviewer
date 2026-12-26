@@ -3,6 +3,55 @@ title: LLM Providers and Models
 description: Configure LLM providers, the model chain, retry/backoff, spend budget, and the opt-in models.dev metadata catalog.
 ---
 
+## Shared model chains on the plugin platform
+
+Register protocols, endpoints, wire model IDs, approved workspaces and rates under `plugin_platform.host.model_bindings`. Replace the example values with the capabilities of your gateway. For models with no effort control, omit `supported_reasoning_efforts` and `reasoning_effort`. Supply credentials through environment variables.
+
+```yaml
+plugin_platform:
+  schema_version: "1.0.0"
+  host:
+    model_bindings:
+      first:
+        provider: openai_compatible
+        endpoint: https://gateway.example/v1
+        api_key_env: AICR_FIRST_KEY
+        model: review-model
+        workspaces: [team]
+        supported_reasoning_efforts: [brief, detailed]
+        context_window_tokens: 128000
+        max_output_tokens: 32000
+        supports_tools: true
+        input_per_mtok_micros: 1000000
+        output_per_mtok_micros: 4000000
+  defaults:
+    model_chains:
+      quick: [{ binding: first, reasoning_effort: brief }]
+      deep: [{ binding: first, reasoning_effort: detailed }]
+    review_routing:
+      enabled: true
+      chain: quick
+      tier_chains: { simple: quick, medium: deep, high: deep }
+      fallback_tier: medium
+    specialists:
+      enabled_roles: [concurrency, reliability]
+      chain_models: { default: deep }
+  workspaces:
+    team: {}
+```
+
+Authorized workspaces inherit chains from `defaults`. A workspace only needs to declare its changes. Overriding a named chain replaces its entire definition. Use an object with `primary` and `fallbacks` to set a chain-specific `retry.max_attempts`. Omit a candidate's `max_output_tokens` for a dynamic limit based on its capabilities, remaining context and budget. The output reserve guides compaction. Reports preserve partial text and flag unfinished output if safe continuation cannot complete it.
+
+When the model reaches its output limit, the reviewer can request up to two continuations within the remaining call, time and cost budgets. Each call counts toward usage. The reviewer merges overlapping text before saving the report. Configure [long report delivery](/en/configuration/outputs/) so recipients can open the full saved text.
+
+Map bindings sharing a subscription to one pool in `model_chain.rate_limit_pools`. Use `rate_limit_pool_policies` to specify concurrency and prioritize a purpose, role and complexity tier. The Models page shows actual calls, fallback, cooldowns and pending costs. An unavailable quota balance stays unknown.
+
+For background trials set `eval_candidates` in `review_routing`, `specialists`, `knowledge.periodic_audit` and `knowledge.evaluation`. Skill routing uses `skills.routing_eval_candidates`. Each entry has a unique `id`, a `chain` and a nonnegative `weight`. Zero stops new draws only. Trials respect the background budget. Compare samples by difficulty and role, checking mixed results, deferrals and missing labels.
+
+## Legacy settings
+
+The following `llm` fields document earlier deployments. Use the `plugin_platform` configuration above when starting the plugin platform.
+
 Configure providers and named model groups in the `llm` namespace. This page covers
 `llm.providers`, `llm.model_chain`, `llm.triage_model_chain`, `llm.retry`,
 `llm.budget`, and the model metadata catalog (`llm.model_catalog`).

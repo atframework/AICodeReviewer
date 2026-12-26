@@ -56,7 +56,7 @@ the config admin API, the core `config-ui-*` paradigm modules, or
 PostgreSQL contract tests skip unless a test endpoint is set. For backend
 and migration work, run the sequence with that endpoint and check discovery.
 Run the Redis TLS, ACL, persistence and OOM service checks with the deployment
-fixture when these behaviors are in scope. `vitest.config.ts` sets `testTimeout: 15000`:
+fixture when these behaviors are in scope. `vitest.config.mts` sets `testTimeout: 15000`:
 live-service suites exceed the 5s vitest default under full-suite worker
 load on many-core hosts. A standalone pass alone does not establish a load flake:
 retain the failure log, investigate service/resource state, then rerun the unchanged
@@ -116,7 +116,7 @@ EACCES（`netsh interface ipv4 show excludedportrange protocol=tcp` 查看）；
   the approved store or process environment. Check ignore rules and redact
   argv, command traces and logs. [GitHub Actions secure use](https://docs.github.com/en/actions/reference/security/secure-use)
 - Tests: `packages/*/test/**/*.test.ts`; coverage: runtime package sources, with
-  exclusions defined by `vitest.config.ts`.
+  exclusions defined by `vitest.config.mts`.
 - Markdown: `.markdownlint-cli2.yaml` includes hidden prompt/skill references and
   ignores generated output. Invoke the `-bin.mjs` entrypoint, not the library
   module, and confirm discovered file counts.

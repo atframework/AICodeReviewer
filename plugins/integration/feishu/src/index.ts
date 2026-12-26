@@ -7,12 +7,13 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  type BodyRef,
+  type Call,
   type ContributionId,
   type Receipt,
 } from "@aicr/plugin-sdk";
-import type { Feedback, FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
+import { verifiedFeedback, type Feedback, type FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
 import type {
-  Envelope,
   Principal,
   ProtocolReply,
   RequestVerifier,
@@ -20,9 +21,10 @@ import type {
   Route,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, imReceiptReference, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
+import { feishuFeedback, feishuText, verifyFeishuPayload, type FeishuPayload } from "./feedback.js";
 
 export type FeishuChannelKind = "feishu_webhook" | "feishu_app";
 
@@ -37,7 +39,7 @@ export const FEISHU_LOCALES = {
   },
 } as const;
 
-export interface FeishuReportData {
+export interface FeishuReportData extends DeliveryNotice {
   readonly runId: string;
   readonly repo: string;
   readonly revision: string;
@@ -62,6 +64,7 @@ export interface FeishuBinding {
 export interface FeishuPluginConfig {
   readonly callbackPath?: string;
   readonly verificationToken?: string;
+  readonly encryptKey?: string;
   readonly defaultWorkspaceId?: string;
   readonly readEnvelopeBody: (bodyRefId: string) => Buffer | undefined;
   readonly stateStore?: StateStore;
@@ -78,9 +81,9 @@ const FEEDBACK_COLLECTION = "feishu_feedback_events";
 const FEISHU_WEBHOOK_TEXT_LIMIT = 3000;
 
 export const feishuIncomingWebhook = {
-  payload(text: string) {
+  payload(text: string, notice?: DeliveryNotice) {
     return { msg_type: "text", content: {
-      text: text.replaceAll("<", "＜").replaceAll(">", "＞").slice(0, FEISHU_WEBHOOK_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/u, ""),
+      text: formatDeliveryNotice(text, FEISHU_WEBHOOK_TEXT_LIMIT, notice, (value) => value.replaceAll("<", "＜").replaceAll(">", "＞")),
     } };
   },
   sign(body: string, secret: string, now: number): string {
@@ -90,8 +93,14 @@ export const feishuIncomingWebhook = {
   },
   confirm(status: number, body: string) {
     if (status !== 200) return undefined;
-    const result = JSON.parse(body) as { readonly code?: unknown } | null;
-    return result?.code === 0 ? {} : undefined;
+    const result = JSON.parse(body) as { code?: unknown; data?: {
+      message_id?: unknown; chat_id?: unknown; app_id?: unknown; sender?: { sender_type?: unknown; id?: unknown };
+    } } | null;
+    if (result?.code !== 0) return undefined;
+    const data = result.data;
+    const sender = data?.sender;
+    const app = sender?.sender_type === "app" ? sender.id : data?.app_id;
+    return imReceiptReference("feishu", data?.message_id, app, data?.chat_id);
   },
 } as const;
 
@@ -112,25 +121,20 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
   const now = config.now ?? Date.now;
   const prepared = new Map<string, { readonly binding: FeishuBinding; readonly report: FeishuReportData; readonly body: Record<string, unknown>; readonly skip: boolean }>();
 
+  const verified = new WeakMap<BodyRef, FeishuPayload>();
+  const challenges = new WeakMap<Call, string>();
   const verifier: RequestVerifier = {
-    async verifyRaw({ bodyRef }): Promise<Principal> {
+    async verifyRaw({ bodyRef, headers, at }): Promise<Principal> {
       const token = config.verificationToken;
-      if (token) {
-        const raw = config.readEnvelopeBody(bodyRef.id);
-        const json = raw ? (JSON.parse(raw.toString("utf8")) as { readonly token?: string; readonly header?: { readonly token?: string } }) : {};
-        const provided = json.header?.token ?? json.token ?? "";
-        if (provided !== token) {
-          throw createSdkError(ErrorCode.Denied, "errors.feishu_invalid_verification_token");
-        }
-      }
-      return { domain: "feishu", externalId: "feishu-callback", authStrength: "signature", scopes: ["trigger:invoke"] };
+      const raw = config.readEnvelopeBody(bodyRef.id);
+      if (!token || !raw) throw createSdkError(ErrorCode.Denied, "errors.feishu_invalid_verification_token");
+      verified.set(bodyRef, verifyFeishuPayload(raw, headers, at, token, config.encryptKey));
+      return { domain: "feishu", externalId: "feishu-callback", authStrength: config.encryptKey ? "signature" : "token", scopes: ["trigger:invoke"] };
     },
     async replayKey(envelope) {
       return { key: `feishu:${envelope.eventId ?? envelope.bodyRef.digest}`, expiresAt: now() + 86_400_000 };
     },
   };
-
-  let lastChallenge: string | undefined;
 
   const trigger: Trigger = {
     async routes(): Promise<readonly Route[]> {
@@ -140,27 +144,37 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
           path: callbackPath,
           contentTypes: ["application/json"],
           maxBodyBytes: 2 * 1024 * 1024,
-          authMode: config.verificationToken ? "signature" : "none",
+          authMode: config.verificationToken || config.encryptKey ? "signature" : "none",
           timeoutMs: 10_000,
         },
       ];
     },
-    async normalize({ envelope, principal }): Promise<readonly ReviewIntent[]> {
-      lastChallenge = undefined;
-      const raw = config.readEnvelopeBody(envelope.bodyRef.id);
-      const payload = raw ? (JSON.parse(raw.toString("utf8")) as Record<string, unknown>) : {};
+    async normalize({ envelope, principal }, call): Promise<readonly ReviewIntent[]> {
+      let payload = verified.get(envelope.bodyRef);
+      if (!payload) {
+        // Embedded hosts may verify a signed command before invoking the
+        // trigger. This path cannot satisfy feedback or URL verification.
+        if (config.verificationToken || config.encryptKey || principal.authStrength !== "signature" ||
+            !principal.scopes.includes("ingress:webhook")) return [];
+        const raw = config.readEnvelopeBody(envelope.bodyRef.id);
+        if (!raw?.length) return [];
+        payload = JSON.parse(raw.toString("utf8")) as FeishuPayload;
+        if (!payload || payload.type === "url_verification") return [];
+      }
       if (payload["type"] === "url_verification" && typeof payload["challenge"] === "string") {
-        lastChallenge = payload["challenge"];
+        challenges.set(call, payload["challenge"]);
         return [];
       }
+      if (payload.event?.message?.parent_id || payload.event?.message?.root_id ||
+          payload.header?.event_type === "im.message.recalled_v1") return [];
       const event = (payload["event"] as Record<string, unknown> | undefined) ?? payload;
-      const text = String(event["text"] ?? (event["message"] as { readonly content?: string } | undefined)?.content ?? "").trim();
+      const text = typeof event["text"] === "string" ? event["text"].trim() : feishuText(payload.event?.message?.content);
       const eventId = String((payload["header"] as { readonly event_id?: string } | undefined)?.event_id ?? envelope.bodyRef.digest);
       const workspaceId = String(event["workspaceId"] ?? envelope.headers["x-aicr-workspace"] ?? defaultWs);
       const repo = String(event["repositoryId"] ?? "default/repo");
       const targetId = String(event["targetId"] ?? "HEAD");
 
-      if (/\/?(?:aicr\s+)?cancel\b/iu.test(text)) {
+      if (/^\/?(?:aicr\s+)?cancel\b/iu.test(text)) {
         return [
           {
             sourceInstanceId: envelope.sourceInstanceId,
@@ -176,7 +190,7 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
           },
         ];
       }
-      if (/\/?(?:aicr\s+)?review\b/iu.test(text)) {
+      if (/^\/?(?:aicr\s+)?review\b/iu.test(text)) {
         return [
           {
             sourceInstanceId: envelope.sourceInstanceId,
@@ -195,14 +209,14 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
       }
       return [];
     },
-    async ack(receipt: Receipt): Promise<ProtocolReply> {
-      if (lastChallenge) {
-        const challenge = lastChallenge;
-        lastChallenge = undefined;
+    async ack(receipt: Receipt, call): Promise<ProtocolReply> {
+      const challenge = challenges.get(call);
+      if (challenge !== undefined) {
+        challenges.delete(call);
         return { status: 200, body: { challenge } };
       }
       return {
-        status: receipt.reasonCode === "deduplicated" ? 200 : 202,
+        status: 200,
         body: { accepted: true, provider: "feishu", receiptId: receipt.id, state: receipt.state },
       };
     },
@@ -212,14 +226,15 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
     const member = report.committerEmail
       ? config.directory?.find((m) => m.email.toLowerCase() === report.committerEmail!.toLowerCase())
       : undefined;
-    const text = renderImSummaryMessage({
+    const text = formatDeliveryNotice(renderImSummaryMessage({
       locale: report.locale ?? "zh-CN",
       repo: report.repo,
       revision: report.revision,
       findingCount: report.findings.length,
+      incomplete: !!report.uncoveredNodes?.length,
       summary: report.summary,
       ...(member ? { mentions: [`<at user_id="${member.openId}"></at>`] } : {}),
-    });
+    }), FEISHU_WEBHOOK_TEXT_LIMIT, report);
     return {
       msg_type: binding.channelKind === "feishu_app" ? "interactive" : "text",
       uuid,
@@ -234,7 +249,7 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
       if (!binding) throw createSdkError(ErrorCode.NotFound, "errors.feishu_binding_not_found");
       if (!config.resolveReport) throw createSdkError(ErrorCode.InvalidContract, "errors.feishu_report_resolver_missing");
       const report = await config.resolveReport(input.resultRef);
-      const skip = report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
+      const skip = !report.uncoveredNodes?.length && report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
       const id = `fs-${randomUUID()}`;
       const body = buildPayload(binding, report, id);
       const digest = digestStructured({ target: input.target, kind: binding.channelKind, body, skip });
@@ -272,15 +287,14 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
           signal: call.signal,
         });
         if (resp.status >= 200 && resp.status < 300) {
-          let externalId = `fs-ext-${intent.id}`;
-          try {
-            const j = (await resp.json()) as { readonly data?: { readonly message_id?: string }; readonly id?: string };
-            if (j.data?.message_id) externalId = j.data.message_id;
-            else if (j.id) externalId = j.id;
-          } catch {
-            // ok
+          const parsed = await resp.json() as { readonly code?: number; readonly id?: string; readonly data?: { readonly message_id?: string } };
+          const externalId = parsed.data?.message_id ?? parsed.id;
+          const receipt = { id: `rcpt-fs-${intent.id}`, operationId: call.operationId, at: now(), digest: intent.digest };
+          if (parsed.code !== undefined && parsed.code !== 0) {
+            return { ...receipt, state: "rejected", reasonCode: "provider_rejected" };
           }
-          if (config.stateStore) {
+          if (parsed.code !== 0 && !externalId) return { ...receipt, state: "unknown", reasonCode: "response_unverified" };
+          if (config.stateStore && externalId) {
             await config.stateStore.commit(
               {
                 preconditions: [],
@@ -289,7 +303,7 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
               call,
             );
           }
-          return { id: `rcpt-fs-${intent.id}`, operationId: call.operationId, state: "confirmed", at: now(), digest: intent.digest, remoteRef: externalId };
+          return { ...receipt, state: "confirmed", ...(externalId ? { remoteRef: externalId } : {}) };
         }
         return {
           id: `rcpt-fs-err-${intent.id}`,
@@ -306,16 +320,10 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
   };
 
   const feedback: Feedback = {
-    async normalize(envelope: Envelope): Promise<FeedbackEvent> {
-      return {
-        sourceEventId: envelope.eventId ?? envelope.bodyRef.digest,
-        externalObjectId: envelope.headers["x-aicr-external-id"] ?? "unknown",
-        actor: { domain: "feishu", externalId: envelope.headers["x-aicr-actor"] ?? "user", authStrength: "signature", scopes: ["feedback:write"] },
-        action: (envelope.headers["x-aicr-feedback-action"] ?? "comment") as FeedbackEvent["action"],
-        ...(envelope.headers["x-aicr-feedback-text"] ? { text: envelope.headers["x-aicr-feedback-text"] } : {}),
-        at: envelope.receivedAt,
-      };
-    },
+    ...verifiedFeedback("feishu", (input) => {
+      const payload = verified.get(input.envelope.bodyRef);
+      return payload ? feishuFeedback(input, payload) : null;
+    }),
     async correlate(externalObjectId, call) {
       if (!config.stateStore) return null;
       const row = await config.stateStore.read<{ readonly resultRef: string; readonly runId: string }>({ collection: CORRELATION_COLLECTION, key: externalObjectId }, call);

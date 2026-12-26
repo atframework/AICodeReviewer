@@ -288,11 +288,13 @@ export function createAdminSessionManager(options: AdminSessionManagerOptions): 
   }
 
   async function resolveAuthorizedWorkspaces(principal: Principal, call: Call): Promise<readonly string[]> {
-    const candidates = new Set<string>(["default", ...(options.listKnownWorkspaces?.() ?? [])]);
+    // Named chains can be authorized only for real workspaces. A synthetic
+    // default would fail the entire global view when its bindings are resolved.
+    const candidates = new Set<string>(options.listKnownWorkspaces?.() ?? ["default"]);
     for (const scope of principal.scopes) {
       if (scope.startsWith("workspace:") && scope !== "workspace:*") {
         const ws = scope.slice("workspace:".length);
-        if (ws) candidates.add(ws);
+        if (ws && ws !== "default") candidates.add(ws);
       }
     }
     const authorized: string[] = [];

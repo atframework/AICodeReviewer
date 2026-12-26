@@ -1,6 +1,6 @@
 ---
 title: 管理面板与评审详情
-description: 登录管理端，管理全部 11 个运维视图，查看评审计划与执行过程，并核对预算、模板与监控指标。
+description: 登录管理端，查看评审与预算，预览配置迁移，发布或回滚修订，处理问题卡并查阅审计日志。
 ---
 
 访问运行中服务的 `/` 或 `/admin`。未登录时页面仅渲染双语登录界面（`#login-view`），支持中英文切换，且不暴露任何插件清单、动态路由、模板名、工作区名、配置世代或运行数据。
@@ -12,11 +12,11 @@ description: 登录管理端，管理全部 11 个运维视图，查看评审计
 
 登录成功后，服务端在事务库 `admin_sessions` 持久化 Session ID 的 SHA-256 摘要（默认有效期 `28800` 秒，可通过 `plugin_platform.admin.session_ttl_seconds` 或 `AICR_ADMIN_SESSION_TTL_SECONDS` 调整），并下发 `HttpOnly; SameSite=Lax; Path=/` Cookie（HTTPS 或 `X-Forwarded-Proto: https` 时自动附加 `Secure`）。通过 Cookie 鉴权的 `POST`/`PUT`/`DELETE`/`PATCH` 写接口均强制执行同源与 CSRF 防护。
 
-## 全局顶栏与 11 个管理标签页
+## 切换工作区和管理视图
 
 登录后顶部全局栏提供应用标题、已授权工作区下拉选择器（切换工作区时同步刷新各面板数据）、当前生效配置世代徽章（未发布数据库配置修订时显示「文件配置基线 (v1.0.0)」）、中英文就地切换、当前用户与角色标识以及退出登录按钮。
 
-管理端包含 11 个响应式标签页（桌面与窄屏均无横向溢出）：
+管理端提供 13 个标签页。
 
 1. **概览（Overview）**：工作区评审总数、成功率与发现数、活跃 Worker 与模型并发槽位、今日费用与后台预算、服务健康与挂载路由数、运维告警与最近评审速览。
 2. **工作区与项目（Projects）**：当前用户获授权的全部工作区详情、Git/SVN/P4 仓库绑定、语言、模型链、知识库、启用渠道数与最近一次评审，支持搜索筛选并点击一键切换当前工作区。
@@ -26,9 +26,34 @@ description: 登录管理端，管理全部 11 个运维视图，查看评审计
 6. **插件与动态路由（Plugins & Routes）**：内置与工作区托管插件清单、受权卸载预览与回执，以及全部动态挂载的共享（`shared`）与工作区（`workspace`）路由。
 7. **技能评估（Skills）**：路由分流、26% 加权漏选、完整配对、消融与改进建议视图；仅允许导出建议或草稿，自动应用接口固定返回 HTTP 405。
 8. **知识库（Knowledge）**：多库对比与动态基线切换、缺陷下钻、实例状态、分区轮检进度、长期学习收益、策略自动优化与条目历史版本查询/恢复。
-9. **配置管理（Config）**：工作区生效配置与继承来源（`default`/`workspace`）、在线 JSON 草稿预览、CAS 冲突校验（`409`）发布、发布历史与一键回滚。
+9. **配置管理（Config）** 显示生效值与来源，支持分层编辑、迁移预览、发布、回滚和导出。
 10. **模板资源（Templates）**：汇总所有内置插件提示词与渲染模板的双语一致状态（`zh-CN` / `en`）并提供模板内容安全预览。
 11. **预算与清理（Budget & Retention）**：30% 后台费用上限、25% 并发上限、模型名额占用与 7 天详情/插件卸载清理进度。
+12. **自循环改进与全局评估（Improvements & global evaluation）** 汇总授权项目的评估结果、反馈与问题卡。
+13. **审计日志（Audit log）** 按类型查阅管理操作。
+
+## 发布配置与迁移历史记录
+
+平台管理员可管理宿主模型绑定和共享默认值，工作区管理员可修改本工作区获准覆盖的字段。先选择工作区和配置层，再查看生效值及来源。多个工作区使用同一条链时，在 `plugin_platform.defaults.model_chains` 定义一次即可。覆盖某条命名链会替换整条定义，需列全要保留的候选、各自的思考强度和重试上限。
+
+工作区修改评估权重时会整组替换 `eval_candidates`，表单会保留继承的内联链及候选参数。通过 API 编辑时，以工作区 `GET /api/admin/effective-config` 返回的脱敏 `editorValues` 为基础。运行视图里的 `inline:` 编号仅供内部使用，不能当作模型名提交。
+
+1. 在表单或高级 JSON 中编辑差异。省略字段会保留原值，`false`、`0` 和空列表都有明确含义。普通字段填 `null` 可撤销本层数据库覆盖，恢复该层文件值。若文件也为工作区指定了值，使用「继承」或 `{"$inherit":true}` 才会改用共享值。
+2. 升级自 v1.1 时，先按文件基线启动。平台管理员在历史中选择旧世代，预览迁移分类，核对作用域并勾选兼容字段，再预览一次。旧记录、未确认字段和空变更均不会生成生效修订。
+3. 核对差异、来源、受影响工作区、在途任务和候选模型费率，再确认发布。其他管理员在此期间发布了新世代，或文件基线有变化时，服务返回 `409`。刷新并核对基线后重新预览。
+4. 要撤回修改，选择历史修订回滚当前层，或还原该层文件基线。两种操作都要先预览再确认，会生成递增的新世代。已受理的任务继续使用原快照。模型授权撤销或绑定目录发生变化后，受影响的任务会停止新的模型发送。
+
+写入 Webhook 密钥或令牌前，先在各副本的部署环境设置相同的 `AICR_CONFIG_SECRETS_KEY`。使用 32 字节随机密钥的标准 Base64 或 64 位十六进制编码。省略密钥可保留原凭据，显式清除可选密钥会移除凭据。更换目标地址时重新输入适用凭据。导出的 YAML 已脱敏，掩码无法恢复密钥。备份时将密钥与数据库分开保管。
+
+## 处理问题卡与核对审计日志
+
+「自循环改进与全局评估」按工作区、类别、原因码和发生环节归并问题。核对出现次数、模型、关联评审及版本后，填写修复说明、验证方法和已验证版本。重复事件只计一次，旧版本的迟到事件保留统计。后续版本首次复发会重新打开问题卡，历史处置仍可追溯。遇到 `409` 时重新打开详情，核对最新状态后再操作。
+
+有评审读取和配置写入权限的成员可在所选工作区复核路由。打开报告，选择复杂度并勾选确认的高危项，再提交一次性判定。复核前隐藏影子预测，尚未复核的任务不计入可比较样本。错分档按任务计，高危漏报按风险项计。多模型共同贡献的同一结果在质量表中归入 `mixed_fallback`。实际调用、用量和费用仍分别计入执行模型。
+
+选定单个工作区，可复核来自[聊天回复](/zh-cn/integrations/im-bots/)和[仓库评论](/zh-cn/integrations/vcs-providers/)的低置信度反馈。核对报告及问题后，确认分类、纠正分类或忽略该消息。解读费用前，请同时查看分类调用总次数和费用未知的调用次数。
+
+「审计日志」可按登录、敏感正文访问、配置、问题卡和反馈筛选。选择全部工作区时，列表与总数仅包含已授权的项目。「插件与动态路由」分别显示已注册的内置插件和当前已挂载的实例。共享入口仅对有对应授权绑定的工作区可见。
 
 ## 查看评审过程
 
@@ -44,7 +69,7 @@ description: 登录管理端，管理全部 11 个运维视图，查看评审计
 
 「预算与清理」显示当前 UTC 日的正式评审花费、后台额度、已结算费用、预占和费用待确认笔数。并发一栏列出各用途当前占用的模型名额，以及正在等待名额的正式请求。这里也可以查看待清理和已核验清理的数据集数量，以及插件卸载后的保留天数。查看这些数据需要工作区配置读取权限。
 
-在「配置管理」可核对工作区生效设置、预览草稿、执行 CAS 校验发布及按历史世代回滚；在「插件与动态路由」与「模板资源」可核对所有动态挂载路由及双语模板一致性。
+在「模板资源」中核对中英文模板是否齐全。
 
 具备 `plugin-data:uninstall` 权限的成员可以在「插件与动态路由」预览并卸载当前工作区的已审核独立触发实例。预览列出各私有文件数据集的封存天数。确认后返回卸载回执，各数据集按回执中的时间自动清理。通过 `retention.plugin_uninstall_days` 设置全局默认值或工作区期限。
 
@@ -87,14 +112,21 @@ description: 登录管理端，管理全部 11 个运维视图，查看评审计
 | `GET /api/admin/queue` | 任务队列状态汇总与任务列表 |
 | `POST /api/admin/queue/<jobId>/retry` | 受权死信任务重试（需要工作区管理权限） |
 | `POST /api/admin/queue/<jobId>/cancel` | 受权队列任务取消（需要工作区管理权限） |
-| `GET /api/admin/routes` | 动态挂载的共享（`shared`）与工作区（`workspace`）路由清单，支持 `scope=all\|workspace` |
-| `GET /api/admin/plugins` | 内置与当前工作区已激活插件贡献清单 |
+| `GET /api/admin/routes` | 使用 `workspace=all` 查看已授权路由，或指定工作区查看其专属和共享路由 |
+| `GET /api/admin/plugins` | 内置插件注册信息和授权范围内的挂载状态，支持 `workspace=all` |
 | `GET /api/admin/templates` | 所有内置插件模板的双语一致状态（`locales`、`parityOk`）与安全预览文本 |
-| `GET /api/admin/effective-config` | 工作区当前生效的设置与继承来源 |
-| `POST /api/admin/config/preview` | 预览配置草稿并生成候选项与预期世代 |
-| `POST /api/admin/config/publish` | 基于 CAS（`expectedGeneration`）发布配置世代，冲突返回 HTTP 409 |
-| `POST /api/admin/config/rollback` | 回滚配置至指定历史世代 |
-| `GET /api/admin/config/history` | 配置发布历史世代记录与基线版本 |
+| `GET /api/admin/config/schema` | 当前作用域的字段类型、校验范围、继承与写入权限 |
+| `GET /api/admin/effective-config` | 脱敏后的生效值、来源、当前世代和持久配置头 |
+| `POST /api/admin/config/preview` | 预览编辑、迁移、回滚或还原，返回候选标识与摘要 |
+| `POST /api/admin/config/publish` | 提交预览返回的 `scope`、`candidateId`、`digest`、`operationId` 与 `expectedGeneration` |
+| `POST /api/admin/config/rollback` | 确认已预览的历史修订回滚 |
+| `POST /api/admin/config/reset-baseline` | 确认还原当前层文件基线 |
+| `GET /api/admin/config/history` | 按游标分页，区分旧记录和生效修订 |
+| `GET /api/admin/config/export.yaml` | 导出当前层的脱敏 YAML |
+| `GET /api/admin/improvements` | 筛选问题卡，支持 `workspace=all` |
+| `GET /api/admin/improvements/<cardId>` | 按卡片查看详情与处置历史 |
+| `POST /api/admin/improvements/<cardId>/<action>` | 携带 `version` 执行 `resolve`、`withdraw` 或 `close` |
+| `GET /api/admin/audit` | 按 `type`、`cursor`、`limit` 筛选和分页 |
 | `GET /api/admin/runs` | 工作区评审列表与分页游标 |
 | `GET /api/admin/runs/<id>/timeline` | 可选 `afterSeq` 所指序号之后的事件头 |
 | `GET /api/admin/runs/<id>/stream` | 服务端事件流，用 `Last-Event-ID` 或 `afterSeq` 续传 |

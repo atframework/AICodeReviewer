@@ -24,7 +24,7 @@ async function main(): Promise<void> {
       "data-dir": { type: "string", default: "build/tmp/plugin-platform-data" },
       host: { type: "string", default: "127.0.0.1" },
       port: { type: "string", default: "8080" },
-      "model-base-url": { type: "string", default: "http://127.0.0.1:11434/v1" },
+      "model-base-url": { type: "string" },
       "admin-token": { type: "string", default: "" },
       "api-token": { type: "string", default: "" },
     },
@@ -79,10 +79,9 @@ async function main(): Promise<void> {
     ...(configPath ? { configPath } : {}),
     ...(platformConfig ? { platformConfig } : {}),
     auth: { users, apiTokens },
-    modelEndpoint: {
-      baseUrl: values["model-base-url"],
-      apiKey: process.env["AICR_MODEL_API_KEY"] ?? "unconfigured",
-    },
+    ...(values["model-base-url"] ? {
+      modelEndpoint: { baseUrl: values["model-base-url"], apiKey: process.env["AICR_MODEL_API_KEY"] ?? "" },
+    } : {}),
     host: values.host,
     port,
   });

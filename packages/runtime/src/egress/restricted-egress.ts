@@ -29,7 +29,7 @@ export interface RestrictedEgressOptions {
   readonly destinations: ReadonlyMap<string, ApprovedDestination>;
   readonly resolveCredential: (credentialBinding: string, purpose: string, destinationId: string) => Promise<Record<string, string>>;
   readonly renderPayload: (input: { readonly resultRef: string; readonly template: BindingId }, call: Call) => Promise<string>;
-  readonly confirmResponse?: (status: number, body: string) => { readonly remoteRef?: string } | undefined;
+  readonly confirmResponse?: (status: number, body: string) => { readonly remoteRef?: string; readonly proofRef?: string } | undefined;
   readonly signPayload?: (body: string) => string;
   readonly checkAuthorized: (call: Call, destinationId: string) => void;
   readonly stateStore?: StateStore;
@@ -228,6 +228,7 @@ export function createRestrictedEgress(
         });
         if (resp.status === 200 || resp.status === 201 || resp.status === 204) {
           let remoteRef: string | undefined;
+          let proofRef: string | undefined;
           if (options.confirmResponse) {
             const proof = options.confirmResponse(resp.status, await readReceiptBody(resp));
             if (!proof) return {
@@ -239,6 +240,7 @@ export function createRestrictedEgress(
               reasonCode: "response_unverified",
             };
             remoteRef = proof.remoteRef;
+            proofRef = proof.proofRef;
           } else {
             try {
               const json = (await resp.json()) as { readonly id?: string | number };
@@ -255,6 +257,7 @@ export function createRestrictedEgress(
             at: now(),
             digest: record.intent.digest,
             ...(remoteRef ? { remoteRef } : {}),
+            ...(proofRef ? { proofRef } : {}),
           };
         }
         if (resp.status === 202) {

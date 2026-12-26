@@ -33,6 +33,7 @@ export {
   type SubmitReviewInput,
   type SubmitReviewResult,
 } from "./pipeline/review-pipeline.js";
+export { routingResponseSchema, classifyReviewRouting, applySpecialistSelection, type ReviewRoutingDecision } from "./pipeline/review-routing.js";
 export { runSingleModelSpecialist } from "./pipeline/single-model-specialist.js";
 export { groupedFindingKey } from "./pipeline/review-finding-join.js";
 export { skillSelectionShadowArtifact, wikiUpdateComparisonArtifact, type ReviewKnowledgeComparison,

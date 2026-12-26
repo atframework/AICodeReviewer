@@ -15,6 +15,44 @@ Both are normalized into one `ReviewEvent`. This page covers the config and
 per-provider setup; the auth mechanism for each is summarized in
 [Authentication & secrets](/en/configuration/authentication/).
 
+## Review feedback
+
+On the v1.2 plugin platform, authorized members can mention the application in a comment on the original PR, MR or issue. For example, post `@review-bot AICR-123456789abc Finding #2 is a false positive. The caller already checks this condition.` Replace the login and report number. Omit the number only when one confirmed report matches the target. Discuss one finding per comment. Replies without a mention and mentions found only in quotes or code blocks do not trigger classification.
+
+1. Set up the repository webhook, output channel and credentials. The output plugin needs a remote comment ID. Use a workspace path such as `/webhooks/payments/github`. A shared path requires an unambiguous match to a workspace and repository.
+2. Put the **application login** in `feedback.application_ids` and the **numeric user ID** in `authorized_members`. Store secrets in the referenced environment variables. This partial configuration assumes you already have storage, repositories and outputs. Replace `feedback-review` with a configured chain reference.
+3. Check the delivery receipt in the dashboard, then inspect the feedback status. A webhook acknowledgement only confirms that the service handled the request. Unauthorized, unresolved and failed classifications stay out of quality samples.
+
+```yaml
+plugin_platform:
+  defaults:
+    feedback:
+      classification_chain: feedback-review
+      confidence_threshold: 0.8
+  workspaces:
+    payments:
+      feedback:
+        application_ids:
+          github: review-bot
+        authorized_members:
+          github:
+            "12345": maintainer-01
+      webhooks:
+        - provider: github
+          secret_env: AICR_GITHUB_WEBHOOK_SECRET
+          repositories: [org/payments]
+```
+
+| Platform | Callback and update limits |
+| --- | --- |
+| [GitHub](https://docs.github.com/en/webhooks/webhook-events-and-payloads) | Subscribe to `issue_comment` and, for line comments, `pull_request_review_comment`. The adapter also recognizes `commit_comment`. [Validate the raw request body](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries). An edit or deletion must come from the original author |
+| [Gitea](https://docs.gitea.com/usage/repository/webhooks/) | Select `gitea` and verify the HMAC. Issue, PR and review comments require stable IDs. Forgejo needs compatible signatures and events. Missing comment IDs or numeric user IDs prevent processing |
+| [GitLab](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) | Select `gitlab`, enable comment events and configure a [signing token or webhook token](https://docs.gitlab.com/user/project/integrations/webhooks/). Only public, non-system creates and updates qualify. Removing a mention requires `changes.note.previous`. Deletion callbacks are unavailable here |
+
+Removing a mention withdraws the opinion when the platform supplies the previous body. A newer edit that restores the mention can contribute again. Late events cannot restore a confirmed deletion. After app rotation, the new app cannot claim receipts from the previous app.
+
+The classifier uses `classification_chain` and background budget. A valid result at or above the threshold applies automatically. Only lower scores require administrator review. A finding on one report counts once across VCS and [Feishu or WeCom replies](/en/integrations/im-bots/#reply-to-a-report). Unanswered, disputed and pending findings stay out of the validity sample. Feedback never closes issues, changes rules or restarts reviews.
+
 ## Webhook providers
 
 ### Gitea / Forgejo

@@ -21,6 +21,12 @@ outputs:
       summary: [gitea-pr-review]
 ```
 
+## 插件平台的长报告投递
+
+将 `plugin_platform.admin.public_base_url` 设为管理后台的 HTTPS 基础地址，去掉凭据、查询参数和片段。IM 消息或仓库评论超出渠道限制时，通知会保留节选、报告短编号和已保存报告的链接。未设置基础地址时，通知使用 `/admin` 相对路径。收件人需要登录并拥有对应工作区的访问权限。
+
+通道设置 `no_problem_policy: skip` 后，评审完整且未发现问题时会跳过通知。存在覆盖缺口时，即使没有发现问题也会发送警告。
+
 ## 插件平台的 GitHub、Gitea 和 GitLab 评论
 
 在工作区的 `outputs.channels` 登记评论目标。每个通道对应一个已获准仓库。任务受理后，宿主固定仓库、目标类型、编号和通道绑定，报告提交后再回复。普通推送交给其他已经绑定的输出通道。 [GitHub 评论接口](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment) [Gitea 评论接口](https://docs.gitea.com/api/1.26/operations/issue-create-comment/)

@@ -108,7 +108,11 @@ workspace and tool permissions before starting the review.
 
 [Configuration field reference](/en/reference/config-fields/).
 
-## Default report replies
+## Report replies on the plugin platform
+
+For v1.2 feedback, configure [Feishu or WeCom replies](/en/integrations/im-bots/) or [mentions on GitHub, Gitea or GitLab](/en/integrations/vcs-providers/). Only authorized members can contribute to quality metrics. Review low-confidence classifications in the [admin dashboard](/en/start/dashboard/).
+
+## Legacy report replies
 
 Reply to the original Feishu group or Telegram report with `误判` for one finding or `#2 误判` for the second finding. Any participant can reply. No command permission is required. This uses existing verified message events and persistent storage. A send-only webhook cannot receive replies.
 
@@ -252,11 +256,17 @@ Pi is the default compaction backend. Set the global or workspace `engine.sessio
 
 ## Model fallback on the plugin platform
 
-Configure primary and fallback models in `plugin_platform.defaults.model_chain` or the workspace's `model_chain`. Machine submissions use the workspace primary by default. An explicit `modelRef` must be in the workspace's primary or fallback list.
+Declare candidate order in [shared model chains](/en/configuration/llm/). When tiered routing is off, an explicit `modelRef` must belong to the primary chain. When enabled, the configured classifier selects the tier. The same model can use different effort levels in different chains. Switching candidates recomputes the window and cost while retaining confirmed tool observations. The single-gateway compatibility path requires an explicit `--model-base-url`.
 
-To use multiple gateways, register `openai_compatible`, `ollama`, or `anthropic` bindings under `plugin_platform.host.model_bindings`. Set the endpoint, model ID, credential environment variable, approved workspaces, and prices. Main reviews, specialist reviews, and background jobs reference binding names. Review admission records the binding configuration. After a restart, an unfinished review stops if those bindings changed. With the entire `model_bindings` section omitted, the CLI uses the single compatibility gateway from its launch settings.
+Each decision allows three sends by default, including the first request, retries and fallback. The smaller of the chain limit and `loop_guard.max_logical_decision_attempts` wins. Rate limits favor an independent pool. Exhausted quota pauses the entire subscription. A single-model failure still permits healthy alternatives in its pool.
 
-Bindings on the same gateway share a rate-limit pool by default. After verifying that quotas are independent, you can assign different names in `rate_limit_pools`. If the review deadline leaves too little time to wait for a rate limit, the host can try another approved pool. The smaller of `model_chain.retry.max_attempts` and `loop_guard.max_logical_decision_attempts` limits sends for one decision. The node continues on the selected fallback. Set the context budget for the smallest model window in the chain.
+### Specialist selection
+
+`review_routing` combines pinned changed paths, diff evidence and model classification. Incomplete evidence sets a floor of medium. Simple tasks run required checks first. At every tier, the primary reviewer can request additional enabled formal roles as new evidence emerges. Temporary delegation has separate `engine.allow_delegation` and `delegation_complexity_tiers` controls.
+
+Use `specialists.role_overrides` to set `extra_paths`, `mode` and `chain` by role. When enabled, `reliability` runs in parallel by default to check resource leaks, error handling, timeouts and unsafe retries. Six is the default soft cap. Required and high-risk roles may exceed it. The default concurrency cap of eight includes the primary reviewer. Shadow results stay in evaluation.
+
+Incomplete required checks block publication. If an optional check fails, the report identifies the coverage gap. Recorded usage still counts toward the review even when a check fails. Shadow checks use the background budget.
 
 ## Repository text search
 

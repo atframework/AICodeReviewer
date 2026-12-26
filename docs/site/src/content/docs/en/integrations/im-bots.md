@@ -748,46 +748,50 @@ developer console.
 
 ## Reply to a report
 
-Reply to the original Feishu group or Telegram report with `误判` for one finding or `#2 误判` for the second finding. Any participant can reply. No command permission is required. This uses existing verified message events and persistent storage. A send-only webhook cannot receive replies. This is the default when `review_feedback` is omitted. The following instructions apply to explicit command bindings.
+On the v1.2 plugin platform, authorized members can reply directly to review messages in Feishu and WeCom. For one finding, try “This is a false positive. The caller checks for null.” For several findings, use the original numbering, such as “Finding #2 is fixed.” Discuss one finding per message. Feedback never starts another review or sends a message to the chat.
+
+Check the delivery receipt first. A trusted receipt must identify the **sending application, destination chat and message ID**. Feishu reads `data.message_id`, `data.chat_id` and the app sender's `data.sender.id` or `data.app_id`. WeCom reads `msgid`, `chatid` and `aibotid`. A group webhook that returns only a success code can deliver a report but cannot prove which message received a reply. In that case, mention the application in the [corresponding VCS comment](/en/integrations/vcs-providers/#review-feedback).
+
+### Configure callbacks and membership
+
+This partial `plugin_platform` example assumes you already have storage, repositories, output channels and model settings. Replace `feedback-review` with a configured chain reference. Both external IDs in this example belong to the same authorized member. Use environment variable names for credentials.
+
+```yaml
+plugin_platform:
+  defaults:
+    feedback:
+      classification_chain: feedback-review
+      confidence_threshold: 0.8
+  workspaces:
+    payments:
+      feedback:
+        application_ids:
+          feishu: cli_example
+          wecom: bot_example
+        authorized_members:
+          feishu:
+            ou_example: maintainer-01
+          wecom:
+            employee_27: maintainer-01
+      webhooks:
+        - provider: feishu
+          secret_env: AICR_FEISHU_VERIFY_TOKEN
+          encrypt_key_env: AICR_FEISHU_ENCRYPT_KEY
+          repositories: [org/payments]
+        - provider: wecom
+          secret_env: AICR_WECOM_TOKEN
+          encrypt_key_env: AICR_WECOM_ENCODING_AES_KEY
+          repositories: [org/payments]
+```
+
+- **Feishu** uses `/webhooks/payments/feishu`. Set the verification token and encrypt key in [event subscriptions](https://open.feishu.cn/document/event-subscription-guide/callback-subscription/receive-and-handle-callbacks). Subscribe to `im.message.receive_v1`. Use `header.app_id` for the application and `sender.sender_id.open_id` for each member. A text reply from a user needs a direct `parent_id`. Subscribe to [`im.message.recalled_v1`](https://open.feishu.cn/document/server-docs/im-v1/message/events/recalled) to remove a recalled statement when the original app, chat and message match. Text edits do not sync automatically.
+- **WeCom** uses `/webhooks/payments/wecom`. Configure the token and EncodingAESKey. Use the smart bot's `aibotid` and each member's `from.userid`. AICR needs `quote.msgid` to verify the direct parent. A quoted text preview alone is insufficient. Edits and recalls do not sync automatically. Check your callback payload against the [WeCom bot SDK](https://github.com/WecomTeam/aibot-node-sdk).
 
 ## Feedback on a PR summary
 
-In a Feishu or WeCom group, you can mention the bot once before the feedback command. Existing sender and chat rules still apply. A withdrawal takes precedence if both it and its parent predate migration 041.
+Reply in the original chat. Forwarding, copying an `AICR-` number or posting in the same thread cannot substitute for a direct reply. Missing receipts, rotated applications and mismatched chats exclude the response from quality metrics. This workflow does not use legacy `aicr feedback F-…` commands or `im.command_bindings`. Natural language feedback in this release covers Feishu and WeCom only for IM.
 
-Enable [signed PR feedback](/en/configuration/agent/#feedback-on-pr-summaries)
-and migrate persistent storage through `045_review_issue_closures`. Use a separate
-`im.command_bindings` entry with `commands: [feedback]`. Specify exact typed
-actors, the permitted conversations and 1–32 repository aliases. Each alias
-must match the static workspace, trigger and full repository name. Scope
-matchers and `allow_all_repositories: true` are unavailable for this command.
-
-Copy a short reference from an open issue in a newly published managed PR
-summary. In Feishu or WeCom, send `aicr feedback F-0123456789ABCDEF fixed`
-on one line. In Slack use `/aicr feedback F-0123456789ABCDEF fixed`. In
-Discord enter `feedback F-0123456789ABCDEF fixed` in the command option.
-In Telegram groups use `/aicr@YourBot feedback F-0123456789ABCDEF fixed`.
-Replace the reference and bot name. Supported statements are `confirmed`,
-`false_positive`, `fixed`, `missed` and `harmful_suggestion`.
-The exact labels `误判`, `误报`, `誤判` and `誤報` also mean `false_positive`.
-Do not add prose to the command.
-
-Send `aicr feedback F-0123456789ABCDEF withdraw` with the actual reference in the same conversation. It withdraws earlier IM statements from the same account and grant. Replaying this withdrawal preserves subsequent feedback.
-
-The receiver only records a statement if one confirmed reference matches
-within the authorized repositories. It starts no review and calls no model.
-Discord acknowledges privately without confirming a match. Revoking a binding
-hides earlier statements on subsequent host reads.
-
-In Feishu, reply directly to your own active feedback in the same conversation
-with `aicr feedback fixed` or `aicr feedback withdraw`. The same grant must still
-authorize the original reference. Forwarded text and thread roots cannot identify
-the parent.
-
-For Feishu groups, subscribe to `im.message.recalled_v1` to retract an individual feedback statement when its author recalls the message. Both callbacks and long connections support this. Moderator recalls and private chats are excluded. If the recall arrives first, AICR can match the original for up to 24 hours within the shared limit of 1024 pending revisions per namespace. For older messages without a stored group identity, use the explicit withdrawal command.
-
-[Telegram](/en/integrations/telegram/#reply-to-feedback-and-edit-a-statement) also supports direct replies to your own active feedback and optional edit synchronization. [Slack](/en/integrations/slack/#channel-feedback) can also receive channel feedback, edits and deletions.
-
-In Feishu app chats (`chat_id`) and Telegram, you can also reply directly to a bot report containing one finding. Use the same command as for your own feedback. AICR checks both the report and delivery receipts. Include the short code when a receipt is missing, the report lists several findings or you switch chats.
+Check feedback status in the dashboard. `budget_deferred` waits for background budget or subscription capacity. Check the delivery evidence for `unresolved`. Only valid classifications below the configured threshold enter `needs_review`. Administrators can confirm, correct or ignore them. Repeated opinions across IM and VCS count once per report and finding. Conflicting opinions appear separately as disputes.
 
 ## Common fields
 

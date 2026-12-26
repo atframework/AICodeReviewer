@@ -41,6 +41,7 @@ import {
   type WorkspaceId,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
+import { reportAnchor } from "@aicr/plugin-sdk/contracts/output";
 import { BuiltinTool, ToolHookOperation } from "@aicr/plugin-sdk/contracts/tool";
 import type { PluginManifest } from "@aicr/plugin-sdk/manifest";
 import { ReviewMetric } from "@aicr/plugin-sdk/contracts/telemetry";
@@ -358,7 +359,7 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
         { id: "audit-script", plugin_id: "@aicr/plugin-output-script", enabled: true, allow_private_network: false,
           script_path: "./deliver.mjs", sha256: createHash("sha256").update(script).digest("hex") },
       ] },
-      ...(specialists ? { specialists: { enabled_roles: ["migration", "concurrency"], max_parallel: 3 },
+      ...(specialists ? { language: "en", specialists: { enabled_roles: ["migration", "concurrency"], max_parallel: 3 },
         skills: { shadow_selection_ratio: 1, model_routing_ratio: 1 } } : {}),
     };
     const options: PluginPlatformServerOptions = {
@@ -588,11 +589,11 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
       }
 
       const unauthZhHtml = await (await fetch(`${platform.url}/admin?locale=zh-CN`)).text();
-      expect(unauthZhHtml).toContain("AICodeReviewer 管理端登录");
+      expect(unauthZhHtml).toContain("AICodeReviewer 管理后台登录");
       const zhHtml = await (await fetch(`${platform.url}/admin?locale=zh-CN`, { headers: admHdrs })).text();
-      expect(zhHtml).toContain("AICodeReviewer 插件平台管理端");
+      expect(zhHtml).toContain("AICodeReviewer 管理后台");
       const enHtml = await (await fetch(`${platform.url}/admin?locale=en`, { headers: admHdrs })).text();
-      expect(enHtml).toContain("AICodeReviewer Plugin Platform Admin");
+      expect(enHtml).toContain("AICodeReviewer Admin Console");
 
       const applyResp = await fetch(`${platform.url}/api/admin/skills/optimizations/sug-1/apply`, {
         method: "POST",
@@ -2687,7 +2688,7 @@ plugin_platform:
     const port = await listen(model);
     const config = parsePluginPlatformConfig(`plugin_platform:\n  schema_version: "1.0.0"\n  storage:\n    backend: ${backend}${backend === "postgres" ? "\n    connection_env: AICR_PG_TEST_URL" : ""}\n  defaults:\n    model_chain: { primary: fixture-primary }\n    specialists:\n      chain_models: { default: baseline-specialist }`);
     config.plugin_platform.workspaces[workspace] = { git_repositories: { pay: repo },
-      specialists: { enabled_roles: ["configuration"], chain_models: { default: "configured-specialist" } } };
+      language: "en", specialists: { enabled_roles: ["configuration"], chain_models: { default: "configured-specialist" } } };
     const platform = await createPluginPlatformServer({
       platformConfig: config, dataDir: join(testDir, "single-model-data"),
       modelEndpoint: { baseUrl: `http://127.0.0.1:${port}`, apiKey: "fixture" },
@@ -2807,7 +2808,7 @@ plugin_platform:
     const admin = randomUUID();
     const config = parsePluginPlatformConfig(`plugin_platform:\n  schema_version: "1.0.0"\n  storage:\n    backend: ${backend}${backend === "postgres" ? "\n    connection_env: AICR_PG_TEST_URL" : ""}\n  defaults: {}`);
     config.plugin_platform.workspaces[workspace] = {
-      git_repositories: { project: repo }, specialists: { enabled_roles: ["migration", "recovery"], max_parallel: 3 },
+      language: "en", git_repositories: { project: repo }, specialists: { enabled_roles: ["migration", "recovery"], max_parallel: 3 },
     };
     const platform = await createPluginPlatformServer({
       dataDir: join(testDir, "root-cause-data"), platformConfig: config,
@@ -2899,7 +2900,7 @@ plugin_platform:
     const port = await listen(model);
     const config = parsePluginPlatformConfig(`plugin_platform:\n  schema_version: "1.0.0"\n  storage:\n    backend: ${backend}${backend === "postgres" ? "\n    connection_env: AICR_PG_TEST_URL" : ""}\n  defaults: {}`);
     config.plugin_platform.workspaces[workspace] = { git_repositories: { pay: repo },
-      model_chain: { primary: "graph-primary", retry: { max_attempts: 2 } },
+      language: "en", model_chain: { primary: "graph-primary", retry: { max_attempts: 2 } },
       specialists: { enabled_roles: ["migration", "recovery"], chain_models: { "data-review": "graph-specialist" }, max_parallel: 3 },
     };
     const platform = await createPluginPlatformServer({ platformConfig: config, dataDir: join(testDir, "required-graph-data"),
@@ -3005,7 +3006,7 @@ plugin_platform:
     const port = await listen(model);
     const config = parsePluginPlatformConfig(`plugin_platform:\n  schema_version: "1.0.0"\n  storage:\n    backend: ${backend}${backend === "postgres" ? "\n    connection_env: AICR_PG_TEST_URL" : ""}\n  defaults: {}`);
     config.plugin_platform.workspaces[workspace] = {
-      git_repositories: { pay: repo }, specialists: { enabled_roles: ["performance"], chain_models: { default: "shadow-performance" } },
+      language: "en", git_repositories: { pay: repo }, specialists: { enabled_roles: ["performance"], chain_models: { default: "shadow-performance" } },
       model_chain: { primary: "formal-main" }, context: { reserve: { output_tokens: 256 } }, background_budget: { model_cost_ratio: 1 },
     };
     const platform = await createPluginPlatformServer({
@@ -3358,7 +3359,7 @@ plugin_platform:
   schema_version: "1.0.0"
   storage:
     backend: ${backend}${backend === "postgres" ? "\n    connection_env: AICR_PG_TEST_URL" : ""}
-  defaults: {}
+  defaults: { language: en }
 `);
     const platform = await createPluginPlatformServer({
       repositories: { "org/payments": repo }, dataDir: join(testDir, "platform-data"), platformConfig,
@@ -4715,7 +4716,7 @@ ${fullPair ? `      outputs:
           expect(triage?.tools?.map((tool) => tool.function.name)).not.toContain(BuiltinTool.ReportProblem);
           expect(replies.slice(previousReplies + 2)).toEqual([{
             path: `/gitea/repos/${source.repository}/issues/31/comments`, auth: `token ${outputToken}`,
-            body: { body: `### AICR Gitea/Forgejo 工单分析 (${baseSha.slice(0, 12)})\n\n${summary}` },
+            body: { body: `${reportAnchor("rpt-" + receiptId)}\n### AICR Gitea/Forgejo 工单分析 (${baseSha.slice(0, 12)})\n\n${summary}` },
           }]);
         }
         if (source.provider === "gitlab") {
@@ -4753,7 +4754,7 @@ ${fullPair ? `      outputs:
           expect(JSON.stringify(triageInputs[1])).not.toContain(embeddedSecret);
           expect(replies.slice(previousReplies + 2)).toEqual([{
             path: `/gitlab/projects/${encodeURIComponent(source.repository)}/issues/31/notes`, auth: outputToken,
-            body: { body: `### AICR GitLab 工单分析 (${baseSha.slice(0, 12)})\n\nWebhook reviewed.\n\\/close` },
+            body: { body: `${reportAnchor("rpt-" + receiptId)}\n### AICR GitLab 工单分析 (${baseSha.slice(0, 12)})\n\nWebhook reviewed.\n\\/close` },
           }]);
         }
       }
@@ -5370,7 +5371,7 @@ ${fullPair ? `      outputs:
     sqlite.close();
     expect(channelLatencies).toHaveLength(16);
 
-    // Benchmark all 9 specialists DAG planning
+    // Benchmark all 10 specialists DAG planning
     const planner = createDagPlanner();
     const tSpec0 = performance.now();
     const plan = await planner.propose(
@@ -5384,7 +5385,7 @@ ${fullPair ? `      outputs:
       call,
     );
     const specialistPlanMs = Number((performance.now() - tSpec0).toFixed(3));
-    expect(BUILTIN_SPECIALIST_ROLES).toHaveLength(9);
+    expect(BUILTIN_SPECIALIST_ROLES).toHaveLength(10);
     expect(plan.nodes.length).toBeGreaterThanOrEqual(4);
 
     // Benchmark real local Git cold vs warm fetch via new plugin

@@ -169,5 +169,6 @@ export async function auditSkillSelection(input: {
     }
   }
   const verifiedChecks = results.filter(({ state }) => state === "matched" || (state === "absent" && complete)).map(({ id }) => id);
-  return { counts: { ...counts, auditedObligations: results.length }, signals, verifiedChecks };
+  const labels = results.filter(({ state }) => state === "matched").map(({ alternatives }) => alternatives);
+  return { counts: { ...counts, auditedObligations: results.length }, signals, verifiedChecks, labels };
 }

@@ -12,7 +12,7 @@ import {
 } from "@aicr/plugin-sdk";
 import type { Feedback, FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
 import type { ProtocolReply, ReviewIntent, Route, Trigger } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 
@@ -21,7 +21,7 @@ export const DISCORD_LOCALES = {
   en: { "discord.command.accepted": "Discord review command accepted" },
 } as const;
 
-export interface DiscordReportData {
+export interface DiscordReportData extends DeliveryNotice {
   readonly runId: string;
   readonly repo: string;
   readonly revision: string;
@@ -55,8 +55,8 @@ const DISCORD_WEBHOOK_TEXT_LIMIT = 2000;
 const DISCORD_SUPPRESS_EMBEDS = 1 << 2;
 
 export const discordIncomingWebhook = {
-  payload(text: string) {
-    return { content: text.slice(0, DISCORD_WEBHOOK_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/u, ""),
+  payload(text: string, notice?: DeliveryNotice) {
+    return { content: formatDeliveryNotice(text, DISCORD_WEBHOOK_TEXT_LIMIT, notice),
       allowed_mentions: { parse: [] }, flags: DISCORD_SUPPRESS_EMBEDS };
   },
   confirm(status: number, body: string) {
@@ -128,14 +128,15 @@ export function createDiscordIntegration(config: DiscordPluginConfig): {
 
   function buildPayload(report: DiscordReportData): Record<string, unknown> {
     const member = report.committerEmail ? config.directory?.find((m) => m.email.toLowerCase() === report.committerEmail!.toLowerCase()) : undefined;
-    const text = renderImSummaryMessage({
+    const text = formatDeliveryNotice(renderImSummaryMessage({
       locale: report.locale ?? "zh-CN",
       repo: report.repo,
       revision: report.revision,
       findingCount: report.findings.length,
+      incomplete: !!report.uncoveredNodes?.length,
       summary: report.summary,
       ...(member ? { mentions: [`<@${member.discordUserId}>`] } : {}),
-    });
+    }), DISCORD_WEBHOOK_TEXT_LIMIT, report);
     return { content: text, channel_kind: "discord_bot" };
   }
 
@@ -144,7 +145,7 @@ export function createDiscordIntegration(config: DiscordPluginConfig): {
       const binding = config.bindings?.get(input.target);
       if (!binding) throw createSdkError(ErrorCode.NotFound, "errors.discord_binding_not_found");
       const report = await config.resolveReport!(input.resultRef);
-      const skip = report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
+      const skip = !report.uncoveredNodes?.length && report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
       const body = buildPayload(report);
       const digest = digestStructured({ target: input.target, body, skip });
       const id = `dsc-${randomUUID()}`;

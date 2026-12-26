@@ -1,0 +1,211 @@
+import { describe, expect, it } from "vitest";
+
+import { createSdkError, ErrorCode, RetryClass } from "@aicr/plugin-sdk";
+import type { ModelRequest } from "@aicr/plugin-sdk/contracts/model";
+import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import { createTestCall } from "@aicr/plugin-sdk/testing";
+import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
+
+import { BACKGROUND_MODEL_DEFERRED, cleanupBackgroundRetries, dispatchChain, SubscriptionPools, type ChainDispatch } from "../src/index.js";
+
+const request: ModelRequest = { modelRef: "check", purpose: "selection", messages: [{ role: "user", content: "private-text" }],
+  limits: { currency: "USD" } };
+const reply = { requestId: "ok", content: "private-result", toolCalls: [], finishReason: "stop" as const };
+const demand = { role: "selector", purpose: "formal_review" };
+const settings = (bindings: string[], limit = 3): ChainDispatch => ({
+  chains: { check: { requestedChain: "check", primary: bindings[0]!, fallbacks: bindings.slice(1),
+    candidates: bindings.map((binding) => ({ binding })), maxAttempts: limit } },
+  guardAttempts: limit, maxAttempts: limit, pools: { a: "one", b: "two", c: "one", d: "two" }, policies: {},
+});
+const resume = { logicalCallId: "test", runId: "run" };
+function onStatus(store: StateStore, notify: (status: string, when: number) => void): StateStore {
+  return { ...store, async commit(input, call) {
+    const receipt = await store.commit(input, call);
+    for (const change of input.mutations) {
+      const value = change.value as { status?: string; notBeforeMs: number };
+      if (change.collection === "review_model_retry" && value?.status) notify(value.status, value.notBeforeMs);
+    }
+    return receipt;
+  } };
+}
+
+describe("short decision retry journal", () => {
+  it.each(["rate_limit", "concurrency_limit"])("waits for a single pool without Retry-After after %s", async (reasonCode) => {
+    const db = createSqliteStorageBundle({ dbPath: ":memory:" });
+    const sent: number[] = [];
+    const slots: string[] = [];
+    try {
+      await expect(dispatchChain(request, createTestCall({ deadlineMs: Date.now() + 10_000 }), {
+        stateStore: db.stateStore, now: Date.now, demand, resume, config: settings(["a"]),
+        async acquireSlot() { slots.push("acquire"); return async () => { slots.push("release"); }; },
+        async send(_candidate, attempt) {
+          sent.push(Date.now());
+          if (attempt === 1) throw createSdkError(ErrorCode.RateLimited, "limited", {
+            args: { reasonCode, status: 429 }, retryClass: RetryClass.Transient,
+          });
+          return reply;
+        },
+      })).resolves.toMatchObject(reply);
+      expect(sent).toHaveLength(2);
+      expect(sent[1]! - sent[0]!).toBeGreaterThanOrEqual(1_000);
+      expect(slots).toEqual(["acquire", "release", "acquire", "release"]);
+    } finally { await db.close(); }
+  });
+
+  it("releases a workspace slot and changes pools if another worker pauses the original pool during admission", async () => {
+    const db = createSqliteStorageBundle({ now: Date.now, dbPath: ":memory:" });
+    const pool = new SubscriptionPools(db.stateStore);
+    const call = createTestCall();
+    let releases = 0;
+    try {
+      const sent: string[] = [];
+      await dispatchChain(request, call, {
+        stateStore: db.stateStore, now: Date.now, config: settings(["a", "b"]), demand, resume,
+        async acquireSlot() {
+          expect((await pool.snapshot("one", call)).active).toBe(0);
+          if (!releases) {
+            const other = await pool.acquire("one", undefined, demand, call);
+            if (other.blocked) throw Error("pool unavailable");
+            await other.finish(createSdkError(ErrorCode.QuotaExceeded, "errors.model_quota", {
+              retryClass: RetryClass.Quota, args: { reasonCode: "quota_exhausted" } }));
+          }
+          return async () => { releases++; };
+        },
+        async send({ binding }, attempt) { sent.push(binding + attempt); return reply; },
+      });
+      expect(sent).toEqual(["b1"]);
+      expect(releases).toBe(2);
+      expect((await pool.snapshot("two", call)).active).toBe(0);
+    } finally { db.close(); }
+  });
+
+  it("keeps deferring a five-hour subscription pause across ninety-second background leases without losing attempts", async () => {
+    const start = Date.now();
+    let instant = start;
+    let fence = 0;
+    const now = () => instant;
+    const db = createSqliteStorageBundle({ now, dbPath: ":memory:" });
+    const sent: number[] = [];
+    const pause = 5 * 60 * 60_000;
+    try {
+      const execute = () => dispatchChain(request, createTestCall({ deadlineMs: now() + 90_000, fence: ++fence }), {
+        stateStore: db.stateStore, now, config: settings(["a"]), demand: { ...demand, background: true },
+        resume: { logicalCallId: "long-pause" },
+        async send(_, attempt) {
+          sent.push(attempt);
+          if (attempt === 1) throw createSdkError(ErrorCode.QuotaExceeded, "errors.model_quota",
+            { retryClass: RetryClass.Quota, args: { reasonCode: "quota_exhausted" }, retryAfterMs: pause });
+          return reply;
+        },
+      });
+      for (const elapsed of [0, 60_000, 120_000, pause - 60_000]) {
+        instant = start + elapsed;
+        await expect(execute()).rejects.toMatchObject({ messageKey: BACKGROUND_MODEL_DEFERRED });
+        expect(sent).toEqual([1]);
+      }
+      instant = start + pause;
+      expect(await execute()).toEqual(reply);
+      expect(sent).toEqual([1, 2]);
+    } finally { db.close(); }
+  });
+
+  it("preserves Retry-After and the original deadline through lease loss and replays the private response", async () => {
+    const db = createSqliteStorageBundle({ now: Date.now, dbPath: ":memory:" });
+    try {
+      const started = Date.now();
+      const controller = new AbortController();
+      const scope = createTestCall({ signal: controller.signal, deadlineMs: started + 5000 });
+      let notBefore = 0;
+      let first = 0;
+      const bodies = new Map<string, string>();
+      const opts = {
+        stateStore: db.stateStore, now: Date.now, config: settings(["a"]), demand,
+        resume: { ...resume, readReply: async (id: string) => bodies.get(id),
+          saveReply: async (id: string, body: string) => { bodies.set(id, body); } },
+      };
+      const sends: number[] = [];
+      await expect(dispatchChain(request, scope, {
+        ...opts, stateStore: onStatus(db.stateStore, (status, when) => {
+          if (status === "waiting_retry") { notBefore = when; controller.abort(); }
+        }),
+        async send(_candidate, attempt) {
+          sends.push(attempt);
+          first = Date.now();
+          throw createSdkError(ErrorCode.RateLimited, "errors.model_rate_limited", { retryClass: RetryClass.Transient, retryAfterMs: 120 });
+        },
+      })).rejects.toThrow();
+      expect(notBefore).toBeGreaterThanOrEqual(first + 120);
+      const next = createTestCall({ fence: 2, deadlineMs: started + 10_000 });
+      const takeover = () => dispatchChain(request, next, { ...opts, async send(_candidate, attempt) {
+        sends.push(attempt);
+        expect(Date.now()).toBeGreaterThanOrEqual(first + 120);
+        return reply;
+      } });
+      expect(await takeover()).toEqual(reply);
+      expect(await takeover()).toEqual(reply);
+      expect(sends).toEqual([1, 2]);
+      const rows = await db.stateStore.scan({ collection: "review_model_retry", prefix: "run:short:" }, next);
+      expect(rows.items[0]?.value).toMatchObject({ attempt: 2, status: "settled", deadlineMs: started + 5000 });
+      expect(JSON.stringify(rows.items)).not.toContain("private-");
+    } finally { db.close(); }
+  });
+
+  it("skips siblings in a depleted pool without counting a send and retains the candidate on takeover", async () => {
+    const db = createSqliteStorageBundle({ now: Date.now, dbPath: ":memory:" });
+    try {
+      const controller = new AbortController();
+      const call = createTestCall({ signal: controller.signal });
+      const sends: string[] = [];
+      const opts = { now: Date.now, config: settings(["a", "c", "b", "d"], 2), demand, resume };
+      await expect(dispatchChain(request, call, {
+        ...opts, stateStore: onStatus(db.stateStore, (status) => { if (status === "ready") controller.abort(); }),
+        async send({ binding }, attempt) {
+          sends.push(binding + attempt);
+          throw createSdkError(ErrorCode.QuotaExceeded, "errors.model_quota", {
+            retryClass: RetryClass.Quota, args: { reasonCode: "quota_exhausted" } });
+        },
+      })).rejects.toThrow();
+      const next = createTestCall({ fence: 2 });
+      const complete = () => dispatchChain(request, next, {
+        ...opts, stateStore: db.stateStore,
+        async send({ binding }, attempt) {
+          sends.push(binding + attempt);
+          throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", {
+            retryClass: RetryClass.Transient, args: { reasonCode: "model_unavailable" } });
+        },
+      });
+      await expect(complete()).rejects.toThrow();
+      await expect(complete()).rejects.toThrow();
+      expect(sends).toEqual(["a1", "b2"]);
+      const rows = await db.stateStore.scan({ collection: "review_model_retry", prefix: "run:short:" }, next);
+      expect(rows.items[0]?.value).toMatchObject({ attempt: 2, modelIndex: 2, status: "failed", history: [
+        { status: "failed", attempt: 1, modelIndex: 0 }, { status: "skipped", attempt: 1, modelIndex: 1 },
+        { status: "failed", attempt: 2, modelIndex: 2 },
+      ] });
+    } finally { db.close(); }
+  });
+
+  it("leaves a deferred send uncharged and expires standalone metadata after seven days", async () => {
+    const start = Date.now();
+    const now = () => start;
+    const db = createSqliteStorageBundle({ now, dbPath: ":memory:" });
+    try {
+      const call = createTestCall({ deadlineMs: start + 5000 });
+      const opts = { stateStore: db.stateStore, now, config: settings(["a"], 1),
+        demand: { ...demand, background: true }, resume: { logicalCallId: "background" } };
+      await expect(dispatchChain(request, call, { ...opts, async send() {
+        throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
+      } })).rejects.toMatchObject({ messageKey: BACKGROUND_MODEL_DEFERRED });
+      await dispatchChain(request, call, { ...opts, async send(_, attempt) {
+        expect(attempt).toBe(1);
+        return reply;
+      } });
+      const expires = start + 7 * 86_400_000;
+      expect(await cleanupBackgroundRetries(db.stateStore, call, expires - 1)).toBe(0);
+      expect(await cleanupBackgroundRetries(db.stateStore, call, expires)).toBe(1);
+      for (const collection of ["background_model_retry", "background_model_retry_expiry"]) {
+        expect((await db.stateStore.scan({ collection }, call)).items).toHaveLength(0);
+      }
+    } finally { db.close(); }
+  });
+});

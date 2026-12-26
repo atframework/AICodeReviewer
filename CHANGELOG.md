@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
+### Added
+
+- Named model chains, tiered routing, per-candidate reasoning and output settings, shared subscription pools and resumable background decisions.
+- Config previews, explicit legacy migration, encrypted revisions, atomic activation across replicas, rollback and reset to file defaults.
+- Feedback from verified IM replies and VCS mentions, low-confidence review, independent routing labels, weighted comparisons across five evaluation dimensions, issue tracking and audit views.
+- Bilingual dashboard controls for inherited settings, model usage and costs, active subscriptions, review replay, plugin routes and repository search.
+
+### Changed
+
+- Reviews derive output capacity from the selected model, remaining context and budget. Truncated output can continue within the original execution limits.
+- Required and high-risk checks can exceed the ordinary specialist count. A simple review may request additional enabled reviewers after required checks finish.
+- The server requires explicit model bindings or an explicit endpoint. Existing untyped configuration records require administrator review before activation. See the [upgrade plan](docs/design/plugin-platform/v1.2-upgrade-plan.md).
+
+### Fixed
+
+- Retry counts survive lease changes. A pool-wide cooldown excludes affected bindings, while a single model failure can use another model in the same pool.
+- Incomplete checks are identified in the report and notifications. Failed calls retain their own usage and jointly produced results appear under `mixed_fallback`.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added
@@ -205,7 +225,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/atframework/AICodeReviewer/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/atframework/AICodeReviewer/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/atframework/AICodeReviewer/compare/v0.7.0...v1.0.0
 [0.1.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.1.0
 [0.2.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.2.0
 [0.3.0]: https://github.com/atframework/AICodeReviewer/releases/tag/v0.3.0

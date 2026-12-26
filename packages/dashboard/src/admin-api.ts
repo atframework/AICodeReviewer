@@ -19,6 +19,7 @@ import {
 import {
   PluginDataAction,
   PluginDataPermission,
+  type AdminAuditInput,
   type AdminConfigHistoryView,
   type AdminContributionView,
   type AdminIngressEventView,
@@ -53,6 +54,20 @@ import {
 
 export interface AdminControlPlaneOptions {
   readonly configStore: ConfigStore;
+  readonly audit?: (input: AdminAuditInput, call: Call) => Promise<unknown>;
+  readonly operations?: (input: {
+    readonly path: string;
+    readonly query: URLSearchParams;
+    readonly method: "GET" | "POST";
+    readonly payload: Record<string, unknown>;
+    readonly principal: Principal;
+    readonly workspace: WorkspaceUid;
+    readonly authorizedWorkspaces: readonly string[];
+  }, call: Call) => Promise<unknown>;
+  readonly runtimeConfig?: {
+    generation(): string | null;
+    handle(action: string, input: Record<string, unknown>, principal: Principal, call: Call, authorize?: () => Promise<void>): Promise<object | string>;
+  };
   readonly stateStore?: StateStore;
   readonly authenticator?: Authenticator;
   readonly sessionManager?: AdminSessionManager;
@@ -61,7 +76,11 @@ export interface AdminControlPlaneOptions {
   readonly authorizer: Authorizer;
   readonly configBaselineVersion?: string;
   readonly listKnownWorkspaces?: () => readonly string[];
-  readonly listPlugins: (workspaceUid?: WorkspaceUid, call?: Call) => readonly AdminContributionView[] | Promise<readonly AdminContributionView[]>;
+  readonly listPlugins: (
+    workspaceUid?: WorkspaceUid,
+    call?: Call,
+    context?: { readonly scope: "all" | "workspace"; readonly authorizedWorkspaces: readonly string[] },
+  ) => readonly AdminContributionView[] | Promise<readonly AdminContributionView[]>;
   readonly listMountedRoutes?: (
     workspaceUid: WorkspaceUid,
     call: Call,
@@ -137,6 +156,9 @@ export const DASHBOARD_ASSETS: ReadonlySet<string> = new Set([
   "/assets/login.js",
   "/assets/live-review.js",
   "/assets/ops-panels.js",
+  "/assets/config-editor.js",
+  "/assets/analytics-panels.js",
+  "/assets/form-fields.js",
   "/assets/plugin-data-panel.js",
   "/assets/eval-panels.js",
 ]);
@@ -208,8 +230,7 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
   });
 
   async function readActiveGeneration(call: Call): Promise<string | null> {
-    const history = await options.configStore.history(undefined, call);
-    return history.items[0]?.generation ?? null;
+    return options.runtimeConfig ? options.runtimeConfig.generation() : options.configStore.head(call);
   }
 
   function makeCall(workspaceUid: WorkspaceUid, generation: string | null = null): Call {
@@ -299,6 +320,8 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
           password: body["password"],
         }, makeCall("default" as WorkspaceUid));
         if (!result.ok) {
+          await options.audit?.({ type: "auth", action: "login_failed", actor: "anonymous", workspaceUid: "default" },
+            makeCall("default" as WorkspaceUid)).catch(() => {});
           sendJson(
             res,
             result.status,
@@ -307,6 +330,8 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
           );
           return;
         }
+        await options.audit?.({ type: "auth", action: "login", actor: result.session.principal.domain + ":" + result.session.principal.externalId,
+          workspaceUid: result.session.workspaces[0] ?? "default" }, makeCall("default" as WorkspaceUid)).catch(() => {});
         sendJson(res, 200, result.session, { "set-cookie": result.cookieHeader });
         return;
       }
@@ -317,7 +342,13 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         if (req.headers.cookie?.includes("aicr_admin_session=")) {
           sessionManager.enforceCsrf(req, "cookie");
         }
+        const closing = await sessionManager.authenticateRequest(req, call).catch(() => undefined);
         const out = await sessionManager.logout(req, call);
+        if (closing && out.revoked) {
+          const member = await sessionManager.buildSessionInfo(closing, call);
+          await options.audit?.({ type: "auth", action: "logout", actor: closing.principal.domain + ":" + closing.principal.externalId,
+            workspaceUid: member.workspaces[0] ?? "default" }, call).catch(() => {});
+        }
         sendJson(res, 200, { ok: true, authenticated: false, revoked: out.revoked }, { "set-cookie": out.cookieHeader });
         return;
       }
@@ -364,7 +395,7 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         const scopedCall = makeCall(selectedWs);
         const [activeGeneration, plugins, mountedRoutes] = await Promise.all([
           readActiveGeneration(scopedCall),
-          options.listPlugins(selectedWs, scopedCall),
+          options.listPlugins(selectedWs, scopedCall, { scope: "workspace", authorizedWorkspaces: sessionInfo.workspaces }),
           options.listMountedRoutes
             ? options.listMountedRoutes(selectedWs, scopedCall, {
                 scope: "all",
@@ -443,6 +474,36 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         return;
       }
 
+      const path = pathname.slice("/api/admin/".length);
+      if (options.operations && pathname.startsWith("/api/admin/") &&
+          ((method === "GET" && /^(?:models\/telemetry|global\/analytics|search-status|audit|improvements(?:\/[\w.-]+)?|feedback|routing-labels)$/u.test(path)) ||
+           (method === "POST" && /^(?:improvements\/[\w.-]+\/(?:withdraw|close|resolve)|feedback\/[\w.-]+\/review|routing-labels\/[\w.-]+)$/u.test(path)))) {
+        const target = parsed.searchParams.get("workspace") ?? workspaceUid;
+        const global = target === "all" && method === "GET" &&
+          ["global/analytics", "models/telemetry", "audit", "improvements"].includes(path);
+        const { auth, principal, call } = await requireAuthenticated(req, workspaceUid);
+        const session = await sessionManager.buildSessionInfo(auth, call);
+        const workspaces = global ? session.workspaces : session.workspaces.filter((id) => id === target);
+        if (!workspaces.length) throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+        const authorized: string[] = [];
+        for (const id of workspaces) {
+          const allowed = await options.authorizer.decide({ subject: principal,
+            action: method === "POST" ? "config:write" : "config:read", resource: `workspace:${id}/operations` }, call);
+          if (allowed.effect !== "allow") continue;
+          if (path.startsWith("feedback") || path.startsWith("routing-labels") || path.startsWith("improvements/")) {
+            const read = await options.authorizer.decide({ subject: principal, action: "review:read", resource: `workspace:${id}/reviews` }, call);
+            if (read.effect !== "allow") continue;
+          }
+          authorized.push(id);
+        }
+        if (!authorized.length) throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+        const scoped = (global ? authorized[0] : target) as WorkspaceUid;
+        const payload = method === "POST" ? await readJson(req, 32_768) : {};
+        sendJson(res, 200, await options.operations({ path, query: parsed.searchParams, method, payload,
+          principal, workspace: scoped, authorizedWorkspaces: authorized }, makeCall(scoped)));
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/admin/models") {
         const { auth, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/models`);
         const sessionInfo = await sessionManager.buildSessionInfo(auth, call);
@@ -513,11 +574,53 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         return;
       }
 
+      const configAction = pathname === "/api/admin/effective-config" ? "effective-config"
+        : /^\/api\/admin\/config\/([^/]+)$/u.exec(pathname)?.[1];
+      if (options.runtimeConfig && configAction &&
+          (method === "GET" && ["history", "effective-config", "schema", "export.yaml"].includes(configAction) ||
+           method === "POST" && ["preview", "publish", "rollback", "reset-baseline"].includes(configAction))) {
+        const permission = method === "GET" ? "config:read" : configAction === "preview" ? "config:write" : "config:publish";
+        const { principal, call } = await requireAuth(req, workspaceUid, permission, `workspace:${workspaceUid}/config`);
+        const input = method === "POST" ? await readJson(req, 1024 * 1024) : Object.fromEntries(parsed.searchParams);
+        const scope = parsed.searchParams.get("scope");
+        if (scope && input.scope !== undefined && scope !== input.scope) throw createSdkError(ErrorCode.InvalidContract, "errors.config_scope_invalid");
+        if (scope) input.scope = scope;
+        try {
+          const result = await options.runtimeConfig.handle(configAction, input, principal, call, async () => {
+            // A slow preflight can outlive a login, a scope grant or an API token.
+            const current = await requireAuth(req, workspaceUid, permission, `workspace:${workspaceUid}/config`)
+              .catch(() => { throw createSdkError(ErrorCode.Denied, "errors.config_scope_denied"); });
+            if (current.principal.domain !== principal.domain || current.principal.externalId !== principal.externalId ||
+                principal.scopes.some((grant) => !current.principal.scopes.includes(grant))) {
+              throw createSdkError(ErrorCode.Denied, "errors.config_scope_denied");
+            }
+          });
+          if (method === "POST" || configAction === "export.yaml") {
+            await options.audit?.({ workspaceUid, actor: principal.domain + ":" + principal.externalId, type: "config",
+              action: configAction, target: options.runtimeConfig.generation() ?? "baseline",
+              ...(permission === "config:publish" && typeof input.candidateId === "string" ? { eventId: input.candidateId } : {}),
+            }, call).catch(() => console.error("config_audit_failed"));
+          }
+          if (typeof result === "string") {
+            res.writeHead(200, {
+              "content-type": "application/yaml; charset=utf-8", "cache-control": "no-store",
+              "content-disposition": 'attachment; filename="config.yaml"',
+            });
+            res.end(result);
+          } else sendJson(res, 200, result);
+        } catch (error) {
+          // Validation / plugin exceptions can contain full untrusted input.
+          if (error instanceof SdkError) throw error;
+          throw createSdkError(ErrorCode.InternalError, "errors.config_operation_failed");
+        }
+        return;
+      }
+
       if (method === "GET" && pathname === "/api/admin/config/history") {
         const { call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/config`);
         const cursor = parsed.searchParams.get("cursor") ?? undefined;
         const page = await options.configStore.history(cursor, call);
-        const activeGeneration = page.items[0]?.generation ?? (await readActiveGeneration(call));
+        const activeGeneration = await readActiveGeneration(call);
         const view: AdminConfigHistoryView = {
           activeGeneration,
           configBaselineVersion: baselineVersion,
@@ -547,36 +650,43 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         return;
       }
 
-      if (method === "GET" && pathname === "/api/admin/routes") {
-        const { auth, principal, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/routes`);
-        const sessionInfo = await sessionManager.buildSessionInfo(auth, call);
-        const scopeParam = parsed.searchParams.get("scope") === "workspace" ? "workspace" : "all";
-        const routes = await options.listMountedRoutes?.(workspaceUid, call, {
-          scope: scopeParam,
-          principal,
-          authorizedWorkspaces: sessionInfo.workspaces,
-        }) ?? [];
-        sendJson(res, 200, { routes });
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/admin/plugins") {
-        const { principal, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/plugins`);
+      if (method === "GET" && (pathname === "/api/admin/routes" || pathname === "/api/admin/plugins")) {
+        const routes = pathname.endsWith("/routes");
+        const query = parsed.searchParams.get("workspace");
+        const all = query === "all" || (!query && routes && parsed.searchParams.get("scope") !== "workspace");
+        if (!all && query && query !== workspaceUid) throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+        const { auth, principal, call } = await requireAuthenticated(req, workspaceUid);
+        const { workspaces } = await sessionManager.buildSessionInfo(auth, call);
+        const allowed: string[] = [];
+        for (const id of workspaces) {
+          if (!all && id !== workspaceUid) continue;
+          const decision = await options.authorizer.decide({
+            subject: principal, action: "config:read", resource: `workspace:${id}/${routes ? "routes" : "plugins"}`,
+          }, makeCall(id as WorkspaceUid));
+          if (decision.effect === "allow") allowed.push(id);
+        }
+        if (!allowed.length) throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+        const selected = allowed[0] as WorkspaceUid;
+        const scopedCall = makeCall(selected);
+        const context = { scope: all ? "all" as const : "workspace" as const, principal, authorizedWorkspaces: allowed };
+        if (routes) {
+          sendJson(res, 200, { routes: await options.listMountedRoutes?.(selected, scopedCall, context) ?? [] });
+          return;
+        }
         const [plugins, activeGeneration] = await Promise.all([
-          options.listPlugins(workspaceUid, call),
-          readActiveGeneration(call),
+          options.listPlugins(selected, scopedCall, context),
+          readActiveGeneration(scopedCall),
         ]);
-        const decision = await options.authorizer.decide({
-          subject: principal,
-          action: PluginDataPermission.Uninstall,
-          resource: `workspace:${workspaceUid}/plugin-data`,
-        }, call);
-        sendJson(res, 200, {
-          activeGeneration,
-          plugins: decision.effect === "allow"
-            ? plugins
-            : plugins.map((plugin) => ({ ...plugin, actions: plugin.actions.filter(({ permission }) => permission !== PluginDataPermission.Uninstall) })),
-        });
+        const visible = await Promise.all(plugins.map(async (plugin) => {
+          if (!plugin.actions.some((action) => action.permission === PluginDataPermission.Uninstall)) return plugin;
+          const id = plugin.workspaceUid ?? selected;
+          const decision = await options.authorizer.decide({
+            subject: principal, action: PluginDataPermission.Uninstall, resource: `workspace:${id}/plugin-data`,
+          }, makeCall(id as WorkspaceUid));
+          return decision.effect === "allow" ? plugin :
+            { ...plugin, actions: plugin.actions.filter(({ permission }) => permission !== PluginDataPermission.Uninstall) };
+        }));
+        sendJson(res, 200, { activeGeneration, plugins: visible });
         return;
       }
 

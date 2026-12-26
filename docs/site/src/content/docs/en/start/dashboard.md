@@ -1,6 +1,6 @@
 ---
 title: Admin dashboard and review details
-description: Sign in to the Admin console, manage all 11 operational views, inspect review plans and execution timelines, and monitor budgets, templates, and metrics.
+description: Sign in, inspect reviews and budgets, preview migrations, publish or roll back revisions, resolve issues and review audit logs.
 ---
 
 Open `/` or `/admin` on the running service. When unauthenticated, the page renders only the bilingual sign-in view (`#login-view`) with a language toggle and exposes no plugin lists, mounted routes, template names, workspace names, config generations, or runtime data.
@@ -12,11 +12,11 @@ Before starting the service, configure administrator credentials in the deployme
 
 After sign-in, the server persists only the SHA-256 digest of the session ID in the transactional `admin_sessions` collection (default TTL `28800` seconds, configurable via `plugin_platform.admin.session_ttl_seconds` or `AICR_ADMIN_SESSION_TTL_SECONDS`) and sets an `HttpOnly; SameSite=Lax; Path=/` cookie (automatically adding `Secure` over HTTPS or `X-Forwarded-Proto: https`). Cookie-authenticated `POST`/`PUT`/`DELETE`/`PATCH` requests enforce Same-Origin and CSRF checks.
 
-## Global top bar and 11 operational tabs
+## Switch workspaces and views
 
 Once signed in, the global top bar shows the application title, an authorized workspace selector (switching workspaces refreshes every panel), the active config generation badge (`File baseline (v1.0.0)` when no database revision has been published yet), an in-place `zh-CN`/`en` language switcher, the signed-in user and role badge, and a sign-out button.
 
-The console is organized into 11 responsive tabs with zero horizontal overflow on desktop and narrow viewports:
+The dashboard has 13 tabs.
 
 1. **Overview**: workspace review totals, success rate and findings count, active workers and model slot usage, daily spend and background budget, service health and mounted route count, operational alerts, and recent reviews.
 2. **Projects**: every workspace authorized for the current user, including Git/SVN/P4 repository bindings, language, model chain, knowledge bases, enabled output channels, and latest review, with search filtering and one-click workspace switching.
@@ -26,9 +26,34 @@ The console is organized into 11 responsive tabs with zero horizontal overflow o
 6. **Plugins & Routes**: built-in and managed workspace plugins, authorized uninstall preview with durable receipts, and all mounted `shared` and `workspace` dynamic routes.
 7. **Skills**: routing rollout, weighted miss-selection (26% estimate), paired review, ablation, and suggestion/draft export views; auto-apply endpoints always return HTTP 405.
 8. **Knowledge**: multi-KB comparison with dynamic baseline switching, defect drill-down, instance status, partitioned audit progress, learning impact, strategy auto-optimization, and entry version lookup/restore.
-9. **Config**: effective workspace settings with inheritance source (`default`/`workspace`), JSON draft preview, CAS conflict-checked publish (`409`), publish history, and one-click rollback.
+9. **Config** shows effective values and their sources. Edit individual layers, preview a migration, publish, roll back or export settings.
 10. **Templates**: bilingual parity status (`zh-CN` / `en`) across every built-in plugin prompt and render template, with safe side-by-side content preview.
 11. **Budget & Retention**: 30% background cost cap, 25% background concurrency cap, model slot usage, and 7-day execution detail and plugin uninstall purge progress.
+12. **Improvements & global evaluation** brings together evaluations, feedback and issues from authorized projects.
+13. **Audit log** lists administrative events by type.
+
+## Publish a revision or migrate an earlier record
+
+Platform administrators manage host model bindings and shared defaults. Workspace administrators may edit permitted overrides for their own workspace. Select the workspace and layer, then check the effective values and their sources. Define a shared chain once in `plugin_platform.defaults.model_chains`. An override replaces a named chain in full. Include every candidate, its reasoning effort and the retry limit you want to keep.
+
+Editing a workspace's evaluation weights replaces its entire `eval_candidates` list. The form keeps inherited inline chains and their settings intact. API clients should start from the redacted `editorValues` in the workspace's `GET /api/admin/effective-config` response. The `inline:` identifiers in the runtime view are internal and cannot be submitted as model names.
+
+1. Edit the changes in the form or advanced JSON editor. Omitted fields retain their values. The service preserves `false`, `0` and empty lists. For ordinary fields, `null` removes the database override and restores the file value for that layer. If the workspace file also sets a value, select **Inherit** or use `{"$inherit":true}` to use the shared value.
+2. After a v1.1 upgrade, the file baseline remains active. A platform administrator can select a legacy generation in history, preview its fields, confirm the scope and select compatible fields. Preview the selection again. Legacy records, unconfirmed fields and empty changes cannot activate a revision.
+3. Check the changes, sources, affected workspaces, in-flight jobs and candidate rates before publishing. The server returns `409` if another administrator publishes a revision or the file baseline changes. Refresh the view, verify the baseline and preview again.
+4. To undo changes, roll back the selected layer to an earlier revision or restore its file baseline. Preview and confirm either action to create a new generation. Accepted jobs retain their original snapshots. Revoked model access or a changed binding catalog blocks further model requests for affected jobs.
+
+Before entering webhook secrets or tokens, set the same deployment variable `AICR_CONFIG_SECRETS_KEY` on every replica. Use a random 32-byte key encoded as standard Base64 or 64 hexadecimal digits. Omit a credential to retain it. Explicitly clear an optional credential to remove it. Supply appropriate credentials again when changing destinations. The exported YAML is redacted. Masks cannot restore secrets. Store the key separately from database backups.
+
+## Resolve issues and inspect the audit log
+
+**Improvements & global evaluation** groups incidents by workspace, category, reason code and stage. Check the count, affected models, review IDs and build versions before recording a fix, verification method and verified version. Duplicate events count once. Late events from older builds still count. The first recurrence in a later build reopens the card and retains the full disposition history. On `409`, reload the card and check its latest state before retrying.
+
+Members with review read access and configuration write access can label routing decisions for the selected workspace. Open the report, select the complexity and mark confirmed high risks before submitting the final label. The shadow prediction stays hidden. Only labeled tasks contribute to comparisons. Tier errors count tasks, while missed high risks count individual risks. Quality results produced jointly by several models appear under `mixed_fallback`. Calls, usage and cost remain with the models that ran.
+
+Select one workspace to review low-confidence feedback from [chat replies](/en/integrations/im-bots/) and [repository comments](/en/integrations/vcs-providers/). Check the report and finding, then confirm the classification, correct it or ignore the message. Compare total classification calls with calls of unknown cost before interpreting the expense figures.
+
+Filter the **Audit log** by sign-in activity, sensitive content access, configuration, issue disposition or feedback. Across workspaces, the list and totals only cover authorized projects. **Plugins & Routes** distinguishes registered built-ins from mounted instances. A shared endpoint appears only when an authorized workspace has a corresponding binding.
 
 ## Live review details
 
@@ -44,7 +69,7 @@ With the `review:steer` or `review:followUp` permission, you can send a message 
 
 **Budget & Retention** shows the workspace's current UTC day, formal review spend, background limit, settled usage, open reservations, and calls with unknown cost. The capacity line shows active model requests by purpose and formal requests waiting for a slot. The same view lists plugin datasets pending purge, datasets whose purge was verified, and the retention period after plugin uninstall. Viewing these figures requires configuration read access.
 
-Use **Config** to inspect effective workspace settings, preview drafts, publish with CAS conflict protection, and roll back to an earlier generation. Use **Plugins & Routes** and **Templates** to inspect dynamically mounted routes and bilingual template parity.
+Use **Templates** to check bilingual template parity.
 
 Members with `plugin-data:uninstall` can preview and uninstall approved standalone trigger instances for their workspace from **Plugins & Routes**. The preview lists the retention period for each private file dataset. On confirmation, the service issues a receipt with the scheduled purge times. Set `retention.plugin_uninstall_days` globally or per workspace.
 
@@ -90,14 +115,21 @@ Every `/api/admin/*` endpoint accepts both a signed-in session cookie (with Same
 | `GET /api/admin/queue` | Queue status counts and job list |
 | `POST /api/admin/queue/<jobId>/retry` | Authorized dead-letter job retry (requires workspace admin permission) |
 | `POST /api/admin/queue/<jobId>/cancel` | Authorized queued/active job cancellation (requires workspace admin permission) |
-| `GET /api/admin/routes` | Dynamically mounted `shared` and `workspace` routes; supports `scope=all\|workspace` |
-| `GET /api/admin/plugins` | Built-in and active workspace plugin contributions |
+| `GET /api/admin/routes` | Use `workspace=all` for authorized routes or specify one workspace to include its own and shared routes |
+| `GET /api/admin/plugins` | Built-in registrations and authorized mounts, with support for `workspace=all` |
 | `GET /api/admin/templates` | Bilingual parity status (`locales`, `parityOk`) and safe preview text for all built-in templates |
-| `GET /api/admin/effective-config` | Effective settings and inheritance sources for the workspace |
-| `POST /api/admin/config/preview` | Previews a config draft and returns candidate metadata and expected generation |
-| `POST /api/admin/config/publish` | Publishes a config generation with CAS (`expectedGeneration`); returns HTTP 409 on conflict |
-| `POST /api/admin/config/rollback` | Rolls back configuration to a previous generation |
-| `GET /api/admin/config/history` | Published config generation history and baseline version |
+| `GET /api/admin/config/schema` | Field types, constraints, inheritance and permissions for this scope |
+| `GET /api/admin/effective-config` | Redacted values, sources, active generation and persistent head |
+| `POST /api/admin/config/preview` | Preview edits, migration, rollback or reset and obtain a candidate ID and digest |
+| `POST /api/admin/config/publish` | Confirm with `scope`, `candidateId`, `digest`, `operationId` and `expectedGeneration` from the preview |
+| `POST /api/admin/config/rollback` | Confirm a previewed rollback to an earlier revision |
+| `POST /api/admin/config/reset-baseline` | Confirm restoration of the file baseline for the selected layer |
+| `GET /api/admin/config/history` | Cursor-paginated legacy records and managed revisions |
+| `GET /api/admin/config/export.yaml` | Export redacted YAML for the selected layer |
+| `GET /api/admin/improvements` | Filter issue cards, including `workspace=all` |
+| `GET /api/admin/improvements/<cardId>` | Read one card and its disposition history |
+| `POST /api/admin/improvements/<cardId>/<action>` | Submit `version` with `resolve`, `withdraw` or `close` |
+| `GET /api/admin/audit` | Filter and paginate with `type`, `cursor` and `limit` |
 | `GET /api/admin/runs` | Workspace review list with a pagination cursor |
 | `GET /api/admin/runs/<id>/timeline` | Event headers after the optional `afterSeq` cursor |
 | `GET /api/admin/runs/<id>/stream` | Server-sent events. Resume with `Last-Event-ID` or `afterSeq`. |

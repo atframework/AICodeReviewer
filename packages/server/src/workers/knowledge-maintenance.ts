@@ -1,6 +1,6 @@
 import { buildKnowledgeScopeKey, KnowledgeMaintenanceEngine, makeSourceRef } from "@aicr/knowledge";
 import { createLlmWikiJudge, type LlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
-import { createSdkError, digestStructured, ErrorCode, SdkError, type Call } from "@aicr/plugin-sdk";
+import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
 import { DEFAULT_UNMERGED_KNOWLEDGE_CONFIG, type KnowledgeObligation } from "@aicr/plugin-sdk/contracts/knowledge";
 import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
 import type { RevisionSource } from "@aicr/plugin-sdk/contracts/source";
@@ -8,6 +8,7 @@ import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import type { ReviewPipelineOptions, ReviewRunRecord } from "@aicr/review";
 import type { BackgroundBudgetLedger, EffectiveWorkspacePlatformConfig, ModelCapacityLedger } from "@aicr/runtime";
 
+import type { BackgroundReplies } from "./background-replies.js";
 import { BACKGROUND_MODEL_DEFERRED, createBudgetedBackgroundModel, type BackgroundModelPrice } from "./budgeted-model.js";
 import { knowledgeChangeIdentity, temporaryKnowledgeIdentity, temporaryKnowledgeWindow } from "./knowledge-scopes.js";
 
@@ -21,6 +22,9 @@ export function configureKnowledgeMaintenance(input: {
   readonly source: RevisionSource;
   readonly readBody: (id: string) => Buffer | undefined;
   readonly modelProvider: ModelProvider;
+  readonly modelRevision?: (workspace: WorkspaceUid) => string | undefined;
+  readonly refreshConfig?: () => Promise<void>;
+  readonly backgroundReplies?: BackgroundReplies;
   readonly budgetLedger: BackgroundBudgetLedger;
   readonly modelCapacity: ModelCapacityLedger;
   readonly modelPrice: BackgroundModelPrice;
@@ -77,7 +81,7 @@ export function configureKnowledgeMaintenance(input: {
       modelRef: config?.knowledge.maintenance_chain ?? "",
       scope, purpose: isUnmerged ? "temporary" : "formal", patch: patchText,
       provider: config?.knowledge.maintenance_chain
-        ? createBudgetedBackgroundModel({ ...input, workspaceUid, purpose: "maintenance", config: config.background_budget,
+        ? createBudgetedBackgroundModel({ ...input, workspaceUid, purpose: "maintenance", config: config.background_budget, workspaceConfig: config,
           beforeSend: (scope) => { input.authorize(run, scope); } })
         : { async complete() { throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED); } },
     });

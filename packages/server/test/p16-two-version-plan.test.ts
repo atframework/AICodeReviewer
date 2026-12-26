@@ -167,6 +167,8 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
   storage:
     backend: ${backend}${backend === "postgres" ? "\n    connection_env: AICR_PG_TEST_URL" : ""}
   defaults:
+    # The mock gateway distinguishes nodes using their English system prompts.
+    language: "en"
     specialists:
       enabled_roles:
         - migration

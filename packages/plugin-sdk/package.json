@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-sdk",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Standalone SDK for building, validating, and testing AICodeReviewer plugins.",
   "license": "MIT",
   "type": "module",

@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 
-import { createOpenAiCompatibleProvider } from "@aicr/plugin-model-openai-compatible";
+import {
+  checkModelResponse, classifyModelFailure, createOpenAiCompatibleProvider, modelOptions,
+  transferableMessages, validateModelOptions, type ModelTransportLimits,
+} from "@aicr/plugin-model-openai-compatible";
 import {
   createSdkError,
   definePlugin,
@@ -8,7 +12,7 @@ import {
   Port,
   RetryClass,
   type ContributionId,
-  type Failure,
+  type Call,
 } from "@aicr/plugin-sdk";
 import type {
   CacheUsage,
@@ -18,11 +22,12 @@ import type {
   ModelCatalog,
   ModelDescriptor,
   ModelFrame,
-  ModelMessage,
   ModelProvider,
   ModelReply,
+  ModelRequest,
+  ToolContinuation,
 } from "@aicr/plugin-sdk/contracts/model";
-import { computeRetryDelayMs, parseRetryAfterMs } from "@aicr/runtime";
+import { computeRetryDelayMs } from "@aicr/runtime";
 
 export type ProviderKind =
   | "openai_compatible"
@@ -34,7 +39,21 @@ export type ProviderKind =
   | "bedrock"
   | "copilot";
 
-export interface ProviderEndpointConfig {
+// The plugin manifest owns the registered protocol IDs. Configuration uses
+// underscores to remain compatible with existing endpoint records.
+const registry = JSON.parse(readFileSync(new URL("../aicr.plugin.json", import.meta.url), "utf8")) as {
+  provides: { port: string; id: string }[];
+};
+export const registeredModelProtocols = registry.provides.filter((item) => item.port === Port.ModelProvider)
+  .map((item) => item.id.replaceAll("-", "_"));
+
+export function registeredProtocol(id: string, efforts?: readonly string[]): ProviderKind {
+  if (!registeredModelProtocols.includes(id)) throw createSdkError(ErrorCode.InvalidContract, "errors.provider_unregistered");
+  if (id === "bedrock" && efforts?.length) throw createSdkError(ErrorCode.InvalidContract, "errors.unsupported_reasoning_effort");
+  return id as ProviderKind;
+}
+
+export interface ProviderEndpointConfig extends ModelTransportLimits {
   readonly kind: ProviderKind;
   readonly baseUrl?: string;
   readonly apiKey?: string;
@@ -54,33 +73,6 @@ export interface ProviderEndpointConfig {
   readonly cacheReadPerMTokMicros?: number;
   readonly cacheWritePerMTokMicros?: number;
   readonly fetchImpl?: typeof fetch;
-}
-
-function classifyProviderHttpError(status: number | undefined, body: string, retryAfterHeader?: string | null, nowMs = Date.now()): Failure {
-  const lower = body.toLowerCase();
-  if (status === 401 || status === 403) {
-    return { code: ErrorCode.Denied, messageKey: "errors.model_auth_denied", retryClass: RetryClass.Permanent, args: { status: status ?? 0 } };
-  }
-  if (status === 402 || lower.includes("insufficient_quota") || lower.includes("credit balance") || lower.includes("quota exceeded")) {
-    return { code: ErrorCode.QuotaExceeded, messageKey: "errors.model_quota_exhausted", retryClass: RetryClass.Quota, args: { status: status ?? 0 } };
-  }
-  if (status === 400 && (lower.includes("context") || lower.includes("too many tokens") || lower.includes("prompt is too long"))) {
-    return { code: ErrorCode.ContextOverflow, messageKey: "errors.model_context_overflow", retryClass: RetryClass.Permanent, args: {} };
-  }
-  if (status === 429) {
-    const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowMs);
-    return {
-      code: ErrorCode.RateLimited,
-      messageKey: "errors.model_rate_limited",
-      retryClass: RetryClass.Transient,
-      args: {},
-      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-    };
-  }
-  if (status === undefined || status === 408 || status >= 500) {
-    return { code: ErrorCode.TransportError, messageKey: "errors.model_upstream_unavailable", retryClass: RetryClass.Transient, args: { status: status ?? 0 } };
-  }
-  return { code: ErrorCode.InvalidContract, messageKey: "errors.model_bad_request", retryClass: RetryClass.Permanent, args: { status } };
 }
 
 function computeCostMicros(
@@ -219,25 +211,30 @@ async function* replyToFrames(reply: ModelReply): AsyncIterable<ModelFrame> {
   yield { requestId: reply.requestId, seq: seq++, kind: "started" };
   if (reply.reasoning) yield { requestId: reply.requestId, seq: seq++, kind: "reasoning_delta", content: reply.reasoning };
   if (reply.content) yield { requestId: reply.requestId, seq: seq++, kind: "text_delta", content: reply.content };
-  for (const tc of reply.toolCalls) {
+  for (const tc of reply.finishReason === "length" ? [] : reply.toolCalls) {
     yield { requestId: reply.requestId, seq: seq++, kind: "tool_call", toolCallId: tc.id, toolName: tc.name, toolArgs: tc.args };
   }
   if (reply.usage) yield { requestId: reply.requestId, seq: seq++, kind: "usage", usage: reply.usage };
-  yield { requestId: reply.requestId, seq, kind: "completed", finishReason: reply.finishReason };
+  yield { requestId: reply.requestId, seq, kind: "completed", finishReason: reply.finishReason,
+    ...(reply.executedModel ? { executedModel: reply.executedModel } : {}) };
 }
 
-function anthropicMessages(messages: readonly ModelMessage[]) {
+type ThinkingBlock = Extract<ToolContinuation, { thinkingBlocks: unknown }>["thinkingBlocks"][number];
+function anthropicMessages(request: ModelRequest) {
   type ContentBlock =
+    | ThinkingBlock
     | { readonly type: "text"; readonly text: string }
     | { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: unknown }
     | { readonly type: "tool_result"; readonly tool_use_id: string; readonly content: string };
   const result: { role: "user" | "assistant"; content: ContentBlock[] }[] = [];
-  for (const message of messages) {
+  for (const message of transferableMessages(request)) {
     if (message.role === "system") continue;
     const role = message.role === "assistant" ? "assistant" : "user";
+    const continuation = message.toolContextForBinding?.(request.bindingRef ?? request.modelRef);
     const blocks: ContentBlock[] = message.role === "tool"
       ? [{ type: "tool_result", tool_use_id: message.toolCallId ?? "", content: message.content }]
       : [
+        ...(continuation && "thinkingBlocks" in continuation ? continuation.thinkingBlocks : []),
         ...(message.content ? [{ type: "text" as const, text: message.content }] : []),
         ...(message.toolCalls ?? []).map(({ id, name, args }) => ({ type: "tool_use" as const, id, name, input: args })),
       ];
@@ -293,10 +290,91 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
     };
   }
 
+  async function send(request: ModelRequest, call: Call, stream: boolean): Promise<Response> {
+    const { effort, max } = modelOptions(request, config, true);
+    const systemTexts = request.messages.filter((m) => m.role === "system").map((m) => m.content);
+    const useCacheControl = Boolean(request.cacheHint?.stablePrefixSegments);
+    const body: Record<string, unknown> = {
+      model: request.modelRef,
+      max_tokens: max,
+      ...(effort !== undefined ? { output_config: { effort } } : {}),
+      ...(stream ? { stream: true } : {}),
+      messages: anthropicMessages(request),
+      ...(systemTexts.length > 0
+        ? {
+            system: systemTexts.map((t, idx) => ({
+              type: "text",
+              text: t,
+              ...(useCacheControl && idx === systemTexts.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
+            })),
+          }
+        : {}),
+      ...(request.tools && request.tools.length > 0
+        ? {
+            tools: request.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              input_schema: t.inputSchema,
+            })),
+          }
+        : {}),
+    };
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      ...(stream ? { accept: "text/event-stream, application/json" } : {}),
+      "anthropic-version": config.anthropicVersion ?? "2023-06-01",
+      ...(config.apiKey ? { "x-api-key": config.apiKey } : {}),
+      ...(config.anthropicBeta && config.anthropicBeta.length > 0 ? { "anthropic-beta": config.anthropicBeta.join(",") } : {}),
+      ...(config.defaultHeaders ?? {}),
+    };
+    const resp = await fetchImpl(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: call.signal }).catch((cause: unknown) => {
+      call.signal.throwIfAborted();
+      throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
+    });
+    await checkModelResponse(resp);
+    return resp;
+  }
+
+  async function parseResponse(resp: Response): Promise<ModelReply> {
+    const json = (await resp.json()) as {
+      readonly id?: string;
+      readonly model?: string;
+      readonly stop_reason?: string;
+      readonly content?: readonly { readonly type?: string; readonly text?: string; readonly id?: string; readonly name?: string; readonly input?: unknown; readonly signature?: string; readonly thinking?: string; readonly data?: string }[];
+      readonly usage?: Record<string, unknown>;
+    };
+    const texts: string[] = [];
+    const thinkingBlocks: ThinkingBlock[] = [];
+    const toolCalls: { readonly id: string; readonly name: string; readonly args: unknown }[] = [];
+    for (const blk of json.content ?? []) {
+      if (blk.type === "thinking" && typeof blk.thinking === "string" && typeof blk.signature === "string") {
+        thinkingBlocks.push({ type: blk.type, thinking: blk.thinking, signature: blk.signature });
+      } else if (blk.type === "redacted_thinking" && typeof blk.data === "string") {
+        thinkingBlocks.push({ type: blk.type, data: blk.data });
+      }
+      if (blk.type === "text" && typeof blk.text === "string") texts.push(blk.text);
+      if (blk.type === "tool_use" && blk.name) {
+        toolCalls.push({ id: blk.id ?? `tu-${toolCalls.length}`, name: blk.name, args: blk.input ?? {} });
+      }
+    }
+    const finishReason: ModelReply["finishReason"] =
+      json.stop_reason === "tool_use" ? "tool_calls" : json.stop_reason === "max_tokens" ? "length" : "stop";
+    return {
+      requestId: json.id ?? `ant-${randomUUID()}`,
+      ...(json.model ? { executedModel: json.model } : {}),
+      ...(toolCalls.length && thinkingBlocks.length ? { toolContinuation: () => ({ thinkingBlocks }) } : {}),
+      content: texts.join(""),
+      toolCalls,
+      finishReason,
+      usage: normalizeAnthropicUsage(json.usage),
+    };
+  }
+
   const provider: ModelProvider = {
     async capabilities(): Promise<ModelCaps> {
       return {
         streaming: true,
+        supportedReasoningEfforts: config.supportedReasoningEfforts ?? [],
         tools: true,
         structuredOutput: true,
         vision: true,
@@ -304,148 +382,15 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
       };
     },
     async validate(req) {
-      return !req.modelRef ? ["modelRef required"] : [];
+      return !req.modelRef ? ["modelRef required"] : validateModelOptions(req, config, true);
     },
-    async complete(request, call): Promise<ModelReply> {
-      const systemTexts = request.messages.filter((m) => m.role === "system").map((m) => m.content);
-      const useCacheControl = Boolean(request.cacheHint?.stablePrefixSegments);
-      const body: Record<string, unknown> = {
-        model: request.modelRef,
-        max_tokens: request.limits.maxTokens ?? 4096,
-        messages: anthropicMessages(request.messages),
-        ...(systemTexts.length > 0
-          ? {
-              system: systemTexts.map((t, idx) => ({
-                type: "text",
-                text: t,
-                ...(useCacheControl && idx === systemTexts.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
-              })),
-            }
-          : {}),
-        ...(request.tools && request.tools.length > 0
-          ? {
-              tools: request.tools.map((t) => ({
-                name: t.name,
-                description: t.description,
-                input_schema: t.inputSchema,
-              })),
-            }
-          : {}),
-      };
-      const headers: Record<string, string> = {
-        "content-type": "application/json",
-        "anthropic-version": config.anthropicVersion ?? "2023-06-01",
-        ...(config.apiKey ? { "x-api-key": config.apiKey } : {}),
-        ...(config.anthropicBeta && config.anthropicBeta.length > 0 ? { "anthropic-beta": config.anthropicBeta.join(",") } : {}),
-        ...(config.defaultHeaders ?? {}),
-      };
-      const resp = await fetchImpl(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: call.signal }).catch((cause: unknown) => {
-        call.signal.throwIfAborted();
-        throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
-      });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => "");
-        const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, { args: f.args, retryClass: f.retryClass,
-          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}) });
-      }
-      const json = (await resp.json()) as {
-        readonly id?: string;
-        readonly stop_reason?: string;
-        readonly content?: readonly { readonly type?: string; readonly text?: string; readonly id?: string; readonly name?: string; readonly input?: unknown }[];
-        readonly usage?: Record<string, unknown>;
-      };
-      const texts: string[] = [];
-      const toolCalls: { readonly id: string; readonly name: string; readonly args: unknown }[] = [];
-      for (const blk of json.content ?? []) {
-        if (blk.type === "text" && typeof blk.text === "string") texts.push(blk.text);
-        if (blk.type === "tool_use" && blk.name) {
-          toolCalls.push({ id: blk.id ?? `tu-${toolCalls.length}`, name: blk.name, args: blk.input ?? {} });
-        }
-      }
-      const finishReason: ModelReply["finishReason"] =
-        json.stop_reason === "tool_use" ? "tool_calls" : json.stop_reason === "max_tokens" ? "length" : "stop";
-      return {
-        requestId: json.id ?? `ant-${randomUUID()}`,
-        content: texts.join(""),
-        toolCalls,
-        finishReason,
-        usage: normalizeAnthropicUsage(json.usage),
-      };
+    async complete(request, call) {
+      return parseResponse(await send(request, call, false));
     },
     async *stream(request, call) {
-      const systemTexts = request.messages.filter((m) => m.role === "system").map((m) => m.content);
-      const useCacheControl = Boolean(request.cacheHint?.stablePrefixSegments);
-      const body: Record<string, unknown> = {
-        model: request.modelRef,
-        max_tokens: request.limits.maxTokens ?? 4096,
-        stream: true,
-        messages: anthropicMessages(request.messages),
-        ...(systemTexts.length > 0
-          ? {
-              system: systemTexts.map((t, idx) => ({
-                type: "text",
-                text: t,
-                ...(useCacheControl && idx === systemTexts.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
-              })),
-            }
-          : {}),
-        ...(request.tools && request.tools.length > 0
-          ? {
-              tools: request.tools.map((t) => ({
-                name: t.name,
-                description: t.description,
-                input_schema: t.inputSchema,
-              })),
-            }
-          : {}),
-      };
-      const headers: Record<string, string> = {
-        "content-type": "application/json",
-        accept: "text/event-stream, application/json",
-        "anthropic-version": config.anthropicVersion ?? "2023-06-01",
-        ...(config.apiKey ? { "x-api-key": config.apiKey } : {}),
-        ...(config.anthropicBeta && config.anthropicBeta.length > 0 ? { "anthropic-beta": config.anthropicBeta.join(",") } : {}),
-        ...(config.defaultHeaders ?? {}),
-      };
-      const resp = await fetchImpl(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: call.signal }).catch((cause: unknown) => {
-        call.signal.throwIfAborted();
-        throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
-      });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => "");
-        const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, {
-          args: f.args,
-          retryClass: f.retryClass,
-          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
-        });
-      }
-      const contentType = resp.headers.get("content-type") ?? "";
-      if (!contentType.includes("text/event-stream") || !resp.body) {
-        const json = (await resp.json()) as {
-          readonly id?: string;
-          readonly stop_reason?: string;
-          readonly content?: readonly { readonly type?: string; readonly text?: string; readonly id?: string; readonly name?: string; readonly input?: unknown }[];
-          readonly usage?: Record<string, unknown>;
-        };
-        const texts: string[] = [];
-        const toolCalls: { readonly id: string; readonly name: string; readonly args: unknown }[] = [];
-        for (const blk of json.content ?? []) {
-          if (blk.type === "text" && typeof blk.text === "string") texts.push(blk.text);
-          if (blk.type === "tool_use" && blk.name) {
-            toolCalls.push({ id: blk.id ?? `tu-${toolCalls.length}`, name: blk.name, args: blk.input ?? {} });
-          }
-        }
-        const finishReason: ModelReply["finishReason"] =
-          json.stop_reason === "tool_use" ? "tool_calls" : json.stop_reason === "max_tokens" ? "length" : "stop";
-        yield* replyToFrames({
-          requestId: json.id ?? `ant-${randomUUID()}`,
-          content: texts.join(""),
-          toolCalls,
-          finishReason,
-          usage: normalizeAnthropicUsage(json.usage),
-        });
+      const resp = await send(request, call, true);
+      if (!resp.headers.get("content-type")?.includes("text/event-stream") || !resp.body) {
+        yield* replyToFrames(await parseResponse(resp));
         return;
       }
 
@@ -453,6 +398,9 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
       let seq = 1;
       let started = false;
       let stopReason: string | undefined;
+      let executedModel: string | undefined;
+      let invalidArguments = false;
+      const pendingTools: { id: string; name: string; args: unknown }[] = [];
       const usageAcc: Record<string, unknown> = {};
       const activeTools = new Map<number, { id: string; name: string; argsText: string }>();
 
@@ -466,8 +414,9 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
         }
         const type = typeof evt["type"] === "string" ? evt["type"] : sse.event;
         if (type === "message_start") {
-          const msg = evt["message"] as { readonly id?: string; readonly usage?: Record<string, unknown> } | undefined;
+          const msg = evt["message"] as { readonly id?: string; readonly model?: string; readonly usage?: Record<string, unknown> } | undefined;
           if (msg?.id) requestId = msg.id;
+          if (msg?.model) executedModel = msg.model;
           if (msg?.usage) Object.assign(usageAcc, msg.usage);
           if (!started) {
             started = true;
@@ -503,9 +452,9 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
             try {
               parsedArgs = tc.argsText ? JSON.parse(tc.argsText) : {};
             } catch {
-              parsedArgs = { _raw: tc.argsText };
+              invalidArguments = true;
             }
-            yield { requestId, seq: seq++, kind: "tool_call", toolCallId: tc.id, toolName: tc.name, toolArgs: parsedArgs };
+            pendingTools.push({ id: tc.id, name: tc.name, args: parsedArgs });
           }
         } else if (type === "message_delta") {
           const delta = evt["delta"] as { readonly stop_reason?: string } | undefined;
@@ -515,15 +464,19 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
         }
       }
       if (!started) yield { requestId, seq: seq++, kind: "started" };
+      if (stopReason === "tool_use" && !invalidArguments && !activeTools.size) for (const tc of pendingTools) {
+        yield { requestId, seq: seq++, kind: "tool_call", toolCallId: tc.id, toolName: tc.name, toolArgs: tc.args };
+      }
       if (Object.keys(usageAcc).length > 0) {
         yield { requestId, seq: seq++, kind: "usage", usage: normalizeAnthropicUsage(usageAcc) };
       }
       const finishReason: ModelReply["finishReason"] =
-        stopReason === "tool_use" ? "tool_calls" : stopReason === "max_tokens" ? "length" : "stop";
-      yield { requestId, seq, kind: "completed", finishReason };
+        stopReason === "max_tokens" ? "length" : !stopReason || invalidArguments || activeTools.size ? "interrupted" :
+          stopReason === "tool_use" ? "tool_calls" : "stop";
+      yield { requestId, seq, kind: "completed", finishReason, ...(executedModel ? { executedModel } : {}) };
     },
     async classifyError(input) {
-      return classifyProviderHttpError(input.status, input.body ?? "");
+      return classifyModelFailure(input.status, input.body, undefined, input.code);
     },
     async normalizeUsage(input) {
       return normalizeAnthropicUsage(input.raw as Record<string, unknown> | undefined);
@@ -543,8 +496,13 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
   function normalizeGeminiUsage(raw: Record<string, unknown> | undefined): CacheUsage {
     if (!raw) return { usageMissing: true };
     const inputTokens = typeof raw["promptTokenCount"] === "number" ? raw["promptTokenCount"] : undefined;
-    const outputTokens = typeof raw["candidatesTokenCount"] === "number" ? raw["candidatesTokenCount"] : undefined;
+    const candidateTokens = typeof raw["candidatesTokenCount"] === "number" ? raw["candidatesTokenCount"] : undefined;
     const reasoningTokens = typeof raw["thoughtsTokenCount"] === "number" ? raw["thoughtsTokenCount"] : undefined;
+    // Gemini reports thoughts separately. Some compatible gateways also count
+    // them in candidatesTokenCount; the authoritative total prevents double billing.
+    const outputTokens = candidateTokens === undefined ? undefined :
+      typeof raw["totalTokenCount"] === "number" && inputTokens !== undefined && raw["totalTokenCount"] === inputTokens + candidateTokens
+        ? candidateTokens : candidateTokens + (reasoningTokens ?? 0);
     const cacheReadTokens = typeof raw["cachedContentTokenCount"] === "number" ? raw["cachedContentTokenCount"] : undefined;
     const totalTokens =
       typeof raw["totalTokenCount"] === "number"
@@ -571,10 +529,11 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
   }
 
   function buildGeminiPayload(request: Parameters<ModelProvider["complete"]>[0]): Record<string, unknown> {
+    const { effort, max } = modelOptions(request, config);
     const systemText = request.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
     const toolNameByCallId = new Map<string, string>();
     const contents: { role: "user" | "model"; parts: Record<string, unknown>[] }[] = [];
-    for (const m of request.messages) {
+    for (const m of transferableMessages(request)) {
       if (m.role === "system") continue;
       const role = m.role === "assistant" ? "model" : "user";
       const parts: Record<string, unknown>[] = [];
@@ -622,7 +581,10 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
             ],
           }
         : {}),
-      ...(request.limits.maxTokens ? { generationConfig: { maxOutputTokens: request.limits.maxTokens } } : {}),
+      ...(max !== undefined || effort !== undefined ? { generationConfig: {
+        ...(max !== undefined ? { maxOutputTokens: max } : {}),
+        ...(effort !== undefined ? { thinkingConfig: { thinkingLevel: effort } } : {}),
+      } } : {}),
     };
   }
 
@@ -655,11 +617,12 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
         tools: true,
         structuredOutput: true,
         vision: true,
+        supportedReasoningEfforts: config.supportedReasoningEfforts ?? [],
         cache: { supportsPromptCache: true, supportsCacheWrite: false, minPrefixTokens: 2048 },
       };
     },
     async validate(req) {
-      return !req.modelRef ? ["modelRef required"] : [];
+      return !req.modelRef ? ["modelRef required"] : validateModelOptions(req, config);
     },
     async complete(request, call): Promise<ModelReply> {
       const url = buildGeminiUrl(request.modelRef, false);
@@ -673,16 +636,9 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
         call.signal.throwIfAborted();
         throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
       });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => "");
-        const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, {
-          args: f.args,
-          retryClass: f.retryClass,
-          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
-        });
-      }
+      await checkModelResponse(resp);
       const json = (await resp.json()) as {
+        readonly modelVersion?: string;
         readonly candidates?: readonly {
           readonly finishReason?: string;
           readonly content?: { readonly parts?: readonly { readonly text?: string; readonly thought?: boolean; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
@@ -697,9 +653,10 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
         .map((p, idx) => ({ id: `gfc-${idx}`, name: p.functionCall!.name, args: p.functionCall!.args ?? {} }));
       const rawFinish = json.candidates?.[0]?.finishReason;
       const finishReason: ModelReply["finishReason"] =
-        toolCalls.length > 0 ? "tool_calls" : rawFinish === "MAX_TOKENS" ? "length" : "stop";
+        rawFinish === "MAX_TOKENS" ? "length" : toolCalls.length > 0 ? "tool_calls" : "stop";
       return {
         requestId: `gem-${randomUUID()}`,
+        ...(json.modelVersion ? { executedModel: json.modelVersion } : {}),
         content: text,
         ...(reasoning ? { reasoning } : {}),
         toolCalls,
@@ -719,34 +676,28 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
         call.signal.throwIfAborted();
         throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
       });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => "");
-        const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, {
-          args: f.args,
-          retryClass: f.retryClass,
-          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
-        });
-      }
+      await checkModelResponse(resp);
       const contentType = resp.headers.get("content-type") ?? "";
       if (!contentType.includes("text/event-stream") || !resp.body) {
         const json = (await resp.json()) as {
+          readonly modelVersion?: string;
           readonly candidates?: readonly {
             readonly finishReason?: string;
-            readonly content?: { readonly parts?: readonly { readonly text?: string; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
+            readonly content?: { readonly parts?: readonly { readonly text?: string; readonly thought?: boolean; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
           }[];
           readonly usageMetadata?: Record<string, unknown>;
         };
         const parts = json.candidates?.[0]?.content?.parts ?? [];
-        const text = parts.filter((p) => typeof p.text === "string").map((p) => p.text!).join("");
+        const text = parts.filter((p) => typeof p.text === "string" && !p.thought).map((p) => p.text!).join("");
         const toolCalls = parts
           .filter((p) => p.functionCall)
           .map((p, idx) => ({ id: `gfc-${idx}`, name: p.functionCall!.name, args: p.functionCall!.args ?? {} }));
         yield* replyToFrames({
           requestId: `gem-${randomUUID()}`,
+          ...(json.modelVersion ? { executedModel: json.modelVersion } : {}),
           content: text,
           toolCalls,
-          finishReason: toolCalls.length > 0 ? "tool_calls" : "stop",
+          finishReason: json.candidates?.[0]?.finishReason === "MAX_TOKENS" ? "length" : toolCalls.length > 0 ? "tool_calls" : "stop",
           usage: normalizeGeminiUsage(json.usageMetadata),
         });
         return;
@@ -754,13 +705,15 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
 
       const requestId = `gem-${randomUUID()}`;
       let seq = 1;
-      let toolCount = 0;
+      const pendingTools: { name: string; args?: unknown }[] = [];
+      let executedModel: string | undefined;
       let lastUsage: Record<string, unknown> | undefined;
       let rawFinish: string | undefined;
       yield { requestId, seq: seq++, kind: "started" };
       for await (const sse of parseSseStream(resp.body, call.signal)) {
         if (!sse.data || sse.data === "[DONE]") continue;
         let chunk: {
+          readonly modelVersion?: string;
           readonly candidates?: readonly {
             readonly finishReason?: string;
             readonly content?: { readonly parts?: readonly { readonly text?: string; readonly thought?: boolean; readonly functionCall?: { readonly name: string; readonly args?: unknown } }[] };
@@ -773,31 +726,26 @@ export function createGeminiProvider(config: ProviderEndpointConfig): ModelProvi
           continue;
         }
         if (chunk.usageMetadata) lastUsage = chunk.usageMetadata;
+        if (chunk.modelVersion) executedModel = chunk.modelVersion;
         const cand = chunk.candidates?.[0];
         if (cand?.finishReason) rawFinish = cand.finishReason;
         for (const p of cand?.content?.parts ?? []) {
           if (typeof p.text === "string" && p.text) {
             yield { requestId, seq: seq++, kind: p.thought ? "reasoning_delta" : "text_delta", content: p.text };
           }
-          if (p.functionCall) {
-            yield {
-              requestId,
-              seq: seq++,
-              kind: "tool_call",
-              toolCallId: `gfc-${toolCount++}`,
-              toolName: p.functionCall.name,
-              toolArgs: p.functionCall.args ?? {},
-            };
-          }
+          if (p.functionCall) pendingTools.push(p.functionCall);
         }
+      }
+      if (rawFinish === "STOP") for (const [index, tc] of pendingTools.entries()) {
+        yield { requestId, seq: seq++, kind: "tool_call", toolCallId: `gfc-${index}`, toolName: tc.name, toolArgs: tc.args ?? {} };
       }
       if (lastUsage) yield { requestId, seq: seq++, kind: "usage", usage: normalizeGeminiUsage(lastUsage) };
       const finishReason: ModelReply["finishReason"] =
-        toolCount > 0 ? "tool_calls" : rawFinish === "MAX_TOKENS" ? "length" : "stop";
-      yield { requestId, seq, kind: "completed", finishReason };
+        rawFinish === "MAX_TOKENS" ? "length" : rawFinish !== "STOP" ? "interrupted" : pendingTools.length > 0 ? "tool_calls" : "stop";
+      yield { requestId, seq, kind: "completed", finishReason, ...(executedModel ? { executedModel } : {}) };
     },
     async classifyError(input) {
-      return classifyProviderHttpError(input.status, input.body ?? "");
+      return classifyModelFailure(input.status, input.body, undefined, input.code);
     },
     async normalizeUsage(input) {
       return normalizeGeminiUsage(input.raw as Record<string, unknown> | undefined);
@@ -855,10 +803,11 @@ export function createBedrockProvider(config: ProviderEndpointConfig): ModelProv
       };
     },
     async validate(req) {
-      return !req.modelRef ? ["modelRef required"] : [];
+      return !req.modelRef ? ["modelRef required"] : validateModelOptions(req, { ...config, supportedReasoningEfforts: [] });
     },
     async complete(request, call): Promise<ModelReply> {
       const base = (config.baseUrl ?? `https://bedrock-runtime.${region}.amazonaws.com`).replace(/\/+$/u, "");
+      const { max } = modelOptions(request, { ...config, supportedReasoningEfforts: [] });
       const url = `${base}/model/${encodeURIComponent(request.modelRef)}/converse`;
       const useCachePoint = Boolean(request.cacheHint?.stablePrefixSegments);
       const systemTexts = request.messages.filter((m) => m.role === "system").map((m) => m.content);
@@ -866,7 +815,7 @@ export function createBedrockProvider(config: ProviderEndpointConfig): ModelProv
       if (useCachePoint && system.length > 0) system.push({ cachePoint: { type: "default" } });
 
       const messages: { role: "user" | "assistant"; content: Record<string, unknown>[] }[] = [];
-      for (const m of request.messages) {
+      for (const m of transferableMessages(request)) {
         if (m.role === "system") continue;
         const role = m.role === "assistant" ? "assistant" : "user";
         const content: Record<string, unknown>[] = [];
@@ -911,7 +860,7 @@ export function createBedrockProvider(config: ProviderEndpointConfig): ModelProv
               },
             }
           : {}),
-        ...(request.limits.maxTokens ? { inferenceConfig: { maxTokens: request.limits.maxTokens } } : {}),
+        ...(max !== undefined ? { inferenceConfig: { maxTokens: max } } : {}),
       };
       const serializedBody = JSON.stringify(payloadObj);
       const authHeaders = config.awsAccessKeyId && config.awsSecretAccessKey
@@ -942,15 +891,7 @@ export function createBedrockProvider(config: ProviderEndpointConfig): ModelProv
         call.signal.throwIfAborted();
         throw createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", { retryClass: RetryClass.Transient, cause });
       });
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => "");
-        const f = classifyProviderHttpError(resp.status, errText, resp.headers.get("retry-after"));
-        throw createSdkError(f.code, f.messageKey, {
-          args: f.args,
-          retryClass: f.retryClass,
-          ...(f.retryAfterMs !== undefined ? { retryAfterMs: f.retryAfterMs } : {}),
-        });
-      }
+      await checkModelResponse(resp);
       const json = (await resp.json()) as {
         readonly stopReason?: string;
         readonly output?: { readonly message?: { readonly content?: readonly { readonly text?: string; readonly toolUse?: { readonly toolUseId: string; readonly name: string; readonly input?: unknown } }[] } };
@@ -973,7 +914,7 @@ export function createBedrockProvider(config: ProviderEndpointConfig): ModelProv
       yield* replyToFrames(await provider.complete(request, call));
     },
     async classifyError(input) {
-      return classifyProviderHttpError(input.status, input.body ?? "");
+      return classifyModelFailure(input.status, input.body, undefined, input.code);
     },
     async normalizeUsage(input) {
       return normalizeBedrockUsage(input.raw as Record<string, unknown> | undefined);
@@ -989,6 +930,8 @@ export function createModelProviderForKind(config: ProviderEndpointConfig): Mode
   switch (config.kind) {
     case "openai_compatible":
       return createOpenAiCompatibleProvider({
+        ...(config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}),
+        ...(config.supportedReasoningEfforts ? { supportedReasoningEfforts: config.supportedReasoningEfforts } : {}),
         baseUrl: config.baseUrl ?? "https://api.openai.com",
         ...(config.apiKey ? { apiKey: config.apiKey } : {}),
         ...(config.defaultHeaders ? { defaultHeaders: config.defaultHeaders } : {}),
@@ -999,6 +942,8 @@ export function createModelProviderForKind(config: ProviderEndpointConfig): Mode
       });
     case "ollama":
       return createOpenAiCompatibleProvider({
+        ...(config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}),
+        ...(config.supportedReasoningEfforts ? { supportedReasoningEfforts: config.supportedReasoningEfforts } : {}),
         baseUrl: config.baseUrl ?? "http://127.0.0.1:11434",
         ...(config.apiKey ? { apiKey: config.apiKey } : {}),
         inputPerMTokMicros: config.inputPerMTokMicros ?? 0,
@@ -1019,6 +964,8 @@ export function createModelProviderForKind(config: ProviderEndpointConfig): Mode
         return fetchImpl(parsed.toString(), { ...init, headers });
       };
       return createOpenAiCompatibleProvider({
+        ...(config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}),
+        ...(config.supportedReasoningEfforts ? { supportedReasoningEfforts: config.supportedReasoningEfforts } : {}),
         baseUrl: config.baseUrl ?? "https://example.openai.azure.com/openai/deployments/default",
         ...(config.defaultHeaders ? { defaultHeaders: config.defaultHeaders } : {}),
         ...(config.inputPerMTokMicros !== undefined ? { inputPerMTokMicros: config.inputPerMTokMicros } : {}),
@@ -1038,6 +985,8 @@ export function createModelProviderForKind(config: ProviderEndpointConfig): Mode
         return fetchImpl(url, { ...init, headers });
       };
       const inner = createOpenAiCompatibleProvider({
+        ...(config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}),
+        ...(config.supportedReasoningEfforts ? { supportedReasoningEfforts: config.supportedReasoningEfforts } : {}),
         baseUrl: config.baseUrl ?? "https://api.githubcopilot.com",
         ...(config.defaultHeaders ? { defaultHeaders: config.defaultHeaders } : {}),
         ...(config.inputPerMTokMicros !== undefined ? { inputPerMTokMicros: config.inputPerMTokMicros } : {}),
@@ -1078,74 +1027,7 @@ export function createModelProviderForKind(config: ProviderEndpointConfig): Mode
 // Built-in Model Catalog & Chain Fallback Policy
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_MODEL_DESCRIPTORS: readonly ModelDescriptor[] = [
-  {
-    provider: "openai_compatible",
-    modelId: "gpt-4o-mini",
-    protocol: "openai-completions",
-    contextWindow: 128_000,
-    maxOutputTokens: 16_384,
-    supportsTools: true,
-    supportsReasoning: false,
-    supportsStructuredOutput: true,
-    inputModalities: ["text", "image"],
-    cacheCaps: { supportsPromptCache: true, supportsCacheWrite: false, minPrefixTokens: 1024 },
-    priceVersion: "2026-04",
-    inputPerMTokMicros: 150_000,
-    outputPerMTokMicros: 600_000,
-    cacheReadPerMTokMicros: 75_000,
-  },
-  {
-    provider: "anthropic",
-    modelId: "claude-sonnet-4-5",
-    protocol: "anthropic-messages",
-    contextWindow: 200_000,
-    maxOutputTokens: 16_384,
-    supportsTools: true,
-    supportsReasoning: true,
-    supportsStructuredOutput: true,
-    inputModalities: ["text", "image"],
-    cacheCaps: { supportsPromptCache: true, supportsCacheWrite: true, minPrefixTokens: 1024 },
-    priceVersion: "2026-04",
-    inputPerMTokMicros: 3_000_000,
-    outputPerMTokMicros: 15_000_000,
-    cacheReadPerMTokMicros: 300_000,
-    cacheWritePerMTokMicros: 3_750_000,
-  },
-  {
-    provider: "google_ai_studio",
-    modelId: "gemini-2.5-pro",
-    protocol: "google-generative-ai",
-    contextWindow: 1_048_576,
-    maxOutputTokens: 65_536,
-    supportsTools: true,
-    supportsReasoning: true,
-    supportsStructuredOutput: true,
-    inputModalities: ["text", "image"],
-    cacheCaps: { supportsPromptCache: true, supportsCacheWrite: false, minPrefixTokens: 2048 },
-    priceVersion: "2026-04",
-    inputPerMTokMicros: 1_250_000,
-    outputPerMTokMicros: 10_000_000,
-    cacheReadPerMTokMicros: 312_500,
-  },
-  {
-    provider: "ollama",
-    modelId: "qwen2.5-coder:32b",
-    protocol: "openai-completions",
-    contextWindow: 32_768,
-    maxOutputTokens: 8_192,
-    supportsTools: true,
-    supportsReasoning: false,
-    supportsStructuredOutput: true,
-    inputModalities: ["text"],
-    cacheCaps: { supportsPromptCache: false },
-    priceVersion: "2026-04",
-    inputPerMTokMicros: 0,
-    outputPerMTokMicros: 0,
-  },
-];
-
-export function createModelCatalog(entries: readonly ModelDescriptor[] = DEFAULT_MODEL_DESCRIPTORS): ModelCatalog {
+export function createModelCatalog(entries: readonly ModelDescriptor[] = []): ModelCatalog {
   const byKey = new Map<string, ModelDescriptor>();
   for (const d of entries) {
     byKey.set(`${d.provider}/${d.modelId}`, d);
@@ -1286,11 +1168,12 @@ export {
 } from "./model-catalog.js";
 
 export default definePlugin<{
+  readonly descriptors?: readonly ModelDescriptor[];
   readonly providers?: readonly ProviderEndpointConfig[];
   readonly chains?: ChainPolicyConfig["chains"];
 }>({
   async activate(ctx) {
-    const catalog = createModelCatalog();
+    const catalog = createModelCatalog(ctx.config.descriptors);
     ctx.provide(Port.ModelCatalog, "builtin" as ContributionId, catalog);
     for (const p of ctx.config.providers ?? []) {
       const id = p.kind.replaceAll("_", "-") as ContributionId;

@@ -18,12 +18,14 @@ export const IM_RENDER_LOCALES = {
   "zh-CN": {
     "im.summary.header": "[AICR 代码评审] {{repo}} ({{revision}})",
     "im.summary.counts": "发现问题：{{findingCount}} 项 | 摘要：{{summary}}",
+    "im.summary.partial": "评审覆盖不完整。{{summary}}",
     "im.summary.clean": "未发现需要拦截的问题。摘要：{{summary}}",
     "im.summary.mentions": "相关成员：{{mentions}}",
   },
   en: {
     "im.summary.header": "[AICR Code Review] {{repo}} ({{revision}})",
     "im.summary.counts": "Findings: {{findingCount}} | Summary: {{summary}}",
+    "im.summary.partial": "Review coverage is incomplete. {{summary}}",
     "im.summary.clean": "No blocking issues found. Summary: {{summary}}",
     "im.summary.mentions": "Mentions: {{mentions}}",
   },
@@ -34,6 +36,7 @@ export interface ImSummaryPayload {
   readonly repo: string;
   readonly revision: string;
   readonly findingCount: number;
+  readonly incomplete?: boolean;
   readonly summary: string;
   readonly mentions?: readonly string[];
 }
@@ -54,7 +57,7 @@ export function renderImSummaryMessage(input: ImSummaryPayload): string {
   const lines = [
     renderSafeSinglePass(dict["im.summary.header"], vars).rendered,
     renderSafeSinglePass(
-      input.findingCount > 0 ? dict["im.summary.counts"] : dict["im.summary.clean"],
+      input.findingCount > 0 ? dict["im.summary.counts"] : input.incomplete ? dict["im.summary.partial"] : dict["im.summary.clean"],
       vars,
     ).rendered,
   ];

@@ -6,7 +6,7 @@
  * and Knowledge Entry Version Restore.
  */
 import type {
-  AdminConfigHistoryView,
+  AdminContributionView,
   AdminIngressEventView,
   AdminModelsView,
   AdminMountedRouteView,
@@ -16,11 +16,17 @@ import type {
   AdminWorkspaceSummaryView,
 } from "@aicr/plugin-sdk/browser";
 
+import { mountAnalytics } from "./analytics-panels.js";
+import { mountConfigEditor } from "./config-editor.js";
+import { table } from "./form-fields.js";
+
 export interface OpsPanelsContext {
   readonly request: (path: string, signal: AbortSignal, data?: object, method?: string) => Promise<Response>;
   readonly t: (key: string) => string;
   readonly summarize: (key: string, data: Readonly<Record<string, string | number>>) => string;
   readonly getWorkspace: () => string;
+  readonly getTab: () => string;
+  readonly canWrite: () => boolean;
   readonly onSwitchWorkspace: (workspaceId: string) => void;
   readonly onOpenRun: (runId: string) => void;
   readonly onGenerationChanged: (generation: string | null, baselineVersion?: string) => void;
@@ -59,14 +65,6 @@ function statusPillClass(status: string): string {
   return "pill pill-danger";
 }
 
-function errorStatusCode(err: unknown): number {
-  if (typeof err === "number") return err;
-  if (err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number") {
-    return (err as { status: number }).status;
-  }
-  return 0;
-}
-
 export function mountOpsPanels(ctx: OpsPanelsContext) {
   let controller: AbortController | undefined;
   let overviewData: AdminOverviewView | undefined;
@@ -74,28 +72,25 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
   let eventsData: readonly AdminIngressEventView[] = [];
   let queueData: AdminQueueView | undefined;
   let modelsData: AdminModelsView | undefined;
+  let pluginData: readonly AdminContributionView[] = [];
+  let routeSeq = 0;
   let routesData: readonly AdminMountedRouteView[] = [];
-  let effectiveConfigData: Record<string, unknown> | undefined;
-  let configHistoryData: AdminConfigHistoryView | undefined;
   let templatesData: readonly AdminTemplateView[] = [];
   let selectedTemplateKey = "";
   let projectFilter = "";
   let eventStatusFilter = "all";
   let queueStatusFilter = "all";
   let routeScopeFilter: "all" | "workspace" = "all";
-  let stagedPreview: { readonly candidateId: string; readonly expectedGeneration: string | null; readonly digest: string; readonly changedKeys: readonly string[] } | undefined;
-  let configActionStatusText = "";
-  let configRollbackStatusText = "";
 
   const overviewRoot = document.querySelector<HTMLElement>("[data-overview-root]");
   const projectsRoot = document.querySelector<HTMLElement>("[data-projects-root]");
   const eventsRoot = document.querySelector<HTMLElement>("[data-events-root]");
   const queueRoot = document.querySelector<HTMLElement>("[data-queue-root]");
   const modelsRoot = document.querySelector<HTMLElement>("[data-models-root]");
+  const inventory = document.querySelector<HTMLElement>("[data-plugin-inventory]");
   const routesRoot = document.querySelector<HTMLElement>("[data-routes-root]");
-  const configEffectiveRoot = document.querySelector<HTMLElement>("[data-config-effective]");
-  const configDraftRoot = document.querySelector<HTMLElement>("[data-config-draft]");
-  const configHistoryRoot = document.querySelector<HTMLElement>("[data-config-history]");
+  const analytics = mountAnalytics(ctx);
+  const editor = mountConfigEditor(ctx, () => void loadAll(true));
   const templatesRoot = document.querySelector<HTMLElement>("[data-templates-root]");
   const kbVersionsRoot = document.querySelector<HTMLElement>("[data-kb-versions-root]");
 
@@ -423,6 +418,9 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
           el("td", {}, el("code", {}, b.endpoint)),
           el("td", {}, el("code", {}, b.model)),
           el("td", {}, b.pool),
+          el("td", {}, b.supportedReasoningEfforts?.join(", ") || "—"),
+          el("td", {}, String(b.contextWindow ?? "—")),
+          el("td", {}, String(b.maxOutputTokens ?? "—")),
           el("td", {}, priceParts.join(" / ")),
           el("td", {}, credBadge),
           el("td", {}, el("span", { class: b.authorizedForWorkspace ? "pill pill-teal" : "pill" }, ctx.t(b.authorizedForWorkspace ? "models.auth.yes" : "models.auth.no"))),
@@ -435,6 +433,9 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
           el("th", {}, ctx.t("models.col.endpoint")),
           el("th", {}, ctx.t("models.col.model")),
           el("th", {}, ctx.t("models.col.pool")),
+          el("th", {}, ctx.t("edit.supported_reasoning_efforts")),
+          el("th", {}, ctx.t("edit.context_window_tokens")),
+          el("th", {}, ctx.t("edit.max_output_tokens")),
           el("th", {}, ctx.t("models.col.pricing")),
           el("th", {}, ctx.t("models.col.credential")),
           el("th", {}, ctx.t("models.col.authorized")),
@@ -447,7 +448,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     const slotsTbody = el("tbody");
     for (const slot of modelsData.slots) {
       const slotLabel = slot.slot.startsWith("specialist:")
-        ? slot.slot
+        ? ctx.t("models.slot.specialist") + " · " + slot.slot.slice("specialist:".length)
         : ctx.t(`models.slot.${slot.slot}`);
       const chainText = slot.binding
         ? [slot.binding, ...(slot.fallbacks ?? [])].join(" → ")
@@ -455,7 +456,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       slotsTbody.append(el("tr", {},
         el("td", {}, slotLabel),
         el("td", {}, el("span", { class: slot.tier === "complex" ? "pill pill-purple" : "pill pill-cyan" }, ctx.t(`models.tier.${slot.tier}`))),
-        el("td", {}, chainText),
+        el("td", {}, slot.chain ? slot.chain + " · " + chainText : chainText),
         el("td", {}, el("span", { class: "pill" }, ctx.t(`config.source.${slot.source}`))),
       ));
     }
@@ -470,10 +471,32 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     )));
 
     modelsRoot.append(bindingsBox, slotsBox);
+    if (modelsData.chains?.length) {
+      const contents = modelsData.chains.flatMap((chain) => chain.candidates.map((candidate, index) => [
+        chain.name, String(index + 1), candidate.binding, candidate.reasoningEffort ?? ctx.t("edit.unset"),
+        String(candidate.maxOutputTokens ?? ctx.t("edit.dynamic")), String(chain.maxAttempts),
+      ]));
+      modelsRoot.append(el("div", { class: "sub-panel" }, el("h3", {}, ctx.t("edit.model_chains")),
+        table(["chain", "order", "binding", "reasoning_effort", "max_output_tokens", "max_attempts"].map((key) => ctx.t("edit." + key)),
+          contents, "models-chains")));
+    }
+    if (modelsData.evaluations?.length) {
+      modelsRoot.append(el("div", { class: "sub-panel" }, el("h3", {}, ctx.t("edit.eval_candidates")),
+        table(["dimension", "id", "chain", "weight"].map((key) => ctx.t("edit." + key)),
+          modelsData.evaluations.map((item) => [item.dimension, item.id, item.chain, String(item.weight)]), "models-evaluations")));
+    }
   }
 
   function renderRoutes() {
     if (!routesRoot) return;
+    if (inventory) inventory.replaceChildren(el("div", { class: "card-grid" }, ...pluginData.map((plugin) =>
+      el("article", { class: "plugin-card", "data-plugin-id": plugin.pluginId },
+        el("h3", {}, plugin.pluginId, el("small", {}, " v" + plugin.version)),
+        el("div", { class: "inline-form" }, el("span", { class: "pill pill-cyan" }, plugin.kind ? ctx.t("plugins." + plugin.kind) : "—"),
+          el("span", { class: "pill" }, plugin.status ? ctx.t("plugins." + plugin.status) : "—")),
+        el("p", { class: "muted" }, [plugin.instanceId, plugin.workspaceUid, plugin.mountedWorkspaces?.join(", ")].filter(Boolean).join(" · ")),
+        el("div", {}, plugin.provides?.join(" · ") ?? ""),
+        ...plugin.fields.map((f) => el("p", { "data-field": f.key }, f.key + " (" + f.kind + ")"))))));
     routesRoot.replaceChildren();
     const scopeSelect = el("select", { "aria-label": ctx.t("routes.title"), "data-testid": "routes-scope-select" });
     scopeSelect.add(new Option(ctx.t("routes.scope.all"), "all", false, routeScopeFilter === "all"));
@@ -513,178 +536,6 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       )),
       tbody,
     )));
-  }
-
-  function renderConfig() {
-    if (configEffectiveRoot) {
-      configEffectiveRoot.replaceChildren();
-      configEffectiveRoot.append(el("h3", {}, ctx.t("config.effective_title")));
-      if (effectiveConfigData) {
-        const sources = (effectiveConfigData["sources"] as Record<string, string> | undefined) ?? {};
-        const tbody = el("tbody");
-        for (const [fieldPath, src] of Object.entries(sources).sort(([a], [b]) => a.localeCompare(b))) {
-          const value = fieldPath.split(".").reduce<unknown>((acc, seg) => (acc && typeof acc === "object" ? (acc as Record<string, unknown>)[seg] : undefined), effectiveConfigData);
-          tbody.append(el("tr", {},
-            el("td", {}, el("code", {}, fieldPath)),
-            el("td", {}, JSON.stringify(value ?? null)),
-            el("td", {}, el("span", { class: src === "workspace" ? "pill pill-cyan" : "pill" }, ctx.t(`config.source.${src}`))),
-          ));
-        }
-        configEffectiveRoot.append(el("div", { class: "table-scroll" }, el("table", { "data-testid": "config-inheritance-table" },
-          el("thead", {}, el("tr", {},
-            el("th", {}, ctx.t("config.col.field")),
-            el("th", {}, ctx.t("config.col.value")),
-            el("th", {}, ctx.t("config.col.source")),
-          )),
-          tbody,
-        )));
-      }
-    }
-
-    if (configDraftRoot) {
-      configDraftRoot.replaceChildren();
-      const draftLabel = el("label", { class: "stack-label" }, el("span", {}, ctx.t("config.draft_label")));
-      const textarea = el("textarea", {
-        rows: "5",
-        "data-testid": "config-draft-input",
-        style: "width:100%;font-family:monospace",
-      });
-      textarea.value = JSON.stringify({ rolloutPercent: 75 }, null, 2);
-      draftLabel.append(textarea);
-
-      const previewBtn = el("button", { type: "button", "data-testid": "config-preview-btn" }, ctx.t("config.preview_btn"));
-      const publishBtn = el("button", { type: "button", "data-testid": "config-publish-btn" }, ctx.t("config.publish_btn"));
-      publishBtn.disabled = !stagedPreview;
-      const statusEl = el("p", { role: "status", class: "muted", "data-testid": "config-action-status" },
-        stagedPreview
-          ? ctx.summarize("config.preview_ready", {
-              candidateId: stagedPreview.candidateId,
-              expected: stagedPreview.expectedGeneration ?? "baseline",
-              keys: stagedPreview.changedKeys.join(", ") || "—",
-            })
-          : (configActionStatusText || ctx.t("config.preview_empty")),
-      );
-
-      previewBtn.onclick = async () => {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(textarea.value);
-        } catch {
-          configActionStatusText = ctx.t("config.invalid_json");
-          statusEl.textContent = configActionStatusText;
-          return;
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          configActionStatusText = ctx.t("config.invalid_json");
-          statusEl.textContent = configActionStatusText;
-          return;
-        }
-        previewBtn.disabled = true;
-        try {
-          const res = await ctx.request("/api/admin/config/preview", controller?.signal ?? new AbortController().signal, { payload: parsed }, "POST");
-          const data = await res.json() as {
-            readonly candidateId: string;
-            readonly digest: string;
-            readonly expectedGeneration: string | null;
-            readonly changedKeys: readonly string[];
-          };
-          stagedPreview = data;
-          publishBtn.disabled = false;
-          configActionStatusText = ctx.summarize("config.preview_ready", {
-            candidateId: data.candidateId,
-            expected: data.expectedGeneration ?? "baseline",
-            keys: data.changedKeys.join(", ") || "—",
-          });
-          statusEl.textContent = configActionStatusText;
-        } catch {
-          configActionStatusText = ctx.t("config.action_err");
-          statusEl.textContent = configActionStatusText;
-        } finally {
-          previewBtn.disabled = false;
-        }
-      };
-
-      publishBtn.onclick = async () => {
-        if (!stagedPreview) return;
-        publishBtn.disabled = true;
-        try {
-          const res = await ctx.request("/api/admin/config/publish", controller?.signal ?? new AbortController().signal, {
-            candidateId: stagedPreview.candidateId,
-            expectedGeneration: stagedPreview.expectedGeneration,
-          }, "POST");
-          const data = await res.json() as { readonly generation: string };
-          stagedPreview = undefined;
-          configActionStatusText = ctx.summarize("config.published_ok", { generation: data.generation });
-          statusEl.textContent = configActionStatusText;
-          ctx.onGenerationChanged(data.generation);
-          await reloadConfigHistoryOnly();
-        } catch (err) {
-          const code = errorStatusCode(err);
-          configActionStatusText = code === 409 ? ctx.t("config.conflict_err") : ctx.t("config.action_err");
-          statusEl.textContent = configActionStatusText;
-          if (code === 409) stagedPreview = undefined;
-        } finally {
-          publishBtn.disabled = !stagedPreview;
-        }
-      };
-
-      configDraftRoot.append(
-        el("h3", {}, ctx.t("config.draft_title")),
-        draftLabel,
-        el("div", { class: "btn-row" }, previewBtn, publishBtn),
-        statusEl,
-      );
-    }
-
-    if (configHistoryRoot) {
-      configHistoryRoot.replaceChildren();
-      configHistoryRoot.append(el("h3", {}, ctx.t("config.history_title")));
-      const rbStatus = el("p", { role: "status", class: "muted", "data-testid": "config-rollback-status" }, configRollbackStatusText);
-      configHistoryRoot.append(rbStatus);
-      const items = configHistoryData?.items ?? [];
-      if (!items.length) {
-        configHistoryRoot.append(el("p", { class: "muted", "data-testid": "config-history-empty" }, ctx.t("config.history_empty")));
-        return;
-      }
-      const tbody = el("tbody");
-      for (const item of items) {
-        const rbBtn = el("button", { type: "button", "data-config-rollback": item.generation }, ctx.t("config.rollback_btn"));
-        rbBtn.onclick = async () => {
-          rbBtn.disabled = true;
-          try {
-            const res = await ctx.request("/api/admin/config/rollback", controller?.signal ?? new AbortController().signal, { targetGeneration: item.generation }, "POST");
-            const data = await res.json() as { readonly generation: string; readonly rolledBackTo: string };
-            configRollbackStatusText = ctx.summarize("config.rollback_ok", { target: data.rolledBackTo, generation: data.generation });
-            rbStatus.textContent = configRollbackStatusText;
-            ctx.onGenerationChanged(data.generation);
-            await reloadConfigHistoryOnly();
-          } catch {
-            configRollbackStatusText = ctx.t("config.action_err");
-            rbStatus.textContent = configRollbackStatusText;
-            rbBtn.disabled = false;
-          }
-        };
-        tbody.append(el("tr", { "data-config-generation": item.generation },
-          el("td", {}, el("code", {}, item.generation)),
-          el("td", {}, String(item.revision)),
-          el("td", {}, el("code", {}, item.digest.slice(0, 14))),
-          el("td", {}, formatUtc(item.publishedAt)),
-          el("td", {}, item.payloadKeys.join(", ") || "—"),
-          el("td", {}, rbBtn),
-        ));
-      }
-      configHistoryRoot.append(el("div", { class: "table-scroll" }, el("table", { "data-testid": "config-history-table" },
-        el("thead", {}, el("tr", {},
-          el("th", {}, ctx.t("config.col.gen")),
-          el("th", {}, ctx.t("config.col.rev")),
-          el("th", {}, ctx.t("config.col.digest")),
-          el("th", {}, ctx.t("config.col.time")),
-          el("th", {}, ctx.t("config.col.keys")),
-          el("th", {}, ctx.t("config.col.action")),
-        )),
-        tbody,
-      )));
-    }
   }
 
   function renderTemplates() {
@@ -790,10 +641,12 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
 
   async function reloadEventsOnly() {
     if (!controller) return;
+    const { signal } = controller;
+    const filter = eventStatusFilter;
     try {
-      const res = await ctx.request(`/api/admin/events?status=${encodeURIComponent(eventStatusFilter)}&limit=50`, controller.signal);
+      const res = await ctx.request(`/api/admin/events?status=${encodeURIComponent(filter)}&limit=50`, signal);
       const data = await res.json() as { readonly items: readonly AdminIngressEventView[] };
-      if (!controller.signal.aborted) {
+      if (!signal.aborted && eventStatusFilter === filter) {
         eventsData = data.items;
         renderEvents();
       }
@@ -804,10 +657,12 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
 
   async function reloadQueueOnly() {
     if (!controller) return;
+    const { signal } = controller;
+    const filter = queueStatusFilter;
     try {
-      const res = await ctx.request(`/api/admin/queue?status=${encodeURIComponent(queueStatusFilter)}&limit=50`, controller.signal);
+      const res = await ctx.request(`/api/admin/queue?status=${encodeURIComponent(filter)}&limit=50`, signal);
       const data = await res.json() as AdminQueueView;
-      if (!controller.signal.aborted) {
+      if (!signal.aborted && queueStatusFilter === filter) {
         queueData = data;
         renderQueue();
       }
@@ -818,41 +673,46 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
 
   async function reloadRoutesOnly() {
     if (!controller) return;
+    const { signal } = controller;
+    const id = ++routeSeq;
+    const query = "?workspace=" + encodeURIComponent(routeScopeFilter === "all" ? "all" : ctx.getWorkspace());
     try {
-      const res = await ctx.request(`/api/admin/routes?scope=${encodeURIComponent(routeScopeFilter)}`, controller.signal);
-      const data = await res.json() as { readonly routes: readonly AdminMountedRouteView[] };
-      if (!controller.signal.aborted) {
-        routesData = data.routes;
-        renderRoutes();
-      }
+      const [routes, plugins] = await Promise.all([
+        ctx.request("/api/admin/routes" + query, signal).then((r) => r.json() as Promise<{ routes: AdminMountedRouteView[] }>),
+        ctx.request("/api/admin/plugins" + query, signal).then((r) => r.json() as Promise<{ plugins: AdminContributionView[] }>),
+      ]);
+      if (signal.aborted || routeSeq !== id) return;
+      routesData = routes.routes;
+      pluginData = plugins.plugins;
+      renderRoutes();
     } catch {
-      // non-fatal
+      if (signal.aborted || routeSeq !== id) return;
+      routesData = [];
+      pluginData = [];
+      renderRoutes();
+      inventory?.replaceChildren(el("p", {}, ctx.t("ops.failed")));
     }
   }
 
-  async function reloadConfigHistoryOnly() {
-    if (!controller) return;
-    try {
-      const res = await ctx.request("/api/admin/config/history", controller.signal);
-      const data = await res.json() as AdminConfigHistoryView;
-      if (!controller.signal.aborted) {
-        configHistoryData = data;
-        ctx.onGenerationChanged(data.activeGeneration, data.configBaselineVersion);
-        renderConfig();
-      }
-    } catch {
-      // non-fatal
-    }
-  }
-
-  async function loadAll() {
+  async function loadAll(preserveEditor = false) {
     controller?.abort();
+    analytics.clear();
+    analytics.show(ctx.getTab());
+    if (!preserveEditor) {
+      overviewData = undefined;
+      workspacesData = [];
+      modelsData = undefined;
+      eventsData = [];
+      queueData = undefined;
+      routesData = [];
+      pluginData = [];
+      inventory?.replaceChildren();
+      templatesData = [];
+      for (const root of [overviewRoot, projectsRoot, modelsRoot, eventsRoot, queueRoot, routesRoot, templatesRoot]) root?.replaceChildren();
+    }
     const current = new AbortController();
     controller = current;
     const { signal } = current;
-    stagedPreview = undefined;
-    configActionStatusText = "";
-    configRollbackStatusText = "";
 
     await Promise.allSettled([
       ctx.request("/api/admin/overview", signal).then((r) => r.json() as Promise<AdminOverviewView>).then((d) => {
@@ -866,37 +726,15 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         workspacesData = d.workspaces;
         renderProjects();
       }),
-      ctx.request(`/api/admin/events?status=${encodeURIComponent(eventStatusFilter)}&limit=50`, signal).then((r) => r.json() as Promise<{ readonly items: readonly AdminIngressEventView[] }>).then((d) => {
-        if (signal.aborted) return;
-        eventsData = d.items;
-        renderEvents();
-      }),
-      ctx.request(`/api/admin/queue?status=${encodeURIComponent(queueStatusFilter)}&limit=50`, signal).then((r) => r.json() as Promise<AdminQueueView>).then((d) => {
-        if (signal.aborted) return;
-        queueData = d;
-        renderQueue();
-      }),
+      reloadEventsOnly(),
+      reloadQueueOnly(),
       ctx.request("/api/admin/models", signal).then((r) => r.json() as Promise<AdminModelsView>).then((d) => {
         if (signal.aborted) return;
         modelsData = d;
         renderModels();
       }),
-      ctx.request(`/api/admin/routes?scope=${encodeURIComponent(routeScopeFilter)}`, signal).then((r) => r.json() as Promise<{ readonly routes: readonly AdminMountedRouteView[] }>).then((d) => {
-        if (signal.aborted) return;
-        routesData = d.routes;
-        renderRoutes();
-      }),
-      ctx.request("/api/admin/effective-config", signal).then((r) => r.json() as Promise<Record<string, unknown>>).then((d) => {
-        if (signal.aborted) return;
-        effectiveConfigData = d;
-        renderConfig();
-      }),
-      ctx.request("/api/admin/config/history", signal).then((r) => r.json() as Promise<AdminConfigHistoryView>).then((d) => {
-        if (signal.aborted) return;
-        configHistoryData = d;
-        ctx.onGenerationChanged(d.activeGeneration, d.configBaselineVersion);
-        renderConfig();
-      }),
+      reloadRoutesOnly(),
+      ...(preserveEditor ? [] : [editor.load()]),
       ctx.request("/api/admin/templates", signal).then((r) => r.json() as Promise<{ readonly templates: readonly AdminTemplateView[] }>).then((d) => {
         if (signal.aborted) return;
         templatesData = d.templates;
@@ -916,14 +754,17 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     renderQueue();
     renderModels();
     renderRoutes();
-    renderConfig();
+    editor.render();
+    analytics.show(ctx.getTab());
     renderTemplates();
     renderKbVersionsTool();
   }
 
   function clear() {
     controller?.abort();
+    editor.clear();
+    analytics.clear();
   }
 
-  return { loadAll, rerender, clear };
+  return { loadAll, rerender, clear, canDiscard: editor.canDiscard, show: analytics.show };
 }

@@ -6,7 +6,7 @@ Final commands live in [the baseline](../AGENTS.repository-baseline.md).
 ## Workspace and dependencies
 
 Sources: root/package manifests, `pnpm-workspace.yaml`, `tsconfig.json`,
-`vitest.config.ts`, and `.github/workflows/`.
+`vitest.config.mts`, and `.github/workflows/`.
 
 - Keep package manifests, local TS config and root references aligned. Preserve
   meaningful sandbox/agent tests; an export-only fixture is not a coverage goal.

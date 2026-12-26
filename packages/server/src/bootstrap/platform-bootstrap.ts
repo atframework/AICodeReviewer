@@ -10,7 +10,7 @@ import { createPiAgentEngine } from "@aicr/plugin-engine-pi";
 import { createHost, type PluginHost } from "@aicr/plugin-host";
 import { createCodeGraphPlugin } from "@aicr/plugin-knowledge-codegraph";
 import { createLlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
-import { BUILTIN_SPECIALIST_ROLES, TARGETED_SUBAGENT_ROLES, createDagPlanner, createRootCauseJoiner, readBuiltinSpecialistPrompt } from "@aicr/plugin-policy-specialists";
+import { resolveBuiltinSpecialistRoles, TARGETED_SUBAGENT_ROLES, createDagPlanner, createRootCauseJoiner, readBuiltinSpecialistPrompt } from "@aicr/plugin-policy-specialists";
 import {
   createSdkError,
   digestStructured,
@@ -26,7 +26,7 @@ import {
   type WorkspaceId,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
-import { PluginDataAction, PluginDataPermission, type AdminContributionView, type KnowledgeComparisonDashboardView, type SkillRoutingDashboardView } from "@aicr/plugin-sdk/browser";
+import { type KnowledgeComparisonDashboardView, type SkillRoutingDashboardView } from "@aicr/plugin-sdk/browser";
 import { ContextBackend, DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
 import { HttpRequestBody } from "@aicr/plugin-sdk/contracts/ingress";
 import { DEFAULT_SKILL_ROUTE_CONFIG, type SkillSummaryRetention } from "@aicr/plugin-sdk/skills";
@@ -35,7 +35,7 @@ import { createPostgresStorageBundle } from "@aicr/plugin-storage-postgres";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { createObservabilityBundle } from "@aicr/plugin-telemetry-observability";
 import { createPinnedFileTools } from "@aicr/plugin-tools-files";
-import { addReadOnlyMcpTools, addSearchTools, createControlledWebSearchTool, createPiWebSearchBackend, createPinnedCodeSearchTool } from "@aicr/plugin-tools-search-and-mcp";
+import { addReadOnlyMcpTools, addSearchTools, createControlledWebSearchTool, createOfficialMcpBackend, createPiWebSearchBackend, createPinnedCodeSearchTool } from "@aicr/plugin-tools-search-and-mcp";
 import {
   checkSampleRatioMismatch,
   computeWeightedMissSelectionEstimate,
@@ -54,10 +54,12 @@ import {
   DEFAULT_WORKSPACE_MODEL_SLOTS,
   ModelCapacityLedger,
   createLiveDetailsHandler,
+  createRuntimeConfig,
   createQueueWorker,
   loadPluginPlatformConfig,
   LoopGuardLedger,
   PluginDataManager,
+  readConfigSecret,
   resolveBackgroundBudgetPolicy,
   resolveWorkspacePlatformConfig,
   TimelineStore,
@@ -72,17 +74,25 @@ import {
   type MountedRouteSummary,
   type PluginHttpRouter,
 } from "../http/plugin-http-router.js";
+import { configureBackgroundReplies } from "../workers/background-replies.js";
 import { createBackgroundWorker, type BackgroundWorkerHandle } from "../workers/background-worker.js";
+import { cleanupBackgroundRetries } from "@aicr/runtime";
+import { sweepTrials, type EvaluationSample } from "../workers/chain-evaluation.js";
 import { createBudgetedBackgroundModel } from "../workers/budgeted-model.js";
 import { configureKnowledgeAudit, type AuditRepository } from "../workers/knowledge-audit.js";
 import { configureKnowledgeMaintenance } from "../workers/knowledge-maintenance.js";
 import { configureKnowledgeRead } from "../workers/knowledge-read.js";
+import { configureReviewFeedback } from "../workers/review-feedback.js";
 import { configureReviewEvaluation } from "../workers/review-evaluation.js";
 import { configureSkillDrafts } from "../workers/skill-drafts.js";
 import { configureSkillSummaryRefresh } from "../workers/skill-summary-refresh.js";
+import { configureDiagnostics } from "./diagnostics.js";
+import { configureModelObservations } from "./model-observations.js";
+import { createOperations } from "./operations.js";
 import { createAdminObservabilityService } from "./admin-observability.js";
 import { configureOutputChannels } from "./output-channels.js";
 import { scoreWithHostedPlugins } from "./hosted-knowledge-scorer.js";
+import { registeredModelProtocols } from "@aicr/plugin-model-providers";
 import { configureModelBindings, type ModelEndpointOptions } from "./model-bindings.js";
 import { configureRevisionSources } from "./revision-sources.js";
 import { configureRepositorySearch } from "./repository-search.js";
@@ -91,7 +101,8 @@ import { configuredReviewOperators, createReviewOperatorConfirmation } from "./r
 import { mountConfiguredPlugins } from "./configured-plugins.js";
 import { loadTrustedDeploymentPlugins } from "./plugin-artifacts.js";
 import { mountDatasetBlobs } from "./plugin-dataset-blobs.js";
-import { canUninstallTrigger, createPluginInstallations } from "./plugin-installations.js";
+import { createPluginInventory } from "./builtin-plugins.js";
+import { createPluginInstallations } from "./plugin-installations.js";
 
 /**
  * Unified Thin Plugin Platform Server Bootstrap.
@@ -109,7 +120,7 @@ export interface PluginPlatformServerOptions {
   readonly platformConfig?: PluginPlatformConfig;
   readonly repositories?: Readonly<Record<string, string>>;
   readonly auth: LocalAuthConfig;
-  readonly modelEndpoint: ModelEndpointOptions;
+  readonly modelEndpoint?: ModelEndpointOptions;
   readonly outputDestination?: ApprovedDestination;
   readonly retentionMs?: number;
   readonly backgroundSweepIntervalMs?: number;
@@ -124,7 +135,7 @@ export interface PluginPlatformServerHandle {
   readonly port: number;
   readonly dbPath: string;
   readonly schemaVersion: "platform-v1";
-  readonly platformConfig?: PluginPlatformConfig;
+  readonly platformConfig?: PluginPlatformConfig | undefined;
   resolveWorkspaceConfig(workspaceId: string): EffectiveWorkspacePlatformConfig | undefined;
   readonly pluginHost: PluginHost;
   readonly pluginRouter: PluginHttpRouter;
@@ -144,51 +155,6 @@ export interface PluginPlatformServerHandle {
   stop(): Promise<void>;
 }
 
-const BUILTIN_ADMIN_PLUGINS: readonly AdminContributionView[] = [
-  {
-    pluginId: "@aicr/plugin-storage-sqlite",
-    version: "1.1.0",
-    fields: [{ key: "dbPath", kind: "text", labelKey: "fields.dbPath", required: true }],
-    cards: [],
-    actions: [],
-  },
-  {
-    pluginId: "@aicr/plugin-storage-filesystem",
-    version: "1.1.0",
-    fields: [{ key: "rootDir", kind: "text", labelKey: "fields.rootDir", required: true }],
-    cards: [],
-    actions: [],
-  },
-  {
-    pluginId: "@aicr/plugin-knowledge-llm-wiki",
-    version: "1.1.0",
-    fields: [],
-    cards: [],
-    actions: [],
-  },
-  {
-    pluginId: "@aicr/plugin-knowledge-codegraph",
-    version: "1.1.0",
-    fields: [],
-    cards: [],
-    actions: [],
-  },
-  {
-    pluginId: "@aicr/plugin-output-http",
-    version: "1.1.0",
-    fields: [{ key: "destination", kind: "text", labelKey: "fields.destination", required: true }],
-    cards: [],
-    actions: [],
-  },
-  {
-    pluginId: "@aicr/plugin-telemetry-observability",
-    version: "1.1.0",
-    fields: [],
-    cards: [],
-    actions: [],
-  },
-];
-
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -202,7 +168,7 @@ export async function createPluginPlatformServer(
 ): Promise<PluginPlatformServerHandle> {
   const now = options.now ?? Date.now;
   let draining = false;
-  const loadedConfig =
+  let loadedConfig =
     options.platformConfig ??
     (options.configPath ? await loadPluginPlatformConfig(options.configPath) : undefined);
   const configDir = options.configPath ? dirname(options.configPath) : process.cwd();
@@ -212,14 +178,16 @@ export async function createPluginPlatformServer(
   }
   const resolveWorkspaceConfig = (workspaceId: string): EffectiveWorkspacePlatformConfig | undefined =>
     loadedConfig ? resolveWorkspacePlatformConfig(loadedConfig, workspaceId) : undefined;
-  for (const workspace of new Set(["default", ...Object.keys(loadedConfig?.plugin_platform.workspaces ?? {})])) {
+  const workspaces = Object.keys(loadedConfig?.plugin_platform.workspaces ?? {});
+  if (workspaces.length === 0 || !loadedConfig?.plugin_platform.defaults.model_chains) workspaces.push("default");
+  for (const workspace of new Set(workspaces)) {
     const policy = resolveWorkspaceConfig(workspace)?.skills.optimization;
     if (policy?.analyze && (policy.draft_missing || policy.propose) && !policy.model_chain) {
       throw createSdkError(ErrorCode.InvalidContract, "errors.skill_draft_model_required", { args: { workspace } });
     }
   }
   const telemetryConfig = loadedConfig?.plugin_platform.telemetry;
-  const telemetryToken = telemetryConfig?.token_env ? process.env[telemetryConfig.token_env]?.trim() : undefined;
+  const telemetryToken = telemetryConfig?.token_env ? readConfigSecret(loadedConfig, telemetryConfig.token_env)?.trim() : undefined;
   if (telemetryConfig?.token_env && !telemetryToken) throw createSdkError(ErrorCode.Denied, "errors.otlp_credential_missing");
   const observability = createObservabilityBundle({
     ...(telemetryConfig ? { otlpEndpointUrl: telemetryConfig.otlp_traces_endpoint } : {}),
@@ -230,14 +198,8 @@ export async function createPluginPlatformServer(
     : resolveWorkspaceConfig(workspaceId)?.retention.execution_details_days ?? 7;
   const enabledRoles = (workspaceId: string) => {
     const config = resolveWorkspaceConfig(workspaceId)?.specialists;
-    const roles = (config?.enabled_roles ?? []).map((id) => {
-      const role = BUILTIN_SPECIALIST_ROLES.find((candidate) => candidate.roleId === id);
-      if (!role || (role.mode === "shadow" && role.executor !== "single_model")) {
-        throw new Error(`Unsupported specialist for workspace ${workspaceId}: ${id}`);
-      }
-      return role;
-    });
-    return { roles, maxParallel: config?.max_parallel ?? 4, chainModels: config?.chain_models ?? {} };
+    const roles = resolveBuiltinSpecialistRoles(config?.enabled_roles ?? [], config?.role_overrides);
+    return { roles, maxParallel: config?.max_parallel ?? 8, maxPerReview: config?.max_per_review ?? 6, chainModels: config?.chain_models ?? {} };
   };
   const contextBackend = (workspaceId: string) => {
     const binding = resolveWorkspaceConfig(workspaceId)?.engine.session_context_plugin ?? ContextBackend.Pi;
@@ -249,7 +211,7 @@ export async function createPluginPlatformServer(
     }
     return binding;
   };
-  for (const workspaceId of ["default", ...Object.keys(loadedConfig?.plugin_platform.workspaces ?? {})]) {
+  for (const workspaceId of workspaces) {
     enabledRoles(workspaceId);
     contextBackend(workspaceId);
   }
@@ -296,14 +258,92 @@ export async function createPluginPlatformServer(
     },
   });
 
-  const vcs = configureRevisionSources({
-    ...(loadedConfig ? { config: loadedConfig } : {}), configDir, dataDir: options.dataDir,
+  const activator: { prepare?: (next: PluginPlatformConfig) => Promise<() => void> } = {};
+  function validateSlots(models: ReturnType<typeof configureModelBindings>, config: EffectiveWorkspacePlatformConfig) {
+    const aliases = Object.values(config.resolvedChains).flatMap((chain) => chain.candidates.map(({ binding }) => binding));
+    models.pin(config.workspaceId, [...new Set(aliases)]);
+  }
+  const runtime = loadedConfig ? createRuntimeConfig({
+    baseline: loadedConfig, store: storage.configStore, modelProtocols: registeredModelProtocols,
+    ...(options.configPath ? { readBaseline: () => loadPluginPlatformConfig(options.configPath!) } : {}),
+    validateModels(next, affected) {
+      const models = configureModelBindings(next, options.modelEndpoint);
+      for (const id of affected) validateSlots(models, resolveWorkspacePlatformConfig(next, id));
+    },
+    async prepare(next) {
+      if (activator.prepare) return activator.prepare(next);
+      return () => { loadedConfig = next; };
+    },
+    async inFlight(affected, call) {
+      let count = 0;
+      let cursor: string | undefined;
+      do {
+        const page = await storage.stateStore.scan<ReviewRunRecord>({ collection: "review_run", limit: 256, ...(cursor ? { cursor } : {}) }, call);
+        count += page.items.filter(({ value }) => affected.includes(value.workspaceUid) &&
+          (value.status === "running" || value.status === "queued")).length;
+        cursor = page.next;
+      } while (cursor);
+      return count;
+    },
+  }) : undefined;
+  const refreshConfig = async () => {
+    const call = makeSystemCall();
+    if (runtime) return runtime.refresh(call);
+    // Never run a managed deployment without its file baseline and authorization data.
+    const head = await storage.configStore.head(call);
+    if (head && (await storage.configStore.get(head, call))?.managed) {
+      throw createSdkError(ErrorCode.Denied, "errors.config_baseline_required");
+    }
+  };
+  await refreshConfig().catch(async (error: unknown) => {
+    await Promise.all([storage.close(), observability.shutdown()]);
+    throw error;
+  });
+
+  const makeSources = (config: PluginPlatformConfig | undefined) => configureRevisionSources({
+    ...(config ? { config } : {}), configDir, dataDir: options.dataDir,
     ...(options.repositories ? { repositories: options.repositories } : {}),
     now,
   });
 
-  const modelBindings = configureModelBindings(loadedConfig, options.modelEndpoint);
-  const { modelProvider, modelPrice } = modelBindings;
+  let sources = makeSources(loadedConfig);
+  const vcs: typeof sources = {
+    bindingDigest: (...args) => sources.bindingDigest(...args),
+    readBody: (...args) => sources.readBody(...args),
+    gitRoot: (...args) => sources.gitRoot(...args),
+    toolsFor: (...args) => sources.toolsFor(...args),
+    source: {
+      resolve: (...args) => sources.source.resolve(...args),
+      listChanges: (...args) => sources.source.listChanges(...args),
+      diff: (...args) => sources.source.diff(...args),
+      listTree: (...args) => sources.source.listTree(...args),
+      statMany: (...args) => sources.source.statMany(...args),
+      readMany: (...args) => sources.source.readMany(...args),
+      readRange: (...args) => sources.source.readRange(...args),
+      materialize: (...args) => sources.source.materialize(...args),
+      release: (...args) => sources.source.release(...args),
+      changeStatus: (...args) => sources.source.changeStatus!(...args),
+    },
+  };
+  let modelBindings = configureModelBindings(loadedConfig, options.modelEndpoint);
+  const modelPrice: typeof modelBindings.modelPrice = (...args) => modelBindings.modelPrice(...args);
+  const diagnostics = configureDiagnostics({ stateStore: storage.stateStore, now });
+  const observations = configureModelObservations({ store: storage.stateStore, now,
+    async onFailure(row, call) {
+      await diagnostics.recordIssue({ workspaceUid: row.workspaceUid, eventId: row.physicalCallId,
+        category: "model", stage: row.role, reasonCode: row.error ?? "model_failed", at: row.startedAt,
+        model: row.executedModel, ...(row.runId ? { runId: row.runId } : {}) }, call);
+    },
+  });
+  const modelProvider: typeof modelBindings.modelProvider = {
+    capabilities: (...args) => modelBindings.modelProvider.capabilities(...args),
+    validate: (...args) => modelBindings.modelProvider.validate(...args),
+    complete: (request, call) => observations.complete(modelBindings.modelProvider,
+      modelPrice(call.scope.workspaceUid ?? call.scope.workspaceId, request.modelRef), request, call),
+    stream: (...args) => modelBindings.modelProvider.stream(...args),
+    classifyError: (...args) => modelBindings.modelProvider.classifyError(...args),
+    normalizeUsage: (...args) => modelBindings.modelProvider.normalizeUsage(...args),
+  };
 
   const wiki = createLlmWikiBundle({ stateStore: storage.stateStore, now });
   const codegraph = createCodeGraphPlugin({ rootDir: join(options.dataDir, "codegraph"), now });
@@ -328,15 +368,25 @@ export async function createPluginPlatformServer(
 
   const budgetLedger = new BackgroundBudgetLedger(storage.stateStore, now);
   const modelCapacity = new ModelCapacityLedger(storage.stateStore, loadedConfig?.plugin_platform.model_slots ?? DEFAULT_DEPLOYMENT_MODEL_SLOTS, now);
-  const auditRepositories: AuditRepository[] = [];
-  for (const [workspace, binding] of Object.entries(loadedConfig?.plugin_platform.workspaces ?? {})) {
+  function repositoriesFor(config: PluginPlatformConfig | undefined) {
+    const auditRepositories: AuditRepository[] = [];
+    for (const [workspace, binding] of Object.entries(config?.plugin_platform.workspaces ?? {})) {
     for (const [kind, repositories] of [
       ["git", binding.git_repositories], ["svn", binding.svn_repositories], ["p4", binding.p4_repositories],
     ] as const) {
       for (const repo of Object.keys(repositories ?? {})) auditRepositories.push({ workspaceUid: workspace as WorkspaceUid, repo, kind });
     }
   }
+    return auditRepositories;
+  }
+  const auditRepositories = repositoriesFor(loadedConfig);
+  const backgroundReplies = configureBackgroundReplies({
+    store: storage.stateStore, blobs: blobStore.blobStore, now,
+    destroyScope: (scope) => blobStore.keyService.revokeAndDestroyScopeKey(scope),
+  });
   const knowledgeAudit = configureKnowledgeAudit({
+    refreshConfig, backgroundReplies,
+    modelRevision: (workspace) => modelBindings.pin(workspace, []),
     repositories: auditRepositories, resolveConfig: resolveWorkspaceConfig, stateStore: storage.stateStore, queue: storage.queue,
     isAuthorized: (workspace) => pluginHost.isAuthorized(workspace),
     source: vcs.source, bindingDigest: vcs.bindingDigest, readBody: vcs.readBody, wiki, budgetLedger, modelProvider, modelCapacity, modelPrice, now,
@@ -364,6 +414,7 @@ export async function createPluginPlatformServer(
     },
   };
   const skillRefresh = configureSkillSummaryRefresh({
+    refreshConfig, backgroundReplies, modelRevision: (workspace) => modelBindings.pin(workspace, []),
     resolveConfig: resolveWorkspaceConfig, resources: resourceManager, summaries: skillSummaries,
     retentionBackends: [skillSummaryRetentionBackend],
     isAuthorized: (workspace) => pluginHost.isAuthorized(workspace),
@@ -371,9 +422,32 @@ export async function createPluginPlatformServer(
     modelProvider, budgetLedger, modelCapacity, modelPrice, now,
   });
   const evaluationModel = (workspaceUid: WorkspaceUid, config: EffectiveWorkspacePlatformConfig,
-    beforeSend?: (call: Call) => void | Promise<void>, purpose: "evaluation" | "experiment" = "evaluation") => createBudgetedBackgroundModel({
-    workspaceUid, purpose, config: config.background_budget, stateStore: storage.stateStore,
+    beforeSend?: (call: Call) => void | Promise<void>, purpose: "evaluation" | "experiment" = "evaluation",
+    sample?: EvaluationSample) => createBudgetedBackgroundModel({
+    refreshConfig, backgroundReplies,
+    sample, timeline: timelineStore, bindingRevision: () => modelBindings.pin(workspaceUid, []),
+    workspaceUid, purpose, config: config.background_budget, workspaceConfig: config, stateStore: storage.stateStore,
     modelProvider, budgetLedger, modelCapacity, modelPrice, now, ...(beforeSend ? { beforeSend } : {}),
+  });
+  const feedback = configureReviewFeedback({
+    stateStore: storage.stateStore, queue: storage.queue, now, resolveConfig: resolveWorkspaceConfig,
+    refreshConfig,
+    bindingRevision: (workspaceUid) => modelBindings.pin(workspaceUid, []),
+    assertBindingRevision: (workspaceUid, revision) => modelBindings.assertRevision(workspaceUid, revision),
+    async classificationUsage(workspaceUid, from, to, call, runId) {
+      const rows = await observations.window([workspaceUid], from, to - 1, call);
+      return rows.filter((row) => row.dimension === "feedback_classification" && (!runId || row.runId === runId))
+        .map((row) => row.usage);
+    },
+    authorizeRepository(workspaceUid, provider, repositoryId) {
+      return pluginHost.isAuthorized(workspaceUid as unknown as WorkspaceId, (provider + "-webhook") as InstanceId) &&
+        configuredWebhooks.get(workspaceUid + "/" + provider + "-webhook")?.has(repositoryId) === true;
+    },
+    classificationModel(workspaceUid, beforeSend) {
+      const config = resolveWorkspaceConfig(workspaceUid);
+      if (!config?.feedback.classification_chain) return undefined;
+      return evaluationModel(workspaceUid, config, beforeSend);
+    },
   });
   async function authorizeSkillEvidence(run: ReviewRunRecord, call: Call) {
     const skills = resolveWorkspaceConfig(run.workspaceUid)?.skills;
@@ -419,10 +493,22 @@ export async function createPluginPlatformServer(
     prepareSharedSkillComparison: (runId, call) => pipeline.prepareSharedSkillComparison(runId, call),
     analyzeSkillAudit: (workspaceUid) => resolveWorkspaceConfig(workspaceUid)?.skills.optimization.analyze === true,
     skillDrafts,
-    backgroundModel(workspaceUid) {
+    routingModel(run, binding, sample) {
+      const config = resolveWorkspaceConfig(run.workspaceUid);
+      if (!config?.review_routing.enabled || !config.review_routing.eval_candidates.length || !binding) return;
+      return evaluationModel(run.workspaceUid, config, async (call) => {
+        await refreshConfig();
+        modelBindings.assertRevision(run.workspaceUid, run.modelBindingsRevision);
+        if (!pluginHost.isAuthorized(call.scope.workspaceId) || binding !== vcs.bindingDigest(run.revisions, call)) {
+          throw createSdkError(ErrorCode.Denied, "errors.review_context_source_revoked");
+        }
+        if (run.resourceSnapshot) await resourceManager.assertSnapshotAccess(run.resourceSnapshot, run.workspaceUid, call);
+      }, "evaluation", sample);
+    },
+    backgroundModel(workspaceUid, sample, beforeSend) {
       const config = resolveWorkspaceConfig(workspaceUid);
       if (!config?.skills.routing_enabled || !config.skills.model_routing_ratio || !config.skills.shadow_selection_ratio) return undefined;
-      return evaluationModel(workspaceUid, config);
+      return evaluationModel(workspaceUid, config, beforeSend, "evaluation", sample);
     },
     skillAuditModel(run, assertInput) {
       const config = resolveWorkspaceConfig(run.workspaceUid);
@@ -433,21 +519,30 @@ export async function createPluginPlatformServer(
       }
       return { model: evaluationModel(run.workspaceUid, config, authorize), authorize };
     },
-    specialistModel(workspaceUid, study) {
+    specialistModel(workspaceUid, study, sample, run) {
       const config = resolveWorkspaceConfig(workspaceUid);
       if (!config?.specialists.enabled_roles.includes(study.roleId)) return undefined;
-      const model = config.specialists.chain_models[study.chain];
-      const allowed = model ? [model] : [config.model_chain.primary, ...config.model_chain.fallbacks];
-      return allowed.includes(study.modelRef) ? evaluationModel(workspaceUid, config) : undefined;
+      const model = config.specialists.chain_models[study.chain] ?? config.specialists.chain_models["default"];
+      if (model && study.modelRef !== model) return;
+      return evaluationModel(workspaceUid, config, async (call) => {
+        await refreshConfig();
+        modelBindings.assertRevision(workspaceUid, run.modelBindingsRevision);
+        if (!pluginHost.isAuthorized(call.scope.workspaceId) || !resolveWorkspaceConfig(workspaceUid)?.specialists.enabled_roles.includes(study.roleId) ||
+            (run.knowledgePlan && vcs.bindingDigest(run.revisions, call) !== run.knowledgePlan.binding)) {
+          throw createSdkError(ErrorCode.Denied, "errors.specialist_access_revoked");
+        }
+        if (run.resourceSnapshot) await resourceManager.assertSnapshotAccess(run.resourceSnapshot, workspaceUid, call);
+      }, "evaluation", sample);
     },
-    knowledgeAuditModel(workspaceUid, modelRef, revision, authorize) {
+    knowledgeAuditModel(workspaceUid, modelRef, revision, authorize, sample) {
       const config = resolveWorkspaceConfig(workspaceUid);
+      if (sample && !config?.knowledge.evaluation.eval_candidates.length) return;
       if (!config?.knowledge.evaluation.agreement_audit_percent || config.knowledge.evaluation.audit_chain !== modelRef) return undefined;
       modelBindings.assertRevision(workspaceUid, revision);
       return evaluationModel(workspaceUid, config, (call) => {
         modelBindings.assertRevision(workspaceUid, revision);
         authorize(call);
-      });
+      }, "evaluation", sample);
     },
   });
   const loopGuard = new LoopGuardLedger(storage.stateStore);
@@ -460,8 +555,8 @@ export async function createPluginPlatformServer(
     onDestroyKey: (scope) => blobStore.keyService.revokeAndDestroyScopeKey(scope),
   });
 
-  const outputChannels = configureOutputChannels({
-    ...(loadedConfig ? { config: loadedConfig } : {}),
+  const makeOutputs = (config: PluginPlatformConfig | undefined): ReturnType<typeof configureOutputChannels> => configureOutputChannels({
+    ...(config ? { config } : {}),
     configDir,
     stateStore: storage.stateStore,
     host: pluginHost,
@@ -470,6 +565,7 @@ export async function createPluginPlatformServer(
     ...(options.outputDestination ? { injectedDestination: options.outputDestination } : {}),
     now,
   });
+  let outputChannels = makeOutputs(loadedConfig);
   const tgrepExecutable = loadedConfig?.plugin_platform.host.tgrep_executable;
   const repositorySearch = configureRepositorySearch({
     ...(tgrepExecutable ? { executable: tgrepExecutable } : {}),
@@ -478,6 +574,16 @@ export async function createPluginPlatformServer(
     isAuthorized: (workspace) => pluginHost.isAuthorized(workspace),
   });
   const toolHooks = configureReviewToolHooks(pluginHost);
+  function configuredMcpServers(config: PluginPlatformConfig | undefined, workspace: string) {
+    return Object.entries(config?.plugin_platform.workspaces[workspace]?.mcp_servers ?? {}).map(([serverId, binding]) => {
+      const token = binding.token_env ? readConfigSecret(config, binding.token_env)?.trim() : undefined;
+      if (binding.token_env && !token) throw createSdkError(ErrorCode.Denied, "errors.mcp_credential_missing", { args: { serverId } });
+      return {
+        serverId, url: binding.endpoint, approvedTools: binding.tools, maxResponseBytes: binding.max_response_bytes,
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      };
+    });
+  }
   const resolveExternalToolsRevision = (workspaceUid: WorkspaceUid) => {
     const workspace = loadedConfig?.plugin_platform.workspaces[workspaceUid];
     if (!workspace?.web_search && !Object.keys(workspace?.mcp_servers ?? {}).length) return undefined;
@@ -502,14 +608,31 @@ export async function createPluginPlatformServer(
       if (!pluginHost.isAuthorized(call.scope.workspaceId)) throw createSdkError(ErrorCode.Denied, "errors.review_context_source_revoked");
       return vcs.bindingDigest(revisions, call);
     },
-    resolveModelChain(workspaceUid) {
-      const chain = resolveWorkspaceConfig(workspaceUid)?.model_chain;
-      return chain ? { primary: chain.primary, fallbacks: chain.fallbacks,
-        rateLimitPools: { ...modelBindings.pools(workspaceUid), ...chain.rate_limit_pools },
-        maxAttempts: chain.retry.max_attempts } : undefined;
+    resolveModelPolicy(workspaceUid) {
+      const config = resolveWorkspaceConfig(workspaceUid);
+      if (!config) return undefined;
+      return {
+        chains: config.resolvedChains, pools: { ...modelBindings.pools(workspaceUid), ...config.model_chain.rate_limit_pools },
+        policies: config.rate_limit_pool_policies, maxAttempts: config.model_chain.retry.max_attempts,
+        guardAttempts: config.loop_guard.max_logical_decision_attempts, locale: config.language,
+        routing: config.review_routing, delegationTiers: config.engine.delegation_complexity_tiers,
+        selector: config.skills.routing_chain, evaluateSpecialists: !!config.specialists.eval_candidates.length,
+      };
     },
-    pinModelBindings: modelBindings.pin,
-    assertModelBindings: modelBindings.assertRevision,
+    modelLimits: modelPrice,
+    resolveModelChain(workspaceUid) {
+      const config = resolveWorkspaceConfig(workspaceUid);
+      const chain = config?.model_chain;
+      if (!config || !chain?.requestedChain) return undefined;
+      const selected = config.resolvedChains[chain.requestedChain]!;
+      return { ...selected, rateLimitPools: { ...modelBindings.pools(workspaceUid), ...chain.rate_limit_pools } };
+    },
+    indexFeedbackReport: feedback.indexReport,
+    recordIssue: diagnostics.recordIssue,
+    configGeneration: () => runtime?.generation() ?? null,
+    refreshConfig,
+    pinModelBindings: (...args) => modelBindings.pin(...args),
+    assertModelBindings: (...args) => modelBindings.assertRevision(...args),
     specialistPolicy: { planner: createDagPlanner(), joiner: createRootCauseJoiner(), resolve: enabledRoles,
       promptFor: readBuiltinSpecialistPrompt, delegationRoles: TARGETED_SUBAGENT_ROLES },
     resolveDelegationLimit(workspaceUid) {
@@ -523,6 +646,7 @@ export async function createPluginPlatformServer(
     revisionSource: vcs.source,
     resourceManager,
     scheduleSkillRefresh: skillRefresh.schedule,
+    scheduleRoutingEvaluation: reviewEvaluation.scheduleRouting,
     scheduleKnowledgeEvaluation: reviewEvaluation.scheduleKnowledge,
     scheduleSpecialistShadows: reviewEvaluation.scheduleSpecialistShadows,
     skillEvaluation: reviewEvaluation.skills,
@@ -557,19 +681,13 @@ export async function createPluginPlatformServer(
         }
       };
       const beforeExternalRequest = async (call: Call) => {
+        await refreshConfig();
         assertExternalToolAccess(call);
         await storage.stateStore.commit({ preconditions: [], mutations: [] }, call);
         assertExternalToolAccess(call);
       };
-      const mcpServers = Object.entries(loadedConfig?.plugin_platform.workspaces[workspaceUid]?.mcp_servers ?? {}).map(([serverId, binding]) => {
-        const token = binding.token_env ? process.env[binding.token_env]?.trim() : undefined;
-        if (binding.token_env && !token) throw createSdkError(ErrorCode.Denied, "errors.mcp_credential_missing", { args: { serverId } });
-        return {
-          serverId, url: binding.endpoint, approvedTools: binding.tools, maxResponseBytes: binding.max_response_bytes,
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-          beforeRequest: beforeExternalRequest,
-        };
-      });
+      const mcpServers = configuredMcpServers(loadedConfig, workspaceUid).map((binding) =>
+        ({ ...binding, beforeRequest: beforeExternalRequest }));
       const configuredSearch = loadedConfig?.plugin_platform.workspaces[workspaceUid]?.web_search;
       const search = createPinnedCodeSearchTool({ source, revisions, readBody: vcs.readBody,
         ...(indexedSearchBinding ? { index: repositorySearch.forReview(revisions, indexedSearchBinding) } : {}),
@@ -588,10 +706,10 @@ export async function createPluginPlatformServer(
     },
     knowledgeRead,
     ...(loadedConfig ? {
-      resolveResourceConfig: (workspaceUid) => resolveWorkspacePlatformConfig(loadedConfig, workspaceUid).agent_resources,
-      resolveTrustedIntegrationRef: (workspaceUid) => resolveWorkspacePlatformConfig(loadedConfig, workspaceUid).knowledge.trusted_integration_ref,
+      resolveResourceConfig: (workspaceUid) => resolveWorkspaceConfig(workspaceUid)!.agent_resources,
+      resolveTrustedIntegrationRef: (workspaceUid) => resolveWorkspaceConfig(workspaceUid)!.knowledge.trusted_integration_ref,
       resolveSkillRouting(workspaceUid) {
-        const config = resolveWorkspacePlatformConfig(loadedConfig, workspaceUid).skills;
+        const config = resolveWorkspaceConfig(workspaceUid)!.skills;
         const percent = (ratio: number) => Math.round(ratio * 10_000) / 100;
         return {
           forceSkills: config.force_skills,
@@ -610,10 +728,11 @@ export async function createPluginPlatformServer(
       },
     } : {}),
     maintainKnowledge: configureKnowledgeMaintenance({
+      refreshConfig, backgroundReplies, modelRevision: (workspace) => modelBindings.pin(workspace, []),
       resolveConfig: resolveWorkspaceConfig, stateStore: storage.stateStore, wiki,
       source: vcs.source, readBody: vcs.readBody, modelProvider, budgetLedger, modelCapacity, modelPrice,
       authorize(run, call) {
-        modelBindings.assertRevision(run.workspaceUid, run.modelBindingsRevision);
+        modelBindings.assertRevision(run.workspaceUid, run.modelBindingsRevision, !run.modelPolicy && run.configVersion === "cfg-v1");
         const binding = vcs.bindingDigest(run.revisions, call);
         if (!pluginHost.isAuthorized(call.scope.workspaceId) || (run.knowledgePlan && run.knowledgePlan.binding !== binding)) {
           throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
@@ -622,12 +741,13 @@ export async function createPluginPlatformServer(
       },
       now,
     }),
-    ...outputChannels.resolution,
+    resolveOutputTargets: (...args) => outputChannels.resolution.resolveOutputTargets!(...args),
+    resolveOutputPlugin: (...args) => outputChannels.resolution.resolveOutputPlugin!(...args),
     timelineStore,
     telemetry: observability.telemetry,
     budgetLedger,
     loopGuard,
-    ...(loadedConfig ? { resolveGuardConfig: (workspaceUid) => resolveWorkspacePlatformConfig(loadedConfig, workspaceUid).loop_guard } : {}),
+    ...(loadedConfig ? { resolveGuardConfig: (workspaceUid) => resolveWorkspaceConfig(workspaceUid)!.loop_guard } : {}),
     now,
   });
 
@@ -655,7 +775,7 @@ export async function createPluginPlatformServer(
   }
 
   const installations = createPluginInstallations(storage.stateStore, pluginDataManager, now, blobStore.purgeAdapter.backendId);
-  const knownWorkspaces = ["default", ...Object.keys(loadedConfig?.plugin_platform.workspaces ?? {})];
+  const knownWorkspaces = [...new Set(workspaces)];
   const envTtlRaw = Number.parseInt(process.env["AICR_ADMIN_SESSION_TTL_SECONDS"] ?? "", 10);
   const adminSessionTtlSeconds =
     loadedConfig?.plugin_platform.admin?.session_ttl_seconds
@@ -699,7 +819,14 @@ export async function createPluginPlatformServer(
     scheduleKnowledgeAudits: (call) => knowledgeAudit.enqueueDue(call),
     sweepPluginInstallations: refreshPluginInstallations,
     sweepAdminSessions: async (call) => { await adminSessions.sweepExpired(call); },
-    sweepIngressEvents: async (call) => { await ingressHooks.sweep?.(call); },
+    sweepIngressEvents: async (call) => {
+      await ingressHooks.sweep?.(call);
+      await backgroundReplies.sweep(call);
+      if (await observations.sweep(call)) {
+        await sweepTrials(storage.stateStore, now(), call);
+        await cleanupBackgroundRetries(storage.stateStore, call, now());
+      }
+    },
     async sweepTemporaryKnowledge(call) {
       if (vcs.source.changeStatus) {
         await reconcileTemporaryScopes({
@@ -725,17 +852,23 @@ export async function createPluginPlatformServer(
     now,
   });
   const reviewWorkers = loadedConfig?.plugin_platform.review_workers ?? DEFAULT_REVIEW_WORKERS;
+  const refreshedWorker = (work: Parameters<typeof createQueueWorker>[0], onError: Parameters<typeof createQueueWorker>[1]) =>
+    createQueueWorker(async (holder) => {
+      await refreshConfig();
+      return work(holder);
+    }, onError);
   const workers = [
-    ...Array.from({ length: reviewWorkers }, () => createQueueWorker(
+    ...Array.from({ length: reviewWorkers }, () => refreshedWorker(
       (holderId) => pipeline.processNextJob(holderId), () => console.error("review_queue_worker_failed"),
     )),
-    createQueueWorker((holderId) => pipeline.processNextDelivery(holderId), () => console.error("delivery_queue_worker_failed")),
-    createQueueWorker((holderId) => pipeline.processNextJob(holderId, "comparison"), () => console.error("review_comparison_worker_failed")),
-    createQueueWorker((holderId) => pipeline.processNextKnowledgeMaintenance(holderId), () => console.error("review_knowledge_worker_failed")),
-    createQueueWorker((holderId) => knowledgeRead.processNext(holderId, makeSystemCall()), () => console.error("knowledge_codegraph_worker_failed")),
-    createQueueWorker((holderId) => skillRefresh.processNext(holderId, makeSystemCall()), () => console.error("skill_summary_worker_failed")),
-    createQueueWorker((holderId) => reviewEvaluation.processNext(holderId, makeSystemCall()), () => console.error("review_evaluation_worker_failed")),
-    createQueueWorker((holderId) => knowledgeAudit.processNext(holderId, makeSystemCall()), () => console.error("knowledge_audit_worker_failed")),
+    refreshedWorker((holderId) => pipeline.processNextDelivery(holderId), () => console.error("delivery_queue_worker_failed")),
+    refreshedWorker((holderId) => pipeline.processNextJob(holderId, "comparison"), () => console.error("review_comparison_worker_failed")),
+    refreshedWorker((holderId) => pipeline.processNextKnowledgeMaintenance(holderId), () => console.error("review_knowledge_worker_failed")),
+    refreshedWorker((holderId) => knowledgeRead.processNext(holderId, makeSystemCall()), () => console.error("knowledge_codegraph_worker_failed")),
+    refreshedWorker((holderId) => skillRefresh.processNext(holderId, makeSystemCall()), () => console.error("skill_summary_worker_failed")),
+    refreshedWorker((holderId) => feedback.processNext(holderId, makeSystemCall()), () => console.error("feedback_worker_failed")),
+    refreshedWorker((holderId) => reviewEvaluation.processNext(holderId, makeSystemCall()), () => console.error("review_evaluation_worker_failed")),
+    refreshedWorker((holderId) => knowledgeAudit.processNext(holderId, makeSystemCall()), () => console.error("knowledge_audit_worker_failed")),
   ];
   const stopWorkers = () => Promise.all([backgroundWorker.stop(), ...workers.map((worker) => worker.stop())]);
 
@@ -767,6 +900,8 @@ export async function createPluginPlatformServer(
         baseRevision: run.revisions.baseRevision,
         headRevision: run.revisions.headRevision,
         resourceSnapshotId: run.resourceSnapshotId,
+        configVersion: run.configVersion, routing: run.routing, specialistSelection: run.specialistSelection,
+        requestedChain: run.modelChain?.requestedChain, limitExceptions: run.plan?.limitExceptions,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt,
         ...(expiresAt !== undefined ? { expiresAt } : {}),
@@ -810,7 +945,7 @@ export async function createPluginPlatformServer(
     tokenAudience: "admin-api",
   });
 
-  const { configuredWebhooks, sharedWebhookRoutes, deployedInstances, deployed } = await (async () => {
+  const { configuredWebhooks: initialWebhooks, sharedWebhookRoutes: initialShared, deployedInstances, deployed } = await (async () => {
     const bootCall = makeSystemCall();
     await storage.stateStore.migrate({ schema: "aicr.platform", expected: 1 }, bootCall);
     const blobCapabilities = await blobStore.blobStore.capabilities?.(bootCall);
@@ -844,6 +979,8 @@ export async function createPluginPlatformServer(
     await Promise.all([storage.close(), observability.shutdown()]);
     throw error;
   });
+  let configuredWebhooks = initialWebhooks;
+  let sharedWebhookRoutes = initialShared;
   const installedRoutes = new Map(deployedInstances.map((spec) => [`${spec.workspaceId}/${spec.instanceId}`, spec.installationId]));
   async function routeInstallation(route: MountedRouteSummary, call: Call) {
     const id = installedRoutes.get(`${route.workspaceId}/${route.instanceId}`);
@@ -868,6 +1005,30 @@ export async function createPluginPlatformServer(
         };
       }
       if (intents.length === 0) {
+        const key = ctx.route.workspaceId + "/" + ctx.route.instanceId;
+        const provider = String(ctx.route.contributionId);
+        const shared = sharedWebhookRoutes.has(key);
+        if (ctx.route.authMode !== "none" && (shared || configuredWebhooks.has(key))) {
+          const matched = [];
+          for (const entry of pluginHost.listContributions(Port.Feedback, { generation: call.scope.generation })) {
+            if (!entry.impl.normalizeInbound || String(entry.contributionId) !== provider ||
+                entry.instanceId !== provider + "-webhook" || !pluginHost.isAuthorized(entry.workspaceId, entry.instanceId)) continue;
+            if (shared ? !ctx.principal.scopes.includes("verified_ws:" + entry.workspaceId)
+              : ctx.route.workspaceId !== entry.workspaceId || ctx.route.instanceId !== entry.instanceId) continue;
+            const workspaceUid = entry.workspaceId as unknown as WorkspaceUid;
+            const applicationId = resolveWorkspaceConfig(workspaceUid)?.feedback.application_ids?.[provider];
+            if (!applicationId) continue;
+            const event = await entry.impl.normalizeInbound({ envelope: ctx.envelope, principal: ctx.principal, applicationId }, call);
+            if (!event || (event.repositoryId && !configuredWebhooks.get(entry.workspaceId + "/" + entry.instanceId)?.has(event.repositoryId))) continue;
+            matched.push({ event, workspaceUid, workspaceId: entry.workspaceId, instanceId: entry.instanceId });
+          }
+          if (matched.length > 1) throw createSdkError(ErrorCode.Conflict, "errors.feedback_ambiguous_workspace");
+          if (matched.length === 1) {
+            const { workspaceUid, workspaceId, event, instanceId } = matched[0]!;
+            if (call.scope.generation !== pluginHost.getActiveGeneration()) throw createSdkError(ErrorCode.Denied, "errors.feedback_route_changed");
+            return feedback.accept(workspaceUid, provider, event, { ...call, scope: { ...call.scope, workspaceUid, workspaceId, instanceId } });
+          }
+        }
         return {
           id: `ignored-${call.operationId}`,
           operationId: call.operationId,
@@ -933,7 +1094,7 @@ export async function createPluginPlatformServer(
   let reloading: Promise<void> | undefined;
   let pendingRoutes: { previous: GenerationId; remaining: typeof deployedInstances } | undefined;
   function refreshPluginInstallations() {
-    reloading ??= (async () => {
+    const reload = async () => {
       if (!pendingRoutes) {
         const previous = pluginHost.getActiveGeneration();
         if (!previous || !mountedInstallations.length) return;
@@ -953,9 +1114,70 @@ export async function createPluginPlatformServer(
       const { previous } = pendingRoutes;
       pendingRoutes = undefined;
       await pluginHost.drain(previous);
-    })().finally(() => { reloading = undefined; });
+    };
+    // Both flows swap the host generation. An uninstall may not invalidate the
+    // prepared generation between the durable config commit and activation.
+    reloading ??= (runtime ? runtime.withActivation(reload) : reload()).finally(() => { reloading = undefined; });
     return reloading;
   }
+
+  // Prepare the complete replacement before the store CAS. The activation
+  // callback contains no await, so a request cannot see half of a revision.
+  activator.prepare = async (next) => {
+    const updatedModels = configureModelBindings(next, options.modelEndpoint);
+    const nextWorkspaces = Object.keys(next.plugin_platform.workspaces);
+    for (const workspace of nextWorkspaces.length ? nextWorkspaces : ["default"]) {
+      const config = resolveWorkspacePlatformConfig(next, workspace);
+      validateSlots(updatedModels, config);
+      // Construction checks destination and credential transport without dialing the server.
+      for (const binding of configuredMcpServers(next, workspace)) createOfficialMcpBackend(binding);
+      const search = next.plugin_platform.workspaces[workspace]?.web_search;
+      if (search) createPiWebSearchBackend({ baseUrl: search.searxng_base_url, workRoot: join(options.dataDir, "web-search") });
+      resolveBuiltinSpecialistRoles(config.specialists.enabled_roles, config.specialists.role_overrides);
+      const engine = config.engine.session_context_plugin;
+      if (engine !== ContextBackend.Pi && (engine !== ContextBackend.BillionContext || !supportsBillionContextIsolation())) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.context_backend_not_configured");
+      }
+      const policy = config.skills.optimization;
+      if (policy.analyze && (policy.draft_missing || policy.propose) && !policy.model_chain) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.skill_draft_model_required");
+      }
+    }
+    const updatedOutputs = makeOutputs(next);
+    updatedOutputs.mount(mountedInstallations, deployed.entries)();
+    const repositories = repositoriesFor(next);
+    const changed = (config: PluginPlatformConfig | undefined, routes: boolean) => digestStructured(
+      Object.entries(config?.plugin_platform.workspaces ?? {}).map(([id, ws]) => [id,
+        ...(routes ? [ws.webhooks, config && resolveWorkspacePlatformConfig(config, id).feedback.application_ids, ws.svn_repositories, ws.p4_repositories]
+          : [ws.git_repositories, ws.svn_repositories, ws.p4_repositories])]),
+    );
+    const updatedSources = changed(next, false) === changed(loadedConfig, false) ? sources : makeSources(next);
+    const previous = pluginHost.getActiveGeneration();
+    const mounted = changed(next, true) !== changed(loadedConfig, true) ? await mountConfiguredPlugins({
+      host: pluginHost, config: next, stageOnly: true, deployed: { ...deployed, instances: [...mountedInstallations] },
+      ...(previous ? { expectedGeneration: previous } : {}), readBody: (id) => rawBodyStore.get(id)?.bytes,
+    }) : undefined;
+    const staged = mounted?.staged;
+    const discard = async () => { if (staged) await pluginHost.drain(staged); };
+    const activateRoutes = staged ? await pluginRouter.prepareRoutes(staged).catch(async (error: unknown) => {
+      await discard();
+      throw error;
+    }) : undefined;
+    return Object.assign(() => {
+      if (staged && mounted) {
+        pluginHost.activatePrepared({ generation: staged, expectedGeneration: previous });
+        activateRoutes?.();
+        configuredWebhooks = mounted.authorized;
+        sharedWebhookRoutes = mounted.sharedRoutes;
+        if (previous) void pluginHost.drain(previous).catch(() => console.error("plugin_generation_drain_failed"));
+      }
+      loadedConfig = next;
+      modelBindings = updatedModels;
+      outputChannels = updatedOutputs;
+      sources = updatedSources;
+      auditRepositories.splice(0, auditRepositories.length, ...repositories);
+    }, { discard });
+  };
 
   async function buildSkillRoutingSummary(workspaceUid: WorkspaceUid, call: Call): Promise<SkillRoutingDashboardView> {
     const config = resolveWorkspaceConfig(workspaceUid);
@@ -992,7 +1214,7 @@ export async function createPluginPlatformServer(
     return {
       workspaceUid,
       windowLabel: budget.utcDate,
-      configVersion: (await storage.configStore.history(undefined, call)).items[0]?.generation ?? "v1",
+      configVersion: runtime?.generation() ?? "file",
       routingEnabled: config?.skills.routing_enabled ?? true,
       defaultRoutingPercent: defaultPct,
       effectiveRoutingPercent: effectivePct,
@@ -1089,7 +1311,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.1.0",
+        version: "1.2.0",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {
@@ -1117,11 +1339,11 @@ export async function createPluginPlatformServer(
     pipeline,
     budgetLedger,
     modelCapacity,
-    ...(loadedConfig ? { platformConfig: loadedConfig } : {}),
+    get platformConfig() { return loadedConfig; },
     resolveWorkspaceConfig,
     listMountedRoutes: () => pluginRouter.listMountedRoutes(),
-    sharedWebhookRoutes,
-    getActiveGeneration: async (call) => (await storage.configStore.history(undefined, call)).items[0]?.generation ?? null,
+    get sharedWebhookRoutes() { return sharedWebhookRoutes; },
+    getActiveGeneration: async () => runtime?.generation() ?? null,
     isDraining: () => draining,
     reviewWorkers,
     storageBackend: storageConfig?.backend ?? "sqlite",
@@ -1130,8 +1352,21 @@ export async function createPluginPlatformServer(
   ingressHooks.record = (event) => adminObservability.recordIngressEvent(event, makeSystemCall());
   ingressHooks.sweep = async (call) => { await adminObservability.sweepIngressEvents(call); };
 
+  const operations = createOperations({
+    stateStore: storage.stateStore, now, observations, feedback, diagnostics, resolveWorkspaceConfig, knowledgeAudit,
+    skillDrafts, search: repositorySearch, repositories: (workspace) => Object.keys(loadedConfig?.plugin_platform.workspaces[workspace]?.git_repositories ?? {}),
+  });
+  const inventory = createPluginInventory({
+    host: pluginHost, installations, mounted: () => mountedInstallations,
+    routes: () => pluginRouter.listMountedRoutes(), shared: () => sharedWebhookRoutes, webhooks: () => configuredWebhooks,
+  });
   const adminControlPlane = createAdminControlPlaneHandler({
+    operations, audit: diagnostics.audit,
     configStore: storage.configStore,
+    runtimeConfig: runtime?.admin ?? {
+      generation: () => null,
+      async handle() { throw createSdkError(ErrorCode.Denied, "errors.config_baseline_required"); },
+    },
     stateStore: storage.stateStore,
     authenticator: auth.authenticator,
     sessionManager: adminSessions,
@@ -1181,63 +1416,8 @@ export async function createPluginPlatformServer(
         }, call);
       },
     },
-    async listPlugins(workspaceUid, call) {
-      if (!call) return BUILTIN_ADMIN_PLUGINS;
-      const scoped = mountedInstallations.filter(({ workspaceId, instanceId }) =>
-        workspaceUid === String(workspaceId) && pluginHost.isAuthorized(workspaceId, instanceId));
-      const views = await Promise.all(scoped.map(async (instance) => {
-        const { manifest, instanceId, installationId } = instance;
-        const record = await installations.describe(installationId, call);
-        const actions = canUninstallTrigger(instance, mountedInstallations) ? [{
-          id: PluginDataAction.Uninstall, labelKey: "plugins.preview_uninstall", permission: PluginDataPermission.Uninstall,
-          requiresPreview: true, dangerous: true,
-        }] : [];
-        return record.status === "active"
-          ? [{ pluginId: manifest.id, instanceId, installationId, version: manifest.version, fields: [], cards: [], actions }]
-          : [];
-      }));
-      return [...BUILTIN_ADMIN_PLUGINS, ...views.flat()];
-    },
-    async listMountedRoutes(workspaceUid, call, context) {
-      const scopeMode = context?.scope ?? "all";
-      const allowedWs = new Set(context?.authorizedWorkspaces ?? [workspaceUid]);
-      const routes = pluginRouter.listMountedRoutes().filter((route) => {
-        const isShared = sharedWebhookRoutes.has(`${route.workspaceId}/${route.instanceId}`);
-        if (isShared) return true;
-        if (scopeMode === "workspace") return String(route.workspaceId) === workspaceUid;
-        return allowedWs.has(String(route.workspaceId));
-      });
-      return (await Promise.all(routes.map(async (route) => {
-        const id = installedRoutes.get(`${route.workspaceId}/${route.instanceId}`);
-        if (id) {
-          // Describe each route's installation within its owning workspace scope,
-          // because scope=all aggregates routes across all authorized workspaces.
-          const routeCall: Call = {
-            ...call,
-            scope: {
-              ...call.scope,
-              workspaceId: route.workspaceId,
-              workspaceUid: String(route.workspaceId) as WorkspaceUid,
-            },
-          };
-          try {
-            if ((await installations.describe(id, routeCall)).status !== "active") return [];
-          } catch {
-            return [];
-          }
-        }
-        const isShared = sharedWebhookRoutes.has(`${route.workspaceId}/${route.instanceId}`);
-        return [{
-          method: route.method,
-          path: route.path,
-          workspaceId: String(route.workspaceId),
-          instanceId: String(route.instanceId),
-          contributionId: String(route.contributionId),
-          authMode: route.authMode,
-          scope: isShared ? "shared" as const : "workspace" as const,
-        }];
-      }))).flat();
-    },
+    listPlugins: inventory.listPlugins,
+    listMountedRoutes: inventory.listMountedRoutes,
     pluginData: {
       describe: installations.describe,
       preview: (input, call) => installations.preview(input, mountedInstallations, call),
@@ -1284,7 +1464,7 @@ export async function createPluginPlatformServer(
     schemaVersion: "platform-v1",
     configLoaded: () => loadedConfig !== undefined,
     configuredWorkspaces: () => (loadedConfig ? Object.keys(loadedConfig.plugin_platform.workspaces) : []),
-    registeredPlugins: () => BUILTIN_ADMIN_PLUGINS.map((p) => p.pluginId),
+    registeredPlugins: inventory.registeredPlugins,
     mountedRoutes: () => pluginRouter.listMountedRoutes(),
     isDraining: () => draining,
   });
@@ -1293,9 +1473,18 @@ export async function createPluginPlatformServer(
     const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = parsed.pathname;
 
-    if (req.method === "GET" && handleHealth(pathname, res)) {
+    if (req.method === "GET" && pathname === "/healthz" && handleHealth(pathname, res)) {
       return;
     }
+
+    try {
+      await refreshConfig();
+    } catch {
+      sendJson(res, 503, { code: "configuration_unavailable", ready: false });
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/readyz" && handleHealth(pathname, res)) return;
 
     // All external platform webhooks, IM callbacks & VCS hooks are dynamically mounted by plugins:
     if (await pluginRouter.handle(req, res)) {
@@ -1321,23 +1510,30 @@ export async function createPluginPlatformServer(
   };
 
   const server: Server = createServer((req, res) => {
-    void router(req, res).catch((err: unknown) => {
+    void router(req, res).catch(() => {
       if (!res.headersSent) {
-        sendJson(res, 500, { code: "INTERNAL_ERROR", message: err instanceof Error ? err.message : String(err) });
+        sendJson(res, 500, { code: "INTERNAL_ERROR" });
       }
     });
   });
 
   const bindHost = options.host ?? "127.0.0.1";
   const bindPort = options.port ?? 0;
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once("error", rejectListen);
-    server.listen(bindPort, bindHost, () => {
-      server.removeListener("error", rejectListen);
-      resolveListen();
+  let port: number;
+  for (;;) {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(bindPort, bindHost, () => {
+        server.removeListener("error", rejectListen);
+        resolveListen();
+      });
     });
-  });
-  const port = (server.address() as AddressInfo).port;
+    port = (server.address() as AddressInfo).port;
+    // Windows can allocate ephemeral ports that browsers and Node fetch block.
+    // Preserve explicit operator choices and retry only an OS-assigned port.
+    if (bindPort || ![2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080].includes(port)) break;
+    await new Promise<void>((done) => server.close(() => done()));
+  }
   const url = `http://${bindHost}:${port}`;
   backgroundWorker.start();
   for (const worker of workers) worker.start();
@@ -1350,7 +1546,7 @@ export async function createPluginPlatformServer(
     port,
     dbPath,
     schemaVersion: "platform-v1",
-    ...(loadedConfig ? { platformConfig: loadedConfig } : {}),
+    get platformConfig() { return loadedConfig; },
     resolveWorkspaceConfig,
     pluginHost,
     pluginRouter,

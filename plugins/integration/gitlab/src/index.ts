@@ -9,7 +9,7 @@ import {
   type ContributionId,
   type Receipt,
 } from "@aicr/plugin-sdk";
-import type { Feedback, FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
+import { verifiedFeedback, type Feedback, type FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
 import type {
   Envelope,
   Principal,
@@ -19,9 +19,10 @@ import type {
   Route,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
+import { gitlabFeedback } from "./feedback.js";
 import { Webhook } from "standardwebhooks";
 
 export type GitlabChannelKind = "gitlab_mr_review" | "gitlab_issue" | "gitlab_problem_issue";
@@ -39,7 +40,7 @@ export const GITLAB_LOCALES = {
   },
 } as const;
 
-export interface GitlabReportData {
+export interface GitlabReportData extends DeliveryNotice {
   readonly runId: string;
   readonly repo: string;
   readonly revision: string;
@@ -82,16 +83,17 @@ const WEBHOOK_ID = "webhook-id";
 const EVENT_UUID = "x-gitlab-event-uuid";
 const GITLAB_WEBHOOK_PRINCIPAL = { domain: "gitlab", externalId: "gitlab-webhook", scopes: ["trigger:invoke"] } as const;
 
-export function renderGitlabReviewNote(report: Pick<GitlabReportData, "locale" | "revision" | "summary" | "findings" | "issueTriage">): string {
+export function renderGitlabReviewNote(report: Omit<DeliveryNotice, "findings"> & Pick<GitlabReportData, "locale" | "revision" | "summary" | "findings" | "issueTriage">): string {
   const loc = GITLAB_LOCALES[report.locale ?? "zh-CN"];
   const findings = report.findings
     .map((finding) => `- **[${finding.severity.toUpperCase()}]** \`${finding.file}:${finding.line}\` — ${finding.title} (\`${finding.fingerprint}\`)`)
     .join("\n");
   const heading = report.issueTriage ? loc["gitlab.issue.header"] : loc["gitlab.review.header"];
-  const details = findings || (report.issueTriage ? "" : loc["gitlab.review.no_issues"]);
-  return [`### ${heading} (${report.revision.slice(0, 12)})`, report.summary, details].filter(Boolean).join("\n\n")
+  const details = findings || (report.issueTriage ? "" : (report.uncoveredNodes?.length ? "" : loc["gitlab.review.no_issues"]));
+  const body = [`### ${heading} (${report.revision.slice(0, 12)})`, report.summary, details].filter(Boolean).join("\n\n")
     // GitLab treats slash lines in notes as commands. Review text must stay text.
     .replace(/(^|\r?\n)([\t ]*)\//gu, "$1$2\\/");
+  return formatDeliveryNotice(body, 60_000, report);
 }
 
 export function verifyGitlabLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {
@@ -254,6 +256,8 @@ export function createGitlabIntegration(config: GitlabPluginConfig): {
       }
 
       if (event === "note hook" || payload["object_kind"] === "note") {
+        const attrs = payload["object_attributes"] as { action?: string } | undefined;
+        if (attrs?.action && attrs.action !== "create") return [];
         const note = String((payload["object_attributes"] as { readonly note?: string } | undefined)?.note ?? "").trim();
         const mr = payload["merge_request"] as { readonly iid?: number; readonly last_commit?: { readonly id?: string } } | undefined;
         if (!mr?.iid || !/^\/(?:aicr|review)\b/iu.test(note)) return [];
@@ -299,7 +303,7 @@ export function createGitlabIntegration(config: GitlabPluginConfig): {
       if (!binding) throw createSdkError(ErrorCode.NotFound, "errors.gitlab_binding_not_found");
       if (!config.resolveReport) throw createSdkError(ErrorCode.InvalidContract, "errors.gitlab_report_resolver_missing");
       const report = await config.resolveReport(input.resultRef);
-      const skip = report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
+      const skip = !report.uncoveredNodes?.length && report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
       const body = buildPayload(binding, report);
       const digest = digestStructured({ target: input.target, kind: binding.channelKind, body, skip });
       const id = `gl-${randomUUID()}`;
@@ -388,16 +392,11 @@ export function createGitlabIntegration(config: GitlabPluginConfig): {
   };
 
   const feedback: Feedback = {
-    async normalize(envelope: Envelope): Promise<FeedbackEvent> {
-      return {
-        sourceEventId: envelope.eventId ?? envelope.bodyRef.digest,
-        externalObjectId: envelope.headers["x-aicr-external-id"] ?? "unknown",
-        actor: { domain: "gitlab", externalId: envelope.headers["x-aicr-actor"] ?? "user", authStrength: "token", scopes: ["feedback:write"] },
-        action: (envelope.headers["x-aicr-feedback-action"] ?? "comment") as FeedbackEvent["action"],
-        ...(envelope.headers["x-aicr-feedback-text"] ? { text: envelope.headers["x-aicr-feedback-text"] } : {}),
-        at: envelope.receivedAt,
-      };
-    },
+    ...verifiedFeedback("gitlab", (input) => {
+      if (signed ? input.principal.authStrength !== "signature" : !config.webhookToken || input.principal.authStrength !== "token") return null;
+      const raw = config.readEnvelopeBody(input.envelope.bodyRef.id);
+      return raw ? gitlabFeedback(input, raw) : null;
+    }),
     async correlate(externalObjectId, call) {
       if (!config.stateStore) return null;
       const row = await config.stateStore.read<{ readonly resultRef: string; readonly runId: string }>(

@@ -12,7 +12,7 @@ import {
 } from "@aicr/plugin-sdk";
 import type { Feedback, FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
 import type { Principal, ProtocolReply, RequestVerifier, ReviewIntent, Route, Trigger } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 
@@ -21,7 +21,7 @@ export const TELEGRAM_LOCALES = {
   en: { "telegram.command.accepted": "Telegram review command accepted" },
 } as const;
 
-export interface TelegramReportData {
+export interface TelegramReportData extends DeliveryNotice {
   readonly runId: string;
   readonly repo: string;
   readonly revision: string;
@@ -56,9 +56,9 @@ const TELEGRAM_TEXT_CHARS = 4096;
 
 export function telegramBotOutput(chatId: string) {
   return {
-    payload(text: string) {
+    payload(text: string, notice?: DeliveryNotice) {
       // Plain text can still turn an @username into a mention.
-      const safeText = [...text.replace(/@(?=[a-z][a-z0-9_]{4,}\b)/giu, "＠")].slice(0, TELEGRAM_TEXT_CHARS).join("");
+      const safeText = formatDeliveryNotice(text, TELEGRAM_TEXT_CHARS, notice, (value) => value.replace(/@(?=[a-z][a-z0-9_]{4,}\b)/giu, "＠"));
       return { chat_id: chatId, text: safeText, link_preview_options: { is_disabled: true } };
     },
     confirm(status: number, body: string) {
@@ -150,14 +150,15 @@ export function createTelegramIntegration(config: TelegramPluginConfig): {
 
   function buildPayload(report: TelegramReportData): Record<string, unknown> {
     const member = report.committerEmail ? config.directory?.find((m) => m.email.toLowerCase() === report.committerEmail!.toLowerCase()) : undefined;
-    const text = renderImSummaryMessage({
+    const text = formatDeliveryNotice(renderImSummaryMessage({
       locale: report.locale ?? "zh-CN",
       repo: report.repo,
       revision: report.revision,
       findingCount: report.findings.length,
+      incomplete: !!report.uncoveredNodes?.length,
       summary: report.summary,
       ...(member ? { mentions: [`@${member.telegramUsername}`] } : {}),
-    });
+    }), TELEGRAM_TEXT_CHARS, report);
     return { text, parse_mode: "Markdown", channel_kind: "telegram_bot" };
   }
 
@@ -166,7 +167,7 @@ export function createTelegramIntegration(config: TelegramPluginConfig): {
       const binding = config.bindings?.get(input.target);
       if (!binding) throw createSdkError(ErrorCode.NotFound, "errors.telegram_binding_not_found");
       const report = await config.resolveReport!(input.resultRef);
-      const skip = report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
+      const skip = !report.uncoveredNodes?.length && report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
       const body = buildPayload(report);
       const digest = digestStructured({ target: input.target, body, skip });
       const id = `tg-${randomUUID()}`;

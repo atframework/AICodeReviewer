@@ -5,6 +5,14 @@
  */
 
 export type LocaleCode = "zh-CN" | "en";
+export type {
+  AdminAuditEntry, AdminAuditInput, AdminAuditType, AdminDiagnosticsPage, AdminDiagnosticsQuery,
+  AdminIssueCard, AdminIssueCategory, AdminIssueDisposition, AdminIssueLookup, AdminIssueSignal, AdminIssueStatus, AdminIssueUpdate,
+} from "../contracts/admin-diagnostics.js";
+
+export type {
+  AdminFeedbackItem, AdminFeedbackReview, AdminFeedbackSummary, AdminFeedbackView, FeedbackCategory,
+} from "../contracts/admin-feedback.js";
 
 export type AdminFieldKind =
   | "text"
@@ -50,6 +58,12 @@ export interface AdminActionSpec {
 
 export interface AdminContributionView {
   readonly pluginId: string;
+  readonly manifestId?: string;
+  readonly kind?: "builtin" | "hosted";
+  readonly status?: "registered" | "mounted";
+  readonly workspaceUid?: string;
+  readonly mountedWorkspaces?: readonly string[];
+  readonly provides?: readonly string[];
   readonly instanceId?: string;
   readonly installationId?: string;
   readonly version: string;
@@ -385,7 +399,15 @@ export interface AdminWorkspaceSummaryView {
   } | null;
 }
 
+export type { AdminAnalyticsView, AdminPoolView, ModelTelemetryRow, ModelQualityRow, AdminSearchView } from "../contracts/admin-analytics.js";
+
 export interface AdminModelsView {
+  readonly chains?: readonly {
+    readonly name: string;
+    readonly maxAttempts: number;
+    readonly candidates: readonly { readonly binding: string; readonly reasoningEffort?: string; readonly maxOutputTokens?: number }[];
+  }[];
+  readonly evaluations?: readonly { readonly dimension: string; readonly id: string; readonly chain: string; readonly weight: number }[];
   readonly workspaceUid: string;
   readonly bindings: readonly {
     readonly alias: string;
@@ -393,6 +415,9 @@ export interface AdminModelsView {
     readonly endpoint: string;
     readonly model: string;
     readonly pool: string;
+    readonly supportedReasoningEfforts?: readonly string[];
+    readonly contextWindow?: number;
+    readonly maxOutputTokens?: number;
     readonly authorizedForWorkspace: boolean;
     readonly workspaces: readonly string[];
     readonly pricing: {
@@ -407,6 +432,7 @@ export interface AdminModelsView {
   readonly slots: readonly {
     readonly slot: string;
     readonly tier: "complex" | "simple";
+    readonly chain?: string;
     readonly binding: string | null;
     readonly fallbacks?: readonly string[];
     readonly source: "default" | "workspace";

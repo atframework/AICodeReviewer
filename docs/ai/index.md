@@ -29,6 +29,8 @@
 
 ## 路线图
 
+按 [v1.2 验收清单](../design/plugin-platform/v1.2-upgrade-plan.md)持续跟踪真实授权反馈、共享池压力下的高复杂任务等待时间、五组对照的独立有效样本及长报告完整性。将真实流量、签名回放和模拟网关证据分栏记录在[验收报告](../design/plugin-platform/acceptance-report.md)。调整策略前先核对[配置世代和恢复流程](../design/plugin-platform/config-activation.md)。
+
 [执行计划 P14–P19](../design/plugin-platform/plan.md#轻量-graph-与组件复用)已全面完成实施与实测收口（覆盖 T01–T112 本地双库与独立 OS 进程恢复、WSL2 Linux POSIX/原生 `tgrep 1.2.7`/无根 Podman 沙箱/PG+Redis TLS、真实商用模型 `zhipu`/`kimi` OpenAI 与 Anthropic 四端点 SSE 与前缀缓存实测、本机真实 P4D 2026.1 只读与双库评审，以及 4 张 Admin 设计稿双视口 Chromium 实测），仅剩余“公网正式环境下的真实第三方代码托管与 IM 平台联调、大规模留出集长期收益与跨主机生产切流”项集中在[验收与交接报告](../design/plugin-platform/acceptance-report.md#6-剩余风险与待外部环境验收清单)持续跟踪。
 单机 SQLite 与多实例 PostgreSQL 共用[轻量 Graph 编排器](../design/plugin-platform/sdd.md#轻量-graph-编排器)、Pi 会话、自动派发与租约续期恢复，并发专项委派与前缀缓存按[执行设计](../design/plugin-platform/agent-execution.md)和[缓存管理](../design/plugin-platform/context-cache.md)运行，
 回合循环、Skill、MCP 与上下文管理按[基础 SDK](../design/plugin-platform/agent-sdk.md)和[上下文执行规程](../design/plugin-platform/context-execution.md)执行。

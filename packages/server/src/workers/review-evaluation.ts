@@ -3,14 +3,15 @@ import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type 
 import type { EvaluationArmSummary, EvaluationSampleCounts } from "@aicr/plugin-sdk/browser";
 import type { Scorer } from "@aicr/plugin-sdk/contracts/evaluation";
 import { MAX_AGREEMENT_EVIDENCE_BYTES, type KnowledgeObligation } from "@aicr/plugin-sdk/contracts/knowledge";
-import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
+import type { ModelProvider, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import type { OutboxEntry, Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
-import { groupedFindingKey, normalizedKnowledgeTextKey, projectSkillSelection, runSingleModelSpecialist, skillSelectionShadowArtifact, wikiUpdateComparisonArtifact,
+import { routingResponseSchema, groupedFindingKey, normalizedKnowledgeTextKey, projectSkillSelection, runSingleModelSpecialist, skillSelectionShadowArtifact, wikiUpdateComparisonArtifact,
   type KnowledgeRetrievalObservation, type ReviewKnowledgePlan, type ReviewKnowledgeComparison, type ReviewPipeline, type ReviewPipelineOptions,
   type ReviewRunRecord, type ReviewShadowCase, type SharedSkillSelection, type SkillSelectionEvaluationCase, type WikiUpdateComparison } from "@aicr/review";
 import { evaluationFamilyGroup, redactSecrets, toUtcDateString, withLeaseHeartbeat, type TimelineStore } from "@aicr/runtime";
 
+import { compareLabels, progress, type EvaluationSample } from "./chain-evaluation.js";
 import { readEvaluationPatchKey, selectReviewAuditSource } from "./knowledge-audit.js";
 import type { configureKnowledgeRead, KnowledgeComparison } from "./knowledge-read.js";
 import { BACKGROUND_MODEL_DEFERRED } from "./budgeted-model.js";
@@ -101,7 +102,8 @@ interface FullComparisonJob extends BaseJob {
   readonly unavailable?: "interactive" | "tool_policy" | "deadline";
 }
 
-type EvaluationJob = RetrievalJob | CommonAuditJob | UpdateStudyJob | SkillSelectionJob | SkillAuditJob | SpecialistShadowJob | FullComparisonJob | SkillDraftJob;
+interface RoutingJob extends BaseJob { readonly kind: "routing_shadow" }
+type EvaluationJob = RoutingJob | RetrievalJob | CommonAuditJob | UpdateStudyJob | SkillSelectionJob | SkillAuditJob | SpecialistShadowJob | FullComparisonJob | SkillDraftJob;
 const shadowCaseKey = (nodeId: string) => digestStructured(["specialist-shadow-input", nodeId]);
 const evaluationKey = (job: EvaluationJob) => digestStructured([job.kind, job.runId,
   ...("nodeId" in job ? [job.nodeId] : "draftId" in job ? [job.draftId] : [])]);
@@ -212,7 +214,8 @@ export function configureReviewEvaluation(input: {
   readonly knowledge: Pick<ReturnType<typeof configureKnowledgeRead>, "assertAccess" | "observeEvaluation" | "assertEvaluationAccess" | "observeUpdate" |
     "canStudyPacking" | "observePackingCandidate" | "maybeStartValidatedCanary">;
   readonly skillSelection: NonNullable<ReviewPipelineOptions["skillSelection"]>;
-  readonly backgroundModel: (workspaceUid: WorkspaceUid) => Pick<ModelProvider, "complete"> | undefined;
+  readonly routingModel: (run: ReviewRunRecord, binding: string, sample: EvaluationSample) => Pick<ModelProvider, "complete"> | undefined;
+  readonly backgroundModel: (workspaceUid: WorkspaceUid, sample: EvaluationSample, beforeSend: (call: Call) => Promise<void>) => Pick<ModelProvider, "complete"> | undefined;
   readonly skillAuditModel: (run: ReviewRunRecord, assertInput: (call: Call) => Promise<void>) => {
     readonly model: Pick<ModelProvider, "complete">; authorize(call: Call): Promise<void>;
   } | undefined;
@@ -220,15 +223,39 @@ export function configureReviewEvaluation(input: {
   readonly skillDrafts: Pick<ReturnType<typeof configureSkillDrafts>, "enabled" | "suggestionsEnabled" | "prepare" | "generate">;
   readonly source: RevisionSource;
   readonly readBody: (id: string) => Buffer | undefined;
-  readonly specialistModel: (workspaceUid: WorkspaceUid, study: ReviewShadowCase) => Pick<ModelProvider, "complete"> | undefined;
+  readonly specialistModel: (workspaceUid: WorkspaceUid, study: ReviewShadowCase, sample: EvaluationSample, run: ReviewRunRecord) => Pick<ModelProvider, "complete"> | undefined;
   readonly readComparisonRun: (runId: string, call: Call) => Promise<ReviewRunRecord | undefined>;
   readonly prepareKnowledgeUpdateComparison: ReviewPipeline["prepareKnowledgeUpdateComparison"];
   readonly prepareSharedSkillComparison: ReviewPipeline["prepareSharedSkillComparison"];
   readonly knowledgeAuditModel: (workspaceUid: WorkspaceUid, modelRef: string, revision: string | undefined,
-    beforeSend: (call: Call) => void) => Pick<ModelProvider, "complete"> | undefined;
+    beforeSend: (call: Call) => void, sample?: EvaluationSample) => Pick<ModelProvider, "complete"> | undefined;
   readonly scoreKnowledge: (evidence: Parameters<Scorer["score"]>[0], call: Call) => ReturnType<typeof scoreWithHostedPlugins>;
   readonly now: () => number;
 }) {
+  function scheduleRouting(run: ReviewRunRecord): OutboxEntry {
+    const payload: RoutingJob = { kind: "routing_shadow", runId: run.runId, workspaceUid: run.workspaceUid,
+      date: toUtcDateString(run.report!.committedAt) };
+    return { topic: TOPIC, key: evaluationKey(payload), priority: -30, dueAt: input.now(), payload };
+  }
+
+  async function runRouting(job: RoutingJob, call: Call) {
+    const run = await input.readComparisonRun(job.runId, call);
+    const study = await readCase<{ request: ModelRequest; binding: string }>(job.runId, "evaluation.routing", call);
+    if (!run?.routing || !run.report || !study) return;
+    const sample: EvaluationSample = { dimension: "review_routing", role: "routing", sampleId: job.runId, runId: job.runId,
+      complexity: run.routing.complexity };
+    const model = input.routingModel(run, study.binding, sample);
+    if (!model) return;
+    const reply = await model.complete(study.request, call);
+    if (reply.finishReason === "length") return;
+    const result = routingResponseSchema.safeParse(JSON.parse(reply.content));
+    if (!result.success) return;
+    // The routing signal and the roles it selected share the same evidence.
+    // Keep the prediction blinded until an authorized reviewer labels this run.
+    await progress(input.stateStore, sample, { completed: true,
+      prediction: { complexity: result.data.complexity, risks: result.data.risks } }, call);
+  }
+
   const scheduleKnowledge: NonNullable<ReviewPipelineOptions["scheduleKnowledgeEvaluation"]> = async ({ run, query, paths, formal }, call) => {
     const plan = run.knowledgePlan;
     if (!plan || !run.report || (!plan.retrievalEvaluation && !formal.updateStudy)) return [];
@@ -451,6 +478,18 @@ export function configureReviewEvaluation(input: {
           await input.timeline.savePrivateArtifact(job.runId, coverageKey, JSON.stringify(counts), call, { allowFinished: true });
         }
       }
+      if (!empty && unique.length) {
+        const sample: EvaluationSample = { dimension: "knowledge_audit", sampleId: coverageKey, runId: job.runId, role: "audit" };
+        const shadow = input.knowledgeAuditModel(job.workspaceUid, audit.modelRef, evaluation.modelBindingsRevision, authorize, sample);
+        if (shadow) {
+          const judged = await checkAuditCoverage({ model: shadow, modelRef: audit.modelRef, obligations: unique, evidence: evidenceTexts! }, call);
+          const expected = counts.judgments.filter((item) => item.state !== "unresolved");
+          const actual = judged.judgments.filter((item) => expected.some((label) => label.id === item.id) && item.state !== "unresolved");
+          const comparison = compareLabels(expected.filter((item) => actual.some((row) => row.id === item.id)).map((row) => row.id + row.state),
+            actual.map((row) => row.id + row.state), unique.length - actual.length);
+          await progress(input.stateStore, sample, { completed: true, ...(actual.length ? { comparison } : {}) }, call);
+        }
+      }
       const omitted = evaluation.formal.auditOmittedEvidence;
       const missedIds = new Set(counts.judgments.filter(({ state }) => state === "missed").map(({ id }) => id));
       let packing: { packingChecks: number; packingOmissions: number } | undefined;
@@ -580,7 +619,10 @@ export function configureReviewEvaluation(input: {
   async function runSpecialistShadow(job: SpecialistShadowJob, call: Call) {
     const started = input.now();
     const study = await readCase<ReviewShadowCase>(job.runId, shadowCaseKey(job.nodeId), call);
-    const model = study ? input.specialistModel(job.workspaceUid, study) : undefined;
+    const run = await input.readComparisonRun(job.runId, call);
+    const sample: EvaluationSample = { dimension: "specialists", sampleId: job.runId + ":" + job.nodeId,
+      role: job.roleId, runId: job.runId, complexity: run?.routing?.complexity };
+    const model = study && run ? input.specialistModel(job.workspaceUid, study, sample, run) : undefined;
     const observation = { keys: [] as readonly string[], unavailable: true, elapsedMs: 0 };
     const findingId = ({ file, line, title }: ReviewShadowCase["formalFindings"][number]) =>
       digestStructured([file, line, title.trim().toLowerCase()]);
@@ -617,7 +659,7 @@ export function configureReviewEvaluation(input: {
       const result = await runSingleModelSpecialist({
         roleId: job.roleId, modelRef: study.modelRef, systemPrompt: study.systemPrompt, knowledge: study.knowledge,
         revision: study.revisions.headRevision, changedFiles: new Set(study.changedPaths), incompleteChanges: study.incompleteChanges,
-        context: study.context, limits: { currency: "USD", maxTokens: study.context.reserve.output_tokens }, model, emit,
+        context: study.context, limits: { currency: "USD" }, model, emit,
         readDiff: async (maxBytes) => {
           const ref = await input.source.diff({
             repo: study.revisions.repositoryId, ...(study.revisions.repositoryPath ? { repositoryPath: study.revisions.repositoryPath } : {}),
@@ -630,6 +672,8 @@ export function configureReviewEvaluation(input: {
       }, call);
       observation.keys = result.findings.map(findingId);
       observation.unavailable = result.incomplete;
+      if (!result.incomplete) await progress(input.stateStore, sample, { completed: true,
+        findingIds: result.findings.map(({ file, line, title }) => digestStructured({ file, line, title }).slice(0, 16)) }, call);
       await emit("specialist.shadow_completed", { findingCount: result.findings.length, incomplete: result.incomplete });
     } catch (error) {
       call.signal.throwIfAborted();
@@ -646,7 +690,6 @@ export function configureReviewEvaluation(input: {
 
   async function runSkillSelection(job: SkillSelectionJob, call: Call) {
     const arm = job.group === "routing" ? "rules" : "routing";
-    const model = arm === "routing" ? input.backgroundModel(job.workspaceUid) : undefined;
     let tally: EvaluationArmSummary | undefined;
     const pairs: SkillAuditPair[] = [];
     for (const nodeId of job.nodeIds) {
@@ -654,6 +697,13 @@ export function configureReviewEvaluation(input: {
       const started = input.now();
       let keys = arm === "rules" ? study?.ruleAlternative : undefined;
       if (arm === "routing" && study?.eligibleCount === 0) keys = projectSkillSelection(study.projection, []);
+      const sample: EvaluationSample = { dimension: "skills", runId: job.runId, sampleId: job.runId + ":" + nodeId,
+        role: study?.role ?? nodeId };
+      let disclosure: string | undefined;
+      const model = arm === "routing" && study?.routingFingerprint ? input.backgroundModel(job.workspaceUid, sample, async (current) => {
+        if (!disclosure) throw createSdkError(ErrorCode.Denied, "errors.skill_workspace_denied");
+        await input.skillSelection.assertAccess(disclosure, current);
+      }) : undefined;
       if (model && study?.routingFingerprint) {
         try {
           const artifact = skillSelectionShadowArtifact(nodeId);
@@ -669,6 +719,7 @@ export function configureReviewEvaluation(input: {
               run: job, role: study.role, paths: study.paths, candidates: study.candidates, expectedFingerprint: study.routingFingerprint,
               ...(study.resourceSnapshotId ? { resourceSnapshotId: study.resourceSnapshotId } : {}),
               send: async (request, scope) => {
+                disclosure = scope;
                 await input.skillSelection.assertAccess(scope, call);
                 return model.complete(request, call);
               },
@@ -683,8 +734,10 @@ export function configureReviewEvaluation(input: {
           }
         } catch (error) {
           call.signal.throwIfAborted();
-          if (error instanceof SdkError && (error.code === ErrorCode.LostLease || error.code === ErrorCode.Conflict)) throw error;
+          if (error instanceof SdkError && (error.code === ErrorCode.LostLease || error.code === ErrorCode.Conflict ||
+              error.messageKey === BACKGROUND_MODEL_DEFERRED)) throw error;
         }
+        if (keys) await progress(input.stateStore, sample, { completed: true }, call);
       }
       tally = add(tally, compare(job.kind, arm, study?.active ?? [], {
         keys: keys ?? [], unavailable: keys === undefined, elapsedMs: input.now() - started,
@@ -732,6 +785,15 @@ export function configureReviewEvaluation(input: {
         collectSuggestionProofs: input.skillDrafts.suggestionsEnabled(job.workspaceUid),
       }, call);
       if (!audit) return unavailable();
+      for (const { nodeId, study, routing } of cases) {
+        const applicable = audit.labels.filter((group) => group.some((set) => set.every((id) =>
+          study.auditCatalog?.candidates.some((item) => item.id === id))));
+        if (!applicable.length) continue;
+        const missed = applicable.filter((group) => !group.some((set) => set.every((id) => routing.includes(id)))).length;
+        const extra = routing.filter((id) => !applicable.some((group) => group.some((set) => set.includes(id)))).length;
+        await progress(input.stateStore, { dimension: "skills", role: study.role, sampleId: job.runId + ":" + nodeId },
+          { comparison: { missed, extra, agreed: !missed && !extra, unresolved: audit.counts.unresolvedObligations } }, call);
+      }
       const source = digestStructured([run.revisions.viewDigest, run.revisions.repositoryId, run.revisions.baseRevision,
         run.revisions.diffBaseRevision, run.revisions.headRevision, run.knowledgePlan?.binding]);
       return {
@@ -847,6 +909,7 @@ export function configureReviewEvaluation(input: {
   }
 
   return {
+    scheduleRouting,
     scheduleKnowledge,
     scheduleSpecialistShadows,
     scheduleComparisonResult,
@@ -886,7 +949,10 @@ export function configureReviewEvaluation(input: {
         try {
           const receipt = await input.stateStore.read({ collection: RECEIPTS, key: evaluationKey(job) }, call);
           if (!receipt) {
-            if (job.kind === "knowledge_retrieval") {
+            if (job.kind === "routing_shadow") {
+              await runRouting(job, call);
+              await commit(job, [], call);
+            } else if (job.kind === "knowledge_retrieval") {
               const { results, outbox } = await runRetrieval(job, call);
               await commit(job, results, call, { outbox });
             } else if (job.kind === "knowledge_update_ablation") {

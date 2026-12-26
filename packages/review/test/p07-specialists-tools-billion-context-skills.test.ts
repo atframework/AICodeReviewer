@@ -164,8 +164,11 @@ describe("P07 — Specialists DAG, Tools/MCP/Pi-Extensions, billion-context & Co
     }
   });
 
-  it("Specialists (T02, T03): 9 roles + 4 subagents, 3-valued logic, concurrent fan-out, required failure blocks publish, optional continues, blind verify", async () => {
-    expect(BUILTIN_SPECIALIST_ROLES).toHaveLength(9);
+  it("Specialists (T02, T03): 10 roles + 4 subagents, 3-valued logic, concurrent fan-out, required failure blocks publish, optional continues, blind verify", async () => {
+    expect(BUILTIN_SPECIALIST_ROLES.map(({ roleId }) => roleId).sort()).toEqual([
+      "access_control", "compatibility", "concurrency", "configuration", "deployment", "memory_safety",
+      "migration", "performance", "recovery", "reliability",
+    ]);
     expect(TARGETED_SUBAGENT_ROLES).toEqual(["evidence", "contract", "state", "fix"]);
 
     // Three-valued logic: missing field -> unknown, not(unknown) -> unknown, all(no, unknown) -> no, any(yes, unknown) -> yes

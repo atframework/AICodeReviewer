@@ -47,12 +47,13 @@ import type {
   SessionSpec,
 } from "@aicr/plugin-sdk/agent";
 import { ContextBackend, CONTEXT_SUMMARY_PURPOSE, DEFAULT_CONTEXT_EXECUTION_CONFIG, type ContextExecutionConfig } from "@aicr/plugin-sdk/context";
-import type { ModelMessage, ModelProvider, ModelReply } from "@aicr/plugin-sdk/contracts/model";
+import type { ModelMessage, ModelProvider, ModelReply, ToolContinuation } from "@aicr/plugin-sdk/contracts/model";
 import { BuiltinTool, CODE_SEARCH_HIT_LIMIT, ToolHookOperation, type ToolDescriptor, type ToolHookRunner, type ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
 import { allocateToolBatchBudgets, computeContextBudget, computePiReserveTokens, createPrefixPolicy, validateCacheUsage, type TimelineStore } from "@aicr/runtime";
 import type { PrefixPlan } from "@aicr/plugin-sdk/context";
 
 import { createPiCompactionHooks, hasOverflowRecovery } from "./compaction.js";
+import { MAX_CONTINUATIONS, mergeOutput, nextOutputPrompt } from "@aicr/runtime";
 import { clipToolNotice, previewPinnedRead } from "./tool-visibility.js";
 
 export interface PiEngineConfig {
@@ -93,6 +94,7 @@ interface ActivePiSession {
   native?: AgentSession;
   running: boolean;
   readonly confirmedCallIds: string[];
+  readonly toolContinuations: Map<string, ToolContinuation>;
   readonly pendingSteerInputs: InputCommand[];
   readonly pendingFollowUpInputs: InputCommand[];
   readonly reviewInputs: Map<string, string>;
@@ -119,19 +121,34 @@ const renderReviewInput = (input: { operationId: string; kind: ReviewInputKind; 
 interface SavedSession {
   readonly checkpoint: Checkpoint;
   readonly entries: readonly FileEntry[];
+  readonly toolContinuations?: readonly [string, ToolContinuation][];
   readonly spec: SessionSpec;
   readonly workspace: string;
   readonly steer: readonly InputCommand[];
   readonly followUp: readonly InputCommand[];
 }
 
-function transcriptMessage(message: Message): ModelMessage {
+// Keep protocol-only fields separate from Pi's public messages, compaction
+// history, hook inputs and timeline. The private checkpoint owns their lifetime.
+function continuationKey(message: AssistantMessage): string {
+  return digestStructured([message.model, message.responseId ?? "", message.content.filter((part) => part.type === "toolCall")]);
+}
+
+function transcriptMessage(message: Message, privateData?: ReadonlyMap<string, ToolContinuation>): ModelMessage {
   const content = typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("");
-  if (message.role === "assistant") return {
-    role: "assistant",
-    content,
-    toolCalls: message.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, name: part.name, args: part.arguments }] : []),
-  };
+  if (message.role === "assistant") {
+    const context = privateData?.get(continuationKey(message));
+    return {
+      role: "assistant",
+      content,
+      ...(message.content.some((part) => part.type === "toolCall") ? { toolBindingRef: message.model } : {}),
+      toolCalls: message.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, name: part.name, args: part.arguments }] : []),
+      ...(context ? {
+        toolContextForBinding: (binding: string) => binding === message.model ? context : undefined,
+        toolContextTokens: Math.ceil(Buffer.byteLength(JSON.stringify(context)) / 3),
+      } : {}),
+    };
+  }
   if (message.role === "toolResult") return { role: "tool", content, toolCallId: message.toolCallId };
   if (message.role === "system") return {
     role: "system",
@@ -182,10 +199,10 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
 
   const execution = config.context ?? DEFAULT_CONTEXT_EXECUTION_CONFIG;
   const contextWindow = config.contextWindow ?? execution.model_window_tokens;
-  const maxOutputTokens = config.maxOutputTokens ?? execution.reserve.output_tokens;
+  const outputReserve = Math.min(config.maxOutputTokens ?? Infinity, execution.reserve.output_tokens);
   const budget = computeContextBudget({
     contextWindow,
-    reserveOutputTokens: maxOutputTokens,
+    reserveOutputTokens: outputReserve,
     safetyTokens: execution.reserve.safety_tokens,
     toolReserveTokens: execution.reserve.tool_tokens,
     triggerTokens: config.triggerTokens ?? execution.compaction.trigger_tokens,
@@ -193,7 +210,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
     targetRatio: execution.compaction.target_ratio,
     ...(execution.max_input_tokens !== undefined ? { maxInputTokens: execution.max_input_tokens } : {}),
   });
-  const reserveTokens = computePiReserveTokens(contextWindow, budget.triggerThreshold, maxOutputTokens);
+  const reserveTokens = computePiReserveTokens(contextWindow, budget.triggerThreshold, outputReserve);
 
   function createSessionRecord(spec: SessionSpec, call: Call, entries?: readonly FileEntry[]): ActivePiSession {
     const sessionId = `pi-${randomUUID()}`;
@@ -226,6 +243,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
       settingsManager,
       running: false,
       confirmedCallIds: [],
+      toolContinuations: new Map(),
       pendingSteerInputs: [],
       pendingFollowUpInputs: [],
       reviewInputs: new Map(),
@@ -254,16 +272,17 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
         }
       }
     }
+    const privateState = rec.toolContinuations.size ? { toolContinuations: [...rec.toolContinuations] } : {};
     const checkpoint: Checkpoint = {
       runId: rec.spec.runId, sessionId: rec.session.sessionId, leaf,
-      digest: digestStructured({ sessionId: rec.session.sessionId, leaf, entries, calls: rec.confirmedCallIds }),
+      digest: digestStructured({ sessionId: rec.session.sessionId, leaf, entries, calls: rec.confirmedCallIds, ...privateState }),
       confirmedCallIds: [...rec.confirmedCallIds],
       pendingInputIds: [...rec.pendingSteerInputs, ...rec.pendingFollowUpInputs].map((input) => input.operationId),
       ...(rec.consumedInputIds.size ? { consumedInputIds: [...rec.consumedInputIds] } : {}),
       resourceSnapshotId: rec.spec.resourceSnapshotId, savedAt: now(),
     };
     const saved: SavedSession = {
-      checkpoint, entries, spec: rec.spec, workspace: workspaceFor(call),
+      checkpoint, entries, ...privateState, spec: rec.spec, workspace: workspaceFor(call),
       steer: [...rec.pendingSteerInputs], followUp: [...rec.pendingFollowUpInputs],
     };
     if (config.checkpointStore) await config.checkpointStore.savePrivateArtifact(rec.spec.runId, checkpoint.digest, JSON.stringify(saved), call);
@@ -311,7 +330,8 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
 
       async function executeSession() {
         signal.throwIfAborted();
-        const maxSends = input.turn.remaining.maxCalls ?? rec!.spec.limits.maxCalls ?? 2_048;
+        const maxSends = Math.min(input.turn.remaining.maxCalls ?? Infinity, rec!.spec.limits.maxCalls ?? 2_048);
+        let remainingCost = Math.min(input.turn.remaining.costMicros ?? Infinity, rec!.spec.limits.costMicros ?? Infinity);
         const appliedProposal = "aicr_context_proposal_attempted";
         let requestPending: string | undefined;
         let proposalUsed = rec!.sessionManager.getBranch().some((entry) => entry.type === "custom" && entry.customType === appliedProposal);
@@ -425,7 +445,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
           baseUrl: "http://127.0.0.1", api: API, apiKey: "aicr-host-broker",
           models: [{
             id: rec!.spec.modelBinding, name: rec!.spec.modelBinding, reasoning: false, input: ["text"],
-            contextWindow, maxTokens: maxOutputTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow, maxTokens: config.maxOutputTokens ?? contextWindow, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           }],
           streamSimple(model, context, options) {
             const stream = createAssistantMessageEventStream();
@@ -439,7 +459,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               }
               if (++sends > maxSends) throw createSdkError(ErrorCode.QuotaExceeded, "errors.pi_session_model_limit");
               const transcript = collapseSystemMessages(context);
-              const messages = transcript.messages.map(transcriptMessage);
+              const messages = transcript.messages.map((message) => transcriptMessage(message, rec!.toolContinuations));
               // Pi's summarization requests have no tools. Forward only the active set
               // from the SDK transcript, intersected with this node's authorized catalogue.
               const activeTools = new Set(summary ? [] : getCurrentTools(transcript.messages).map(({ name }) => name));
@@ -449,7 +469,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               const inputTokens = transcript.messages.reduce((total, message, index) => {
                 // The serialized envelope includes tool call arguments and call IDs.
                 const bytes = Buffer.byteLength(JSON.stringify(messages[index]!));
-                return total + Math.max(estimateTokens(message), Math.ceil(bytes / 3)) + 4;
+                return total + Math.max(estimateTokens(message), Math.ceil(bytes / 3)) + (messages[index]?.toolContextTokens ?? 0) + 4;
               }, toolTokens + 16);
               if (inputTokens > budget.hardLimit) {
                 throw createSdkError(ErrorCode.ContextOverflow, "errors.pi_context_limit_exceeded", {
@@ -480,44 +500,88 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               }, scopedCall);
               const prefixDiff = prefixPlan && lastPrefixPlan ? await prefixPolicy.explain(lastPrefixPlan, prefixPlan, scopedCall) : undefined;
               await emit("model.request", {
-                turn: input.turn.turn + sends - 1, purpose, modelRef: model.id, messages, tools: requestTools,
+                turn: input.turn.turn + sends - 1, purpose, modelRef: model.id,
+                messages: messages.map(({ role, content, toolCalls, toolCallId }) => ({ role, content, toolCalls, toolCallId })), tools: requestTools,
                 inputTokens, toolTokens, hardLimit: budget.hardLimit, triggerThreshold: budget.triggerThreshold,
                 ...(prefixPlan ? { prefixDigest: prefixPlan.prefixDigest, stablePrefixSegments: prefixPlan.stablePrefixIds.length } : {}),
                 ...(prefixDiff ? { firstDiffSegmentId: prefixDiff.firstDiffSegmentId, prefixDiffReason: prefixDiff.reasonCode } : {}),
               });
               const modelSignal = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
-              const reply = await config.modelProvider.complete({
-                purpose, modelRef: rec!.spec.modelBinding, messages,
-                tools: requestTools,
-                ...(prefixPlan ? { cacheHint: { stablePrefixSegments: prefixPlan.stablePrefixIds.length } } : {}),
-                limits: { ...rec!.spec.limits, maxTokens: Math.min(rec!.spec.limits.maxTokens ?? maxOutputTokens,
-                  maxOutputTokens, summary ? Math.max(1, Math.floor(budget.targetTokens / 2)) : maxOutputTokens) },
-              }, { ...scopedCall, signal: modelSignal });
-              rec!.confirmedCallIds.push(reply.requestId);
-              if (prefixPlan) {
-                const usageCheck = validateCacheUsage(reply.usage);
-                await emit("context.prefix_observed", {
-                  requestId: reply.requestId,
-                  prefixDigest: prefixPlan.prefixDigest,
-                  matchedSegments: prefixDiff?.matchedSegments ?? prefixPlan.stablePrefixIds.length,
-                  firstDiffSegmentId: prefixDiff?.firstDiffSegmentId ?? null,
-                  reasonCode: prefixDiff?.reasonCode ?? "initial",
-                  validForRatio: usageCheck.validForRatio,
-                  ...(usageCheck.anomalyReason ? { anomalyReason: usageCheck.anomalyReason } : {}),
-                  inputTokens: reply.usage?.inputTokens ?? 0,
-                  cacheReadTokens: reply.usage?.cacheReadTokens ?? 0,
-                });
-                lastPrefixPlan = prefixPlan;
-              }
-              await emit("model.completed", { purpose, requestId: reply.requestId, modelRef: reply.modelRef ?? model.id,
-                content: reply.content, toolCalls: reply.toolCalls, usage: reply.usage });
-              modelSignal.throwIfAborted();
-              if (summary && (reply.finishReason !== "stop" || !reply.content.trim() || reply.toolCalls.length)) {
-                throw createSdkError(ErrorCode.InvalidContract, "errors.pi_compaction_summary_response");
-              }
-              if (reply.finishReason === "interrupted" || reply.finishReason === "content_filter" ||
-                  (reply.finishReason === "length" && reply.toolCalls.length > 0)) {
-                throw createSdkError(ErrorCode.TransportError, "errors.pi_incomplete_response");
+              let partial = "";
+              let reply: ModelReply;
+              for (let continuation = 0; ; continuation++) {
+                const extra = continuation ? nextOutputPrompt(partial, budget.hardLimit - inputTokens + toolTokens) : [];
+                const tokens = continuation && extra
+                  ? inputTokens - toolTokens + Math.ceil(Buffer.byteLength(JSON.stringify(extra)) / 3) + 8
+                  : inputTokens;
+                const maxTokens = Math.min(
+                  contextWindow - execution.reserve.safety_tokens - tokens,
+                  config.maxOutputTokens ?? Infinity,
+                  rec!.spec.limits.maxTokens ?? Infinity,
+                  input.turn.remaining.maxTokens ?? Infinity,
+                  summary ? Math.max(1, Math.floor(budget.targetTokens / 2)) : Infinity,
+                );
+                if (!extra || tokens > budget.hardLimit || maxTokens < 1) {
+                  throw createSdkError(ErrorCode.InvalidContract, "errors.pi_incomplete_response");
+                }
+                if (continuation) {
+                  sends++;
+                  await emit("model.request", { turn: input.turn.turn + sends - 1, purpose, modelRef: model.id,
+                    outputContinuation: true, inputTokens: tokens, toolTokens: 0, hardLimit: budget.hardLimit });
+                }
+                modelSignal.throwIfAborted();
+                if (remainingCost <= 0) throw createSdkError(ErrorCode.QuotaExceeded, "errors.model_output_budget");
+                reply = await config.modelProvider.complete({
+                  purpose, modelRef: rec!.spec.modelBinding, messages: [...messages, ...extra],
+                  ...(continuation ? { outputContinuation: true } : { tools: requestTools }),
+                  ...(prefixPlan && !continuation ? { cacheHint: { stablePrefixSegments: prefixPlan.stablePrefixIds.length } } : {}),
+                  limits: { ...rec!.spec.limits, maxTokens, ...(Number.isFinite(remainingCost) ? { costMicros: remainingCost } : {}) },
+                }, { ...scopedCall, signal: modelSignal });
+                rec!.confirmedCallIds.push(reply.requestId);
+                if (Number.isFinite(remainingCost)) {
+                  // With a binding budget an unpriced send cannot authorize another.
+                  remainingCost -= reply.usage?.costMicros ?? remainingCost;
+                }
+                if (prefixPlan && !continuation) {
+                  const usageCheck = validateCacheUsage(reply.usage);
+                  await emit("context.prefix_observed", {
+                    requestId: reply.requestId,
+                    prefixDigest: prefixPlan.prefixDigest,
+                    matchedSegments: prefixDiff?.matchedSegments ?? prefixPlan.stablePrefixIds.length,
+                    firstDiffSegmentId: prefixDiff?.firstDiffSegmentId ?? null,
+                    reasonCode: prefixDiff?.reasonCode ?? "initial",
+                    validForRatio: usageCheck.validForRatio,
+                    ...(usageCheck.anomalyReason ? { anomalyReason: usageCheck.anomalyReason } : {}),
+                    inputTokens: reply.usage?.inputTokens ?? 0,
+                    cacheReadTokens: reply.usage?.cacheReadTokens ?? 0,
+                  });
+                  lastPrefixPlan = prefixPlan;
+                }
+                const content = mergeOutput(partial, reply.content);
+                await emit("model.completed", { purpose, requestId: reply.requestId, modelRef: reply.modelRef ?? model.id,
+                  ...(reply.executedModel ? { executedModel: reply.executedModel } : {}),
+                  content, toolCalls: reply.finishReason === "length" ? [] : reply.toolCalls, usage: reply.usage,
+                  finishReason: reply.finishReason, ...(continuation ? { outputContinuation: true } : {}) });
+                modelSignal.throwIfAborted();
+                if (summary && (reply.finishReason !== "stop" || !reply.content.trim() || reply.toolCalls.length)) {
+                  throw createSdkError(ErrorCode.InvalidContract, "errors.pi_compaction_summary_response");
+                }
+                if (reply.finishReason === "interrupted" || reply.finishReason === "content_filter" ||
+                    (reply.toolCalls.length && (continuation || reply.finishReason === "length"))) {
+                  throw createSdkError(ErrorCode.TransportError, "errors.pi_incomplete_response");
+                }
+                const advanced = content.slice(partial.length).trim().length > 0;
+                if (reply.finishReason !== "length" && (!continuation || advanced)) {
+                  reply = { ...reply, content };
+                  break;
+                }
+                if (!advanced || continuation >= MAX_CONTINUATIONS || sends >= maxSends || remainingCost <= 0 ||
+                    now() >= Math.min(call.deadlineMs, call.scope.deadlineMs, rec!.spec.limits.deadlineMs ?? Infinity,
+                      input.turn.remaining.deadlineMs ?? Infinity)) {
+                  await emit("model.incomplete", { requestId: reply.requestId, finishReason: "length", continuation });
+                  throw createSdkError(ErrorCode.InvalidContract, "errors.pi_incomplete_response");
+                }
+                partial = content;
               }
               const callIds = new Set<string>();
               for (const { id, name } of reply.toolCalls) {
@@ -532,6 +596,9 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
                 }
               }
               const message = toAssistant(reply, model.id, now());
+              if (reply.toolCalls.length && reply.toolContinuation) {
+                rec!.toolContinuations.set(continuationKey(message), reply.toolContinuation());
+              }
               if (!summary) resultBudgets = allocateToolBatchBudgets({
                 availableTokens: Math.max(0, budget.hardLimit - inputTokens - estimateTokens(message) - 4),
                 items: reply.toolCalls.map(({ id, name }) => ({
@@ -822,13 +889,14 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
       if (!saved || saved.workspace !== workspaceFor(call) ||
           saved.checkpoint.resourceSnapshotId !== ckpt.resourceSnapshotId || saved.checkpoint.leaf !== ckpt.leaf ||
           digestStructured({ sessionId: saved.checkpoint.sessionId, leaf: ckpt.leaf, entries: saved.entries,
-            calls: saved.checkpoint.confirmedCallIds }) !== ckpt.digest) {
+            calls: saved.checkpoint.confirmedCallIds, ...(saved.toolContinuations ? { toolContinuations: saved.toolContinuations } : {}) }) !== ckpt.digest) {
         throw createSdkError(ErrorCode.NotFound, "errors.pi_checkpoint_not_found");
       }
       const restored = createSessionRecord(saved.spec, call, saved.entries);
       if (restored.sessionManager.getEntry(ckpt.leaf)) restored.sessionManager.branch(ckpt.leaf);
       restored.leaf = ckpt.leaf;
       restored.confirmedCallIds.push(...saved.checkpoint.confirmedCallIds);
+      for (const [key, value] of saved.toolContinuations ?? []) restored.toolContinuations.set(key, value);
       restored.pendingSteerInputs.push(...saved.steer);
       restored.pendingFollowUpInputs.push(...saved.followUp);
       for (const id of saved.checkpoint.consumedInputIds ?? []) restored.consumedInputIds.add(id);

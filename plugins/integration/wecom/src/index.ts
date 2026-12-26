@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import { renderImSummaryMessage } from "@aicr/plugin-output-im-render";
 import {
@@ -7,10 +7,12 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  type BodyRef,
+  type Call,
   type ContributionId,
   type Receipt,
 } from "@aicr/plugin-sdk";
-import type { Feedback, FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
+import { verifiedFeedback, type Feedback, type FeedbackEvent } from "@aicr/plugin-sdk/contracts/feedback";
 import type {
   Envelope,
   Principal,
@@ -21,9 +23,10 @@ import type {
   Subscription,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, imReceiptReference, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
+import { verifyWeComPayload, wecomFeedback } from "./feedback.js";
 
 export type WeComChannelKind = "wecom_webhook" | "wecom_app";
 
@@ -38,7 +41,7 @@ export const WECOM_LOCALES = {
   },
 } as const;
 
-export interface WeComReportData {
+export interface WeComReportData extends DeliveryNotice {
   readonly runId: string;
   readonly repo: string;
   readonly revision: string;
@@ -66,6 +69,8 @@ export interface WeComBinding {
 export interface WeComPluginConfig {
   readonly callbackPath?: string;
   readonly callbackToken?: string;
+  readonly encryptKey?: string;
+  readonly receiverId?: string;
   readonly defaultWorkspaceId?: string;
   readonly readEnvelopeBody: (bodyRefId: string) => Buffer | undefined;
   readonly stateStore?: StateStore;
@@ -81,16 +86,14 @@ const FEEDBACK_COLLECTION = "wecom_feedback_events";
 const WECOM_WEBHOOK_TEXT_BYTES = 2048;
 
 export const wecomIncomingWebhook = {
-  payload(text: string) {
-    const bytes = Buffer.from(text, "utf8");
-    // A streaming decode discards a partial final UTF-8 character at the limit.
-    const content = new TextDecoder().decode(bytes.subarray(0, WECOM_WEBHOOK_TEXT_BYTES), { stream: true });
-    return { msgtype: "text", text: { content } };
+  payload(text: string, notice?: DeliveryNotice) {
+    return { msgtype: "text", text: { content: formatDeliveryNotice(text, WECOM_WEBHOOK_TEXT_BYTES, notice) } };
   },
   confirm(status: number, body: string) {
     if (status !== 200) return undefined;
-    const result = JSON.parse(body) as { readonly errcode?: unknown } | null;
-    return result?.errcode === 0 ? {} : undefined;
+    const result = JSON.parse(body) as { errcode?: unknown; msgid?: unknown; aibotid?: unknown; chatid?: unknown } | null;
+    if (result?.errcode !== 0) return undefined;
+    return imReceiptReference("wecom", result.msgid, result.aibotid, result.chatid);
   },
 } as const;
 
@@ -117,21 +120,14 @@ export function createWeComIntegration(config: WeComPluginConfig): {
   let wsClosed = false;
   let ackOffset = 0;
 
+  const verified = new WeakMap<BodyRef, ReturnType<typeof verifyWeComPayload>>();
+  const challenges = new WeakMap<Call, string>();
   const verifier: RequestVerifier = {
-    async verifyRaw({ headers }): Promise<Principal> {
+    async verifyRaw({ bodyRef, headers, at }): Promise<Principal> {
       const token = config.callbackToken;
-      if (!token) {
-        return { domain: "wecom", externalId: "wecom-callback", authStrength: "signature", scopes: ["trigger:invoke"] };
-      }
-      const query = new URLSearchParams(headers["x-aicr-query"] ?? "");
-      const msgSig = query.get("msg_signature") ?? headers["x-wecom-signature"] ?? "";
-      const timestamp = query.get("timestamp") ?? "";
-      const nonce = query.get("nonce") ?? "";
-      const echostr = query.get("echostr") ?? "";
-      const expected = createHash("sha1").update([token, timestamp, nonce, echostr].sort().join("")).digest("hex");
-      if (msgSig !== expected) {
-        throw createSdkError(ErrorCode.Denied, "errors.wecom_invalid_signature");
-      }
+      const raw = config.readEnvelopeBody(bodyRef.id);
+      if (!token || !config.encryptKey || !raw) throw createSdkError(ErrorCode.Denied, "errors.wecom_invalid_signature");
+      verified.set(bodyRef, verifyWeComPayload(raw, headers, at, token, config.encryptKey, config.receiverId));
       return { domain: "wecom", externalId: "wecom-callback", authStrength: "signature", scopes: ["trigger:invoke"] };
     },
     async replayKey(envelope) {
@@ -141,23 +137,32 @@ export function createWeComIntegration(config: WeComPluginConfig): {
 
   const trigger: Trigger = {
     async routes(): Promise<readonly Route[]> {
-      const authMode = config.callbackToken ? "signature" : "none";
+      const authMode = config.callbackToken || config.encryptKey ? "signature" : "none";
       return [
         { method: "GET", path: callbackPath, contentTypes: ["*/*"], maxBodyBytes: 64 * 1024, authMode, timeoutMs: 5_000 },
         { method: "POST", path: callbackPath, contentTypes: ["application/json", "application/xml", "text/xml"], maxBodyBytes: 2 * 1024 * 1024, authMode, timeoutMs: 10_000 },
       ];
     },
-    async normalize({ envelope, principal }): Promise<readonly ReviewIntent[]> {
-      if (envelope.method === "GET") return [];
-      const raw = config.readEnvelopeBody(envelope.bodyRef.id);
-      if (!raw || raw.byteLength === 0) return [];
-      let payload: Record<string, unknown>;
-      try {
-        payload = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
-      } catch {
+    async normalize({ envelope, principal }, call): Promise<readonly ReviewIntent[]> {
+      const callback = verified.get(envelope.bodyRef);
+      if (envelope.method === "GET") {
+        if (!callback || !("echo" in callback)) throw createSdkError(ErrorCode.Denied, "errors.wecom_invalid_signature");
+        challenges.set(call, callback.echo);
         return [];
       }
-      const text = String(payload["text"] ?? payload["content"] ?? "").trim();
+      if (callback && "echo" in callback) throw createSdkError(ErrorCode.Denied, "errors.wecom_invalid_signature");
+      let payload: Record<string, unknown>;
+      if (callback) {
+        if (callback.payload.quote) return [];
+        payload = callback.payload;
+      } else {
+        if (config.callbackToken || config.encryptKey || principal.domain !== "wecom") return [];
+        const raw = config.readEnvelopeBody(envelope.bodyRef.id);
+        if (!raw?.length) return [];
+        payload = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+      }
+      const text = String(callback?.payload.text?.content ?? payload["text"] ?? payload["content"] ?? "").trim();
+      if (/\bAICR-[a-f0-9]{12}\b/iu.test(text)) return [];
       const eventId = String(payload["msgid"] ?? payload["eventId"] ?? envelope.bodyRef.digest);
       const workspaceId = String(payload["workspaceId"] ?? envelope.headers["x-aicr-workspace"] ?? defaultWs);
       const repo = String(payload["repositoryId"] ?? "default/repo");
@@ -198,7 +203,12 @@ export function createWeComIntegration(config: WeComPluginConfig): {
       }
       return [];
     },
-    async ack(receipt: Receipt): Promise<ProtocolReply> {
+    async ack(receipt: Receipt, call): Promise<ProtocolReply> {
+      if (config.callbackToken) {
+        const echo = challenges.get(call) ?? "";
+        challenges.delete(call);
+        return { status: 200, headers: { "content-type": "text/plain; charset=utf-8" }, body: echo };
+      }
       return {
         status: receipt.reasonCode === "deduplicated" ? 200 : 202,
         body: { accepted: true, provider: "wecom", receiptId: receipt.id, state: receipt.state },
@@ -235,14 +245,15 @@ export function createWeComIntegration(config: WeComPluginConfig): {
     const member = report.committerEmail
       ? config.directory?.find((m) => m.email.toLowerCase() === report.committerEmail!.toLowerCase())
       : undefined;
-    const text = renderImSummaryMessage({
+    const text = formatDeliveryNotice(renderImSummaryMessage({
       locale: report.locale ?? "zh-CN",
       repo: report.repo,
       revision: report.revision,
       findingCount: report.findings.length,
+      incomplete: !!report.uncoveredNodes?.length,
       summary: report.summary,
       ...(member ? { mentions: [`@${member.wecomUserId}`] } : {}),
-    });
+    }), WECOM_WEBHOOK_TEXT_BYTES, report);
     return {
       msgtype: "markdown",
       markdown: { content: text },
@@ -257,7 +268,7 @@ export function createWeComIntegration(config: WeComPluginConfig): {
       if (!binding) throw createSdkError(ErrorCode.NotFound, "errors.wecom_binding_not_found");
       if (!config.resolveReport) throw createSdkError(ErrorCode.InvalidContract, "errors.wecom_report_resolver_missing");
       const report = await config.resolveReport(input.resultRef);
-      const skip = report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
+      const skip = !report.uncoveredNodes?.length && report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
       const body = buildPayload(binding, report);
       const digest = digestStructured({ target: input.target, kind: binding.channelKind, body, skip });
       const id = `wc-${randomUUID()}`;
@@ -295,15 +306,14 @@ export function createWeComIntegration(config: WeComPluginConfig): {
           signal: call.signal,
         });
         if (resp.status >= 200 && resp.status < 300) {
-          let externalId = `wc-ext-${intent.id}`;
-          try {
-            const j = (await resp.json()) as { readonly msgid?: string; readonly id?: string };
-            if (j.msgid) externalId = j.msgid;
-            else if (j.id) externalId = j.id;
-          } catch {
-            // ok
+          const parsed = await resp.json() as { readonly errcode?: number; readonly id?: string; readonly msgid?: string };
+          const externalId = parsed.msgid ?? parsed.id;
+          const receipt = { id: `rcpt-wc-${intent.id}`, operationId: call.operationId, at: now(), digest: intent.digest };
+          if (parsed.errcode !== undefined && parsed.errcode !== 0) {
+            return { ...receipt, state: "rejected", reasonCode: "provider_rejected" };
           }
-          if (config.stateStore) {
+          if (parsed.errcode !== 0 && !externalId) return { ...receipt, state: "unknown", reasonCode: "response_unverified" };
+          if (config.stateStore && externalId) {
             await config.stateStore.commit(
               {
                 preconditions: [],
@@ -312,7 +322,7 @@ export function createWeComIntegration(config: WeComPluginConfig): {
               call,
             );
           }
-          return { id: `rcpt-wc-${intent.id}`, operationId: call.operationId, state: "confirmed", at: now(), digest: intent.digest, remoteRef: externalId };
+          return { ...receipt, state: "confirmed", ...(externalId ? { remoteRef: externalId } : {}) };
         }
         return {
           id: `rcpt-wc-err-${intent.id}`,
@@ -329,16 +339,10 @@ export function createWeComIntegration(config: WeComPluginConfig): {
   };
 
   const feedback: Feedback = {
-    async normalize(envelope): Promise<FeedbackEvent> {
-      return {
-        sourceEventId: envelope.eventId ?? envelope.bodyRef.digest,
-        externalObjectId: envelope.headers["x-aicr-external-id"] ?? "unknown",
-        actor: { domain: "wecom", externalId: envelope.headers["x-aicr-actor"] ?? "user", authStrength: "signature", scopes: ["feedback:write"] },
-        action: (envelope.headers["x-aicr-feedback-action"] ?? "comment") as FeedbackEvent["action"],
-        ...(envelope.headers["x-aicr-feedback-text"] ? { text: envelope.headers["x-aicr-feedback-text"] } : {}),
-        at: envelope.receivedAt,
-      };
-    },
+    ...verifiedFeedback("wecom", (input) => {
+      const callback = verified.get(input.envelope.bodyRef);
+      return callback && "payload" in callback ? wecomFeedback(input, callback.payload) : null;
+    }),
     async correlate(externalObjectId, call) {
       if (!config.stateStore) return null;
       const row = await config.stateStore.read<{ readonly resultRef: string; readonly runId: string }>({ collection: CORRELATION_COLLECTION, key: externalObjectId }, call);

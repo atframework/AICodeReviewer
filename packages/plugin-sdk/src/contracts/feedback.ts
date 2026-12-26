@@ -1,6 +1,28 @@
-import type { Call, Change, Receipt } from "../schemas/index.js";
+import { z } from "zod";
+
+import { createSdkError, ErrorCode } from "../errors/index.js";
+import { digestStructured, type Call, type Change, type Receipt } from "../schemas/index.js";
 import type { CaseSet, Trial } from "./evaluation.js";
 import type { Envelope, Principal } from "./ingress.js";
+
+const category = z.enum(["confirmed", "false_positive", "duplicate", "missed", "fixed", "harmful", "comment"]);
+const findingId = z.string().regex(/^[a-f0-9]{16}$/u);
+
+export const feedbackClassificationSchema = z.strictObject({
+  category,
+  findingId: findingId.nullish(),
+  rootCause: z.string().trim().min(1).max(256).nullish(),
+  confidence: z.number().min(0).max(1),
+  reason: z.string().trim().min(1).max(512),
+});
+
+export const feedbackReviewSchema = z.strictObject({
+  id: z.string().regex(/^[a-f0-9]{64}$/u),
+  expectedVersion: z.number().int().positive(),
+  action: z.enum(["confirm", "correct", "ignore"]),
+  category: category.optional(),
+  findingId: findingId.optional(),
+}).refine((input) => input.action === "correct" ? !!input.category : !input.category && !input.findingId);
 
 export interface FeedbackEvent {
   readonly sourceEventId: string;
@@ -11,10 +33,121 @@ export interface FeedbackEvent {
   readonly at: number;
 }
 
+export interface InboundFeedbackEvent extends FeedbackEvent {
+  /** Stable within the conversation, across edits, recalls and delivery retries. */
+  readonly messageId: string;
+  readonly replyToId?: string;
+  readonly chatId?: string;
+  readonly repositoryId?: string;
+  readonly targetKind?: "issue" | "pull_request" | "commit";
+  readonly targetId?: string;
+  readonly revision?: string;
+  /** A platform recall with no user ID must match an already authorized original event. */
+  readonly actorFromOriginal?: true;
+  /** Editing away the mention temporarily withdraws an opinion. Only a
+   * confirmed platform delete/recall permanently closes that message. */
+  readonly mentionRemoved?: true;
+}
+
+export interface InboundFeedbackInput {
+  readonly envelope: Envelope;
+  /** Obtained by the host verifier for this envelope, never taken from a client header. */
+  readonly principal: Principal;
+  readonly applicationId: string;
+}
+
 export interface Feedback {
-  normalize(envelope: Envelope, call: Call): Promise<FeedbackEvent>;
+  normalize(envelope: Envelope, call: Call, verified?: Omit<InboundFeedbackInput, "envelope">): Promise<FeedbackEvent>;
+  normalizeInbound?(input: InboundFeedbackInput, call: Call): Promise<InboundFeedbackEvent | null>;
   correlate(externalObjectId: string, call: Call): Promise<{ readonly resultRef: string; readonly runId: string } | null>;
   apply(change: Change<FeedbackEvent>, call: Call): Promise<Receipt>;
+}
+
+/** Both entry points require a verified transport identity and a configured recipient. */
+export function verifiedFeedback(
+  domain: string,
+  parse: (input: InboundFeedbackInput, call: Call) => InboundFeedbackEvent | null,
+): Required<Pick<Feedback, "normalize" | "normalizeInbound">> {
+  async function normalizeInbound(input: InboundFeedbackInput, call: Call) {
+    call.signal.throwIfAborted();
+    if (!input.applicationId.trim() || input.principal.domain !== domain ||
+        (input.principal.authStrength !== "signature" && input.principal.authStrength !== "token")) return null;
+    return parse(input, call);
+  }
+  return {
+    normalizeInbound,
+    async normalize(envelope, call, verified) {
+      const result = verified && await normalizeInbound({ envelope, ...verified }, call);
+      if (!result) throw createSdkError(ErrorCode.Denied, "errors.feedback_unverified_or_unrelated");
+      return result;
+    },
+  };
+}
+
+function withoutMention(body: unknown, applicationId: string): string | undefined {
+  if (typeof body !== "string" || body.length > 65_536 || /^\/(?:aicr|review)\b/iu.test(body.trimStart())) return;
+  const name = applicationId.trim().replace(/^@/u, "").replace(/\[bot\]$/iu, "").toLowerCase();
+  if (!name) return;
+  let found = false;
+  let fence: string | undefined;
+  const text = body.split(/\r?\n/u).map((line) => {
+    const delimiter = /^\s*(~~~|```)/u.exec(line)?.[1];
+    if (delimiter) {
+      if (!fence || fence === delimiter) fence = fence ? undefined : delimiter;
+      return line;
+    }
+    if (fence || /^\s*>/u.test(line)) return line;
+    return line.replace(/`[^`]*`|(^|[\s(（，。:：,])@([\w.-]+)(?:\[bot\])?(?![\w./-])/giu,
+      (full, prefix, user) => {
+        if (!user || user.toLowerCase() !== name) return full;
+        found = true;
+        return prefix;
+      });
+  }).join("\n").trim();
+  return found ? text : undefined;
+}
+
+/** Normalize a verified comment using stable IDs from the signed payload.
+ * A delivery header alone cannot identify the author or a comment revision. */
+export function mentionFeedback(input: InboundFeedbackInput, comment: {
+  readonly action: unknown;
+  readonly repositoryId: unknown;
+  readonly targetKind: NonNullable<InboundFeedbackEvent["targetKind"]>;
+  readonly targetId: unknown;
+  readonly revision?: unknown;
+  readonly authorId: unknown;
+  readonly actorId: unknown;
+  readonly messageId: unknown;
+  readonly replyToId?: unknown;
+  readonly body: unknown;
+  readonly previousBody?: unknown;
+  readonly timestamp: unknown;
+}): InboundFeedbackEvent | null {
+  const { envelope, principal, applicationId } = input;
+  const { repositoryId, targetKind, action, authorId, actorId, messageId } = comment;
+  const numericId = (id: unknown): id is number => typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+  if (typeof repositoryId !== "string" || !repositoryId || !numericId(messageId) || !numericId(actorId) ||
+      actorId !== authorId || (action !== "created" && action !== "edited" && action !== "deleted")) return null;
+  if (targetKind === "commit" ? typeof comment.targetId !== "string" || !comment.targetId : !numericId(comment.targetId)) return null;
+  const targetId = String(comment.targetId);
+  const replyToId = numericId(comment.replyToId) ? String(comment.replyToId) : undefined;
+  const text = withoutMention(comment.body, applicationId);
+  const removed = action === "edited" && text === undefined && withoutMention(comment.previousBody, applicationId) !== undefined;
+  if (!removed && action !== "deleted" && !text) return null;
+  const outcome = removed || action === "deleted" ? "withdraw" : action === "edited" ? "edit" : "comment";
+  const timestamp = typeof comment.timestamp === "string" ? Date.parse(comment.timestamp) : NaN;
+  const at = Number.isFinite(timestamp) ? timestamp : envelope.receivedAt;
+  const sourceEventId = digestStructured([principal.domain, repositoryId, targetKind, targetId, messageId,
+    outcome, removed, Number.isFinite(timestamp) ? timestamp : null, text ?? null]);
+  return {
+    sourceEventId, messageId: String(messageId), externalObjectId: replyToId ?? targetId,
+    actor: { domain: principal.domain, externalId: String(actorId), authStrength: principal.authStrength, scopes: ["feedback:write"] },
+    action: outcome, at, repositoryId, targetKind, targetId,
+    ...(replyToId ? { replyToId } : {}),
+    ...(removed ? { mentionRemoved: true } : {}),
+    ...(typeof comment.revision === "string" && comment.revision ? { revision: comment.revision } : {}),
+    ...(outcome !== "withdraw" && text ? { text } : {}),
+  };
 }
 
 export interface QualitySignal {

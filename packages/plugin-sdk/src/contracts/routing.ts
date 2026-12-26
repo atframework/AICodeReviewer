@@ -49,6 +49,8 @@ export interface SpecialistRoleDescriptor {
   readonly timeoutMs: number;
   readonly conflicts: readonly string[];
   readonly dependsOnRoles?: readonly string[];
+  /** Additional repository-relative globs from the admitted workspace policy. */
+  readonly extraPaths?: readonly string[];
 }
 
 export interface SpecialistFinding {
@@ -94,12 +96,19 @@ export interface ReviewPlan {
   readonly planVersion: number;
   readonly nodes: readonly PlanNode[];
   readonly skippedRoles: readonly { readonly roleId: string; readonly reasonCode: string }[];
+  readonly limitExceptions?: readonly { readonly roleId: string; readonly reasonCode: "required" | "high_risk" }[];
   readonly skillChoices?: Readonly<Record<string, readonly string[]>>;
   readonly revisionBasisRef?: Ref & { readonly line?: number; readonly roleId?: string; readonly dependsOn?: readonly string[] };
 }
 
 export interface Planner {
-  propose(input: { readonly facts: Readonly<Record<string, unknown>>; readonly roles: readonly SpecialistRoleDescriptor[]; readonly catalogs?: Readonly<Record<string, readonly string[]>> }, call: Call): Promise<ReviewPlan>;
+  propose(input: {
+    readonly facts: Readonly<Record<string, unknown>>;
+    readonly roles: readonly SpecialistRoleDescriptor[];
+    /** Preserve dispatched checks when the main reviewer requests additional coverage. */
+    readonly current?: ReviewPlan;
+    readonly catalogs?: Readonly<Record<string, readonly string[]>>;
+  }, call: Call): Promise<ReviewPlan>;
   revise(input: { readonly current: ReviewPlan; readonly newEvidenceRef: Ref & { readonly line?: number; readonly roleId?: string; readonly dependsOn?: readonly string[] }; readonly catalogs?: Readonly<Record<string, readonly string[]>> }, call: Call): Promise<ReviewPlan>;
 }
 

@@ -24,6 +24,7 @@ import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import type { ReviewPipeline, ReviewRunRecord } from "@aicr/review";
 import {
   DEFAULT_WORKSPACE_MODEL_SLOTS,
+  readConfigSecret,
   resolveBackgroundBudgetPolicy,
   type BackgroundBudgetLedger,
   type EffectiveWorkspacePlatformConfig,
@@ -83,7 +84,7 @@ export interface AdminObservabilityDeps {
   readonly pipeline: ReviewPipeline;
   readonly budgetLedger: BackgroundBudgetLedger;
   readonly modelCapacity: ModelCapacityLedger;
-  readonly platformConfig?: PluginPlatformConfig;
+  readonly platformConfig?: PluginPlatformConfig | undefined;
   readonly resolveWorkspaceConfig: (workspaceId: string) => EffectiveWorkspacePlatformConfig | undefined;
   readonly listMountedRoutes: () => readonly MountedRouteSummary[];
   readonly sharedWebhookRoutes: ReadonlySet<string>;
@@ -350,13 +351,16 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
         const parsed = URL.parse(b.endpoint);
         const sanitizedEndpoint = parsed ? `${parsed.origin}${parsed.pathname.replace(/\/+$/u, "")}` : b.endpoint;
         const poolName = effective?.model_chain.rate_limit_pools[alias] ?? `gateway:${digestStructured(parsed?.origin ?? b.endpoint).slice(0, 10)}`;
-        const credentialInjected = b.api_key_env ? Boolean(process.env[b.api_key_env]?.trim()) : true;
+        const credentialInjected = b.api_key_env ? Boolean(readConfigSecret(deps.platformConfig, b.api_key_env)?.trim()) : true;
         const visibleWorkspaces = allowedSet ? b.workspaces.filter((ws) => allowedSet.has(ws)) : [...b.workspaces];
         return {
           alias,
           provider: b.provider,
           endpoint: sanitizedEndpoint,
           model: b.model,
+          supportedReasoningEfforts: b.supported_reasoning_efforts ?? [],
+          ...(b.context_window_tokens ? { contextWindow: b.context_window_tokens } : {}),
+          ...(b.max_output_tokens ? { maxOutputTokens: b.max_output_tokens } : {}),
           pool: poolName,
           authorizedForWorkspace: b.workspaces.includes(workspaceUid),
           workspaces: visibleWorkspaces,
@@ -366,7 +370,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
             ...(b.cache_read_per_mtok_micros !== undefined ? { cacheReadPerMTokMicros: b.cache_read_per_mtok_micros } : {}),
             ...(b.cache_write_per_mtok_micros !== undefined ? { cacheWritePerMTokMicros: b.cache_write_per_mtok_micros } : {}),
           },
-          ...(b.api_key_env ? { credentialEnv: b.api_key_env } : {}),
+          ...(b.api_key_env ? { credentialEnv: b.api_key_env.startsWith("AICR_SEALED_") ? "***" : b.api_key_env } : {}),
           credentialInjected,
         };
       });
@@ -429,7 +433,34 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
       },
     ];
 
-    return { workspaceUid, bindings, slots };
+    if (!effective) return { workspaceUid, bindings, slots };
+    const routing = effective.review_routing;
+    const override = deps.platformConfig?.plugin_platform.workspaces[workspaceUid];
+    for (const tier of ["simple", "medium", "high"] as const) {
+      slots.push({ slot: "review_" + tier, tier: tier === "simple" ? "simple" : "complex",
+        binding: routing.tier_chains[tier] ?? null, source: override?.review_routing?.tier_chains?.[tier] ? "workspace" : "default" });
+    }
+    slots.push({ slot: "review_routing", tier: "simple", binding: routing.chain ?? null,
+      source: override?.review_routing?.chain ? "workspace" : "default" },
+    { slot: "feedback", tier: "simple", binding: effective.feedback.classification_chain ?? null,
+      source: override?.feedback?.classification_chain ? "workspace" : "default" });
+    const chains = Object.entries(effective.resolvedChains).map(([name, chain]) => ({
+      name, maxAttempts: Math.min(chain.maxAttempts, effective.loop_guard.max_logical_decision_attempts),
+      candidates: chain.candidates.map(({ binding, reasoning_effort, max_output_tokens }) => ({
+        binding, ...(reasoning_effort ? { reasoningEffort: reasoning_effort } : {}),
+        ...(max_output_tokens ? { maxOutputTokens: max_output_tokens } : {}),
+      })),
+    }));
+    const evaluations = Object.entries({
+      review_routing: routing.eval_candidates, skill_routing: effective.skills.routing_eval_candidates,
+      specialists: effective.specialists.eval_candidates, knowledge_extractor: effective.knowledge.periodic_audit.eval_candidates,
+      knowledge_audit: effective.knowledge.evaluation.eval_candidates,
+    }).flatMap(([dimension, candidates]) => candidates.map((candidate) => ({ dimension, ...candidate })));
+    return { workspaceUid, bindings, chains, evaluations, slots: slots.map((slot) => {
+      const key = slot.slot === "primary" ? effective.model_chain.requestedChain : slot.binding;
+      const chain = key && effective.resolvedChains[key];
+      return chain ? { ...slot, chain: chain.requestedChain, binding: chain.primary, fallbacks: chain.fallbacks } : slot;
+    }) };
   }
 
   async function getQueueView(

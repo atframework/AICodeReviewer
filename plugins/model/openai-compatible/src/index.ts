@@ -9,7 +9,7 @@ import {
   type ContributionId,
   type Failure,
 } from "@aicr/plugin-sdk";
-import { parseRetryAfterMs } from "@aicr/plugin-sdk/contracts/model";
+
 import type {
   CacheUsage,
   ModelCaps,
@@ -19,7 +19,10 @@ import type {
   ModelRequest,
 } from "@aicr/plugin-sdk/contracts/model";
 
-export interface OpenAiCompatibleConfig {
+import { checkModelResponse, classifyModelFailure, modelOptions, transferableMessages, validateModelOptions, type ModelTransportLimits } from "./transport.js";
+export { checkModelResponse, classifyModelFailure, modelOptions, transferableMessages, validateModelOptions, type ModelTransportLimits } from "./transport.js";
+
+export interface OpenAiCompatibleConfig extends ModelTransportLimits {
   readonly baseUrl: string;
   readonly apiKey?: string;
   readonly defaultHeaders?: Readonly<Record<string, string>>;
@@ -38,6 +41,7 @@ interface RawOpenAiUsage {
 }
 
 interface RawChatCompletionResponse {
+  readonly model?: string;
   readonly id?: string;
   readonly choices?: readonly {
     readonly finish_reason?: string;
@@ -51,34 +55,6 @@ interface RawChatCompletionResponse {
     };
   }[];
   readonly usage?: RawOpenAiUsage;
-}
-
-function classifyHttpFailure(status: number | undefined, body: string | undefined, retryAfterMs?: number): Failure {
-  const lower = (body ?? "").toLowerCase();
-  if (status === 401 || status === 403) {
-    return { code: ErrorCode.Denied, messageKey: "errors.model_auth_denied", retryClass: RetryClass.Permanent, args: { status: status ?? 0 } };
-  }
-  if (status === 402 || lower.includes("insufficient_quota") || lower.includes("quota exceeded")) {
-    return { code: ErrorCode.QuotaExceeded, messageKey: "errors.model_quota_exhausted", retryClass: RetryClass.Quota, args: { status: status ?? 0 },
-      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
-  }
-  if (status === 400 && (lower.includes("context_length") || lower.includes("maximum context") || lower.includes("too many tokens"))) {
-    return { code: ErrorCode.ContextOverflow, messageKey: "errors.model_context_overflow", retryClass: RetryClass.Permanent, args: {} };
-  }
-  if (status === 429) {
-    return {
-      code: ErrorCode.RateLimited,
-      messageKey: "errors.model_rate_limited",
-      retryClass: RetryClass.Transient,
-      args: {},
-      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-    };
-  }
-  if (status === undefined || status === 408 || status >= 500) {
-    return { code: ErrorCode.TransportError, messageKey: "errors.model_upstream_unavailable", retryClass: RetryClass.Transient, args: { status: status ?? 0 },
-      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
-  }
-  return { code: ErrorCode.InvalidContract, messageKey: "errors.model_bad_request", retryClass: RetryClass.Permanent, args: { status } };
 }
 
 export function resolveChatCompletionsEndpoint(baseUrl: string): string {
@@ -135,12 +111,15 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
   }
 
   function buildRequestBody(request: ModelRequest, stream: boolean): Record<string, unknown> {
-    const messages = request.messages.map((m) => {
+    const { effort, max } = modelOptions(request, config);
+    const messages = transferableMessages(request).map((m) => {
       if (m.role === "tool") {
         return { role: "tool", content: m.content, tool_call_id: m.toolCallId ?? "" };
       }
       if (m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0) {
+        const continuation = m.toolContextForBinding?.(request.bindingRef ?? request.modelRef);
         return {
+          ...(continuation && "reasoningContent" in continuation ? { reasoning_content: continuation.reasoningContent } : {}),
           role: "assistant",
           content: m.content || null,
           tool_calls: m.toolCalls.map((tc) => ({
@@ -154,7 +133,8 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
     });
 
     const body: Record<string, unknown> = {
-      model: request.modelRef,
+      // A pre-binding endpoint may choose its own model. Never send the host sentinel.
+      ...(request.modelRef === "@endpoint" ? {} : { model: request.modelRef }),
       messages,
       stream,
     };
@@ -164,9 +144,8 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
         function: { name: t.name, description: t.description, parameters: t.inputSchema },
       }));
     }
-    if (request.limits.maxTokens !== undefined) {
-      body["max_tokens"] = request.limits.maxTokens;
-    }
+    if (max !== undefined) body["max_tokens"] = max;
+    if (effort !== undefined) body["reasoning_effort"] = effort;
     if (stream) {
       body["stream_options"] = { include_usage: true };
     }
@@ -177,6 +156,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
     async capabilities(): Promise<ModelCaps> {
       return {
         streaming: true,
+        supportedReasoningEfforts: config.supportedReasoningEfforts ?? [],
         tools: true,
         structuredOutput: true,
         vision: false,
@@ -185,7 +165,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
     },
 
     async validate(request): Promise<readonly string[]> {
-      const issues: string[] = [];
+      const issues = validateModelOptions(request, config);
       if (!request.modelRef) issues.push("modelRef is required");
       if (request.messages.length === 0) issues.push("messages must not be empty");
       return issues;
@@ -206,42 +186,34 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
         headers["authorization"] = `Bearer ${config.apiKey}`;
       }
 
+      const body = JSON.stringify(buildRequestBody(request, false));
       let resp: Response;
       try {
         resp = await fetchImpl(endpoint, {
           method: "POST",
           headers,
-          body: JSON.stringify(buildRequestBody(request, false)),
+          body,
           signal: call.signal,
         });
       } catch (err) {
         if (call.signal.aborted) {
           throw createSdkError(ErrorCode.Cancelled, "errors.model_request_cancelled", { cause: err });
         }
-        throw createSdkError(ErrorCode.TransportError, "errors.model_network_error", { cause: err });
+        throw createSdkError(ErrorCode.TransportError, "errors.model_network_error", { cause: err, retryClass: RetryClass.Transient });
       }
 
-      if (!resp.ok) {
-        const text = await resp.text().catch(() => "");
-        const date = Date.parse(resp.headers.get("date") ?? "");
-        const failure = classifyHttpFailure(resp.status, text,
-          parseRetryAfterMs(resp.headers.get("retry-after"), Number.isFinite(date) ? date : Date.now()));
-        throw createSdkError(failure.code, failure.messageKey, {
-          retryClass: failure.retryClass,
-          ...(failure.args ? { args: failure.args } : {}),
-          ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
-        });
-      }
+      await checkModelResponse(resp);
 
       const json = (await resp.json()) as RawChatCompletionResponse;
       const choice = json.choices?.[0];
       const msg = choice?.message;
+      let invalidArguments = false;
       const toolCalls = (msg?.tool_calls ?? []).map((tc, idx) => {
         let parsedArgs: unknown;
         try {
           parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
         } catch {
-          parsedArgs = { _raw: tc.function?.arguments ?? "" };
+          invalidArguments = true;
         }
         return {
           id: tc.id ?? `call-${idx}`,
@@ -260,10 +232,13 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
 
       return {
         requestId: json.id ?? requestId,
+        ...(json.model ? { executedModel: json.model } : {}),
         content: msg?.content ?? "",
-        ...(msg?.reasoning_content ? { reasoning: msg.reasoning_content } : {}),
-        toolCalls,
-        finishReason,
+        ...(typeof msg?.reasoning_content === "string" ? toolCalls.length
+          ? { toolContinuation: () => ({ reasoningContent: msg.reasoning_content! }) }
+          : { reasoning: msg.reasoning_content } : {}),
+        toolCalls: invalidArguments && finishReason !== "length" ? [] : toolCalls,
+        finishReason: invalidArguments && finishReason !== "length" ? "interrupted" : finishReason,
         usage: computeUsage(json.usage),
       };
     },
@@ -281,31 +256,22 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
         ...(config.defaultHeaders ?? {}),
       };
       if (config.apiKey) headers["authorization"] = `Bearer ${config.apiKey}`;
+      const body = JSON.stringify(buildRequestBody(request, true));
       let resp: Response;
       try {
         resp = await fetchImpl(endpoint, {
           method: "POST",
           headers,
-          body: JSON.stringify(buildRequestBody(request, true)),
+          body,
           signal: call.signal,
         });
       } catch (err) {
         if (call.signal.aborted) {
           throw createSdkError(ErrorCode.Cancelled, "errors.model_request_cancelled", { cause: err });
         }
-        throw createSdkError(ErrorCode.TransportError, "errors.model_network_error", { cause: err });
+        throw createSdkError(ErrorCode.TransportError, "errors.model_network_error", { cause: err, retryClass: RetryClass.Transient });
       }
-      if (!resp.ok) {
-        const text = await resp.text().catch(() => "");
-        const date = Date.parse(resp.headers.get("date") ?? "");
-        const failure = classifyHttpFailure(resp.status, text,
-          parseRetryAfterMs(resp.headers.get("retry-after"), Number.isFinite(date) ? date : Date.now()));
-        throw createSdkError(failure.code, failure.messageKey, {
-          retryClass: failure.retryClass,
-          ...(failure.args ? { args: failure.args } : {}),
-          ...(failure.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
-        });
-      }
+      await checkModelResponse(resp);
       const ct = resp.headers.get("content-type") ?? "";
       if (!ct.includes("text/event-stream") || !resp.body) {
         const json = (await resp.json()) as RawChatCompletionResponse;
@@ -316,9 +282,9 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
         yield { requestId: rid, seq: seq++, kind: "started" };
         if (msg?.reasoning_content) yield { requestId: rid, seq: seq++, kind: "reasoning_delta", content: msg.reasoning_content };
         if (msg?.content) yield { requestId: rid, seq: seq++, kind: "text_delta", content: msg.content };
-        for (const [idx, tc] of (msg?.tool_calls ?? []).entries()) {
+        for (const [idx, tc] of (choice?.finish_reason === "length" ? [] : msg?.tool_calls ?? []).entries()) {
           let args: unknown;
-          try { args = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {}; } catch { args = { _raw: tc.function?.arguments ?? "" }; }
+          try { args = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {}; } catch { throw createSdkError(ErrorCode.InvalidContract, "errors.model_bad_request"); }
           yield { requestId: rid, seq: seq++, kind: "tool_call", toolCallId: tc.id ?? `call-${idx}`, toolName: tc.function?.name ?? "", toolArgs: args };
         }
         yield { requestId: rid, seq: seq++, kind: "usage", usage: computeUsage(json.usage) };
@@ -326,15 +292,16 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
         const finishReason: ModelReply["finishReason"] =
           rf === "stop" || rf === "length" || rf === "tool_calls" || rf === "content_filter"
             ? rf : (msg?.tool_calls?.length ?? 0) > 0 ? "tool_calls" : "stop";
-        yield { requestId: rid, seq, kind: "completed", finishReason };
+        yield { requestId: rid, seq, kind: "completed", finishReason, ...(json.model ? { executedModel: json.model } : {}) };
         return;
       }
 
       // Real SSE streaming parser (OpenAI Chat Completions stream protocol)
       let seq = 1;
       let rid = requestId;
+      let executedModel: string | undefined;
       let started = false;
-      let finishReason: ModelReply["finishReason"] = "stop";
+      let finishReason: ModelReply["finishReason"] = "interrupted";
       let usage: RawOpenAiUsage | undefined;
       const toolAcc = new Map<number, { id: string; name: string; args: string }>();
       const reader = resp.body.getReader();
@@ -352,6 +319,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
             const data = line.slice(5).trim();
             if (!data || data === "[DONE]") continue;
             let chunk: {
+              readonly model?: string;
               readonly id?: string;
               readonly choices?: readonly {
                 readonly finish_reason?: string | null;
@@ -365,6 +333,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
             };
             try { chunk = JSON.parse(data) as typeof chunk; } catch { continue; }
             if (chunk.id) rid = chunk.id;
+            if (chunk.model) executedModel = chunk.model;
             if (!started) {
               started = true;
               yield { requestId: rid, seq: seq++, kind: "started" };
@@ -389,17 +358,18 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
         await reader.cancel().catch(() => {});
       }
       if (!started) yield { requestId: rid, seq: seq++, kind: "started" };
+      if (finishReason !== "tool_calls" && finishReason !== "stop") toolAcc.clear();
       for (const [, tc] of [...toolAcc.entries()].sort(([a], [b]) => a - b)) {
         let parsed: unknown;
-        try { parsed = tc.args ? JSON.parse(tc.args) : {}; } catch { parsed = { _raw: tc.args }; }
+        try { parsed = tc.args ? JSON.parse(tc.args) : {}; } catch { throw createSdkError(ErrorCode.InvalidContract, "errors.model_bad_request"); }
         yield { requestId: rid, seq: seq++, kind: "tool_call", toolCallId: tc.id, toolName: tc.name, toolArgs: parsed };
       }
       if (usage) yield { requestId: rid, seq: seq++, kind: "usage", usage: computeUsage(usage) };
-      yield { requestId: rid, seq, kind: "completed", finishReason: toolAcc.size > 0 && finishReason === "stop" ? "tool_calls" : finishReason };
+      yield { requestId: rid, seq, kind: "completed", ...(executedModel ? { executedModel } : {}), finishReason: toolAcc.size > 0 && finishReason === "stop" ? "tool_calls" : finishReason };
     },
 
     async classifyError(input): Promise<Failure> {
-      return classifyHttpFailure(input.status, input.body);
+      return classifyModelFailure(input.status, input.body, undefined, input.code);
     },
 
     async normalizeUsage(input): Promise<CacheUsage> {

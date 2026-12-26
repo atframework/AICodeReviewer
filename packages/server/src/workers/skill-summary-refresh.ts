@@ -8,6 +8,7 @@ import type { SkillSummaryRetention } from "@aicr/plugin-sdk/skills";
 import { parseSkillResources, type AgentResourceManager, type ReviewPipelineOptions, type WorkspaceSkillSummaryManager } from "@aicr/review";
 import { redactSecrets, withLeaseHeartbeat, type BackgroundBudgetLedger, type EffectiveWorkspacePlatformConfig, type ModelCapacityLedger } from "@aicr/runtime";
 
+import type { BackgroundReplies } from "./background-replies.js";
 import { BACKGROUND_MODEL_DEFERRED, createBudgetedBackgroundModel, type BackgroundModelPrice } from "./budgeted-model.js";
 
 const TOPIC = "skills.refresh_summaries";
@@ -19,6 +20,7 @@ const AUTHOR_CATALOG_SCOPE = ":skill-author:";
 const TOOLS: ReadonlySet<string> = new Set(Object.values(BuiltinTool));
 
 interface RefreshJob {
+  readonly modelRevision?: string | undefined;
   readonly workspaceUid: WorkspaceUid;
   readonly revisions: RevisionSet;
   readonly snapshotId: string;
@@ -37,6 +39,7 @@ type SelectionInput = Parameters<NonNullable<ReviewPipelineOptions["skillSelecti
 
 export function configureSkillSummaryRefresh(input: {
   readonly resolveConfig: (workspace: string) => EffectiveWorkspacePlatformConfig | undefined;
+  readonly modelRevision?: (workspace: WorkspaceUid) => string | undefined;
   readonly isAuthorized: (workspace: WorkspaceId) => boolean;
   readonly resources: AgentResourceManager;
   readonly summaries: WorkspaceSkillSummaryManager;
@@ -46,6 +49,8 @@ export function configureSkillSummaryRefresh(input: {
   readonly stateStore: StateStore;
   readonly queue: Queue;
   readonly modelProvider: ModelProvider;
+  readonly refreshConfig?: () => Promise<void>;
+  readonly backgroundReplies?: BackgroundReplies;
   readonly budgetLedger: BackgroundBudgetLedger;
   readonly modelCapacity: ModelCapacityLedger;
   readonly modelPrice: BackgroundModelPrice;
@@ -134,7 +139,8 @@ export function configureSkillSummaryRefresh(input: {
           return { aliases: result.map(({ id }) => id), scope };
         } catch (error) {
           call.signal.throwIfAborted();
-          if (error instanceof SdkError && error.code === ErrorCode.LostLease) throw error;
+          if (error instanceof SdkError && (error.code === ErrorCode.LostLease || error.code === ErrorCode.Conflict ||
+              error.messageKey === BACKGROUND_MODEL_DEFERRED)) throw error;
           return { aliases: [] };
         }
       },
@@ -151,7 +157,7 @@ export function configureSkillSummaryRefresh(input: {
         key: `skill-summary:${run.runId}`, topic: TOPIC, priority: -10, dueAt: input.now(),
         payload: {
           workspaceUid: run.workspaceUid, revisions: run.revisions, snapshotId: snapshot.manifest.id, revision: pin.version, binding,
-          ref: policy.ref, profile: policy.profile,
+          ref: policy.ref, profile: policy.profile, modelRevision: run.modelBindingsRevision,
         } satisfies RefreshJob,
       }];
     },
@@ -246,9 +252,9 @@ export function configureSkillSummaryRefresh(input: {
           if (policy.model) {
             const bodies = new Map(rows.map(({ asset, content }) => [asset.blobVersion, { asset, content }]));
             const summarizer = createSkillSummarizer({
-              model: createBudgetedBackgroundModel({ ...input, workspaceUid: job.workspaceUid, purpose: "maintenance", config: policy.config.background_budget,
+              model: createBudgetedBackgroundModel({ ...input, workspaceUid: job.workspaceUid, purpose: "maintenance", config: policy.config.background_budget, workspaceConfig: policy.config,
                 async beforeSend(scope) {
-                  if (await resolveAuthority(scope) !== job.revision) {
+                  if (input.modelRevision?.(job.workspaceUid) !== job.modelRevision || await resolveAuthority(scope) !== job.revision) {
                     throw createSdkError(ErrorCode.Denied, "errors.skill_summary_source_denied");
                   }
                 },

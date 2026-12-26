@@ -13,6 +13,44 @@ AICR 从两类来源接入评审事件：
 两者都归一为同一个 `ReviewEvent`。本页介绍配置和按提供商的接入步骤；各提供商的鉴权机制
 见[认证与密钥](/zh-cn/configuration/authentication/)。
 
+## 评审反馈
+
+v1.2 插件平台支持授权成员在原 PR、MR 或 Issue 的评论正文中提及应用。比如在报告对应的 PR 下写 `@review-bot AICR-123456789abc 第 2 条是误报，前置条件已经检查过`。替换应用名和报告编号。若同一目标只对应一份已确认的报告，可以省略报告编号。每条评论只讨论一个问题。未提及应用的回复、引用和代码块中的提及不会触发判读。
+
+1. 配置仓库回调、输出通道和访问凭据。输出插件必须能拿到远端评论 ID。回调地址可以用 `/webhooks/payments/github` 这样的工作区专用路径。共享路径只接受能唯一定位到工作区和仓库的事件。
+2. 配置 `feedback.application_ids` 中的**应用登录名**和 `authorized_members` 中的**数字用户 ID**。密钥放在示例指定的环境变量中。下面是局部配置，保留已有存储、仓库与输出通道，并将 `feedback-review` 换成已配置的链引用。
+3. 先检查后台投递回执，再核对反馈状态。平台确认回调只表示服务已处理请求。缺少授权、无法确定原报告或判读失败都不计入质量样本。
+
+```yaml
+plugin_platform:
+  defaults:
+    feedback:
+      classification_chain: feedback-review
+      confidence_threshold: 0.8
+  workspaces:
+    payments:
+      feedback:
+        application_ids:
+          github: review-bot
+        authorized_members:
+          github:
+            "12345": maintainer-01
+      webhooks:
+        - provider: github
+          secret_env: AICR_GITHUB_WEBHOOK_SECRET
+          repositories: [org/payments]
+```
+
+| 平台 | 回调与更新限制 |
+| --- | --- |
+| [GitHub](https://docs.github.com/en/webhooks/webhook-events-and-payloads) | 订阅 `issue_comment`，行评另订阅 `pull_request_review_comment`。适配器还识别 `commit_comment`。按[原始请求体验签](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)。编辑或删除事件的操作者必须是原作者 |
+| [Gitea](https://docs.gitea.com/usage/repository/webhooks/) | 选择 `gitea`，校验 HMAC。支持 Issue 和 PR 评论及带稳定 ID 的评审评论。Forgejo 限兼容的事件与签名。缺少评论 ID 或用户数字 ID 时跳过 |
+| [GitLab](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) | 选择 `gitlab`，启用评论事件。使用[签名密钥或 webhook token](https://docs.gitlab.com/user/project/integrations/webhooks/)。只接收公开、非系统的创建和更新。移除提及需提供 `changes.note.previous`。不依赖删除回调 |
+
+移除提及会在平台提供上一版正文时撤回贡献。较新的编辑重新提及应用可以恢复反馈。已确认的删除不能由迟到的事件恢复。应用轮换后，旧回执无法为新应用证明报告归属。
+
+后台模型使用 `classification_chain` 和后台预算。达到阈值后自动归类，低于阈值才交管理员复核。与[飞书、企业微信回复](/zh-cn/integrations/im-bots/#回复原报告)按同一报告和问题去重。未回复、争议和待复核问题不计入有效性样本。反馈不会自动关单、改规则或触发重评。
+
 ## Webhook 提供商
 
 ### Gitea / Forgejo

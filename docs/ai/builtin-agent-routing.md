@@ -1,6 +1,6 @@
 # 分层评审、长程任务与系统提示词
 
-本设计用于[执行计划](../../Plan.md) A02、A04–A07。当前 `llm.model_chain` 是“组名 → 有顺序的 provider/model/role 条目”。`bootstrap.ts` 已按 workspace 解析主链、triage 链和其他专用链。当前 issue triage、问题解决判定与本设计的任务复杂度属于不同决策，分别保存调用与预算。
+当前插件平台按[分档与专项执行规则](../design/plugin-platform/agent-execution.md)解析 `plugin_platform.defaults` 和工作区覆盖。配置入口为 `packages/runtime/src/config/model-chains.ts`，消费端为 `review-pipeline.ts`、`chain-dispatch.ts` 和 `budgeted-model.ts`。核对实际 HTTP 请求、持久检查点与模型遥测三处的候选、思考参数和发送计数。禁止将[公网配置](../design/plugin-platform/v1.2-upgrade-plan.md)复制到业务默认值。旧版 `llm.model_chain` 方案仅作为下文的设计背景。Issue 分诊、解决判定和复杂度分类分别保存决策与预算。
 
 ## 模型与决策成本
 

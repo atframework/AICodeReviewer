@@ -21,7 +21,7 @@ import type { Feedback } from "@aicr/plugin-sdk/contracts/feedback";
 import type { Principal, RequestVerifier, Subscription, Trigger } from "@aicr/plugin-sdk/contracts/ingress";
 import type { Delivery } from "@aicr/plugin-sdk/contracts/output";
 import { readAndValidateManifestFile, type PluginLockfile } from "@aicr/plugin-sdk/manifest";
-import type { PluginPlatformConfig } from "@aicr/runtime";
+import { readConfigSecret, resolveWorkspacePlatformConfig, type PluginPlatformConfig } from "@aicr/runtime";
 
 import type { loadTrustedDeploymentPlugins } from "./plugin-artifacts.js";
 
@@ -51,6 +51,7 @@ interface MountedBundle {
 }
 
 export interface ConfiguredPluginsResult {
+  readonly staged?: GenerationId;
   readonly authorized: ReadonlyMap<string, ReadonlySet<string>>;
   /** Shared multi-workspace ingress routes keyed by `workspaceId/instanceId`. */
   readonly sharedRoutes: ReadonlySet<string>;
@@ -68,6 +69,7 @@ export async function mountConfiguredPlugins(input: {
   readonly config?: PluginPlatformConfig;
   readonly deployed: Awaited<ReturnType<typeof loadTrustedDeploymentPlugins>>;
   readonly expectedGeneration?: GenerationId;
+  readonly stageOnly?: boolean;
   readonly readBody: (id: string) => Buffer | undefined;
 }): Promise<ConfiguredPluginsResult> {
   const instances = [...input.deployed.instances];
@@ -95,21 +97,25 @@ export async function mountConfiguredPlugins(input: {
 
   for (const [workspace, workspaceConfig] of Object.entries(input.config?.plugin_platform.workspaces ?? {})) {
     const workspaceId = workspace as WorkspaceId;
+    const receiverIds = input.config && resolveWorkspacePlatformConfig(input.config, workspace).feedback.application_ids;
     for (const config of workspaceConfig.webhooks ?? []) {
       const instanceId = `${config.provider}-webhook` as InstanceId;
       const key = `${workspaceId}/${instanceId}`;
       if (authorized.has(key)) throw createSdkError(ErrorCode.Conflict, "errors.webhook_binding_duplicate", { args: { workspace, provider: config.provider } });
-      const secret = process.env[config.secret_env]?.trim();
+      const secret = readConfigSecret(input.config, config.secret_env)?.trim();
       if (!secret) throw createSdkError(ErrorCode.Denied, "errors.webhook_secret_missing", { args: { workspace, provider: config.provider } });
       const path = `/webhooks/${encodeURIComponent(workspace)}/${config.provider}`;
+      const encryptKey = config.encrypt_key_env ? readConfigSecret(input.config, config.encrypt_key_env)?.trim() : undefined;
+      if (config.encrypt_key_env && !encryptKey) throw createSdkError(ErrorCode.Denied, "errors.webhook_secret_missing");
+      const receiverId = receiverIds?.[config.provider];
       const common = { webhookSecret: secret, defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody };
       const bundle: MountedBundle = {
         github: () => createGithubIntegration({ ...common, webhookPath: path }),
         gitea: () => createGiteaIntegration({ ...common, giteaWebhookPath: path, forgejoWebhookPath: `${path}/forgejo` }),
         gitlab: () => createGitlabIntegration({ ...common, webhookPath: path,
           ...(secret.startsWith("whsec_") ? { signingToken: secret } : { webhookToken: secret }) }),
-        wecom: () => createWeComIntegration({ callbackPath: path, callbackToken: secret, defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody }),
-        feishu: () => createFeishuIntegration({ callbackPath: path, verificationToken: secret, defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody }),
+        wecom: () => createWeComIntegration({ callbackPath: path, callbackToken: secret, ...(encryptKey ? { encryptKey } : {}), ...(receiverId ? { receiverId } : {}), defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody }),
+        feishu: () => createFeishuIntegration({ callbackPath: path, verificationToken: secret, ...(encryptKey ? { encryptKey } : {}), defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody }),
         slack: () => createSlackIntegration({ callbackPath: path, signingSecret: secret, defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody }),
         discord: () => createDiscordIntegration({ callbackPath: path, defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody }),
         telegram: () => createTelegramIntegration({ callbackPath: path, secretToken: secret, defaultWorkspaceId: workspace, readEnvelopeBody: input.readBody }),
@@ -315,10 +321,11 @@ export async function mountConfiguredPlugins(input: {
       [workspaceId, instanceId, digest, config, installationId ?? null] as const)
       .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
     const name = `configured-${digestStructured({ recipe, lock: [...lockEntries].sort(([a], [b]) => a.localeCompare(b)) })}` as GenerationId;
-    const generation = input.host.getGenerationState(name) === "disposed" ? `${name}-${randomUUID()}` as GenerationId : name;
+    const generation = input.stageOnly || input.host.getGenerationState(name) === "disposed" ? `${name}-${randomUUID()}` as GenerationId : name;
     if (input.host.getGenerationState(generation) !== "ready") {
       await input.host.stage({ generation, lockfile: { lockVersion: 1, sdkVersion: SDK_VERSION, plugins: [...lockEntries.values()] }, instances });
     }
+    if (input.stageOnly) return { authorized, sharedRoutes, staged: generation };
     await input.host.publish({ generation, expectedGeneration: input.expectedGeneration ?? null });
   }
   return { authorized, sharedRoutes };

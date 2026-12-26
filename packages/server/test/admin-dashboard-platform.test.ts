@@ -15,6 +15,7 @@ import {
 } from "@aicr/plugin-sdk";
 
 import { createPluginPlatformServer } from "../src/bootstrap/platform-bootstrap.js";
+import { configureDiagnostics } from "../src/bootstrap/diagnostics.js";
 
 const TMP_ROOT = resolve("build/tmp/admin-dashboard-platform-tests");
 
@@ -104,6 +105,13 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
           repositories: ["org/payments"]
     docs-sandbox:
       language: "en"
+      model_chain:
+        fallbacks: []
+      skills:
+        routing_chain: complex-model
+      knowledge:
+        periodic_audit:
+          extractor_chain: complex-model
       webhooks:
         - provider: github
           secret_env: AICR_TEST_GH_WEBHOOK_SECRET
@@ -168,7 +176,7 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       expect(runsRes.status).toBe(200);
 
       // 3. GET /api/admin/routes aggregates BOTH shared (/webhooks/github) and workspace routes!
-      const routesAll = await (await fetch(`${server.url}/api/admin/routes?workspace=payments-core`, { headers: { cookie } })).json() as {
+      const routesAll = await (await fetch(`${server.url}/api/admin/routes?workspace=all`, { headers: { cookie } })).json() as {
         readonly routes: readonly { readonly path: string; readonly scope: string; readonly workspaceId: string }[];
       };
       expect(routesAll.routes.some((r) => r.path === "/webhooks/github" && r.scope === "shared")).toBe(true);
@@ -181,6 +189,19 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       expect(routesWsOnly.routes.some((r) => r.path === "/webhooks/github" && r.scope === "shared")).toBe(true);
       expect(routesWsOnly.routes.some((r) => r.path === "/webhooks/payments-core/github" && r.scope === "workspace")).toBe(true);
       expect(routesWsOnly.routes.some((r) => r.path === "/webhooks/docs-sandbox/github")).toBe(false);
+      const currentRoutes = await fetch(`${server.url}/api/admin/routes?workspace=payments-core`, { headers: { cookie } });
+      expect(await currentRoutes.json()).toEqual(routesWsOnly);
+      const inventory = await (await fetch(`${server.url}/api/admin/plugins?workspace=all`, { headers: { cookie } })).json() as {
+        readonly plugins: readonly { pluginId: string; kind: string; status: string; mountedWorkspaces: string[] }[];
+      };
+      expect(inventory.plugins.map((row) => row.pluginId)).toEqual(expect.arrayContaining([
+        "@aicr/plugin-auth-local", "@aicr/plugin-storage-postgres", "@aicr/plugin-vcs-p4", "@aicr/plugin-model-providers",
+        "@aicr/plugin-engine-pi", "@aicr/plugin-policy-specialists", "@aicr/plugin-integration-feishu", "@aicr/plugin-search-tgrep",
+        "@aicr/plugin-output-http", "@aicr/plugin-knowledge-llm-wiki", "@aicr/plugin-telemetry-observability",
+      ]));
+      expect(inventory.plugins.find((row) => row.pluginId === "@aicr/plugin-integration-github")).toMatchObject({
+        kind: "builtin", status: "mounted", mountedWorkspaces: ["docs-sandbox", "payments-core"],
+      });
 
       // 4. GET /api/admin/templates: ALL built-in templates have ["zh-CN", "en"] and parityOk === true (0 MISMATCH)!
       const tplRes = await (await fetch(`${server.url}/api/admin/templates`, { headers: { cookie } })).json() as {
@@ -270,23 +291,26 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       expect(qAfter.summary.dead).toBe(0);
       expect(qAfter.summary.retrying).toBe(1);
 
-      // 9. Config history endpoint
+      // 9. Preview and confirm a real workspace edit, then read its effective source and history.
       const p1 = await (await fetch(`${server.url}/api/admin/config/preview?workspace=payments-core`, {
         method: "POST",
         headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-        body: JSON.stringify({ payload: { note: "v1" } }),
-      })).json() as { readonly candidateId: string; readonly expectedGeneration: string | null };
-      await fetch(`${server.url}/api/admin/config/publish?workspace=payments-core`, {
+        body: JSON.stringify({ payload: { language: "en" } }),
+      })).json() as { readonly candidateId: string; readonly expectedGeneration: string | null; readonly digest: string };
+      const published = await fetch(`${server.url}/api/admin/config/publish?workspace=payments-core`, {
         method: "POST",
         headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-        body: JSON.stringify({ candidateId: p1.candidateId, expectedGeneration: p1.expectedGeneration }),
+        body: JSON.stringify({ candidateId: p1.candidateId, expectedGeneration: p1.expectedGeneration, digest: p1.digest }),
       });
+      expect(published.status).toBe(200);
+      const effective = await fetch(`${server.url}/api/admin/effective-config?workspace=payments-core`, { headers: { cookie } });
+      expect(await effective.json()).toMatchObject({ generation: "gen-1", language: "en", sources: { language: "db" } });
       const hist = await (await fetch(`${server.url}/api/admin/config/history?workspace=payments-core`, { headers: { cookie } })).json() as {
         readonly activeGeneration: string;
         readonly items: readonly { readonly generation: string; readonly payloadKeys: readonly string[] }[];
       };
       expect(hist.activeGeneration).toBe("gen-1");
-      expect(hist.items[0]).toMatchObject({ generation: "gen-1", payloadKeys: ["note"] });
+      expect(hist.items[0]).toMatchObject({ generation: "gen-1", payloadKeys: ["language"], scope: "workspace", legacy: false });
 
       // 10. Scoped user cannot see docs-sandbox in workspaces or routes
       const payLogin = await fetch(`${server.url}/api/admin/login`, {
@@ -300,6 +324,43 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       };
       expect(payRoutes.routes.some((r) => r.path === "/webhooks/docs-sandbox/github")).toBe(false);
       expect((await fetch(`${server.url}/api/admin/models?workspace=docs-sandbox`, { headers: { cookie: payCookie } })).status).toBe(403);
+      const denied = await fetch(`${server.url}/api/admin/config/export.yaml?workspace=payments-core&scope=host`, { headers: { cookie: payCookie } });
+      expect(denied.status).toBe(403);
+      const scoped = await fetch(`${server.url}/api/admin/plugins?workspace=all`, { headers: { cookie: payCookie } });
+      expect(scoped.status).toBe(200);
+      const scopedPlugins = await scoped.json() as typeof inventory;
+      expect(scopedPlugins.plugins.find((p) => p.pluginId === "@aicr/plugin-integration-github")?.mountedWorkspaces).toEqual(["payments-core"]);
+      expect(JSON.stringify(scopedPlugins)).not.toContain("docs-sandbox");
+      for (const resource of ["plugins", "routes"]) {
+        const forbidden = await fetch(`${server.url}/api/admin/${resource}?workspace=docs-sandbox`, { headers: { cookie: payCookie } });
+        expect(forbidden.status).toBe(403);
+      }
+
+      const diagnostics = configureDiagnostics({ stateStore: server.storage.stateStore, now: Date.now });
+      const issue = (workspaceUid: string) => diagnostics.recordIssue({
+        workspaceUid, category: "tool", eventId: "fixture", reasonCode: "permission.revoked", stage: "read",
+      }, makeCall(workspaceUid));
+      const visible = await issue("payments-core");
+      const hidden = await issue("docs-sandbox");
+      const api = (path: string, body?: object) => fetch(server.url + "/api/admin/" + path, {
+        headers: { cookie: payCookie, origin: server.url, "content-type": "application/json" },
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      });
+      const cards = await (await api("improvements?workspace=all&category=tool")).json();
+      expect(cards).toMatchObject({ total: 1, items: [{ cardId: visible.cardId }] });
+      expect(JSON.stringify(cards)).not.toContain(hidden.cardId);
+      expect((await api("improvements/" + hidden.cardId + "?workspace=payments-core")).status).toBe(403);
+      const fix = { note: "fixed", verification: "replayed", verifiedVersion: "1.2.0", version: 1 };
+      const resolve = (card: string) => api("improvements/" + card + "/resolve?workspace=payments-core", fix);
+      expect((await resolve(hidden.cardId)).status).toBe(403);
+      expect(await (await resolve(visible.cardId)).json()).toMatchObject({ status: "resolved", version: 2 });
+      expect((await resolve(visible.cardId)).status).toBe(409);
+      const log = await (await api("audit?workspace=all&type=improvement")).json();
+      expect(log).toMatchObject({ total: 1, items: [{ target: visible.cardId, action: "resolve" }] });
+      expect((await api("audit?workspace=docs-sandbox")).status).toBe(403);
+      expect(await (await api("audit?workspace=all&type=config")).json()).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ action: "publish", target: "gen-1" })]),
+      });
     } finally {
       await server.stop();
     }

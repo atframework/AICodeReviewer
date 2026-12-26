@@ -85,7 +85,11 @@ worker 使用大小受限的源码副本，每次返回有限长度的片段。�
 
 [配置字段参考](/zh-cn/reference/config-fields/)。
 
-## 默认接收原报告回复
+## 插件平台的报告反馈
+
+v1.2 支持[飞书或企业微信回复](/zh-cn/integrations/im-bots/)，以及在 [GitHub、Gitea 或 GitLab 评论中提及应用](/zh-cn/integrations/vcs-providers/)。仅授权成员的反馈可计入质量指标。低置信度分类可在[管理后台](/zh-cn/start/dashboard/)复核。
+
+## 旧版报告回复
 
 飞书群聊或 Telegram 中，单条问题直接回复原报告 `误判`，多条问题用 `#2 误判` 指定第二条。所有参与者都可以反馈，无需命令权限。服务使用已有的验签消息事件和持久化存储。只发消息的 Webhook 无法接收回复。
 
@@ -216,11 +220,17 @@ Admin 评审详情列出压缩开始、提交和拒绝事件。
 
 ## 插件平台的模型回退
 
-在 `plugin_platform.defaults.model_chain` 或工作区的 `model_chain` 配置主模型和备用模型。机器入口默认用工作区主模型。显式传入的 `modelRef` 必须在工作区的主模型或备用列表内。
+在[共享模型链](/zh-cn/configuration/llm/)中声明候选顺序。关闭分层路由时，显式 `modelRef` 必须属于主链。开启后由绑定的分类器选择档位。相同模型可在不同链中使用不同强度。更换候选后重新计算窗口和费用，已确认的工具结果继续使用。只有显式提供 `--model-base-url` 才启用单网关兼容入口。
 
-需要用多个网关时，在 `plugin_platform.host.model_bindings` 注册 `openai_compatible`、`ollama` 或 `anthropic` 绑定，填写端点、模型 ID、凭据环境变量、使用工作区和费率。主审、专项和后台模型引用绑定名。正式评审在受理时固定绑定。重启后绑定有变化的未完成评审会停止。省略整段 `model_bindings` 时，CLI 按启动参数使用单个兼容网关。
+首次、重试与回退合计默认最多 3 次，取链上限与 `loop_guard.max_logical_decision_attempts` 较小值。频率限制时优先切换独立池，额度耗尽会暂停整个订阅。单模型故障仍可使用同池其他模型。
 
-同一个网关默认共用限流池。确认配额独立时，可在 `rate_limit_pools` 中配置不同名称。收到限流且无法在任务期限内等待时，宿主尝试另一个已授权的池。一次决策的发送次数同时受 `model_chain.retry.max_attempts` 和 `loop_guard.max_logical_decision_attempts` 限制。切换后的节点继续使用已选模型。请按链中可用的最小模型窗口配置上下文预算。
+### 专项选择
+
+`review_routing` 结合固定修订的变更路径、差异内容和模型判断。材料不完整时至少进入中档。简单任务先执行 `required` 专项。各档位的主审都可根据新依据追加启用的正式角色。临时委派另受 `engine.allow_delegation` 和 `delegation_complexity_tiers` 控制。
+
+在 `specialists.role_overrides` 中按角色设置 `extra_paths`、`mode` 和 `chain`。启用后的 `reliability` 默认并行检查资源泄漏、错误处理、超时和非幂等重试。单次评审默认最多安排 6 个普通专项，必需和高危角色可超出此数。含主审的并发上限默认为 8。影子结果只进入评估。
+
+必需专项覆盖不全会阻止报告发布。可选专项失败时，报告会标明覆盖缺口。失败专项已经产生的用量仍计入评审，影子专项单独使用后台预算。
 
 ## 仓库文本搜索
 

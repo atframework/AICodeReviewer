@@ -21,7 +21,7 @@ import type {
   Subscription,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 
@@ -30,7 +30,7 @@ export const SLACK_LOCALES = {
   en: { "slack.command.accepted": "Slack review command accepted" },
 } as const;
 
-export interface SlackReportData {
+export interface SlackReportData extends DeliveryNotice {
   readonly runId: string;
   readonly repo: string;
   readonly revision: string;
@@ -64,9 +64,10 @@ const FEEDBACK_COLLECTION = "slack_feedback_events";
 const SLACK_WEBHOOK_TEXT_LIMIT = 4000;
 
 export const slackIncomingWebhook = {
-  payload(text: string) {
-    const escaped = text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    return { text: escaped.slice(0, SLACK_WEBHOOK_TEXT_LIMIT).replace(/[\uD800-\uDBFF]$/u, ""),
+  payload(text: string, notice?: DeliveryNotice) {
+    const safe = formatDeliveryNotice(text, SLACK_WEBHOOK_TEXT_LIMIT, notice,
+      (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
+    return { text: safe,
       mrkdwn: false, unfurl_links: false, unfurl_media: false };
   },
   confirm(status: number, body: string) {
@@ -206,14 +207,15 @@ export function createSlackIntegration(config: SlackPluginConfig): {
 
   function buildPayload(report: SlackReportData): Record<string, unknown> {
     const member = report.committerEmail ? config.directory?.find((m) => m.email.toLowerCase() === report.committerEmail!.toLowerCase()) : undefined;
-    const text = renderImSummaryMessage({
+    const text = formatDeliveryNotice(renderImSummaryMessage({
       locale: report.locale ?? "zh-CN",
       repo: report.repo,
       revision: report.revision,
       findingCount: report.findings.length,
+      incomplete: !!report.uncoveredNodes?.length,
       summary: report.summary,
       ...(member ? { mentions: [`<@${member.slackUserId}>`] } : {}),
-    });
+    }), SLACK_WEBHOOK_TEXT_LIMIT, report);
     return { text, channel_kind: "slack_app" };
   }
 
@@ -222,7 +224,7 @@ export function createSlackIntegration(config: SlackPluginConfig): {
       const binding = config.bindings?.get(input.target);
       if (!binding) throw createSdkError(ErrorCode.NotFound, "errors.slack_binding_not_found");
       const report = await config.resolveReport!(input.resultRef);
-      const skip = report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
+      const skip = !report.uncoveredNodes?.length && report.findings.length === 0 && (binding.noProblemPolicy ?? "comment") === "skip";
       const body = buildPayload(report);
       const digest = digestStructured({ target: input.target, body, skip });
       const id = `slk-${randomUUID()}`;

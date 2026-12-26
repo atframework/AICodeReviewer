@@ -39,7 +39,7 @@ function escapeHtml(text: string): string {
 
 const SHARED_CSS = `
     *, *::before, *::after { box-sizing: border-box; }
-    html, body { max-width: 100%; overflow-x: hidden; }
+    html, body { max-width: 100%; }
     body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif; background: #0b1220; color: #edf4fc; line-height: 1.5; }
     button, input, select, textarea { font: inherit; color: inherit; background: #0b1220; border: 1px solid #293c55; border-radius: 6px; padding: 6px 10px; max-width: 100%; }
     button { cursor: pointer; }
@@ -87,7 +87,7 @@ export function renderLoginHtml(state: { readonly locale: LocaleCode }): string 
     body { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
     #login-view { width: 100%; max-width: 420px; background: #111d31; border: 1px solid #293c55; border-radius: 12px; padding: 24px; display: grid; gap: 16px; }
     .login-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-    .login-top h1 { margin: 0; font-size: 1.25rem; }
+    .login-top h1 { margin: 0; font-size: clamp(1rem, 4.5vw, 1.25rem); }
     .login-sub { margin: 0; color: #a5b8cf; font-size: 0.92rem; }
     #login-form { display: grid; gap: 12px; }
     #login-form label { display: grid; gap: 5px; font-size: 0.9rem; color: #a5b8cf; }
@@ -131,16 +131,18 @@ const MAIN_TABS = [
   { id: "live", labelKey: "nav.live" },
   { id: "events", labelKey: "nav.events" },
   { id: "models", labelKey: "nav.models" },
+  { id: "analytics", labelKey: "nav.analytics" },
   { id: "plugins", labelKey: "nav.plugins" },
   { id: "skills", labelKey: "nav.skills" },
   { id: "knowledge", labelKey: "nav.knowledge" },
   { id: "config", labelKey: "nav.config" },
   { id: "templates", labelKey: "nav.templates" },
   { id: "budget", labelKey: "nav.budget" },
+  { id: "audit", labelKey: "nav.audit" },
 ] as const;
 
 /**
- * Render the authenticated 11-tab bilingual Admin Console HTML driven strictly by
+ * Render the authenticated bilingual Admin Console HTML driven strictly by
  * `@aicr/plugin-sdk/browser` types and locale packs.
  */
 export function renderDashboardHtml(state: DashboardRenderState): string {
@@ -295,6 +297,36 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     #review-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; background: #0b1220; padding: 10px; border-radius: 6px; border: 1px solid #20324b; }
     #review-events { max-height: 28rem; overflow: auto; }
     .mobile-nav { display: none; margin-bottom: 8px; }
+    button, .pill, .inline-control, .lang-switch, th, td time, .actions { white-space: nowrap; flex-shrink: 0; }
+    #live li button { white-space: normal; }
+    .topbar-controls, .panel-bar, .inline-form { max-width: 100%; min-width: 0; }
+    .inline-control span { flex-shrink: 0; }
+    .pill, .link-btn { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+    .table-scroll { min-width: 0; }
+    .table-scroll table { min-width: 640px; }
+    .table-scroll td { max-width: 32rem; overflow-wrap: anywhere; }
+    .table-scroll td:first-child, .table-scroll td:has(> button) { white-space: nowrap; }
+    .table-scroll td:first-child { max-width: none; }
+    .panel-card > *, .tab-panel > *, .stack-label { min-width: 0; }
+    .panel-card p, .stack-label, summary { overflow-wrap: anywhere; }
+    details > summary { color: #a8d7fb; cursor: pointer; font-weight: 600; padding: 4px 0; }
+    details[open] > summary { margin-bottom: 8px; }
+    .config-fields { min-width: 0; padding: 10px 0; border: none; margin: 0; }
+    .config-item { display: grid; gap: 8px; border-top: 1px solid #293c55; margin-top: 9px; padding-top: 8px; min-width: 0; }
+    .config-nested { padding-inline-start: 14px; border-left: 2px solid #293c55; min-width: 0; }
+    .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); align-items: end; gap: 12px; min-width: 0; }
+    .field-grid > * { min-width: 0; }
+    .field-grid > details, .field-grid > .config-item { grid-column: 1 / -1; }
+    .field-grid input, .field-grid select, .stack-label input, .stack-label select { width: 100%; min-width: 0; }
+    .stack-label input[type=checkbox], .stack-label input[type=radio] { width: auto; }
+    .field-grid label { min-width: 0; }
+    .config-advanced { font-family: ui-monospace, monospace; width: 100%; resize: vertical; }
+    .primary-action { border-color: #7dd3fc; color: #b7e6ff; background: #14344a; }
+    [data-config-effective] { max-height: 19rem; overflow-y: auto; }
+    [data-config-effective] .table-scroll { max-height: 18rem; }
+    .stats-group { display: grid; gap: 12px; min-width: 0; }
+    .stats-group > * { min-width: 0; }
+    .report-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow-y: auto; }
     @media (max-width: 860px) {
       header.topbar { padding: 10px 12px; }
       .tab-nav { padding: 6px 10px; }
@@ -303,7 +335,10 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
       .review-columns, .eval-split { grid-template-columns: 1fr; }
       .kpi-grid { grid-template-columns: 1fr; }
       .mobile-nav { display: flex; gap: 8px; flex-wrap: wrap; }
-      #global-workspace-select { max-width: 170px; }
+      #global-workspace-select { min-width: 0; max-width: 170px; }
+      .config-nested { padding-inline-start: 7px; }
+      .panel-bar select { max-width: 100%; }
+      header.topbar { position: static; }
       #review-detail[data-mobile-step="tasks"] [data-pane="events"],
       #review-detail[data-mobile-step="tasks"] [data-pane="body"] { display: none; }
       #review-detail[data-mobile-step="events"] [data-pane="tasks"],
@@ -341,7 +376,9 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     <div class="tab-panel active" id="tab-overview" data-tab-panel="overview" role="tabpanel">
       <section class="panel-card">
         <h2 data-i18n="overview.title">${t("overview.title")}</h2>
+        <div data-overview-stats></div>
         <div data-overview-root></div>
+        <div data-search-status></div>
       </section>
     </div>
 
@@ -457,6 +494,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
       <section class="panel-card">
         <h2 data-i18n="models.title">${t("models.title")}</h2>
         <div data-models-root></div>
+        <div data-telemetry></div>
       </section>
     </div>
 
@@ -464,7 +502,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     <div class="tab-panel" id="tab-plugins" data-tab-panel="plugins" role="tabpanel" hidden>
       <section id="plugins" class="panel-card">
         <h2 data-i18n="plugins.title">${t("plugins.title")}</h2>
-        ${pluginCards}
+        <div data-plugin-inventory>${pluginCards}</div>
         ${state.managePluginData ? `<div data-plugin-data="${escapeHtml(PluginDataAction.Uninstall)}" style="margin-top:12px">
           <p data-plugin-status role="status" data-i18n="plugins.workspace_access">${t("plugins.workspace_access")}</p>
           <ul data-plugin-instances></ul>
@@ -533,11 +571,28 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
       </section>
     </div>
 
-    <!-- 9. Config -->
+    <div class="tab-panel" id="tab-analytics" data-tab-panel="analytics" role="tabpanel" hidden>
+      <section class="panel-card">
+        <h2 data-i18n="nav.analytics">${t("nav.analytics")}</h2>
+        <div data-analytics-root></div>
+      </section>
+    </div>
+    <div class="tab-panel" id="tab-audit" data-tab-panel="audit" role="tabpanel" hidden>
+      <section class="panel-card">
+        <h2 data-i18n="nav.audit">${t("nav.audit")}</h2>
+        <div data-audit-root></div>
+      </section>
+    </div>
+
+    <!-- Config -->
     <div class="tab-panel" id="tab-config" data-tab-panel="config" role="tabpanel" hidden>
       <section class="panel-card">
         <h2 data-i18n="config.title">${t("config.title")}</h2>
-        <div class="sub-panel" data-config-effective></div>
+        <div data-config-controls></div>
+        <details class="sub-panel" open>
+          <summary data-i18n="config.effective_title">${t("config.effective_title")}</summary>
+          <div data-config-effective></div>
+        </details>
       </section>
       <section class="panel-card">
         <div class="sub-panel" data-config-draft></div>
