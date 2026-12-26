@@ -137,6 +137,17 @@ function continuationKey(message: AssistantMessage): string {
   return digestStructured([message.model, message.responseId ?? "", message.content.filter((part) => part.type === "toolCall")]);
 }
 
+const continuationCosts = new WeakMap<ToolContinuation, number>();
+function continuationCost(context: ToolContinuation | undefined): number {
+  if (!context) return 0;
+  let tokens = continuationCosts.get(context);
+  if (tokens === undefined) {
+    tokens = Math.ceil(Buffer.byteLength(JSON.stringify(context)) / 3);
+    continuationCosts.set(context, tokens);
+  }
+  return tokens;
+}
+
 function transcriptMessage(message: Message, privateData?: ReadonlyMap<string, ToolContinuation>): ModelMessage {
   const content = typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("");
   if (message.role === "assistant") {
@@ -148,7 +159,7 @@ function transcriptMessage(message: Message, privateData?: ReadonlyMap<string, T
       toolCalls: message.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, name: part.name, args: part.arguments }] : []),
       ...(context ? {
         toolContextForBinding: (binding: string) => binding === message.model ? context : undefined,
-        toolContextTokens: Math.ceil(Buffer.byteLength(JSON.stringify(context)) / 3),
+        toolContextTokens: continuationCost(context),
       } : {}),
     };
   }
@@ -607,9 +618,8 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
                 }
               }
               const message = toAssistant(reply, model.id, now());
-              if (reply.toolCalls.length && reply.toolContinuation) {
-                rec!.toolContinuations.set(continuationKey(message), reply.toolContinuation());
-              }
+              const continuation = reply.toolCalls.length ? reply.toolContinuation?.() : undefined;
+              if (continuation) rec!.toolContinuations.set(continuationKey(message), continuation);
               if (!summary) {
                 const items = reply.toolCalls.map(({ id, name }) => ({
                   toolCallId: id, minStatusTokens: TOOL_STATUS_TOKENS,
@@ -618,7 +628,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
                 }));
                 resultBudgets = allocateToolBatchBudgets({ items, availableTokens: inputBound === undefined
                   ? items.reduce((sum, item) => sum + item.maxItemTokens, 0)
-                  : Math.max(0, inputBound - inputTokens - estimateTokens(message) - 4) });
+                  : Math.max(0, inputBound - inputTokens - estimateTokens(message) - continuationCost(continuation) - 4) });
               }
               if (!summary && isOverflow(failure?.error)) failure = undefined;
               stream.push({ type: "start", partial: { ...message, content: [] } });
@@ -643,6 +653,10 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
         const toolCatalogueTokens = tools.length ? Math.ceil(Buffer.byteLength(JSON.stringify(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })))) / 3) : 0;
         const compaction = createPiCompactionHooks({
           manager: rec!.sessionManager, hardLimit: inputBound, toolsTokens: toolCatalogueTokens, signal, emit,
+          settings: rec!.settingsManager, contextWindow, budget,
+          minRecentMessages: config.prepareContextCandidate ? BILLION_CONTEXT_RECENT_MESSAGES : 1,
+          hasContinuations: () => rec!.toolContinuations.size > 0,
+          continuationTokens: (message) => continuationCost(rec!.toolContinuations.get(continuationKey(message))),
           backend: config.contextBackend ?? ContextBackend.Pi,
           resumingOverflow: () => resumingOverflow,
           saveParent: config.recordBoundary ? saveBoundary : async () => {},
@@ -754,6 +768,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               });
             }
           }
+          compaction.planNextTurn();
           await session.agent.continue();
           if (!isOverflow(failure?.error) || !(config.autoCompact ?? execution.compaction.auto)) return;
           if (hasOverflowRecovery(manager.getBranch())) {
@@ -834,6 +849,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
           }
         } finally {
           signal.removeEventListener("abort", abort);
+          compaction.resetSettings();
           rec!.leaf = rec!.sessionManager.getLeafId() ?? rec!.leaf;
           delete rec!.native;
           session.dispose();

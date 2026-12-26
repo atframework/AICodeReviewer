@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-sandbox-native",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "AICR native trusted-code sandbox adapter with strict isolation negotiation and process-tree teardown.",
   "license": "MIT",
   "type": "module",

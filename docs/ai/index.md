@@ -29,6 +29,8 @@
 
 ## 路线图
 
+跟踪 v1.2.2 在限流与池满同时出现时的等待、接管、正式调用次数和取消结果，核对长工具链的压缩拒绝率。按仓复核旧定时器兼容迁移、新增死信及账本，无授权不重放历史任务。
+
 按 [v1.2.1 验收计划](../design/plugin-platform/v1.2.1-upgrade-plan.md)跟踪公网 Git 可信修订、P4 续期、两个轮检周期的持久进度与正式增量。核对[模型、费用与存储](../design/plugin-platform/capacity-and-recovery.md)的跨日占用和 24 小时趋势。逐平台跟进五种授权反馈、实际长报告及 [Admin](../design/plugin-platform/admin-usability.md) 生产只读验收。待授权的旧任务保留预览及阻塞原因。
 
 按 [v1.2 验收清单](../design/plugin-platform/v1.2-upgrade-plan.md)持续跟踪真实授权反馈、共享池压力下的高复杂任务等待时间、五组对照的独立有效样本及长报告完整性。将真实流量、签名回放和模拟网关证据分栏记录在[验收报告](../design/plugin-platform/acceptance-report.md)。调整策略前先核对[配置世代和恢复流程](../design/plugin-platform/config-activation.md)。

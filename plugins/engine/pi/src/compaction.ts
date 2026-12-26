@@ -1,5 +1,9 @@
-import { estimateTokens, SessionManager, type CompactionResult, type ExtensionFactory, type SessionBeforeCompactEvent, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import {
+  estimateTokens, SessionManager, type CompactionResult, type ExtensionFactory,
+  type SessionBeforeCompactEvent, type SessionEntry, type SettingsManager,
+} from "@earendil-works/pi-coding-agent";
 import { createSdkError, digestStructured, ErrorCode, SdkError } from "@aicr/plugin-sdk";
+import type { ContextBudget } from "@aicr/runtime";
 
 type CompactionMessage = ReturnType<SessionManager["buildSessionProjection"]>["messages"][number];
 const OVERFLOW_RECOVERY = "aicrOverflowRecovery";
@@ -52,6 +56,12 @@ export function hasOverflowRecovery(branch: readonly SessionEntry[]): boolean {
 
 export function createPiCompactionHooks(config: {
   readonly manager: SessionManager;
+  readonly settings: SettingsManager;
+  readonly contextWindow: number;
+  readonly budget: ContextBudget;
+  readonly minRecentMessages: number;
+  readonly hasContinuations: () => boolean;
+  readonly continuationTokens: (message: Extract<CompactionMessage, { role: "assistant" }>) => number;
   readonly hardLimit: number | undefined;
   readonly toolsTokens: number;
   readonly signal: AbortSignal;
@@ -61,14 +71,53 @@ export function createPiCompactionHooks(config: {
   readonly generate: (event: SessionBeforeCompactEvent) => Promise<CompactionResult | undefined>;
   readonly commit: () => Promise<void>;
   readonly emit: (type: string, payload: object) => Promise<void>;
-}): { readonly factory: ExtensionFactory; assertCommitted(): void } {
+}) {
   let pending: { readonly parent: string; readonly candidate: CompactionResult; readonly before: number; readonly after: number } | undefined;
   let failure: { readonly error: unknown } | undefined;
   const rejected = new Set<string>();
+  const defaults = config.settings.getCompactionSettings();
+  const { triggerThreshold, targetTokens } = config.budget;
+  let nextThreshold = triggerThreshold;
+  const opaque = (message: CompactionMessage) => message.role === "assistant" ? config.continuationTokens(message) : 0;
   const tokenCount = (messages: readonly CompactionMessage[]) =>
-    messages.reduce((sum, message) => sum + messageTokens(message), config.toolsTokens + 16);
+    messages.reduce((sum, message) => sum + messageTokens(message) + opaque(message), config.toolsTokens + 16);
+
+  // A failed or insufficient summary should not consume another paid call
+  // after every small tool result. Retry after the intended saving has accrued,
+  // never past the input bound. Explicit compaction and overflow still run.
+  function scheduleThreshold(tokens: number) {
+    nextThreshold = tokens < triggerThreshold ? triggerThreshold :
+      Math.min(config.hardLimit ?? Infinity, tokens + Math.max(1, triggerThreshold - targetTokens));
+  }
+
+  function planNextTurn() {
+    if (!defaults.enabled || !config.hasContinuations()) return;
+    // Pi cuts by visible characters. Convert the recent budget back to those
+    // units at a complete tool boundary, without inserting reasoning into Pi's
+    // transcript, the summary prompt or the public checkpoint.
+    const messages = config.manager.buildSessionProjection().messages;
+    const recent = Math.min(defaults.keepRecentTokens, targetTokens);
+    let visible = 0;
+    let hidden = 0;
+    let keepRecentTokens = defaults.keepRecentTokens;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (message.role === "compactionSummary" || message.role === "system") break;
+      visible += estimateTokens(message);
+      hidden += opaque(message);
+      if (visible + hidden < recent || messages.length - i < config.minRecentMessages || message.role !== "assistant") continue;
+      if (hidden) keepRecentTokens = Math.max(1, visible);
+      break;
+    }
+    // Without provider usage Pi also estimates the trigger from public text.
+    // Request the normal SDK compaction check at this settled boundary.
+    const reserveTokens = tokenCount(messages) >= nextThreshold ? config.contextWindow :
+      Math.max(0, defaults.reserveTokens - (nextThreshold - triggerThreshold));
+    config.settings.applyOverrides({ compaction: { keepRecentTokens, reserveTokens } });
+  }
 
   const factory: ExtensionFactory = (pi) => {
+    pi.on("turn_end", async () => planNextTurn());
     pi.on("session_before_compact", async (event) => {
       if (failure || pending || config.signal.aborted || event.signal.aborted) return { cancel: true };
       const parent = config.manager.getLeafId();
@@ -87,6 +136,7 @@ export function createPiCompactionHooks(config: {
         }
         const request = retainCurrentRequest(event.branchEntries, firstKeptEntryId);
         const before = tokenCount(oldMessages);
+        if (reason === "threshold" && config.hasContinuations()) scheduleThreshold(before);
         // A worker can die during the summary call. Keep settled tool results at the old head.
         try {
           await config.saveParent();
@@ -146,6 +196,7 @@ export function createPiCompactionHooks(config: {
         }
         config.signal.throwIfAborted();
         await config.commit();
+        scheduleThreshold(expected.after);
         await config.emit("context.compaction_committed", {
           parent: expected.parent, leaf: leaf.id, firstKeptEntryId: leaf.firstKeptEntryId,
           tokensBefore: expected.before, tokensAfter: expected.after, backend: config.backend,
@@ -169,6 +220,10 @@ export function createPiCompactionHooks(config: {
   };
   return {
     factory,
+    planNextTurn,
+    resetSettings() {
+      config.settings.applyOverrides({ compaction: defaults });
+    },
     assertCommitted() {
       if (failure) throw failure.error;
       if (pending) throw createSdkError(ErrorCode.Conflict, "errors.pi_compaction_uncommitted");

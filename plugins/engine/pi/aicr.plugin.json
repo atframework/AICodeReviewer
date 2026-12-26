@@ -1,6 +1,6 @@
 {
   "id": "aicr.engine.pi",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "sdk": "^1.0.0",
   "wire": [
     1

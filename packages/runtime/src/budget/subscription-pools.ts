@@ -36,6 +36,13 @@ const keyOf = (pool: string) => ({ collection: "model_subscription_pool", key: d
 /** One CAS row per deployment pool, shared by all workspaces. Expiring tickets
  * bound the impact of crashed workers. A late success cannot clear a newer pause. */
 export class SubscriptionPools {
+  /** Local contention has no provider Retry-After. Space out capacity checks
+   * without setting a shared cooldown that would also block priority work. */
+  static busyRetryAt(now: number, waits: number): number {
+    const interval = 250 * 2 ** Math.min(waits - 1, 4);
+    return now + interval + Math.floor(Math.random() * interval);
+  }
+
   /** Use one lower bound for pool admission and the retry journal so jitter
    * cannot wake a single-pool decision before its own ticket expires. */
   static retryDelay(failure: SdkError): number {
@@ -81,7 +88,8 @@ export class SubscriptionPools {
     };
   }
 
-  async acquire(pool: string, policy: PoolPolicies[string] | undefined, demand: PoolDemand, call: Call) {
+  async acquire(pool: string, policy: PoolPolicies[string] | undefined, demand: PoolDemand, call: Call,
+    reacquireSlot?: (pause: () => Promise<void>) => Promise<number>) {
     const id = randomUUID();
     const preferred = policy?.priority;
     // Without an explicit capacity, a priority policy serializes this pool.
@@ -89,6 +97,15 @@ export class SubscriptionPools {
     const capacity = policy?.max_parallel ?? (preferred ? 1 : Infinity);
     const priority = !!preferred && !demand.background && preferred.purpose === demand.purpose &&
       preferred.role === demand.role && preferred.complexity === demand.complexity;
+    const cleanupCall = () => {
+      const { queueLease: _lease, ...caller } = call;
+      const signal = AbortSignal.timeout(10_000);
+      const deadlineMs = Date.now() + 10_000;
+      return { ...caller, signal, deadlineMs, fence: 0, scope: { ...caller.scope, signal, deadlineMs } };
+    };
+    const removeWaiter = () => this.update(pool, cleanupCall(), (state) => {
+      state.tickets = state.tickets.filter((ticket) => ticket.id !== id);
+    });
     while (this.now() < call.deadlineMs) {
       const decision = await this.update(pool, call, (state, now) => {
         state.tickets = state.tickets.filter((ticket) => ticket.id !== id);
@@ -108,11 +125,7 @@ export class SubscriptionPools {
       if (!decision.waiting) return {
         blocked: false as const,
         finish: async (failure?: unknown) => {
-          const { queueLease: _lease, ...caller } = call;
-          const signal = AbortSignal.timeout(10_000);
-          const deadlineMs = Date.now() + 10_000;
-          const cleanup = { ...caller, signal, deadlineMs, fence: 0, scope: { ...caller.scope, signal, deadlineMs } };
-          await this.update(pool, cleanup, (state, now) => {
+          await this.update(pool, cleanupCall(), (state, now) => {
             const ticket = state.tickets.find((item) => item.id === id);
             state.tickets = state.tickets.filter((item) => item.id !== id);
             const reason = failure instanceof SdkError ? failure.args["reasonCode"] : undefined;
@@ -132,8 +145,25 @@ export class SubscriptionPools {
           });
         },
       };
-      await delay(100, undefined, { signal: call.signal });
+      // A priority waiter has no active pool ticket yet. Refresh the
+      // workspace slot after waiting so its lease spans the entire request.
+      const pause = () => delay(100, undefined, { signal: call.signal });
+      try {
+        if (reacquireSlot) {
+          // Another request may have established Retry-After while this
+          // waiter held neither a workspace slot nor an active pool lease.
+          const until = await reacquireSlot(pause);
+          if (until > this.now()) {
+            await removeWaiter();
+            return { blocked: true, reason: "rate_limit", until } as const;
+          }
+        } else await pause();
+      } catch (error) {
+        await removeWaiter().catch(() => {});
+        throw error;
+      }
     }
+    if (priority) await removeWaiter().catch(() => {});
     throw createSdkError(ErrorCode.Timeout, "errors.model_capacity_deadline");
   }
 }

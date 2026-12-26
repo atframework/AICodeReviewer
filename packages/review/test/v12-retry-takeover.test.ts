@@ -68,6 +68,20 @@ describe("B1/B2 durable formal node decisions", () => {
       }, 90_000);
   }
 
+  it("resumes a required specialist on its final busy pool without spending an unsent attempt", () => {
+    const events = run("sqlite", "pool_busy", [85, 0]);
+    const wait = events.find(({ status }) => status === "waiting_retry");
+    expect(wait).toMatchObject({ modelIndex: 3, attempt: 1, history: [
+      { modelIndex: 0, reason: "rate_limit" }, { modelIndex: 1, reason: "pool_busy" },
+      { modelIndex: 2, reason: "active_cooldown" },
+    ] });
+    expect(events.filter(({ role }) => role === "configuration").map(({ model, phase }) => [model, phase]))
+      .toEqual([["a", "0"], ["d", "1"]]);
+    expect(events.find(({ logicalCallId, status }) => logicalCallId === wait.logicalCallId && status === "settled"))
+      .toMatchObject({ attempt: 2, modelIndex: 3, deadlineMs: wait.deadlineMs });
+    expect(events.at(-1).result).toMatchObject({ status: "completed", fence: 2 });
+  }, 60_000);
+
   it("settles an authorized physical reply after cancellation without publishing a report", () => {
     const events = run("sqlite", "late_reply", [0]);
     expect(events.filter((e) => e.settled !== undefined).map(({ settled, calls, detached }) => [settled, calls, detached]))

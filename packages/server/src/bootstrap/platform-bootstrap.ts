@@ -392,6 +392,7 @@ export async function createPluginPlatformServer(
   const knowledgeAudit = configureKnowledgeAudit({
     refreshConfig, backgroundReplies,
     modelRevision: (workspace) => modelBindings.pin(workspace, []),
+    assertBindingRevision: (workspace, revision) => modelBindings.assertRevision(workspace, revision),
     repositories: auditRepositories, resolveConfig: resolveWorkspaceConfig, stateStore: storage.stateStore, queue: storage.queue,
     isAuthorized: (workspace) => pluginHost.isAuthorized(workspace),
     source: vcs.source, bindingDigest: vcs.bindingDigest, readBody: vcs.readBody, wiki, budgetLedger, modelProvider, modelCapacity, modelPrice, now,
@@ -1320,7 +1321,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.2.1",
+        version: "1.2.2",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {

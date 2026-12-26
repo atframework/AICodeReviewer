@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { createModelProviderForKind, type ProviderKind } from "@aicr/plugin-model-providers";
 import { ErrorCode } from "@aicr/plugin-sdk";
 import type { AgentEvent, Checkpoint, Session, SessionSpec } from "@aicr/plugin-sdk/agent";
-import { DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
-import type { ModelRequest } from "@aicr/plugin-sdk/contracts/model";
+import { CONTEXT_SUMMARY_PURPOSE, DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
+import type { ModelRequest, ToolContinuation } from "@aicr/plugin-sdk/contracts/model";
 import type { ToolDescriptor, ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
 import { createTestCall } from "@aicr/plugin-sdk/testing";
 
@@ -35,20 +35,22 @@ const tool: ToolDescriptor = {
   effects: "read", capabilities: [], maxResultBytes: 100, idempotent: true,
 };
 
-function tools(onInvoke: () => void): ToolProvider {
+function tools(onInvoke: () => void, maxResultBytes = tool.maxResultBytes): ToolProvider {
   return {
-    async list() { return { items: [tool], snapshot: "tools", truncated: false }; },
+    async list() { return { items: [{ ...tool, maxResultBytes }], snapshot: "tools", truncated: false }; },
     async resolve() {
       return {
         async describe() { return tool; },
         async *invoke() {
           onInvoke();
-          yield { kind: "result", toolCallId: "tc", summary: "observed-result", contentRef: "fixture", seq: 1 } as const;
+          yield { kind: "result", toolCallId: "tc", summary: "observed-result", contentRef: "fixture", isError: false } as const;
         },
         async cancel() { throw new Error("unexpected cancellation"); },
       };
     },
-    async dispose() {},
+    async dispose(id, call) {
+      return { id, operationId: call.operationId, state: "confirmed", at: 0, digest: "fixture" };
+    },
   };
 }
 
@@ -198,6 +200,84 @@ describe("v1.2 model wire contract", () => {
       expect(secondMessage.some((m) => m["tool_calls"] || m["tool_call_id"])).toBe(false);
     }
     await second.close(restored, call);
+  });
+
+  it.each(["usage", "missing_usage", "rejected"] as const)("counts private tool frames without exposing them (%s)", async (mode) => {
+    const call = createTestCall();
+    const usage = mode !== "missing_usage";
+    const marker = "private-frame-";
+    const body = marker + "r".repeat(12_800);
+    const continuation: ToolContinuation = usage ? { reasoningContent: body } :
+      { thinkingBlocks: [{ type: "thinking", thinking: body, signature: "signed" }] };
+    let turns = 0, invocations = 0;
+    const summaries: number[] = [];
+    const engine = createPiAgentEngine({
+      contextWindow: 262_144, triggerTokens: 150_000, dispatcherCalculatesOutput: true,
+      toolProvider: tools(() => { invocations++; }, 4_096), readToolResult: () => "x".repeat(1_550),
+      modelProvider: { async complete(req) {
+        expect(JSON.stringify(req)).not.toContain(marker);
+        if (req.purpose === CONTEXT_SUMMARY_PURPOSE) {
+          expect(req.tools).toEqual([]);
+          expect(req.messages.some((m) => m.toolContextForBinding)).toBe(false);
+          summaries.push(turns);
+          const content = mode === "rejected" && summaries.length === 1 ? " " : "s".repeat(12_000);
+          return { requestId: "summary-" + summaries.length, content, toolCalls: [], finishReason: "stop" };
+        }
+        const frames = req.messages.filter((m) => m.toolCalls?.length);
+        if (turns) {
+          expect(frames.at(-1)?.toolCalls?.[0]?.id).toBe("tc-" + turns);
+          expect(frames.at(-1)?.toolContextForBinding?.(spec.modelBinding)).toEqual(continuation);
+          expect(frames.at(-1)?.toolContextForBinding?.("other")).toBeUndefined();
+        }
+        expect(req.messages.filter((m) => m.role === "tool").map((m) => m.toolCallId))
+          .toEqual(frames.flatMap((m) => m.toolCalls!.map((c) => c.id)));
+        const requestId = String(++turns);
+        if (turns > 120) return { requestId, content: "Done", toolCalls: [], finishReason: "stop" };
+        const hidden = req.messages.reduce((sum, m) => sum + (m.toolContextTokens ?? 0), 0);
+        return { requestId, content: "", toolCalls: [{ id: "tc-" + turns, name: tool.name, args: {} }],
+          finishReason: "tool_calls", toolContinuation: () => continuation,
+          ...(usage ? { usage: { totalTokens: hidden + Math.ceil(Buffer.byteLength(JSON.stringify(req.messages)) / 4) + 4_300 } } : {}) };
+      } },
+    });
+    const session = await engine.open(spec, call);
+    try {
+      const events = await Array.fromAsync(engine.run(turn(session), call));
+      expect([turns, invocations]).toEqual([121, 120]);
+      expect(JSON.stringify(events)).not.toContain(marker);
+      const rejected = mode === "rejected" ? 1 : 0;
+      expect(events.filter((e) => e.type === "context.compaction_rejected")).toHaveLength(rejected);
+      expect(summaries.length).toBeGreaterThan(rejected);
+      expect(summaries.length).toBeLessThan(8);
+      if (rejected) expect(summaries[1]! - summaries[0]!).toBeGreaterThan(1);
+      const commits = events.filter((e) => e.type === "context.compaction_committed");
+      expect(commits).toHaveLength(summaries.length - rejected);
+      for (const event of commits) {
+        const { tokensBefore, tokensAfter } = event.payload as { tokensBefore: number; tokensAfter: number };
+        expect(tokensBefore).toBeGreaterThanOrEqual(150_000);
+        expect(tokensAfter).toBeLessThan(112_500);
+      }
+    } finally { await engine.close(session, call); }
+  });
+
+  it("reserves space for the new private frame before allocating its tool result", async () => {
+    const call = createTestCall();
+    const engine = createPiAgentEngine({
+      contextWindow: 12_000, autoCompact: false, toolProvider: tools(() => {}, 12_000), readToolResult: () => "x".repeat(11_000),
+      modelProvider: { async complete(req) {
+        if (!req.messages.some((m) => m.role === "tool")) {
+          return { requestId: "read", content: "", toolCalls: [{ id: "tc", name: tool.name, args: {} }],
+            finishReason: "tool_calls", toolContinuation: () => ({ reasoningContent: "r".repeat(12_000) }) };
+        }
+        expect(req.messages.at(-1)?.content).toContain("tool_result_too_large");
+        return { requestId: "done", content: "Done", toolCalls: [], finishReason: "stop" };
+      } },
+    });
+    const session = await engine.open(spec, call);
+    try {
+      const events = await Array.fromAsync(engine.run(turn(session), call));
+      expect(events.filter((e) => e.type === "tool.result_presented")).toHaveLength(1);
+      expect(events.some((e) => e.type.startsWith("context.compaction"))).toBe(false);
+    } finally { await engine.close(session, call); }
   });
 
   it("recomputes dynamic output, de-duplicates the overlap and accounts for each continuation", async () => {

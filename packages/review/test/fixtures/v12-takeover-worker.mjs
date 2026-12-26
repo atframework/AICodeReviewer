@@ -5,8 +5,9 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { REVIEW_DETAIL_COLLECTIONS, ReviewPipeline } from "../../dist/index.js";
-import { BackgroundBudgetLedger, LoopGuardLedger, TimelineStore } from "../../../runtime/dist/index.js";
+import { BackgroundBudgetLedger, LoopGuardLedger, SubscriptionPools, TimelineStore } from "../../../runtime/dist/index.js";
 import { createSdkError, ErrorCode, RetryClass } from "../../../plugin-sdk/dist/index.js";
+import { createTestCall, createTestScope } from "../../../plugin-sdk/dist/testing/index.js";
 import { DEFAULT_LOOP_GUARD_CONFIG } from "../../../plugin-sdk/dist/contracts/telemetry.js";
 import { BuiltinTool } from "../../../plugin-sdk/dist/contracts/tool.js";
 import { createLocalAuthBundle } from "../../../../plugins/auth/local/dist/index.js";
@@ -42,6 +43,18 @@ const plan = {
   routing: { enabled: true, chain: "route", timeout_ms: 5_000, fallback_tier: "medium", eval_candidates: [],
     tier_chains: { simple: "quick", medium: "elevated", high: "elevated" } },
 };
+const busy = scenario === "pool_busy";
+if (busy) {
+  plan.policies.two = { max_parallel: 1 };
+  if (phase === "0") {
+    // Leave the pool occupied until the worker exits. Its ticket expires before takeover.
+    const held = await new SubscriptionPools(db.stateStore, now).acquire("two", plan.policies.two,
+      { purpose: "formal_review", role: "primary" }, createTestCall({
+        fence: 0, deadlineMs: now() + 5_000, scope: createTestScope({ workspaceId: workspaceUid, workspaceUid }),
+      }));
+    if (held.blocked) throw Error("missing test capacity");
+  }
+}
 const interrupted = scenario === "interrupted";
 const roles = resolveBuiltinSpecialistRoles(["configuration", "reliability", "compatibility"], {
   configuration: { mode: "required" },
@@ -60,7 +73,8 @@ const stateStore = {
       log({ status, modelIndex, attempt, notBeforeMs, deadlineMs, history, logicalCallId });
       if (scenario === "route" && phase === "0" && status === "settled" && logicalCallId.includes(":short:")) process.exit(84);
       if (interrupted && phase === "1" && status === "waiting_retry") process.exit(81);
-      if (!interrupted && phase === "0" && status === "ready" && modelIndex === 1) process.exit(82);
+      if (busy && phase === "0" && status === "waiting_retry") process.exit(85);
+      if (!interrupted && !busy && phase === "0" && status === "ready" && modelIndex === 1) process.exit(82);
     }
     return receipt;
   },
@@ -102,6 +116,12 @@ const opts = {
       const reply = (content, toolCalls = []) => ({ content, requestId: randomUUID(), toolCalls,
         finishReason: toolCalls.length ? "tool_calls" : "stop", usage: { inputTokens: 10, outputTokens: 2, costMicros: 3 } });
       if (role === "routing") return reply(JSON.stringify({ complexity: "simple", risks: ["configuration"], reason: "one setting" }));
+      if (busy && role === "configuration" && request.modelRef === "a") {
+        throw createSdkError(ErrorCode.RateLimited, "errors.limited", {
+          retryClass: RetryClass.Transient, retryAfterMs: 60_000, args: { reasonCode: "rate_limit" },
+        });
+      }
+      if (busy && role === "primary") return reply("Finished.");
       if (role === "configuration") return reply(JSON.stringify({ summary: "Configuration examined.", findings: [] }));
       if (role === "compatibility") return reply(JSON.stringify({ summary: "Compatibility examined.", findings: [] }));
       if (role === "reliability") return reply("Recovery examined.");

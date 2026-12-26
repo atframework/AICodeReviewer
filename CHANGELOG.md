@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-26
+
+### Fixed
+
+- Wait for a busy fallback pool within the original review deadline. Release workspace slots during backoff, recheck shared cooldowns and preserve the send count on takeover.
+- Account for private tool continuation data when selecting a compaction boundary without exposing the private payload to the summary.
+- Reschedule compatible pre-catalog audit timers without sending a model request. Keep shadow evaluations pinned and reject changes to their authorization.
+
 ## [1.2.1] - 2026-12-26
 
 ### Added
@@ -242,7 +250,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/atframework/AICodeReviewer/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/atframework/AICodeReviewer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/atframework/AICodeReviewer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/atframework/AICodeReviewer/compare/v1.0.0...v1.1.0

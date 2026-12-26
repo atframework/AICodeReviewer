@@ -156,7 +156,8 @@ export function configureKnowledgeAudit(input: {
   readonly refreshConfig?: () => Promise<void>;
   readonly backgroundReplies?: BackgroundReplies;
   readonly modelPrice: BackgroundModelPrice;
-  readonly modelRevision?: (workspace: WorkspaceUid) => string | undefined;
+  readonly modelRevision: (workspace: WorkspaceUid) => string | undefined;
+  readonly assertBindingRevision: (workspace: WorkspaceUid, revision: string) => void;
   readonly now: () => number;
 }) {
   const scheduler = new PeriodicPartitionedAuditScheduler(input.stateStore, input.now);
@@ -227,10 +228,12 @@ export function configureKnowledgeAudit(input: {
     const policy = config.knowledge.periodic_audit;
     if (!data || !policy.enabled || !policy.eval_candidates.length || !policy.extractor_chain || data.expiresAt <= input.now()) return;
     const { unit, revisions, binding, scope, labels } = data;
-    const bindingRevision = () => input.modelRevision?.(job.workspaceUid);
+    const bindingRevision = () => input.modelRevision(job.workspaceUid);
     const beforeSend = (current: Call) => {
       if (!input.isAuthorized(current.scope.workspaceId) || input.bindingDigest(revisions, current) !== binding ||
-          bindingRevision() !== data.revision) throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+          job.modelRevision !== data.revision || bindingRevision() !== data.revision) {
+        throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+      }
     };
     beforeSend(call);
     if (unit.sourceIssue || unit.slice && !unit.slice.digest) return;
@@ -259,7 +262,7 @@ export function configureKnowledgeAudit(input: {
   ) {
     function authorize(scope: Call) {
       if (!input.isAuthorized(scope.scope.workspaceId) || input.bindingDigest(revisions, scope) !== binding ||
-          job.modelRevision !== input.modelRevision?.(job.workspaceUid)) {
+          job.modelRevision !== input.modelRevision(job.workspaceUid)) {
         throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
       }
     }
@@ -310,7 +313,8 @@ export function configureKnowledgeAudit(input: {
       const key = digestStructured(["extract-shadow", binding, unit.unitId, unit.contentDigest, cycleId]);
       const verified = obligations.flatMap(({ expectedFact }) =>
         expectedFact && facts.has(expectedFact.trim()) ? [digestStructured(expectedFact.trim())] : []);
-      const payload: AuditJob = { ...job, key, shadow: { unit, revisions, binding, scope, revision: input.modelRevision?.(job.workspaceUid),
+      // An in-flight sample cannot inherit a catalog published after extraction.
+      const payload: AuditJob = { ...job, key, shadow: { unit, revisions, binding, scope, revision: job.modelRevision,
         expiresAt: input.now() + policy.knowledge.periodic_audit.cycle_days * DAY_MS,
         labels: [...new Set(verified)] } };
       await input.stateStore.commit({ preconditions: [], mutations: [], outbox: [
@@ -355,11 +359,26 @@ export function configureKnowledgeAudit(input: {
     };
   }
 
+  function needsFreshTimer(job: AuditJob) {
+    if (job.modelRevision === input.modelRevision(job.workspaceUid)) return false;
+    if (job.modelRevision === undefined) return true; // v1.1 timer without a catalog pin.
+    try {
+      // v1.2.0 pinned the full binding but not the bundled capability version.
+      // Only an unchanged binding may release a timer for immediate scheduling.
+      input.assertBindingRevision(job.workspaceUid, job.modelRevision);
+      return true;
+    } catch (error) {
+      if (!(error instanceof SdkError && error.code === ErrorCode.Denied)) throw error;
+      throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+    }
+  }
+
   async function finish(job: AuditJob, call: Call, cycle?: Schedule["cycle"], dueAt?: number) {
     const key = scheduleKey(job);
     const current = await input.stateStore.read<Schedule>(key, call);
     if (current?.value.pending !== job.key) return;
     await input.stateStore.commit({
+      ...(call.queueLease ? { lease: call.queueLease } : {}),
       preconditions: [{ ...key, expectedVersion: current.version }],
       mutations: [{ ...key, op: "put", value: { nextAt: dueAt ?? current.value.nextAt, ...(cycle ? { cycle } : current.value.cycle ? { cycle: current.value.cycle } : {}) } satisfies Schedule }],
     }, call);
@@ -375,7 +394,7 @@ export function configureKnowledgeAudit(input: {
         const key = scheduleKey(repo);
         const row = await input.stateStore.read<Schedule>(key, scoped);
         if (row?.value.pending || (row && row.value.nextAt > now)) continue;
-        const job = { ...repo, modelRevision: input.modelRevision?.(repo.workspaceUid), key: digestStructured([key.key, row?.version ?? 0, now]) };
+        const job = { ...repo, modelRevision: input.modelRevision(repo.workspaceUid), key: digestStructured([key.key, row?.version ?? 0, now]) };
         try {
           await input.stateStore.commit({
             preconditions: [{ ...key, expectedVersion: row?.version ?? null }],
@@ -441,9 +460,9 @@ export function configureKnowledgeAudit(input: {
           const config = policyFor(job);
           if (job.shadow) {
             if (config) await evaluateExtraction(job, config, call);
-          } else if (row?.value.pending === job.key && job.modelRevision === undefined && input.modelRevision?.(job.workspaceUid)) {
-            // A v1.1 timer has no approved model catalog. Release the timer
-            // without sending so the next scheduler pass pins current authority.
+          } else if (row?.value.pending === job.key && needsFreshTimer(job)) {
+            // Preserve the cycle and its receipts. Only a newly authorized
+            // timer may read source or spend against the current catalog.
             await finish(job, call, undefined, input.now());
           } else if (row?.value.pending === job.key && config?.knowledge.periodic_audit.enabled) {
             const policy = config.knowledge.periodic_audit;

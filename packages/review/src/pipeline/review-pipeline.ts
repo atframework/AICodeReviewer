@@ -1409,8 +1409,14 @@ export class ReviewPipeline {
           paths, ...(scanned ? { scanned, hunks: [scanned.sample] } : {}),
           roles: [...roles.values()], incomplete: !changes || changes.truncated || !scanned,
           fallbackTier: routing.fallback_tier, locale: modelPolicy.locale, timeoutMs: routing.timeout_ms, signal: call.signal,
-          classify: async (prompt, signal) => {
-            const scope = { ...call, signal, deadlineMs: Math.min(call.deadlineMs, this.now() + routing.timeout_ms) };
+          classify: async (prompt, classifierSignal) => {
+            const { deadlineMs } = await nodeWindow(this.opts.stateStore, call, runId + ":window:routing", 1,
+              Math.min(call.deadlineMs, this.now() + routing.timeout_ms));
+            const remaining = deadlineMs - this.now();
+            // An expired send window still permits a new lease to read a settled
+            // routing receipt. The journal enforces the window even before send 1.
+            const signal = remaining > 0 ? AbortSignal.any([classifierSignal, AbortSignal.timeout(remaining)]) : classifierSignal;
+            const scope = remaining > 0 ? { ...call, signal, deadlineMs, scope: { ...call.scope, signal, deadlineMs } } : { ...call, signal };
             const request: ModelRequest = { purpose: "review_routing", modelRef: routing.chain!,
               messages: [{ role: "user", content: prompt }], limits: { currency: "USD" } };
             if (routing.eval_candidates.length && this.opts.scheduleRoutingEvaluation) {
@@ -1419,7 +1425,7 @@ export class ReviewPipeline {
                 JSON.stringify({ request, binding }), call));
             }
             const reply = await dispatchChain(request, scope, {
-              resume: resumeShortDecision(runId + ":routing", async () => { await assertNotCancelled(); }),
+              resume: { ...resumeShortDecision(runId + ":routing", async () => { await assertNotCancelled(); }), sendDeadlineMs: deadlineMs },
               acquireSlot: () => this.opts.acquireFormalModelSlot?.(workspaceUid, routing.timeout_ms + MODEL_SLOT_SETTLEMENT_GRACE_MS, scope),
               config: modelPolicy, stateStore: this.opts.stateStore, now: this.now, demand: { purpose: "formal_review", role: "routing" },
               send: async (candidate, attempt, depth) => {
@@ -1438,6 +1444,7 @@ export class ReviewPipeline {
                 await this.opts.refreshConfig?.();
                 await assertNotCancelled();
                 signal.throwIfAborted();
+                if (this.now() >= deadlineMs) throw createSdkError(ErrorCode.Timeout, "errors.review_model_retry_unavailable");
                 this.opts.assertModelBindings?.(workspaceUid, currentRun.modelBindingsRevision);
                 let response: ModelReply | undefined;
                 try {
@@ -2223,9 +2230,10 @@ export class ReviewPipeline {
                     logicalCallId, binding: requestDigest, turn, maxAttempts, deadlineMs: nodeDeadline,
                   });
                   const saved = journal.saved;
+                  let poolWaits = saved?.poolWaits ?? 0;
                   const persist = (status: Parameters<typeof journal.save>[0]["status"], attempt: number, notBeforeMs = 0,
-                    send?: { sendId: string; sentAt: number }) =>
-                    journal.save({ status, attempt, modelIndex, nodeSends, notBeforeMs, ...send });
+                    detail?: { sendId: string; sentAt: number } | { poolWaits: number }) =>
+                    journal.save({ status, attempt, modelIndex, nodeSends, notBeforeMs, ...detail });
                   const waitUntil = async (notBeforeMs: number, code: string) => {
                     const waitMs = notBeforeMs - this.now();
                     if (waitMs <= 0) return;
@@ -2315,7 +2323,7 @@ export class ReviewPipeline {
                     // A formal slot can take longer to acquire than a pool
                     // ticket stays valid. Recheck shared state after the wait.
                     let ticket: Awaited<ReturnType<SubscriptionPools["acquire"]>> | undefined;
-                    const releaseSlot = await acquireSlot(modelCall);
+                    let releaseSlot = await acquireSlot(modelCall);
                     let failure: unknown;
                     try {
                       await assertNotCancelled();
@@ -2327,11 +2335,30 @@ export class ReviewPipeline {
                       ticket = pool ? await this.pools.acquire(pool, currentRun.modelPolicy?.policies[pool], {
                         purpose: comparison ? "evaluation" : "formal_review", role: node.roleId,
                         complexity: currentRun.routing?.complexity, background: !!comparison,
-                      }, modelCall) : undefined;
+                      }, modelCall, async (pause) => {
+                        await releaseSlot?.();
+                        releaseSlot = undefined;
+                        await pause();
+                        releaseSlot = await acquireSlot(modelCall);
+                        return this.retryBudget.cooldownUntil(rateLimitKey(targetModel), modelCall);
+                      }) : undefined;
                       if (ticket?.blocked) {
                         if (comparison && ticket.reason === "pool_busy") throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
                         const next = nextCandidate();
                         if (next < 0) {
+                          // Keep the final candidate and the unsent attempt across
+                          // graph yields and worker takeover during local contention.
+                          if (ticket.reason === "pool_busy") {
+                            const until = SubscriptionPools.busyRetryAt(this.now(), ++poolWaits);
+                            if (until < nodeDeadline) {
+                              await releaseSlot?.().catch(() => {});
+                              releaseSlot = undefined;
+                              await persist("waiting_retry", attempt - 1, until, { poolWaits });
+                              await waitUntil(until, ticket.reason);
+                              attempt--;
+                              continue;
+                            }
+                          }
                           if (!comparison && ticket.until > this.now() && ticket.until < nodeDeadline &&
                               (ticket.reason === "rate_limit" || ticket.reason === "concurrency_limit")) {
                             await this.retryBudget.rememberCooldown(rateLimitKey(targetModel), call, ticket.until - this.now());
@@ -2387,6 +2414,8 @@ export class ReviewPipeline {
                       // Authorization may have changed during the durable dispatch writes.
                       this.opts.assertModelBindings?.(workspaceUid, currentRun.modelBindingsRevision);
                       try {
+                        modelCall.signal.throwIfAborted();
+                        if (this.now() >= nodeDeadline) throw deadlineError;
                         const sent = await model.complete(outgoing, {
                           ...modelCall, callId: sendId,
                           deadlineMs: Math.min(nodeDeadline, sentAt + MODEL_REQUEST_TIMEOUT_MS),

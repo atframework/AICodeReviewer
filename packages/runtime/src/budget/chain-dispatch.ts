@@ -26,6 +26,7 @@ export function poolKey(pool?: string) {
 interface Resume {
   logicalCallId: string;
   previousRequest?: ModelRequest;
+  sendDeadlineMs?: number;
   runId?: string | undefined;
   readReply?: (key: string, call: Call) => Promise<string | undefined>;
   saveReply?: (key: string, body: string, call: Call) => Promise<void>;
@@ -58,19 +59,20 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
   const fingerprint = (value: ModelRequest) => digestStructured([value, candidates, candidates.map(({ binding }) => poolFor(binding))]);
   const journal = resume ? await openDecision(stateStore, call, {
     logicalCallId, binding: fingerprint(request),
-    turn: 1, maxAttempts: limit, deadlineMs: call.deadlineMs,
+    turn: 1, maxAttempts: limit, deadlineMs: Math.min(call.deadlineMs, resume.sendDeadlineMs ?? Infinity),
   }, resume.runId ? undefined : now(), resume.previousRequest ? fingerprint(resume.previousRequest) : undefined) : undefined;
   // A background job lease can expire many times during one provider pause.
   // It limits this worker, never the durable decision's total attempts.
   const deadline = demand.background ? call.deadlineMs : journal?.deadlineMs ?? call.deadlineMs;
   const saved = journal?.saved;
   let attempts = saved?.attempt ?? 0;
+  let poolWaits = saved?.poolWaits ?? 0;
   let depth = saved?.modelIndex ?? 0;
   let last: unknown;
   let correction = saved?.correction;
   const persist = (status: Parameters<NonNullable<typeof journal>["save"]>[0]["status"], notBeforeMs = 0,
-    send?: { sendId: string; sentAt: number }) =>
-    journal?.save({ attempt: attempts, nodeSends: attempts, modelIndex: depth, status, notBeforeMs, ...(correction ? { correction } : {}), ...send });
+    detail?: { sendId: string; sentAt: number } | { poolWaits: number }) =>
+    journal?.save({ attempt: attempts, nodeSends: attempts, modelIndex: depth, status, notBeforeMs, ...(correction ? { correction } : {}), ...detail });
   const failed = () => createSdkError(ErrorCode.TransportError, "errors.review_model_decision_failed", { retryClass: RetryClass.Permanent });
   const deferred = () => createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
   const wait = async (until: number) => {
@@ -171,14 +173,30 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
     }
     let ticket: Awaited<ReturnType<SubscriptionPools["acquire"]>> | undefined;
     let failure: unknown;
-    const release = await options.acquireSlot?.();
+    let release = await options.acquireSlot?.();
     try {
       if (release && await retry.cooldownUntil(key, call) > now()) continue;
-      ticket = pool ? await subscription.acquire(pool, config.policies[pool], demand, call) : undefined;
+      ticket = pool ? await subscription.acquire(pool, config.policies[pool], demand, call, async (pause) => {
+        await release?.();
+        release = undefined;
+        await pause();
+        release = await options.acquireSlot?.();
+        return retry.cooldownUntil(key, call);
+      }) : undefined;
       if (ticket?.blocked) {
         if (independent >= 0 && !(demand.background && ticket.reason === "pool_busy")) {
           await advance(independent, ticket.reason, true);
           continue;
+        }
+        if (!demand.background && ticket.reason === "pool_busy") {
+          const until = SubscriptionPools.busyRetryAt(now(), ++poolWaits);
+          if (until < deadline) {
+            await release?.().catch(() => {});
+            release = undefined;
+            await persist("waiting_retry", until, { poolWaits });
+            await wait(until);
+            continue;
+          }
         }
         if (!demand.background && ticket.until > now() && ticket.until < deadline &&
             (ticket.reason === "rate_limit" || ticket.reason === "concurrency_limit")) {
@@ -198,6 +216,13 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
       }
       attempts++;
       await persist("sending", 0, send);
+      if (now() >= deadline || call.signal.aborted) {
+        attempts--;
+        await persist(demand.background ? "ready" : "failed");
+        call.signal.throwIfAborted();
+        if (demand.background) throw deferred();
+        throw createSdkError(ErrorCode.Timeout, "errors.review_model_retry_unavailable");
+      }
       let reply: ModelReply | undefined;
       try {
         reply = await options.send(candidate, attempts, depth, !!correction, send.sendId);

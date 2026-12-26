@@ -50,6 +50,10 @@ When the model reaches its output limit, the reviewer can request up to two cont
 
 Map bindings sharing a subscription to one pool in `model_chain.rate_limit_pools`. Use `rate_limit_pool_policies` to specify concurrency and prioritize a purpose, role and complexity tier. The Models page shows actual calls, fallback, cooldowns and pending costs. An unavailable quota balance stays unknown.
 
+If the first pool is rate limited and the last fallback pool is at capacity, formal reviews, routing and skill selection release their workspace slot and wait within the original deadline. Waiting consumes no send attempts. A replacement worker resumes at the same candidate and rechecks authorization, capacity and shared cooldowns. Background work defers immediately. Quota exhaustion still pauses the entire pool.
+
+The review engine counts private tool continuation data when estimating context usage and choosing a compaction boundary. The summary model receives only the content authorized for summarization.
+
 For background trials set `eval_candidates` in `review_routing`, `specialists`, `knowledge.periodic_audit` and `knowledge.evaluation`. Skill routing uses `skills.routing_eval_candidates`. Each entry has a unique `id`, a `chain` and a nonnegative `weight`. Zero stops new draws only. Trials respect the background budget. Compare samples by difficulty and role, checking mixed results, deferrals and missing labels.
 
 ## Legacy settings

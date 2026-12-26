@@ -385,6 +385,7 @@ export function createRuntimeConfig(options: RuntimeConfigOptions) {
     const models = affectedWorkspaces.map((ws) => ({
       workspace: ws, before: impact(active.config, ws, options.capabilities), after: impact(config, ws, options.capabilities),
     }));
+    // This version identifies the persisted format. Keep it readable by the previous patch release during rollback.
     const meta = { version: "1.2.1", scope, workspace, actor, action, baselineDigest, expectedGeneration: active.head,
       changedKeys, ...(targetGeneration ? { targetGeneration } : {}) };
     const operationId = input.operationId ?? "preview-" + seal(meta, layers).digest;

@@ -50,6 +50,10 @@ plugin_platform:
 
 同一订阅的所有绑定在共享 `model_chain.rate_limit_pools` 中使用同一池名。用 `rate_limit_pool_policies` 配置并发和优先请求的用途、角色与复杂度。管理员可以在模型页核对实际请求、回退、冷却和待对账费用。没有可信余额时显示未知。
 
+当原池限流且最后一个候选池暂时满员时，正式评审、路由和技能选择会释放工作区槽位，在原截止时间内退避。等待不会消耗发送次数。接管者从同一候选恢复，重查权限、槽位和共享冷却。后台任务立即延期。额度耗尽仍按整池暂停处理。
+
+评审引擎在估算上下文和选择压缩边界时计入工具续接所需的私有数据。摘要只接收允许公开给摘要模型的内容。
+
 后台评估分别在 `review_routing`、`specialists`、`knowledge.periodic_audit`、`knowledge.evaluation` 设置 `eval_candidates`，技能路由使用 `skills.routing_eval_candidates`。每项提供唯一 `id`、`chain` 和非负 `weight`。权重为零只停止新抽样。评估遵守后台预算。比较相同难度和角色的样本，留意混合回退、延期与待复核数量。
 
 ## 旧版配置参考

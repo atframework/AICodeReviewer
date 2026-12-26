@@ -6,7 +6,7 @@ import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { createTestCall } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 
-import { BACKGROUND_MODEL_DEFERRED, cleanupBackgroundRetries, dispatchChain, SubscriptionPools, type ChainDispatch } from "../src/index.js";
+import { BACKGROUND_MODEL_DEFERRED, cleanupBackgroundRetries, dispatchChain, poolKey, SharedRetryBudget, SubscriptionPools, type ChainDispatch } from "../src/index.js";
 
 const request: ModelRequest = { modelRef: "check", purpose: "selection", messages: [{ role: "user", content: "private-text" }],
   limits: { currency: "USD" } };
@@ -30,6 +30,152 @@ function onStatus(store: StateStore, notify: (status: string, when: number) => v
 }
 
 describe("short decision retry journal", () => {
+  it("keeps the first deadline across pool contention, cooldown and two takeovers", async () => {
+    let time = 10_000;
+    const now = () => time;
+    const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+    const pool = new SubscriptionPools(db.stateStore, now);
+    const config = { ...settings(["a"]), policies: { one: { max_parallel: 1 } } };
+    const send = vi.fn(async () => reply);
+    const call = createTestCall({ deadlineMs: time + 5_000 });
+    const held = await pool.acquire("one", config.policies.one, demand, call);
+    if (held.blocked) throw Error("pool unavailable");
+    try {
+      const park = async (fence: number) => {
+        const controller = new AbortController();
+        const scope = createTestCall({ signal: controller.signal, fence, deadlineMs: now() + 5_000 });
+        await expect(dispatchChain(request, scope, { config, demand, send, now, resume,
+          stateStore: onStatus(db.stateStore, (status) => {
+            if (status === "waiting_retry") controller.abort();
+          }),
+        })).rejects.toThrow();
+      };
+      await park(1);
+      await held.finish();
+      time += 1_000;
+      await new SharedRetryBudget(db.stateStore, { now }).rememberCooldown(poolKey("one"), call, 1_500);
+      await park(2);
+      time += 5_000;
+      const next = createTestCall({ fence: 3, deadlineMs: now() + 5_000 });
+      await expect(dispatchChain(request, next, { stateStore: db.stateStore, config, now, demand, resume, send })).rejects.toThrow();
+      const rows = await db.stateStore.scan({ collection: "review_model_retry", prefix: "run:short:" }, next);
+      expect(rows.items[0]?.value).toMatchObject({ attempt: 0, poolWaits: 1, deadlineMs: call.deadlineMs });
+      expect(send).not.toHaveBeenCalled();
+    } finally { db.close(); }
+  });
+
+  it("releases a priority waiter's slot and rechecks cooldown when capacity returns", async () => {
+    const db = createSqliteStorageBundle({ dbPath: ":memory:" });
+    const pool = new SubscriptionPools(db.stateStore);
+    const priority = { ...demand, complexity: "high" as const };
+    const config = { ...settings(["a"]), policies: { one: { max_parallel: 1, priority } } };
+    const call = createTestCall({ deadlineMs: Date.now() + 10_000 });
+    const held = await pool.acquire("one", config.policies.one, demand, call);
+    if (held.blocked) throw Error("pool unavailable");
+    let slots = 0;
+    let acquired = 0;
+    let until = 0;
+    try {
+      await dispatchChain(request, call, { config, stateStore: db.stateStore, now: Date.now, resume, demand: priority,
+        async acquireSlot() {
+          expect(slots++).toBe(0);
+          acquired++;
+          return async () => {
+            slots--;
+            if (acquired === 1) {
+              expect((await pool.snapshot("one", call)).priorityWaiting).toBe(1);
+              await held.finish();
+              until = Date.now() + 400;
+              await new SharedRetryBudget(db.stateStore).rememberCooldown(poolKey("one"), call, 400);
+            }
+          };
+        },
+        async send(_, attempt) {
+          expect(Date.now()).toBeGreaterThanOrEqual(until);
+          expect(attempt).toBe(1);
+          return reply;
+        },
+      });
+      expect(acquired).toBeGreaterThanOrEqual(2);
+      expect(slots).toBe(0);
+      expect(await pool.snapshot("one", call)).toMatchObject({ active: 0, priorityWaiting: 0 });
+    } finally { db.close(); }
+  });
+
+  it("does not send when publishing the dispatch crosses the deadline", async () => {
+    let time = 10_000;
+    const db = createSqliteStorageBundle({ dbPath: ":memory:", now: () => time });
+    const send = vi.fn(async () => reply);
+    try {
+      await expect(dispatchChain(request, createTestCall({ deadlineMs: time + 500 }), {
+        demand, config: settings(["a"]), now: () => time, resume, send,
+        stateStore: onStatus(db.stateStore, (status) => { if (status === "sending") time += 501; }),
+      })).rejects.toMatchObject({ code: ErrorCode.Timeout });
+      expect(send).not.toHaveBeenCalled();
+    } finally { db.close(); }
+  });
+
+  it("releases capacity while busy, then honors the original first-send deadline on takeover", async () => {
+    const db = createSqliteStorageBundle({ dbPath: ":memory:" });
+    const pool = new SubscriptionPools(db.stateStore);
+    const controller = new AbortController();
+    const start = Date.now();
+    const config = { ...settings(["b"], 1), policies: { two: { max_parallel: 1 } } };
+    const held = await pool.acquire("two", config.policies.two, demand, createTestCall({ fence: 0 }));
+    if (held.blocked) throw Error("pool unavailable");
+    try {
+      let notBefore = 0;
+      let slots = 0;
+      const send = vi.fn(async () => reply);
+      const call = createTestCall({ signal: controller.signal, deadlineMs: start + 5_000 });
+      await expect(dispatchChain(request, call, {
+        now: Date.now, config, demand, resume, send,
+        async acquireSlot() { slots++; return async () => { slots--; }; },
+        stateStore: onStatus(db.stateStore, (status, when) => {
+          if (status === "waiting_retry") {
+            expect(slots).toBe(0);
+            notBefore = when;
+            controller.abort();
+          }
+        }),
+      })).rejects.toThrow();
+      expect(send).not.toHaveBeenCalled();
+      expect(notBefore).toBeGreaterThanOrEqual(start + 250);
+      await held.finish();
+      const next = createTestCall({ fence: 2, deadlineMs: start + 10_000 });
+      await dispatchChain(request, next, { stateStore: db.stateStore, now: Date.now, config, demand, resume,
+        async send(_, attempt) {
+          expect(attempt).toBe(1);
+          expect(Date.now()).toBeGreaterThanOrEqual(notBefore);
+          return reply;
+        },
+      });
+      const rows = await db.stateStore.scan({ collection: "review_model_retry", prefix: "run:short:" }, next);
+      expect(rows.items[0]?.value).toMatchObject({ attempt: 1, status: "settled", deadlineMs: call.deadlineMs, history: [] });
+    } finally { db.close(); }
+  });
+
+  it("defers busy background work immediately and bounds formal waits by the remaining deadline", async () => {
+    const db = createSqliteStorageBundle({ dbPath: ":memory:" });
+    try {
+      const now = Date.now();
+      const pool = new SubscriptionPools(db.stateStore, () => now);
+      const config = { ...settings(["b"]), policies: { two: { max_parallel: 1 } } };
+      const held = await pool.acquire("two", config.policies.two, demand, createTestCall({ fence: 0 }));
+      if (held.blocked) throw Error("pool unavailable");
+      const statuses: string[] = [];
+      const send = vi.fn(async () => reply);
+      const opts = { stateStore: onStatus(db.stateStore, (status) => statuses.push(status)), config, now: () => now, send, resume };
+      await expect(dispatchChain(request, createTestCall(), { ...opts, demand: { ...demand, background: true } }))
+        .rejects.toMatchObject({ messageKey: BACKGROUND_MODEL_DEFERRED });
+      await expect(dispatchChain(request, createTestCall({ deadlineMs: now + 100 }), { ...opts, demand }))
+        .rejects.toMatchObject({ messageKey: "errors.review_model_retry_unavailable" });
+      expect(statuses).toEqual(["ready", "failed"]);
+      expect(send).not.toHaveBeenCalled();
+      await held.finish();
+    } finally { db.close(); }
+  });
+
   it.each(["rate_limit", "concurrency_limit"])("waits for a single pool without Retry-After after %s", async (reasonCode) => {
     const db = createSqliteStorageBundle({ dbPath: ":memory:" });
     const sent: number[] = [];

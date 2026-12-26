@@ -65,6 +65,7 @@ interface DispatchState {
   readonly nodeSends: number;
   readonly modelIndex: number;
   readonly notBeforeMs: number;
+  readonly poolWaits?: number;
   readonly status: "ready" | "sending" | "waiting_retry" | "settled" | "failed";
   readonly sendId?: string;
   readonly sentAt?: number;
@@ -125,13 +126,16 @@ export async function openDecision(store: StateStore, call: Call, decision: Deci
     throw createSdkError(ErrorCode.Conflict, "errors.review_node_checkpoint_binding_changed");
   }
   const history = [...(row?.value.history ?? [])];
-  const deadlineMs = row && row.value.attempt > 0 ? Math.min(row.value.deadlineMs, decision.deadlineMs) : decision.deadlineMs;
+  // A formal request may be waiting for admission before its first send.
+  const deadlineMs = row && (!standalone || row.value.attempt > 0)
+    ? Math.min(row.value.deadlineMs, decision.deadlineMs) : decision.deadlineMs;
   return {
     deadlineMs,
     saved: row?.value,
     note(event: AttemptEvent) { history.push(event); },
     async save(state: DispatchState) {
-      const value: StoredDecision = { ...decision, deadlineMs, ...state, history: [...history] };
+      const value: StoredDecision = { ...decision, deadlineMs,
+        ...(row?.value.poolWaits ? { poolWaits: row.value.poolWaits } : {}), ...state, history: [...history] };
       const markers = [];
       if (!row && standalone) {
         const expiresAt = Math.max(deadlineMs, backgroundStartedAt + RETAIN_MS);
