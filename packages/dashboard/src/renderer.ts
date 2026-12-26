@@ -12,6 +12,7 @@ import {
   type LocaleCode,
 } from "@aicr/plugin-sdk/browser";
 
+import { ADMIN_CSS } from "./admin-styles.js";
 import { DASHBOARD_LOCALES } from "./locales.js";
 
 export interface DashboardRenderState {
@@ -168,27 +169,6 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     ? `${state.session.principal.displayName}${state.session.role ? ` (${state.session.role})` : ""}`
     : "";
 
-  const pluginCards =
-    state.plugins.length === 0
-      ? `<p data-testid="plugins-empty">${t("plugins.empty")}</p>`
-      : `<div class="card-grid">${state.plugins
-          .map(
-            (p) => `
-      <article class="plugin-card" data-plugin-id="${escapeHtml(p.pluginId)}">
-        <h3>${escapeHtml(p.pluginId)} <small>v${escapeHtml(p.version)}</small></h3>
-        ${p.fields.length ? `<ul>${p.fields.map((f) => `<li data-field="${escapeHtml(f.key)}">${escapeHtml(f.key)} (${escapeHtml(f.kind)})</li>`).join("")}</ul>` : ""}
-      </article>`,
-          )
-          .join("\n")}</div>`;
-
-  const routes = state.mountedRoutes ?? [];
-  const routesFallbackHtml =
-    routes.length === 0
-      ? `<p data-testid="routes-empty" class="muted">${t("routes.empty")}</p>`
-      : `<div class="table-scroll"><table data-testid="mounted-routes-table"><thead><tr><th>${t("routes.col.method")}</th><th>${t("routes.col.path")}</th><th>${t("routes.col.scope")}</th><th>${t("routes.col.workspace")}</th><th>${t("routes.col.plugin")}</th><th>${t("routes.col.auth")}</th></tr></thead><tbody>${routes
-          .map((r) => `<tr data-mounted-route="${escapeHtml(`${r.method} ${r.path}`)}"><td><code>${escapeHtml(r.method)}</code></td><td><code>${escapeHtml(r.path)}</code></td><td><span class="pill ${r.scope === "shared" ? "pill-purple" : "pill-cyan"}">${t(r.scope === "shared" ? "routes.scope.shared" : "routes.scope.local")}</span></td><td>${escapeHtml(r.workspaceId ?? "—")}</td><td>${escapeHtml(r.contributionId)}</td><td>${escapeHtml(r.authMode ?? "—")}</td></tr>`)
-          .join("")}</tbody></table></div>`;
-
   const templateRows = state.templates
     .map(
       (tpl) =>
@@ -196,9 +176,18 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     )
     .join("");
 
-  const tabButtonsHtml = MAIN_TABS.map(
-    (tab, idx) => `<button type="button" role="tab" class="main-tab-btn" data-main-tab="${tab.id}" data-testid="tab-btn-${tab.id}" aria-selected="${idx === 0 ? "true" : "false"}" data-i18n="${tab.labelKey}">${t(tab.labelKey)}</button>`,
-  ).join("\n      ");
+  const groups = [
+    ["app.monitor", ["overview", "projects", "live", "events"]],
+    ["app.review", ["models", "analytics", "skills", "knowledge"]],
+    ["app.platform", ["plugins", "config", "templates", "budget", "audit"]],
+  ] as const;
+  const tabButtonsHtml = groups.map(([key, ids]) => {
+    const buttons = ids.map((id) => {
+      const { labelKey } = MAIN_TABS.find((tab) => tab.id === id)!;
+      return `<button type="button" role="tab" class="main-tab-btn" data-main-tab="${id}" data-testid="tab-btn-${id}" aria-controls="tab-${id}" aria-selected="${id === "overview"}" data-i18n="${labelKey}">${t(labelKey)}</button>`;
+    });
+    return `<div class="tab-group"><span class="group-label" data-i18n="${key}">${t(key)}</span>${buttons.join("")}</div>`;
+  }).join("");
 
   const allLocales = escapeHtml(JSON.stringify({
     "zh-CN": DASHBOARD_LOCALES["zh-CN"],
@@ -322,8 +311,6 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     .field-grid label { min-width: 0; }
     .config-advanced { font-family: ui-monospace, monospace; width: 100%; resize: vertical; }
     .primary-action { border-color: #7dd3fc; color: #b7e6ff; background: #14344a; }
-    [data-config-effective] { max-height: 19rem; overflow-y: auto; }
-    [data-config-effective] .table-scroll { max-height: 18rem; }
     .stats-group { display: grid; gap: 12px; min-width: 0; }
     .stats-group > * { min-width: 0; }
     .report-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow-y: auto; }
@@ -346,6 +333,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
       #review-detail[data-mobile-step="body"] [data-pane="tasks"],
       #review-detail[data-mobile-step="body"] [data-pane="events"] { display: none; }
     }
+    ${ADMIN_CSS}
   </style>
 </head>
 <body data-active-generation="${escapeHtml(state.activeGeneration ?? "")}" data-baseline-version="${escapeHtml(baselineVersion)}" data-selected-workspace="${escapeHtml(selectedWorkspace)}">
@@ -364,11 +352,13 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
         <span>|</span>
         <a href="/admin?locale=en" data-testid="lang-en" data-switch-locale="en">English</a>
       </div>
+      <button type="button" id="dashboard-refresh" data-i18n="app.refresh">${t("app.refresh")}</button>
       <span class="pill" data-testid="current-user">${escapeHtml(userDisplay)}</span>
       <button type="button" id="logout-btn" data-testid="logout-btn" data-i18n="app.logout">${t("app.logout")}</button>
     </div>
   </header>
-  <nav class="tab-nav" role="tablist" aria-label="Admin sections" data-testid="main-tabs">
+  <button id="nav-toggle" aria-controls="section-tabs" aria-expanded="false" type="button"><span data-i18n="app.menu">${t("app.menu")}</span> <strong id="page-title"></strong> ▾</button>
+  <nav class="tab-nav" id="section-tabs" role="tablist" aria-label="Admin sections" data-testid="main-tabs">
       ${tabButtonsHtml}
   </nav>
   <main class="shell-main" id="dashboard-root" data-messages="${currentMessages}" data-locales="${allLocales}">
@@ -376,8 +366,8 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     <div class="tab-panel active" id="tab-overview" data-tab-panel="overview" role="tabpanel">
       <section class="panel-card">
         <h2 data-i18n="overview.title">${t("overview.title")}</h2>
-        <div data-overview-stats></div>
         <div data-overview-root></div>
+        <div data-overview-stats></div>
         <div data-search-status></div>
       </section>
     </div>
@@ -393,17 +383,26 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     <!-- 3. Live & Replay -->
     <div class="tab-panel" id="tab-live" data-tab-panel="live" role="tabpanel" hidden>
       <section id="live" class="panel-card">
-        <h2 data-i18n="nav.live">${t("nav.live")}</h2>
+        <div class="panel-bar review-heading">
+          <h2 data-i18n="nav.live">${t("nav.live")}</h2>
+          <div>
+            <button id="run-selector" type="button" aria-controls="review-list" aria-expanded="true" data-i18n="live.run_selector">${t("live.run_selector")}</button>
+            <button id="review-density" type="button" aria-pressed="true" data-i18n="live.compact">${t("live.compact")}</button>
+          </div>
+        </div>
         <p id="review-status" role="status"></p>
+        <div class="run-view">
         <div id="review-list" hidden>
           <h3 data-i18n="live.runs">${t("live.runs")}</h3>
           <ul id="review-runs"></ul>
           <button id="review-more" type="button" hidden data-i18n="live.more">${t("live.more")}</button>
         </div>
+        <div id="review-main">
         <div id="review-header" class="run-header" hidden>
           <div>
             <strong id="review-header-title"></strong>
-            <div id="review-header-meta" class="muted"></div>
+            <div id="review-progress" class="muted"></div>
+            <details><summary data-i18n="live.expand_meta">${t("live.expand_meta")}</summary><div id="review-header-meta" class="muted"></div></details>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span id="review-header-pill" class="pill pill-cyan"></span>
@@ -421,8 +420,8 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
         </div>
         <div id="review-tab-panel" class="inspector-card" hidden></div>
         <div id="review-mobile-nav" class="mobile-nav" hidden>
-          <button type="button" id="review-back-tasks" data-i18n="live.mobile.back_tasks">${t("live.mobile.back_tasks")}</button>
-          <button type="button" id="review-back-events" data-i18n="live.mobile.back_events">${t("live.mobile.back_events")}</button>
+          <button type="button" id="review-back-tasks" data-i18n="live.open_tasks">${t("live.open_tasks")}</button>
+          <button type="button" id="review-back-events" data-i18n="live.open_events">${t("live.open_events")}</button>
         </div>
         <div id="review-detail" class="review-columns" hidden>
           <section data-pane="tasks">
@@ -459,6 +458,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
               <h3 data-i18n="live.events">${t("live.events")}</h3>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
                 <select id="review-event-filter" aria-label="Filter events">
+                  <option value="failure" data-i18n="live.filter_failure">${t("live.filter_failure")}</option>
                   <option value="all" data-i18n="live.filter_all">${t("live.filter_all")}</option>
                   <option value="model" data-i18n="live.filter_model">${t("live.filter_model")}</option>
                   <option value="tool" data-i18n="live.filter_tool">${t("live.filter_tool")}</option>
@@ -467,13 +467,23 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
                 <button type="button" id="review-follow-toggle" data-live-follow-toggle data-i18n="live.pause_follow">${t("live.pause_follow")}</button>
               </div>
             </div>
-            <ul id="review-events"></ul>
+            <div class="event-controls">
+              <input type="search" id="event-search" aria-label="${t("live.search")}" placeholder="${t("live.search")}">
+              <button type="button" id="event-before" data-i18n="live.before">${t("live.before")}</button>
+              <button type="button" id="event-after" data-i18n="live.after">${t("live.after")}</button>
+              <button type="button" id="event-latest" hidden data-i18n="live.latest">${t("live.latest")}</button>
+              <span id="event-count" class="muted" aria-live="polite"></span>
+            </div>
+            <ul id="review-events" tabindex="0"></ul>
           </section>
           <section data-pane="body">
-            <div class="panel-bar"><h3 data-i18n="live.body">${t("live.body")}</h3></div>
+            <div class="panel-bar"><h3 data-i18n="live.body">${t("live.body")}</h3><button type="button" id="review-close-body" data-i18n="inventory.close">${t("inventory.close")}</button></div>
+            <div class="event-controls"><button type="button" id="review-copy" data-i18n="live.copy">${t("live.copy")}</button></div>
             <div id="review-inspector"></div>
             <pre id="review-body" tabindex="0"></pre>
           </section>
+        </div>
+        </div>
         </div>
       </section>
     </div>
@@ -482,6 +492,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     <div class="tab-panel" id="tab-events" data-tab-panel="events" role="tabpanel" hidden>
       <section class="panel-card">
         <h2 data-i18n="events.title">${t("events.title")}</h2>
+        <label class="stack-label"><span data-i18n="events.find">${t("events.find")}</span><input id="operation-search" type="search"></label>
         <div class="sub-panel" data-events-root></div>
       </section>
       <section class="panel-card">
@@ -502,16 +513,13 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     <div class="tab-panel" id="tab-plugins" data-tab-panel="plugins" role="tabpanel" hidden>
       <section id="plugins" class="panel-card">
         <h2 data-i18n="plugins.title">${t("plugins.title")}</h2>
-        <div data-plugin-inventory>${pluginCards}</div>
-        ${state.managePluginData ? `<div data-plugin-data="${escapeHtml(PluginDataAction.Uninstall)}" style="margin-top:12px">
+        <div data-plugin-details hidden></div>
+        ${state.managePluginData ? `<div hidden data-plugin-data="${escapeHtml(PluginDataAction.Uninstall)}" style="margin-top:12px">
           <p data-plugin-status role="status" data-i18n="plugins.workspace_access">${t("plugins.workspace_access")}</p>
           <ul data-plugin-instances></ul>
           <div data-plugin-preview></div>
         </div>` : ""}
-      </section>
-      <section id="routes" class="panel-card">
-        <h2 data-i18n="routes.title">${t("routes.title")}</h2>
-        <div data-routes-root>${routesFallbackHtml}</div>
+        <div data-inventory></div>
       </section>
     </div>
 
@@ -540,7 +548,17 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
       <section id="knowledge" class="panel-card">
         <h2 data-i18n="nav.knowledge">${t("nav.knowledge")}</h2>
         <p data-testid="knowledge-policy-notice" class="muted" data-i18n="knowledge.notice.auto_opt">${t("knowledge.notice.auto_opt")}</p>
-        <div data-knowledge-comparison-panel></div>
+        <div class="sub-tabs" data-kb-sections>${["health", "versions", "compare", "evidence"].map((id) =>
+          `<button type="button" data-kb-section="${id}" aria-pressed="${id === "health"}" data-i18n="kb.${id}">${t("kb." + id)}</button>`).join("")}</div>
+        <div data-kb-view="health">
+          <ul data-knowledge-audits class="clean-list" aria-label="${t("knowledge.audit_title")}"></ul>
+        </div>
+        <div data-kb-view="versions" hidden>
+          <div class="sub-panel" data-kb-recovery hidden></div>
+          <div class="sub-panel" data-kb-versions-root style="margin-top:12px"></div>
+        </div>
+        <div data-kb-view="compare" data-knowledge-comparison-panel hidden></div>
+        <div data-kb-view="evidence" hidden>
         <p data-evaluation-empty="knowledge_retrieval" hidden>${t("evaluation.no_samples")}</p>
         <ul data-evaluation-kind="knowledge_retrieval" aria-label="${t("evaluation.title")}"></ul>
         <p data-evaluation-empty="knowledge_full_review" hidden>${t("evaluation.no_samples")}</p>
@@ -561,10 +579,9 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
         <ul data-evaluation-kind="knowledge_update_ablation" aria-label="${t("evaluation.update_title")}"></ul>
         <p data-evaluation-empty="knowledge_update_review" hidden>${t("evaluation.no_samples")}</p>
         <ul data-evaluation-kind="knowledge_update_review" aria-label="${t("evaluation.update_review_title")}"></ul>
-        <ul data-knowledge-audits aria-label="${t("knowledge.audit_title")}"></ul>
-        <div class="sub-panel" data-kb-versions-root style="margin-top:12px"></div>
+        </div>
       </section>
-      <section id="specialists" class="panel-card">
+      <section id="specialists" class="panel-card" data-kb-view="evidence" hidden>
         <h2 data-i18n="evaluation.specialists_title">${t("evaluation.specialists_title")}</h2>
         <p data-evaluation-empty="specialist_shadow" hidden>${t("evaluation.no_samples")}</p>
         <ul data-evaluation-kind="specialist_shadow" aria-label="${t("evaluation.specialists_title")}"></ul>
@@ -589,7 +606,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
       <section class="panel-card">
         <h2 data-i18n="config.title">${t("config.title")}</h2>
         <div data-config-controls></div>
-        <details class="sub-panel" open>
+        <details class="sub-panel" id="effective-details">
           <summary data-i18n="config.effective_title">${t("config.effective_title")}</summary>
           <div data-config-effective></div>
         </details>
@@ -618,7 +635,13 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
         <h2 data-i18n="nav.budget">${t("nav.budget")}</h2>
         <p class="muted" data-i18n="budget.policy_card">${t("budget.policy_card")}</p>
         <p data-testid="budget-summary"${state.loadWorkspaceOperations ? " data-workspace-operations" : ""}>${state.loadWorkspaceOperations ? t("budget.workspace_access") : t("budget.summary", state.budget)}</p>
+        <div data-budget-cards class="kpi-grid"></div>
+        <details data-budget-receipts><summary data-i18n="budget.receipts">${t("budget.receipts")}</summary><div></div></details>
+        <h3 data-i18n="budget.subscription">${t("budget.subscription")}</h3>
         <p data-model-capacity hidden></p>
+        <div data-budget-links class="btn-row"></div>
+        <h3 data-i18n="budget.storage">${t("budget.storage")}</h3>
+        <div data-budget-space></div>
         <p data-testid="retention-summary"${state.loadWorkspaceOperations ? " hidden" : ""}>${state.loadWorkspaceOperations ? "" : t("retention.summary", state.retention)}</p>
       </section>
     </div>

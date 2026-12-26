@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
-import { promisify } from "node:util";
 
 import {
   createSdkError,
@@ -18,6 +16,7 @@ import {
   type Receipt,
 } from "@aicr/plugin-sdk";
 import type { Entry, Item } from "@aicr/plugin-sdk/agent-resources";
+import { collectSourceBytes, readSourceRange, streamSourceCommand, writeSourceFile } from "@aicr/plugin-sdk/contracts/source";
 import type {
   AttributionLine,
   ChangedFileEntry,
@@ -28,14 +27,9 @@ import type {
 } from "@aicr/plugin-sdk/contracts/source";
 
 import { parseGitChangedFiles } from "./changed-files.js";
+import { gitExitCode, trustedBranches } from "./trusted-ref.js";
 
-const execFileAsync = promisify(execFile);
 const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
-
-function gitExitCode(error: unknown): number | undefined {
-  const cause: unknown = error instanceof SdkError ? error.cause : undefined;
-  return typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "number" ? cause.code : undefined;
-}
 
 function asCommit(ref: string): string {
   if (ref.startsWith("^") || ref.startsWith("-") || ref.includes("..") || /\^(?:@|!|-)/u.test(ref)) {
@@ -93,27 +87,22 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     return dir;
   }
 
-  async function runGit(repoDir: string, args: readonly string[], signal?: AbortSignal): Promise<Buffer> {
-    try {
-      const { stdout } = await execFileAsync(gitBin, ["-c", "safe.directory=*", "--literal-pathspecs", "--no-replace-objects", ...args], {
-        cwd: repoDir,
-        encoding: "buffer",
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-        ...(signal ? { signal } : {}),
-      });
-      return stdout;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (signal?.aborted) {
-        throw createSdkError(ErrorCode.Cancelled, "errors.vcs_git_cancelled");
-      }
-      throw createSdkError(ErrorCode.TransportError, "errors.vcs_git_command_failed", {
-        args: { command: args[0] ?? "git", message: msg.slice(0, 300) },
-        cause: err,
-      });
-    }
+  function gitStream(repoDir: string, args: readonly string[], signal?: AbortSignal) {
+    return streamSourceCommand(gitBin, ["-c", "safe.directory=" + resolve(repoDir).replaceAll("\\", "/"), "--literal-pathspecs", "--no-replace-objects", ...args],
+      { cwd: repoDir, signal, vcs: "git", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   }
+
+  const runGit = (repoDir: string, args: readonly string[], signal?: AbortSignal) =>
+    collectSourceBytes(gitStream(repoDir, args, signal));
+  const trusted = trustedBranches(runGit, now);
+  const diffStream: NonNullable<RevisionSource["diffStream"]> = (input, call) => {
+    const flags = ["--no-ext-diff", "--no-textconv", "--unified=3", "-M", "--end-of-options"];
+    const args = input.base
+      ? ["diff", ...flags, input.base + ".." + input.head]
+      : ["show", "--format=", ...flags, input.head];
+    args.push("--", ...(input.paths?.map(sanitizeRepoPath) ?? []));
+    return gitStream(resolveRepoDir(input.repo, call), ["-c", "core.quotePath=false", ...args], call.signal);
+  };
 
   function storeBody(buf: Buffer, mediaType: string, scope: string, revision?: string, path?: string): BodyRef {
     const digest = createHash("sha256").update(buf).digest("hex");
@@ -137,7 +126,11 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       const headRef = String(input.target["head"] ?? "HEAD");
       const baseRef = typeof input.target["base"] === "string" ? input.target["base"] : undefined;
 
-      const refs = baseRef ? [asCommit(headRef), asCommit(baseRef)] : [asCommit(headRef)];
+      const integrationSource = headRef.startsWith("refs/heads/") ? await trusted(repoDir, headRef, call.signal) : undefined;
+      const head = integrationSource?.revision ?? headRef;
+      const base = baseRef === headRef ? head : baseRef?.startsWith("refs/heads/") ?
+        (await trusted(repoDir, baseRef, call.signal)).revision : baseRef;
+      const refs = base ? [asCommit(head), asCommit(base)] : [asCommit(head)];
       let logOutput: Buffer;
       try {
         logOutput = await runGit(repoDir, ["log", "--no-walk=unsorted", "--no-notes", "--no-show-signature",
@@ -161,7 +154,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       }
       const rows = logOutput.toString("utf8").trimEnd().split(/\r?\n/u);
       const [headSha, commitTime, parentsLine] = rows[0]?.split("\t") ?? [];
-      const parentRevisions = parentsLine?.split(" ") ?? [];
+      const parentRevisions = parentsLine?.split(" ").filter(Boolean) ?? [];
       const headTimestampMs = Number(commitTime) * 1_000;
       // No-walk deduplicates equal commits. Both arguments have already been
       // resolved as commits, so a single row with an explicit base is valid.
@@ -196,6 +189,8 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
         ...(baseSha ? { baseRevision: baseSha } : {}),
         ...(diffBaseSha ? { diffBaseRevision: diffBaseSha } : {}),
         headRevision: headSha,
+        ...(Number.isSafeInteger(headTimestampMs) ? { headTimestampMs } : {}),
+        ...(integrationSource ? { integrationSource } : {}),
         parentRevisions,
         ...(input.target["isFork"] !== undefined ? { isFork: Boolean(input.target["isFork"]) } : {}),
       };
@@ -220,18 +215,9 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       };
     },
 
+    diffStream,
     async diff(input, call): Promise<BodyRef> {
-      const repoDir = resolveRepoDir(input.repo, call);
-      const args = input.base
-        ? ["diff", "--unified=3", "-M", `${input.base}..${input.head}`]
-        : ["show", "--format=", "--unified=3", input.head];
-      if (input.paths && input.paths.length > 0) {
-        args.push("--", ...input.paths.map(sanitizeRepoPath));
-      }
-      let buf = await runGit(repoDir, args, call.signal);
-      if (input.limit.maxBytes !== undefined && buf.byteLength > input.limit.maxBytes) {
-        buf = buf.subarray(0, input.limit.maxBytes);
-      }
+      const buf = await collectSourceBytes(diffStream(input, call), input.limit.maxBytes);
       return storeBody(buf, "text/x-diff; charset=utf-8", `vcs:git:${call.scope.workspaceUid}`, input.head);
     },
 
@@ -331,7 +317,8 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
             results.push({ path: clean, state: "changed", reasonCode: "object_id_mismatch" });
             continue;
           }
-          const buf = await runGit(repoDir, ["cat-file", "blob", actualId], call.signal);
+          const buf = await collectSourceBytes(gitStream(repoDir, ["cat-file", "blob", actualId], call.signal),
+            input.limit.maxBytes === undefined ? undefined : input.limit.maxBytes - usedBytes + 1);
           if (input.limit.maxBytes !== undefined && usedBytes + buf.byteLength > input.limit.maxBytes) {
             results.push({ path: clean, state: "over_limit", reasonCode: "read_batch_byte_limit" });
             continue;
@@ -349,20 +336,15 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       return results;
     },
 
+    fileStream(input, call) {
+      return gitStream(resolveRepoDir(input.repo, call),
+        ["cat-file", "blob", `${input.revision}:${sanitizeRepoPath(input.path)}`], call.signal);
+    },
+
     async readRange(input, call): Promise<BodyRef> {
       const repoDir = resolveRepoDir(input.repo, call);
       const clean = sanitizeRepoPath(input.path);
-      const raw = await runGit(repoDir, ["show", `${input.revision}:${clean}`], call.signal);
-      let slice = raw;
-      if (input.range) {
-        if (input.range.unit === "lines") {
-          const lines = raw.toString("utf8").split(/\r?\n/u);
-          const subset = lines.slice(Math.max(0, input.range.start - 1), input.range.end).join("\n");
-          slice = Buffer.from(subset, "utf8");
-        } else {
-          slice = raw.subarray(input.range.start, input.range.end);
-        }
-      }
+      const slice = await readSourceRange(gitStream(repoDir, ["show", `${input.revision}:${clean}`], call.signal), input.range);
       return storeBody(slice, "text/plain; charset=utf-8", `vcs:git:${call.scope.workspaceUid}`, input.revision, clean);
     },
 
@@ -415,12 +397,10 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
         let bytes = 0;
         for (const rawPath of input.paths) {
           const clean = sanitizeRepoPath(rawPath);
-          const content = await runGit(repoDir, ["cat-file", "blob", `${input.snapshot}:${clean}`], call.signal);
-          bytes += content.byteLength;
-          if (bytes > (input.maxBytes ?? Infinity)) throw createSdkError(ErrorCode.QuotaExceeded, "errors.vcs_materialize_bytes_exceeded");
           const full = join(dir, clean);
           mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
-          writeFileSync(full, content, { mode: 0o600 });
+          bytes += await writeSourceFile(full, gitStream(repoDir, ["cat-file", "blob", `${input.snapshot}:${clean}`], call.signal),
+            input.maxBytes === undefined ? undefined : input.maxBytes - bytes);
         }
       } catch (error) {
         rmSync(dir, { recursive: true, force: true });
@@ -454,22 +434,25 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       const rev = input.changeRef.revision;
       if (!rev || !GIT_OBJECT_ID.test(rev)) return { state: "unknown" };
       const repoDir = resolveRepoDir(input.repo, call);
-      const targetBranch = input.changeRef.path ?? "HEAD";
+      const ref = input.changeRef.path;
+      if (!ref || (!ref.startsWith("refs/heads/") && !GIT_OBJECT_ID.test(ref))) {
+        return { state: "unknown", reasonCode: "errors.vcs_git_branch_required" };
+      }
       try {
-        const targetSha = (await runGit(repoDir,
-          ["rev-parse", "--verify", "--end-of-options", `${targetBranch}^{commit}`], call.signal)).toString("utf8").trim();
+        const integrationSource = GIT_OBJECT_ID.test(ref) ? undefined : await trusted(repoDir, ref, call.signal);
+        const targetSha = integrationSource?.revision ?? ref;
+        const result = { revision: rev, targetRevision: targetSha, ...(integrationSource ? { integrationSource } : {}) };
         try {
           await runGit(repoDir, ["merge-base", "--is-ancestor", rev, targetSha], call.signal);
         } catch (error) {
-          // Exit 1 is a verified non-ancestor only with complete history.
           if (gitExitCode(error) !== 1) throw error;
           const shallow = (await runGit(repoDir, ["rev-parse", "--is-shallow-repository"], call.signal)).toString("utf8").trim();
-          return shallow === "false" ? { state: "open", revision: rev, targetRevision: targetSha } : { state: "unknown" };
+          return shallow === "false" ? { state: "open", ...result } : { state: "unknown", reasonCode: "errors.vcs_git_history_shallow" };
         }
-        return { state: "integrated", revision: rev, targetRevision: targetSha };
-      } catch {
+        return { state: "integrated", ...result };
+      } catch (error) {
         call.signal.throwIfAborted();
-        return { state: "unknown" };
+        return { state: "unknown", reasonCode: error instanceof SdkError ? error.messageKey : "errors.vcs_git_unverified" };
       }
     },
   };

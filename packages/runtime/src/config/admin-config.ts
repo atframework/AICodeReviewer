@@ -5,7 +5,7 @@ import { stringify } from "yaml";
 import { z } from "zod";
 
 import {
-  buildConfig, denied, editLayer, getLayer, invalid, known, layerOf, object, open, readOnly,
+  buildConfig, denied, editLayer, getLayer, invalid, known, layerOf, merge, object, open, readOnly,
   redact, replaceLayer, schema, seal, validKey, writable, type Fields, type Layers, type Scope,
 } from "./config-layers.js";
 import { resolveWorkspacePlatformConfig, type PluginPlatformConfig } from "./platform-config.js";
@@ -13,7 +13,7 @@ import { resolveWorkspacePlatformConfig, type PluginPlatformConfig } from "./pla
 export { readConfigSecret } from "./config-layers.js";
 
 const metadata = z.object({
-  version: z.literal("1.2.0"),
+  version: z.enum(["1.2.0", "1.2.1"]),
   scope: z.enum(["host", "defaults", "workspace"]),
   workspace: z.string(),
   actor: z.string(),
@@ -154,14 +154,26 @@ function migration(payload: Fields, request: Request, selected: unknown, overrid
   return { patch, items };
 }
 
-function impact(config: PluginPlatformConfig, workspace: string) {
+function impact(config: PluginPlatformConfig, workspace: string, resolve: RuntimeConfigOptions["capabilities"]) {
+  const minimum = (...limits: (number | undefined)[]) => {
+    const known = limits.filter((value): value is number => value !== undefined);
+    return known.length ? Math.min(...known) : null;
+  };
   const resolved = resolveWorkspacePlatformConfig(config, workspace);
   const prices = config.plugin_platform.host.model_bindings;
   return Object.values(resolved.resolvedChains).map((chain) => ({
     chain: chain.requestedChain,
     candidates: chain.candidates.map((candidate) => {
       const binding = prices?.[candidate.binding];
+      const capabilities = binding && resolve?.(binding);
       return {
+        capacity: {
+          source: capabilities?.capabilitySource ?? "unknown", version: capabilities?.capabilityVersion ?? null,
+          expiresAt: capabilities?.capabilityExpiresAt ?? null, conflict: capabilities?.capabilityConflict ?? false,
+          window: minimum(resolved.context.model_window_tokens, capabilities?.contextWindow, binding?.context_window_tokens),
+          input: minimum(resolved.context.max_input_tokens, capabilities?.maxInputTokens, binding?.max_input_tokens),
+          output: minimum(candidate.max_output_tokens, capabilities?.maxOutputTokens, binding?.max_output_tokens),
+        },
         binding: candidate.binding, reasoningEffort: candidate.reasoning_effort ?? null,
         outputLimit: candidate.max_output_tokens ?? "dynamic",
         inputPerMtokMicros: binding?.input_per_mtok_micros ?? null,
@@ -176,6 +188,11 @@ type Activation = ((generation: string | null) => void) & { discard?: () => Prom
 interface RuntimeConfigOptions {
   readonly baseline: PluginPlatformConfig;
   readonly modelProtocols?: readonly string[];
+  readonly capabilities?: (binding: NonNullable<PluginPlatformConfig["plugin_platform"]["host"]["model_bindings"]>[string]) => {
+    readonly contextWindow?: number; readonly maxInputTokens?: number; readonly maxOutputTokens?: number;
+    readonly capabilitySource?: string; readonly capabilityVersion?: string; readonly capabilityExpiresAt?: number;
+    readonly capabilityConflict?: boolean;
+  };
   readonly validateModels?: (config: PluginPlatformConfig, workspaces: readonly string[]) => void;
   readonly store: ConfigStore;
   readonly readBaseline?: () => Promise<PluginPlatformConfig>;
@@ -186,6 +203,22 @@ interface RuntimeConfigOptions {
 export function createRuntimeConfig(options: RuntimeConfigOptions) {
   const { baseline, store } = options;
   const baselineDigest = digestStructured(baseline);
+  // A v1.2 signed head includes schema-injected defaults in its baseline
+  // digest. Reconstruct only absent fields and require an exact digest.
+  // Keep these values as visible overrides until an admin clears them.
+  const defaults = baseline.plugin_platform.defaults;
+  const historical: Fields = {};
+  if (defaults.context.model_window_tokens === undefined) historical.context = { model_window_tokens: 128_000 };
+  if (defaults.knowledge.periodic_audit.max_file_read_bytes === undefined) {
+    historical.knowledge = { periodic_audit: { max_file_read_bytes: 33_554_432 } };
+  }
+  const resources = defaults.agent_resources.limits;
+  if (resources.max_entries === undefined || resources.max_bytes === undefined) {
+    historical.agent_resources = { limits: {
+      ...(resources.max_entries === undefined ? { max_entries: 262_144 } : {}),
+      ...(resources.max_bytes === undefined ? { max_bytes: 1_073_741_824 } : {}),
+    } };
+  }
   const initial: Snapshot = { generation: null, head: null, config: baseline, layers: { host: {}, defaults: {}, workspaces: {} } };
   let active = initial;
   const workspaces = Object.keys(baseline.plugin_platform.workspaces);
@@ -209,8 +242,12 @@ export function createRuntimeConfig(options: RuntimeConfigOptions) {
   function restore(record: ConfigSnapshot): Snapshot {
     if (!record.managed) return { ...initial, head: record.generation };
     const info = audit(record.payload);
-    if (info.baselineDigest !== baselineDigest) conflict("errors.config_baseline_conflict");
     const layers = open(record.payload, record.digest);
+    if (info.baselineDigest !== baselineDigest) {
+      const previous = { plugin_platform: { ...baseline.plugin_platform, defaults: merge(defaults, historical) } };
+      if (info.version !== "1.2.0" || digestStructured(previous) !== info.baselineDigest) conflict("errors.config_baseline_conflict");
+      layers.defaults = merge(historical, layers.defaults, true);
+    }
     return { generation: record.generation, head: record.generation, config: buildConfig(baseline, layers), layers };
   }
 
@@ -346,9 +383,9 @@ export function createRuntimeConfig(options: RuntimeConfigOptions) {
     options.validateModels?.(config, affectedWorkspaces);
     const inFlight = await options.inFlight?.(affectedWorkspaces, call);
     const models = affectedWorkspaces.map((ws) => ({
-      workspace: ws, before: impact(active.config, ws), after: impact(config, ws),
+      workspace: ws, before: impact(active.config, ws, options.capabilities), after: impact(config, ws, options.capabilities),
     }));
-    const meta = { version: "1.2.0", scope, workspace, actor, action, baselineDigest, expectedGeneration: active.head,
+    const meta = { version: "1.2.1", scope, workspace, actor, action, baselineDigest, expectedGeneration: active.head,
       changedKeys, ...(targetGeneration ? { targetGeneration } : {}) };
     const operationId = input.operationId ?? "preview-" + seal(meta, layers).digest;
     if (typeof operationId !== "string" || !/^[a-zA-Z0-9_.:-]{1,128}$/u.test(operationId)) invalid();
@@ -425,12 +462,16 @@ export function createRuntimeConfig(options: RuntimeConfigOptions) {
       const bindings = active.config.plugin_platform.host.model_bindings ?? {};
       const modelCapabilities = Object.fromEntries(Object.entries(bindings)
         .filter(([, entry]) => admin || entry.workspaces.includes(workspace))
-        .map(([key, entry]) => [key, {
-          supported_reasoning_efforts: entry.supported_reasoning_efforts ?? [],
-          max_output_tokens: entry.max_output_tokens,
-          context_window_tokens: entry.context_window_tokens,
-          supports_tools: entry.supports_tools,
-        }]));
+        .map(([key, entry]) => {
+          const limits = options.capabilities?.(entry);
+          return [key, {
+            supported_reasoning_efforts: entry.supported_reasoning_efforts ?? [],
+            max_output_tokens: limits?.maxOutputTokens ?? entry.max_output_tokens,
+            context_window_tokens: limits?.contextWindow ?? entry.context_window_tokens,
+            max_input_tokens: limits?.maxInputTokens ?? entry.max_input_tokens,
+            supports_tools: entry.supports_tools,
+          }];
+        }));
       return { scope, groups, jsonSchema, readOnly, platformAdmin: admin, canWrite, canPublish: canWrite, modelCapabilities };
     }
     return exclusive(async () => {

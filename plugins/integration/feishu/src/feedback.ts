@@ -7,7 +7,7 @@ export interface FeishuPayload extends Record<string, unknown> {
   token?: string;
   type?: string;
   challenge?: string;
-  header?: { token?: string; event_type?: string; app_id?: string; event_id?: string; create_time?: string };
+  header?: { token?: string; event_type?: string; app_id?: string; event_id?: string; create_time?: string; tenant_key?: string };
   event?: {
     sender?: { sender_type?: string; sender_id?: { open_id?: string } };
     message?: {
@@ -68,13 +68,14 @@ export function feishuFeedback(input: InboundFeedbackInput, payload: FeishuPaylo
   if (payload.type === "url_verification" || header?.app_id !== input.applicationId || !event ||
       typeof header.event_id !== "string" || !header.event_id) return null;
   const sourceEventId = header.event_id;
+  const tenant = typeof header.tenant_key === "string" && header.tenant_key ? { tenantId: header.tenant_key } : {};
   if (header.event_type === "im.message.recalled_v1") {
     const { message_id: messageId, chat_id: chatId } = event;
     if (!messageId || typeof messageId !== "string" || !chatId || typeof chatId !== "string") return null;
     // The recall event has no actor or parent ID. The host must resolve both
     // from the original record within this workspace and chat.
     return {
-      sourceEventId, messageId, chatId, externalObjectId: messageId, actorFromOriginal: true,
+      ...tenant, sourceEventId, messageId, chatId, externalObjectId: messageId, actorFromOriginal: true,
       actor: input.principal, action: "withdraw", at: Number(event.recall_time) || input.envelope.receivedAt,
     };
   }
@@ -88,7 +89,7 @@ export function feishuFeedback(input: InboundFeedbackInput, payload: FeishuPaylo
   const text = feishuText(message.content);
   if (!text || text.length > 65_536) return null;
   return {
-    sourceEventId, chatId: chatId!, messageId: messageId!, replyToId: replyToId!, externalObjectId: replyToId!,
+    ...tenant, sourceEventId, chatId: chatId!, messageId: messageId!, replyToId: replyToId!, externalObjectId: replyToId!,
     actor: { domain: "feishu", externalId: externalId!, authStrength: input.principal.authStrength, scopes: ["feedback:write"] },
     action: "comment", text, at: Number(message.create_time ?? header.create_time) || input.envelope.receivedAt,
   };

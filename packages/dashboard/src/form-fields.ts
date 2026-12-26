@@ -16,6 +16,7 @@ export interface FieldSchema {
 export interface Capabilities {
   supported_reasoning_efforts: string[];
   max_output_tokens?: number;
+  max_input_tokens?: number;
   context_window_tokens?: number;
   supports_tools?: boolean;
 }
@@ -122,6 +123,11 @@ export function renderConfigFields(ctx: OpsPanelsContext, group: string, schema:
     }, t("edit.dynamic"));
     if (cap?.max_output_tokens) max.max = String(cap.max_output_tokens);
     fields.append(labeled(t("edit.max_output_tokens"), max));
+    if (cap) fields.append(el("p", { class: "muted", "data-capacity": binding }, [
+      t("edit.context_window_tokens") + " " + (cap.context_window_tokens ?? "—"),
+      t("models.input") + " " + (cap.max_input_tokens ?? "—"),
+      t("edit.max_output_tokens") + " " + (cap.max_output_tokens ?? "—"),
+    ].join(" · ")));
     return fields;
   }
 

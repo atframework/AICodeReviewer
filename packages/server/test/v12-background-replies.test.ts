@@ -3,7 +3,8 @@ import { join, resolve } from "node:path";
 
 import { expect, it } from "vitest";
 
-import type { Call, WorkspaceId, WorkspaceUid } from "@aicr/plugin-sdk";
+import { createLlmWikiJudge } from "@aicr/plugin-knowledge-llm-wiki";
+import { createSdkError, ErrorCode, RetryClass, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
 import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
@@ -162,6 +163,65 @@ it("rejects an encrypted blob pointer substituted from a different job", async (
       mutations: [{ collection, key: first.key, op: "put", value: second.value }],
     }, f.call());
     await expect(owned.readReply("send", f.call())).rejects.toThrow(/checkpoint_binding_changed/u);
+  } finally {
+    await server.close();
+    f.remove();
+  }
+});
+
+it.each(["repaired", "invalid", "unpriced", "too-small", "lost-commit", "disconnect"])("K02 keeps receipts across five processing attempts (%s)", async (scenario) => {
+  const f = fixture();
+  const server = f.open();
+  const sent: number[] = [];
+  try {
+    const ledger = new BackgroundBudgetLedger(server.stateStore, f.now);
+    const model = createBudgetedBackgroundModel({
+      stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: settings,
+      purpose: "maintenance", now: f.now, operationKey: "pinned-operation",
+      backgroundReplies: {
+        ...server.replies,
+        forCall(uid, logical) {
+          const owned = server.replies.forCall(uid, logical);
+          return { ...owned, async saveReply(key, body, call) {
+            if (scenario === "lost-commit" && sent.length === 2) throw new Error("before receipt commit");
+            await owned.saveReply(key, body, call);
+          } };
+        },
+      },
+      modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now), budgetLedger: ledger,
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: scenario === "too-small" ? 20 : 10000 }),
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, async complete(req) {
+        sent.push(req.messages.length);
+        expect(req.limits.maxTokens).toBe(10000);
+        if (scenario === "disconnect") throw createSdkError(ErrorCode.TransportError, "errors.provider_disconnect", {
+          retryClass: RetryClass.Transient,
+        });
+        const ok = scenario === "repaired" && sent.length === 2;
+        return { requestId: String(sent.length), content: ok ? '{"decisions":[]}' : "", toolCalls: [],
+          finishReason: ok ? "stop" : "length", usage: scenario === "unpriced" ? { usageMissing: true } : { costMicros: 11 } };
+      } },
+    });
+    const judge = createLlmWikiJudge({ provider: model, modelRef: "judge", scope: "s", purpose: "formal", patch: "a" });
+    for (let index = 0; index < 5; index++) {
+      const outcome = judge.evaluateDelta({ obligations: [], entries: [] }, f.call());
+      if (scenario === "repaired") expect(await outcome).toEqual([]);
+      else if (scenario === "disconnect") await expect(outcome).rejects.toThrow(/cost_unconfirmed/u);
+      else if (scenario === "lost-commit") await expect(outcome).rejects.toThrow(index ? /cost_unconfirmed/u : /before receipt commit/u);
+      else await expect(outcome).rejects.toThrow();
+    }
+    const budget = await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), f.call());
+    if (scenario === "too-small") {
+      expect(sent).toEqual([]);
+      expect(budget.backgroundReservedMicros).toBe(0);
+    } else if (scenario === "unpriced" || scenario === "disconnect") {
+      expect(sent).toEqual([2]);
+      expect(budget.unknownCostCalls).toBe(1);
+    } else {
+      expect(sent).toEqual([2, 3]);
+      expect(budget.backgroundSettledMicros).toBe(22);
+      expect(budget.backgroundReservedMicros).toBe(0);
+      expect((await server.stateStore.scan({ collection: "background_model_reply" }, f.call())).items).toHaveLength(scenario === "lost-commit" ? 1 : 2);
+    }
   } finally {
     await server.close();
     f.remove();

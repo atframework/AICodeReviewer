@@ -43,6 +43,7 @@ async function loginAsAdmin(
 }
 
 async function switchTab(page: Page, tab: (typeof ALL_MAIN_TABS)[number]) {
+  if (!await page.getByTestId(`tab-btn-${tab}`).isVisible()) await page.locator("#nav-toggle").click();
   await page.getByTestId(`tab-btn-${tab}`).click();
   await expect(page.locator(`#tab-${tab}`)).toBeVisible();
 }
@@ -137,6 +138,10 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       await expect(page).toHaveTitle(lang === "zh" ? "AICodeReviewer 管理后台" : "AICodeReviewer Admin Console");
       for (const tab of ALL_MAIN_TABS) {
         await switchTab(page, tab);
+        if (info.project.name === "narrow") {
+          const top = await page.locator("#tab-" + tab).evaluate((panel) => panel.getBoundingClientRect().top + scrollY);
+          expect(top, tab + " " + lang).toBeLessThanOrEqual(160);
+        }
         const bounds = await page.evaluate(() => {
           const buttons = [...document.querySelectorAll<HTMLElement>(".topbar button, .main-tab-btn, .inline-control span, .sub-tabs button, .panel-bar button")];
           return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -163,10 +168,11 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await switchTab(page, "plugins");
     await expect(page.locator("#plugins")).toContainText("@aicr/plugin-knowledge-llm-wiki");
     await expect(page.locator("#plugins")).toContainText("@aicr/plugin-knowledge-codegraph");
+    await page.getByTestId("inventory-routes").click();
     await expect(page.getByTestId("mounted-routes-table")).toBeVisible();
     const routes = page.getByTestId("mounted-routes-table");
     await expect(routes).toContainText("/webhooks/github");
-    await page.getByTestId("routes-scope-select").selectOption("workspace");
+    await page.getByTestId("routes-scope-select").selectOption("payments-core");
     await expect(routes).not.toContainText("/integration/plugins-narrow");
     await page.getByTestId("routes-scope-select").selectOption("all");
     await expect(routes).toContainText("/integration/plugins-narrow");
@@ -244,6 +250,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     const headers = { authorization: `Bearer ${ADMIN_TOKEN}`, "x-aicr-workspace": workspace };
     const locale = info.project.name === "narrow" ? "zh-CN" : "en";
     await loginAsAdmin(page, { locale, workspace, tab: "plugins" });
+    await page.locator('[data-plugin-id="browser.fixture"]').filter({ hasText: workspace }).getByRole("button", { name: "browser.fixture" }).click();
     const panel = page.locator("[data-plugin-data]");
     const preview = panel.getByRole("button", { name: locale === "en" ? "Preview uninstall" : "预览卸载" });
     await preview.click();
@@ -285,8 +292,13 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       locale === "zh-CN" ? "模型并发上限 64" : "Model capacity 64",
     );
     await expect(page.getByTestId("retention-summary")).toBeVisible();
+    const reservations = page.waitForResponse((response) => response.url().includes("/budget/reservations?"));
+    await page.locator("[data-budget-receipts] > summary").click();
+    expect((await reservations).status()).toBe(200);
+    await expect(page.getByTestId("budget-results")).not.toBeEmpty();
 
     await switchTab(page, "knowledge");
+    await page.locator('[data-kb-section="evidence"]').click();
     await expect(page.locator("[data-evaluation-empty=knowledge_retrieval]")).toHaveText(
       locale === "zh-CN" ? "今天还没有对照样本。" : "No comparison samples today.",
     );
@@ -294,6 +306,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
 
     await switchTab(page, "live");
     await page.locator("#review-runs").getByRole("button", { name: new RegExp(targetId, "u") }).click();
+    if (info.project.name === "narrow") await page.locator("#review-back-tasks").click();
     await expect(page.locator("#review-plan")).toHaveValue("1");
     await page.locator("#review-nodes").getByRole("button", { name: /^primary\b/u }).click();
     await page.locator("#review-events").getByRole("button", { name: /model\.response/u }).click();
@@ -325,6 +338,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     });
     await loginAsAdmin(page, { locale, workspace: "default", tab: "live" });
     await page.locator("#review-runs").getByRole("button", { name: new RegExp(targetId, "u") }).click();
+    if (info.project.name === "narrow") await page.locator("#review-back-tasks").click();
     const version = page.locator("#review-plan");
     const nodes = page.locator("#review-nodes");
     const events = page.locator("#review-events");
@@ -361,6 +375,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     // Reload live runs via workspace re-selection or reload to pick up newly submitted run immediately
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator("#review-runs").getByRole("button", { name: new RegExp(targetId, "u") }).click();
+    if (zh) await page.locator("#review-back-tasks").click();
     const input = page.locator("#review-input");
     await expect(input).toBeVisible();
     await input.getByLabel(zh ? "输入类型" : "Input type").selectOption("followUp");
@@ -389,6 +404,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     expect(submitted.status()).toBe(202);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator("#review-runs").getByRole("button", { name: new RegExp(targetId, "u") }).click();
+    if (zh) await page.locator("#review-back-tasks").click();
     const input = page.locator("#review-input");
     await input.getByLabel(zh ? "输入类型" : "Input type").selectOption("manualSkill");
     const manual = page.locator("#review-manual-skill");
@@ -750,6 +766,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
 
     // 2. Verify knowledge-comparison.svg exact recomputations (70/79/77/85, +6/+8, 40%, 3/1, +2)
     await switchTab(page, "knowledge");
+    await page.locator('[data-kb-section="compare"]').click();
     await expect(page.getByTestId("kb-total-defects")).toHaveText("100");
     await expect(page.getByTestId("kb-combined-detected")).toHaveText("85 / 100");
     await expect(page.getByTestId("kb-marginal-wiki")).toContainText("6");
@@ -795,6 +812,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
 
     const followBtn = page.locator("#review-follow-toggle");
     if (info.project.name === "narrow") {
+      await page.locator("#review-back-tasks").click();
       await page.locator("#review-nodes").getByRole("button", { name: /^primary\b/u }).click();
     }
     await followBtn.click();
@@ -883,9 +901,28 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await page.locator('select[data-field="' + path + '.priority.complexity"]').selectOption("high");
     await page.getByTestId("config-preview-btn").click();
     await expect(diff).toContainText("browserchain");
+    const priceDiff = page.getByTestId("config-model-changes");
+    await expect(priceDiff).toContainText("fixture-b");
+    await expect(priceDiff).toContainText("fixture-c");
     await publish.click();
     await expect(status).toContainText("gen-");
     await expect(diff).toHaveCount(0);
+    await group.selectOption("model_chains");
+    await expect(backup).toHaveCount(1);
+    await page.locator("[data-config-draft] > details > summary").click();
+    const advanced = page.getByTestId("config-draft-input");
+    await advanced.fill(JSON.stringify({ model_chains: { browserchain: { primary: "anthropic-claude" } } }));
+    await page.getByTestId("config-sync").click();
+    await expect(backup).toHaveCount(0);
+    await primary.locator("select").nth(1).selectOption("fixture-a");
+    const expected = { primary: { binding: "anthropic-claude", reasoning_effort: "fixture-a" }, fallbacks: [] };
+    expect(JSON.parse(await advanced.inputValue()).model_chains.browserchain).toEqual(expected);
+    await page.getByTestId("config-preview-btn").click();
+    await expect(priceDiff).toContainText("fixture-a");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await scope.selectOption("workspace");
+    await expect(scope).toHaveValue("defaults");
+    page.once("dialog", (dialog) => dialog.accept());
     await scope.selectOption("workspace");
     await expect(page.getByTestId("config-inheritance-table")).toContainText("browserchain");
     const targetId = "hot-" + info.project.name;
@@ -935,6 +972,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await analytics.locator("select").nth(1).selectOption("7d");
     await expect(analytics.getByTestId("global-projects")).toContainText("payments-core");
     await expect(analytics.getByTestId("global-feedback")).toBeVisible();
+    await page.getByTestId("analytics-feedback").click();
     await expect(analytics.getByTestId("needs-review")).toBeVisible();
     await switchTab(page, "audit");
     const audit = page.locator("[data-audit-root]");
@@ -991,6 +1029,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     const item = pending.items.find((item) => item.runId === runId)!;
     expect(item.confidence).toBe(0.3);
     await loginAsAdmin(page, { workspace, locale: zh ? "zh-CN" : "en", tab: "analytics" });
+    await page.getByTestId("analytics-feedback").click();
     const panel = page.locator("[data-feedback-review]");
     await expect(panel.locator('[data-kpi="review"] .kpi-value')).toHaveText("1");
     const card = page.locator('[data-feedback-id="' + item.id + '"]');
@@ -1060,5 +1099,306 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(page.getByTestId("config-diff-table")).toContainText("fixture-b");
     await page.getByTestId("config-publish-btn").click();
     await expect(page.getByTestId("config-action-status")).toContainText("gen-");
+  });
+
+  test("loads only the selected inventory page and restores focus on desktop and narrow viewport", async ({ page }, info) => {
+    const fetches: string[] = [];
+    page.on("request", (r) => {
+      const url = new URL(r.url());
+      if (["/api/admin/plugins", "/api/admin/routes"].includes(url.pathname)) fetches.push(url.pathname + url.search);
+    });
+    await loginAsAdmin(page, { tab: "overview", workspace: "payments-core" });
+    await expect(page.getByTestId("overview-kpis")).toBeVisible();
+    expect(fetches).toEqual([]);
+    const html = await (await page.request.get("/admin")).text();
+    expect(html).not.toContain("@aicr/plugin-knowledge-llm-wiki");
+    expect(html).not.toContain("/webhooks/github");
+    await switchTab(page, "plugins");
+    const cards = page.locator("#plugins .plugin-card");
+    await expect(cards).toHaveCount(20);
+    expect(fetches).toHaveLength(1);
+    expect(fetches[0]).toMatch(/^\/api\/admin\/plugins\?.*limit=20/u);
+    const ids = await cards.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-plugin-id")));
+    const first = cards.first().getByRole("button").first();
+    await first.click();
+    await expect(page.getByTestId("plugin-detail-close")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(first).toBeFocused();
+    await page.getByTestId("inventory-next").click();
+    await expect(page.getByTestId("inventory-previous")).toBeEnabled();
+    expect(await cards.count()).toBeLessThanOrEqual(20);
+    const lastPage = await cards.first().getAttribute("data-plugin-id");
+    expect(lastPage).not.toBe(ids[0]);
+    const link = cards.first().locator("[data-link]");
+    await link.click();
+    await expect(page.getByTestId("inventory-back")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId("inventory-previous")).toBeEnabled();
+    await expect(cards.first()).toHaveAttribute("data-plugin-id", lastPage!);
+    await expect(link).toBeFocused();
+    await page.getByTestId("inventory-previous").click();
+    await expect(cards).toHaveCount(20);
+    await page.locator(".inventory-controls [type=search]").fill("llm-wiki");
+    await expect(cards).toHaveCount(1);
+    await expect(cards.first()).toContainText("llm-wiki");
+    await page.getByTestId("inventory-routes").click();
+    await expect(page.getByTestId("mounted-routes-table")).toBeVisible();
+    expect(page.url()).toContain("inventory=routes");
+    await page.getByTestId("inventory-plugins").click();
+    await expect(cards).toHaveCount(1);
+    await switchTab(page, "templates");
+    const preview = page.locator("[data-template-preview]").first();
+    await expect(preview).toBeVisible();
+    const box = await preview.boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await preview.click();
+    await expect(page.getByTestId("template-preview-box")).toBeFocused();
+    await switchTab(page, "config");
+    await page.getByTestId("jump-effective").click();
+    await page.getByTestId("config-search").fill("model_routing_ratio");
+    const rows = page.getByTestId("config-inheritance-table").locator("tbody tr:visible");
+    await expect(rows).toHaveCount(1);
+    await rows.first().getByRole("button").click();
+    await expect(page.locator('input[data-field="skills.model_routing_ratio"]')).toBeFocused();
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.setViewportSize({ width: info.project.name === "desktop" ? 720 : 390, height: 450 });
+    await expect(page.locator("#nav-toggle")).toBeVisible();
+    await page.locator("#nav-toggle").focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Home");
+    await expect(page.getByTestId("tab-btn-overview")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#tab-overview")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  });
+
+  test("keeps 10,000 events contiguous with out-of-order SSE and bounded DOM on desktop and narrow viewport", async ({ page }, info) => {
+    const id = "long-" + info.project.name;
+    const run = { runId: id, workspaceUid: "default", targetId: "long-project-integration-review",
+      repositoryId: "browser/review", createdAt: 10, updatedAt: 20, status: "completed" };
+    let streams = 0;
+    let recovered = 0;
+    const event = (seq: number) => ({ runId: id, seq, nodeId: "primary", eventId: "evt-" + seq,
+      executionId: "fixture", attemptId: "x", at: seq, type: seq === 333 ? "model.failed" : "model.response" });
+    const frame = (seq: number) => "data: " + JSON.stringify(event(seq)) + "\n\n";
+    await page.route("**/api/admin/runs**", async (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname.endsWith("/runs")) {
+        return route.fulfill({ json: { items: Array.from({ length: 5 }, (_, i) => ({
+          ...run, runId: i ? id + "-" + i : id, targetId: run.targetId + i, status: "queued",
+        })) } });
+      }
+      if (pathname.endsWith("/stream")) {
+        streams++;
+        if (streams === 1) return route.fulfill({ contentType: "text/event-stream", body: frame(1) + frame(10_000) + frame(1) });
+        if (streams === 2) return route.abort();
+        return route.fulfill({ contentType: "text/event-stream", body: frame(10_000) + frame(10_001) });
+      }
+      if (pathname.endsWith("/timeline")) {
+        const after = Number(searchParams.get("afterSeq"));
+        const size = Math.min(500, 10_000 - after);
+        recovered += size;
+        return route.fulfill({ json: { events: Array.from({ length: size }, (_, i) => event(after + i + 1)) } });
+      }
+      if (pathname.endsWith(id)) return route.fulfill({ json: run });
+      return route.fulfill({ json: { allowed: [], targets: [] } });
+    });
+    await loginAsAdmin(page, { tab: "live", workspace: "default" });
+    await page.locator("#review-runs button").first().click();
+    const rows = page.locator("#review-events button");
+    await expect(rows).toHaveCount(100);
+    expect(recovered).toBe(9_999);
+    await expect(page.locator("#review-gap-banner")).toBeHidden();
+    await expect(page.locator("#review-runs button").first()).toContainText("Completed");
+    await page.locator("#event-before").click();
+    const first = await rows.first().getAttribute("data-seq");
+    await expect.poll(() => streams).toBeGreaterThanOrEqual(3);
+    expect(await rows.first().getAttribute("data-seq")).toBe(first);
+    await page.locator("#event-latest").click();
+    await expect(rows.last()).toHaveAttribute("data-seq", "10001");
+    expect(await rows.evaluateAll((elements) => elements.map((entry) => Number(entry.getAttribute("data-seq")))))
+      .toEqual(Array.from({ length: 100 }, (_, index) => 9902 + index));
+    await page.locator("#review-event-filter").selectOption("failure");
+    await expect(rows).toHaveCount(1);
+    await rows.first().click();
+    await expect(page.locator("#review-body")).toContainText("model.failed");
+    expect(page.url()).toContain("event=333");
+    await page.locator("#review-close-body").click();
+    await expect(rows.first()).toBeFocused();
+    await page.getByTestId("workspace-select").selectOption("payments-core");
+    await expect(page.locator("#review-header")).toBeHidden();
+    await expect(rows).toHaveCount(0);
+    const stopped = streams;
+    await page.waitForTimeout(1300);
+    expect(streams).toBe(stopped);
+  });
+
+  test("grants scoped read-only feedback and verifies two identities on desktop and narrow viewport", async ({ page, request }, info) => {
+    const workspace = "browser-feedback";
+    const actor = "ou-fixture-" + info.project.name;
+    await loginAsAdmin(page, { workspace, tab: "analytics" });
+    await page.getByTestId("analytics-access").click();
+    const form = page.getByTestId("feedback-access");
+    await expect(form).toBeVisible();
+    const member = form.locator('[name="externalId"]');
+    await member.fill("42");
+    await form.locator('[name="reason"]').fill("browser access review");
+    await form.locator('[name="expiresAt"]').fill("2098-01-01T00:00");
+    await page.getByTestId("access-grant").click();
+    const grants = page.getByTestId("access-grants");
+    await expect(grants).toContainText("browser access review");
+    page.once("dialog", (dialog) => dialog.accept());
+    await grants.getByRole("button", { name: "Revoke grant" }).click();
+    await expect(grants).not.toContainText("browser access review");
+    await member.fill("27");
+    await form.locator('[name="imExternalId"]').fill(actor);
+    const challenge = page.waitForResponse((r) => r.url().endsWith("/feedback/access") && r.request().method() === "POST");
+    await page.getByTestId("access-challenge").click();
+    const response = await challenge;
+    expect(response.status()).toBe(200);
+    const { imCode, vcsCode } = await response.json() as { imCode: string; vcsCode: string };
+    expect(imCode).not.toBe(vcsCode);
+    const imResult = await request.post("/webhooks/browser-feedback/feishu", {
+      data: {
+        header: { event_id: randomUUID(), event_type: "im.message.receive_v1", token: "fixture-im-feedback-token",
+          app_id: "cli-fixture", tenant_key: "fixture-tenant" },
+        event: { sender: { sender_type: "user", sender_id: { open_id: actor } }, message: {
+          message_id: randomUUID(), parent_id: "bind-parent", chat_id: "chat", message_type: "text",
+          content: JSON.stringify({ text: imCode }),
+        } },
+      },
+    });
+    expect(imResult.ok()).toBe(true);
+    const issue = info.project.name === "narrow" ? 801 : 802;
+    const data = JSON.stringify({
+      repository: { full_name: "browser/feedback" }, sender: { id: 27 }, issue: { number: issue, pull_request: {} },
+      action: "created", comment: { id: issue * 10, user: { id: 27 }, body: "@review-bot " + vcsCode },
+    });
+    const vcsResult = await request.post("/webhooks/github", {
+      data,
+      headers: { "x-github-event": "issue_comment", "x-github-delivery": randomUUID(), "content-type": "application/json",
+        "x-hub-signature-256": "sha256=" + createHmac("sha256", "browser-feedback-signing-fixture").update(data).digest("hex") },
+    });
+    expect(vcsResult.ok()).toBe(true);
+    await page.getByTestId("analytics-access").click();
+    const links = page.getByTestId("access-bindings");
+    await expect(links).toContainText(actor);
+    page.once("dialog", (dialog) => dialog.accept());
+    await links.getByRole("button", { name: "Unlink" }).click();
+    await expect(links).not.toContainText(actor);
+    await switchTab(page, "audit");
+    await page.locator("[data-audit-root] select").nth(1).selectOption("feedback");
+    await expect(page.getByTestId("audit-log").first()).toContainText("unlink");
+    await expect(page.locator("[data-audit-root]")).not.toContainText(imCode);
+    await expect(page.locator("[data-audit-root]")).not.toContainText(vcsCode);
+  });
+
+  test("keeps 11 events and run status readable on desktop and narrow viewport", async ({ browser, baseURL }, info) => {
+    const touch = info.project.name === "narrow";
+    const page = await browser.newPage({ baseURL, hasTouch: touch, viewport: touch ?
+      { width: 390, height: 844 } : { width: 1440, height: 900 } });
+    const runs = Array.from({ length: 5 }, (_, i) => ({ runId: "density-" + i, workspaceUid: "default",
+      targetId: "review-details-" + i + "-long-project-integration-sample", repositoryId: "browser/review",
+      createdAt: 10, updatedAt: 20, status: "queued" }));
+    let streams = 0;
+    await page.route("**/api/admin/runs**", async (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname.endsWith("/runs")) return route.fulfill({ json: { items: runs } });
+      const run = runs.find((item) => pathname.includes(item.runId))!;
+      if (pathname.endsWith("/stream")) {
+        streams++;
+        const body = Array.from({ length: 11 }, (_, i) => "data: " + JSON.stringify({ runId: run.runId,
+          seq: i + 1, nodeId: "primary", eventId: "evt-" + i, executionId: "x", attemptId: "y", at: i + 1,
+          type: "model.response" }) + "\n\n").join("");
+        return route.fulfill({ contentType: "text/event-stream", body });
+      }
+      if (pathname.endsWith(run.runId)) return route.fulfill({ json: { ...run, status: "completed" } });
+      return route.fulfill({ json: { targets: [], allowed: [] } });
+    });
+    try {
+      await loginAsAdmin(page, { workspace: "default", tab: "live" });
+      const items = page.locator("#review-runs button");
+      await expect(items).toHaveCount(5);
+      if (touch) await items.first().tap();
+      else await items.first().click();
+      const events = page.locator("#review-events");
+      const rows = events.locator("button");
+      await expect(rows).toHaveCount(11);
+      await expect(page.locator("#review-header-pill")).toBeInViewport();
+      await expect(page.locator("#review-header-pill")).toHaveText("Completed");
+      await expect(items.first()).toContainText("Completed");
+      const count = await events.evaluate((list) => {
+        const box = list.getBoundingClientRect();
+        return [...list.querySelectorAll("button")].filter((row) => {
+          const bounds = row.getBoundingClientRect();
+          return bounds.top >= Math.max(0, box.top) && bounds.bottom <= Math.min(innerHeight, box.bottom);
+        }).length;
+      });
+      expect(count).toBeGreaterThanOrEqual(touch ? 1 : 8);
+      if (touch) await rows.first().tap();
+      else await rows.first().click();
+      await expect(page.locator("#review-body")).toContainText("model.response");
+      await page.locator("#review-close-body").click();
+      await expect(rows.first()).toBeFocused();
+      if (touch) {
+        await page.locator("#run-selector").tap();
+        await expect(items.first()).toBeFocused();
+      }
+      await items.nth(1).click();
+      await expect(page.locator("#review-header-title")).toContainText(runs[1]!.targetId);
+      await switchTab(page, "overview");
+      const stopped = streams;
+      await page.waitForTimeout(1300);
+      expect(streams).toBe(stopped);
+      await page.goBack();
+      await expect(page.locator("#tab-live")).toBeVisible();
+      await expect.poll(() => streams).toBeGreaterThan(stopped);
+      await page.getByTestId("logout-btn").click();
+      await expect(page.getByTestId("login-view")).toBeVisible();
+      const final = streams;
+      await page.waitForTimeout(1300);
+      expect(streams).toBe(final);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("requires a current knowledge recovery preview on desktop and narrow viewport", async ({ page }) => {
+    const posts: Record<string, string>[] = [];
+    await page.route("**/api/admin/knowledge/recovery", async (route) => {
+      const request = route.request();
+      const input = request.postDataJSON() as Record<string, string>;
+      posts.push(input);
+      expect(request.headers()).toMatchObject({ "x-aicr-workspace": "default", "x-aicr-csrf": "1" });
+      const status = input.deltaKey === "blocked" ? "blocked" : input.confirm ? "pending" : "preview";
+      return route.fulfill({ json: { status, previewId: "candidate-" + posts.length,
+        repositoryId: input.repositoryId, sourceRevision: input.sourceRevision, deltaKey: input.deltaKey,
+        previousPurpose: "maintenance", targetRevision: "revision-2", paths: 2, bytes: 43, parts: 4,
+        remainingParts: 1, uncovered: ["src/remaining.ts"], estimatedInputTokens: 900 } });
+    });
+    await loginAsAdmin(page, { workspace: "default", tab: "knowledge" });
+    await page.locator("[data-kb-section=versions]").click();
+    const host = page.locator("[data-kb-recovery]");
+    const preview = host.locator("button[type=submit]");
+    const confirm = page.getByTestId("confirm-recovery");
+    await host.locator("[name=repositoryId]").fill("browser/review");
+    await host.locator("[name=sourceRevision]").fill("revision-1");
+    await host.locator("[name=deltaKey]").fill("blocked");
+    await preview.click();
+    await expect(host).toContainText("blocked");
+    await expect(confirm).toHaveCount(0);
+    await host.locator("[name=deltaKey]").fill("first");
+    await preview.click();
+    await expect(host).toContainText("src/remaining.ts");
+    await expect(confirm).toBeEnabled();
+    await host.locator("[name=deltaKey]").fill("second");
+    await expect(confirm).toHaveCount(0);
+    await preview.click();
+    await confirm.click();
+    await expect(host).toContainText("pending");
+    await expect(confirm).toHaveCount(0);
+    expect(posts).toHaveLength(4);
+    expect(posts.map((input) => input.confirm)).toEqual([undefined, undefined, undefined, "candidate-3"]);
+    expect(posts[3]).toMatchObject({ ...posts[2] });
   });
 });

@@ -74,6 +74,7 @@ export interface ReviewRoutingInput {
   /** Includes both paths for every rename in the pinned revision. */
   readonly paths: readonly string[];
   readonly hunks?: readonly string[];
+  readonly scanned?: RoutingScan;
   readonly roles?: readonly SpecialistRoleDescriptor[];
   readonly incomplete?: boolean;
   readonly fallbackTier?: "medium" | "high";
@@ -133,6 +134,38 @@ function enforceFloor(complexity: Classification["complexity"], highRisks: reado
   return highRisks.length && complexity === "simple" ? "medium" : complexity;
 }
 
+type RoutingScan = Awaited<ReturnType<typeof scanRoutingEvidence>>;
+
+// Routing gets a sample for the classifier, while deterministic specialist
+// checks must see the entire diff including signals split across chunks.
+export async function scanRoutingEvidence(parts: AsyncIterable<Uint8Array>, signal?: AbortSignal) {
+  const decoder = new TextDecoder();
+  const hits = new Set<string>();
+  let sample = "";
+  let tail = "";
+  let sampled = false;
+  let hasContent = false;
+  let strongReliability = false;
+  function scan(value: string) {
+    hasContent ||= !!value.trim();
+    const text = tail + value;
+    for (const [id, rule] of Object.entries(signals)) {
+      if (!hits.has(id) && rule.content.test(text)) hits.add(id);
+    }
+    strongReliability ||= highReliabilityRisk(text);
+    tail = text.slice(-512);
+    const room = 16_384 - sample.length;
+    sampled ||= value.length > room;
+    sample += value.slice(0, room);
+  }
+  for await (const part of parts) {
+    signal?.throwIfAborted();
+    for (let i = 0; i < part.length; i += 65_536) scan(decoder.decode(part.subarray(i, i + 65_536), { stream: true }));
+  }
+  scan(decoder.decode());
+  return { hits, strongReliability, sample, sampled, hasContent };
+}
+
 export async function classifyReviewRouting(input: ReviewRoutingInput): Promise<ReviewRoutingDecision> {
   input.signal?.throwIfAborted();
   const sources = new Map<string, Set<string>>();
@@ -142,32 +175,26 @@ export async function classifyReviewRouting(input: ReviewRoutingInput): Promise<
     sources.set(id, entries);
   }
   const hunks = input.hunks ?? [];
-  const parts: string[] = [];
-  let remaining = 1_048_576;
-  for (const hunk of hunks) {
-    if (remaining <= 0) break;
-    parts.push(hunk.slice(0, remaining));
-    remaining -= hunk.length + 1;
-  }
-  const summary = parts.join("\n");
-  const incomplete = input.incomplete === true || remaining < 0 || parts.length < hunks.length ||
-    (input.paths.length > 0 && !summary.trim());
+  const summary = input.scanned?.sample ?? hunks.join("\n");
+  const incomplete = input.incomplete === true || (input.paths.length > 0 && !(input.scanned?.hasContent ?? summary.trim()));
+  const partialPrompt = incomplete || input.scanned?.sampled === true || summary.length > 16_384 ||
+    input.paths.length > 128 || input.paths.some((path) => path.length > 256);
   const paths = input.paths.map((path) => path.replaceAll("\\", "/"));
   for (const [id, rule] of Object.entries(signals)) {
     if (paths.some((path) => rule.path.test(path))) add(id, "path");
-    if (rule.content.test(summary)) add(id, "content");
+    if (input.scanned ? input.scanned.hits.has(id) : rule.content.test(summary)) add(id, "content");
   }
-  const strongReliability = highReliabilityRisk(summary);
+  const strongReliability = input.scanned?.strongReliability ?? highReliabilityRisk(summary);
   if (strongReliability) add("reliability", "content");
   for (const role of input.roles ?? []) {
     if (role.extraPaths?.some((pattern) => paths.some(compileRepositoryPathRule(pattern)))) add(role.roleId, "extra_paths");
   }
-  const { result, fallbackReason } = await classify(input, summary, incomplete);
+  const { result, fallbackReason } = await classify(input, summary, partialPrompt);
   input.signal?.throwIfAborted();
   for (const id of result?.risks ?? []) add(id, "model");
   const risks = [...sources.keys()].sort();
   const highRisks = risks.filter((id) => elevated.has(id) || (id === "reliability" && strongReliability));
-  const fallback = fallbackReason ?? (incomplete ? "incomplete" : undefined);
+  const fallback = fallbackReason ?? (partialPrompt ? "incomplete" : undefined);
   const complexity = result?.complexity === "high" ? "high" : fallback ? input.fallbackTier ?? "medium" : result!.complexity;
   return {
     complexity: enforceFloor(complexity, highRisks), risks, highRisks, incomplete,

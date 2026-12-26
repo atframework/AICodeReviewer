@@ -49,6 +49,9 @@ plugin_platform:
         # 以下仅演示模型能力，按实际网关核对后填写。无强度选项时省略列表。
         # supported_reasoning_efforts: [normal, deep]
         # context_window_tokens: 128000
+        # max_input_tokens: 120000
+        # 仅在已验证的协议端点支持 JSON 对象模式时启用。
+        # supports_json_object: true
         # max_output_tokens: 32000
         # supports_tools: true
         # 可选，Azure OpenAI API 版本号（仅 azure_openai 使用）。
@@ -147,8 +150,10 @@ plugin_platform:
     #     priority: { purpose: formal_review, role: primary, complexity: high }
     # feedback:
     #   classification_chain: quick
-    #   application_ids: { github: review-app }
-    #   authorized_members: { github: { "123456": reviewer-one } }
+    #   application_ids: { github: review-app, feishu: cli_example }
+    #   tenant_ids: { feishu: tenant_example }
+    # 仓库写入成员自动获得反馈权。只读例外和 IM 绑定在管理界面处理。
+    # 同一仓库需有已启用的 VCS 输出通道和 Webhook，凭据须可查询成员权限。
 
     # Pi 执行引擎与上下文/缓存策略
     engine:
@@ -164,8 +169,8 @@ plugin_platform:
 
     # 上下文边界随评审冻结。以下各项均可由工作区覆盖。
     context:
-      # 当前模型绑定的总窗口，单位为 token。
-      model_window_tokens: 128000
+      # 缺省时按每个候选的可信能力缓存计算。仅需收窄窗口时设置。
+      # model_window_tokens: 128000
       # 若提供方还单独限制输入长度，可声明该上限。
       # max_input_tokens: 120000
       reserve:
@@ -306,8 +311,8 @@ plugin_platform:
         cycle_days: 30
         # 一次轮转最多检查的文件数。
         units_per_tick: 64
-        # 轮检允许读取并切片的单文件字节上限。
-        max_file_read_bytes: 33554432
+        # 可选的单文件读取上限。缺省按分片核查，不另设总字节上限。
+        # max_file_read_bytes: 33554432
         # 可选。独立模型先从可信源码提取事实，维护模型再核查和更新。
         # extractor_chain: quick
         # eval_candidates: [{ id: control, weight: 1, chain: quick }]
@@ -344,9 +349,9 @@ plugin_platform:
       required: []
       limits:
         # 一次评审允许检查的树条目数。
-        max_entries: 262144
+        # max_entries: 262144
         # 一次评审所有来源合计允许传输的字节数。
-        max_bytes: 1073741824
+        # max_bytes: 1073741824
         # 每页发现的最大条目数。
         page_size: 2048
         # 资源准备时间上限，单位毫秒。

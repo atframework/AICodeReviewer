@@ -1,6 +1,6 @@
 export type AdminIssueCategory = "agent" | "model" | "tool" | "delivery" | "loop_guard" | "interruption";
 export type AdminIssueStatus = "open" | "resolved" | "withdrawn" | "closed";
-export type AdminAuditType = "auth" | "timeline" | "config" | "improvement" | "feedback";
+export type AdminAuditType = "auth" | "timeline" | "config" | "improvement" | "feedback" | "knowledge";
 
 export interface AdminIssueSignal {
   readonly workspaceUid: string;

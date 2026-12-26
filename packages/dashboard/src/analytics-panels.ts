@@ -3,6 +3,7 @@ import type {
   AdminFeedbackSummary, AdminFeedbackView, AdminIssueCard, AdminSearchView, FeedbackCategory,
 } from "@aicr/plugin-sdk/browser";
 
+import { renderAccess } from "./feedback-access.js";
 import { action, choice, el, object, table, valueText } from "./form-fields.js";
 import type { OpsPanelsContext } from "./ops-panels.js";
 
@@ -36,6 +37,10 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
   let period = "24h";
   let global = false;
   let auditType = "";
+  let auditSearch = "";
+  let auditFrom = "";
+  let auditTo = "";
+  let section = "results";
   let onlyReview = false;
   let controller: AbortController | undefined;
   let timer: number | undefined;
@@ -155,11 +160,13 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
           ["samples", s.sampleSize], ["classification", percent(s.classificationAccuracy)], ["perConfirmed", number(s.costPerConfirmedMicros)],
           ["classificationSamples", s.classificationSamples], ["classificationCost", number(s.classificationCostMicros)],
           ["classificationCalls", s.classificationCalls], ["classificationUnknownCostCalls", s.classificationUnknownCostCalls],
+          ["independentOpinions", s.independentOpinions], ["corrections", s.corrections], ["correctionRate", percent(s.correctionRate)],
+          ["missedRate", percent(s.missedRate)], ["missedSamples", s.missedSamples],
           ["unanswered", s.unanswered], ["missed", s.missed], ["harmful", s.harmful], ["fixed", s.fixed],
         ]));
       const input = el("input", { type: "checkbox", "data-testid": "needs-review" });
       input.checked = onlyReview;
-      input.onchange = () => { onlyReview = input.checked; show("analytics"); };
+      input.onchange = () => { onlyReview = input.checked; section = onlyReview ? "review" : "feedback"; show("analytics"); };
       root.append(el("label", {}, input, label("review")));
     }
     for (const item of res.items) {
@@ -237,13 +244,30 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
   }
 
   async function audit(root: HTMLElement, signal: AbortSignal, cursor = "") {
-    const query = new URLSearchParams({ workspace: workspace(), cursor, type: auditType });
+    const query = new URLSearchParams({ workspace: workspace(), cursor, type: auditType, query: auditSearch });
+    if (auditFrom) query.set("from", String(Date.parse(auditFrom)));
+    if (auditTo) query.set("to", String(Date.parse(auditTo)));
+    if (!cursor) {
+      const input = el("input", { type: "search", "aria-label": label("auditSearch"), placeholder: label("auditSearch"), value: auditSearch });
+      const start = el("input", { type: "datetime-local", "aria-label": label("since"), value: auditFrom });
+      const end = el("input", { type: "datetime-local", "aria-label": label("until"), value: auditTo });
+      const form = el("form", { class: "inline-form" },
+        choice(label("type"), ["", "auth", "timeline", "config", "improvement", "feedback", "knowledge"]
+          .map((id) => [id, label(id || "filterAll")]), auditType, (key) => { auditType = key; show("audit"); }),
+        input, start, end, el("button", { type: "submit" }, label("auditApply")));
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        auditSearch = input.value.trim();
+        auditFrom = start.value;
+        auditTo = end.value;
+        show("audit");
+      };
+      root.replaceChildren(form);
+    }
     const data = await request<AdminDiagnosticsPage<AdminAuditEntry>>("audit?" + query, signal);
-    if (!cursor) root.replaceChildren(choice(label("type"), ["", "auth", "timeline", "config", "improvement", "feedback"]
-      .map((id) => [id, label(id || "filterAll")]), auditType, (key) => { auditType = key; show("audit"); }));
     group(root, t("nav.audit") + " · " + data.total, [t("config.col.time"), t("app.workspace_select"), label("type"),
       label("actor"), label("actions"), label("target")], data.items.map((row) => [
-      when(row.at), row.workspaceUid, label(row.type), row.actor, row.action, valueText(row.target ?? "—"),
+      when(row.at), row.workspaceUid, label(row.type), row.actor, row.action, el("details", {}, el("summary", {}, valueText(row.target ?? "—")), el("code", {}, row.eventId)),
     ]), "audit-log");
     more(root, data.next, (next) => audit(root, signal, next));
   }
@@ -255,7 +279,8 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     if (!root) return;
     controller = new AbortController();
     const { signal } = controller;
-    const filters = el("div", { class: "inline-form" },
+    const filters = el("div", { class: "inline-form" });
+    if (tab !== "overview" && (tab !== "analytics" || section === "results" || section === "issues")) filters.append(
       choice(label("scope"), [["local", ctx.getWorkspace()], ["all", label("all")]], global ? "all" : "local",
         (next) => { global = next === "all"; show(tab); }));
     if (tab !== "audit") filters.append(choice(label("window"), periodOptions.map((key) => [key, label(key)]), period,
@@ -263,6 +288,26 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     filters.append(action(t("app.refresh"), () => show(tab)));
     const content = el("div", { class: "stats-group" });
     root.replaceChildren(filters, content);
+    if (tab === "analytics") {
+      const nav = el("div", { class: "sub-tabs" });
+      const sections = ["results", "feedback", "review", "issues", ...(ctx.canWrite() ? ["access"] : [])];
+      if (!sections.includes(section)) section = "results";
+      for (const name of sections) {
+        const button = action(name === "access" ? t("access.title") : label(name), () => {
+          section = name;
+          onlyReview = name === "review";
+          show(tab);
+        }, "analytics-" + name);
+        button.setAttribute("aria-pressed", String(section === name));
+        nav.append(button);
+      }
+      root.prepend(nav);
+      if (section === "access") {
+        filters.remove();
+        void renderAccess(content, ctx, signal);
+        return;
+      }
+    }
     if (tab === "audit") {
       void audit(content, signal).catch((e) => { if (!signal.aborted) error(content, e); });
       return;
@@ -278,22 +323,28 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     async function load() {
       try {
         const endpoint = tab === "models" ? "models/telemetry" : "global/analytics";
-        const data = await request<AdminAnalyticsView>(endpoint + "?" + new URLSearchParams({ workspace: workspace(), window: period }), signal);
+        const local = tab === "overview" || tab === "analytics" && ["feedback", "review"].includes(section);
+        const data = await request<AdminAnalyticsView>(endpoint + "?" + new URLSearchParams({
+          workspace: local ? ctx.getWorkspace() : workspace(), window: period }), signal);
         content.replaceChildren();
         if (tab === "models") {
           filters.querySelector("time")?.remove();
           filters.append(when(data.to));
           renderModels(data, content);
+        } else if (tab === "analytics" && (section === "feedback" || section === "review")) {
+          const decisions = el("section", { class: "stats-group", "data-feedback-review": "" });
+          content.append(decisions);
+          await feedback(decisions, data, signal);
+        } else if (tab === "analytics" && section === "issues") {
+          const cards = el("section", { class: "stats-group", "data-issues": "" });
+          content.append(cards);
+          await issues(cards, signal);
         } else {
           renderAggregates(data, content, tab === "analytics");
           if (tab === "analytics") {
-            const decisions = el("section", { class: "stats-group", "data-feedback-review": "" });
-            const cards = el("section", { class: "stats-group", "data-issues": "" });
             const labels = el("section", { "data-routing-labels": "" });
-            content.append(decisions, labels, cards);
-            await Promise.all([routingLabels(labels, data, signal).catch((e) => error(labels, e)),
-              feedback(decisions, data, signal).catch((e) => error(decisions, e)),
-              issues(cards, signal).catch((e) => error(cards, e))]);
+            content.append(labels);
+            await routingLabels(labels, data, signal);
           }
         }
       } catch (e) { if (!signal.aborted) error(content, e); }
@@ -304,9 +355,19 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
   }
 
   function clear() {
+    auditSearch = auditType = auditFrom = auditTo = "";
+    global = false;
+    section = "results";
+    onlyReview = false;
     controller?.abort();
     clearTimeout(timer);
     for (const node of [...Object.values(roots), search]) node.replaceChildren();
   }
-  return { clear, show };
+  function inspect(id: string) {
+    auditType = auditFrom = auditTo = "";
+    global = false;
+    auditSearch = id;
+    ctx.navigate("audit");
+  }
+  return { clear, show, inspect };
 }

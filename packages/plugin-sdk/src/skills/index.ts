@@ -75,6 +75,7 @@ export interface SkillAuditCandidate {
   readonly descriptionVersion?: string;
 }
 
+/** @deprecated Model input is checked at dispatch against the selected candidate. */
 export const MAX_SKILL_MODEL_SOURCE_BYTES = 128 * 1024;
 
 export interface SkillSource {
@@ -169,12 +170,12 @@ export const skillRouteConfigSchema = z.object({
   full_paired_percent: percentageSchema.default(5),
   agreed_audit_percent: percentageSchema.default(10),
   catalog_page_max_items: z.number().int().positive().default(64),
-  catalog_page_max_tokens: z.number().int().positive().default(8192),
+  catalog_page_max_tokens: z.number().int().positive().optional(),
   max_optional_skills_per_node: z.number().int().positive().default(24),
 }).strict();
 
 export type SkillRouteConfig = z.infer<typeof skillRouteConfigSchema>;
-export const DEFAULT_SKILL_ROUTE_CONFIG: SkillRouteConfig = skillRouteConfigSchema.parse({});
+export const DEFAULT_SKILL_ROUTE_CONFIG: SkillRouteConfig = skillRouteConfigSchema.parse({ catalog_page_max_tokens: undefined });
 
 export function mergeSkillRouteConfig(layers: {
   readonly deployment?: Partial<SkillRouteConfig>;

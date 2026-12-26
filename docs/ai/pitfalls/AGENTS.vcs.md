@@ -86,9 +86,12 @@ cannot change only the reported revision. Keep the network regression in
   configured URL; strip credentials and require explicit project/branch roots.
   See VCS `source-descriptors.test.ts` and server `workspace-routing-live.test.ts`.
 
-- `p4 trust -y` does not replace a mismatched rotated fingerprint; the existing
-  automatic-trust path needs its explicit force-replacement fallback. Keep the
-  deploy and trigger paths consistent when editing that behavior.
+- A successful `p4 info -s` is a connectivity check. Verify `login -s`,
+  the latest submitted change and a file in the authorized fixed view.
+  Service renewals require a matching port and user. Never automatically
+  accept a new or rotated fingerprint. The deployment and source paths must
+  use the same pinned trust file. See [ticket recovery](../../design/plugin-platform/source-recovery.md)
+  and `plugins/vcs/p4/test/service-ticket.test.ts`.
 - Recreate only the configured missing client, once per command, using the
   spawn-based stdin runner. Match escaped client identity in message/stderr;
   changelist descriptions or partial stdout can quote errors and must not trigger

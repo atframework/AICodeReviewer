@@ -147,11 +147,20 @@ export interface ModelCatalog {
   refresh(snapshot: string, call: Call): Promise<{ readonly revision: string }>;
 }
 
+/** Host-side validation for a tool-free, structured completion. A provider
+ * may ignore this hint, so the consumer still validates the final result. */
+export interface ModelReplyPolicy {
+  readonly validate: (reply: ModelReply) => void;
+  readonly correction: string;
+  readonly minimumReply: string;
+}
+
 export interface ModelProvider {
+  readonly requiresOutputLimit?: boolean;
   capabilities(model: string, call: Call): Promise<ModelCaps>;
   validate(request: ModelRequest, call: Call): Promise<readonly string[]>;
   stream(request: ModelRequest, call: Call): AsyncIterable<ModelFrame>;
-  complete(request: ModelRequest, call: Call): Promise<ModelReply>;
+  complete(request: ModelRequest, call: Call, policy?: ModelReplyPolicy): Promise<ModelReply>;
   classifyError(input: { readonly status?: number; readonly code?: string; readonly phase: string; readonly body?: string }, call: Call): Promise<Failure>;
   normalizeUsage(input: { readonly rawRef: string; readonly raw?: unknown; readonly protocolVersion: string }, call: Call): Promise<CacheUsage>;
 }

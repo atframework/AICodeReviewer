@@ -16,6 +16,7 @@ export const unmergedKnowledgeConfigSchema = z.object({
 
 export type UnmergedKnowledgeConfig = z.infer<typeof unmergedKnowledgeConfigSchema>;
 export const DEFAULT_UNMERGED_KNOWLEDGE_CONFIG: UnmergedKnowledgeConfig = unmergedKnowledgeConfigSchema.parse({});
+/** @deprecated Agreement evidence uses per-request model capacity. */
 export const MAX_AGREEMENT_EVIDENCE_BYTES = 64 * 1024;
 
 export function mergeUnmergedKnowledgeConfig(layers: {

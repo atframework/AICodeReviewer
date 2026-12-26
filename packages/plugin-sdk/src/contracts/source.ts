@@ -3,36 +3,35 @@ import { z } from "zod";
 import type { Batch, Entry, Item, ReadBatch, TreeQuery } from "../agent-resources/index.js";
 import { mergeLayeredFields, type BodyRef, type Call, type LayeredConfigResolution, type Limit, type Page, type RangeRef, type Receipt, type Ref } from "../schemas/index.js";
 
+export { collectSourceBytes, readDiff, readSourceFile, readSourceRange, sourceLines, streamSourceCommand, writeSourceFile } from "./source-stream.js";
+
 // ---------------------------------------------------------------------------
 // Target Review Range Defaults (docs/design/plugin-platform/operations.md)
 // ---------------------------------------------------------------------------
 
-export const DEFAULT_REVIEW_RANGE_CONFIG = {
-  max_files: 65_536,
-  max_patch_bytes: 536_870_912,
-  fetch_extra: {
-    max_files: 16_384,
-    max_bytes: 536_870_912,
-  },
-} as const;
-
 export const reviewRangeConfigSchema = z.object({
-  max_files: z.number().int().positive().default(DEFAULT_REVIEW_RANGE_CONFIG.max_files),
-  max_patch_bytes: z.number().int().positive().default(DEFAULT_REVIEW_RANGE_CONFIG.max_patch_bytes),
+  max_files: z.number().int().positive().optional(),
+  max_patch_bytes: z.number().int().positive().optional(),
   fetch_extra: z.object({
-    max_files: z.number().int().positive().default(DEFAULT_REVIEW_RANGE_CONFIG.fetch_extra.max_files),
-    max_bytes: z.number().int().positive().default(DEFAULT_REVIEW_RANGE_CONFIG.fetch_extra.max_bytes),
-  }).strict().default(DEFAULT_REVIEW_RANGE_CONFIG.fetch_extra),
+    max_files: z.number().int().positive().optional(),
+    max_bytes: z.number().int().positive().optional(),
+  }).strict().default({}),
 }).strict();
 
 export type ReviewRangeConfig = z.infer<typeof reviewRangeConfigSchema>;
+
+// Keep all field names for the layered merge's unknown-key check. Undefined
+// means inherited/unspecified, independently of each adapter's page size.
+export const DEFAULT_REVIEW_RANGE_CONFIG: ReviewRangeConfig = {
+  max_files: undefined, max_patch_bytes: undefined, fetch_extra: { max_files: undefined, max_bytes: undefined },
+};
 
 export function mergeReviewRangeConfig(layers: {
   readonly deployment?: Partial<ReviewRangeConfig>;
   readonly workspaceDefaults?: Partial<ReviewRangeConfig>;
   readonly workspaceInstance?: Partial<ReviewRangeConfig>;
 }): LayeredConfigResolution<ReviewRangeConfig> {
-  const merged = mergeLayeredFields(reviewRangeConfigSchema.parse({}), layers);
+  const merged = mergeLayeredFields(DEFAULT_REVIEW_RANGE_CONFIG, layers);
   return {
     effective: reviewRangeConfigSchema.parse(merged.effective),
     sources: merged.sources,
@@ -57,6 +56,14 @@ export interface RevisionSet {
   readonly pegRevision?: string;
   readonly streamName?: string;
   readonly isFork?: boolean;
+  readonly integrationSource?: IntegrationSource;
+}
+
+export interface IntegrationSource {
+  readonly ref: string;
+  readonly kind: "origin" | "local";
+  readonly revision: string;
+  readonly refreshedAt: number;
 }
 
 export interface ChangedFileEntry {
@@ -72,6 +79,8 @@ export interface ChangeStatusResult {
   readonly revision?: string;
   readonly targetRevision?: string;
   readonly next?: string;
+  readonly integrationSource?: IntegrationSource;
+  readonly reasonCode?: string;
 }
 
 export interface AttributionLine {
@@ -94,14 +103,30 @@ interface RepositorySelection {
   readonly repositoryPath?: string;
 }
 
+export interface FileRequest extends RepositorySelection {
+  readonly revision: string;
+  readonly path: string;
+}
+
+export interface DiffRequest extends RepositorySelection {
+  readonly base?: string;
+  readonly head: string;
+  readonly paths?: readonly string[];
+  readonly limit: Limit;
+}
+
 export interface RevisionSource {
   resolve(input: { readonly repo: string; readonly target: Readonly<Record<string, unknown>> }, call: Call): Promise<RevisionSet>;
   listChanges(input: RepositorySelection & { readonly base?: string; readonly head: string; readonly cursor?: string; readonly limit?: Limit }, call: Call): Promise<Page<ChangedFileEntry>>;
-  diff(input: RepositorySelection & { readonly base?: string; readonly head: string; readonly paths?: readonly string[]; readonly limit: Limit }, call: Call): Promise<BodyRef>;
+  diff(input: DiffRequest, call: Call): Promise<BodyRef>;
+  /** Complete stream. Consume to EOF before publishing or trusting a shelf digest. */
+  diffStream?(input: DiffRequest, call: Call): AsyncIterable<Uint8Array>;
   listTree(input: TreeQuery, call: Call): Promise<Page<Entry>>;
   statMany(input: Batch, call: Call): Promise<readonly Item<Entry>[]>;
   readMany(input: ReadBatch, call: Call): Promise<readonly Item<BodyRef>[]>;
-  readRange(input: RepositorySelection & { readonly revision: string; readonly path: string; readonly range?: RangeRef }, call: Call): Promise<BodyRef>;
+  readRange(input: FileRequest & { readonly range?: RangeRef }, call: Call): Promise<BodyRef>;
+  /** Raw bytes from a fixed revision in the caller's authorized view. */
+  fileStream?(input: FileRequest, call: Call): AsyncIterable<Uint8Array>;
   history?(input: { readonly ref: Ref; readonly cursor?: string }, call: Call): Promise<Page<{ readonly revision: string; readonly author?: string; readonly committedAt?: number }>>;
   blame?(input: RepositorySelection & { readonly revision: string; readonly path: string; readonly range?: RangeRef }, call: Call): Promise<Page<AttributionLine>>;
   materialize(input: RepositorySelection & { readonly snapshot: string; readonly paths: readonly string[]; readonly maxBytes?: number }, call: Call): Promise<TreeRef>;

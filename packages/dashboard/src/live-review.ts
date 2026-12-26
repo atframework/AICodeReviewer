@@ -2,11 +2,12 @@ import type { AdminFeedbackView, AdminSessionView, SkillSuggestionSummary, Works
 import type { TimelineEventHeader } from "@aicr/plugin-sdk/contracts/live";
 import type { ReviewPlan } from "@aicr/plugin-sdk/contracts/routing";
 
+import { mountBudgetReceipts } from "./budget-panel.js";
 import { feedbackDetails } from "./analytics-panels.js";
-import { el, object } from "./form-fields.js";
+import { action, el, object, table } from "./form-fields.js";
 import { mountEvalPanels } from "./eval-panels.js";
 import { mountOpsPanels } from "./ops-panels.js";
-import { mountPluginDataPanel } from "./plugin-data-panel.js";
+import { mountInventory } from "./inventory-panel.js";
 
 interface ReviewItem {
   readonly runId: string;
@@ -67,6 +68,7 @@ interface ReviewInputView {
 
 interface HttpStatusError {
   readonly status: number;
+  readonly field?: string;
   readonly code?: string;
 }
 
@@ -100,6 +102,25 @@ function mountDashboardApp() {
   const root = document.querySelector<HTMLElement>("#dashboard-root");
   if (!root) return;
 
+  // Tables are produced by several independent panels. Attach cell labels
+  // once per table so narrow layouts can reflow without duplicating data.
+  const labelTables = (scope: Element) => {
+    for (const grid of scope.querySelectorAll<HTMLTableElement>(".table-scroll table:not(.responsive)")) {
+      const labels = [...grid.querySelectorAll("thead th")].map((heading) => heading.textContent);
+      if (!labels.length) continue;
+      for (const row of grid.querySelectorAll<HTMLTableRowElement>("tbody tr")) {
+        [...row.cells].forEach((cell, index) => { cell.dataset.heading = labels[index] ?? ""; });
+      }
+      grid.classList.add("responsive");
+    }
+  };
+  const tables = new MutationObserver((records) => {
+    if (records.some((record) => [...record.addedNodes].some((node) =>
+      node instanceof HTMLElement && (node.tagName === "TABLE" || node.querySelector("table"))))) labelTables(root);
+  });
+  tables.observe(root, { subtree: true, childList: true });
+  labelTables(root);
+
   const allLocales = JSON.parse(root.dataset["locales"] ?? "{}") as Record<string, Record<string, string>>;
   let messages = JSON.parse(root.dataset["messages"] ?? "{}") as Record<string, string>;
   let currentLocale = document.documentElement.lang === "en" ? "en" : "zh-CN";
@@ -115,7 +136,36 @@ function mountDashboardApp() {
   const mainTabButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-main-tab]")];
   const mainTabPanels = [...document.querySelectorAll<HTMLElement>("[data-tab-panel]")];
 
+  const menu = element<HTMLButtonElement>("#nav-toggle");
+  const title = element("#page-title");
+  const positions = new Map<string, number>();
+  menu.onclick = () => {
+    const expanded = menu.getAttribute("aria-expanded") !== "true";
+    menu.setAttribute("aria-expanded", String(expanded));
+    if (expanded) mainTabButtons.find((item) => item.getAttribute("aria-selected") === "true")?.focus();
+  };
+  element("#section-tabs").onkeydown = (event) => {
+    if (event.key === "Escape") {
+      menu.setAttribute("aria-expanded", "false");
+      menu.focus();
+    }
+    const index = mainTabButtons.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const size = mainTabButtons.length;
+    const i = event.key === "Home" ? 0 : event.key === "End" ? size - 1 :
+      (index + (event.key === "ArrowRight" ? 1 : -1) + size) % size;
+    mainTabButtons[i]?.focus();
+  };
+  element("#dashboard-refresh").onclick = () => {
+    if (opsPanels.canDiscard()) loadWorkspaceData();
+  };
+
   const status = element("#review-status");
+  const live = element("#live");
+  const rail = element<HTMLButtonElement>("#run-selector");
+  const density = element<HTMLButtonElement>("#review-density");
+  const narrow = matchMedia("(max-width:860px)");
   const list = element("#review-list");
   const more = element<HTMLButtonElement>("#review-more");
   const reviews = element("#review-runs");
@@ -140,6 +190,12 @@ function mountDashboardApp() {
   const eventFilter = element<HTMLSelectElement>("#review-event-filter");
   const followToggle = element<HTMLButtonElement>("#review-follow-toggle");
   const events = element("#review-events");
+  const eventSearch = element<HTMLInputElement>("#event-search");
+  const before = element<HTMLButtonElement>("#event-before");
+  const after = element<HTMLButtonElement>("#event-after");
+  const latest = element<HTMLButtonElement>("#event-latest");
+  const eventCount = element("#event-count");
+  const dismiss = element<HTMLButtonElement>("#review-close-body");
   const inspector = element("#review-inspector");
   const body = element("#review-body");
   const inputForm = element<HTMLFormElement>("#review-input");
@@ -160,6 +216,15 @@ function mountDashboardApp() {
   const evaluationLists = document.querySelectorAll<HTMLElement>("[data-evaluation-kind]");
   const skillSamples = element("[data-skill-evaluation-samples]");
   const audits = element("[data-knowledge-audits]");
+  const budgetCards = element("[data-budget-cards]");
+  const budgetLinks = element("[data-budget-links]");
+  const budgetSpace = element("[data-budget-space]");
+  const kbSections = document.querySelectorAll<HTMLButtonElement>("[data-kb-section]");
+  function switchKnowledge(section: string) {
+    for (const item of kbSections) item.setAttribute("aria-pressed", String(item.dataset.kbSection === section));
+    for (const node of document.querySelectorAll<HTMLElement>("[data-kb-view]")) node.hidden = node.dataset.kbView !== section;
+  }
+  for (const item of kbSections) item.onclick = () => switchKnowledge(item.dataset.kbSection!);
   const skillSuggestions = element("[data-skill-suggestions]");
   const skillSuggestionStatus = element("[data-skill-suggestion-status]");
 
@@ -170,11 +235,43 @@ function mountDashboardApp() {
   let currentRole = "";
   let reportLink: { runId: string; reportId: string } | undefined;
   let loadedRuns: ReviewItem[] = [];
+  let selectedRun: string | undefined;
+  let selectedEvent: number | undefined;
+  let latestSummary: ReviewSummaryResponse | undefined;
+  let listPosition = 0;
+  function updateRail() {
+    rail.disabled = !selectedRun;
+    rail.dataset["i18n"] = selectedRun && narrow.matches ? "live.back_runs" : "live.run_selector";
+    rail.textContent = t(rail.dataset["i18n"]);
+    rail.setAttribute("aria-expanded", String(!selectedRun || !(narrow.matches || live.classList.contains("runs-hidden"))));
+  }
+  narrow.onchange = updateRail;
+  rail.onclick = () => {
+    if (narrow.matches && selectedRun) {
+      const row = runButtonMap.get(selectedRun);
+      closeDetail();
+      reportLink = undefined;
+      updateBrowserUrl();
+      window.scrollTo(0, listPosition);
+      row?.focus({ preventScroll: true });
+    } else live.classList.toggle("runs-hidden");
+    updateRail();
+  };
+  density.onclick = () => {
+    const comfortable = live.classList.toggle("comfort");
+    density.dataset["i18n"] = comfortable ? "live.comfort" : "live.compact";
+    density.textContent = t(density.dataset["i18n"]);
+    density.setAttribute("aria-pressed", String(!comfortable));
+  };
+  element("#review-copy").onclick = () => {
+    void navigator.clipboard?.writeText(body.textContent).then(() => { status.textContent = t("inventory.copied"); })
+      .catch(() => { status.textContent = t("ops.failed"); });
+  };
   const runButtonMap = new Map<string, HTMLButtonElement>();
   let next: string | undefined;
   let listing: AbortController | undefined;
   let active: AbortController | undefined;
-  let poll: number | undefined;
+  let resumeStream: (() => void) | undefined;
   let operations: AbortController | undefined;
   let suggestionAccess: AbortController | undefined;
   let rerenderActiveRun: (() => void) | undefined;
@@ -186,22 +283,33 @@ function mountDashboardApp() {
       : summarize("app.config_baseline", { version: baselineVersion });
   }
 
-  function updateBrowserUrl() {
+  function updateBrowserUrl(push = false) {
     const params = new URLSearchParams();
     params.set("locale", currentLocale);
     if (workspace) params.set("workspace", workspace);
+    if (selectedRun && activeMainTab === "live") {
+      params.set("run", selectedRun);
+      if (selectedEvent) params.set("event", String(selectedEvent));
+    }
     if (reportLink && activeMainTab === "live") {
       params.set("run", reportLink.runId);
       params.set("report", reportLink.reportId);
     }
+    if (activeMainTab === "plugins") params.set("inventory", inventory.kind());
     const nextUrl = `/admin?${params.toString()}#${activeMainTab}`;
-    window.history.replaceState(null, "", nextUrl);
+    if (push) window.history.pushState(null, "", nextUrl);
+    else window.history.replaceState(activeMainTab === "plugins" ? history.state : null, "", nextUrl);
   }
 
-  function switchMainTab(tabId: string, updateHash = true) {
+  function switchMainTab(tabId: string, updateHash = true, view?: "plugins" | "routes") {
     const valid = mainTabButtons.some((b) => b.dataset["mainTab"] === tabId);
     const target = valid ? tabId : "overview";
+    if (target !== activeMainTab) positions.set(workspace + "/" + activeMainTab, window.scrollY);
+    const changed = target !== activeMainTab;
     activeMainTab = target;
+    menu.setAttribute("aria-expanded", "false");
+    title.textContent = t("nav." + target);
+    title.dataset["i18n"] = "nav." + target;
     for (const btn of mainTabButtons) {
       btn.setAttribute("aria-selected", String(btn.dataset["mainTab"] === target));
     }
@@ -210,8 +318,22 @@ function mountDashboardApp() {
       panel.classList.toggle("active", activePanel);
       panel.hidden = !activePanel;
     }
-    if (updateHash) updateBrowserUrl();
-    if (currentRole) opsPanels.show(target);
+    if (updateHash) updateBrowserUrl(changed);
+    if (changed || !updateHash) {
+      const y = positions.get(workspace + "/" + target) ?? 0;
+      const heading = document.querySelector<HTMLElement>("#tab-" + target + " h2");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
+      window.scrollTo(0, y);
+    }
+    if (currentRole) {
+      resumeStream?.();
+      opsPanels.show(target);
+      if (target === "plugins") inventory.show(view, "", !updateHash);
+      else inventory.clear(false);
+    }
   }
 
   for (const btn of mainTabButtons) {
@@ -222,10 +344,15 @@ function mountDashboardApp() {
   }
 
   const initialHash = window.location.hash.replace(/^#/u, "");
+  window.history.scrollRestoration = "manual";
 
-  window.addEventListener("hashchange", () => {
+  // pushState can change both query and hash, in which case Chromium emits
+  // popstate without hashchange. Keep the active authenticated scope on back.
+  window.addEventListener("popstate", () => {
     const nextHash = window.location.hash.replace(/^#/u, "");
-    if (nextHash) switchMainTab(nextHash, false);
+    const view = new URLSearchParams(location.search).get("inventory");
+    switchMainTab(nextHash, false, view === "routes" ? "routes" : "plugins");
+    updateBrowserUrl();
   });
 
   async function request(path: string, signal: AbortSignal, data?: object, method = "POST"): Promise<Response> {
@@ -243,13 +370,15 @@ function mountDashboardApp() {
     });
     if (!result.ok) {
       let code: string | undefined;
+      let field: string | undefined;
       try {
-        const parsed = await result.clone().json() as { readonly code?: string };
+        const parsed = await result.clone().json() as { readonly code?: string; readonly field?: string };
+        if (typeof parsed.field === "string") field = parsed.field;
         code = parsed.code;
       } catch {
         // non-JSON error
       }
-      throw (code ? { status: result.status, code } satisfies HttpStatusError : result.status);
+      throw (code ? { status: result.status, code, ...(field ? { field } : {}) } satisfies HttpStatusError : result.status);
     }
     return result;
   }
@@ -262,8 +391,8 @@ function mountDashboardApp() {
     return { status: 0 };
   }
 
-  const pluginPanel = document.querySelector<HTMLElement>("[data-plugin-data]");
-  const pluginData = pluginPanel ? mountPluginDataPanel(pluginPanel, { request, t, summarize }) : undefined;
+  const receipts = mountBudgetReceipts({ request, t });
+  const inventory = mountInventory({ request, t, summarize, getWorkspace: () => workspace });
 
   const evalPanels = mountEvalPanels(
     document.querySelector<HTMLElement>("[data-skill-comparison-panel]"),
@@ -293,7 +422,11 @@ function mountDashboardApp() {
     summarize,
     getWorkspace: () => workspace,
     getTab: () => activeMainTab,
+    getRole: () => currentRole,
+    getAudits: () => lastOperationsData?.audits ?? [],
     canWrite: () => currentRole === "platform_admin" || currentRole === "workspace_admin",
+    isPlatformAdmin: () => currentRole === "platform_admin",
+    navigate: switchMainTab,
     onSwitchWorkspace: (nextWs) => {
       if (nextWs && nextWs !== workspace) {
         selectWorkspace(nextWs);
@@ -352,6 +485,11 @@ function mountDashboardApp() {
     if (lastOperationsData) renderOperationsView(lastOperationsData);
     evalPanels.rerender();
     opsPanels.rerender();
+    inventory.refresh();
+    for (const row of loadedRuns) {
+      const item = runButtonMap.get(row.runId);
+      if (item) renderRunButton(item, row);
+    }
     rerenderActiveRun?.();
     updateBrowserUrl();
   }
@@ -366,7 +504,10 @@ function mountDashboardApp() {
   }
 
   logoutBtn.addEventListener("click", () => {
+    if (!opsPanels.canDiscard()) return;
     logoutBtn.disabled = true;
+    closeDetail();
+    opsPanels.clear();
     void fetch("/api/admin/logout", {
       method: "POST",
       credentials: "same-origin",
@@ -391,6 +532,11 @@ function mountDashboardApp() {
     retention.hidden = true;
     retention.textContent = "";
     audits.replaceChildren();
+    switchKnowledge("health");
+    receipts.clear();
+    budgetCards.replaceChildren();
+    budgetLinks.replaceChildren();
+    budgetSpace.replaceChildren();
     skillSamples.hidden = true;
     skillSamples.textContent = "";
     for (const listEl of evaluationLists) {
@@ -413,6 +559,30 @@ function mountDashboardApp() {
       carried: money.format(data.budget.carriedBackgroundReservedMicros / 1_000_000),
       unknown: data.budget.unknownCostCalls,
     });
+    const amount = (value: number) => money.format(value / 1_000_000);
+    receipts.setup(amount);
+    const metric = (key: string, value: string) => el("div", { class: "kpi-card" },
+      el("span", { class: "kpi-label" }, t("budget." + key)), el("strong", { class: "kpi-value" }, value));
+    budgetCards.replaceChildren(metric("used", amount(data.budget.backgroundSettledMicros)),
+      metric("reserved", amount(data.budget.backgroundReservedMicros)),
+      metric("carried", amount(data.budget.carriedBackgroundReservedMicros)),
+      metric("unsettled", String(data.budget.unknownCostCalls)));
+    if (data.budget.availableForPurposeMicros) {
+      budgetCards.append(el("div", { class: "sub-panel" }, el("strong", {}, t("budget.remaining")),
+        ...Object.entries(data.budget.availableForPurposeMicros).map(([purpose, value]) =>
+          el("p", { class: "muted" }, purpose + " · " + amount(value)))));
+    }
+    budgetLinks.replaceChildren(action(t("nav.models"), () => switchMainTab("models")),
+      action(t("budget.inspect"), () => switchMainTab("events")));
+    const disk = data.disk;
+    const bytes = (n: number) => (n / 1024 ** 3).toLocaleString(currentLocale, { maximumFractionDigits: 2 }) + " GiB";
+    budgetSpace.replaceChildren(el("p", {}, t("budget.space") + " · " +
+      (disk ? [t("budget.inUse") + " " + bytes(disk.totalBytes - disk.availableBytes),
+        t("budget.available") + " " + bytes(disk.availableBytes)].join(" · ") : t("models.unknown"))),
+      el("p", { class: "muted" }, t("budget.cleanup")),
+      el("p", {}, t("budget.estimate") + " · " + t("models.unknown")),
+      el("span", { class: "muted" }, t("budget.instructions")), " ",
+      action(t("budget.preview"), () => switchMainTab("plugins", true, "plugins")));
     capacity.hidden = !data.modelCapacity;
     capacity.textContent = data.modelCapacity ? summarize("budget.model_capacity", data.modelCapacity) : "";
     retention.textContent = summarize("retention.summary", data.retention);
@@ -451,11 +621,27 @@ function mountDashboardApp() {
       }));
       element(`[data-evaluation-empty=${kind}]`).hidden = counts.length > 0;
     }
-    audits.replaceChildren(...(data.audits ?? []).map(({ unitCoverage: _unitCoverage, ...audit }) => {
-      const item = document.createElement("li");
-      item.textContent = summarize("knowledge.audit_progress", { ...audit, revision: audit.revision.slice(0, 12) });
+    audits.replaceChildren(...(data.audits ?? []).map(({ unitCoverage: _coverage, failures, ...audit }) => {
+      const item = el("li", { class: "sub-panel" }, el("h3", {}, audit.repository),
+        el("p", { class: "muted" }, [audit.trustedRef, audit.revision, audit.cycleId,
+          audit.updatedAt && formatUtcDateTime(audit.updatedAt)].filter(Boolean).join(" · ")),
+        el("p", {}, summarize("knowledge.audit_progress", { ...audit, revision: audit.revision.slice(0, 12) })));
+      const counts = [
+        ["pending", audit.pendingUnits], ["failed", audit.failedUnits], ["budget", audit.blockedBudgetUnits],
+        ["blocked", audit.blockedDeniedUnits], ["empty", audit.emptyUnits],
+      ] as const;
+      item.append(el("div", { class: "pill-row" }, ...counts.map(([key, total]) =>
+        el("span", { class: "pill " + (total && ["failed", "blocked"].includes(key) ? "pill-amber" : "") },
+          t("knowledge." + key) + " " + (total ?? "—")))));
+      if (audit.nextDueAt) item.append(el("p", { class: "muted" }, t("knowledge.next") + " · " + formatUtcDateTime(audit.nextDueAt)));
+      if (failures?.length) item.append(el("details", {}, el("summary", {}, t("knowledge.failures") + " · " + failures.length),
+        table(["ID", t("routes.col.path"), t("ops.status"), t("ops.reason")],
+          failures.map((row) => [row.unitId, row.path, row.state, row.reason]), "audit-units")));
+      item.append(action(t("events.queueFilter"), () => switchMainTab("events")),
+        action(t("kb.versions"), () => switchKnowledge("versions")));
       return item;
     }));
+    if (!audits.children.length) audits.append(el("li", { class: "muted" }, t("kb.unavailable")));
     evalPanels.update(data.skillRouting, data.knowledgeComparison);
   }
 
@@ -469,6 +655,7 @@ function mountDashboardApp() {
       if (controller.signal.aborted) return;
       lastOperationsData = data;
       renderOperationsView(data);
+      opsPanels.renderProjects();
     } catch {
       if (!controller.signal.aborted) clearOperations();
     }
@@ -476,7 +663,18 @@ function mountDashboardApp() {
 
   function closeDetail() {
     active?.abort();
-    clearTimeout(poll);
+    active = undefined;
+    selectedRun = selectedEvent = latestSummary = undefined;
+    live.classList.remove("has-run", "runs-hidden");
+    updateRail();
+    eventFilter.value = "all";
+    eventSearch.value = "";
+    eventCount.textContent = "";
+    events.onscroll = null;
+    events.onwheel = null;
+    runTabPanel.replaceChildren();
+    runHeaderTitle.textContent = runHeaderMeta.textContent = status.textContent = "";
+    resumeStream = undefined;
     rerenderActiveRun = undefined;
     runHeader.hidden = true;
     runTabs.hidden = true;
@@ -520,13 +718,15 @@ function mountDashboardApp() {
   function showError(error: unknown, options: { readonly preserveRunOnExpired?: boolean } = {}) {
     const { status: codeNum } = errorStatus(error);
     if (codeNum === 401) {
-      window.location.assign(`/admin?locale=${encodeURIComponent(currentLocale)}`);
+      closeDetail();
+      listing?.abort();
+      window.location.replace(`/admin?locale=${encodeURIComponent(currentLocale)}`);
       return;
     }
     if (codeNum === 403) {
       closeDetail();
       clearOperations();
-      pluginData?.clear();
+      inventory.clear();
       list.hidden = true;
       reviews.replaceChildren();
     } else if (codeNum === 410 && !options.preserveRunOnExpired) {
@@ -626,21 +826,34 @@ function mountDashboardApp() {
     }
   }
 
-  function openRun(runId: string, selection?: HTMLButtonElement) {
+  function renderRunButton(item: HTMLButtonElement, review: ReviewItem) {
+    item.title = [review.repositoryId, review.targetId, review.runId].join(" · ");
+    item.dataset["run"] = review.runId;
+    item.setAttribute("aria-pressed", String(review.runId === selectedRun));
+    item.replaceChildren(el("span", { class: "run-label" },
+      el("strong", {}, review.targetId), review.repositoryId),
+      el("span", { class: "muted" }, t("live." + review.status)));
+  }
+
+  function openRun(runId: string, selection?: HTMLButtonElement, deepSeq?: number) {
+    listPosition = window.scrollY;
     closeDetail();
+    selectedRun = runId;
+    live.classList.add("has-run");
+    updateRail();
+    if (narrow.matches) window.scrollTo(0, 0);
     for (const item of reviews.querySelectorAll("button")) item.setAttribute("aria-pressed", String(item === selection));
     const controller = new AbortController();
     active = controller;
     const path = `${runsPath}/${encodeURIComponent(runId)}`;
     const timeline: TimelineEventHeader[] = [];
-    const seenSeqs = new Set<number>();
     const bufferedOutOfOrder = new Map<number, TimelineEventHeader>();
     const plans = new Map<string, { readonly plan: ReviewPlan; readonly seq: number }>();
     let runSummary: ReviewSummaryResponse | undefined;
     if (reportLink && reportLink.runId !== runId) {
       reportLink = undefined;
-      updateBrowserUrl();
     }
+    updateBrowserUrl();
     let activeTab = reportLink ? "report" : "tasks";
     let reportBusy = false;
     let reportError = false;
@@ -672,7 +885,14 @@ function mountDashboardApp() {
     let selectedNode = "";
     let selectedPlan = "";
     let lastSeq = 0;
-    let lastContiguousSeq = 0;
+    let pausedAt = 0;
+    let pageStart = 0;
+    let anchorSeq: number | undefined;
+    let anchorTop = 0;
+    let layoutScroll = 0;
+    const pageSize = 100;
+    let pendingLink = deepSeq;
+    let summaryRequest = 0;
     let inputTargets: ReviewInputView["targets"] = [];
     let pendingSubmission: { signature: string; operationId: string; expectedLeaf: string } | undefined;
     let inputRefresh = 0;
@@ -681,27 +901,65 @@ function mountDashboardApp() {
     let revocation: { readonly nodeId: string; readonly operationId: string } | undefined;
 
     detail.hidden = false;
-    detail.dataset["mobileStep"] = "tasks";
     mobileNav.hidden = false;
     runTabs.hidden = false;
-    followToggle.textContent = t("live.pause_follow");
     status.textContent = t("live.loading");
 
     function updateMobileStep(step: "tasks" | "events" | "body") {
       detail.dataset["mobileStep"] = step;
       backTasksBtn.hidden = step === "tasks";
-      backEventsBtn.hidden = step !== "body";
+      backEventsBtn.hidden = step === "events";
     }
-    updateMobileStep("tasks");
+    function setFollow(enabled: boolean) {
+      if (followLive && !enabled) pausedAt = lastSeq;
+      followLive = enabled;
+      followToggle.textContent = t(enabled ? "live.pause_follow" : "live.resume_follow");
+      latest.hidden = enabled;
+    }
+    function closeBody() {
+      const previous = selectedEvent;
+      updateMobileStep("events");
+      selectedEvent = undefined;
+      bodyVersion++;
+      inspector.replaceChildren();
+      body.textContent = "";
+      updateBrowserUrl();
+      render();
+      events.querySelector<HTMLButtonElement>('[data-seq="' + previous + '"]')?.focus();
+    }
+    updateMobileStep("events");
+    setFollow(true);
     backTasksBtn.onclick = () => updateMobileStep("tasks");
-    backEventsBtn.onclick = () => updateMobileStep("events");
-
+    backEventsBtn.onclick = dismiss.onclick = closeBody;
     followToggle.onclick = () => {
-      followLive = !followLive;
-      followToggle.textContent = t(followLive ? "live.pause_follow" : "live.resume_follow");
-      if (followLive) render();
+      setFollow(!followLive);
+      render();
     };
-    eventFilter.onchange = () => render();
+    latest.onclick = () => { setFollow(true); render(); };
+    function changePage(offset: number) {
+      setFollow(false);
+      pageStart = Math.max(0, pageStart + offset);
+      anchorSeq = undefined;
+      anchorTop = 0;
+      render();
+      events.focus();
+    }
+    before.onclick = () => changePage(-pageSize);
+    after.onclick = () => changePage(pageSize);
+    eventFilter.onchange = eventSearch.oninput = () => {
+      pageStart = anchorTop = 0;
+      anchorSeq = undefined;
+      render();
+    };
+    events.onwheel = (event) => { if (event.deltaY < 0) setFollow(false); };
+    events.onscroll = () => {
+      // Hiding a tab resets scrollTop in Chromium. Only actual scrolling
+      // inside a visible, overflowing timeline should pause live follow.
+      if (!events.clientHeight || events.scrollHeight <= events.clientHeight) return;
+      if (events.scrollTop < layoutScroll - 1 && events.scrollTop + events.clientHeight < events.scrollHeight - 1) setFollow(false);
+      layoutScroll = events.scrollTop;
+      if (!followLive) anchorTop = layoutScroll;
+    };
 
     // Only request audited bodies on explicit expansion. Never mirror entire
     // model responses (which may include tool inputs) into the replay list.
@@ -715,12 +973,24 @@ function mountDashboardApp() {
       "model.response": ["modelRef", "executedModel", "finishReason", "outputContinuation", "usage"],
       "model.incomplete": ["requestId", "finishReason", "continuation"],
     };
+    let replayStart = 0;
     const replayRows = new Map<number, HTMLDetailsElement>();
     function renderReplay() {
       const box = el("div", { class: "stats-group", "data-testid": "model-replay" },
         el("h3", {}, t("live.routeEvents")), el("p", { class: "muted" }, t("live.routeHint")));
-      for (const event of timeline) {
-        if (!Object.hasOwn(replayKeys, event.type) || !event.bodyRef) continue;
+      const rows = timeline.filter((event) => Object.hasOwn(replayKeys, event.type) && event.bodyRef);
+      if (rows.length > pageSize) {
+        const previous = action(t("inventory.previous"), () => { replayStart -= pageSize; renderRunHeaderAndTab(); });
+        const next = action(t("inventory.next"), () => { replayStart += pageSize; renderRunHeaderAndTab(); });
+        previous.disabled = !replayStart;
+        next.disabled = replayStart + pageSize >= rows.length;
+        box.append(el("div", { class: "inline-form" }, previous, next,
+          (replayStart + 1) + "–" + Math.min(replayStart + pageSize, rows.length) + " / " + rows.length));
+      }
+      const visible = rows.slice(replayStart, replayStart + pageSize);
+      const keep = new Set(visible.map(({ seq }) => seq));
+      for (const seq of replayRows.keys()) if (!keep.has(seq)) replayRows.delete(seq);
+      for (const event of visible) {
         let row = replayRows.get(event.seq);
         if (!row) {
           const pre = el("pre", { class: "code-preview" });
@@ -753,8 +1023,16 @@ function mountDashboardApp() {
         runHeaderTitle.textContent = `${runSummary.repositoryId} · ${runSummary.targetId}`;
         const expText = runSummary.expiresAt ? ` · ${summarize("live.expires_at", { time: formatUtcDateTime(runSummary.expiresAt) })}` : "";
         runHeaderMeta.textContent = `${runSummary.workspaceUid} / ${runSummary.runId} · head ${(runSummary.headRevision ?? "").slice(0, 12)} · base ${(runSummary.baseRevision ?? "—").slice(0, 12)} · snapshot ${runSummary.resourceSnapshotId ?? "—"}${expText}`;
+        const end = runSummary.status === "running" || runSummary.status === "queued" ? Date.now() : runSummary.updatedAt;
+        const tokens = runSummary.usage ? runSummary.usage.totalInputTokens + runSummary.usage.totalOutputTokens : undefined;
+        runHeaderTitle.title = runHeaderTitle.textContent;
+        element("#review-progress").textContent = [
+          t(runSummary.status === "running" || runSummary.status === "queued" ? "live.live" : "live.replay"),
+          runSummary.headRevision?.slice(0, 12), summarize("live.elapsed", { seconds: Math.max(0, Math.round((end - runSummary.createdAt) / 1000)) }),
+          tokens === undefined ? "" : String(tokens) + " tokens",
+        ].filter(Boolean).join(" · ");
         runHeaderPill.textContent = t(`live.${runSummary.status}`);
-        cancelBtn.hidden = runSummary.status !== "running" && runSummary.status !== "queued";
+        cancelBtn.hidden = !["platform_admin", "workspace_admin"].includes(currentRole) || runSummary.status !== "running" && runSummary.status !== "queued";
         if (runSummary.expired) {
           expiredBanner.textContent = t("live.expired_summary_banner");
           expiredBanner.hidden = false;
@@ -803,7 +1081,15 @@ function mountDashboardApp() {
     for (const tabBtn of runTabs.querySelectorAll<HTMLButtonElement>("[data-run-tab]")) {
       tabBtn.onclick = () => {
         activeTab = tabBtn.dataset["runTab"] ?? "tasks";
+        if (activeTab !== "report" && reportLink) {
+          reportLink = undefined;
+          updateBrowserUrl();
+        }
         renderRunHeaderAndTab();
+        if (activeTab === "tasks") {
+          events.scrollTop = followLive ? events.scrollHeight : anchorTop;
+          layoutScroll = events.scrollTop;
+        }
       };
     }
 
@@ -815,15 +1101,22 @@ function mountDashboardApp() {
     };
 
     async function loadRunSummary() {
+      const version = ++summaryRequest;
       try {
         const res = await request(path, controller.signal);
         const data = await res.json() as ReviewSummaryResponse;
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || data.runId !== runId || data.workspaceUid !== workspace ||
+          (runSummary && (data.updatedAt < runSummary.updatedAt || data.updatedAt === runSummary.updatedAt && version < summaryRequest))) return;
+        latestSummary = data;
+        const index = loadedRuns.findIndex((run) => run.runId === runId);
+        if (index >= 0) loadedRuns[index] = data;
+        const item = runButtonMap.get(runId);
+        if (item) renderRunButton(item, data);
         if (runSummary?.status !== data.status && reportData && !reportData.report) reportData = undefined;
         runSummary = data;
         renderRunHeaderAndTab();
-      } catch {
-        // non-fatal
+      } catch (error) {
+        if (!controller.signal.aborted && [401, 403].includes(errorStatus(error).status)) showError(error);
       }
     }
 
@@ -972,6 +1265,10 @@ function mountDashboardApp() {
 
     function selectNode(nodeId: string, advanceMobile = false) {
       selectedNode = nodeId;
+      selectedEvent = undefined;
+      pageStart = anchorTop = 0;
+      anchorSeq = undefined;
+      updateBrowserUrl();
       bodyVersion++;
       inspector.replaceChildren();
       body.textContent = "";
@@ -979,7 +1276,15 @@ function mountDashboardApp() {
       if (advanceMobile) updateMobileStep("events");
     }
 
-    function matchesFilter(eventType: string): boolean {
+    function isFailure(event: TimelineEventHeader) {
+      return event.nodeState === "failed" || /\.(?:failed|error|incomplete|rejected|cancelled|aborted)$/u.test(event.type);
+    }
+
+    function matchesFilter(event: TimelineEventHeader): boolean {
+      const eventType = event.type;
+      const term = eventSearch.value.trim().toLowerCase();
+      if (term && ![String(event.seq), event.type, event.nodeId, event.attemptId].some((v) => v.toLowerCase().includes(term))) return false;
+      if (eventFilter.value === "failure") return isFailure(event);
       const f = eventFilter.value;
       if (f === "all") return true;
       if (f === "model") return eventType.startsWith("model.") || eventType.startsWith("context.");
@@ -991,6 +1296,11 @@ function mountDashboardApp() {
     function render() {
       renderRunHeaderAndTab();
       const orderedPlans = [...plans.entries()];
+      if (pendingLink && lastSeq >= pendingLink) {
+        const seq = pendingLink;
+        selectedPlan = orderedPlans.findLast(([, entry]) => entry.seq <= seq)?.[0] ?? selectedPlan;
+        planSelect.value = selectedPlan;
+      }
       const selectedIndex = orderedPlans.findIndex(([id]) => id === selectedPlan);
       const version = orderedPlans[selectedIndex]?.[1];
       const nextVersion = version ? orderedPlans[selectedIndex + 1]?.[1] : undefined;
@@ -1056,17 +1366,47 @@ function mountDashboardApp() {
           button(nodes, `${t("live.delegation")} · ${nodeId.slice(-12)}`, () => selectNode(nodeId, true), selectedNode === nodeId);
         }
       }
+      eventSearch.placeholder = t("live.search");
+      eventSearch.setAttribute("aria-label", t("live.search"));
+      followToggle.textContent = t(followLive ? "live.pause_follow" : "live.resume_follow");
+      const filtered = visible.filter((event) => (!selectedNode || selectedNode === event.nodeId) && matchesFilter(event));
+      if (pendingLink && lastSeq >= pendingLink) {
+        setFollow(false);
+        pageStart = Math.max(0, filtered.findIndex((ev) => ev.seq === pendingLink));
+        anchorSeq = undefined;
+      }
+      if (followLive) pageStart = Math.max(0, filtered.length - pageSize);
+      else if (anchorSeq !== undefined) {
+        const index = filtered.findIndex((entry) => entry.seq === anchorSeq);
+        if (index >= 0) pageStart = index;
+      }
+      const page = filtered.slice(pageStart, pageStart + pageSize);
+      anchorSeq = page[0]?.seq;
+      before.hidden = pageStart === 0;
+      after.hidden = pageStart + page.length >= filtered.length;
+      eventCount.textContent = page.length ? summarize("live.range", {
+        from: page[0]!.seq, to: page.at(-1)!.seq, count: filtered.length,
+      }) : t("live.empty_filtered");
+      latest.textContent = t("live.latest");
+      const focus = events.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset["seq"] : undefined;
       events.replaceChildren();
-      for (const event of visible) {
-        if (selectedNode && selectedNode !== event.nodeId) continue;
-        if (!matchesFilter(event.type)) continue;
+      for (const event of page) {
         const ts = formatUtcTime(event.at);
-        button(events, `${event.seq} · ${ts} · ${event.nodeId} · ${event.attemptId} · ${event.type}`, () => {
+        const label = [event.seq, ts, event.nodeId, event.attemptId, event.type].join(" · ");
+        const row = button(events, "", () => {
+          selectedEvent = event.seq;
+          setFollow(false);
+          updateBrowserUrl();
+          for (const btn of events.querySelectorAll("button")) btn.setAttribute("aria-pressed", String(btn === row));
           const versionNum = ++bodyVersion;
           inspector.replaceChildren();
           body.textContent = event.bodyRef ? t("live.loading") : "";
           updateMobileStep("body");
-          if (!event.bodyRef) return;
+          dismiss.focus();
+          if (!event.bodyRef) {
+            body.textContent = label;
+            return;
+          }
           void request(`${path}/content/${encodeURIComponent(event.bodyRef)}`, controller.signal).then((result) => result.text())
             .then((content) => {
               if (!controller.signal.aborted && versionNum === bodyVersion) {
@@ -1095,66 +1435,104 @@ function mountDashboardApp() {
               }
               showError(error);
             });
-        });
+        }, selectedEvent === event.seq);
+        row.title = label;
+        row.dataset["seq"] = String(event.seq);
+        row.dataset["error"] = String(isFailure(event));
+        row.setAttribute("aria-label", label);
+        row.replaceChildren(el("span", {}, String(event.seq)), el("time", {}, ts),
+          el("span", { class: "accent-cyan" }, event.nodeId), el("span", {}, event.type));
+        if (event.seq === pendingLink) {
+          pendingLink = undefined;
+          row.click();
+        }
       }
+      events.scrollTop = followLive ? events.scrollHeight : anchorTop;
+      layoutScroll = events.scrollTop;
+      if (focus) events.querySelector<HTMLButtonElement>('[data-seq="' + focus + '"]')?.focus({ preventScroll: true });
     }
 
     rerenderActiveRun = render;
     planSelect.onchange = () => { selectedPlan = planSelect.value; selectNode(""); };
 
-    async function ingestEvent(event: TimelineEventHeader): Promise<boolean> {
-      if (seenSeqs.has(event.seq)) return false;
-      if (lastContiguousSeq > 0 && event.seq > lastContiguousSeq + 1) {
-        bufferedOutOfOrder.set(event.seq, event);
-        gapBanner.textContent = summarize("live.gap_detected", { from: lastContiguousSeq + 1, to: event.seq - 1 });
-        gapBanner.hidden = false;
-        try {
-          const backfillRes = await request(`${path}/timeline?afterSeq=${lastContiguousSeq}&limit=200`, controller.signal);
-          const backfill = await backfillRes.json() as { readonly events: readonly TimelineEventHeader[] };
-          for (const ev of backfill.events) {
-            if (!seenSeqs.has(ev.seq)) bufferedOutOfOrder.set(ev.seq, ev);
-          }
-        } catch {
-          // retry next cycle
-        }
-      } else {
-        bufferedOutOfOrder.set(event.seq, event);
-      }
-
-      let added = false;
-      const ordered = [...bufferedOutOfOrder.keys()].sort((a, b) => a - b);
-      for (const seqNum of ordered) {
-        if (lastContiguousSeq === 0 || seqNum === lastContiguousSeq + 1 || !gapBanner.hidden) {
-          const ev = bufferedOutOfOrder.get(seqNum)!;
-          bufferedOutOfOrder.delete(seqNum);
-          if (seenSeqs.has(ev.seq)) continue;
-          seenSeqs.add(ev.seq);
-          if (ev.type === "plan.saved" && ev.bodyRef) {
-            const plan = await (await request(`${path}/content/${encodeURIComponent(ev.bodyRef)}`, controller.signal)).json() as ReviewPlan;
-            if (controller.signal.aborted) return false;
-            const id = String(plan.planVersion);
-            if (!plans.has(id)) {
-              const previousLatest = [...plans.keys()].at(-1);
-              plans.set(id, { plan, seq: ev.seq });
-              planSelect.add(new Option(id, id));
-              if (!selectedPlan || selectedPlan === previousLatest) selectedPlan = id;
-              planSelect.value = selectedPlan;
-            }
-          }
-          timeline.push(ev);
-          timeline.sort((a, b) => a.seq - b.seq);
-          lastContiguousSeq = Math.max(lastContiguousSeq, ev.seq);
-          lastSeq = Math.max(lastSeq, ev.seq);
-          added = true;
-        }
-      }
-      if (bufferedOutOfOrder.size === 0) gapBanner.hidden = true;
-      return added;
+    function enqueue(event: TimelineEventHeader) {
+      if (event.runId !== runId || !Number.isSafeInteger(event.seq) || event.seq <= lastSeq) return;
+      bufferedOutOfOrder.set(event.seq, event);
     }
 
-    async function refresh() {
+    async function drain(signal: AbortSignal) {
+      const initial = lastSeq;
+      // A reported gap is never an acknowledgement. Resume only after a
+      // contiguous prefix has reached the UI, including plan hydration.
+      while (bufferedOutOfOrder.size && !signal.aborted) {
+        if (!bufferedOutOfOrder.has(lastSeq + 1)) {
+          let first = Infinity;
+          for (const seq of bufferedOutOfOrder.keys()) first = Math.min(first, seq);
+          gapBanner.textContent = summarize("live.gap_detected", { from: lastSeq + 1, to: first - 1 });
+          gapBanner.hidden = false;
+          const result = await request(`${path}/timeline?afterSeq=${lastSeq}&limit=500`, signal);
+          const page = await result.json() as { readonly events: readonly TimelineEventHeader[] };
+          if (signal.aborted) return false;
+          for (const item of page.events) enqueue(item);
+          if (!bufferedOutOfOrder.has(lastSeq + 1)) break;
+        }
+        const ev = bufferedOutOfOrder.get(lastSeq + 1)!;
+        if (ev.type === "plan.saved" && ev.bodyRef) {
+          const plan = await (await request(`${path}/content/${encodeURIComponent(ev.bodyRef)}`, signal)).json() as ReviewPlan;
+          if (signal.aborted) break;
+          const id = String(plan.planVersion);
+          if (!plans.has(id)) {
+            const previousLatest = [...plans.keys()].at(-1);
+            plans.set(id, { plan, seq: ev.seq });
+            planSelect.add(new Option(id, id));
+            if (!selectedPlan || followLive && selectedPlan === previousLatest) selectedPlan = id;
+            planSelect.value = selectedPlan;
+          }
+        }
+        timeline.push(ev);
+        bufferedOutOfOrder.delete(ev.seq);
+        lastSeq = ev.seq;
+      }
+      if (signal.aborted) return false;
+      gapBanner.hidden = bufferedOutOfOrder.size === 0;
+      return initial !== lastSeq;
+    }
+
+    let scheduled: number | undefined;
+    function onEvents() {
+      if (scheduled !== undefined) return;
+      scheduled = window.setTimeout(() => {
+        scheduled = undefined;
+        if (controller.signal.aborted) return;
+        if (followLive || pendingLink) render();
+        else latest.textContent = t("live.latest") + " · " + summarize("live.new_events", { count: lastSeq - pausedAt });
+        void refreshInputs();
+        void loadRunSummary();
+      }, 80);
+    }
+
+    // Stop reading the stream while the page is hidden. The position lives
+    // with the selected run so returning resumes from the contiguous prefix.
+    let stream: AbortController | undefined;
+    let poll: number | undefined;
+    let expired = false;
+    function stopStream() {
+      clearTimeout(poll);
+      stream?.abort();
+      stream = undefined;
+    }
+    function syncStream() {
+      if (document.hidden || activeMainTab !== "live" || controller.signal.aborted || expired) {
+        stopStream();
+      } else if (!stream) {
+        stream = new AbortController();
+        void refresh(stream.signal);
+      }
+    }
+
+    async function refresh(signal: AbortSignal) {
       try {
-        const response = await request(`${path}/stream?afterSeq=${lastSeq}`, controller.signal);
+        const response = await request(`${path}/stream?afterSeq=${lastSeq}`, signal);
         if (!response.body) throw Error("stream_body_missing");
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -1162,35 +1540,33 @@ function mountDashboardApp() {
         try {
           for (;;) {
             const chunk = await reader.read();
-            if (chunk.done || controller.signal.aborted) break;
+            if (chunk.done || signal.aborted) break;
             buffered += decoder.decode(chunk.value, { stream: true });
             const frames = buffered.split("\n\n");
             buffered = frames.pop() ?? "";
-            let changed = false;
             for (const frame of frames) {
               const payload = frame.split("\n").find((line) => line.startsWith("data: "));
               if (!payload) continue;
               const decoded = JSON.parse(payload.slice(6)) as TimelineEventHeader | { readonly status: number; readonly code?: string };
               if ("status" in decoded) throw decoded;
-              if (await ingestEvent(decoded)) changed = true;
+              enqueue(decoded);
             }
-            if (changed) {
-              if (followLive) render();
-              void refreshInputs();
-              void loadRunSummary();
-            }
+            if (await drain(signal)) onEvents();
+            if (signal.aborted) return;
             status.textContent = "";
           }
         } finally {
           await reader.cancel().catch(() => {});
         }
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         if (!lastSeq && followLive) render();
+        if (bufferedOutOfOrder.size && await drain(signal)) onEvents();
         status.textContent = "";
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
         const err = errorStatus(error);
         if (err.status === 410) {
+          expired = true;
           expiredBanner.textContent = t("live.expired_summary_banner");
           expiredBanner.hidden = false;
           void loadRunSummary();
@@ -1199,12 +1575,15 @@ function mountDashboardApp() {
         }
         showError(error);
       }
-      if (!controller.signal.aborted) poll = window.setTimeout(() => void refresh(), REFRESH_MS);
+      if (!signal.aborted) poll = window.setTimeout(() => void refresh(signal), REFRESH_MS);
     }
 
     void loadRunSummary();
     void refreshInputs();
-    void refresh();
+    resumeStream = syncStream;
+    document.addEventListener("visibilitychange", syncStream, { signal: controller.signal });
+    controller.signal.addEventListener("abort", stopStream, { once: true });
+    syncStream();
   }
 
   async function loadReviews(cursor?: string) {
@@ -1226,8 +1605,11 @@ function mountDashboardApp() {
         reviews.replaceChildren();
       }
       for (const review of page.items) {
-        loadedRuns.push(review);
-        const rowBtn = button(reviews, `${review.repositoryId} · ${review.targetId} · ${t(`live.${review.status}`)}`, (item) => openRun(review.runId, item));
+        if (runButtonMap.has(review.runId)) continue;
+        const record = latestSummary?.runId === review.runId ? latestSummary : review;
+        loadedRuns.push(record);
+        const rowBtn = button(reviews, "", (item) => openRun(review.runId, item));
+        renderRunButton(rowBtn, record);
         runButtonMap.set(review.runId, rowBtn);
       }
       evalPanels.rerender();
@@ -1286,12 +1668,15 @@ function mountDashboardApp() {
     closeDetail();
     clearOperations();
     reviews.replaceChildren();
+    loadedRuns = [];
+    runButtonMap.clear();
     list.hidden = true;
     status.textContent = t("live.loading");
     void loadReviews();
     void loadOperations();
     void loadSkillSuggestions();
-    void pluginData?.load(workspace);
+    inventory.clear();
+    if (activeMainTab === "plugins") inventory.show();
     void opsPanels.loadAll();
   }
 
@@ -1300,8 +1685,11 @@ function mountDashboardApp() {
       workspaceSelect.value = workspace;
       return;
     }
+    closeDetail();
     workspace = nextWs;
     reportLink = undefined;
+    positions.clear();
+    window.scrollTo(0, 0);
     if ([...workspaceSelect.options].some((o) => o.value === nextWs)) {
       workspaceSelect.value = nextWs;
     }
@@ -1315,10 +1703,11 @@ function mountDashboardApp() {
 
   more.onclick = () => { if (next) void loadReviews(next); };
   window.addEventListener("pagehide", () => {
+    tables.disconnect();
     listing?.abort();
     closeDetail();
     clearOperations();
-    pluginData?.clear();
+    inventory.clear();
     opsPanels.clear();
   });
 
@@ -1349,13 +1738,13 @@ function mountDashboardApp() {
       const params = new URLSearchParams(window.location.search);
       const runId = params.get("run");
       const reportId = params.get("report");
-      if (runId && reportId && (!urlWs || chosen === urlWs)) {
-        reportLink = { runId, reportId };
+      if (runId && (!urlWs || chosen === urlWs)) {
+        if (reportId) reportLink = { runId, reportId };
         switchMainTab("live", false);
       }
       updateBrowserUrl();
       loadWorkspaceData();
-      if (reportLink) openRun(reportLink.runId);
+      if (runId && (!urlWs || chosen === urlWs)) openRun(runId, undefined, Number(params.get("event")) || undefined);
     })
     .catch(() => {
       loadWorkspaceData();

@@ -276,7 +276,7 @@ export async function compressDiff(options: CompressDiffOptions): Promise<Compre
             { role: "system", content: "Summarize the diff risk concisely as JSON {impact,desc,dangers,highRisk}." },
             { role: "user", content: `File: ${filePath} (${file.status})\n${file.hunks.map((h) => formatHunkCompact(h, 2)).join("").slice(0, 6000)}` },
           ],
-          limits: { maxTokens: 256, currency: "USD" },
+          limits: { currency: "USD" },
         },
         call,
       );

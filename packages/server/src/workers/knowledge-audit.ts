@@ -1,16 +1,18 @@
+import { createHash } from "node:crypto";
+
 import { buildKnowledgeScopeKey, computeAuditCoverageMetrics, PeriodicPartitionedAuditScheduler, type AuditSourceSlice, type AuditSourceUnit } from "@aicr/knowledge";
 import { AUDIT_EXTRACTOR_VERSION, AUDIT_MAX_SOURCE_BYTES, createLlmWikiJudge, extractWikiAuditObligations, type LlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
-import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
+import { createSdkError, digestStructured, ErrorCode, RetryClass, SdkError, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import { DEFAULT_AGENT_RESOURCES_LIMITS, type SourcePin } from "@aicr/plugin-sdk/agent-resources";
 import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
-import type { RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
+import { readDiff, readSourceFile, type RevisionSet, type RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { redactSecrets, resolveBackgroundBudgetPolicy, withLeaseHeartbeat, type BackgroundBudgetLedger, type EffectiveWorkspacePlatformConfig, type ModelCapacityLedger } from "@aicr/runtime";
 
 import { compareLabels, progress, type EvaluationSample } from "./chain-evaluation.js";
 import type { BackgroundReplies } from "./background-replies.js";
 import { BACKGROUND_MODEL_DEFERRED, createBudgetedBackgroundModel, type BackgroundModelPrice } from "./budgeted-model.js";
-import { auditSourceSlices } from "./knowledge-audit-slices.js";
+import { auditDigest, auditSourceSlices } from "./knowledge-audit-slices.js";
 
 const SCHEDULE = "knowledge_audit_schedule";
 const TOPIC = "knowledge.audit";
@@ -18,7 +20,6 @@ const DAY_MS = 86_400_000;
 const MINUTE_MS = 60_000;
 const LEASE_MS = 180_000;
 const MAX_REVIEW_AUDIT_PATHS = 24;
-const MAX_EVALUATION_PATCH_BYTES = 8 * 1024 * 1024;
 const textSource = /(?:\.(?:c|cc|cpp|cs|css|go|h|hpp|html|java|js|json|jsx|kt|lua|md|mjs|proto|py|rb|rs|sql|toml|ts|tsx|xml|yaml|yml)|(?:^|\/)(?:Makefile|Dockerfile))$/u;
 const excludedSegment = /(?:^|\/)(?:\.git|\.svn|\.p4|node_modules|vendor|dist|build|coverage)(?:\/|$)/u;
 
@@ -30,13 +31,17 @@ export async function readEvaluationPatchKey(source: RevisionSource, readBody: A
   revisions: RevisionSet, call: Call): Promise<string | undefined> {
   const base = revisions.diffBaseRevision ?? revisions.baseRevision;
   if (!base || revisions.isFork) return undefined;
-  const patch = await source.diff({ repo: revisions.repositoryId,
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of readDiff(source, { repo: revisions.repositoryId,
     ...(revisions.repositoryPath ? { repositoryPath: revisions.repositoryPath } : {}),
-    base, head: revisions.headRevision, limit: { currency: "USD", maxBytes: MAX_EVALUATION_PATCH_BYTES },
-  }, call);
-  const body = readBody(patch.id);
-  if (body && body.byteLength === patch.byteLength && body.byteLength > 0 && body.byteLength < MAX_EVALUATION_PATCH_BYTES) return patch.digest;
-  return undefined;
+    base, head: revisions.headRevision, limit: { currency: "USD" },
+  }, call, readBody)) {
+    call.signal.throwIfAborted();
+    hash.update(chunk);
+    bytes += chunk.byteLength;
+  }
+  return bytes ? hash.digest("hex") : undefined;
 }
 
 interface AuditSourceInput {
@@ -47,11 +52,12 @@ interface AuditSourceInput {
   readonly scope: string;
 }
 
-async function loadPinnedAuditFile(input: Omit<AuditSourceInput, "scope">, call: Call) {
+async function loadPinnedAuditFile(input: Omit<AuditSourceInput, "scope">, call: Call, slice?: AuditSourceSlice) {
   const { revisions, path } = input;
   const source = await input.source.readRange({
     repo: revisions.repositoryId, ...(revisions.repositoryPath ? { repositoryPath: revisions.repositoryPath } : {}),
     path, revision: revisions.headRevision,
+    ...(slice ? { range: { unit: "bytes" as const, start: slice.byteStart, end: slice.byteEnd } } : {}),
   }, call);
   const body = input.readBody(source.id);
   if (!body || source.revision !== revisions.headRevision || source.path !== path) return undefined;
@@ -61,16 +67,19 @@ async function loadPinnedAuditFile(input: Omit<AuditSourceInput, "scope">, call:
 type AuditFile = Awaited<ReturnType<typeof loadPinnedAuditFile>>;
 
 function checkedAuditText(file: AuditFile, scope: string, slice?: AuditSourceSlice) {
-  if (!file || (slice && (slice.byteStart < 0 || slice.byteEnd <= slice.byteStart || slice.byteEnd > file.body.length))) {
-    return { state: "pending" } as const;
+  if (!file) return { state: "pending" } as const;
+  const { body } = file;
+  // Legacy shadow jobs without a verified full-file manifest are never
+  // inferred safe from the visible part of a multiline value.
+  if (slice && (!slice.digest || body.length !== slice.byteEnd - slice.byteStart || auditDigest(body) !== slice.digest)) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.audit_slice_changed");
   }
-  const body = slice ? file.body.subarray(slice.byteStart, slice.byteEnd) : file.body;
   if (body.includes(0) || body.byteLength > AUDIT_MAX_SOURCE_BYTES) return { state: "pending" } as const;
   const decoded = body.toString("utf8");
   // An ending newline in a slice terminates the last owned line. The next line belongs to another unit.
   const text = slice ? decoded.replace(/\r?\n$/u, "") : decoded;
   if (redactSecrets(text).classes.length) return { state: "blocked_denied" } as const;
-  const range = slice ? { unit: "lines" as const, start: slice.firstLine, end: slice.firstLine + text.split(/\r?\n/u).length - 1 } : undefined;
+  const range = slice?.fragment ? { unit: "bytes" as const, start: slice.byteStart, end: slice.byteEnd } : slice ? { unit: "lines" as const, start: slice.firstLine, end: slice.firstLine + text.split(/\r?\n/u).length - 1 } : undefined;
   return { state: "available", source: { ...file.source, scope, ...(range ? { range } : {}) }, text } as const;
 }
 
@@ -178,7 +187,6 @@ export function configureKnowledgeAudit(input: {
     const seenPaths = new Set<string>();
     const cursors = new Set<string>();
     let cursor: string | undefined;
-    let bytes = 0;
     do {
       call.signal.throwIfAborted();
       const page = await input.source.listTree({
@@ -190,31 +198,22 @@ export function configureKnowledgeAudit(input: {
         seenPaths.add(file.path);
         const common = { module: file.path.includes("/") ? file.path.split("/")[0]! : ".",
           path: file.path, revision: version, contentDigest: digestStructured([version, file.objectId]) };
-        const size = file.size ?? 0;
-        let sliced = false;
-        if (size > AUDIT_MAX_SOURCE_BYTES && size <= maxFileReadBytes) {
-          try {
-            const loaded = await loadPinnedAuditFile({ source: input.source, readBody: input.readBody, revisions, path: file.path }, call);
-            if (loaded?.body.length && loaded.body.length <= maxFileReadBytes && !loaded.body.includes(0)) {
-              const slices = auditSourceSlices(loaded.body, AUDIT_MAX_SOURCE_BYTES);
-              for (const { slice, bytes: ownedBytes } of slices) {
-                units.push({ ...common, unitId: digestStructured([version, file.path, file.objectId, slice]), bytes: ownedBytes, slice });
-              }
-              bytes += loaded.body.length;
-              sliced = true;
+        const size = file.size;
+        const unitId = digestStructured([version, file.path, file.objectId]);
+        if (size !== undefined && size > maxFileReadBytes) {
+          units.push({ ...common, unitId, bytes: size, sourceIssue: "audit_file_limit" });
+        } else if (size === undefined || size > AUDIT_MAX_SOURCE_BYTES) {
+          const parts = readSourceFile(input.source, { repo: repo.repo, revision: version, path: file.path,
+            ...(revisions.repositoryPath ? { repositoryPath: revisions.repositoryPath } : {}) }, call, input.readBody);
+          const manifest = await auditSourceSlices(parts, AUDIT_MAX_SOURCE_BYTES, maxFileReadBytes);
+          if (manifest.reason || !manifest.slices.length) {
+            units.push({ ...common, unitId, bytes: size ?? manifest.bytes, ...(manifest.reason ? { sourceIssue: manifest.reason } : {}) });
+          } else {
+            for (const { slice, bytes } of manifest.slices) {
+              units.push({ ...common, unitId: digestStructured([unitId, slice]), bytes, slice });
             }
-          } catch (error) {
-            call.signal.throwIfAborted();
-            if (error instanceof SdkError && error.code === ErrorCode.LostLease) throw error;
           }
-        }
-        if (!sliced) {
-          units.push({ ...common, unitId: digestStructured([version, file.path, file.objectId]), bytes: size });
-          bytes += size;
-        }
-      }
-      if (units.length > DEFAULT_AGENT_RESOURCES_LIMITS.max_entries || bytes > DEFAULT_AGENT_RESOURCES_LIMITS.max_bytes) {
-        throw createSdkError(ErrorCode.QuotaExceeded, "errors.audit_tree_budget_exceeded");
+        } else units.push({ ...common, unitId, bytes: size });
       }
       cursor = page.next;
       if (cursor && cursors.has(cursor)) throw createSdkError(ErrorCode.Conflict, "errors.resource_tree_cursor_repeated");
@@ -234,16 +233,17 @@ export function configureKnowledgeAudit(input: {
           bindingRevision() !== data.revision) throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
     };
     beforeSend(call);
-    const file = await loadPinnedAuditFile({ ...input, revisions, path: unit.path }, call);
-    if (!file || file.body.length > policy.max_file_read_bytes || redactSecrets(file.body.toString("utf8")).classes.length) return;
+    if (unit.sourceIssue || unit.slice && !unit.slice.digest) return;
+    const file = await loadPinnedAuditFile({ ...input, revisions, path: unit.path }, call, unit.slice);
+    if (!file || file.body.length > (policy.max_file_read_bytes ?? Infinity) || redactSecrets(file.body.toString("utf8")).classes.length) return;
     const evidence = checkedAuditText(file, scope, unit.slice);
     if (evidence.state !== "available") return;
     const sample: EvaluationSample = { dimension: "knowledge_extraction", role: "extractor", sampleId: job.key };
     const model = createBudgetedBackgroundModel({ ...input, sample, workspaceUid: job.workspaceUid, purpose: "evaluation",
       config: config.background_budget, workspaceConfig: config, beforeSend, bindingRevision });
-    const checks = await extractWikiAuditObligations({ model, modelRef: policy.extractor_chain, source: evidence.source, text: evidence.text }, call);
+    const checks = await extractWikiAuditObligations({ model, modelRef: policy.extractor_chain, source: evidence.source, text: evidence.text, firstLine: unit.slice?.firstLine }, call);
     const first = unit.slice?.firstOwnedLine;
-    const ids = checks.filter((check) => first === undefined || check.sourceRefs.some(({ range }) =>
+    const ids = checks.filter((check) => unit.slice?.fragment || first === undefined || check.sourceRefs.some(({ range }) =>
       range?.unit === "lines" && range.end >= first)).map((check) => digestStructured(check.expectedFact?.trim() ?? ""));
     // Only facts independently verified in the pinned wiki are labels. New
     // potential facts remain unjudged and cannot be counted as false positives.
@@ -265,10 +265,13 @@ export function configureKnowledgeAudit(input: {
     }
     authorize(call);
     const empty = { obligationsChecked: 0, obligationsTotal: 0, allMissingCount: 0, requiresPaidModel: false };
+    if (unit.sourceIssue) return { ...empty, reason: unit.sourceIssue,
+      state: unit.sourceIssue === "audit_sensitive" ? "blocked_denied" as const : "failed" as const };
     const { extractor_chain: extractor } = policy.knowledge.periodic_audit;
     const judgeBinding = policy.knowledge.maintenance_chain;
     const model = extractor && judgeBinding ? createBudgetedBackgroundModel({
       ...input, workspaceUid: job.workspaceUid, purpose: "maintenance", config: policy.background_budget, workspaceConfig: policy, beforeSend: authorize,
+      operationKey: digestStructured([cycleId, binding, unit.unitId]),
     }) : undefined;
     const budget = model ? await input.budgetLedger.getSnapshot(job.workspaceUid, resolveBackgroundBudgetPolicy(policy.background_budget), call) : undefined;
     if (!model || !extractor || !judgeBinding || !budget?.availableForPurposeMicros.maintenance || !policy.background_budget.concurrency_ratio) {
@@ -285,13 +288,15 @@ export function configureKnowledgeAudit(input: {
       }
       return { ...empty, sourceChecked, state: model ? "blocked_budget" as const : "pending" as const };
     }
-    if (unit.bytes > AUDIT_MAX_SOURCE_BYTES) return { ...empty, state: "pending" as const };
+    if (unit.bytes > AUDIT_MAX_SOURCE_BYTES || unit.bytes > (policy.knowledge.periodic_audit.max_file_read_bytes ?? Infinity)) {
+      return { ...empty, state: "failed" as const, reason: "audit_source_unsliced" };
+    }
     const evidence = await readSource(unit);
     if (evidence.state !== "available") return { ...empty, state: evidence.state };
     const { text, source } = evidence;
-    const extracted = await extractWikiAuditObligations({ model, modelRef: extractor, source, text }, call);
+    const extracted = await extractWikiAuditObligations({ model, modelRef: extractor, source, text, firstLine: unit.slice?.firstLine }, call);
     const firstOwnedLine = unit.slice?.firstOwnedLine;
-    const obligations = firstOwnedLine === undefined ? extracted :
+    const obligations = unit.slice?.fragment || firstOwnedLine === undefined ? extracted :
       extracted.filter(({ sourceRefs }) => sourceRefs.some(({ range }) => range?.unit === "lines" && range.end >= firstOwnedLine));
     if (!obligations.length && !policy.knowledge.periodic_audit.eval_candidates.length) return { ...empty, sourceChecked: true };
 
@@ -319,28 +324,34 @@ export function configureKnowledgeAudit(input: {
     let gaps = 0;
     for (const decision of decisions) {
       const candidate = decision.proposedEntry;
-      const supported = decision.citations[0] ? missing.get(decision.citations[0].id) : undefined;
-      if (!candidate || !supported || supported.expectedFact !== candidate.fact || redactSecrets(`${candidate.title}\n${candidate.fact}`).classes.length) continue;
+      if (!candidate || redactSecrets(`${candidate.title}\n${candidate.fact}`).classes.length) continue;
+      const supported = decision.citations.map((ref) => missing.get(ref.id)).filter((item) => item !== undefined);
+      const first = supported[0];
+      if (!first || supported.length !== decision.citations.length || supported.some((item) => item.expectedFact !== candidate.fact)) continue;
       const latest = await currentRevision(job, policy, call);
-      if (latest.headRevision !== revisions.headRevision || input.bindingDigest(latest, call) !== binding) break;
+      if (latest.headRevision !== revisions.headRevision || input.bindingDigest(latest, call) !== binding) {
+        throw createSdkError(ErrorCode.Conflict, "errors.audit_revision_superseded");
+      }
       const prior = await input.wiki.store.readLatest({ scope, id: candidate.id }, call);
       if (decision.action === "add" && prior?.status === "active") continue;
       const entry = { ...candidate, createdAt: latest.headTimestampMs ?? input.now() };
       authorize(call);
       await input.wiki.store.commit({
-        operationId: digestStructured(["audit-knowledge", scope, supported.id, entry.id]),
+        operationId: digestStructured(["audit-knowledge", scope, first.id, entry.id]),
         expectedVersion: prior?.version ?? null, inputDigest: digestStructured(entry), payload: entry,
       }, call);
       const snapshot = await input.wiki.retriever.pin({ scope, revision: revisions.headRevision }, call);
-      const confirmed = await input.wiki.inspection.probe({ snapshot, exactEntryId: entry.id, obligationId: supported.id, query: supported.question }, call);
-      if (confirmed.state === "present") {
-        if (decision.action === "add") gaps += 1;
-        missing.delete(supported.id);
+      for (const check of supported) {
+        const confirmed = await input.wiki.inspection.probe({ snapshot, exactEntryId: entry.id, obligationId: check.id, query: check.question }, call);
+        if (confirmed.state === "present") {
+          if (decision.action === "add") gaps += 1;
+          missing.delete(check.id);
+        }
       }
     }
     return {
       ...empty, sourceChecked: true, obligationsChecked: obligations.length - missing.size, obligationsTotal: obligations.length, allMissingCount: gaps,
-      ...(missing.size ? { state: "pending" as const } : {}),
+      ...(missing.size ? { state: "failed" as const, reason: "audit_evidence_unconfirmed" } : {}),
     };
   }
 
@@ -391,7 +402,23 @@ export function configureKnowledgeAudit(input: {
           continue;
         }
         const cycle = await scheduler.getCycle(row.value.cycle.id, call);
-        if (cycle) progress.push({ repository: repo.repo, revision: cycle.revision, status: cycle.status, ...computeAuditCoverageMetrics(cycle) });
+        if (!cycle) continue;
+        const receipts = Object.values(cycle.receipts);
+        const source = row.value.cycle.revisions.integrationSource;
+        const trustedRef = repo.kind === "git" ? policyFor(repo)?.knowledge.trusted_integration_ref : undefined;
+        progress.push({
+          repository: repo.repo, revision: cycle.revision, status: cycle.status, ...computeAuditCoverageMetrics(cycle),
+          cycleId: cycle.cycleId, ...(trustedRef ? { trustedRef } : {}),
+          ...(source ? { sourceKind: source.kind, refreshedAt: source.refreshedAt } : {}),
+          updatedAt: receipts.reduce((at, unit) => Math.max(at, unit.updatedAt), cycle.createdAt),
+          nextDueAt: row.value.nextAt,
+          failedUnits: receipts.filter(({ state }) => state === "failed").length,
+          pendingUnits: receipts.filter(({ state }) => state === "pending").length,
+          blockedDeniedUnits: receipts.filter(({ state }) => state === "blocked_denied").length,
+          emptyUnits: receipts.filter((unit) => unit.state === "verified" && unit.obligationsTotal === 0).length,
+          failures: receipts.filter((unit) => unit.state !== "verified" && (unit.reason || unit.state !== "pending"))
+            .map((unit) => ({ unitId: unit.unitId, path: cycle.units[unit.unitId]!.path, state: unit.state, reason: unit.reason ?? unit.state })),
+        });
       }
       return progress;
     },
@@ -423,56 +450,58 @@ export function configureKnowledgeAudit(input: {
             const scopeFor = (binding: string) => buildKnowledgeScopeKey({
               workspaceUid: job.workspaceUid, purpose: "formal", permissionDomain: binding, repositoryId: job.repo,
             });
-            const profile = digestStructured([job.kind, config.knowledge.trusted_integration_ref, AUDIT_EXTRACTOR_VERSION,
+            const profile = digestStructured(["manifest-v2", job.kind, config.knowledge.trusted_integration_ref, AUDIT_EXTRACTOR_VERSION,
               policy.extractor_chain, policy.max_file_read_bytes]);
             let record = row.value.cycle;
             let cycle = record && record.profile === profile ? await scheduler.getCycle(record.id, call) : undefined;
             if (record && input.bindingDigest(record.revisions, call) !== record.binding) cycle = undefined;
-            if (!cycle || (cycle.status === "completed" && input.now() >= cycle.createdAt + policy.cycle_days * DAY_MS)) {
+            if (!cycle || input.now() >= cycle.createdAt + policy.cycle_days * DAY_MS ||
+                Object.values(cycle.receipts).some(({ reason }) => reason === "errors.audit_revision_superseded")) {
               const revisions = await currentRevision(job, config, call);
               const binding = input.bindingDigest(revisions, call);
               // A new scheduled pass checks the same revision again. Retries of this job keep its cycle ID.
               const id = digestStructured([job.key, binding, revisions.headRevision, profile]);
               cycle = await scheduler.getCycle(id, call) ?? await scheduler.startCycle({
                 cycleId: id, workspaceUid: job.workspaceUid, repositoryId: job.repo, revision: revisions.headRevision,
-                units: await enumerate(job, revisions, scopeFor(binding), policy.max_file_read_bytes, call),
+                units: await enumerate(job, revisions, scopeFor(binding), policy.max_file_read_bytes ?? Infinity, call),
               }, call);
               record = { id, revisions, binding, profile };
+              // Publish the pin before the first billable unit. A successor
+              // must find the same cycle even if the trusted head has moved.
+              const key = scheduleKey(job);
+              await input.stateStore.commit({
+                preconditions: [{ ...key, expectedVersion: row.version }],
+                mutations: [{ ...key, op: "put", value: { ...row.value, cycle: record } satisfies Schedule }],
+                ...(call.queueLease ? { lease: call.queueLease } : {}),
+              }, call);
             }
             if (!record) throw createSdkError(ErrorCode.InvalidContract, "errors.audit_cycle_pin_missing");
             const fixed = record.revisions;
             const { binding } = record;
             const scope = scopeFor(binding);
-            if (cycle.status !== "completed") {
-              let cached: { readonly path: string; readonly file: AuditFile; readonly sensitive: boolean } | undefined;
+            if (cycle.status === "running") {
               const readSource = async (unit: AuditSourceUnit) => {
-                const sourceInput = { ...input, revisions: fixed, path: unit.path, scope };
-                if (!unit.slice) return readKnowledgeAuditSource(sourceInput, call);
-                if (cached?.path !== unit.path) {
-                  const loaded = await loadPinnedAuditFile(sourceInput, call);
-                  const file = loaded && loaded.body.length <= policy.max_file_read_bytes ? loaded : undefined;
-                  // Check the full file once so a multiline secret split across slices is still denied.
-                  cached = { path: unit.path, file, sensitive: !!file && redactSecrets(file.body.toString("utf8")).classes.length > 0 };
-                }
-                if (cached.sensitive) return { state: "blocked_denied" as const };
-                return checkedAuditText(cached.file, scope, unit.slice);
+                const file = await loadPinnedAuditFile({ ...input, revisions: fixed, path: unit.path }, call, unit.slice);
+                return checkedAuditText(file, scope, unit.slice);
               };
               const result = await scheduler.runTick({
                 cycleId: cycle.cycleId, maxUnitsThisTick: policy.units_per_tick, paidBudgetAvailable: true,
+                finishBeforeMs: Math.min(call.deadlineMs, baseCall.deadlineMs) - 5_000,
                 inspectUnit: async (unit) => {
                   try {
                     return await inspect(job, record!.id, config, fixed, binding, scope, unit, call, readSource);
                   } catch (error) {
                     call.signal.throwIfAborted();
                     if (error instanceof SdkError && (error.code === ErrorCode.LostLease || error.code === ErrorCode.Denied)) throw error;
-                    const state = error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED ? "blocked_budget" : "failed";
-                    return { state, obligationsChecked: 0, allMissingCount: 0, requiresPaidModel: false };
+                    const state = error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED ? "blocked_budget" :
+                      error instanceof SdkError && error.retryClass === RetryClass.Transient ? "pending" : "failed";
+                    return { state, reason: error instanceof SdkError ? error.messageKey : "audit_unit_failed", obligationsChecked: 0, allMissingCount: 0, requiresPaidModel: false };
                   }
                 },
               }, call);
               cycle = result.cycle;
             }
-            await finish(job, call, record, cycle.status === "completed" ? cycle.createdAt + policy.cycle_days * DAY_MS : undefined);
+            await finish(job, call, record, cycle.status !== "running" && !Object.values(cycle.receipts).some(({ reason }) => reason === "errors.audit_revision_superseded") ? cycle.createdAt + policy.cycle_days * DAY_MS : undefined);
           } else {
             await finish(job, call);
           }
@@ -480,7 +509,12 @@ export function configureKnowledgeAudit(input: {
         } catch (error) {
           if (call.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
           const reasonCode = error instanceof SdkError ? error.messageKey : "errors.knowledge_audit_failed";
-          if (job.shadow && reasonCode === BACKGROUND_MODEL_DEFERRED && job.shadow.expiresAt > input.now()) {
+          if (!job.shadow && /^errors\.vcs_(?:p4_|git_trusted|git_history)/u.test(reasonCode)) {
+            // Preserve the schedule's pending key. A fresh timer for the same
+            // unavailable source would generate another dead letter each tick.
+            await input.queue.retry({ ...identity, reasonCode, nextDueAt: input.now() +
+              (policyFor(job)?.knowledge.periodic_audit.interval_minutes ?? 15) * MINUTE_MS }, call);
+          } else if (job.shadow && reasonCode === BACKGROUND_MODEL_DEFERRED && job.shadow.expiresAt > input.now()) {
             await input.queue.retry({ ...identity, reasonCode, nextDueAt: input.now() + MINUTE_MS }, call);
           } else if (lease.job.attempts >= 5 || (error instanceof SdkError && error.code === ErrorCode.Denied)) {
             if (!job.shadow) await finish(job, call);

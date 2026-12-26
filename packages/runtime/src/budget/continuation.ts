@@ -4,11 +4,11 @@ import type { ModelMessage } from "@aicr/plugin-sdk/contracts/model";
 // own call count, deadline and budget. Each goes through the normal broker.
 export const MAX_CONTINUATIONS = 2;
 
-export function nextOutputPrompt(partial: string, availableTokens: number): ModelMessage[] | undefined {
+export function nextOutputPrompt(partial: string, availableTokens?: number): ModelMessage[] | undefined {
   const instruction = "The preceding report was truncated. Continue from its end, preserving the format. Return only the remaining text. Do not call tools.";
   // Keep the original evidence. When a full report cannot be inserted back into
   // the transcript, hand off its suffix without splitting a surrogate pair.
-  const allowance = (availableTokens - 64) * 3 - Buffer.byteLength(instruction);
+  const allowance = availableTokens === undefined ? Buffer.byteLength(partial) : (availableTokens - 64) * 3 - Buffer.byteLength(instruction);
   if (allowance < 1) return;
   const bytes = Buffer.from(partial);
   let start = Math.max(0, bytes.length - allowance);

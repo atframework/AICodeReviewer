@@ -211,7 +211,7 @@ export async function triageIssue(issue: IssueDetails, options: IssueTriageOptio
         { role: "system", content: options.systemPrompt ?? DEFAULT_TRIAGE_PROMPT },
         { role: "user", content: userPrompt },
       ],
-      limits: { maxTokens: 512, currency: "USD" },
+      limits: { currency: "USD" },
     },
     call,
   );

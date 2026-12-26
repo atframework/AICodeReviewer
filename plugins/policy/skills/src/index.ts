@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { createSdkError, definePlugin, digestStructured, ErrorCode, Port, type BindingId, type BodyRef, type Call, type ContributionId } from "@aicr/plugin-sdk";
 import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
-import { MAX_SKILL_MODEL_SOURCE_BYTES, parseSkillFrontmatter, type SkillSelector, type SkillSummarizer } from "@aicr/plugin-sdk/skills";
+import { parseSkillFrontmatter, type SkillSelector, type SkillSummarizer } from "@aicr/plugin-sdk/skills";
 
 export { checkSkillAuditCoverage } from "./audit-coverage.js";
 export { generateMissingSkillDraft } from "./missing-skill-draft.js";
@@ -80,13 +80,13 @@ export function createHintSkillSelector(config: {
       const task = await config.readTask(taskRef, call);
       const allowed = new Set(catalog.map(({ id }) => id));
       const reply = await config.model.complete({
-        purpose: "skill_selection", modelRef: config.modelBinding, tools: [], limits: { currency: "USD", maxTokens: 512 },
+        purpose: "skill_selection", modelRef: config.modelBinding, tools: [], limits: { currency: "USD" },
         messages: [{ role: "system", content: SELECTION_PROMPT }, {
           role: "user", content: JSON.stringify({ task, catalog: catalog.map(({ id, name, preview }) => ({ id, name, preview })) }),
         }],
       }, call);
       try {
-        if (reply.finishReason !== "stop" || reply.toolCalls.length || Buffer.byteLength(reply.content) > 4096) throw Error("selection_output");
+        if (reply.finishReason !== "stop" || reply.toolCalls.length) throw Error("selection_output");
         const ids = selectionOutput.parse(JSON.parse(reply.content)).ids;
         if (ids.some((id) => !allowed.has(id))) throw Error("selection_alias");
         return [...new Set(ids)].map((id, index) => ({ id, rank: index + 1, reasonCode: "selected_by_model" }));
@@ -109,19 +109,18 @@ export function createSkillSummarizer(config: {
       if (!input.bodyRef.scope.startsWith(`resources:${encodeURIComponent(input.workspaceUid)}:`)) {
         throw createSdkError(ErrorCode.Denied, "errors.skill_summary_source_denied");
       }
-      if (input.bodyRef.byteLength > MAX_SKILL_MODEL_SOURCE_BYTES) throw createSdkError(ErrorCode.QuotaExceeded, "errors.skill_summary_source_too_large");
       const { body } = parseSkillFrontmatter(await config.readBody(input.bodyRef, call));
-      if (!body.trim() || Buffer.byteLength(body) > MAX_SKILL_MODEL_SOURCE_BYTES) {
+      if (!body.trim()) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.skill_summary_source_invalid");
       }
       const reply = await config.model.complete({
-        purpose: "skill_summary", modelRef: input.modelBinding, tools: [], limits: { currency: "USD", maxTokens: 1_536 },
+        purpose: "skill_summary", modelRef: input.modelBinding, tools: [], limits: { currency: "USD" },
         messages: [
           { role: "system", content: SUMMARY_PROMPT },
           { role: "user", content: JSON.stringify({ locale: input.locale, author: input.author, body }) },
         ],
       }, call);
-      if (reply.finishReason !== "stop" || reply.toolCalls.length || Buffer.byteLength(reply.content) > 16_384) {
+      if (reply.finishReason !== "stop" || reply.toolCalls.length) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.skill_summary_result_invalid");
       }
       try {

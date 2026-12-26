@@ -76,7 +76,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.engine.delegate` | 字面量 | `false` | 上下文插件压缩会话时由宿主管理委派 |
 | `plugin_platform.defaults.engine.allow_delegation`、`plugin_platform.workspaces.<id>.engine.allow_delegation` | boolean | `false` | 允许主审把已读代码行的核查交给受控子会话 |
 | `plugin_platform.defaults.engine.max_delegations`、`plugin_platform.workspaces.<id>.engine.max_delegations` | integer 0..128 | `24` | 每次评审可受理的不同临时核查数量 |
-| `plugin_platform.defaults.context.model_window_tokens`, `plugin_platform.workspaces.<id>.context.model_window_tokens` | int ≥ 1 | `128000` | 当前绑定模型的上下文窗口，单位为 token。 |
+| `plugin_platform.defaults.context.model_window_tokens`, `plugin_platform.workspaces.<id>.context.model_window_tokens` | int ≥ 1 | 省略 | 按候选能力计算，显式值可收窄窗口。 |
 | `plugin_platform.defaults.context.max_input_tokens`, `plugin_platform.workspaces.<id>.context.max_input_tokens` | int ≥ 1 | 未设置 | 提供方额外规定的输入上限。 |
 | `plugin_platform.defaults.context.reserve.output_tokens`, `plugin_platform.workspaces.<id>.context.reserve.output_tokens` | int ≥ 1 | `4096` | 用于规划压缩时机，实际生成上限另行计算。 |
 | `plugin_platform.defaults.context.reserve.tool_tokens`, `plugin_platform.workspaces.<id>.context.reserve.tool_tokens` | int ≥ 0 | `2048` | 计算压缩目标时为下一批工具回包预留的 token 数。 |
@@ -130,6 +130,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.knowledge.evaluation.compare_member_removal`、`plugin_platform.workspaces.<id>.knowledge.evaluation.compare_member_removal` | boolean | `false` | 对抽中的固定查询，逐一移除融合方案中的一个成员后再次检索。 |
 | `plugin_platform.defaults.knowledge.fusion.strategy`, `plugin_platform.workspaces.<id>.knowledge.fusion.strategy` | enum | `"weighted_rrf"` | `primary_only` 只查 LLM Wiki。 `fallback` 在 Wiki 无结果或失败时继续查其他启用库。 `weighted_rrf` 合并已有固定版本的结果。 |
 | `plugin_platform.defaults.knowledge.fusion.auto_optimize_authorized`, `plugin_platform.workspaces.<id>.knowledge.fusion.auto_optimize_authorized` | boolean | `true` | 是否允许在授权评估条件下自动灰度、发布与回退检索融合策略 |
+| `plugin_platform.defaults.knowledge.fusion.max_tokens`, `plugin_platform.workspaces.<id>.knowledge.fusion.max_tokens` | integer | — | 显式指定知识证据打包上限。缺省时不额外限制，已有模型窗口和输入预算仍生效。 |
 | `plugin_platform.defaults.knowledge.optimization.enabled`, `plugin_platform.workspaces.<id>.knowledge.optimization.enabled` | boolean | `true` | 是否允许适用评审选用经过验证的检索策略 |
 | `plugin_platform.defaults.knowledge.optimization.canary_percent`, `plugin_platform.workspaces.<id>.knowledge.optimization.canary_percent` | number | `10` | 使用候选策略的评审比例上限。设为 `0` 后停止向候选策略分配新评审 |
 | `plugin_platform.defaults.knowledge.optimization.targets`, `plugin_platform.workspaces.<id>.knowledge.optimization.targets` | list | `[ranking, fusion]` | 准备候选策略时允许调整的范围 |
@@ -144,7 +145,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.knowledge.periodic_audit.interval_minutes`、`plugin_platform.workspaces.<id>.knowledge.periodic_audit.interval_minutes` | integer | `15` | 同一仓库两次轮转之间的最短间隔，单位为分钟 |
 | `plugin_platform.defaults.knowledge.periodic_audit.cycle_days`、`plugin_platform.workspaces.<id>.knowledge.periodic_audit.cycle_days` | integer | `30` | 相邻两个轮检周期开启时间的最短间隔，单位为天 |
 | `plugin_platform.defaults.knowledge.periodic_audit.units_per_tick`、`plugin_platform.workspaces.<id>.knowledge.periodic_audit.units_per_tick` | integer | `64` | 单次轮转最多核查的文件或片段数 |
-| `plugin_platform.defaults.knowledge.periodic_audit.max_file_read_bytes`、`plugin_platform.workspaces.<id>.knowledge.periodic_audit.max_file_read_bytes` | integer | `33554432` | 定期轮检允许读取并切片的单文件字节上限。超过上限的文件保留为待核查。 |
+| `plugin_platform.defaults.knowledge.periodic_audit.max_file_read_bytes`、`plugin_platform.workspaces.<id>.knowledge.periodic_audit.max_file_read_bytes` | integer | 省略 | 可选单文件字节上限。超出时标明覆盖缺口。 |
 | `plugin_platform.defaults.knowledge.periodic_audit.extractor_chain`、`plugin_platform.workspaces.<id>.knowledge.periodic_audit.extractor_chain` | string | 未设置 | 从可信源码独立提取检查项的获准模型绑定。新增和更新还需设置 `knowledge.maintenance_chain` 以便裁决 |
 | `plugin_platform.defaults.background_budget.model_cost_ratio` | number 0..1 | `0.3` | 后台任务模型费用上限占正式评审费用的比例 |
 | `plugin_platform.defaults.background_budget.concurrency_ratio` | number 0..1 | `0.25` | 后台调用可使用的有效工作区模型名额比例。设为 0 时暂停后台模型调用。 |
@@ -167,6 +168,23 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.host.model_bindings.<id>.supported_reasoning_efforts` | string[] | 省略 | 仅列出此模型和协议均支持的值。为空时不显示选择器。 |
 | `plugin_platform.host.model_bindings.<id>.max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
 | `plugin_platform.host.model_bindings.<id>.context_window_tokens` | int ≥ 1 | 省略 | 绑定实际支持的输入与输出总窗口。 |
+| `plugin_platform.host.model_bindings.<id>.max_input_tokens` | int ≥ 1 | 省略 | 可选的独立输入上限。 |
+| `plugin_platform.host.model_bindings.<id>.catalog_provider` | string | 省略 | 限定离线目录中的提供方标识。仍须匹配端点与模型。 |
+| `plugin_platform.host.model_bindings.<id>.supports_json_object` | boolean | 省略 | 仅在网关支持 JSON 对象模式时开启，知识任务仍校验证据。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.provider` | string | 省略 | 已核验缓存对应的协议。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.model` | string | 省略 | 实际请求中的模型标识。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.endpoint` | URL | 省略 | 缓存所对应的完整网关地址。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.api_key_env` | string | 省略 | 对应账号的凭据引用，须与绑定一致。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.api_version` | string | 省略 | 绑定使用的 API 版本。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.vertex_project` | string | 省略 | 导入记录的 Vertex 项目 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.vertex_location` | string | 省略 | 导入记录的 Vertex 区域 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.aws_region` | string | 省略 | 导入记录的 AWS 区域 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.version` | string | 省略 | 管理员导入的能力快照版本。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.fetched_at` | integer | 省略 | 获取时间，Unix 毫秒。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.expires_at` | integer | 省略 | 失效时间，Unix 毫秒，必须晚于获取时间。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.context_window_tokens` | int ≥ 1 | 省略 | 共享输入与输出窗口。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.max_input_tokens` | int ≥ 1 | 省略 | 已核验的最大输入量。 |
+| `plugin_platform.host.model_bindings.<id>.capability_cache.max_output_tokens` | int ≥ 1 | 省略 | 已核验的最大输出量。 |
 | `plugin_platform.host.model_bindings.<id>.supports_tools` | boolean | 省略 | 模型是否接受工具定义及回包。 |
 | `plugin_platform.defaults.model_chains.<id>[].binding`、`plugin_platform.defaults.model_chains.<id>.primary.binding`、`plugin_platform.defaults.model_chains.<id>.fallbacks[].binding`、`plugin_platform.workspaces.<id>.model_chains.<id>[].binding`、`plugin_platform.workspaces.<id>.model_chains.<id>.primary.binding`、`plugin_platform.workspaces.<id>.model_chains.<id>.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
 | `plugin_platform.defaults.model_chains.<id>[].reasoning_effort`、`plugin_platform.defaults.model_chains.<id>.primary.reasoning_effort`、`plugin_platform.defaults.model_chains.<id>.fallbacks[].reasoning_effort`、`plugin_platform.workspaces.<id>.model_chains.<id>[].reasoning_effort`、`plugin_platform.workspaces.<id>.model_chains.<id>.primary.reasoning_effort`、`plugin_platform.workspaces.<id>.model_chains.<id>.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
@@ -198,7 +216,8 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.feedback.classification_chain[].max_output_tokens`、`plugin_platform.defaults.feedback.classification_chain.primary.max_output_tokens`、`plugin_platform.defaults.feedback.classification_chain.fallbacks[].max_output_tokens`、`plugin_platform.workspaces.<id>.feedback.classification_chain[].max_output_tokens`、`plugin_platform.workspaces.<id>.feedback.classification_chain.primary.max_output_tokens`、`plugin_platform.workspaces.<id>.feedback.classification_chain.fallbacks[].max_output_tokens` | int ≥ 1 | 省略 | 绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。 |
 | `plugin_platform.defaults.feedback.classification_chain.retry.max_attempts`、`plugin_platform.workspaces.<id>.feedback.classification_chain.retry.max_attempts` | 1–10 | `3` | 包括首次发送，受循环守卫进一步限制。 |
 | `plugin_platform.defaults.feedback.confidence_threshold`、`plugin_platform.workspaces.<id>.feedback.confidence_threshold` | 0–1 | `0.8` | 低于阈值的自然语言判读送人工复核。 |
-| `plugin_platform.defaults.feedback.authorized_members.<id>.<id>`、`plugin_platform.workspaces.<id>.feedback.authorized_members.<id>.<id>` | map | 省略 | 平台、已验证外部账号到稳定成员 ID 的映射。 |
+| `plugin_platform.defaults.feedback.authorized_members.<id>.<id>`、`plugin_platform.workspaces.<id>.feedback.authorized_members.<id>.<id>` | map | 省略 | 旧成员映射仅供迁移核对。反馈权限由目标仓库和有效例外决定。 |
+| `plugin_platform.defaults.feedback.tenant_ids.<id>`、`plugin_platform.workspaces.<id>.feedback.tenant_ids.<id>` | map | 省略 | 飞书或企业微信的受信租户标识，用于核对账号绑定和回调。 |
 | `plugin_platform.defaults.feedback.application_ids.<id>`、`plugin_platform.workspaces.<id>.feedback.application_ids.<id>` | map | 省略 | 各平台应用身份，用于识别提及。 |
 | `plugin_platform.defaults.model_chain.primary.binding`、`plugin_platform.defaults.model_chain.fallbacks[].binding` | string | 必填 | 已授权的模型绑定别名。 |
 | `plugin_platform.defaults.model_chain.primary.reasoning_effort`、`plugin_platform.defaults.model_chain.fallbacks[].reasoning_effort` | string | 省略 | 此候选独立的思考强度。省略时不发送。 |
@@ -299,8 +318,8 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.agent_resources.extra_sources[].ref`、`plugin_platform.workspaces.<id>.agent_resources.extra_sources[].ref` | string | — | 附加资源仓库使用的固定引用 |
 | `plugin_platform.defaults.agent_resources.extra_sources[].namespace`、`plugin_platform.workspaces.<id>.agent_resources.extra_sources[].namespace` | string | — | 区分附加资源 ID 的命名空间 |
 | `plugin_platform.defaults.agent_resources.required`、`plugin_platform.workspaces.<id>.agent_resources.required` | string[] | 空 | 缺失时阻止评审继续的资源 ID |
-| `plugin_platform.defaults.agent_resources.limits.max_entries`、`plugin_platform.workspaces.<id>.agent_resources.limits.max_entries` | integer | 262144 | 资源发现阶段所有来源合计扫描的最大树条目数 |
-| `plugin_platform.defaults.agent_resources.limits.max_bytes`、`plugin_platform.workspaces.<id>.agent_resources.limits.max_bytes` | integer | 1073741824 | 所有来源合计允许新增传输的字节数 |
+| `plugin_platform.defaults.agent_resources.limits.max_entries`、`plugin_platform.workspaces.<id>.agent_resources.limits.max_entries` | integer | 省略 | 资源发现阶段所有来源合计扫描的最大树条目数 |
+| `plugin_platform.defaults.agent_resources.limits.max_bytes`、`plugin_platform.workspaces.<id>.agent_resources.limits.max_bytes` | integer | 省略 | 所有来源合计允许新增传输的字节数 |
 | `plugin_platform.defaults.agent_resources.limits.page_size`、`plugin_platform.workspaces.<id>.agent_resources.limits.page_size` | integer | 2048 | 每个发现请求最多读取的条目数 |
 | `plugin_platform.defaults.agent_resources.limits.deadline_ms`、`plugin_platform.workspaces.<id>.agent_resources.limits.deadline_ms` | integer | 1800000 | 资源准备时间上限，单位毫秒，同时受评审总期限约束 |
 | `plugin_platform.workspaces.<id>.specialists` | object | 继承 | 覆盖启用的专项角色与单次评审的并发上限。 |

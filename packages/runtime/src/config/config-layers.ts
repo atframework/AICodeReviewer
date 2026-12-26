@@ -143,13 +143,13 @@ export function replaceLayer(layers: Layers, scope: Scope, workspace: string, la
 
 // Null in a patch removes a DB override. $inherit masks a workspace file
 // override too. Arrays are whole values, so [] has independent meaning.
-function merge(base: Fields, patch: Fields, editing = false, parent = ""): Fields {
+export function merge(base: Fields, patch: Fields, editing = false, parent = ""): Fields {
   const out = { ...base };
   for (const [key, value] of Object.entries(patch)) {
     if (!validKey(key)) invalid();
     if (editing && value === null && !secretNames.includes(key) || !editing && inherited(value)) {
       delete out[key];
-    } else if (parent === "model_chains") {
+    } else if (parent === "model_chains" || key === "capability_cache" && object(value)) {
       // A chain definition is atomic; never inherit omitted fallbacks or retry limits.
       out[key] = value;
     } else if (object(value) && !inherited(value)) {
@@ -203,6 +203,19 @@ export function editLayer(base: Fields, previous: Fields, patch: Fields, scope: 
   for (const name of Object.keys(patch)) if (!writable(scope, name, admin)) denied();
   validatePatch(patch, schema[scope], scope, 0);
   const next = merge(previous, structuredClone(patch), true);
+  // Pin an imported cache to the actual account reference in this preview.
+  // Never implicitly re-bind a previously imported cache on credential rotation.
+  if (scope === "host" && object(patch.model_bindings) && object(next.model_bindings)) {
+    const host = materialize(merge(base, next), schema.host, ["host", ""], new Map()) as Fields;
+    for (const [alias, edit] of Object.entries(patch.model_bindings)) {
+      if (!object(edit) || !object(edit.capability_cache)) continue;
+      if (Object.hasOwn(edit.capability_cache, "api_key")) denied();
+      const binding = next.model_bindings[alias];
+      const actual = object(host.model_bindings) && host.model_bindings[alias];
+      if (!object(binding) || !object(binding.capability_cache) || !object(actual)) invalid();
+      if (actual.api_key_env) binding.capability_cache.api_key_env = actual.api_key_env;
+    }
+  }
   guardDestinations(merge(base, previous), merge(base, next));
   return next;
 }
@@ -257,8 +270,13 @@ export function buildConfig(baseline: PluginPlatformConfig, layers: Layers): Plu
     for (const workspace of names.size ? names : ["default"]) resolveWorkspacePlatformConfig(config, workspace);
     refs.set(config, credentials);
     return config;
-  } catch {
-    // Schema exceptions include the rejected input, possibly a credential.
+  } catch (error) {
+    // Only return a validated field path. Zod messages can echo secrets.
+    const path = error instanceof z.ZodError ? error.issues[0]?.path.map(String).join(".") :
+      error instanceof Error ? /^errors\.(?:unsupported_reasoning_effort|model_output_limit) (.+)$/u.exec(error.message)?.[1] : undefined;
+    if (path && /^[\w.[\]-]{1,256}$/u.test(path)) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.config_validation_failed", { args: { field: path } });
+    }
     return invalid("errors.config_validation_failed");
   }
 }

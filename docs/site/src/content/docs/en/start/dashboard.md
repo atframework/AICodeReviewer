@@ -16,11 +16,11 @@ After sign-in, the server persists only the SHA-256 digest of the session ID in 
 
 Once signed in, the global top bar shows the application title, an authorized workspace selector (switching workspaces refreshes every panel), the active config generation badge (`File baseline (v1.0.0)` when no database revision has been published yet), an in-place `zh-CN`/`en` language switcher, the signed-in user and role badge, and a sign-out button.
 
-The dashboard has 13 tabs.
+On a small screen, expand **Menu** to view your account, role and configuration generation. Switching workspaces resets the selection and cancels outstanding requests. The dashboard has 13 tabs.
 
 1. **Overview**: workspace review totals, success rate and findings count, active workers and model slot usage, daily spend and background budget, service health and mounted route count, operational alerts, and recent reviews.
 2. **Projects**: every workspace authorized for the current user, including Git/SVN/P4 repository bindings, language, model chain, knowledge bases, enabled output channels, and latest review, with search filtering and one-click workspace switching.
-3. **Live & Replay**: three-column task DAG, two-version plan switcher, live SSE event stream, and audited body inspector, with steering/follow-up input and operator-confirmed manual skill loading.
+3. **Live & Replay**: task dependencies, plan version switcher, live SSE stream and an on-demand body inspector, with steering/follow-up input and operator-confirmed manual skill loading.
 4. **Events & Queue**: redacted webhook/trigger admission, deduplication, ignore, and rejection logs filtered by status (7-day retention sweep), plus queue summaries and authorized dead-letter retry or cancellation.
 5. **Models**: redacted deployment `model_bindings` (provider, endpoint, model, rate-limit pool, reference pricing, credential env var name, and injected status — never secret values) alongside the workspace's complex and fast slot chains.
 6. **Plugins & Routes**: built-in and managed workspace plugins, authorized uninstall preview with durable receipts, and all mounted `shared` and `workspace` dynamic routes.
@@ -28,13 +28,19 @@ The dashboard has 13 tabs.
 8. **Knowledge**: multi-KB comparison with dynamic baseline switching, defect drill-down, instance status, partitioned audit progress, learning impact, strategy auto-optimization, and entry version lookup/restore.
 9. **Config** shows effective values and their sources. Edit individual layers, preview a migration, publish, roll back or export settings.
 10. **Templates**: bilingual parity status (`zh-CN` / `en`) across every built-in plugin prompt and render template, with safe side-by-side content preview.
-11. **Budget & Retention**: 30% background cost cap, 25% background concurrency cap, model slot usage, and 7-day execution detail and plugin uninstall purge progress.
+11. **Budget & Retention**: available background funds under the current policy, model slot usage, free disk space and plugin cleanup progress.
 12. **Improvements & global evaluation** brings together evaluations, feedback and issues from authorized projects.
 13. **Audit log** lists administrative events by type.
+
+## Find plugins and routes
+
+Switch between **Plugins** and **Routes**. Each page has 20 entries by default, with options for 50 or 100. Search by name, instance or path. Filter by type, method, status and workspace. Select a plugin name to see its full contributions, instance and available actions. Select the route count to open linked routes, then select a route owner to find its plugin. Use browser Back to return to the source page. Inventory or permission changes can reset the list to the first authorized page.
 
 ## Publish a revision or migrate an earlier record
 
 Platform administrators manage host model bindings and shared defaults. Workspace administrators may edit permitted overrides for their own workspace. Select the workspace and layer, then check the effective values and their sources. Define a shared chain once in `plugin_platform.defaults.model_chains`. An override replaces a named chain in full. Include every candidate, its reasoning effort and the retry limit you want to keep.
+
+Search effective values by field, override, change or error. The form and JSON editor share one draft. After editing JSON, choose **Apply JSON to form**. Use the dedicated fields for credentials. When switching bindings, choose an effort supported by that model. Leave the output limit empty to use the available model capacity, context and budget. Expand the model changes to compare each candidate's capacity and input and output rates. The editor retains your draft on conflict. Record the changes you want to keep before refreshing.
 
 Editing a workspace's evaluation weights replaces its entire `eval_candidates` list. The form keeps inherited inline chains and their settings intact. API clients should start from the redacted `editorValues` in the workspace's `GET /api/admin/effective-config` response. The `inline:` identifiers in the runtime view are internal and cannot be submitted as model names.
 
@@ -53,7 +59,9 @@ Members with review read access and configuration write access can label routing
 
 Select one workspace to review low-confidence feedback from [chat replies](/en/integrations/im-bots/) and [repository comments](/en/integrations/vcs-providers/). Check the report and finding, then confirm the classification, correct it or ignore the message. Compare total classification calls with calls of unknown cost before interpreting the expense figures.
 
-Filter the **Audit log** by sign-in activity, sensitive content access, configuration, issue disposition or feedback. Across workspaces, the list and totals only cover authorized projects. **Plugins & Routes** distinguishes registered built-ins from mounted instances. A shared endpoint appears only when an authorized workspace has a corresponding binding.
+In **Feedback access**, check callback and delivery status. Repository writers and members with higher permissions can provide feedback by default. Workspace administrators can grant time-limited exceptions to individual readers for a particular repository, record a reason and revoke an exception. The legacy list is for migration review only. A platform administrator can initiate a binding challenge. Before it expires, the member must reply to the original IM message and mention the app in a repository comment, using the respective codes. Bind once across workspaces. Each message still requires authorization for its target repository. Messages awaiting a permission check do not count toward scores.
+
+Filter the **Audit log** by sign-in activity, sensitive content access, configuration, issue disposition, knowledge recovery or feedback. Set a time range and search for actors, actions or correlation IDs. Across workspaces, the list and totals only cover authorized projects. **Plugins & Routes** distinguishes registered built-ins from mounted instances. A shared endpoint appears only when an authorized workspace has a corresponding binding.
 
 ## Live review details
 
@@ -61,7 +69,9 @@ In **Live & Replay**, select a review, then select a plan version, node, and eve
 
 Members with review read access can inspect details in that workspace. By default, the service retains details for seven days from the end of analysis. Set `retention.execution_details_days` globally or per workspace. An expired detail request returns HTTP 410 while retaining the minimal reconciliation summary. See the [configuration reference](/en/reference/config-fields/).
 
-The event stream resumes from the last event sequence. The browser reconnects after a short interruption and uses the same cursor when routed to another service instance. A permission change closes the stream on its next authorization check. The browser clears the accessed details when the server returns a denial.
+On mobile, selecting a run opens its events. Choose **Tasks & input** to switch nodes. Open an event to read its body and close it to return focus to that row. Scrolling back pauses following. Choose **Latest** to resume. The timeline shows up to 100 events per segment. Search by keyword or filter by stage or failure. Event links include the run ID and sequence.
+
+The event stream resumes from the last contiguous sequence. The browser reconnects after a short interruption and uses the same cursor when routed to another service instance. A permission change closes the stream on its next authorization check. The browser clears the accessed details when the server returns a denial.
 
 With the `review:steer` or `review:followUp` permission, you can send a message to an active primary review or specialist node. A steering message joins the session after the current batch of tools finishes. A follow-up starts once the current loop settles. The panel shows whether the message was accepted, added to the session, or discarded. Pending messages expire after 30 minutes or when authorization is revoked. If the node advances before submission, check the current target and submit again.
 
@@ -69,7 +79,11 @@ With the `review:steer` or `review:followUp` permission, you can send a message 
 
 **Budget & Retention** shows the workspace's current UTC day, formal review spend, background limit, settled usage, open reservations, and calls with unknown cost. The capacity line shows active model requests by purpose and formal requests waiting for a slot. The same view lists plugin datasets pending purge, datasets whose purge was verified, and the retention period after plugin uninstall. Viewing these figures requires configuration read access.
 
-Use **Templates** to check bilingual template parity.
+Expand **Background holds and settlements** to see open calls across UTC days. Select a date or enter the original UTC date and physical call ID to check the settlement. Calls with unknown costs still need reconciliation. Reclaimable space remains unknown if the dataset provides no size estimate.
+
+In **Templates**, filter by name or language and show only mismatches to find missing translations. On mobile the preview button appears at the top of each entry.
+
+In **Knowledge**, check **Audit progress** for pinned revisions, incomplete units and failure reasons. In **Maintenance & history**, enter the repository, source revision and delta key. Check uncovered paths, remaining parts and estimated input. Only an eligible preview offers confirmation. Changing any input invalidates that preview.
 
 Members with `plugin-data:uninstall` can preview and uninstall approved standalone trigger instances for their workspace from **Plugins & Routes**. The preview lists the retention period for each private file dataset. On confirmation, the service issues a receipt with the scheduled purge times. Set `retention.plugin_uninstall_days` globally or per workspace.
 
@@ -116,7 +130,7 @@ Every `/api/admin/*` endpoint accepts both a signed-in session cookie (with Same
 | `POST /api/admin/queue/<jobId>/retry` | Authorized dead-letter job retry (requires workspace admin permission) |
 | `POST /api/admin/queue/<jobId>/cancel` | Authorized queued/active job cancellation (requires workspace admin permission) |
 | `GET /api/admin/routes` | Use `workspace=all` for authorized routes or specify one workspace to include its own and shared routes |
-| `GET /api/admin/plugins` | Built-in registrations and authorized mounts, with support for `workspace=all` |
+| `GET /api/admin/plugins` | Built-in and hosted plugins. Both inventories accept `workspace=all`, `limit`, `cursor`, `q`, `type`, `status` and `owner`. Use a plugin row’s `key` as `detail` for its details. Stale cursors return `409` |
 | `GET /api/admin/templates` | Bilingual parity status (`locales`, `parityOk`) and safe preview text for all built-in templates |
 | `GET /api/admin/config/schema` | Field types, constraints, inheritance and permissions for this scope |
 | `GET /api/admin/effective-config` | Redacted values, sources, active generation and persistent head |
@@ -129,7 +143,11 @@ Every `/api/admin/*` endpoint accepts both a signed-in session cookie (with Same
 | `GET /api/admin/improvements` | Filter issue cards, including `workspace=all` |
 | `GET /api/admin/improvements/<cardId>` | Read one card and its disposition history |
 | `POST /api/admin/improvements/<cardId>/<action>` | Submit `version` with `resolve`, `withdraw` or `close` |
-| `GET /api/admin/audit` | Filter and paginate with `type`, `cursor` and `limit` |
+| `GET /api/admin/audit` | Filter by `type`, `query`, `from` and `to` with millisecond timestamps. Page with `cursor` and `limit` |
+| `GET /api/admin/budget/reservations` | Query receipts by `utcDate`, `physicalCallId` and `offset`. Omit the date for open holds |
+| `POST /api/admin/knowledge/recovery` | Preview a maintenance delta. To confirm, submit the returned `previewId` as `confirm` |
+| `GET /api/admin/feedback/access` | Applications, reader exceptions and visible account bindings for the workspace |
+| `POST /api/admin/feedback/access` | Grant or revoke exceptions, start a two-channel challenge or unlink an account |
 | `GET /api/admin/runs` | Workspace review list with a pagination cursor |
 | `GET /api/admin/runs/<id>/timeline` | Event headers after the optional `afterSeq` cursor |
 | `GET /api/admin/runs/<id>/stream` | Server-sent events. Resume with `Last-Event-ID` or `afterSeq`. |

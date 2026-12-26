@@ -62,6 +62,9 @@ export interface PiEngineConfig {
   readonly readToolResult?: (contentRef: string) => string | undefined;
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
+  /** Production dispatch resolves the actual candidate after Pi has planned
+   * its context. Do not impose the primary's window on a larger fallback. */
+  readonly dispatcherCalculatesOutput?: boolean;
   readonly triggerTokens?: number;
   readonly autoCompact?: boolean;
   readonly context?: ContextExecutionConfig;
@@ -198,7 +201,13 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
   const checkpoints = new Map<string, SavedSession>();
 
   const execution = config.context ?? DEFAULT_CONTEXT_EXECUTION_CONFIG;
-  const contextWindow = config.contextWindow ?? execution.model_window_tokens;
+  const configuredWindow = config.contextWindow ?? execution.model_window_tokens;
+  // Pi needs a numeric window for its local compactor even if the gateway
+  // omits capability metadata. This planning horizon never enters the wire.
+  const contextWindow = configuredWindow ??
+    Math.max(Math.ceil(execution.compaction.trigger_tokens * 100 / execution.compaction.threshold_percent),
+      execution.max_input_tokens ?? 0) +
+    execution.reserve.output_tokens + execution.reserve.safety_tokens;
   const outputReserve = Math.min(config.maxOutputTokens ?? Infinity, execution.reserve.output_tokens);
   const budget = computeContextBudget({
     contextWindow,
@@ -210,6 +219,9 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
     targetRatio: execution.compaction.target_ratio,
     ...(execution.max_input_tokens !== undefined ? { maxInputTokens: execution.max_input_tokens } : {}),
   });
+  // The SDK needs a planning horizon, but the configured compaction trigger
+  // is not evidence that a gateway rejects larger requests.
+  const inputBound = configuredWindow !== undefined || execution.max_input_tokens !== undefined ? budget.hardLimit : undefined;
   const reserveTokens = computePiReserveTokens(contextWindow, budget.triggerThreshold, outputReserve);
 
   function createSessionRecord(spec: SessionSpec, call: Call, entries?: readonly FileEntry[]): ActivePiSession {
@@ -222,7 +234,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
         enabled: config.autoCompact ?? execution.compaction.auto,
         reserveTokens,
         keepRecentTokens: config.prepareContextCandidate
-          ? Math.max(piRecentTokens, Math.min(BILLION_CONTEXT_RECENT_TOKENS, Math.floor(budget.hardLimit / 3)))
+          ? Math.max(piRecentTokens, inputBound === undefined ? BILLION_CONTEXT_RECENT_TOKENS : Math.min(BILLION_CONTEXT_RECENT_TOKENS, Math.floor(inputBound / 3)))
           : piRecentTokens,
       },
     });
@@ -471,7 +483,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
                 const bytes = Buffer.byteLength(JSON.stringify(messages[index]!));
                 return total + Math.max(estimateTokens(message), Math.ceil(bytes / 3)) + (messages[index]?.toolContextTokens ?? 0) + 4;
               }, toolTokens + 16);
-              if (inputTokens > budget.hardLimit) {
+              if (inputBound !== undefined && inputTokens > inputBound) {
                 throw createSdkError(ErrorCode.ContextOverflow, "errors.pi_context_limit_exceeded", {
                   args: { inputTokens, hardLimit: budget.hardLimit },
                 });
@@ -495,14 +507,14 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
                 leaf: rec!.leaf,
                 digest: digestStructured(prefixSegments.map((s) => s.digest)),
                 segments: prefixSegments,
-                hardLimit: budget.hardLimit,
+                hardLimit: inputBound ?? Math.max(budget.hardLimit, inputTokens),
                 target: budget.targetTokens,
               }, scopedCall);
               const prefixDiff = prefixPlan && lastPrefixPlan ? await prefixPolicy.explain(lastPrefixPlan, prefixPlan, scopedCall) : undefined;
               await emit("model.request", {
                 turn: input.turn.turn + sends - 1, purpose, modelRef: model.id,
                 messages: messages.map(({ role, content, toolCalls, toolCallId }) => ({ role, content, toolCalls, toolCallId })), tools: requestTools,
-                inputTokens, toolTokens, hardLimit: budget.hardLimit, triggerThreshold: budget.triggerThreshold,
+                inputTokens, toolTokens, hardLimit: inputBound, triggerThreshold: budget.triggerThreshold,
                 ...(prefixPlan ? { prefixDigest: prefixPlan.prefixDigest, stablePrefixSegments: prefixPlan.stablePrefixIds.length } : {}),
                 ...(prefixDiff ? { firstDiffSegmentId: prefixDiff.firstDiffSegmentId, prefixDiffReason: prefixDiff.reasonCode } : {}),
               });
@@ -510,24 +522,23 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               let partial = "";
               let reply: ModelReply;
               for (let continuation = 0; ; continuation++) {
-                const extra = continuation ? nextOutputPrompt(partial, budget.hardLimit - inputTokens + toolTokens) : [];
+                const extra = continuation ? nextOutputPrompt(partial, inputBound === undefined ? undefined : inputBound - inputTokens + toolTokens) : [];
                 const tokens = continuation && extra
                   ? inputTokens - toolTokens + Math.ceil(Buffer.byteLength(JSON.stringify(extra)) / 3) + 8
                   : inputTokens;
                 const maxTokens = Math.min(
-                  contextWindow - execution.reserve.safety_tokens - tokens,
+                  config.dispatcherCalculatesOutput ? Infinity : (configuredWindow ?? Infinity) - execution.reserve.safety_tokens - tokens,
                   config.maxOutputTokens ?? Infinity,
                   rec!.spec.limits.maxTokens ?? Infinity,
                   input.turn.remaining.maxTokens ?? Infinity,
-                  summary ? Math.max(1, Math.floor(budget.targetTokens / 2)) : Infinity,
                 );
-                if (!extra || tokens > budget.hardLimit || maxTokens < 1) {
+                if (!extra || (inputBound !== undefined && tokens > inputBound) || maxTokens < 1) {
                   throw createSdkError(ErrorCode.InvalidContract, "errors.pi_incomplete_response");
                 }
                 if (continuation) {
                   sends++;
                   await emit("model.request", { turn: input.turn.turn + sends - 1, purpose, modelRef: model.id,
-                    outputContinuation: true, inputTokens: tokens, toolTokens: 0, hardLimit: budget.hardLimit });
+                    outputContinuation: true, inputTokens: tokens, toolTokens: 0, hardLimit: inputBound });
                 }
                 modelSignal.throwIfAborted();
                 if (remainingCost <= 0) throw createSdkError(ErrorCode.QuotaExceeded, "errors.model_output_budget");
@@ -535,7 +546,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
                   purpose, modelRef: rec!.spec.modelBinding, messages: [...messages, ...extra],
                   ...(continuation ? { outputContinuation: true } : { tools: requestTools }),
                   ...(prefixPlan && !continuation ? { cacheHint: { stablePrefixSegments: prefixPlan.stablePrefixIds.length } } : {}),
-                  limits: { ...rec!.spec.limits, maxTokens, ...(Number.isFinite(remainingCost) ? { costMicros: remainingCost } : {}) },
+                  limits: { ...rec!.spec.limits, ...(Number.isFinite(maxTokens) ? { maxTokens } : {}), ...(Number.isFinite(remainingCost) ? { costMicros: remainingCost } : {}) },
                 }, { ...scopedCall, signal: modelSignal });
                 rec!.confirmedCallIds.push(reply.requestId);
                 if (Number.isFinite(remainingCost)) {
@@ -599,14 +610,16 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               if (reply.toolCalls.length && reply.toolContinuation) {
                 rec!.toolContinuations.set(continuationKey(message), reply.toolContinuation());
               }
-              if (!summary) resultBudgets = allocateToolBatchBudgets({
-                availableTokens: Math.max(0, budget.hardLimit - inputTokens - estimateTokens(message) - 4),
-                items: reply.toolCalls.map(({ id, name }) => ({
+              if (!summary) {
+                const items = reply.toolCalls.map(({ id, name }) => ({
                   toolCallId: id, minStatusTokens: TOOL_STATUS_TOKENS,
                   maxItemTokens: Math.max(TOOL_STATUS_TOKENS,
                     Math.ceil((tools.find((tool) => tool.name === name)?.maxResultBytes ?? 0) / 3)),
-                })),
-              });
+                }));
+                resultBudgets = allocateToolBatchBudgets({ items, availableTokens: inputBound === undefined
+                  ? items.reduce((sum, item) => sum + item.maxItemTokens, 0)
+                  : Math.max(0, inputBound - inputTokens - estimateTokens(message) - 4) });
+              }
               if (!summary && isOverflow(failure?.error)) failure = undefined;
               stream.push({ type: "start", partial: { ...message, content: [] } });
               stream.push({ type: "done", reason: message.stopReason as "stop" | "length" | "toolUse", message });
@@ -629,7 +642,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
         if (!model) throw createSdkError(ErrorCode.NotFound, "errors.pi_model_not_found");
         const toolCatalogueTokens = tools.length ? Math.ceil(Buffer.byteLength(JSON.stringify(tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })))) / 3) : 0;
         const compaction = createPiCompactionHooks({
-          manager: rec!.sessionManager, hardLimit: budget.hardLimit, toolsTokens: toolCatalogueTokens, signal, emit,
+          manager: rec!.sessionManager, hardLimit: inputBound, toolsTokens: toolCatalogueTokens, signal, emit,
           backend: config.contextBackend ?? ContextBackend.Pi,
           resumingOverflow: () => resumingOverflow,
           saveParent: config.recordBoundary ? saveBoundary : async () => {},

@@ -95,6 +95,20 @@ it("routes five verified callbacks through local HTTP, the background classifier
     const raw = Buffer.concat(chunks).toString("utf8");
     const route = req.url!.split("/")[1]!;
     res.setHeader("content-type", "application/json");
+    if (req.method === "GET") {
+      const authorized = route === "gitlab" ? req.headers["private-token"] === token :
+        req.headers.authorization === (route === "gitea" ? "token " : "Bearer ") + token;
+      if (!authorized) { res.writeHead(401).end(); return; }
+      const user = { id: 27, login: "alice", type: "User" };
+      if (req.url === "/github/user/27") res.end(JSON.stringify(user));
+      else if (req.url === "/gitea/users/search?uid=27") res.end(JSON.stringify({ data: [user] }));
+      else if (req.url === "/gitlab/projects/org%2Fpayments/members/all/27") res.end(JSON.stringify({ id: 27, state: "active", access_level: 30 }));
+      else if (req.url === "/gitlab/users/27") res.end(JSON.stringify({ id: 27, state: "active", bot: false }));
+      else if (/^\/(github|gitea)\/repos\/org\/payments\/collaborators\/alice\/permission$/u.test(req.url!)) {
+        res.end(JSON.stringify({ permission: "write", user }));
+      } else res.writeHead(404).end();
+      return;
+    }
     if (platforms.some((provider) => provider === route)) {
       output.set(route, raw);
       if (route === "wecom") res.end(JSON.stringify({ errcode: 0, msgid: "wx-parent", aibotid: app, chatid: "wx-chat" }));
@@ -139,7 +153,7 @@ it("routes five verified callbacks through local HTTP, the background classifier
         feedback: {
           classification_chain: "classify-fixture", confidence_threshold: 0.8,
           application_ids: Object.fromEntries(platforms.map((name) => [name, app])),
-          authorized_members: Object.fromEntries(platforms.map((name) => [name, { "27": "alice" }])),
+          tenant_ids: { feishu: "tenant", wecom: app },
         },
       },
       workspaces: {
@@ -158,12 +172,13 @@ it("routes five verified callbacks through local HTTP, the background classifier
         outside: {},
       },
     } }));
-    const machine = randomUUID(), admin = randomUUID(), viewer = randomUUID();
+    const machine = randomUUID(), admin = randomUUID(), viewer = randomUUID(), platform = randomUUID();
     server = await createPluginPlatformServer({
       dataDir: join(dir, "data"), platformConfig: config, modelEndpoint: { baseUrl: endpoint, apiKey: "fixture" },
       auth: { users: [], apiTokens: [
         { tokenId: "machine", tokenSha256: hashApiToken(machine), audience: "machine-api", scopes: ["review:create", "review:read"], workspaces: [workspace] },
         { tokenId: "admin", tokenSha256: hashApiToken(admin), audience: "admin-api", scopes: ["workspace_admin"], workspaces: [workspace] },
+        { tokenId: "platform", tokenSha256: hashApiToken(platform), audience: "admin-api", scopes: ["platform_admin"], workspaces: [workspace] },
         { tokenId: "viewer", tokenSha256: hashApiToken(viewer), audience: "admin-api", scopes: ["workspace_viewer"], workspaces: [workspace] },
       ] },
     });
@@ -174,11 +189,13 @@ it("routes five verified callbacks through local HTTP, the background classifier
       targetRef: { base, head },
     }) });
     expect(review.status, await review.clone().text()).toBe(202);
-    const { runId } = await review.json();
+    const { runId } = await review.json() as { runId: string };
     await expect.poll(async () => {
       const response = await fetch(url + "/api/reviews/" + runId, { headers: auth(machine) });
-      const { run, deliveries } = await response.json();
-      return [run.status, run.errorCode, run.report?.findings.length, deliveries.filter((d: {state:string}) => d.state === "confirmed").length];
+      const { run, deliveries } = await response.json() as {
+        run: { status: string; errorCode?: string; report?: { findings: unknown[] } }; deliveries: { state: string }[];
+      };
+      return [run.status, run.errorCode, run.report?.findings.length, deliveries.filter((d) => d.state === "confirmed").length];
     }, { timeout: 10_000 }).toEqual(["completed", undefined, 1, 5]);
     const anchor = reportAnchor("rpt-" + runId);
     expect(output.size).toBe(5);
@@ -197,7 +214,7 @@ it("routes five verified callbacks through local HTTP, the background classifier
         merge_request: { iid: 8, last_commit: { id: head } },
         object_attributes: { id: 77, noteable_type: "MergeRequest", author_id: 27, action: "create", note: "@review-bot correct" } },
       feishu: {
-        header: { event_type: "im.message.receive_v1", token, app_id: app, event_id: "event-inbound" },
+        header: { event_type: "im.message.receive_v1", token, app_id: app, event_id: "event-inbound", tenant_key: "tenant" },
         event: { sender: { sender_type: "user", sender_id: { open_id: "27" } },
           message: { message_id: "fs-reply", chat_id: "fs-chat", parent_id: "fs-parent", message_type: "text",
             content: JSON.stringify({ text: "review uncertain" }) } },
@@ -205,6 +222,35 @@ it("routes five verified callbacks through local HTTP, the background classifier
       wecom: { msgid: "wx-reply", msgtype: "text", aibotid: app, chatid: "wx-chat", from: { userid: "27" },
         text: { content: "review 确实是这样" }, quote: { msgid: "wx-parent" } },
     };
+    const access = url + "/api/admin/feedback/access?workspace=" + workspace;
+    expect((await fetch(access, { headers: auth(viewer) })).status).toBe(403);
+    for (const imProvider of ["feishu", "wecom"] as const) {
+      const challenge = (actor: string) => fetch(access, { method: "POST", headers: auth(actor),
+        body: JSON.stringify({ action: "challenge", provider: "github", repositoryId, externalId: "27", imProvider,
+          imExternalId: "27", tenantId: imProvider === "feishu" ? "tenant" : app }) });
+      expect((await challenge(admin)).status).toBe(403);
+      const response = await challenge(platform);
+      expect(response.status, await response.clone().text()).toBe(200);
+      const { imCode, vcsCode } = await response.json() as { imCode: string; vcsCode: string };
+      const vcs = comment(imProvider === "feishu" ? 500 : 501);
+      vcs.comment.body = "@review-bot " + vcsCode;
+      expect((await post("github", vcs)).status).toBe(202);
+      if (imProvider === "feishu") {
+        const callback = structuredClone(events.feishu);
+        callback.header.event_id = "bind-event";
+        callback.event.message.message_id = "bind-fs";
+        callback.event.message.content = JSON.stringify({ text: imCode });
+        expect((await post(imProvider, callback)).status).toBe(200);
+      } else {
+        expect((await post(imProvider, { ...events.wecom, msgid: "bind-wx", text: { content: imCode } })).status).toBe(200);
+      }
+    }
+    const permissions = await (await fetch(access, { headers: auth(platform) })).json() as {
+      bindings: unknown[]; applications: { verifiedDelivery: boolean }[]; legacy: unknown[];
+    };
+    expect(permissions.bindings).toHaveLength(2);
+    expect(permissions.applications.filter((app) => app.verifiedDelivery)).toHaveLength(5);
+    expect(permissions.legacy).toHaveLength(0);
     for (const provider of platforms) {
       expect((await post(provider, events[provider], true)).status, provider).toBe(401);
       const received = await post(provider, events[provider]);

@@ -23,6 +23,7 @@ import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, 
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 import { gitlabFeedback } from "./feedback.js";
+export { gitlabFeedbackPermission } from "./feedback.js";
 import { Webhook } from "standardwebhooks";
 
 export type GitlabChannelKind = "gitlab_mr_review" | "gitlab_issue" | "gitlab_problem_issue";

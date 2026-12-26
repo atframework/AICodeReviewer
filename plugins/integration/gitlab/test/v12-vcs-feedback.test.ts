@@ -65,7 +65,7 @@ function request(provider: Forge, value: unknown, event = "issue_comment") {
 describe("v1.2 forge feedback", () => {
   it.each(["github", "gitea", "gitlab"] as const)("rejects mutated %s bytes and header-only feedback", async (provider) => {
     const { raw, verify, bundle, envelope } = request(provider, payload);
-    raw[5] ^= 1;
+    raw[5] = raw[5]! ^ 1;
     await expect(verify()).rejects.toMatchObject({ code: ErrorCode.Denied });
     await expect(bundle.feedback.normalize(envelope, call)).rejects.toMatchObject({ code: ErrorCode.Denied });
   });
@@ -119,5 +119,10 @@ describe("v1.2 forge feedback", () => {
       expect(await request("gitlab", { ...note, object_attributes: { ...note.object_attributes, [forbidden]: true } }).normalize()).toBeNull();
     }
     expect(await request("gitlab", { ...note, event_type: "confidential_note" }).normalize()).toBeNull();
+    const issue = { ...note, issue: { iid: 42 }, event_type: "note",
+      object_attributes: { ...note.object_attributes, noteable_type: "Issue" } };
+    expect(await request("gitlab", issue).normalize()).toMatchObject({ targetKind: "issue", targetId: "42" });
+    expect(await request("gitlab", { ...issue, event_type: "confidential_note" }).normalize()).toBeNull();
+    expect(await request("gitlab", { ...issue, issue: { iid: 42, confidential: true } }).normalize()).toBeNull();
   });
 });

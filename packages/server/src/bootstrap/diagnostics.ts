@@ -13,7 +13,7 @@ const CARDS = "admin_issue_cards";
 const SIGNALS = "admin_issue_events";
 const AUDIT = "admin_audit_events";
 const categories = ["agent", "model", "tool", "delivery", "loop_guard", "interruption"];
-const auditTypes = ["auth", "timeline", "config", "improvement", "feedback"];
+const auditTypes = ["auth", "timeline", "config", "improvement", "feedback", "knowledge"];
 const statuses: Record<AdminIssueUpdate["action"], AdminIssueStatus> = {
   resolve: "resolved", withdraw: "withdrawn", close: "closed",
 };
@@ -69,7 +69,7 @@ const conflict = (error: unknown) => error instanceof SdkError && error.code ===
 const distinct = (items: readonly string[] = [], id?: string) =>
   id ? [id, ...items.filter((value) => value !== id)].slice(0, 100) : items;
 
-function auditMutation(input: AdminAuditInput, at: number, operation: string): StateMutation {
+export function auditMutation(input: AdminAuditInput, at: number, operation: string): StateMutation {
   const { workspaceUid, type } = input;
   if (!workspaceUid || !auditTypes.includes(type) || !Number.isSafeInteger(at) || at < 0) invalid();
   const action = identifier(input.action);
@@ -245,10 +245,13 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
   async function* audits(query: AdminDiagnosticsQuery, call: Call) {
     const workspaces = visible(query);
     const type = query.type ?? "all";
+    const search = query.query?.trim().toLowerCase();
+    const matches = (entry: AdminAuditEntry) => !search || [entry.eventId, entry.actor, entry.action, entry.target]
+      .some((item) => item?.toLowerCase().includes(search));
     if (type !== "all" && !auditTypes.includes(type)) invalid();
     for (const ws of workspaces) {
       for await (const entry of rows<AdminAuditEntry>(AUDIT, partition(ws), call)) {
-        if (entry.workspaceUid === ws && (type === "all" || entry.type === type)) yield entry;
+        if (entry.workspaceUid === ws && (type === "all" || entry.type === type) && matches(entry)) yield entry;
       }
     }
     if (workspaces.length && (type === "all" || type === "timeline")) {
@@ -256,8 +259,9 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
       // those durable facts directly without duplicating private target refs.
       for await (const entry of rows<TimelineAudit>("timeline_access_audit", "", call)) {
         if (!workspaces.includes(entry.workspaceUid)) continue;
-        yield { workspaceUid: entry.workspaceUid, eventId: entry.auditId, type: "timeline" as const, actor: clean(entry.actor),
+        const event = { workspaceUid: entry.workspaceUid, eventId: entry.auditId, type: "timeline" as const, actor: clean(entry.actor),
           action: entry.action + (entry.allowed ? ".allowed" : ".denied"), at: entry.at, target: entry.runId };
+        if (matches(event)) yield event;
       }
     }
   }

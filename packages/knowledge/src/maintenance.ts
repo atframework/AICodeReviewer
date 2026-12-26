@@ -139,7 +139,9 @@ export async function sweepTemporaryKnowledge(input: {
         for (let start = 0; start < deltaKeys.length; start += 100) {
           await input.store.commit({
             preconditions: [{ ...key, expectedVersion: sealed.version }],
-            mutations: deltaKeys.slice(start, start + 100).map((deltaKey) => ({ collection: DELTA_COLLECTION, key: deltaKey, op: "delete" })),
+            mutations: deltaKeys.slice(start, start + 100).flatMap((key) =>
+              [DELTA_COLLECTION, "review_knowledge_coverage", "review_knowledge_progress"]
+                .map((collection) => ({ collection, key, op: "delete" as const }))),
           }, scoped);
         }
         await input.store.commit({

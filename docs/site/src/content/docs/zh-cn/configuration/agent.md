@@ -202,7 +202,7 @@ agent:
 
 | 字段 | 默认值 | 作用 |
 | --- | --- | --- |
-| `model_window_tokens` | `128000` | 当前模型绑定的上下文窗口。绑定到其他容量的模型时按实际窗口配置。 |
+| `model_window_tokens` | 省略 | 按实际模型能力计算，可显式收窄。 |
 | `max_input_tokens` | 未设置 | 提供方额外规定的输入上限。 |
 | `reserve.output_tokens` | `4096` | 为模型本轮输出预留的 token 数。 |
 | `reserve.tool_tokens` | `2048` | 计算压缩目标时为下一批工具回包预留的 token 数。 |

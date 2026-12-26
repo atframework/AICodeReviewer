@@ -238,7 +238,7 @@ fields under `plugin_platform.workspaces.<id>.context`. A review keeps its effec
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `model_window_tokens` | `128000` | Context window of the model binding. Set it to the model's actual window if different. |
+| `model_window_tokens` | omitted | Uses resolved model capabilities and accepts a smaller explicit window. |
 | `max_input_tokens` | Unset | An additional input cap specified by the provider. |
 | `reserve.output_tokens` | `4096` | Tokens reserved for model output. |
 | `reserve.tool_tokens` | `2048` | Tokens reserved for the next tool batch when planning the compaction target. |

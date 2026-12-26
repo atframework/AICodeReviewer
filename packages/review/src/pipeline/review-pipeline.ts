@@ -24,13 +24,13 @@ import { ContextBackend, CONTEXT_SUMMARY_PURPOSE, DEFAULT_CONTEXT_EXECUTION_CONF
 import type { AdminIssueSignal } from "@aicr/plugin-sdk/browser";
 import type { Authorizer } from "@aicr/plugin-sdk/contracts/auth";
 import type { Principal, ReviewIntent } from "@aicr/plugin-sdk/contracts/ingress";
-import { MAX_AGREEMENT_EVIDENCE_BYTES, type KnowledgeEvidence, type KnowledgeSnapshot, type KnowledgeStrategySelection, type KnowledgeStrategyUse,
+import { type KnowledgeEvidence, type KnowledgeSnapshot, type KnowledgeStrategySelection, type KnowledgeStrategyUse,
   type Retriever } from "@aicr/plugin-sdk/contracts/knowledge";
 import type { ReusedAttemptOrigin, TimelineNodeState } from "@aicr/plugin-sdk/contracts/live";
 import type { ModelProvider, ModelReply, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { Delivery, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { Joiner, PlanNode, Planner, ReviewPlan, SpecialistRoleDescriptor } from "@aicr/plugin-sdk/contracts/routing";
-import { DEFAULT_REVIEW_RANGE_CONFIG, type RevisionSet, type RevisionSource } from "@aicr/plugin-sdk/contracts/source";
+import { readDiff, type ChangedFileEntry, type RevisionSet, type RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import type { BlobStore, OutboxEntry, Queue, StatePrecondition, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { DEFAULT_SKILL_ROUTE_CONFIG, type SkillRouteConfig } from "@aicr/plugin-sdk/skills";
 import { computeHardLimitWithRedundancy, DEFAULT_LOOP_GUARD_CONFIG, ReviewMetric, ReviewSpan, type LoopGuardConfig, type Telemetry } from "@aicr/plugin-sdk/contracts/telemetry";
@@ -55,7 +55,7 @@ import { parseManualReviewInput, parseReviewInput, REVIEW_INPUT_COLLECTION, Revi
 import { findingKey, groupReviewFindings } from "./review-finding-join.js";
 import { createReviewToolGuard, delegationTool, EVIDENCE_CHECK_TOOL, type EvidenceCheck } from "./review-tool-guard.js";
 import { offerSpecialists, takeSpecialists, type SpecialistChoice } from "./specialist-selection.js";
-import { applySpecialistSelection, classifyReviewRouting, type ReviewRoutingDecision } from "./review-routing.js";
+import { applySpecialistSelection, classifyReviewRouting, scanRoutingEvidence, type ReviewRoutingDecision } from "./review-routing.js";
 import { runSingleModelSpecialist, SPECIALIST_REPORT_PROMPT } from "./single-model-specialist.js";
 
 const RUN_COLLECTION = "review_run";
@@ -171,6 +171,7 @@ export interface KnowledgeUpdateStudy {
 }
 
 export interface ReviewKnowledgePlan {
+  readonly packingTokens?: number;
   readonly mode: "primary" | "fallback" | "fusion";
   readonly primary: string;
   readonly members: readonly string[];
@@ -1354,13 +1355,30 @@ export class ReviewPipeline {
       }, call);
       const knowledgeComparison = comparison?.knowledge;
       let pairHasPinnedSelection = false;
-      const changes = this.opts.knowledgeRead || this.opts.knowledgeRetriever || this.opts.maintainKnowledge || specialistPolicy || skillAssets.length
-        ? await this.opts.revisionSource.listChanges({
-            ...repository,
+      const readChanges = async () => {
+        const items: ChangedFileEntry[] = [];
+        const seen = new Set<string>();
+        let cursor: string | undefined;
+        let snapshot: string | undefined;
+        for (;;) {
+          call.signal.throwIfAborted();
+          const page = await this.opts.revisionSource.listChanges({
+            ...repository, ...(cursor ? { cursor } : {}),
             ...(diffBase ? { base: diffBase } : {}), head: currentRun.revisions.headRevision,
-            limit: { currency: "USD", maxCalls: DEFAULT_REVIEW_RANGE_CONFIG.max_files },
-          }, call)
-        : undefined;
+            limit: { currency: "USD", maxCalls: 2048 },
+          }, call);
+          if ((snapshot !== undefined && page.snapshot !== snapshot) || (page.next && seen.has(page.next))) {
+            throw createSdkError(ErrorCode.Conflict, "errors.review_changes_inconsistent");
+          }
+          snapshot = page.snapshot;
+          items.push(...page.items);
+          if (!page.next) return { items, truncated: page.truncated };
+          seen.add(page.next);
+          cursor = page.next;
+        }
+      };
+      const changes = this.opts.knowledgeRead || this.opts.knowledgeRetriever || this.opts.maintainKnowledge || specialistPolicy || skillAssets.length
+        ? await readChanges() : undefined;
       const paths = [...new Set(changes?.items.flatMap(({ path, oldPath }) => oldPath ? [oldPath, path] : [path]) ?? [])];
       const modelPolicy = currentRun.modelPolicy;
       const selectTier = (decision: ReviewRoutingDecision) => {
@@ -1376,27 +1394,25 @@ export class ReviewPipeline {
       };
       if (modelPolicy?.routing.enabled && !currentRun.routing && !issueInput && !comparison) {
         const routing = modelPolicy.routing;
-        const maxBytes = 1_048_576;
-        let patch: Buffer | undefined;
+        let scanned: Awaited<ReturnType<typeof scanRoutingEvidence>> | undefined;
         try {
-          const body = await this.opts.revisionSource.diff({
+          scanned = await scanRoutingEvidence(readDiff(this.opts.revisionSource, {
             ...repository, ...(diffBase ? { base: diffBase } : {}), head: currentRun.revisions.headRevision,
-            limit: { currency: "USD", maxBytes },
-          }, call);
-          patch = this.opts.readVcsBody(body.id);
+            limit: { currency: "USD" },
+          }, call, (id) => this.opts.readVcsBody(id)), call.signal);
         } catch (error) {
           if (error instanceof SdkError && [ErrorCode.Denied, ErrorCode.LostLease, ErrorCode.Cancelled].some((code) => code === error.code)) throw error;
           await assertNotCancelled();
         }
         let routingUsage: ReviewUsage = { totalInputTokens: 0, totalOutputTokens: 0, totalCostMicros: 0 };
         const decision = await classifyReviewRouting({
-          paths, hunks: patch ? [patch.subarray(0, maxBytes).toString("utf8")] : [],
-          roles: [...roles.values()], incomplete: !changes || changes.truncated || !patch || patch.length >= maxBytes,
+          paths, ...(scanned ? { scanned, hunks: [scanned.sample] } : {}),
+          roles: [...roles.values()], incomplete: !changes || changes.truncated || !scanned,
           fallbackTier: routing.fallback_tier, locale: modelPolicy.locale, timeoutMs: routing.timeout_ms, signal: call.signal,
           classify: async (prompt, signal) => {
             const scope = { ...call, signal, deadlineMs: Math.min(call.deadlineMs, this.now() + routing.timeout_ms) };
             const request: ModelRequest = { purpose: "review_routing", modelRef: routing.chain!,
-              messages: [{ role: "user", content: prompt }], limits: { maxTokens: 1024, currency: "USD" } };
+              messages: [{ role: "user", content: prompt }], limits: { currency: "USD" } };
             if (routing.eval_candidates.length && this.opts.scheduleRoutingEvaluation) {
               const binding = this.opts.resolveContextSourceBinding?.(currentRun.revisions, call);
               await writeTimeline(() => this.opts.timelineStore.savePrivateArtifact(runId, "evaluation.routing",
@@ -1523,8 +1539,7 @@ export class ReviewPipeline {
               observation: {
                 keys: hits.map(({ text }) => normalizedKnowledgeTextKey(text)), degraded, elapsedMs,
                 ...(strategyUse ? { strategyUse } : {}),
-                ...(auditEvidence?.length && Buffer.byteLength(JSON.stringify(auditEvidence)) <= MAX_AGREEMENT_EVIDENCE_BYTES
-                  ? { auditEvidence } : {}),
+                ...(auditEvidence?.length ? { auditEvidence } : {}),
                 ...(auditOmittedEvidence?.length ? { auditOmittedEvidence } : {}),
                 ...(updateStudy ? { updateStudy: { ...updateStudy, retrievedEntryIds: hits
                   .filter(({ backendId }) => backendId === "llm-wiki").map(({ entryId }) => entryId) } } : {}),
@@ -2007,7 +2022,7 @@ export class ReviewPipeline {
               ...(!singleModel && skills.descriptors.length ? [`The skill catalogue describes approved review guidance. Activate relevant aliases with ${BuiltinTool.ActivateSkill} before relying on their guidance.`] : []),
             ].join("\n\n");
 
-            const context = currentRun.contextConfig ?? DEFAULT_CONTEXT_EXECUTION_CONFIG;
+            const configuredContext = currentRun.contextConfig ?? DEFAULT_CONTEXT_EXECUTION_CONFIG;
             const contextBackend = currentRun.contextBackend ?? ContextBackend.Pi;
             const authorizeContextRead = async (scope: Call) => {
               await assertNotCancelled();
@@ -2022,6 +2037,16 @@ export class ReviewPipeline {
             const chainKey = roleRef ?? currentRun.modelChain?.requestedChain;
             const chain = chainKey ? currentRun.modelPolicy?.chains[chainKey] : undefined;
             const selectedBinding = roleRef ? chain?.primary ?? roleRef : currentRun.modelRef;
+            // Pi uses the selected model for planning only. The dispatcher
+            // recalculates the wire limits against each actual fallback.
+            const selectedLimits = this.opts.modelLimits?.(workspaceUid, selectedBinding);
+            const context = {
+              ...configuredContext,
+              ...(selectedLimits?.contextWindow ? { model_window_tokens: Math.min(selectedLimits.contextWindow,
+                configuredContext.model_window_tokens ?? Infinity) } : {}),
+              ...(selectedLimits?.maxInputTokens ? { max_input_tokens: Math.min(selectedLimits.maxInputTokens,
+                configuredContext.max_input_tokens ?? Infinity) } : {}),
+            };
             const sessionSpec: SessionSpec = {
               runId, nodeId, role: node.kind === "main" ? "reviewer" : node.roleId, generation: currentRun.configVersion,
               resourceSnapshotId: snapshot.manifest.id,
@@ -2336,7 +2361,7 @@ export class ReviewPipeline {
                           runId, sampleId: runId + ":" + nodeId, role: node.roleId, complexity: currentRun.routing?.complexity,
                           dimension: summarizing ? "summary" : comparison ? "comparison" : node.kind === "specialist" ? "specialists" : node.kind },
                         ...(summarizing || finalize || request.outputContinuation ? { tools: [] } : {}),
-                      }, candidate, context, limits);
+                      }, candidate, configuredContext, limits);
                       await assertNotCancelled();
                       await checkSelectedScope(modelCall);
                       await checkManualSkills(modelCall);
@@ -2354,7 +2379,7 @@ export class ReviewPipeline {
                       await emitEvent("model.dispatched", nodeId, JSON.stringify({
                         turn, attempt, sendId, logicalCallId, physicalCallId: sendId, modelRef: targetModel,
                         requestedChain: chainKey ?? selectedBinding, executedBinding: targetModel, executedProvider: limits?.provider,
-                        requestedModel: limits?.model, reasoningEffort: candidate.reasoning_effort, maxOutputTokens: outgoing.limits.maxTokens,
+                        requestedModel: limits?.model, capabilityVersion: limits?.capabilityVersion, reasoningEffort: candidate.reasoning_effort, maxOutputTokens: outgoing.limits.maxTokens,
                         fallbackDepth: modelIndex, fallbackFrom: modelCandidates[modelIndex - 1],
                         purpose: request.purpose, ...(summarizing || finalize ? { tools: [] } : {}),
                       }));
@@ -2495,7 +2520,7 @@ export class ReviewPipeline {
                 readDiff: async (maxBytes) => {
                   const ref = await this.opts.revisionSource.diff({
                     ...repository, ...(diffBase ? { base: diffBase } : {}), head: currentRun.revisions.headRevision,
-                    limit: { currency: "USD", maxBytes },
+                    limit: { currency: "USD", ...(maxBytes !== undefined ? { maxBytes } : {}) },
                   }, executionCall);
                   const bytes = this.opts.readVcsBody(ref.id);
                   if (!bytes) throw createSdkError(ErrorCode.NotFound, "errors.specialist_diff_missing");
@@ -2863,7 +2888,7 @@ export class ReviewPipeline {
           topic: KNOWLEDGE_MAINTENANCE_TOPIC, key: runId, dueAt: report.committedAt,
           payload: {
             runId, workspaceUid,
-            changedPaths: changes?.items.map(({ path }) => path) ?? [],
+            changedPaths: paths,
             ...(knowledgeInput ? { knowledgeInput: { query: knowledgeInput.query, entryIds: knowledgeInput.entryIds } } : {}),
           },
         });
@@ -3060,10 +3085,18 @@ export class ReviewPipeline {
         else await this.opts.queue.retry({ ...identity, nextDueAt: this.now() + KNOWLEDGE_RETRY_DELAY_MS, reasonCode: outcome }, call);
       } catch (error) {
         if (call.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
-        if (error instanceof SdkError && error.code === ErrorCode.Denied) {
+        if (error instanceof SdkError && /^errors\.vcs_(?:p4_|git_trusted|git_history)/u.test(error.messageKey)) {
+          await this.opts.queue.retry({ ...identity, nextDueAt: this.now() + KNOWLEDGE_RETRY_DELAY_MS, reasonCode: error.messageKey }, call);
+        } else if (error instanceof SdkError && error.code === ErrorCode.Denied) {
           await this.opts.queue.deadLetter({ ...identity, reasonCode: "knowledge_access_revoked" }, call);
         } else {
-          await this.opts.queue.retry({ ...identity, nextDueAt: this.now() + KNOWLEDGE_RETRY_DELAY_MS, reasonCode: "knowledge_maintenance_failed" }, call);
+          const reasonCode = error instanceof SdkError ? error.messageKey : "knowledge_maintenance_failed";
+          if (error instanceof SdkError && (error.code === ErrorCode.InvalidContract || error.code === ErrorCode.NotFound ||
+            reasonCode === "errors.review_model_decision_failed" || reasonCode === "errors.review_node_checkpoint_binding_changed")) {
+            await this.opts.queue.deadLetter({ ...identity, reasonCode }, call);
+          } else {
+            await this.opts.queue.retry({ ...identity, nextDueAt: this.now() + KNOWLEDGE_RETRY_DELAY_MS, reasonCode }, call);
+          }
         }
       }
       return { processed: true };

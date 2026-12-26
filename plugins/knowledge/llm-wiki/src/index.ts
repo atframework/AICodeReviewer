@@ -25,7 +25,7 @@ import type {
 } from "@aicr/plugin-sdk/contracts/knowledge";
 import type { StateRow, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
-export { createLlmWikiJudge } from "./maintenance-judge.js";
+export { createLlmWikiJudge, createWikiDecisionSet } from "./maintenance-judge.js";
 export { AUDIT_COVERAGE_VERSION, AUDIT_EXTRACTOR_VERSION, AUDIT_MAX_SOURCE_BYTES, checkAuditCoverage, extractWikiAuditObligations } from "./audit-extractor.js";
 
 const LLM_WIKI_TEMPLATE_NAMES = ["maintenance", "audit-extraction", "audit-coverage"] as const;

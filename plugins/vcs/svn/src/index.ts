@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
-import { promisify } from "node:util";
 
 import {
   createSdkError,
@@ -18,6 +16,7 @@ import {
   type Receipt,
 } from "@aicr/plugin-sdk";
 import type { Entry, Item } from "@aicr/plugin-sdk/agent-resources";
+import { collectSourceBytes, readSourceRange, sourceLines, streamSourceCommand, writeSourceFile } from "@aicr/plugin-sdk/contracts/source";
 import type {
   ChangedFileEntry,
   ChangeStatusResult,
@@ -26,7 +25,10 @@ import type {
   TreeRef,
 } from "@aicr/plugin-sdk/contracts/source";
 
-const execFileAsync = promisify(execFile);
+function xmlPath(value: string) {
+  return value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'").replaceAll("&amp;", "&");
+}
 
 export interface SvnRevisionSourceConfig {
   /** Map from repositoryId -> SVN repo URL (e.g. file:///... or https://...). */
@@ -74,26 +76,27 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
     return path ? `${base}/${path.split("/").map(encodeURIComponent).join("/")}` : base;
   }
 
-  async function runSvn(args: readonly string[], signal?: AbortSignal): Promise<Buffer> {
-    try {
-      const { stdout } = await execFileAsync(svnBin, ["--non-interactive", ...args], {
-        encoding: "buffer",
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-        ...(signal ? { signal } : {}),
-      });
-      return stdout;
-    } catch (err) {
-      if (signal?.aborted) {
-        throw createSdkError(ErrorCode.Cancelled, "errors.vcs_svn_cancelled");
+  const svnStream = (args: readonly string[], signal?: AbortSignal) =>
+    streamSourceCommand(svnBin, ["--non-interactive", ...args], {
+      signal, vcs: "svn", failure: (diagnostic) => /\b[EW]160013:/u.test(diagnostic)
+        ? createSdkError(ErrorCode.NotFound, "errors.vcs_svn_missing_at_peg")
+        : createSdkError(ErrorCode.TransportError, "errors.vcs_svn_command_failed"),
+    });
+  const runSvn = (args: readonly string[], signal?: AbortSignal) => collectSourceBytes(svnStream(args, signal));
+  const diffStream: NonNullable<RevisionSource["diffStream"]> = async function* (input, call) {
+    const url = getRepoUrl(input.repo, call, input.repositoryPath);
+    const base = input.base ?? String(Math.max(0, Number.parseInt(input.head, 10) - 1));
+    const output = svnStream(["diff", url + "@" + base, url + "@" + input.head], call.signal);
+    if (!input.paths?.length) return yield* output;
+    const paths = new Set(input.paths.map(cleanSvnPath));
+    let visible = false;
+    for await (const { bytes, lineStart } of sourceLines(output)) {
+      if (lineStart && bytes.subarray(0, 7).toString() === "Index: ") {
+        visible = paths.has(bytes.subarray(7).toString().replace(/\r?\n$/u, ""));
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      throw createSdkError(ErrorCode.TransportError, "errors.vcs_svn_command_failed", {
-        args: { command: args[0] ?? "svn", message: msg.slice(0, 300) },
-        cause: err,
-      });
+      if (visible) yield bytes;
     }
-  }
+  };
 
   function storeBody(buf: Buffer, mediaType: string, scope: string, revision?: string, path?: string): BodyRef {
     const digest = createHash("sha256").update(buf).digest("hex");
@@ -153,9 +156,10 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
       let match: RegExpExecArray | null;
       while ((match = re.exec(xml)) !== null) {
         const attrs = match[1] ?? "";
-        const fullUrl = match[2]!.trim();
+        const fullUrl = xmlPath(match[2]!.trim());
         if (attrs.includes('kind="dir"')) continue;
-        const rel = fullUrl.startsWith(repoUrl) ? fullUrl.slice(repoUrl.length).replace(/^\/+/u, "") : fullUrl;
+        if (!fullUrl.startsWith(repoUrl + "/")) throw createSdkError(ErrorCode.Denied, "errors.vcs_svn_path_outside_scope");
+        const rel = decodeURIComponent(fullUrl.slice(repoUrl.length + 1));
         const status: ChangedFileEntry["status"] = attrs.includes('item="added"')
           ? "added"
           : attrs.includes('item="deleted"')
@@ -163,16 +167,17 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
             : "modified";
         entries.push({ path: rel, status, binary: false });
       }
-      return { items: entries, snapshot: `${base}..${input.head}`, truncated: false };
+      const start = Number(input.cursor ?? 0);
+      if (!Number.isSafeInteger(start) || start < 0) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_svn_cursor_invalid");
+      const items = entries.slice(start, start + (input.limit?.maxCalls ?? 2048));
+      const next = start + items.length;
+      return { items, snapshot: `${base}..${input.head}`, truncated: next < entries.length,
+        ...(next < entries.length ? { next: String(next) } : {}) };
     },
 
+    diffStream,
     async diff(input, call): Promise<BodyRef> {
-      const repoUrl = getRepoUrl(input.repo, call, input.repositoryPath);
-      const base = input.base ?? String(Math.max(0, Number.parseInt(input.head, 10) - 1));
-      let buf = await runSvn(["diff", `${repoUrl}@${base}`, `${repoUrl}@${input.head}`], call.signal);
-      if (input.limit.maxBytes !== undefined && buf.byteLength > input.limit.maxBytes) {
-        buf = buf.subarray(0, input.limit.maxBytes);
-      }
+      const buf = await collectSourceBytes(diffStream(input, call), input.limit.maxBytes);
       return storeBody(buf, "text/x-diff; charset=utf-8", `vcs:svn:${call.scope.workspaceUid}`, input.head);
     },
 
@@ -184,10 +189,8 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
       try {
         xml = (await runSvn(["list", "-R", "--xml", `${targetUrl}@${input.pin.version}`], call.signal)).toString("utf8");
       } catch (error) {
-        const command = error instanceof SdkError ? error.cause as { stderr?: Buffer } | undefined : undefined;
-        // A missing child is an empty tree at this peg revision. An unavailable
-        // repository, permission failure or cancellation cannot prove absence.
-        if (rootClean && command?.stderr && /\b[EW]160013:/u.test(command.stderr.toString())) {
+        // Transport or access failures cannot prove a child is absent.
+        if (rootClean && error instanceof SdkError && error.messageKey === "errors.vcs_svn_missing_at_peg") {
           return { items: [], snapshot: input.pin.version, truncated: false };
         }
         throw error;
@@ -247,7 +250,8 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
         const clean = cleanSvnPath(req.path);
         try {
           // ALWAYS use `@peg` syntax so replaced/reused paths fetch the exact historical revision!
-          const buf = await runSvn(["cat", `${repoUrl}/${clean}@${input.pin.version}`], call.signal);
+          const buf = await collectSourceBytes(svnStream(["cat", `${repoUrl}/${clean}@${input.pin.version}`], call.signal),
+            input.limit.maxBytes === undefined ? undefined : input.limit.maxBytes - used + 1);
           if (input.limit.maxBytes !== undefined && used + buf.byteLength > input.limit.maxBytes) {
             out.push({ path: clean, state: "over_limit", reasonCode: "svn_read_byte_limit" });
             continue;
@@ -265,19 +269,15 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
       return out;
     },
 
+    fileStream(input, call) {
+      const repoUrl = getRepoUrl(input.repo, call, input.repositoryPath);
+      return svnStream(["cat", `${repoUrl}/${cleanSvnPath(input.path)}@${input.revision}`], call.signal);
+    },
+
     async readRange(input, call): Promise<BodyRef> {
       const repoUrl = getRepoUrl(input.repo, call, input.repositoryPath);
       const clean = cleanSvnPath(input.path);
-      const raw = await runSvn(["cat", `${repoUrl}/${clean}@${input.revision}`], call.signal);
-      let slice = raw;
-      if (input.range) {
-        if (input.range.unit === "lines") {
-          const lines = raw.toString("utf8").split(/\r?\n/u);
-          slice = Buffer.from(lines.slice(Math.max(0, input.range.start - 1), input.range.end).join("\n"), "utf8");
-        } else {
-          slice = raw.subarray(input.range.start, input.range.end);
-        }
-      }
+      const slice = await readSourceRange(svnStream(["cat", `${repoUrl}/${clean}@${input.revision}`], call.signal), input.range);
       return storeBody(slice, "text/plain; charset=utf-8", `vcs:svn:${call.scope.workspaceUid}`, input.revision, clean);
     },
 
@@ -291,12 +291,10 @@ export function createSvnRevisionSource(config: SvnRevisionSourceConfig): SvnRev
         let bytes = 0;
         for (const raw of input.paths) {
           const clean = cleanSvnPath(raw);
-          const buf = await runSvn(["cat", `${repoUrl}/${clean}@${input.snapshot}`], call.signal);
-          bytes += buf.byteLength;
-          if (bytes > (input.maxBytes ?? Infinity)) throw createSdkError(ErrorCode.QuotaExceeded, "errors.vcs_materialize_bytes_exceeded");
           const full = join(dir, clean);
           mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
-          writeFileSync(full, buf, { mode: 0o600 });
+          bytes += await writeSourceFile(full, svnStream(["cat", `${repoUrl}/${clean}@${input.snapshot}`], call.signal),
+            input.maxBytes === undefined ? undefined : input.maxBytes - bytes);
         }
       } catch (error) {
         rmSync(dir, { recursive: true, force: true });

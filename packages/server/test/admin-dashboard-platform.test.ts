@@ -236,7 +236,7 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       expect(overview.activeGeneration).toBeNull();
       expect(overview.configBaselineVersion).toBe("1.0.0");
       expect(overview.health.status).toBe("ok");
-      expect(overview.health.mountedRouteCount).toBeGreaterThanOrEqual(3);
+      expect(overview.health.mountedRouteCount).toEqual(routesAll.routes.length);
       expect(overview.health.authorizedWorkspaceCount).toBe(3);
 
       const wsList = await (await fetch(`${server.url}/api/admin/workspaces`, { headers: { cookie } })).json() as {
@@ -324,6 +324,10 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       };
       expect(payRoutes.routes.some((r) => r.path === "/webhooks/docs-sandbox/github")).toBe(false);
       expect((await fetch(`${server.url}/api/admin/models?workspace=docs-sandbox`, { headers: { cookie: payCookie } })).status).toBe(403);
+      const payOverview = await (await fetch(server.url + "/api/admin/overview?workspace=payments-core",
+        { headers: { cookie: payCookie } })).json() as typeof overview;
+      expect(payOverview.health).toMatchObject({ authorizedWorkspaceCount: 1, mountedRouteCount: payRoutes.routes.length });
+      expect(payOverview.health.mountedRouteCount).toBeLessThan(overview.health.mountedRouteCount);
       const denied = await fetch(`${server.url}/api/admin/config/export.yaml?workspace=payments-core&scope=host`, { headers: { cookie: payCookie } });
       expect(denied.status).toBe(403);
       const scoped = await fetch(`${server.url}/api/admin/plugins?workspace=all`, { headers: { cookie: payCookie } });
@@ -331,6 +335,19 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       const scopedPlugins = await scoped.json() as typeof inventory;
       expect(scopedPlugins.plugins.find((p) => p.pluginId === "@aicr/plugin-integration-github")?.mountedWorkspaces).toEqual(["payments-core"]);
       expect(JSON.stringify(scopedPlugins)).not.toContain("docs-sandbox");
+      const listPage = async (path: string) => {
+        const response = await fetch(server.url + "/api/admin/" + path, { headers: { cookie: payCookie } });
+        expect(response.status).toBe(200);
+        const raw = await response.text();
+        expect(raw).not.toContain("docs-sandbox");
+        return JSON.parse(raw) as { total: number; plugins: { key: string; pluginId: string }[] };
+      };
+      expect(await listPage("routes?workspace=all&limit=20")).toMatchObject({ total: payRoutes.routes.length });
+      expect(await listPage("plugins?workspace=all&limit=20&q=docs-sandbox")).toMatchObject({ total: 0 });
+      const github = (await listPage("plugins?workspace=all&limit=20&q=github")).plugins
+        .find(({ pluginId }) => pluginId === "@aicr/plugin-integration-github")!;
+      expect(await listPage("plugins?workspace=all&detail=" + github.key))
+        .toMatchObject({ plugin: { mountedWorkspaces: ["payments-core"] } });
       for (const resource of ["plugins", "routes"]) {
         const forbidden = await fetch(`${server.url}/api/admin/${resource}?workspace=docs-sandbox`, { headers: { cookie: payCookie } });
         expect(forbidden.status).toBe(403);

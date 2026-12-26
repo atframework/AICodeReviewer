@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createSdkError, ErrorCode, RetryClass } from "@aicr/plugin-sdk";
 import type { ModelRequest } from "@aicr/plugin-sdk/contracts/model";
@@ -203,6 +203,9 @@ describe("short decision retry journal", () => {
       const expires = start + 7 * 86_400_000;
       expect(await cleanupBackgroundRetries(db.stateStore, call, expires - 1)).toBe(0);
       expect(await cleanupBackgroundRetries(db.stateStore, call, expires)).toBe(1);
+      const resend = vi.fn(async () => reply);
+      await expect(dispatchChain(request, call, { ...opts, send: resend })).rejects.toThrow(/checkpoint_missing/u);
+      expect(resend).not.toHaveBeenCalled();
       for (const collection of ["background_model_retry", "background_model_retry_expiry"]) {
         expect((await db.stateStore.scan({ collection }, call)).items).toHaveLength(0);
       }

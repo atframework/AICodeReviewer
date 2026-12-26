@@ -28,6 +28,7 @@ import { createRestrictedEgress, IM_WEBHOOK_OUTPUT_PLUGIN, readConfigSecret, red
   type RestrictedEgressOptions } from "@aicr/runtime";
 
 import { mountHostedOutput } from "./hosted-output.js";
+import { feedbackRepository } from "./feedback-repositories.js";
 
 type CommentKind = NonNullable<ReviewOutputTarget["commentTargetKind"]>;
 type Channel = { readonly target: ReviewOutputTarget } & (
@@ -102,6 +103,7 @@ export function configureOutputChannels(input: {
   readonly now: () => number;
 }) {
   const workspaces = new Map<string, Map<string, Channel>>();
+  const feedbackRepositories = new Map<string, ReturnType<typeof feedbackRepository>[]>();
   type Installed = PluginInstanceSpec & { readonly installationId: string };
   const hostedChannels: ((instances: readonly Installed[], lock: ReadonlyMap<string, PluginLockEntry>) => ReturnType<typeof mountHostedOutput>)[] = [];
   const payload = async (resultRef: string, call: Call) => JSON.stringify(await input.readReport(resultRef, call));
@@ -164,13 +166,17 @@ export function configureOutputChannels(input: {
 
   for (const [workspace, config] of Object.entries(input.config?.plugin_platform.workspaces ?? {})) {
     const channels = new Map<string, Channel>();
-    const applications = input.config ? resolveWorkspacePlatformConfig(input.config, workspace).feedback.application_ids : undefined;
+    const feedback = input.config ? resolveWorkspacePlatformConfig(input.config, workspace).feedback : undefined;
     for (const channel of config.outputs?.channels ?? []) {
       if (!channel.enabled) continue;
       if (channels.has(channel.id)) throw createSdkError(ErrorCode.Conflict, "errors.output_binding_duplicate", { args: { workspace, id: channel.id } });
-      const binding = digestStructured([workspace, channel]);
+      const provider = channel.plugin_id.replace(/^@aicr\/plugin-integration-/u, "");
+      const tenant = provider === "feishu" || provider === "wecom" ? feedback?.tenant_ids?.[provider] : undefined;
+      // Reusing an application in a different tenant must not validate an
+      // earlier delivery, even if its chat and remote message IDs collide.
+      const binding = digestStructured([workspace, channel, ...(tenant ? [tenant] : [])]);
       const id = channel.id;
-      const application = applications?.[channel.plugin_id.replace(/^@aicr\/plugin-integration-/u, "")];
+      const application = feedback?.application_ids?.[provider];
       const target = {
         destination: id, channel: channel.plugin_id, externalId: id, binding,
         ...(application ? { feedbackAppDigest: digestStructured(application) } : {}),
@@ -268,6 +274,18 @@ export function configureOutputChannels(input: {
             }
           : undefined;
         const credentialName = channel.token_env ?? `github-app:${channel.app_id}`;
+        const repositories = feedbackRepositories.get(workspace) ?? [];
+        repositories.push(feedbackRepository({
+          workspace, provider, repositoryId: repository,
+          endpoint, allowPrivateNetwork: channel.allow_private_network,
+          async credential(): Promise<Record<string, string>> {
+            const token = resolveGithubAppToken ? await resolveGithubAppToken() : readConfigSecret(input.config, channel.token_env!)?.trim();
+            if (!token) throw createSdkError(ErrorCode.Denied, "errors.output_credential_missing");
+            return format.authorization === "private-token" ? { "private-token": token } :
+              { authorization: format.authorization + " " + token, accept: format.accept };
+          },
+        }));
+        feedbackRepositories.set(workspace, repositories);
         const locale = config.language ?? input.config?.plugin_platform.defaults.language ?? "zh-CN";
         if (channel.mode === "problem_issue") {
           const scopeKey = `${workspace}:${id}:${repository}`;
@@ -426,7 +444,10 @@ export function configureOutputChannels(input: {
       return target.destination === injected?.id && target.binding === injectedBinding ? injectedPlugin : undefined;
     },
   };
-  return { resolution, mount(instances: readonly Installed[], lock: ReadonlyMap<string, PluginLockEntry>) {
+  function currentFeedbackTarget(workspace: WorkspaceUid, destination: string, binding: string) {
+    return !!binding && workspaces.get(workspace)?.get(destination)?.target.binding === binding;
+  }
+  return { resolution, feedbackRepositories, currentFeedbackTarget, mount(instances: readonly Installed[], lock: ReadonlyMap<string, PluginLockEntry>) {
     const mounted = hostedChannels.map((attach) => attach(instances, lock));
     return () => {
       if (mounted.some((channel) => !channel.resolve())) throw createSdkError(ErrorCode.InvalidContract, "errors.output_hosted_contribution_missing");

@@ -169,6 +169,12 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
       },
       runCommand: async (args) => {
         const cmd = args[0]!;
+        if (args.includes("fstat")) {
+          return Buffer.from(["AGENTS.md", "src/net.cpp"].map((name, i) => JSON.stringify({
+            depotFile: "//depot/main/" + name, headAction: "edit", headRev: i ? "9" : "4", headChange: "1040",
+            headType: "text", fileSize: String(Buffer.byteLength(i ? shelfText() : "# P4 COMMITTED BASE RULE @1040\n")),
+          })).join("\n"));
+        }
         if (cmd === "-Mj") {
           const body = shelfText();
           return Buffer.from(JSON.stringify({
@@ -178,12 +184,6 @@ describe("P06 — Triggers, Auto-Commit Batching, PR Deferral, Real SVN Path-Reu
           }));
         }
         if (cmd === "changes") return Buffer.from("Change 1040 on 2026/04/09 by dev@ws 'committed base'\n", "utf8");
-        if (cmd === "files") {
-          return Buffer.from(
-            "//depot/main/AGENTS.md#4 - edit change 1040 (text)\n//depot/main/src/net.cpp#9 - edit change 1040 (text)\n",
-            "utf8",
-          );
-        }
         if (cmd === "print") {
           const target = args.at(-1) ?? "";
           if (target.includes("AGENTS.md@1040")) return Buffer.from("# P4 COMMITTED BASE RULE @1040\n", "utf8");

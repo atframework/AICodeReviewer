@@ -203,7 +203,7 @@ describe("v1.2 model wire contract", () => {
   it("recomputes dynamic output, de-duplicates the overlap and accounts for each continuation", async () => {
     const call = createTestCall();
     const requests: ModelRequest[] = [];
-    const engine = createPiAgentEngine({ modelProvider: { async complete(req) {
+    const engine = createPiAgentEngine({ contextWindow: 400_000, modelProvider: { async complete(req) {
       requests.push(req);
       return requests.length === 1
         ? { requestId: "1", content: "First — next paragraph", finishReason: "length", toolCalls: [] }

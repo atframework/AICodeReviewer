@@ -2,7 +2,7 @@ import { AUDIT_COVERAGE_VERSION, AUDIT_EXTRACTOR_VERSION, checkAuditCoverage, ex
 import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { EvaluationArmSummary, EvaluationSampleCounts } from "@aicr/plugin-sdk/browser";
 import type { Scorer } from "@aicr/plugin-sdk/contracts/evaluation";
-import { MAX_AGREEMENT_EVIDENCE_BYTES, type KnowledgeObligation } from "@aicr/plugin-sdk/contracts/knowledge";
+import type { KnowledgeObligation } from "@aicr/plugin-sdk/contracts/knowledge";
 import type { ModelProvider, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import type { OutboxEntry, Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
@@ -378,8 +378,7 @@ export function configureReviewEvaluation(input: {
       if (await input.stateStore.read({ collection: RECEIPTS, key: independentSample }, call)) return undefined;
       // Compare the same independently sourced checks at the same knowledge versions and limits.
       const candidate = await input.knowledge.observePackingCandidate(plan, revisions, query, paths, call);
-      if (!candidate || Buffer.byteLength(JSON.stringify(candidate.hits)) > MAX_AGREEMENT_EVIDENCE_BYTES ||
-          candidate.hits.some((text) => redactSecrets(text).classes.length)) return undefined;
+      if (!candidate || candidate.hits.some((text) => redactSecrets(text).classes.length)) return undefined;
       const known = new Set(baseline.judgments.filter(({ state }) => state !== "unresolved").map(({ id }) => id));
       const obligations = unique.filter(({ id }) => known.has(id));
       if (!obligations.length) return undefined;

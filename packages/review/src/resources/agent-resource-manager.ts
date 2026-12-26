@@ -169,10 +169,11 @@ export class AgentResourceManager {
         signal.throwIfAborted();
         const page = await input.source.listTree({
           pin, root: ".", ...(cursor ? { cursor } : {}),
-          limit: { currency: "USD", maxCalls: cfg.limits.page_size, maxBytes: cfg.limits.max_bytes },
+          limit: { currency: "USD", maxCalls: cfg.limits.page_size, ...(cfg.limits.max_bytes ? { maxBytes: cfg.limits.max_bytes } : {}) },
         }, call);
         for (const entry of page.items) {
-          if (++scannedEntries > cfg.limits.max_entries) throw createSdkError(ErrorCode.QuotaExceeded, "errors.resource_max_entries_exceeded");
+          scannedEntries++;
+          if (cfg.limits.max_entries !== undefined && scannedEntries > cfg.limits.max_entries) throw createSdkError(ErrorCode.QuotaExceeded, "errors.resource_max_entries_exceeded");
           if (entry.type !== "file") continue;
           const kind = classifyResourcePath(entry.path);
           if (!kind || !enabled.has(providers[kind])) continue;
@@ -217,19 +218,19 @@ export class AgentResourceManager {
       for (let i = 0; i < toFetch.length; i += batchSize) {
         signal.throwIfAborted();
         const batch = toFetch.slice(i, i + batchSize);
-        const remaining = cfg.limits.max_bytes - transferBytes;
+        const remaining = (cfg.limits.max_bytes ?? Infinity) - transferBytes;
         if (remaining <= 0) {
           for (const { id } of batch) gaps.push({ id, reason: "resource_max_bytes_exceeded" });
           continue;
         }
         const read = await input.source.readMany({
           pin, items: batch.map(({ entry }) => ({ path: entry.path, objectId: entry.objectId })),
-          limit: { currency: "USD", maxBytes: remaining },
+          limit: { currency: "USD", ...(Number.isFinite(remaining) ? { maxBytes: remaining } : {}) },
         }, call);
         for (const [index, item] of batch.entries()) {
           const result = read[index];
           const body = result?.state === "ok" && result.path === item.entry.path ? input.readVcsBody(result.value.id) : undefined;
-          if (!body || transferBytes + body.byteLength > cfg.limits.max_bytes) {
+          if (!body || transferBytes + body.byteLength > (cfg.limits.max_bytes ?? Infinity)) {
             gaps.push({ id: item.id, reason: body ? "resource_max_bytes_exceeded" : "resource_content_unavailable" });
             continue;
           }

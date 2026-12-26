@@ -32,7 +32,10 @@ import {
   type PluginPlatformConfig,
 } from "@aicr/runtime";
 
-import type { IngressEventReport, MountedRouteSummary } from "../http/plugin-http-router.js";
+import type { IngressEventReport } from "../http/plugin-http-router.js";
+
+import type { createPluginInventory } from "./builtin-plugins.js";
+import { resolveModelCapabilities } from "./model-capabilities.js";
 
 export const INGRESS_EVENTS_COLLECTION = "admin_ingress_events";
 export const INGRESS_EVENT_RETENTION_MS = 7 * 86_400_000;
@@ -86,7 +89,7 @@ export interface AdminObservabilityDeps {
   readonly modelCapacity: ModelCapacityLedger;
   readonly platformConfig?: PluginPlatformConfig | undefined;
   readonly resolveWorkspaceConfig: (workspaceId: string) => EffectiveWorkspacePlatformConfig | undefined;
-  readonly listMountedRoutes: () => readonly MountedRouteSummary[];
+  readonly listMountedRoutes: ReturnType<typeof createPluginInventory>["listMountedRoutes"];
   readonly sharedWebhookRoutes: ReadonlySet<string>;
   readonly getActiveGeneration: (call: Call) => Promise<string | null>;
   readonly isDraining: () => boolean;
@@ -204,7 +207,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     call: Call,
   ): Promise<AdminOverviewView> {
     const config = deps.resolveWorkspaceConfig(workspaceUid);
-    const [activeGeneration, budget, capacity, queueInfo, recentRuns] = await Promise.all([
+    const [activeGeneration, budget, capacity, queueInfo, recentRuns, routes] = await Promise.all([
       deps.getActiveGeneration(call),
       deps.budgetLedger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(config?.background_budget), call),
       deps.modelCapacity.getSnapshot(workspaceUid, config?.background_budget.model_slots ?? DEFAULT_WORKSPACE_MODEL_SLOTS, call),
@@ -212,6 +215,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
         ? deps.queue.inspect({ workspaceUid, limit: 50 }, call)
         : Promise.resolve({ summary: { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 }, items: [] }),
       loadRecentRunsForWorkspace(workspaceUid, principal, 30),
+      deps.listMountedRoutes(workspaceUid, call, { scope: "all", authorizedWorkspaces }),
     ]);
 
     let queued = 0;
@@ -251,7 +255,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
         schemaVersion: "platform-v1",
         configLoaded: deps.platformConfig !== undefined,
         storageBackend: deps.storageBackend,
-        mountedRouteCount: deps.listMountedRoutes().length,
+        mountedRouteCount: routes.length,
         authorizedWorkspaceCount: authorizedWorkspaces.length,
       },
       runs: {
@@ -305,22 +309,14 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
         ...Object.keys(raw?.p4_repositories ?? {}).map((id) => ({ kind: "p4" as const, id })),
       ];
       const channels = effective?.outputChannels ?? [];
-      let lastRun: AdminWorkspaceSummaryView["lastRun"] = null;
-      try {
-        const page = await deps.pipeline.listRuns(wsId as WorkspaceUid, principal);
-        const first = page.items[0];
-        if (first) {
-          lastRun = {
-            runId: first.runId,
-            status: first.status,
-            repositoryId: first.repositoryId,
-            targetId: first.targetId,
-            updatedAt: first.createdAt,
-          };
-        }
-      } catch {
-        // workspace may have no runs or review:read restricted
-      }
+      const [first] = await loadRecentRunsForWorkspace(wsId as WorkspaceUid, principal, 1);
+      const lastRun = first ? {
+        runId: first.runId,
+        status: first.status,
+        repositoryId: first.intent.repositoryId,
+        targetId: first.intent.targetId,
+        updatedAt: first.updatedAt,
+      } : null;
       return {
         workspaceId: wsId,
         language: effective?.language ?? "zh-CN",
@@ -330,6 +326,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
           fallbacks: effective?.model_chain.fallbacks ?? [],
           specialistChains: effective?.specialists.chain_models ?? {},
         },
+        ...(effective ? { trustedIntegrationRef: effective.knowledge.trusted_integration_ref } : {}),
         primaryKb: effective?.knowledge.primary_kb ?? "@aicr/plugin-knowledge-llm-wiki",
         enabledKbs: effective?.knowledge.enabled_kbs ?? ["@aicr/plugin-knowledge-llm-wiki"],
         outputChannelCount: channels.length,
@@ -359,8 +356,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
           endpoint: sanitizedEndpoint,
           model: b.model,
           supportedReasoningEfforts: b.supported_reasoning_efforts ?? [],
-          ...(b.context_window_tokens ? { contextWindow: b.context_window_tokens } : {}),
-          ...(b.max_output_tokens ? { maxOutputTokens: b.max_output_tokens } : {}),
+          ...resolveModelCapabilities(b),
           pool: poolName,
           authorizedForWorkspace: b.workspaces.includes(workspaceUid),
           workspaces: visibleWorkspaces,

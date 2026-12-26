@@ -9,7 +9,6 @@ import type { CommittedResourceAsset } from "../resources/agent-resource-manager
 import { buildSeparatedSkillCatalogs, parseUpstreamSkill, resolveManualSkillSelection, type SkillCommandInput } from "./skill-governance.js";
 
 const limits = DEFAULT_SKILL_ROUTE_CONFIG;
-const MAX_GUIDANCE_BYTES = 32 * 1024;
 const metadata = z.object({ policy: z.object({ allow_implicit_invocation: z.boolean().optional() }).optional() });
 const permissions = z.object({
   "allowed-tools": z.union([z.array(z.string()), z.string()]).optional(),
@@ -34,8 +33,7 @@ export function projectSkillSelection(projection: SkillSelectionProjection, alia
     if (!Array.isArray(closure)) return undefined;
     for (const id of closure) selected.add(id);
   }
-  if (selected.size > limits.max_optional_skills_per_node ||
-    [...selected].reduce((bytes, id) => bytes + projection.sizes[id]!, 0) > MAX_GUIDANCE_BYTES) return undefined;
+  if (selected.size > limits.max_optional_skills_per_node) return undefined;
   return [...selected];
 }
 
@@ -145,8 +143,7 @@ export function prepareReviewSkills(input: {
       for (const dependency of closure) if (!active.has(dependency)) selected.add(dependency);
     }
     const entries = [...selected].map((id) => ({ name: skillIds.get(id)!.name, body: bodies.get(id)! }));
-    if (active.size + selected.size > limits.max_optional_skills_per_node ||
-      [...active, ...selected].reduce((bytes, id) => bytes + size(id), 0) > MAX_GUIDANCE_BYTES) {
+    if (active.size + selected.size > limits.max_optional_skills_per_node) {
       throw createSdkError(ErrorCode.QuotaExceeded, "errors.skill_activation_budget_exceeded");
     }
     for (const id of selected) active.add(id);
@@ -160,7 +157,7 @@ export function prepareReviewSkills(input: {
     for (const skill of catalog.slice(start, start + limits.catalog_page_max_items)) {
       const item = summarize(skill);
       const weight = Buffer.byteLength(JSON.stringify(item));
-      if (bytes + weight > limits.catalog_page_max_tokens * 3) break;
+      if (limits.catalog_page_max_tokens && bytes + weight > limits.catalog_page_max_tokens * 3) break;
       items.push(item);
       bytes += weight;
     }
@@ -168,6 +165,10 @@ export function prepareReviewSkills(input: {
     return { items, ...(items.length && next < catalog.length ? { next } : {}) };
   };
 
+  // Describe the actual upper bound of the authorized resource set to
+  // the tool presenter. It still pages visible results by the live context.
+  const guidanceBytes = [...skillIds.keys()].reduce((bytes, id) => bytes + size(id) + 1, 2);
+  const catalogBytes = catalog.reduce((bytes, item) => bytes + Buffer.byteLength(JSON.stringify(summarize(item))) + 1, 64);
   const first = page(0);
   const guidance = activate(forced);
   if (!input.routing) {
@@ -186,7 +187,7 @@ export function prepareReviewSkills(input: {
     ] as const) {
       descriptors.set(name, {
         name, version: "1.0.0", description, inputSchema: { type: "object", properties, additionalProperties: false },
-        effects: "read", capabilities: [], maxResultBytes: MAX_GUIDANCE_BYTES, idempotent: true,
+        effects: "read", capabilities: [], maxResultBytes: Math.max(guidanceBytes, catalogBytes), idempotent: true,
       });
     }
   }
@@ -229,7 +230,6 @@ export function prepareReviewSkills(input: {
       }
       const resolved = resolveManualSkillSelection(skills, selections);
       const text = JSON.stringify(resolved.map(({ id, name }) => ({ name, body: bodies.get(id)! })));
-      if (Buffer.byteLength(text) > MAX_GUIDANCE_BYTES) throw createSdkError(ErrorCode.QuotaExceeded, "errors.skill_activation_budget_exceeded");
       return text;
     },
     selectionCandidates: catalog.slice(0, first.items.length).map((candidate) => ({
@@ -239,7 +239,6 @@ export function prepareReviewSkills(input: {
       const permitted = new Set(skills.filter(({ invocation }) => invocation.allowModelAuto).map(({ id }) => id));
       const eligibleIds = new Set([...closures.values()].flatMap((values) => [...values]));
       const candidates: SkillAuditCandidate[] = [];
-      let bytes = 0;
       for (const skill of skills) {
         if (!resolveClosure(skill.id, permitted)) continue;
         const item = { id: skill.id, description: skill.author.description, eligible: eligibleIds.has(skill.id),
@@ -247,8 +246,6 @@ export function prepareReviewSkills(input: {
             ? { pathExclusion: { name: skill.name, digest: skill.digest, rules: skill.paths } } : {}),
           ...(includeSuggestionEvidence && eligibleIds.has(skill.id) && !skill.requires.length ? { descriptionVersion: skill.digest } : {}),
         };
-        bytes += Buffer.byteLength(JSON.stringify(item));
-        if (bytes > 48 * 1024 || candidates.length >= 96) return { candidates, complete: false, guidanceKnown: false };
         candidates.push(item);
       }
       return { candidates, complete: true, guidanceKnown: !restricted && !invalid.length && candidates.length === skills.length };

@@ -4,7 +4,7 @@ export interface AdminFeedbackItem {
   readonly id: string;
   readonly version: number;
   readonly status: "pending" | "classified" | "needs_review" | "reviewed" | "withdrawn" | "ignored"
-    | "unauthorized" | "unresolved" | "budget_deferred" | "model_failed";
+    | "unauthorized" | "pending_permission" | "unresolved" | "budget_deferred" | "model_failed";
   readonly provider: string;
   readonly text: string;
   readonly at: number;
@@ -47,6 +47,11 @@ export interface AdminFeedbackSummary {
   readonly classificationCostMicros: number | null;
   readonly classificationAccuracy: number | null;
   readonly classificationSamples: number;
+  readonly corrections: number;
+  readonly correctionRate: number | null;
+  readonly independentOpinions: number;
+  readonly missedSamples: number;
+  readonly missedRate: number | null;
 }
 
 export interface AdminFeedbackView {

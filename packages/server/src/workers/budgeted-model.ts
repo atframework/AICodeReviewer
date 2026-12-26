@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-
-import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
-import type { ModelProvider, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
+import { createSdkError, digestStructured, ErrorCode, RetryClass, SdkError, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
+import type { ModelProvider, ModelReplyPolicy, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
 import { BACKGROUND_MODEL_DEFERRED, dispatchChain, measureModelInput, prepareModelRequest, type ModelCandidate, type ModelLimits, resolveBackgroundBudgetPolicy, toUtcDateString, type BackgroundBudgetLedger, type BudgetPurpose, type EffectiveWorkspacePlatformConfig, type ModelCapacityLedger, type TimelineStore } from "@aicr/runtime";
@@ -20,6 +19,7 @@ export function createBudgetedBackgroundModel(input: {
   readonly config: EffectiveWorkspacePlatformConfig["background_budget"];
   readonly workspaceConfig?: EffectiveWorkspacePlatformConfig;
   readonly sample?: EvaluationSample | undefined;
+  readonly operationKey?: string;
   readonly timeline?: Pick<TimelineStore, "readPrivateArtifact" | "savePrivateArtifact">;
   readonly backgroundReplies?: BackgroundReplies;
   readonly modelRevision?: (workspace: WorkspaceUid) => string | undefined;
@@ -40,7 +40,7 @@ export function createBudgetedBackgroundModel(input: {
     if (revision() !== expectedRevision) throw createSdkError(ErrorCode.Denied, "errors.review_model_bindings_changed");
   }
   return {
-    async complete(request, call) {
+    async complete(request, call, replyPolicy) {
       if (String(input.workspaceUid) !== call.scope.workspaceId || (call.scope.workspaceUid && input.workspaceUid !== call.scope.workspaceUid)) {
         throw createSdkError(ErrorCode.Denied, "errors.review_model_binding_denied");
       }
@@ -48,7 +48,7 @@ export function createBudgetedBackgroundModel(input: {
       const workspace = input.workspaceConfig;
       // Graph comparisons already use the formal graph's single retry scheduler.
       if (!workspace || request.bindingRef) return physical(request, { binding: request.modelRef,
-        ...(typeof request.providerOptions?.["reasoning_effort"] === "string" ? { reasoning_effort: request.providerOptions["reasoning_effort"] } : {}) }, call);
+        ...(typeof request.providerOptions?.["reasoning_effort"] === "string" ? { reasoning_effort: request.providerOptions["reasoning_effort"] } : {}) }, call, randomUUID(), undefined, replyPolicy);
       const sample = input.sample;
       const assignment = sample ? await allocate(input.stateStore, workspace, sample, expectedRevision, input.now(), call) : undefined;
       if (assignment && assignment.bindingRevision !== expectedRevision) {
@@ -56,8 +56,14 @@ export function createBudgetedBackgroundModel(input: {
       }
       const key = assignment?.chain.requestedChain ?? request.modelRef;
       const chain = assignment?.chain ?? workspace.resolvedChains[key];
-      const logicalCallId = digestStructured([input.workspaceUid, call.queueLease?.jobId ?? call.operationId,
+      const logicalCallId = digestStructured([input.workspaceUid, input.operationKey ?? call.queueLease?.jobId ?? call.operationId,
         sample ?? null, key, request.purpose, request.messages, request.tools ?? null, request.outputSchema ?? null]);
+      // Accept an existing v1.2 receipt only if the complete request differs
+      // solely by its former injected output cap. Never send these old caps.
+      const oldLimit = request.purpose === "knowledge_maintenance" ? 2048 :
+        ["knowledge_audit_extraction", "knowledge_audit_coverage"].includes(request.purpose) ? 4096 : undefined;
+      const previousRequest = oldLimit && request.limits.maxTokens === undefined ?
+        { ...request, modelRef: key, limits: { ...request.limits, maxTokens: oldLimit } } : undefined;
       const timeline = input.timeline;
       const runId = sample?.runId;
       try {
@@ -68,7 +74,7 @@ export function createBudgetedBackgroundModel(input: {
             guardAttempts: assignment?.chain.maxAttempts ?? workspace.loop_guard.max_logical_decision_attempts },
           stateStore: input.stateStore, now: input.now,
           resume: {
-            logicalCallId,
+            logicalCallId, ...(previousRequest ? { previousRequest } : {}),
             beforeReplay: async (scope: Call) => {
               await input.refreshConfig?.();
               await input.beforeSend?.(scope);
@@ -84,13 +90,16 @@ export function createBudgetedBackgroundModel(input: {
           },
           demand: { purpose: input.purpose, role: request.purpose, background: true },
           gatewayPool: (alias) => input.modelPrice(input.workspaceUid, alias).pool,
-          send: (candidate, _attempt, depth) => physical({ ...request, attribution: {
-            ...request.attribution ?? { logicalCallId, requestedChain: key, role: request.purpose,
-              dimension: request.purpose, sampleId: call.operationId },
-            ...(assignment ? { ...sample, requestedChain: key, logicalCallId, candidateId: assignment.candidateId,
-              weight: assignment.weight } : {}),
-            fallbackDepth: depth, fallbackFrom: chain?.candidates[depth - 1]?.binding,
-          } }, candidate, call, assignment),
+          ...(replyPolicy ? { checkReply: replyPolicy.validate } : {}),
+          send: (candidate, _attempt, depth, correcting, sendId) => physical({ ...request,
+            ...(correcting && replyPolicy ? { messages: [...request.messages, { role: "user" as const, content: replyPolicy.correction }] } : {}),
+            attribution: {
+              ...request.attribution ?? { logicalCallId, requestedChain: key, role: request.purpose,
+                dimension: request.purpose, sampleId: call.operationId },
+              ...(assignment ? { ...sample, requestedChain: key, logicalCallId, candidateId: assignment.candidateId,
+                weight: assignment.weight } : {}),
+              fallbackDepth: depth, fallbackFrom: chain?.candidates[depth - 1]?.binding,
+          } }, candidate, call, sendId, assignment, replyPolicy),
         });
       } catch (error) {
         if (assignment && error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED) {
@@ -101,24 +110,31 @@ export function createBudgetedBackgroundModel(input: {
     },
   };
 
-  async function physical(original: ModelRequest, candidate: ModelCandidate, call: Call, assignment?: Assignment) {
+  async function physical(original: ModelRequest, candidate: ModelCandidate, call: Call, sendId: string, assignment?: Assignment, replyPolicy?: ModelReplyPolicy) {
     if (!policy.concurrency_ratio) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
     const price = input.modelPrice(input.workspaceUid, candidate.binding);
-    const physicalCallId = `background-${randomUUID()}`;
+    const physicalCallId = `background-${sendId}`;
     const utcDate = toUtcDateString(input.now());
     const balance = await input.budgetLedger.getSnapshot(input.workspaceUid, policy, call, utcDate);
     const available = Math.min(balance.availableForPurposeMicros[input.purpose], original.limits.costMicros ?? Infinity);
     if (available <= 0) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
     let request: ModelRequest;
     try {
-      request = prepareModelRequest(original, candidate, input.workspaceConfig?.context ?? DEFAULT_CONTEXT_EXECUTION_CONFIG, price, available);
+      request = prepareModelRequest(replyPolicy && price.supportsJsonObject ? { ...original, outputSchema: { type: "object" } } : original, candidate, input.workspaceConfig?.context ?? DEFAULT_CONTEXT_EXECUTION_CONFIG, price, available);
     } catch (error) {
       if (error instanceof Error && error.message.includes("errors.model_output_budget")) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
       throw error;
     }
+    if (replyPolicy && request.limits.maxTokens !== undefined) {
+      // Include framing and a representative valid object, not just a
+      // positive balance. This admission test never caps a usable response.
+      const required = measureModelInput({ modelRef: request.modelRef, purpose: request.purpose,
+        limits: request.limits, messages: [{ role: "assistant", content: replyPolicy.minimumReply }] }).estimate;
+      if (request.limits.maxTokens < required) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
+    }
     const inputCeiling = measureModelInput(request).ceiling;
     const estimatedMicros = Math.max(1, Math.ceil(
-      (inputCeiling * price.inputPerMTokMicros + request.limits.maxTokens! * price.outputPerMTokMicros) / 1_000_000,
+      (inputCeiling * price.inputPerMTokMicros + (request.limits.maxTokens ?? 0) * price.outputPerMTokMicros) / 1_000_000,
     ));
     const account = { workspaceUid: input.workspaceUid, physicalCallId, utcDate, currency: policy.currency };
     const permitted = await input.budgetLedger.reserveBackground({
@@ -148,9 +164,22 @@ export function createBudgetedBackgroundModel(input: {
       sent = true;
       reply = await input.modelProvider.complete(request, { ...call, callId: physicalCallId });
     } catch (error) {
+      // A malformed tool response can share the bad-request key with an HTTP rejection.
+      // Only the latter proves the request was declined before generation.
+      const rejected = error instanceof SdkError && (error.code === ErrorCode.RateLimited ||
+        [400, 401, 402, 403, 404, 413, 422].includes(Number(error.args["status"])) ||
+        ["rate_limit", "concurrency_limit", "model_unavailable", "quota_exhausted"].includes(String(error.args["reasonCode"])));
+      const uncertain = sent && !rejected;
       await input.budgetLedger.settleBackground({
-        ...account, actualMicros: 0, ...(sent ? { unknownCost: true } : { confirmedNotSent: true }),
+        ...account, actualMicros: 0, ...(!sent ? { confirmedNotSent: true } : uncertain ? { unknownCost: true } : {}),
       }, settlementCall(call));
+      if (uncertain) {
+        // A disconnected provider may already have generated a billable
+        // completion. Reconcile it before creating an independent charge.
+        throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", {
+          retryClass: RetryClass.Permanent, args: { physicalCallId }, cause: error,
+        });
+      }
       throw error;
     } finally {
       await input.modelCapacity.release(physicalCallId, call).catch(() => {});

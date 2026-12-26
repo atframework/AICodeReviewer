@@ -20,7 +20,7 @@ per-provider setup; the auth mechanism for each is summarized in
 On the v1.2 plugin platform, authorized members can mention the application in a comment on the original PR, MR or issue. For example, post `@review-bot AICR-123456789abc Finding #2 is a false positive. The caller already checks this condition.` Replace the login and report number. Omit the number only when one confirmed report matches the target. Discuss one finding per comment. Replies without a mention and mentions found only in quotes or code blocks do not trigger classification.
 
 1. Set up the repository webhook, output channel and credentials. The output plugin needs a remote comment ID. Use a workspace path such as `/webhooks/payments/github`. A shared path requires an unambiguous match to a workspace and repository.
-2. Put the **application login** in `feedback.application_ids` and the **numeric user ID** in `authorized_members`. Store secrets in the referenced environment variables. This partial configuration assumes you already have storage, repositories and outputs. Replace `feedback-review` with a configured chain reference.
+2. Put the **application login** in `feedback.application_ids`. Give the configured repository output credential access to read membership and permissions. This partial example assumes you already have storage, repositories and outputs. Replace `feedback-review` with a configured chain reference.
 3. Check the delivery receipt in the dashboard, then inspect the feedback status. A webhook acknowledgement only confirms that the service handled the request. Unauthorized, unresolved and failed classifications stay out of quality samples.
 
 ```yaml
@@ -29,25 +29,23 @@ plugin_platform:
     feedback:
       classification_chain: feedback-review
       confidence_threshold: 0.8
+      application_ids:
+        github: review-bot
   workspaces:
     payments:
-      feedback:
-        application_ids:
-          github: review-bot
-        authorized_members:
-          github:
-            "12345": maintainer-01
       webhooks:
         - provider: github
           secret_env: AICR_GITHUB_WEBHOOK_SECRET
           repositories: [org/payments]
 ```
 
+Members with write access to the target repository can submit feedback by default. AICR checks effective permissions, including inherited access, using the forge instance and stable user ID. Workspace administrators may grant a read-only member an exception for a specific repository with a reason and expiry. Public visibility alone does not qualify. Use legacy `authorized_members` entries only for migration checks. If a lookup fails, the item stays in `pending_permission` and contributes no score.
+
 | Platform | Callback and update limits |
 | --- | --- |
 | [GitHub](https://docs.github.com/en/webhooks/webhook-events-and-payloads) | Subscribe to `issue_comment` and, for line comments, `pull_request_review_comment`. The adapter also recognizes `commit_comment`. [Validate the raw request body](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries). An edit or deletion must come from the original author |
 | [Gitea](https://docs.gitea.com/usage/repository/webhooks/) | Select `gitea` and verify the HMAC. Issue, PR and review comments require stable IDs. Forgejo needs compatible signatures and events. Missing comment IDs or numeric user IDs prevent processing |
-| [GitLab](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) | Select `gitlab`, enable comment events and configure a [signing token or webhook token](https://docs.gitlab.com/user/project/integrations/webhooks/). Only public, non-system creates and updates qualify. Removing a mention requires `changes.note.previous`. Deletion callbacks are unavailable here |
+| [GitLab](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) | Select `gitlab`, enable comment events and configure a [signing token or webhook token](https://docs.gitlab.com/user/project/integrations/webhooks/). The API credential must be able to read project membership and [user details](https://docs.gitlab.com/api/users/#retrieve-a-single-user) to verify an active human account. Only public, non-system creates and updates qualify. Removing a mention requires `changes.note.previous`. Deletion callbacks are unavailable here |
 
 Removing a mention withdraws the opinion when the platform supplies the previous body. A newer edit that restores the mention can contribute again. Late events cannot restore a confirmed deletion. After app rotation, the new app cannot claim receipts from the previous app.
 
@@ -56,6 +54,8 @@ The classifier uses `classification_chain` and background budget. A valid result
 ## Webhook providers
 
 ### Gitea / Forgejo
+
+Verify that the local Git directory and its `origin` belong to the intended repository. Set `knowledge.trusted_integration_ref` to the maintained branch. A project can override the shared value with a ref such as `refs/heads/v2`. The service fetches the branch into a private ref and pins the commit without changing the working tree. Investigate missing branches, rewritten history or unverifiable sources before resuming knowledge maintenance.
 
 Bind the local Git repository, webhook secret, and comment channel to the workspace.
 
@@ -278,36 +278,25 @@ endpoint is authenticated by the server API key (`X-API-Key` header), not HMAC.
 ### Perforce (P4)
 
 ```yaml
-triggers:
-  - name: p4-main
-    kind: p4
-    port: "ssl:perforce.corp:1666"      # prefix ssl: for TLS
-    user_env: AICR_P4USER
-    password_env: AICR_P4PASSWORD       # password or login ticket
-    depot_path: "//depot/main"
-    workspace: "aicr-p4-main"           # P4 client name used by AICR (analysis only; auto-created if deleted server-side)
-    change_url_template: "https://swarm.example.com/changes/{{revision}}"
-    watch_path: ["src/", "include/"]
-    include_cr_file: ["**/*.cpp", "**/*.h"]
-    exclude_cr_file: ["**/*.gen.cpp", "**/*.pb.h"]
+plugin_platform:
+  schema_version: "1.0.0"
+  defaults: {}
+  workspaces:
+    engine:
+      p4_repositories:
+        engine:
+          port: ssl:perforce.example.com:1666
+          user: aicr-service
+          stream_name: //depot/main
+          depot_prefix: //depot/main
+          fixed_view:
+            client: aicr-fixed-engine
+            mappings: ["//depot/main/... //aicr-fixed-engine/..."]
 ```
 
-When `port` uses the `ssl:` prefix and the fingerprint is not trusted yet (first
-connection or a server key rotation, reported as `P4PORT IDENTIFICATION HAS
-CHANGED`), the server-side adapter runs `p4 trust -y` once and retries the
-command, so no manual trust step is needed inside the AICR container. A rotated
-key produces a mismatched fingerprint, which `p4 trust -y` refuses to replace;
-the adapter then falls back to `p4 trust -y -f` to force the replacement. The
-fingerprint goes to the runtime user's default trust file; set the `P4TRUST`
-environment variable to change the path. Auto-trust skips fingerprint
-verification — only use it on networks you already trust.
+Verify the P4 server's SSL fingerprint independently and provision [P4TRUST](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_trust.html) for the service account. The service stops accessing the server on unknown or changed fingerprints. The deployment script keeps `/app/data/p4trust` and sets `P4TICKETS` to `/app/data/private/p4tickets`.
 
-If the configured `workspace` client was deleted on the P4 server (`Client
-'<name>' unknown - use 'client' command to create it.`), the adapter recreates
-it with a minimal read-only spec (`p4 client -i`, Root set to the AICR workspace
-directory, View mapping `<depot_path>/...`) and retries the command once. AICR
-never runs `p4 sync`, so the client record only needs to exist for commands
-that take `-c`.
+Restrict the ticket file to the runtime user. For managed renewal, set `AICR_P4_LOGIN_PORT` and `AICR_P4_LOGIN_USER` to the configured port and account. Point `AICR_P4_LOGIN_PASSWORD_FILE` at a protected absolute path. Use the same runtime identity to check `p4 info -s`, [p4 login -s](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_login.html), the latest submitted change and a file in the fixed view. Keep passwords and tickets out of logs and command arguments.
 
 Register the trigger with `p4 triggers`:
 

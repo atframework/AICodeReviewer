@@ -6,19 +6,18 @@
  * and Knowledge Entry Version Restore.
  */
 import type {
-  AdminContributionView,
   AdminIngressEventView,
   AdminModelsView,
-  AdminMountedRouteView,
   AdminOverviewView,
   AdminQueueView,
   AdminTemplateView,
   AdminWorkspaceSummaryView,
+  WorkspaceOperationsView,
 } from "@aicr/plugin-sdk/browser";
 
 import { mountAnalytics } from "./analytics-panels.js";
 import { mountConfigEditor } from "./config-editor.js";
-import { table } from "./form-fields.js";
+import { action, choice, table } from "./form-fields.js";
 
 export interface OpsPanelsContext {
   readonly request: (path: string, signal: AbortSignal, data?: object, method?: string) => Promise<Response>;
@@ -26,7 +25,11 @@ export interface OpsPanelsContext {
   readonly summarize: (key: string, data: Readonly<Record<string, string | number>>) => string;
   readonly getWorkspace: () => string;
   readonly getTab: () => string;
+  readonly getRole: () => string;
+  readonly getAudits: () => NonNullable<WorkspaceOperationsView["audits"]>;
   readonly canWrite: () => boolean;
+  readonly isPlatformAdmin: () => boolean;
+  readonly navigate: (tab: string) => void;
   readonly onSwitchWorkspace: (workspaceId: string) => void;
   readonly onOpenRun: (runId: string) => void;
   readonly onGenerationChanged: (generation: string | null, baselineVersion?: string) => void;
@@ -72,23 +75,34 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
   let eventsData: readonly AdminIngressEventView[] = [];
   let queueData: AdminQueueView | undefined;
   let modelsData: AdminModelsView | undefined;
-  let pluginData: readonly AdminContributionView[] = [];
-  let routeSeq = 0;
-  let routesData: readonly AdminMountedRouteView[] = [];
   let templatesData: readonly AdminTemplateView[] = [];
+  let templateRequest: AbortController | undefined;
   let selectedTemplateKey = "";
   let projectFilter = "";
+  let eventSearch = "";
+  let templateSearch = "";
+  let mismatchOnly = false;
+  let templateLocale = "";
+  const operationFilter = document.querySelector<HTMLInputElement>("#operation-search")!;
+  operationFilter.oninput = () => { eventSearch = operationFilter.value.trim().toLowerCase(); renderEvents(); renderQueue(); };
+  const operationMatches = (...values: (string | undefined | null)[]) =>
+    !eventSearch || values.some((v) => v?.toLowerCase().includes(eventSearch));
+  function copyButton(value: string, label: string) {
+    const button = action(label, () => {
+      void navigator.clipboard?.writeText(value).then(() => { button.textContent = ctx.t("inventory.copied"); })
+        .catch(() => { button.textContent = ctx.t("ops.failed"); });
+    });
+    button.className = "link-btn";
+    return button;
+  }
   let eventStatusFilter = "all";
   let queueStatusFilter = "all";
-  let routeScopeFilter: "all" | "workspace" = "all";
 
   const overviewRoot = document.querySelector<HTMLElement>("[data-overview-root]");
   const projectsRoot = document.querySelector<HTMLElement>("[data-projects-root]");
   const eventsRoot = document.querySelector<HTMLElement>("[data-events-root]");
   const queueRoot = document.querySelector<HTMLElement>("[data-queue-root]");
   const modelsRoot = document.querySelector<HTMLElement>("[data-models-root]");
-  const inventory = document.querySelector<HTMLElement>("[data-plugin-inventory]");
-  const routesRoot = document.querySelector<HTMLElement>("[data-routes-root]");
   const analytics = mountAnalytics(ctx);
   const editor = mountConfigEditor(ctx, () => void loadAll(true));
   const templatesRoot = document.querySelector<HTMLElement>("[data-templates-root]");
@@ -172,7 +186,17 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       )));
     }
 
-    overviewRoot.append(kpis, alertsBox, recentPanel);
+    const shortcuts = el("div", { class: "btn-row" },
+      action(ctx.t("events.dead") + " " + (d.queue.dead + d.queue.retrying), () => {
+        queueStatusFilter = d.queue.dead ? "dead" : d.queue.retrying ? "retrying" : "all";
+        ctx.navigate("events");
+        void reloadQueueOnly();
+        queueRoot?.scrollIntoView({ block: "start" });
+      }), action(ctx.t("events.pending") + " · " + ctx.t("budget.unsettled") + " " + d.budget.unknownCostCalls, () => ctx.navigate("budget")),
+      action(ctx.t("kb.health"), () => ctx.navigate("knowledge")),
+      action(ctx.t("events.auth"), () => ctx.navigate("projects")));
+    alertsBox.append(shortcuts);
+    overviewRoot.append(alertsBox, kpis, recentPanel);
   }
 
   function renderProjects() {
@@ -219,18 +243,31 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         const repoText = ws.repositories.length
           ? ws.repositories.map((r) => `[${r.kind}] ${r.id}`).join(", ")
           : ctx.t("projects.no_repos");
+        const sources = ws.repositories.map((repo) => {
+          const audit = isCurrent ? ctx.getAudits().find(({ repository }) => repository === repo.id) : undefined;
+          const name = el("div", {}, el("code", {}, repo.id), " · " + repo.kind, copyButton(repo.id, ctx.t("projects.copy")));
+          if (audit) name.append(el("p", {}, ctx.t("projects.pin") + " · " + audit.revision,
+            copyButton(audit.revision, ctx.t("inventory.copy"))),
+            el("p", {}, ctx.t("projects.refresh") + " · " + formatUtc("refreshedAt" in audit ? Number(audit.refreshedAt) : undefined)),
+            el("p", {}, ctx.t("projects.checked") + " · " + formatUtc(audit.updatedAt)),
+            action(ctx.t("kb.health") + " · " + audit.verifiedUnits + "/" + audit.totalUnits, () => ctx.navigate("knowledge")));
+          return name;
+        });
         const modelText = [ws.modelChain.primary, ...ws.modelChain.fallbacks].join(" → ");
         const lastRunText = ws.lastRun
           ? `${ws.lastRun.repositoryId} · ${ctx.t(`live.${ws.lastRun.status}`)}`
           : ctx.t("projects.no_run");
         tbody.append(el("tr", { "data-workspace-row": ws.workspaceId },
           el("td", {}, el("strong", {}, ws.workspaceId)),
-          el("td", {}, repoText),
+          el("td", {}, el("div", { class: "inventory-summary" }, repoText), el("details", {},
+            el("summary", {}, ctx.t("projects.details")),
+            el("p", {}, ctx.t("projects.trusted") + " · " + (ws.trustedIntegrationRef ?? "—")),
+            el("p", {}, ctx.t("projects.permission") + " · " + ctx.getRole()), ...sources)),
           el("td", {}, ws.language),
           el("td", {}, modelText),
           el("td", {}, ws.enabledKbs.map((k) => k.replace("@aicr/plugin-knowledge-", "")).join(", ")),
           el("td", {}, `${ws.enabledOutputChannelCount}/${ws.outputChannelCount}`),
-          el("td", {}, lastRunText),
+          el("td", {}, lastRunText, ws.lastRun ? el("p", { class: "muted" }, formatUtc(ws.lastRun.updatedAt)) : ""),
           el("td", {}, switchBtn),
         ));
       }
@@ -270,6 +307,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     }
     const tbody = el("tbody");
     for (const ev of eventsData) {
+      if (!operationMatches(ev.runId, ev.repositoryId, ev.status, ev.eventType, ev.reasonCode, ev.eventId, ev.path)) continue;
       const runCell = el("td");
       if (ev.runId) {
         const btn = el("button", { type: "button", class: "link-btn" }, ev.runId.slice(0, 14));
@@ -279,7 +317,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         runCell.textContent = "—";
       }
       tbody.append(el("tr", {},
-        el("td", {}, formatUtc(ev.at)),
+        el("td", {}, el("details", {}, el("summary", {}, formatUtc(ev.at)), el("code", {}, ev.eventId))),
         el("td", {}, el("code", {}, `${ev.method} ${ev.path}`)),
         el("td", {}, el("span", { class: ev.scope === "shared" ? "pill pill-purple" : "pill pill-cyan" }, ctx.t(ev.scope === "shared" ? "routes.scope.shared" : "routes.scope.local"))),
         el("td", {}, ev.repositoryId ?? "—"),
@@ -335,10 +373,12 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
 
     const tbody = el("tbody");
     for (const job of queueData.items) {
+      if (!operationMatches(job.jobId, job.runId, job.topic, job.key, job.status, job.lastReason)) continue;
       const actionCell = el("td");
       if (queueData.canManage && job.status === "dead") {
         const retryBtn = el("button", { type: "button", "data-queue-retry": job.jobId }, ctx.t("queue.retry"));
         retryBtn.onclick = async () => {
+          if (!window.confirm(ctx.t("events.confirm") + "\n" + job.topic + " · " + job.jobId)) return;
           retryBtn.disabled = true;
           try {
             await ctx.request(`/api/admin/queue/${encodeURIComponent(job.jobId)}/retry`, controller?.signal ?? new AbortController().signal, {}, "POST");
@@ -353,6 +393,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       } else if (queueData.canManage && (job.status === "queued" || job.status === "running" || job.status === "leased" || job.status === "retrying")) {
         const cancelBtn = el("button", { type: "button", "data-queue-cancel": job.jobId }, ctx.t("queue.cancel"));
         cancelBtn.onclick = async () => {
+          if (!window.confirm(ctx.t("events.confirm") + "\n" + job.topic + " · " + job.jobId)) return;
           cancelBtn.disabled = true;
           try {
             await ctx.request(`/api/admin/queue/${encodeURIComponent(job.jobId)}/cancel`, controller?.signal ?? new AbortController().signal, {}, "POST");
@@ -369,7 +410,10 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       }
 
       tbody.append(el("tr", { "data-queue-job": job.jobId },
-        el("td", {}, el("code", {}, job.jobId.slice(0, 14))),
+        el("td", {}, el("details", {}, el("summary", {}, job.jobId.slice(0, 14)),
+          el("code", {}, job.jobId), el("p", {}, job.key),
+          job.runId ? action(ctx.t("events.actions"), () => ctx.onOpenRun(job.runId!)) : "",
+          action(ctx.t("events.audit"), () => analytics.inspect(job.jobId)))),
         el("td", {}, job.topic),
         el("td", {}, el("span", { class: statusPillClass(job.status) }, ctx.t(`queue.status.${job.status}`))),
         el("td", {}, String(job.attempts)),
@@ -415,12 +459,19 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         tbody.append(el("tr", {},
           el("td", {}, el("strong", {}, b.alias)),
           el("td", {}, b.provider),
-          el("td", {}, el("code", {}, b.endpoint)),
+          el("td", {}, el("details", {}, el("summary", {}, ctx.t("models.col.endpoint")),
+            el("code", {}, b.endpoint), copyButton(b.endpoint, ctx.t("inventory.copy")))),
           el("td", {}, el("code", {}, b.model)),
           el("td", {}, b.pool),
           el("td", {}, b.supportedReasoningEfforts?.join(", ") || "—"),
           el("td", {}, String(b.contextWindow ?? "—")),
+          el("td", {}, String(b.maxInputTokens ?? "—")),
           el("td", {}, String(b.maxOutputTokens ?? "—")),
+          el("td", {}, el("details", {}, el("summary", {}, ctx.t("models." + (b.capabilitySource ?? "unknown"))),
+            el("p", {}, b.capabilityVersion ?? "—"),
+            el("p", {}, ctx.t("models.updated") + " · " + formatUtc(b.capabilityFetchedAt)),
+            el("p", {}, ctx.t("models.expires") + " · " + formatUtc(b.capabilityExpiresAt)),
+            b.capabilityConflict ? el("p", { class: "notice-amber" }, ctx.t("models.conflict")) : "")),
           el("td", {}, priceParts.join(" / ")),
           el("td", {}, credBadge),
           el("td", {}, el("span", { class: b.authorizedForWorkspace ? "pill pill-teal" : "pill" }, ctx.t(b.authorizedForWorkspace ? "models.auth.yes" : "models.auth.no"))),
@@ -435,7 +486,9 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
           el("th", {}, ctx.t("models.col.pool")),
           el("th", {}, ctx.t("edit.supported_reasoning_efforts")),
           el("th", {}, ctx.t("edit.context_window_tokens")),
+          el("th", {}, ctx.t("models.input")),
           el("th", {}, ctx.t("edit.max_output_tokens")),
+          el("th", {}, ctx.t("models.capacity")),
           el("th", {}, ctx.t("models.col.pricing")),
           el("th", {}, ctx.t("models.col.credential")),
           el("th", {}, ctx.t("models.col.authorized")),
@@ -470,14 +523,19 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       slotsTbody,
     )));
 
-    modelsRoot.append(bindingsBox, slotsBox);
+    modelsRoot.append(slotsBox, bindingsBox);
     if (modelsData.chains?.length) {
       const contents = modelsData.chains.flatMap((chain) => chain.candidates.map((candidate, index) => [
-        chain.name, String(index + 1), candidate.binding, candidate.reasoningEffort ?? ctx.t("edit.unset"),
+        chain.name.length > 28 ? el("details", {}, el("summary", {}, chain.name.slice(0, 20) + "…"),
+          el("code", {}, chain.name), copyButton(chain.name, ctx.t("inventory.copy"))) : chain.name,
+        String(index + 1), candidate.binding,
+        modelsData!.bindings.find((binding) => binding.alias === candidate.binding)?.model ?? "—",
+        candidate.reasoningEffort ?? ctx.t("edit.unset"),
         String(candidate.maxOutputTokens ?? ctx.t("edit.dynamic")), String(chain.maxAttempts),
       ]));
-      modelsRoot.append(el("div", { class: "sub-panel" }, el("h3", {}, ctx.t("edit.model_chains")),
-        table(["chain", "order", "binding", "reasoning_effort", "max_output_tokens", "max_attempts"].map((key) => ctx.t("edit." + key)),
+      modelsRoot.prepend(el("div", { class: "sub-panel" }, el("h3", {}, ctx.t("edit.model_chains")),
+        table(["edit.chain", "edit.order", "edit.binding", "models.col.model", "edit.reasoning_effort",
+          "edit.max_output_tokens", "edit.max_attempts"].map(ctx.t),
           contents, "models-chains")));
     }
     if (modelsData.evaluations?.length) {
@@ -487,55 +545,20 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     }
   }
 
-  function renderRoutes() {
-    if (!routesRoot) return;
-    if (inventory) inventory.replaceChildren(el("div", { class: "card-grid" }, ...pluginData.map((plugin) =>
-      el("article", { class: "plugin-card", "data-plugin-id": plugin.pluginId },
-        el("h3", {}, plugin.pluginId, el("small", {}, " v" + plugin.version)),
-        el("div", { class: "inline-form" }, el("span", { class: "pill pill-cyan" }, plugin.kind ? ctx.t("plugins." + plugin.kind) : "—"),
-          el("span", { class: "pill" }, plugin.status ? ctx.t("plugins." + plugin.status) : "—")),
-        el("p", { class: "muted" }, [plugin.instanceId, plugin.workspaceUid, plugin.mountedWorkspaces?.join(", ")].filter(Boolean).join(" · ")),
-        el("div", {}, plugin.provides?.join(" · ") ?? ""),
-        ...plugin.fields.map((f) => el("p", { "data-field": f.key }, f.key + " (" + f.kind + ")"))))));
-    routesRoot.replaceChildren();
-    const scopeSelect = el("select", { "aria-label": ctx.t("routes.title"), "data-testid": "routes-scope-select" });
-    scopeSelect.add(new Option(ctx.t("routes.scope.all"), "all", false, routeScopeFilter === "all"));
-    scopeSelect.add(new Option(ctx.t("routes.scope.workspace"), "workspace", false, routeScopeFilter === "workspace"));
-    scopeSelect.onchange = () => {
-      routeScopeFilter = scopeSelect.value === "workspace" ? "workspace" : "all";
-      void reloadRoutesOnly();
-    };
-    routesRoot.append(el("div", { class: "panel-bar" },
-      el("span", { class: "pill pill-cyan", "data-testid": "routes-count" }, String(routesData.length)),
-      scopeSelect,
-    ));
-
-    if (!routesData.length) {
-      routesRoot.append(el("p", { "data-testid": "routes-empty", class: "muted" }, ctx.t("routes.empty")));
-      return;
+  async function loadTemplates() {
+    templateRequest?.abort();
+    const current = new AbortController();
+    templateRequest = current;
+    templatesRoot?.replaceChildren(el("p", {}, ctx.t("live.loading")));
+    try {
+      const response = await ctx.request("/api/admin/templates", current.signal);
+      const { templates } = await response.json() as { templates: AdminTemplateView[] };
+      if (current.signal.aborted) return;
+      templatesData = templates;
+      renderTemplates();
+    } catch {
+      if (!current.signal.aborted) templatesRoot?.replaceChildren(action(ctx.t("app.refresh"), () => void loadTemplates()));
     }
-    const tbody = el("tbody");
-    for (const r of routesData) {
-      tbody.append(el("tr", { "data-mounted-route": `${r.method} ${r.path}` },
-        el("td", {}, el("code", {}, r.method)),
-        el("td", {}, el("code", {}, r.path)),
-        el("td", {}, el("span", { class: r.scope === "shared" ? "pill pill-purple" : "pill pill-cyan" }, ctx.t(r.scope === "shared" ? "routes.scope.shared" : "routes.scope.local"))),
-        el("td", {}, r.workspaceId ?? "—"),
-        el("td", {}, r.contributionId),
-        el("td", {}, r.authMode ?? "—"),
-      ));
-    }
-    routesRoot.append(el("div", { class: "table-scroll" }, el("table", { "data-testid": "mounted-routes-table" },
-      el("thead", {}, el("tr", {},
-        el("th", {}, ctx.t("routes.col.method")),
-        el("th", {}, ctx.t("routes.col.path")),
-        el("th", {}, ctx.t("routes.col.scope")),
-        el("th", {}, ctx.t("routes.col.workspace")),
-        el("th", {}, ctx.t("routes.col.plugin")),
-        el("th", {}, ctx.t("routes.col.auth")),
-      )),
-      tbody,
-    )));
   }
 
   function renderTemplates() {
@@ -549,14 +572,32 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     ));
 
     const tbody = el("tbody");
+    const find = el("input", { type: "search", "aria-label": ctx.t("templates.find"), placeholder: ctx.t("templates.find"),
+      value: templateSearch });
+    const mismatch = el("input", { type: "checkbox" });
+    mismatch.checked = mismatchOnly;
+    const locale = choice(ctx.t("templates.locale"), [["", ctx.t("templates.locale")], ["zh-CN", "中文"], ["en", "English"]],
+      templateLocale, (value) => { templateLocale = value; filter(); });
+    const filter = () => {
+      for (const row of tbody.rows) {
+        row.hidden = !(row.dataset.template?.toLowerCase().includes(templateSearch.toLowerCase().trim())) ||
+          Boolean(mismatchOnly && row.dataset.parity === "ok") ||
+          Boolean(templateLocale && !row.dataset.locales?.split(",").includes(templateLocale));
+      }
+    };
+    find.oninput = () => { templateSearch = find.value; filter(); };
+    mismatch.onchange = () => { mismatchOnly = mismatch.checked; filter(); };
+    templatesRoot.append(el("div", { class: "inline-form" }, find, locale,
+      el("label", {}, mismatch, ctx.t("templates.mismatch"))));
     for (const tpl of templatesData) {
       const key = `${tpl.owner}/${tpl.name}`;
       const previewBtn = el("button", { type: "button", "data-template-preview": key }, ctx.t("templates.preview_btn"));
       previewBtn.onclick = () => {
         selectedTemplateKey = selectedTemplateKey === key ? "" : key;
         renderTemplates();
+        templatesRoot?.querySelector<HTMLElement>('[data-testid="template-preview-box"]')?.focus();
       };
-      tbody.append(el("tr", { "data-template": key },
+      tbody.append(el("tr", { "data-template": key, "data-locales": tpl.locales.join(","), "data-parity": tpl.parityOk ? "ok" : "mismatch" },
         el("td", {}, tpl.owner),
         el("td", {}, tpl.name),
         el("td", {}, tpl.locales.join(", ")),
@@ -575,6 +616,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       tbody,
     )));
 
+    filter();
     const selected = templatesData.find((tpl) => `${tpl.owner}/${tpl.name}` === selectedTemplateKey);
     const previewBox = el("div", { class: "sub-panel", "data-testid": "template-preview-box" });
     if (!selected) {
@@ -586,12 +628,63 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         const pre = el("pre", { class: "code-preview" }, selected.previews?.[loc] ?? "—");
         cols.append(el("div", { class: "inspector-card" }, el("h4", {}, loc), pre));
       }
-      previewBox.append(cols);
+      previewBox.tabIndex = -1;
+      previewBox.append(cols, action(ctx.t("templates.close"), () => {
+        selectedTemplateKey = "";
+        renderTemplates();
+        templatesRoot?.querySelector<HTMLButtonElement>(`[data-template-preview="${CSS.escape(selected.owner + "/" + selected.name)}"]`)?.focus();
+      }));
     }
-    templatesRoot.append(previewBox);
+    templatesRoot.querySelector(".table-scroll")?.before(previewBox);
+  }
+
+  function renderRecovery(signal: AbortSignal) {
+    const host = document.querySelector<HTMLElement>("[data-kb-recovery]")!;
+    host.hidden = !ctx.canWrite();
+    host.replaceChildren();
+    if (host.hidden) return;
+    const { t } = ctx;
+    const form = el("form", { class: "field-grid" });
+    for (const [id, label] of [["repositoryId", "access.repository"], ["sourceRevision", "knowledge.revision"],
+      ["deltaKey", "knowledge.deltaKey"]] as const) {
+      form.append(el("label", { class: "stack-label" }, t(label), el("input", { name: id, required: "", autocomplete: "off" })));
+    }
+    const output = el("div", { role: "status" });
+    const preview = el("button", { type: "submit" }, t("knowledge.preview"));
+    form.append(preview);
+    let version = 0;
+    form.oninput = () => { version++; output.replaceChildren(); preview.disabled = false; };
+    async function submit(confirm?: string) {
+      const current = ++version;
+      const input = Object.fromEntries(new FormData(form));
+      output.replaceChildren(el("p", {}, t("live.loading")));
+      preview.disabled = true;
+      try {
+        const response = await ctx.request("/api/admin/knowledge/recovery", signal, { ...input, ...(confirm ? { confirm } : {}) });
+        const result = await response.json() as {
+          status: string; previewId: string; reasonCode?: string; previousPurpose: string; targetRevision?: string;
+          paths: number; bytes: number; parts: number; remainingParts: number; uncovered: string[];
+          estimatedInputTokens: number; estimatedInputMicros?: number;
+        };
+        if (signal.aborted || current !== version) return;
+        output.replaceChildren(el("h4", {}, [t("knowledge.coverage"), result.status, result.reasonCode].filter(Boolean).join(" · ")),
+          el("p", {}, [result.previousPurpose, result.targetRevision].filter(Boolean).join(" → ")),
+          el("p", {}, [result.paths + " " + t("routes.col.path"), result.bytes + " B", result.remainingParts + "/" + result.parts,
+            result.estimatedInputTokens + " tokens", result.estimatedInputMicros === undefined ? t("models.unknown") : formatMoney(result.estimatedInputMicros)].join(" · ")));
+        if (result.uncovered.length) output.append(el("pre", { class: "code-preview" }, result.uncovered.join("\n")));
+        if (!confirm && result.status === "preview" && result.previewId) {
+          output.append(el("p", { class: "notice-amber" }, t("knowledge.restoreWarning")),
+            action(t("knowledge.confirm"), () => void submit(result.previewId), "confirm-recovery"));
+        }
+      } catch { if (!signal.aborted && current === version) output.textContent = t("ops.failed"); }
+      finally { if (current === version) preview.disabled = false; }
+    }
+    form.onsubmit = (event) => { event.preventDefault(); void submit(); };
+    host.append(el("h3", {}, t("knowledge.recovery")), form, output);
   }
 
   function renderKbVersionsTool() {
+    if (controller) renderRecovery(controller.signal);
     if (!kbVersionsRoot) return;
     kbVersionsRoot.replaceChildren();
     const scopeInput = el("input", { name: "scope", placeholder: `${ctx.getWorkspace()}:formal:repo`, "aria-label": ctx.t("kb.versions.scope") });
@@ -628,7 +721,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
               restoreBtn.disabled = false;
             }
           };
-          list.append(el("li", {}, `v${ver.version} · ${ver.title ?? entryId} (${ver.status ?? "active"}) `, restoreBtn));
+          list.append(el("li", {}, `v${ver.version} · ${ver.title ?? entryId} (${ver.status ?? "active"}) `, ctx.canWrite() ? restoreBtn : ""));
         }
       } catch {
         status.textContent = ctx.t("kb.versions.error");
@@ -671,44 +764,23 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     }
   }
 
-  async function reloadRoutesOnly() {
-    if (!controller) return;
-    const { signal } = controller;
-    const id = ++routeSeq;
-    const query = "?workspace=" + encodeURIComponent(routeScopeFilter === "all" ? "all" : ctx.getWorkspace());
-    try {
-      const [routes, plugins] = await Promise.all([
-        ctx.request("/api/admin/routes" + query, signal).then((r) => r.json() as Promise<{ routes: AdminMountedRouteView[] }>),
-        ctx.request("/api/admin/plugins" + query, signal).then((r) => r.json() as Promise<{ plugins: AdminContributionView[] }>),
-      ]);
-      if (signal.aborted || routeSeq !== id) return;
-      routesData = routes.routes;
-      pluginData = plugins.plugins;
-      renderRoutes();
-    } catch {
-      if (signal.aborted || routeSeq !== id) return;
-      routesData = [];
-      pluginData = [];
-      renderRoutes();
-      inventory?.replaceChildren(el("p", {}, ctx.t("ops.failed")));
-    }
-  }
-
   async function loadAll(preserveEditor = false) {
     controller?.abort();
     analytics.clear();
+    templateRequest?.abort();
+    for (const root of document.querySelectorAll("[data-kb-recovery],[data-kb-versions-root]")) root.replaceChildren();
     analytics.show(ctx.getTab());
     if (!preserveEditor) {
       overviewData = undefined;
+      operationFilter.value = eventSearch = projectFilter = templateSearch = templateLocale = selectedTemplateKey = "";
+      mismatchOnly = false;
+      eventStatusFilter = queueStatusFilter = "all";
       workspacesData = [];
       modelsData = undefined;
       eventsData = [];
       queueData = undefined;
-      routesData = [];
-      pluginData = [];
-      inventory?.replaceChildren();
       templatesData = [];
-      for (const root of [overviewRoot, projectsRoot, modelsRoot, eventsRoot, queueRoot, routesRoot, templatesRoot]) root?.replaceChildren();
+      for (const root of [overviewRoot, projectsRoot, modelsRoot, eventsRoot, queueRoot, templatesRoot]) root?.replaceChildren();
     }
     const current = new AbortController();
     controller = current;
@@ -733,13 +805,8 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         modelsData = d;
         renderModels();
       }),
-      reloadRoutesOnly(),
       ...(preserveEditor ? [] : [editor.load()]),
-      ctx.request("/api/admin/templates", signal).then((r) => r.json() as Promise<{ readonly templates: readonly AdminTemplateView[] }>).then((d) => {
-        if (signal.aborted) return;
-        templatesData = d.templates;
-        renderTemplates();
-      }),
+      ...(ctx.getTab() === "templates" ? [loadTemplates()] : []),
     ]);
 
     if (!signal.aborted) {
@@ -753,7 +820,6 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     renderEvents();
     renderQueue();
     renderModels();
-    renderRoutes();
     editor.render();
     analytics.show(ctx.getTab());
     renderTemplates();
@@ -762,9 +828,15 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
 
   function clear() {
     controller?.abort();
+    templateRequest?.abort();
     editor.clear();
     analytics.clear();
   }
 
-  return { loadAll, rerender, clear, canDiscard: editor.canDiscard, show: analytics.show };
+  function show(tab: string) {
+    analytics.show(tab);
+    if (tab === "templates") void loadTemplates();
+    else templateRequest?.abort();
+  }
+  return { loadAll, rerender, clear, canDiscard: editor.canDiscard, show, renderProjects };
 }

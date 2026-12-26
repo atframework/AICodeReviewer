@@ -1,7 +1,7 @@
-import { buildKnowledgeScopeKey, KnowledgeMaintenanceEngine, makeSourceRef } from "@aicr/knowledge";
-import { createLlmWikiJudge, type LlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
+import { buildKnowledgeScopeKey, KnowledgeMaintenanceEngine, makeSourceRef, readTemporaryScope, type ReviewKnowledgeDelta } from "@aicr/knowledge";
+import { createLlmWikiJudge, createWikiDecisionSet, type LlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
 import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
-import { DEFAULT_UNMERGED_KNOWLEDGE_CONFIG, type KnowledgeObligation } from "@aicr/plugin-sdk/contracts/knowledge";
+import { DEFAULT_UNMERGED_KNOWLEDGE_CONFIG, type Judge } from "@aicr/plugin-sdk/contracts/knowledge";
 import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
 import type { RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
@@ -10,9 +10,10 @@ import type { BackgroundBudgetLedger, EffectiveWorkspacePlatformConfig, ModelCap
 
 import type { BackgroundReplies } from "./background-replies.js";
 import { BACKGROUND_MODEL_DEFERRED, createBudgetedBackgroundModel, type BackgroundModelPrice } from "./budgeted-model.js";
+import { coverageKey, deltaKeyFor, maintenanceBlockBytes, maintenancePaths, progressKey, recoveryKey, recoveryProof, temporaryScope,
+  type KnowledgeCoverage, type RecoveryApproval } from "./knowledge-recovery.js";
 import { knowledgeChangeIdentity, temporaryKnowledgeIdentity, temporaryKnowledgeWindow } from "./knowledge-scopes.js";
-
-const MAX_EVIDENCE_BYTES = 64 * 1024;
+import { diffReader, obligationsFor } from "./maintenance-diff.js";
 
 export function configureKnowledgeMaintenance(input: {
   readonly resolveConfig: (workspace: string) => EffectiveWorkspacePlatformConfig | undefined;
@@ -30,7 +31,7 @@ export function configureKnowledgeMaintenance(input: {
   readonly modelPrice: BackgroundModelPrice;
   readonly now: () => number;
 }): NonNullable<ReviewPipelineOptions["maintainKnowledge"]> {
-  return async ({ run, changedPaths, knowledgeInput }, baseCall) => {
+  const maintain: NonNullable<ReviewPipelineOptions["maintainKnowledge"]> = async ({ run, changedPaths, knowledgeInput }, baseCall) => {
     const call = { ...baseCall, scope: { ...baseCall.scope, runId: run.runId, rootRunId: run.runId } };
     const binding = input.authorize(run, call);
     const workspaceUid = run.workspaceUid;
@@ -44,7 +45,10 @@ export function configureKnowledgeMaintenance(input: {
       ...repository,
       changeRef: makeSourceRef(config?.knowledge.trusted_integration_ref ?? "refs/heads/main", sourceRevision, workspaceUid),
     }, call);
-    const isFork = run.revisions.isFork === true || run.intent.isFork === true;
+    if (!status || status.state === "unknown") throw createSdkError(ErrorCode.TransportError,
+      status?.reasonCode ?? "errors.knowledge_source_unverified");
+    const isFork = run.revisions.isFork === true || run.intent.isFork === true ||
+      Boolean(run.intent.sourceRepositoryId && run.intent.sourceRepositoryId !== run.revisions.repositoryId);
     const isUnmerged = isFork || status?.state !== "integrated";
     const unmergedConfig = { ...DEFAULT_UNMERGED_KNOWLEDGE_CONFIG, ...config?.knowledge.unmerged_isolation };
     if (isUnmerged && (!unmergedConfig.enabled || !unmergedConfig.ttl_days)) return "completed";
@@ -57,34 +61,100 @@ export function configureKnowledgeMaintenance(input: {
       ...(isUnmerged ? { changeIdentity, changeOpenSeq, revisionWindow } : {}),
       ...(isFork ? { forkRunOnly: true, runId: run.runId } : {}),
     });
-    const base = run.revisions.diffBaseRevision ?? run.revisions.baseRevision;
-    const patch = await input.source.diff({
-      ...repository, ...(base ? { base } : {}), head: sourceRevision, limit: { currency: "USD", maxBytes: MAX_EVIDENCE_BYTES },
-    }, call);
-    const patchText = input.readBody(patch.id)?.toString("utf8") ?? "";
-    const visiblePaths = new Set(patchText.split(/\r?\n/u).flatMap((line) => {
-      const match = /^(?:\+\+\+ b\/|--- a\/|Index: )([^\t]+)$/u.exec(line);
-      return match ? [match[1]!] : [];
-    }));
-    const obligations: KnowledgeObligation[] = [];
-    for (const path of changedPaths) {
-      if (!visiblePaths.has(path)) continue;
-      obligations.push({
-        id: `changed-${obligations.length + 1}`,
-        question: `What project knowledge does the pinned change to ${path} confirm, invalidate or introduce?`,
-        sourceRefs: [{ ...patch, id: digestStructured([patch.digest, path]), scope, path, revision: sourceRevision }],
-        relationType: "project_rule",
-      });
+    const purpose = isUnmerged ? "temporary" : "formal";
+    const key = deltaKeyFor(run, purpose);
+    const prior = await input.stateStore.read<ReviewKnowledgeDelta>({ collection: "review_knowledge_delta", key }, call);
+    if (prior?.value.maintenanceStatus === "completed") return "completed";
+    const historic = !isUnmerged && await readTemporaryScope(input.stateStore, temporaryScope(run, binding), call);
+    const approval = await input.stateStore.read<RecoveryApproval>(recoveryKey(run), call);
+    if (approval && (approval.value.failed || isUnmerged)) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_recovery_stale");
     }
-
-    const judge = createLlmWikiJudge({
-      modelRef: config?.knowledge.maintenance_chain ?? "",
-      scope, purpose: isUnmerged ? "temporary" : "formal", patch: patchText,
-      provider: config?.knowledge.maintenance_chain
-        ? createBudgetedBackgroundModel({ ...input, workspaceUid, purpose: "maintenance", config: config.background_budget, workspaceConfig: config,
-          beforeSend: (scope) => { input.authorize(run, scope); } })
-        : { async complete() { throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED); } },
-    });
+    if (historic && historic.value.lastRevision === sourceRevision && !approval) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_recovery_confirmation_required");
+    }
+    const previous = await input.stateStore.read<KnowledgeCoverage>(coverageKey(key), call);
+    if (previous && (previous.value.scope !== scope || previous.value.sourceRevision !== sourceRevision)) {
+      throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+    }
+    const blockBytes = previous?.value.blockBytes ?? maintenanceBlockBytes(input, run);
+    const verifiedPaths = await maintenancePaths(input, run, call);
+    const paths = [...new Set([...changedPaths, ...verifiedPaths])];
+    const reader = diffReader(input, run, paths, blockBytes);
+    // Pin the complete manifest before the first paid decision. A second pass
+    // proves exactly which bytes each decision consumed, without retaining the
+    // entire patch or allowing an incomplete producer to publish partial facts.
+    const manifest = previous?.value.manifest ?? await reader.inspect(call);
+    if (approval) {
+      const pinned = approval.value.targetRevision;
+      // A normal fast-forward after approval preserves the reviewed proof.
+      // Reject a rewritten, changed or unverifiable target before spending.
+      if (pinned && status.targetRevision !== pinned) {
+        const check = run.revisions.kind === "git" && status.targetRevision && await input.source.changeStatus?.({
+          ...repository, changeRef: makeSourceRef(status.targetRevision, pinned, workspaceUid),
+        }, call);
+        if (!check || check.state !== "integrated") {
+          throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_recovery_stale");
+        }
+      }
+      const originalStatus = pinned ? { ...status, targetRevision: pinned } : status;
+      if (approval.value.proof !== recoveryProof(input, run, binding, originalStatus, manifest)) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_recovery_stale");
+      }
+    }
+    // An admin approval creates a new queue job, not a new paid decision.
+    // Persist the original receipt namespace together with the manifest.
+    const operationKey = previous?.value.operationKey ?? approval?.value.operationKey ??
+      (approval ? "knowledge-recovery:" + key : call.queueLease?.jobId ?? call.operationId);
+    if (!previous) {
+      await input.stateStore.commit({
+        preconditions: [{ ...coverageKey(key), expectedVersion: null }],
+        mutations: [{ ...coverageKey(key), op: "put", value: {
+          sourceRevision, scope, status, manifest, blockBytes, operationKey, recordedAt: input.now(),
+        } satisfies KnowledgeCoverage }],
+      }, call);
+    }
+    const { batches, obligations } = obligationsFor(manifest, paths, scope, sourceRevision);
+    if (prior && digestStructured(prior.value.obligations) !== digestStructured(obligations)) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_coverage_migration_required");
+    }
+    const provider = config?.knowledge.maintenance_chain
+      ? createBudgetedBackgroundModel({ ...input, workspaceUid, purpose: "maintenance", config: config.background_budget, workspaceConfig: config,
+        operationKey,
+        beforeSend: (scope) => { input.authorize(run, scope); } })
+      : { async complete() { throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED); } };
+    const evaluateDelta: NonNullable<Judge["evaluateDelta"]> = async ({ entries }, job) => {
+      const decisions = createWikiDecisionSet();
+      let index = 0;
+      for await (const { part, buffer } of reader.parts(job)) {
+        const expected = manifest.parts[index];
+        if (!expected || digestStructured(expected) !== digestStructured(part)) {
+          throw createSdkError(ErrorCode.Conflict, "errors.knowledge_diff_changed");
+        }
+        const inScope = (path: string) => part.paths.includes(path);
+        const selected = manifest.parts.length === 1 ? entries : entries.filter((entry) =>
+          entry.applicablePaths?.some(inScope) || entry.citations.some((ref) => ref.path && inScope(ref.path)));
+        const judge = createLlmWikiJudge({ modelRef: config?.knowledge.maintenance_chain ?? "", provider, scope, purpose,
+          patch: buffer.toString("utf8") });
+        // The JSON envelope is part of the durable receipt identity. Reuse
+        // the validated historical field order when resuming an old delta.
+        const evidence = prior && batches.length === 1 ? prior.value.obligations : batches[index]!;
+        const result = await judge.evaluateDelta({ obligations: evidence, entries: selected }, job);
+        for (const item of result) decisions.add(item);
+        index++;
+        const ref = progressKey(key);
+        const done = await input.stateStore.read<{ reviewed: number }>(ref, job);
+        if (!done || done.value.reviewed < index) {
+          await input.stateStore.commit({
+            preconditions: [{ ...ref, expectedVersion: done?.version ?? null }],
+            mutations: [{ ...ref, op: "put", value: { reviewed: index, updatedAt: input.now() } }],
+          }, job);
+        }
+      }
+      if (index !== manifest.parts.length) throw createSdkError(ErrorCode.Conflict, "errors.knowledge_diff_changed");
+      return decisions.values();
+    };
+    const judge = { evaluateDelta };
     const engine = new KnowledgeMaintenanceEngine({
       stateStore: input.stateStore, primaryStore: input.wiki.store, judge, now: input.now,
       findEntriesBySourcePath: input.wiki.findBySourcePath,
@@ -98,7 +168,7 @@ export function configureKnowledgeMaintenance(input: {
         changeIdentity, ...(isUnmerged ? { changeOpenSeq, revisionWindow } : {}),
         unmergedConfig,
         finishReason: run.report?.findings.length ? "completed" : "no_findings",
-        changedPaths, obligations, hitEntryIds: isUnmerged ? [] : knowledgeInput?.entryIds ?? [],
+        changedPaths: paths, obligations, hitEntryIds: isUnmerged ? [] : knowledgeInput?.entryIds ?? [],
         missedQueries: knowledgeInput && !knowledgeInput.entryIds.length ? [knowledgeInput.query] : [],
       }, call);
       if (delta.scopeKey !== scope) throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
@@ -110,6 +180,27 @@ export function configureKnowledgeMaintenance(input: {
     } catch (error) {
       if (error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED) return "deferred_budget";
       if (error instanceof SdkError && error.code === ErrorCode.Expired && isUnmerged) return "completed";
+      throw error;
+    }
+  };
+  return async (job, call) => {
+    const key = recoveryKey(job.run);
+    const accepted = await input.stateStore.read<RecoveryApproval>(key, call);
+    try {
+      return await maintain(job, call);
+    } catch (error) {
+      // A permanent failure must not leave the administrator with an
+      // indefinitely pending approval. Transient failures keep the same key.
+      if (accepted && !accepted.value.failed && error instanceof SdkError && error.retryClass === "permanent" &&
+          !/^errors\.vcs_(?:p4_|git_trusted|git_history)/u.test(error.messageKey) && !call.signal.aborted) {
+        const current = await input.stateStore.read<RecoveryApproval>(key, call);
+        if (current && current.version === accepted.version) {
+          await input.stateStore.commit({
+            preconditions: [{ ...key, expectedVersion: current.version }],
+            mutations: [{ ...key, op: "put", value: { ...current.value, failed: error.messageKey } }],
+          }, call);
+        }
+      }
       throw error;
     }
   };

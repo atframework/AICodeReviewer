@@ -21,6 +21,18 @@ interface Effective extends Fields {
   sources: Record<string, string>;
   dbScopes: Record<string, Scope>;
 }
+interface ModelImpact {
+  chain: string;
+  candidates: {
+    binding: string;
+    reasoningEffort: string | null;
+    outputLimit: number | "dynamic";
+    inputPerMtokMicros: number | null;
+    outputPerMtokMicros: number | null;
+    capacity?: { source: string; version: string | null; expiresAt: number | null; conflict: boolean;
+      window: number | null; input: number | null; output: number | null };
+  }[];
+}
 interface Preview {
   candidateId: string | null;
   digest: string | null;
@@ -30,7 +42,7 @@ interface Preview {
   affectedWorkspaces: string[];
   inFlight?: number | null;
   diff: { path: string; before: unknown; after: unknown; beforeSource: string; afterSource: string }[];
-  models?: unknown[];
+  models?: { workspace: string; before: ModelImpact[]; after: ModelImpact[] }[];
   migration?: { path: string; status: string }[];
 }
 type History = Omit<AdminConfigHistoryView, "items"> & {
@@ -80,6 +92,13 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
   let manual = "";
   let dirty = false;
   let status = "";
+  let search = "";
+  let sourceFilter = "all";
+  let errorPath = "";
+  const effectiveDetails = document.querySelector<HTMLDetailsElement>("#effective-details")!;
+  window.addEventListener("beforeunload", (event) => {
+    if (dirty) { event.preventDefault(); event.returnValue = true; }
+  });
   let requestId = 0;
   let controller: AbortController | undefined;
   const statusNode = el("p", { role: "status", class: "muted", "data-testid": "config-action-status" });
@@ -95,12 +114,63 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
     statusNode.textContent = message;
   }
 
+  function locate(key: string) {
+    const match = schema?.groups.find((entry) => key === entry.key || key.startsWith(entry.key + ".") ||
+      key.includes("." + entry.key + ".") || key.endsWith("." + entry.key));
+    if (!match) return;
+    group = match.key;
+    const select = draft.querySelector<HTMLSelectElement>('[data-testid="config-group"]');
+    if (select) select.value = group;
+    if (advanced.value !== manual) {
+      const toggle = advanced.closest("details");
+      if (toggle) toggle.open = true;
+      advanced.focus();
+      const name = JSON.stringify(key.split(".").at(-1));
+      const index = advanced.value.indexOf(name);
+      if (index >= 0) advanced.setSelectionRange(index, index + name.length);
+      return;
+    }
+    renderFields();
+    const nodes = [...fields.querySelectorAll<HTMLElement>("[data-field],[data-chain]")];
+    const parts = key.slice(key.indexOf(group)).split(".");
+    let node: HTMLElement | undefined;
+    while (parts.length && !node) {
+      const path = parts.join(".");
+      node = nodes.find((row) => row.dataset.field === path || row.dataset.chain === path);
+      parts.pop();
+    }
+    if (!node) { fields.scrollIntoView({ block: "center" }); return; }
+    for (let target: HTMLElement | null = node; target; target = target.parentElement) {
+      if (target instanceof HTMLDetailsElement) target.open = true;
+    }
+    if (errorPath === key) node.setAttribute("aria-invalid", "true");
+    node.scrollIntoView({ block: "center" });
+    node.focus({ preventScroll: true });
+  }
+
   function failed(error: unknown) {
-    notify(object(error) && error.status === 409 || error === 409 ? t("config.conflict_err") : t("config.action_err"));
+    const conflict = object(error) && error.status === 409 || error === 409;
+    notify(t(conflict ? "config.conflict_err" : "config.action_err"));
+    if (object(error) && typeof error.field === "string") {
+      errorPath = error.field;
+      statusNode.append(" ", el("code", {}, errorPath), action(t("edit.errors"), () => locate(errorPath)));
+    }
+    if (!conflict || !controller) return;
+    const { signal } = controller;
+    const current = requestId;
+    void ctx.request(path("effective-config"), signal).then((r) => r.json() as Promise<Effective>).then((latest) => {
+      if (signal.aborted || current !== requestId || !view) return;
+      const changed = new Set([...Object.keys(view.sources), ...Object.keys(latest.sources)]);
+      const rows = [...changed].filter((k) => JSON.stringify(fieldValue(view!, k)) !== JSON.stringify(fieldValue(latest, k)))
+        .map((k) => [k, valueText(fieldValue(view!, k)), valueText(fieldValue(latest, k))]);
+      diff.replaceChildren(el("h4", {}, t("edit.same")), table([t("edit.field"), t("edit.before"), t("edit.latest")], rows, "config-conflict"));
+    }).catch(() => { /* The original conflict remains visible with the unsaved draft. */ });
   }
 
   function invalidate() {
     requestId++;
+    errorPath = "";
+    fields.querySelector("[aria-invalid]")?.removeAttribute("aria-invalid");
     preview = undefined;
     publish.disabled = true;
     diff.replaceChildren();
@@ -201,8 +271,32 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
         item.path, el("div", {}, el("small", {}, source(item.beforeSource)), el("div", {}, valueText(item.before))),
         el("div", {}, el("small", {}, source(item.afterSource)), el("div", {}, valueText(item.after))),
       ]), "config-diff-table"));
-    if (preview.models?.length) diff.append(el("details", {}, el("summary", {}, t("edit.models")),
-      el("pre", { class: "code-preview" }, JSON.stringify(preview.models, null, 2))));
+    const rate = (price: number | null) => price === null ? "—" : "$" + price / 1_000_000;
+    const describe = (item: ModelImpact["candidates"][number] | undefined) => {
+      if (!item) return "—";
+      const cap = item.capacity;
+      return el("div", {}, el("strong", {}, item.binding + " · " + (item.reasoningEffort ?? t("edit.unset"))),
+        el("div", {}, t("edit.max_output_tokens") + " · " + (item.outputLimit === "dynamic" ? t("edit.dynamic") : item.outputLimit)),
+        el("div", {}, t("models.rates") + " · " + rate(item.inputPerMtokMicros) + " / " + rate(item.outputPerMtokMicros)),
+        cap ? el("div", {}, [t("models." + cap.source), cap.version, t("edit.context_window_tokens") + " " + (cap.window ?? "—"),
+          t("models.input") + " " + (cap.input ?? "—"), t("edit.max_output_tokens") + " " + (cap.output ?? "—"),
+          cap.expiresAt ? new Date(cap.expiresAt).toISOString() : "", cap.conflict ? t("models.conflict") : ""].filter(Boolean).join(" · ")) : "");
+    };
+    const changes: (string | HTMLElement)[][] = [];
+    for (const impact of preview.models ?? []) {
+      const before = new Map(impact.before.map(({ chain, candidates }) => [chain, candidates]));
+      const after = new Map(impact.after.map(({ chain, candidates }) => [chain, candidates]));
+      for (const key of new Set([...before.keys(), ...after.keys()])) {
+        const from = before.get(key) ?? [];
+        const to = after.get(key) ?? [];
+        for (let i = 0; i < Math.max(from.length, to.length); i++) {
+          if (JSON.stringify(from[i]) === JSON.stringify(to[i])) continue;
+          changes.push([impact.workspace, key, String(i + 1), describe(from[i]), describe(to[i])]);
+        }
+      }
+    }
+    if (changes.length) diff.append(el("details", {}, el("summary", {}, t("edit.models") + " · " + changes.length),
+      table(["app.workspace_select", "edit.chain", "edit.order", "edit.before", "edit.after"].map(t), changes, "config-model-changes")));
   }
 
   async function stage(action: Operation, generation = "", selected?: string[]) {
@@ -268,6 +362,74 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
     } catch (error) { if (!current.aborted) failed(error); }
   }
 
+  function renderEffective() {
+    if (!view) return;
+    const searchText = el("input", { type: "search", value: search, placeholder: t("edit.find"),
+      "aria-label": t("edit.find"), "data-testid": "config-search" });
+    const restrict = choice(t("config.col.source"), [["all", t("ops.filterAll")], ["override", t("edit.overridden")],
+      ["edited", t("edit.edited")]], sourceFilter, (value) => { sourceFilter = value; filter(); });
+    const sourceTable = table([t("config.col.field"), t("config.col.value"), t("config.col.source")],
+      Object.entries(view.sources).sort(([a], [b]) => a.localeCompare(b)).map(([key, src]) => [
+        el("div", {}, el("code", {}, key), action(t("edit.inspect"), () => { effectiveDetails.open = false; locate(key); })),
+        valueText(fieldValue(view!, key)), t("config.source." + src) + (view!.dbScopes[key] ? " · " + t("edit." + view!.dbScopes[key]) : ""),
+      ]), "config-inheritance-table");
+    const rows = [...sourceTable.querySelectorAll<HTMLTableRowElement>("tbody tr")];
+    const count = el("span", { class: "muted", role: "status" });
+    function filter() {
+      if (!view) return;
+      let total = 0;
+      const term = search.trim().toLowerCase();
+      const modified = Object.keys(patch);
+      for (const row of rows) {
+        const key = row.querySelector("code")!.textContent;
+        const groupKey = key.split(".")[0]!;
+        const override = view.dbScopes[key] === scope || view.sources[key] === "workspace";
+        const changed = modified.includes(groupKey) && (fieldValue(patch, key) !== undefined ||
+          JSON.stringify(fieldValue(working, key)) !== JSON.stringify(fieldValue(view, key)));
+        const label = t("edit." + groupKey);
+        row.hidden = Boolean(term && !key.toLowerCase().includes(term) && !label.toLowerCase().includes(term)) ||
+          sourceFilter === "override" && !override || sourceFilter === "edited" && !changed;
+        if (!row.hidden) total++;
+      }
+      count.textContent = total + " / " + rows.length;
+    }
+    searchText.oninput = () => { search = searchText.value; filter(); };
+    effectiveDetails.ontoggle = filter;
+    effective.replaceChildren(el("div", { class: "inline-form" }, searchText, restrict, count), sourceTable);
+    filter();
+  }
+
+  function syncDraft() {
+    try {
+      const raw: unknown = JSON.parse(advanced.value);
+      if (!view || !object(raw)) throw Error();
+      // Editing masked JSON must not silently delete an unsaved credential.
+      if (JSON.stringify(sanitizePatch(patch)) !== JSON.stringify(sanitizePatch(patch, true)) ||
+        JSON.stringify(sanitizePatch(raw, true)) !== JSON.stringify(raw)) {
+        notify(t("edit.manual"));
+        return;
+      }
+      const merge = (base: Fields, update: Fields, parent = ""): Fields => {
+        const result = { ...base };
+        for (const [key, value] of Object.entries(update)) {
+          if (key === "__proto__" || key === "prototype" || key === "constructor") throw Error();
+          const current = result[key];
+          // Mirror config-layers.merge. Omitted fallbacks, retry settings and
+          // cached capabilities must disappear when replacing a definition.
+          const atomic = parent === "model_chains" || key === "capability_cache";
+          result[key] = !atomic && object(current) && object(value) && !value.$inherit ? merge(current, value, key) : value;
+        }
+        return result;
+      };
+      working = merge(view.editorValues ?? view, raw);
+      patch = raw;
+      manual = advanced.value;
+      invalidate();
+      renderFields();
+      renderEffective();
+    } catch { notify(t("config.invalid_json")); }
+  }
+
   function render() {
     if (!schema || !view) return;
     const scopes = schema.platformAdmin ? ["workspace", "defaults", "host"] : ["workspace"];
@@ -280,10 +442,15 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
       el("label", { class: "inline-control" }, t("edit.scope"), select),
       action(t("app.refresh"), () => { if (!dirty || window.confirm(t("edit.discard"))) void load(scope); }, "config-refresh"),
       action(t("edit.download"), () => void download(), "config-export")));
-    effective.replaceChildren(table([t("config.col.field"), t("config.col.value"), t("config.col.source")],
-      Object.entries(view.sources).sort(([a], [b]) => a.localeCompare(b)).map(([key, src]) => [
-        el("code", {}, key), valueText(fieldValue(view!, key)), t("config.source." + src) + (view!.dbScopes[key] ? " · " + t("edit." + view!.dbScopes[key]) : ""),
-      ]), "config-inheritance-table"));
+    const jump = (target: HTMLElement) => {
+      effectiveDetails.open = target === effectiveDetails;
+      target.scrollIntoView({ block: "start" });
+    };
+    controls.append(el("div", { class: "sub-tabs" },
+      action(t("edit.effective"), () => jump(effectiveDetails), "jump-effective"),
+      action(t("edit.section"), () => jump(draft)), action(t("config.preview_btn"), () => jump(statusNode)),
+      action(t("edit.history"), () => jump(history))));
+    renderEffective();
     const groups = schema.groups;
     if (!groups.some(({ key }) => key === group)) group = groups.find(({ writable }) => writable)?.key ?? groups[0]?.key ?? "";
     const groupSelect = choice(t("edit.group"), groups.map(({ key }) => {
@@ -307,7 +474,8 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
     };
     draft.replaceChildren(el("h3", {}, t("config.draft_title")), el("label", { class: "inline-control" }, t("edit.group"), groupSelect),
       fields, el("details", { ...(advanced.parentNode instanceof HTMLDetailsElement && advanced.parentNode.open ? { open: "" } : {}) },
-        el("summary", {}, t("edit.advanced")), el("p", { class: "muted" }, t("edit.hidden")), advanced),
+        el("summary", {}, t("edit.advanced")), el("p", { class: "muted" }, t("edit.hidden")), advanced,
+        action(t("edit.sync"), syncDraft, "config-sync")),
       el("div", { class: "btn-row" }, stageBtn, reset), statusNode, diff, el("div", { class: "btn-row" }, publish));
     notify(status || t("config.preview_empty"));
     renderPreview();
@@ -325,7 +493,9 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
     dirty = false;
     preview = undefined;
     advanced.value = manual = "";
-    status = "";
+    status = search = errorPath = "";
+    sourceFilter = "all";
+    effectiveDetails.open = false;
     for (const node of [controls, effective, draft, fields, history, diff]) node.replaceChildren();
   }
 

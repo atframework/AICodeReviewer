@@ -22,6 +22,7 @@ import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, 
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 import { giteaFeedback } from "./feedback.js";
+export { giteaFeedbackPermission } from "./feedback.js";
 
 export {
   GiteaApiClient,

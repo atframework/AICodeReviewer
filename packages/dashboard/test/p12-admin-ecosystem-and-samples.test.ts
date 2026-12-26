@@ -136,7 +136,9 @@ describe("P12 — Decoupled Bilingual Dashboard, Admin Control Plane & All 9 Bac
       // Authenticated bilingual Admin UI renders dynamically registered external plugin without hardcoded enums!
       const zhHtml = await (await fetch(`http://127.0.0.1:${port}/admin?locale=zh-CN`, { headers: { authorization: `Bearer ${adminToken}` } })).text();
       expect(zhHtml).toContain("AICodeReviewer 管理后台");
-      expect(zhHtml).toContain("external.vendor.custom-output");
+      expect(zhHtml).not.toContain("external.vendor.custom-output");
+      const inventory = await fetch(`http://127.0.0.1:${port}/api/admin/plugins?limit=20`, { headers: hdrs });
+      expect(await inventory.json()).toMatchObject({ plugins: [{ pluginId: "external.vendor.custom-output" }] });
       expect(zhHtml).toContain("系统不自动应用或提交代码");
       expect(zhHtml).not.toContain("uninitialized");
       expect(zhHtml).not.toContain(suggestion.rationale);

@@ -629,7 +629,7 @@ v1.2 插件平台支持授权成员在飞书和企业微信中直接回复评审
 
 ### 配置回调和成员
 
-下面是 `plugin_platform` 的局部示例。保留已有存储、仓库、输出通道和模型配置。将 `feedback-review` 换成已定义的链引用。示例中的两个平台账号属于同一位获授权的成员。密钥只使用环境变量名。
+下面的示例假设已配置[仓库回调和输出通道](/zh-cn/integrations/vcs-providers/#评审反馈)、存储及模型。将 `feedback-review` 换成已定义的链引用。共享应用与租户配置可供多个工作区使用。保留既有平台的应用登录名与回调。
 
 ```yaml
 plugin_platform:
@@ -637,18 +637,19 @@ plugin_platform:
     feedback:
       classification_chain: feedback-review
       confidence_threshold: 0.8
+      application_ids:
+        github: review-bot
+        feishu: cli_example
+        wecom: bot_example
+      tenant_ids:
+        feishu: tenant_example
+        wecom: corp_example
   workspaces:
     payments:
-      feedback:
-        application_ids:
-          feishu: cli_example
-          wecom: bot_example
-        authorized_members:
-          feishu:
-            ou_example: maintainer-01
-          wecom:
-            employee_27: maintainer-01
       webhooks:
+        - provider: github
+          secret_env: AICR_GITHUB_WEBHOOK_SECRET
+          repositories: [org/payments]
         - provider: feishu
           secret_env: AICR_FEISHU_VERIFY_TOKEN
           encrypt_key_env: AICR_FEISHU_ENCRYPT_KEY
@@ -658,6 +659,8 @@ plugin_platform:
           encrypt_key_env: AICR_WECOM_ENCODING_AES_KEY
           repositories: [org/payments]
 ```
+
+飞书租户取 `header.tenant_key`。企微取 `from.corpid`，单企业机器人未提供该字段时填经核验的 `aibotid`。平台管理员发起账号绑定后，成员须在五分钟内分别在 IM 中回复验证码，在目标仓库中提及应用并附上另一个验证码。服务在发码前和绑定生效前都会检查仓库成员资格。两个来源的身份都通过校验后，同一租户、应用与代码托管实例只需绑定一次。跨工作区复用仍须通过目标仓库的权限检查。换绑前先解绑。
 
 - **飞书** 使用 `/webhooks/payments/feishu`。在[事件订阅](https://open.feishu.cn/document/event-subscription-guide/callback-subscription/receive-and-handle-callbacks)中配置 Verification Token 和 Encrypt Key，订阅 `im.message.receive_v1`。应用 ID 取 `header.app_id`，成员 ID 取 `sender.sender_id.open_id`。只处理用户文本直接回复的 `parent_id`。订阅 [`im.message.recalled_v1`](https://open.feishu.cn/document/server-docs/im-v1/message/events/recalled) 后，匹配到原应用、会话和消息的撤回会移除其统计贡献。当前不自动同步文本编辑。
 - **企业微信** 使用 `/webhooks/payments/wecom`，配置 Token 和 EncodingAESKey。应用 ID 取机器人回调中的 `aibotid`，成员 ID 取 `from.userid`。必须能核对 `quote.msgid`。只有引用文本的回调无法验证直接父消息。当前不自动同步编辑和撤回。请按[企业微信机器人 SDK](https://github.com/WecomTeam/aibot-node-sdk)及实际部署的回调协议核对字段。

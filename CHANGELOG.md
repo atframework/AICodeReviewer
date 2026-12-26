@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-26
+
+### Added
+
+- Admin views for live reviews, paged plugins and routes, model capacity, review feedback, audit progress and targeted recovery.
+- Repository membership checks for signed feedback, reusable IM identity links and revocable read-only exceptions.
+- Pinned Git integration sources, managed Perforce tickets and resumable evidence manifests for large changes.
+
+### Changed
+
+- Resolve input and output limits for each candidate using verified capabilities, explicit overrides and the available budget. Preserve existing overrides until an administrator confirms a change.
+- Stream source evidence and checkpoint audit units individually. Revalidate complete JSON replies and reconcile uncertain charges before another attempt.
+
+### Fixed
+
+- Prevent duplicate correction and maintenance sends across interruption or recovery, reject inconsistent citations and protect feedback when access changes.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added
@@ -225,7 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/atframework/AICodeReviewer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/atframework/AICodeReviewer/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/atframework/AICodeReviewer/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/atframework/AICodeReviewer/compare/v0.7.0...v1.0.0

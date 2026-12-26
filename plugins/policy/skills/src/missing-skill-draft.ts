@@ -5,7 +5,6 @@ import { createSdkError, ErrorCode, type Call } from "@aicr/plugin-sdk";
 import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
 
 const SYSTEM_PROMPT = readFileSync(new URL("../templates/missing-skill-draft.system.md", import.meta.url), "utf8");
-const MAX_OUTPUT_BYTES = 12 * 1024;
 const line = z.string().trim().min(1).max(500).refine((value) => [...value].every((character) => character.charCodeAt(0) >= 32));
 const outputSchema = z.strictObject({
   name: z.string().max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
@@ -32,10 +31,10 @@ export async function generateMissingSkillDraft(input: {
       { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: JSON.stringify({ locale: input.locale, examples: input.checks, applicablePaths: input.paths }) },
     ],
-    limits: { currency: "USD", maxTokens: 3_072 },
+    limits: { currency: "USD" },
   }, call);
   const invalid = (cause?: unknown) => createSdkError(ErrorCode.InvalidContract, "errors.skill_draft_result_invalid", { cause });
-  if (reply.finishReason !== "stop" || reply.toolCalls.length || Buffer.byteLength(reply.content) > MAX_OUTPUT_BYTES) throw invalid();
+  if (reply.finishReason !== "stop" || reply.toolCalls.length) throw invalid();
   try {
     const result = outputSchema.parse(JSON.parse(reply.content));
     if (/[`<>]|https?:\/\//iu.test(Object.values(result).flat().join("\n"))) throw invalid();

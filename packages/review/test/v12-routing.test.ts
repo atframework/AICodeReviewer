@@ -11,7 +11,7 @@ import { createTestCall } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { admitRetry, decodeReply, encodeReply, nodeWindow, runReviewGraph, validateReviewGraph } from "@aicr/runtime";
 
-import { applySpecialistSelection, classifyReviewRouting } from "../src/pipeline/review-routing.js";
+import { applySpecialistSelection, classifyReviewRouting, scanRoutingEvidence } from "../src/pipeline/review-routing.js";
 
 const roleIds = BUILTIN_SPECIALIST_ROLES.map(({ roleId }) => roleId);
 const simple = async () => JSON.stringify({ complexity: "simple", risks: [], reason: "local change" });
@@ -126,6 +126,21 @@ describe("v1.2 pinned routing", () => {
       controller.abort(lost);
       return simple();
     } })).rejects.toBe(lost);
+  });
+
+  it("keeps deterministic risk hints beyond the classifier sample, including split tokens", async () => {
+    async function* stream() {
+      yield Buffer.alloc(2 * 1024 * 1024, 32);
+      yield Buffer.from("unsafe; checkPermis");
+      yield Buffer.from("sion; while(true){ ");
+      yield Buffer.from("retry(); }");
+    }
+    const scanned = await scanRoutingEvidence(stream());
+    const result = await classifyReviewRouting({ paths: ["data"], classify: simple, scanned });
+    expect(result.highRisks).toEqual(expect.arrayContaining(["access_control", "reliability", "memory_safety"]));
+    expect(result.incomplete).toBe(false);
+    expect(result.fallbackReason).toBe("incomplete");
+    expect(result.complexity).not.toBe("simple");
   });
 
   it("blocks an uncertain required check, retains a positive match and never lowers a high tier", async () => {

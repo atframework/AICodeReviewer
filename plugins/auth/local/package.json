@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-auth-local",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "AICR local admin password, machine API token, webhook verifier, and RBAC authorizer plugin.",
   "license": "MIT",
   "type": "module",

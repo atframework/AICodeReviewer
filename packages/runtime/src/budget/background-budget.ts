@@ -14,6 +14,7 @@ export const BACKGROUND_MODEL_DEFERRED = "errors.background_model_deferred";
 
 export interface BudgetLedgerEntry {
   readonly physicalCallId: string;
+  readonly operationId?: string;
   readonly purpose: BudgetPurpose;
   readonly utcDate: string;
   readonly estimatedMicros: number;
@@ -259,6 +260,35 @@ export class BackgroundBudgetLedger {
     return computeDailyBudgetLimits(record, policy, carriedReservations(pending?.value, utcDate));
   }
 
+  /** Open holds can predate today. Once settled, the receipt stays with
+   * the original UTC day and no longer appears in the pending index. */
+  async listReservations(workspaceUid: WorkspaceUid, currency: string, call: Call,
+    filter: { utcDate?: string; physicalCallId?: string; offset: number }) {
+    const { utcDate, physicalCallId, offset } = filter;
+    const limit = 50;
+    const read = async (day: string) => {
+      const key = this.rowKey(workspaceUid, day, currency);
+      return (await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call))?.value.calls ?? {};
+    };
+    const list = (entries: Readonly<Record<string, { utcDate: string; purpose: BudgetPurpose }>>) =>
+      Object.entries(entries).filter(([id, entry]) => entry.purpose !== "formal" && (!physicalCallId || id === physicalCallId))
+        .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    if (utcDate) {
+      const records = await read(utcDate);
+      const entries = list(records);
+      return { total: entries.length, limit, items: entries.slice(offset, offset + limit).map(([id]) => records[id]!) };
+    }
+    const pending = await this.store.read<PendingReservations>(this.pendingKey(workspaceUid, currency), call);
+    const entries = list(pending?.value ?? {});
+    const page = entries.slice(offset, offset + limit);
+    const days = new Map<string, DailyBudgetRecord["calls"]>();
+    for (const [, entry] of page) {
+      if (!days.has(entry.utcDate)) days.set(entry.utcDate, await read(entry.utcDate));
+    }
+    return { total: entries.length, limit, items: page.map(([id, entry]) =>
+      days.get(entry.utcDate)?.[id] ?? { ...entry, physicalCallId: id, state: "unknown" }) };
+  }
+
   async recordFormalSettlement(input: {
     readonly workspaceUid: WorkspaceUid;
     readonly physicalCallId: string;
@@ -376,6 +406,7 @@ export class BackgroundBudgetLedger {
           [input.physicalCallId]: {
             physicalCallId: input.physicalCallId,
             purpose: input.purpose,
+            operationId: call.operationId,
             utcDate,
             estimatedMicros: input.estimatedMicros,
             state: "reserved",

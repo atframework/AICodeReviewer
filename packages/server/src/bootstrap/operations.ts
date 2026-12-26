@@ -8,6 +8,7 @@ import { SubscriptionPools, type EffectiveWorkspacePlatformConfig } from "@aicr/
 import { routingResponseSchema } from "@aicr/review";
 
 import { adjudicateRouting, assignmentsInWindow, compareLabels, summarizeAssignments, type Assignment } from "../workers/chain-evaluation.js";
+import type { configureKnowledgeRecovery } from "../workers/knowledge-recovery.js";
 import type { configureKnowledgeAudit } from "../workers/knowledge-audit.js";
 import type { configureReviewFeedback } from "../workers/review-feedback.js";
 import type { configureSkillDrafts } from "../workers/skill-drafts.js";
@@ -27,6 +28,7 @@ export function createOperations(input: {
   diagnostics: ReturnType<typeof configureDiagnostics>;
   resolveWorkspaceConfig: (workspace: string) => EffectiveWorkspacePlatformConfig | undefined;
   knowledgeAudit: ReturnType<typeof configureKnowledgeAudit>;
+  knowledgeRecovery: ReturnType<typeof configureKnowledgeRecovery>;
   skillDrafts: ReturnType<typeof configureSkillDrafts>;
   search: ReturnType<typeof configureRepositorySearch>;
   repositories: (workspace: string) => string[];
@@ -70,14 +72,23 @@ export function createOperations(input: {
         .catch(() => console.error("routing_review_audit_failed"));
       return result;
     }
+    if (path === "knowledge/recovery") {
+      if (method !== "POST" || !authorizedWorkspaces.includes(workspace)) throw createSdkError(ErrorCode.Denied, "errors.knowledge_recovery_denied");
+      const { repositoryId, sourceRevision, deltaKey, confirm } = payload ?? {};
+      if (typeof repositoryId !== "string" || !repositoryId || typeof sourceRevision !== "string" || !sourceRevision ||
+          typeof deltaKey !== "string" || !deltaKey || (confirm !== undefined && (typeof confirm !== "string" || !confirm))) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_recovery_invalid");
+      }
+      return input.knowledgeRecovery({ workspaceUid: workspace, repositoryId, sourceRevision, deltaKey, actor,
+        ...(confirm ? { confirm } : {}) }, workspaceCall(call, workspace));
+    }
     if (path === "feedback") return feedback.list(workspace, filters, call);
+    if (path === "feedback/access") return method === "GET" ? feedback.access.view(workspace, principal, call) :
+      feedback.access.change(workspace, payload, principal, call);
     if (path.startsWith("feedback/")) {
       const validated = feedbackReviewSchema.safeParse({ ...payload, id: path.split("/")[1] });
       if (!validated.success) throw createSdkError(ErrorCode.InvalidContract, "errors.feedback_invalid");
-      const result = await feedback.resolve(workspace, validated.data, principal, call);
-      await diagnostics.audit({ workspaceUid: workspace, type: "feedback", actor, action: validated.data.action, target: validated.data.id }, call)
-        .catch(() => console.error("feedback_audit_failed"));
-      return result;
+      return feedback.resolve(workspace, validated.data, principal, call);
     }
 
     const period = query.get("window") ?? "24h";

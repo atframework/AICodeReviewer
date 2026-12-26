@@ -153,9 +153,17 @@ describe("@aicr/plugin-sdk contracts, config schemas, wire framing, and testing 
 
     // Review range defaults
     const rr = mergeReviewRangeConfig({});
-    expect(rr.effective.max_files).toBe(65_536);
-    expect(rr.effective.max_patch_bytes).toBe(536_870_912);
-    expect(rr.effective.fetch_extra.max_files).toBe(16_384);
+    expect(rr.effective.max_files).toBeUndefined();
+    expect(rr.effective.max_patch_bytes).toBeUndefined();
+    expect(rr.effective.fetch_extra.max_files).toBeUndefined();
+    expect(rr.effective.fetch_extra.max_bytes).toBeUndefined();
+    const explicit = mergeReviewRangeConfig({
+      deployment: { max_files: 65_536, max_patch_bytes: 536_870_912, fetch_extra: { max_files: 16_384 } },
+      workspaceInstance: { fetch_extra: { max_bytes: 999 } },
+    });
+    expect(explicit.effective).toEqual({
+      max_files: 65_536, max_patch_bytes: 536_870_912, fetch_extra: { max_files: 16_384, max_bytes: 999 },
+    });
 
     // Skill routing defaults & boundary slots (75%, 20%, 5%, 10%)
     const sr = mergeSkillRouteConfig({ workspaceInstance: { model_routing_percent: 25 } });

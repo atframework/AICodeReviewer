@@ -59,6 +59,8 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
     ];
     const apiTokens = [
       { tokenId: "adm-bearer", tokenSha256: hashApiToken(bearerToken), audience: "admin-api", workspaces: ["default", "payments", "docs"], scopes: ["platform_admin"] },
+      { tokenId: "operator", tokenSha256: hashApiToken("tok_operator"), audience: "admin-api", workspaces: ["payments"], scopes: ["review_operator"] },
+      { tokenId: "view", tokenSha256: hashApiToken("tok_view"), audience: "admin-api", workspaces: ["payments"], scopes: ["workspace_viewer"] },
       { tokenId: "pay-bearer", tokenSha256: hashApiToken(scopedBearer), audience: "admin-api", workspaces: ["payments"], scopes: ["workspace_admin"] },
     ];
 
@@ -92,8 +94,11 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
           requestVerifier: auth.requestVerifier,
           authorizer: auth.authorizer,
           listKnownWorkspaces: () => ["default", "payments", "docs"],
+          operations: async ({ workspace, path }) => ({ workspace, path }),
           listPlugins: () => [
-            { pluginId: "secret.internal.plugin", version: "1.0.0", fields: [], cards: [], actions: [] },
+            { pluginId: "secret.internal.plugin", version: "1.0.0", fields: [], cards: [], actions: [],
+              mountedWorkspaces: ["docs"], status: "mounted" },
+            { pluginId: "docs.internal.plugin", workspaceUid: "docs", version: "1.0.0", fields: [], cards: [], actions: [] },
           ],
           listMountedRoutes: () => [
             { method: "POST", path: "/webhooks/github", contributionId: "github", workspaceId: "default", scope: "shared", authMode: "signature" },
@@ -101,6 +106,7 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
           listTemplates: () => [
             { owner: "secret-owner", name: "secret-template", locales: ["zh-CN", "en"], parityOk: true },
           ],
+          getBudgetReservations: async (workspaceUid, _call, input) => ({ workspaceUid, ...input }),
           getBudgetSummary: () => ({ formal: "$999.00", limit: "$300.00", settled: "$10.00", reserved: "$2.00" }),
           getRetentionSummary: () => ({ pending: 2, verified: 9, days: 7 }),
         }),
@@ -192,8 +198,11 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
       // 5. Cookie-authenticated GET /admin renders full dashboard without "uninitialized"
       const cookieHeader = `${ADMIN_SESSION_COOKIE}=${rawSessionId}`;
       const dashHtml = await (await fetch(`${inst1.url}/admin?locale=zh-CN`, { headers: { cookie: cookieHeader } })).text();
-      expect(dashHtml).toContain("secret.internal.plugin");
-      expect(dashHtml).toContain("/webhooks/github");
+      expect(dashHtml).not.toContain("secret.internal.plugin");
+      expect(dashHtml).not.toContain("/webhooks/github");
+      const list = (path: string) => fetch(inst1.url + "/api/admin/" + path + "?limit=20", { headers: { cookie: cookieHeader } });
+      expect(await (await list("plugins")).json()).toMatchObject({ plugins: [{ pluginId: "secret.internal.plugin" }] });
+      expect(await (await list("routes")).json()).toMatchObject({ routes: [{ path: "/webhooks/github" }] });
       expect(dashHtml).toContain("文件配置基线 (v1.0.0)");
       expect(dashHtml).not.toContain("uninitialized");
 
@@ -319,6 +328,28 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
       const scopedCookie = `${ADMIN_SESSION_COOKIE}=${extractCookieValue(scopedLogin.headers.get("set-cookie"))}`;
       const scopedSess = await (await fetch(`${inst1.url}/api/admin/session`, { headers: { cookie: scopedCookie } })).json() as { workspaces: string[] };
       expect(scopedSess.workspaces).toEqual(["payments"]);
+      const operator = { authorization: "Bearer tok_operator", "x-aicr-workspace": "payments" };
+      for (const path of ["workspaces", "overview", "models", "plugins?workspace=all&limit=20", "feedback/access", "budget/reservations"]) {
+        expect((await fetch(inst1.url + "/api/admin/" + path, { headers: operator })).status, path).toBe(403);
+      }
+      const viewer = { authorization: "Bearer tok_view", "x-aicr-workspace": "payments" };
+      const plugins = await (await fetch(inst1.url + "/api/admin/plugins?workspace=all&limit=20", { headers: viewer }))
+        .json() as { total: number; plugins: { key: string }[] };
+      expect(plugins).toMatchObject({ total: 1, plugins: [{ status: "registered" }] });
+      expect(JSON.stringify(plugins)).not.toContain("docs");
+      const detail = await fetch(inst1.url + "/api/admin/plugins?workspace=all&detail=" + plugins.plugins[0]!.key, { headers: viewer });
+      expect(await detail.json()).toMatchObject({ plugin: { mountedWorkspaces: [] } });
+      const routes = await fetch(inst1.url + "/api/admin/routes?workspace=all&limit=20", { headers: viewer });
+      expect(await routes.json()).toMatchObject({ total: 0, routes: [] });
+      expect((await fetch(inst1.url + "/api/admin/feedback/access", { headers: viewer })).status).toBe(403);
+      for (const path of ["knowledge/recovery", "feedback/access"]) {
+        const url = inst1.url + "/api/admin/" + path + "?workspace=payments";
+        const post = (headers: Record<string, string>) => fetch(url, { method: "POST", headers, body: "{}" });
+        expect((await post(viewer)).status).toBe(403);
+        expect((await post({ cookie: scopedCookie, origin: "https://untrusted.invalid" })).status).toBe(403);
+        expect((await post({ cookie: cookieHeader, origin: inst1.url, "x-aicr-workspace": "docs" })).status).toBe(403);
+        expect(await (await post({ cookie: scopedCookie, origin: inst1.url })).json()).toEqual({ workspace: "payments", path });
+      }
       expect((await fetch(`${inst1.url}/api/admin/overview?workspace=payments`, { headers: { cookie: scopedCookie } })).status).toBe(200);
       expect((await fetch(`${inst1.url}/api/admin/overview?workspace=docs`, { headers: { cookie: scopedCookie } })).status).toBe(403);
 

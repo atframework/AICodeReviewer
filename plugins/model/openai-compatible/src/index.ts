@@ -144,6 +144,7 @@ export function createOpenAiCompatibleProvider(config: OpenAiCompatibleConfig): 
         function: { name: t.name, description: t.description, parameters: t.inputSchema },
       }));
     }
+    if (request.outputSchema?.["type"] === "object") body["response_format"] = { type: "json_object" };
     if (max !== undefined) body["max_tokens"] = max;
     if (effort !== undefined) body["reasoning_effort"] = effort;
     if (stream) {

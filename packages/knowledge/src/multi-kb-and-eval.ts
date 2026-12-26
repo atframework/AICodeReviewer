@@ -116,7 +116,7 @@ export function createWeightedRrfFusionPolicy(config: RrfFusionConfig): FusionPo
     },
 
     async pack(input) {
-      const maxTokens = input.limit.maxTokens ?? 16_384;
+      const maxTokens = input.limit.maxTokens ?? Infinity;
       const maxItems = input.limit.maxCalls ?? 48;
       const packed: { readonly entryId: string; readonly backendId: string; readonly tokens: number; readonly text: string }[] = [];
       let used = 0;
@@ -251,6 +251,8 @@ export async function queryMultiKnowledgeBases(input: {
 const AUDIT_CYCLE_COLLECTION = "knowledge_audit_cycle";
 
 export interface AuditSourceSlice {
+  readonly digest?: string;
+  readonly fragment?: boolean;
   readonly byteStart: number;
   readonly byteEnd: number;
   readonly firstLine: number;
@@ -265,9 +267,11 @@ export interface AuditSourceUnit {
   readonly revision: string;
   readonly contentDigest: string;
   readonly slice?: AuditSourceSlice;
+  readonly sourceIssue?: "audit_file_limit" | "audit_binary" | "audit_sensitive";
 }
 
 export interface AuditUnitReceipt {
+  readonly reason?: string;
   readonly unitId: string;
   readonly partitionId: string;
   readonly state: "pending" | "blocked_budget" | "blocked_denied" | "failed" | "verified";
@@ -518,6 +522,7 @@ export class PeriodicPartitionedAuditScheduler {
   async runTick(input: {
     readonly cycleId: string;
     readonly maxUnitsThisTick: number;
+    readonly finishBeforeMs?: number;
     readonly paidBudgetAvailable: boolean;
     readonly inspectUnit: (unit: AuditSourceUnit) => Promise<{
       readonly obligationsChecked: number;
@@ -526,6 +531,7 @@ export class PeriodicPartitionedAuditScheduler {
       readonly allMissingCount: number;
       readonly requiresPaidModel: boolean;
       readonly state?: AuditUnitReceipt["state"];
+      readonly reason?: string;
     }>;
   }, call: Call): Promise<{ readonly cycle: AuditCycleRecord; readonly metrics: AuditCoverageMetrics; readonly processedUnitIds: readonly string[] }> {
     const row = await this.store.read<AuditCycleRecord>({ collection: AUDIT_CYCLE_COLLECTION, key: input.cycleId }, call);
@@ -535,30 +541,54 @@ export class PeriodicPartitionedAuditScheduler {
       throw createSdkError(ErrorCode.Denied, "errors.audit_cycle_scope_denied");
     }
 
+    // A permanently invalid receipt can be reconsidered by a new cycle
+    // (new revision or processing version), not by every scheduler tick.
+    const runnable = (receipt: AuditUnitReceipt) => receipt.state === "pending" || receipt.state === "blocked_budget";
     const incompletePartitions = Object.values(cycle.partitions)
-      .filter((p) => p.unitIds.some((uid) => cycle.receipts[uid]?.state !== "verified"))
+      .filter((p) => p.unitIds.some((uid) => runnable(cycle.receipts[uid]!)))
       .sort((a, b) => a.lastTouchedAt - b.lastTouchedAt || a.partitionId.localeCompare(b.partitionId));
 
     const nextReceipts: Record<string, AuditUnitReceipt> = { ...cycle.receipts };
     const nextPartitions = { ...cycle.partitions };
     const processedUnitIds: string[] = [];
 
-    for (const part of incompletePartitions) {
+    // Each write is both CAS guarded and fenced by the caller's queue lease.
+    // Never read a successor's version into a stale in-memory snapshot.
+    let expectedVersion = row.version;
+    let updated = cycle;
+    const key = { collection: AUDIT_CYCLE_COLLECTION, key: input.cycleId };
+    const checkpoint = async () => {
+      const complete = Object.values(nextReceipts).every((receipt) => receipt.state === "verified");
+      updated = { ...cycle, partitions: { ...nextPartitions }, receipts: { ...nextReceipts }, status: complete ? "completed" : Object.values(nextReceipts).some(runnable) ? "running" : "paused" };
+      await this.store.commit({
+        preconditions: [{ ...key, expectedVersion }],
+        mutations: [{ ...key, op: "put", value: updated }],
+        ...(call.queueLease ? { lease: call.queueLease } : {}),
+      }, call);
+      expectedVersion++;
+    };
+    let slowestMs = 0;
+    if (!incompletePartitions.length && cycle.status === "running") await checkpoint();
+    partitions: for (const part of incompletePartitions) {
       if (processedUnitIds.length >= input.maxUnitsThisTick) break;
       const oldestFirst = [...part.unitIds].sort((left, right) => nextReceipts[left]!.updatedAt - nextReceipts[right]!.updatedAt);
       for (const uid of oldestFirst) {
         if (processedUnitIds.length >= input.maxUnitsThisTick) break;
         const cur = nextReceipts[uid];
-        if (!cur || cur.state === "verified") continue;
+        if (!cur || !runnable(cur)) continue;
         const unit = cycle.units[uid]!;
+        call.signal.throwIfAborted();
+        const start = this.now();
+        if (input.finishBeforeMs !== undefined && start + slowestMs >= input.finishBeforeMs) break partitions;
         const res = await input.inspectUnit(unit);
         processedUnitIds.push(uid);
 
         if (res.requiresPaidModel && !input.paidBudgetAvailable) {
-          nextReceipts[uid] = { ...cur, state: "blocked_budget", sourceChecked: cur.sourceChecked || res.sourceChecked || false, updatedAt: this.now() };
+          nextReceipts[uid] = { ...cur, state: "blocked_budget", reason: "budget_unavailable", sourceChecked: cur.sourceChecked || res.sourceChecked || false, updatedAt: this.now() };
         } else {
           nextReceipts[uid] = {
-            ...cur,
+            unitId: uid, partitionId: cur.partitionId,
+            ...(res.reason ? { reason: res.reason } : {}),
             state: res.state ?? "verified",
             obligationsChecked: res.obligationsChecked,
             obligationsTotal: res.obligationsTotal ?? res.obligationsChecked,
@@ -567,24 +597,11 @@ export class PeriodicPartitionedAuditScheduler {
             updatedAt: this.now(),
           };
         }
+        nextPartitions[part.partitionId] = { ...part, lastTouchedAt: this.now() };
+        await checkpoint();
+        slowestMs = Math.max(slowestMs, this.now() - start);
       }
-      nextPartitions[part.partitionId] = { ...part, lastTouchedAt: this.now() };
     }
-
-    const allVerified = Object.values(nextReceipts).every((r) => r.state === "verified");
-    const updated: AuditCycleRecord = {
-      ...cycle,
-      partitions: nextPartitions,
-      receipts: nextReceipts,
-      status: allVerified ? "completed" : "running",
-    };
-    await this.store.commit(
-      {
-        preconditions: [{ collection: AUDIT_CYCLE_COLLECTION, key: input.cycleId, expectedVersion: row.version }],
-        mutations: [{ collection: AUDIT_CYCLE_COLLECTION, op: "put", key: input.cycleId, value: updated }],
-      },
-      call,
-    );
     return { cycle: updated, metrics: computeAuditCoverageMetrics(updated), processedUnitIds };
   }
 }

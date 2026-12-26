@@ -7,6 +7,10 @@ description: Configure LLM providers, the model chain, retry/backoff, spend budg
 
 Register protocols, endpoints, wire model IDs, approved workspaces and rates under `plugin_platform.host.model_bindings`. Replace the example values with the capabilities of your gateway. For models with no effort control, omit `supported_reasoning_efforts` and `reasoning_effort`. Supply credentials through environment variables.
 
+When window, input and output limits are omitted, the service resolves each candidate independently. An administrator can publish a verified online snapshot as `capability_cache` on the binding. The endpoint, account reference, protocol, API version and model must match. Expired or unmatched records fall back to the exact offline entry. Startup requires no catalog network access. Unknown limits stay unset. Supply model metadata when a protocol requires a maximum that cannot be derived from the window or budget.
+
+`reserve.output_tokens` reserves room for compaction. Actual output depends on candidate capacity, remaining context, cost and explicit overrides. Batch sizes govern processing only. Preview previously published limits before clearing individual fields.
+
 ```yaml
 plugin_platform:
   schema_version: "1.0.0"

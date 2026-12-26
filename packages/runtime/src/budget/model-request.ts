@@ -7,11 +7,15 @@ import type { ModelCandidate } from "../config/model-chains.js";
 export interface ModelLimits {
   readonly contextWindow?: number;
   readonly maxOutputTokens?: number;
+  readonly maxInputTokens?: number;
+  readonly requiresOutputLimit?: boolean;
+  readonly capabilityVersion?: string;
   readonly inputPerMTokMicros: number;
   readonly outputPerMTokMicros: number;
   readonly provider?: string;
   readonly model?: string;
   readonly supportsTools?: boolean;
+  readonly supportsJsonObject?: boolean;
 }
 
 export function measureModelInput(request: ModelRequest) {
@@ -27,19 +31,29 @@ export function prepareModelRequest(
   model?: ModelLimits, availableMicros = request.limits.costMicros ?? Infinity,
 ): ModelRequest {
   const { estimate, ceiling } = measureModelInput(request);
-  const window = Math.min(context.model_window_tokens, model?.contextWindow ?? Infinity);
+  const window = Math.min(context.model_window_tokens ?? Infinity, model?.contextWindow ?? Infinity);
+  const inputLimit = Math.min(context.max_input_tokens ?? Infinity, model?.maxInputTokens ?? Infinity);
+  if (estimate > inputLimit) throw createSdkError(ErrorCode.ContextOverflow, "errors.model_input_exhausted");
   const remaining = window - estimate - context.reserve.safety_tokens;
   if (remaining <= 0) throw createSdkError(ErrorCode.ContextOverflow, "errors.model_context_exhausted");
   if (model?.supportsTools === false && request.tools?.length) throw createSdkError(ErrorCode.InvalidContract, "errors.model_tools_unsupported");
-  const outputAllowance = model && Number.isFinite(availableMicros)
-    ? Math.floor((availableMicros * 1_000_000 - model.inputPerMTokMicros * ceiling) / (model.outputPerMTokMicros || 1))
-    : Infinity;
+  let outputAllowance = Infinity;
+  if (Number.isFinite(availableMicros)) {
+    if (!model) throw createSdkError(ErrorCode.QuotaExceeded, "errors.model_price_unknown");
+    const remainingPrice = availableMicros * 1_000_000 - model.inputPerMTokMicros * ceiling;
+    if (remainingPrice < 0) throw createSdkError(ErrorCode.QuotaExceeded, "errors.model_output_budget");
+    if (model.outputPerMTokMicros > 0) outputAllowance = Math.floor(remainingPrice / model.outputPerMTokMicros);
+  }
   const maxTokens = Math.min(remaining, request.limits.maxTokens ?? Infinity, model?.maxOutputTokens ?? Infinity,
     candidate.max_output_tokens ?? Infinity, outputAllowance);
   if (maxTokens < 1) throw createSdkError(ErrorCode.QuotaExceeded, "errors.model_output_budget");
+  const bounded = Number.isSafeInteger(maxTokens);
+  if (!bounded && (model?.requiresOutputLimit || maxTokens !== Infinity)) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.model_output_capability_missing");
+  }
   const { providerOptions: _options, ...base } = request;
   return {
-    ...base, modelRef: candidate.binding, limits: { ...request.limits, maxTokens },
+    ...base, modelRef: candidate.binding, limits: bounded ? { ...request.limits, maxTokens } : request.limits,
     ...(candidate.reasoning_effort ? { providerOptions: { reasoning_effort: candidate.reasoning_effort } } : {}),
   };
 }

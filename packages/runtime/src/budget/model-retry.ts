@@ -68,6 +68,7 @@ interface DispatchState {
   readonly status: "ready" | "sending" | "waiting_retry" | "settled" | "failed";
   readonly sendId?: string;
   readonly sentAt?: number;
+  readonly correction?: { readonly originalSendId: string; readonly reason: string };
 }
 
 type StoredDecision = Decision & DispatchState & { readonly history: readonly AttemptEvent[] };
@@ -77,8 +78,10 @@ interface Expiry {
   readonly key: string;
 }
 
-/** Background decisions without a report do not have timeline retention.
- * A sorted expiry index lets idle workers purge them in bounded batches. */
+// An expired private body and permission to charge again are independent.
+// Keep only the deduplication key, send state and IDs for decisions with
+// physical attempts. The retained state contains no prompt or reply body.
+const RETAINED = "background_model_retry_retained";
 export async function cleanupBackgroundRetries(store: StateStore, call: Call, nowMs: number): Promise<number> {
   const page = await store.scan<Expiry>({ collection: BACKGROUND_EXPIRY, limit: 32 }, call);
   let removed = 0;
@@ -86,11 +89,15 @@ export async function cleanupBackgroundRetries(store: StateStore, call: Call, no
     if (entry.value.expiresAt > nowMs) break;
     const marker = { collection: BACKGROUND_EXPIRY, key: entry.key };
     const target = { collection: BACKGROUND_RETRY_COLLECTION, key: entry.value.key };
-    const row = await store.read(target, call);
+    const row = await store.read<StoredDecision>(target, call);
+    const retained = { collection: RETAINED, key: target.key };
+    const keep = !!row?.value.attempt;
     try {
       await store.commit({
-        preconditions: [{ ...marker, expectedVersion: entry.version }, { ...target, expectedVersion: row?.version ?? null }],
-        mutations: [{ ...marker, op: "delete" }, ...(row ? [{ ...target, op: "delete" as const }] : [])],
+        preconditions: [{ ...marker, expectedVersion: entry.version }, { ...target, expectedVersion: row?.version ?? null },
+          ...(keep ? [{ ...retained, expectedVersion: null }] : [])],
+        mutations: [{ ...marker, op: "delete" }, ...(row ? [{ ...target, op: "delete" as const }] : []),
+          ...(keep ? [{ ...retained, op: "put" as const, value: { ...row!.value, history: [] } }] : [])],
       }, call);
       removed++;
     } catch (error) {
@@ -102,11 +109,19 @@ export async function cleanupBackgroundRetries(store: StateStore, call: Call, no
 
 /** The queue lease fences every write. Claiming a send before the HTTP call
  * conservatively counts an interrupted in-flight request against the limit. */
-export async function openDecision(store: StateStore, call: Call, decision: Decision, backgroundStartedAt?: number) {
+export async function openDecision(store: StateStore, call: Call, decision: Decision, backgroundStartedAt?: number, priorBinding?: string) {
   const standalone = backgroundStartedAt !== undefined;
-  const params = { collection: standalone ? BACKGROUND_RETRY_COLLECTION : REVIEW_RETRY_COLLECTION, key: decision.logicalCallId };
+  let params = { collection: standalone ? BACKGROUND_RETRY_COLLECTION : REVIEW_RETRY_COLLECTION, key: decision.logicalCallId };
   let row = await store.read<StoredDecision>(params, call);
-  if (row && (row.value.binding !== decision.binding || row.value.maxAttempts !== decision.maxAttempts)) {
+  if (standalone && !row) {
+    const key = { ...params, collection: RETAINED };
+    const retained = await store.read<StoredDecision>(key, call);
+    if (retained) {
+      row = retained;
+      params = key;
+    }
+  }
+  if (row && ((row.value.binding !== decision.binding && row.value.binding !== priorBinding) || row.value.maxAttempts !== decision.maxAttempts)) {
     throw createSdkError(ErrorCode.Conflict, "errors.review_node_checkpoint_binding_changed");
   }
   const history = [...(row?.value.history ?? [])];
@@ -125,7 +140,8 @@ export async function openDecision(store: StateStore, call: Call, decision: Deci
           value: { expiresAt, key: params.key } satisfies Expiry });
       }
       await store.commit({
-        preconditions: [{ ...params, expectedVersion: row?.version ?? null }],
+        preconditions: [{ ...params, expectedVersion: row?.version ?? null },
+          ...(!row && standalone ? [{ collection: RETAINED, key: params.key, expectedVersion: null }] : [])],
         mutations: [{ ...params, op: "put", value }, ...markers],
       }, call);
       row = await store.read<StoredDecision>(params, call);

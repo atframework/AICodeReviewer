@@ -754,7 +754,7 @@ Check the delivery receipt first. A trusted receipt must identify the **sending 
 
 ### Configure callbacks and membership
 
-This partial `plugin_platform` example assumes you already have storage, repositories, output channels and model settings. Replace `feedback-review` with a configured chain reference. Both external IDs in this example belong to the same authorized member. Use environment variable names for credentials.
+This partial example assumes you have configured the [repository webhook and output channel](/en/integrations/vcs-providers/#review-feedback), storage and models. Replace `feedback-review` with a configured chain reference. Multiple workspaces can share applications and tenants. Keep your existing forge login and webhook.
 
 ```yaml
 plugin_platform:
@@ -762,18 +762,19 @@ plugin_platform:
     feedback:
       classification_chain: feedback-review
       confidence_threshold: 0.8
+      application_ids:
+        github: review-bot
+        feishu: cli_example
+        wecom: bot_example
+      tenant_ids:
+        feishu: tenant_example
+        wecom: corp_example
   workspaces:
     payments:
-      feedback:
-        application_ids:
-          feishu: cli_example
-          wecom: bot_example
-        authorized_members:
-          feishu:
-            ou_example: maintainer-01
-          wecom:
-            employee_27: maintainer-01
       webhooks:
+        - provider: github
+          secret_env: AICR_GITHUB_WEBHOOK_SECRET
+          repositories: [org/payments]
         - provider: feishu
           secret_env: AICR_FEISHU_VERIFY_TOKEN
           encrypt_key_env: AICR_FEISHU_ENCRYPT_KEY
@@ -783,6 +784,8 @@ plugin_platform:
           encrypt_key_env: AICR_WECOM_ENCODING_AES_KEY
           repositories: [org/payments]
 ```
+
+Use `header.tenant_key` for Feishu and `from.corpid` for WeCom. For a single-organization bot without that field, use the verified `aibotid`. A platform administrator starts account linking. Within five minutes, reply in IM with one code and mention the application in the target repository with the other. AICR checks repository membership before issuing codes and again before activating the link. A verified link works across workspaces for the same tenant, application and forge instance. Each repository still requires its own permission check. Unlink before changing accounts.
 
 - **Feishu** uses `/webhooks/payments/feishu`. Set the verification token and encrypt key in [event subscriptions](https://open.feishu.cn/document/event-subscription-guide/callback-subscription/receive-and-handle-callbacks). Subscribe to `im.message.receive_v1`. Use `header.app_id` for the application and `sender.sender_id.open_id` for each member. A text reply from a user needs a direct `parent_id`. Subscribe to [`im.message.recalled_v1`](https://open.feishu.cn/document/server-docs/im-v1/message/events/recalled) to remove a recalled statement when the original app, chat and message match. Text edits do not sync automatically.
 - **WeCom** uses `/webhooks/payments/wecom`. Configure the token and EncodingAESKey. Use the smart bot's `aibotid` and each member's `from.userid`. AICR needs `quote.msgid` to verify the direct parent. A quoted text preview alone is insufficient. Edits and recalls do not sync automatically. Check your callback payload against the [WeCom bot SDK](https://github.com/WecomTeam/aibot-node-sdk).

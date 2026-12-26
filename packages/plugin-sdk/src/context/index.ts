@@ -23,14 +23,14 @@ const contextCompactionSchema = z.strictObject({
 });
 
 const contextExecutionFields = z.strictObject({
-  model_window_tokens: z.number().int().positive().default(128_000),
+  model_window_tokens: z.number().int().positive().optional(),
   max_input_tokens: z.number().int().positive().optional(),
   reserve: contextReserveSchema.default(() => contextReserveSchema.parse({})),
   compaction: contextCompactionSchema.default(() => contextCompactionSchema.parse({})),
 });
 
 export const contextExecutionConfigSchema = contextExecutionFields.refine(({ model_window_tokens: window, max_input_tokens: input, reserve }) =>
-  Math.min(input ?? window, window - reserve.output_tokens) > reserve.safety_tokens,
+  Math.min(input ?? Infinity, (window ?? Infinity) - reserve.output_tokens) > reserve.safety_tokens,
 { message: "The model window must have space for input after output and safety reserves" });
 
 export const contextExecutionOverridesSchema = z.strictObject({

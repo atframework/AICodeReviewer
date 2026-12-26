@@ -54,6 +54,7 @@ ensure_writable_tree() {
   # Preserve owner-only access to member data, backups, and diagnostic evidence.
   local private_paths=(
     -path "$DEPLOY_DIR/data/db/private" -o
+    -path "$DEPLOY_DIR/data/db/p4trust" -o
     -path "$DEPLOY_DIR/data/db/build" -o
     -path "$DEPLOY_DIR/data/db/agent-improvement"
   )
@@ -546,6 +547,7 @@ STATIC_ENV_ARGS=(
   -e AICR_LOG_MAX_FILES=3
   -e AICR_LOG_MAX_SIZE_BYTES=104857600
   -e P4TRUST=/app/data/p4trust
+  -e P4TICKETS=/app/data/private/p4tickets
 )
 RUN_ARGS=(
   --init
@@ -619,9 +621,20 @@ for attempt in $(seq 1 30); do
   sleep 1
 done
 
-P4_PORT="$(sed -n '/p4_repositories:/,$p' "$DEPLOY_DIR/config.yaml" | sed -n 's/^[[:space:]]*port:[[:space:]]*["'"'"']\{0,1\}\([^"'"'"']*\)["'"'"']\{0,1\}.*/\1/p' | head -1)"
-if [ -n "$P4_PORT" ] && "$ENGINE_CMD" "${ENGINE_ARGS[@]}" exec "$CONTAINER_NAME" test -x /usr/bin/p4 >/dev/null 2>&1; then
-  "$ENGINE_CMD" "${ENGINE_ARGS[@]}" exec "$CONTAINER_NAME" p4 -p "$P4_PORT" trust -y -f >/dev/null 2>&1 || true
+# Trust is provisioned from verified fingerprints before the maintenance
+# window. A missing record or fingerprint rotation must fail closed.
+if grep -qE '^[[:space:]]*p4_repositories:' "$DEPLOY_DIR/config.yaml"; then
+  if ! "$ENGINE_CMD" "${ENGINE_ARGS[@]}" exec "$CONTAINER_NAME" sh -ec '
+    command -v p4 >/dev/null
+    test -w "$(dirname "$P4TICKETS")"
+    if [ -e "$P4TICKETS" ]; then
+      test -r "$P4TICKETS"
+      test "$(stat -c %a "$P4TICKETS")" = 600
+    fi
+    if [ -e "$P4TRUST" ]; then test -r "$P4TRUST"; fi
+  '; then
+    echo "WARN: check the P4 client, private tickets directory and trust file as the service user." >&2
+  fi
 fi
 
 echo "=== Checking health and readiness ==="

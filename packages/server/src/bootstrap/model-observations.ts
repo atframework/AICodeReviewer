@@ -19,6 +19,7 @@ export interface ModelObservation extends ModelAttribution {
   readonly modelSource: "gateway" | "binding" | "unknown";
   readonly reasoningEffort: string | null;
   readonly maxOutputTokens: number | null;
+  readonly capabilityVersion?: string;
   readonly startedAt: number;
   readonly latencyMs: number;
   readonly success: boolean;
@@ -188,6 +189,7 @@ export function configureModelObservations(input: {
         executedBinding: request.modelRef, executedProvider: limits.provider ?? "unknown",
         executedModel: response?.executedModel ?? limits.model ?? "unknown",
         modelSource: response?.executedModel ? "gateway" : limits.model ? "binding" : "unknown",
+        ...(limits.capabilityVersion ? { capabilityVersion: limits.capabilityVersion } : {}),
         reasoningEffort: typeof effort === "string" ? effort : null, maxOutputTokens: request.limits.maxTokens ?? null,
         startedAt, latencyMs: Math.max(0, now() - startedAt), success: !!response,
         ...(!response ? { error } : {}), ...(typeof status === "number" ? { status } : {}),

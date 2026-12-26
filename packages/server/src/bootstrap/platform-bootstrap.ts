@@ -1,3 +1,4 @@
+import { statfs } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -80,6 +81,7 @@ import { cleanupBackgroundRetries } from "@aicr/runtime";
 import { sweepTrials, type EvaluationSample } from "../workers/chain-evaluation.js";
 import { createBudgetedBackgroundModel } from "../workers/budgeted-model.js";
 import { configureKnowledgeAudit, type AuditRepository } from "../workers/knowledge-audit.js";
+import { configureKnowledgeRecovery } from "../workers/knowledge-recovery.js";
 import { configureKnowledgeMaintenance } from "../workers/knowledge-maintenance.js";
 import { configureKnowledgeRead } from "../workers/knowledge-read.js";
 import { configureReviewFeedback } from "../workers/review-feedback.js";
@@ -93,6 +95,7 @@ import { createAdminObservabilityService } from "./admin-observability.js";
 import { configureOutputChannels } from "./output-channels.js";
 import { scoreWithHostedPlugins } from "./hosted-knowledge-scorer.js";
 import { registeredModelProtocols } from "@aicr/plugin-model-providers";
+import { resolveModelCapabilities } from "./model-capabilities.js";
 import { configureModelBindings, type ModelEndpointOptions } from "./model-bindings.js";
 import { configureRevisionSources } from "./revision-sources.js";
 import { configureRepositorySearch } from "./repository-search.js";
@@ -264,7 +267,7 @@ export async function createPluginPlatformServer(
     models.pin(config.workspaceId, [...new Set(aliases)]);
   }
   const runtime = loadedConfig ? createRuntimeConfig({
-    baseline: loadedConfig, store: storage.configStore, modelProtocols: registeredModelProtocols,
+    baseline: loadedConfig, store: storage.configStore, modelProtocols: registeredModelProtocols, capabilities: resolveModelCapabilities,
     ...(options.configPath ? { readBaseline: () => loadPluginPlatformConfig(options.configPath!) } : {}),
     validateModels(next, affected) {
       const models = configureModelBindings(next, options.modelEndpoint);
@@ -316,10 +319,12 @@ export async function createPluginPlatformServer(
       resolve: (...args) => sources.source.resolve(...args),
       listChanges: (...args) => sources.source.listChanges(...args),
       diff: (...args) => sources.source.diff(...args),
+      diffStream: (...args) => sources.source.diffStream!(...args),
       listTree: (...args) => sources.source.listTree(...args),
       statMany: (...args) => sources.source.statMany(...args),
       readMany: (...args) => sources.source.readMany(...args),
       readRange: (...args) => sources.source.readRange(...args),
+      fileStream: (...args) => sources.source.fileStream!(...args),
       materialize: (...args) => sources.source.materialize(...args),
       release: (...args) => sources.source.release(...args),
       changeStatus: (...args) => sources.source.changeStatus!(...args),
@@ -430,6 +435,8 @@ export async function createPluginPlatformServer(
     modelProvider, budgetLedger, modelCapacity, modelPrice, now, ...(beforeSend ? { beforeSend } : {}),
   });
   const feedback = configureReviewFeedback({
+    repositories: (workspaceUid) => outputChannels.feedbackRepositories.get(workspaceUid) ?? [],
+    currentFeedbackTarget: (...args) => outputChannels.currentFeedbackTarget(...args),
     stateStore: storage.stateStore, queue: storage.queue, now, resolveConfig: resolveWorkspaceConfig,
     refreshConfig,
     bindingRevision: (workspaceUid) => modelBindings.pin(workspaceUid, []),
@@ -589,15 +596,29 @@ export async function createPluginPlatformServer(
     if (!workspace?.web_search && !Object.keys(workspace?.mcp_servers ?? {}).length) return undefined;
     return digestStructured([workspace?.mcp_servers ?? {}, workspace?.web_search ?? null]);
   };
+  const maintenanceOptions: Parameters<typeof configureKnowledgeMaintenance>[0] = {
+    refreshConfig, backgroundReplies, modelRevision: (workspace) => modelBindings.pin(workspace, []),
+    resolveConfig: resolveWorkspaceConfig, stateStore: storage.stateStore, wiki,
+    source: vcs.source, readBody: vcs.readBody, modelProvider, budgetLedger, modelCapacity, modelPrice,
+    authorize(run, call) {
+      modelBindings.assertRevision(run.workspaceUid, run.modelBindingsRevision, !run.modelPolicy && run.configVersion === "cfg-v1");
+      const binding = vcs.bindingDigest(run.revisions, call);
+      if (!pluginHost.isAuthorized(call.scope.workspaceId) || (run.knowledgePlan && run.knowledgePlan.binding !== binding)) {
+        throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+      }
+      return binding;
+    },
+    now,
+  };
   const pipeline: ReviewPipeline = new ReviewPipeline({
     createAgentEngine: ({ contextBackend: binding, authorizeContextRead, scopeSessionTools, ...engine }) => {
       if (binding === ContextBackend.BillionContext) {
-        return createPiAgentEngine({ ...engine, contextBackend: binding, prepareContextCandidate: prepareBillionContextCandidate,
+        return createPiAgentEngine({ ...engine, dispatcherCalculatesOutput: true, contextBackend: binding, prepareContextCandidate: prepareBillionContextCandidate,
           createContextTools: (getBranch, requestCompaction) =>
             scopeSessionTools(createBillionContextRecallTools(getBranch, authorizeContextRead, requestCompaction)) });
       }
       if (binding !== ContextBackend.Pi) throw createSdkError(ErrorCode.InvalidContract, "errors.context_backend_not_configured", { args: { binding } });
-      return createPiAgentEngine(engine);
+      return createPiAgentEngine({ ...engine, dispatcherCalculatesOutput: true });
     },
     acquireFormalModelSlot: (workspaceUid, maxActiveMs, call) => modelCapacity.acquireFormal({
       workspaceUid, maxActiveMs, workspaceSlots: resolveWorkspaceConfig(workspaceUid)?.background_budget.model_slots ?? DEFAULT_WORKSPACE_MODEL_SLOTS,
@@ -727,20 +748,7 @@ export async function createPluginPlatformServer(
         };
       },
     } : {}),
-    maintainKnowledge: configureKnowledgeMaintenance({
-      refreshConfig, backgroundReplies, modelRevision: (workspace) => modelBindings.pin(workspace, []),
-      resolveConfig: resolveWorkspaceConfig, stateStore: storage.stateStore, wiki,
-      source: vcs.source, readBody: vcs.readBody, modelProvider, budgetLedger, modelCapacity, modelPrice,
-      authorize(run, call) {
-        modelBindings.assertRevision(run.workspaceUid, run.modelBindingsRevision, !run.modelPolicy && run.configVersion === "cfg-v1");
-        const binding = vcs.bindingDigest(run.revisions, call);
-        if (!pluginHost.isAuthorized(call.scope.workspaceId) || (run.knowledgePlan && run.knowledgePlan.binding !== binding)) {
-          throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
-        }
-        return binding;
-      },
-      now,
-    }),
+    maintainKnowledge: configureKnowledgeMaintenance(maintenanceOptions),
     resolveOutputTargets: (...args) => outputChannels.resolution.resolveOutputTargets!(...args),
     resolveOutputPlugin: (...args) => outputChannels.resolution.resolveOutputPlugin!(...args),
     timelineStore,
@@ -1148,7 +1156,8 @@ export async function createPluginPlatformServer(
     const repositories = repositoriesFor(next);
     const changed = (config: PluginPlatformConfig | undefined, routes: boolean) => digestStructured(
       Object.entries(config?.plugin_platform.workspaces ?? {}).map(([id, ws]) => [id,
-        ...(routes ? [ws.webhooks, config && resolveWorkspacePlatformConfig(config, id).feedback.application_ids, ws.svn_repositories, ws.p4_repositories]
+        ...(routes ? [ws.webhooks, config && resolveWorkspacePlatformConfig(config, id).feedback.application_ids,
+          config && resolveWorkspacePlatformConfig(config, id).feedback.tenant_ids, ws.svn_repositories, ws.p4_repositories]
           : [ws.git_repositories, ws.svn_repositories, ws.p4_repositories])]),
     );
     const updatedSources = changed(next, false) === changed(loadedConfig, false) ? sources : makeSources(next);
@@ -1311,7 +1320,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.2.0",
+        version: "1.2.1",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {
@@ -1341,7 +1350,7 @@ export async function createPluginPlatformServer(
     modelCapacity,
     get platformConfig() { return loadedConfig; },
     resolveWorkspaceConfig,
-    listMountedRoutes: () => pluginRouter.listMountedRoutes(),
+    listMountedRoutes: (workspaceUid, call, context) => inventory.listMountedRoutes(workspaceUid, call, context),
     get sharedWebhookRoutes() { return sharedWebhookRoutes; },
     getActiveGeneration: async () => runtime?.generation() ?? null,
     isDraining: () => draining,
@@ -1353,6 +1362,7 @@ export async function createPluginPlatformServer(
   ingressHooks.sweep = async (call) => { await adminObservability.sweepIngressEvents(call); };
 
   const operations = createOperations({
+    knowledgeRecovery: configureKnowledgeRecovery({ ...maintenanceOptions, queue: storage.queue }),
     stateStore: storage.stateStore, now, observations, feedback, diagnostics, resolveWorkspaceConfig, knowledgeAudit,
     skillDrafts, search: repositorySearch, repositories: (workspace) => Object.keys(loadedConfig?.plugin_platform.workspaces[workspace]?.git_repositories ?? {}),
   });
@@ -1437,6 +1447,8 @@ export async function createPluginPlatformServer(
       settled: "$0.00",
       reserved: "$0.00",
     }),
+    getBudgetReservations: (workspaceUid, call, filter) => budgetLedger.listReservations(workspaceUid,
+      resolveBackgroundBudgetPolicy(resolveWorkspaceConfig(workspaceUid)?.background_budget).currency, call, filter),
     getRetentionSummary: (workspaceUid) => ({
       pending: 0,
       verified: 0,
@@ -1454,7 +1466,9 @@ export async function createPluginPlatformServer(
         buildSkillRoutingSummary(workspaceUid, call),
         buildKnowledgeComparisonSummary(workspaceUid, call),
       ]);
-      return { budget, retention: { ...purge, days: config?.retention.plugin_uninstall_days ?? 7 }, evaluation, audits,
+      const disk = await statfs(options.dataDir).catch(() => undefined);
+      return { budget, ...(disk ? { disk: { totalBytes: disk.blocks * disk.bsize, availableBytes: disk.bavail * disk.bsize } } : {}),
+        retention: { ...purge, days: config?.retention.plugin_uninstall_days ?? 7 }, evaluation, audits,
         modelCapacity: capacity, skillEvaluationSamples, skillRouting, knowledgeComparison };
     },
     tokenAudience: "admin-api",

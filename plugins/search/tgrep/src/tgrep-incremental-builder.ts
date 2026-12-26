@@ -8,9 +8,8 @@ import { PINNED_TGREP_VERSION } from "./tgrep-reconcile-runner.js";
 
 export const builderDirectory = ".aicr-tgrep-builder-v1";
 const lockFile = ".aicr-tgrep-builder.lock";
-const maxEntries = 100_000;
-const maxSourceBytes = 512 * 1024 * 1024;
-const maxIndexBytes = 1024 * 1024 * 1024;
+// Evict only the optional in-memory verification cache, never source files.
+const maxCachedEntries = 100_000;
 const inventoryHashConcurrency = 4;
 const localFilesystems = new Set([0xef53, 0x58465342, 0x9123683e, 0x794c7630, 0x01021994]);
 type FileHandle = Awaited<ReturnType<typeof open>>;
@@ -129,14 +128,10 @@ async function inventory(root: string, signal: AbortSignal, cached?: ArchiveTree
   const dirs = new Set<string>();
   const hashes = createHash("sha256");
   const entries: ({ kind: "dir"; path: string } | { kind: "file"; path: string; file: ArchiveFile })[] = [];
-  let count = 0;
-  let bytes = 0;
   let identical = !!cached;
   async function walk(relative: string): Promise<void> {
     signal.throwIfAborted();
     const names = (await readdir(join(root, relative))).sort();
-    count += names.length;
-    if (count > maxEntries) throw new UnsupportedTree();
     const folded = new Set<string>();
     const batchSize = 16;
     for (let offset = 0; offset < names.length; offset += batchSize) {
@@ -159,8 +154,6 @@ async function inventory(root: string, signal: AbortSignal, cached?: ArchiveTree
           continue;
         }
         if (!entry.isFile() || entry.nlink !== 1n) throw new UnsupportedTree();
-        bytes += Number(entry.size);
-        if (bytes > maxSourceBytes) throw new UnsupportedTree();
         const old = cached?.files.get(path);
         const file = fingerprint(entry, "");
         const same = old && old.ino !== 0n && old.ino === file.ino && old.size === file.size &&
@@ -172,7 +165,7 @@ async function inventory(root: string, signal: AbortSignal, cached?: ArchiveTree
   }
   if (!(await lstat(root)).isDirectory()) throw new UnsupportedTree();
   await walk("");
-  if (identical && cached && count === cached.files.size + cached.dirs.size) return cached;
+  if (identical && cached && entries.length === cached.files.size + cached.dirs.size) return cached;
   for (let offset = 0; offset < entries.length; offset += inventoryHashConcurrency) {
     signal.throwIfAborted();
     const batch = entries.slice(offset, offset + inventoryHashConcurrency);
@@ -263,7 +256,7 @@ export class TgrepIncrementalBuilder {
     let entries = 0;
     for (const { tree: item } of this.verified.values()) entries += item.files.size + item.dirs.size;
     for (const [path, item] of this.verified) {
-      if (this.verified.size <= 8 && entries <= maxEntries) break;
+      if (this.verified.size <= 8 && entries <= maxCachedEntries) break;
       entries -= item.tree.files.size + item.tree.dirs.size;
       this.verified.delete(path);
     }
@@ -334,13 +327,7 @@ export class TgrepIncrementalBuilder {
       await publishJson(join(root, "intent.json"), { scope, revision: input.revision });
       const { changes, checkoutTree } = await copyChanges(source, checkout, join(root, "replacement"), tree, previous, signal);
       await this.host.update(previous ? "reconcile" : "seed", checkout, index, lock, signal, input.budgetMs);
-      const names = await readdir(index);
-      let size = 0;
-      for (const name of names) {
-        signal.throwIfAborted();
-        size += (await lstat(join(index, name))).size;
-        if (size > maxIndexBytes) throw new UnsupportedTree();
-      }
+      signal.throwIfAborted();
       const seal = await this.verifier.seal(index, checkout, signal);
       await copyOrdinaryIndex(index, checkout, output, source);
       signal.throwIfAborted();

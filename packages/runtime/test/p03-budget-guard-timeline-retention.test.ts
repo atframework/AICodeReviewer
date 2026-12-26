@@ -114,7 +114,15 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
 
       // T93: Clock crosses UTC midnight -> late receipt for bg-2 settles against 2026-04-10, NOT 2026-04-11!
       clock.advance(10 * 60_000); // 2026-04-11T00:05:00Z
+      expect(await ledger.listReservations(ws, "USD", call, { offset: 0 })).toMatchObject({
+        total: 1, items: [{ utcDate: "2026-04-10", physicalCallId: "bg-2", purpose: "evaluation",
+          operationId: call.operationId, state: "reserved", estimatedMicros: 5 * ONE_USD }],
+      });
+      expect((await ledger.listReservations("other" as WorkspaceUid, "USD", call, { offset: 0 })).items).toEqual([]);
       await ledger.settleBackground({ workspaceUid: ws, physicalCallId: "bg-2", utcDate: "2026-04-10", currency: "USD", actualMicros: 4 * ONE_USD }, call);
+      expect(await ledger.listReservations(ws, "USD", call, { offset: 0 })).toMatchObject({ total: 0, items: [] });
+      expect(await ledger.listReservations(ws, "USD", call, { offset: 0, physicalCallId: "bg-2", utcDate: "2026-04-10" }))
+        .toMatchObject({ total: 1, items: [{ state: "settled", receiptRevision: 1, settledMicros: 4 * ONE_USD }] });
       const day10 = await ledger.getSnapshot(ws, policyT80, call, "2026-04-10");
       const day11 = await ledger.getSnapshot(ws, policyT80, call, "2026-04-11");
       expect(day10.backgroundSettledMicros).toBe(18 * ONE_USD);

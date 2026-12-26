@@ -233,6 +233,7 @@ export interface KnowledgeComparisonDashboardView {
 }
 
 export interface WorkspaceOperationsView {
+  readonly disk?: { readonly totalBytes: number; readonly availableBytes: number };
   readonly skillEvaluationSamples?: EvaluationSampleCounts;
   readonly skillRouting?: SkillRoutingDashboardView;
   readonly knowledgeComparison?: KnowledgeComparisonDashboardView;
@@ -241,6 +242,7 @@ export interface WorkspaceOperationsView {
     readonly currency: string;
     readonly formalSettledMicros: number;
     readonly formalSettledCalls?: number;
+    readonly availableForPurposeMicros?: Readonly<Record<string, number>>;
     readonly totalBackgroundLimitMicros: number;
     readonly backgroundSettledMicros: number;
     readonly backgroundReservedMicros: number;
@@ -264,6 +266,17 @@ export interface WorkspaceOperationsView {
     readonly verifiedUnits: number;
     readonly totalUnits: number;
     readonly blockedBudgetUnits: number;
+    readonly cycleId?: string;
+    readonly trustedRef?: string;
+    readonly sourceKind?: string;
+    readonly refreshedAt?: number;
+    readonly updatedAt?: number;
+    readonly nextDueAt?: number;
+    readonly failedUnits?: number;
+    readonly pendingUnits?: number;
+    readonly blockedDeniedUnits?: number;
+    readonly emptyUnits?: number;
+    readonly failures?: readonly { readonly unitId: string; readonly path: string; readonly state: string; readonly reason: string }[];
     readonly sourceCheckedUnits: number;
     readonly verifiedBytes: number;
     readonly totalBytes: number;
@@ -377,6 +390,7 @@ export interface AdminOverviewView {
 }
 
 export interface AdminWorkspaceSummaryView {
+  readonly trustedIntegrationRef?: string;
   readonly workspaceId: string;
   readonly language: LocaleCode;
   readonly repositories: readonly { readonly kind: "git" | "svn" | "p4"; readonly id: string }[];
@@ -417,7 +431,13 @@ export interface AdminModelsView {
     readonly pool: string;
     readonly supportedReasoningEfforts?: readonly string[];
     readonly contextWindow?: number;
+    readonly maxInputTokens?: number;
     readonly maxOutputTokens?: number;
+    readonly capabilitySource?: string;
+    readonly capabilityVersion?: string;
+    readonly capabilityFetchedAt?: number;
+    readonly capabilityExpiresAt?: number;
+    readonly capabilityConflict?: boolean;
     readonly authorizedForWorkspace: boolean;
     readonly workspaces: readonly string[];
     readonly pricing: {

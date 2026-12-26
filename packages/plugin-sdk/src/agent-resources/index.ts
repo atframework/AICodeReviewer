@@ -3,15 +3,15 @@ import { z } from "zod";
 import { mergeLayeredFields, type BodyRef, type Call, type LayeredConfigResolution, type Limit, type RangeRef, type Receipt, type Ref } from "../schemas/index.js";
 
 export const DEFAULT_AGENT_RESOURCES_LIMITS = {
-  max_entries: 262_144,
-  max_bytes: 1_073_741_824,
+  max_entries: undefined,
+  max_bytes: undefined,
   page_size: 2_048,
   deadline_ms: 1_800_000,
 } as const;
 
 export const agentResourcesLimitsSchema = z.object({
-  max_entries: z.number().int().positive().default(DEFAULT_AGENT_RESOURCES_LIMITS.max_entries),
-  max_bytes: z.number().int().positive().default(DEFAULT_AGENT_RESOURCES_LIMITS.max_bytes),
+  max_entries: z.number().int().positive().optional(),
+  max_bytes: z.number().int().positive().optional(),
   page_size: z.number().int().positive().default(DEFAULT_AGENT_RESOURCES_LIMITS.page_size),
   deadline_ms: z.number().int().positive().default(DEFAULT_AGENT_RESOURCES_LIMITS.deadline_ms),
 }).strict();

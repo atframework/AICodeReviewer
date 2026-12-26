@@ -34,6 +34,10 @@ export interface FeedbackEvent {
 }
 
 export interface InboundFeedbackEvent extends FeedbackEvent {
+  /** Verified IM tenant from the callback. An app-scoped identifier alone is not a tenant. */
+  readonly tenantId?: string;
+  /** Signed repository origin, if supplied by the forge. Never a request destination. */
+  readonly repositoryOrigin?: string;
   /** Stable within the conversation, across edits, recalls and delivery retries. */
   readonly messageId: string;
   readonly replyToId?: string;
@@ -48,6 +52,23 @@ export interface InboundFeedbackEvent extends FeedbackEvent {
    * confirmed platform delete/recall permanently closes that message. */
   readonly mentionRemoved?: true;
 }
+
+const externalId = z.string().regex(/^[1-9]\d{0,15}$/u).refine((id) => Number.isSafeInteger(Number(id)));
+const account = { repositoryId: z.string().min(1), provider: z.enum(["github", "gitea", "gitlab"]), externalId };
+const change = { id: z.string().regex(/^[a-f0-9]{64}$/u), expectedVersion: z.number().int().positive() };
+export const feedbackAccessSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("challenge"), ...account, imProvider: z.enum(["feishu", "wecom"]),
+    imExternalId: z.string().trim().min(1).max(256), tenantId: z.string().trim().min(1).max(256) }),
+  z.strictObject({ action: z.literal("grant"), ...account, reason: z.string().trim().min(1).max(512),
+    expiresAt: z.number().int().positive() }),
+  z.strictObject({ action: z.literal("revoke"), ...change }),
+  z.strictObject({ action: z.literal("unlink"), ...change }),
+]);
+
+export type FeedbackPermission = "none" | "read" | "write" | "unknown";
+/** Host binds the endpoint and credentials. A plugin only sees the response from a relative, read-only API path. */
+export type FeedbackPermissionReader = (repositoryId: string, userId: string, get: (path: string) =>
+  Promise<{ status: number; body: unknown }>) => Promise<FeedbackPermission>;
 
 export interface InboundFeedbackInput {
   readonly envelope: Envelope;
@@ -112,6 +133,7 @@ function withoutMention(body: unknown, applicationId: string): string | undefine
 export function mentionFeedback(input: InboundFeedbackInput, comment: {
   readonly action: unknown;
   readonly repositoryId: unknown;
+  readonly repositoryUrl?: unknown;
   readonly targetKind: NonNullable<InboundFeedbackEvent["targetKind"]>;
   readonly targetId: unknown;
   readonly revision?: unknown;
@@ -130,6 +152,13 @@ export function mentionFeedback(input: InboundFeedbackInput, comment: {
       actorId !== authorId || (action !== "created" && action !== "edited" && action !== "deleted")) return null;
   if (targetKind === "commit" ? typeof comment.targetId !== "string" || !comment.targetId : !numericId(comment.targetId)) return null;
   const targetId = String(comment.targetId);
+  let repositoryOrigin: string | undefined;
+  if (comment.repositoryUrl !== undefined) {
+    if (typeof comment.repositoryUrl !== "string" || !URL.canParse(comment.repositoryUrl)) return null;
+    const url = new URL(comment.repositoryUrl);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) return null;
+    repositoryOrigin = url.origin;
+  }
   const replyToId = numericId(comment.replyToId) ? String(comment.replyToId) : undefined;
   const text = withoutMention(comment.body, applicationId);
   const removed = action === "edited" && text === undefined && withoutMention(comment.previousBody, applicationId) !== undefined;
@@ -143,6 +172,7 @@ export function mentionFeedback(input: InboundFeedbackInput, comment: {
     sourceEventId, messageId: String(messageId), externalObjectId: replyToId ?? targetId,
     actor: { domain: principal.domain, externalId: String(actorId), authStrength: principal.authStrength, scopes: ["feedback:write"] },
     action: outcome, at, repositoryId, targetKind, targetId,
+    ...(repositoryOrigin ? { repositoryOrigin } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(removed ? { mentionRemoved: true } : {}),
     ...(typeof comment.revision === "string" && comment.revision ? { revision: comment.revision } : {}),

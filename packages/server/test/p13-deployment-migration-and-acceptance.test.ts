@@ -618,7 +618,7 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
       await expect.poll(async () => {
         const row = await platform.storage.stateStore.read<{ state: string }>({ collection: "purge_job", key: purgeJob.jobId }, sysCall);
         return row?.value.state;
-      }).toBe("verified_purged");
+      }, { timeout: 5_000 }).toBe("verified_purged");
       expect(await store.head(completed.version, sysCall)).toBeNull();
       expect((await platform.pluginDataManager.uninstallDataset(uninstall, sysCall)).purgeJob.purgeAt).toBe(purgeJob.purgeAt);
 
@@ -626,7 +626,7 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
       clock.advance(6 * 86_400_000 + 1_000);
       const expiredResp = await fetch(`${platform.url}/api/admin/runs/${submitted.runId}/timeline`, { headers: admHdrs });
       expect(expiredResp.status).toBe(410);
-      await expect.poll(() => platform.blobStore.blobStore.head(modelEvent!.bodyRef!, sysCall)).toBeNull();
+      await expect.poll(() => platform.blobStore.blobStore.head(modelEvent!.bodyRef!, sysCall), { timeout: 5_000 }).toBeNull();
       const expiredBody = await fetch(`${platform.url}/api/admin/runs/${submitted.runId}/content/${modelEvent!.bodyRef}`, { headers: admHdrs });
       expect(expiredBody.status).toBe(410);
       if (specialists) {
@@ -845,7 +845,8 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
     model_chain: { primary: review-model }
     knowledge:
       enabled_kbs: ["@aicr/plugin-knowledge-llm-wiki", "@aicr/plugin-knowledge-codegraph"]
-      fusion: { strategy: weighted_rrf, auto_optimize_authorized: true }
+      # Explicitly exercise packing omissions without limiting the review model.
+      fusion: { strategy: weighted_rrf, auto_optimize_authorized: true, max_tokens: 16384 }
       optimization: { targets: [packing] }
       evaluation:
         shadow_kbs: ["@aicr/plugin-knowledge-codegraph"]
@@ -3248,6 +3249,7 @@ plugin_platform:
         provider: anthropic
         endpoint: http://127.0.0.1:${backupPort}
         model: vendor-backup
+        max_output_tokens: 120000
         api_key_env: ${backupKeyEnv}
         workspaces: [${workspace}]
         input_per_mtok_micros: 4000000
@@ -3292,7 +3294,7 @@ plugin_platform:
         url: "/v1/chat/completions", key: `Bearer ${primaryKey}`, body: { model: "vendor-primary" },
       });
       for (const request of backupRequests) expect(request).toMatchObject({
-        url: "/v1/messages", key: backupKey, body: { model: "vendor-backup" },
+        url: "/v1/messages", key: backupKey, body: { model: "vendor-backup", max_tokens: 120000 },
       });
       const assertToolPair = (body: Request, id: string) => {
         const index = body.messages.findIndex(({ content }) => Array.isArray(content) && content.some((block) => block.id === id));

@@ -1,0 +1,1 @@
+Return a single complete JSON object conforming to the requested schema. The previous response was incomplete or failed validation. Use concise wording and include only verifiable data. Copy evidence verbatim, including indentation, using the original absolute line numbers and supplied identifiers. Omit unverifiable claims. Do not wrap JSON in Markdown or include any explanation.

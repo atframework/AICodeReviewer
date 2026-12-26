@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
-import { promisify } from "node:util";
 
 import {
   createSdkError,
@@ -10,6 +8,7 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  SdkError,
   type BodyRef,
   type Call,
   type ContributionId,
@@ -17,6 +16,7 @@ import {
   type Receipt,
 } from "@aicr/plugin-sdk";
 import type { Entry, Item } from "@aicr/plugin-sdk/agent-resources";
+import { collectSourceBytes, readSourceRange, streamSourceCommand, writeSourceFile } from "@aicr/plugin-sdk/contracts/source";
 import type {
   ChangedFileEntry,
   ChangeStatusResult,
@@ -25,10 +25,12 @@ import type {
   TreeRef,
 } from "@aicr/plugin-sdk/contracts/source";
 
+import { fileStats, pagedInventory, shelfStat } from "./inventory.js";
 import { compileP4StreamView, type FixedP4StreamView } from "./p4-stream-view.js";
 import { fixedShelfRevision, isP4Deleted, P4_CHANGELIST, readShelfInventory, shelfPin, type ShelfFile, type ShelfPin } from "./shelf.js";
 
-const execFileAsync = promisify(execFile);
+import { p4Patch, shelfPatchDigest, verifiedShelfFile } from "./patch.js";
+import { p4Environment, p4Failure, serviceTickets } from "./service-ticket.js";
 
 interface VerifiedShelf {
   readonly pin: ShelfPin;
@@ -86,6 +88,8 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
   const bodies = new Map<string, Buffer>();
   const materialized = new Map<string, string>();
   const views = new WeakMap<P4StreamConfig, ReturnType<typeof compileP4StreamView>>();
+  const treePage = pagedInventory<Entry>();
+  const changePage = pagedInventory<ChangedFileEntry>();
 
   function getStream(repoId: string, call: Call): P4StreamConfig {
     const workspace = call.scope.workspaceUid ?? call.scope.workspaceId;
@@ -124,7 +128,8 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
     return `${depot}${accepted === num && version.startsWith("@=") ? "@=" : "@"}${accepted}`;
   }
 
-  async function runP4(stream: P4StreamConfig, args: readonly string[], signal?: AbortSignal): Promise<Buffer> {
+  const tickets = serviceTickets(p4Bin, now);
+  async function* p4Stream(stream: P4StreamConfig, args: readonly string[], signal?: AbortSignal) {
     const fullArgs: string[] = [];
     if (stream.p4Port) fullArgs.push("-p", stream.p4Port);
     if (stream.p4User) fullArgs.push("-u", stream.p4User);
@@ -132,25 +137,20 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
     if (stream.p4Charset) fullArgs.push("-C", stream.p4Charset);
     fullArgs.push(...args);
     if (config.runCommand) {
-      return config.runCommand(fullArgs, signal);
+      yield await config.runCommand(fullArgs, signal);
+      return;
     }
-    try {
-      const { stdout } = await execFileAsync(p4Bin, fullArgs, {
-        encoding: "buffer",
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-        ...(signal ? { signal } : {}),
-      });
-      return stdout;
-    } catch (err) {
-      if (signal?.aborted) throw createSdkError(ErrorCode.Cancelled, "errors.vcs_p4_cancelled");
-      const msg = err instanceof Error ? err.message : String(err);
-      throw createSdkError(ErrorCode.TransportError, "errors.vcs_p4_command_failed", {
-        args: { command: args[0] ?? "p4", message: msg.slice(0, 300) },
-        cause: err,
-      });
-    }
+    await tickets.ensure(stream, signal);
+    yield* streamSourceCommand(p4Bin, fullArgs, {
+      signal, vcs: "p4", env: p4Environment(), failure: (diagnostic) => {
+        const error = p4Failure(diagnostic);
+        if (error.messageKey === "errors.vcs_p4_auth_required") tickets.invalidate();
+        return error;
+      },
+    });
   }
+  const runP4 = (stream: P4StreamConfig, args: readonly string[], signal?: AbortSignal) =>
+    collectSourceBytes(p4Stream(stream, args, signal));
 
   function storeBody(buf: Buffer, mediaType: string, scope: string, revision?: string, path?: string): BodyRef {
     const digest = createHash("sha256").update(buf).digest("hex");
@@ -187,39 +187,34 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
     return { pin, byDepot: new Map(result.files.map((file) => [file.depot, file])) };
   }
 
-  async function diffParts(stream: P4StreamConfig, change: string, shelved: boolean, call: Call) {
-    const view = viewFor(stream);
-    const output = (await runP4(stream, shelved ? ["describe", "-du", "-a", "-S", change]
-      : ["describe", "-du", "-a", change], call.signal)).toString("utf8");
-    const parts = [];
-    // Forward only complete sections in the approved view.
-    for (const section of output.matchAll(/^==== (\/\/[^\r\n]+?)#\d+[^\r\n]* ====\r?\n([\s\S]*?)(?=^==== |$(?![\s\S]))/gmu)) {
-      const depot = section[1]!;
-      if (view.changeLimit(depot, Number(change)) !== Number(change)) continue;
-      for (const mapped of view.pathsFor(depot)) {
-        const path = localPath(mapped);
-        parts.push({ path, content: `--- a/${path}\n+++ b/${path}\n${section[2] ?? ""}` });
-      }
-    }
-    return parts;
+  function patch(stream: P4StreamConfig, change: string, shelved: boolean, call: Call,
+    inspect: Parameters<typeof p4Patch>[6], paths?: readonly string[]) {
+    if (!P4_CHANGELIST.test(change)) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_p4_missing_changelist");
+    const output = p4Stream(stream, ["describe", "-du", "-a", ...(shelved ? ["-S"] : []), change], call.signal);
+    return p4Patch(output, viewFor(stream), Number(change), config.materializeRootDir ?? resolve("build/tmp/p4-trees"),
+      call.signal, localPath, inspect, paths);
   }
 
-  async function readFile(stream: P4StreamConfig, path: string, revision: string, call: Call, shelf?: VerifiedShelf) {
+  const diffStream: NonNullable<RevisionSource["diffStream"]> = async function* (input, call) {
+    const stream = getStream(input.repo, call);
+    const pin = (await verifyShelf(stream, input.head, call))?.pin;
+    yield* patch(stream, pin?.change ?? input.head.replace(/^@/u, ""), Boolean(pin), call, async (sections, content) => {
+      if (pin && await shelfPatchDigest(sections, content) !== pin.patchDigest) throw shelfChanged();
+    }, input.paths);
+  };
+
+  async function* readFile(stream: P4StreamConfig, path: string, revision: string, call: Call, shelf?: VerifiedShelf) {
     const spec = fileSpec(stream, path, revision);
     const suffix = `@=${shelf?.pin.change}`;
-    if (!shelf || !spec.endsWith(suffix)) return runP4(stream, ["print", "-q", spec], call.signal);
+    // Match fstat's normalized depot bytes even on Windows. P4D 2025.2
+    // accepts the formatting switches only with an explicit output target.
+    if (!shelf || !spec.endsWith(suffix)) {
+      return yield* p4Stream(stream, ["print", "-q", "-o", "-", "-L", "unix", "-Q", "utf8", "-B", "0", spec], call.signal);
+    }
     const file = shelf.byDepot.get(spec.slice(0, -suffix.length));
     if (!file?.digest) throw createSdkError(ErrorCode.NotFound, "errors.vcs_p4_shelf_file_missing");
-    const raw = await runP4(stream, ["print", "-q", "-K", spec], call.signal);
-    // P4 reports its normalized size and digest. On Windows the CLI can
-    // translate text line endings in stdout without changing the depot file.
-    const matches = (bytes: Buffer) => bytes.byteLength === file.size && createHash("md5").update(bytes).digest("hex") === file.digest;
-    if (matches(raw)) return raw;
-    if (/^(?:text|unicode|utf8)(?:\+.*)?$/u.test(file.type)) {
-      const normalized = Buffer.from(raw.toString("utf8").replaceAll("\r\n", "\n"), "utf8");
-      if (matches(normalized)) return normalized;
-    }
-    throw shelfChanged();
+    yield* verifiedShelfFile(p4Stream(stream, ["print", "-q", "-K", spec], call.signal), file,
+      config.materializeRootDir ?? resolve("build/tmp/p4-trees"), call.signal);
   }
 
   const source: RevisionSource = {
@@ -230,6 +225,7 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
       if (!headInput && input.target["latestSubmitted"] === true) {
         const changes = await runP4(stream, ["changes", "-m", "1", "-s", "submitted", `${stream.depotPrefix}/...`], call.signal);
         headInput = /^Change\s+(\d+)\b/mu.exec(changes.toString("utf8"))?.[1] ?? "";
+        if (!headInput) throw createSdkError(ErrorCode.NotFound, "errors.vcs_p4_view_empty");
       }
       const isShelved = Boolean(input.target["shelved"]) || headInput.startsWith("@=");
       const requestedShelf = headInput.includes("~") ? shelfPin(headInput) : undefined;
@@ -258,9 +254,12 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
       const baseRevision = baseCl ? `@${baseCl}` : undefined;
       if (isShelved) {
         const inventory = await readShelf(stream, headCl, call);
-        const parts = await diffParts(stream, headCl, true, call);
+        let patchDigest = "";
+        await collectSourceBytes(patch(stream, headCl, true, call, async (sections, content) => {
+          patchDigest = await shelfPatchDigest(sections, content);
+        }), 0);
         if ((await readShelf(stream, headCl, call)).digest !== inventory.digest) throw shelfChanged();
-        headRevision = fixedShelfRevision(headCl, inventory.digest, digestStructured(parts));
+        headRevision = fixedShelfRevision(headCl, inventory.digest, patchDigest);
         if (requestedShelf && headRevision !== headInput) throw shelfChanged();
       } else {
         const description = (await runP4(stream, ["describe", "-s", headCl], call.signal)).toString("utf8");
@@ -290,112 +289,109 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
     async listChanges(input, call): Promise<Page<ChangedFileEntry>> {
       const stream = getStream(input.repo, call);
       const view = viewFor(stream);
-      const shelf = await verifyShelf(stream, input.head, call);
-      const items: ChangedFileEntry[] = [];
-      const clNum = shelf?.pin.change ?? input.head.replace(/^@/u, "");
-      const committed = async () => {
-        const out = (await runP4(stream, ["describe", "-s", clNum], call.signal)).toString("utf8");
-        return [...out.matchAll(/^\.\.\.\s+(\/\/[^\s#]+)#\d+\s+([\w/]+)/gmu)].map((row) => ({ depot: row[1]!, action: row[2]! }));
-      };
-      for (const { depot, action } of shelf?.byDepot.values() ?? await committed()) {
-        if (view.changeLimit(depot, Number(clNum)) !== Number(clNum)) continue;
-        const status: ChangedFileEntry["status"] =
-          action === "add" || action === "branch" || action === "move/add" ? "added" : isP4Deleted(action) ? "deleted" : "modified";
-        for (const path of view.pathsFor(depot)) items.push({ path: localPath(path), status, binary: false });
-      }
-      const start = Number(input.cursor ?? 0);
-      if (!Number.isSafeInteger(start) || start < 0) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_p4_cursor_invalid");
-      const page = items.slice(start, start + (input.limit?.maxCalls ?? 2_048));
-      const next = start + page.length;
-      return { items: page, snapshot: input.head, ...(next < items.length ? { next: String(next) } : {}), truncated: next < items.length };
+      return changePage(call, input.repo, input.head, input.cursor, input.limit?.maxCalls, async () => {
+        const shelf = await verifyShelf(stream, input.head, call);
+        const items: ChangedFileEntry[] = [];
+        const clNum = shelf?.pin.change ?? input.head.replace(/^@/u, "");
+        const committed = async () => {
+          const out = (await runP4(stream, ["describe", "-s", clNum], call.signal)).toString("utf8");
+          return [...out.matchAll(/^\.\.\.\s+(\/\/[^\r\n]+?)#\d+\s+([\w/]+)/gmu)].map((row) => ({ depot: row[1]!, action: row[2]! }));
+        };
+        for (const { depot, action } of shelf?.byDepot.values() ?? await committed()) {
+          if (view.changeLimit(depot, Number(clNum)) !== Number(clNum)) continue;
+          const status: ChangedFileEntry["status"] =
+            action === "add" || action === "branch" || action === "move/add" ? "added" : isP4Deleted(action) ? "deleted" : "modified";
+          for (const path of view.pathsFor(depot)) items.push({ path: localPath(path), status, binary: false });
+        }
+        return items;
+      });
     },
 
+    diffStream,
     async diff(input, call): Promise<BodyRef> {
-      const stream = getStream(input.repo, call);
-      const pin = (await verifyShelf(stream, input.head, call))?.pin;
-      const parts = await diffParts(stream, pin?.change ?? input.head.replace(/^@/u, ""), Boolean(pin), call);
-      if (pin && digestStructured(parts) !== pin.patchDigest) throw shelfChanged();
-      const selected = input.paths?.length ? parts.filter(({ path }) => input.paths?.includes(path)) : parts;
-      let buf = Buffer.from(selected.map(({ content }) => content).join("\n"), "utf8");
-      if (input.limit.maxBytes !== undefined && buf.byteLength > input.limit.maxBytes) {
-        buf = buf.subarray(0, input.limit.maxBytes);
-      }
+      const buf = await collectSourceBytes(diffStream(input, call), input.limit.maxBytes);
       return storeBody(buf, "text/x-diff; charset=utf-8", `vcs:p4:${call.scope.workspaceUid}`, input.head);
     },
 
     async listTree(input, call): Promise<Page<Entry>> {
-      const stream = getStream(input.pin.repository, call);
+      const { pin } = input;
+      const stream = getStream(pin.repository, call);
       const view = viewFor(stream);
-      const rootClean = cleanRelPath(input.root);
-      const shelf = await verifyShelf(stream, input.pin.version, call);
-      const requested = Number(shelf?.pin.change ?? input.pin.version.replace(/^@/u, ""));
-      const specs = view.sourceSpecs.flatMap((spec) => {
-        const at = view.changeLimit(spec, requested);
-        return at === undefined || (shelf && at === requested) ? [] : [`${spec}@${at}`];
+      const root = cleanRelPath(input.root);
+      return treePage(call, [pin, root], pin.version, input.cursor, input.limit.maxCalls, async () => {
+        const shelf = await verifyShelf(stream, pin.version, call);
+        const cl = shelf?.pin.change ?? pin.version.replace(/^@/u, "");
+        if (!P4_CHANGELIST.test(cl)) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_p4_missing_changelist");
+        const requested = Number(cl);
+        const specs = new Set<string>();
+        for (const spec of view.sourceSpecs) {
+          const at = view.changeLimit(spec, requested);
+          if (at !== undefined && (!shelf || at !== requested)) specs.add(spec + "@" + at);
+        }
+        const items = new Map<string, Entry>();
+        const visible = (depot: string) => view.pathsFor(depot)
+          .filter((mapped) => view.samePath(view.candidates(mapped)[0]!, depot))
+          .map(localPath).filter((path) => !root || path.startsWith(root + "/"));
+        const scan = async (targets: Set<string>, older?: Set<string>) => {
+          const run = (args: string[]) => p4Stream(stream, args, call.signal);
+          for await (const { depotPath, change, stat } of fileStats(targets, pin.viewDigest, run)) {
+            const limit = view.changeLimit(depotPath, requested);
+            if (limit === undefined || (shelf && limit === requested)) continue;
+            const paths = visible(depotPath);
+            if (!paths.length) continue;
+            if (change > limit) {
+              // A nested ChangeView can pin a narrower path than the
+              // wildcard. Recover its earlier revision in one batched pass.
+              if (!older || limit === requested) throw createSdkError(ErrorCode.Conflict, "errors.vcs_p4_revision_not_in_view");
+              older.add(fileSpec(stream, paths[0]!, pin.version));
+            } else if (stat) {
+              for (const path of paths) items.set(path, { path, type: "file", ...stat });
+            }
+          }
+        };
+        const older = new Set<string>();
+        await scan(specs, older);
+        if (older.size) await scan(older);
+        for (const file of shelf?.byDepot.values() ?? []) {
+          if (isP4Deleted(file.action)) continue;
+          for (const path of visible(file.depot)) {
+            items.set(path, { path, type: "file", ...shelfStat(file, pin.viewDigest) });
+          }
+        }
+        return [...items.values()].sort((a, b) => a.path.localeCompare(b.path));
       });
-      const out = specs.length ? (await runP4(stream, ["files", "-e", ...specs], call.signal)).toString("utf8") : "";
-      const items = new Map<string, Entry>();
-      const re = /^(\/\/[^#]+)#(\d+)\s+-\s+([\w/]+)\s+change\s+(\d+)/gmu;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(out)) !== null) {
-        const depotPath = m[1]!;
-        const fileRev = m[2]!;
-        const action = m[3]!;
-        const change = m[4]!;
-        if (isP4Deleted(action)) continue;
-        const limit = view.changeLimit(depotPath, requested);
-        if (limit === undefined || Number(change) > limit) continue;
-        const objectId = digestStructured({ depotPath, fileRev, change, view: input.pin.viewDigest }).slice(0, 32);
-        for (const mapped of view.pathsFor(depotPath)) {
-          const path = localPath(mapped);
-          if (rootClean && !path.startsWith(`${rootClean}/`)) continue;
-          items.set(path, { path, type: "file", objectId });
-        }
-      }
-      for (const file of shelf?.byDepot.values() ?? []) {
-        if (isP4Deleted(file.action)) continue;
-        for (const mapped of view.pathsFor(file.depot)) {
-          const path = localPath(mapped);
-          if (rootClean && !path.startsWith(`${rootClean}/`)) continue;
-          items.set(path, { path, type: "file", objectId: digestStructured([file, input.pin.viewDigest]) });
-        }
-      }
-      const entries = [...items.values()].sort((a, b) => a.path.localeCompare(b.path));
-      const start = Number(input.cursor ?? 0);
-      if (!Number.isSafeInteger(start) || start < 0) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_p4_cursor_invalid");
-      const page = entries.slice(start, start + (input.limit.maxCalls ?? 2_048));
-      const next = start + page.length;
-      return { items: page, snapshot: input.pin.version, ...(next < entries.length ? { next: String(next) } : {}), truncated: next < entries.length };
     },
 
     async statMany(input, call): Promise<readonly Item<Entry>[]> {
-      const stream = getStream(input.pin.repository, call);
-      const shelf = await verifyShelf(stream, input.pin.version, call);
-      const out: Item<Entry>[] = [];
-      for (const raw of input.paths) {
-        const clean = cleanRelPath(raw);
-        try {
-          const spec = fileSpec(stream, clean, input.pin.version);
-          const suffix = `@=${shelf?.pin.change}`;
-          if (shelf && spec.endsWith(suffix)) {
-            const file = shelf.byDepot.get(spec.slice(0, -suffix.length));
-            out.push(file?.digest ? { path: clean, state: "ok", value: { path: clean, type: "file", objectId: digestStructured([file, input.pin.viewDigest]) } }
-              : { path: clean, state: "missing", reasonCode: "p4_file_not_present" });
-            continue;
-          }
-          const res = (await runP4(stream, ["files", "-e", spec], call.signal)).toString("utf8");
-          const m = /^(\/\/[^#]+)#(\d+)\s+-\s+([\w/]+)\s+change\s+(\d+)/mu.exec(res);
-          if (!m || isP4Deleted(m[3]!)) {
-            out.push({ path: clean, state: "missing", reasonCode: "p4_file_not_present" });
-            continue;
-          }
-          const objectId = digestStructured({ depotPath: m[1]!, fileRev: m[2]!, change: m[4]!, view: input.pin.viewDigest }).slice(0, 32);
-          out.push({ path: clean, state: "ok", value: { path: clean, type: "file", objectId } });
-        } catch {
-          out.push({ path: clean, state: "missing", reasonCode: "p4_stat_failed" });
+      const { pin } = input;
+      const stream = getStream(pin.repository, call);
+      const view = viewFor(stream);
+      const shelf = await verifyShelf(stream, pin.version, call);
+      const key = (path: string) => stream.fixedView?.insensitive ? path.toLowerCase() : path;
+      const specs = new Set<string>();
+      const stats = new Map<string, Pick<Entry, "objectId" | "size">>();
+      const requested = input.paths.map((raw) => {
+        const path = cleanRelPath(raw);
+        const spec = fileSpec(stream, path, pin.version);
+        const depot = spec.slice(0, spec.lastIndexOf("@"));
+        if (shelf && spec.endsWith("@=" + shelf.pin.change)) {
+          const file = shelf.byDepot.get(depot);
+          if (file?.digest) stats.set(key(depot), shelfStat(file, pin.viewDigest));
+        } else {
+          specs.add(spec);
         }
+        return { path, depot: key(depot) };
+      });
+      const cl = Number(shelf?.pin.change ?? pin.version.replace(/^@/u, ""));
+      for await (const { depotPath, change, stat } of fileStats(specs, pin.viewDigest, (args) => p4Stream(stream, args, call.signal))) {
+        const limit = view.changeLimit(depotPath, cl);
+        if (stat && limit !== undefined && change <= limit && (!shelf || limit !== cl)) stats.set(key(depotPath), stat);
       }
-      return out;
+      return requested.map(({ path, depot }) => {
+        const stat = stats.get(depot);
+        return stat ? { path, state: "ok", value: { path, type: "file", ...stat } } :
+          { path, state: "missing", reasonCode: "p4_file_not_present" };
+      });
     },
 
     async readMany(input, call): Promise<readonly Item<BodyRef>[]> {
@@ -406,7 +402,8 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
       for (const req of input.items) {
         const clean = cleanRelPath(req.path);
         try {
-          const buf = await readFile(stream, clean, input.pin.version, call, shelf);
+          const buf = await collectSourceBytes(readFile(stream, clean, input.pin.version, call, shelf),
+            input.limit.maxBytes === undefined ? undefined : input.limit.maxBytes - used + 1);
           if (input.limit.maxBytes !== undefined && used + buf.byteLength > input.limit.maxBytes) {
             out.push({ path: clean, state: "over_limit", reasonCode: "p4_read_byte_limit" });
             continue;
@@ -417,25 +414,26 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
             state: "ok",
             value: storeBody(buf, "text/plain; charset=utf-8", `vcs:p4:${call.scope.workspaceUid}`, input.pin.version, clean),
           });
-        } catch {
+        } catch (error) {
+          call.signal.throwIfAborted();
+          if (!(error instanceof SdkError) || error.code !== ErrorCode.NotFound) throw error;
           out.push({ path: clean, state: "missing", reasonCode: "p4_print_failed" });
         }
       }
       return out;
     },
 
+    async *fileStream(input, call) {
+      const stream = getStream(input.repo, call);
+      const shelf = await verifyShelf(stream, input.revision, call);
+      yield* readFile(stream, cleanRelPath(input.path), input.revision, call, shelf);
+    },
+
     async readRange(input, call): Promise<BodyRef> {
       const stream = getStream(input.repo, call);
       const clean = cleanRelPath(input.path);
       const shelf = await verifyShelf(stream, input.revision, call);
-      const raw = await readFile(stream, clean, input.revision, call, shelf);
-      let slice = raw;
-      if (input.range && input.range.unit === "lines") {
-        const lines = raw.toString("utf8").split(/\r?\n/u);
-        slice = Buffer.from(lines.slice(Math.max(0, input.range.start - 1), input.range.end).join("\n"), "utf8");
-      } else if (input.range) {
-        slice = raw.subarray(input.range.start, input.range.end);
-      }
+      const slice = await readSourceRange(readFile(stream, clean, input.revision, call, shelf), input.range);
       return storeBody(slice, "text/plain; charset=utf-8", `vcs:p4:${call.scope.workspaceUid}`, input.revision, clean);
     },
 
@@ -450,12 +448,10 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
         let bytes = 0;
         for (const raw of input.paths) {
           const clean = cleanRelPath(raw);
-          const buf = await readFile(stream, clean, input.snapshot, call, shelf);
-          bytes += buf.byteLength;
-          if (bytes > (input.maxBytes ?? Infinity)) throw createSdkError(ErrorCode.QuotaExceeded, "errors.vcs_materialize_bytes_exceeded");
           const full = join(dir, clean);
           mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
-          writeFileSync(full, buf, { mode: 0o600 });
+          bytes += await writeSourceFile(full, readFile(stream, clean, input.snapshot, call, shelf),
+            input.maxBytes === undefined ? undefined : input.maxBytes - bytes);
         }
       } catch (error) {
         rmSync(dir, { recursive: true, force: true });
@@ -485,9 +481,9 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
         if (/\*pending\*/u.test(out)) return { state: "open", revision: rev };
         if (/Change\s+\d+\s+by/u.test(out)) return { state: "integrated", revision: rev, targetRevision: `@${clNum}` };
         return { state: "unknown", revision: rev };
-      } catch {
+      } catch (error) {
         call.signal.throwIfAborted();
-        return { state: "unknown", revision: rev };
+        return { state: "unknown", revision: rev, reasonCode: error instanceof SdkError ? error.messageKey : "errors.vcs_p4_command_failed" };
       }
     },
   };

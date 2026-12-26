@@ -92,6 +92,24 @@ const model = createServer((req, res) => {
   req.on("data", (chunk) => chunks.push(chunk));
   req.once("end", () => {
     if (req.url?.startsWith("/github/")) {
+      if (req.method === "GET") {
+        const name = "/github/repos/browser/feedback/collaborators/";
+        const writer = { id: 27, login: "reviewer", type: "User" };
+        const reader = { id: 42, login: "reader", type: "User" };
+        if (req.url === name + "reader") {
+          res.writeHead(204).end();
+          return;
+        }
+        const reply = new Map([
+          ["/github/user/27", writer],
+          ["/github/user/42", reader],
+          [name + "reviewer/permission", { permission: "write", user: writer }],
+          [name + "reader/permission", { permission: "read", user: reader }],
+        ]).get(req.url);
+        res.writeHead(reply ? 200 : 404, { "content-type": "application/json" });
+        res.end(JSON.stringify(reply ?? {}));
+        return;
+      }
       res.writeHead(201, { "content-type": "application/json" });
       res.end(JSON.stringify({ id: 55 }));
       return;
@@ -177,10 +195,13 @@ const feedbackConfig = `    browser-feedback:
         confidence_threshold: 0.8
         application_ids:
           github: review-bot
-        authorized_members:
-          github:
-            "27": fixture-member
+          feishu: cli-fixture
+        tenant_ids:
+          feishu: fixture-tenant
       webhooks:
+        - provider: "feishu"
+          secret_env: AICR_BROWSER_FEEDBACK_IM_TOKEN
+          repositories: ["browser/feedback"]
         - provider: "github"
           secret_env: AICR_BROWSER_FEEDBACK_SECRET
           repositories: ["browser/feedback"]
@@ -243,6 +264,7 @@ const child = spawn(
       AICR_ADMIN_PASSWORD: "pw-admin-secret",
       AICR_FIXTURE_MODEL_KEY: "fixture-secret-key-do-not-leak",
       AICR_BROWSER_FEEDBACK_SECRET: "browser-feedback-signing-fixture",
+      AICR_BROWSER_FEEDBACK_IM_TOKEN: "fixture-im-feedback-token",
       AICR_FIXTURE_GH_SECRET: "fixture-gh-webhook-secret",
     },
   },

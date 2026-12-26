@@ -37,7 +37,28 @@ const modelBindingSchema = z.strictObject({
   supported_reasoning_efforts: z.array(z.string().trim().min(1).max(64)).optional(),
   max_output_tokens: z.number().int().positive().optional(),
   context_window_tokens: z.number().int().positive().optional(),
+  max_input_tokens: z.number().int().positive().optional(),
+  catalog_provider: z.string().trim().min(1).optional(),
+  // An administrator imports a verified endpoint response with its binding.
+  // Never apply it to a different account after a credential or URL edit.
+  capability_cache: z.strictObject({
+    provider: z.string().min(1),
+    model: z.string().min(1),
+    endpoint: z.url(),
+    api_key_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+    api_version: z.string().min(1).optional(),
+    vertex_project: z.string().trim().min(1).optional(),
+    vertex_location: z.string().trim().min(1).optional(),
+    aws_region: z.string().trim().min(1).optional(),
+    version: z.string().min(1),
+    fetched_at: z.number().int().nonnegative(),
+    expires_at: z.number().int().positive(),
+    context_window_tokens: z.number().int().positive().optional(),
+    max_input_tokens: z.number().int().positive().optional(),
+    max_output_tokens: z.number().int().positive().optional(),
+  }).refine((item) => item.expires_at > item.fetched_at).optional(),
   supports_tools: z.boolean().optional(),
+  supports_json_object: z.boolean().optional(),
   api_key_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
   api_version: z.string().trim().min(1).optional(),
   vertex_project: z.string().trim().min(1).optional(),
@@ -100,6 +121,7 @@ const feedbackSchema = z.strictObject({
   classification_chain: chainReferenceSchema.optional(),
   confidence_threshold: z.number().min(0).max(1).default(0.8),
   authorized_members: z.record(z.string().min(1), z.record(z.string().min(1), z.string().min(1))).optional(),
+  tenant_ids: z.partialRecord(z.enum(["wecom", "feishu"]), z.string().trim().min(1)).optional(),
   application_ids: z.record(z.string().min(1), z.string().min(1)).optional(),
 });
 
@@ -224,7 +246,7 @@ const periodicKnowledgeAuditSchema = z.strictObject({
   interval_minutes: z.number().int().min(1).max(7 * 24 * 60).default(15),
   cycle_days: z.number().int().min(1).max(365).default(30),
   units_per_tick: z.number().int().min(1).max(512).default(64),
-  max_file_read_bytes: z.number().int().min(65_536).max(67_108_864).default(33_554_432),
+  max_file_read_bytes: z.number().int().positive().optional(),
   extractor_chain: chainReferenceSchema.optional(),
 });
 const defaultPeriodicKnowledgeAudit = periodicKnowledgeAuditSchema.parse({});
@@ -253,6 +275,7 @@ const knowledgeSchema = z.object({
     .object({
       strategy: z.enum(["weighted_rrf", "primary_only", "fallback"]).default("weighted_rrf"),
       auto_optimize_authorized: z.boolean().default(true),
+      max_tokens: z.number().int().positive().optional(),
     })
     .default({ strategy: "weighted_rrf", auto_optimize_authorized: true }),
   unmerged_isolation: unmergedIsolationSchema.default(defaultUnmergedIsolation),

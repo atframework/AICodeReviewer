@@ -288,9 +288,9 @@ PostgreSQL 后端见 [M17](milestones/M17.md)，来源合并、路由图与发�
   mock adapter 与 provider API 路径可以不实现，列保持 NULL；orchestrator 同样隔离查询异常。
 - P4 需要支持：
   - `describe` / `print` / `diff`
-  - ticket/password 失败后的非交互 `p4 login` 重试
-  - SSL 指纹未信任（首次连接提示或 `P4PORT IDENTIFICATION HAS CHANGED`）时自动 `p4 trust -y` 并重试一次；指纹已存在但不匹配（密钥轮换）时 `p4 trust -y` 会拒绝替换，适配器退到 `p4 trust -y -f` 强制替换。`p4 login` 遇到 trust 提示走同一修复路径。trust 错误在瞬时 IO 分类中仍属永久错误，不靠重试分类器兜底。
-  - 配置的 client workspace 在服务器上被删除（`Client '<name>' unknown - use 'client' command to create it.`）时，适配器用最小只读 spec 经 `p4 client -i` 自动重建（Root 指向 AICR workspace 目录，View 映射 `<depot_path>/...`），每条命令最多重建一次并重试；AICR 不执行 `p4 sync`，client 记录只需存在即可。重建失败按原错误路径降级（listChanges/diff 落空并告警）。
+  - 运行身份使用受管票据。只有部署明确绑定的 P4 端口和用户可使用标准输入续期，票据私有暂存并验证后原子替换。
+  - 首次信任及 SSL 指纹轮换由管理员独立核验。指纹缺失或不匹配时停止访问，保留脱敏原因。见[凭据与恢复](../design/plugin-platform/source-recovery.md)。
+  - 仅查询允许的只读视图。客户端或映射缺失时返回明确错误，由管理员补齐授权后恢复任务。
   - basename 级别 glob 过滤
   - trigger payload 中的提交者用户名与 client/workspace 透传
   - `aicr.fetch_more_context` 请求未在 scoped tree 中的相关文件时，按当前 revision 执行最小 VCS 补拉并回灌工作区：git 适配器用 `git show <revision>:<path>`，P4 适配器在配置 depot 内用 `p4 print <path>@<revision>`，均不扩大成全仓同步；仓库中确实不存在的路径（或子模块 gitlink）会被拒绝作为"停止重试该路径"的信号
@@ -424,13 +424,7 @@ workspace 级声明式配置 + 只读挂载。
 - svn：未 pin 时先用 `svn info --show-item revision` 解析数字 HEAD，再按该 revision
   执行 `svn export --force --quiet --non-interactive --no-auth-cache --revision N`。
   每次导出重试前重建空目录；解析失败则该 alias 失败，避免记录的版本与内容不一致。
-- p4：与 adapter 共享 `isP4TrustError`/`isP4FingerprintChangedError`/`isP4DeleteAction`/
-  `isP4AuthenticationError` 判定（`packages/vcs/src/p4.ts` 导出）；任意命令遇 trust 错误
-  先 `p4 trust -y`、指纹变更回退 `p4 trust -y -f` 后重试一次，认证失败（含 session/ticket
-  过期）且配置了 password/ticket 时 `p4 login`（stdin 送密）后重试一次；用
-  `p4 files -e <depot>[@rev]` 列文件（跳过 delete/`move/delete`），以有界并发
-  （4）逐文件 `p4 print -q` 按字节原样导出（buffer stdout，支持 binary），
-  **不执行 `p4 sync`**；文件数上限 5000，字节在导出循环内累计、超 `max_mb` 立即中止。
+- P4 插件在固定视图和获准的 depot 范围内取证。先验证信任和服务身份，再经 `p4 files -e` 列出固定版本的文件，跳过删除项。用 `p4 print -q` 流式物化。禁止在用户工作树上执行 `p4 sync`。
 - 所有 VCS 子进程带 10 分钟超时（SIGKILL）；多仓库以有界并发（3）物化；
   CLI 调用经共享 `withTransientIoRetry` 分类器重试瞬时 IO 错误。
 - 单仓库失败隔离：告警 + 结果记 `status: failed`，不阻塞评审，其余仓库照常物化；

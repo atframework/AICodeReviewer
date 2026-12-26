@@ -72,10 +72,12 @@ export function configureRevisionSources(input: {
     resolve: (request, call) => sourceFor(request.repo, call).resolve(request, call),
     listChanges: (request, call) => sourceFor(request.repo, call).listChanges(request, call),
     diff: (request, call) => sourceFor(request.repo, call).diff(request, call),
+    diffStream: (request, call) => sourceFor(request.repo, call).diffStream!(request, call),
     listTree: (request, call) => sourceFor(request.pin.repository, call).listTree(request, call),
     statMany: (request, call) => sourceFor(request.pin.repository, call).statMany(request, call),
     readMany: (request, call) => sourceFor(request.pin.repository, call).readMany(request, call),
     readRange: (request, call) => sourceFor(request.repo, call).readRange(request, call),
+    fileStream: (request, call) => sourceFor(request.repo, call).fileStream!(request, call),
     materialize: (request, call) => sourceFor(request.repo, call).materialize(request, call),
     release: (tree, call) => (tree.treeId.startsWith("svn-tree-") ? svn.source : tree.treeId.startsWith("p4-tree-") ? p4.source : git.source).release(tree, call),
     async changeStatus(request, call) {

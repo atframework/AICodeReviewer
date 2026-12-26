@@ -52,7 +52,7 @@ export function hasOverflowRecovery(branch: readonly SessionEntry[]): boolean {
 
 export function createPiCompactionHooks(config: {
   readonly manager: SessionManager;
-  readonly hardLimit: number;
+  readonly hardLimit: number | undefined;
   readonly toolsTokens: number;
   readonly signal: AbortSignal;
   readonly backend: string;
@@ -114,7 +114,7 @@ export function createPiCompactionHooks(config: {
         trial.appendCompaction(candidate.summary, firstKeptEntryId, before, candidate.details, true, candidate.usage);
         const projection = trial.buildSessionProjection().messages;
         const after = tokenCount(projection);
-        if (after >= before || after > config.hardLimit || !completeToolBatches(projection)) {
+        if (after >= before || (config.hardLimit !== undefined && after > config.hardLimit) || !completeToolBatches(projection)) {
           throw createSdkError(ErrorCode.Conflict, "errors.pi_compaction_unsafe_projection");
         }
         if (config.manager.getLeafId() !== parent) {

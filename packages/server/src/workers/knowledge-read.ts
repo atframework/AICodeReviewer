@@ -5,7 +5,7 @@ import type { LlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
 import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import { DEFAULT_AGENT_RESOURCES_LIMITS, type SourcePin } from "@aicr/plugin-sdk/agent-resources";
 import type { ReviewIntent } from "@aicr/plugin-sdk/contracts/ingress";
-import { DEFAULT_UNMERGED_KNOWLEDGE_CONFIG, MAX_AGREEMENT_EVIDENCE_BYTES, type KnowledgeRetrievalParameters, type KnowledgeSnapshot, type KnowledgeStrategyUse,
+import { DEFAULT_UNMERGED_KNOWLEDGE_CONFIG, type KnowledgeRetrievalParameters, type KnowledgeSnapshot, type KnowledgeStrategyUse,
   type Retriever } from "@aicr/plugin-sdk/contracts/knowledge";
 import type { IndexRef, RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
@@ -25,7 +25,7 @@ const TOPIC = "knowledge.build_codegraph";
 const INDEX_COLLECTION = "knowledge_codegraph_index";
 const LATEST_COLLECTION = "knowledge_codegraph_previous";
 const MAX_QUERY_MS = 10_000;
-const QUERY_LIMIT = { currency: "USD", maxCalls: 48, maxTokens: 16_384 };
+const QUERY_LIMIT = { currency: "USD", maxCalls: 48 };
 const INDEX_TTL_MS = DEFAULT_AGENT_RESOURCES_LIMITS.deadline_ms;
 const DAY_MS = 86_400_000;
 
@@ -93,7 +93,15 @@ export function configureKnowledgeRead(input: {
   const optimizer = new KnowledgeStrategyOptimizer(input.stateStore, input.now);
   const workspace = (call: Call) => (call.scope.workspaceUid ?? call.scope.workspaceId) as WorkspaceUid;
   function policy(workspaceUid: string) {
-    const config = input.resolveConfig(workspaceUid)?.knowledge;
+    const settings = input.resolveConfig(workspaceUid);
+    const config = settings?.knowledge;
+    const context = settings?.context;
+    const window = context?.model_window_tokens;
+    const capacity = context && Math.min(context.max_input_tokens ?? Infinity,
+      window === undefined ? Infinity : window - context.reserve.output_tokens);
+    const explicit = config?.fusion.max_tokens;
+    const packingTokens = context && capacity !== undefined && Number.isFinite(capacity) ?
+      Math.min(explicit ?? capacity, Math.max(0, capacity - context.reserve.safety_tokens - context.reserve.tool_tokens)) : explicit;
     const members = [...new Set(config?.enabled_kbs.map((id) => PLUGIN_IDS.get(id) ?? id) ?? [WIKI])];
     const primary = PLUGIN_IDS.get(config?.primary_kb ?? "") ?? config?.primary_kb ?? WIKI;
     if (primary !== WIKI || !members.includes(primary) || members.some((id) => !available.has(id))) {
@@ -104,7 +112,8 @@ export function configureKnowledgeRead(input: {
     const shadow = [...new Set(config?.evaluation.shadow_kbs.map((id) => PLUGIN_IDS.get(id) ?? id) ?? [])];
     if (shadow.some((id) => !members.includes(id))) throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_shadow_binding_unavailable");
     return {
-      plan: { primary, members: mode === "primary" ? [primary] : members, mode },
+      plan: { primary, members: mode === "primary" ? [primary] : members, mode,
+        ...(packingTokens !== undefined ? { packingTokens } : {}) },
       shadow, probability: (config?.evaluation.retrieval_shadow_percent ?? 20) / 100,
       reviewShadowPercent: config?.evaluation.review_shadow_percent ?? 5,
       auditModel: config?.evaluation.audit_chain,
@@ -495,7 +504,8 @@ export function configureKnowledgeRead(input: {
         ];
       }), call).catch(() => {});
     }
-    const packed = await fusionPolicy.pack({ selections: result.formalEvidence, limit: QUERY_LIMIT }, bounded);
+    const packed = await fusionPolicy.pack({ selections: result.formalEvidence,
+      limit: plan.packingTokens === undefined ? QUERY_LIMIT : { ...QUERY_LIMIT, maxTokens: plan.packingTokens } }, bounded);
     const key = ({ backendId, entryId, text }: { backendId: string; entryId: string; text: string }) =>
       digestStructured([backendId, entryId, text]);
     const included = new Set(packed.map(key));
@@ -503,13 +513,10 @@ export function configureKnowledgeRead(input: {
     const omitted = new Set<string>();
     if (purpose === "formal" && plan.retrievalEvaluation?.agreementAudit && hits.length < result.formalEvidence.length) {
       const visible = new Set(hits.map(({ text }) => normalizedKnowledgeTextKey(text)));
-      let remaining = MAX_AGREEMENT_EVIDENCE_BYTES - 2;
       for (const { text } of result.formalEvidence) {
         if (visible.has(normalizedKnowledgeTextKey(text)) || omitted.has(text)) continue;
-        const bytes = Buffer.byteLength(JSON.stringify(text)) + 1;
-        if (bytes > remaining || redactSecrets(text).classes.length) continue;
+        if (redactSecrets(text).classes.length) continue;
         omitted.add(text);
-        remaining -= bytes;
       }
     }
     call.signal.throwIfAborted();
@@ -559,7 +566,6 @@ export function configureKnowledgeRead(input: {
           const paths = new Set<string>();
           const cursors = new Set<string>();
           let cursor: string | undefined;
-          let bytes = 0;
           do {
             call.signal.throwIfAborted();
             const page = await input.source.listTree({
@@ -572,10 +578,6 @@ export function configureKnowledgeRead(input: {
             for (const entry of page.items) {
               if (entry.type !== "file" || !input.graph.supportsPath(entry.path) || paths.has(entry.path)) continue;
               paths.add(entry.path);
-              bytes += entry.size ?? 0;
-            }
-            if (paths.size > DEFAULT_AGENT_RESOURCES_LIMITS.max_entries || bytes > DEFAULT_AGENT_RESOURCES_LIMITS.max_bytes) {
-              throw createSdkError(ErrorCode.QuotaExceeded, "errors.codegraph_source_budget_exceeded");
             }
             cursor = page.next;
             if (cursor && cursors.has(cursor)) throw createSdkError(ErrorCode.Conflict, "errors.resource_tree_cursor_repeated");
@@ -583,7 +585,7 @@ export function configureKnowledgeRead(input: {
           } while (cursor);
           const previous = await input.stateStore.read<IndexRef>(priorKey, call);
           const tree = await input.source.materialize({
-            ...repository, snapshot: request.revision, paths: [...paths], maxBytes: DEFAULT_AGENT_RESOURCES_LIMITS.max_bytes,
+            ...repository, snapshot: request.revision, paths: [...paths],
           }, call);
           let index: IndexRef | undefined;
           let published = false;

@@ -25,6 +25,7 @@ export function poolKey(pool?: string) {
 
 interface Resume {
   logicalCallId: string;
+  previousRequest?: ModelRequest;
   runId?: string | undefined;
   readReply?: (key: string, call: Call) => Promise<string | undefined>;
   saveReply?: (key: string, body: string, call: Call) => Promise<void>;
@@ -41,7 +42,8 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
   gatewayPool?: (binding: string) => string | undefined;
   resume?: Resume;
   acquireSlot?: () => Promise<(() => Promise<void>) | undefined> | undefined;
-  send: (candidate: ModelCandidate, attempt: number, depth: number) => Promise<ModelReply>;
+  checkReply?: (reply: ModelReply) => void;
+  send: (candidate: ModelCandidate, attempt: number, depth: number, correcting: boolean, sendId: string) => Promise<ModelReply>;
 }): Promise<ModelReply> {
   const { config, demand, now, stateStore, resume } = options;
   const chain = config.chains[request.modelRef];
@@ -53,10 +55,11 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
   const prefix = resume?.runId ? resume.runId + ":short:" : "";
   const logicalCallId = prefix + digestStructured([call.scope.workspaceUid ?? call.scope.workspaceId, resume?.logicalCallId]);
   if (resume && !resume.runId) await cleanupBackgroundRetries(stateStore, call, now());
+  const fingerprint = (value: ModelRequest) => digestStructured([value, candidates, candidates.map(({ binding }) => poolFor(binding))]);
   const journal = resume ? await openDecision(stateStore, call, {
-    logicalCallId, binding: digestStructured([request, candidates, candidates.map(({ binding }) => poolFor(binding))]),
+    logicalCallId, binding: fingerprint(request),
     turn: 1, maxAttempts: limit, deadlineMs: call.deadlineMs,
-  }, resume.runId ? undefined : now()) : undefined;
+  }, resume.runId ? undefined : now(), resume.previousRequest ? fingerprint(resume.previousRequest) : undefined) : undefined;
   // A background job lease can expire many times during one provider pause.
   // It limits this worker, never the durable decision's total attempts.
   const deadline = demand.background ? call.deadlineMs : journal?.deadlineMs ?? call.deadlineMs;
@@ -64,9 +67,10 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
   let attempts = saved?.attempt ?? 0;
   let depth = saved?.modelIndex ?? 0;
   let last: unknown;
+  let correction = saved?.correction;
   const persist = (status: Parameters<NonNullable<typeof journal>["save"]>[0]["status"], notBeforeMs = 0,
     send?: { sendId: string; sentAt: number }) =>
-    journal?.save({ attempt: attempts, nodeSends: attempts, modelIndex: depth, status, notBeforeMs, ...send });
+    journal?.save({ attempt: attempts, nodeSends: attempts, modelIndex: depth, status, notBeforeMs, ...(correction ? { correction } : {}), ...send });
   const failed = () => createSdkError(ErrorCode.TransportError, "errors.review_model_decision_failed", { retryClass: RetryClass.Permanent });
   const deferred = () => createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
   const wait = async (until: number) => {
@@ -78,6 +82,26 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
   const backoff = (until: number) => Math.max(now(), until) +
     computeRetryDelayMs({ retryOrdinal: attempts, baseMs: 500, capMs: 15_000 });
 
+  // Only a settled, verifiable result can be corrected. Keep the original
+  // receipt and cumulative send count across retries and lease changes.
+  const accepted = async (reply: ModelReply, sendId: string) => {
+    if (!options.checkReply) return true;
+    try {
+      options.checkReply(reply);
+      return true;
+    } catch (error) {
+      if (!(error instanceof SdkError) || error.code !== ErrorCode.InvalidContract ||
+        !demand.background || correction || attempts >= limit || reply.toolCalls.length ||
+        !["stop", "length"].includes(reply.finishReason)) throw error;
+      if (reply.usage?.usageMissing || reply.usage?.costMicros === undefined) {
+        throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed");
+      }
+      correction = { originalSendId: sendId, reason: error.messageKey };
+      journal?.note({ status: "failed", attempt: attempts, modelIndex: depth, reason: error.messageKey });
+      await persist("ready");
+      return false;
+    }
+  };
   if (saved?.status === "failed") throw failed();
   if (saved?.status === "sending" || saved?.status === "settled") {
     call.signal.throwIfAborted();
@@ -87,23 +111,30 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
       if (saved.status === "sending" && saved.sendId && saved.sentAt !== undefined) {
         await persist("settled", 0, { sendId: saved.sendId, sentAt: saved.sentAt });
       }
-      return decodeReply(prior);
+      const replay = decodeReply(prior);
+      if (await accepted(replay, saved.sendId!)) return replay;
+    } else {
+      // A lost lease between provider completion and storing the body leaves
+      // the charge uncertain. Retain the sending record so a late receipt
+      // can still be reconciled by ID. Never spend a second correction here.
+      if (saved.status === "sending" && demand.background) {
+        throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", { retryClass: RetryClass.Permanent });
+      }
+      if (saved.status === "settled") throw createSdkError(ErrorCode.NotFound, "errors.review_node_checkpoint_missing");
+      journal!.note({ attempt: attempts, modelIndex: depth, status: "interrupted", reason: "lease_lost" });
+      if (attempts >= limit) {
+        await persist("failed");
+        throw failed();
+      }
+      const permit = await retry.tryConsume(poolKey(poolFor(candidates[depth]!.binding)), call);
+      const until = backoff(permit.notBeforeMs);
+      if (!permit.allowed || (!demand.background && until >= deadline)) {
+        await persist("failed", until);
+        throw failed();
+      }
+      await persist("waiting_retry", until);
+      await wait(until);
     }
-    // A missing private body must never turn a settled action into a fresh send.
-    if (saved.status === "settled") throw createSdkError(ErrorCode.NotFound, "errors.review_node_checkpoint_missing");
-    journal!.note({ attempt: attempts, modelIndex: depth, status: "interrupted", reason: "lease_lost" });
-    if (attempts >= limit) {
-      await persist("failed");
-      throw failed();
-    }
-    const permit = await retry.tryConsume(poolKey(poolFor(candidates[depth]!.binding)), call);
-    const until = backoff(permit.notBeforeMs);
-    if (!permit.allowed || (!demand.background && until >= deadline)) {
-      await persist("failed", until);
-      throw failed();
-    }
-    await persist("waiting_retry", until);
-    await wait(until);
   } else if (saved?.notBeforeMs) {
     if (demand.background && saved.status === "ready" && saved.notBeforeMs > now()) throw deferred();
     await wait(saved.notBeforeMs);
@@ -169,20 +200,22 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
       await persist("sending", 0, send);
       let reply: ModelReply | undefined;
       try {
-        reply = await options.send(candidate, attempts, depth);
+        reply = await options.send(candidate, attempts, depth, !!correction, send.sendId);
       } catch (error) {
         failure = last = error;
       }
       if (reply) {
         if (resume?.saveReply) await resume.saveReply(replyKey(send.sendId), encodeReply(reply), call);
         await persist("settled", 0, send);
-        return reply;
+        if (await accepted(reply, send.sendId)) return reply;
+        continue;
       }
     } finally {
       await release?.().catch(() => {});
       if (ticket && !ticket.blocked) await ticket.finish(failure);
     }
     call.signal.throwIfAborted();
+    if (failure instanceof SdkError && failure.messageKey === "errors.model_cost_unconfirmed") throw failure;
     if (failure instanceof SdkError && failure.messageKey === BACKGROUND_MODEL_DEFERRED) {
       attempts--;
       await persist("ready");
@@ -196,7 +229,7 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
       throw failure;
     }
     if (reason !== "model_unavailable") await retry.rememberCooldown(key, call, SubscriptionPools.retryDelay(failure));
-    if (attempts >= limit) break;
+    if (attempts >= limit || correction) break;
     if (reason === "model_unavailable" || reason === "quota_exhausted" ||
         ((reason === "rate_limit" || reason === "concurrency_limit") && independent >= 0)) {
       const next = reason === "model_unavailable" ? depth + 1 : independent;

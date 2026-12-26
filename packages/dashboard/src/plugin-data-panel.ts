@@ -13,6 +13,7 @@ export function mountPluginDataPanel(root: HTMLElement, options: {
 
   function clear() {
     controller?.abort();
+    root.hidden = true;
     status.textContent = t("plugins.workspace_access");
     list.replaceChildren();
     preview.replaceChildren();
@@ -27,83 +28,76 @@ export function mountPluginDataPanel(root: HTMLElement, options: {
       code === 409 ? "status.conflict" : "plugins.request_error");
   }
 
-  async function load(workspace: string) {
+  function show(workspace: string, plugin: AdminContributionView, onRemoved: () => void) {
     clear();
     controller = new AbortController();
     const signal = controller.signal;
     const path = `/api/admin/workspaces/${encodeURIComponent(workspace)}/plugin-data`;
     const action = root.dataset["pluginData"];
-    try {
-      const response = await request("/api/admin/plugins", signal);
-      const { plugins } = await response.json() as { readonly plugins: readonly AdminContributionView[] };
-      if (signal.aborted) return;
-      const installed = plugins.filter(({ installationId }) => installationId);
-      status.textContent = installed.length ? "" : t("plugins.workspace_empty");
-      for (const plugin of installed) {
-        const item = document.createElement("li");
-        const instance = `${plugin.pluginId} · ${plugin.instanceId ?? plugin.installationId}`;
-        item.textContent = instance;
-        const uninstall = plugin.actions.find(({ id }) => action === id);
-        if (uninstall && plugin.installationId) {
-          const launch = document.createElement("button");
-          launch.type = "button";
-          launch.textContent = t(uninstall.labelKey);
-          launch.onclick = async () => {
-            const dialog = document.createElement("div");
-            preview.replaceChildren(dialog);
+    root.hidden = !plugin.installationId || plugin.workspaceUid !== workspace;
+    if (root.hidden) return;
+    status.textContent = "";
+    const item = document.createElement("li");
+    const instance = `${plugin.pluginId} · ${plugin.instanceId ?? plugin.installationId}`;
+    item.textContent = instance;
+    const uninstall = plugin.actions.find(({ id }) => action === id);
+    if (uninstall && plugin.installationId) {
+      const launch = document.createElement("button");
+      launch.type = "button";
+      launch.textContent = t(uninstall.labelKey);
+      launch.onclick = async () => {
+        const dialog = document.createElement("div");
+        preview.replaceChildren(dialog);
+        try {
+          const result = await request(`${path}/preview`, signal, { action, installationId: plugin.installationId });
+          const plan = await result.json() as AdminPluginDataPreview;
+          if (signal.aborted || !dialog.isConnected) return;
+          const description = document.createElement("p");
+          description.textContent = summarize(plan.datasets?.length ? "plugins.uninstall_data_scope" : "plugins.uninstall_scope", { instance });
+          dialog.append(description);
+          if (plan.datasets?.length) {
+            const datasets = document.createElement("ul");
+            for (const { id, retentionDays } of plan.datasets) {
+              const dataset = document.createElement("li");
+              dataset.textContent = summarize(retentionDays ? "plugins.dataset_retention" : "plugins.dataset_purge_now", {
+                id, days: String(retentionDays),
+              });
+              datasets.append(dataset);
+            }
+            dialog.append(datasets);
+          }
+          const confirm = document.createElement("button");
+          const cancel = document.createElement("button");
+          confirm.type = cancel.type = "button";
+          confirm.textContent = t("plugins.confirm_uninstall");
+          cancel.textContent = t("plugins.cancel_uninstall");
+          cancel.onclick = () => { dialog.remove(); launch.focus(); };
+          const operationId = crypto.randomUUID();
+          confirm.onclick = async () => {
+            confirm.disabled = cancel.disabled = true;
             try {
-              const result = await request(`${path}/preview`, signal, { action, installationId: plugin.installationId });
-              const plan = await result.json() as AdminPluginDataPreview;
-              if (signal.aborted || !dialog.isConnected) return;
-              const description = document.createElement("p");
-              description.textContent = summarize(plan.datasets?.length ? "plugins.uninstall_data_scope" : "plugins.uninstall_scope", { instance });
-              dialog.append(description);
-              if (plan.datasets?.length) {
-                const datasets = document.createElement("ul");
-                for (const { id, retentionDays } of plan.datasets) {
-                  const dataset = document.createElement("li");
-                  dataset.textContent = summarize(retentionDays ? "plugins.dataset_retention" : "plugins.dataset_purge_now", {
-                    id, days: String(retentionDays),
-                  });
-                  datasets.append(dataset);
-                }
-                dialog.append(datasets);
-              }
-              const confirm = document.createElement("button");
-              const cancel = document.createElement("button");
-              confirm.type = cancel.type = "button";
-              confirm.textContent = t("plugins.confirm_uninstall");
-              cancel.textContent = t("plugins.cancel_uninstall");
-              cancel.onclick = () => { dialog.remove(); launch.focus(); };
-              const operationId = crypto.randomUUID();
-              confirm.onclick = async () => {
-                confirm.disabled = cancel.disabled = true;
-                try {
-                  const response = await request(`${path}/operations`, signal, { ...plan, operationId });
-                  const { request: receipt } = await response.json() as AdminPluginDataOperation;
-                  if (signal.aborted) return;
-                  dialog.remove();
-                  item.remove();
-                  status.textContent = summarize("plugins.uninstalled", { instance, operation: receipt.operationId });
-                } catch (error) {
-                  if (!signal.aborted) showError(error);
-                  confirm.disabled = cancel.disabled = false;
-                }
-              };
-              dialog.append(confirm, cancel);
-              cancel.focus();
+              const response = await request(`${path}/operations`, signal, { ...plan, operationId });
+              const { request: receipt } = await response.json() as AdminPluginDataOperation;
+              if (signal.aborted) return;
+              dialog.remove();
+              item.remove();
+              onRemoved();
+              status.textContent = summarize("plugins.uninstalled", { instance, operation: receipt.operationId });
             } catch (error) {
-              if (!signal.aborted && dialog.isConnected) showError(error);
+              if (!signal.aborted) showError(error);
+              confirm.disabled = cancel.disabled = false;
             }
           };
-          item.append(" ", launch);
+          dialog.append(confirm, cancel);
+          cancel.focus();
+        } catch (error) {
+          if (!signal.aborted && dialog.isConnected) showError(error);
         }
-        list.append(item);
-      }
-    } catch (error) {
-      if (!signal.aborted) showError(error);
+      };
+      item.append(" ", launch);
     }
+    list.append(item);
   }
 
-  return { clear, load };
+  return { clear, show };
 }

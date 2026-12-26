@@ -33,7 +33,7 @@ async function compact(input: BillionContextCandidate): Promise<void> {
   const context = {
     sessionManager: manager, cwd, hasUI: false, getSystemPrompt: () => "", getContextUsage: () => undefined,
     model: { id: "aicr", provider: "aicr", api: "openai-completions", input: ["text"],
-      contextWindow: input.contextWindow, maxTokens: 4096, baseUrl: "http://127.0.0.1" },
+      contextWindow: input.contextWindow, maxTokens: input.contextWindow, baseUrl: "http://127.0.0.1" },
   } as unknown as ExtensionContext;
   const runtime = createRuntime({ autoUpdate: false, delegate: false, debug: false, modelContextLimit: input.contextWindow });
   const session = await runtime.stateFor(context);

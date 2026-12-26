@@ -9,7 +9,7 @@ interface WeComMessage extends Record<string, unknown> {
   msgtype?: string;
   chatid?: string;
   create_time?: number;
-  from?: { userid?: string };
+  from?: { userid?: string; corpid?: string };
   text?: { content?: string };
   quote?: { msgid?: string; text?: { content?: string } };
 }
@@ -99,6 +99,9 @@ export function wecomFeedback(input: InboundFeedbackInput, payload: WeComMessage
   return {
     sourceEventId: messageId, messageId, ...(replyToId ? { replyToId } : {}), externalObjectId: replyToId ?? messageId,
     chatId: typeof payload.chatid === "string" && payload.chatid ? payload.chatid : user,
+    // Single-corporation bots may omit corpid. Their signed receiver ID is
+    // then the namespace, never an arbitrary tenant supplied by the sender.
+    tenantId: payload.from?.corpid || input.applicationId,
     actor: { domain: "wecom", externalId: user, authStrength: "signature", scopes: ["feedback:write"] },
     action: "comment", text, at: Number(payload.create_time) * 1000 || input.envelope.receivedAt,
   };

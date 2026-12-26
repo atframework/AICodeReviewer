@@ -4,6 +4,8 @@ import { createSdkError, digestStructured, ErrorCode, type Call } from "@aicr/pl
 import type { ModelProvider, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import { readConfigSecret, type PluginPlatformConfig } from "@aicr/runtime";
 
+import { resolveModelCapabilities } from "./model-capabilities.js";
+
 export interface ModelEndpointOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
@@ -56,9 +58,10 @@ export function configureModelBindings(config: PluginPlatformConfig | undefined,
     return fallback;
   }
   const configured = config?.plugin_platform.host.model_bindings;
-  const entries = new Map(Object.entries(configured ?? {}).map(([alias, binding]) => {
+  const load = () => new Map(Object.entries(configured ?? {}).map(([alias, binding]) => {
     const baseUrl = new URL(binding.endpoint).href.replace(/\/+$/u, "");
     const apiKey = binding.api_key_env ? readConfigSecret(config, binding.api_key_env)?.trim() : undefined;
+    const capabilities = resolveModelCapabilities(binding);
     const pricing = {
       inputPerMTokMicros: binding.input_per_mtok_micros,
       outputPerMTokMicros: binding.output_per_mtok_micros,
@@ -70,41 +73,60 @@ export function configureModelBindings(config: PluginPlatformConfig | undefined,
     // Compare every field the old worker could see, including its authorization list.
     const { supported_reasoning_efforts: _efforts, max_output_tokens: _max, context_window_tokens: _window,
       supports_tools: _tools, ...legacy } = identity;
+    const provider = createModelProviderForKind({
+      kind: registeredProtocol(binding.provider, binding.supported_reasoning_efforts), baseUrl, fetchImpl: noRedirect, ...pricing,
+      supportedReasoningEfforts: binding.supported_reasoning_efforts ?? [],
+      ...(capabilities.maxOutputTokens ? { maxOutputTokens: capabilities.maxOutputTokens } : {}),
+      ...(apiKey ? { apiKey } : {}),
+      ...(binding.api_version ? { apiVersion: binding.api_version } : {}),
+      ...(binding.vertex_project ? { vertexProject: binding.vertex_project } : {}),
+      ...(binding.vertex_location ? { vertexLocation: binding.vertex_location } : {}),
+      ...(binding.aws_region ? { awsRegion: binding.aws_region } : {}),
+    });
     return [alias, {
       workspaces: new Set(binding.workspaces), model: binding.model,
-      digest: digestStructured(identity), legacyDigest: digestStructured(legacy),
+      digest: digestStructured(capabilities.capabilitySource === "bundled" || capabilities.capabilitySource === "online_cache"
+        ? { ...identity, capabilityVersion: capabilities.capabilityVersion } : identity), legacyDigest: digestStructured(legacy),
       // Aliases on the same gateway share cooldown unless explicitly assigned a pool.
       pool: digestStructured(new URL(baseUrl).origin),
       credentialMissing: binding.api_key_env !== undefined && !apiKey,
+      baselineDigest: digestStructured(identity),
       budgetPrice: {
+        ...(provider.requiresOutputLimit ? { requiresOutputLimit: true } : {}),
         provider: binding.provider, model: binding.model, pool: digestStructured(new URL(baseUrl).origin),
-        ...(binding.context_window_tokens ? { contextWindow: binding.context_window_tokens } : {}),
-        ...(binding.max_output_tokens ? { maxOutputTokens: binding.max_output_tokens } : {}),
+        ...capabilities,
+        ...(binding.supports_json_object ? { supportsJsonObject: true } : {}),
         ...(binding.supports_tools !== undefined ? { supportsTools: binding.supports_tools } : {}),
         inputPerMTokMicros: Math.max(pricing.inputPerMTokMicros, pricing.cacheReadPerMTokMicros ?? 0, pricing.cacheWritePerMTokMicros ?? 0),
         outputPerMTokMicros: pricing.outputPerMTokMicros,
       },
-      provider: createModelProviderForKind({
-        kind: registeredProtocol(binding.provider, binding.supported_reasoning_efforts), baseUrl, fetchImpl: noRedirect, ...pricing,
-        supportedReasoningEfforts: binding.supported_reasoning_efforts ?? [],
-        ...(binding.max_output_tokens ? { maxOutputTokens: binding.max_output_tokens } : {}),
-        ...(apiKey ? { apiKey } : {}),
-        ...(binding.api_version ? { apiVersion: binding.api_version } : {}),
-        ...(binding.vertex_project ? { vertexProject: binding.vertex_project } : {}),
-        ...(binding.vertex_location ? { vertexLocation: binding.vertex_location } : {}),
-        ...(binding.aws_region ? { awsRegion: binding.aws_region } : {}),
-      }),
+      provider,
     }] as const;
   }));
 
+  let entries = load();
+  // Refresh all aliases together when an imported snapshot expires. Reads
+  // stay local and tasks pinned against the superseded version are fenced.
+  let nextExpiry = expiry();
+  function expiry() {
+    return [...entries.values()].reduce((next, item) => Math.min(next, item.budgetPrice.capabilityExpiresAt ?? Infinity), Infinity);
+  }
+  function currentEntries() {
+    if (Date.now() >= nextExpiry) {
+      entries = load();
+      nextExpiry = expiry();
+    }
+    return entries;
+  }
+
   function bindingFor(workspace: string, alias: string) {
-    const binding = entries.get(alias);
+    const binding = currentEntries().get(alias);
     if (!binding?.workspaces.has(workspace)) throw createSdkError(ErrorCode.Denied, "errors.review_model_binding_denied");
     if (binding.credentialMissing) throw createSdkError(ErrorCode.Denied, "errors.model_binding_credential_missing");
     return binding;
   }
 
-  const workspaceBindings = (workspace: string) => [...entries]
+  const workspaceBindings = (workspace: string) => [...currentEntries()]
     .filter(([, binding]) => binding.workspaces.has(workspace))
     .sort(([left], [right]) => left.localeCompare(right));
   const revision = (workspace: string) => configured === undefined ? undefined
@@ -156,6 +178,10 @@ export function configureModelBindings(config: PluginPlatformConfig | undefined,
     },
     assertRevision(workspace: string, saved: string | undefined, legacyMaintenance = false) {
       if (saved === revision(workspace)) return;
+      // The first capability-aware version still recognizes the complete
+      // pre-catalog binding digest, never just an alias or provider name.
+      if (configured && saved && saved === digestStructured(workspaceBindings(workspace)
+        .map(([alias, binding]) => [alias, binding.baselineDigest]))) return;
       if (legacyMaintenance && configured && saved &&
           saved === digestStructured(workspaceBindings(workspace).map(([alias, binding]) => [alias, binding.legacyDigest]))) return;
       throw createSdkError(ErrorCode.Denied, "errors.review_model_bindings_changed");

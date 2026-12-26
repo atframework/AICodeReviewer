@@ -1,6 +1,6 @@
 {
   "id": "aicr.tools.search-and-mcp",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "sdk": "^1.0.0",
   "wire": [
     1

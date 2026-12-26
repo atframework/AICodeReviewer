@@ -46,6 +46,34 @@ afterEach(() => {
 });
 
 describe("B3 managed revisions", () => {
+  it("C01 restores a v1.2 head under its exact prior defaults until an admin confirms the migration", async () => {
+    const { runtime, db, run } = sqlite();
+    const prior = structuredClone(baseline);
+    prior.plugin_platform.defaults.context.model_window_tokens = 128000;
+    prior.plugin_platform.defaults.knowledge.periodic_audit.max_file_read_bytes = 33554432;
+    prior.plugin_platform.defaults.agent_resources.limits.max_bytes = 1073741824;
+    prior.plugin_platform.defaults.agent_resources.limits.max_entries = 262144;
+    const payload = { version: "1.2.0", scope: "workspace", actor: "local:ops", workspace: "a", action: "edit",
+      operationId: "legacy-managed", expectedGeneration: null, baselineDigest: digestStructured(prior), changedKeys: ["language"],
+      layers: { defaults: {}, host: {}, workspaces: { a: { language: "zh-CN" } } } };
+    const digest = digestStructured(payload);
+    const staged = await db.configStore.stage({ payload, inputDigest: digest, managed: true, expectedVersion: null, operationId: "legacy-managed" }, call);
+    await db.configStore.publish({ candidateId: staged.candidateId, digest, expectedGeneration: null }, call);
+    await runtime.refresh(call);
+    expect(runtime.current().plugin_platform.defaults.context.model_window_tokens).toBe(128000);
+    const preview = await run("preview", { scope: "defaults", payload: { context: { model_window_tokens: null } } });
+    expect(runtime.current().plugin_platform.defaults.context.model_window_tokens).toBe(128000);
+    await run("publish", { ...preview, scope: "defaults" });
+    const replica = createRuntimeConfig({ baseline, store: db.configStore });
+    await replica.refresh(call);
+    expect(replica.current().plugin_platform.defaults.context.model_window_tokens).toBeUndefined();
+    expect(replica.current().plugin_platform.defaults.agent_resources.limits.max_bytes).toBe(1073741824);
+    expect(replica.current().plugin_platform.workspaces.a?.language).toBe("zh-CN");
+    const changed = structuredClone(baseline);
+    changed.plugin_platform.defaults.context.model_window_tokens = 320000;
+    await expect(createRuntimeConfig({ baseline: changed, store: db.configStore }).refresh(call)).rejects.toThrow(/baseline_conflict/u);
+  });
+
   it("keeps arbitrary v1.1 snapshots inert and publishes only selected fields after explicit migration", async () => {
     const { runtime, db, run } = sqlite();
     const payload = { language: "zh-CN", rolloutPercent: 75, storage: { backend: "sqlite" }, secret: "legacy-sensitive", version: "1.2.0" };
@@ -198,6 +226,26 @@ describe("B3 managed revisions", () => {
     const recovered = createRuntimeConfig({ baseline, store });
     await recovered.refresh(call);
     expect(recovered.current().plugin_platform.workspaces.a?.language).toBe("zh-CN");
+  });
+
+  it("stamps an imported cache server-side and never reuses it after account rotation", async () => {
+    vi.stubEnv("AICR_CONFIG_SECRETS_KEY", randomBytes(32).toString("base64"));
+    const { runtime, run } = sqlite();
+    const edit = (fields: object) => run("preview", { scope: "host", payload: { model_bindings: { first: fields } } });
+    const identity = { provider: "openai_compatible", endpoint: "https://models.example.invalid", model: "fixture" };
+    const capability_cache = { ...identity, version: "v", fetched_at: 100, expires_at: 200, max_output_tokens: 9999 };
+    const binding = { ...identity, workspaces: ["a"], input_per_mtok_micros: 1, output_per_mtok_micros: 2, api_key: "first-account" };
+    const preview = await edit({ ...binding, capability_cache });
+    expect(JSON.stringify(preview)).not.toContain("first-account");
+    await run("publish", { ...preview, scope: "host" });
+    const current = () => runtime.current().plugin_platform.host.model_bindings!.first!;
+    const original = current().api_key_env;
+    expect(original).toBeTruthy();
+    expect(current().capability_cache?.api_key_env).toBe(original);
+    await run("publish", { ...await edit({ api_key: "second-account" }), scope: "host" });
+    expect(current().capability_cache?.api_key_env).toBe(original);
+    expect(current().api_key_env).not.toBe(original);
+    await expect(edit({ capability_cache: { ...capability_cache, api_key_env: "OTHER" } })).rejects.toMatchObject({ code: ErrorCode.Denied });
   });
 
   it("replaces named chain definitions atomically and limits model capabilities to authorized workspaces", async () => {

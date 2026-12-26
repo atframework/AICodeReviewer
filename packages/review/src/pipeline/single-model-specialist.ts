@@ -30,12 +30,13 @@ export async function runSingleModelSpecialist(input: {
   readonly incompleteChanges: boolean;
   readonly context: ContextExecutionConfig;
   readonly limits: Limit;
-  readonly readDiff: (maxBytes: number) => Promise<Buffer>;
+  readonly readDiff: (maxBytes?: number) => Promise<Buffer>;
   readonly model: Pick<ModelProvider, "complete">;
   readonly emit: (type: string, details: object) => Promise<void>;
 }, call: Call) {
   const budget = computeContextBudget({
-    contextWindow: input.context.model_window_tokens,
+    contextWindow: input.context.model_window_tokens ?? (input.context.max_input_tokens ?? input.context.compaction.trigger_tokens) +
+      input.context.reserve.output_tokens + input.context.reserve.safety_tokens,
     reserveOutputTokens: input.context.reserve.output_tokens,
     safetyTokens: input.context.reserve.safety_tokens,
     toolReserveTokens: 0,
@@ -49,21 +50,23 @@ export async function runSingleModelSpecialist(input: {
   // JSON escapes newlines and quotes in the diff. Reserve room before loading
   // source, then verify the serialized request messages against the hard limit.
   const baseTokens = Math.ceil(Buffer.byteLength(JSON.stringify(messages)) / 3) + 64;
-  const diffBytes = Math.max(0, Math.floor((budget.hardLimit - baseTokens) * 1.5));
-  if (!diffBytes) throw createSdkError(ErrorCode.ContextOverflow, "errors.specialist_context_limit");
-  const buffer = await input.readDiff(diffBytes + 1);
-  const clipped = buffer.length > diffBytes;
+  const bound = input.context.model_window_tokens !== undefined || input.context.max_input_tokens !== undefined
+    ? budget.hardLimit : undefined;
+  const diffBytes = bound === undefined ? undefined : Math.max(0, Math.floor((bound - baseTokens) * 1.5));
+  if (diffBytes === 0) throw createSdkError(ErrorCode.ContextOverflow, "errors.specialist_context_limit");
+  const buffer = await input.readDiff(diffBytes === undefined ? undefined : diffBytes + 1);
+  const clipped = diffBytes !== undefined && buffer.length > diffBytes;
   const end = clipped ? Math.max(0, buffer.lastIndexOf(10, diffBytes - 1)) : buffer.length;
   const patch = buffer.subarray(0, end).toString("utf8");
   const incomplete = input.incompleteChanges || clipped || !patch.trim();
   messages[1] = { role: "user", content: `${evidence}\n\n${incomplete ? "The available change evidence is partial.\n" : ""}Pinned diff:\n${patch}` };
   const inputTokens = Math.ceil(Buffer.byteLength(JSON.stringify(messages)) / 3) + 32;
-  if (inputTokens > budget.hardLimit) throw createSdkError(ErrorCode.ContextOverflow, "errors.specialist_context_limit");
+  if (bound !== undefined && inputTokens > bound) throw createSdkError(ErrorCode.ContextOverflow, "errors.specialist_context_limit");
   const purpose = `specialist_${input.roleId}`;
   let content = "";
   let remaining = input.limits.costMicros;
   for (let attempt = 0; ; attempt++) {
-    const extra = attempt ? nextOutputPrompt(content, budget.hardLimit - inputTokens) : [];
+    const extra = attempt ? nextOutputPrompt(content, bound === undefined ? undefined : bound - inputTokens) : [];
     if (!extra || attempt >= (input.limits.maxCalls ?? Infinity) || attempt > MAX_CONTINUATIONS) {
       await input.emit("model.incomplete", { purpose, finishReason: "length", continuation: attempt - 1 });
       throw createSdkError(ErrorCode.ContextOverflow, "errors.specialist_output_incomplete");
@@ -75,7 +78,7 @@ export async function runSingleModelSpecialist(input: {
     const transcript = [...messages, ...extra];
     const continuation = attempt ? { outputContinuation: true as const } : {};
     await input.emit("model.request", { purpose, modelRef: input.modelRef, messages: transcript, tools: [], ...continuation,
-      inputTokens: Math.ceil(Buffer.byteLength(JSON.stringify(transcript)) / 3) + 32, hardLimit: budget.hardLimit });
+      inputTokens: Math.ceil(Buffer.byteLength(JSON.stringify(transcript)) / 3) + 32, hardLimit: bound });
     const reply = await input.model.complete({
       purpose, modelRef: input.modelRef, messages: transcript, tools: [], ...continuation,
       limits: { ...input.limits, ...(remaining !== undefined ? { costMicros: remaining } : {}), maxCalls: 1 },

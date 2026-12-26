@@ -10,7 +10,6 @@ import { compileRepositoryPathRule, evaluationFamilyGroup, redactSecrets, type T
 
 import { readEvaluationPatchKey, selectReviewAuditSource } from "./knowledge-audit.js";
 
-const MAX_CATALOG_BYTES = 48 * 1024;
 type SkillImprovementStage = "missing_guidance" | "candidate_filtered" | "selection";
 export interface SkillImprovementSignal {
   readonly seed: string;
@@ -79,14 +78,8 @@ export async function auditSkillSelection(input: {
       if (item.eligible || !catalog.has(item.id)) catalog.set(item.id, item);
     }
   }
-  const shown: SkillAuditCandidate[] = [];
-  let bytes = 0;
-  for (const item of catalog.values()) {
-    bytes += Buffer.byteLength(JSON.stringify(item));
-    if (bytes > MAX_CATALOG_BYTES || shown.length >= 96) break;
-    shown.push(item);
-  }
-  const complete = shown.length === catalog.size && input.cases.every(({ study }) => study.auditCatalog?.complete);
+  const shown = [...catalog.values()];
+  const complete = input.cases.every(({ study }) => study.auditCatalog?.complete);
   if (shown.some(({ description }) => redactSecrets(description).classes.length)) return undefined;
   const results = await checkSkillAuditCoverage({ model: input.model, modelRef: input.modelRef, checks, catalog: shown }, call);
   await input.authorize();

@@ -32,6 +32,7 @@ export interface BundledModelCatalogEntry {
   readonly modelStatus?: CatalogModelStatus;
   readonly openWeights?: boolean;
   readonly providerDisplayName?: string;
+  readonly endpoint?: string;
 }
 
 const MODEL_STATUS_VALUES = new Set<CatalogModelStatus>([
@@ -98,6 +99,7 @@ export function parseModelsDevApiJson(json: unknown): ReadonlyMap<string, Bundle
         catalogId: `${providerId}/${modelId}`,
         providerId,
         modelId,
+        ...(asString(providerValue["api"]) ? { endpoint: asString(providerValue["api"])! } : {}),
         ...(asString(raw["name"]) ? { displayName: asString(raw["name"])! } : {}),
         ...(asString(raw["family"]) ? { family: asString(raw["family"])! } : {}),
         ...(asNumber(limit["context"]) !== undefined ? { contextWindow: asNumber(limit["context"])! } : {}),

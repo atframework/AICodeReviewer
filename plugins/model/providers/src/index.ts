@@ -371,6 +371,7 @@ export function createAnthropicProvider(config: ProviderEndpointConfig): ModelPr
   }
 
   const provider: ModelProvider = {
+    requiresOutputLimit: true,
     async capabilities(): Promise<ModelCaps> {
       return {
         streaming: true,

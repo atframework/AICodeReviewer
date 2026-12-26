@@ -12,7 +12,7 @@ const solution = z.array(citedSkill).min(1).max(8);
 const coverageOutput = z.strictObject({ coverage: z.array(z.discriminatedUnion("state", [
   z.strictObject({ id: z.string(), state: z.literal("matched"), alternatives: z.array(solution).min(1).max(8) }),
   z.strictObject({ id: z.string(), state: z.enum(["absent", "unresolved"]), alternatives: z.tuple([]) }),
-])).max(24) });
+])) });
 
 export async function checkSkillAuditCoverage(input: {
   readonly model: Pick<ModelProvider, "complete">;
@@ -31,10 +31,10 @@ export async function checkSkillAuditCoverage(input: {
         catalog: input.catalog.map(({ description }, index) => ({ index, description })),
       }) },
     ],
-    limits: { currency: "USD", maxTokens: 4_096 },
+    limits: { currency: "USD" },
   }, call);
   const invalid = (cause?: unknown) => createSdkError(ErrorCode.InvalidContract, "errors.skill_audit_coverage_invalid", { cause });
-  if (reply.finishReason !== "stop" || reply.toolCalls.length || Buffer.byteLength(reply.content) > 40 * 1024) throw invalid();
+  if (reply.finishReason !== "stop" || reply.toolCalls.length) throw invalid();
   const remaining = new Set(input.checks.map(({ id }) => id));
   try {
     const results = coverageOutput.parse(JSON.parse(reply.content)).coverage.map(({ id, state, alternatives }) => {

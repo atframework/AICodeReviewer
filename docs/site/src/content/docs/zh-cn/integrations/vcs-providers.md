@@ -18,7 +18,7 @@ AICR 从两类来源接入评审事件：
 v1.2 插件平台支持授权成员在原 PR、MR 或 Issue 的评论正文中提及应用。比如在报告对应的 PR 下写 `@review-bot AICR-123456789abc 第 2 条是误报，前置条件已经检查过`。替换应用名和报告编号。若同一目标只对应一份已确认的报告，可以省略报告编号。每条评论只讨论一个问题。未提及应用的回复、引用和代码块中的提及不会触发判读。
 
 1. 配置仓库回调、输出通道和访问凭据。输出插件必须能拿到远端评论 ID。回调地址可以用 `/webhooks/payments/github` 这样的工作区专用路径。共享路径只接受能唯一定位到工作区和仓库的事件。
-2. 配置 `feedback.application_ids` 中的**应用登录名**和 `authorized_members` 中的**数字用户 ID**。密钥放在示例指定的环境变量中。下面是局部配置，保留已有存储、仓库与输出通道，并将 `feedback-review` 换成已配置的链引用。
+2. 配置 `feedback.application_ids` 中的**应用登录名**。服务使用已启用的仓库输出通道及凭据查询成员权限，请确认该账号有查询权限。下面是局部配置，保留已有存储、仓库与输出通道，并将 `feedback-review` 换成已配置的链引用。
 3. 先检查后台投递回执，再核对反馈状态。平台确认回调只表示服务已处理请求。缺少授权、无法确定原报告或判读失败都不计入质量样本。
 
 ```yaml
@@ -27,25 +27,23 @@ plugin_platform:
     feedback:
       classification_chain: feedback-review
       confidence_threshold: 0.8
+      application_ids:
+        github: review-bot
   workspaces:
     payments:
-      feedback:
-        application_ids:
-          github: review-bot
-        authorized_members:
-          github:
-            "12345": maintainer-01
       webhooks:
         - provider: github
           secret_env: AICR_GITHUB_WEBHOOK_SECRET
           repositories: [org/payments]
 ```
 
+有目标仓库写入权限的成员默认可以反馈。服务按平台实例和稳定账号 ID 检查实际权限，包括继承权限。工作区管理员可为当前只读成员单独添加指定仓库的例外，填写理由和到期时间。仅能访问公开页面的用户不符合条件。旧 `authorized_members` 列表只用于迁移核对。查权失败时显示 `pending_permission`，等待复查，不计分。
+
 | 平台 | 回调与更新限制 |
 | --- | --- |
 | [GitHub](https://docs.github.com/en/webhooks/webhook-events-and-payloads) | 订阅 `issue_comment`，行评另订阅 `pull_request_review_comment`。适配器还识别 `commit_comment`。按[原始请求体验签](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)。编辑或删除事件的操作者必须是原作者 |
 | [Gitea](https://docs.gitea.com/usage/repository/webhooks/) | 选择 `gitea`，校验 HMAC。支持 Issue 和 PR 评论及带稳定 ID 的评审评论。Forgejo 限兼容的事件与签名。缺少评论 ID 或用户数字 ID 时跳过 |
-| [GitLab](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) | 选择 `gitlab`，启用评论事件。使用[签名密钥或 webhook token](https://docs.gitlab.com/user/project/integrations/webhooks/)。只接收公开、非系统的创建和更新。移除提及需提供 `changes.note.previous`。不依赖删除回调 |
+| [GitLab](https://docs.gitlab.com/user/project/integrations/webhook_events/#comment-events) | 选择 `gitlab`，启用评论事件。使用[签名密钥或 webhook token](https://docs.gitlab.com/user/project/integrations/webhooks/)。API 凭据须能读取项目成员和[用户详情](https://docs.gitlab.com/api/users/#retrieve-a-single-user)，确认账号为有效的非机器人用户。只接收公开、非系统的创建和更新。移除提及需提供 `changes.note.previous`。不依赖删除回调 |
 
 移除提及会在平台提供上一版正文时撤回贡献。较新的编辑重新提及应用可以恢复反馈。已确认的删除不能由迟到的事件恢复。应用轮换后，旧回执无法为新应用证明报告归属。
 
@@ -54,6 +52,8 @@ plugin_platform:
 ## Webhook 提供商
 
 ### Gitea / Forgejo
+
+管理员先确认本地 Git 目录和 `origin` 的仓库归属。按项目维护分支设置 `knowledge.trusted_integration_ref`。例如使用 `refs/heads/v2` 的项目可以单独覆盖共享值。服务将目标分支拉取到私有引用并固定提交，保留用户工作树。缺少远端分支、历史改写或无法验证时，先排查来源再恢复知识任务。
 
 在工作区绑定本地 Git 仓库、验签密钥和评论渠道。
 
@@ -259,30 +259,25 @@ POST 到 AICR，AICR 用**自己**配置的凭据拉取 diff。hook 端点由服
 ### Perforce (P4)
 
 ```yaml
-triggers:
-  - name: p4-main
-    kind: p4
-    port: "ssl:perforce.corp:1666"      # TLS 加 ssl: 前缀
-    user_env: AICR_P4USER
-    password_env: AICR_P4PASSWORD       # 密码或登录 ticket
-    depot_path: "//depot/main"
-    workspace: "aicr-p4-main"           # AICR 使用的 P4 client 名（仅用于分析；服务器端被删后会自动重建）
-    change_url_template: "https://swarm.example.com/changes/{{revision}}"
-    watch_path: ["src/", "include/"]
-    include_cr_file: ["**/*.cpp", "**/*.h"]
-    exclude_cr_file: ["**/*.gen.cpp", "**/*.pb.h"]
+plugin_platform:
+  schema_version: "1.0.0"
+  defaults: {}
+  workspaces:
+    engine:
+      p4_repositories:
+        engine:
+          port: ssl:perforce.example.com:1666
+          user: aicr-service
+          stream_name: //depot/main
+          depot_prefix: //depot/main
+          fixed_view:
+            client: aicr-fixed-engine
+            mappings: ["//depot/main/... //aicr-fixed-engine/..."]
 ```
 
-`port` 使用 `ssl:` 前缀时，服务端适配器在指纹未被信任时（首次连接或服务器密钥轮换，报
-`P4PORT IDENTIFICATION HAS CHANGED`）会自动执行一次 `p4 trust -y` 并重试该命令，不需要在 AICR
-容器内手动 trust。密钥轮换产生的是不匹配指纹，`p4 trust -y` 会拒绝替换，此时适配器退到
-`p4 trust -y -f` 强制替换。指纹写入运行用户的默认 trust 文件，可用 `P4TRUST` 环境变量改路径。
-自动信任不做指纹比对，只在可信内网使用。
+通过独立渠道核验 P4 服务器的 SSL 指纹，为服务账号配置 [P4TRUST](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_trust.html)。服务遇到未知指纹或指纹轮换时停止访问。部署脚本保留 `/app/data/p4trust`，并将 `P4TICKETS` 指向 `/app/data/private/p4tickets`。
 
-如果配置的 `workspace` client 在 P4 服务器上被删除（报
-`Client '<name>' unknown - use 'client' command to create it.`），适配器会用最小只读 spec
-自动重建（`p4 client -i`，Root 指向 AICR workspace 目录，View 映射 `<depot_path>/...`），并对原
-命令重试一次。AICR 不执行 `p4 sync`，client 记录只需存在即可满足带 `-c` 的命令。
+票据文件仅允许运行身份访问。需要应用代管续期时，设置与上例一致的 `AICR_P4_LOGIN_PORT` 和 `AICR_P4_LOGIN_USER`。将 `AICR_P4_LOGIN_PASSWORD_FILE` 指向受保护的绝对路径。首次接入后按同一运行身份检查 `p4 info -s`、[p4 login -s](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_login.html)、最新提交以及固定视图内的文件。日志和命令行中禁止出现密码或票据。
 
 用 `p4 triggers` 注册：
 

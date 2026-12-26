@@ -22,6 +22,7 @@ import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, 
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 import { githubFeedback } from "./feedback.js";
+export { githubFeedbackPermission } from "./feedback.js";
 
 export {
   decodePrivateKey,

@@ -7,19 +7,22 @@ import { feedbackClassificationSchema, feedbackReviewSchema, type InboundFeedbac
 import type { Principal } from "@aicr/plugin-sdk/contracts/ingress";
 import type { CacheUsage, ModelProvider } from "@aicr/plugin-sdk/contracts/model";
 import { imReplyProof, reportAnchor } from "@aicr/plugin-sdk/contracts/output";
-import type { Queue, StateRow, StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { Queue, StatePrecondition, StateRow, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import type { DeliveryRecord, ReviewRunRecord } from "@aicr/review";
 import {
   BACKGROUND_MODEL_DEFERRED, redactSecrets, resolveBackgroundBudgetPolicy, withLeaseHeartbeat,
   type EffectiveWorkspacePlatformConfig,
 } from "@aicr/runtime";
 
+import { auditMutation } from "../bootstrap/diagnostics.js";
+import { configureFeedbackAccess, type FeedbackActor, type FeedbackRepository, type PermissionDecision } from "./feedback-access.js";
+
 const TOPIC = "review.feedback.classify";
 const REPORTS = "review_feedback_reports";
 const MESSAGES = "review_feedback_messages";
 const RECEIPTS = "review_feedback_receipts";
 const REVIEWS = "review_feedback_reviews";
-const POLICY = "feedback-v1";
+const POLICY = "feedback-v2";
 const TTL_MS = 90_000;
 const prefix = (workspaceUid: WorkspaceUid) => digestStructured(workspaceUid) + ":";
 const clean = (text: string, length: number) => redactSecrets(text).redacted.slice(0, length);
@@ -28,6 +31,7 @@ const conflict = () => createSdkError(ErrorCode.Conflict, "errors.feedback_versi
 const invalid = () => createSdkError(ErrorCode.InvalidContract, "errors.feedback_invalid");
 
 interface Report {
+  sourceProvider?: string;
   origins?: Record<string, string>;
   runId: string;
   reportId: string;
@@ -51,6 +55,12 @@ interface Statement {
   app: string;
   author: string;
   member: string;
+  actor?: FeedbackActor;
+  linkVersion?: number;
+  // Keep the trusted repository separate from the inbound target. In
+  // particular, IM receipts must never take the VCS correlation path.
+  verifiedRepository?: string;
+  verifiedTarget?: { destination: string; binding: string };
   targetKind?: string;
   targetId?: string;
   replyToId?: string;
@@ -92,10 +102,13 @@ function checkScope(workspaceUid: WorkspaceUid, call: Call) {
 
 /** Captured in the same transaction as the formal report. Retain original
  * ordering even if a later review of the same target reorders its findings. */
-function indexReport(run: ReviewRunRecord, origins?: ReadonlyMap<string, string>) {
+function indexReport(run: Pick<ReviewRunRecord, "workspaceUid" | "runId" | "status" | "comparison" | "intent" | "report">,
+  origins?: ReadonlyMap<string, string>) {
   const { report, intent } = run;
   if (!report || run.comparison || run.status !== "completed") return [];
+  const sourceProvider = /^(github|gitea|gitlab)-webhook$/u.exec(intent.sourceInstanceId)?.[1];
   const value: Report = {
+    ...(sourceProvider ? { sourceProvider } : {}),
     runId: run.runId, reportId: report.reportId, repositoryId: intent.repositoryId, revision: report.revision,
     targetKind: intent.targetKind, targetId: intent.targetId, committedAt: report.committedAt,
     costMicros: report.totalCostMicros, currency: report.currency,
@@ -119,7 +132,7 @@ function selectFindings(text: string, report: Report) {
     const matched = report.findings.filter(({ id }) => ids.has(id));
     return matched.length === 1 ? matched : undefined;
   }
-  return report.findings.slice(0, 32);
+  return report.findings;
 }
 
 function project(reports: readonly Report[], statements: readonly Statement[]) {
@@ -139,7 +152,8 @@ function project(reports: readonly Report[], statements: readonly Statement[]) {
   let needsReview = 0;
   let classificationSamples = 0;
   let correct = 0;
-  for (const { item, rootCause } of statements) {
+  const opinions = new Set<string>();
+  for (const { item, member, rootCause } of statements) {
     if (item.status === "needs_review") needsReview++;
     if (item.status !== "classified" && item.status !== "reviewed") continue;
     if (item.status === "reviewed" && item.originalCategory) {
@@ -148,6 +162,7 @@ function project(reports: readonly Report[], statements: readonly Statement[]) {
     }
     const category = item.category;
     if (!category || category === "comment") continue;
+    opinions.add(digestStructured([member, item.reportId, item.findingId ?? rootCause ?? digestStructured(item.text), category]));
     if (category === "missed") {
       missed.add(item.reportId + ":" + (rootCause ?? digestStructured(item.text)));
       continue;
@@ -166,6 +181,7 @@ function project(reports: readonly Report[], statements: readonly Statement[]) {
   const falsePositive = count("false_positive");
   const duplicate = count("duplicate");
   const sampleSize = confirmed + falsePositive + duplicate;
+  const missedSamples = confirmed + missed.size;
   const findings = outcomes.length;
   const withFeedback = outcomes.filter((item) => item.category || item.fixed || item.harmful).length;
   const summary = {
@@ -178,6 +194,8 @@ function project(reports: readonly Report[], statements: readonly Statement[]) {
     duplicateRate: sampleSize ? duplicate / sampleSize : null,
     costPerConfirmedMicros: confirmed && currencies.size === 1 ? cost / confirmed : null,
     classificationSamples, classificationAccuracy: classificationSamples ? correct / classificationSamples : null,
+    corrections: classificationSamples - correct, correctionRate: classificationSamples ? (classificationSamples - correct) / classificationSamples : null,
+    independentOpinions: opinions.size, missedSamples, missedRate: missedSamples ? missed.size / missedSamples : null,
   };
   return { summary, outcomes, byFinding };
 }
@@ -213,10 +231,13 @@ export function configureReviewFeedback(input: {
     Promise<readonly (CacheUsage | undefined)[]>;
   readonly resolveConfig: (workspaceId: string) => EffectiveWorkspacePlatformConfig | undefined;
   readonly authorizeRepository: (workspaceUid: WorkspaceUid, provider: string, repositoryId: string) => boolean;
+  readonly repositories: (workspace: WorkspaceUid) => readonly FeedbackRepository[];
+  readonly currentFeedbackTarget: (workspace: WorkspaceUid, destination: string, binding: string) => boolean;
   readonly classificationModel: (workspaceUid: WorkspaceUid, beforeSend: (call: Call) => Promise<void>) =>
     Pick<ModelProvider, "complete"> | undefined;
 }) {
   const { stateStore, queue } = input;
+  const access = configureFeedbackAccess(input);
   async function* scan<T>(collection: string, keyPrefix: string, call: Call) {
     let cursor: string | undefined;
     do {
@@ -226,26 +247,29 @@ export function configureReviewFeedback(input: {
       cursor = page.next;
     } while (cursor);
   }
-  function authorized(value: Statement, repositoryId = value.item.repositoryId): boolean {
-    const { workspaceUid, item: { provider } } = value;
-    const config = input.resolveConfig(workspaceUid)?.feedback;
-    const app = config?.application_ids?.[provider];
-    if (!app || digestStructured(app) !== value.app || (repositoryId && !input.authorizeRepository(workspaceUid, provider, repositoryId))) return false;
-    const members = config?.authorized_members?.[provider] ?? {};
-    return Object.entries(members).some(([id, member]) => Boolean(member) &&
-      digestStructured([workspaceUid, provider, id]) === value.author && digestStructured([workspaceUid, member]) === value.member);
+  async function authorize(value: Statement, call: Call): Promise<PermissionDecision> {
+    const refused: PermissionDecision = { status: "denied", member: "", guards: [] };
+    const target = value.verifiedTarget;
+    const current = () => !target || input.currentFeedbackTarget(value.workspaceUid, target.destination, target.binding);
+    if (!value.actor || !value.verifiedRepository || !current()) return refused;
+    const result = await access.permission(value.workspaceUid, value.actor, value.verifiedRepository, call);
+    if (!current() || value.member !== result.member || value.linkVersion !== result.linkVersion) return refused;
+    return result;
   }
 
   async function accept(workspaceUid: WorkspaceUid, provider: string, event: InboundFeedbackEvent, call: Call): Promise<Receipt> {
     checkScope(workspaceUid, call);
     const config = input.resolveConfig(workspaceUid);
     const appId = config?.feedback.application_ids?.[provider];
-    if (!config || !appId || event.actor.domain !== provider || !event.messageId || !event.sourceEventId ||
+    if (!config || !appId || event.actor.domain !== provider || !["signature", "token"].includes(event.actor.authStrength) ||
+        !event.messageId || !event.sourceEventId ||
         (!event.repositoryId && !event.chatId) || !Number.isSafeInteger(event.at) ||
         !["comment", "edit", "withdraw"].includes(event.action) ||
         ((event.actorFromOriginal || event.mentionRemoved) && event.action !== "withdraw")) throw denied();
     const app = digestStructured(appId);
-    const origin = [workspaceUid, provider, app];
+    // Retain VCS message keys from v1.2 so replaying an old delivery cannot
+    // create another charge. IM message identifiers are tenant-local.
+    const origin = [workspaceUid, provider, app, ...(event.tenantId ? [event.tenantId] : [])];
     const source = digestStructured([...origin, event.sourceEventId]);
     const id = digestStructured([...origin, event.repositoryId ?? null, event.targetKind ?? null, event.targetId ?? null,
       event.chatId ?? null, event.messageId]);
@@ -254,21 +278,27 @@ export function configureReviewFeedback(input: {
     const ack = (reasonCode: string): Receipt => ({
       id, state: "confirmed", reasonCode, digest: source, at: input.now(), operationId: call.operationId,
     });
+    // Handle challenges before persistence or model dispatch. Even malformed
+    // or expired challenge text must not become a quality sample.
+    if (/AICR-LINK-/iu.test(event.text ?? "")) {
+      return ack(await access.prove(workspaceUid, event, call) ? "feedback_proof_accepted" : "feedback_proof_rejected");
+    }
     for (let attempt = 0; attempt < 8; attempt++) {
       if (await stateStore.read(receipt, call)) return ack("deduplicated");
       const previous = await stateStore.read<Statement>(message, call);
       const prior = previous?.value;
-      const members = config.feedback.authorized_members?.[provider] ?? {};
       const actorId = event.actor.externalId;
-      const member = Object.hasOwn(members, actorId) ? members[actorId] : undefined;
       const authorHash = digestStructured([workspaceUid, provider, actorId]);
+      const actor: FeedbackActor | undefined = event.actorFromOriginal ? prior?.actor : { provider, externalId: actorId, app,
+        ...(event.repositoryOrigin ? { repositoryOrigin: event.repositoryOrigin } : {}),
+        ...(event.tenantId ? { tenantId: event.tenantId } : {}) };
       const chain = config.feedback.classification_chain;
       const value: Statement = {
         workspaceUid, app, source, sourceAction: event.action, policy: POLICY,
         ...(event.mentionRemoved ? { mentionRemoved: true } : {}),
         ...(event.chatId ? { chatDigest: digestStructured(event.chatId) } : {}),
         author: event.actorFromOriginal ? prior?.author ?? "" : authorHash,
-        member: event.actorFromOriginal ? prior?.member ?? "" : member ? digestStructured([workspaceUid, member]) : "",
+        member: "", ...(actor ? { actor } : {}),
         ...(chain ? { chainRevision: digestStructured(config.resolvedChains[chain]), bindingRevision: input.bindingRevision(workspaceUid) } : {}),
         ...(event.targetKind ? { targetKind: event.targetKind } : {}),
         ...(event.targetId ? { targetId: event.targetId } : {}),
@@ -276,17 +306,27 @@ export function configureReviewFeedback(input: {
         item: {
           id, provider, at: event.at, threshold: config.feedback.confidence_threshold,
           status: event.action === "withdraw" ? "withdrawn" : "pending",
-          text: event.action === "withdraw" ? "" : clean(event.text ?? "", 4096),
+          text: event.action === "withdraw" ? "" : redactSecrets(event.text ?? "").redacted,
           ...(event.repositoryId ? { repositoryId: event.repositoryId } : {}),
           ...(event.revision ? { revision: event.revision } : {}),
         },
       };
       let reasonCode = "feedback_accepted";
       let replace = true;
-      if ((prior && prior.author !== value.author) || !authorized(value)) {
+      const match = !event.repositoryId && !event.actorFromOriginal ? await locate(value, call) : undefined;
+      const repositoryId = event.repositoryId ?? (event.actorFromOriginal ? prior?.verifiedRepository : match?.repositoryId);
+      if (actor && match?.sourceProvider) actor.sourceProvider = match.sourceProvider;
+      if (match) value.verifiedTarget = match.target;
+      const decision = actor && repositoryId ? await access.permission(workspaceUid, actor, repositoryId, call) : undefined;
+      if (repositoryId) value.verifiedRepository = repositoryId;
+      if (decision) value.member = decision.member;
+      if (decision?.linkVersion !== undefined) value.linkVersion = decision.linkVersion;
+      if ((prior && prior.author !== value.author) || !actor || decision?.status === "denied") {
         reasonCode = "feedback_unauthorized";
         replace = !prior;
         value.item = { id, provider, at: event.at, threshold: value.item.threshold, text: "", status: "unauthorized" };
+      } else if (!repositoryId) {
+        value.item = { ...value.item, text: "", status: "unresolved", reason: "ambiguous_or_missing_receipt" };
       } else if (prior && ((prior.sourceAction === "withdraw" && (!prior.mentionRemoved ||
           (event.action !== "withdraw" && (event.action !== "edit" || event.at <= prior.item.at)))) || prior.item.at > event.at ||
           (prior.item.at === event.at && prior.sourceAction === "edit" && event.action === "comment"))) {
@@ -300,15 +340,19 @@ export function configureReviewFeedback(input: {
           value.item = { ...value.item, status: "unresolved", reason: "conflicting_source_versions" };
         }
       }
+      if (decision?.status === "pending" && value.item.status === "pending") {
+        value.item = { ...value.item, status: "pending_permission", reason: "permission_unavailable" };
+      }
       const job: Job = { workspaceUid, id, source };
       try {
         await stateStore.commit({
-          preconditions: [{ ...receipt, expectedVersion: null }, { ...message, expectedVersion: previous?.version ?? null }],
+          preconditions: [{ ...receipt, expectedVersion: null }, { ...message, expectedVersion: previous?.version ?? null },
+            ...(decision?.guards ?? [])],
           mutations: [
             { ...receipt, op: "put", value: { id, reasonCode, at: input.now() } },
             ...(replace ? [{ ...message, op: "put" as const, value }] : []),
           ],
-          outbox: replace && value.item.status === "pending" ?
+          outbox: replace && (value.item.status === "pending" || value.item.status === "pending_permission") ?
             [{ topic: TOPIC, key: source, payload: job, dueAt: input.now(), priority: -20 }] : [],
         }, call);
         return ack(reasonCode);
@@ -338,41 +382,48 @@ export function configureReviewFeedback(input: {
   async function locate(data: Statement, call: Call) {
     const { workspaceUid, item, replyToId } = data;
     const anchors = new Set(item.text.match(/\bAICR-[a-f0-9]{12}\b/giu)?.map((s) => s.toLowerCase()));
-    if (anchors.size > 1 || (!item.repositoryId && (!data.chatDigest || !replyToId))) return;
+    const fromIm = !!data.chatDigest;
+    if (anchors.size > 1 || (fromIm ? !replyToId : !item.repositoryId)) return;
     await backfill(workspaceUid, call);
-    let match: Report | undefined;
+    let match: Report & { target: NonNullable<Statement["verifiedTarget"]> } | undefined;
     for await (const { value: report } of scan<Report>(REPORTS, prefix(workspaceUid), call)) {
       if (item.revision && report.revision !== item.revision) continue;
       if (anchors.size && !anchors.has(reportAnchor(report.reportId).toLowerCase())) continue;
-      if (item.repositoryId && (report.repositoryId !== item.repositoryId || report.targetKind !== data.targetKind ||
+      if (!fromIm && (report.repositoryId !== item.repositoryId || report.targetKind !== data.targetKind ||
           report.targetId !== data.targetId)) continue;
-      if (report.committedAt > item.at + 60_000 || !authorized(data, report.repositoryId)) continue;
+      if (report.committedAt > item.at + 60_000 || !input.authorizeRepository(workspaceUid, item.provider, report.repositoryId)) continue;
+      if (!fromIm && report.sourceProvider && report.sourceProvider !== item.provider) continue;
       for await (const { value } of scan<DeliveryRecord>("review_delivery", report.runId + ":", call)) {
         if (value.workspaceUid !== workspaceUid || value.runId !== report.runId || value.state !== "confirmed" ||
             value.receipt?.state !== "confirmed" || !value.receipt.remoteRef || value.target.feedbackAppDigest !== data.app ||
             value.target.channel !== "@aicr/plugin-integration-" + item.provider) continue;
-        if (item.repositoryId && (value.target.externalId !== data.targetId ||
+        const { destination, binding } = value.target;
+        if (!binding || !input.currentFeedbackTarget(workspaceUid, destination, binding)) continue;
+        if (!fromIm && (value.target.externalId !== data.targetId ||
             value.target.commentTargetKind && value.target.commentTargetKind !== data.targetKind)) continue;
         if (replyToId && value.receipt.remoteRef !== replyToId) continue;
-        if (!item.repositoryId && (!data.chatDigest || value.target.externalId !== report.repositoryId ||
+        if (fromIm && (!data.chatDigest || value.target.externalId !== report.repositoryId ||
             value.receipt.proofRef !== imReplyProof(item.provider, data.app, data.chatDigest, value.receipt.remoteRef))) continue;
         if (match && match.reportId !== report.reportId) return;
-        match = report;
+        match = { ...report, target: { destination, binding } };
         break;
       }
     }
     return match;
   }
 
-  async function classify(row: StateRow<Statement>, call: Call): Promise<Statement> {
+  async function classify(row: StateRow<Statement>, call: Call, guards: StatePrecondition[]): Promise<Statement> {
     const data = row.value;
     const { workspaceUid } = data;
     let item = data.item;
     const state = (status: AdminFeedbackItem["status"], reason: string): Statement =>
       ({ ...data, item: { ...item, status, reason, text: status === "unauthorized" ? "" : item.text } });
-    if (!authorized(data)) return state("unauthorized", "member_revoked");
     const report = await locate(data, call);
-    if (!report) return state("unresolved", "ambiguous_or_missing_receipt");
+    if (!report || data.verifiedRepository !== report.repositoryId) return state("unresolved", "ambiguous_or_missing_receipt");
+    data.verifiedTarget = report.target;
+    const permission = await authorize(data, call);
+    if (permission.status === "pending") return state("pending_permission", "permission_unavailable");
+    if (permission.status !== "allowed") return state("unauthorized", "member_revoked");
     item = {
       ...item, runId: report.runId, repositoryId: report.repositoryId,
       revision: report.revision, reportId: report.reportId,
@@ -387,10 +438,16 @@ export function configureReviewFeedback(input: {
       input.assertBindingRevision(workspaceUid, data.bindingRevision);
       const current = await stateStore.read<Statement>({ collection: MESSAGES, key: row.key }, active);
       if (current?.version !== row.version) throw conflict();
+      const decision = await authorize(data, active);
+      await stateStore.commit({ preconditions: [{ collection: MESSAGES, key: row.key, expectedVersion: row.version },
+        ...decision.guards], mutations: [] }, active);
+      input.assertBindingRevision(workspaceUid, data.bindingRevision);
       const live = input.resolveConfig(workspaceUid);
       const alias = live?.feedback.classification_chain;
-      if (!authorized(data, report.repositoryId) || !alias || !live ||
+      if (decision.status === "pending") throw createSdkError(ErrorCode.TransportError, "errors.feedback_permission_unavailable");
+      if (decision.status !== "allowed" || !alias || !live ||
           digestStructured(live.resolvedChains[alias]) !== data.chainRevision) throw denied();
+      guards.splice(0, guards.length, ...decision.guards);
     };
     const classifier = input.classificationModel(workspaceUid, beforeSend);
     if (!classifier) return state("model_failed", "classification_unconfigured");
@@ -412,10 +469,10 @@ export function configureReviewFeedback(input: {
           ].join("\n") },
           { role: "user", content: JSON.stringify({ feedback: item.text, findings }) },
         ],
-        limits: { maxTokens: 512, currency: resolveBackgroundBudgetPolicy(config.background_budget).currency },
+        limits: { currency: resolveBackgroundBudgetPolicy(config.background_budget).currency },
       }, call);
       await beforeSend(call);
-      if (result.finishReason !== "stop" || result.toolCalls.length || result.content.length > 8192) {
+      if (result.finishReason !== "stop" || result.toolCalls.length) {
         return state("model_failed", "invalid_classification");
       }
       const parsed = feedbackClassificationSchema.safeParse(JSON.parse(result.content));
@@ -440,6 +497,7 @@ export function configureReviewFeedback(input: {
     } catch (error) {
       call.signal.throwIfAborted();
       if (error instanceof SdkError) {
+        if (error.messageKey === "errors.feedback_permission_unavailable") return state("pending_permission", "permission_unavailable");
         if (error.code === ErrorCode.Conflict || error.code === ErrorCode.LostLease) throw error;
         if (error.messageKey === BACKGROUND_MODEL_DEFERRED || error.code === ErrorCode.QuotaExceeded) {
           return state("budget_deferred", "background_budget");
@@ -467,11 +525,19 @@ export function configureReviewFeedback(input: {
       try {
         const row = await stateStore.read<Statement>(key, call);
         if (row && row.value.workspaceUid === workspaceUid && row.value.source === source &&
-            (row.value.item.status === "pending" || row.value.item.status === "budget_deferred")) {
-          const value = await classify(row, call);
+            ["pending", "budget_deferred", "pending_permission"].includes(row.value.item.status)) {
+          const guards: StatePrecondition[] = [];
+          const value = await classify(row, call, guards);
           await stateStore.commit({
-            preconditions: [{ ...key, expectedVersion: row.version }], mutations: [{ ...key, op: "put", value }],
+            preconditions: [{ ...key, expectedVersion: row.version },
+              ...(["classified", "needs_review"].includes(value.item.status) ? guards : [])],
+            mutations: [{ ...key, op: "put", value }],
           }, call);
+          if (value.item.status === "pending_permission") {
+            await queue.retry({ ...identity, nextDueAt: input.now() + Math.min(3_600_000, 60_000 * 2 ** Math.min(lease.job.attempts, 6)),
+              reasonCode: "errors.feedback_permission_unavailable" }, call);
+            return { processed: true };
+          }
           if (value.item.status === "budget_deferred") {
             await queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode: BACKGROUND_MODEL_DEFERRED }, call);
             return { processed: true };
@@ -510,7 +576,11 @@ export function configureReviewFeedback(input: {
     if (row.version !== expectedVersion || row.value.item.status !== "needs_review") throw conflict();
     const previous = row.value.item;
     const report = await stateStore.read<Report>({ collection: REPORTS, key: prefix(workspaceUid) + previous.runId }, call);
-    if (!report || report.value.reportId !== previous.reportId || !authorized(row.value, report.value.repositoryId)) throw denied();
+    await input.refreshConfig();
+    const decision = await authorize(row.value, call);
+    if (principal.expiresAt !== undefined && principal.expiresAt <= input.now()) throw denied();
+    if (!report || report.value.reportId !== previous.reportId || report.value.repositoryId !== row.value.verifiedRepository ||
+        decision.status !== "allowed") throw denied();
     const category = parsed.data.category ?? previous.category;
     if (!category) throw invalid();
     const requiresFinding = category !== "missed" && category !== "comment";
@@ -527,10 +597,12 @@ export function configureReviewFeedback(input: {
       reviewer: digestStructured([principal.domain, principal.externalId]), at: input.now(), source: row.value.source,
     };
     await stateStore.commit({
-      preconditions: [{ ...key, expectedVersion }],
+      preconditions: [{ ...key, expectedVersion }, ...decision.guards],
       mutations: [
         { ...key, op: "put", value: { ...row.value, item } },
         { collection: REVIEWS, op: "put", key: key.key + ":" + expectedVersion, value: review, expectedVersion: null },
+        auditMutation({ workspaceUid, type: "feedback", actor: principal.domain + ":" + principal.externalId, action, target: id },
+          review.at, key.key + ":" + expectedVersion),
       ],
     }, call);
     return { ...item, version: expectedVersion + 1 };
@@ -548,6 +620,9 @@ export function configureReviewFeedback(input: {
       reports.set(value.runId, value);
     }
     const rows: StateRow<Statement>[] = [];
+    // Hold decisions for this single read only, never across replicas, calls
+    // or authorization boundaries. A revoked or unreachable account cannot score.
+    const decisions = new Map<string, PermissionDecision>();
     for await (const row of scan<Statement>(MESSAGES, prefix(workspaceUid), call)) {
       const { item } = row.value;
       if (row.value.workspaceUid !== workspaceUid) continue;
@@ -555,7 +630,22 @@ export function configureReviewFeedback(input: {
       // diagnostic status visible in the event's own time window.
       if (item.runId ? !reports.has(item.runId) : filter.runId ||
           (filter.from !== undefined && item.at < filter.from) || (filter.to !== undefined && item.at >= filter.to)) continue;
-      if (item.status !== "unauthorized" && !authorized(row.value)) continue;
+      if (item.status !== "unauthorized") {
+        const current = input.resolveConfig(workspaceUid)?.feedback.application_ids?.[item.provider];
+        if (!current || digestStructured(current) !== row.value.app) continue;
+        if (row.value.verifiedRepository) {
+          const scope = digestStructured([row.value.actor ?? null, row.value.member, row.value.linkVersion ?? null,
+            row.value.verifiedRepository, row.value.verifiedTarget ?? null]);
+          const decision = decisions.get(scope) ?? await authorize(row.value, call);
+          decisions.set(scope, decision);
+          if (decision.status === "denied") continue;
+          if (decision.status === "pending" || item.status === "pending_permission") {
+            rows.push({ ...row, value: { ...row.value, item: { id: item.id, at: item.at, provider: item.provider,
+              threshold: item.threshold, text: "", status: "pending_permission", reason: "permission_unavailable" } } });
+            continue;
+          }
+        } else if (item.status !== "unresolved") continue;
+      }
       rows.push(row);
     }
     return { rows, ...project([...reports.values()], rows.map(({ value }) => value)) };
@@ -578,8 +668,35 @@ export function configureReviewFeedback(input: {
     return { items, summary, ...(start + items.length < filtered.length ? { next: items.at(-1)!.id } : {}) };
   }
 
+  async function accessView(workspaceUid: WorkspaceUid, principal: Principal, call: Call) {
+    const view = await access.view(workspaceUid, principal, call);
+    const pending = new Map(view.applications.filter((app) => app.canReceive).map((app) => [app.provider, app]));
+    const verified = new Set<string>();
+    // Check the actual outbound receipt. Configuring a callback on a
+    // one-way webhook is not enough to authenticate future replies.
+    if (pending.size) {
+      for await (const { value: report } of scan<Report>(REPORTS, prefix(workspaceUid), call)) {
+        for await (const { value } of scan<DeliveryRecord>("review_delivery", report.runId + ":", call)) {
+          const { binding, channel, destination, feedbackAppDigest } = value.target;
+          const provider = channel.replace(/^@aicr\/plugin-integration-/u, "");
+          const app = pending.get(provider);
+          if (!app || value.workspaceUid !== workspaceUid || value.runId !== report.runId ||
+              !input.authorizeRepository(workspaceUid, provider, report.repositoryId) ||
+              !binding || !input.currentFeedbackTarget(workspaceUid, destination, binding) ||
+              value.state !== "confirmed" || value.receipt?.state !== "confirmed" ||
+              !value.receipt.remoteRef || feedbackAppDigest !== digestStructured(app.applicationId) ||
+              (app.tenantId && !value.receipt.proofRef)) continue;
+          verified.add(provider);
+          pending.delete(provider);
+        }
+        if (!pending.size) break;
+      }
+    }
+    return { ...view, applications: view.applications.map((app) => ({ ...app, verifiedDelivery: verified.has(app.provider) })) };
+  }
+
   return {
-    indexReport, accept, processNext, resolve, list,
+    indexReport, accept, processNext, resolve, list, access: { view: accessView, change: access.change },
     async outcomes(workspaceUid: WorkspaceUid, filter: Filter, call: Call): Promise<readonly Outcome[]> {
       return (await snapshot(workspaceUid, filter, call)).outcomes;
     },
