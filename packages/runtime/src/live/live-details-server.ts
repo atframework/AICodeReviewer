@@ -30,6 +30,11 @@ export interface LiveDetailsServerOptions {
   readonly timelineStore: TimelineStore;
   readonly requestVerifier: RequestVerifier;
   readonly authorizer: Authorizer;
+  readonly authenticateRequest?: (req: IncomingMessage, call: Call) => Promise<{
+    readonly principal: Principal;
+    readonly authMode: "cookie" | "bearer";
+  } | null>;
+  readonly enforceCsrf?: (req: IncomingMessage, authMode: "cookie" | "bearer") => void;
   readonly listRuns?: (workspaceUid: WorkspaceUid, principal: Principal, cursor?: string) => Promise<unknown>;
   readonly getRunSummary?: (runId: string, workspaceUid: WorkspaceUid, principal: Principal, call: Call) => Promise<Record<string, unknown> | undefined>;
   readonly cancelRun?: (runId: string, workspaceUid: WorkspaceUid, principal: Principal, call: Call) => Promise<unknown>;
@@ -130,20 +135,29 @@ export function createLiveDetailsHandler(options: LiveDetailsServerOptions) {
   }
 
   async function authenticateAndAuthorize(req: IncomingMessage, workspaceUid: WorkspaceUid, runId: string, action = "review:read"): Promise<Principal> {
-    const authHeader = req.headers.authorization ?? "";
-    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    if (!token || !options.requestVerifier.verifyToken) {
-      throw new Error(`${ErrorCode.Denied}: missing_auth_token`);
-    }
     const call = makeCall(workspaceUid);
     let principal: Principal;
-    try {
-      principal = await options.requestVerifier.verifyToken({ tokenHandle: token, audience }, call);
-    } catch (error) {
-      if (error instanceof SdkError && error.code === ErrorCode.Expired) {
-        throw createSdkError(ErrorCode.Denied, "errors.auth_token_expired");
+    if (options.authenticateRequest) {
+      const auth = await options.authenticateRequest(req, call);
+      if (!auth) {
+        throw new Error(`${ErrorCode.Denied}: missing_auth_token`);
       }
-      throw error;
+      principal = auth.principal;
+      options.enforceCsrf?.(req, auth.authMode);
+    } else {
+      const authHeader = req.headers.authorization ?? "";
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!token || !options.requestVerifier.verifyToken) {
+        throw new Error(`${ErrorCode.Denied}: missing_auth_token`);
+      }
+      try {
+        principal = await options.requestVerifier.verifyToken({ tokenHandle: token, audience }, call);
+      } catch (error) {
+        if (error instanceof SdkError && error.code === ErrorCode.Expired) {
+          throw createSdkError(ErrorCode.Denied, "errors.auth_token_expired");
+        }
+        throw error;
+      }
     }
     const decision = await options.authorizer.decide(
       { subject: principal, action, resource: `workspace:${workspaceUid}/runs/${runId}` },
@@ -207,7 +221,9 @@ export function createLiveDetailsHandler(options: LiveDetailsServerOptions) {
           sendJson(res, 200, await options.listManualSkills!(runId, workspaceUid, principal, { nodeId, planVersion, expectedLeaf }));
         } else {
           const address = req.socket.remoteAddress;
+          const forwardedProto = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim().toLowerCase();
           if (!(req.socket instanceof TLSSocket && req.socket.encrypted) &&
+              forwardedProto !== "https" &&
               address !== "127.0.0.1" && address !== "::1" && address !== "::ffff:127.0.0.1") {
             req.resume();
             throw createSdkError(ErrorCode.Denied, "errors.skill_operator_confirmation_transport");

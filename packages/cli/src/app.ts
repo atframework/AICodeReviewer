@@ -266,7 +266,7 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     const configPath = typeof values["config"] === "string" ? resolve(values["config"]) : undefined;
     const loadedCfg = configPath ? await loadPluginPlatformConfig(configPath) : undefined;
     const allWorkspaces = loadedCfg
-      ? ["default", ...Object.keys(loadedCfg.plugin_platform.workspaces)]
+      ? [...new Set(["default", ...Object.keys(loadedCfg.plugin_platform.workspaces)])]
       : ["default", "payments", "payments-core", "docs-sandbox"];
 
     const adminUser = process.env["AICR_ADMIN_USERNAME"]?.trim();

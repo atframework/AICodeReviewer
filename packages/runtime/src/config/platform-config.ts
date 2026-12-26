@@ -532,11 +532,16 @@ const workspaceOverrideSchema = z.object({
   }).optional(),
 });
 
+const adminConfigSchema = z.strictObject({
+  session_ttl_seconds: z.number().int().min(60).max(2_592_000).default(28_800),
+});
+
 export const pluginPlatformConfigSchema = z.object({
   plugin_platform: z.object({
     schema_version: z.literal("1.0.0"),
     model_slots: z.number().int().positive().default(DEFAULT_DEPLOYMENT_MODEL_SLOTS),
     review_workers: z.number().int().min(1).max(256).default(DEFAULT_REVIEW_WORKERS),
+    admin: adminConfigSchema.optional(),
     host: hostConfigSchema.default({
       lockfile: "./plugins.lock.json",
       artifact_dir: "./plugin-artifacts",

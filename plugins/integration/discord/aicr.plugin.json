@@ -1,13 +1,27 @@
 {
   "id": "aicr.integration.discord",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "trigger", "id": "discord", "version": 1 },
-    { "port": "output", "id": "discord", "version": 1 },
-    { "port": "feedback", "id": "discord", "version": 1 }
+    {
+      "port": "trigger",
+      "id": "discord",
+      "version": 1
+    },
+    {
+      "port": "output",
+      "id": "discord",
+      "version": 1
+    },
+    {
+      "port": "feedback",
+      "id": "discord",
+      "version": 1
+    }
   ],
   "requires": [],
   "permissions": [

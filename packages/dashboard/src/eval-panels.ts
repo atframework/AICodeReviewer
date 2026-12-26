@@ -217,7 +217,7 @@ export function mountEvalPanels(
     if (activeSkillTab === "ablation") {
       const ablCard = el("div", { class: "sub-panel", "data-testid": "skill-ablation-panel" },
         el("h3", {}, ctx.t("skills.tab.ablation")),
-        el("p", { class: "muted" }, ctx.t("skills.notice")),
+        el("p", { class: "muted" }, ctx.t("skills.notice.no_auto_apply")),
         tableWrap,
       );
       skillRoot.append(header, tabsBar, ablCard);
@@ -226,7 +226,7 @@ export function mountEvalPanels(
     if (activeSkillTab === "suggestions") {
       const sugCard = el("div", { class: "sub-panel", "data-testid": "skill-suggestions-tab-panel" },
         el("h3", {}, ctx.t("skills.tab.suggestions")),
-        el("p", { class: "notice-amber" }, ctx.t("skills.notice")),
+        el("p", { class: "notice-amber" }, ctx.t("skills.notice.no_auto_apply")),
         el("p", { class: "muted" }, ctx.summarize("skills.miss.summary", {
           comparable: wm.comparableRuns, audited: wm.auditedRuns,
         })),
@@ -465,7 +465,7 @@ export function mountEvalPanels(
           ? el("ul", {},
               ...audits.map((a) => el("li", {}, `${a.repositoryId} @ ${a.revision.slice(0, 12)} · ${a.coveredUnits}/${a.totalUnits}`)),
             )
-          : el("p", { class: "muted" }, ctx.t("evaluation.empty")),
+          : el("p", { class: "muted" }, ctx.t("evaluation.no_samples")),
       );
       kbRoot.append(header, tabsBar, jobsCard);
       return;

@@ -1,0 +1,307 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { hashApiToken, hashPassword } from "@aicr/plugin-auth-local";
+import {
+  type AttemptId,
+  type Call,
+  type GenerationId,
+  type InstanceId,
+  type PermissionHandle,
+  type WorkspaceId,
+  type WorkspaceUid,
+} from "@aicr/plugin-sdk";
+
+import { createPluginPlatformServer } from "../src/bootstrap/platform-bootstrap.js";
+
+const TMP_ROOT = resolve("build/tmp/admin-dashboard-platform-tests");
+
+function makeCall(workspace: string): Call {
+  const signal = new AbortController().signal;
+  const deadlineMs = Date.now() + 60_000;
+  return {
+    callId: "c-test",
+    logicalCallId: "l-test",
+    operationId: `op-${Date.now()}`,
+    attemptId: "att-0" as AttemptId,
+    permissionHandle: `perm-${workspace}` as PermissionHandle,
+    scope: {
+      workspaceId: workspace as WorkspaceId,
+      workspaceUid: workspace as WorkspaceUid,
+      instanceId: "test" as InstanceId,
+      generation: "gen-0" as GenerationId,
+      deadlineMs,
+      signal,
+    },
+    fence: 0,
+    deadlineMs,
+    signal,
+  };
+}
+
+describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, Shared+Workspace Routes & Zero-Mismatch Bilingual Templates", () => {
+  let testDir: string;
+
+  beforeEach(() => {
+    testDir = join(TMP_ROOT, `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    mkdirSync(testDir, { recursive: true });
+    process.env["AICR_TEST_GH_WEBHOOK_SECRET"] = "whsec_test_secret_12345";
+    process.env["AICR_TEST_MODEL_API_KEY"] = "sk-SUPER-SECRET-MODEL-KEY-NEVER-EXPOSE";
+  });
+
+  afterEach(() => {
+    delete process.env["AICR_TEST_GH_WEBHOOK_SECRET"];
+    delete process.env["AICR_TEST_MODEL_API_KEY"];
+    rmSync(testDir, { recursive: true, force: true });
+  });
+
+  it("serves login gate, dual-auth live/ops APIs, shared+workspace routes, redacted model bindings, queue retry/cancel, ingress events, config history, and 100% parityOk bilingual templates", async () => {
+    const configPath = join(testDir, "platform.yaml");
+    writeFileSync(
+      configPath,
+      `plugin_platform:
+  schema_version: "1.0.0"
+  admin:
+    session_ttl_seconds: 7200
+  host:
+    model_bindings:
+      complex-model:
+        provider: openai_compatible
+        endpoint: "https://models.example.invalid/v1"
+        model: "glm-5.4"
+        api_key_env: AICR_TEST_MODEL_API_KEY
+        workspaces: [default, payments-core, docs-sandbox]
+        input_per_mtok_micros: 2000000
+        output_per_mtok_micros: 6000000
+      simple-model:
+        provider: openai_compatible
+        endpoint: "https://models.example.invalid/v1"
+        model: "glm-5.3-flash"
+        api_key_env: AICR_TEST_MODEL_API_KEY
+        workspaces: [default, payments-core]
+        input_per_mtok_micros: 500000
+        output_per_mtok_micros: 1500000
+  defaults:
+    language: "zh-CN"
+    model_chain:
+      primary: complex-model
+      fallbacks: [simple-model]
+    skills:
+      routing_chain: simple-model
+      audit_chain: complex-model
+    knowledge:
+      maintenance_chain: complex-model
+      periodic_audit:
+        extractor_chain: simple-model
+  workspaces:
+    payments-core:
+      language: "zh-CN"
+      webhooks:
+        - provider: github
+          secret_env: AICR_TEST_GH_WEBHOOK_SECRET
+          repositories: ["org/payments"]
+    docs-sandbox:
+      language: "en"
+      webhooks:
+        - provider: github
+          secret_env: AICR_TEST_GH_WEBHOOK_SECRET
+          repositories: ["org/docs"]
+`,
+      "utf8",
+    );
+
+    const adminPass = "Platform-Admin-Pass-2026!";
+    const bearer = "tok_full_platform_admin";
+    const dataDir = join(testDir, "data");
+    const server = await createPluginPlatformServer({
+      dataDir,
+      configPath,
+      auth: {
+        users: [
+          {
+            username: "opsadmin",
+            passwordHash: hashPassword(adminPass),
+            role: "platform_admin",
+            workspaces: ["default", "payments-core", "docs-sandbox"],
+          },
+          {
+            username: "payonly",
+            passwordHash: hashPassword("PayOnly123!"),
+            role: "workspace_admin",
+            workspaces: ["payments-core"],
+          },
+        ],
+        apiTokens: [
+          {
+            tokenId: "adm",
+            tokenSha256: hashApiToken(bearer),
+            audience: "admin-api",
+            workspaces: ["default", "payments-core", "docs-sandbox"],
+            scopes: ["platform_admin"],
+          },
+        ],
+      },
+      modelEndpoint: { baseUrl: "http://127.0.0.1:19999", apiKey: "unused" },
+    });
+
+    try {
+      // 1. Unauthenticated GET /admin returns login gate with zero leaked metadata
+      const loginHtml = await (await fetch(`${server.url}/admin?locale=zh-CN`)).text();
+      expect(loginHtml).toContain('id="login-view"');
+      expect(loginHtml).not.toContain("payments-core");
+      expect(loginHtml).not.toContain("/webhooks/github");
+      expect(loginHtml).not.toContain("sk-SUPER-SECRET-MODEL-KEY");
+
+      // 2. Login as opsadmin -> Cookie works on both admin-api AND live-details (/api/admin/runs)
+      const loginRes = await fetch(`${server.url}/api/admin/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "opsadmin", password: adminPass }),
+      });
+      expect(loginRes.status).toBe(200);
+      expect(loginRes.headers.get("set-cookie")).toContain("Max-Age=7200");
+      const cookie = loginRes.headers.get("set-cookie")!.split(";")[0]!;
+
+      const runsRes = await fetch(`${server.url}/api/admin/runs?workspace=payments-core`, { headers: { cookie } });
+      expect(runsRes.status).toBe(200);
+
+      // 3. GET /api/admin/routes aggregates BOTH shared (/webhooks/github) and workspace routes!
+      const routesAll = await (await fetch(`${server.url}/api/admin/routes?workspace=payments-core`, { headers: { cookie } })).json() as {
+        readonly routes: readonly { readonly path: string; readonly scope: string; readonly workspaceId: string }[];
+      };
+      expect(routesAll.routes.some((r) => r.path === "/webhooks/github" && r.scope === "shared")).toBe(true);
+      expect(routesAll.routes.some((r) => r.path === "/webhooks/payments-core/github" && r.scope === "workspace")).toBe(true);
+      expect(routesAll.routes.some((r) => r.path === "/webhooks/docs-sandbox/github" && r.scope === "workspace")).toBe(true);
+
+      const routesWsOnly = await (await fetch(`${server.url}/api/admin/routes?workspace=payments-core&scope=workspace`, { headers: { cookie } })).json() as {
+        readonly routes: readonly { readonly path: string; readonly scope: string }[];
+      };
+      expect(routesWsOnly.routes.some((r) => r.path === "/webhooks/github" && r.scope === "shared")).toBe(true);
+      expect(routesWsOnly.routes.some((r) => r.path === "/webhooks/payments-core/github" && r.scope === "workspace")).toBe(true);
+      expect(routesWsOnly.routes.some((r) => r.path === "/webhooks/docs-sandbox/github")).toBe(false);
+
+      // 4. GET /api/admin/templates: ALL built-in templates have ["zh-CN", "en"] and parityOk === true (0 MISMATCH)!
+      const tplRes = await (await fetch(`${server.url}/api/admin/templates`, { headers: { cookie } })).json() as {
+        readonly templates: readonly { readonly owner: string; readonly name: string; readonly locales: readonly string[]; readonly parityOk: boolean; readonly previews?: Record<string, string> }[];
+      };
+      expect(tplRes.templates.length).toBeGreaterThanOrEqual(24);
+      expect(tplRes.templates.every((t) => t.parityOk === true && t.locales.includes("zh-CN") && t.locales.includes("en"))).toBe(true);
+      expect(tplRes.templates.some((t) => t.owner === "@aicr/plugin-knowledge-llm-wiki" && t.name === "maintenance" && Boolean(t.previews?.["zh-CN"]))).toBe(true);
+      expect(tplRes.templates.some((t) => t.owner === "@aicr/plugin-policy-specialists" && t.name === "migration" && Boolean(t.previews?.["zh-CN"]))).toBe(true);
+      expect(tplRes.templates.some((t) => t.owner === "aicr.policy.skills" && t.name === "summary" && Boolean(t.previews?.["zh-CN"]))).toBe(true);
+
+      // 5. GET /api/admin/models: strictly redacted, ZERO API key plaintext!
+      const modelsRaw = await (await fetch(`${server.url}/api/admin/models?workspace=payments-core`, { headers: { cookie } })).text();
+      expect(modelsRaw).not.toContain("sk-SUPER-SECRET-MODEL-KEY");
+      const models = JSON.parse(modelsRaw) as {
+        readonly bindings: readonly { readonly alias: string; readonly credentialEnv?: string; readonly credentialInjected: boolean }[];
+        readonly slots: readonly { readonly slot: string; readonly tier: string; readonly binding: string | null }[];
+      };
+      expect(models.bindings.find((b) => b.alias === "complex-model")).toMatchObject({
+        credentialEnv: "AICR_TEST_MODEL_API_KEY",
+        credentialInjected: true,
+      });
+      expect(models.slots.find((s) => s.slot === "primary")).toMatchObject({ tier: "complex", binding: "complex-model" });
+      expect(models.slots.find((s) => s.slot === "skill_routing")).toMatchObject({ tier: "simple", binding: "simple-model" });
+
+      // 6. GET /api/admin/overview & GET /api/admin/workspaces
+      const overview = await (await fetch(`${server.url}/api/admin/overview?workspace=payments-core`, { headers: { cookie } })).json() as {
+        readonly activeGeneration: string | null;
+        readonly configBaselineVersion: string;
+        readonly health: { readonly status: string; readonly mountedRouteCount: number; readonly authorizedWorkspaceCount: number };
+      };
+      expect(overview.activeGeneration).toBeNull();
+      expect(overview.configBaselineVersion).toBe("1.0.0");
+      expect(overview.health.status).toBe("ok");
+      expect(overview.health.mountedRouteCount).toBeGreaterThanOrEqual(3);
+      expect(overview.health.authorizedWorkspaceCount).toBe(3);
+
+      const wsList = await (await fetch(`${server.url}/api/admin/workspaces`, { headers: { cookie } })).json() as {
+        readonly workspaces: readonly { readonly workspaceId: string; readonly language: string; readonly webhookProviders: readonly string[] }[];
+      };
+      expect(wsList.workspaces.map((w) => w.workspaceId)).toEqual(["default", "docs-sandbox", "payments-core"]);
+      expect(wsList.workspaces.find((w) => w.workspaceId === "docs-sandbox")?.language).toBe("en");
+
+      // 7. Ingress event capture (rejected unsigned webhook -> sanitized record in GET /api/admin/events!)
+      const rejectedHook = await fetch(`${server.url}/webhooks/github`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-hub-signature-256": "sha256=invalid_sig_value" },
+        body: JSON.stringify({ secret_probe: "DO_NOT_RECORD" }),
+      });
+      expect(rejectedHook.status).toBe(401);
+      const eventsRaw = await (await fetch(`${server.url}/api/admin/events?workspace=default`, { headers: { cookie } })).text();
+      expect(eventsRaw).not.toContain("invalid_sig_value");
+      expect(eventsRaw).not.toContain("DO_NOT_RECORD");
+      const events = JSON.parse(eventsRaw) as { readonly items: readonly { readonly path: string; readonly status: string; readonly httpStatus: number }[] };
+      expect(events.items.some((e) => e.path === "/webhooks/github" && e.status === "rejected" && e.httpStatus === 401)).toBe(true);
+
+      // 8. Task queue inspection + dead-letter retry (with CSRF guard on Cookie POST!)
+      const wsCall = makeCall("payments-core");
+      const enq = await server.storage.queue.enqueue({
+        topic: "test.deadletter",
+        key: "dl-1",
+        payload: { runId: "run-dead-1" },
+        dueAt: Date.now() - 1000,
+      }, wsCall);
+      const lease = await server.storage.queue.claim({ topics: ["test.deadletter"], holderId: "test-worker", ttlMs: 30_000 }, wsCall);
+      expect(lease).not.toBeNull();
+      await server.storage.queue.deadLetter({ leaseId: lease!.leaseId, fence: lease!.fence, reasonCode: "simulated_failure" }, wsCall);
+
+      const qBefore = await (await fetch(`${server.url}/api/admin/queue?workspace=payments-core`, { headers: { cookie } })).json() as {
+        readonly summary: { readonly dead: number };
+        readonly items: readonly { readonly jobId: string; readonly status: string; readonly runId?: string }[];
+      };
+      expect(qBefore.summary.dead).toBe(1);
+      expect(qBefore.items.find((j) => j.jobId === enq.id)).toMatchObject({ status: "dead", runId: "run-dead-1" });
+
+      // Retry without CSRF header -> 403!
+      expect((await fetch(`${server.url}/api/admin/queue/${enq.id}/retry?workspace=payments-core`, { method: "POST", headers: { cookie } })).status).toBe(403);
+      // Retry with same-origin CSRF -> 200 & job moves back to retrying/queued!
+      const retryOk = await fetch(`${server.url}/api/admin/queue/${enq.id}/retry?workspace=payments-core`, {
+        method: "POST",
+        headers: { cookie, origin: server.url },
+      });
+      expect(retryOk.status).toBe(200);
+      const qAfter = await (await fetch(`${server.url}/api/admin/queue?workspace=payments-core`, { headers: { cookie } })).json() as {
+        readonly summary: { readonly dead: number; readonly retrying: number };
+      };
+      expect(qAfter.summary.dead).toBe(0);
+      expect(qAfter.summary.retrying).toBe(1);
+
+      // 9. Config history endpoint
+      const p1 = await (await fetch(`${server.url}/api/admin/config/preview?workspace=payments-core`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+        body: JSON.stringify({ payload: { note: "v1" } }),
+      })).json() as { readonly candidateId: string; readonly expectedGeneration: string | null };
+      await fetch(`${server.url}/api/admin/config/publish?workspace=payments-core`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+        body: JSON.stringify({ candidateId: p1.candidateId, expectedGeneration: p1.expectedGeneration }),
+      });
+      const hist = await (await fetch(`${server.url}/api/admin/config/history?workspace=payments-core`, { headers: { cookie } })).json() as {
+        readonly activeGeneration: string;
+        readonly items: readonly { readonly generation: string; readonly payloadKeys: readonly string[] }[];
+      };
+      expect(hist.activeGeneration).toBe("gen-1");
+      expect(hist.items[0]).toMatchObject({ generation: "gen-1", payloadKeys: ["note"] });
+
+      // 10. Scoped user cannot see docs-sandbox in workspaces or routes
+      const payLogin = await fetch(`${server.url}/api/admin/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "payonly", password: "PayOnly123!" }),
+      });
+      const payCookie = payLogin.headers.get("set-cookie")!.split(";")[0]!;
+      const payRoutes = await (await fetch(`${server.url}/api/admin/routes?workspace=payments-core`, { headers: { cookie: payCookie } })).json() as {
+        readonly routes: readonly { readonly path: string }[];
+      };
+      expect(payRoutes.routes.some((r) => r.path === "/webhooks/docs-sandbox/github")).toBe(false);
+      expect((await fetch(`${server.url}/api/admin/models?workspace=docs-sandbox`, { headers: { cookie: payCookie } })).status).toBe(403);
+    } finally {
+      await server.stop();
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import {
   createSdkError,
@@ -206,14 +206,57 @@ export const BUILTIN_SPECIALIST_ROLES: readonly BuiltinSpecialistRule[] = [
 
 export const TARGETED_SUBAGENT_ROLES = ["evidence", "contract", "state", "fix"] as const;
 
-export function readBuiltinSpecialistPrompt(roleId: string): string {
+export function readBuiltinSpecialistPrompt(roleId: string, locale: "en" | "zh-CN" = "en"): string {
   if (roleId !== "verifier" && !TARGETED_SUBAGENT_ROLES.some((role) => role === roleId) && !BUILTIN_SPECIALIST_ROLES.some((role) => role.roleId === roleId)) {
     throw createSdkError(ErrorCode.InvalidContract, "errors.specialist_role_not_configured", { args: { roleId } });
   }
   const file = roleId === "access_control" ? "access" : roleId;
-  const text = readFileSync(new URL(`../templates/${file}.system.md`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const suffix = locale === "zh-CN" ? ".zh-CN.system.md" : ".system.md";
+  const candidate = new URL(`../templates/${file}${suffix}`, import.meta.url);
+  const url = locale === "zh-CN" && existsSync(candidate)
+    ? candidate
+    : new URL(`../templates/${file}.system.md`, import.meta.url);
+  const text = readFileSync(url, "utf8").replaceAll("\r\n", "\n");
   const end = text.startsWith("---\n") ? text.indexOf("\n---\n", 4) : -1;
   return (end < 0 ? text : text.slice(end + 5)).trim();
+}
+
+export function listSpecialistTemplates(): readonly {
+  readonly owner: string;
+  readonly name: string;
+  readonly locales: readonly string[];
+  readonly parityOk: boolean;
+  readonly previews: Readonly<Record<string, string>>;
+}[] {
+  const roleIds = [...BUILTIN_SPECIALIST_ROLES.map((role) => role.roleId), "verifier", ...TARGETED_SUBAGENT_ROLES];
+  return roleIds.map((roleId) => {
+    const file = roleId === "access_control" ? "access" : roleId;
+    const locales: string[] = [];
+    const previews: Record<string, string> = {};
+    const zhUrl = new URL(`../templates/${file}.zh-CN.system.md`, import.meta.url);
+    const enUrl = new URL(`../templates/${file}.system.md`, import.meta.url);
+    if (existsSync(zhUrl)) {
+      const text = readFileSync(zhUrl, "utf8").trim();
+      if (text) {
+        locales.push("zh-CN");
+        previews["zh-CN"] = text;
+      }
+    }
+    if (existsSync(enUrl)) {
+      const text = readFileSync(enUrl, "utf8").trim();
+      if (text) {
+        locales.push("en");
+        previews["en"] = text;
+      }
+    }
+    return {
+      owner: "@aicr/plugin-policy-specialists",
+      name: roleId,
+      locales,
+      parityOk: locales.includes("zh-CN") && locales.includes("en"),
+      previews,
+    };
+  });
 }
 
 const PRIMARY_NODE: PlanNode = { nodeId: "primary", kind: "main", roleId: "primary", mode: "required", dependsOn: [] };

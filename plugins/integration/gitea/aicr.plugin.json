@@ -1,17 +1,39 @@
 {
   "id": "aicr.integration.gitea",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "trigger", "id": "gitea", "version": 1 },
-    { "port": "requestVerifier", "id": "gitea", "version": 1 },
-    { "port": "output", "id": "gitea", "version": 1 },
-    { "port": "feedback", "id": "gitea", "version": 1 }
+    {
+      "port": "trigger",
+      "id": "gitea",
+      "version": 1
+    },
+    {
+      "port": "requestVerifier",
+      "id": "gitea",
+      "version": 1
+    },
+    {
+      "port": "output",
+      "id": "gitea",
+      "version": 1
+    },
+    {
+      "port": "feedback",
+      "id": "gitea",
+      "version": 1
+    }
   ],
   "requires": [],
-  "permissions": ["ingress:webhook", "egress:http", "storage:state"],
+  "permissions": [
+    "ingress:webhook",
+    "egress:http",
+    "storage:state"
+  ],
   "hooks": [],
   "templates": [],
   "prompts": [],

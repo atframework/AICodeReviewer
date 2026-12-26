@@ -103,7 +103,7 @@ describe("C05 — Strict Plugin Platform Topology & Zero Legacy Monolith Invaria
     };
     expect(Object.keys(sdkPkg.dependencies ?? {})).toEqual(["zod"]);
 
-    for (const browserFile of ["renderer.ts", "live-review.ts", "eval-panels.ts", "plugin-data-panel.ts", "locales.ts"]) {
+    for (const browserFile of ["renderer.ts", "login.ts", "live-review.ts", "ops-panels.ts", "eval-panels.ts", "plugin-data-panel.ts", "locales.ts"]) {
       const src = readFileSync(join(REPO_ROOT, "packages/dashboard/src", browserFile), "utf8");
       expect(src, `packages/dashboard/src/${browserFile} must remain browser-safe with ZERO node:* imports`).not.toMatch(/from\s+["']node:/u);
     }

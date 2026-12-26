@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-storage-sqlite",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "AICR SQLite StateStore, ConfigStore, Queue, and SessionStore plugin.",
   "license": "MIT",
   "type": "module",

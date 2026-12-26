@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 
 import { createSdkError, definePlugin, digestStructured, ErrorCode, Port, type BindingId, type BodyRef, type Call, type ContributionId } from "@aicr/plugin-sdk";
@@ -25,6 +25,50 @@ const SUMMARY_PROMPT = readFileSync(new URL("../templates/summary.system.md", im
 const SELECTION_PROMPT = readFileSync(new URL("../templates/selection.system.md", import.meta.url), "utf8");
 const selectionOutput = z.strictObject({ ids: z.array(z.string().min(1)).max(24) });
 export const SKILL_SUMMARY_PROMPT_VERSION = digestStructured(SUMMARY_PROMPT);
+
+const SKILL_POLICY_TEMPLATE_NAMES = [
+  "summary",
+  "selection",
+  "audit-coverage",
+  "description-evidence",
+  "missing-skill-draft",
+] as const;
+
+export function listSkillPolicyTemplates(): readonly {
+  readonly owner: string;
+  readonly name: string;
+  readonly locales: readonly string[];
+  readonly parityOk: boolean;
+  readonly previews: Readonly<Record<string, string>>;
+}[] {
+  return SKILL_POLICY_TEMPLATE_NAMES.map((name) => {
+    const locales: string[] = [];
+    const previews: Record<string, string> = {};
+    const zhUrl = new URL(`../templates/${name}.zh-CN.system.md`, import.meta.url);
+    const enUrl = new URL(`../templates/${name}.system.md`, import.meta.url);
+    if (existsSync(zhUrl)) {
+      const text = readFileSync(zhUrl, "utf8").trim();
+      if (text) {
+        locales.push("zh-CN");
+        previews["zh-CN"] = text;
+      }
+    }
+    if (existsSync(enUrl)) {
+      const text = readFileSync(enUrl, "utf8").trim();
+      if (text) {
+        locales.push("en");
+        previews["en"] = text;
+      }
+    }
+    return {
+      owner: "aicr.policy.skills",
+      name,
+      locales,
+      parityOk: locales.includes("zh-CN") && locales.includes("en"),
+      previews,
+    };
+  });
+}
 
 export function createHintSkillSelector(config: {
   readonly model: Pick<ModelProvider, "complete">;

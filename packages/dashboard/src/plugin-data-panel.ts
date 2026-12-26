@@ -19,9 +19,12 @@ export function mountPluginDataPanel(root: HTMLElement, options: {
   }
 
   function showError(error: unknown) {
-    if (error === 409) preview.replaceChildren();
-    status.textContent = t(error === 401 || error === 403 ? "status.denied" :
-      error === 409 ? "status.conflict" : "plugins.request_error");
+    const code = typeof error === "number" ? error
+      : (error && typeof error === "object" && "status" in error && typeof (error as { status?: unknown }).status === "number")
+        ? (error as { status: number }).status : 0;
+    if (code === 409) preview.replaceChildren();
+    status.textContent = t(code === 401 || code === 403 ? "status.denied" :
+      code === 409 ? "status.conflict" : "plugins.request_error");
   }
 
   async function load(workspace: string) {

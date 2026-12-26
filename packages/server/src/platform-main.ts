@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { hashApiToken } from "@aicr/plugin-auth-local";
+import { hashApiToken, hashPassword } from "@aicr/plugin-auth-local";
 import { loadPluginPlatformConfig } from "@aicr/runtime";
 
 import { createPluginPlatformServer } from "./bootstrap/platform-bootstrap.js";
@@ -38,11 +38,17 @@ async function main(): Promise<void> {
     throw new Error(`Invalid --port: ${values.port}`);
   }
 
-  const adminToken = values["admin-token"] || process.env["AICR_PLATFORM_ADMIN_TOKEN"] || "";
-  const apiToken = values["api-token"] || process.env["AICR_PLATFORM_API_TOKEN"] || "";
+  const adminToken = values["admin-token"] || process.env["AICR_PLATFORM_ADMIN_TOKEN"] || process.env["AICR_ADMIN_PASSWORD"] || "";
+  const apiToken = values["api-token"] || process.env["AICR_PLATFORM_API_TOKEN"] || process.env["AICR_API_KEY"] || "";
   const configPath = values.config ? resolve(values.config) : undefined;
   const platformConfig = configPath ? await loadPluginPlatformConfig(configPath) : undefined;
-  const workspaces = ["default", ...Object.keys(platformConfig?.plugin_platform.workspaces ?? {})];
+  const workspaces = [...new Set(["default", ...Object.keys(platformConfig?.plugin_platform.workspaces ?? {})])];
+  const adminUser = process.env["AICR_ADMIN_USERNAME"]?.trim();
+  const adminPasswordHash = process.env["AICR_ADMIN_PASSWORD_HASH"]?.trim()
+    || (process.env["AICR_ADMIN_PASSWORD"] ? hashPassword(process.env["AICR_ADMIN_PASSWORD"]) : "");
+  const users = adminUser && adminPasswordHash
+    ? [{ username: adminUser, passwordHash: adminPasswordHash, role: "platform_admin" as const, workspaces }]
+    : [];
   const apiTokens = [
     ...(adminToken
       ? [
@@ -72,7 +78,7 @@ async function main(): Promise<void> {
     dataDir,
     ...(configPath ? { configPath } : {}),
     ...(platformConfig ? { platformConfig } : {}),
-    auth: { users: [], apiTokens },
+    auth: { users, apiTokens },
     modelEndpoint: {
       baseUrl: values["model-base-url"],
       apiKey: process.env["AICR_MODEL_API_KEY"] ?? "unconfigured",

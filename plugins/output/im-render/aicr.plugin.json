@@ -1,11 +1,17 @@
 {
   "id": "aicr.output.im-render",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "promptSource", "id": "im-summary", "version": 1 }
+    {
+      "port": "promptSource",
+      "id": "im-summary",
+      "version": 1
+    }
   ],
   "permissions": []
 }

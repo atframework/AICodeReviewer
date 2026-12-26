@@ -31,6 +31,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.storage.connection_env` | 字符串 | — | 存放连接串的环境变量名。选择 `postgres` 时必须填写。 |
 | `plugin_platform.telemetry.otlp_traces_endpoint` | URL | 未设置 | 部署管理员批准的 OTLP/HTTP JSON 链路接收地址。使用 HTTPS 或回环 HTTP，未填路径时使用 `/v1/traces`。 |
 | `plugin_platform.telemetry.token_env` | 字符串 | 未设置 | 可选的链路接收端 Bearer 令牌环境变量 |
+| `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | 管理端登录 Cookie 会话默认有效期（秒，默认 8 小时）；未配置时可由环境变量 `AICR_ADMIN_SESSION_TTL_SECONDS` 覆盖。 |
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | 部署插件版本锁文件路径 |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | 已解包的只读插件目录，子目录名为批准摘要的十六进制部分。 |
 | `plugin_platform.host.tgrep_executable` | 路径 | 未设置 | 本部署审核过的 tgrep 1.2.7 可执行文件。相对路径从平台配置文件所在目录解析。 |

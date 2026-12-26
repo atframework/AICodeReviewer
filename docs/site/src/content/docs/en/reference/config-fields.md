@@ -33,6 +33,7 @@ are marked *—*.
 | `plugin_platform.storage.connection_env` | string | — | Name of the environment variable containing the connection string. Required for `postgres`. |
 | `plugin_platform.telemetry.otlp_traces_endpoint` | URL | unset | Deployment-approved OTLP/HTTP JSON trace destination. Use HTTPS or loopback HTTP. A URL with no path uses `/v1/traces`. |
 | `plugin_platform.telemetry.token_env` | string | unset | Optional environment variable containing the collector bearer token |
+| `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | Default TTL in seconds for persisted Admin Dashboard cookie sessions (8 hours by default); overridden by `AICR_ADMIN_SESSION_TTL_SECONDS` when unset. |
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | Path to the deployment plugin lockfile |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | Read-only directory of unpacked plugins, stored in subdirectories named by the hex part of the approved digest. |
 | `plugin_platform.host.tgrep_executable` | path | unset | Approved tgrep 1.2.7 binary. Relative paths are resolved from the platform configuration directory. |

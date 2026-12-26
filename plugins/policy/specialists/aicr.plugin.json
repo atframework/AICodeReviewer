@@ -1,30 +1,54 @@
 {
   "id": "aicr.policy.specialists",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "planner", "id": "dag", "version": 1 },
-    { "port": "joiner", "id": "root-cause", "version": 1 }
+    {
+      "port": "planner",
+      "id": "dag",
+      "version": 1
+    },
+    {
+      "port": "joiner",
+      "id": "root-cause",
+      "version": 1
+    }
   ],
   "permissions": [
     "review:plan"
   ],
   "prompts": [
     "./templates/access.system.md",
+    "./templates/access.zh-CN.system.md",
     "./templates/compatibility.system.md",
+    "./templates/compatibility.zh-CN.system.md",
     "./templates/concurrency.system.md",
+    "./templates/concurrency.zh-CN.system.md",
     "./templates/contract.system.md",
+    "./templates/contract.zh-CN.system.md",
     "./templates/configuration.system.md",
+    "./templates/configuration.zh-CN.system.md",
     "./templates/deployment.system.md",
+    "./templates/deployment.zh-CN.system.md",
     "./templates/evidence.system.md",
+    "./templates/evidence.zh-CN.system.md",
     "./templates/fix.system.md",
+    "./templates/fix.zh-CN.system.md",
     "./templates/memory_safety.system.md",
+    "./templates/memory_safety.zh-CN.system.md",
     "./templates/migration.system.md",
+    "./templates/migration.zh-CN.system.md",
     "./templates/performance.system.md",
+    "./templates/performance.zh-CN.system.md",
     "./templates/recovery.system.md",
+    "./templates/recovery.zh-CN.system.md",
     "./templates/state.system.md",
-    "./templates/verifier.system.md"
+    "./templates/state.zh-CN.system.md",
+    "./templates/verifier.system.md",
+    "./templates/verifier.zh-CN.system.md"
   ]
 }

@@ -1,15 +1,23 @@
 {
   "id": "aicr.sandbox.container",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "sandbox", "id": "container", "version": 1 }
+    {
+      "port": "sandbox",
+      "id": "container",
+      "version": 1
+    }
   ],
   "requires": [],
   "hooks": [],
-  "permissions": ["sandbox:container"],
+  "permissions": [
+    "sandbox:container"
+  ],
   "templates": [],
   "prompts": [],
   "locales": {},

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 
 import { readTemporaryScope, TEMP_SCOPE_COLLECTION } from "@aicr/knowledge";
 import {
@@ -26,6 +27,44 @@ import type { StateRow, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
 export { createLlmWikiJudge } from "./maintenance-judge.js";
 export { AUDIT_COVERAGE_VERSION, AUDIT_EXTRACTOR_VERSION, AUDIT_MAX_SOURCE_BYTES, checkAuditCoverage, extractWikiAuditObligations } from "./audit-extractor.js";
+
+const LLM_WIKI_TEMPLATE_NAMES = ["maintenance", "audit-extraction", "audit-coverage"] as const;
+
+export function listLlmWikiTemplates(): readonly {
+  readonly owner: string;
+  readonly name: string;
+  readonly locales: readonly string[];
+  readonly parityOk: boolean;
+  readonly previews: Readonly<Record<string, string>>;
+}[] {
+  return LLM_WIKI_TEMPLATE_NAMES.map((name) => {
+    const locales: string[] = [];
+    const previews: Record<string, string> = {};
+    const zhUrl = new URL(`../templates/${name}.zh-CN.system.md`, import.meta.url);
+    const enUrl = new URL(`../templates/${name}.system.md`, import.meta.url);
+    if (existsSync(zhUrl)) {
+      const text = readFileSync(zhUrl, "utf8").trim();
+      if (text) {
+        locales.push("zh-CN");
+        previews["zh-CN"] = text;
+      }
+    }
+    if (existsSync(enUrl)) {
+      const text = readFileSync(enUrl, "utf8").trim();
+      if (text) {
+        locales.push("en");
+        previews["en"] = text;
+      }
+    }
+    return {
+      owner: "@aicr/plugin-knowledge-llm-wiki",
+      name,
+      locales,
+      parityOk: locales.includes("zh-CN") && locales.includes("en"),
+      previews,
+    };
+  });
+}
 
 const WIKI_HEAD_COLLECTION = "wiki_scope_head";
 const WIKI_ENTRY_COLLECTION = "wiki_entry_latest";

@@ -267,6 +267,213 @@ export interface SkillSuggestionSummary {
   readonly rationale: string;
 }
 
+export interface AdminSessionView {
+  readonly authenticated: boolean;
+  readonly authMode?: "cookie" | "bearer";
+  readonly principal?: {
+    readonly domain: string;
+    readonly externalId: string;
+    readonly displayName: string;
+  };
+  readonly role?: string;
+  readonly workspaces: readonly string[];
+  readonly expiresAt?: number | null;
+}
+
+export interface AdminMountedRouteView {
+  readonly method: string;
+  readonly path: string;
+  readonly workspaceId?: string;
+  readonly instanceId?: string;
+  readonly contributionId: string;
+  readonly authMode?: string;
+  readonly scope: "shared" | "workspace";
+}
+
+export interface AdminTemplateView {
+  readonly owner: string;
+  readonly name: string;
+  readonly locales: readonly string[];
+  readonly parityOk: boolean;
+  readonly previews?: Readonly<Record<string, string>>;
+}
+
+export interface AdminOverviewView {
+  readonly workspaceUid: string;
+  readonly activeGeneration: string | null;
+  readonly configBaselineVersion: string;
+  readonly health: {
+    readonly status: "ok" | "draining";
+    readonly schemaVersion: string;
+    readonly configLoaded: boolean;
+    readonly storageBackend: string;
+    readonly mountedRouteCount: number;
+    readonly authorizedWorkspaceCount: number;
+  };
+  readonly runs: {
+    readonly total: number;
+    readonly queued: number;
+    readonly running: number;
+    readonly completed: number;
+    readonly failed: number;
+    readonly cancelled: number;
+    readonly successRate: number | null;
+    readonly totalFindings: number;
+    readonly recent: readonly {
+      readonly runId: string;
+      readonly repositoryId: string;
+      readonly targetId: string;
+      readonly status: string;
+      readonly findingsCount: number;
+      readonly createdAt: number;
+      readonly updatedAt: number;
+    }[];
+  };
+  readonly queue: {
+    readonly queued: number;
+    readonly leased: number;
+    readonly running: number;
+    readonly retrying: number;
+    readonly dead: number;
+    readonly completed: number;
+  };
+  readonly capacity: {
+    readonly modelSlots: number;
+    readonly formal: number;
+    readonly waiting: number;
+    readonly maintenance: number;
+    readonly evaluation: number;
+    readonly experiment: number;
+    readonly reviewWorkers: number;
+  };
+  readonly budget: {
+    readonly utcDate: string;
+    readonly currency: string;
+    readonly formalSettledMicros: number;
+    readonly totalBackgroundLimitMicros: number;
+    readonly backgroundSettledMicros: number;
+    readonly backgroundReservedMicros: number;
+    readonly unknownCostCalls: number;
+  };
+  readonly alerts: readonly {
+    readonly level: "info" | "warn" | "error";
+    readonly code: string;
+    readonly detail: string;
+  }[];
+}
+
+export interface AdminWorkspaceSummaryView {
+  readonly workspaceId: string;
+  readonly language: LocaleCode;
+  readonly repositories: readonly { readonly kind: "git" | "svn" | "p4"; readonly id: string }[];
+  readonly modelChain: {
+    readonly primary: string;
+    readonly fallbacks: readonly string[];
+    readonly specialistChains: Readonly<Record<string, string>>;
+  };
+  readonly primaryKb: string;
+  readonly enabledKbs: readonly string[];
+  readonly outputChannelCount: number;
+  readonly enabledOutputChannelCount: number;
+  readonly webhookProviders: readonly string[];
+  readonly lastRun?: {
+    readonly runId: string;
+    readonly status: string;
+    readonly repositoryId: string;
+    readonly targetId: string;
+    readonly updatedAt: number;
+  } | null;
+}
+
+export interface AdminModelsView {
+  readonly workspaceUid: string;
+  readonly bindings: readonly {
+    readonly alias: string;
+    readonly provider: string;
+    readonly endpoint: string;
+    readonly model: string;
+    readonly pool: string;
+    readonly authorizedForWorkspace: boolean;
+    readonly workspaces: readonly string[];
+    readonly pricing: {
+      readonly inputPerMTokMicros: number;
+      readonly outputPerMTokMicros: number;
+      readonly cacheReadPerMTokMicros?: number;
+      readonly cacheWritePerMTokMicros?: number;
+    };
+    readonly credentialEnv?: string;
+    readonly credentialInjected: boolean;
+  }[];
+  readonly slots: readonly {
+    readonly slot: string;
+    readonly tier: "complex" | "simple";
+    readonly binding: string | null;
+    readonly fallbacks?: readonly string[];
+    readonly source: "default" | "workspace";
+  }[];
+}
+
+export interface AdminIngressEventView {
+  readonly eventId: string;
+  readonly at: number;
+  readonly workspaceUid: string;
+  readonly scope: "shared" | "workspace";
+  readonly method: string;
+  readonly path: string;
+  readonly provider: string;
+  readonly instanceId: string;
+  readonly repositoryId?: string;
+  readonly eventType?: string;
+  readonly status: "accepted" | "deduplicated" | "ignored" | "rejected";
+  readonly reasonCode?: string;
+  readonly runId?: string;
+  readonly httpStatus: number;
+}
+
+export interface AdminQueueJobView {
+  readonly jobId: string;
+  readonly topic: string;
+  readonly workspace: string;
+  readonly key: string;
+  readonly status: "queued" | "leased" | "running" | "retrying" | "dead" | "completed" | "cancelled";
+  readonly attempts: number;
+  readonly priority: number;
+  readonly dueAt: number;
+  readonly leaseExpiresAt?: number | null;
+  readonly lastReason?: string | null;
+  readonly updatedAt?: number;
+  readonly runId?: string;
+}
+
+export interface AdminQueueView {
+  readonly workspaceUid: string;
+  readonly summary: {
+    readonly queued: number;
+    readonly leased: number;
+    readonly running: number;
+    readonly retrying: number;
+    readonly dead: number;
+    readonly completed: number;
+  };
+  readonly items: readonly AdminQueueJobView[];
+  readonly canManage: boolean;
+}
+
+export interface AdminConfigHistoryEntryView {
+  readonly generation: string;
+  readonly revision: number;
+  readonly digest: string;
+  readonly publishedAt: number;
+  readonly payloadKeys: readonly string[];
+}
+
+export interface AdminConfigHistoryView {
+  readonly activeGeneration: string | null;
+  readonly configBaselineVersion: string;
+  readonly items: readonly AdminConfigHistoryEntryView[];
+  readonly next?: string;
+}
+
 export type BrowserLocaleDictionary = Readonly<Record<string, string>>;
 
 export function formatLocalizedMessage(

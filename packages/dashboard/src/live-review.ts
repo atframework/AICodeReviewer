@@ -1,8 +1,9 @@
-import type { SkillSuggestionSummary, WorkspaceOperationsView } from "@aicr/plugin-sdk/browser";
+import type { AdminSessionView, SkillSuggestionSummary, WorkspaceOperationsView } from "@aicr/plugin-sdk/browser";
 import type { TimelineEventHeader } from "@aicr/plugin-sdk/contracts/live";
 import type { ReviewPlan } from "@aicr/plugin-sdk/contracts/routing";
 
 import { mountEvalPanels } from "./eval-panels.js";
+import { mountOpsPanels } from "./ops-panels.js";
 import { mountPluginDataPanel } from "./plugin-data-panel.js";
 
 interface ReviewItem {
@@ -93,18 +94,25 @@ function formatUtcDateTime(ms?: number): string {
   return new Date(ms).toISOString().replace("T", " ").slice(0, 19);
 }
 
-function mountLiveReview() {
-  const panel = element("#live");
-  const allLocales = JSON.parse(panel.dataset["locales"] ?? "{}") as Record<string, Record<string, string>>;
-  let messages = JSON.parse(panel.dataset["messages"] ?? "{}") as Record<string, string>;
+function mountDashboardApp() {
+  const root = document.querySelector<HTMLElement>("#dashboard-root");
+  if (!root) return;
+
+  const allLocales = JSON.parse(root.dataset["locales"] ?? "{}") as Record<string, Record<string, string>>;
+  let messages = JSON.parse(root.dataset["messages"] ?? "{}") as Record<string, string>;
+  let currentLocale = document.documentElement.lang === "en" ? "en" : "zh-CN";
   const t = (key: string) => messages[key] ?? key;
   function summarize(key: string, data: Readonly<Record<string, string | number>>) {
     return Object.entries(data).reduce((message, [field, value]) => message.replaceAll(`{{${field}}}`, () => String(value)), t(key));
   }
 
-  const access = element<HTMLFormElement>("[data-review-access]");
-  const workspaceField = element<HTMLInputElement>("[name=workspace]");
-  const tokenField = element<HTMLInputElement>("[data-review-token]");
+  const workspaceSelect = element<HTMLSelectElement>("#global-workspace-select");
+  const generationBadge = element("[data-testid=active-generation]");
+  const currentUserBadge = element("[data-testid=current-user]");
+  const logoutBtn = element<HTMLButtonElement>("#logout-btn");
+  const mainTabButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-main-tab]")];
+  const mainTabPanels = [...document.querySelectorAll<HTMLElement>("[data-tab-panel]")];
+
   const status = element("#review-status");
   const list = element("#review-list");
   const more = element<HTMLButtonElement>("#review-more");
@@ -152,8 +160,103 @@ function mountLiveReview() {
   const audits = element("[data-knowledge-audits]");
   const skillSuggestions = element("[data-skill-suggestions]");
   const skillSuggestionStatus = element("[data-skill-suggestion-status]");
+
+  let workspace = workspaceSelect.value || document.body.dataset["selectedWorkspace"] || "default";
+  let activeGeneration: string | null = document.body.dataset["activeGeneration"] || null;
+  let baselineVersion = document.body.dataset["baselineVersion"] || "1.0.0";
+  let activeMainTab = "overview";
   let loadedRuns: ReviewItem[] = [];
   const runButtonMap = new Map<string, HTMLButtonElement>();
+  let next: string | undefined;
+  let listing: AbortController | undefined;
+  let active: AbortController | undefined;
+  let poll: number | undefined;
+  let operations: AbortController | undefined;
+  let suggestionAccess: AbortController | undefined;
+  let rerenderActiveRun: (() => void) | undefined;
+  let lastOperationsData: WorkspaceOperationsView | undefined;
+
+  function renderGenerationBadge() {
+    generationBadge.textContent = activeGeneration
+      ? summarize("app.config_rev", { generation: activeGeneration })
+      : summarize("app.config_baseline", { version: baselineVersion });
+  }
+
+  function updateBrowserUrl() {
+    const params = new URLSearchParams();
+    params.set("locale", currentLocale);
+    if (workspace) params.set("workspace", workspace);
+    const nextUrl = `/admin?${params.toString()}#${activeMainTab}`;
+    window.history.replaceState(null, "", nextUrl);
+  }
+
+  function switchMainTab(tabId: string, updateHash = true) {
+    const valid = mainTabButtons.some((b) => b.dataset["mainTab"] === tabId);
+    const target = valid ? tabId : "overview";
+    activeMainTab = target;
+    for (const btn of mainTabButtons) {
+      btn.setAttribute("aria-selected", String(btn.dataset["mainTab"] === target));
+    }
+    for (const panel of mainTabPanels) {
+      const activePanel = panel.dataset["tabPanel"] === target;
+      panel.classList.toggle("active", activePanel);
+      panel.hidden = !activePanel;
+    }
+    if (updateHash) updateBrowserUrl();
+  }
+
+  for (const btn of mainTabButtons) {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset["mainTab"];
+      if (id) switchMainTab(id);
+    });
+  }
+
+  const initialHash = window.location.hash.replace(/^#/u, "");
+  switchMainTab(initialHash || "overview", false);
+
+  window.addEventListener("hashchange", () => {
+    const nextHash = window.location.hash.replace(/^#/u, "");
+    if (nextHash) switchMainTab(nextHash, false);
+  });
+
+  async function request(path: string, signal: AbortSignal, data?: object, method = "POST"): Promise<Response> {
+    const effectiveMethod = data ? method : "GET";
+    const headers: Record<string, string> = {
+      [workspaceHeader]: workspace,
+      ...(data ? { "content-type": "application/json", "x-aicr-csrf": "1" } : {}),
+    };
+    const result = await fetch(path, {
+      headers,
+      credentials: "same-origin",
+      ...(data ? { method: effectiveMethod, body: JSON.stringify(data) } : {}),
+      signal,
+      cache: "no-store",
+    });
+    if (!result.ok) {
+      let code: string | undefined;
+      try {
+        const parsed = await result.clone().json() as { readonly code?: string };
+        code = parsed.code;
+      } catch {
+        // non-JSON error
+      }
+      throw (code ? { status: result.status, code } satisfies HttpStatusError : result.status);
+    }
+    return result;
+  }
+
+  function errorStatus(error: unknown): { readonly status: number; readonly code?: string } {
+    if (typeof error === "number") return { status: error };
+    if (error && typeof error === "object" && "status" in error && typeof (error as HttpStatusError).status === "number") {
+      return error as HttpStatusError;
+    }
+    return { status: 0 };
+  }
+
+  const pluginPanel = document.querySelector<HTMLElement>("[data-plugin-data]");
+  const pluginData = pluginPanel ? mountPluginDataPanel(pluginPanel, { request, t, summarize }) : undefined;
+
   const evalPanels = mountEvalPanels(
     document.querySelector<HTMLElement>("[data-skill-comparison-panel]"),
     document.querySelector<HTMLElement>("[data-knowledge-comparison-panel]"),
@@ -168,31 +271,41 @@ function mountLiveReview() {
         totalUnits: a.totalUnits,
       })),
       onOpenRun: (runId) => {
+        switchMainTab("live");
         const btn = runButtonMap.get(runId);
-        if (btn) {
-          openRun(runId, btn);
-          document.getElementById("live")?.scrollIntoView({ behavior: "instant" });
-        }
+        if (btn) openRun(runId, btn);
+        else openRun(runId);
       },
     },
   );
 
-  let workspace = "";
-  let token = "";
-  let next: string | undefined;
-  let listing: AbortController | undefined;
-  let active: AbortController | undefined;
-  let poll: number | undefined;
-  let operations: AbortController | undefined;
-  let suggestionAccess: AbortController | undefined;
-  let rerenderActiveRun: (() => void) | undefined;
-  let lastOperationsData: WorkspaceOperationsView | undefined;
-  const pluginPanel = document.querySelector<HTMLElement>("[data-plugin-data]");
-  const pluginData = pluginPanel ? mountPluginDataPanel(pluginPanel, { request, t, summarize }) : undefined;
+  const opsPanels = mountOpsPanels({
+    request,
+    t,
+    summarize,
+    getWorkspace: () => workspace,
+    onSwitchWorkspace: (nextWs) => {
+      if (nextWs && nextWs !== workspace) {
+        selectWorkspace(nextWs);
+      }
+    },
+    onOpenRun: (runId) => {
+      switchMainTab("live");
+      const btn = runButtonMap.get(runId);
+      if (btn) openRun(runId, btn);
+      else openRun(runId);
+    },
+    onGenerationChanged: (gen, baseVer) => {
+      activeGeneration = gen;
+      if (baseVer) baselineVersion = baseVer;
+      renderGenerationBadge();
+    },
+  });
 
   function applyLocaleInPlace(locale: string) {
     const dict = allLocales[locale];
     if (!dict) return;
+    currentLocale = locale;
     messages = dict;
     document.documentElement.lang = locale;
     document.title = t("app.title");
@@ -200,7 +313,6 @@ function mountLiveReview() {
       const key = node.dataset["i18n"];
       if (key) node.textContent = t(key);
     }
-    // Update aria-labels on evaluation lists to maintain bilingual accessibility parity
     const ariaMap: Record<string, string> = {
       skill_selection: "evaluation.title",
       skill_full_review: "evaluation.skill_full_review_title",
@@ -224,9 +336,12 @@ function mountLiveReview() {
       if (labelKey) listEl.setAttribute("aria-label", t(labelKey));
     }
     audits.setAttribute("aria-label", t("knowledge.audit_title"));
+    renderGenerationBadge();
     if (lastOperationsData) renderOperationsView(lastOperationsData);
     evalPanels.rerender();
+    opsPanels.rerender();
     rerenderActiveRun?.();
+    updateBrowserUrl();
   }
 
   for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-switch-locale]")) {
@@ -234,11 +349,22 @@ function mountLiveReview() {
       const targetLocale = link.dataset["switchLocale"];
       if (!targetLocale || !allLocales[targetLocale]) return;
       ev.preventDefault();
-      const nextUrl = `/admin?locale=${encodeURIComponent(targetLocale)}${window.location.hash}`;
-      window.history.pushState(null, "", nextUrl);
       applyLocaleInPlace(targetLocale);
     });
   }
+
+  logoutBtn.addEventListener("click", () => {
+    logoutBtn.disabled = true;
+    void fetch("/api/admin/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-aicr-csrf": "1" },
+      body: "{}",
+      cache: "no-store",
+    }).finally(() => {
+      window.location.assign(`/admin?locale=${encodeURIComponent(currentLocale)}`);
+    });
+  });
 
   function clearOperations() {
     operations?.abort();
@@ -367,38 +493,6 @@ function mountLiveReview() {
     inputReceipts.hidden = true;
   }
 
-  async function request(path: string, signal: AbortSignal, data?: object, method = "POST"): Promise<Response> {
-    const result = await fetch(path, {
-      headers: {
-        authorization: `Bearer ${token}`,
-        [workspaceHeader]: workspace,
-        ...(data ? { "content-type": "application/json" } : {}),
-      },
-      ...(data ? { method, body: JSON.stringify(data) } : {}),
-      signal,
-      cache: "no-store",
-    });
-    if (!result.ok) {
-      let code: string | undefined;
-      try {
-        const parsed = await result.clone().json() as { readonly code?: string };
-        code = parsed.code;
-      } catch {
-        // non-JSON error
-      }
-      throw (code ? { status: result.status, code } satisfies HttpStatusError : result.status);
-    }
-    return result;
-  }
-
-  function errorStatus(error: unknown): { readonly status: number; readonly code?: string } {
-    if (typeof error === "number") return { status: error };
-    if (error && typeof error === "object" && "status" in error && typeof (error as HttpStatusError).status === "number") {
-      return error as HttpStatusError;
-    }
-    return { status: 0 };
-  }
-
   function button(container: HTMLElement, label: string, action: (item: HTMLButtonElement) => void, selected?: boolean) {
     const row = document.createElement("li");
     const item = document.createElement("button");
@@ -413,9 +507,12 @@ function mountLiveReview() {
 
   function showError(error: unknown, options: { readonly preserveRunOnExpired?: boolean } = {}) {
     const { status: codeNum } = errorStatus(error);
-    if (codeNum === 401 || codeNum === 403) {
+    if (codeNum === 401) {
+      window.location.assign(`/admin?locale=${encodeURIComponent(currentLocale)}`);
+      return;
+    }
+    if (codeNum === 403) {
       closeDetail();
-      token = "";
       clearOperations();
       pluginData?.clear();
       list.hidden = true;
@@ -423,7 +520,7 @@ function mountLiveReview() {
     } else if (codeNum === 410 && !options.preserveRunOnExpired) {
       closeDetail();
     }
-    status.textContent = codeNum === 410 ? t("status.expired") : codeNum === 401 || codeNum === 403 ? t("status.denied") : t("live.load_error");
+    status.textContent = codeNum === 410 ? t("status.expired") : codeNum === 403 ? t("status.denied") : t("live.load_error");
   }
 
   function renderStructuredInspector(event: TimelineEventHeader, rawText: string) {
@@ -436,7 +533,6 @@ function mountLiveReview() {
       parsed = undefined;
     }
 
-    // 1. Model 429 retry metadata card (review-live.svg)
     if (event.type === "model.retry_scheduled" && parsed) {
       const card = document.createElement("div");
       card.className = "inspector-card";
@@ -475,7 +571,6 @@ function mountLiveReview() {
       return;
     }
 
-    // 2. 3-stage Tool Call Inspector (review-replay.svg)
     if (event.type.startsWith("tool.") && parsed) {
       const card = document.createElement("div");
       card.className = "inspector-card";
@@ -500,7 +595,6 @@ function mountLiveReview() {
       return;
     }
 
-    // 3. Context Compaction diff card (review-replay.svg)
     if (event.type === "context.compaction_committed" && parsed) {
       const card = document.createElement("div");
       card.className = "inspector-card";
@@ -520,7 +614,7 @@ function mountLiveReview() {
     }
   }
 
-  function openRun(runId: string, selection: HTMLButtonElement) {
+  function openRun(runId: string, selection?: HTMLButtonElement) {
     closeDetail();
     for (const item of reviews.querySelectorAll("button")) item.setAttribute("aria-pressed", String(item === selection));
     const controller = new AbortController();
@@ -623,7 +717,7 @@ function mountLiveReview() {
         runSummary = data;
         renderRunHeaderAndTab();
       } catch {
-        // non-fatal if summary endpoint unavailable
+        // non-fatal
       }
     }
 
@@ -904,7 +998,6 @@ function mountLiveReview() {
 
     async function ingestEvent(event: TimelineEventHeader): Promise<boolean> {
       if (seenSeqs.has(event.seq)) return false;
-      // Gap & out-of-order detection (`lastContiguousSeq`)
       if (lastContiguousSeq > 0 && event.seq > lastContiguousSeq + 1) {
         bufferedOutOfOrder.set(event.seq, event);
         gapBanner.textContent = summarize("live.gap_detected", { from: lastContiguousSeq + 1, to: event.seq - 1 });
@@ -916,7 +1009,7 @@ function mountLiveReview() {
             if (!seenSeqs.has(ev.seq)) bufferedOutOfOrder.set(ev.seq, ev);
           }
         } catch {
-          // retry backfill next cycle
+          // retry next cycle
         }
       } else {
         bufferedOutOfOrder.set(event.seq, event);
@@ -992,7 +1085,6 @@ function mountLiveReview() {
         if (controller.signal.aborted) return;
         const err = errorStatus(error);
         if (err.status === 410) {
-          // Retain non-body summary/report/deliveries/knowledge even after 7-day detail body expiry!
           expiredBanner.textContent = t("live.expired_summary_banner");
           expiredBanner.hidden = false;
           void loadRunSummary();
@@ -1025,6 +1117,7 @@ function mountLiveReview() {
       if (!cursor) {
         loadedRuns = [];
         runButtonMap.clear();
+        reviews.replaceChildren();
       }
       for (const review of page.items) {
         loadedRuns.push(review);
@@ -1044,6 +1137,7 @@ function mountLiveReview() {
       const response = await request(skillSuggestionsPath, controller.signal);
       const { items } = await response.json() as { readonly items: readonly SkillSuggestionSummary[] };
       if (controller.signal.aborted) return;
+      skillSuggestions.replaceChildren();
       for (const item of items) {
         const row = document.createElement("li");
         const text = document.createElement("span");
@@ -1082,13 +1176,9 @@ function mountLiveReview() {
     }
   }
 
-  access.onsubmit = (event) => {
-    event.preventDefault();
+  function loadWorkspaceData() {
     closeDetail();
     clearOperations();
-    workspace = workspaceField.value.trim();
-    token = tokenField.value.trim();
-    tokenField.value = "";
     reviews.replaceChildren();
     list.hidden = true;
     status.textContent = t("live.loading");
@@ -1096,9 +1186,60 @@ function mountLiveReview() {
     void loadOperations();
     void loadSkillSuggestions();
     void pluginData?.load(workspace);
-  };
+    void opsPanels.loadAll();
+  }
+
+  function selectWorkspace(nextWs: string) {
+    workspace = nextWs;
+    if ([...workspaceSelect.options].some((o) => o.value === nextWs)) {
+      workspaceSelect.value = nextWs;
+    }
+    updateBrowserUrl();
+    loadWorkspaceData();
+  }
+
+  workspaceSelect.addEventListener("change", () => {
+    selectWorkspace(workspaceSelect.value);
+  });
+
   more.onclick = () => { if (next) void loadReviews(next); };
-  window.addEventListener("pagehide", () => { listing?.abort(); closeDetail(); clearOperations(); pluginData?.clear(); token = ""; });
+  window.addEventListener("pagehide", () => {
+    listing?.abort();
+    closeDetail();
+    clearOperations();
+    pluginData?.clear();
+    opsPanels.clear();
+  });
+
+  // Bootstrap authenticated session & auto-load authorized workspace without requiring token input!
+  void fetch("/api/admin/session", { credentials: "same-origin", cache: "no-store" })
+    .then(async (res) => {
+      if (res.status === 401) {
+        window.location.assign(`/admin?locale=${encodeURIComponent(currentLocale)}`);
+        return;
+      }
+      if (!res.ok) return;
+      const session = await res.json() as AdminSessionView;
+      if (!session.authenticated) {
+        window.location.assign(`/admin?locale=${encodeURIComponent(currentLocale)}`);
+        return;
+      }
+      if (session.principal) {
+        currentUserBadge.textContent = `${session.principal.displayName}${session.role ? ` (${session.role})` : ""}`;
+      }
+      const listWs = session.workspaces.length ? session.workspaces : ["default"];
+      const urlWs = new URLSearchParams(window.location.search).get("workspace");
+      const chosen = urlWs && listWs.includes(urlWs) ? urlWs
+        : listWs.includes(workspace) ? workspace
+          : listWs[0]!;
+      workspaceSelect.replaceChildren(...listWs.map((ws) => new Option(ws, ws, false, ws === chosen)));
+      workspace = chosen;
+      updateBrowserUrl();
+      loadWorkspaceData();
+    })
+    .catch(() => {
+      loadWorkspaceData();
+    });
 }
 
-mountLiveReview();
+mountDashboardApp();

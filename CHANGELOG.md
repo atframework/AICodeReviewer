@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
+### Added
+
+- **Admin Dashboard Login Gate & Persistent Sessions**: Unauthenticated `GET /` and `GET /admin` now render only the bilingual `#login-view` with zero leakage of plugin manifests, mounted routes, templates, workspace names, config generations, or runtime metrics. Added `POST /api/admin/login` (supports both `scrypt:<salt>:<hex>` and `sha256:<hex>` hashes, per-IP/user login failure throttling, redacted auth audit logs, and SHA-256-only session persistence in transactional `admin_sessions` with default 28,800s TTL configurable via `plugin_platform.admin.session_ttl_seconds` or `AICR_ADMIN_SESSION_TTL_SECONDS`), `POST /api/admin/logout`, `GET /api/admin/session`, `HttpOnly; SameSite=Lax; Path=/` cookies (auto-`Secure` over TLS or `X-Forwarded-Proto: https`), Same-Origin/CSRF checks for mutating cookie requests, and full Cookie + Bearer dual authentication across all `/api/admin/*` endpoints (including `/api/admin/runs*` and SSE streams).
+- **Operational Observation APIs & Shared+Workspace Route Aggregation**: Added redacted `/api/admin/overview`, `/api/admin/workspaces`, `/api/admin/models` (provider bindings with credential env name & injected status only, never secret values, plus complex/simple slot chains), `/api/admin/events` (7-day retention sweep), `/api/admin/queue` with authorized dead-letter retry (`POST /api/admin/queue/:jobId/retry`) and cancellation (`POST /api/admin/queue/:jobId/cancel`), and `/api/admin/config/history`. Upgraded `GET /api/admin/routes` to aggregate both `shared` and `workspace` routes across authorized workspaces (`scope=all|workspace`).
+- **Complete Bilingual Plugin Templates (0 MISMATCH)**: Added all 22 missing `zh-CN` prompt/template files across `plugins/knowledge/llm-wiki`, `plugins/policy/skills`, and `plugins/policy/specialists`, exported real manifest scanners (`listLlmWikiTemplates`, `listSkillPolicyTemplates`, `listSpecialistTemplates`, `listImRenderTemplates`), and eliminated hardcoded template parity stubs so `GET /api/admin/templates` dynamically reports `locales: ["zh-CN", "en"]` and `parityOk: true` with safe content previews.
+- **Full 11-Tab Responsive Production Admin Console**: Upgraded `@aicr/dashboard` with a global top bar (authorized workspace selector, config baseline badge `File baseline (v1.0.0)` / `文件配置基线 (v1.0.0)` replacing `uninitialized`, in-place `zh-CN`/`en` switcher, user/role badge, sign-out) and 11 responsive tabs (Overview, Projects, Live & Replay, Events & Queue, Models, Plugins & Routes, Skills, Knowledge, Config with live preview/CAS publish/rollback, Templates with safe preview, Budget & Retention), verified with zero horizontal overflow at both desktop (`1440x900`) and narrow (`390x844`) viewports in Chromium.
+
+### Fixed
+
+- Fixed Node `--permission` ESM read-only allowlist in `@aicr/plugin-context-billion-context` so pnpm symlinked `node_modules` and `package.json` paths resolve cleanly inside the isolated context worker.
+- Deduplicated default workspace lists in `@aicr/cli` and `@aicr/server` bootstrap and allowed `X-Forwarded-Proto: https` for reverse-proxied manual skill confirmations.
+
 ## [1.0.0] - 2026-12-25
 
 ### Breaking Changes

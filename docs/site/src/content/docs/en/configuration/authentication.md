@@ -95,22 +95,17 @@ Both global and workspace keys are accepted — a request is allowed if it match
 
 ## Admin dashboard
 
-Set `admin.username_env` plus either `admin.password_env` or
-`admin.password_hash_env` to enable the built-in dashboard (observability and
-configuration management):
+Configure `AICR_ADMIN_USERNAME` together with `AICR_ADMIN_PASSWORD_HASH` (recommended) or `AICR_ADMIN_PASSWORD` in the deployment environment to enable username/password sign-in on the Admin Dashboard. You can also set `AICR_PLATFORM_ADMIN_TOKEN` for scripts or automation calling `/api/admin/*` with `Authorization: Bearer <token>`:
 
-- `GET /dashboard` and `GET /` serve the embedded SPA.
-- `POST /api/admin/login` returns a Bearer session token.
-- `GET /api/admin/stats` returns all-time, today, this-week, and this-month
-  statistics, plus project/provider/recent-run data.
+- Unauthenticated requests to `GET /` and `GET /admin` render only the bilingual sign-in view (`#login-view`) and expose no plugin lists, mounted routes, template names, workspace names, config generations, or runtime data.
+- `POST /api/admin/login` verifies credentials with failure throttling and redacted audit logging, stores only the SHA-256 digest of the session ID in the transactional `admin_sessions` collection, and issues an `HttpOnly; SameSite=Lax; Path=/` cookie (automatically adding `Secure` over HTTPS or `X-Forwarded-Proto: https`).
+- `POST /api/admin/logout` revokes the session and clears the cookie; `GET /api/admin/session` returns the signed-in principal, role, authorized workspaces, and expiry (HTTP 401 when unauthenticated).
+- Cookie-authenticated mutating requests (`POST`/`PUT`/`DELETE`/`PATCH`) enforce Same-Origin/CSRF checks. Every `/api/admin/*` endpoint enforces workspace authorization and accepts both session cookies and `Authorization: Bearer <token>`.
 
-Prefer `password_hash_env` (format `sha256:<hex>`) in production; raw password
-env is allowed for small internal deployments but is compared with a
-constant-time digest check, rate-limited, and never logged.
+Prefer `AICR_ADMIN_PASSWORD_HASH` (`scrypt:<salt>:<hex>` or `sha256:<hex>`, verified with constant-time comparison) in production; repeated failures trigger per-IP/account throttling (HTTP 429), and raw passwords or session IDs are never written to logs or storage.
 
 :::note[Session TTL]
-The admin session TTL field is `session_ttl_seconds` (default `86400` = 24 hours).
-A field named `session_ttl_minutes` is ignored.
+The persisted admin session TTL is configured via `plugin_platform.admin.session_ttl_seconds` (default `28800` seconds = 8 hours, range `60..2592000`), and falls back to `AICR_ADMIN_SESSION_TTL_SECONDS` when omitted from `config.yaml`.
 :::
 
 ## Secrets: `.env` vs `config.yaml`

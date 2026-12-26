@@ -72,15 +72,18 @@ const pluginConfig = pluginWorkspaces.map((workspace) => `    ${workspace}:
           version: "1.0.0"
           config: { path: /integration/${workspace} }
 `).join("");
-writeFileSync(configPath, readFileSync(resolve("example/config.plugin-platform.yaml"), "utf8")
-  .replace("  host:\n", "  host:\n    local_review_operators:\n      browser-operator:\n        password_hash_env: AICR_BROWSER_OPERATOR_HASH\n        workspaces: [default]\n")
-  .replace("  workspaces:\n", `  workspaces:\n${pluginConfig}    default:\n      git_repositories:\n        browser/review: ./review-fixture\n        browser/interactive: ./review-fixture\n        browser/skill: ./review-fixture\n        browser/plan: ./review-fixture\n`));
 
 const model = createServer((req, res) => {
   const chunks = [];
   req.on("data", (chunk) => chunks.push(chunk));
   req.once("end", () => {
-    const { messages } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const { messages, tools: reqTools = [] } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const wireToolName = (logicalName) => {
+      const match = reqTools.find((t) =>
+        t?.function?.name === logicalName || (t?.function?.description ?? "").startsWith(`[${logicalName}] `)
+      );
+      return match?.function?.name ?? logicalName;
+    };
     const text = messages.filter(({ role }) => role === "user").map(({ content }) => content).join("\n");
     const manual = text.includes("Review repository browser/skill");
     const approved = text.includes("BROWSER_CONFIRMED_GREETING_POLICY");
@@ -94,7 +97,7 @@ const model = createServer((req, res) => {
     };
     else if (planning && toolResults === 1) tool = { name: "aicr.request_evidence_check", args: { path: "sample.ts", line: 1 } };
     const tools = tool ? [{ id: manual ? "review-context" : tool.name + "-" + toolResults, type: "function",
-      function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] : [];
+      function: { name: wireToolName(tool.name), arguments: JSON.stringify(tool.args) } }] : [];
     const reply = () => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
@@ -114,6 +117,31 @@ const model = createServer((req, res) => {
 });
 model.listen(0, "127.0.0.1");
 await once(model, "listening");
+const modelEndpoint = `http://127.0.0.1:${model.address().port}/v1`;
+const allFixtureWs = "[default, payments-core, docs-sandbox, plugins-desktop, plugins-narrow]";
+const modelBindingsYaml = `    model_bindings:
+      anthropic-claude:
+        provider: openai_compatible
+        endpoint: "${modelEndpoint}"
+        model: "fixture-primary"
+        api_key_env: AICR_FIXTURE_MODEL_KEY
+        workspaces: ${allFixtureWs}
+        input_per_mtok_micros: 3000000
+        output_per_mtok_micros: 15000000
+      openai-compatible-backup:
+        provider: openai_compatible
+        endpoint: "${modelEndpoint}"
+        model: "fixture-backup"
+        api_key_env: AICR_FIXTURE_MODEL_KEY
+        workspaces: ${allFixtureWs}
+        input_per_mtok_micros: 1000000
+        output_per_mtok_micros: 4000000
+`;
+writeFileSync(configPath, readFileSync(resolve("example/config.plugin-platform.yaml"), "utf8")
+  .replaceAll("\r\n", "\n")
+  .replace("  host:\n", `  host:\n${modelBindingsYaml}    local_review_operators:\n      browser-operator:\n        password_hash_env: AICR_BROWSER_OPERATOR_HASH\n        workspaces: [default]\n`)
+  .replace("    payments-core:\n", `    payments-core:\n      webhooks:\n        - provider: "github"\n          secret_env: "AICR_FIXTURE_GH_SECRET"\n          repositories: ["org/payments"]\n`)
+  .replace("  workspaces:\n", `  workspaces:\n${pluginConfig}    default:\n      git_repositories:\n        browser/review: ./review-fixture\n        browser/interactive: ./review-fixture\n        browser/skill: ./review-fixture\n        browser/plan: ./review-fixture\n`));
 
 const child = spawn(
   process.execPath,
@@ -129,20 +157,33 @@ const child = spawn(
     "--port",
     "18080",
     "--model-base-url",
-    `http://127.0.0.1:${model.address().port}/v1`,
+    modelEndpoint,
     "--admin-token",
     "tok_pw_plugin_platform_admin",
     "--api-token",
     "tok_pw_plugin_platform_api",
   ],
-  { stdio: "inherit", windowsHide: true, env: { ...process.env, AICR_BROWSER_OPERATOR_HASH: hashPassword("browser-review-fixture") } },
+  {
+    stdio: "inherit",
+    windowsHide: true,
+    env: {
+      ...process.env,
+      AICR_BROWSER_OPERATOR_HASH: hashPassword("browser-review-fixture"),
+      AICR_ADMIN_USERNAME: "pw-admin",
+      AICR_ADMIN_PASSWORD: "pw-admin-secret",
+      AICR_FIXTURE_MODEL_KEY: "fixture-secret-key-do-not-leak",
+      AICR_FIXTURE_GH_SECRET: "fixture-gh-webhook-secret",
+    },
+  },
 );
 
 const shutdown = () => {
+  model.close();
   if (child.exitCode === null) child.kill("SIGTERM");
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 child.on("exit", (code) => {
+  model.close();
   process.exit(code ?? 0);
 });

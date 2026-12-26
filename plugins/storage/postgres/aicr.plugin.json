@@ -1,13 +1,27 @@
 {
   "id": "aicr.storage.postgres",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "stateStore", "id": "postgres", "version": 1 },
-    { "port": "configStore", "id": "postgres", "version": 1 },
-    { "port": "queue", "id": "postgres", "version": 1 }
+    {
+      "port": "stateStore",
+      "id": "postgres",
+      "version": 1
+    },
+    {
+      "port": "configStore",
+      "id": "postgres",
+      "version": 1
+    },
+    {
+      "port": "queue",
+      "id": "postgres",
+      "version": 1
+    }
   ],
   "requires": [],
   "permissions": [

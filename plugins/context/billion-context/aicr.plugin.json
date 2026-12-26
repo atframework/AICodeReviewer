@@ -1,17 +1,32 @@
 {
   "id": "aicr.context.billion-context",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "sessionMemory", "id": "billion-context", "version": 1 },
-    { "port": "compactor", "id": "billion-context", "version": 1 }
+    {
+      "port": "sessionMemory",
+      "id": "billion-context",
+      "version": 1
+    },
+    {
+      "port": "compactor",
+      "id": "billion-context",
+      "version": 1
+    }
   ],
   "permissions": [
     "storage:run_private"
   ],
   "data": [
-    { "id": "acp-blocks", "kind": "rebuildable", "schemaVersion": 1, "storage": "filesystem" }
+    {
+      "id": "acp-blocks",
+      "kind": "rebuildable",
+      "schemaVersion": 1,
+      "storage": "filesystem"
+    }
   ]
 }

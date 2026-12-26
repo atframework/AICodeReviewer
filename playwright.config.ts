@@ -22,14 +22,14 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   projects: [
-    { name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } } },
+    { name: "desktop", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     // Both projects share one stateful fixture namespace, so entity-writing
     // Review fixtures distinguish the project in their event and target IDs.
     // The config lifecycle still runs once in the desktop project.
     {
       name: "narrow",
-      grep: /narrow viewport|opens execution details|localized follow-up|confirmed skill|uninstalls an approved trigger/u,
-      use: { ...devices["Desktop Chrome"], viewport: { width: 420, height: 800 } },
+      grep: /narrow viewport|opens execution details|localized follow-up|confirmed skill|uninstalls an approved trigger|all 11 admin tabs|login gate/u,
+      use: { ...devices["Desktop Chrome"], viewport: { width: 390, height: 844 } },
     },
   ],
   webServer: {

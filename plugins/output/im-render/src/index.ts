@@ -68,6 +68,28 @@ export function verifyImRenderLocaleParity(): BilingualParityReport {
   return validateBilingualParity(IM_RENDER_LOCALES["zh-CN"], IM_RENDER_LOCALES.en);
 }
 
+export function listImRenderTemplates(): readonly {
+  readonly owner: string;
+  readonly name: string;
+  readonly locales: readonly string[];
+  readonly parityOk: boolean;
+  readonly previews: Readonly<Record<string, string>>;
+}[] {
+  const parity = verifyImRenderLocaleParity();
+  return [
+    {
+      owner: "@aicr/plugin-output-im-render",
+      name: "im-summary",
+      locales: ["zh-CN", "en"],
+      parityOk: parity.ok,
+      previews: {
+        "zh-CN": Object.entries(IM_RENDER_LOCALES["zh-CN"]).map(([k, v]) => `${k}: ${v}`).join("\n"),
+        en: Object.entries(IM_RENDER_LOCALES.en).map(([k, v]) => `${k}: ${v}`).join("\n"),
+      },
+    },
+  ];
+}
+
 export function createImRenderPromptSource(): PromptSource {
   const resources: Resource[] = [
     { owner: "aicr.output.im-render", kind: "template", name: "im-summary", version: "1.0.0", locale: "zh-CN", digest: digestStructured(IM_RENDER_LOCALES["zh-CN"]), bodyRef: "im-summary:zh-CN" },

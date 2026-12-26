@@ -1,14 +1,32 @@
 {
   "id": "aicr.integration.gitlab",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "trigger", "id": "gitlab", "version": 1 },
-    { "port": "requestVerifier", "id": "gitlab", "version": 1 },
-    { "port": "output", "id": "gitlab", "version": 1 },
-    { "port": "feedback", "id": "gitlab", "version": 1 }
+    {
+      "port": "trigger",
+      "id": "gitlab",
+      "version": 1
+    },
+    {
+      "port": "requestVerifier",
+      "id": "gitlab",
+      "version": 1
+    },
+    {
+      "port": "output",
+      "id": "gitlab",
+      "version": 1
+    },
+    {
+      "port": "feedback",
+      "id": "gitlab",
+      "version": 1
+    }
   ],
   "requires": [],
   "permissions": [

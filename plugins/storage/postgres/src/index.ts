@@ -19,6 +19,8 @@ import type {
   ConfigStore,
   OutboxEntry,
   Queue,
+  QueueInspectionResult,
+  QueueJobInspection,
   QueueLease,
   StatePrecondition,
   StateRow,
@@ -572,6 +574,102 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
 
     async deadLetter(input, call) {
       return finishLease(input, call, "dead_letter", undefined, input.reasonCode);
+    },
+
+    async inspect(input): Promise<QueueInspectionResult> {
+      const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+      const res = await pool.query<{
+        readonly job_id: string;
+        readonly topic: string;
+        readonly workspace: string;
+        readonly job_key: string;
+        readonly payload_json: unknown;
+        readonly due_at: string | number;
+        readonly priority: number;
+        readonly attempts: number;
+        readonly status: string;
+        readonly expires_at: string | number | null;
+        readonly reason_code: string | null;
+      }>(
+        `SELECT job_id, topic, workspace, job_key, payload_json, due_at, priority, attempts, status, expires_at, reason_code
+         FROM aicr_queue_jobs WHERE namespace = $1 AND ($2::text IS NULL OR workspace = $2)
+         ORDER BY due_at DESC, job_id DESC`,
+        [ns, input.workspaceUid ?? null],
+      );
+      const summary = { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 };
+      const items: QueueJobInspection[] = [];
+      for (const row of res.rows) {
+        const normalized: QueueJobInspection["status"] =
+          row.status === "dead_letter" ? "dead"
+            : row.status === "acked" ? "completed"
+              : row.status === "cancelled" ? "cancelled"
+                : row.status === "leased" ? "leased"
+                  : row.attempts > 0 ? "retrying" : "queued";
+        if (normalized === "queued") summary.queued += 1;
+        else if (normalized === "retrying") summary.retrying += 1;
+        else if (normalized === "leased") summary.leased += 1;
+        else if (normalized === "dead") summary.dead += 1;
+        else if (normalized === "completed") summary.completed += 1;
+
+        if (input.status && input.status !== "all" && normalized !== input.status) continue;
+        if (items.length >= limit) continue;
+        const payloadObj = row.payload_json && typeof row.payload_json === "object" ? row.payload_json as { readonly runId?: unknown } : null;
+        const runId = typeof payloadObj?.runId === "string" ? payloadObj.runId : undefined;
+        items.push({
+          jobId: row.job_id,
+          topic: row.topic,
+          workspace: row.workspace,
+          key: row.job_key,
+          status: normalized,
+          attempts: row.attempts,
+          priority: row.priority,
+          dueAt: Number(row.due_at),
+          leaseExpiresAt: row.expires_at !== null ? Number(row.expires_at) : null,
+          lastReason: row.reason_code,
+          ...(runId ? { runId } : {}),
+        });
+      }
+      return { summary, items };
+    },
+
+    async retryDeadJob(input, call): Promise<Receipt> {
+      return withTx(async (client) => {
+        const at = await queueNow(client);
+        const cur = await client.query<{ status: string }>(
+          "SELECT status FROM aicr_queue_jobs WHERE namespace = $1 AND job_id = $2 AND workspace = $3 FOR UPDATE",
+          [ns, input.jobId, input.workspaceUid],
+        );
+        const row = cur.rows[0];
+        if (!row) throw createSdkError(ErrorCode.NotFound, "errors.queue_job_not_found");
+        if (row.status !== "dead_letter") throw createSdkError(ErrorCode.Conflict, "errors.queue_job_not_dead");
+        await client.query(
+          `UPDATE aicr_queue_jobs SET status = 'queued', due_at = $3, lease_id = NULL, holder_id = NULL, expires_at = NULL, reason_code = 'admin_retried'
+           WHERE namespace = $1 AND job_id = $2`,
+          [ns, input.jobId, at],
+        );
+        return { id: input.jobId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured(input) };
+      });
+    },
+
+    async cancelJob(input, call): Promise<Receipt> {
+      return withTx(async (client) => {
+        const at = await queueNow(client);
+        const cur = await client.query<{ status: string }>(
+          "SELECT status FROM aicr_queue_jobs WHERE namespace = $1 AND job_id = $2 AND workspace = $3 FOR UPDATE",
+          [ns, input.jobId, input.workspaceUid],
+        );
+        const row = cur.rows[0];
+        if (!row) throw createSdkError(ErrorCode.NotFound, "errors.queue_job_not_found");
+        if (row.status === "acked" || row.status === "cancelled") {
+          throw createSdkError(ErrorCode.Conflict, "errors.queue_job_terminal");
+        }
+        await client.query(
+          `UPDATE aicr_queue_jobs SET status = 'cancelled', lease_id = NULL, holder_id = NULL, expires_at = NULL, reason_code = 'admin_cancelled'
+           WHERE namespace = $1 AND job_id = $2`,
+          [ns, input.jobId],
+        );
+        return { id: input.jobId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured(input) };
+      });
     },
   };
 

@@ -1,14 +1,31 @@
 {
   "id": "aicr.auth.local",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "authenticator", "id": "local", "version": 1 },
-    { "port": "requestVerifier", "id": "local", "version": 1 },
-    { "port": "authorizer", "id": "local", "version": 1 }
+    {
+      "port": "authenticator",
+      "id": "local",
+      "version": 1
+    },
+    {
+      "port": "requestVerifier",
+      "id": "local",
+      "version": 1
+    },
+    {
+      "port": "authorizer",
+      "id": "local",
+      "version": 1
+    }
   ],
   "requires": [],
-  "permissions": ["auth.verify", "auth.decide"]
+  "permissions": [
+    "auth.verify",
+    "auth.decide"
+  ]
 }

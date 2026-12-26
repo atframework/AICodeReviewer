@@ -78,6 +78,21 @@ export interface MountedRouteSummary {
   readonly authMode: Route["authMode"];
 }
 
+export interface IngressEventReport {
+  readonly at: number;
+  readonly workspaceId: WorkspaceId;
+  readonly instanceId: InstanceId;
+  readonly contributionId: ContributionId;
+  readonly method: string;
+  readonly path: string;
+  readonly repositoryId?: string;
+  readonly eventType?: string;
+  readonly status: "accepted" | "deduplicated" | "ignored" | "rejected";
+  readonly reasonCode?: string;
+  readonly runId?: string;
+  readonly httpStatus: number;
+}
+
 export interface PluginHttpRouterOptions {
   readonly pluginHost: PluginHost;
   readonly assertRouteActive?: (route: MountedRouteSummary, call: Call) => Promise<void>;
@@ -96,6 +111,7 @@ export interface PluginHttpRouterOptions {
     },
     call: Call,
   ) => Promise<Receipt>;
+  readonly onIngressEvent?: (event: IngressEventReport) => void | Promise<void>;
   readonly now?: () => number;
 }
 
@@ -235,6 +251,15 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
     };
   }
 
+  async function reportIngress(event: IngressEventReport): Promise<void> {
+    if (!options.onIngressEvent) return;
+    try {
+      await options.onIngressEvent(event);
+    } catch {
+      // Auxiliary redacted event telemetry must never break ingress replies
+    }
+  }
+
   return {
     async syncFromHost(generation?: GenerationId): Promise<readonly MountedRouteSummary[]> {
       const genId = generation ?? options.pluginHost.getActiveGeneration();
@@ -333,6 +358,10 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
 
       // Live revocation check (immediate cutoff even before generation reload!)
       if (!options.pluginHost.isAuthorized(matched.workspaceId, matched.instanceId)) {
+        await reportIngress({
+          at: now(), workspaceId: matched.workspaceId, instanceId: matched.instanceId, contributionId: matched.contributionId,
+          method, path: rawPath, status: "rejected", reasonCode: ROUTE_REVOKED, httpStatus: 403,
+        });
         sendJson(res, 403, {
           code: ErrorCode.Denied,
           message: ROUTE_REVOKED,
@@ -344,8 +373,14 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
           await options.assertRouteActive(toSummary(matched), makeCall(matched.workspaceId, matched.instanceId, matched.generation, matched.timeoutMs));
         } catch (error) {
           const denied = error instanceof SdkError && error.code === ErrorCode.Denied;
-          sendJson(res, denied ? 403 : 503, { code: denied ? ErrorCode.Denied : ErrorCode.TransportError,
-            message: denied ? ROUTE_REVOKED : "plugin_route_binding_unavailable" });
+          const httpStatus = denied ? 403 : 503;
+          const reasonCode = denied ? ROUTE_REVOKED : "plugin_route_binding_unavailable";
+          await reportIngress({
+            at: now(), workspaceId: matched.workspaceId, instanceId: matched.instanceId, contributionId: matched.contributionId,
+            method, path: rawPath, status: "rejected", reasonCode, httpStatus,
+          });
+          sendJson(res, httpStatus, { code: denied ? ErrorCode.Denied : ErrorCode.TransportError,
+            message: reasonCode });
           return true;
         }
       }
@@ -490,15 +525,45 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
           (accepted) => accepted.id,
         );
         const reply = await dispatch(() => route.trigger.ack(receipt, call));
+        const firstIntent = intents[0];
+        const eventStatus: IngressEventReport["status"] =
+          receipt.state === "rejected" ? "rejected"
+            : intents.length === 0 ? "ignored"
+              : receipt.reasonCode === "deduplicated" ? "deduplicated"
+                : "accepted";
+        await reportIngress({
+          at: now(),
+          workspaceId: (firstIntent?.workspaceId ?? route.workspaceId) as WorkspaceId,
+          instanceId: (firstIntent?.sourceInstanceId ?? route.instanceId) as InstanceId,
+          contributionId: route.contributionId,
+          method,
+          path: rawPath,
+          ...(firstIntent?.repositoryId ? { repositoryId: firstIntent.repositoryId } : {}),
+          ...(firstIntent?.targetKind ? { eventType: `${firstIntent.targetKind}:${firstIntent.action}` } : {}),
+          status: eventStatus,
+          ...(receipt.reasonCode ? { reasonCode: receipt.reasonCode } : {}),
+          ...(intents.length > 0 && receipt.state === "confirmed" ? { runId: receipt.id } : {}),
+          httpStatus: reply.status,
+        });
         sendJson(res, reply.status, reply.body, reply.headers);
         return true;
       } catch (err) {
         if (!options.pluginHost.isAuthorized(route.workspaceId, route.instanceId) ||
             (err instanceof SdkError && err.messageKey === ROUTE_REVOKED)) {
+          await reportIngress({
+            at: now(), workspaceId: route.workspaceId, instanceId: route.instanceId, contributionId: route.contributionId,
+            method, path: rawPath, status: "rejected", reasonCode: ROUTE_REVOKED, httpStatus: 403,
+          });
           sendJson(res, 403, { code: ErrorCode.Denied, message: ROUTE_REVOKED });
         } else {
           const code = err instanceof SdkError ? err.code : ErrorCode.InternalError;
-          sendJson(res, ROUTE_FAILURE_STATUS[code] ?? 500, { code, message: err instanceof SdkError ? err.messageKey : "plugin_route_failed" });
+          const httpStatus = ROUTE_FAILURE_STATUS[code] ?? 500;
+          const reasonCode = err instanceof SdkError ? err.messageKey : "plugin_route_failed";
+          await reportIngress({
+            at: now(), workspaceId: route.workspaceId, instanceId: route.instanceId, contributionId: route.contributionId,
+            method, path: rawPath, status: "rejected", reasonCode, httpStatus,
+          });
+          sendJson(res, httpStatus, { code, message: reasonCode });
         }
         return true;
       } finally {

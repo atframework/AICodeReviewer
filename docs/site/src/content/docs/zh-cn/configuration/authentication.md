@@ -89,20 +89,17 @@ workspaces:
 
 ## 管理后台管理员
 
-设置 `admin.username_env` 加 `admin.password_env` 或 `admin.password_hash_env`
-以启用内置管理后台（可观测性与配置管理）：
+在部署环境中设置 `AICR_ADMIN_USERNAME` 以及 `AICR_ADMIN_PASSWORD_HASH`（推荐）或 `AICR_ADMIN_PASSWORD` 以启用管理端用户名/密码登录；也可同时设置 `AICR_PLATFORM_ADMIN_TOKEN` 供脚本或自动化工具使用 `Authorization: Bearer <token>` 访问：
 
-- `GET /dashboard` 和 `GET /` 提供内嵌 SPA。
-- `POST /api/admin/login` 返回 Bearer session token。
-- `GET /api/admin/stats` 返回全部时间、今天、本周、本月统计，以及
-  project/provider/最近 run 数据。
+- 未登录访问 `GET /` 与 `GET /admin` 仅返回双语登录页（`#login-view`），不返回任何插件清单、动态路由、模板名、工作区名、配置世代或运行统计。
+- `POST /api/admin/login` 校验凭据并限流审计，成功后在事务库 `admin_sessions` 仅持久化 Session ID 的 SHA-256 摘要，并下发 `HttpOnly; SameSite=Lax; Path=/` Cookie（HTTPS 或 `X-Forwarded-Proto: https` 时自动附加 `Secure`）。
+- `POST /api/admin/logout` 吊销当前会话并清除 Cookie；`GET /api/admin/session` 返回当前主体、角色、已授权工作区与过期时间（未登录返回 HTTP 401）。
+- 所有通过 Cookie 鉴权的 `POST`/`PUT`/`DELETE`/`PATCH` 管理端写请求都会执行同源与 CSRF 防护校验；所有 `/api/admin/*` 接口均按工作区权限校验，同时兼容会话 Cookie 与 `Authorization: Bearer <token>`。
 
-生产环境优先使用 `password_hash_env`（格式 `sha256:<hex>`）；小型内网部署允许
-raw password env，但会用定长 digest 比较、限速，且绝不写入日志。
+生产环境优先使用 `AICR_ADMIN_PASSWORD_HASH`（支持 `scrypt:<salt>:<hex>` 与 `sha256:<hex>`，定长比较）；登录失败触发按 IP 与账号维度的节流（HTTP 429），密码与会话原文绝不写入日志或数据库。
 
 :::note[Session TTL]
-管理员 session TTL 字段是 `session_ttl_seconds`（默认 `86400` = 24 小时）。
-名为 `session_ttl_minutes` 的字段会被忽略。
+管理端持久化会话的有效期由 `plugin_platform.admin.session_ttl_seconds` 控制（默认 `28800` 秒 = 8 小时，范围 `60..2592000`），未在配置中设置时可由环境变量 `AICR_ADMIN_SESSION_TTL_SECONDS` 覆盖。
 :::
 
 ## 密钥：`.env` 与 `config.yaml`

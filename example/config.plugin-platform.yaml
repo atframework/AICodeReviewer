@@ -16,6 +16,10 @@ plugin_platform:
     # PostgreSQL 的连接串由指定的环境变量提供
     # connection_env: AICR_PLATFORM_POSTGRES_URL
 
+  # 可选的管理端登录会话策略（未设置时默认 28800 秒 / 8 小时，也可通过 AICR_ADMIN_SESSION_TTL_SECONDS 覆盖）
+  # admin:
+    # session_ttl_seconds: 28800
+
   # 可选的部署级链路接收端，启用后发送脱敏的运行统计。
   # telemetry:
     # 使用支持 HTTP/JSON 的链路接收地址。

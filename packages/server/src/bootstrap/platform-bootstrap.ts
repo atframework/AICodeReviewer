@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 
-import { createAdminControlPlaneHandler, DASHBOARD_ASSETS } from "@aicr/dashboard";
+import { createAdminControlPlaneHandler, createAdminSessionManager, DASHBOARD_ASSETS } from "@aicr/dashboard";
 import { makeSourceRef, reconcileTemporaryScopes, sweepTemporaryKnowledge } from "@aicr/knowledge";
 import { createLocalAuthBundle, type LocalAuthConfig } from "@aicr/plugin-auth-local";
 import { createBillionContextRecallTools, prepareBillionContextCandidate, supportsBillionContextIsolation } from "@aicr/plugin-context-billion-context";
@@ -80,6 +80,7 @@ import { configureKnowledgeRead } from "../workers/knowledge-read.js";
 import { configureReviewEvaluation } from "../workers/review-evaluation.js";
 import { configureSkillDrafts } from "../workers/skill-drafts.js";
 import { configureSkillSummaryRefresh } from "../workers/skill-summary-refresh.js";
+import { createAdminObservabilityService } from "./admin-observability.js";
 import { configureOutputChannels } from "./output-channels.js";
 import { scoreWithHostedPlugins } from "./hosted-knowledge-scorer.js";
 import { configureModelBindings, type ModelEndpointOptions } from "./model-bindings.js";
@@ -146,42 +147,42 @@ export interface PluginPlatformServerHandle {
 const BUILTIN_ADMIN_PLUGINS: readonly AdminContributionView[] = [
   {
     pluginId: "@aicr/plugin-storage-sqlite",
-    version: "1.0.0",
+    version: "1.1.0",
     fields: [{ key: "dbPath", kind: "text", labelKey: "fields.dbPath", required: true }],
     cards: [],
     actions: [],
   },
   {
     pluginId: "@aicr/plugin-storage-filesystem",
-    version: "1.0.0",
+    version: "1.1.0",
     fields: [{ key: "rootDir", kind: "text", labelKey: "fields.rootDir", required: true }],
     cards: [],
     actions: [],
   },
   {
     pluginId: "@aicr/plugin-knowledge-llm-wiki",
-    version: "1.0.0",
+    version: "1.1.0",
     fields: [],
     cards: [],
     actions: [],
   },
   {
     pluginId: "@aicr/plugin-knowledge-codegraph",
-    version: "1.0.0",
+    version: "1.1.0",
     fields: [],
     cards: [],
     actions: [],
   },
   {
     pluginId: "@aicr/plugin-output-http",
-    version: "1.0.0",
+    version: "1.1.0",
     fields: [{ key: "destination", kind: "text", labelKey: "fields.destination", required: true }],
     cards: [],
     actions: [],
   },
   {
     pluginId: "@aicr/plugin-telemetry-observability",
-    version: "1.0.0",
+    version: "1.1.0",
     fields: [],
     cards: [],
     actions: [],
@@ -654,6 +655,37 @@ export async function createPluginPlatformServer(
   }
 
   const installations = createPluginInstallations(storage.stateStore, pluginDataManager, now, blobStore.purgeAdapter.backendId);
+  const knownWorkspaces = ["default", ...Object.keys(loadedConfig?.plugin_platform.workspaces ?? {})];
+  const envTtlRaw = Number.parseInt(process.env["AICR_ADMIN_SESSION_TTL_SECONDS"] ?? "", 10);
+  const adminSessionTtlSeconds =
+    loadedConfig?.plugin_platform.admin?.session_ttl_seconds
+    ?? (Number.isSafeInteger(envTtlRaw) && envTtlRaw >= 60 ? envTtlRaw : undefined);
+  const adminSessions = createAdminSessionManager({
+    stateStore: storage.stateStore,
+    authenticator: auth.authenticator,
+    requestVerifier: auth.requestVerifier,
+    authorizer: auth.authorizer,
+    ...(adminSessionTtlSeconds !== undefined ? { sessionTtlSeconds: adminSessionTtlSeconds } : {}),
+    tokenAudience: "admin-api",
+    listKnownWorkspaces: () => knownWorkspaces,
+    isPrincipalValid(principal, credentialDigest) {
+      if (auth.isPrincipalRevoked(`${principal.domain}:${principal.externalId}`)) return false;
+      if (principal.domain === "local") {
+        const userStatus = auth.getUserStatus(principal.externalId);
+        if (!userStatus?.active) return false;
+        if (credentialDigest && userStatus.credentialDigest !== credentialDigest) return false;
+      }
+      return true;
+    },
+    getCredentialDigest(principal) {
+      return principal.domain === "local" ? auth.getUserStatus(principal.externalId)?.credentialDigest : undefined;
+    },
+    now,
+  });
+  const ingressHooks: {
+    sweep?: (call: Call) => Promise<void>;
+    record?: (event: Parameters<NonNullable<Parameters<typeof createPluginHttpRouter>[0]["onIngressEvent"]>>[0]) => Promise<void>;
+  } = {};
   const backgroundWorker = createBackgroundWorker({
     timelineStore,
     pluginDataManager,
@@ -666,6 +698,8 @@ export async function createPluginPlatformServer(
     sweepCodeGraph: async () => { await codegraph.sweepStaleIndexes(7 * 86_400_000); },
     scheduleKnowledgeAudits: (call) => knowledgeAudit.enqueueDue(call),
     sweepPluginInstallations: refreshPluginInstallations,
+    sweepAdminSessions: async (call) => { await adminSessions.sweepExpired(call); },
+    sweepIngressEvents: async (call) => { await ingressHooks.sweep?.(call); },
     async sweepTemporaryKnowledge(call) {
       if (vcs.source.changeStatus) {
         await reconcileTemporaryScopes({
@@ -716,6 +750,8 @@ export async function createPluginPlatformServer(
     timelineStore,
     requestVerifier: auth.requestVerifier,
     authorizer: auth.authorizer,
+    authenticateRequest: (req, call) => adminSessions.authenticateRequest(req, call),
+    enforceCsrf: (req, authMode) => adminSessions.enforceCsrf(req, authMode),
     listRuns: (workspaceUid, principal, cursor) => pipeline.listRuns(workspaceUid, principal, cursor),
     async getRunSummary(runId, workspaceUid, principal, call) {
       const { run, deliveries } = await pipeline.getRun(runId, workspaceUid, principal);
@@ -819,6 +855,7 @@ export async function createPluginPlatformServer(
     storeRawBody: (id, bytes, ref, call) => rawBodyStore.set(id, { bytes, ref, call }),
     deleteRawBody: (id) => rawBodyStore.delete(id),
     defaultVerifier: auth.requestVerifier,
+    onIngressEvent: (event) => ingressHooks.record?.(event),
     onIntents: async (intents, ctx, call): Promise<Receipt> => {
       if (draining) {
         return {
@@ -1052,7 +1089,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.0.0",
+        version: "1.1.0",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {
@@ -1074,10 +1111,51 @@ export async function createPluginPlatformServer(
     };
   }
 
+  const adminObservability = createAdminObservabilityService({
+    stateStore: storage.stateStore,
+    queue: storage.queue,
+    pipeline,
+    budgetLedger,
+    modelCapacity,
+    ...(loadedConfig ? { platformConfig: loadedConfig } : {}),
+    resolveWorkspaceConfig,
+    listMountedRoutes: () => pluginRouter.listMountedRoutes(),
+    sharedWebhookRoutes,
+    getActiveGeneration: async (call) => (await storage.configStore.history(undefined, call)).items[0]?.generation ?? null,
+    isDraining: () => draining,
+    reviewWorkers,
+    storageBackend: storageConfig?.backend ?? "sqlite",
+    now,
+  });
+  ingressHooks.record = (event) => adminObservability.recordIngressEvent(event, makeSystemCall());
+  ingressHooks.sweep = async (call) => { await adminObservability.sweepIngressEvents(call); };
+
   const adminControlPlane = createAdminControlPlaneHandler({
     configStore: storage.configStore,
+    stateStore: storage.stateStore,
+    authenticator: auth.authenticator,
+    sessionManager: adminSessions,
+    configBaselineVersion: loadedConfig?.plugin_platform.schema_version ?? "1.0.0",
+    listKnownWorkspaces: () => knownWorkspaces,
     requestVerifier: auth.requestVerifier,
     authorizer: auth.authorizer,
+    getOverview: (ws, principal, authWs, call) => adminObservability.getOverview(ws, principal, authWs, call),
+    listWorkspaces: (authWs, principal) => adminObservability.listWorkspaces(authWs, principal),
+    getModels: (ws, authWs) => adminObservability.getModelsView(ws, authWs),
+    listEvents: (input, call) => adminObservability.listIngressEvents({
+      workspaceUid: input.workspaceUid,
+      includeAllWorkspaces: input.workspaceUid === "default",
+      allowedWorkspaces: input.authorizedWorkspaces,
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.limit ? { limit: input.limit } : {}),
+      ...(input.cursor ? { cursor: input.cursor } : {}),
+    }, call),
+    queueOps: {
+      inspect: ({ workspaceUid, canManage, status, limit }, call) =>
+        adminObservability.getQueueView(workspaceUid, canManage, status, limit, call),
+      ...(storage.queue.retryDeadJob ? { retryDeadJob: (input, call) => storage.queue.retryDeadJob!(input, call) } : {}),
+      ...(storage.queue.cancelJob ? { cancelJob: (input, call) => storage.queue.cancelJob!(input, call) } : {}),
+    },
     getSkillRoutingSummary: buildSkillRoutingSummary,
     getKnowledgeComparison: (ws, _baseline, call) => buildKnowledgeComparisonSummary(ws, call),
     knowledgeVersions: {
@@ -1120,11 +1198,44 @@ export async function createPluginPlatformServer(
       }));
       return [...BUILTIN_ADMIN_PLUGINS, ...views.flat()];
     },
-    async listMountedRoutes(workspaceUid, call) {
-      const routes = pluginRouter.listMountedRoutes().filter((route) => String(route.workspaceId) === workspaceUid);
+    async listMountedRoutes(workspaceUid, call, context) {
+      const scopeMode = context?.scope ?? "all";
+      const allowedWs = new Set(context?.authorizedWorkspaces ?? [workspaceUid]);
+      const routes = pluginRouter.listMountedRoutes().filter((route) => {
+        const isShared = sharedWebhookRoutes.has(`${route.workspaceId}/${route.instanceId}`);
+        if (isShared) return true;
+        if (scopeMode === "workspace") return String(route.workspaceId) === workspaceUid;
+        return allowedWs.has(String(route.workspaceId));
+      });
       return (await Promise.all(routes.map(async (route) => {
         const id = installedRoutes.get(`${route.workspaceId}/${route.instanceId}`);
-        return !id || (await installations.describe(id, call)).status === "active" ? [route] : [];
+        if (id) {
+          // Describe each route's installation within its owning workspace scope,
+          // because scope=all aggregates routes across all authorized workspaces.
+          const routeCall: Call = {
+            ...call,
+            scope: {
+              ...call.scope,
+              workspaceId: route.workspaceId,
+              workspaceUid: String(route.workspaceId) as WorkspaceUid,
+            },
+          };
+          try {
+            if ((await installations.describe(id, routeCall)).status !== "active") return [];
+          } catch {
+            return [];
+          }
+        }
+        const isShared = sharedWebhookRoutes.has(`${route.workspaceId}/${route.instanceId}`);
+        return [{
+          method: route.method,
+          path: route.path,
+          workspaceId: String(route.workspaceId),
+          instanceId: String(route.instanceId),
+          contributionId: String(route.contributionId),
+          authMode: route.authMode,
+          scope: isShared ? "shared" as const : "workspace" as const,
+        }];
       }))).flat();
     },
     pluginData: {
@@ -1138,21 +1249,7 @@ export async function createPluginPlatformServer(
       },
     },
     getEffectiveConfig: resolveWorkspaceConfig,
-    listTemplates: () => [
-      { owner: "@aicr/plugin-output-im-render", name: "im-summary", locales: ["zh-CN", "en"], parityOk: true },
-      { owner: "common", name: "review-system", locales: ["zh-CN", "en"], parityOk: true },
-      ...["maintenance", "audit-extraction", "audit-coverage"].map((name) => ({
-        owner: "@aicr/plugin-knowledge-llm-wiki", name, locales: ["en"], parityOk: false,
-      })),
-      ...[...BUILTIN_SPECIALIST_ROLES.map((role) => role.roleId), "verifier", "evidence"].map((roleId) => ({
-        owner: "@aicr/plugin-policy-specialists", name: roleId, locales: ["en"], parityOk: false,
-      })),
-      { owner: "aicr.policy.skills", name: "summary", locales: ["en"], parityOk: false },
-      { owner: "aicr.policy.skills", name: "selection", locales: ["en"], parityOk: false },
-      { owner: "aicr.policy.skills", name: "audit-coverage", locales: ["en"], parityOk: false },
-      { owner: "aicr.policy.skills", name: "description-evidence", locales: ["en"], parityOk: false },
-      { owner: "aicr.policy.skills", name: "missing-skill-draft", locales: ["en"], parityOk: false },
-    ],
+    listTemplates: () => adminObservability.listTemplates(),
     skillSuggestions: skillDrafts,
     getBudgetSummary: () => ({
       formal: "$0.00",

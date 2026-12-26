@@ -1,18 +1,37 @@
 {
   "id": "aicr.knowledge.codegraph",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "retriever", "id": "codegraph", "version": 1 },
-    { "port": "inspection", "id": "codegraph", "version": 1 },
-    { "port": "indexer", "id": "codegraph", "version": 1 }
+    {
+      "port": "retriever",
+      "id": "codegraph",
+      "version": 1
+    },
+    {
+      "port": "inspection",
+      "id": "codegraph",
+      "version": 1
+    },
+    {
+      "port": "indexer",
+      "id": "codegraph",
+      "version": 1
+    }
   ],
   "permissions": [
     "vcs:read_pinned"
   ],
   "data": [
-    { "id": "codegraph-index", "kind": "rebuildable", "schemaVersion": 1, "storage": "filesystem" }
+    {
+      "id": "codegraph-index",
+      "kind": "rebuildable",
+      "schemaVersion": 1,
+      "storage": "filesystem"
+    }
   ]
 }

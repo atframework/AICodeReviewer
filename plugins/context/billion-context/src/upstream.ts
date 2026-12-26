@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { SessionMessageEntry } from "@earendil-works/pi-coding-agent";
@@ -46,8 +46,14 @@ function dependencyDirectory(specifier: string): string {
 async function runWorker(input: BillionContextWorkerInput, signal: AbortSignal): Promise<unknown> {
   signal.throwIfAborted();
   const directory = fileURLToPath(new URL(".", import.meta.url));
+  const packageRoot = dirname(directory);
   const worker = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./upstream-worker.ts" : "./upstream-worker.js", import.meta.url));
   const dependencies = new Set(["billion-context-pi", "@earendil-works/pi-coding-agent"].map(dependencyDirectory));
+  // Node's --permission ESM resolver reads the plugin's own package.json and
+  // pnpm node_modules symlinks before dereferencing into node_modules/.pnpm.
+  for (const extra of [join(packageRoot, "package.json"), join(packageRoot, "node_modules")]) {
+    if (existsSync(extra)) dependencies.add(extra);
+  }
   const args = [...permissionFlags, `--allow-fs-read=${directory}`,
     ...[...dependencies].map((dir) => `--allow-fs-read=${dir}`), worker];
   const output = await new Promise<string>((resolve, reject) => {

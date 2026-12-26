@@ -123,19 +123,29 @@ describe("P12 — Decoupled Bilingual Dashboard, Admin Control Plane & All 9 Bac
     const port = (server.address() as AddressInfo).port;
 
     try {
-      // Bilingual Admin UI renders dynamically registered external plugin without hardcoded enums!
-      const zhHtml = await (await fetch(`http://127.0.0.1:${port}/admin?locale=zh-CN`)).text();
-      expect(zhHtml).toContain("AICodeReviewer 插件平台管理端");
+      // Unauthenticated GET /admin MUST render ONLY the bilingual login gate with ZERO metadata leak!
+      const unauthZhHtml = await (await fetch(`http://127.0.0.1:${port}/admin?locale=zh-CN`)).text();
+      expect(unauthZhHtml).toContain('id="login-view"');
+      expect(unauthZhHtml).not.toContain("external.vendor.custom-output");
+      expect(unauthZhHtml).not.toContain("im-summary");
+      expect(unauthZhHtml).not.toContain(suggestion.rationale);
+      expect(unauthZhHtml).not.toContain(suggestion.suggestionId);
+
+      const hdrs = { "content-type": "application/json", authorization: `Bearer ${adminToken}`, "x-aicr-workspace": "payments" };
+
+      // Authenticated bilingual Admin UI renders dynamically registered external plugin without hardcoded enums!
+      const zhHtml = await (await fetch(`http://127.0.0.1:${port}/admin?locale=zh-CN`, { headers: { authorization: `Bearer ${adminToken}` } })).text();
+      expect(zhHtml).toContain("AICodeReviewer 管理端");
       expect(zhHtml).toContain("external.vendor.custom-output");
       expect(zhHtml).toContain("系统不自动应用或提交代码");
+      expect(zhHtml).not.toContain("uninitialized");
       expect(zhHtml).not.toContain(suggestion.rationale);
       expect(zhHtml).not.toContain(suggestion.suggestionId);
 
-      const enHtml = await (await fetch(`http://127.0.0.1:${port}/admin?locale=en`)).text();
-      expect(enHtml).toContain("AICodeReviewer Plugin Platform Admin");
+      const enHtml = await (await fetch(`http://127.0.0.1:${port}/admin?locale=en`, { headers: { authorization: `Bearer ${adminToken}` } })).text();
+      expect(enHtml).toContain("AICodeReviewer Admin");
       expect(enHtml).toContain("never auto-applies or commits skill changes");
-
-      const hdrs = { "content-type": "application/json", authorization: `Bearer ${adminToken}`, "x-aicr-workspace": "payments" };
+      expect(enHtml).not.toContain("uninitialized");
 
       // Config preview -> CAS publish gen-1 -> publish gen-2 -> conflict on stale gen -> rollback to gen-1 (gen-3)
       const prev1 = (await (await fetch(`http://127.0.0.1:${port}/api/admin/config/preview`, { method: "POST", headers: hdrs, body: JSON.stringify({ payload: { rolloutPercent: 75 } }) })).json()) as { readonly candidateId: string; readonly expectedGeneration: string | null };

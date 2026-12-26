@@ -1,13 +1,27 @@
 {
   "id": "aicr.tools.search-and-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "toolDefinition", "id": "search-code", "version": 1 },
-    { "port": "toolDefinition", "id": "web-search", "version": 1 },
-    { "port": "mcpConnector", "id": "default", "version": 1 }
+    {
+      "port": "toolDefinition",
+      "id": "search-code",
+      "version": 1
+    },
+    {
+      "port": "toolDefinition",
+      "id": "web-search",
+      "version": 1
+    },
+    {
+      "port": "mcpConnector",
+      "id": "default",
+      "version": 1
+    }
   ],
   "permissions": [
     "vcs:read_pinned",

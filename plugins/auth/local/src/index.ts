@@ -48,6 +48,11 @@ export function hashPassword(password: string, saltHex = randomBytes(16).toStrin
 export function verifyPasswordHash(password: string, encoded: string): boolean {
   if (!password) return false;
   const parts = encoded.split(":");
+  if (parts.length === 2 && parts[0] === "sha256" && parts[1] && /^[a-f0-9]{64}$/iu.test(parts[1])) {
+    const derived = createHash("sha256").update(password, "utf8").digest();
+    const expected = Buffer.from(parts[1], "hex");
+    return derived.length === expected.length && timingSafeEqual(derived, expected);
+  }
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, saltHex, expectedHex] = parts;
   if (!saltHex || !expectedHex) return false;
@@ -67,6 +72,7 @@ export interface LocalAuthBundle {
   revokePrincipal(principalKey: string): void;
   revokeToken(tokenId: string): void;
   isPrincipalRevoked(principalKey: string): boolean;
+  getUserStatus(username: string): { readonly active: boolean; readonly credentialDigest: string } | null;
 }
 
 export function createLocalAuthBundle(config: LocalAuthConfig): LocalAuthBundle {
@@ -271,6 +277,14 @@ export function createLocalAuthBundle(config: LocalAuthConfig): LocalAuthBundle 
     },
     isPrincipalRevoked(principalKey: string) {
       return revokedPrincipals.has(principalKey);
+    },
+    getUserStatus(username: string) {
+      const user = usersByName.get(username);
+      if (!user) return null;
+      return {
+        active: !user.disabled && !revokedPrincipals.has(`local:${user.username}`),
+        credentialDigest: createHash("sha256").update(user.passwordHash, "utf8").digest("hex"),
+      };
     },
   };
 }

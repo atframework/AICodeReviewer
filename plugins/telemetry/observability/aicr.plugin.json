@@ -1,11 +1,17 @@
 {
   "id": "aicr.telemetry.observability",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "sdk": "^1.0.0",
-  "wire": [1],
+  "wire": [
+    1
+  ],
   "entry": "./dist/index.js",
   "provides": [
-    { "port": "telemetry", "id": "prometheus-otlp", "version": 1 }
+    {
+      "port": "telemetry",
+      "id": "prometheus-otlp",
+      "version": 1
+    }
   ],
   "permissions": [
     "telemetry:export"

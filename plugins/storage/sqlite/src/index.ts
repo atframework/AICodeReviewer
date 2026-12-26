@@ -21,7 +21,9 @@ import type {
   ConfigStore,
   OutboxEntry,
   Queue,
+  QueueInspectionResult,
   QueueJob,
+  QueueJobInspection,
   QueueLease,
   StateCommit,
   StateRow,
@@ -548,6 +550,102 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
 
     async deadLetter(input, call) {
       return finishLease(input, call, "dead_letter", undefined, input.reasonCode);
+    },
+
+    async inspect(input): Promise<QueueInspectionResult> {
+      const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+      const workspaceFilter = input.workspaceUid ? "WHERE workspace = ?" : "";
+      const params: unknown[] = input.workspaceUid ? [input.workspaceUid] : [];
+      const rows = db.prepare(
+        `SELECT job_id, topic, workspace, dedup_key, payload_json, due_at, priority, attempts, status, lease_expires_at, last_reason, updated_at
+         FROM queue_jobs ${workspaceFilter} ORDER BY updated_at DESC, job_id DESC`,
+      ).all(...params) as {
+        readonly job_id: string;
+        readonly topic: string;
+        readonly workspace: string;
+        readonly dedup_key: string;
+        readonly payload_json: string;
+        readonly due_at: number;
+        readonly priority: number;
+        readonly attempts: number;
+        readonly status: string;
+        readonly lease_expires_at: number | null;
+        readonly last_reason: string | null;
+        readonly updated_at: number;
+      }[];
+
+      const summary = { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 };
+      const items: QueueJobInspection[] = [];
+      for (const row of rows) {
+        const normalized: QueueJobInspection["status"] =
+          row.status === "dead_letter" ? "dead"
+            : row.status === "completed" ? "completed"
+              : row.status === "cancelled" ? "cancelled"
+                : row.status === "running" ? "running"
+                  : row.attempts > 0 ? "retrying" : "queued";
+        if (normalized === "queued") summary.queued += 1;
+        else if (normalized === "retrying") summary.retrying += 1;
+        else if (normalized === "running") summary.running += 1;
+        else if (normalized === "dead") summary.dead += 1;
+        else if (normalized === "completed") summary.completed += 1;
+
+        if (input.status && input.status !== "all" && normalized !== input.status) continue;
+        if (items.length >= limit) continue;
+        let runId: string | undefined;
+        try {
+          const parsed = JSON.parse(row.payload_json) as { readonly runId?: unknown } | null;
+          if (parsed && typeof parsed === "object" && typeof parsed.runId === "string") runId = parsed.runId;
+        } catch {
+          // ignore malformed payload
+        }
+        items.push({
+          jobId: row.job_id,
+          topic: row.topic,
+          workspace: row.workspace,
+          key: row.dedup_key,
+          status: normalized,
+          attempts: row.attempts,
+          priority: row.priority,
+          dueAt: row.due_at,
+          leaseExpiresAt: row.lease_expires_at,
+          lastReason: row.last_reason,
+          updatedAt: row.updated_at,
+          ...(runId ? { runId } : {}),
+        });
+      }
+      return { summary, items };
+    },
+
+    async retryDeadJob(input, call): Promise<Receipt> {
+      return db.transaction(() => {
+        const at = queueNow();
+        const row = db.prepare(
+          "SELECT job_id, status FROM queue_jobs WHERE job_id = ? AND workspace = ?",
+        ).get(input.jobId, input.workspaceUid) as { readonly job_id: string; readonly status: string } | undefined;
+        if (!row) throw createSdkError(ErrorCode.NotFound, "errors.queue_job_not_found");
+        if (row.status !== "dead_letter") throw createSdkError(ErrorCode.Conflict, "errors.queue_job_not_dead");
+        db.prepare(
+          "UPDATE queue_jobs SET status = 'queued', due_at = ?, lease_id = NULL, holder_id = NULL, lease_expires_at = NULL, last_reason = 'admin_retried', updated_at = ? WHERE job_id = ?",
+        ).run(at, at, input.jobId);
+        return { id: input.jobId, operationId: call.operationId, state: "confirmed" as const, at, digest: digestStructured(input) };
+      }).immediate();
+    },
+
+    async cancelJob(input, call): Promise<Receipt> {
+      return db.transaction(() => {
+        const at = queueNow();
+        const row = db.prepare(
+          "SELECT job_id, status FROM queue_jobs WHERE job_id = ? AND workspace = ?",
+        ).get(input.jobId, input.workspaceUid) as { readonly job_id: string; readonly status: string } | undefined;
+        if (!row) throw createSdkError(ErrorCode.NotFound, "errors.queue_job_not_found");
+        if (row.status === "completed" || row.status === "cancelled") {
+          throw createSdkError(ErrorCode.Conflict, "errors.queue_job_terminal");
+        }
+        db.prepare(
+          "UPDATE queue_jobs SET status = 'cancelled', lease_id = NULL, holder_id = NULL, lease_expires_at = NULL, last_reason = 'admin_cancelled', updated_at = ? WHERE job_id = ?",
+        ).run(at, input.jobId);
+        return { id: input.jobId, operationId: call.operationId, state: "confirmed" as const, at, digest: digestStructured(input) };
+      }).immediate();
     },
   };
 

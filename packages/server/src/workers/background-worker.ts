@@ -14,6 +14,8 @@ export interface BackgroundWorkerOptions {
   readonly scheduleKnowledgeAudits?: (call: Call) => Promise<void>;
   readonly sweepTemporaryKnowledge?: (call: Call) => Promise<void>;
   readonly sweepPluginInstallations?: () => Promise<void>;
+  readonly sweepAdminSessions?: (call: Call) => Promise<void>;
+  readonly sweepIngressEvents?: (call: Call) => Promise<void>;
   readonly intervalMs?: number;
   readonly now?: () => number;
 }
@@ -86,6 +88,16 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
         await options.sweepPluginInstallations?.();
       } catch {
         // Durable authorization still blocks revoked routes until reload succeeds.
+      }
+      try {
+        await options.sweepAdminSessions?.(call);
+      } catch {
+        // Expired admin sessions are also rejected on read.
+      }
+      try {
+        await options.sweepIngressEvents?.(call);
+      } catch {
+        // Ingress event retention sweep retries on next cycle.
       }
       return { timelinesSwept, pluginDataSwept };
     })().finally(() => {

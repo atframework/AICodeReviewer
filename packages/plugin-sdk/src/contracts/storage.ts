@@ -150,6 +150,33 @@ export interface QueueLease {
   readonly expiresAt: number;
 }
 
+export interface QueueJobInspection {
+  readonly jobId: string;
+  readonly topic: string;
+  readonly workspace: string;
+  readonly key: string;
+  readonly status: "queued" | "leased" | "running" | "retrying" | "dead" | "completed" | "cancelled";
+  readonly attempts: number;
+  readonly priority: number;
+  readonly dueAt: number;
+  readonly leaseExpiresAt?: number | null;
+  readonly lastReason?: string | null;
+  readonly updatedAt?: number;
+  readonly runId?: string;
+}
+
+export interface QueueInspectionResult {
+  readonly summary: {
+    readonly queued: number;
+    readonly leased: number;
+    readonly running: number;
+    readonly retrying: number;
+    readonly dead: number;
+    readonly completed: number;
+  };
+  readonly items: readonly QueueJobInspection[];
+}
+
 export interface Queue {
   enqueue(input: OutboxEntry, call: Call): Promise<Receipt>;
   /** Only the host scheduler can claim across its workspaces. Other calls use their bound workspace. */
@@ -158,6 +185,9 @@ export interface Queue {
   ack(input: { readonly leaseId: string; readonly fence: number }, call: Call): Promise<Receipt>;
   retry(input: { readonly leaseId: string; readonly fence: number; readonly nextDueAt: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
   deadLetter(input: { readonly leaseId: string; readonly fence: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
+  inspect?(input: { readonly workspaceUid?: string; readonly status?: string; readonly limit?: number }, call: Call): Promise<QueueInspectionResult>;
+  retryDeadJob?(input: { readonly jobId: string; readonly workspaceUid: string }, call: Call): Promise<Receipt>;
+  cancelJob?(input: { readonly jobId: string; readonly workspaceUid: string }, call: Call): Promise<Receipt>;
 }
 
 export interface Cache {
