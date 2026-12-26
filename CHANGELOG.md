@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-27
+
+### Fixed
+
+- Validate parallel tool calls against the BillionContext kernel before restoring the original Pi entries for recall. Check the range before generating a summary and avoid paying repeatedly for an unchanged cut during the same execution.
+- Reject blank review results with no findings, summary, or authorized skip. Match confirmations to individual root causes when multiple candidates share a location and title. Disambiguate their delivery and feedback IDs.
+- Show which checks failed and which candidates lacked supporting reads or confirmation. Keep required checks blocking publication and show their failure reasons in Admin replay.
+- Limit extra specialist selection to eligible review turns. Ignore tool requests returned during compaction and finalization.
+
 ## [1.2.3] - 2026-12-26
 
 ### Fixed
@@ -258,7 +267,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.4...HEAD
+[1.2.4]: https://github.com/atframework/AICodeReviewer/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/atframework/AICodeReviewer/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/atframework/AICodeReviewer/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/atframework/AICodeReviewer/compare/v1.2.0...v1.2.1

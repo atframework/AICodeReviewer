@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-storage-postgres",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "AICR PostgreSQL StateStore, ConfigStore, and Queue storage plugin.",
   "license": "MIT",
   "type": "module",

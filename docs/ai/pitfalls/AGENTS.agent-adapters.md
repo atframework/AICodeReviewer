@@ -14,6 +14,16 @@ records describe historical releases.
   Preserve the previous tool or user boundary and the original retry count.
   Reject incomplete legacy replies before resuming. Test the queued retry,
   checkpoint identity and tool count in `v12-model-transport.test.ts`.
+- A single Pi assistant entry with parallel calls expands into one ACP
+  message per call. Compare the exact ordered expansion and effective set
+  against the kernel, then restore the original Pi IDs for recall. Never split
+  a tool batch or parse a call ID on `#`. Exercise the first and middle entries
+  in `upstream-context.test.ts` and repeated cuts in `v12-model-transport.test.ts`.
+- A normal model stop can still carry no result. Check staged findings,
+  summary and authorized skip before accepting an empty turn. Test the
+  publication decision in `v12-specialist-coverage.test.ts`. Distinct causes
+  can share a title and location. Require an explicit cause for ambiguous
+  confirmations and retain separate receipt IDs in T02/T102.
 - Check both the equality boundary and output reserve for compaction.
   Test the actual worker and resumed leaf in `review-orchestrator.test.ts`.
   Use the committed checkpoint only after successful settlement and exit.

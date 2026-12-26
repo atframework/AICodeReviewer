@@ -18,14 +18,14 @@ export const IM_RENDER_LOCALES = {
   "zh-CN": {
     "im.summary.header": "[AICR 代码评审] {{repo}} ({{revision}})",
     "im.summary.counts": "发现问题：{{findingCount}} 项 | 摘要：{{summary}}",
-    "im.summary.partial": "评审覆盖不完整。{{summary}}",
+    "im.summary.partial": "评审覆盖不完整。",
     "im.summary.clean": "未发现需要拦截的问题。摘要：{{summary}}",
     "im.summary.mentions": "相关成员：{{mentions}}",
   },
   en: {
     "im.summary.header": "[AICR Code Review] {{repo}} ({{revision}})",
     "im.summary.counts": "Findings: {{findingCount}} | Summary: {{summary}}",
-    "im.summary.partial": "Review coverage is incomplete. {{summary}}",
+    "im.summary.partial": "Review coverage is incomplete.",
     "im.summary.clean": "No blocking issues found. Summary: {{summary}}",
     "im.summary.mentions": "Mentions: {{mentions}}",
   },
@@ -47,19 +47,21 @@ export interface ImSummaryPayload {
  */
 export function renderImSummaryMessage(input: ImSummaryPayload): string {
   const dict = IM_RENDER_LOCALES[input.locale] ?? IM_RENDER_LOCALES.en;
+  // Canonical reports already carry a warning in the review locale, which
+  // need not match the destination locale. Direct callers may omit it.
+  const warned = Object.values(IM_RENDER_LOCALES).some((locale) => input.summary.trimStart().startsWith(locale["im.summary.partial"]));
+  const summary = input.incomplete && !warned ? dict["im.summary.partial"] + "\n" + input.summary : input.summary;
   const vars: Record<string, string> = {
     repo: input.repo,
     revision: input.revision.slice(0, 12),
     findingCount: String(input.findingCount),
-    summary: input.summary,
+    summary,
     mentions: (input.mentions ?? []).join(" "),
   };
   const lines = [
     renderSafeSinglePass(dict["im.summary.header"], vars).rendered,
-    renderSafeSinglePass(
-      input.findingCount > 0 ? dict["im.summary.counts"] : input.incomplete ? dict["im.summary.partial"] : dict["im.summary.clean"],
-      vars,
-    ).rendered,
+    input.findingCount > 0 ? renderSafeSinglePass(dict["im.summary.counts"], vars).rendered
+      : input.incomplete ? summary : renderSafeSinglePass(dict["im.summary.clean"], vars).rendered,
   ];
   if (input.mentions && input.mentions.length > 0) {
     lines.push(renderSafeSinglePass(dict["im.summary.mentions"], vars).rendered);

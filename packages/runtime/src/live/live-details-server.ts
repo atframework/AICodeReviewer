@@ -252,7 +252,10 @@ export function createLiveDetailsHandler(options: LiveDetailsServerOptions) {
         }
         if (section === "usage") sendJson(res, 200, { runId, usage: summary["usage"] ?? {} });
         else if (section === "snapshot") sendJson(res, 200, { runId, snapshot: summary["snapshot"] ?? null });
-        else if (section === "report") sendJson(res, 200, { runId, report: summary["report"] ?? null, deliveries: summary["deliveries"] ?? [] });
+        else if (section === "report") sendJson(res, 200, {
+          runId, report: summary["report"] ?? null, deliveries: summary["deliveries"] ?? [],
+          ...(summary["coverageFailure"] ? { coverageFailure: summary["coverageFailure"] } : {}),
+        });
         else if (section === "knowledge") sendJson(res, 200, { runId, knowledge: summary["knowledge"] ?? null });
         else sendJson(res, 200, summary);
         return;

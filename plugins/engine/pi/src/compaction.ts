@@ -65,6 +65,7 @@ export function createPiCompactionHooks(config: {
   readonly contextWindow: number;
   readonly budget: ContextBudget;
   readonly minRecentMessages: number;
+  readonly minRecentVisibleTokens: number;
   readonly hasContinuations: () => boolean;
   readonly continuationTokens: (message: Extract<CompactionMessage, { role: "assistant" }>) => number;
   readonly hardLimit: number | undefined;
@@ -83,6 +84,8 @@ export function createPiCompactionHooks(config: {
   const defaults = config.settings.getCompactionSettings();
   const { triggerThreshold, targetTokens } = config.budget;
   let nextThreshold = triggerThreshold;
+  let retryThreshold = 0;
+  let deferred = false;
   const opaque = (message: CompactionMessage) => message.role === "assistant" ? config.continuationTokens(message) : 0;
   const tokenCount = (messages: readonly CompactionMessage[]) =>
     messages.reduce((sum, message) => sum + messageTokens(message) + opaque(message), config.toolsTokens + 16);
@@ -90,9 +93,10 @@ export function createPiCompactionHooks(config: {
   // A failed or insufficient summary should not consume another paid call
   // after every small tool result. Retry after the intended saving has accrued,
   // never past the input bound. Explicit compaction and overflow still run.
-  function scheduleThreshold(tokens: number) {
-    nextThreshold = tokens < triggerThreshold ? triggerThreshold :
-      Math.min(config.hardLimit ?? Infinity, tokens + Math.max(1, triggerThreshold - targetTokens));
+  function scheduleThreshold(tokens: number, rejectedCut: boolean) {
+    const retryAt = Math.min(config.hardLimit ?? Infinity, tokens + Math.max(1, triggerThreshold - targetTokens));
+    retryThreshold = rejectedCut ? retryAt : 0;
+    nextThreshold = tokens < triggerThreshold ? Math.max(triggerThreshold, retryThreshold) : retryAt;
   }
 
   function planNextTurn() {
@@ -110,7 +114,10 @@ export function createPiCompactionHooks(config: {
       if (message.role === "compactionSummary" || message.role === "system") break;
       visible += estimateTokens(message);
       hidden += opaque(message);
-      if (visible + hidden < recent || messages.length - i < config.minRecentMessages || message.role !== "assistant") continue;
+      // ACP protects recent visible tokens independently of the private
+      // reasoning counted by Pi. A short tail can otherwise invalidate every cut.
+      if (visible < config.minRecentVisibleTokens || visible + hidden < recent ||
+          messages.length - i < config.minRecentMessages || message.role !== "assistant") continue;
       if (hidden) keepRecentTokens = Math.max(1, visible);
       break;
     }
@@ -124,6 +131,7 @@ export function createPiCompactionHooks(config: {
   const factory: ExtensionFactory = (pi) => {
     pi.on("turn_end", async () => planNextTurn());
     pi.on("session_before_compact", async (event) => {
+      deferred = false;
       if (failure || pending || config.signal.aborted || event.signal.aborted) return { cancel: true };
       const parent = config.manager.getLeafId();
       const { firstKeptEntryId } = event.preparation;
@@ -131,6 +139,7 @@ export function createPiCompactionHooks(config: {
       if (!parent || rejected.has(fingerprint)) return { cancel: true };
       const retryOverflow = (event.reason === "overflow" && event.willRetry) || config.resumingOverflow();
       const reason = retryOverflow ? "overflow" : event.reason;
+      let before = 0;
       try {
         if (retryOverflow && hasOverflowRecovery(event.branchEntries)) {
           throw createSdkError(ErrorCode.ContextOverflow, "errors.pi_overflow_retry_exhausted");
@@ -140,12 +149,18 @@ export function createPiCompactionHooks(config: {
         // pre-send checkpoint and its retry ledger instead of saving the
         // synthetic error as a new turn. Overflow recovery omits it first.
         if (endsWithFailedResponse(oldMessages)) return { cancel: true };
+        before = tokenCount(oldMessages);
+        // Pi can repeatedly cross its own threshold using a provider receipt
+        // even when there are no private frames. Measure actual branch growth
+        // before retrying, independently of that receipt.
+        if (reason === "threshold" && before < retryThreshold) {
+          deferred = true;
+          return { cancel: true };
+        }
         if (!event.branchEntries.some(({ id }) => id === firstKeptEntryId) || !completeToolBatches(oldMessages)) {
           throw createSdkError(ErrorCode.InvalidContract, "errors.pi_compaction_invalid_boundary");
         }
         const request = retainCurrentRequest(event.branchEntries, firstKeptEntryId);
-        const before = tokenCount(oldMessages);
-        if (reason === "threshold" && config.hasContinuations()) scheduleThreshold(before);
         // A worker can die during the summary call. Keep settled tool results at the old head.
         try {
           await config.saveParent();
@@ -183,6 +198,9 @@ export function createPiCompactionHooks(config: {
         return { compaction: candidate };
       } catch (error) {
         rejected.add(fingerprint);
+        if (before && reason === "threshold") scheduleThreshold(before, true);
+        if (error instanceof SdkError && (error.code === ErrorCode.Denied || error.code === ErrorCode.LostLease ||
+            error.code === ErrorCode.Expired || error.code === ErrorCode.Cancelled)) failure = { error };
         try {
           await config.emit("context.compaction_rejected", {
             reason, parent, firstKeptEntryId,
@@ -205,7 +223,7 @@ export function createPiCompactionHooks(config: {
         }
         config.signal.throwIfAborted();
         await config.commit();
-        scheduleThreshold(expected.after);
+        scheduleThreshold(expected.after, false);
         await config.emit("context.compaction_committed", {
           parent: expected.parent, leaf: leaf.id, firstKeptEntryId: leaf.firstKeptEntryId,
           tokensBefore: expected.before, tokensAfter: expected.after, backend: config.backend,
@@ -219,6 +237,11 @@ export function createPiCompactionHooks(config: {
       }
     });
     pi.on("session_compact_failed", async (event) => {
+      // Returning cancel to defer an SDK threshold check is not a new failure.
+      if (deferred) {
+        deferred = false;
+        return;
+      }
       if (pending?.parent === config.manager.getLeafId()) pending = undefined;
       try {
         await config.emit("context.compaction_failed", { reason: event.reason, willRetry: event.willRetry, aborted: event.aborted });

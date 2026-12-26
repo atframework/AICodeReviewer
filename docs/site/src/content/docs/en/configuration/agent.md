@@ -251,6 +251,10 @@ fields under `plugin_platform.workspaces.<id>.context`. A review keeps its effec
 
 Summary requests count toward review model usage. The host saves completed tool results before summarizing and commits the new
 checkpoint before sending again. Review details in Admin record compaction start, commit and rejection events.
+With BillionContext enabled, a local check protects recent messages and complete tool batches before paying for a summary.
+It checks parallel calls individually and uses the original session entries for recall.
+An empty or invalid summary leaves the history intact. Automatic compaction waits for context growth before trying again.
+Each execution generates a summary at most once for the same cut.
 
 Pi is the default compaction backend. Set the global or workspace `engine.session_context_plugin` to `@aicr/plugin-context-billion-context` to validate candidates through an isolated ACP process. Enable it on a Node runtime that can deny network access, filesystem writes, and subprocess creation. The host stores each validated block with the session checkpoint. The model can use `search_context` to find earlier blocks, `decompress` to read one page, and `acp_status` to list recent blocks. Each read checks that the current branch and repository still allow access.
 
@@ -266,7 +270,10 @@ Each decision allows three sends by default, including the first request, retrie
 
 Use `specialists.role_overrides` to set `extra_paths`, `mode` and `chain` by role. When enabled, `reliability` runs in parallel by default to check resource leaks, error handling, timeouts and unsafe retries. Six is the default soft cap. Required and high-risk roles may exceed it. The default concurrency cap of eight includes the primary reviewer. Shadow results stay in evaluation.
 
-Incomplete required checks block publication. If an optional check fails, the report identifies the coverage gap. Recorded usage still counts toward the review even when a check fails. Shadow checks use the background budget.
+Incomplete required checks block publication. Open the Report tab in Admin replay for the failed nodes and reasons.
+If an optional check fails, the report identifies the coverage gap. Only confirmed candidates appear in the findings.
+The verifier counts missing reads of cited or root-cause lines separately from candidates that lacked confirmation after those reads.
+It checks distinct causes separately even when the location and title match. A blank reply without staged results or an authorized skip blocks the primary review or flags a gap in a parallel check. Recorded usage still counts toward the review even when a check fails. Shadow checks use the background budget.
 
 ## Repository text search
 

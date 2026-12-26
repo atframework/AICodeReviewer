@@ -6,7 +6,7 @@ import type { KnowledgeObligation } from "@aicr/plugin-sdk/contracts/knowledge";
 import type { ModelProvider, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import type { OutboxEntry, Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
-import { routingResponseSchema, groupedFindingKey, normalizedKnowledgeTextKey, projectSkillSelection, runSingleModelSpecialist, skillSelectionShadowArtifact, wikiUpdateComparisonArtifact,
+import { reportFindingId, routingResponseSchema, stagedFindingKey, groupedFindingKey, normalizedKnowledgeTextKey, projectSkillSelection, runSingleModelSpecialist, skillSelectionShadowArtifact, wikiUpdateComparisonArtifact,
   type KnowledgeRetrievalObservation, type ReviewKnowledgePlan, type ReviewKnowledgeComparison, type ReviewPipeline, type ReviewPipelineOptions,
   type ReviewRunRecord, type ReviewShadowCase, type SharedSkillSelection, type SkillSelectionEvaluationCase, type WikiUpdateComparison } from "@aicr/review";
 import { evaluationFamilyGroup, redactSecrets, toUtcDateString, withLeaseHeartbeat, type TimelineStore } from "@aicr/runtime";
@@ -671,8 +671,13 @@ export function configureReviewEvaluation(input: {
       }, call);
       observation.keys = result.findings.map(findingId);
       observation.unavailable = result.incomplete;
-      if (!result.incomplete) await progress(input.stateStore, sample, { completed: true,
-        findingIds: result.findings.map(({ file, line, title }) => digestStructured({ file, line, title }).slice(0, 16)) }, call);
+      if (!result.incomplete) {
+        const report = run?.report;
+        const assigned = report?.findingIds && new Map(report.findings.map((finding, index) =>
+          [stagedFindingKey(finding), reportFindingId(report, index)]));
+        await progress(input.stateStore, sample, { completed: true, findingIds: result.findings.map((finding, index) =>
+          assigned?.get(stagedFindingKey(finding)) ?? reportFindingId(result, index)) }, call);
+      }
       await emit("specialist.shadow_completed", { findingCount: result.findings.length, incomplete: result.incomplete });
     } catch (error) {
       call.signal.throwIfAborted();

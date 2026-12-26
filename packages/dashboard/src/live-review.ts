@@ -42,6 +42,7 @@ interface ReviewSummaryResponse {
     readonly assetCount: number;
     readonly gaps: readonly unknown[];
   } | null;
+  readonly coverageFailure?: { readonly notice: string };
   readonly report?: {
     readonly reportId: string;
     readonly summary: string;
@@ -857,7 +858,7 @@ function mountDashboardApp() {
     let activeTab = reportLink ? "report" : "tasks";
     let reportBusy = false;
     let reportError = false;
-    let reportData: Pick<ReviewSummaryResponse, "report" | "deliveries"> | undefined;
+    let reportData: Pick<ReviewSummaryResponse, "report" | "deliveries" | "coverageFailure"> | undefined;
     let feedback: AdminFeedbackView | undefined;
 
     async function loadReport() {
@@ -865,7 +866,7 @@ function mountDashboardApp() {
       reportBusy = true;
       try {
         const result = await request(path + "/report", controller.signal);
-        const data = await result.json() as Pick<ReviewSummaryResponse, "report" | "deliveries">;
+        const data = await result.json() as Pick<ReviewSummaryResponse, "report" | "deliveries" | "coverageFailure">;
         if (controller.signal.aborted) return;
         reportData = data;
         void request("/api/admin/feedback?runId=" + encodeURIComponent(runId), controller.signal)
@@ -1060,7 +1061,12 @@ function mountDashboardApp() {
             pre.textContent = t(reportError ? "ops.failed" : "live.loading");
             if (!reportError) void loadReport();
           } else if (!reportData.report || reportLink && reportData.report.reportId !== reportLink.reportId) {
-            pre.textContent = t(reportLink ? "ops.mismatch" : "ops.empty");
+            if (reportLink) pre.textContent = t("ops.mismatch");
+            else if (runSummary.status === "failed") {
+              pre.dataset["testid"] = "failed-report";
+              pre.textContent = [t("live.report_failed"), (reportData.coverageFailure ?? runSummary.coverageFailure)?.notice]
+                .filter(Boolean).join("\n");
+            } else pre.textContent = t("ops.empty");
           } else {
             const report = reportData.report;
             const text = el("div", { class: "report-text", "data-testid": "full-report" }, report.summary);

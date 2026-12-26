@@ -44,11 +44,21 @@ async function compact(input: BillionContextCandidate): Promise<void> {
   const existing = Object.entries(turn.state.messageRefs.byRef) as [string, string][];
   const startRef = existing.find(([, id]) => id === startId)?.[0];
   const endRef = existing.find(([, id]) => id === endId)?.[0];
-  if (!startRef || !endRef) throw new Error("The proposed endpoints are not visible in the ACP session.");
+  if (!startRef || !endRef) {
+    process.stdout.write(JSON.stringify("range_rejected"));
+    return;
+  }
   const applied = runtime.core.applyCompression({
     ranges: [{ startRef, endRef, summary: input.summary }], state: turn.state, messages: turn.messages, config,
   });
-  if (applied.result.blocksCreated !== 1) throw new Error("ACP rejected the proposed cut.");
+  if (applied.result.blocksCreated !== 1) {
+    // Do not forward arbitrary kernel diagnostics across the isolation boundary.
+    const length = input.summary.trim().length;
+    const { minSummaryLength, maxSummaryLength } = config.compress;
+    process.stdout.write(JSON.stringify(!length || length < minSummaryLength || (maxSummaryLength > 0 && length > maxSummaryLength)
+      ? "summary_length" : "range_rejected"));
+    return;
+  }
   const blocks: BcpBlockV1[] = applied.state.blocks;
   process.stdout.write(JSON.stringify({ schemaVersion: SIDECAR_SCHEMA_VERSION, producer: sidecarProducer(), blocks }));
 }

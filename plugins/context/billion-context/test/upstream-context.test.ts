@@ -63,6 +63,46 @@ it.skipIf(!supportsBillionContextIsolation())("validates an exact ACP cut in a s
   revoked = true;
   await expect(invoke(BillionContextTool.Decompress, { blockId })).rejects.toMatchObject({ code: ErrorCode.Denied });
   await expect(prepareBillionContextCandidate({ ...input, cutIds: [old[0]!, "absent"] }, signal)).rejects.toMatchObject({
-    messageKey: "errors.billion_context_worker_failed",
+    messageKey: "errors.billion_context_invalid_cut",
   });
+}, 25_000);
+
+it.skipIf(!supportsBillionContextIsolation())("validates split tool IDs, then recalls and revokes whole Pi entries", async () => {
+  const manager = SessionManager.inMemory();
+  const timestamp = Date.now();
+  const user = (content: string) => manager.appendMessage({ role: "user", content, timestamp });
+  const request = user("Read both files.");
+  const calls = ["one#part", "two"].map((id) => ({ type: "toolCall" as const, id, name: "read", arguments: { id } }));
+  const batch = manager.appendMessage({
+    role: "assistant", content: calls, api: "openai-completions", provider: "fixture", model: "fixture",
+    stopReason: "toolUse", timestamp, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+  });
+  const results = calls.map(({ id, name }) => manager.appendMessage({
+    role: "toolResult", toolCallId: id, toolName: name, isError: false, timestamp,
+    content: [{ type: "text", text: `Pinned evidence from ${id}. `.repeat(600) }],
+  }));
+  const firstKept = user("Retain new instructions.");
+  for (let i = 0; i < 6; i++) user(`Protected tail ${i}. `.repeat(500));
+  const messages = manager.getBranch().filter((entry): entry is SessionMessageEntry => entry.type === "message");
+  const cutIds = [request, batch, ...results];
+  const input = { messages, cutIds, contextWindow: 128_000, summary: "Both files were read together and the pinned evidence was checked." };
+  const signal = AbortSignal.timeout(20_000);
+  const sidecar = await prepareBillionContextCandidate(input, signal);
+  expect(sidecar.blocks[0]).toMatchObject({ directMessageIds: cutIds, effectiveMessageIds: cutIds });
+  // A later cut can begin with the retained assistant batch itself.
+  const next = await prepareBillionContextCandidate({ ...input, messages: messages.slice(1), cutIds: cutIds.slice(1) }, signal);
+  expect(next.blocks[0]).toMatchObject({ directMessageIds: cutIds.slice(1), effectiveMessageIds: cutIds.slice(1) });
+  await expect(prepareBillionContextCandidate({ ...input, cutIds: cutIds.slice(0, -1) }, signal))
+    .rejects.toMatchObject({ messageKey: "errors.billion_context_invalid_cut" });
+  await expect(prepareBillionContextCandidate({ ...input, summary: "tiny" }, signal))
+    .rejects.toMatchObject({ messageKey: "errors.billion_context_summary_length" });
+  const leaf = manager.appendCompaction(input.summary, firstKept, 10_000, { billionContext: sidecar }, true);
+  const call = createTestCall({ signal });
+  const provider = createBillionContextRecallTools(() => manager.getBranch(), async () => {});
+  const tool = await provider.resolve({ toolId: BillionContextTool.Decompress, version: "1" }, call);
+  const read = () => Array.fromAsync(tool.invoke({ blockId: `${leaf}/${sidecar.blocks[0]!.blockId}` }, call));
+  expect(JSON.stringify(await read())).toContain("Pinned evidence from one#part.");
+  manager.appendContextEdit(batch, null);
+  await expect(read()).rejects.toMatchObject({ code: ErrorCode.NotFound });
 }, 25_000);

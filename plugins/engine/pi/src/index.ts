@@ -459,6 +459,8 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
         let summarizing = false;
         let resumingOverflow = false;
         let summaryCalls = 0;
+        let summaryFailure: SdkError | undefined;
+        const attemptedCuts = new Set<string>();
         let recordedBoundary: string | undefined;
         const prefixPolicy = createPrefixPolicy();
         let lastPrefixPlan: PrefixPlan | undefined;
@@ -590,8 +592,10 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
                   content, toolCalls: reply.finishReason === "length" ? [] : reply.toolCalls, usage: reply.usage,
                   finishReason: reply.finishReason, ...(continuation ? { outputContinuation: true } : {}) });
                 modelSignal.throwIfAborted();
-                if (summary && (reply.finishReason !== "stop" || !reply.content.trim() || reply.toolCalls.length)) {
-                  throw createSdkError(ErrorCode.InvalidContract, "errors.pi_compaction_summary_response");
+                if (summary) {
+                  if (reply.toolCalls.length) throw createSdkError(ErrorCode.InvalidContract, "errors.pi_compaction_summary_tools");
+                  if (reply.finishReason !== "stop") throw createSdkError(ErrorCode.InvalidContract, "errors.pi_compaction_summary_response");
+                  if (!reply.content.trim()) throw createSdkError(ErrorCode.InvalidContract, "errors.compaction_empty_summary");
                 }
                 if (reply.finishReason === "interrupted" || reply.finishReason === "content_filter" ||
                     (reply.toolCalls.length && (continuation || reply.finishReason === "length"))) {
@@ -641,6 +645,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               stream.end();
             })().catch((error: unknown) => {
               if (!summary) failure = { error };
+              else if (error instanceof SdkError) summaryFailure = error;
               const overflow = isOverflow(error);
               stream.push({
                 type: "error",
@@ -660,6 +665,7 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
           manager: rec!.sessionManager, hardLimit: inputBound, toolsTokens: toolCatalogueTokens, signal, emit,
           settings: rec!.settingsManager, contextWindow, budget,
           minRecentMessages: config.prepareContextCandidate ? BILLION_CONTEXT_RECENT_MESSAGES : 1,
+          minRecentVisibleTokens: config.prepareContextCandidate ? BILLION_CONTEXT_RECENT_TOKENS : 0,
           hasContinuations: () => rec!.toolContinuations.size > 0,
           continuationTokens: (message) => continuationCost(rec!.toolContinuations.get(continuationKey(message))),
           backend: config.contextBackend ?? ContextBackend.Pi,
@@ -667,6 +673,8 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
           saveParent: config.recordBoundary ? saveBoundary : async () => {},
           async generate(event) {
             if (failure && !isOverflow(failure.error)) return undefined;
+            const { firstKeptEntryId } = event.preparation;
+            if (attemptedCuts.has(firstKeptEntryId)) throw createSdkError(ErrorCode.Conflict, "errors.pi_compaction_repeated_cut");
             let acpCut: { messages: readonly SessionMessageEntry[]; cutIds: readonly string[] } | undefined;
             if (config.prepareContextCandidate) {
               const projection = rec!.sessionManager.buildSessionProjection().entries;
@@ -688,13 +696,18 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
             }
             summarizing = true;
             summaryCalls = 0;
+            summaryFailure = undefined;
             try {
               const candidateSignal = AbortSignal.any([signal, event.signal]);
-              if (acpCut && config.prepareContextCandidate && event.reason === "manual" && !resumingOverflow) {
+              if (acpCut && config.prepareContextCandidate) {
                 // ACP can protect more recent entries than Pi proposed. Check
-                // the exact range before spending the optional summary request.
+                // every cut before spending a summary request. The real
+                // summary still needs a separate, authoritative validation.
                 await config.prepareContextCandidate({ ...acpCut, summary: BILLION_CONTEXT_PROBE_SUMMARY, contextWindow }, candidateSignal);
               }
+              // A new tool result or an omitted overflow response can move the
+              // leaf without changing the prefix sent for summarization.
+              attemptedCuts.add(firstKeptEntryId);
               const draft = await compact(event.preparation, model, "aicr-host-broker", undefined, COMPACTION_INSTRUCTIONS,
                 candidateSignal, undefined, runtime.streamSimple.bind(runtime));
               if (!acpCut || !config.prepareContextCandidate) return draft;
@@ -704,6 +717,9 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
               }, candidateSignal);
               await emit("context.strategy_checked", { backend: config.contextBackend ?? ContextBackend.Pi, elapsedMs: Math.max(0, now() - startedAt) });
               return { ...draft, details: { ...(draft.details && typeof draft.details === "object" ? draft.details : {}), billionContext: sidecar } };
+            } catch (error) {
+              // Pi wraps stream errors in a generic summarization failure.
+              throw summaryFailure ?? error;
             } finally {
               summarizing = false;
             }

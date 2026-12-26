@@ -41,6 +41,7 @@ import {
   checkSampleRatioMismatch,
   computeWeightedMissSelectionEstimate,
   AgentResourceManager,
+  coverageNotice,
   createMachineApiHandler,
   REVIEW_DETAIL_COLLECTIONS,
   ReviewPipeline,
@@ -929,6 +930,10 @@ export async function createPluginPlatformServer(
           gaps: run.resourceSnapshot.gaps ?? [],
         } : null,
         report: run.report ?? null,
+        // Required coverage can fail before a report exists. Never forward raw exception text.
+        ...(run.status === "failed" && run.coverageGaps?.length ? {
+          coverageFailure: { gaps: run.coverageGaps, notice: coverageNotice(run.coverageGaps, run.modelPolicy?.locale) },
+        } : {}),
         deliveries,
         knowledge: {
           plan: run.knowledgePlan ? {
@@ -1321,7 +1326,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.2.3",
+        version: "1.2.4",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {

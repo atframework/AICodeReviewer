@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { prepareBillionContextCandidate, supportsBillionContextIsolation } from "@aicr/plugin-context-billion-context";
 import { createModelProviderForKind, type ProviderKind } from "@aicr/plugin-model-providers";
-import { ErrorCode } from "@aicr/plugin-sdk";
+import { createSdkError, ErrorCode } from "@aicr/plugin-sdk";
 import type { AgentEvent, Checkpoint, Session, SessionSpec } from "@aicr/plugin-sdk/agent";
 import { CONTEXT_SUMMARY_PURPOSE, DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
 import type { ModelRequest, ToolContinuation } from "@aicr/plugin-sdk/contracts/model";
@@ -258,6 +259,108 @@ describe("v1.2 model wire contract", () => {
       }
     } finally { await engine.close(session, call); }
   });
+
+  it.skipIf(!supportsBillionContextIsolation())("commits successive parallel tool cuts through the actual ACP worker", async () => {
+    const call = createTestCall();
+    let turns = 0, invocations = 0, summaries = 0;
+    const privateFrame = { reasoningContent: "private marker " + "r".repeat(12_800) };
+    const engine = createPiAgentEngine({
+      contextWindow: 262_144, triggerTokens: 150_000,
+      async prepareContextCandidate(input, signal) {
+        expect(JSON.stringify(input)).not.toContain("private marker");
+        return prepareBillionContextCandidate(input, signal);
+      },
+      toolProvider: tools(() => { invocations++; }, 4_096), readToolResult: () => "x".repeat(1_500),
+      modelProvider: { async complete(req) {
+        if (req.purpose === CONTEXT_SUMMARY_PURPOSE) {
+          expect(req.tools).toEqual([]);
+          expect(req.messages.some((message) => message.toolContextForBinding)).toBe(false);
+          return { requestId: "summary-" + ++summaries, content: "Reviewed the pinned files and checked all available references. ".repeat(80),
+            toolCalls: [], finishReason: "stop" };
+        }
+        expect(req.messages.filter((m) => m.role === "tool").map((m) => m.toolCallId))
+          .toEqual(req.messages.flatMap((m) => m.toolCalls?.map((c) => c.id) ?? []));
+        const requestId = String(++turns);
+        if (turns > 48) return { requestId, content: "Done", toolCalls: [], finishReason: "stop" };
+        return { requestId, content: "", finishReason: "tool_calls", toolContinuation: () => privateFrame,
+          toolCalls: [1, 2, 3].map((n) => ({ id: `${turns}#${n}`, name: tool.name, args: {} })) };
+      } },
+    });
+    const session = await engine.open(spec, call);
+    try {
+      const events = await Array.fromAsync(engine.run(turn(session), call));
+      expect([turns, invocations]).toEqual([49, 144]);
+      expect(JSON.stringify(events)).not.toContain("private marker");
+      expect(summaries).toBeGreaterThanOrEqual(2);
+      expect(events.filter((e) => e.type === "context.compaction_rejected")).toHaveLength(0);
+      expect(events.filter((e) => e.type === "context.compaction_committed")).toHaveLength(summaries);
+    } finally { await engine.close(session, call); }
+  }, 30_000);
+
+  it.each(["preflight", "empty", "tools", "final", "revoked", "repeat", "overflow"] as const)(
+    "backs off rejected cuts despite high usage receipts without private frames (%s)", async (mode) => {
+      const call = createTestCall();
+      let turns = 0, invocations = 0;
+      const probes: number[] = [];
+      const summaries: number[] = [];
+      const rejections: unknown[] = [];
+      const engine = createPiAgentEngine({
+        contextWindow: 320_000, triggerTokens: 150_000,
+        async recordEvent(event) {
+          if (event.type === "context.compaction_rejected") rejections.push(event.payload);
+        },
+        async prepareContextCandidate({ summary }) {
+          if (mode === "revoked") throw createSdkError(ErrorCode.Denied, "errors.fixture_revoked");
+          if (!summary.endsWith("draft")) probes.push(turns);
+          if (mode === "preflight" || mode === "overflow" || summary.endsWith("draft")) {
+            throw createSdkError(ErrorCode.Conflict, "errors.fixture_rejected");
+          }
+        },
+        toolProvider: tools(() => { invocations++; }, 4_096), readToolResult: () => "x".repeat(3_300),
+        modelProvider: { async complete(req) {
+          if (req.purpose === CONTEXT_SUMMARY_PURPOSE) {
+            summaries.push(turns);
+            return { requestId: "summary-" + summaries.length, content: mode === "empty" ? "" : "draft",
+              toolCalls: mode === "tools" ? [{ id: "forbidden", name: tool.name, args: {} }] : [], finishReason: "stop" };
+          }
+          const requestId = String(++turns);
+          if (turns === 33 && (mode === "repeat" || mode === "overflow")) {
+            throw createSdkError(ErrorCode.ContextOverflow, "errors.fixture_overflow");
+          }
+          if (turns > 93) return { requestId, content: "Done", toolCalls: [], finishReason: "stop" };
+          return { requestId, content: "", finishReason: "tool_calls", usage: { totalTokens: turns < 32 || mode === "overflow" ? 1_000 : 195_000 },
+            toolCalls: [{ id: `tc-${turns}`, name: tool.name, args: {} }] };
+        } },
+      });
+      const session = await engine.open(spec, call);
+      try {
+        const run = Array.fromAsync(engine.run(turn(session), call));
+        if (mode === "revoked") {
+          await expect(run).rejects.toMatchObject({ code: ErrorCode.Denied });
+          expect([turns, invocations, summaries.length]).toEqual([32, 32, 0]);
+          return;
+        }
+        if (mode === "repeat" || mode === "overflow") {
+          await expect(run).rejects.toMatchObject({ messageKey: "errors.fixture_overflow" });
+          expect([turns, invocations]).toEqual([33, 32]);
+          expect(summaries).toEqual(mode === "repeat" ? [32] : []);
+          expect(rejections.at(-1)).toMatchObject({ reason: "overflow",
+            code: mode === "repeat" ? "errors.pi_compaction_repeated_cut" : "errors.fixture_rejected" });
+          return;
+        }
+        const events = await run;
+        expect([turns, invocations]).toEqual([94, 93]);
+        expect(probes[0]).toBe(32);
+        expect(probes.length).toBeGreaterThan(1);
+        expect(probes.length).toBeLessThan(6);
+        expect(summaries).toEqual(mode === "preflight" ? [] : probes);
+        const code = mode === "empty" ? "errors.compaction_empty_summary" :
+          mode === "tools" ? "errors.pi_compaction_summary_tools" : "errors.fixture_rejected";
+        expect(rejections).toEqual(probes.map(() => expect.objectContaining({ code })));
+        expect(events.filter((e) => e.type === "context.compaction_failed")).toHaveLength(probes.length);
+        expect(events.some((e) => e.type === "context.compaction_committed")).toBe(false);
+      } finally { await engine.close(session, call); }
+    });
 
   it("keeps the last settled tool boundary when Pi tries threshold compaction after a retry yield", async () => {
     const call = createTestCall();

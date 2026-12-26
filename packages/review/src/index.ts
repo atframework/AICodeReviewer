@@ -35,7 +35,8 @@ export {
 } from "./pipeline/review-pipeline.js";
 export { routingResponseSchema, classifyReviewRouting, applySpecialistSelection, type ReviewRoutingDecision } from "./pipeline/review-routing.js";
 export { runSingleModelSpecialist } from "./pipeline/single-model-specialist.js";
-export { groupedFindingKey } from "./pipeline/review-finding-join.js";
+export { groupedFindingKey, reportFindingId, stagedFindingKey } from "./pipeline/review-finding-join.js";
+export { coverageNotice, type ReviewCoverageGap, type ReviewVerificationCounts } from "./pipeline/review-coverage.js";
 export { skillSelectionShadowArtifact, wikiUpdateComparisonArtifact, type ReviewKnowledgeComparison,
   type SharedSkillSelection, type WikiUpdateComparison } from "./pipeline/review-comparison.js";
 

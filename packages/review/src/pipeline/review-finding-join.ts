@@ -1,11 +1,47 @@
 import { createSdkError, digestStructured, ErrorCode, type Call } from "@aicr/plugin-sdk";
 import type { Joiner, SpecialistReport } from "@aicr/plugin-sdk/contracts/routing";
 
-import type { ReviewFindingRecord } from "./review-pipeline.js";
+import type { ReviewFindingRecord, ReviewReportRecord } from "./review-pipeline.js";
 
-export const findingKey = ({ file, line, title }: ReviewFindingRecord) => digestStructured([file, line, title.trim().toLowerCase()]);
+const symptom = ({ file, line, title }: ReviewFindingRecord) => [file, line, title.trim().toLowerCase()];
+export const findingKey = (finding: ReviewFindingRecord) => digestStructured(symptom(finding));
+export const stagedFindingKey = (finding: ReviewFindingRecord) => finding.cause
+  ? digestStructured([...symptom(finding), finding.cause.file, finding.cause.line, finding.cause.mechanism]) : findingKey(finding);
 export const groupedFindingKey = (revision: string, finding: ReviewFindingRecord) => finding.cause
   ? digestStructured([revision, finding.cause.file, finding.cause.line, finding.cause.mechanism]) : findingKey(finding);
+
+// Existing issue and feedback receipts use the literal location and title.
+// Extend that ID only for collisions in a newly reviewed set. Persist the
+// aligned IDs so later deliveries and reindexing never reinterpret old reports.
+export function findingFingerprint({ file, line, title }: ReviewFindingRecord): string {
+  return digestStructured({ file, line, title }).slice(0, 16);
+}
+
+export function distinctFindingIds(findings: readonly ReviewFindingRecord[]) {
+  const ids = findings.map(findingFingerprint);
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  if (!duplicates.size) return undefined;
+  return ids.map((id, i) => {
+    const cause = findings[i]!.cause;
+    return duplicates.has(id) && cause
+      ? digestStructured([id, cause.file, cause.line, cause.mechanism]).slice(0, 16) : id;
+  });
+}
+
+export function reportFindingId(report: Pick<ReviewReportRecord, "findings" | "findingIds">, index: number) {
+  return report.findingIds?.[index] ?? findingFingerprint(report.findings[index]!);
+}
+
+export function mergeStagedFindings(restored: readonly ReviewFindingRecord[], staged: readonly ReviewFindingRecord[]) {
+  const findings = new Map<string, ReviewFindingRecord>();
+  for (const finding of [...restored, ...staged]) findings.set(stagedFindingKey(finding), finding);
+  return [...findings.values()];
+}
 
 export async function groupReviewFindings(input: {
   readonly joiner: Pick<Joiner, "group">;

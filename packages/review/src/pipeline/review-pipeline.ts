@@ -52,7 +52,9 @@ import { assignSkillRolloutForRun } from "../skills/skill-routing-and-eval.js";
 import { createReviewComparison, skillSelectionShadowArtifact, wikiUpdateComparisonArtifact, type ReviewComparison, type ReviewKnowledgeComparison,
   type SharedSkillSelection, type WikiUpdateComparison } from "./review-comparison.js";
 import { parseManualReviewInput, parseReviewInput, REVIEW_INPUT_COLLECTION, ReviewInputQueue } from "./review-input.js";
-import { findingKey, groupReviewFindings } from "./review-finding-join.js";
+import { distinctFindingIds, findingKey, groupedFindingKey, groupReviewFindings, mergeStagedFindings, reportFindingId, stagedFindingKey } from "./review-finding-join.js";
+import { coverageNotice, describeCoverage, specialistFailure, verifyCandidates,
+  type ReviewCoverageGap, type ReviewVerificationCounts } from "./review-coverage.js";
 import { createReviewToolGuard, delegationTool, EVIDENCE_CHECK_TOOL, type EvidenceCheck } from "./review-tool-guard.js";
 import { offerSpecialists, takeSpecialists, type SpecialistChoice } from "./specialist-selection.js";
 import { applySpecialistSelection, classifyReviewRouting, scanRoutingEvidence, type ReviewRoutingDecision } from "./review-routing.js";
@@ -90,6 +92,7 @@ const KNOWLEDGE_RETRY_DELAY_MS = 3_600_000;
 const listPrefix = (workspaceUid: WorkspaceUid) => `${digestStructured(workspaceUid)}:`;
 
 interface ReviewDraft {
+  readonly verification?: ReviewVerificationCounts;
   readonly additionalSpecialists?: readonly SpecialistChoice[];
   readonly summary: string;
   readonly findings: readonly ReviewFindingRecord[];
@@ -220,8 +223,10 @@ export interface ReviewShadowCase {
 
 const EVIDENCE_ROLE = "evidence";
 const evidenceTools: ReadonlySet<string> = new Set([BuiltinTool.FetchMoreContext, BuiltinTool.ReportProblem, BuiltinTool.PublishSummary]);
+const nonBlank = (value: string | undefined) => value?.trim() ? value : undefined;
 
 function joinDrafts(nodes: ReadonlyMap<string, ReviewNodeResult<ReviewDraft> & NodeBilling>, findings: readonly ReviewFindingRecord[]): ReviewDraft {
+  const primary = nodes.get(PRIMARY_NODE_ID);
   const drafts: ReviewDraft[] = [];
   const billed: ReviewUsage[] = [];
   const uncoveredNodes = new Set<string>();
@@ -239,6 +244,7 @@ function joinDrafts(nodes: ReadonlyMap<string, ReviewNodeResult<ReviewDraft> & N
   }
   return {
     summary: drafts.map((draft) => draft.summary).filter(Boolean).join("\n\n"),
+    ...(primary?.state === "succeeded" && primary.value.skippedReason ? { skippedReason: primary.value.skippedReason } : {}),
     findings, uncoveredNodes: [...uncoveredNodes],
     totalCostMicros: billed.reduce((total, usage) => total + usage.totalCostMicros, 0),
     totalInputTokens: billed.reduce((total, usage) => total + usage.totalInputTokens, 0),
@@ -269,9 +275,11 @@ export interface ReviewReportRecord {
   readonly revision: string;
   readonly summary: string;
   readonly issueTriage?: true;
+  readonly findingIds?: readonly string[];
   readonly findings: readonly ReviewFindingRecord[];
   readonly skippedReason?: string;
   readonly uncoveredNodes?: readonly string[];
+  readonly coverageGaps?: readonly ReviewCoverageGap[];
   readonly totalInputTokens: number;
   readonly totalOutputTokens: number;
   readonly totalCostMicros: number;
@@ -347,6 +355,7 @@ export interface ReviewRunRecord {
   readonly plan?: ReviewPlan;
   readonly priorVerificationUsage?: ReviewUsage;
   readonly report?: ReviewReportRecord;
+  readonly coverageGaps?: readonly ReviewCoverageGap[];
   readonly cancelReason?: string;
   readonly errorCode?: string;
   readonly createdAt: number;
@@ -1189,6 +1198,7 @@ export class ReviewPipeline {
     };
 
     let toolHooks: ReturnType<NonNullable<ReviewPipelineOptions["openToolHooks"]>> | undefined;
+    let failedCoverage: readonly ReviewCoverageGap[] | undefined;
     const assertNotCancelled = async (): Promise<ReviewRunRecord> => {
       if (this.now() >= deadlineAt) throw deadlineError;
       ac.signal.throwIfAborted();
@@ -1766,7 +1776,7 @@ export class ReviewPipeline {
                   verified: draft.findings.map((f, idx) => ({
                     id: `f-${idx}`, roleId: node.roleId, file: f.file, line: f.line, severity: f.severity,
                     mechanism: f.cause ? "cause" : "issue", claim: f.title, evidenceRefs: [`${f.file}:${f.line}`],
-                    rootCauseKey: findingKey(f),
+                    rootCauseKey: groupedFindingKey(currentRun.revisions.headRevision, f),
                   })),
                   uncovered: draft.uncoveredNodes ?? [],
                 }, call);
@@ -1787,7 +1797,7 @@ export class ReviewPipeline {
               planVersion, role ? Math.min(boundedDeadline, this.now() + role.timeoutMs) : boundedDeadline);
             const nodeDeadline = window.deadlineMs;
             if (this.now() >= nodeDeadline) {
-              if (role && !parent) return { state: "failed", reason: "errors.model_request_timeout" };
+              if (role && !parent) return { state: "failed", reason: "errors.specialist_timeout" };
               throw deadlineError;
             }
             const nodeSignal = AbortSignal.any([call.signal, graphAbort.signal,
@@ -2084,15 +2094,9 @@ export class ReviewPipeline {
             const rateLimitKey = (modelRef: string) => poolKey(poolFor(modelRef));
             const nextCandidate = (samePool = false) => modelCandidates.findIndex((modelRef, index) =>
               index > modelIndex && (samePool || rateLimitKey(modelRef) !== rateLimitKey(modelCandidates[modelIndex]!)));
-            const stagedFindings = () => {
-              const findings = new Map<string, ReviewFindingRecord>();
-              for (const finding of [...(restored?.draft.findings ?? []), ...toolsBundle.getStagedFindings()]) {
-                findings.set(findingKey(finding), finding);
-              }
-              return [...findings.values()];
-            };
-            const stagedSummary = () => toolsBundle.getStagedSummary() ?? restored?.draft.summary;
-            const stagedSkip = () => toolsBundle.getSkipReason() ?? restored?.draft.skippedReason;
+            const stagedFindings = () => mergeStagedFindings(restored?.draft.findings ?? [], toolsBundle.getStagedFindings());
+            const stagedSummary = () => nonBlank(toolsBundle.getStagedSummary()) ?? nonBlank(restored?.draft.summary);
+            const stagedSkip = () => nonBlank(toolsBundle.getSkipReason()) ?? nonBlank(restored?.draft.skippedReason);
             let lastTurnHadProgress = true;
             const guardNodeId = window.planVersion > 1 ? `${nodeId}:v${window.planVersion}` : nodeId;
             const charge = async (dimension: "node_turns" | "run_model_sends" | "run_tool_intents", amount = 1, attempt = 1, decisionId = "") => {
@@ -2223,6 +2227,7 @@ export class ReviewPipeline {
                     turn++;
                     await charge("node_turns");
                   }
+                  const offer = offerSpecialists(request, selectable, finalize);
                   const guardAttempts = currentRun.guardConfig.max_logical_decision_attempts;
                   const maxAttempts = Math.min(guardAttempts, chain?.maxAttempts ?? currentRun.modelChain?.maxAttempts ?? guardAttempts);
                   const logicalCallId = `${runId}:${guardNodeId}:t${turn}${decisionId}`;
@@ -2382,12 +2387,11 @@ export class ReviewPipeline {
                       const candidate = chain?.candidates.find((item) => item.binding === targetModel) ?? { binding: targetModel };
                       const limits = this.opts.modelLimits?.(workspaceUid, targetModel);
                       const outgoing = prepareModelRequest({
-                        ...offerSpecialists(request, selectable), bindingRef: targetModel, messages: injectedMessages,
+                        ...offer.request, bindingRef: targetModel, messages: injectedMessages,
                         attribution: { logicalCallId, requestedChain: chainKey ?? selectedBinding,
                           fallbackDepth: modelIndex, fallbackFrom: modelCandidates[modelIndex - 1],
                           runId, sampleId: runId + ":" + nodeId, role: node.roleId, complexity: currentRun.routing?.complexity,
                           dimension: summarizing ? "summary" : comparison ? "comparison" : node.kind === "specialist" ? "specialists" : node.kind },
-                        ...(summarizing || finalize || request.outputContinuation ? { tools: [] } : {}),
                       }, candidate, configuredContext, limits);
                       await assertNotCancelled();
                       await checkSelectedScope(modelCall);
@@ -2408,7 +2412,7 @@ export class ReviewPipeline {
                         requestedChain: chainKey ?? selectedBinding, executedBinding: targetModel, executedProvider: limits?.provider,
                         requestedModel: limits?.model, capabilityVersion: limits?.capabilityVersion, reasoningEffort: candidate.reasoning_effort, maxOutputTokens: outgoing.limits.maxTokens,
                         fallbackDepth: modelIndex, fallbackFrom: modelCandidates[modelIndex - 1],
-                        purpose: request.purpose, ...(summarizing || finalize ? { tools: [] } : {}),
+                        purpose: request.purpose, ...(outgoing.tools?.length ? {} : { tools: [] }),
                       }));
                       const requestTimeout = AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS);
                       // Authorization may have changed during the durable dispatch writes.
@@ -2515,7 +2519,7 @@ export class ReviewPipeline {
                   }
                   const { sendId, sentAt } = settled;
                   const replay = saved?.status === "settled";
-                  const reply = takeSpecialists(settled.reply, settled.reply.finishReason === "length" ? [] : selectable, selections);
+                  const reply = takeSpecialists(settled.reply, offer.roles, selections);
                   totalInputTokens += reply.usage?.inputTokens ?? 0;
                   totalOutputTokens += reply.usage?.outputTokens ?? 0;
                   totalCostMicros += reply.usage?.costMicros ?? 0;
@@ -2588,10 +2592,18 @@ export class ReviewPipeline {
               }
               await assertNotCancelled();
               nodeSignal.throwIfAborted();
-              if (node.mode === "required" && node.kind === "specialist" && !singleModel &&
-                  (node.evidenceRef?.path && !toolGuard.hasRead(node.evidenceRef.path, currentRun.revisions.headRevision, node.evidenceRef.line!) ||
-                   !stagedSummary()?.trim() && !stagedFindings().length && !finalContent.trim())) {
-                throw createSdkError(ErrorCode.Conflict, "errors.required_specialist_incomplete");
+              if ((node.kind === "main" || node.kind === "specialist") && !singleModel) {
+                const empty = !finalContent.trim() && !stagedSummary() && !stagedFindings().length;
+                if (node.kind === "main" && empty && !stagedSkip()) {
+                  throw createSdkError(ErrorCode.InvalidContract, "errors.review_primary_output_incomplete");
+                }
+                if (node.kind === "specialist" && node.mode === "required" && (empty || (node.evidenceRef?.path &&
+                    !toolGuard.hasRead(node.evidenceRef.path, currentRun.revisions.headRevision, node.evidenceRef.line!)))) {
+                  throw createSdkError(ErrorCode.Conflict, "errors.required_specialist_incomplete");
+                }
+                if (node.kind === "specialist" && !parent && node.mode === "parallel" && empty && !stagedSkip()) {
+                  throw createSdkError(ErrorCode.InvalidContract, "errors.specialist_output_incomplete");
+                }
               }
               if (engine && session) {
                 const checkpoint = await engine.checkpoint(session, executionCall);
@@ -2608,8 +2620,9 @@ export class ReviewPipeline {
                   !(error instanceof SdkError && (error.code === ErrorCode.LostLease || error.code === ErrorCode.Denied))) {
                 // Keep the node result so the graph can record blocked dependents.
                 // Losing the run lease or access still stops all execution.
+                const reason = specialistFailure(error, nodeSignal);
                 if (inputTarget) await this.reviewInputs.close(inputTarget, call, "failed");
-                return { state: "failed", reason: error instanceof SdkError ? error.messageKey : "errors.specialist_failed",
+                return { state: "failed", reason,
                   billedUsage: { totalInputTokens, totalOutputTokens, totalCostMicros } };
               }
               graphAbort.abort(error);
@@ -2642,14 +2655,13 @@ export class ReviewPipeline {
               }
             }
             if (node.kind === "verify" && draft) {
-              const confirmed = new Set(staged.filter(({ file, line }) => toolGuard.hasRead(file, currentRun.revisions.headRevision, line)).map(findingKey));
-              const findings = draft.findings.filter((finding) => confirmed.has(findingKey(finding)) &&
-                (!finding.cause || toolGuard.hasRead(finding.cause.file, currentRun.revisions.headRevision, finding.cause.line)));
+              const { findings, verification } = verifyCandidates(draft.findings, staged,
+                (file, line) => toolGuard.hasRead(file, currentRun.revisions.headRevision, line));
               return {
                 state: "succeeded",
                 value: {
                   ...draft, summary: stagedSummary() || finalContent,
-                  findings,
+                  findings, verification,
                   ...(findings.length < draft.findings.length ? { uncoveredNodes: [...(draft.uncoveredNodes ?? []), nodeId] } : {}),
                   totalInputTokens: draft.totalInputTokens + totalInputTokens,
                   totalOutputTokens: draft.totalOutputTokens + totalOutputTokens,
@@ -2661,7 +2673,7 @@ export class ReviewPipeline {
             return {
               state: "succeeded",
               value: {
-                summary: singleResult?.summary ?? (stagedSummary() || finalContent),
+                summary: singleResult?.summary ?? stagedSummary() ?? nonBlank(finalContent) ?? skippedReason ?? "",
                 findings: singleResult?.findings ?? (node.evidenceRef
                   ? staged.filter(({ file, line }) => file === node.evidenceRef?.path && toolGuard.hasRead(file, currentRun.revisions.headRevision, line))
                   : staged),
@@ -2687,7 +2699,8 @@ export class ReviewPipeline {
               mutations: [{ collection: NODE_RESULT_COLLECTION, key, op: "put", value: stored }],
             }, call);
             const accepted = await emitEvent("node.accepted", nodeId, JSON.stringify({ planVersion: plan.planVersion, state: result.state,
-              ...(result.state !== "succeeded" ? { reason: result.reason } : {}),
+              ...(result.state !== "succeeded" ? { reason: result.reason }
+                : nodeId === "verify" && result.value.verification ? { verification: result.value.verification } : {}),
             }), { nodeState: result.state });
             nodeOrigins.set(`${plan.planVersion}:${nodeId}`, { ...origin, seq: accepted.seq });
           },
@@ -2796,6 +2809,11 @@ export class ReviewPipeline {
         graph = await executePlan(activePlan);
       }
       if (graph.terminal.state !== "succeeded") {
+        const failures = activePlan.nodes.filter((node) => {
+          const result = graph.results.get(node.nodeId);
+          return node.kind === "specialist" && result && result.state !== "succeeded";
+        });
+        failedCoverage = describeCoverage(failures.map((node) => node.nodeId), activePlan, graph.results);
         throw createSdkError(ErrorCode.Conflict, "errors.review_graph_incomplete", { args: { reason: graph.terminal.reason } });
       }
 
@@ -2815,25 +2833,28 @@ export class ReviewPipeline {
       }
 
       const reportId = `rpt-${runId}`;
-      const { additionalSpecialists: _selected, evidenceChecks: _evidenceChecks, manualSkillUsage: _manualSkillUsage, ...result } = graph.terminal.value;
+      const { additionalSpecialists: _selected, evidenceChecks: _evidenceChecks, manualSkillUsage: _manualSkillUsage,
+        verification: _verification, ...result } = graph.terminal.value;
       const earlier = latestRunRow.value.priorVerificationUsage;
       const delegated = currentRun.maxDelegations ? await this.opts.stateStore.scan<ReviewDelegation>({
         collection: DELEGATION_COLLECTION, prefix: `${runId}:`, limit: currentRun.maxDelegations,
       }, call) : undefined;
       const totalDelegated = delegated?.items.flatMap(({ value }) => value.usage ? [value.usage] : []) ?? [];
       const gaps = [...new Set([...(result.uncoveredNodes ?? []), ...(replanStopped ? ["replan_limit"] : [])])];
+      const coverageGaps = describeCoverage(gaps, activePlan, graph.results);
+      const findingIds = distinctFindingIds(result.findings);
       const report: ReviewReportRecord = {
         reportId,
         runId,
         revision: latestRunRow.value.revisions.headRevision,
         ...result,
+        ...(findingIds ? { findingIds } : {}),
         ...(issueInput ? { issueTriage: true } : {}),
         totalInputTokens: result.totalInputTokens + (earlier?.totalInputTokens ?? 0) + (comparison ? 0 : currentRun.routingUsage?.totalInputTokens ?? 0) + totalDelegated.reduce((sum, usage) => sum + usage.totalInputTokens, 0),
         totalOutputTokens: result.totalOutputTokens + (earlier?.totalOutputTokens ?? 0) + (comparison ? 0 : currentRun.routingUsage?.totalOutputTokens ?? 0) + totalDelegated.reduce((sum, usage) => sum + usage.totalOutputTokens, 0),
         totalCostMicros: result.totalCostMicros + (earlier?.totalCostMicros ?? 0) + (comparison ? 0 : currentRun.routingUsage?.totalCostMicros ?? 0) + totalDelegated.reduce((sum, usage) => sum + usage.totalCostMicros, 0),
-        ...(gaps.length ? { uncoveredNodes: gaps,
-          summary: (currentRun.modelPolicy?.locale === "zh-CN" ? "评审覆盖不完整。未完成的检查为 " :
-            "Review coverage is incomplete. Pending checks include ") + gaps.join(", ") + "\n\n" + result.summary } : {}),
+        ...(gaps.length ? { uncoveredNodes: gaps, coverageGaps,
+          summary: coverageNotice(coverageGaps, currentRun.modelPolicy?.locale) + "\n\n" + result.summary } : {}),
         currency: "USD",
         committedAt: this.now(),
       };
@@ -2848,13 +2869,15 @@ export class ReviewPipeline {
 
       // Attribute a grouped finding once to the node that supplied its text.
       // Keep provenance outside the public report and model input.
+      const idsByCause = new Map(report.findings.map((finding, index) => [stagedFindingKey(finding), reportFindingId(report, index)]));
       const origins = new Map<string, string>();
       for (const { nodeId, kind } of activePlan.nodes) {
         const node = graph.results.get(nodeId);
         if (node?.state !== "succeeded" || (kind !== "main" && kind !== "specialist")) continue;
-        for (const { file, line, title } of node.value.findings) {
-          const id = digestStructured({ file, line, title }).slice(0, 16);
-          if (!origins.has(id)) origins.set(id, nodeId);
+        for (const finding of node.value.findings) {
+          const id = idsByCause.get(finding.cause && !changedFiles.has(finding.cause.file)
+            ? findingKey(finding) : stagedFindingKey(finding));
+          if (id && !origins.has(id)) origins.set(id, nodeId);
         }
       }
 
@@ -3020,7 +3043,11 @@ export class ReviewPipeline {
       }
       const latestRow = await this.opts.stateStore.read<ReviewRunRecord>({ collection: RUN_COLLECTION, key: runId }, call);
       if (latestRow && latestRow.value.status !== "completed" && latestRow.value.status !== "cancelled") {
-        const failed: ReviewRunRecord = { ...latestRow.value, status: "failed", errorCode: msg.slice(0, 120), updatedAt: this.now() };
+        if (err instanceof SdkError && err.messageKey === "errors.review_primary_output_incomplete") {
+          failedCoverage = [{ nodeId: PRIMARY_NODE_ID, reasonCode: err.messageKey, required: true }];
+        }
+        const failed: ReviewRunRecord = { ...latestRow.value, status: "failed", errorCode: msg.slice(0, 120), updatedAt: this.now(),
+          ...(failedCoverage?.length ? { coverageGaps: failedCoverage } : {}) };
         const code = msg.match(/errors\.[a-z_]+/u)?.[0] ?? "review_failed";
         await this.opts.recordIssue?.({ workspaceUid, eventId: runId + ":failed", stage: "review", runId,
           category: /loop_guard|no_progress/u.test(code) ? "loop_guard" : /tool/u.test(code) ? "tool"

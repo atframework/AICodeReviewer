@@ -1312,7 +1312,10 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
           type: "model.response" }) + "\n\n").join("");
         return route.fulfill({ contentType: "text/event-stream", body });
       }
-      if (pathname.endsWith(run.runId)) return route.fulfill({ json: { ...run, status: "completed" } });
+      if (pathname.endsWith(run.runId)) return route.fulfill({ json: { ...run, status: run === runs[1] ? "failed" : "completed" } });
+      if (pathname.endsWith("/report")) return route.fulfill({ json: {
+        report: null, coverageFailure: { notice: "spec:configuration — Specialist check timed out." },
+      } });
       return route.fulfill({ json: { targets: [], allowed: [] } });
     });
     try {
@@ -1346,6 +1349,10 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       }
       await items.nth(1).click();
       await expect(page.locator("#review-header-title")).toContainText(runs[1]!.targetId);
+      await page.locator('[data-run-tab="report"]').click();
+      await expect(page.getByTestId("failed-report")).toContainText("Review failed");
+      await expect(page.getByTestId("failed-report")).toContainText("spec:configuration");
+      await expect(page.getByTestId("full-report")).toHaveCount(0);
       await switchTab(page, "overview");
       const stopped = streams;
       await page.waitForTimeout(1300);

@@ -75,19 +75,57 @@ async function runWorker(input: BillionContextWorkerInput, signal: AbortSignal):
   }
 }
 
+// billion-context-pi's projectMessage splits a parallel batch into one core
+// message per call. Reconstruct the exact IDs from Pi rather than parsing "#"
+// (which is legal inside a tool call ID) or accepting partial batch coverage.
+function kernelCut({ messages, cutIds }: BillionContextCandidate): string[] {
+  const first = messages.findIndex(({ id }) => id === cutIds[0]);
+  if (first < 0 || cutIds.some((id, i) => messages[first + i]?.id !== id) ||
+      new Set(messages.map(({ id }) => id)).size !== messages.length) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_invalid_cut");
+  }
+  const open = new Set<string>();
+  const projected: string[] = [];
+  for (const { id, message } of messages.slice(first, first + cutIds.length)) {
+    if (message.role === "toolResult") {
+      if (!open.delete(message.toolCallId)) throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_invalid_cut");
+    } else if (open.size) throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_invalid_cut");
+    const calls = message.role === "assistant" ? message.content.filter((part) => part.type === "toolCall") : [];
+    if (calls.length < 2) projected.push(id);
+    for (const call of calls) {
+      if (!call.id || !call.name || open.has(call.id)) throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_invalid_cut");
+      open.add(call.id);
+      if (calls.length > 1) projected.push(`${id}#${call.id}`);
+    }
+  }
+  if (open.size || new Set(projected).size !== projected.length) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_invalid_cut");
+  }
+  return projected;
+}
+
 /** Run the approved kernel against a read-only copy of one conversation branch. */
 export async function prepareBillionContextCandidate(input: BillionContextCandidate, signal: AbortSignal): Promise<BcpSidecarV1> {
   if (!input.cutIds.length) throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_empty_cut");
-  const sidecar = await runWorker({ ...input, operation: "compact" }, signal) as BcpSidecarV1;
+  const original = [...input.cutIds];
+  const cutIds = kernelCut(input);
+  const expected = new Set(cutIds);
+  const result = await runWorker({ ...input, cutIds, operation: "compact" }, signal);
+  if (result === "range_rejected") throw createSdkError(ErrorCode.Conflict, "errors.billion_context_range_rejected");
+  if (result === "summary_length") throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_summary_length");
+  const sidecar = result as BcpSidecarV1;
   const block = sidecar?.blocks?.[0];
   if (sidecar?.schemaVersion !== SIDECAR_SCHEMA_VERSION || sidecar.producer !== sidecarProducer() || sidecar.blocks?.length !== 1 ||
       !block || !Check(blockSchema, block) || !block.active || block.summary !== input.summary || block.directBlockIds.length !== 0 ||
-      block.directMessageIds.length !== input.cutIds.length ||
-      !block.directMessageIds.every((id, index) => id === input.cutIds[index]) ||
-      new Set(block.effectiveMessageIds).size !== input.cutIds.length || !block.effectiveMessageIds.every((id) => input.cutIds.includes(id))) {
+      block.directMessageIds.length !== cutIds.length ||
+      !block.directMessageIds.every((id, index) => id === cutIds[index]) ||
+      block.effectiveMessageIds.length !== cutIds.length || new Set(block.effectiveMessageIds).size !== cutIds.length ||
+      !block.effectiveMessageIds.every((id) => expected.has(id))) {
     throw createSdkError(ErrorCode.InvalidContract, "errors.billion_context_candidate_invalid");
   }
-  return sidecar;
+  // Recall and context edits are authorized against Pi entry IDs. Collapse
+  // the split calls only after verifying both complete kernel references.
+  return { ...sidecar, blocks: [{ ...block, directMessageIds: original, effectiveMessageIds: [...original] }] };
 }
 
 export function isBillionContextSidecar(value: unknown): value is BcpSidecarV1 {

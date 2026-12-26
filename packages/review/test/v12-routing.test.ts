@@ -275,6 +275,10 @@ describe("v1.2 specialist policies", () => {
       expect(prompts).toContain("./templates/" + file + ".system.md");
       expect(prompts).toContain("./templates/" + file + ".zh-CN.system.md");
     }
+    for (const locale of ["en", "zh-CN"] as const) {
+      const prompt = readBuiltinSpecialistPrompt("verifier", locale);
+      for (const field of ["cause.file", "cause.line", "cause.mechanism"]) expect(prompt).toContain(field);
+    }
     for (const [roleId, english, chinese] of [
       ["reliability", "file descriptor", "非幂等"],
       ["access_control", "deserialization", "帧边界"],

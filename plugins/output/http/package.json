@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-output-http",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "AICR HTTP delivery output plugin.",
   "license": "MIT",
   "type": "module",

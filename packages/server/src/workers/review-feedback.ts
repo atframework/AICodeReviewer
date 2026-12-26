@@ -8,7 +8,7 @@ import type { Principal } from "@aicr/plugin-sdk/contracts/ingress";
 import type { CacheUsage, ModelProvider } from "@aicr/plugin-sdk/contracts/model";
 import { imReplyProof, reportAnchor } from "@aicr/plugin-sdk/contracts/output";
 import type { Queue, StatePrecondition, StateRow, StateStore } from "@aicr/plugin-sdk/contracts/storage";
-import type { DeliveryRecord, ReviewRunRecord } from "@aicr/review";
+import { reportFindingId, type DeliveryRecord, type ReviewRunRecord } from "@aicr/review";
 import {
   BACKGROUND_MODEL_DEFERRED, redactSecrets, resolveBackgroundBudgetPolicy, withLeaseHeartbeat,
   type EffectiveWorkspacePlatformConfig,
@@ -113,8 +113,8 @@ function indexReport(run: Pick<ReviewRunRecord, "workspaceUid" | "runId" | "stat
     targetKind: intent.targetKind, targetId: intent.targetId, committedAt: report.committedAt,
     costMicros: report.totalCostMicros, currency: report.currency,
     ...(origins ? { origins: Object.fromEntries(origins) } : {}),
-    findings: report.findings.map(({ file, line, title }) => ({
-      id: digestStructured({ file, line, title }).slice(0, 16), file: clean(file, 256), line, title: clean(title, 200),
+    findings: report.findings.map(({ file, line, title }, index) => ({
+      id: reportFindingId(report, index), file: clean(file, 256), line, title: clean(title, 200),
     })),
   };
   return [{ collection: REPORTS, key: prefix(run.workspaceUid) + run.runId, op: "put" as const, value }];
@@ -480,7 +480,7 @@ export function configureReviewFeedback(input: {
       const { confidence, category, reason, rootCause } = parsed.data;
       const requiresFinding = category !== "missed" && category !== "comment";
       const findingId = requiresFinding ? parsed.data.findingId ?? (findings.length === 1 ? findings[0]!.id : undefined) : undefined;
-      if ((requiresFinding && !findings.some((finding) => finding.id === findingId)) ||
+      if ((requiresFinding && findings.filter((finding) => finding.id === findingId).length !== 1) ||
           (parsed.data.findingId && !requiresFinding) || (category === "missed" && !rootCause)) {
         return state("unresolved", "ambiguous_or_missing_finding");
       }
@@ -586,7 +586,7 @@ export function configureReviewFeedback(input: {
     const requiresFinding = category !== "missed" && category !== "comment";
     const findingId = requiresFinding ? parsed.data.findingId ?? previous.findingId ??
       (report.value.findings.length === 1 ? report.value.findings[0]!.id : undefined) : undefined;
-    if ((requiresFinding && !report.value.findings.some(({ id }) => id === findingId)) ||
+    if ((requiresFinding && report.value.findings.filter(({ id }) => id === findingId).length !== 1) ||
         (!requiresFinding && parsed.data.findingId)) throw invalid();
     const { findingId: _previousId, ...rest } = previous;
     const item: Statement["item"] = {

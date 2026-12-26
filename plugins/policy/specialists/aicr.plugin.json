@@ -1,6 +1,6 @@
 {
   "id": "aicr.policy.specialists",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "sdk": "^1.0.0",
   "wire": [
     1

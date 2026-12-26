@@ -19,6 +19,7 @@ import type { PluginLockEntry } from "@aicr/plugin-sdk/manifest";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import {
   reconcileManagedFindings,
+  reportFindingId,
   type ManagedFindingLedgerEntry,
   type ReviewOutputTarget,
   type ReviewPipelineOptions,
@@ -114,8 +115,8 @@ export function configureOutputChannels(input: {
     return {
       workspaceUid, locale, runId: report.runId, reportId: report.reportId,
       ...(publicBaseUrl ? { publicBaseUrl } : {}),
-      findings: report.findings.map((finding) => ({
-        ...finding, fingerprint: digestStructured({ file: finding.file, line: finding.line, title: finding.title }).slice(0, 16),
+      findings: report.findings.map((finding, index) => ({
+        ...finding, fingerprint: reportFindingId(report, index),
       })),
     } satisfies DeliveryNotice;
   }
@@ -314,8 +315,8 @@ export function configureOutputChannels(input: {
                   );
                   const reconciled = reconcileManagedFindings({
                     previous: priorRow?.value.entries ?? [],
-                    current: report.findings.map((finding) => ({
-                      fingerprint: digestStructured({ file: finding.file, line: finding.line, title: finding.title }).slice(0, 16),
+                    current: report.findings.map((finding, index) => ({
+                      fingerprint: reportFindingId(report, index),
                       file: finding.file,
                       line: finding.line,
                       severity: finding.severity,

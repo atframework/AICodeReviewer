@@ -100,12 +100,13 @@ function fixture(db: Db) {
       },
     },
   });
-  async function report(runId = "version-one", confirmed = true, withProof = true) {
+  async function report(runId = "version-one", confirmed = true, withProof = true, findingIds?: string[]) {
     const run = {
       workspaceUid: workspace, runId, status: "completed", intent: { repositoryId, targetKind: "pull_request", targetId: "42",
         action: "review", headRef: "rev-" + runId, payloadDigest: runId, workspaceId: workspace, sourceInstanceId: "fixture", sourceEventId: runId },
       report: { runId, reportId: "rpt-" + runId, revision: "rev-" + runId, committedAt: runId === "version-one" ? 1000 : 1500,
         summary: "fixture", totalCostMicros: 121, totalInputTokens: 10, totalOutputTokens: 10, currency: "USD",
+        ...(findingIds ? { findingIds } : {}),
         findings: (runId === "version-one" ? findings : [...findings].reverse())
           .map((entry) => ({ ...entry, description: "fixture", severity: "low" as const })) },
     } satisfies Parameters<typeof api.indexReport>[0];
@@ -170,6 +171,20 @@ async function race(first: Db, second: Db) {
 }
 
 describe("B4 developer feedback", () => {
+  it("uses the IDs committed with the report and refuses an ambiguous legacy receipt", async () => {
+    const db = createSqliteStorageBundle({ now: Date.now, dbPath: ":memory:" });
+    try {
+      const { report, submit, list } = fixture(db);
+      const ids = ["1111111111111111", "2222222222222222", "3333333333333333"];
+      await report("version-one", true, true, ids);
+      await submit(event("confirmed-id"));
+      expect((await list()).items[0]?.findingId).toBe(ids[2]);
+      await report("version-two", true, true, [ids[2]!, ids[1]!, ids[2]!]);
+      await submit(event("ambiguous-id", { at: 3100 }));
+      expect((await list()).items[0]?.status).toBe("unresolved");
+    } finally { db.close(); }
+  });
+
   it("pins the workspace binding catalog on receipt and refreshes before dispatch and after a reply", async () => {
     const db = createSqliteStorageBundle({ now: Date.now, dbPath: ":memory:" });
     try {

@@ -2760,7 +2760,7 @@ plugin_platform:
     git(repo, ["add", "."]);
     git(repo, ["commit", "-m", "Show two effects of a shared change"]);
     const head = git(repo, ["rev-parse", "HEAD"]);
-    const causes = { shared: "removed_column", independent: "another_mechanism" };
+    const causes = { shared: "removed_column", independent: "another_mechanism", other: "different_guard" };
     const makeFinding = (file: string, mechanism: string, title: string): ReviewFindingRecord => ({
       file, line: 1, severity: "high", title, description: "The changed statements disagree with the schema.",
       cause: { file: source, line: 1, mechanism },
@@ -2793,6 +2793,7 @@ plugin_platform:
         tools = [
           tool("migration-shared", BuiltinTool.ReportProblem, makeFinding(migration, causes.shared, "Forward read uses the removed column")),
           tool("migration-independent", BuiltinTool.ReportProblem, makeFinding(migration, causes.independent, "Independent check")),
+          tool("migration-other", BuiltinTool.ReportProblem, makeFinding(migration, causes.other, "Independent check")),
         ];
       } else if (!results.length && system.includes("Review failure recovery")) {
         tools = [tool("recovery-shared", BuiltinTool.ReportProblem, makeFinding(rollback, causes.shared, "Rollback uses the removed column"))];
@@ -2830,14 +2831,19 @@ plugin_platform:
         expect(accepted.status).toBe(202);
         const { runId } = await accepted.json() as { runId: string };
         const read = async () => (await (await fetch(`${platform.url}/api/reviews/${runId}`, { headers: headers(token) })).json()) as {
-          run: { status: string; errorCode?: string; report?: { findings: ReviewFindingRecord[] } };
+          run: { status: string; errorCode?: string; report?: { findings: ReviewFindingRecord[]; findingIds?: string[] } };
         };
         await expect.poll(async () => {
           const { run } = await read();
           if (run.status === "failed") throw Error(run.errorCode);
           return run.status;
         }, { timeout: 12_000 }).toBe("completed");
-        expect((await read()).run.report?.findings).toHaveLength(confirmSource ? 2 : 0);
+        const report = (await read()).run.report;
+        expect(report?.findings).toHaveLength(confirmSource ? 3 : 0);
+        if (confirmSource) {
+          expect(report?.findings.filter(({ title }) => title === "Independent check")).toHaveLength(2);
+          expect(new Set(report?.findingIds).size).toBe(3);
+        } else expect(report?.findingIds).toBeUndefined();
         const path = `${platform.url}/api/admin/runs/${runId}`;
         const { events } = await (await fetch(`${path}/timeline`, { headers: headers(admin) })).json() as {
           events: { type: string; bodyRef: string }[];
@@ -2847,7 +2853,7 @@ plugin_platform:
         const provenance = await (await fetch(`${path}/content/${grouped[0]!.bodyRef}`, { headers: headers(admin) })).json() as {
           locations: { file: string; nodeId: string }[];
         }[];
-        expect(provenance).toHaveLength(2);
+        expect(provenance).toHaveLength(3);
         expect(provenance.find(({ locations }) => locations.length === 2)?.locations).toEqual(expect.arrayContaining([
           expect.objectContaining({ file: migration, nodeId: "spec:migration" }), expect.objectContaining({ file: rollback, nodeId: "spec:recovery" }),
         ]));

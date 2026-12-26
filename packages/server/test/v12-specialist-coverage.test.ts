@@ -29,7 +29,7 @@ interface Result {
 }
 
 const initial = ["concurrency", "compatibility", "configuration", "deployment", "performance", "reliability"];
-const scenarios = ["medium", "high", "continued", "required", "partial", "shadow"] as const;
+const scenarios = ["medium", "high", "continued", "required", "partial", "blank", "empty-primary", "skip", "shadow"] as const;
 const longSummary = "Independent review. ".repeat(1800);
 
 it.each(scenarios)("checks %s coverage, charges and publication through the real SQLite review graph", async (scenario) => {
@@ -41,7 +41,8 @@ it.each(scenarios)("checks %s coverage, charges and publication through the real
   const dynamic = scenario === "medium" || scenario === "high";
   const shadow = scenario === "shadow";
   const required = scenario === "required";
-  const roles = dynamic ? [...initial, "recovery"] : shadow ? ["performance"] : ["configuration"];
+  const blank = scenario === "blank";
+  const roles = dynamic ? [...initial, "recovery"] : shadow ? ["performance"] : blank ? ["reliability"] : ["configuration"];
   const requests: Request[] = [];
   const notices: string[] = [];
   const gateway = createServer(async (req, res) => {
@@ -60,13 +61,16 @@ it.each(scenarios)("checks %s coverage, charges and publication through the real
     requests.push(body);
     const count = requests.filter((item) => item.model === model).length;
     const primary = model === "main";
-    const selected = primary && dynamic && count === 1;
+    const selected = primary && (dynamic || scenario === "skip") && count === 1;
+    const toolName = scenario === "skip" ? "aicr.skip" : "aicr.publish_summary";
     const decision = body.tools?.find(({ function: definition }) =>
-      definition.description.startsWith("[aicr.publish_summary]") || definition.name === "aicr.publish_summary");
+      definition.description.startsWith("[" + toolName + "]") || definition.name === toolName);
     const structured = !primary && model !== "classifier" && !body.tools?.length;
     let content = model === "classifier" ? JSON.stringify({ complexity: scenario, risks: initial, reason: "cross-cutting" })
       : selected ? "" : structured ? JSON.stringify({ summary: "Checked", findings: [] }) : "Reviewed assigned scope.";
     let finish = selected ? "tool_calls" : "stop";
+    if (blank && model === "reliability") content = "   ";
+    if (primary && (scenario === "empty-primary" || scenario === "skip")) content = "   ";
     if (structured && (scenario === "continued" || shadow)) {
       content = count === 1 ? '{"summary":"' + (shadow ? "Background" : longSummary) + " overlapping"
         : 'overlapping evidence","findings":[]}';
@@ -79,7 +83,7 @@ it.each(scenarios)("checks %s coverage, charges and publication through the real
     res.end(JSON.stringify({
       id: randomUUID(), model, choices: [{ finish_reason: finish, message: { content,
         ...(selected ? { tool_calls: [{ id: "select", type: "function", function: {
-          name: decision?.function.name, arguments: JSON.stringify({ summary: "Primary",
+          name: decision?.function.name, arguments: JSON.stringify(scenario === "skip" ? { reason: "Documentation only" } : { summary: "Primary",
             additionalSpecialists: [{ roleId: "recovery", reason: "Investigate rollback", evidence: "sample.txt:1" }] }),
         } }] } : {}) } }],
       usage: { prompt_tokens: prompt, completion_tokens: 30, total_tokens: prompt + 30 },
@@ -147,13 +151,35 @@ it.each(scenarios)("checks %s coverage, charges and publication through the real
     const { runId } = await submit.json();
     const read = async () => await (await fetch(url + "/api/reviews/" + runId, { headers: headers(token) })).json() as Result;
     const details = async (path: string) => await (await fetch(url + "/api/admin/" + path, { headers: headers(admin) })).json();
-    await expect.poll(async () => (await read()).run.status, { timeout: 12_000 }).toBe(required ? "failed" : "completed");
+    await expect.poll(async () => (await read()).run.status, { timeout: 12_000 })
+      .toMatch(/^(?:completed|failed)$/u);
     const { run, deliveries } = await read();
+    expect(run.status, run.errorCode).toBe(required || scenario === "empty-primary" ? "failed" : "completed");
     const { events } = await details("runs/" + runId + "/timeline") as { events: { type: string; nodeId: string; bodyRef: string }[] };
-    if (required) {
+    if (scenario === "empty-primary") {
+      expect(requests.filter(({ model }) => model === "main")).toHaveLength(1);
+      expect(run).toMatchObject({
+        errorCode: "invalid_contract:errors.review_primary_output_incomplete",
+        coverageGaps: [{ nodeId: "primary", required: true, reasonCode: "errors.review_primary_output_incomplete" }],
+      });
+      expect(run.report).toBeUndefined();
+      expect(deliveries).toEqual([]);
+    } else if (scenario === "skip") {
+      expect(requests.filter(({ model }) => model === "main")).toHaveLength(2);
+      expect(run.report).toMatchObject({ skippedReason: "Documentation only", findings: [], totalCostMicros: 390 });
+      expect(run.report!.summary).toContain("Documentation only");
+    } else if (required) {
       expect(run.errorCode).toContain("review_graph_incomplete");
       expect(run.report).toBeUndefined();
       expect(deliveries).toEqual([]);
+      expect(await details("runs/" + runId + "/report")).toMatchObject({
+        report: null,
+        coverageFailure: {
+          gaps: expect.arrayContaining([expect.objectContaining({ nodeId: "spec:configuration", required: true,
+            reasonCode: "errors.required_specialist_incomplete" })]),
+          notice: expect.stringContaining("spec:configuration"),
+        },
+      });
       const event = events.find(({ type, nodeId }) => type === "node.accepted" && nodeId === "spec:configuration");
       expect(await details("runs/" + runId + "/content/" + event!.bodyRef)).toMatchObject({
         state: "failed", reason: "errors.required_specialist_incomplete",
@@ -170,6 +196,12 @@ it.each(scenarios)("checks %s coverage, charges and publication through the real
       expect(requests.filter(({ model }) => model === "performance")).toHaveLength(2);
       expect(run.report).toMatchObject({ totalInputTokens: 40_000, totalOutputTokens: 30, totalCostMicros: 40_030 });
       expect((await read()).run.report).toEqual(run.report);
+    } else if (blank) {
+      expect(requests.filter(({ model }) => model === "reliability")).toHaveLength(1);
+      expect(run.report).toMatchObject({ uncoveredNodes: ["spec:reliability"], findings: [],
+        coverageGaps: [{ nodeId: "spec:reliability", reasonCode: "errors.specialist_output_incomplete" }],
+        totalInputTokens: 200, totalOutputTokens: 60, totalCostMicros: 260 });
+      expect((await details("operations")).budget.formalSettledMicros).toBe(260);
     } else {
       const sent = requests.filter(({ model }) => model === "configuration");
       const count = scenario === "continued" ? 2 : 3;
@@ -182,17 +214,22 @@ it.each(scenarios)("checks %s coverage, charges and publication through the real
       if (scenario === "continued") {
         expect(run.report!.summary).toContain(longSummary + " overlapping evidence");
       } else {
-        expect(run.report).toMatchObject({ uncoveredNodes: ["spec:configuration"], findings: [] });
+        expect(run.report).toMatchObject({ uncoveredNodes: ["spec:configuration"], findings: [],
+          coverageGaps: [{ nodeId: "spec:configuration", reasonCode: "errors.specialist_output_incomplete" }] });
         expect(events.some(({ type }) => type === "model.incomplete")).toBe(true);
-        await expect.poll(async () => (await read()).deliveries.filter(({ state }) => state === "confirmed").length).toBe(2);
-        expect(notices).toHaveLength(2);
-        for (const notice of notices) {
-          expect(notice).toContain("Review coverage is incomplete");
-          expect(notice).not.toMatch(/No (?:blocking )?issues found/u);
-        }
       }
     }
-    if (scenario !== "partial") expect(notices).toEqual([]);
+    if (scenario === "partial" || blank) {
+      await expect.poll(async () => (await read()).deliveries.filter(({ state }) => state === "confirmed").length).toBe(2);
+      expect(notices).toHaveLength(2);
+      for (const notice of notices) {
+        expect(notice).toContain("Review coverage is incomplete");
+        expect(notice.match(/Review coverage is incomplete/gu)).toHaveLength(1);
+        expect(notice).not.toMatch(/No (?:blocking )?issues found/u);
+      }
+    } else {
+      expect(notices).toEqual([]);
+    }
   } finally {
     await platform?.stop();
     gateway.close();
