@@ -11,6 +11,11 @@ const OVERFLOW_RECOVERY = "aicrOverflowRecovery";
 const messageTokens = (message: CompactionMessage) =>
   Math.max(estimateTokens(message), Math.ceil(Buffer.byteLength(JSON.stringify(message)) / 3)) + 4;
 
+export function endsWithFailedResponse(messages: readonly CompactionMessage[]): boolean {
+  const last = messages.at(-1);
+  return last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted");
+}
+
 function completeToolBatches(messages: readonly CompactionMessage[]): boolean {
   const open = new Set<string>();
   for (const message of messages) {
@@ -131,6 +136,10 @@ export function createPiCompactionHooks(config: {
           throw createSdkError(ErrorCode.ContextOverflow, "errors.pi_overflow_retry_exhausted");
         }
         const oldMessages = config.manager.buildSessionProjection().messages;
+        // Pi can check the threshold after a failed model call. Keep the
+        // pre-send checkpoint and its retry ledger instead of saving the
+        // synthetic error as a new turn. Overflow recovery omits it first.
+        if (endsWithFailedResponse(oldMessages)) return { cancel: true };
         if (!event.branchEntries.some(({ id }) => id === firstKeptEntryId) || !completeToolBatches(oldMessages)) {
           throw createSdkError(ErrorCode.InvalidContract, "errors.pi_compaction_invalid_boundary");
         }

@@ -228,7 +228,12 @@ export function configureKnowledgeAudit(input: {
     const policy = config.knowledge.periodic_audit;
     if (!data || !policy.enabled || !policy.eval_candidates.length || !policy.extractor_chain || data.expiresAt <= input.now()) return;
     const { unit, revisions, binding, scope, labels } = data;
-    const bindingRevision = () => input.modelRevision(job.workspaceUid);
+    // Admission may wait past the original deadline. The budgeted model checks
+    // this pin again immediately before capturing the provider or replaying.
+    const bindingRevision = () => {
+      if (data.expiresAt <= input.now()) throw createSdkError(ErrorCode.Expired, "errors.content_expired");
+      return input.modelRevision(job.workspaceUid);
+    };
     const beforeSend = (current: Call) => {
       if (!input.isAuthorized(current.scope.workspaceId) || input.bindingDigest(revisions, current) !== binding ||
           job.modelRevision !== data.revision || bindingRevision() !== data.revision) {
@@ -314,12 +319,20 @@ export function configureKnowledgeAudit(input: {
       const verified = obligations.flatMap(({ expectedFact }) =>
         expectedFact && facts.has(expectedFact.trim()) ? [digestStructured(expectedFact.trim())] : []);
       // An in-flight sample cannot inherit a catalog published after extraction.
+      const createdAt = input.now();
       const payload: AuditJob = { ...job, key, shadow: { unit, revisions, binding, scope, revision: job.modelRevision,
-        expiresAt: input.now() + policy.knowledge.periodic_audit.cycle_days * DAY_MS,
+        expiresAt: createdAt + policy.knowledge.periodic_audit.cycle_days * DAY_MS,
         labels: [...new Set(verified)] } };
-      await input.stateStore.commit({ preconditions: [], mutations: [], outbox: [
-        { topic: TOPIC, key, dueAt: input.now(), priority: -40, payload },
-      ] }, call);
+      try {
+        await input.stateStore.commit({ preconditions: [], mutations: [], outbox: [
+          { topic: TOPIC, key, dueAt: createdAt, priority: -40, payload },
+        ] }, call);
+      } catch (error) {
+        // Keep this a single-entry outbox. Only this workspace's existing
+        // sample for the same VCS binding, cycle and unit can own this key.
+        // A retry after publication must keep its original labels, pin and TTL.
+        if (!(error instanceof SdkError && error.code === ErrorCode.Conflict && error.messageKey === "errors.queue_key_conflict")) throw error;
+      }
     }
     const missing = new Map(obligations.filter(({ expectedFact }) => !facts.has(expectedFact ?? "")).map((check) => [check.id, check]));
     if (!missing.size) return { ...empty, sourceChecked: true, obligationsTotal: obligations.length, obligationsChecked: obligations.length };
@@ -528,7 +541,9 @@ export function configureKnowledgeAudit(input: {
         } catch (error) {
           if (call.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
           const reasonCode = error instanceof SdkError ? error.messageKey : "errors.knowledge_audit_failed";
-          if (!job.shadow && /^errors\.vcs_(?:p4_|git_trusted|git_history)/u.test(reasonCode)) {
+          if (job.shadow && error instanceof SdkError && error.code === ErrorCode.Expired && job.shadow.expiresAt <= input.now()) {
+            await input.queue.ack(identity, call);
+          } else if (!job.shadow && /^errors\.vcs_(?:p4_|git_trusted|git_history)/u.test(reasonCode)) {
             // Preserve the schedule's pending key. A fresh timer for the same
             // unavailable source would generate another dead letter each tick.
             await input.queue.retry({ ...identity, reasonCode, nextDueAt: input.now() +

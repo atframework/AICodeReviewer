@@ -54,7 +54,11 @@ plugin_platform:
 
 评审引擎在估算上下文和选择压缩边界时计入工具续接所需的私有数据。摘要只接收允许公开给摘要模型的内容。
 
+模型调用中断后，重试从最近有效检查点继续，沿用已发送次数。旧检查点以失败或中止的回复结尾时，评审停止并显示 `errors.pi_incomplete_response`。请先核对最后一次发送与结算，再决定是否重新评审。
+
 后台评估分别在 `review_routing`、`specialists`、`knowledge.periodic_audit`、`knowledge.evaluation` 设置 `eval_candidates`，技能路由使用 `skills.routing_eval_candidates`。每项提供唯一 `id`、`chain` 和非负 `weight`。权重为零只停止新抽样。评估遵守后台预算。比较相同难度和角色的样本，留意混合回退、延期与待复核数量。
+
+同一轮检周期内再次处理同一源码单元时，提取评估沿用首次任务的标签、授权绑定与到期时间。恢复轮检不会重复创建评估任务，已排队的任务在发送前仍会重新核对权限。
 
 ## 旧版配置参考
 

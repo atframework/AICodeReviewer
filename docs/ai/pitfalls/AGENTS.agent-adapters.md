@@ -9,6 +9,11 @@ records describe historical releases.
 - Resolve the model and context window for the pinned workspace. Keep the
   provider identity, effective output cap, price units and transport together
   on fallback. Do not pass host credentials into worker configuration.
+- Pi can check its compaction threshold after a failed request. Saving a
+  synthetic assistant error at that point replaces the pre-send checkpoint.
+  Preserve the previous tool or user boundary and the original retry count.
+  Reject incomplete legacy replies before resuming. Test the queued retry,
+  checkpoint identity and tool count in `v12-model-transport.test.ts`.
 - Check both the equality boundary and output reserve for compaction.
   Test the actual worker and resumed leaf in `review-orchestrator.test.ts`.
   Use the committed checkpoint only after successful settlement and exit.

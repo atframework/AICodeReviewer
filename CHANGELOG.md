@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-26
+
+### Fixed
+
+- Keep the original knowledge extraction trial when an audit resumes the same source unit. A changed expiry time or label set no longer fails the audit or schedules another trial. Recheck the original expiration time after budget admission.
+- Let reviews with the same authorized base revision share a CodeGraph build even if their heads differ. Recheck access before reading the source and publishing the index.
+- Preserve the last valid Pi checkpoint when a model request fails during automatic compaction. Reject incomplete legacy checkpoints without issuing a new request.
+
 ## [1.2.2] - 2026-12-26
 
 ### Fixed
@@ -250,7 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.3...HEAD
+[1.2.3]: https://github.com/atframework/AICodeReviewer/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/atframework/AICodeReviewer/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/atframework/AICodeReviewer/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/atframework/AICodeReviewer/compare/v1.1.0...v1.2.0

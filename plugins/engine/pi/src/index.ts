@@ -52,7 +52,7 @@ import { BuiltinTool, CODE_SEARCH_HIT_LIMIT, ToolHookOperation, type ToolDescrip
 import { allocateToolBatchBudgets, computeContextBudget, computePiReserveTokens, createPrefixPolicy, validateCacheUsage, type TimelineStore } from "@aicr/runtime";
 import type { PrefixPlan } from "@aicr/plugin-sdk/context";
 
-import { createPiCompactionHooks, hasOverflowRecovery } from "./compaction.js";
+import { createPiCompactionHooks, endsWithFailedResponse, hasOverflowRecovery } from "./compaction.js";
 import { MAX_CONTINUATIONS, mergeOutput, nextOutputPrompt } from "@aicr/runtime";
 import { clipToolNotice, previewPinnedRead } from "./tool-visibility.js";
 
@@ -353,6 +353,11 @@ export function createPiAgentEngine(config: PiEngineConfig): AgentEngine {
 
       async function executeSession() {
         signal.throwIfAborted();
+        // Reject old failed checkpoints before consuming queued or new input.
+        // Dropping the failed turn would mint a fresh host retry allowance.
+        if (endsWithFailedResponse(rec!.sessionManager.buildSessionProjection().messages)) {
+          throw createSdkError(ErrorCode.Conflict, "errors.pi_incomplete_response");
+        }
         const maxSends = Math.min(input.turn.remaining.maxCalls ?? Infinity, rec!.spec.limits.maxCalls ?? 2_048);
         let remainingCost = Math.min(input.turn.remaining.costMicros ?? Infinity, rec!.spec.limits.costMicros ?? Infinity);
         const appliedProposal = "aicr_context_proposal_attempted";

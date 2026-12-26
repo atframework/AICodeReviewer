@@ -52,6 +52,21 @@ Sources: `packages/core/src/io-retry.ts`, queue config, and server trigger tests
   For authorized repair use the deployment skill; stale delivery replay can create
   obsolete findings and is not a general recovery strategy.
 
+## Knowledge job retries
+
+- A resumed knowledge audit can enqueue an extraction trial again before the
+  unit checkpoint is durable. Recomputing expiry or labels changes the payload
+  under the same cycle and unit key and raises `errors.queue_key_conflict`.
+  Preserve the first trial and its expiry. Keep conflict handling local to its
+  single outbox entry and propagate other write failures. Exercise takeover
+  after enqueue in the knowledge audit worker tests.
+
+- Different review heads may share the same authorized CodeGraph base. A
+  deduplication key based on the base and a payload containing the head
+  conflict on the second review and roll back its admission. Pin only the
+  authorized base in the build job. Verify both reviews commit and only one
+  index is built, including an upgrade with a legacy queue row.
+
 ## Automatic commit batches
 
 Sources: `packages/server/src/auto-commit-runtime.ts`, `auto-commit-scheduler.ts`,

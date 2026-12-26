@@ -259,6 +259,86 @@ describe("v1.2 model wire contract", () => {
     } finally { await engine.close(session, call); }
   });
 
+  it("keeps the last settled tool boundary when Pi tries threshold compaction after a retry yield", async () => {
+    const call = createTestCall();
+    const store = new Map<string, string>();
+    const yielded = new Error("retry scheduled");
+    let latest: Checkpoint | undefined;
+    let prior: Checkpoint | undefined;
+    let reads = 0;
+    let sends = 0;
+    let summaries = 0;
+    const options: PiEngineConfig = {
+      contextWindow: 64_000, triggerTokens: 4_000, toolProvider: tools(() => { reads++; }, 8_000),
+      readToolResult: () => "r".repeat(2_900),
+      checkpointStore: {
+        async savePrivateArtifact(_, key, content) { store.set(key, content); },
+        async readPrivateArtifact(_, key) { return store.get(key); },
+      },
+      async recordBoundary(checkpoint) { latest = checkpoint; },
+      modelProvider: { async complete(req) {
+        if (req.purpose === CONTEXT_SUMMARY_PURPOSE) {
+          summaries++;
+          return { requestId: "empty-" + summaries, content: "", toolCalls: [], finishReason: "stop" };
+        }
+        sends++;
+        if (sends <= 6) return { requestId: "req-" + sends, content: "", finishReason: "tool_calls",
+          toolCalls: [{ id: "tc-" + sends, name: tool.name, args: {} }] };
+        if (sends === 7) {
+          prior = latest;
+          throw yielded;
+        }
+        expect(req.messages.at(-1)).toMatchObject({ role: "tool", toolCallId: "tc-6" });
+        return { requestId: "final", content: "Done", toolCalls: [], finishReason: "stop" };
+      } },
+    };
+    const first = createPiAgentEngine(options);
+    const session = await first.open(spec, call);
+    try {
+      await expect(Array.fromAsync(first.run(turn(session), call))).rejects.toBe(yielded);
+      expect(summaries).toBeGreaterThan(0);
+      expect(prior).toBeDefined();
+      expect(latest).toEqual(prior);
+    } finally { await first.close(session, call); }
+    const second = createPiAgentEngine(options);
+    const restored = await second.resume(latest!, call);
+    try {
+      await Array.fromAsync(second.run(turn(restored, true), call));
+      expect([sends, reads]).toEqual([8, 6]);
+      const saved = await second.checkpoint(restored, call);
+      expect(saved.confirmedCallIds).toContain("final");
+    } finally { await second.close(restored, call); }
+  });
+
+  it.each([
+    ["error", "resume"], ["aborted", "resume"], ["error", "direct"], ["aborted", "steer"], ["error", "followUp"],
+  ] as const)("blocks an old assistant %s checkpoint before processing %s", async (reason, input) => {
+    const call = createTestCall();
+    let sends = 0;
+    const failure = new Error("host interruption");
+    const engine = createPiAgentEngine({ autoCompact: false, modelProvider: { async complete() {
+      sends++;
+      if (reason === "aborted") await engine.abort(session, call);
+      throw failure;
+    } } });
+    const session = await engine.open(spec, call);
+    await expect(Array.fromAsync(engine.run(turn(session), call))).rejects.toBe(failure);
+    if (input === "steer" || input === "followUp") {
+      await engine[input]({ executionId: session.sessionId, operationId: "pending", expectedLeaf: "",
+        bodyRef: "More context", expiresAt: Date.now() + 60_000 }, call);
+    }
+    const saved = await engine.checkpoint(session, call);
+    await engine.close(session, call);
+    const restored = await engine.resume(saved, call);
+    try {
+      await expect(Array.fromAsync(engine.run(turn(restored, input !== "direct"), call))).rejects.toMatchObject({
+        code: ErrorCode.Conflict, messageKey: "errors.pi_incomplete_response",
+      });
+      expect((await engine.checkpoint(restored, call)).pendingInputIds).toEqual(saved.pendingInputIds);
+      expect(sends).toBe(1);
+    } finally { await engine.close(restored, call); }
+  });
+
   it("reserves space for the new private frame before allocating its tool result", async () => {
     const call = createTestCall();
     const engine = createPiAgentEngine({

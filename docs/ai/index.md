@@ -29,6 +29,8 @@
 
 ## 路线图
 
+核对 v1.2.3 的知识轮检接管。追踪同一周期与单元的影子任务数量、到期时间和发送次数，区分历史 `errors.queue_key_conflict` 与新增冲突。观察 CodeGraph 同一基线的多次评审准入和构建次数。核对 Pi 中断后的检查点、原决策发送次数和结算回执。
+
 跟踪 v1.2.2 在限流与池满同时出现时的等待、接管、正式调用次数和取消结果，核对长工具链的压缩拒绝率。按仓复核旧定时器兼容迁移、新增死信及账本，无授权不重放历史任务。
 
 按 [v1.2.1 验收计划](../design/plugin-platform/v1.2.1-upgrade-plan.md)跟踪公网 Git 可信修订、P4 续期、两个轮检周期的持久进度与正式增量。核对[模型、费用与存储](../design/plugin-platform/capacity-and-recovery.md)的跨日占用和 24 小时趋势。逐平台跟进五种授权反馈、实际长报告及 [Admin](../design/plugin-platform/admin-usability.md) 生产只读验收。待授权的旧任务保留预览及阻塞原因。

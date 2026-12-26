@@ -1321,7 +1321,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.2.2",
+        version: "1.2.3",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {

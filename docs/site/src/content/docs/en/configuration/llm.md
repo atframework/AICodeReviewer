@@ -54,7 +54,11 @@ If the first pool is rate limited and the last fallback pool is at capacity, for
 
 The review engine counts private tool continuation data when estimating context usage and choosing a compaction boundary. The summary model receives only the content authorized for summarization.
 
+After an interrupted model call, a retry resumes from the last valid checkpoint with its existing send count. If an older checkpoint ends in a failed or aborted reply, the review stops with `errors.pi_incomplete_response`. Check the last dispatch and settlement before deciding whether to start a new review.
+
 For background trials set `eval_candidates` in `review_routing`, `specialists`, `knowledge.periodic_audit` and `knowledge.evaluation`. Skill routing uses `skills.routing_eval_candidates`. Each entry has a unique `id`, a `chain` and a nonnegative `weight`. Zero stops new draws only. Trials respect the background budget. Compare samples by difficulty and role, checking mixed results, deferrals and missing labels.
+
+When an audit resumes the same source unit within a cycle, its extraction trial keeps the original labels, authorization binding and expiration time. Resuming the audit does not start another trial. A queued trial still checks access before sending.
 
 ## Legacy settings
 

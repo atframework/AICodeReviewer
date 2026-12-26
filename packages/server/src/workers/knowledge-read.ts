@@ -46,6 +46,25 @@ function keyFor(scope: string, version: string) {
   return digestStructured([scope, version]);
 }
 
+function graphBuildJob({ workspaceUid, scope, revision, binding, revisions }: BuildRequest, dueAt: number) {
+  // Git and SVN describe the review head in their view digests. A formal
+  // index reads only Base. P4's digest instead identifies its fixed view.
+  const { kind, repositoryId, repositoryPath, repositoryUuid, streamName } = revisions;
+  const base: RevisionSet = {
+    kind, repositoryId, baseRevision: revision, headRevision: revision,
+    viewDigest: kind === "p4" ? revisions.viewDigest : keyFor(scope, revision),
+    ...(repositoryPath ? { repositoryPath } : {}),
+    ...(repositoryUuid ? { repositoryUuid } : {}),
+    ...(streamName ? { streamName } : {}),
+  };
+  return {
+    // Older queue rows have the index key and contain the full review.
+    // Keep the index identity, but never collide with those immutable rows.
+    key: digestStructured([TOPIC, scope, revision]), topic: TOPIC, dueAt, priority: -10,
+    payload: { workspaceUid, revisions: base, scope, revision, binding } satisfies BuildRequest,
+  };
+}
+
 export function knowledgeStrategyAuthorization(scope: string, plan: Pick<ReviewKnowledgePlan, "primary" | "members" | "mode">,
   config: EffectiveWorkspacePlatformConfig["knowledge"]["optimization"], generation: string) {
   return digestStructured([scope, plan.primary, [...plan.members].sort(), plan.mode, config, generation]);
@@ -312,10 +331,7 @@ export function configureKnowledgeRead(input: {
       }
       return {
         plan: { ...record, snapshots, binding },
-        outbox: indexed ? [] : [{
-          key, topic: TOPIC, dueAt: input.now(), priority: -10,
-          payload: { workspaceUid, revisions, scope, revision: base, binding } satisfies BuildRequest,
-        }],
+        outbox: indexed ? [] : [graphBuildJob({ workspaceUid, revisions, scope, revision: base, binding }, input.now())],
       };
     },
     async assertAccess(plan, revisions, call, comparison) {
@@ -540,15 +556,35 @@ export function configureKnowledgeRead(input: {
     };
     const indexKey = { collection: INDEX_COLLECTION, key: keyFor(request.scope, request.revision) };
     const priorKey = { collection: LATEST_COLLECTION, key: digestStructured(request.scope) };
-    const revisions = request.revisions;
+    const legacy = lease.job.key === indexKey.key;
+    function authorize(call: Call) {
+      if (!input.isAuthorized(call.scope.workspaceId)) throw createSdkError(ErrorCode.Denied, "codegraph_binding_changed");
+      const current = policy(request.workspaceUid);
+      if ((!current.plan.members.includes(GRAPH) && !current.shadow.includes(GRAPH)) || input.bindingDigest(request.revisions, call) !== request.binding) {
+        throw createSdkError(ErrorCode.Denied, "codegraph_binding_changed");
+      }
+    }
     return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: INDEX_TTL_MS, call: baseCall }, async (call) => {
       try {
-        const current = policy(request.workspaceUid);
-        if ((!current.plan.members.includes(GRAPH) && !current.shadow.includes(GRAPH)) || input.bindingDigest(revisions, call) !== request.binding) {
-          await input.queue.deadLetter({ ...identity, reasonCode: "codegraph_binding_changed" }, call);
-          return { processed: true };
+        if (!request.revisions || typeof request.revision !== "string" || !request.revision ||
+            request.revision.startsWith("@=") || request.revisions.baseRevision !== request.revision) {
+          throw createSdkError(ErrorCode.Denied, "codegraph_binding_changed");
         }
-        if (!(await input.stateStore.read(indexKey, call))) {
+        const build = graphBuildJob(request, input.now());
+        const revisions = build.payload.revisions;
+        const scope = buildKnowledgeScopeKey({
+          workspaceUid: request.workspaceUid, purpose: "formal", permissionDomain: request.binding, repositoryId: revisions.repositoryId,
+        });
+        if ((!legacy && lease.job.key !== build.key) || scope !== request.scope) {
+          throw createSdkError(ErrorCode.Denied, "codegraph_binding_changed");
+        }
+        authorize(call);
+        const missing = !(await input.stateStore.read(indexKey, call));
+        if (missing && legacy) {
+          // Route a pre-upgrade request through the same queue entry as new
+          // reviews, so two workers cannot race to publish the same index.
+          await input.stateStore.commit({ preconditions: [], mutations: [], outbox: [build] }, call);
+        } else if (missing) {
           const startedAt = input.now();
           const repository = {
             repo: revisions.repositoryId,
@@ -568,6 +604,7 @@ export function configureKnowledgeRead(input: {
           let cursor: string | undefined;
           do {
             call.signal.throwIfAborted();
+            authorize(call);
             const page = await input.source.listTree({
               pin, root: ".", ...(cursor ? { cursor } : {}),
               limit: { currency: "USD", maxCalls: DEFAULT_AGENT_RESOURCES_LIMITS.page_size },
@@ -584,6 +621,7 @@ export function configureKnowledgeRead(input: {
             if (cursor) cursors.add(cursor);
           } while (cursor);
           const previous = await input.stateStore.read<IndexRef>(priorKey, call);
+          authorize(call);
           const tree = await input.source.materialize({
             ...repository, snapshot: request.revision, paths: [...paths],
           }, call);
@@ -591,9 +629,11 @@ export function configureKnowledgeRead(input: {
           let published = false;
           try {
             await input.stateStore.commit({ preconditions: [], mutations: [] }, call);
+            authorize(call);
             index = previous
               ? await input.graph.indexer.incremental({ previous: previous.value, tree, deltaRef: pin.proof }, call)
               : await input.graph.indexer.build({ tree, version: request.revision, knowledgeScope: request.scope }, call);
+            authorize(call);
             await input.stateStore.commit({
               preconditions: [{ ...indexKey, expectedVersion: null }],
               mutations: [{ ...indexKey, op: "put", value: index }, { ...priorKey, op: "put", value: index }],
@@ -608,16 +648,20 @@ export function configureKnowledgeRead(input: {
             }).catch(() => {});
             void input.telemetry.trace([{ name: ReviewSpan.KnowledgeIndex, startedAt, endedAt: input.now(), status: "indexed" }], call).catch(() => {});
           } finally {
-            if (index && !published) await input.graph.indexer.expire(index, call);
-            await input.source.release(tree, call);
+            try {
+              if (index && !published) await input.graph.indexer.expire(index, call);
+            } finally {
+              await input.source.release(tree, call);
+            }
           }
         }
         await input.queue.ack(identity, call);
       } catch (error) {
         if (call.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
         const reasonCode = error instanceof SdkError ? error.messageKey : "errors.codegraph_build_failed";
-        if (lease.job.attempts >= 6) await input.queue.deadLetter({ ...identity, reasonCode }, call);
-        else await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);
+        if (lease.job.attempts >= 6 || (error instanceof SdkError && error.code === ErrorCode.Denied)) {
+          await input.queue.deadLetter({ ...identity, reasonCode }, call);
+        } else await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);
       }
       return { processed: true };
     });

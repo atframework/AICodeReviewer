@@ -70,6 +70,8 @@ node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(p
 
 临时文件锁阻止共享缓存标记发布时，服务最多尝试四次原子重命名。已有副本为同一工作区发布标记时，服务复用该标记。发布持续失败时，评审回退到普通搜索，并记录缓存错误。
 
+启用 CodeGraph 后，同仓库、同权限范围、同基线修订的多次评审可以复用索引构建任务，各自仍有独立评审任务。工作进程在读取源文件和发布索引前复核授权。遇到 `codegraph_binding_changed` 时，先检查工作区权限、仓库绑定和当前启用的知识库，再判断是否需要重试。
+
 ## 存储（SQLite / PostgreSQL）
 
 插件平台默认使用 SQLite，数据库为 `--data-dir` 下的 `platform.sqlite`。

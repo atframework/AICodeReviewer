@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-storage-filesystem",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "AICR encrypted filesystem BlobStore with local restricted key service and external deletion ledger.",
   "license": "MIT",
   "type": "module",

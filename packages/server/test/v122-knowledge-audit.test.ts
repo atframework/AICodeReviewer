@@ -1,18 +1,22 @@
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 import { expect, it, vi } from "vitest";
 
 import { createLlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
 import { loadBundledModelCatalog } from "@aicr/plugin-model-providers";
-import { digestStructured, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
+import { createSdkError, digestStructured, ErrorCode, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
+import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
 import { createPostgresStorageBundle } from "@aicr/plugin-storage-postgres";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { createGitRevisionSource } from "@aicr/plugin-vcs-git";
 import { BackgroundBudgetLedger, ModelCapacityLedger, parsePluginPlatformConfig, resolveBackgroundBudgetPolicy, resolveWorkspacePlatformConfig } from "@aicr/runtime";
 
 import { configureModelBindings } from "../src/bootstrap/model-bindings.js";
+import { configureBackgroundReplies, type BackgroundReplies } from "../src/workers/background-replies.js";
 import { configureKnowledgeAudit } from "../src/workers/knowledge-audit.js";
 
 const workspaceUid = "work" as WorkspaceUid;
@@ -29,7 +33,8 @@ const binding = { provider: "openai_compatible", model: entry.modelId, endpoint:
 // v1.2.0 hashed the normalized binding before the capability catalog was consulted.
 const baseline = (patch = {}) => digestStructured([["test", digestStructured({ ...binding, ...patch })]]);
 
-function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }, now: () => number, shadow = false) {
+function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }, now: () => number, shadow = false,
+  backgroundReplies?: BackgroundReplies) {
   const config = parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
     schema_version: "1.0.0", host: { model_bindings: { test: binding } }, workspaces: { work: {} },
     defaults: { background_budget: { zero_review_extra_allowance_micros: 1_000_000 },
@@ -42,7 +47,7 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
   const bindings = configureModelBindings(config);
   const current = bindings.pin(workspaceUid, ["test"])!;
   expect(current).not.toBe(baseline());
-  const state = { revision: baseline() as string | undefined, authorized: true };
+  const state = { revision: baseline() as string | undefined, authorized: true, vcs: "vcs" };
   const refreshConfig = vi.fn(async () => {});
   const resolve = vi.fn(async () => ({ kind: "git" as const, repositoryId: "repo", headRevision: "head", viewDigest: "view" }));
   const body = Buffer.from("const test = 1;");
@@ -50,8 +55,9 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
     finishReason: "stop" as const, usage: { costMicros: 10 } }));
   const budgetLedger = new BackgroundBudgetLedger(stateStore, now);
   const worker = configureKnowledgeAudit({
-    stateStore, queue, now, refreshConfig, repositories: [{ workspaceUid, repo: "repo", kind: "git" }],
-    isAuthorized: () => state.authorized, resolveConfig: () => settings, bindingDigest: () => "vcs",
+    stateStore, queue, now, refreshConfig, ...(backgroundReplies ? { backgroundReplies } : {}),
+    repositories: [{ workspaceUid, repo: "repo", kind: "git" }],
+    isAuthorized: () => state.authorized, resolveConfig: () => settings, bindingDigest: () => state.vcs,
     modelRevision: () => state.revision, assertBindingRevision: bindings.assertRevision,
     source: { ...createGitRevisionSource({ repositories: {} }).source, resolve,
       async listTree() {
@@ -69,6 +75,7 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
     modelPrice: bindings.modelPrice, modelProvider: { ...bindings.modelProvider, complete },
   });
   return { state, current, complete, resolve, refreshConfig, enqueue: () => worker.enqueueDue(host),
+    progress: () => worker.getProgress(workspaceUid, call),
     process: () => worker.processNext("worker", host),
     jobs: async () => (await queue.inspect!({ workspaceUid }, call)).items,
     budget: () => budgetLedger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), call),
@@ -98,6 +105,121 @@ it.each([undefined, baseline()])("releases a pre-catalog timer before discovery 
 });
 
 const pg = process.env["AICR_PG_TEST_URL"];
+for (const backend of ["sqlite", "postgres"] as const) {
+  for (const status of ["queued", "completed", "revoked", "expired", "expiring"] as const) {
+    it.skipIf(backend === "postgres" && !pg)(`preserves the first ${status} sample on audit lease takeover on ${backend}`, async () => {
+      await exerciseShadowTakeover(status, backend);
+    });
+  }
+}
+
+async function exerciseShadowTakeover(status: string, backend: "sqlite" | "postgres") {
+  const base = resolve("build/tmp");
+  mkdirSync(base, { recursive: true });
+  const rootDir = mkdtempSync(join(base, "shadow-takeover-"));
+  let time = Date.UTC(2030, 1, 1, 12);
+  const now = () => time;
+  const db = backend === "sqlite" ? createSqliteStorageBundle({ dbPath: ":memory:", now })
+    : createPostgresStorageBundle({ connectionString: pg!, namespace: "shadow-" + randomUUID(), now });
+  try {
+    if ("ensureSchema" in db) await db.ensureSchema();
+    const { blobStore, keyService } = createFilesystemBlobStore({ rootDir, now });
+    const replies = configureBackgroundReplies({ store: db.stateStore, blobs: blobStore, now,
+      destroyScope: (scope) => keyService.revokeAndDestroyScopeKey(scope) });
+    const fund = () => new BackgroundBudgetLedger(db.stateStore, now).recordFormalSettlement({
+      workspaceUid, physicalCallId: "fixture", actualMicros: 10_000_000, currency: "USD",
+    }, call);
+    await fund();
+    let original: unknown;
+    const stateStore: StateStore = { ...db.stateStore, async commit(change, scope) {
+      const receipt = await db.stateStore.commit(change, scope);
+      const shadow = change.outbox?.find((job) => job.topic === "knowledge.audit" && job.priority === -40);
+      if (shadow) {
+        original = shadow.payload;
+        throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease");
+      }
+      return receipt;
+    } };
+    const first = fixture({ stateStore, queue: db.queue }, now, true, replies);
+    await first.enqueue();
+    await first.process();
+    const expiresAt = time + 30 * 86_400_000;
+    const cycleId = (await first.row())!.cycle!.id;
+    const oldKey = digestStructured(["extract-shadow", "vcs", digestStructured(["head", "a.ts", "a.ts"]),
+      digestStructured(["head", "a.ts"]), cycleId]);
+    expect(original).toMatchObject({ key: oldKey, shadow: { expiresAt } });
+    expect(first.complete).toHaveBeenCalledTimes(1);
+    if (status === "completed") await first.process();
+    time += 180_001;
+    const second = fixture(db, now, true, replies);
+    await second.process();
+    expect(await second.progress()).toMatchObject([{ failures: [], failedUnits: 0, pendingUnits: 1 }]);
+    expect(second.complete).not.toHaveBeenCalled();
+    expect(await second.jobs()).toHaveLength(2);
+    if (status !== "completed") {
+      const lease = await db.queue.claim({ holderId: "verify", ttlMs: 1000 }, call);
+      expect(lease?.job.payload).toEqual(original);
+      time += 1001;
+    }
+    if (status === "revoked") second.state.vcs = "changed";
+    if (status === "expired" || status === "expiring") {
+      time = expiresAt - (status === "expiring" ? 1 : 0);
+      await fund();
+      second.refreshConfig.mockImplementationOnce(async () => { time = expiresAt; });
+    }
+    await Promise.all([second.process(), second.process()]);
+    expect(first.complete).toHaveBeenCalledTimes(status === "completed" ? 2 : 1);
+    expect(second.complete).toHaveBeenCalledTimes(status === "queued" ? 1 : 0);
+    const jobs = await second.jobs();
+    expect(jobs.find((entry) => entry.key === oldKey)?.status).toBe(status === "revoked" ? "dead" : "completed");
+    expect(jobs.find((entry) => entry.key !== oldKey)?.status).toBe("completed");
+    const settled = status === "queued" || status === "completed" ? 20 : status === "revoked" ? 10 : 0;
+    expect(await second.budget()).toMatchObject({ backgroundSettledMicros: settled, backgroundReservedMicros: 0 });
+  } finally {
+    await db.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+}
+
+it("keeps the same file eligible for a fresh sample when its authorized VCS view changes", async () => {
+  let time = start;
+  const now = () => time;
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+  try {
+    const worker = fixture(db, now, true);
+    await worker.enqueue();
+    await worker.process();
+    const original = (await worker.jobs()).find((job) => job.priority === -40)!;
+    worker.state.vcs = "new-view";
+    await worker.process();
+    time = (await worker.row())!.nextAt;
+    await worker.enqueue();
+    await worker.process();
+    const samples = (await worker.jobs()).filter((job) => job.priority === -40);
+    expect(samples).toHaveLength(2);
+    expect(samples.find((job) => job.key === original.key)).toMatchObject({ status: "dead", lastReason: "errors.knowledge_binding_changed" });
+    expect(samples.find((job) => job.key !== original.key)?.status).toBe("queued");
+    expect(worker.complete).toHaveBeenCalledTimes(2);
+  } finally { await db.close(); }
+});
+
+it.each([
+  [ErrorCode.Conflict, "errors.state_version_conflict"],
+  [ErrorCode.InvalidContract, "errors.queue_key_conflict"],
+] as const)("preserves unrelated shadow write errors (%s, %s)", async (code, message) => {
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now: fixedClock });
+  try {
+    const stateStore: StateStore = { ...db.stateStore, async commit(change, scope) {
+      if (change.outbox?.some((job) => job.priority === -40)) throw createSdkError(code, message);
+      return db.stateStore.commit(change, scope);
+    } };
+    const worker = fixture({ stateStore, queue: db.queue }, fixedClock, true);
+    await worker.enqueue();
+    await worker.process();
+    expect(await worker.progress()).toMatchObject([{ failedUnits: 1, failures: [{ reason: message }] }]);
+  } finally { await db.close(); }
+});
+
 for (const backend of ["sqlite", "postgres"] as const) {
   it.skipIf(backend === "postgres" && !pg)("releases only the old timer and continues its paid cycle once on " + backend, async () => {
     let time = Date.now();
