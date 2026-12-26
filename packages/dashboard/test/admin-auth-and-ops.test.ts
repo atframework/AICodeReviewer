@@ -222,6 +222,93 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
       });
       expect(csrfOk.status).toBe(200);
 
+      // 6d. Reverse-proxied custom HTTPS port (X-Forwarded-Port AND Caddy/Nginx portless Host)
+      const csrfFwdPortOk = await fetch(`${inst1.url}/api/admin/config/preview`, {
+        method: "POST",
+        headers: {
+          cookie: cookieHeader,
+          "content-type": "application/json",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "aicr.example.com",
+          "x-forwarded-port": "6023",
+          origin: "https://aicr.example.com:6023",
+        },
+        body: JSON.stringify({ payload: { rolloutPercent: 81 } }),
+      });
+      expect(csrfFwdPortOk.status).toBe(200);
+
+      const csrfFwdWrongPort = await fetch(`${inst1.url}/api/admin/config/preview`, {
+        method: "POST",
+        headers: {
+          cookie: cookieHeader,
+          "content-type": "application/json",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "aicr.example.com",
+          "x-forwarded-port": "6023",
+          origin: "https://aicr.example.com:9999",
+        },
+        body: JSON.stringify({ payload: { rolloutPercent: 81 } }),
+      });
+      expect(csrfFwdWrongPort.status).toBe(403);
+
+      // Portless proxy (Caddy `{host}` / Nginx `$host`) requires matching hostname + HTTPS + X-AICR-CSRF: 1
+      const csrfPortlessProxyOk = await fetch(`${inst1.url}/api/admin/config/preview`, {
+        method: "POST",
+        headers: {
+          cookie: cookieHeader,
+          "content-type": "application/json",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "aicr.example.com",
+          "x-aicr-csrf": "1",
+          "sec-fetch-site": "same-origin",
+          origin: "https://aicr.example.com:6023",
+        },
+        body: JSON.stringify({ payload: { rolloutPercent: 82 } }),
+      });
+      expect(csrfPortlessProxyOk.status).toBe(200);
+
+      const csrfPortlessNoHeader = await fetch(`${inst1.url}/api/admin/config/preview`, {
+        method: "POST",
+        headers: {
+          cookie: cookieHeader,
+          "content-type": "application/json",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "aicr.example.com",
+          origin: "https://aicr.example.com:6023",
+        },
+        body: JSON.stringify({ payload: { rolloutPercent: 82 } }),
+      });
+      expect(csrfPortlessNoHeader.status).toBe(403);
+
+      const csrfPortlessSameSiteBlocked = await fetch(`${inst1.url}/api/admin/config/preview`, {
+        method: "POST",
+        headers: {
+          cookie: cookieHeader,
+          "content-type": "application/json",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "aicr.example.com",
+          "x-aicr-csrf": "1",
+          "sec-fetch-site": "same-site",
+          origin: "https://aicr.example.com:6023",
+        },
+        body: JSON.stringify({ payload: { rolloutPercent: 82 } }),
+      });
+      expect(csrfPortlessSameSiteBlocked.status).toBe(403);
+
+      const csrfPortlessDowngrade = await fetch(`${inst1.url}/api/admin/config/preview`, {
+        method: "POST",
+        headers: {
+          cookie: cookieHeader,
+          "content-type": "application/json",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "aicr.example.com",
+          "x-aicr-csrf": "1",
+          origin: "http://aicr.example.com:6023",
+        },
+        body: JSON.stringify({ payload: { rolloutPercent: 82 } }),
+      });
+      expect(csrfPortlessDowngrade.status).toBe(403);
+
       // 7. Scoped workspace user: allowed on payments, 403 on docs!
       const scopedLogin = await fetch(`${inst1.url}/api/admin/login`, {
         method: "POST",

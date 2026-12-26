@@ -138,19 +138,52 @@ export function buildSessionCookieHeader(value: string, maxAgeSeconds: number, s
   return attrs.join("; ");
 }
 
-function expectedRequestHosts(req: IncomingMessage): Set<string> {
-  const hosts = new Set<string>();
+function firstHeaderValue(raw: string | string[] | undefined): string {
+  const str = Array.isArray(raw) ? raw[0] : raw;
+  return str?.split(",")[0]?.trim() ?? "";
+}
+
+function hostHasExplicitPort(host: string): boolean {
+  if (host.startsWith("[")) {
+    const closeIdx = host.indexOf("]");
+    return closeIdx > 0 && host[closeIdx + 1] === ":";
+  }
+  return host.includes(":");
+}
+
+function expectedRequestHosts(req: IncomingMessage): {
+  readonly exact: Set<string>;
+  readonly portlessProxiedHostnames: Set<string>;
+} {
+  const exact = new Set<string>();
+  const portlessProxiedHostnames = new Set<string>();
+  const forwardedPort = firstHeaderValue(req.headers["x-forwarded-port"]);
+  const validPort = /^\d{1,5}$/u.test(forwardedPort) ? forwardedPort : "";
+  const isProxied = Boolean(
+    req.headers["x-forwarded-host"] || req.headers["x-forwarded-proto"] || req.headers["x-forwarded-for"],
+  );
   const add = (raw: string | string[] | undefined) => {
     const str = Array.isArray(raw) ? raw[0] : raw;
     if (!str) return;
     for (const part of str.split(",")) {
       const normalized = part.trim().toLowerCase();
-      if (normalized) hosts.add(normalized);
+      if (!normalized) continue;
+      exact.add(normalized);
+      if (!hostHasExplicitPort(normalized)) {
+        if (validPort) {
+          exact.add(`${normalized}:${validPort}`);
+        } else if (isProxied) {
+          // Reverse proxies such as Caddy (`header_up Host {host}`) or Nginx
+          // (`proxy_set_header Host $host`) strip non-default external ports
+          // from Host/X-Forwarded-Host without emitting X-Forwarded-Port.
+          portlessProxiedHostnames.add(normalized);
+        }
+      }
     }
   };
   add(req.headers.host);
   add(req.headers["x-forwarded-host"]);
-  return hosts;
+  return { exact, portlessProxiedHostnames };
 }
 
 function matchesRequestOrigin(rawOriginOrReferer: string, req: IncomingMessage): boolean {
@@ -164,9 +197,23 @@ function matchesRequestOrigin(rawOriginOrReferer: string, req: IncomingMessage):
   const secure = isSecureHttpRequest(req);
   if (secure && parsed.protocol !== "https:") return false;
   if (!secure && parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  const hosts = expectedRequestHosts(req);
-  if (hosts.size === 0) return false;
-  return hosts.has(parsed.host.toLowerCase());
+  const { exact, portlessProxiedHostnames } = expectedRequestHosts(req);
+  if (exact.size === 0) return false;
+  if (exact.has(parsed.host.toLowerCase())) return true;
+  // When a reverse proxy stripped the external port (no X-Forwarded-Port),
+  // require hostname match PLUS the CORS-preflighted X-AICR-CSRF header and
+  // non-cross/same-site Sec-Fetch-Site so another port on the same host cannot
+  // bypass same-origin checks via simple cross-origin forms or fetches.
+  const secFetchSite = firstHeaderValue(req.headers["sec-fetch-site"]).toLowerCase();
+  const safeFetchSite = !secFetchSite || secFetchSite === "same-origin";
+  if (
+    safeFetchSite &&
+    req.headers["x-aicr-csrf"] === "1" &&
+    portlessProxiedHostnames.has(parsed.hostname.toLowerCase())
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
