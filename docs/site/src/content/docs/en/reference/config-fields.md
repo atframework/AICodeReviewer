@@ -36,6 +36,7 @@ are marked *—*.
 | `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | Default TTL in seconds for persisted Admin Dashboard cookie sessions (8 hours by default); overridden by `AICR_ADMIN_SESSION_TTL_SECONDS` when unset. |
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | Path to the deployment plugin lockfile |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | Read-only directory of unpacked plugins, stored in subdirectories named by the hex part of the approved digest. |
+| `plugin_platform.host.excluded_push_branches` | string array | empty | Exact branch names excluded from automatic push reviews across all workspaces. Restart to apply. |
 | `plugin_platform.host.tgrep_executable` | path | unset | Approved tgrep 1.2.7 binary. Relative paths are resolved from the platform configuration directory. |
 | `plugin_platform.host.local_review_operators` | map of account to settings | empty | Local accounts that can confirm manual skill invocations in approved workspaces. |
 | `plugin_platform.host.local_review_operators.<id>.password_hash_env` | string | required | Environment variable holding the operator's scrypt password hash. |

@@ -13,6 +13,9 @@ export {
 export {
   BACKGROUND_MODEL_DEFERRED,
   backgroundModelJobWindow,
+  isModelRequestRejected,
+  isModelRequestTimeout,
+  rejectedBeforeGeneration,
   MODEL_REQUEST_TIMEOUT_MS,
   BackgroundBudgetLedger,
   computeDailyBudgetLimits,

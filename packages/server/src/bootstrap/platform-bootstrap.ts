@@ -576,6 +576,7 @@ export async function createPluginPlatformServer(
   });
   let outputChannels = makeOutputs(loadedConfig);
   const tgrepExecutable = loadedConfig?.plugin_platform.host.tgrep_executable;
+  const excludedPushBranches = new Set(loadedConfig?.plugin_platform.host.excluded_push_branches);
   const repositorySearch = configureRepositorySearch({
     ...(tgrepExecutable ? { executable: tgrepExecutable } : {}),
     configDir, dataDir: options.dataDir, stateStore: storage.stateStore, vcs, now, makeCall: makeSystemCall,
@@ -1068,6 +1069,10 @@ export async function createPluginPlatformServer(
             (isSharedRoute && !allowedRepositories)) {
           throw createSdkError(ErrorCode.Denied, "errors.webhook_repository_not_authorized");
         }
+        // Shared hooks must resolve and authorize the actual repository first.
+        // Git adapters strip refs/heads/ but keep the namespace on tags.
+        if (allowedRepositories && intent.targetKind === "push" && intent.action === "review" &&
+            intent.branch && excludedPushBranches.has(intent.branch)) continue;
         const workspaceUid = targetWs as unknown as WorkspaceUid;
         const principal = allowedRepositories && ctx.route.authMode !== "none"
           ? { ...ctx.principal, scopes: [...ctx.principal.scopes, "review:create", `workspace:${workspaceUid}`] }
@@ -1088,12 +1093,12 @@ export async function createPluginPlatformServer(
         if (!res.deduplicated) deduplicatedAll = false;
       }
       return {
-        id: runIds[0] ?? call.operationId,
+        id: runIds[0] ?? `ignored-${call.operationId}`,
         operationId: call.operationId,
         state: "confirmed",
         at: now(),
         digest: digestStructured({ runIds }),
-        ...(deduplicatedAll ? { reasonCode: "deduplicated" } : {}),
+        ...(!runIds.length ? { reasonCode: "excluded_push_branch" } : deduplicatedAll ? { reasonCode: "deduplicated" } : {}),
       };
     },
     now,
@@ -1326,7 +1331,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.2.5",
+        version: "1.2.6",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {

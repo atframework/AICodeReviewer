@@ -85,7 +85,7 @@ describe("B1/B2 durable formal node decisions", () => {
   it("settles an authorized physical reply after cancellation without publishing a report", () => {
     const events = run("sqlite", "late_reply", [0]);
     expect(events.filter((e) => e.settled !== undefined).map(({ settled, calls, detached }) => [settled, calls, detached]))
-      .toEqual([[3, 1, true], [6, 2, true], [9, 3, true]]);
+      .toEqual([[3, 1, true], [6, 2, false], [9, 3, true]]);
     expect(events.at(-1).result.status).toBe("cancelled");
     expect(events.at(-1).report).toBeUndefined();
   }, 60_000);
@@ -95,6 +95,29 @@ describe("B1/B2 durable formal node decisions", () => {
     expect(events.filter(({ role }) => role).map(({ role }) => role)).toEqual(["routing", "configuration", "primary"]);
     expect(events.at(-1)).toMatchObject({ result: { status: "completed", fence: 2 }, selection: [],
       routing: { complexity: "simple" }, report: { totalInputTokens: 30, totalOutputTokens: 6, totalCostMicros: 9 } });
+  }, 60_000);
+
+  it.each(["receipt_conflict", "after_receipt", "cancel_after_receipt"])(
+    "commits the primary reply and its cost together for %s", (scenario) => {
+      const events = run("sqlite", scenario, scenario === "receipt_conflict" ? [0] : [87, 0]);
+      if (scenario === "receipt_conflict") expect(events.filter(({ injected }) => injected)).toHaveLength(1);
+      expect(events.filter(({ role }) => role).map(({ role }) => role)).toEqual(["routing", "configuration", "primary"]);
+      expect(events.filter(({ calls }) => calls).map(({ calls, settled }) => [calls, settled]))
+        .toEqual([[1, 3], [2, 6], [3, 9]]);
+      expect(events.find(({ calls }) => calls === 3)).toMatchObject({ phase: "0", withReply: true });
+      if (scenario === "cancel_after_receipt") {
+        expect(events.at(-1).result.status).toBe("cancelled");
+        expect(events.at(-1).report).toBeUndefined();
+      } else expect(events.at(-1)).toMatchObject({ result: { status: "completed" }, report: { totalCostMicros: 9 } });
+    }, 60_000);
+
+  it("switches binding after the first request timeout and preserves that decision across restart", () => {
+    const events = run("sqlite", "timeout", [82, 0]);
+    expect(events.filter(({ role }) => role === "primary").map(({ model, phase }) => [model, phase]))
+      .toEqual([["a", "0"], ["b", "1"]]);
+    expect(events.find(({ status }) => status === "ready").history[0])
+      .toMatchObject({ reason: "timeout", attempt: 1 });
+    expect(events.at(-1).result).toMatchObject({ status: "completed", fence: 2 });
   }, 60_000);
 
   it("counts an in-flight request with unknown cost after a process exits without returning a reply", () => {

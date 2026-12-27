@@ -2,7 +2,7 @@ import { createSdkError, digestStructured, ErrorCode, SdkError, type Call } from
 import type { AdminAnalyticsView, ModelQualityRow, ModelTelemetryRow } from "@aicr/plugin-sdk/browser";
 import type { CacheUsage, ModelAttribution, ModelProvider, ModelReply, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
-import type { ModelLimits } from "@aicr/runtime";
+import { isModelRequestTimeout, rejectedBeforeGeneration, type ModelLimits } from "@aicr/runtime";
 
 import type { Assignment } from "../workers/chain-evaluation.js";
 import type { configureReviewFeedback } from "../workers/review-feedback.js";
@@ -87,7 +87,8 @@ export function aggregateModelCalls(rows: readonly ModelObservation[], assignmen
       cacheHitRate: knownCache.length ? knownCache.filter((row) => row.usage!.cacheReadTokens! > 0).length / knownCache.length : null,
       truncationRate: group.filter((row) => row.truncated).length / calls,
       continuations: group.filter((row) => row.continuation).length, costMicros: total("costMicros"),
-      pendingCostCalls: group.filter((row) => row.usage?.costMicros === undefined || row.usage.usageMissing).length,
+      pendingCostCalls: group.filter((row) => (row.usage?.costMicros === undefined || row.usage.usageMissing) &&
+        (row.success || !rejectedBeforeGeneration(row.error, row.status))).length,
     });
   }
   const labels = new Map(assignments.map((assigned) => [sampleKey(assigned), assigned]));
@@ -180,7 +181,11 @@ export function configureModelObservations(input: {
       throw error;
     } finally {
       const effort = request.providerOptions?.["reasoning_effort"];
-      const error = failure instanceof SdkError ? String(failure.args["reasonCode"] ?? failure.code) : "transport_error";
+      // The HTTP adapter wraps both user cancellation and a request timeout
+      // as Cancelled. Preserve the first abort reason before reporting it.
+      const timedOut = isModelRequestTimeout(failure, call.signal);
+      const error = timedOut ? ErrorCode.Timeout :
+        failure instanceof SdkError ? String(failure.args["reasonCode"] ?? failure.code) : "transport_error";
       const status = failure instanceof SdkError ? failure.args["status"] : undefined;
       await record({
         ...request.attribution ?? { logicalCallId: call.logicalCallId, requestedChain: request.modelRef, fallbackDepth: 0,

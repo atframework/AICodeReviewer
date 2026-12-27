@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-27
+
+### Added
+
+- Allow a deployment to exclude named branches from automatic push reviews across all workspaces.
+
+### Fixed
+
+- Switch to the next eligible model after a review request times out. Keep the original send limit and deadline.
+- Commit a review node's reply reference and cost together. After a restart, reuse the reply and settle the same physical call once.
+- Separate declined requests from unconfirmed costs in the ledger and review timeline. Show timeouts without inventing an HTTP status.
+
 ## [1.2.5] - 2026-12-27
 
 ### Fixed
@@ -284,7 +296,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.5...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.6...HEAD
+[1.2.6]: https://github.com/atframework/AICodeReviewer/compare/v1.2.5...v1.2.6
 [1.2.5]: https://github.com/atframework/AICodeReviewer/compare/v1.2.4...v1.2.5
 [1.2.4]: https://github.com/atframework/AICodeReviewer/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/atframework/AICodeReviewer/compare/v1.2.2...v1.2.3

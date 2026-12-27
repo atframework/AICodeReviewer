@@ -11,7 +11,7 @@ import { hashApiToken } from "@aicr/plugin-auth-local";
 import { createSdkError, ErrorCode, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
-import { assignEvaluation, BackgroundBudgetLedger, ModelCapacityLedger, resolveBackgroundBudgetPolicy, parsePluginPlatformConfig, prepareModelRequest, resolveWorkspacePlatformConfig, SubscriptionPools } from "@aicr/runtime";
+import { assignEvaluation, BackgroundBudgetLedger, ModelCapacityLedger, resolveBackgroundBudgetPolicy, parsePluginPlatformConfig, prepareModelRequest, resolveWorkspacePlatformConfig, SubscriptionPools, type DailyBudgetRecord } from "@aicr/runtime";
 
 import { aggregateModelCalls, configureModelObservations, type ModelObservation } from "../src/bootstrap/model-observations.js";
 import { configureModelBindings } from "../src/bootstrap/model-bindings.js";
@@ -125,10 +125,46 @@ describe("v1.2 binding and dispatch", () => {
       row("two", "one", "a", true, 0, 1), row("two", "mixed", "a", true, 0, 2), row("two", "mixed", "b", true, 1, 30),
     ]);
     expect(result.models[0]).toMatchObject({ model: "a", calls: 3, failures: 1, p50Ms: 2, p95Ms: 100,
-      costMicros: null, fallbackRate: 2 / 3, pendingCostCalls: 3 });
+      costMicros: null, fallbackRate: 2 / 3, pendingCostCalls: 2 });
     expect(result.quality.map(({ model, samples, comparable }) => [model, samples, comparable])).toEqual([
       ["b", 1, 0], ["a", 1, 0], ["mixed_fallback", 1, 0],
     ]);
+  });
+
+  it("reports the original abort reason and keeps uncertain model costs pending", async () => {
+    const dir = temp();
+    const db = createSqliteStorageBundle({ dbPath: join(dir, "failures.sqlite") });
+    const observations = configureModelObservations({ store: db.stateStore, now: Date.now });
+    const call = createTestCall({ scope: createTestScope({ workspaceId: "one" as WorkspaceId, workspaceUid: "one" as WorkspaceUid }) });
+    const request = { modelRef: "first", purpose: "review", messages: [], limits: { currency: "USD" } };
+    const base = configureModelBindings(undefined).modelProvider;
+    try {
+      for (const [id, error] of [
+        ["timeout", createSdkError(ErrorCode.Cancelled, "errors.model_request_cancelled")],
+        ["cancel", createSdkError(ErrorCode.Cancelled, "errors.model_request_cancelled")],
+        ["outage", createSdkError(ErrorCode.TransportError, "errors.model_upstream_unavailable", {
+          args: { status: 503, reasonCode: "model_unavailable" },
+        })],
+        ["rejected", createSdkError(ErrorCode.RateLimited, "errors.model_rate_limited", { args: { status: 429, reasonCode: "rate_limit" } })],
+      ] as const) {
+        const controller = new AbortController();
+        await expect(observations.complete({ ...base, async complete() {
+          // A real rejection can arrive before the deadline fires during observation storage.
+          if (id === "timeout" || id === "rejected") controller.abort(new DOMException("timeout", "TimeoutError"));
+          if (id === "cancel") controller.abort();
+          throw error;
+        } }, { inputPerMTokMicros: 0, outputPerMTokMicros: 0 }, request,
+        { ...call, callId: id, signal: controller.signal })).rejects.toBe(error);
+      }
+      const rows = await observations.window(["one"], 0, Date.now(), call);
+      expect(Object.fromEntries(rows.map((row) => [row.physicalCallId, row.error]))).toEqual({
+        timeout: "timeout", cancel: "cancelled", outage: "model_unavailable", rejected: "rate_limit",
+      });
+      expect(aggregateModelCalls(rows).models).toMatchObject([{ failures: 4, pendingCostCalls: 3, costMicros: null }]);
+    } finally {
+      await db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("combines concurrent late receipts per send and counts only independently judged routing", async () => {
@@ -298,7 +334,7 @@ describe("v1.2 binding and dispatch", () => {
     }
   });
 
-  it("reaches the fourth candidate on two pools, then runs the primary's optional Chinese specialist without delegation", async () => {
+  it.each([false, true])("reaches the fourth candidate on two pools and runs the optional Chinese specialist (rejected selectors: %s)", async (rejectSelectors) => {
     const dir = temp();
     const repo = join(dir, "repo");
     mkdirSync(repo);
@@ -306,6 +342,11 @@ describe("v1.2 binding and dispatch", () => {
       { cwd: repo, encoding: "utf8", windowsHide: true }).trim();
     git("init", "-b", "main");
     writeFileSync(join(repo, "README.md"), "First");
+    if (rejectSelectors) {
+      const skill = join(repo, ".agents", "skills", "docs");
+      mkdirSync(skill, { recursive: true });
+      writeFileSync(join(skill, "SKILL.md"), "---\nname: docs\ndescription: Check documentation\n---\nVerify examples.\n");
+    }
     git("add", ".");
     git("commit", "-m", "base");
     const base = git("rev-parse", "HEAD");
@@ -320,6 +361,11 @@ describe("v1.2 binding and dispatch", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Sent;
       requests.push(body);
       res.setHeader("content-type", "application/json");
+      if (rejectSelectors && body.model === "wire-classify") {
+        res.writeHead(400);
+        res.end(JSON.stringify({ error: { message: "invalid request" } }));
+        return;
+      }
       if (aliases.slice(0, 3).map((alias) => "wire-" + alias).includes(body.model)) {
         res.writeHead(503);
         res.end(JSON.stringify({ error: { code: "model_unavailable" } }));
@@ -340,8 +386,13 @@ describe("v1.2 binding and dispatch", () => {
     await new Promise<void>((done) => gateway.listen(0, "127.0.0.1", done));
     const endpoint = "http://127.0.0.1:" + (gateway.address() as AddressInfo).port;
     const token = randomUUID();
+    const config = fixture(endpoint, repo);
+    if (rejectSelectors) config.plugin_platform.workspaces.one!.skills = {
+      routing_chain: "route", model_routing_ratio: 1, shadow_selection_ratio: 0, full_paired_eval_ratio: 0,
+      summary_generation: { enabled: false },
+    };
     const service = await createPluginPlatformServer({
-      dataDir: join(dir, "state"), platformConfig: fixture(endpoint, repo),
+      dataDir: join(dir, "state"), platformConfig: config,
       auth: { users: [], apiTokens: [{ tokenId: "review", tokenSha256: hashApiToken(token), audience: "machine-api",
         scopes: ["review:create", "review:read"], workspaces: ["one"] }] },
       modelEndpoint: { baseUrl: endpoint, apiKey: "unused" },
@@ -357,10 +408,27 @@ describe("v1.2 binding and dispatch", () => {
         const body = await (await fetch(service.url + "/api/reviews/" + runId, { headers })).json() as { run: { status: string; errorCode?: string } };
         return body.run.errorCode ?? body.run.status;
       }, { timeout: 16_000 }).toBe("completed");
-      expect(requests.slice(0, 5).map(({ model }) => model)).toEqual(["wire-classify", ...aliases.map((alias) => "wire-" + alias)]);
-      expect(requests.slice(1, 5).map((sent) => sent.reasoning_effort)).toEqual(["mode-0", "mode-1", "mode-2", "mode-3"]);
-      expect(requests[1]?.max_tokens).toBeGreaterThan(4096);
-      expect(requests[2]?.max_tokens).toBe(6000);
+      expect(requests[0]?.model).toBe("wire-classify");
+      const main = requests.filter(({ model }) => model !== "wire-classify").slice(0, 4);
+      expect(main.map(({ model }) => model)).toEqual(aliases.map((alias) => "wire-" + alias));
+      expect(main.map((sent) => sent.reasoning_effort)).toEqual(["mode-0", "mode-1", "mode-2", "mode-3"]);
+      expect(main[0]?.max_tokens).toBeGreaterThan(4096);
+      expect(main[1]?.max_tokens).toBe(6000);
+      const call = createTestCall();
+      const ledger = await service.storage.stateStore.scan<DailyBudgetRecord>({ collection: "background_budget" }, call);
+      const calls = new Map(ledger.items.flatMap(({ value }) => Object.entries(value.calls)));
+      const rows = await configureModelObservations({ store: service.storage.stateStore, now: Date.now })
+        .window(["one"], 0, Date.now(), call);
+      const rejected = rows.filter(({ status }) => status === 400);
+      if (rejectSelectors) expect(rejected.map(({ dimension }) => dimension)).toEqual(expect.arrayContaining(["review_routing", "skill_routing"]));
+      else expect(rejected).toHaveLength(0);
+      for (const row of rejected) {
+        expect(calls.get(row.physicalCallId)).toMatchObject({ purpose: "formal", settledMicros: 0 });
+        expect(calls.get(row.physicalCallId)?.unknownCost).toBeUndefined();
+      }
+      const outages = rows.filter(({ status }) => status === 503);
+      expect(outages).toHaveLength(3);
+      for (const row of outages) expect(calls.get(row.physicalCallId)).toMatchObject({ purpose: "formal", unknownCost: true });
       const selected = requests.filter(({ model }) => model === "wire-check");
       expect(selected).toHaveLength(1);
       expect(selected[0]?.reasoning_effort).toBe("other");

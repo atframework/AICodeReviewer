@@ -99,6 +99,33 @@ function formatUtcDateTime(ms?: number): string {
   return new Date(ms).toISOString().replace("T", " ").slice(0, 19);
 }
 
+export const retryReplayKeys = ["turn", "attempt", "httpStatus", "reason", "code", "costStatus", "retryAfterMs", "notBeforeMs", "waitMs"];
+
+export function retryDetails(data: Record<string, unknown>, t: (key: string) => string) {
+  function label(group: string, value: unknown) {
+    if (typeof value !== "string" || !/^[a-z][a-z0-9_]*$/u.test(value)) return "—";
+    const key = "live.retry." + group + "." + value;
+    const text = t(key);
+    return text === key ? value : text;
+  }
+  const reason = data.reason ?? data.code;
+  const status = data.httpStatus;
+  // Older workers synthesized 503 for timeouts. Keep the original payload
+  // in replay, without presenting that placeholder as a provider response.
+  const legacyTimeout = !data.reason && data.code === "timeout" && status === 503;
+  const http = !legacyTimeout && typeof status === "number" && Number.isInteger(status) && status >= 100 && status < 600
+    ? "HTTP " + status : undefined;
+  const wait = data.waitMs ?? data.retryAfterMs;
+  return {
+    http,
+    reason: label("reason", reason === "rate_limited" ? "rate_limit" : reason),
+    wait: typeof wait === "number" && Number.isFinite(wait) && wait >= 0 ? (wait / 1000) + "s" : "—",
+    cost: data.costStatus === "not_charged" ? t("live.retry.cost_rejected")
+      : data.costStatus === "pending" ? t("live.retry.cost_pending") : "—",
+    checks: Array.isArray(data.preRetryChecks) ? data.preRetryChecks.map((check) => label("check", check)) : [],
+  };
+}
+
 function mountDashboardApp() {
   const root = document.querySelector<HTMLElement>("#dashboard-root");
   if (!root) return;
@@ -762,20 +789,21 @@ function mountDashboardApp() {
         if (cls) dd.className = cls;
         dl.append(dt, dd);
       };
-      addKv(t("live.retry.status"), `${String(parsed["httpStatus"] ?? 429)} · ${String(parsed["reason"] ?? "rate_limit")}`, "accent-amber");
+      const retry = retryDetails(parsed, t);
+      addKv(t("live.retry.reason"), retry.reason, "accent-amber");
+      if (retry.http) addKv(t("live.retry.status"), retry.http);
       addKv(t("live.retry.received"), formatUtcTime(typeof parsed["receivedAt"] === "number" ? parsed["receivedAt"] : event.at));
-      addKv(t("live.retry.retry_after"), `${Math.round(Number(parsed["retryAfterMs"] ?? parsed["waitMs"] ?? 0) / 1000)}s`);
+      addKv(t("live.retry.wait"), retry.wait);
       addKv(t("live.retry.earliest"), formatUtcTime(typeof parsed["notBeforeMs"] === "number" ? parsed["notBeforeMs"] : undefined), "accent-cyan");
-      addKv(t("live.retry.cost"), t("live.retry.cost_pending"), "accent-amber");
+      addKv(t("live.retry.cost"), retry.cost, parsed["costStatus"] === "pending" ? "accent-amber" : "");
       card.append(h4, dl);
-      const checks = Array.isArray(parsed["preRetryChecks"]) ? parsed["preRetryChecks"] : [];
-      if (checks.length) {
+      if (retry.checks.length) {
         const ch = document.createElement("strong");
         ch.textContent = t("live.retry.checks");
         const ul = document.createElement("ul");
-        for (const c of checks) {
+        for (const c of retry.checks) {
           const li = document.createElement("li");
-          li.textContent = `• ${String(c)}`;
+          li.textContent = c;
           ul.append(li);
         }
         card.append(ch, ul);
@@ -970,7 +998,7 @@ function mountDashboardApp() {
       "model.dispatched": ["purpose", "turn", "attempt", "requestedChain", "executedBinding", "executedProvider",
         "requestedModel", "reasoningEffort", "maxOutputTokens", "fallbackDepth", "fallbackFrom"],
       "model.fallback_selected": ["turn", "attempt", "previous", "modelRef", "reason"],
-      "model.retry_scheduled": ["turn", "attempt", "httpStatus", "retryAfterMs", "notBeforeMs", "waitMs"],
+      "model.retry_scheduled": retryReplayKeys,
       "model.response": ["modelRef", "executedModel", "finishReason", "outputContinuation", "usage"],
       "model.incomplete": ["requestId", "finishReason", "continuation"],
     };
@@ -1757,4 +1785,4 @@ function mountDashboardApp() {
     });
 }
 
-mountDashboardApp();
+if (typeof document !== "undefined") mountDashboardApp();

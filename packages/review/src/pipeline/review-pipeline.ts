@@ -35,7 +35,7 @@ import type { BlobStore, OutboxEntry, Queue, StatePrecondition, StateStore } fro
 import { DEFAULT_SKILL_ROUTE_CONFIG, type SkillRouteConfig } from "@aicr/plugin-sdk/skills";
 import { computeHardLimitWithRedundancy, DEFAULT_LOOP_GUARD_CONFIG, ReviewMetric, ReviewSpan, type LoopGuardConfig, type Telemetry } from "@aicr/plugin-sdk/contracts/telemetry";
 import { BuiltinTool, type FindingCause, type ToolHookRunner, type ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
-import { admitRetry, backgroundModelJobWindow, decodeReply, dispatchChain, encodeReply, MODEL_REQUEST_TIMEOUT_MS, nodeWindow, openDecision, poolKey, prepareModelRequest, replyKey,
+import { admitRetry, backgroundModelJobWindow, decodeReply, dispatchChain, encodeReply, isModelRequestRejected, isModelRequestTimeout, MODEL_REQUEST_TIMEOUT_MS, nodeWindow, openDecision, poolKey, prepareModelRequest, replyKey,
   REVIEW_RETRY_COLLECTION, SubscriptionPools, type ChainDispatch, type EffectiveWorkspacePlatformConfig,
   type ModelLimits, type ReviewComplexity } from "@aicr/runtime";
 import { BACKGROUND_MODEL_DEFERRED, computeRetryDelayMs, redactSecrets, runReviewGraph, SharedRetryBudget, validateReviewGraph, withLeaseHeartbeat, type BackgroundBudgetLedger, type LoopGuardLedger, type ReviewNodeOutcome, type ReviewNodeResult, type TimelineStore } from "@aicr/runtime";
@@ -1456,15 +1456,20 @@ export class ReviewPipeline {
                 if (this.now() >= deadlineMs) throw createSdkError(ErrorCode.Timeout, "errors.review_model_retry_unavailable");
                 this.opts.assertModelBindings?.(workspaceUid, currentRun.modelBindingsRevision);
                 let response: ModelReply | undefined;
+                let rejected = false;
                 try {
                   response = await model.complete({ ...outgoing, attribution: {
                     logicalCallId: runId + ":routing", requestedChain: routing.chain!, role: "routing", dimension: "review_routing",
                     runId, sampleId: runId, fallbackDepth: depth, fallbackFrom: modelPolicy.chains[routing.chain!]?.candidates[depth - 1]?.binding,
                   } }, { ...scope, callId: physicalCallId });
                   return response;
+                } catch (error) {
+                  rejected = isModelRequestRejected(error);
+                  throw error;
                 } finally {
                   await recordUse({ workspaceUid, physicalCallId, utcDate, currency: response?.usage?.currency ?? "USD",
-                    actualMicros: response?.usage?.costMicros ?? 0, unknownCost: response?.usage?.costMicros === undefined || !!response.usage.usageMissing });
+                    actualMicros: response?.usage?.costMicros ?? 0,
+                    unknownCost: !rejected && (response?.usage?.costMicros === undefined || !!response.usage.usageMissing) });
                 }
               },
             });
@@ -1922,7 +1927,8 @@ export class ReviewPipeline {
                       } catch (error) {
                         if (comparison && error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED) deferred = error;
                         await recordUse({
-                          workspaceUid, physicalCallId: callId, actualMicros: 0, currency: "USD", utcDate, unknownCost: true,
+                          workspaceUid, physicalCallId: callId, actualMicros: 0, currency: "USD", utcDate,
+                          unknownCost: !isModelRequestRejected(error),
                         });
                         throw error;
                       }
@@ -2244,6 +2250,13 @@ export class ReviewPipeline {
                     if (formalCount > 1 && !parent && !summarizing) throw new GraphRetryYieldError(notBeforeMs, code);
                     await delay(waitMs, undefined, { signal: modelCall.signal });
                   };
+                  const sendReceipt = (sendId: string, sentAt: number, usage?: ModelReply["usage"], failure?: unknown) =>
+                    ({
+                      workspaceUid, physicalCallId: sendId, actualMicros: usage?.costMicros ?? 0,
+                      currency: usage?.currency ?? "USD", utcDate: new Date(sentAt).toISOString().slice(0, 10),
+                      ...(!isModelRequestRejected(failure) && (usage?.usageMissing || usage?.costMicros === undefined)
+                        ? { unknownCost: true } : {}),
+                    });
                   let settled: { reply: ModelReply; sendId: string; sentAt: number; attempt: number } | undefined;
                   if (saved) {
                     modelIndex = saved.modelIndex;
@@ -2255,8 +2268,11 @@ export class ReviewPipeline {
                       const body = await this.opts.timelineStore.readPrivateArtifact(runId, replyKey(saved.sendId), modelCall);
                       if (body) {
                         settled = { reply: decodeReply(body), sendId: saved.sendId, sentAt: saved.sentAt, attempt: saved.attempt };
-                        // Crash after writing the private reply but before publishing its journal pointer.
-                        if (saved.status === "sending") await persist("settled", saved.attempt, 0, { sendId: saved.sendId, sentAt: saved.sentAt });
+                        if (saved.status === "sending") {
+                          // Older workers could save a reply separately from its idempotent receipt.
+                          await recordUse(sendReceipt(saved.sendId, saved.sentAt, settled.reply.usage));
+                          await persist("settled", saved.attempt, 0, { sendId: saved.sendId, sentAt: saved.sentAt });
+                        }
                       } else if (saved.status === "settled") throw createSdkError(ErrorCode.NotFound, "errors.review_node_checkpoint_missing");
                     }
                     if (!settled) {
@@ -2432,20 +2448,26 @@ export class ReviewPipeline {
                         void this.opts.telemetry?.trace([{
                           name: ReviewSpan.ModelCall, startedAt: sentAt, endedAt: this.now(), status: "failed",
                         }], modelCall).catch(() => {});
-                        failure = requestTimeout.aborted
+                        failure = isModelRequestTimeout(error, requestTimeout)
                           ? createSdkError(ErrorCode.Timeout, "errors.model_request_timeout", { cause: error })
                           : error;
                       }
-                      const usage = settled?.reply.usage;
-                      await recordUse({
-                        workspaceUid, physicalCallId: sendId, actualMicros: usage?.costMicros ?? 0,
-                        currency: usage?.currency ?? "USD", utcDate: new Date(sentAt).toISOString().slice(0, 10),
-                        ...(usage?.usageMissing || usage?.costMicros === undefined ? { unknownCost: true } : {}),
-                      });
+                      const receipt = sendReceipt(sendId, sentAt, settled?.reply.usage, failure);
+                      if (settled && !modelCall.signal.aborted) {
+                        try {
+                          const body = encodeReply(settled.reply);
+                          await writeTimeline(() => this.opts.timelineStore.savePrivateArtifact(runId, replyKey(sendId), body, modelCall,
+                            comparison ? {} : {
+                              prepareReceipt: async () => (await this.opts.budgetLedger.prepareFormalSettlement(receipt, modelCall)).update,
+                            }));
+                        } catch (error) {
+                          // A failed or fenced timeline write still owes the provider a receipt.
+                          await recordUse(receipt);
+                          throw error;
+                        }
+                      } else await recordUse(receipt);
                       modelCall.signal.throwIfAborted();
                       if (settled) {
-                        const body = encodeReply(settled.reply);
-                        await writeTimeline(() => this.opts.timelineStore.savePrivateArtifact(runId, replyKey(sendId), body, modelCall));
                         await persist("settled", attempt, 0, { sendId, sentAt });
                         break;
                       }
@@ -2464,7 +2486,15 @@ export class ReviewPipeline {
                     journal.note({ status: "failed", attempt, modelIndex,
                       reason: String(reason ?? (failure instanceof SdkError ? failure.code : ErrorCode.InternalError)) });
                     const modelFault = reason === "model_unavailable";
-                    const fallback = nextCandidate(modelFault);
+                    const timedOut = failure instanceof SdkError && failure.code === ErrorCode.Timeout &&
+                      failure.retryClass === RetryClass.Transient;
+                    const fallback = nextCandidate(modelFault || timedOut);
+                    // A full timeout can already represent billable work. Prefer another binding
+                    // without marking the whole subscription as rate limited.
+                    if (timedOut && attempt < maxAttempts && fallback >= 0) {
+                      await advanceModel(fallback, ErrorCode.Timeout, attempt);
+                      continue;
+                    }
                     if (failure instanceof SdkError && (modelFault || reason === "rate_limit" || reason === "concurrency_limit" ||
                         failure.retryClass === RetryClass.Quota)) {
                       if (!modelFault) await this.retryBudget.rememberCooldown(rateLimitKey(targetModel), call, SubscriptionPools.retryDelay(failure));
@@ -2500,18 +2530,20 @@ export class ReviewPipeline {
                     const receivedAt = this.now();
                     const notBeforeMs = receivedAt + waitMs;
                     await persist("waiting_retry", attempt, notBeforeMs);
+                    const httpStatus = Number(failure.args["status"]);
                     await emitEvent("model.retry_scheduled", nodeId, JSON.stringify({
                       turn,
                       attempt,
                       sendId,
                       logicalCallId,
-                      httpStatus: failure.code === ErrorCode.RateLimited ? 429 : 503,
+                      reason: reason ?? failure.code,
+                      httpStatus: Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : undefined,
                       receivedAt,
                       retryAfterMs: failure.retryAfterMs ?? waitMs,
                       notBeforeMs,
                       waitMs,
                       code: failure.code,
-                      costStatus: "pending",
+                      costStatus: isModelRequestRejected(failure) ? "not_charged" : "pending",
                       preRetryChecks: ["authority_and_lease", "shared_retry_budget_and_deadline", "retry_only_current_node"],
                     }));
                     await waitUntil(notBeforeMs, failure.code);

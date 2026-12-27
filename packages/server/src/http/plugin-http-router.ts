@@ -534,7 +534,7 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         const firstIntent = intents[0];
         const eventStatus: IngressEventReport["status"] =
           receipt.state === "rejected" ? "rejected"
-            : intents.length === 0 ? "ignored"
+            : intents.length === 0 || receipt.reasonCode === "excluded_push_branch" ? "ignored"
               : receipt.reasonCode === "deduplicated" ? "deduplicated"
                 : "accepted";
         await reportIngress({
@@ -548,7 +548,7 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
           ...(firstIntent?.targetKind ? { eventType: `${firstIntent.targetKind}:${firstIntent.action}` } : {}),
           status: eventStatus,
           ...(receipt.reasonCode ? { reasonCode: receipt.reasonCode } : {}),
-          ...(intents.length > 0 && receipt.state === "confirmed" ? { runId: receipt.id } : {}),
+          ...(eventStatus !== "ignored" && receipt.state === "confirmed" ? { runId: receipt.id } : {}),
           httpStatus: reply.status,
         });
         sendJson(res, reply.status, reply.body, reply.headers);

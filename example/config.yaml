@@ -10,6 +10,8 @@ plugin_platform:
   # 宿主插件锁定与隔离策略
   host:
     lockfile: "./plugins.lock.json"
+    # 可选。所有工作区忽略这些分支的自动推送评审，分支名区分大小写。
+    # excluded_push_branches: ["generated-site"]
     # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
     # tgrep_executable: "/usr/local/bin/tgrep"
     # 允许在评审详情中确认手动技能的本地操作员。

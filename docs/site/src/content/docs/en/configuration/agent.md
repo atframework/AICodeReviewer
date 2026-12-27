@@ -266,6 +266,8 @@ Declare candidate order in [shared model chains](/en/configuration/llm/). When t
 
 Each decision allows three sends by default, including the first request, retries and fallback. The smaller of the chain limit and `loop_guard.max_logical_decision_attempts` wins. Rate limits favor an independent pool. Exhausted quota pauses the entire subscription. A single-model failure still permits healthy alternatives in its pool.
 
+If a request in the main review or a specialist review times out, the next eligible candidate takes priority. The timeout still counts as a send. The timeline distinguishes explicit rejections from calls with unconfirmed costs, including timeouts and disconnects. After a restart, the worker reuses a saved reply and its original call ID to avoid paying for another request.
+
 ### Specialist selection
 
 `review_routing` combines pinned changed paths, diff evidence and model classification. Incomplete evidence sets a floor of medium. Simple tasks run required checks first. At every tier, the primary reviewer can request additional enabled formal roles as new evidence emerges. Temporary delegation has separate `engine.allow_delegation` and `delegation_complexity_tiers` controls.

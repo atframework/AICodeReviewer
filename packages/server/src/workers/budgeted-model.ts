@@ -3,7 +3,7 @@ import { createSdkError, digestStructured, ErrorCode, RetryClass, SdkError, type
 import type { ModelProvider, ModelReplyPolicy, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
-import { BACKGROUND_MODEL_DEFERRED, dispatchChain, measureModelInput, prepareModelRequest, type ModelCandidate, type ModelLimits, resolveBackgroundBudgetPolicy, toUtcDateString, type BackgroundBudgetLedger, type BudgetPurpose, type EffectiveWorkspacePlatformConfig, type ModelCapacityLedger, type TimelineStore } from "@aicr/runtime";
+import { BACKGROUND_MODEL_DEFERRED, dispatchChain, isModelRequestRejected, measureModelInput, prepareModelRequest, type ModelCandidate, type ModelLimits, resolveBackgroundBudgetPolicy, toUtcDateString, type BackgroundBudgetLedger, type BudgetPurpose, type EffectiveWorkspacePlatformConfig, type ModelCapacityLedger, type TimelineStore } from "@aicr/runtime";
 
 import type { BackgroundReplies } from "./background-replies.js";
 import { allocate, progress, type Assignment, type EvaluationSample } from "./chain-evaluation.js";
@@ -206,12 +206,7 @@ export function createBudgetedBackgroundModel(input: {
         scope: timeout === undefined ? call.scope : { ...call.scope, signal, deadlineMs },
       });
     } catch (error) {
-      // A malformed tool response can share the bad-request key with an HTTP rejection.
-      // Only the latter proves the request was declined before generation.
-      const rejected = error instanceof SdkError && (error.code === ErrorCode.RateLimited ||
-        [400, 401, 402, 403, 404, 413, 422].includes(Number(error.args["status"])) ||
-        ["rate_limit", "concurrency_limit", "model_unavailable", "quota_exhausted"].includes(String(error.args["reasonCode"])));
-      const uncertain = sent && !rejected;
+      const uncertain = sent && !isModelRequestRejected(error);
       await input.budgetLedger.settleBackground({
         ...account, actualMicros: 0, ...(!sent ? { confirmedNotSent: true } : uncertain ? { unknownCost: true } : {}),
       }, settlementCall(call));

@@ -309,6 +309,36 @@ it("keeps a maintenance part bound to its first request when takeover observes a
   }
 });
 
+it.each([
+  [429, "rate_limit", false],
+  [400, "invalid_request", false],
+  [503, "model_unavailable", true],
+  [408, "timeout", true],
+] as const)("keeps only uncertain costs reserved on HTTP %i (%s)", async (status, reasonCode, pending) => {
+  const f = fixture();
+  const server = f.open();
+  const ledger = new BackgroundBudgetLedger(server.stateStore, f.now);
+  try {
+    const model = createBudgetedBackgroundModel({
+      stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: settings,
+      purpose: "maintenance", now: f.now, operationKey: "cost", backgroundReplies: server.replies,
+      modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now), budgetLedger: ledger,
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 10000 }),
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, async complete() {
+        throw createSdkError(status === 429 ? ErrorCode.RateLimited : ErrorCode.TransportError, "errors.rejected",
+          { args: { status, reasonCode }, retryClass: RetryClass.Permanent });
+      } },
+    });
+    await expect(model.complete(request, f.call())).rejects.toThrow(pending ? /cost_unconfirmed/u : /rejected/u);
+    const budget = await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), f.call());
+    expect(budget).toMatchObject({ unknownCostCalls: Number(pending), backgroundSettledMicros: 0 });
+    expect(budget.backgroundReservedMicros > 0).toBe(pending);
+  } finally {
+    await server.close();
+    f.remove();
+  }
+});
+
 it.each(["repaired", "invalid", "unpriced", "too-small", "lost-commit", "disconnect"])("K02 keeps receipts across five processing attempts (%s)", async (scenario) => {
   const f = fixture();
   const server = f.open();

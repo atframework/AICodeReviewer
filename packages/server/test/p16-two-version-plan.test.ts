@@ -7,7 +7,8 @@ import { join, resolve } from "node:path";
 
 import { hashApiToken } from "@aicr/plugin-auth-local";
 import { BuiltinTool } from "@aicr/plugin-sdk/contracts/tool";
-import { parsePluginPlatformConfig } from "@aicr/runtime";
+import { createTestCall } from "@aicr/plugin-sdk/testing";
+import { parsePluginPlatformConfig, type DailyBudgetRecord } from "@aicr/runtime";
 import { describe, expect, it } from "vitest";
 
 import { createPluginPlatformServer, type PluginPlatformServerHandle } from "../src/index.js";
@@ -255,9 +256,13 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
     const retryEvent = timeline.events.find((e) => e.type === "model.retry_scheduled" && e.nodeId === "spec:recovery");
     expect(retryEvent?.bodyRef).toBeTruthy();
     const retryBodyRes = await fetch(`${platform.url}/api/admin/runs/${runId}/content/${encodeURIComponent(retryEvent!.bodyRef!)}`, { headers: adminHeaders });
-    const retryBody = JSON.parse(await retryBodyRes.text()) as { httpStatus: number; costStatus: string; preRetryChecks: string[] };
+    const retryBody = JSON.parse(await retryBodyRes.text()) as { sendId: string; httpStatus: number; costStatus: string; preRetryChecks: string[] };
     expect(retryBody.httpStatus).toBe(429);
-    expect(retryBody.costStatus).toBe("pending");
+    expect(retryBody.costStatus).toBe("not_charged");
+    const ledger = await platform.storage.stateStore.scan<DailyBudgetRecord>({ collection: "background_budget" }, createTestCall());
+    const rejected = ledger.items.flatMap(({ value }) => value.calls[retryBody.sendId] ?? []);
+    expect(rejected).toMatchObject([{ purpose: "formal", state: "settled", settledMicros: 0 }]);
+    expect(rejected[0]?.unknownCost).toBeUndefined();
     expect(retryBody.preRetryChecks).toContain("retry_only_current_node");
   } finally {
     await platform?.stop();

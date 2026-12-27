@@ -8,7 +8,7 @@ import {
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
 import type { ReusedAttemptOrigin, TimelineEventHeader, TimelineNodeState } from "@aicr/plugin-sdk/contracts/live";
-import type { BlobStore, StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { BlobStore, StateCommit, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
 const RUN_TIMELINE_META = "timeline_run_meta";
 const TIMELINE_EVENTS = "timeline_events";
@@ -386,7 +386,10 @@ export class TimelineStore {
   }
 
   async savePrivateArtifact(runId: string, key: string, content: string, call: Call,
-    { allowFinished = false }: { readonly allowFinished?: boolean } = {}): Promise<void> {
+    { allowFinished = false, prepareReceipt }: {
+      readonly allowFinished?: boolean;
+      readonly prepareReceipt?: () => Promise<Pick<StateCommit, "preconditions" | "mutations"> | undefined>;
+    } = {}): Promise<void> {
     const params = { collection: RUN_TIMELINE_META, key: runId };
     let pendingVersion: string | undefined;
     try {
@@ -399,11 +402,15 @@ export class TimelineStore {
         }
         if (Object.hasOwn(row.value.privateVersions ?? {}, key)) return;
         pendingVersion ??= await this.writePrivateBody(row.value.workspaceUid, runId, content, call, expiresAt);
+        // Re-read the ledger on each CAS retry. The private reply pointer and
+        // its receipt must become visible together, even if the job is cancelled next.
+        const receipt = await prepareReceipt?.();
         if (expiresAt !== undefined && this.now() >= expiresAt) throw createSdkError(ErrorCode.Expired, "errors.content_expired");
         try {
           await this.stateStore.commit({
-            preconditions: [{ ...params, expectedVersion: row.version }],
-            mutations: [{ ...params, op: "put", value: { ...row.value, privateVersions: { ...row.value.privateVersions, [key]: pendingVersion } } }],
+            preconditions: [{ ...params, expectedVersion: row.version }, ...(receipt?.preconditions ?? [])],
+            mutations: [{ ...params, op: "put", value: { ...row.value, privateVersions: { ...row.value.privateVersions, [key]: pendingVersion } } },
+              ...(receipt?.mutations ?? [])],
           }, call);
           pendingVersion = undefined;
           return;

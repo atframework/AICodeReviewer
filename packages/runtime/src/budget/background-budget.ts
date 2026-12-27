@@ -1,6 +1,7 @@
 import {
   createSdkError,
   ErrorCode,
+  SdkError,
   type Call,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
@@ -12,6 +13,30 @@ import { maxBackgroundSlots } from "./model-capacity.js";
 export type BudgetPurpose = "formal" | "maintenance" | "evaluation" | "experiment";
 export const BACKGROUND_MODEL_DEFERRED = "errors.background_model_deferred";
 export const MODEL_REQUEST_TIMEOUT_MS = 300_000;
+
+// Observation writes may outlast the deadline after an HTTP response has
+// already arrived. Only a cancellation caused by the timer is a timeout.
+export function isModelRequestTimeout(failure: unknown, signal: AbortSignal): boolean {
+  return signal.aborted && signal.reason?.name === "TimeoutError" &&
+    (failure === signal.reason || (failure instanceof SdkError && failure.code === ErrorCode.Cancelled) ||
+      (failure instanceof Error && failure.name === "AbortError"));
+}
+
+// A malformed reply may share the error key of an HTTP rejection. Only a
+// rejection before generation can clear the local pending charge. A 5xx
+// remains uncertain even if its text mentions a model or quota failure.
+export function rejectedBeforeGeneration(reason: string | undefined, status?: number): boolean {
+  if (reason === ErrorCode.Timeout || reason === ErrorCode.Cancelled) return false;
+  if (status !== undefined) return [400, 401, 402, 403, 404, 413, 422, 429].includes(status);
+  return reason === ErrorCode.RateLimited || reason === "rate_limit" || reason === "concurrency_limit" ||
+    reason === "model_unavailable" || reason === "quota_exhausted";
+}
+
+export function isModelRequestRejected(error: unknown): boolean {
+  if (!(error instanceof SdkError) || error.code === ErrorCode.Cancelled || error.code === ErrorCode.Timeout) return false;
+  const status = error.args["status"];
+  return rejectedBeforeGeneration(String(error.args["reasonCode"] ?? error.code), status === undefined ? undefined : Number(status));
+}
 
 // A lease bounds takeover latency. An evaluation or maintenance attempt
 // needs time for a full request, one correction and durable settlement.
@@ -34,6 +59,16 @@ export interface BudgetLedgerEntry {
   readonly unknownCost?: boolean;
   readonly state: "reserved" | "settled" | "released";
   readonly revision: number;
+  readonly receiptRevision?: number;
+}
+
+interface FormalSettlement {
+  readonly workspaceUid: WorkspaceUid;
+  readonly physicalCallId: string;
+  readonly actualMicros: number;
+  readonly currency: string;
+  readonly utcDate?: string;
+  readonly unknownCost?: boolean;
   readonly receiptRevision?: number;
 }
 
@@ -301,57 +336,58 @@ export class BackgroundBudgetLedger {
       days.get(entry.utcDate)?.[id] ?? { ...entry, physicalCallId: id, state: "unknown" }) };
   }
 
-  async recordFormalSettlement(input: {
-    readonly workspaceUid: WorkspaceUid;
-    readonly physicalCallId: string;
-    readonly actualMicros: number;
-    readonly currency: string;
-    readonly utcDate?: string;
-    readonly unknownCost?: boolean;
-    readonly receiptRevision?: number;
-  }, call: Call): Promise<DailyBudgetRecord> {
+  async prepareFormalSettlement(input: FormalSettlement, call: Call): Promise<{
+    readonly record: DailyBudgetRecord;
+    readonly update?: StateCommit;
+  }> {
     const utcDate = input.utcDate ?? toUtcDateString(this.now());
     const key = this.rowKey(input.workspaceUid, utcDate, input.currency);
     const receiptRevision = input.receiptRevision ?? 1;
     validateReceipt(receiptRevision, input.actualMicros);
+    const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
+    const current = existing?.value ?? emptyDailyRecord(input.workspaceUid, utcDate, input.currency);
+    const prevCall = current.calls[input.physicalCallId];
+    if (prevCall?.purpose && prevCall.purpose !== "formal") throw createSdkError(ErrorCode.Conflict, "errors.budget_call_purpose_conflict");
+    if (prevCall && !mayApplyReceipt(prevCall, receiptRevision, input.unknownCost === true)) return { record: current };
+    const settled = input.unknownCost ? 0 : input.actualMicros;
+    const nextCalls = {
+      ...current.calls,
+      [input.physicalCallId]: {
+        physicalCallId: input.physicalCallId,
+        purpose: "formal" as const,
+        utcDate,
+        estimatedMicros: input.actualMicros,
+        settledMicros: settled,
+        ...(input.unknownCost ? { unknownCost: true } : {}),
+        state: "settled" as const,
+        revision: (prevCall?.revision ?? 0) + 1,
+        receiptRevision,
+      },
+    };
+    const nextRecord: DailyBudgetRecord = {
+      ...current,
+      formalSettledMicros: current.formalSettledMicros + settled - (prevCall?.settledMicros ?? 0),
+      formalSettledCalls: countFormalSettlements(current) + Number(!prevCall),
+      unknownCostCalls: current.unknownCostCalls + Number(input.unknownCost === true) - Number(prevCall?.unknownCost === true),
+      calls: nextCalls,
+    };
+    return {
+      record: nextRecord,
+      update: {
+        preconditions: [{ collection: COLLECTION, key, expectedVersion: existing ? existing.version : null }],
+        mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord }],
+      },
+    };
+  }
 
+  async recordFormalSettlement(input: FormalSettlement, call: Call): Promise<DailyBudgetRecord> {
+    const receipt = { ...input, utcDate: input.utcDate ?? toUtcDateString(this.now()) };
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
-      const current = existing?.value ?? emptyDailyRecord(input.workspaceUid, utcDate, input.currency);
-      const prevCall = current.calls[input.physicalCallId];
-      if (prevCall?.purpose && prevCall.purpose !== "formal") throw createSdkError(ErrorCode.Conflict, "errors.budget_call_purpose_conflict");
-      if (prevCall && !mayApplyReceipt(prevCall, receiptRevision, input.unknownCost === true)) return current;
-      const settled = input.unknownCost ? 0 : input.actualMicros;
-      const nextCalls = {
-        ...current.calls,
-        [input.physicalCallId]: {
-          physicalCallId: input.physicalCallId,
-          purpose: "formal" as const,
-          utcDate,
-          estimatedMicros: input.actualMicros,
-          settledMicros: settled,
-          ...(input.unknownCost ? { unknownCost: true } : {}),
-          state: "settled" as const,
-          revision: (prevCall?.revision ?? 0) + 1,
-          receiptRevision,
-        },
-      };
-      const nextRecord: DailyBudgetRecord = {
-        ...current,
-        formalSettledMicros: current.formalSettledMicros + settled - (prevCall?.settledMicros ?? 0),
-        formalSettledCalls: countFormalSettlements(current) + Number(!prevCall),
-        unknownCostCalls: current.unknownCostCalls + Number(input.unknownCost === true) - Number(prevCall?.unknownCost === true),
-        calls: nextCalls,
-      };
+      const { record, update } = await this.prepareFormalSettlement(receipt, call);
+      if (!update) return record;
       try {
-        await this.store.commit(
-          {
-            preconditions: [{ collection: COLLECTION, key, expectedVersion: existing ? existing.version : null }],
-            mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord }],
-          },
-          call,
-        );
-        return nextRecord;
+        await this.store.commit(update, call);
+        return record;
       } catch (error) {
         if (error instanceof Error && error.message.includes(ErrorCode.Conflict)) continue;
         throw error;

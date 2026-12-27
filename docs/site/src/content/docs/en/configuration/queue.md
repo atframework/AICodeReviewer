@@ -36,6 +36,12 @@ queue:
       jitter: true
 ```
 
+## Exclude branches from push reviews
+
+Set `plugin_platform.host.excluded_push_branches` to a list of exact branch names, for example `["generated-site"]`. Restart the service to apply the list to all workspaces. Omit it or use `[]` to keep all branches. Names are case-sensitive. Write `release/preview` without the `refs/heads/` prefix. Patterns are not expanded.
+
+After authentication and repository authorization, a matching GitHub, Gitea or GitLab push receives a successful response. The event is recorded as `ignored` with reason `excluded_push_branch`. It creates no review or model request. Tags, pull requests, merge requests, manual reviews and existing jobs are unaffected.
+
 ## Automatic commit schedules
 
 Git push, P4 `change-commit`, and SVN `post-commit` events wait 300 seconds by

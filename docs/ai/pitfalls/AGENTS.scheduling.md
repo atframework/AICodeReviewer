@@ -3,6 +3,29 @@
 Read only the relevant section when changing server reception, retries,
 automatic commit batches, PR windows, or deferrals.
 
+## Push branch exclusions
+
+A documentation publish can send a second push for generated files. Apply
+`host.excluded_push_branches` only after signature verification, shared
+route resolution and repository authorization. Compare the normalized push
+branch exactly. Tags retain their namespace and pull requests have their
+own target kind. An ignored receipt must not appear as a review run.
+See `push-branch-exclusions.test.ts`.
+
+## Review retries and receipts
+
+Repeated timeouts on one binding can use most of a chain's attempts.
+Advance to the next eligible candidate after a request timeout. Preserve
+the previous send in the attempt count and keep its unknown cost pending.
+Use `isModelRequestRejected` for explicit refusals in both accounting and
+observations. A missing response alone cannot establish a refusal.
+
+Commit the formal reply pointer and its cost together. Separate writes
+can lose a receipt if the worker exits and cancellation prevents replay.
+After a successful commit, reuse the reply and physical receipt ID even if
+the journal still says sending. Check conflicts, crashes, cancellation
+and late replies in `v12-retry-takeover.test.ts`.
+
 ## Background model calls
 
 Repeat processing of an invalid routing reply replays the same bytes. Parse

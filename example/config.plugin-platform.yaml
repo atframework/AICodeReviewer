@@ -35,6 +35,8 @@ plugin_platform:
     lockfile: "./plugins.lock.json"
     # 已解包的只读插件目录。每个包放入以其 SHA-256 十六进制值命名的子目录。
     artifact_dir: "./plugin-artifacts"
+    # 可选。所有工作区忽略这些分支的自动推送评审，分支名区分大小写。
+    # excluded_push_branches: ["generated-site"]
     # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
     # tgrep_executable: "/usr/local/bin/tgrep"
     # 可选的部署级模型绑定。启用后，模型链只能引用工作区获准的绑定。

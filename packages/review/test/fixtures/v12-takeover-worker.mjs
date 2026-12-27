@@ -59,14 +59,24 @@ const interrupted = scenario === "interrupted";
 const roles = resolveBuiltinSpecialistRoles(["configuration", "reliability", "compatibility"], {
   configuration: { mode: "required" },
 });
+let injectConflict = scenario === "receipt_conflict";
 const stateStore = {
   ...db.stateStore,
   async commit(input, call) {
+    const primaryReceipt = phase === "0" && input.mutations.some(({ collection, value }) =>
+      collection === "background_budget" && value.formalSettledCalls === 3);
+    const withReply = input.mutations.some(({ collection }) => collection === "timeline_run_meta");
+    if (primaryReceipt && withReply && injectConflict) {
+      injectConflict = false;
+      log({ injected: "receipt_conflict" });
+      throw createSdkError(ErrorCode.Conflict, "errors.conflict");
+    }
     const receipt = await db.stateStore.commit(input, call);
     for (const mutation of input.mutations) {
       if (mutation.collection === "background_budget") {
-        log({ settled: mutation.value.formalSettledMicros, calls: mutation.value.formalSettledCalls,
+        log({ settled: mutation.value.formalSettledMicros, calls: mutation.value.formalSettledCalls, withReply,
           detached: !call.queueLease && !call.signal.aborted && call.fence === 0 });
+        if (primaryReceipt && (scenario === "after_receipt" || scenario === "cancel_after_receipt")) process.exit(87);
       }
       if (mutation.collection !== "review_model_retry" || !mutation.value?.logicalCallId) continue;
       const { status, modelIndex, attempt, notBeforeMs, deadlineMs, history, logicalCallId } = mutation.value;
@@ -130,6 +140,10 @@ const opts = {
         return reply("A late reply must be charged once but must not publish a report.");
       }
       if (scenario === "in_flight" && phase === "0") process.exit(83);
+      if (scenario === "timeout" && request.modelRef === "a") {
+        throw createSdkError(ErrorCode.Timeout, "errors.model_request_timeout");
+      }
+      if (["timeout", "receipt_conflict", "after_receipt", "cancel_after_receipt"].includes(scenario)) return reply("Finished.");
       if (interrupted && !previous) return reply("", [{ id: "summary-call", name: BuiltinTool.PublishSummary, args: {
         summary: "Main review.", additionalSpecialists: [
           { roleId: "reliability", reason: "inspect retry", evidence: "unbounded retry for writes" },
@@ -155,6 +169,9 @@ try {
       intent: { sourceInstanceId: "api", sourceEventId: "retry", repositoryId: "demo", targetKind: "commit", targetId: head, action: "review" },
     });
     writeFileSync(join(dir, "run"), runId);
+  }
+  if (phase === "1" && scenario === "cancel_after_receipt") {
+    await pipeline.cancelReview({ runId: readFileSync(join(dir, "run"), "utf8"), workspaceUid, principal, reason: "cancelled" });
   }
   const result = await pipeline.processNextJob("worker-" + phase);
   const { run } = await pipeline.getRun(readFileSync(join(dir, "run"), "utf8"), workspaceUid, principal);

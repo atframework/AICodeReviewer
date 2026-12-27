@@ -34,6 +34,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | 管理端登录 Cookie 会话默认有效期（秒，默认 8 小时）；未配置时可由环境变量 `AICR_ADMIN_SESSION_TTL_SECONDS` 覆盖。 |
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | 部署插件版本锁文件路径 |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | 已解包的只读插件目录，子目录名为批准摘要的十六进制部分。 |
+| `plugin_platform.host.excluded_push_branches` | 字符串数组 | 空 | 所有工作区跳过这些分支的自动推送评审，按完整分支名匹配，重启生效。 |
 | `plugin_platform.host.tgrep_executable` | 路径 | 未设置 | 本部署审核过的 tgrep 1.2.7 可执行文件。相对路径从平台配置文件所在目录解析。 |
 | `plugin_platform.host.local_review_operators` | 账号到设置的映射 | 空 | 可在授权工作区确认手动技能调用的本地账号。 |
 | `plugin_platform.host.local_review_operators.<id>.password_hash_env` | string | 必填 | 保存操作员 scrypt 密码摘要的环境变量名。 |

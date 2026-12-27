@@ -80,6 +80,7 @@ const hostConfigSchema = z.object({
   lockfile: z.string().min(1).default("./plugins.lock.json"),
   artifact_dir: z.string().min(1).default("./plugin-artifacts"),
   tgrep_executable: z.string().min(1).optional(),
+  excluded_push_branches: z.array(z.string().regex(/^(?!refs\/)\S+$/u)).optional(),
   model_bindings: z.record(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/u), modelBindingSchema).optional(),
   local_review_operators: z.record(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u), z.strictObject({
     password_hash_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),

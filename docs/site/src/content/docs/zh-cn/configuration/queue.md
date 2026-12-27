@@ -34,6 +34,12 @@ queue:
       jitter: true
 ```
 
+## 排除分支推送评审
+
+在 `plugin_platform.host.excluded_push_branches` 填写分支名列表，例如 `["generated-site"]`。重启服务后对所有工作区生效。省略或填写 `[]` 时保留全部分支。分支名区分大小写，按完整名称匹配，不展开通配符。例如使用 `release/preview`，省略 `refs/heads/` 前缀。
+
+GitHub、Gitea 和 GitLab 推送通过身份验证和仓库授权后，命中排除列表的请求会收到成功响应。事件状态为 `ignored`，原因为 `excluded_push_branch`，不会创建评审或调用模型。标签、PR、MR、手动评审及已有任务不受影响。
+
 ## 自动提交调度
 
 Git push、P4 `change-commit`、SVN `post-commit` 默认等待 300 秒。
