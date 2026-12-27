@@ -29,7 +29,7 @@ const repositoryId = "org/project";
 const root = resolve("build/tmp/review-diagram");
 const evidence = { file: "charge.ts", side: "head", line: 1 };
 const issue = { file: evidence.file, line: 1, severity: "high", title: "Charge is written twice", description: "Both paths write.",
-  impact: { nodes: [{ id: "a", kind: "function", label: "pay" }, { id: "b", kind: "data", label: "charges.order_id" }],
+  impact: { nodes: [{ id: "a", kind: "function", label: "Billing::Account.pay" }, { id: "b", kind: "data", label: "charges.order_id" }],
     edges: [{ id: "w", from: "a", to: "b", kind: "write", evidence }], risk: "w" } };
 function source(dir: string) {
   const cwd = join(dir, "repo");
@@ -113,7 +113,7 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
           ...(name === "card" && { diagram: { feishu_upload: {
             app_id: "cli_fixture", tenant_id: "team-1", app_secret_env: "AICR_FS_APP", scope: "im:resource:upload",
           } } }),
-          ...(name === "single" && { diagram: { max_messages: 1 } }), ...(name === "off" && { diagram: { mode: "off" } }),
+          ...(name === "single" && { diagram: { max_messages: 1, labels: "masked" } }), ...(name === "off" && { diagram: { mode: "off" } }),
         })),
       ] } } },
     } }));
@@ -170,8 +170,13 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
     const comment = String(writes.find(({ url }) => url.startsWith("/repos/"))?.json["body"]);
     expect(comment).toContain("```mermaid");
     expect(comment).toContain("charges.order_id");
+    expect(comment).toContain("Billing::Account.pay");
     const pair = writes.filter(({ url }) => url === "/im/pair");
     expect(pair.map(({ json }) => json["msgtype"])).toEqual(["text", "image"]);
+    const admitted = await platform.storage.stateStore.read<{ target: { diagram: { labels: string } } }>({
+      collection: "review_delivery", key: runId + ":pair",
+    }, call);
+    expect(admitted?.value.target.diagram.labels).toBe("symbols");
     const png = Buffer.from((pair[1]!.json["image"] as { base64: string }).base64, "base64");
     expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
     expect(png[25]).toBe(6);
@@ -179,9 +184,19 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
       const messages = writes.filter(({ url }) => url === "/im/" + id);
       expect(messages).toHaveLength(1);
       const body = JSON.stringify(messages[0]?.json);
-      expect(body).not.toContain("charges.order_id");
-      if (id === "off") expect(body).not.toContain("Table A");
-      else expect(body).toContain("Table A");
+      if (id === "fs") {
+        expect(body).toContain("Billing::Account.pay");
+        expect(body).toContain("charges.order_id");
+        expect(body).not.toContain("Table A");
+      } else {
+        expect(body).not.toContain("Billing::Account");
+        expect(body).not.toContain("charges.order_id");
+        if (id === "off") expect(body).not.toContain("Table A");
+        else {
+          expect(body).toContain("pay");
+          expect(body).toContain("Table A");
+        }
+      }
     }
     const post = async (path: string, payload: object) => {
       const response = await fetch(platform!.url + "/api/admin/feedback/diagram" + path, {

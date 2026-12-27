@@ -92,7 +92,7 @@ export function renderConfigFields(ctx: OpsPanelsContext, group: string, schema:
       const format = current.mode === "off" ? "off" : current.mode === "ascii" ? "ascii" :
         current.mode === "mermaid" ? repo ? "mermaid" : "ascii" : automatic;
       hint.textContent = [t("diagram.expected"), t("diagram." + format),
-        format !== "off" && t("diagram." + (current.labels ?? (repo ? "symbols" : "masked"))),
+        format !== "off" && t("diagram." + (current.labels ?? "symbols")),
         format === "png" && wecom && t("diagram.extraMessage"),
         provider === "feishu" && t(current.feishu_upload ? "diagram.uploadBound" : "diagram.uploadMissing")]
         .filter(Boolean).join(" · ");

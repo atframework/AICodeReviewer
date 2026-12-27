@@ -96,7 +96,6 @@ export function presentationPanels(graph: ReviewDiagram, policy: DiagramPolicy):
   };
   return graph.panels.map(({ number, severity, risk, kind, findingId, nodes, edges, constraint, stateObject }) => {
     const display = nodes.map(({ id, kind, label }, index) => {
-      const short = label.split(/::/u).at(-1)!;
       if (policy.labels === "masked" && kind === "data") {
         const [object, ...path] = label.split(".");
         const name = String.fromCharCode(64 + alias(aliases, object!));
@@ -104,7 +103,7 @@ export function presentationPanels(graph: ReviewDiagram, policy: DiagramPolicy):
         return { id, kind, label: english ? "Table " + name + (field ? " field " + field : "")
           : "表 " + name + (field ? " 的字段 " + field : "") };
       }
-      const visible = policy.labels === "masked" ? short.split(".").at(-1)! : short;
+      const visible = policy.labels === "masked" ? label.split(/::|\./u).at(-1)! : label;
       return { id, kind, label: safeSymbol(visible) ? visible : (english ? "Node " : "节点 ") + (index + 1) };
     });
     // A title or condition can contain arbitrary source values. Derive captions

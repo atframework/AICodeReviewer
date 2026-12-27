@@ -80,6 +80,7 @@ export interface MountedRouteSummary {
 
 export interface IngressEventReport {
   readonly at: number;
+  readonly durationMs: number;
   readonly workspaceId: WorkspaceId;
   readonly instanceId: InstanceId;
   readonly contributionId: ContributionId;
@@ -254,15 +255,6 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
     };
   }
 
-  async function reportIngress(event: IngressEventReport): Promise<void> {
-    if (!options.onIngressEvent) return;
-    try {
-      await options.onIngressEvent(event);
-    } catch {
-      // Auxiliary redacted event telemetry must never break ingress replies
-    }
-  }
-
   return {
     async syncFromHost(generation?: GenerationId): Promise<readonly MountedRouteSummary[]> {
       const genId = generation ?? options.pluginHost.getActiveGeneration();
@@ -362,6 +354,16 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
 
       if (!matched || !matchGroups) {
         return false;
+      }
+
+      const started = performance.now();
+      async function reportIngress(event: Omit<IngressEventReport, "durationMs">): Promise<void> {
+        if (!options.onIngressEvent) return;
+        try {
+          await options.onIngressEvent({ ...event, durationMs: Math.round(performance.now() - started) });
+        } catch {
+          // Auxiliary redacted event telemetry must never break ingress replies.
+        }
       }
 
       // Live revocation check (immediate cutoff even before generation reload!)

@@ -19,6 +19,14 @@ records describe historical releases.
   against the kernel, then restore the original Pi IDs for recall. Never split
   a tool batch or parse a call ID on `#`. Exercise the first and middle entries
   in `upstream-context.test.ts` and repeated cuts in `v12-model-transport.test.ts`.
+- Long recall sequences can fill Pi's recent window while ACP still protects
+  earlier entries. In billion-context-pi 0.1.83, `computeProtectedRefs` skips
+  `search_context`, `decompress`, `read` and `bash` calls and results. Count
+  their size in Pi, retain enough eligible history at a whole batch boundary
+  and keep exact ACP ID checks. Run the long recall cases with and without
+  private frames in `v12-model-transport.test.ts` when updating either package.
+  If the retained messages alone exceed the hard input limit, reject before
+  paying for a summary and still validate the final projection on success.
 - A normal model stop can still carry no result. Check staged findings,
   summary and authorized skip before accepting an empty turn. Test the
   publication decision in `v12-specialist-coverage.test.ts`. Distinct causes

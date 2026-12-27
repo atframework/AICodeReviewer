@@ -137,7 +137,7 @@ plugin_platform:
             webhook_url_env: AICR_PAYMENTS_FEISHU_URL
             diagram:
               mode: auto
-              labels: masked
+              labels: symbols
               feishu_upload:
                 app_id: cli_example
                 tenant_id: example_tenant
@@ -155,7 +155,7 @@ Feishu [limits uploads](https://open.feishu.cn/document/server-docs/im-v1/image/
 
 ### Check a missing diagram
 
-- Check the channel's presentation settings and the [Hook execution view](/en/start/dashboard/#diagnose-hooks). Under `masked`, chat diagrams use aliases for data objects and fields. Short function names may remain visible. Repository destinations default to `symbols`. These settings do not change the accompanying report text.
+- Check the channel's presentation settings and the [Hook execution view](/en/start/dashboard/#diagnose-hooks). Chat and repository diagrams default to `symbols`. They keep qualified function names, types, tables and fields that pass the label checks, such as `Billing::Account.pay` and `charges.order_id`. Set `labels: masked` on a channel to show `pay` and use aliases for tables and fields. This affects only the diagram and caption. The report text may still show those names.
 - The host protects the report reference and main text first. It can reduce the number of panels, use ASCII or omit the diagram when the renderer or budget prevents the preferred format. The local text limits are 3,000 UTF-8 bytes for Feishu and 2,048 for WeCom. The [Feishu webhook limit](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot.md) applies to the whole request. AICR allows 20,000 bytes including the signature.
 - PNGs are generated locally and limited to 1,800,000 bytes. WeCom receives Base64 and an MD5 checksum of the original PNG. Check the [WeCom bot guide](https://developer.work.weixin.qq.com/document/path/91770) and test in the target group before enabling two messages. The current provider image limit and display behavior remain unverified.
 - A later review of the same pull request can omit an unchanged attachment already confirmed at the same chat destination. The current report still includes the evidence. Check the upload, message and attachment receipts separately. A missing response never justifies resending an image or summary. If an upload is uncertain and no message has been sent, a text summary may still follow.

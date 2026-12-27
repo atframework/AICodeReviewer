@@ -52,7 +52,7 @@ Map bindings sharing a subscription to one pool in `model_chain.rate_limit_pools
 
 If the first pool is rate limited and the last fallback pool is at capacity, formal reviews, routing and skill selection release their workspace slot and wait within the original deadline. Waiting consumes no send attempts. A replacement worker resumes at the same candidate and rechecks authorization, capacity and shared cooldowns. Background work defers immediately. Quota exhaustion still pauses the entire pool.
 
-The review engine counts private tool continuation data when estimating context usage and choosing a compaction boundary. The summary model receives only the content authorized for summarization.
+The review engine counts private tool continuation data when estimating context usage and choosing a compaction boundary. The summary model receives only the content authorized for summarization. With ACP enabled, the engine retains additional recent conversation when available after repeated history lookups. It keeps tool calls and results together and skips the summary request if the proposed range fails validation.
 
 After an interrupted model call, a retry resumes from the last valid checkpoint with its existing send count. If an older checkpoint ends in a failed or aborted reply, the review stops with `errors.pi_incomplete_response`. Check the last dispatch and settlement before deciding whether to start a new review.
 

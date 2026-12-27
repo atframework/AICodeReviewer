@@ -59,7 +59,9 @@ When a branch and an annotated tag arrive together, AICR processes each delivery
 
 An annotated tag can have a different object ID from its commit. For an authorized, signed push with a missing tag object, AICR fetches only the named tag from the configured `origin` and checks the tag object or commit against the delivered ID. The fetch has a six-second limit. It leaves local tags, the working tree and `FETCH_HEAD` intact.
 
-For a failed delivery, open the admin ingress events for the destination workspace. Look for `push:review:branch` or `push:review:tag`, the repository and the reason code. Events that fail authentication or repository authorization omit the target details.
+If the fetch times out while the delivery is still active, AICR checks the original branch push commit IDs locally one more time. It continues if all requested objects are available. Missing objects or an unverified tag at that deadline result in HTTP 504 with `errors.vcs_git_fetch_timeout`. AICR does not replay the delivery. If the fetched tag fails the revision check, AICR returns HTTP 409 with `errors.vcs_git_tag_changed` without fetching the tag again.
+
+For a failed delivery, open the admin ingress events for the destination workspace. Look for `push:review:branch` or `push:review:tag`, the repository and the reason code. The milliseconds below the timestamp measure the time from route matching to the admission decision. They exclude review execution. Older events omit this measurement. Events that fail authentication or repository authorization omit the target details.
 
 ### Gitea / Forgejo
 

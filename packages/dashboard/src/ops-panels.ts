@@ -317,7 +317,8 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         runCell.textContent = "—";
       }
       tbody.append(el("tr", {},
-        el("td", {}, el("details", {}, el("summary", {}, formatUtc(ev.at)), el("code", {}, ev.eventId))),
+        el("td", {}, el("details", {}, el("summary", {}, formatUtc(ev.at)), el("code", {}, ev.eventId)),
+          ev.durationMs === undefined ? "" : el("small", { class: "muted" }, `${ev.durationMs} ms`)),
         el("td", {}, el("code", {}, `${ev.method} ${ev.path}`)),
         el("td", {}, el("span", { class: ev.scope === "shared" ? "pill pill-purple" : "pill pill-cyan" }, ctx.t(ev.scope === "shared" ? "routes.scope.shared" : "routes.scope.local"))),
         el("td", {}, ev.repositoryId ?? "—"),

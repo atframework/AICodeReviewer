@@ -2,6 +2,7 @@
 
 Read for Prompt Manager, orchestration, context/repair, or sandbox changes.
 Adapter-specific details live in [agent adapters](AGENTS.agent-adapters.md).
+Links to retired modules point to the last revision before their migration.
 
 ## Discovery and materialization
 
@@ -32,6 +33,11 @@ Sources: `packages/core/src/prompt-manager.ts`,
 
 ## Structured output and context follow-up
 
+- A restored result may have multiple evidence requests. Applying the replan
+  predicate only to new completions pays for a verifier on intermediate plans.
+  Recheck formal results against each plan before dispatch. Keep per-request
+  authorization and limits. See `p16-review-graph.test.ts` and T104.
+
 - Direct structured-JSON model calls (specialists, candidate verification,
   feedback analysis, task classification, improvement loop, author identity)
   must not set small default `maxTokens` caps: reasoning models share
@@ -48,29 +54,29 @@ Sources: `packages/core/src/prompt-manager.ts`,
   output-surface diagram hints and the clean-review policy. Reuse the host
   policy block and `outputSurfaceHint` once, without a second source read.
   Compare the actual model input on both paths in the
-  [full-file policy regression](../../../packages/server/test/review-orchestrator.test.ts)
+  [full-file policy regression](https://github.com/atframework/AICodeReviewer/blob/60682e99f8668675d4964fec2b337f5cdf8d6a94/packages/server/test/review-orchestrator.test.ts)
   and `packages/server/test/prompt-assets.test.ts`.
 
 - Sequential template replacement can expand slot names or dollar patterns
   embedded in author text. Use a single callback replacement and check literal
-  output in [prompt-manager tests](../../../packages/core/test/prompt-manager.test.ts).
+  output in [prompt-manager tests](https://github.com/atframework/AICodeReviewer/blob/60682e99f8668675d4964fec2b337f5cdf8d6a94/packages/core/test/prompt-manager.test.ts).
 - A source-only subagent test can pass while the native Pi worker rejects a new
   role as an unknown field. Compile the worker before testing real delegation.
 - A webhook can return 202 while the built-in worker retries before the first
   model request. If an offline fixture lacks model limits at runtime, check
-  `llm.model_catalog.enabled`. The [catalog](../../../packages/server/src/model-catalog-service.ts)
+  `llm.model_catalog.enabled`. The [catalog](https://github.com/atframework/AICodeReviewer/blob/60682e99f8668675d4964fec2b337f5cdf8d6a94/packages/server/src/model-catalog-service.ts)
   applies overrides only when enabled. Keep the fixture offline and confirm
-  delivery in [GitLab](../../../packages/server/test/gitlab-flow-live.test.ts).
+  delivery in [GitLab](https://github.com/atframework/AICodeReviewer/blob/60682e99f8668675d4964fec2b337f5cdf8d6a94/packages/server/test/gitlab-flow-live.test.ts).
 
 - A repeated successful context read can duplicate source across passes.
   A cache hit bypasses the adapter's normal read, so recheck its current
   grant before delivery. Require an exact range at a fixed revision, charge
   every delivery and invalidate provisional output. Exercise both paths
-  in [review orchestration](../../../packages/server/test/review-orchestrator.test.ts).
+  in [review orchestration](https://github.com/atframework/AICodeReviewer/blob/60682e99f8668675d4964fec2b337f5cdf8d6a94/packages/server/test/review-orchestrator.test.ts).
 - A phase and model alone can merge a deadline with an upstream read failure.
   Include the recorded reason in the evidence ID, keep unclassified receipts
   separate and preserve the host's verification procedure. See the
-  [interruption cases](../../../packages/server/test/improvement-receipt-diagnosis.test.ts).
+  [interruption cases](https://github.com/atframework/AICodeReviewer/blob/60682e99f8668675d4964fec2b337f5cdf8d6a94/packages/server/test/improvement-receipt-diagnosis.test.ts).
 
 - CLI `review --dry-run` must strip `liveRuns`, `onExecutionStart` and
   `postRunCallback` before invoking orchestration. The publisher's own dry-run
@@ -170,4 +176,4 @@ Sources: `packages/sandbox/src/types.ts`, `native.ts`, `docker.ts`,
   transport before the outer publication code sees an error. For feedback
   receipts, keep PATCH retries out of that layer. Count actual writes and
   require a matching bot, channel and references on readback. See
-  [feedback recovery](../../../packages/server/test/review-feedback-store.test.ts).
+  [feedback recovery](https://github.com/atframework/AICodeReviewer/blob/60682e99f8668675d4964fec2b337f5cdf8d6a94/packages/server/test/review-feedback-store.test.ts).

@@ -98,7 +98,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.specialists.chain_models`、`plugin_platform.defaults.specialists.chain_models.<id>` | 字符串映射 | `{}` | 将专项声明的模型链名绑定到模型。缺少绑定时沿用主审模型。工作区可覆盖指定键。 |
 | `plugin_platform.defaults.loop_guard.max_model_requests` | int ≥ 1 | `2048` | 整次评审的常规模型发送上限 |
 | `plugin_platform.defaults.loop_guard.max_tool_intents` | int ≥ 1 | `8192` | 整次评审的常规工具意图上限 |
-| `plugin_platform.defaults.loop_guard.max_replans` | int ≥ 0 | `24` | 整次评审的常规重规划上限 |
+| `plugin_platform.defaults.loop_guard.max_replans` | int ≥ 0 | `24` | 整次评审的常规重规划上限。恢复时先逐项安排已知补查，再统一核验。 |
 | `plugin_platform.defaults.loop_guard.total_timeout_ms` | int ≥ 1 | `28800000` | 从受理开始计时的总期限，包含排队时间 |
 | `plugin_platform.defaults.loop_guard.stall_warn_turns` | int ≥ 1 | `3` | 连续无进展多少轮后由循环保护策略提醒 |
 | `plugin_platform.defaults.loop_guard.stall_stop_turns` | int ≥ 1 | `5` | 连续无进展多少轮后由循环保护策略停止探索 |
@@ -339,7 +339,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.workspaces.<id>.outputs.channels[].enabled` | boolean | `true` | 启用后将已提交的报告自动投递到该工作区通道 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].plugin_id` | string | — | 负责该通道投递的插件 ID |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.mode` | enum | `auto` | 按通道选择[评审图示](/zh-cn/configuration/outputs/#评审图示)格式。关闭时在 YAML 中写 `"off"`。 |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | 按通道 | 仓库评论和托管工单默认 `symbols`，群消息默认 `masked`。只影响图示。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | `symbols` | 群消息、仓库评论和工单图示保留代码标识符。选 `masked` 可用别名代替表和字段，缩短函数名。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.max_messages` | integer | 按通道 | 包含正文。企业微信群机器人可用 `1` 或 `2`，默认 `2`。其他通道只允许 `1`。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | 以 `cli_` 开头的飞书自建应用 ID。应用必须在 Webhook 所属租户启用机器人。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | 预期的飞书 `tenant_key`。应用需要 `tenant:tenant:readonly` 权限核对租户。 |

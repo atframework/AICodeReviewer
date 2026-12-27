@@ -297,6 +297,59 @@ describe("v1.2 model wire contract", () => {
     } finally { await engine.close(session, call); }
   }, 30_000);
 
+  it.skipIf(!supportsBillionContextIsolation()).each([
+    { privateFrames: false, contextWindow: 262_144, toolTurns: 75, expectedSummaries: 1 },
+    { privateFrames: true, contextWindow: 262_144, toolTurns: 75, expectedSummaries: 1 },
+    // The retained tail alone exceeds the 51,900-token projection limit, even with an empty summary.
+    { privateFrames: false, contextWindow: 57_020, toolTurns: 35, expectedSummaries: 0 },
+  ])(
+    "keeps enough eligible history before a long ACP recall tail (private frames $privateFrames, window $contextWindow)",
+    async ({ privateFrames, contextWindow, toolTurns, expectedSummaries }) => {
+      const call = createTestCall();
+      let turns = 0, invocations = 0, summaries = 0;
+      const engine = createPiAgentEngine({
+        contextWindow, triggerTokens: 150_000,
+        async prepareContextCandidate(input, signal) {
+          expect(JSON.stringify(input)).not.toContain("private recall marker");
+          const sidecar = await prepareBillionContextCandidate(input, signal);
+          expect(sidecar.blocks[0]!.directMessageIds).toEqual(input.cutIds);
+          return sidecar;
+        },
+        toolProvider: {
+          ...tools(() => { invocations++; }),
+          async list() {
+            const items = [tool.name, "search_context", "decompress"].map((name) => ({ ...tool, name, maxResultBytes: 8_192 }));
+            return { items, snapshot: "tools", truncated: false };
+          },
+        },
+        readToolResult: () => "Pinned source context. ".repeat(180),
+        modelProvider: { async complete(req) {
+          if (req.purpose === CONTEXT_SUMMARY_PURPOSE) {
+            expect(req.messages.some((message) => message.toolContextForBinding)).toBe(false);
+            expect(JSON.stringify(req.messages)).not.toContain("private recall marker");
+            return { requestId: "summary-" + ++summaries, content: "Checked the pinned source and all earlier references.",
+              toolCalls: [], finishReason: "stop" };
+          }
+          const requestId = String(++turns);
+          if (turns > toolTurns) return { requestId, content: "Done", toolCalls: [], finishReason: "stop" };
+          const name = turns <= toolTurns - 25 ? tool.name : turns % 2 ? "decompress" : "search_context";
+          return { requestId, content: "", finishReason: "tool_calls", toolCalls: [{ id: "tc-" + turns, name, args: {} }],
+            ...(privateFrames ? { toolContinuation: () => ({ reasoningContent: "private recall marker ".repeat(8) }) } : {}),
+            usage: { totalTokens: turns === toolTurns ? Math.min(160_000, contextWindow - 5_120) : 20_000 } };
+        } },
+      });
+      const session = await engine.open(spec, call);
+      try {
+        const events = await Array.fromAsync(engine.run(turn(session), call));
+        expect(JSON.stringify(events)).not.toContain("private recall marker");
+        expect([turns, invocations, summaries]).toEqual([toolTurns + 1, toolTurns, expectedSummaries]);
+        expect(events.filter((e) => e.type === "context.compaction_committed")).toHaveLength(expectedSummaries);
+        const rejected = events.filter((e) => e.type === "context.compaction_rejected");
+        if (expectedSummaries) expect(rejected).toHaveLength(0);
+        else expect(rejected[0]?.payload).toMatchObject({ code: "errors.pi_compaction_unsafe_projection" });
+      } finally { await engine.close(session, call); }
+    }, 30_000);
+
   it.each(["preflight", "empty", "tools", "final", "revoked", "repeat", "overflow"] as const)(
     "backs off rejected cuts despite high usage receipts without private frames (%s)", async (mode) => {
       const call = createTestCall();

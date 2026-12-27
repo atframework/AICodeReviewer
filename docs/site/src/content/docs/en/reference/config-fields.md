@@ -101,7 +101,7 @@ Global defaults inherited by every workspace unless overridden under
 | `plugin_platform.defaults.specialists.chain_models`, `plugin_platform.defaults.specialists.chain_models.<id>` | string map | `{}` | Bind each named specialist chain to a model. Unmapped chains use the primary review model. A workspace can override individual keys. |
 | `plugin_platform.defaults.loop_guard.max_model_requests` | int ≥ 1 | `2048` | Regular model request limit for the entire review |
 | `plugin_platform.defaults.loop_guard.max_tool_intents` | int ≥ 1 | `8192` | Regular tool intent limit for the entire review |
-| `plugin_platform.defaults.loop_guard.max_replans` | int ≥ 0 | `24` | Regular replan limit for the review |
+| `plugin_platform.defaults.loop_guard.max_replans` | int ≥ 0 | `24` | Regular replan limit for the review. On resume, schedule known checks individually before shared verification. |
 | `plugin_platform.defaults.loop_guard.total_timeout_ms` | int ≥ 1 | `28800000` | Maximum elapsed time from acceptance, including time in the queue |
 | `plugin_platform.defaults.loop_guard.stall_warn_turns` | int ≥ 1 | `3` | Consecutive stalled turns before the loop policy warns |
 | `plugin_platform.defaults.loop_guard.stall_stop_turns` | int ≥ 1 | `5` | Consecutive stalled turns before the loop policy stops exploration |
@@ -343,7 +343,7 @@ fields from `plugin_platform.defaults` while preserving all safety invariants.
 | `plugin_platform.workspaces.<id>.outputs.channels[].enabled` | boolean | `true` | Enables automatic delivery of the committed report to this workspace channel |
 | `plugin_platform.workspaces.<id>.outputs.channels[].plugin_id` | string | — | Plugin ID implementing delivery for this channel |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.mode` | enum | `auto` | Select the [diagram format](/en/configuration/outputs/#review-diagrams) per supported channel. Quote `"off"` in YAML to disable diagrams. |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | By channel | `symbols` for repository comments and managed issues, `masked` for chat. Applies only to diagrams. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | `symbols` | Keep code identifiers on chat, comment and issue diagrams. Choose `masked` for table and field aliases and shorter function names. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.max_messages` | integer | By channel | Counts the main message. WeCom group webhooks allow `1` or `2` and default to `2`. Other channels allow only `1`. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | Feishu custom app ID starting with `cli_`. The app must have an enabled bot in the webhook's tenant. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | Expected Feishu `tenant_key`. The app needs `tenant:tenant:readonly` to verify it. |

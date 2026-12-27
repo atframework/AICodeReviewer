@@ -118,7 +118,7 @@ plugin_platform:
             webhook_url_env: AICR_PAYMENTS_FEISHU_URL
             diagram:
               mode: auto
-              labels: masked
+              labels: symbols
               feishu_upload:
                 app_id: cli_example
                 tenant_id: example_tenant
@@ -136,7 +136,7 @@ plugin_platform:
 
 ### 排查图示缺失
 
-- 检查通道配置和 [Hook 执行链](/zh-cn/start/dashboard/#排查-hook)。群消息默认使用 `masked`，图示用别名代替数据对象和字段，仍可能显示简短函数名。仓库目标默认使用 `symbols`。这些选项不改变通知正文。
+- 检查通道配置和 [Hook 执行链](/zh-cn/start/dashboard/#排查-hook)。群消息与仓库目标都默认使用 `symbols`，保留通过检查的函数限定名、类型名、表名和字段名，例如 `Billing::Account.pay` 和 `charges.order_id`。需要隐藏数据名称时，单独为该通道设置 `labels: masked`，图中会显示 `pay` 和表、字段别名。此设置只影响图示及图注，正文可能仍有这些名称。
 - 宿主优先保留报告编号和正文。渲染受限或空间不足时，会尝试减少分区、改用 ASCII 或省略图示。正文在本地按 UTF-8 计量，飞书上限为 3,000 字节，企业微信为 2,048 字节。[飞书 Webhook 限制](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot.md)适用于整个请求，AICR 按含签名在内的 20,000 字节上限检查。
 - PNG 在本地生成，上限为 1,800,000 字节。企业微信接收原图的 Base64 和 MD5 校验值。启用两条消息前请核对[企业微信群机器人说明](https://developer.work.weixin.qq.com/document/path/91770)，并在目标群验证。平台当前的图片上限和显示效果尚未核实。
 - 同一合并请求再次评审时，同一群通知目标已确认收过相同附图，本轮可能省图。当前报告仍保留证据。请分别检查上传、正文和附图回执。响应丢失时避免重发图片或正文。若仅上传状态不明且尚未发过群消息，仍可能收到文字摘要。

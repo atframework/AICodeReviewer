@@ -43,6 +43,7 @@ For a rejected delivery, check the number after `feishu_code_` in the receipt.
 
 | Code | What to check |
 | --- | --- |
+| [`19007`](https://help.aliyun.com/en/sls/error-codes) | Check whether the group bot is enabled and the webhook belongs to that bot |
 | `19021` | Signing secret and server clock |
 | `19022` | Outbound IP on the bot's allowlist |
 | `19024` | Keyword required by the group bot |

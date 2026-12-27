@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { hashApiToken } from "@aicr/plugin-auth-local";
+import { createSdkError, ErrorCode } from "@aicr/plugin-sdk";
 import type { AdminIngressEventView } from "@aicr/plugin-sdk/browser";
 import { readDiff, readSourceRange, sourceLines, streamSourceCommand, type RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import { createTestCall } from "@aicr/plugin-sdk/testing";
@@ -185,10 +186,42 @@ it("S01 admits signed sibling deliveries, replays by ID and scopes Git failures 
     expect(deliveries.map((item) => item.status)).toEqual([202, 202]);
     expect((await post("tag", tag, after)).status).toBe(200);
     expect((await post("tag", tag, head)).status).toBe(409);
+    const fetched = vi.spyOn(AbortSignal, "timeout");
+    expect((await post("moved", tag, "d".repeat(40))).status).toBe(409);
+    expect(fetched.mock.calls.filter(([ms]) => ms === 6_000)).toHaveLength(1);
+    fetched.mockRestore();
+
+    // The winner can still change the deduplication row before we commit.
+    const store = server.storage.stateStore;
+    const commit = store.commit.bind(store);
+    let writes = 0;
+    const contested = vi.spyOn(store, "commit").mockImplementation(async (change, call) => {
+      if (change.mutations.some((item) => item.collection === "admission_source_event")) {
+        writes++;
+        if (writes === 1) throw createSdkError(ErrorCode.Conflict, "errors.state_version_mismatch");
+      }
+      return commit(change, call);
+    });
+    expect((await post("branch-again", "refs/heads/main", head)).status).toBe(200);
+    expect(writes).toBe(2);
+    contested.mockRestore();
+
     expect((await post("missing", "refs/tags/secret-label", "a".repeat(40))).status).toBe(500);
     expect((await post("missing-branch", "refs/heads/hidden", "b".repeat(40))).status).toBe(500);
+    const timeout = AbortSignal.timeout;
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      ms === 6_000 ? AbortSignal.abort(new DOMException("test deadline", "TimeoutError")) : timeout(ms));
+    expect((await post("slow", "refs/heads/hidden", "c".repeat(40))).status).toBe(504);
+    deadline.mockRestore();
     const rows = await server.storage.stateStore.scan<AdminIngressEventView>({ collection: "admin_ingress_events" }, createTestCall());
+    for (const { value } of rows.items) {
+      expect(value.durationMs).toBeGreaterThanOrEqual(0);
+      expect(Number.isSafeInteger(value.durationMs)).toBe(true);
+    }
     const rejected = rows.items.map(({ value }) => value).filter((item) => item.status === "rejected");
+    expect(rejected.find(({ httpStatus }) => httpStatus === 504)).toMatchObject({
+      workspaceUid: "team", repositoryId: "repo", eventType: "push:review:branch", reasonCode: "errors.vcs_git_fetch_timeout",
+    });
     expect(rejected.filter(({ httpStatus }) => httpStatus === 500)).toEqual(expect.arrayContaining(["branch", "tag"].map((kind) =>
       expect.objectContaining({ workspaceUid: "team", repositoryId: "repo", eventType: "push:review:" + kind }))));
     for (const row of rejected.filter(({ httpStatus }) => httpStatus === 401)) {

@@ -7,6 +7,14 @@ only the matching references in the
 Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`,
 `packages/core/src/markdown-fixer.ts`, server bootstrap/orchestrator, and tests.
 
+- Preview the inferred diagram policy and capture the actual delivery. Missing
+  labels default to `symbols` for both IM and repositories. Check qualified
+  names and table fields, explicit masking, and a stricter admission policy.
+  Keep the symbol filter and never use arbitrary report text as a diagram
+  label. Cover both modes in `review-diagram-delivery.test.ts`.
+- Feishu 19007 is a rejected delivery. If the diagnosis stage falls back to
+  `other`, check the safe stage list in `issue-diagnosis.ts` and retain only
+  the code. Verify the prompt in `issue-diagnosis.test.ts`.
 - In a resumed dispatch, confirming a managed issue creation can change the
   publisher's next branch from create to update. Reuse the restored receipt for
   that exact issue and let independent issues continue. Verify both POST and

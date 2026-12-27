@@ -8,6 +8,19 @@ import type { ContextBudget } from "@aicr/runtime";
 type CompactionMessage = ReturnType<SessionManager["buildSessionProjection"]>["messages"][number];
 const OVERFLOW_RECOVERY = "aicrOverflowRecovery";
 
+// ACP's computeProtectedRefs skips these tool calls and results when
+// counting recent context. They still occupy space in Pi's retained tail.
+const acpNonRecentTools = new Set(["decompress", "search_context", "read", "bash"]);
+
+function countsForAcp(message: CompactionMessage): boolean {
+  if (message.role === "toolResult") return !acpNonRecentTools.has(message.toolName);
+  if (message.role !== "assistant") return message.role === "user";
+  // A mixed batch is one Pi entry. Count its eligible results separately
+  // and avoid crediting the entire assistant entry for a partial projection.
+  return message.content.length > 0 && !message.content.some((part) =>
+    part.type === "toolCall" && acpNonRecentTools.has(part.name));
+}
+
 const messageTokens = (message: CompactionMessage) =>
   Math.max(estimateTokens(message), Math.ceil(Buffer.byteLength(JSON.stringify(message)) / 3)) + 4;
 
@@ -87,8 +100,9 @@ export function createPiCompactionHooks(config: {
   let retryThreshold = 0;
   let deferred = false;
   const opaque = (message: CompactionMessage) => message.role === "assistant" ? config.continuationTokens(message) : 0;
-  const tokenCount = (messages: readonly CompactionMessage[]) =>
-    messages.reduce((sum, message) => sum + messageTokens(message) + opaque(message), config.toolsTokens + 16);
+  const inputOverhead = config.toolsTokens + 16;
+  const tokenCount = (messages: readonly CompactionMessage[], base = inputOverhead) =>
+    messages.reduce((sum, message) => sum + messageTokens(message) + opaque(message), base);
 
   // A failed or insufficient summary should not consume another paid call
   // after every small tool result. Retry after the intended saving has accrued,
@@ -100,26 +114,39 @@ export function createPiCompactionHooks(config: {
   }
 
   function planNextTurn() {
-    if (!defaults.enabled || !config.hasContinuations()) return;
+    const continuations = config.hasContinuations();
+    const acp = config.minRecentVisibleTokens > 0;
+    if (!defaults.enabled || (!continuations && !acp)) return;
     // Pi cuts by visible characters. Convert the recent budget back to those
     // units at a complete tool boundary, without inserting reasoning into Pi's
     // transcript, the summary prompt or the public checkpoint.
     const messages = config.manager.buildSessionProjection().messages;
     const recent = Math.min(defaults.keepRecentTokens, targetTokens);
     let visible = 0;
+    let eligibleTokens = 0;
+    let eligibleMessages = 0;
     let hidden = 0;
     let keepRecentTokens = defaults.keepRecentTokens;
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]!;
       if (message.role === "compactionSummary" || message.role === "system") break;
-      visible += estimateTokens(message);
+      const tokens = estimateTokens(message);
+      visible += tokens;
+      if (!acp || countsForAcp(message)) {
+        eligibleTokens += tokens;
+        eligibleMessages++;
+      }
       hidden += opaque(message);
       // ACP protects recent visible tokens independently of the private
       // reasoning counted by Pi. A short tail can otherwise invalidate every cut.
-      if (visible < config.minRecentVisibleTokens || visible + hidden < recent ||
-          messages.length - i < config.minRecentMessages || message.role !== "assistant") continue;
-      if (hidden) keepRecentTokens = Math.max(1, visible);
+      if (eligibleTokens < config.minRecentVisibleTokens || visible + hidden < recent ||
+          eligibleMessages < config.minRecentMessages || message.role !== "assistant") continue;
+      if (hidden || eligibleTokens < visible) keepRecentTokens = Math.max(1, visible);
       break;
+    }
+    if (!continuations) {
+      config.settings.applyOverrides({ compaction: { keepRecentTokens } });
+      return;
     }
     // Without provider usage Pi also estimates the trigger from public text.
     // Request the normal SDK compaction check at this settled boundary.
@@ -144,12 +171,23 @@ export function createPiCompactionHooks(config: {
         if (retryOverflow && hasOverflowRecovery(event.branchEntries)) {
           throw createSdkError(ErrorCode.ContextOverflow, "errors.pi_overflow_retry_exhausted");
         }
-        const oldMessages = config.manager.buildSessionProjection().messages;
+        const { messages: oldMessages, entries } = config.manager.buildSessionProjection();
         // Pi can check the threshold after a failed model call. Keep the
         // pre-send checkpoint and its retry ledger instead of saving the
         // synthetic error as a new turn. Overflow recovery omits it first.
         if (endsWithFailedResponse(oldMessages)) return { cancel: true };
-        before = tokenCount(oldMessages);
+        // A long recall tail can exceed the limit by itself. Measure its lower
+        // bound in the same pass, excluding system messages and prior summaries
+        // that Pi can replace. Context edits are already applied in the projection.
+        before = inputOverhead;
+        let retained = inputOverhead;
+        let keeping = false;
+        for (const { sourceEntry, messages } of entries) {
+          if (sourceEntry.id === firstKeptEntryId) keeping = true;
+          const tokens = tokenCount(messages, 0);
+          before += tokens;
+          if (keeping && sourceEntry.type === "message" && sourceEntry.message.role !== "system") retained += tokens;
+        }
         // Pi can repeatedly cross its own threshold using a provider receipt
         // even when there are no private frames. Measure actual branch growth
         // before retrying, independently of that receipt.
@@ -169,6 +207,9 @@ export function createPiCompactionHooks(config: {
           throw error;
         }
         await config.emit("context.compaction_started", { reason, parent, firstKeptEntryId, tokensBefore: before });
+        if (config.hardLimit !== undefined && retained > config.hardLimit) {
+          throw createSdkError(ErrorCode.Conflict, "errors.pi_compaction_unsafe_projection");
+        }
         const draft = await config.generate(event);
         config.signal.throwIfAborted();
         event.signal.throwIfAborted();

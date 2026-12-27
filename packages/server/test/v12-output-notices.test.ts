@@ -186,7 +186,7 @@ it("checks Feishu custom bot acknowledgements without trusting text, IDs alone, 
   for (const pair of [{ code: 0, StatusCode: 19022 }, { code: 19021, ...legacy }]) {
     expect(confirm(pair)).toEqual({ unverified: true, reasonCode: "feishu_conflicting_codes" });
   }
-  for (const code of [9499, 11232, 19021, 19022, 19024]) {
+  for (const code of [9499, 11232, 19007, 19021, 19022, 19024]) {
     expect(confirm({ code, msg: "private-provider-detail" })).toEqual({ rejected: true, reasonCode: "feishu_code_" + code });
   }
 });

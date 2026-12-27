@@ -39,6 +39,9 @@ async function loginAsAdmin(
   await page.locator("#login-form [name=password]").fill(ADMIN_PASS);
   await page.getByTestId("login-submit").click();
   await expect(page.getByTestId("app-title")).toBeVisible();
+  // The server renders app-title before the dashboard module attaches the
+  // navigation handlers. Its first tab selection populates the page title.
+  await expect(page.locator("#page-title")).toHaveText(/\S/u);
   if (options.workspace) {
     await expect(page.getByTestId("workspace-select")).toHaveValue(options.workspace);
   }
@@ -51,6 +54,21 @@ async function switchTab(page: Page, tab: (typeof ALL_MAIN_TABS)[number]) {
 }
 
 test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E)", () => {
+  test("shows ingress time only for measured events on desktop and narrow viewport", async ({ page }, info) => {
+    const event = { at: Date.now(), method: "POST", path: "/webhooks/github", scope: "shared", repositoryId: "repo",
+      eventType: "push:review:branch", status: "rejected", httpStatus: 504, reasonCode: "errors.vcs_git_fetch_timeout" };
+    await page.route("**/api/admin/events?*", (route) => route.fulfill({ json: { items: [
+      { ...event, eventId: "slow", durationMs: 6023 }, { ...event, eventId: "legacy" },
+    ] } }));
+    await loginAsAdmin(page, { locale: info.project.name === "narrow" ? "zh-CN" : "en" });
+    await switchTab(page, "events");
+    const rows = page.getByTestId("events-table").locator("tbody tr");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toContainText("6023 ms");
+    await expect(rows.first()).toContainText("errors.vcs_git_fetch_timeout");
+    await expect(rows.last()).not.toContainText(" ms");
+  });
+
   test("enforces login gate zero-leak, session persistence across reload, logout invalidation, workspace & language switch, and renders all 13 admin tabs cleanly on desktop and narrow viewport", async ({ page }, info) => {
     const pageErrors: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));
@@ -1324,6 +1342,10 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     const mode = page.locator('select[data-field="outputs.channels.0.diagram.mode"]');
     await mode.selectOption("auto");
     await expect(preview).toContainText(zh ? "另发一条" : "separate image");
+    await expect(preview).toContainText(zh ? "隐藏数据名称" : "Masked data names");
+    await page.locator('select[data-field="outputs.channels.0.diagram.labels"]').selectOption("");
+    await expect(preview).toContainText(zh ? "保留代码标识符" : "Keep code identifiers");
+    expect(JSON.parse(await draft.inputValue()).outputs.channels[0].diagram.labels).toBeUndefined();
     await page.locator('select[data-field="outputs.channels.0.diagram.max_messages"]').selectOption("1");
     await expect(preview).toContainText("ASCII");
     expect(JSON.parse(await draft.inputValue()).outputs.channels[0].diagram.max_messages).toBe(1);

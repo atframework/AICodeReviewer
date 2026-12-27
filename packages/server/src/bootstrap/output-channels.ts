@@ -208,7 +208,7 @@ export function configureOutputChannels(input: {
       const supported = isRepository || Object.values(IM_WEBHOOK_OUTPUT_PLUGIN).some((id) => id === channel.plugin_id);
       const upload = settings?.feishu_upload;
       const diagram: DiagramPolicy | undefined = !channel.binding && supported && settings?.mode !== "off" ? {
-        mode: settings?.mode ?? "auto", labels: settings?.labels ?? (isRepository ? "symbols" : "masked"),
+        mode: settings?.mode ?? "auto", labels: settings?.labels ?? "symbols",
         locale: config.language ?? input.config?.plugin_platform.defaults.language ?? "zh-CN",
         maxMessages: settings?.max_messages ?? (provider === "wecom" ? 2 : 1), version: DIAGRAM_VERSION,
         ...(upload && { uploadBinding: digestStructured([workspace, upload]) }),

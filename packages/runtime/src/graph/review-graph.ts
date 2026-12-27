@@ -164,7 +164,9 @@ export async function runReviewGraph<T>(input: {
   >>();
   const running = new Set<string>();
   const waitingRetry = new Map<string, number>();
-  let replanTriggered = false;
+  // A restored result can request several checks, while each plan revision
+  // adds only one. Drain known requests before dispatching another verifier.
+  let replanTriggered = [...results].some(([id, outcome]) => input.shouldReplan?.(id, outcome, results));
 
   while (results.size < formal.length) {
     input.signal.throwIfAborted();

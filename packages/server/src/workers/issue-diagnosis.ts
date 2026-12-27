@@ -73,7 +73,7 @@ async function collectFacts(rows: ModelObservation[], cards: AdminIssueCard[], t
 // aggregates, never free-form errors, run IDs, bindings, identifiers or reports.
 const stages = new Set([
   "dispatch.feishu_invalid_json", "dispatch.feishu_invalid_code", "dispatch.feishu_conflicting_codes",
-  ...[19021, 19022, 19024, 9499, 11232].map(code => "dispatch.feishu_code_" + code),
+  ...[19007, 19021, 19022, 19024, 9499, 11232].map(code => "dispatch.feishu_code_" + code),
   ...BUILTIN_SPECIALIST_ROLES.map(role => role.roleId), ...TARGETED_SUBAGENT_ROLES, "primary", "verifier", "extractor", "routing", "review", "dispatch",
   "knowledge_audit_coverage", "knowledge_audit_extraction", "knowledge_maintenance", "feedback_classification"]);
 const reasons = new Set(["timeout", "cancelled", "rate_limit", "concurrency_limit", "transport_error", "unknown", "rejected",

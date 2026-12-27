@@ -143,8 +143,17 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       try {
         logOutput = await readLog();
       } catch {
-        await fetchPush(repoDir, head, tag, call.signal);
-        logOutput = await readLog();
+        const timeout = await fetchPush(repoDir, head, tag, call.signal).catch((error: unknown) => {
+          // Only immutable inputs can use objects from a concurrent fetch.
+          // A missing tag still requires verification of the signed ref.
+          if (tag || !GIT_OBJECT_ID.test(headRef) || (baseRef && !GIT_OBJECT_ID.test(baseRef)) ||
+              !(error instanceof SdkError) || error.code !== ErrorCode.Timeout) throw error;
+          return error;
+        });
+        logOutput = await readLog().catch((error: unknown) => {
+          if (timeout && !call.signal.aborted && gitExitCode(error) === 128) throw timeout;
+          throw error;
+        });
       }
       const rows = logOutput.toString("utf8").trimEnd().split(/\r?\n/u);
       const [headSha, commitTime, parentsLine] = rows[0]?.split("\t") ?? [];

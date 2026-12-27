@@ -50,6 +50,7 @@ import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { createGitRevisionSource } from "@aicr/plugin-vcs-git";
 import { AgentResourceManager, WorkspaceSkillSummaryManager, type DeliveryRecord, type ReviewFindingRecord, type ReviewRunRecord } from "@aicr/review";
 import {
+  BACKGROUND_MODEL_DEFERRED,
   BackgroundBudgetLedger,
   evaluationFamilyGroup,
   loadPluginPlatformConfig,
@@ -3688,8 +3689,15 @@ ${fullPair ? `      outputs:
           kind: "skill_full_review", arm: "routing", comparable: 0, unavailable: 1, unavailableReasons: { selector_unavailable: 1 },
         })] : [];
         if (reverse) {
-          await expect.poll(async () => (await operations()).evaluation.filter(({ kind }) => kind === "skill_full_review"),
-            { timeout: 8_000 }).toEqual(seedEvaluation);
+          await expect.poll(async () => {
+            // The seed job can race summary generation and the fixture funding
+            // above. Real time cannot advance this clock past its first deferral.
+            const queue = await platform.storage.queue.inspect!({ workspaceUid: workspace, status: "retrying" }, call);
+            const deferred = queue.items.find((job) => job.attempts === 1 && job.lastReason === BACKGROUND_MODEL_DEFERRED &&
+              (job.topic === "review.evaluate" || job.topic === "review.execute_comparison"));
+            if (deferred) reviewClock = Math.max(reviewClock, deferred.dueAt);
+            return (await operations()).evaluation.filter(({ kind }) => kind === "skill_full_review");
+          }, { timeout: 8_000 }).toEqual(seedEvaluation);
         }
         const backgroundBefore = (await operations()).budget.backgroundSettledMicros;
         const runId = await review(firstVersion, "paired-review");

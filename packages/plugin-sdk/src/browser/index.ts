@@ -467,6 +467,8 @@ export interface AdminModelsView {
 export interface AdminIngressEventView {
   readonly eventId: string;
   readonly at: number;
+  /** Time from route match to the ingress decision. Older events omit this field. */
+  readonly durationMs?: number;
   readonly workspaceUid: string;
   readonly scope: "shared" | "workspace";
   readonly method: string;

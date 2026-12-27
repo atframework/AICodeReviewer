@@ -23,7 +23,9 @@ export function pushFetcher(runGit: RunGit) {
     if (!tag) {
       // Another worker may win the tracking-ref lock after Git installs
       // the objects. The caller still verifies the exact requested commits.
-      await git([...fetch, "origin"]).catch(() => signal.throwIfAborted());
+      await git([...fetch, "origin"]).catch((error: unknown) => {
+        if (signal.aborted) throw error;
+      });
       return;
     }
     if (!tag.startsWith("refs/tags/")) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_git_commit_required");
@@ -44,25 +46,36 @@ export function pushFetcher(runGit: RunGit) {
   }
 
   return async (dir: string, head: string, tag: string | undefined, signal: AbortSignal) => {
-    signal.throwIfAborted();
+    const cancelledError = () => createSdkError(ErrorCode.Cancelled, "errors.vcs_git_cancelled");
+    if (signal.aborted) throw cancelledError();
     const key = digestStructured([dir, head, tag]);
     let current = pending.get(key);
     if (!current) {
       const controller = new AbortController();
-      const bounded = AbortSignal.any([controller.signal, AbortSignal.timeout(6_000)]);
-      current = { work: load(dir, head, tag, bounded), controller, readers: 0 };
+      const deadline = AbortSignal.timeout(6_000);
+      const bounded = AbortSignal.any([controller.signal, deadline]);
+      const work = load(dir, head, tag, bounded).catch((error: unknown) => {
+        // Only the shared Git operation timed out. The delivery can still
+        // have time left to read objects installed by a sibling delivery.
+        if (deadline.aborted && !controller.signal.aborted &&
+            (error === deadline.reason || (error instanceof SdkError && error.code === ErrorCode.Cancelled))) {
+          throw createSdkError(ErrorCode.Timeout, "errors.vcs_git_fetch_timeout");
+        }
+        throw error;
+      });
+      current = { work, controller, readers: 0 };
       pending.set(key, current);
     }
     // A delivery may expire while another still needs this exact object.
     current.readers++;
     let abort: () => void = () => {};
     const cancelled = new Promise<never>((_, reject) => {
-      abort = () => reject(createSdkError(ErrorCode.Cancelled, "errors.vcs_git_cancelled"));
+      abort = () => reject(cancelledError());
     });
     signal.addEventListener("abort", abort, { once: true });
     try {
       await Promise.race([current.work, cancelled]);
-      signal.throwIfAborted();
+      if (signal.aborted) throw cancelledError();
     } finally {
       signal.removeEventListener("abort", abort);
       if (--current.readers === 0) {

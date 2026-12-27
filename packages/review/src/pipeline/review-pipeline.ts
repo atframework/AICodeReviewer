@@ -422,6 +422,20 @@ export interface SubmitReviewResult {
   readonly run: ReviewRunRecord;
 }
 
+type AdmissionAttempt = SubmitReviewResult | { readonly retry: SdkError };
+
+// A competing admission can win the source or business key. Only retry
+// the write conflict, never a source decision such as a changed tag.
+async function commitAdmission(write: () => Promise<unknown>, result: SubmitReviewResult): Promise<AdmissionAttempt> {
+  try {
+    await write();
+    return result;
+  } catch (error) {
+    if (error instanceof SdkError && error.code === ErrorCode.Conflict) return { retry: error };
+    throw error;
+  }
+}
+
 export type ReviewListItem = Pick<ReviewRunRecord, "runId" | "status" | "createdAt"> & {
   readonly repositoryId: string;
   readonly targetId: string;
@@ -677,17 +691,13 @@ export class ReviewPipeline {
 
   async submitReview(input: SubmitReviewInput): Promise<SubmitReviewResult> {
     for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await this.admitReview(input);
-      } catch (error) {
-        // Concurrent admissions race on the same source or business key. The
-        // loser reads the winning event on the next attempt.
-        if (attempt >= 2 || !(error instanceof Error) || !error.message.includes(ErrorCode.Conflict)) throw error;
-      }
+      const result = await this.admitReview(input);
+      if (!("retry" in result)) return result;
+      if (attempt >= 2) throw result.retry;
     }
   }
 
-  private async admitReview(input: SubmitReviewInput): Promise<SubmitReviewResult> {
+  private async admitReview(input: SubmitReviewInput): Promise<AdmissionAttempt> {
     await this.opts.refreshConfig?.();
     const configGeneration = this.opts.configGeneration?.();
     const call = this.makeCall(input.workspaceUid, 0, input.ingress?.signal, input.ingress?.deadlineMs);
@@ -783,7 +793,7 @@ export class ReviewPipeline {
         call,
       );
       if (existingRun && existingRun.value.status !== "cancelled") {
-        await this.opts.stateStore.commit({
+        return commitAdmission(() => this.opts.stateStore.commit({
           preconditions: [
             { ...sourceRecord, expectedVersion: null },
             { collection: DEDUP_COLLECTION, key: keys.businessDedupKey, expectedVersion: existingDedup.version },
@@ -791,8 +801,7 @@ export class ReviewPipeline {
             ...(input.ingressInstallation ? [input.ingressInstallation] : []),
           ],
           mutations: [sourceMapping(existingRun.value.runId)],
-        }, call);
-        return { runId: existingRun.value.runId, deduplicated: true, reasonCode: "business_deduplicated", run: existingRun.value };
+        }, call), { runId: existingRun.value.runId, deduplicated: true, reasonCode: "business_deduplicated", run: existingRun.value });
       }
     }
 
@@ -912,7 +921,9 @@ export class ReviewPipeline {
         body: redactSecrets(issue.body).redacted.slice(0, MAX_ISSUE_BODY_LENGTH),
       }),
     }, call) : this.opts.timelineStore.prepareNewRun(timelineInput);
-    if (configGeneration !== this.opts.configGeneration?.()) throw createSdkError(ErrorCode.Conflict, "errors.config_head_cas_conflict");
+    if (configGeneration !== this.opts.configGeneration?.()) {
+      return { retry: createSdkError(ErrorCode.Conflict, "errors.config_head_cas_conflict") };
+    }
     call.signal.throwIfAborted();
     const change: StateCommit = {
         preconditions: [
@@ -938,10 +949,10 @@ export class ReviewPipeline {
           ...(knowledge?.outbox ?? []),
         ],
     };
-    if (!issue && this.opts.resultHooks?.commitAdmission) await this.opts.resultHooks.commitAdmission(runId, change, call);
-    else await this.opts.stateStore.commit(change, call);
-
-    return { runId, deduplicated: false, run };
+    return commitAdmission(() => {
+      if (!issue && this.opts.resultHooks?.commitAdmission) return this.opts.resultHooks.commitAdmission(runId, change, call);
+      return this.opts.stateStore.commit(change, call);
+    }, { runId, deduplicated: false, run });
   }
 
   async listRuns(workspaceUid: WorkspaceUid, principal: Principal, cursor?: string): Promise<Page<ReviewListItem>> {

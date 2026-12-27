@@ -14,6 +14,16 @@ cannot change only the reported revision. Keep the network regression in
 
 ## Git and attribution
 
+- A branch fetch can time out while a sibling push installs the same commits.
+  Throwing the shared abort signal's native reason masks the SDK error and
+  skips the local read. Keep caller cancellation separate from the fetch
+  deadline. Recheck only immutable IDs and never bypass a missing tag's
+  verification. See `plugins/vcs/git/test/push-fetch.test.ts` and the signed
+  S01 cases in `packages/server/test/v121-source.test.ts`.
+- A moved tag used to trigger three fetches when the admission loop matched
+  `conflict` in any exception message. Keep retries at the admission write and
+  configuration check. S01 counts the tag fetch and exercises a competing
+  write to the source event mapping.
 - Scoped fetch materializes changed files only. Missing related files need
   `git show <headRevision>:<path>` fallback, then persistence into the workspace;
   do not treat a failed disk read as proof the repository lacks the file.

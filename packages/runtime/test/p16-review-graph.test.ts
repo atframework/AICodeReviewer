@@ -58,6 +58,33 @@ describe("P16 formal review graph", () => {
     expect(started).not.toContain("X");
   });
 
+  it("schedules all known checks from restored results before paying for verification", async () => {
+    const checks = ["A", "B", "C"];
+    const executed: string[] = [];
+    const saved: string[] = [];
+    for (let count = 0; count <= checks.length; count++) {
+      const planned = checks.slice(0, count);
+      const result = await runReviewGraph({
+        plan: { ...plan([main, ...planned.map((id) => node(id, "specialist")),
+          node("J", "join", ["M", ...planned]), node("V", "verify", ["J"]), node("D", "compose", ["V"])]),
+          planVersion: count + 1 },
+        scope, maxParallel: 2, signal: new AbortController().signal,
+        initial: new Map([["M", outcome(checks.join(","))]]),
+        shouldReplan: (id, item) => id === "M" && item.state === "succeeded" &&
+          item.value.split(",").some((check) => !planned.includes(check)),
+        execute: async ({ nodeId }) => { executed.push(nodeId); return outcome(nodeId); },
+        save: async (id) => { saved.push(id); },
+      });
+      if (count < checks.length) {
+        expect(result.replanTriggered).toBe(true);
+        expect(result.results.size).toBe(1);
+        expect(executed).toEqual([]);
+      } else expect(result.terminal).toEqual(outcome("D"));
+    }
+    expect(executed).toEqual(["A", "B", "C", "J", "V", "D"]);
+    expect(saved).toEqual(executed);
+  });
+
   it.each(["required", "parallel"] as const)("handles a failed %s dependency at the join", async (mode) => {
     const executed: string[] = [];
     const result = await runReviewGraph({

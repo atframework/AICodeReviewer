@@ -121,6 +121,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
       ...(report.reasonCode ? { reasonCode: report.reasonCode } : {}),
       ...(report.runId ? { runId: report.runId } : {}),
       httpStatus: report.httpStatus,
+      durationMs: report.durationMs,
     };
     const key = `${encodeURIComponent(workspaceUid)}:${reverseTimestampKey(report.at, eventId)}`;
     await deps.stateStore.commit({

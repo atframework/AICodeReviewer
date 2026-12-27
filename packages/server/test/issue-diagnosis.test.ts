@@ -257,9 +257,11 @@ it("rechecks late charges only with complete coverage and distinguishes a reject
   await f.row("bill", false, { status: 500, error: "cancelled" });
   await f.row("answer", true);
   await f.signal("fs", { category: "delivery", stage: "dispatch.feishu_code_19021", reasonCode: "rejected" });
+  await f.signal("disabled", { category: "delivery", stage: "dispatch.feishu_code_19007", reasonCode: "rejected" });
   await f.run();
   expect((await f.get(cardId)).analysis).toMatchObject({ pendingCost: 1, recovered: 1 });
   expect(f.state.requests[0]!.messages[1]!.content).toContain("dispatch.feishu_code_19021");
+  expect(f.state.requests[0]!.messages[1]!.content).toContain("dispatch.feishu_code_19007");
   await f.row("bill", false, { usage: { costMicros: 14 } });
   await f.run();
   expect(await f.get(cardId)).toMatchObject({ status: "observing", analysis: { source: "evidence", pendingCost: 0 } });

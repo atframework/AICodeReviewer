@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-28
+
+### Changed
+
+- IM and repository diagrams keep qualified function names, tables and fields by default. Select `diagram.labels: masked` per channel for aliases. The existing checks for sensitive labels still apply.
+
+### Fixed
+
+- Schedule outstanding checks from restored review results before running verification. Each requested check still counts toward the replan limit.
+- Skip summary generation when retained messages alone exceed the input limit.
+- Keep Feishu rejection code 19007 in automatic diagnostics so operators can check the bot status.
+- Long sequences of context lookups can leave too little recent history for ACP to approve a summary. Pi now retains enough ordinary history alongside complete lookup batches when available.
+- A timed-out Git push fetch now checks the original commit IDs once more when the delivery is still active. If they remain unavailable, the webhook reports HTTP 504. The admin ingress list shows elapsed time for new events.
+- A tag that fails the revision check returns HTTP 409 after a single fetch. Review admission still retries concurrent configuration changes and write conflicts.
+
 ## [1.2.8] - 2026-12-27
 
 ### Fixed
@@ -320,7 +335,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.8...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.9...HEAD
+[1.2.9]: https://github.com/atframework/AICodeReviewer/compare/v1.2.8...v1.2.9
 [1.2.8]: https://github.com/atframework/AICodeReviewer/compare/v1.2.7...v1.2.8
 [1.2.7]: https://github.com/atframework/AICodeReviewer/compare/v1.2.6...v1.2.7
 [1.2.6]: https://github.com/atframework/AICodeReviewer/compare/v1.2.5...v1.2.6

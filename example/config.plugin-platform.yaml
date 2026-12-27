@@ -448,9 +448,9 @@ plugin_platform:
             mode: "comment"
             # 无发现时仅发布摘要。设为 skip 时不发送。
             no_problem_policy: "summary_only"
-            # 缺省启用。GitHub 评论保留必要符号，改为 off 可关闭该渠道的图示。
+            # 仓库和 IM 图示默认保留函数、类型、表和字段名。mode 设为 off 可关闭图示。
             diagram: { mode: auto, labels: symbols }
-          # 企微默认先发正文，确认后再发一张透明 PNG。仅允许一条时用下例。
+          # 企微默认先发正文，确认后再发一张透明 PNG。仅发一条并隐藏数据名称时使用下例。
           # - id: payments-wecom
           #   plugin_id: "@aicr/plugin-integration-wecom"
           #   webhook_url_env: AICR_PAYMENTS_WECOM_URL
