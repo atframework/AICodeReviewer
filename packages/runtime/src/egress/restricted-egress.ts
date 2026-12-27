@@ -11,7 +11,7 @@ import {
   type Receipt,
 } from "@aicr/plugin-sdk";
 import type { Egress, Intent } from "@aicr/plugin-sdk/contracts/output";
-import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { StateCommit, StateMutation, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
 const PREPARED_EGRESS = "prepared_egress";
 const MAX_RECEIPT_BODY_BYTES = 64 * 1024;
@@ -23,13 +23,28 @@ export interface ApprovedDestination {
   readonly allowedMethods: readonly ("POST" | "PUT" | "PATCH")[];
   readonly allowPrivateNetwork?: boolean;
   readonly timeoutMs?: number;
+  /** Image uploads are separate host approvals and cannot reuse a JSON destination. */
+  readonly multipart?: "message-png";
+  readonly credentialRoutes?: Readonly<Record<string, "GET" | "POST">>;
 }
+
+type CredentialRequest = (path: string, options: { json?: string; bearer?: string }) => Promise<string>;
 
 export interface RestrictedEgressOptions {
   readonly destinations: ReadonlyMap<string, ApprovedDestination>;
-  readonly resolveCredential: (credentialBinding: string, purpose: string, destinationId: string) => Promise<Record<string, string>>;
-  readonly renderPayload: (input: { readonly resultRef: string; readonly template: BindingId }, call: Call) => Promise<string>;
-  readonly confirmResponse?: (status: number, body: string) => { readonly remoteRef?: string; readonly proofRef?: string } | undefined;
+  readonly resolveCredential: (credentialBinding: string, purpose: string, destinationId: string,
+    request?: CredentialRequest) => Promise<Record<string, string>>;
+  /** Plain payloads are measured as-is. Trusted notice renderers also supply the final text inside the envelope. */
+  readonly renderPayload: (input: { readonly resultRef: string; readonly template: BindingId; readonly maxBodyBytes?: number }, call: Call) =>
+    Promise<string | { readonly serializedBody: string; readonly text: string; readonly transaction?: StateCommit } |
+      { readonly messagePng: Uint8Array }>;
+  /** Host adapters supply fixed reason codes only, never the provider's message. */
+  readonly confirmResponse?: (status: number, body: string, requestBytes: number) =>
+    { readonly remoteRef?: string; readonly proofRef?: string } |
+    { readonly rejected: true; readonly reasonCode?: string } |
+    { readonly unverified: true; readonly reasonCode: string } | undefined;
+  /** Entire request including JSON escaping and any host-generated signature. */
+  readonly maxRequestBytes?: number;
   readonly signPayload?: (body: string) => string;
   readonly checkAuthorized: (call: Call, destinationId: string) => void;
   readonly stateStore?: StateStore;
@@ -64,13 +79,48 @@ interface PreparedEgressRecord {
   readonly destination: ApprovedDestination;
   readonly credential: BindingId;
   readonly method: "POST" | "PUT" | "PATCH";
-  readonly serializedBody: string;
+  /** Removed at detail expiry. A status query never needs the body. */
+  readonly serializedBody?: string;
+  readonly boundary?: string;
+  readonly claimed?: boolean;
 }
 
 type StoredEgressRecord = Omit<PreparedEgressRecord, "destination"> & {
   readonly workspace: string;
   readonly destinationDigest: string;
 };
+
+/** Build a conditional cleanup to commit under the owning delivery's version.
+ * A pending status lookup must retain its original scope, destination and idempotency key. */
+export async function expirePreparedEgress(
+  store: StateStore, workspace: string, intent: Intent, needsStatus: boolean, call: Call,
+): Promise<StateMutation | undefined> {
+  const key = { collection: PREPARED_EGRESS, key: intent.id };
+  const row = await store.read<StoredEgressRecord>(key, call);
+  const value = row?.value;
+  if (!row || !value || value.workspace !== workspace || value.intent.id !== intent.id ||
+      value.intent.targetObject !== intent.targetObject || value.intent.digest !== intent.digest) return;
+  // Host-only multipart image uploads have no status endpoint.
+  if (!needsStatus || value.boundary) return { ...key, expectedVersion: row.version, op: "delete" };
+  if (value.serializedBody === undefined) return;
+  return { ...key, expectedVersion: row.version, op: "put", value: {
+    intent: value.intent, method: value.method, credential: value.credential, workspace, destinationDigest: value.destinationDigest,
+  } satisfies StoredEgressRecord };
+}
+
+// Freeze the exact wire body, including its boundary. There are deliberately no
+// caller-controlled field names, filenames, MIME types or extra form fields.
+function messageImage(png: Uint8Array) {
+  const image = Buffer.from(png);
+  const boundary = "AICR-" + digestStructured(image.toString("base64")).slice(0, 40);
+  if (image.includes(boundary)) throw createSdkError(ErrorCode.InvalidContract, "errors.egress_invalid_multipart");
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="image_type"\r\n\r\nmessage\r\n` +
+      `--${boundary}\r\nContent-Disposition: form-data; name="image"; filename="review.png"\r\nContent-Type: image/png\r\n\r\n`),
+    image, Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  return { serializedBody: body.toString("base64"), boundary, bodyBytes: image.byteLength };
+}
 
 async function readReceiptBody(response: Response): Promise<string> {
   const reader = response.body?.getReader();
@@ -107,10 +157,9 @@ export function createRestrictedEgress(
   const now = options.now ?? Date.now;
   const prepared = new Map<string, StoredEgressRecord>();
 
-  async function loadPrepared(input: { intentId: string; digest: string }, call: Call): Promise<PreparedEgressRecord> {
-    const record = options.stateStore
-      ? (await options.stateStore.read<StoredEgressRecord>({ collection: PREPARED_EGRESS, key: input.intentId }, call))?.value
-      : prepared.get(input.intentId);
+  async function loadPrepared(input: { intentId: string; digest: string }, call: Call) {
+    const row = await options.stateStore?.read<StoredEgressRecord>({ collection: PREPARED_EGRESS, key: input.intentId }, call);
+    const record = options.stateStore ? row?.value : prepared.get(input.intentId);
     if (!record || record.intent.digest !== input.digest || record.workspace !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
       throw createSdkError(ErrorCode.InvalidContract, "errors.egress_intent_mismatch");
     }
@@ -118,13 +167,21 @@ export function createRestrictedEgress(
     if (!destination || digestStructured(destination) !== record.destinationDigest) {
       throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
     }
-    return { ...record, destination };
+    if (!!destination.multipart !== !!record.boundary || (record.boundary &&
+        (!/^AICR-[0-9a-f]{40}$/u.test(record.boundary) || digestStructured({
+          destination: destination.id, method: record.method, body: record.serializedBody,
+          resultRef: record.intent.targetObject, boundary: record.boundary,
+        }) !== input.digest))) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.egress_intent_mismatch");
+    }
+    return { ...record, destination, rowVersion: row?.version };
   }
 
   async function verifyDispatch(call: Call, destinationId: BindingId) {
     options.checkAuthorized(call, destinationId);
     if (call.queueLease) await options.stateStore?.commit({ preconditions: [], mutations: [] }, call);
     call.signal.throwIfAborted();
+    call.scope.signal?.throwIfAborted();
   }
 
   async function verifyDestinationIp(dest: ApprovedDestination): Promise<URL> {
@@ -143,7 +200,7 @@ export function createRestrictedEgress(
   }
 
   const baseEgress: Egress = {
-    async prepare(input, call): Promise<Intent> {
+    async prepare(input, call, stage): Promise<Intent> {
       options.checkAuthorized(call, input.destination);
       const dest = options.destinations.get(input.destination);
       if (!dest) {
@@ -156,15 +213,30 @@ export function createRestrictedEgress(
           args: { destination: dest.id, method: input.method },
         });
       }
-      const serializedBody = await options.renderPayload({
+      const rendered = await options.renderPayload({
         resultRef: input.resultRef,
         template: input.template,
+        ...(input.maxBodyBytes !== undefined ? { maxBodyBytes: input.maxBodyBytes } : {}),
       }, call);
+      const image = typeof rendered !== "string" && "messagePng" in rendered;
+      if (image !== !!dest.multipart || (image && (input.method !== "POST" || !options.stateStore ||
+          !options.confirmResponse || options.signPayload || dest.statusUrlTemplate))) {
+        throw createSdkError(ErrorCode.Denied, "errors.egress_invalid_multipart");
+      }
+      const { serializedBody, bodyBytes, boundary } = image ? messageImage(rendered.messagePng) : {
+        serializedBody: typeof rendered === "string" ? rendered : rendered.serializedBody,
+        bodyBytes: Buffer.byteLength(typeof rendered === "string" ? rendered : rendered.text),
+        boundary: undefined,
+      };
+      if (input.maxBodyBytes !== undefined && bodyBytes > input.maxBodyBytes) {
+        throw createSdkError(ErrorCode.Denied, "errors.output_budget_exceeded");
+      }
       const digest = digestStructured({
         destination: dest.id,
         method: input.method,
         body: serializedBody,
         resultRef: input.resultRef,
+        ...(boundary && { boundary }),
       });
       const id = `egr-${randomUUID()}`;
       const intent: Intent = {
@@ -175,7 +247,8 @@ export function createRestrictedEgress(
         action: input.method,
         contentVersion: "1",
         idempotencyKey: `${input.resultRef}:${dest.id}:${input.method}:${digest.slice(0, 16)}`,
-        credentialPurpose: "delivery.send",
+        credentialPurpose: boundary ? "delivery.upload" : "delivery.send",
+        bodyBytes,
         digest,
       };
       const frozen = {
@@ -185,12 +258,17 @@ export function createRestrictedEgress(
         credential: input.credential,
         method: input.method,
         serializedBody,
+        ...(boundary && { boundary }),
       };
       if (options.stateStore) {
-        await options.stateStore.commit({
-          preconditions: [{ collection: PREPARED_EGRESS, key: id, expectedVersion: null }],
-          mutations: [{ collection: PREPARED_EGRESS, key: id, op: "put", value: frozen }],
-        }, call);
+        const related = typeof rendered === "string" || image ? undefined : rendered.transaction;
+        const transaction: StateCommit = {
+          ...related,
+          preconditions: [...(related?.preconditions ?? []), { collection: PREPARED_EGRESS, key: id, expectedVersion: null }],
+          mutations: [...(related?.mutations ?? []), { collection: PREPARED_EGRESS, key: id, op: "put", value: frozen }],
+        };
+        if (stage) stage(transaction);
+        else await options.stateStore.commit(transaction, call);
       } else {
         prepared.set(id, frozen);
       }
@@ -199,30 +277,78 @@ export function createRestrictedEgress(
 
     async dispatch(input, call): Promise<Receipt> {
       const record = await loadPrepared(input, call);
-      options.checkAuthorized(call, record.destination.id);
-      if (call.signal.aborted) {
+      if (record.serializedBody === undefined) throw createSdkError(ErrorCode.Expired, "errors.egress_body_expired");
+      const { destination, rowVersion, ...frozen } = record;
+      options.checkAuthorized(call, destination.id);
+      if (call.signal.aborted || call.scope.signal?.aborted) {
         throw createSdkError(ErrorCode.Cancelled, "errors.cancelled");
       }
-      const url = await verifyDestinationIp(record.destination);
+      const url = await verifyDestinationIp(destination);
+      const timeoutMs = destination.timeoutMs ?? 15_000;
+      const signal = AbortSignal.any([call.signal, call.scope.signal ?? call.signal, AbortSignal.timeout(timeoutMs)]);
+      const reject = (reasonCode: string): Receipt => ({
+        id: "rcpt-denied-" + record.intent.id, operationId: call.operationId, at: now(),
+        state: "rejected", reasonCode, digest: record.intent.digest,
+      });
+      const request: CredentialRequest = async (path, { json, bearer }) => {
+        const method = destination.credentialRoutes?.[path];
+        const endpoint = new URL(path, url);
+        if (endpoint.origin !== url.origin || endpoint.pathname !== path ||
+            method !== (json === undefined ? "GET" : "POST")) {
+          throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
+        }
+        await verifyDestinationIp({ ...destination, url: endpoint.href });
+        await verifyDispatch(call, destination.id);
+        signal.throwIfAborted();
+        const response = await fetchImpl(endpoint.href, {
+          method, redirect: "error", signal,
+          headers: { ...(bearer && { authorization: "Bearer " + bearer }), ...(json && { "content-type": "application/json" }) },
+          ...(json !== undefined && { body: json }),
+        });
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          throw createSdkError(ErrorCode.Denied, "errors.egress_invalid_credential");
+        }
+        return readReceiptBody(response);
+      };
+      if (record.boundary) {
+        // Image creation has no provider idempotency contract. Persist the
+        // single-use claim before any request, including credential exchange.
+        const key = { collection: PREPARED_EGRESS, key: record.intent.id };
+        if (!options.stateStore || rowVersion === undefined || record.claimed) {
+          return { ...reject("upload_already_attempted"), state: "unknown" };
+        }
+        await options.stateStore.commit({
+          preconditions: [{ ...key, expectedVersion: rowVersion }],
+          mutations: [{ ...key, op: "put", value: { ...frozen, claimed: true } }],
+        }, call);
+      }
       const authHeaders = await options.resolveCredential(
         record.credential,
-        "delivery.send",
-        record.destination.id,
+        record.intent.credentialPurpose,
+        destination.id,
+        request,
       );
-      const timeoutMs = record.destination.timeoutMs ?? 15_000;
-      const signal = AbortSignal.any([call.signal, AbortSignal.timeout(timeoutMs)]);
-      await verifyDispatch(call, record.destination.id);
+      await verifyDispatch(call, destination.id);
 
       try {
+        const body = record.boundary ? Buffer.from(record.serializedBody, "base64") :
+          options.signPayload?.(record.serializedBody) ?? record.serializedBody;
+        if (options.maxRequestBytes !== undefined && Buffer.byteLength(body) > options.maxRequestBytes) {
+          return reject("output_budget_exceeded");
+        }
+        signal.throwIfAborted();
         const resp = await fetchImpl(url.toString(), {
           method: record.method,
-          headers: {
+          headers: record.boundary ? {
+            "content-type": "multipart/form-data; boundary=" + record.boundary, ...authHeaders,
+          } : {
             "content-type": "application/json",
             "idempotency-key": record.intent.idempotencyKey,
             "x-aicr-intent-id": record.intent.id,
             ...authHeaders,
           },
-          body: options.signPayload?.(record.serializedBody) ?? record.serializedBody,
+          body,
           redirect: "error",
           signal,
         });
@@ -230,14 +356,15 @@ export function createRestrictedEgress(
           let remoteRef: string | undefined;
           let proofRef: string | undefined;
           if (options.confirmResponse) {
-            const proof = options.confirmResponse(resp.status, await readReceiptBody(resp));
-            if (!proof) return {
+            const proof = options.confirmResponse(resp.status, await readReceiptBody(resp), Buffer.byteLength(body));
+            if (proof && "rejected" in proof) return reject(proof.reasonCode ?? "provider_rejected");
+            if (!proof || "unverified" in proof) return {
               id: `rcpt-uncertain-${record.intent.id}`,
               operationId: call.operationId,
               state: "unknown",
               at: now(),
               digest: record.intent.digest,
-              reasonCode: "response_unverified",
+              reasonCode: proof?.reasonCode ?? "response_unverified",
             };
             remoteRef = proof.remoteRef;
             proofRef = proof.proofRef;

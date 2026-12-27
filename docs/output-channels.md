@@ -1,6 +1,26 @@
 # Output channels and MCP report specification
 
-This document is the user-facing module for AICodeReviewer report output. Keep it aligned with `packages/mcp-output/src/index.ts`, `packages/outputs/src/index.ts`, `packages/outputs/src/template-engine.ts`, `docs/ai/architecture.md` §3.9-§3.10, and `example/config.yaml`.
+For the plugin platform, start with the [current configuration](../example/config.plugin-platform.yaml), [output bindings](../packages/server/src/bootstrap/output-channels.ts) and [review tool contract](#agent-prompt-requirement). The legacy templates and connection examples below describe older installations.
+
+## Plugin platform delivery
+
+Every formal output goes through the same [paired hooks](design/plugin-platform/result-delivery-hooks.md). Only `delivery.prepare.before` can reduce the format list, message count or byte budgets. HTTP, script and hosted plugins keep their existing payloads. An explicit denial stops the operation. Observers receive metadata and cannot issue a second write on failure.
+
+Diagrams default to `auto` for built-in forge and IM channels. Set `diagram.mode` to `off` to disable a channel. One diagram can cover three independently evidenced findings. GitHub and GitLab receive one Mermaid block. Gitea defaults to ASCII until an operator verifies support and selects `mermaid`. IM labels default to `masked`. This setting applies only to the diagram and its caption.
+
+WeCom sends text followed by a transparent PNG after confirmation. Use `diagram.max_messages: 1` for a single text notice with ASCII. Feishu needs a same-tenant `diagram.feishu_upload` application for [image upload](https://open.feishu.cn/document/server-docs/im-v1/image/create). It posts one card with a confirmed image key. Without upload access it can send ASCII. Slack, Discord and Telegram use text. The host checks encoded sizes and preserves the complete notice before adding any diagram.
+
+Only a previously confirmed image for the same PR, channel and binding can be omitted. Text still goes out each round. Uncertain writes are never repeated to obtain a different format. Use the [report view](design/plugin-platform/review-diagram.md) to inspect the delivered format, evidence at a fixed revision, and separate diagram feedback.
+
+### Feishu custom bot receipts
+
+The [Feishu webhook protocol](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot) uses a numeric business code inside HTTP 200. AICR accepts `code: 0` or, when `code` is absent, the legacy pair `StatusCode: 0` and `StatusMessage: "success"`. Acknowledgement alone does not identify a message for reply matching. The application message API also requires `data.message_id`.
+
+An explicit refusal produces `rejected` with a reason such as `feishu_code_19021` (check the signing key and server clock), `feishu_code_19022` (source IP), `feishu_code_19024` (required keyword), `feishu_code_9499` (request format) or `feishu_code_11232` (rate limit). Missing, malformed or conflicting evidence stays `unknown`. Check the destination before taking action. Changing the parser does not reclassify or resend earlier deliveries.
+
+For unconfirmed HTTP 200 responses, the `feishu_webhook_receipt` warning records HTTP status, final request bytes and a safe reason code. It excludes the webhook URL, signature, report and response text. Text and card requests are checked against 20,000 UTF-8 bytes after JSON encoding and signing. The 3,000-byte notice budget leaves space for escaping and the envelope.
+
+Delivery diagnostics group recognized Feishu codes by stage. For example, `dispatch.feishu_code_19021` is a rejection, while `dispatch.feishu_conflicting_codes` stays unknown. Unrecognized details do not enter the stage name.
 
 ## Design goals
 
@@ -865,26 +885,10 @@ outputs:
 
 ## Agent prompt requirement
 
-The base system prompt in `prompts/system/code-reviewer.system.md` must keep the output protocol explicit:
+The [base prompt](../prompts/system/code-reviewer.system.md) and the runtime prompt agree on the division of work.
 
-- Report actionable issues through `aicr.report_problem`.
-- Use the host `Output surface` hint to select one diagram for the final summary.
-
-When a review finds actionable problems, `aicr.publish_summary` can include one compact Mermaid flowchart. GitHub, GitLab and Gitea/Forgejo keep the fenced source for native rendering. For an IM-only route, AICR checks the configured adapters. Full reports and reports without a usable details link can include a local PNG. Linked `brief` and `titles` messages omit the diagram.
-
-Use one fenced Mermaid flowchart for native or image-capable channels. Reserve ASCII for text-only IM. A full image report can also convert a standalone chain like `Entry -> Service -> Store` or a simple chain in a text fence. Keep the chain separate from prose and code examples.
-
-For Feishu, grant [image upload](https://open.feishu.cn/document/server-docs/im-v1/image/create) to the app identity used by the tenant token. A user grant alone does not cover the bot. With hosted diagnostics enabled, expand **Channel delivery** in recent runs to check image placement, missing source, renderer limits or upload rejection. A confirmed text message can still have an image failure. Older receipts may lack these details.
-
-- Feishu apps upload the image and insert a zoomable image into the card. A Feishu webhook can set `image_connection` to the name of an enabled `im.connections` Feishu app in the same tenant with image upload permission.
-- WeCom bots keep Markdown and mentions, then send the original image and any configured mobile reminder separately. WeCom apps use temporary media. No public image URL is needed.
-- Text-only destinations, including the current Slack, Telegram and Discord report adapters, receive a compact text flow. A definite upload rejection allows text fallback. If a write has an unknown outcome, check the platform before retrying.
-
-Use a short `flowchart TD` with 2–10 nodes, up to two nodes per row and simple `-->` arrows. The local renderer uses Noto Sans SC at 3× density (1500 pixels wide), without a public rendering service. Limit each node label to 96 characters and edge label to 12. The local parser accepts up to 14 edges and 3072 bytes of source. Quote code labels as in `A["Client::Run"] --> B["worker->Flush()"]`. Long names wrap within the node. Keep directives, remote resources and HTML out of the diagram.
-
-For a failure branch, use `A -->|"missing row"| B["Skip item"]`. The local renderer also recognizes dotted arrows, database nodes such as `D[("Table")]` and quoted edge labels. It ignores simple color declarations. For older IM reports, an isolated list of connected arrows can become one image. Put one relationship on each line and reuse the same name for a shared node.
-
-If a label contains unsupported characters, the text fallback uses its node ID or omits the edge caption. It shortens oversized labels. When the graph itself cannot be parsed, the report retains readable relationships only when safe to extract. **Channel delivery** distinguishes size limits, long labels, unsupported characters and syntax errors.
+- Report each actionable issue through `aicr.report_problem`. When its schema advertises `impact`, include only directly supported relationships. Cite a file, side and visible line for each edge and reference the risk by local ID.
+- Keep `aicr.publish_summary` readable on its own. The host selects the chart, converts channel labels, validates evidence and calls `Port.ReportDiagram` without an extra model request. It accepts only a narrow subset of legacy summaries for evidence matching.
 
 - Use `aicr.skip` when no actionable result should be dispatched, including empty/no-reviewable-code changes.
 - Use `aicr.fetch_more_context` only for bounded, justified source-context gaps.

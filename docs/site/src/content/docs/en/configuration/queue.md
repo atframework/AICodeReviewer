@@ -42,6 +42,20 @@ Set `plugin_platform.host.excluded_push_branches` to a list of exact branch name
 
 After authentication and repository authorization, a matching GitHub, Gitea or GitLab push receives a successful response. The event is recorded as `ignored` with reason `excluded_push_branch`. It creates no review or model request. Tags, pull requests, merge requests, manual reviews and existing jobs are unaffected.
 
+## Background evaluation delays
+
+When the budget or a model slot is unavailable, `review.evaluate` jobs and
+`knowledge.audit` shadow samples keep their queue key and receipts. The first
+`errors.background_model_deferred` waits one minute. If the previous claim
+also deferred, the total claim count sets the delay. Jobs blocked from the
+start wait 1, 2, 4, 8, 16 and then 30 minutes between claims. The delay stays
+at 30 minutes until the reason changes.
+
+Workers check availability when the job is next due. Restoring the budget
+does not wake it immediately. An extraction shadow's next check is capped at
+the original sample expiry. Expired samples finish without a model call.
+These delays are independent of `queue.retry` and the periodic audit schedule.
+
 ## Automatic commit schedules
 
 Git push, P4 `change-commit`, and SVN `post-commit` events wait 300 seconds by

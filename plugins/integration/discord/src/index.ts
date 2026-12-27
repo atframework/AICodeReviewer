@@ -55,6 +55,7 @@ const DISCORD_WEBHOOK_TEXT_LIMIT = 2000;
 const DISCORD_SUPPRESS_EMBEDS = 1 << 2;
 
 export const discordIncomingWebhook = {
+  maxBodyBytes: DISCORD_WEBHOOK_TEXT_LIMIT,
   payload(text: string, notice?: DeliveryNotice) {
     return { content: formatDeliveryNotice(text, DISCORD_WEBHOOK_TEXT_LIMIT, notice),
       allowed_mentions: { parse: [] }, flags: DISCORD_SUPPRESS_EMBEDS };

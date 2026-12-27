@@ -87,6 +87,61 @@ plugin_platform:
 
 Telegram 使用 `@aicr/plugin-integration-telegram`。`webhook_url_env` 指向存放完整 `sendMessage` URL 的环境变量，URL 包含机器人令牌。将数字聊天 ID 加引号填入 `telegram_chat_id`。回执同时返回配置的聊天 ID 和大于零的消息 ID 时，AICR 才确认投递。[Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
 
+## 评审图示
+
+新受理的评审在支持图示的 `plugin_platform.workspaces.<id>.outputs.channels[]` 通道默认使用 `diagram.mode: auto`。**升级后，企业微信群机器人可能发送两条消息。** 只收一条时设置 `diagram.max_messages: 1`。要关闭某个通道的图示，设置 `diagram.mode: "off"`。启用前已受理的评审不会补发图片。
+
+AICR 按风险从高到低选择最多三个有可核实关系的问题。一张图可以分区展示流程、可能的事件时序或状态迁移。图中编号对应报告中的问题。覆盖不完整的警告仍适用于整份评审。没有合格证据时省略图示。
+
+| 目标 | 自动模式 | 其他选择 |
+| --- | --- | --- |
+| GitHub 和 GitLab 评论及托管工单 | 在正文中嵌入 Mermaid | 选 `ascii` 强制使用文字图。 |
+| Gitea | 文字图 | 确认仓库支持渲染后可选 `mermaid`。 |
+| 飞书 Webhook | 上传应用可用时发一条图文卡片 | 未配置应用时在摘要内附文字图。 |
+| 企业微信群机器人 | 正文确认后再发 PNG 原图 | 设置 `max_messages: 1` 后在摘要内附文字图。 |
+| Slack、Discord 和 Telegram | 一条摘要内附文字图 | 选 `"off"` 关闭。 |
+
+下面的配置让企业微信只发一条消息，并为飞书启用图片上传。请把两个示例 ID 换成同一租户中的实际值，密钥保存在部署环境中。
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          - id: changes
+            plugin_id: '@aicr/plugin-integration-wecom'
+            webhook_url_env: AICR_PAYMENTS_WECOM_URL
+            diagram: { max_messages: 1 }
+          - id: review
+            plugin_id: '@aicr/plugin-integration-feishu'
+            webhook_url_env: AICR_PAYMENTS_FEISHU_URL
+            diagram:
+              mode: auto
+              labels: masked
+              feishu_upload:
+                app_id: cli_example
+                tenant_id: example_tenant
+                app_secret_env: AICR_PAYMENTS_FEISHU_APP_SECRET
+                scope: im:resource:upload
+```
+
+### 授权飞书上传
+
+1. 在 Webhook 所属租户为自建应用启用[机器人](https://open.feishu.cn/document/client-docs/bot-v3/obtain-bot-info.md)。给应用授予[图片上传](https://open.feishu.cn/document/server-docs/im-v1/image/create.md)权限 `im:resource:upload` 或 `im:resource`，在通道中填写已获准的权限。
+2. 授予 `tenant:tenant:readonly` 权限以[查询租户](https://open.feishu.cn/document/server-docs/tenant-v2/query.md)，在 `tenant_id` 填写实际的 `tenant_key`。AICR 在发送时获取[租户令牌](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal.md)，核对租户和机器人状态后才会上传图片。
+3. 应用密钥和 `webhook_signing_secret_env` 分开保存。上传确认后，用返回的 `image_key` 设置[卡片图片组件](https://open.feishu.cn/document/feishu-cards/card-json-v2-components/content-components/image.md)，由 Webhook 发送消息。上传权限不授予发消息或处理反馈的资格。
+
+飞书[图片上传](https://open.feishu.cn/document/server-docs/im-v1/image/create.md)限制为每秒 50 次、每分钟 1,000 次。消息用 PNG 不能为空，最多 10 MB，分辨率不超过 12,000 × 12,000 像素。每个租户的单个[自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot.md)每秒最多发送 5 次，每分钟最多 100 次。上传和发送消息各有独立回执。
+
+### 排查图示缺失
+
+- 检查通道配置和 [Hook 执行链](/zh-cn/start/dashboard/#排查-hook)。群消息默认使用 `masked`，图示用别名代替数据对象和字段，仍可能显示简短函数名。仓库目标默认使用 `symbols`。这些选项不改变通知正文。
+- 宿主优先保留报告编号和正文。渲染受限或空间不足时，会尝试减少分区、改用 ASCII 或省略图示。正文在本地按 UTF-8 计量，飞书上限为 3,000 字节，企业微信为 2,048 字节。[飞书 Webhook 限制](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot.md)适用于整个请求，AICR 按含签名在内的 20,000 字节上限检查。
+- PNG 在本地生成，上限为 1,800,000 字节。企业微信接收原图的 Base64 和 MD5 校验值。启用两条消息前请核对[企业微信群机器人说明](https://developer.work.weixin.qq.com/document/path/91770)，并在目标群验证。平台当前的图片上限和显示效果尚未核实。
+- 同一合并请求再次评审时，同一群通知目标已确认收过相同附图，本轮可能省图。当前报告仍保留证据。请分别检查上传、正文和附图回执。响应丢失时避免重发图片或正文。若仅上传状态不明且尚未发过群消息，仍可能收到文字摘要。
+- 飞书图片上传接口明确返回 HTTP 401、403 或 429 时，本次投递会停止。请先检查应用权限或限流情况，系统不会改发文字来绕过拒绝。
+
 ## 绑定已审核的 SDK 输出插件
 
 从 `plugin_instances` 选择经部署锁文件批准的实例。插件清单声明 `output` 贡献和 `egress` 依赖，锁文件的 `allowedDestinations` 列出通道 ID。插件使用通道 ID 获取 `Port.Egress`，宿主用自己保存的评审报告生成 JSON 请求，按已登记的地址发送。插件依次实现 `prepare`、`send`，以及可选的 `reconcile`。开启对账时同时配置同源的 `status_endpoint`。

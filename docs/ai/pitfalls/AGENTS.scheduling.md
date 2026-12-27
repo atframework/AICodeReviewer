@@ -3,6 +3,14 @@
 Read only the relevant section when changing server reception, retries,
 automatic commit batches, PR windows, or deferrals.
 
+## Immediate queue claims in tests
+
+A worker that claims a job immediately after enqueue can occasionally see an empty
+queue. SQLite's millisecond timestamp may trail the host's due time by a tick.
+Give the SQLite test store and producer the same clock and assert the claim
+before checking the side effect. See the edit-during-classification case in
+`packages/server/test/v12-feedback.test.ts`. Leave production lease timing intact.
+
 ## Push branch exclusions
 
 A documentation publish can send a second push for generated files. Apply
@@ -11,6 +19,18 @@ route resolution and repository authorization. Compare the normalized push
 branch exactly. Tags retain their namespace and pull requests have their
 own target kind. An ignored receipt must not appear as a review run.
 See `push-branch-exclusions.test.ts`.
+
+## Simultaneous Git pushes
+
+Branch and annotated tag deliveries can reach the same clone concurrently.
+Git can install objects before losing a tracking-ref lock. Read the requested
+commits again even when that fetch fails. A branch fetch with `--no-tags`
+can still leave the tag object missing. Use the exact signed tag ref after
+workspace and repository authorization. Verify its object or peeled commit
+against the delivered SHA. Keep the fetch hint out of the admission digest
+and reject caller-supplied hints. Attribute failures to a repository only
+after the host confirms the binding. Check the lock, signed deliveries and
+unchanged replay keys in `v121-source.test.ts`.
 
 ## Review retries and receipts
 
@@ -27,6 +47,13 @@ the journal still says sending. Check conflicts, crashes, cancellation
 and late replies in `v12-retry-takeover.test.ts`.
 
 ## Background model calls
+
+With zero evaluation budget, a fixed one-minute retry led to hundreds of
+claims per job without a provider call. For `review.evaluate` and extraction
+shadows only, use `backgroundRetryAt` on the same job. Its first delay is
+one minute. Repeated deferrals use the persisted claim count, capped at
+30 minutes. Keep the original shadow expiry and recheck access on recovery.
+See `background-charge-queue.test.ts` and `v122-knowledge-audit.test.ts`.
 
 Repeat processing of an invalid routing reply replays the same bytes. Parse
 only the returned body inside the syntax error handler and record the

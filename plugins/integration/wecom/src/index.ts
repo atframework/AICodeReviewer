@@ -86,6 +86,7 @@ const FEEDBACK_COLLECTION = "wecom_feedback_events";
 const WECOM_WEBHOOK_TEXT_BYTES = 2048;
 
 export const wecomIncomingWebhook = {
+  maxBodyBytes: WECOM_WEBHOOK_TEXT_BYTES,
   payload(text: string, notice?: DeliveryNotice) {
     return { msgtype: "text", text: { content: formatDeliveryNotice(text, WECOM_WEBHOOK_TEXT_BYTES, notice) } };
   },

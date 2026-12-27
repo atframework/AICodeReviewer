@@ -1,5 +1,13 @@
+import { z } from "zod";
+
+export const issueDiagnosisSchema = z.strictObject({ items: z.array(z.strictObject({
+  index: z.number().int().nonnegative(), outcome: z.enum(["monitor", "investigate", "uncertain"]),
+  confidence: z.number().min(0).max(1), note: z.string().trim().min(1).max(1024),
+  nextStep: z.string().trim().min(1).max(1024),
+})) });
+
 export type AdminIssueCategory = "agent" | "model" | "tool" | "delivery" | "loop_guard" | "interruption";
-export type AdminIssueStatus = "open" | "resolved" | "withdrawn" | "closed";
+export type AdminIssueStatus = "open" | "observing" | "resolved" | "withdrawn" | "closed";
 export type AdminAuditType = "auth" | "timeline" | "config" | "improvement" | "feedback" | "knowledge";
 
 export interface AdminIssueSignal {
@@ -23,6 +31,19 @@ export interface AdminIssueDisposition {
   readonly verifiedVersion?: string;
 }
 
+export interface AdminIssueAnalysis {
+  readonly source: "evidence" | "model" | "system";
+  readonly outcome: "recovered" | "monitor" | "investigate" | "deferred" | "unavailable" | "uncertain";
+  readonly at: number;
+  /** Recovered requests and unconfirmed costs can overlap. */
+  readonly recovered: number;
+  readonly pendingCost: number;
+  readonly note?: string;
+  readonly nextStep?: string;
+  readonly reason?: string;
+  readonly confidence?: number;
+}
+
 export interface AdminIssueCard {
   readonly cardId: string;
   readonly workspaceUid: string;
@@ -36,6 +57,7 @@ export interface AdminIssueCard {
   readonly lastAt: number;
   readonly buildVersion: string;
   readonly status: AdminIssueStatus;
+  readonly analysis?: AdminIssueAnalysis;
   readonly version: number;
   readonly verifiedVersion?: string;
   readonly history: readonly AdminIssueDisposition[];

@@ -14,9 +14,9 @@ After sign-in, the server persists only the SHA-256 digest of the session ID in 
 
 ## Switch workspaces and views
 
-Once signed in, the global top bar shows the application title, an authorized workspace selector (switching workspaces refreshes every panel), the active config generation badge (`File baseline (v1.0.0)` when no database revision has been published yet), an in-place `zh-CN`/`en` language switcher, the signed-in user and role badge, and a sign-out button.
+After you sign in, the top bar shows the application name, workspace, account and role. Use it to switch between authorized workspaces, change languages, refresh the dashboard or sign out.
 
-On a small screen, expand **Menu** to view your account, role and configuration generation. Switching workspaces resets the selection and cancels outstanding requests. The dashboard has 13 tabs.
+On a small screen, expand **Menu** to view your account and role. Switching workspaces resets the selection, cancels outstanding requests and refreshes the panels. The dashboard has 13 tabs.
 
 1. **Overview**: workspace review totals, success rate and findings count, active workers and model slot usage, daily spend and background budget, service health and mounted route count, operational alerts, and recent reviews.
 2. **Projects**: every workspace authorized for the current user, including Git/SVN/P4 repository bindings, language, model chain, knowledge bases, enabled output channels, and latest review, with search filtering and one-click workspace switching.
@@ -38,6 +38,8 @@ Switch between **Plugins** and **Routes**. Each page has 20 entries by default, 
 
 ## Publish a revision or migrate an earlier record
 
+Open **Config** to check the file baseline and published database revision below the heading. The baseline is the configuration file's schema version. **None active** means the service is using the file configuration. **Effective field sources** counts fields by source for the selected layer. Expand the effective configuration to inspect individual fields. Editing the form or JSON adds an **Unsaved changes** indicator beside the heading until you publish or discard the draft.
+
 Platform administrators manage host model bindings and shared defaults. Workspace administrators may edit permitted overrides for their own workspace. Select the workspace and layer, then check the effective values and their sources. Define a shared chain once in `plugin_platform.defaults.model_chains`. An override replaces a named chain in full. Include every candidate, its reasoning effort and the retry limit you want to keep.
 
 Search effective values by field, override, change or error. The form and JSON editor share one draft. After editing JSON, choose **Apply JSON to form**. Use the dedicated fields for credentials. When switching bindings, choose an effort supported by that model. Leave the output limit empty to use the available model capacity, context and budget. Expand the model changes to compare each candidate's capacity and input and output rates. The editor retains your draft on conflict. Record the changes you want to keep before refreshing.
@@ -53,7 +55,17 @@ Before entering webhook secrets or tokens, set the same deployment variable `AIC
 
 ## Resolve issues and inspect the audit log
 
-**Improvements & global evaluation** groups incidents by workspace, category, reason code and stage. Check the count, affected models, review IDs and build versions before recording a fix, verification method and verified version. Duplicate events count once. Late events from older builds still count. The first recurrence in a later build reopens the card and retains the full disposition history. On `409`, reload the card and check its latest state before retrying.
+Open **Issues & dispositions** under **Improvements & global evaluation**. The list defaults to open cards. Select the workspace and time range to filter cards by their last occurrence. The heading counts matching cards. Each card groups events by workspace, category, reason code and stage. Its lifetime count includes events before the selected range. Duplicate events count once. Late events from older builds still count.
+
+To opt in, add `issue_diagnosis: { enabled: true }` under `plugin_platform.host` in the file and restart. Every five minutes the worker checks new and existing cards with no new event in the last five minutes. Recurring incidents also qualify 15 minutes after the first event or last attempt. Later batches include only new events. Older responses without completion evidence provide context only. It moves a card to monitoring when each failure has a later complete response for the same logical request and all charges are accounted for. It groups the remaining cards by workspace and sends up to 12 at a time to `feedback.classification_chain`. The model sees categories, known stages, reason codes and counts. It cannot modify repositories or configuration, resend messages or settle charges.
+
+Diagnostics share background slots and have separate accounting with no default spending cap. Set `issue_diagnosis.daily_cost_micros` to limit spending. A monitoring recommendation must meet `feedback.confidence_threshold`. Pending charges, delivery incidents and interruptions stay open. A new event reopens a monitored card. A manual decision takes precedence over an outstanding model reply.
+
+Choose **Automatic monitoring** to see issues the system continues to track. Monitoring leaves the card open for further action. Check the analysis source, time and suggested action. A successful retry can leave the cost of an earlier request unconfirmed. Pending calls do not establish how much was charged. If delivery is uncertain, check the platform receipt before resending.
+
+If the diagnostic budget or available slots run out, the system retries later. It does not automatically resend an interrupted diagnosis or one with unconfirmed costs. If a model chain is missing, check the chain configured for feedback classification.
+
+Choose **All statuses** or a specific status to find earlier cards. Older cards may have no automated analysis. To act manually, switch to the card's workspace and expand **Manual action (optional)**. Resolving an issue requires a note, verification evidence and the verified version. You can also close or withdraw a card. The first recurrence in a later build reopens the card and retains its disposition history. On `409`, refresh and check the latest state before retrying.
 
 Members with review read access and configuration write access can label routing decisions for the selected workspace. Open the report, select the complexity and mark confirmed high risks before submitting the final label. The shadow prediction stays hidden. Only labeled tasks contribute to comparisons. Tier errors count tasks, while missed high risks count individual risks. Quality results produced jointly by several models appear under `mixed_fallback`. Calls, usage and cost remain with the models that ran.
 
@@ -67,6 +79,8 @@ Filter the **Audit log** by sign-in activity, sensitive content access, configur
 
 In **Live & Replay**, select a review, then select a plan version, node, and event. The event body shows the material recorded for that step, including the model input and output, tool calls and results, and checkpoints where available. The host applies secret masking and audits access to each body.
 
+Review diagrams mask detected secrets in titles and labels. With `source:read` access, select an edge to inspect the code at the reviewed revision. Removed edges show the old file at the diff base. Audit records for diagram and source views omit file paths and source text.
+
 Members with review read access can inspect details in that workspace. By default, the service retains details for seven days from the end of analysis. Set `retention.execution_details_days` globally or per workspace. An expired detail request returns HTTP 410 while retaining the minimal reconciliation summary. See the [configuration reference](/en/reference/config-fields/).
 
 On mobile, selecting a run opens its events. Choose **Tasks & input** to switch nodes. Open an event to read its body and close it to return focus to that row. Scrolling back pauses following. Choose **Latest** to resume. The timeline shows up to 100 events per segment. Search by keyword or filter by stage or failure. Event links include the run ID and sequence.
@@ -75,11 +89,33 @@ The event stream resumes from the last contiguous sequence. The browser reconnec
 
 With the `review:steer` or `review:followUp` permission, you can send a message to an active primary review or specialist node. A steering message joins the session after the current batch of tools finishes. A follow-up starts once the current loop settles. The panel shows whether the message was accepted, added to the session, or discarded. Pending messages expire after 30 minutes or when authorization is revoked. If the node advances before submission, check the current target and submit again.
 
+## Diagnose hooks
+
+1. Open **Live & Replay**, choose the review and select **Hook execution**. Find the operation, destination and attempt. A denial before `result.commit` can explain a missing report. A denial during `delivery.prepare` affects that target. Compare the initial and effective limits when a [diagram](/en/configuration/outputs/#review-diagrams) is missing.
+2. Check the host outcome and receipt separately. A completed hook chain can still have an `unknown` provider receipt. An `after` observer error cannot undo a successful write. Look for a separate `delivery.reconcile` attempt if the adapter supports it. Avoid resending while the result is unknown.
+3. In **Improvements & global evaluation → Hook performance**, compare the last 24 hours, 7 days or 30 days with the preceding interval of equal length. Latencies are histogram upper bounds. Check sample counts before comparing P95 or P99. Fewer than 20 or 100 samples respectively, missing timings, or a changed plugin, timeout or policy can make the comparison unreliable.
+
+### Try a candidate policy
+
+Open **Hook policy trials** in the same view. Starting or stopping a trial requires `config:write` and `review:read` in that workspace.
+
+- Enter a candidate version, operations, sample percentage, review limit (at most 1,000) and deadline within 30 days. The optional channel filter takes short names such as `feishu` or `wecom`. Each workspace can have one active trial.
+- Define the entire candidate before policy in up to 32 rules. For example, limit `delivery.prepare` to one message on `wecom`. Preview and then start. Only newly admitted reviews can enter the sample. A trial never renders an image, writes to the destination or publishes its rules.
+- Compare the first decision that differs. Check the number of incomparable or interrupted samples before interpreting the impact report. Details include retries, while the summary counts the first attempt per operation. Stopping, expiration, loss of permission or a change to the active policy ends the comparison. Publishing a change still requires a separate approval.
+
+### Review diagram feedback
+
+On a saved report, identify the whole diagram or a particular finding and, if needed, an element. In an authorized reply to the original message, start with `incorrect diagram #2` or `incomplete relationship whole diagram`. Use one displayed target. Quoted text and fenced code do not count. Missing or ambiguous links cannot authorize a change.
+
+A workspace or platform administrator checks the finding, evidence and delivery before confirming or dismissing feedback. A confirmed relationship error can suspend the same evidence in subsequent diagrams. A layout decision applies to the affected channel and format. Correct or revoke an earlier confirmation when appropriate. A diagram opinion does not decide whether the finding is valid.
+
 ## Costs and data retention
 
 **Budget & Retention** shows the workspace's current UTC day, formal review spend, background limit, settled usage, open reservations, and calls with unknown cost. The capacity line shows active model requests by purpose and formal requests waiting for a slot. The same view lists plugin datasets pending purge, datasets whose purge was verified, and the retention period after plugin uninstall. Viewing these figures requires configuration read access.
 
-Expand **Background holds and settlements** to see open calls across UTC days. Select a date or enter the original UTC date and physical call ID to check the settlement. Calls with unknown costs still need reconciliation. Reclaimable space remains unknown if the dataset provides no size estimate.
+Expand **Holds and settlements** to see open calls across UTC days. You need both configuration and review read access in the selected workspace. **Ledger** defaults to **Background tasks**. Choose **Issue diagnosis** to inspect its separate charges. Diagnosis uses background maintenance slots and leaves the background budget above unchanged.
+
+Select a date or enter the original UTC date and physical call ID to check a settlement. Paging and **All open holds** stay within the selected ledger. Switching ledgers clears the call ID and returns to the first page for the selected date. Calls with unknown costs still need reconciliation. Reclaimable space remains unknown if the dataset provides no size estimate.
 
 In **Templates**, filter by name or language and show only mismatches to find missing translations. On mobile the preview button appears at the top of each entry.
 
@@ -140,11 +176,11 @@ Every `/api/admin/*` endpoint accepts both a signed-in session cookie (with Same
 | `POST /api/admin/config/reset-baseline` | Confirm restoration of the file baseline for the selected layer |
 | `GET /api/admin/config/history` | Cursor-paginated legacy records and managed revisions |
 | `GET /api/admin/config/export.yaml` | Export redacted YAML for the selected layer |
-| `GET /api/admin/improvements` | Filter issue cards, including `workspace=all` |
+| `GET /api/admin/improvements` | Filter issue cards by `workspace`, `status`, `from` and `to`. Supports `workspace=all` and `status=observing`. |
 | `GET /api/admin/improvements/<cardId>` | Read one card and its disposition history |
 | `POST /api/admin/improvements/<cardId>/<action>` | Submit `version` with `resolve`, `withdraw` or `close` |
 | `GET /api/admin/audit` | Filter by `type`, `query`, `from` and `to` with millisecond timestamps. Page with `cursor` and `limit` |
-| `GET /api/admin/budget/reservations` | Query receipts by `utcDate`, `physicalCallId` and `offset`. Omit the date for open holds |
+| `GET /api/admin/budget/reservations` | Query background receipts by default or add `account=diagnosis` for issue diagnosis. Filter by `utcDate`, `physicalCallId` and `offset`. Omit the date for open holds |
 | `POST /api/admin/knowledge/recovery` | Preview a maintenance delta. To confirm, submit the returned `previewId` as `confirm` |
 | `GET /api/admin/feedback/access` | Applications, reader exceptions and visible account bindings for the workspace |
 | `POST /api/admin/feedback/access` | Grant or revoke exceptions, start a two-channel challenge or unlink an account |

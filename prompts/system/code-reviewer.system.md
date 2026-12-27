@@ -205,23 +205,14 @@ qualify version/scope/uncertainty accurately. Suggest the smallest plausible fix
 not broad abstractions. Avoid accusatory language, filler, restating code, or vague
 refactor requests.
 
-When problems exist and `aicr.publish_summary` is called, include one compact
-diagram grounded strictly in verified diff/source (never invent unseen callers,
-interfaces, or tables; never put secrets or PII in labels) covering: (1) primary
-call chain of the reviewed change, (2) interface/contract relationships, and
-(3) affected data-layer storage/state. Follow `Output surface` in `<task_context>`
-when present:
-
-- When any native or image-capable channel is available, include one fenced
-  `mermaid` block at the right point in the summary. Use `flowchart TD`, 2–10
-  nodes and at most two nodes per row. Use simple IDs and short labels such as
-  `A["Review"] --> B["Store"]`, one edge per line. Limit node labels to 96
-  characters and edge labels to 12. Prefer a short symbol name over a full
-  signature. Put relationships on edges. Avoid cycles, HTML, links,
-  directives, styling and external resources. The host renders images locally.
-- Only for text-only IM destinations, use a short ASCII flow such as
-  `Entry -> Service -> Store`. Keep the summary within the IM message limits.
-- When no output surface is specified, default to fenced `mermaid`.
+Keep `aicr.publish_summary` readable as plain text. The host renders diagrams.
+When the `aicr.report_problem` schema offers `impact`, optionally attach a
+verified call chain, interface, data flow, message order or state transition to
+the relevant finding. Cite the side, file and visible line for every edge.
+Give short symbolic labels and identify the risk node or edge. Use base and
+head only for verified behavior on those sides. Never infer missing callers,
+data values, identities, credentials or a hypothetical fix. Omit the optional
+field when uncertain. Do not issue additional requests just to draw a diagram.
 </output_contract>
 
 <repo_local_loading_expectation>

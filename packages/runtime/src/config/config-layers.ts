@@ -169,6 +169,24 @@ function destination(value: Fields): string {
     "telegram_chat_id", "webhook_url", "webhook_url_env"].map((name) => value[name] ?? null));
 }
 
+// Replacing the channel array can omit the deployment-owned Feishu binding. An
+// admin may keep it on the very same webhook, but never name an env var, switch
+// the tenant/application, or attach the credential to a different destination.
+function preserveDiagramUpload(prior: Fields | undefined, row: Fields) {
+  const diagram = object(row.diagram) ? row.diagram : {};
+  const upload = prior && object(prior.diagram) && prior.diagram.feishu_upload;
+  if (!prior || !object(upload) || destination(prior) !== destination(row)) {
+    if (diagram.feishu_upload !== undefined) denied();
+    return;
+  }
+  if (prior === row) return;
+  if (diagram.feishu_upload !== undefined) {
+    const { app_secret_env: _secret, ...visible } = upload;
+    if (digestStructured(diagram.feishu_upload) !== digestStructured(visible)) denied();
+  }
+  row.diagram = { ...diagram, feishu_upload: structuredClone(upload) };
+}
+
 function guardDestinations(before: unknown, after: unknown): void {
   if (Array.isArray(after)) {
     const previous = Array.isArray(before) ? before : [];
@@ -184,6 +202,7 @@ function guardDestinations(before: unknown, after: unknown): void {
           }
         }
       }
+      if (row.plugin_id === "@aicr/plugin-integration-feishu") preserveDiagramUpload(prior, row);
       guardDestinations(prior, row);
     }
     return;

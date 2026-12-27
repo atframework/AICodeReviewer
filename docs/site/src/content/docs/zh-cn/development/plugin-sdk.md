@@ -19,66 +19,71 @@ AICodeReviewer 新插件平台将模型、代码仓、触发入口、评审策�
 
 ## 编写独立插件
 
-下面示例展示如何在独立工程中仅安装 `@aicr/plugin-sdk`，实现一个同时声明可选 `reconcile` 对账能力的 HTTP 输出插件：
+下例的 HTTP 入口只使用为当前通道批准的受限出口。在 `aicr.plugin.json` 中声明 `output` 端口的 `webhook` 贡献，把 `channel` 绑定到获准的通道 ID。宿主提供报告、应用当前预算，在发送前冻结请求。仅当绑定支持状态查询时才公开 `reconcile`。
 
 ```typescript
-import {
-  definePlugin,
-  Port,
-  type Delivery,
-  type DeliveryInput,
-  type StoredIntent,
-  type Call,
-} from "@aicr/plugin-sdk";
+import { definePlugin, Port, type BindingId, type ContributionId } from "@aicr/plugin-sdk";
+import type { Delivery } from "@aicr/plugin-sdk/contracts/output";
 
-export const customHttpOutputPlugin = definePlugin({
-  manifest: {
-    id: "acme.output.webhook",
-    version: "1.0.0",
-    sdkRange: "^1.0.0",
-    capabilities: [{ port: Port.Delivery, name: "webhook" }],
-    permissions: ["egress:http"],
-  },
-  setup(ctx) {
+export default definePlugin<{ channel: BindingId }>({
+  async activate(ctx) {
+    const id = ctx.config.channel;
+    const egress = ctx.use(Port.Egress, id);
     const delivery: Delivery = {
-      async prepare(input: DeliveryInput, _call: Call) {
-        return {
-          ok: true,
-          value: {
-            intentId: input.deliveryKey,
-            deliveryKey: input.deliveryKey,
-            runId: input.runId,
-            target: input.target,
-            payloadHash: input.payloadHash,
-            status: "prepared",
-          },
-        };
+      prepare(input, call) {
+        return egress.prepare({
+          resultRef: input.resultRef, destination: id, credential: id,
+          template: "review-report" as BindingId, method: "POST",
+        }, call);
       },
-      async send(intent: StoredIntent, _call: Call) {
-        return {
-          ok: true,
-          value: {
-            intentId: intent.intentId,
-            status: "delivered",
-            externalRef: `remote:${intent.deliveryKey}`,
-          },
-        };
-      },
-      async reconcile(intent: StoredIntent, _call: Call) {
-        return {
-          ok: true,
-          value: {
-            intentId: intent.intentId,
-            status: "delivered",
-            externalRef: `remote:${intent.deliveryKey}`,
-          },
-        };
+      send(intent, call) {
+        return egress.dispatch({ intentId: intent.id, digest: intent.digest }, call);
       },
     };
-    ctx.provide(Port.Delivery, "webhook", delivery);
+    const status = egress.status?.bind(egress);
+    if (status) delivery.reconcile = (intent, call) =>
+      status({ intentId: intent.id, digest: intent.digest }, call);
+    ctx.provide(Port.Output, "webhook" as ContributionId, delivery);
   },
 });
 ```
+
+## 评审结果与投递钩子
+
+在清单的 `hooks` 数组逐项声明操作和阶段，所需权限同时写入清单和当前工作区的安装审批。激活时用 SDK 的 `Hook` 常量注册处理函数。每项操作都配对执行 `before` 检查与 `after` 只读观察。
+
+| 操作 | 宿主动作 |
+| --- | --- |
+| `result.validate` | 校验候选报告，选择有证据的关系。 |
+| `result.commit` | 同时提交报告和各个获准目标的待投递任务。 |
+| `delivery.prepare` | 计算展示内容，冻结一个投递意图，不发送。 |
+| `delivery.send` | 对已保存意图执行一次发送。上传和独立附图分别记录尝试。 |
+| `delivery.reconcile` | 写入结果不明且目标支持对账时，查询原意图的状态。 |
+
+下面的独立策略插件需要声明 `operation: "delivery.prepare"` 和 `phase: "before"`。它只收紧企业微信的消息上限，目标和报告保持不变。
+
+```typescript
+import { Decision, definePlugin, Hook } from "@aicr/plugin-sdk";
+
+export default definePlugin({
+  async activate(ctx) {
+    ctx.on(Hook.DeliveryPrepareBefore, async (input) => {
+      if (input.channel !== "wecom" || input.maxMessages !== 2) {
+        return { action: Decision.Pass };
+      }
+      return { action: Decision.Patch, expectedDigest: input.digest, changes: { maxMessages: 1 } };
+    });
+  },
+});
+```
+
+前置钩子可以放行或拒绝。上述操作中只有 `delivery.prepare.before` 可以提交补丁。使用当前输入的摘要值，将 `maxBodyBytes` 或 `maxMessages` 调低至正整数，将 `maxImageBytes` 调低至非负整数，或将 `formats` 收紧为当前候选格式的不重复子集。空列表会关闭图示。无效补丁无法改写已冻结的意图。
+
+通过 `operationId` 和 `attemptId` 关联每次尝试。后置观察器先检查 `outcome.state`，发送操作执行成功后还需查看返回的回执状态。平台回执仍可能是 `unknown`。观察器不能批准重发。修改正式安装前，可先[查看执行链或试运行策略](/zh-cn/start/dashboard/#排查-hook)。
+
+### 本地图示渲染器
+
+`@aicr/plugin-sdk/contracts/diagram` 定义 `ReportDiagram.render`。内置插件 `aicr.output.review-diagram` 在 `Port.ReportDiagram`（`report.diagram`）提供 `review-diagram`。宿主先选取关系并过滤标签，渲染器不接收源码行、网络凭据或投递目标。它返回单个带围栏的 Mermaid 块、无围栏的 ASCII、透明 PNG，或附有原因的 `none`。宿主决定[最终呈现方式](/zh-cn/configuration/outputs/#评审图示)。通用 HTTP、脚本和外部绑定的输出插件沿用原有载荷协议。
 
 专项评分插件只需实现 `Scorer` 端口的 `score` 方法，抽样分组、独立样本隔离、对比执行与费用归属均由宿主统一调度。
 

@@ -15,6 +15,7 @@ import {
 } from "@aicr/runtime";
 
 import { auditMutation } from "../bootstrap/diagnostics.js";
+import { configureDiagramFeedback, parseDiagramMarker } from "./diagram-feedback.js";
 import { configureFeedbackAccess, type FeedbackActor, type FeedbackRepository, type PermissionDecision } from "./feedback-access.js";
 
 const TOPIC = "review.feedback.classify";
@@ -30,7 +31,7 @@ const denied = () => createSdkError(ErrorCode.Denied, "errors.feedback_denied");
 const conflict = () => createSdkError(ErrorCode.Conflict, "errors.feedback_version_changed");
 const invalid = () => createSdkError(ErrorCode.InvalidContract, "errors.feedback_invalid");
 
-interface Report {
+export interface FeedbackReport {
   sourceProvider?: string;
   origins?: Record<string, string>;
   runId: string;
@@ -45,7 +46,8 @@ interface Report {
   findings: { id: string; file: string; line: number; title: string }[];
 }
 
-interface Statement {
+export interface FeedbackStatement {
+  diagram?: { textDigest: string; id?: string; runId?: string };
   workspaceUid: WorkspaceUid;
   item: Omit<AdminFeedbackItem, "version">;
   source: string;
@@ -69,6 +71,10 @@ interface Statement {
   bindingRevision?: string | undefined;
   rootCause?: string;
 }
+
+type Report = FeedbackReport;
+type Statement = FeedbackStatement;
+export type FeedbackOrigin = Pick<Statement, "workspaceUid" | "verifiedTarget" | "verifiedRepository" | "actor" | "member" | "linkVersion">;
 
 interface Job {
   workspaceUid: WorkspaceUid;
@@ -247,7 +253,7 @@ export function configureReviewFeedback(input: {
       cursor = page.next;
     } while (cursor);
   }
-  async function authorize(value: Statement, call: Call): Promise<PermissionDecision> {
+  async function authorize(value: FeedbackOrigin, call: Call): Promise<PermissionDecision> {
     const refused: PermissionDecision = { status: "denied", member: "", guards: [] };
     const target = value.verifiedTarget;
     const current = () => !target || input.currentFeedbackTarget(value.workspaceUid, target.destination, target.binding);
@@ -256,6 +262,7 @@ export function configureReviewFeedback(input: {
     if (!current() || value.member !== result.member || value.linkVersion !== result.linkVersion) return refused;
     return result;
   }
+  const diagram = configureDiagramFeedback({ ...input, authorize, reports: REPORTS });
 
   async function accept(workspaceUid: WorkspaceUid, provider: string, event: InboundFeedbackEvent, call: Call): Promise<Receipt> {
     checkScope(workspaceUid, call);
@@ -283,6 +290,7 @@ export function configureReviewFeedback(input: {
     if (/AICR-LINK-/iu.test(event.text ?? "")) {
       return ack(await access.prove(workspaceUid, event, call) ? "feedback_proof_accepted" : "feedback_proof_rejected");
     }
+    const marker = event.action !== "withdraw" ? parseDiagramMarker(event.text ?? "") : undefined;
     for (let attempt = 0; attempt < 8; attempt++) {
       if (await stateStore.read(receipt, call)) return ack("deduplicated");
       const previous = await stateStore.read<Statement>(message, call);
@@ -306,14 +314,14 @@ export function configureReviewFeedback(input: {
         item: {
           id, provider, at: event.at, threshold: config.feedback.confidence_threshold,
           status: event.action === "withdraw" ? "withdrawn" : "pending",
-          text: event.action === "withdraw" ? "" : redactSecrets(event.text ?? "").redacted,
+          text: event.action === "withdraw" ? "" : redactSecrets(marker?.content ?? event.text ?? "").redacted,
           ...(event.repositoryId ? { repositoryId: event.repositoryId } : {}),
           ...(event.revision ? { revision: event.revision } : {}),
         },
       };
       let reasonCode = "feedback_accepted";
       let replace = true;
-      const match = !event.repositoryId && !event.actorFromOriginal ? await locate(value, call) : undefined;
+      const match = (!event.repositoryId || marker) && !event.actorFromOriginal ? await locate(value, call, !!marker) : undefined;
       const repositoryId = event.repositoryId ?? (event.actorFromOriginal ? prior?.verifiedRepository : match?.repositoryId);
       if (actor && match?.sourceProvider) actor.sourceProvider = match.sourceProvider;
       if (match) value.verifiedTarget = match.target;
@@ -326,6 +334,8 @@ export function configureReviewFeedback(input: {
         replace = !prior;
         value.item = { id, provider, at: event.at, threshold: value.item.threshold, text: "", status: "unauthorized" };
       } else if (!repositoryId) {
+        // A missing parent is never authority to replace an already verified message.
+        if (prior?.verifiedRepository) replace = false;
         value.item = { ...value.item, text: "", status: "unresolved", reason: "ambiguous_or_missing_receipt" };
       } else if (prior && ((prior.sourceAction === "withdraw" && (!prior.mentionRemoved ||
           (event.action !== "withdraw" && (event.action !== "edit" || event.at <= prior.item.at)))) || prior.item.at > event.at ||
@@ -333,7 +343,7 @@ export function configureReviewFeedback(input: {
         reasonCode = "deduplicated";
         replace = false;
       } else if (prior && prior.item.at === event.at && event.action === prior.sourceAction && event.action !== "withdraw") {
-        if (prior.item.text === value.item.text) {
+        if (prior.diagram ? prior.diagram.textDigest === digestStructured(value.item.text) : prior.item.text === value.item.text) {
           reasonCode = "deduplicated";
           replace = false;
         } else {
@@ -345,14 +355,17 @@ export function configureReviewFeedback(input: {
       }
       const job: Job = { workspaceUid, id, source };
       try {
+        const change = replace && (marker || prior?.diagram) ?
+          await diagram.edit(value, prior, marker, match, call) : undefined;
         await stateStore.commit({
           preconditions: [{ ...receipt, expectedVersion: null }, { ...message, expectedVersion: previous?.version ?? null },
-            ...(decision?.guards ?? [])],
+            ...(decision?.guards ?? []), ...(change?.preconditions ?? [])],
           mutations: [
             { ...receipt, op: "put", value: { id, reasonCode, at: input.now() } },
             ...(replace ? [{ ...message, op: "put" as const, value }] : []),
+            ...(change?.mutations ?? []),
           ],
-          outbox: replace && (value.item.status === "pending" || value.item.status === "pending_permission") ?
+          outbox: replace && !value.diagram && (value.item.status === "pending" || value.item.status === "pending_permission") ?
             [{ topic: TOPIC, key: source, payload: job, dueAt: input.now(), priority: -20 }] : [],
         }, call);
         return ack(reasonCode);
@@ -379,13 +392,13 @@ export function configureReviewFeedback(input: {
     await stateStore.commit({ preconditions: [], mutations: [{ ...marker, op: "put", value: { at: input.now() } }] }, call);
   }
 
-  async function locate(data: Statement, call: Call) {
+  async function locate(data: Statement, call: Call, diagramOnly = false) {
     const { workspaceUid, item, replyToId } = data;
     const anchors = new Set(item.text.match(/\bAICR-[a-f0-9]{12}\b/giu)?.map((s) => s.toLowerCase()));
     const fromIm = !!data.chatDigest;
     if (anchors.size > 1 || (fromIm ? !replyToId : !item.repositoryId)) return;
     await backfill(workspaceUid, call);
-    let match: Report & { target: NonNullable<Statement["verifiedTarget"]> } | undefined;
+    let match: Report & { target: NonNullable<Statement["verifiedTarget"]>; delivery: StateRow<DeliveryRecord> } | undefined;
     for await (const { value: report } of scan<Report>(REPORTS, prefix(workspaceUid), call)) {
       if (item.revision && report.revision !== item.revision) continue;
       if (anchors.size && !anchors.has(reportAnchor(report.reportId).toLowerCase())) continue;
@@ -393,8 +406,10 @@ export function configureReviewFeedback(input: {
           report.targetId !== data.targetId)) continue;
       if (report.committedAt > item.at + 60_000 || !input.authorizeRepository(workspaceUid, item.provider, report.repositoryId)) continue;
       if (!fromIm && report.sourceProvider && report.sourceProvider !== item.provider) continue;
-      for await (const { value } of scan<DeliveryRecord>("review_delivery", report.runId + ":", call)) {
+      for await (const delivery of scan<DeliveryRecord>("review_delivery", report.runId + ":", call)) {
+        const { value } = delivery;
         if (value.workspaceUid !== workspaceUid || value.runId !== report.runId || value.state !== "confirmed" ||
+            value.presentation && value.presentation.part !== "body" ||
             value.receipt?.state !== "confirmed" || !value.receipt.remoteRef || value.target.feedbackAppDigest !== data.app ||
             value.target.channel !== "@aicr/plugin-integration-" + item.provider) continue;
         const { destination, binding } = value.target;
@@ -404,9 +419,9 @@ export function configureReviewFeedback(input: {
         if (replyToId && value.receipt.remoteRef !== replyToId) continue;
         if (fromIm && (!data.chatDigest || value.target.externalId !== report.repositoryId ||
             value.receipt.proofRef !== imReplyProof(item.provider, data.app, data.chatDigest, value.receipt.remoteRef))) continue;
-        if (match && match.reportId !== report.reportId) return;
-        match = { ...report, target: { destination, binding } };
-        break;
+        if (match && (diagramOnly || match.reportId !== report.reportId)) return;
+        match = { ...report, target: { destination, binding }, delivery };
+        if (!diagramOnly) break;
       }
     }
     return match;
@@ -524,7 +539,7 @@ export function configureReviewFeedback(input: {
       const key = { collection: MESSAGES, key: prefix(workspaceUid) + id };
       try {
         const row = await stateStore.read<Statement>(key, call);
-        if (row && row.value.workspaceUid === workspaceUid && row.value.source === source &&
+        if (row && !row.value.diagram && row.value.workspaceUid === workspaceUid && row.value.source === source &&
             ["pending", "budget_deferred", "pending_permission"].includes(row.value.item.status)) {
           const guards: StatePrecondition[] = [];
           const value = await classify(row, call, guards);
@@ -625,7 +640,7 @@ export function configureReviewFeedback(input: {
     const decisions = new Map<string, PermissionDecision>();
     for await (const row of scan<Statement>(MESSAGES, prefix(workspaceUid), call)) {
       const { item } = row.value;
-      if (row.value.workspaceUid !== workspaceUid) continue;
+      if (row.value.workspaceUid !== workspaceUid || row.value.diagram) continue;
       // Unresolved and rejected messages have no report time yet. Keep their
       // diagnostic status visible in the event's own time window.
       if (item.runId ? !reports.has(item.runId) : filter.runId ||
@@ -683,6 +698,7 @@ export function configureReviewFeedback(input: {
           if (!app || value.workspaceUid !== workspaceUid || value.runId !== report.runId ||
               !input.authorizeRepository(workspaceUid, provider, report.repositoryId) ||
               !binding || !input.currentFeedbackTarget(workspaceUid, destination, binding) ||
+              value.presentation && value.presentation.part !== "body" ||
               value.state !== "confirmed" || value.receipt?.state !== "confirmed" ||
               !value.receipt.remoteRef || feedbackAppDigest !== digestStructured(app.applicationId) ||
               (app.tenantId && !value.receipt.proofRef)) continue;
@@ -697,6 +713,7 @@ export function configureReviewFeedback(input: {
 
   return {
     indexReport, accept, processNext, resolve, list, access: { view: accessView, change: access.change },
+    diagram: { list: diagram.list, submit: diagram.submit, resolve: diagram.resolve },
     async outcomes(workspaceUid: WorkspaceUid, filter: Filter, call: Call): Promise<readonly Outcome[]> {
       return (await snapshot(workspaceUid, filter, call)).outcomes;
     },

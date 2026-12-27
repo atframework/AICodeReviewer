@@ -13,6 +13,8 @@ See the [Slack](/en/integrations/slack/), [Discord](/en/integrations/discord/)
 and [Telegram](/en/integrations/telegram/) setup guides. These kinds require a named
 `im.connections` entry and exact destinations; their command callbacks use HTTP.
 
+For channels declared under `plugin_platform.workspaces.<id>.outputs.channels[]`, follow [Review diagrams](/en/configuration/outputs/#review-diagrams). Those channels use `diagram.feishu_upload` for Feishu images and `diagram.max_messages` for the WeCom message count. The examples below use the separate `outputs` and `im.connections` configuration.
+
 ## Feishu (飞书)
 
 ### 1. Create a custom bot

@@ -12,7 +12,7 @@ import {
   type ContributionId,
   type Receipt,
 } from "@aicr/plugin-sdk";
-import type { Delivery, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { deliveryBodyBudget, singleMessageLimits, type Delivery, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 
 export interface ApprovedScriptSpec {
   readonly scriptId: string;
@@ -138,9 +138,15 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
   }
 
   const base: Delivery = {
+    getPresentationLimits: () => singleMessageLimits(),
     async prepare(input, call): Promise<Intent> {
       verifyScript(input.target);
+      const { maxBodyBytes } = deliveryBodyBudget(input.policy);
       const payloadJson = await config.resolvePayload(input.resultRef, call);
+      const bodyBytes = Buffer.byteLength(payloadJson);
+      if (maxBodyBytes !== undefined && bodyBytes > maxBodyBytes) {
+        throw createSdkError(ErrorCode.Denied, "errors.output_budget_exceeded");
+      }
       const digest = digestStructured({ target: input.target, resultRef: input.resultRef, payloadJson });
       const id = `scr-${randomUUID()}`;
       const intent: Intent = {
@@ -152,6 +158,7 @@ export function createControlledScriptDelivery(config: ScriptOutputConfig): Deli
         contentVersion: input.resultVersion,
         idempotencyKey: `${input.resultRef}:${input.target}:${digest.slice(0, 16)}`,
         credentialPurpose: "script.deliver",
+        bodyBytes,
         digest,
       };
       return intent;

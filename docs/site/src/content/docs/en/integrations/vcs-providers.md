@@ -53,6 +53,14 @@ The classifier uses `classification_chain` and background budget. A valid result
 
 ## Webhook providers
 
+### Branch and tag pushes
+
+When a branch and an annotated tag arrive together, AICR processes each delivery using its own event ID. If a concurrent Git fetch loses a tracking lock, AICR checks whether the requested commits are already available. Redelivering an accepted event with the same ID and payload returns its original receipt.
+
+An annotated tag can have a different object ID from its commit. For an authorized, signed push with a missing tag object, AICR fetches only the named tag from the configured `origin` and checks the tag object or commit against the delivered ID. The fetch has a six-second limit. It leaves local tags, the working tree and `FETCH_HEAD` intact.
+
+For a failed delivery, open the admin ingress events for the destination workspace. Look for `push:review:branch` or `push:review:tag`, the repository and the reason code. Events that fail authentication or repository authorization omit the target details.
+
 ### Gitea / Forgejo
 
 Verify that the local Git directory and its `origin` belong to the intended repository. Set `knowledge.trusted_integration_ref` to the maintained branch. A project can override the shared value with a ref such as `refs/heads/v2`. The service fetches the branch into a private ref and pins the commit without changing the working tree. Investigate missing branches, rewritten history or unverifiable sources before resuming knowledge maintenance.

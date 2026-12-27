@@ -155,7 +155,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
   const baselineVersion = state.configBaselineVersion ?? "1.0.0";
   const generationLabel = state.activeGeneration
     ? t("app.config_rev", { generation: state.activeGeneration })
-    : t("app.config_baseline", { version: baselineVersion });
+    : t("app.config_baseline");
 
   const workspaces = state.session?.workspaces?.length ? state.session.workspaces : [state.selectedWorkspace ?? "default"];
   const selectedWorkspace = state.selectedWorkspace && workspaces.includes(state.selectedWorkspace)
@@ -340,7 +340,6 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
   <header class="topbar">
     <div class="topbar-brand">
       <h1 data-testid="app-title" data-i18n="app.title">${t("app.title")}</h1>
-      <span class="pill pill-cyan" data-testid="active-generation">${generationLabel}</span>
     </div>
     <div class="topbar-controls">
       <label class="inline-control">
@@ -416,6 +415,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
           <button type="button" role="tab" data-run-tab="models" aria-selected="false" data-i18n="live.tab.models">${t("live.tab.models")}</button>
           <button type="button" role="tab" data-run-tab="snapshot" aria-selected="false" data-i18n="live.tab.snapshot">${t("live.tab.snapshot")}</button>
           <button type="button" role="tab" data-run-tab="report" aria-selected="false" data-i18n="live.tab.report">${t("live.tab.report")}</button>
+          <button type="button" role="tab" data-run-tab="hooks" aria-selected="false" data-i18n="live.tab.hooks">${t("live.tab.hooks")}</button>
           <button type="button" role="tab" data-run-tab="knowledge" aria-selected="false" data-i18n="live.tab.knowledge">${t("live.tab.knowledge")}</button>
         </div>
         <div id="review-tab-panel" class="inspector-card" hidden></div>
@@ -604,7 +604,15 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     <!-- Config -->
     <div class="tab-panel" id="tab-config" data-tab-panel="config" role="tabpanel" hidden>
       <section class="panel-card">
-        <h2 data-i18n="config.title">${t("config.title")}</h2>
+        <div class="panel-bar">
+          <h2 data-i18n="config.title">${t("config.title")}</h2>
+          <span class="pill pill-amber" role="status" data-testid="config-unsaved" data-i18n="config.unsaved" hidden>${t("config.unsaved")}</span>
+        </div>
+        <dl class="config-summary" data-testid="config-summary">
+          <div><dt data-i18n="config.file_baseline">${t("config.file_baseline")}</dt><dd data-testid="config-file-baseline">v${escapeHtml(baselineVersion)}</dd></div>
+          <div><dt data-i18n="config.published_version">${t("config.published_version")}</dt><dd data-testid="active-generation">${generationLabel}</dd></div>
+          <div><dt data-i18n="config.field_sources">${t("config.field_sources")}</dt><dd data-testid="config-field-sources">—</dd></div>
+        </dl>
         <div data-config-controls></div>
         <details class="sub-panel" id="effective-details">
           <summary data-i18n="config.effective_title">${t("config.effective_title")}</summary>

@@ -2,14 +2,14 @@ import { createRequire } from "node:module";
 
 import { createSdkError, digestStructured, ErrorCode, SdkError, type Call } from "@aicr/plugin-sdk";
 import type {
-  AdminAuditEntry, AdminAuditInput, AdminDiagnosticsPage, AdminDiagnosticsQuery, AdminIssueCard,
+  AdminAuditEntry, AdminAuditInput, AdminDiagnosticsPage, AdminDiagnosticsQuery, AdminIssueAnalysis, AdminIssueCard,
   AdminIssueDisposition, AdminIssueLookup, AdminIssueSignal, AdminIssueStatus, AdminIssueUpdate,
 } from "@aicr/plugin-sdk/browser";
 import type { StateMutation, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { redactSecrets } from "@aicr/runtime";
 
-const appVersion = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
-const CARDS = "admin_issue_cards";
+export const appVersion = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
+export const CARDS = "admin_issue_cards";
 const SIGNALS = "admin_issue_events";
 const AUDIT = "admin_audit_events";
 const categories = ["agent", "model", "tool", "delivery", "loop_guard", "interruption"];
@@ -129,7 +129,9 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
       }
       const row = await stateStore.read<AdminIssueCard>(cardRef, call);
       const last = row?.value;
-      const reopen = last && last.status !== "open" && newer(buildVersion, last.verifiedVersion ?? last.buildVersion);
+      // Observation has no verified fix. Even a same-build recurrence needs a fresh analysis.
+      const reopen = last && last.status !== "open" &&
+        (last.status === "observing" || newer(buildVersion, last.verifiedVersion ?? last.buildVersion));
       const history: AdminIssueDisposition[] = [...last?.history ?? []];
       if (reopen) history.push({ actor: "system", action: "reopen", at, verifiedVersion: buildVersion });
       const value: AdminIssueCard = {
@@ -143,7 +145,7 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
         ...(last?.verifiedVersion ? { verifiedVersion: last.verifiedVersion } : {}),
       };
       const mutations: StateMutation[] = [
-        { ...dedup, op: "put", value: { cardId, at, buildVersion }, expectedVersion: null },
+        { ...dedup, op: "put", value: { cardId, at, buildVersion, sequence: value.count }, expectedVersion: null },
         { ...cardRef, op: "put", value, expectedVersion: row?.version ?? null },
       ];
       if (reopen) mutations.push(auditMutation({
@@ -203,6 +205,34 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
       for (const row of page.items) yield row.value;
       cursor = page.next;
     } while (cursor);
+  }
+
+  async function saveAnalysis(card: AdminIssueCard, result: AdminIssueAnalysis, call: Call) {
+    if (card.workspaceUid !== call.scope.workspaceUid || card.status !== "open") denied();
+    const analysis = { ...result, ...(result.note && { note: clean(result.note, 1024) }),
+      ...(result.nextStep && { nextStep: clean(result.nextStep, 1024) }) };
+    const observe = !analysis.pendingCost && card.category !== "delivery" && card.category !== "interruption" &&
+      ((card.category === "model" && analysis.outcome === "recovered" && analysis.recovered === card.count) ||
+        (analysis.outcome === "monitor" && analysis.source === "model"));
+    const value: AdminIssueCard = { ...card, analysis, version: card.version + 1, status: observe ? "observing" : "open" };
+    try {
+      await stateStore.commit({ preconditions: [], mutations: [
+        { collection: CARDS, op: "put", key: card.cardId, value, expectedVersion: card.version },
+        auditMutation({ workspaceUid: card.workspaceUid, actor: analysis.source === "model" ? "model" : "system",
+          type: "improvement", action: "diagnosis." + analysis.outcome, target: card.cardId,
+          eventId: card.cardId + ":" + value.version }, analysis.at, call.operationId),
+      ] }, call);
+    } catch (error) {
+      // New signals and manual dispositions always win over a stale reply.
+      if (!conflict(error)) throw error;
+    }
+  }
+
+  async function eventCard(workspaceUid: string, physicalCallId: string, call: Call) {
+    const row = await stateStore.read<{ cardId: string; sequence?: number }>({
+      collection: SIGNALS, key: partition(workspaceUid) + digestStructured(physicalCallId),
+    }, call);
+    return row?.value;
   }
 
   async function list<T extends AdminIssueCard | AdminAuditEntry>(
@@ -267,7 +297,7 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
   }
 
   return {
-    recordIssue, audit, issueDetail, updateIssue,
+    recordIssue, audit, issueDetail, updateIssue, saveAnalysis, eventCard,
     listIssues: (query: AdminDiagnosticsQuery, call: Call) => list(query, issues(query, call)),
     listAudit: (query: AdminDiagnosticsQuery, call: Call) => list<AdminAuditEntry>(query, audits(query, call)),
   };

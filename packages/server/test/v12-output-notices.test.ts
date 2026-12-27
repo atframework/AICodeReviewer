@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { expect, it, vi } from "vitest";
 
 import { createHost } from "@aicr/plugin-host";
-import { feishuIncomingWebhook } from "@aicr/plugin-integration-feishu";
+import { createFeishuIntegration, FEISHU_CARD_BYTES, feishuIncomingWebhook } from "@aicr/plugin-integration-feishu";
 import { wecomIncomingWebhook } from "@aicr/plugin-integration-wecom";
 import { digestStructured } from "@aicr/plugin-sdk";
 import { formatDeliveryNotice, reportAnchor } from "@aicr/plugin-sdk/contracts/output";
@@ -163,6 +163,58 @@ it("uses a relative admin path without an approved public base and never fabrica
   expect(text).not.toContain("untrusted");
   expect(feishuIncomingWebhook.confirm(200, '{"code":0}')).toEqual({});
   expect(wecomIncomingWebhook.confirm(200, '{"errcode":0}')).toEqual({});
-  expect(feishuIncomingWebhook.confirm(200, '{"code":123,"data":{"message_id":"bogus"}}')).toBeUndefined();
+  expect(feishuIncomingWebhook.confirm(200, '{"code":123,"data":{"message_id":"bogus"}}'))
+    .toEqual({ rejected: true, reasonCode: "feishu_code_123" });
   expect(wecomIncomingWebhook.confirm(200, '{"errcode":123,"msgid":"bogus"}')).toBeUndefined();
+});
+
+it("checks Feishu custom bot acknowledgements without trusting text, IDs alone, or contradictory codes", () => {
+  const confirm = (value: unknown) => feishuIncomingWebhook.confirm(200, JSON.stringify(value));
+  const legacy = { StatusCode: 0, StatusMessage: "success" };
+  expect(confirm(legacy)).toEqual({});
+  expect(confirm({ ...legacy, code: 0, msg: "success", data: {} })).toEqual({});
+  expect(confirm({ code: 0, data: { message_id: "om_1", app_id: "app", chat_id: "oc_1" } }))
+    .toEqual({ remoteRef: "om_1", proofRef: expect.any(String) });
+  for (const value of [null, { id: "fake" }, { msg: "success" }, { StatusCode: 0 }, { StatusCode: 0, StatusMessage: "error" }]) {
+    expect(confirm(value)).toBeUndefined();
+  }
+  expect(feishuIncomingWebhook.confirm(201, '{"code":0}')).toBeUndefined();
+  expect(feishuIncomingWebhook.confirm(200, "<private>")).toEqual({ unverified: true, reasonCode: "feishu_invalid_json" });
+  for (const code of [null, "0", "private-provider-detail", false, -1, 1.1, Number.MAX_SAFE_INTEGER]) {
+    expect(confirm({ code })).toEqual({ unverified: true, reasonCode: "feishu_invalid_code" });
+  }
+  for (const pair of [{ code: 0, StatusCode: 19022 }, { code: 19021, ...legacy }]) {
+    expect(confirm(pair)).toEqual({ unverified: true, reasonCode: "feishu_conflicting_codes" });
+  }
+  for (const code of [9499, 11232, 19021, 19022, 19024]) {
+    expect(confirm({ code, msg: "private-provider-detail" })).toEqual({ rejected: true, reasonCode: "feishu_code_" + code });
+  }
+});
+
+it("fits signed UTF-8 Feishu text even when every byte requires a JSON escape", () => {
+  const message = feishuIncomingWebhook.payload("\u0001".repeat(3000));
+  const wire = feishuIncomingWebhook.sign(JSON.stringify(message), "fixture-only", 1599360473999);
+  expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(FEISHU_CARD_BYTES);
+  // Independent vector from the official Python example using a fixture key.
+  expect(JSON.parse(wire)).toEqual({ ...message, timestamp: "1599360473", sign: "pG4xnYQngmTufdOJr9Pw+USPWi6SlTEKWYoUsYoGU2A=" });
+});
+
+it("requires Feishu application message evidence and keeps webhook receipts distinct", async () => {
+  const replies = [{ code: 0 }, { id: "fake" }, { StatusCode: 0, StatusMessage: "success" },
+    { code: 0, data: { message_id: "om_2" } }, { StatusCode: 0, StatusMessage: "success" }];
+  const { delivery } = createFeishuIntegration({
+    readEnvelopeBody: () => undefined,
+    bindings: new Map([["app", { channelKind: "feishu_app", endpointUrl: "https://example.invalid" }],
+      ["hook", { channelKind: "feishu_webhook", endpointUrl: "https://example.invalid" }]]),
+    resolveReport: async () => ({ runId: "r", repo: "test", revision: "rev", summary: "fixture", findings: [] }),
+    fetchImpl: async () => Response.json(replies.shift()),
+  });
+  async function send(target: string) {
+    const call = createTestCall();
+    const intent = await delivery.prepare({ target, resultRef: "r", resultVersion: "1", action: "send", policy: {} }, call);
+    return delivery.send({ ...intent, storedAt: Date.now(), attempts: 0, lastState: "pending" }, call);
+  }
+  for (let i = 0; i < 3; i++) expect((await send("app")).state).toBe("unknown");
+  expect(await send("app")).toMatchObject({ state: "confirmed", remoteRef: "om_2" });
+  expect((await send("hook")).state).toBe("confirmed");
 });

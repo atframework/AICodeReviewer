@@ -31,6 +31,37 @@ export const findingCauseSchema = z.strictObject({
 export type FindingCause = z.infer<typeof findingCauseSchema>;
 export const findingCauseInputSchema = z.toJSONSchema(findingCauseSchema);
 
+const localId = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,23}$/u);
+const symbol = z.string().max(96).regex(/^[\p{L}_][\p{L}\p{N}_:.]*$/u);
+const action = z.string().max(12).regex(/^[\p{L}_][\p{L}\p{N}_ ]*$/u);
+export const findingImpactSchema = z.strictObject({
+  nodes: z.array(z.strictObject({
+    id: localId, kind: z.enum(["entry", "function", "interface", "data", "participant", "state"]), label: symbol,
+  })).min(2).max(10),
+  edges: z.array(z.strictObject({
+    id: localId, from: localId, to: localId,
+    kind: z.enum(["call", "branch", "read", "write", "return", "message", "transition"]),
+    evidence: z.strictObject({ side: z.enum(["base", "head"]), file: z.string().min(1).max(2048), line: z.number().int().positive() }),
+    action: action.optional(), condition: action.optional(), object: symbol.optional(),
+    after: z.array(localId).max(4).optional(),
+  })).min(1).max(14),
+  risk: localId,
+  constraint: action.optional(),
+});
+export type FindingImpact = z.infer<typeof findingImpactSchema>;
+export const findingImpactInputSchema = z.toJSONSchema(findingImpactSchema);
+
+/** Optional evidence can never make an otherwise valid finding fail. */
+export function parseFindingImpact(value: unknown): FindingImpact | undefined {
+  if (!value || typeof value !== "object") return;
+  try {
+    if (Buffer.byteLength(JSON.stringify(value)) > 12_288) return;
+    return findingImpactSchema.safeParse(value).data;
+  } catch {
+    return;
+  }
+}
+
 export interface ToolDescriptor {
   readonly name: string;
   readonly version: string;

@@ -8,11 +8,12 @@ import {
   type Receipt,
 } from "@aicr/plugin-sdk";
 import type { RevisionSet, RevisionSource } from "@aicr/plugin-sdk/contracts/source";
-import { BuiltinTool, findingCauseInputSchema, findingCauseSchema,
+import { BuiltinTool, findingCauseInputSchema, findingCauseSchema, findingImpactInputSchema, parseFindingImpact, type FindingImpact,
   type FindingCause, type ToolDefinition, type ToolDescriptor, type ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
 import type { ToolEvent } from "@aicr/plugin-sdk/mcp";
 
 export interface PinnedFileToolsOptions {
+  readonly collectImpact?: boolean;
   readonly source: RevisionSource;
   readonly revisions: RevisionSet;
   readonly readBody: (bodyId: string) => Buffer | undefined;
@@ -27,6 +28,7 @@ export interface StagedReviewFinding {
   readonly description: string;
   readonly suggestion?: string;
   readonly cause?: FindingCause;
+  readonly impact?: FindingImpact;
 }
 
 export interface PinnedFileToolsBundle {
@@ -175,7 +177,9 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
       if (f.cause !== undefined && !findingCauseSchema.safeParse(f.cause).success) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_finding_cause");
       }
-      stagedFindings.push(f);
+      const { impact: submitted, ...finding } = f;
+      const impact = options.collectImpact ? parseFindingImpact(submitted) : undefined;
+      stagedFindings.push(impact ? { ...finding, impact } : finding);
       yield emitResult(call.callId, { staged: true, findingCount: stagedFindings.length });
     },
     async cancel(toolCallId, call): Promise<Receipt> {
@@ -273,6 +277,7 @@ export function createPinnedFileTools(options: PinnedFileToolsOptions): PinnedFi
           description: { type: "string" },
           suggestion: { type: "string" },
           cause: findingCauseInputSchema,
+          ...(options.collectImpact && { impact: findingImpactInputSchema }),
         },
         additionalProperties: false,
       },

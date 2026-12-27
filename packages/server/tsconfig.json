@@ -29,6 +29,7 @@
     { "path": "../../plugins/model/openai-compatible" },
     { "path": "../../plugins/model/providers" },
     { "path": "../../plugins/output/http" },
+    { "path": "../../plugins/output/review-diagram" },
     { "path": "../../plugins/output/im-render" },
     { "path": "../../plugins/output/script" },
     { "path": "../../plugins/policy/skills" },

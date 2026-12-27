@@ -14,6 +14,7 @@ import { backgroundModelJobWindow, evaluationFamilyGroup, redactSecrets, toUtcDa
 import { compareLabels, progress, type EvaluationSample } from "./chain-evaluation.js";
 import { readEvaluationPatchKey, selectReviewAuditSource } from "./knowledge-audit.js";
 import type { configureKnowledgeRead, KnowledgeComparison } from "./knowledge-read.js";
+import { backgroundRetryAt } from "./background-deferral.js";
 import { BACKGROUND_MODEL_DEFERRED } from "./budgeted-model.js";
 import { auditSkillSelection, type SkillImprovementSignal } from "./skill-audit.js";
 import type { configureSkillDrafts, SkillDraftJob } from "./skill-drafts.js";
@@ -1004,8 +1005,7 @@ export function configureReviewEvaluation(input: {
             const waitMs = 250 * Math.min(lease.job.attempts, 8);
             await input.queue.retry({ ...identity, nextDueAt: input.now() + waitMs, reasonCode }, call);
           } else if (reasonCode === BACKGROUND_MODEL_DEFERRED) {
-            // Budget/slot deferral retries without dead-lettering premature attempts.
-            await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);
+            await input.queue.retry({ ...identity, nextDueAt: backgroundRetryAt(lease.job, input.now()), reasonCode }, call);
           } else if (reasonCode === "errors.model_cost_unconfirmed" || lease.job.attempts >= 4) {
             await input.queue.deadLetter({ ...identity, reasonCode }, call);
           } else await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);

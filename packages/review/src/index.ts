@@ -36,6 +36,13 @@ export {
 export { routingResponseSchema, classifyReviewRouting, applySpecialistSelection, type ReviewRoutingDecision } from "./pipeline/review-routing.js";
 export { runSingleModelSpecialist } from "./pipeline/single-model-specialist.js";
 export { groupedFindingKey, reportFindingId, stagedFindingKey } from "./pipeline/review-finding-join.js";
+export { DIAGRAM_COLLECTION, DIAGRAM_VERSION, diagramRound, type DiagramPolicy, type ReviewDiagram, type EvidencePanel } from "./pipeline/review-diagram.js";
+export { withoutLegacyDiagrams } from "./pipeline/legacy-review-diagram.js";
+export { DELIVERY_MEDIA, DIAGRAM_ASSETS, narrowLimits, type DeliveryPresentation, type ReviewDelivery } from "./pipeline/delivery-presentation.js";
+export {
+  DELIVERY_OPERATIONS, RESULT_OPERATIONS, type ReviewHookInput, type ReviewHookResult, type ReviewHookSnapshot,
+  type ReviewOperation, type ReviewOperationHooks, type ReviewOperationRequest,
+} from "./pipeline/result-hooks.js";
 export { coverageNotice, type ReviewCoverageGap, type ReviewVerificationCounts } from "./pipeline/review-coverage.js";
 export { skillSelectionShadowArtifact, wikiUpdateComparisonArtifact, type ReviewKnowledgeComparison,
   type SharedSkillSelection, type WikiUpdateComparison } from "./pipeline/review-comparison.js";

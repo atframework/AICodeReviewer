@@ -14,6 +14,8 @@ export {
   dispatchAuthorize,
   dispatchSelect,
   HookRunner,
+  type HookStep,
+  type PairedOperationOptions,
   type PairedOperationResult,
   type RegisteredHookEntry,
 } from "./policy/hook-runner.js";

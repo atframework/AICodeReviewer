@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 
 import { discordIncomingWebhook } from "@aicr/plugin-integration-discord";
-import { feishuIncomingWebhook } from "@aicr/plugin-integration-feishu";
+import { FEISHU_CARD_BYTES, feishuDiagramCard, feishuIncomingWebhook } from "@aicr/plugin-integration-feishu";
 import { renderGiteaReviewComment } from "@aicr/plugin-integration-gitea";
 import { decodePrivateKey, GithubAppTokenService, renderGithubReviewComment } from "@aicr/plugin-integration-github";
 import { renderGitlabReviewNote } from "@aicr/plugin-integration-gitlab";
@@ -12,12 +13,16 @@ import type { PluginHost, PluginInstanceSpec } from "@aicr/plugin-host";
 import { createHttpDelivery } from "@aicr/plugin-output-http";
 import { renderImSummaryMessage } from "@aicr/plugin-output-im-render";
 import { createControlledScriptDelivery } from "@aicr/plugin-output-script";
-import { createSdkError, digestStructured, ErrorCode, type BindingId, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
+import { createSdkError, digestStructured, ErrorCode, Port, type BindingId, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { ReviewIntent } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Delivery, DeliveryNotice } from "@aicr/plugin-sdk/contracts/output";
+import { REVIEW_COMMENT_BYTES, type Delivery, type DeliveryNotice } from "@aicr/plugin-sdk/contracts/output";
 import type { PluginLockEntry } from "@aicr/plugin-sdk/manifest";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import {
+  DIAGRAM_VERSION,
+  DIAGRAM_ASSETS,
+  withoutLegacyDiagrams,
+  type DiagramPolicy,
   reconcileManagedReport,
   reportFindingId,
   type ManagedFindingLedgerEntry,
@@ -30,15 +35,25 @@ import { createRestrictedEgress, IM_WEBHOOK_OUTPUT_PLUGIN, readConfigSecret, red
 
 import { mountHostedOutput } from "./hosted-output.js";
 import { feedbackRepository } from "./feedback-repositories.js";
+import { createFeishuDiagramUpload } from "./feishu-diagram-upload.js";
+import { presentReview, type NoticeExtra } from "./present-review.js";
 
 type CommentKind = NonNullable<ReviewOutputTarget["commentTargetKind"]>;
 type Channel = { readonly target: ReviewOutputTarget } & (
   | { readonly plugin: Delivery }
   | { readonly hosted: () => ReturnType<typeof mountHostedOutput> | undefined }
-  | { readonly forWebhook: (repository: string) => Delivery }
-  | { readonly repository: string; readonly forManagedIssue: () => Delivery }
-  | { readonly repository: string; readonly forComment: (targetId: string, kind: CommentKind | undefined) => Delivery }
+  | { readonly forWebhook: (repository: string, extra?: NoticeExtra) => Delivery; readonly upload?: Delivery;
+      readonly rateKey: string; readonly uploadRateKey?: string }
+  | { readonly repository: string; readonly forManagedIssue: (extra?: NoticeExtra) => Delivery }
+  | { readonly repository: string; readonly forComment: (targetId: string, kind: CommentKind | undefined, extra?: NoticeExtra) => Delivery }
 );
+
+function supplemented(body: string, text: string | undefined, budget: number) {
+  if (!text) return body;
+  const joined = body + "\n\n" + text;
+  if (Buffer.byteLength(joined) > budget) throw createSdkError(ErrorCode.Denied, "errors.diagram_budget_exceeded");
+  return joined;
+}
 
 const MANAGED_ISSUE_LEDGER_COLLECTION = "output_managed_issue_ledger";
 
@@ -68,8 +83,14 @@ const commentFormats = {
     } },
 } as const;
 const isCommentTarget = (target: string) => /^[1-9][0-9]{0,14}$/u.test(target);
+type WebhookPayload = { text: string | { content: string } } | { content: string | { text: string } };
+function webhookText(payload: WebhookPayload) {
+  if ("text" in payload) return typeof payload.text === "string" ? payload.text : payload.text.content;
+  return typeof payload.content === "string" ? payload.content : payload.content.text;
+}
 const webhookFormats = new Map<string, {
-  readonly payload: (text: string, notice?: DeliveryNotice) => Record<string, unknown>;
+  readonly maxBodyBytes: number;
+  readonly payload: (text: string, notice?: DeliveryNotice) => WebhookPayload;
   readonly confirm: NonNullable<RestrictedEgressOptions["confirmResponse"]>;
 }>([
   [IM_WEBHOOK_OUTPUT_PLUGIN.Slack, slackIncomingWebhook],
@@ -111,10 +132,12 @@ export function configureOutputChannels(input: {
   const payload = async (resultRef: string, call: Call) => JSON.stringify(await input.readReport(resultRef, call));
 
   // Notices use the published report IDs. The managed issue ledger tracks causes across reports.
-  function reportNotice(report: ReviewReportRecord, workspaceUid: string, locale: "zh-CN" | "en") {
+  function reportNotice(report: ReviewReportRecord, workspaceUid: string, locale: "zh-CN" | "en", maxBodyBytes?: number) {
     const publicBaseUrl = input.config?.plugin_platform.admin?.public_base_url;
     return {
       workspaceUid, locale, runId: report.runId, reportId: report.reportId,
+      ...(report.uncoveredNodes?.length ? { uncoveredNodes: report.uncoveredNodes } : {}),
+      ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}),
       ...(publicBaseUrl ? { publicBaseUrl } : {}),
       findings: report.findings.map((finding, index) => ({
         ...finding, fingerprint: reportFindingId(report, index),
@@ -123,7 +146,9 @@ export function configureOutputChannels(input: {
   }
 
   function restricted(destination: ApprovedDestination, workspace?: string, tokenEnv?: string, options?: {
-    readonly renderPayload: typeof payload;
+    readonly maxRequestBytes?: number;
+    readonly maxBodyBytes: number;
+    readonly renderPayload: RestrictedEgressOptions["renderPayload"];
     readonly resolveToken?: () => Promise<string>;
     readonly authorization?: "Bearer" | "token" | "private-token";
     readonly accept?: string;
@@ -133,6 +158,7 @@ export function configureOutputChannels(input: {
   }) {
     return createRestrictedEgress({
       destinations: new Map([[destination.id, destination]]),
+      ...(options?.maxRequestBytes && { maxRequestBytes: options.maxRequestBytes }),
       checkAuthorized(call) {
         if (workspace !== undefined && call.scope.workspaceUid !== workspace) {
           throw createSdkError(ErrorCode.Denied, "errors.output_workspace_denied");
@@ -153,7 +179,7 @@ export function configureOutputChannels(input: {
         if (options?.authorization === "private-token") return { "private-token": token, ...accept };
         return { authorization: `${options?.authorization ?? "Bearer"} ${token}`, ...accept };
       },
-      renderPayload: ({ resultRef }, call) => (options?.renderPayload ?? payload)(resultRef, call),
+      renderPayload: options?.renderPayload ?? (({ resultRef }, call) => payload(resultRef, call)),
       ...(options?.confirmResponse ? { confirmResponse: options.confirmResponse } : {}),
       ...(options?.signPayload ? { signPayload: options.signPayload } : {}),
       stateStore: input.stateStore,
@@ -163,7 +189,7 @@ export function configureOutputChannels(input: {
 
   function http(destination: ApprovedDestination, workspace?: string, tokenEnv?: string, options?: Parameters<typeof restricted>[3]) {
     return createHttpDelivery({ destination: destination.id, credential: (tokenEnv ?? "no-credential") as BindingId,
-      method: "POST", template: "review-report" as BindingId }, restricted(destination, workspace, tokenEnv, options));
+      method: "POST", template: "review-report" as BindingId }, restricted(destination, workspace, tokenEnv, options), options?.maxBodyBytes);
   }
 
   for (const [workspace, config] of Object.entries(input.config?.plugin_platform.workspaces ?? {})) {
@@ -176,11 +202,22 @@ export function configureOutputChannels(input: {
       const tenant = provider === "feishu" || provider === "wecom" ? feedback?.tenant_ids?.[provider] : undefined;
       // Reusing an application in a different tenant must not validate an
       // earlier delivery, even if its chat and remote message IDs collide.
-      const binding = digestStructured([workspace, channel, ...(tenant ? [tenant] : [])]);
+      const { diagram: settings, ...endpoint } = channel;
+      const binding = digestStructured([workspace, endpoint, ...(tenant ? [tenant] : [])]);
+      const isRepository = ["github", "gitea", "gitlab"].includes(provider);
+      const supported = isRepository || Object.values(IM_WEBHOOK_OUTPUT_PLUGIN).some((id) => id === channel.plugin_id);
+      const upload = settings?.feishu_upload;
+      const diagram: DiagramPolicy | undefined = !channel.binding && supported && settings?.mode !== "off" ? {
+        mode: settings?.mode ?? "auto", labels: settings?.labels ?? (isRepository ? "symbols" : "masked"),
+        locale: config.language ?? input.config?.plugin_platform.defaults.language ?? "zh-CN",
+        maxMessages: settings?.max_messages ?? (provider === "wecom" ? 2 : 1), version: DIAGRAM_VERSION,
+        ...(upload && { uploadBinding: digestStructured([workspace, upload]) }),
+      } : undefined;
       const id = channel.id;
       const application = feedback?.application_ids?.[provider];
       const target = {
         destination: id, channel: channel.plugin_id, externalId: id, binding,
+        ...(diagram && { diagram }),
         ...(application ? { feedbackAppDigest: digestStructured(application) } : {}),
         ...(channel.no_problem_policy === "skip" ? { skipWithoutFindings: true } : {}),
       };
@@ -207,7 +244,20 @@ export function configureOutputChannels(input: {
         const webhookBinding = digestStructured(signingSecret ? [binding, url.href, signingSecret] : [binding, url.href]);
         const destination = httpDestination(url.href, webhookBinding);
         const locale = config.language ?? input.config?.plugin_platform.defaults.language ?? "zh-CN";
-        channels.set(id, { target: { ...target, binding: webhookBinding }, forWebhook(repository) {
+        const uploader = upload && input.config && readConfigSecret(input.config, upload.app_secret_env)?.trim() && (!tenant || tenant === upload.tenant_id)
+          ? createFeishuDiagramUpload({
+            workspace, appId: upload.app_id, tenantId: upload.tenant_id, scope: upload.scope,
+            getSecret: () => readConfigSecret(input.config, upload.app_secret_env)?.trim(),
+            store: input.stateStore, now: input.now, binding: digestStructured([webhookBinding, diagram?.uploadBinding]),
+            assertCurrentDestination() {
+              if (readConfigSecret(input.config, environment)?.trim() !== configured) {
+                throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
+              }
+            },
+          }) : undefined;
+        channels.set(id, { target: { ...target, binding: webhookBinding }, rateKey: digestStructured([provider, url.href]),
+          ...(uploader && upload && { upload: uploader, uploadRateKey: digestStructured([provider, upload.tenant_id, upload.app_id]) }),
+          forWebhook(repository, extra) {
           return http(destination, workspace, undefined, {
             assertCurrentDestination() {
               if (readConfigSecret(input.config, environment)?.trim() !== configured ||
@@ -215,15 +265,45 @@ export function configureOutputChannels(input: {
                 throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
               }
             },
-            confirmResponse: webhook.confirm,
+            confirmResponse(status, response, requestBytes) {
+              const proof = webhook.confirm(status, response, requestBytes);
+              if (provider === "feishu" && (!proof || "rejected" in proof || "unverified" in proof)) {
+                // Never log the URL, signature, report, or provider's free-form error message.
+                console.warn("feishu_webhook_receipt", {
+                  status, requestBytes, reasonCode: proof?.reasonCode ?? "response_unverified",
+                });
+              }
+              return proof;
+            },
+            ...(provider === "feishu" && { maxRequestBytes: FEISHU_CARD_BYTES }),
+            ...(provider === "wecom" && { maxRequestBytes: 2_401_024 }),
+            maxBodyBytes: webhook.maxBodyBytes,
             ...(signingSecret ? { signPayload: (body: string) => feishuIncomingWebhook.sign(body, signingSecret, input.now()) } : {}),
-            async renderPayload(resultRef, call) {
+            async renderPayload({ resultRef, maxBodyBytes }, call) {
+              if (extra?.png) {
+                if (provider !== "wecom" || extra.png.length > 1_800_000) throw createSdkError(ErrorCode.Denied, "errors.diagram_budget_exceeded");
+                const image = { base64: extra.png.toString("base64"), md5: createHash("md5").update(extra.png).digest("hex") };
+                return { serializedBody: JSON.stringify({ msgtype: "image", image }), text: "" };
+              }
               const report = await input.readReport(resultRef, call);
               const text = renderImSummaryMessage({
                 locale, repo: redactSecrets(repository).redacted, revision: report.revision,
-                findingCount: report.findings.length, incomplete: !!report.uncoveredNodes?.length, summary: redactSecrets(report.summary).redacted,
+                findingCount: report.findings.length, incomplete: !!report.uncoveredNodes?.length,
+                summary: redactSecrets(extra ? withoutLegacyDiagrams(report.summary) : report.summary).redacted,
               });
-              return JSON.stringify(webhook.payload(text, reportNotice(report, workspace, locale)));
+              const message = webhook.payload(text, reportNotice(report, workspace, locale, maxBodyBytes));
+              // Append only to the escaped text field, after the mandatory notice has been budgeted.
+              const body = supplemented(webhookText(message), extra?.text, Math.min(maxBodyBytes ?? Infinity, webhook.maxBodyBytes));
+              extra?.capture?.(webhookText(message));
+              const full = extra?.imageKey ? feishuDiagramCard(body, extra.imageKey, extra.alt ?? "AICR") :
+                "text" in message ? { ...message, text: typeof message.text === "string" ? body : { ...message.text, content: body } }
+                  : { ...message, content: typeof message.content === "string" ? body : { ...message.content, text: body } };
+              const serializedBody = JSON.stringify(full);
+              if (provider === "feishu" && Buffer.byteLength(signingSecret
+                ? feishuIncomingWebhook.sign(serializedBody, signingSecret, input.now()) : serializedBody) > FEISHU_CARD_BYTES) {
+                throw createSdkError(ErrorCode.Denied, "errors.diagram_budget_exceeded");
+              }
+              return { serializedBody, text: body };
             },
           });
         } });
@@ -294,7 +374,7 @@ export function configureOutputChannels(input: {
           channels.set(id, {
             target,
             repository,
-            forManagedIssue() {
+            forManagedIssue(extra) {
               const url = new URL(endpoint);
               const issuePath = format.issuePath(repository);
               url.pathname = `${url.pathname.replace(/\/+$/u, "")}/${issuePath}`;
@@ -307,9 +387,30 @@ export function configureOutputChannels(input: {
                 ...(channel.reconcile_enabled && channel.status_endpoint ? { statusUrlTemplate: channel.status_endpoint } : {}),
               }, workspace, credentialName, {
                 ...format,
+                maxBodyBytes: REVIEW_COMMENT_BYTES,
                 ...(resolveGithubAppToken ? { resolveToken: resolveGithubAppToken } : {}),
-                async renderPayload(resultRef, call) {
+                async renderPayload({ resultRef, maxBodyBytes }, call) {
                   const report = await input.readReport(resultRef, call);
+                  const title = `[AICR] Managed Problem Issue — ${repository} (${report.revision.slice(0, 12)})`;
+                  const issueBody = (body: string, state: "open" | "closed") => JSON.stringify(
+                    channel.plugin_id === "@aicr/plugin-integration-gitlab"
+                      ? { title, description: body, state_event: state === "closed" ? "close" : "reopen" }
+                      : { title, body, state },
+                  );
+                  if (extra?.restore) {
+                    // The first prepare already advanced the managed-issue ledger.
+                    // Reuse its exact protected footer instead of reconciling twice.
+                    const saved = await input.stateStore.read<{ workspaceUid: string; text: string; issueState: "open" | "closed" }>({
+                      collection: DIAGRAM_ASSETS, key: extra.restore + ":notice",
+                    }, call);
+                    const text = saved?.value.text;
+                    const state = saved?.value.issueState;
+                    if (saved?.value.workspaceUid !== workspace || !text || (state !== "open" && state !== "closed")) {
+                      throw createSdkError(ErrorCode.Denied, "errors.diagram_notice_unavailable");
+                    }
+                    extra.capture?.(text, state);
+                    return { text, serializedBody: issueBody(text, state) };
+                  }
                   const priorRow = await input.stateStore.read<ManagedIssueLedgerRecord>(
                     { collection: MANAGED_ISSUE_LEDGER_COLLECTION, key: scopeKey },
                     call,
@@ -323,38 +424,35 @@ export function configureOutputChannels(input: {
                     scopeKey,
                   });
                   const nextState: "open" | "closed" = reconciled.allResolved ? "closed" : "open";
-                  await input.stateStore.commit({
-                    preconditions: [],
-                    mutations: [{
-                      op: "put",
-                      collection: MANAGED_ISSUE_LEDGER_COLLECTION,
-                      key: scopeKey,
-                      value: {
-                        scopeKey,
-                        causeKeys: true,
-                        entries: reconciled.entries,
-                        ...(priorRow?.value.remoteIssueRef ? { remoteIssueRef: priorRow.value.remoteIssueRef } : {}),
-                        state: nextState,
-                        updatedAt: input.now(),
-                      } satisfies ManagedIssueLedgerRecord,
-                    }],
-                  }, call);
-                  const rendered = format.render({ ...report, ...reportNotice(report, workspace, locale) });
                   const lifecycleSummary = `opened=${reconciled.opened.length} resolved=${reconciled.resolved.length} reopened=${reconciled.reopened.length} state=${nextState}`;
-                  const title = `[AICR] Managed Problem Issue — ${repository} (${report.revision.slice(0, 12)})`;
-                  const body = `${rendered}\n\n${lifecycleSummary}\n${reconciled.marker}`;
-                  return JSON.stringify(
-                    channel.plugin_id === "@aicr/plugin-integration-gitlab"
-                      ? { title, description: body, state_event: nextState === "closed" ? "close" : "reopen" }
-                      : { title, body, state: nextState },
-                  );
+                  const tail = `\n\n${lifecycleSummary}\n${reconciled.marker}`;
+                  const available = Math.min(maxBodyBytes ?? REVIEW_COMMENT_BYTES, REVIEW_COMMENT_BYTES) - Buffer.byteLength(tail);
+                  const main = format.render({ ...report, ...reportNotice(report, workspace, locale, available),
+                    ...(extra && { summary: withoutLegacyDiagrams(report.summary) }) });
+                  extra?.capture?.(main + tail, nextState);
+                  const body = supplemented(main, extra?.text, available) + tail;
+                  const key = { collection: MANAGED_ISSUE_LEDGER_COLLECTION, key: scopeKey };
+                  const value: ManagedIssueLedgerRecord = {
+                    scopeKey, causeKeys: true, entries: reconciled.entries,
+                    ...(priorRow?.value.remoteIssueRef ? { remoteIssueRef: priorRow.value.remoteIssueRef } : {}),
+                    state: nextState, updatedAt: input.now(),
+                  };
+                  return {
+                    text: body,
+                    serializedBody: issueBody(body, nextState),
+                    // Do not advance the ledger until the exact prepared intent is recorded.
+                    transaction: {
+                      preconditions: [{ ...key, expectedVersion: priorRow?.version ?? null }],
+                      mutations: [{ ...key, op: "put", value }],
+                    },
+                  };
                 },
               });
             },
           });
           continue;
         }
-        channels.set(id, { target, repository, forComment(externalId, kind) {
+        channels.set(id, { target, repository, forComment(externalId, kind, extra) {
           if (!isCommentTarget(externalId)) throw createSdkError(ErrorCode.InvalidContract, "errors.output_comment_target_invalid");
           const url = new URL(endpoint);
           const path = format.path(repository, externalId, kind);
@@ -367,10 +465,15 @@ export function configureOutputChannels(input: {
             ...(channel.reconcile_enabled && channel.status_endpoint ? { statusUrlTemplate: channel.status_endpoint } : {}),
           }, workspace, credentialName, {
             ...format,
+            maxBodyBytes: REVIEW_COMMENT_BYTES,
             ...(resolveGithubAppToken ? { resolveToken: resolveGithubAppToken } : {}),
-            async renderPayload(resultRef, call) {
+            async renderPayload({ resultRef, maxBodyBytes }, call) {
               const report = await input.readReport(resultRef, call);
-              return JSON.stringify({ body: format.render({ ...report, ...reportNotice(report, workspace, locale) }) });
+              const main = format.render({ ...report, ...reportNotice(report, workspace, locale, maxBodyBytes),
+                ...(extra && { summary: withoutLegacyDiagrams(report.summary) }) });
+              extra?.capture?.(main);
+              const body = supplemented(main, extra?.text, Math.min(maxBodyBytes ?? Infinity, REVIEW_COMMENT_BYTES));
+              return { serializedBody: JSON.stringify({ body }), text: body };
             },
           });
         } });
@@ -417,19 +520,25 @@ export function configureOutputChannels(input: {
   const resolution: Pick<ReviewPipelineOptions, "resolveOutputTargets" | "resolveOutputPlugin"> = {
     resolveOutputTargets(workspaceUid: WorkspaceUid, intent: ReviewIntent, requested?: ReviewOutputTarget) {
       const channels = workspaces.get(workspaceUid);
+      const pinned = (target: ReviewOutputTarget) => {
+        if (!target.diagram) return target;
+        const rendererRevision = input.host.listContributions(Port.ReportDiagram, { workspaceId: String(workspaceUid) })
+          .find((item) => item.instanceId === "review-diagram" && item.contributionId === "review-diagram")?.installationRevision;
+        return { ...target, diagram: { ...target.diagram, ...(rendererRevision && { rendererRevision }) } };
+      };
       if (!requested) return [...(channels?.values() ?? [])].flatMap((entry) => {
         const target = resolveTarget(entry, intent);
-        return target ? [target] : [];
+        return target ? [pinned(target)] : [];
       });
       const entry = channels?.get(requested.destination);
       const target = entry ? resolveTarget(entry, intent) : undefined;
-      if (target) return [target];
+      if (target) return [pinned(target)];
       if (injected && requested.destination === injected.id) {
         return [{ destination: injected.id, channel: "http", externalId: requested.externalId, binding: injectedBinding! }];
       }
       throw createSdkError(ErrorCode.Denied, "errors.output_target_not_authorized");
     },
-    resolveOutputPlugin(workspaceUid, target) {
+    resolveOutputPlugin(workspaceUid, target, record) {
       const entry = workspaces.get(workspaceUid)?.get(target.destination);
       if (entry && "hosted" in entry) {
         const hosted = entry.hosted();
@@ -437,8 +546,12 @@ export function configureOutputChannels(input: {
       }
       if (entry && target.binding === entry.target.binding) {
         if ("plugin" in entry) return entry.plugin;
-        if ("forManagedIssue" in entry) return entry.forManagedIssue();
-        return "forWebhook" in entry ? entry.forWebhook(target.externalId) : entry.forComment(target.externalId, target.commentTargetKind);
+        const create = (extra?: NoticeExtra) => "forManagedIssue" in entry ? entry.forManagedIssue(extra)
+          : "forWebhook" in entry ? entry.forWebhook(target.externalId, extra) : entry.forComment(target.externalId, target.commentTargetKind, extra);
+        if (!record || !target.diagram) return create();
+        return presentReview({ host: input.host, store: input.stateStore, now: input.now, workspaceUid, record, create,
+          current: entry.target.diagram ?? { ...target.diagram, version: "" }, admitted: target.diagram,
+          ...("forWebhook" in entry && { rateKey: entry.rateKey, ...(entry.upload && { upload: entry.upload, uploadRateKey: entry.uploadRateKey! }) }) });
       }
       return target.destination === injected?.id && target.binding === injectedBinding ? injectedPlugin : undefined;
     },

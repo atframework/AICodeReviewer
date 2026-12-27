@@ -72,8 +72,10 @@ function fieldValue(source: Fields, path: string): unknown {
 
 /** The editor stores a sparse patch. Whole arrays and chain definitions are
  * atomic, so editing an inherited candidate first copies that one definition. */
-export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
+export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void, showTrials: () => void) {
   const { t } = ctx;
+  const summary = document.querySelector<HTMLElement>("[data-testid=config-summary]")!;
+  const unsaved = document.querySelector<HTMLElement>("[data-testid=config-unsaved]")!;
   const controls = document.querySelector<HTMLElement>("[data-config-controls]")!;
   const effective = document.querySelector<HTMLElement>("[data-config-effective]")!;
   const draft = document.querySelector<HTMLElement>("[data-config-draft]")!;
@@ -112,6 +114,11 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
   function notify(message: string) {
     status = message;
     statusNode.textContent = message;
+  }
+
+  function setDirty(value: boolean) {
+    dirty = value;
+    unsaved.hidden = !dirty;
   }
 
   function locate(key: string) {
@@ -179,7 +186,7 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
 
   function edit(path: string[], next: unknown, refresh: boolean) {
     invalidate();
-    dirty = true;
+    setDirty(true);
     assignAt(working, path, next);
     let node: unknown = working;
     let atomic = path.length;
@@ -364,14 +371,23 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
 
   function renderEffective() {
     if (!view) return;
+    const { sources, dbScopes } = view;
+    const sourceLabel = (key: string) => t("config.source." + sources[key]) + (dbScopes[key] ? " · " + t("edit." + dbScopes[key]) : "");
+    const counts = new Map<string, number>();
+    for (const key of Object.keys(sources)) {
+      const label = sourceLabel(key);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    summary.querySelector<HTMLElement>("[data-testid=config-field-sources]")!.textContent =
+      [...counts].map(([label, count]) => `${label} (${count})`).join(" / ") || "—";
     const searchText = el("input", { type: "search", value: search, placeholder: t("edit.find"),
       "aria-label": t("edit.find"), "data-testid": "config-search" });
     const restrict = choice(t("config.col.source"), [["all", t("ops.filterAll")], ["override", t("edit.overridden")],
       ["edited", t("edit.edited")]], sourceFilter, (value) => { sourceFilter = value; filter(); });
     const sourceTable = table([t("config.col.field"), t("config.col.value"), t("config.col.source")],
-      Object.entries(view.sources).sort(([a], [b]) => a.localeCompare(b)).map(([key, src]) => [
+      Object.keys(sources).sort((a, b) => a.localeCompare(b)).map((key) => [
         el("div", {}, el("code", {}, key), action(t("edit.inspect"), () => { effectiveDetails.open = false; locate(key); })),
-        valueText(fieldValue(view!, key)), t("config.source." + src) + (view!.dbScopes[key] ? " · " + t("edit." + view!.dbScopes[key]) : ""),
+        valueText(fieldValue(view!, key)), sourceLabel(key),
       ]), "config-inheritance-table");
     const rows = [...sourceTable.querySelectorAll<HTMLTableRowElement>("tbody tr")];
     const count = el("span", { class: "muted", role: "status" });
@@ -466,7 +482,7 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
     publish.className = "primary-action";
     advanced.setAttribute("aria-label", t("edit.advanced"));
     advanced.oninput = () => {
-      dirty = true;
+      setDirty(true);
       invalidate();
       // A manual draft supersedes the form patch. Avoid silently overwriting it on the next field change.
       fields.disabled = advanced.value !== manual || !schema?.groups.find((item) => item.key === group)?.writable;
@@ -476,7 +492,9 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
       fields, el("details", { ...(advanced.parentNode instanceof HTMLDetailsElement && advanced.parentNode.open ? { open: "" } : {}) },
         el("summary", {}, t("edit.advanced")), el("p", { class: "muted" }, t("edit.hidden")), advanced,
         action(t("edit.sync"), syncDraft, "config-sync")),
-      el("div", { class: "btn-row" }, stageBtn, reset), statusNode, diff, el("div", { class: "btn-row" }, publish));
+      el("div", { class: "btn-row" }, stageBtn, reset, scope === "workspace"
+        ? action(t("ops.trials"), showTrials, "config-hook-trials") : ""),
+      statusNode, diff, el("div", { class: "btn-row" }, publish));
     notify(status || t("config.preview_empty"));
     renderPreview();
     renderHistory();
@@ -490,7 +508,8 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
     revisions = undefined;
     working = {};
     patch = {};
-    dirty = false;
+    setDirty(false);
+    summary.hidden = true;
     preview = undefined;
     advanced.value = manual = "";
     status = search = errorPath = "";
@@ -516,6 +535,10 @@ export function mountConfigEditor(ctx: OpsPanelsContext, onChange: () => void) {
       schema = loadedSchema;
       revisions = history;
       ctx.onGenerationChanged(config.generation, history.configBaselineVersion);
+      if (history.configBaselineVersion) {
+        summary.querySelector<HTMLElement>("[data-testid=config-file-baseline]")!.textContent = "v" + history.configBaselineVersion;
+      }
+      summary.hidden = false;
       status = message;
       render();
     } catch {

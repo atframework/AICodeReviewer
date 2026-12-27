@@ -65,6 +65,92 @@ describe("P11 — Live Execution Details SSE/Reconnect/Replay, Audit, Expiry 410
     rmSync(testDir, { recursive: true, force: true });
   });
 
+  it("resumes bounded Hook pages across replicas, rechecking scope and expiry on every page after analysis", async () => {
+    const clock = new FakeClock(Date.now());
+    const now = () => clock.now();
+    const dbPath = join(testDir, "hooks.sqlite");
+    const a = createSqliteStorageBundle({ dbPath, now });
+    const b = createSqliteStorageBundle({ dbPath, now });
+    const { blobStore } = createFilesystemBlobStore({ rootDir: join(testDir, "blobs"), now });
+    const auth = createLocalAuthBundle({
+      now, users: [], apiTokens: ["reader", "admin", "revoked"].map((id) => ({
+        tokenId: id, tokenSha256: hashApiToken(id), audience: "admin-api", workspaces: ["payments", "game"],
+        scopes: id === "reader" ? ["review:read"] : ["review:read", "config:read"],
+      })),
+    });
+    const runId = "run-hooks";
+    const collection = "review_hook_attempt";
+    const call = makeCall();
+    const timeline = new TimelineStore({ stateStore: a.stateStore, blobStore, now });
+    await timeline.initRun({ runId, workspaceUid: "payments", retentionDays: 1 }, call);
+    await timeline.markAnalysisFinished(runId, call);
+    const id = (n: number) => "a0000000-0000-4000-8000-" + String(n).padStart(12, "0");
+    const write = (n: number, state: "started" | "settled" = "settled") => a.stateStore.commit({
+      preconditions: [], mutations: [{ collection, key: runId + ":" + id(n), op: "put", value: {
+        workspaceUid: "payments", runId, operation: "delivery.prepare", operationId: "a".repeat(64), attemptId: id(n),
+        destination: "team-chat", revision: "b".repeat(64), startedAt: now(), state, droppedSteps: 3,
+        initialLimits: { maxBodyBytes: 2048, endpoint: "private-source" },
+        steps: [{ seq: 1, phase: "before", instanceId: "policy", version: "1.0.0", elapsedMs: 2, timeoutMs: 50,
+          decision: "patch", required: true, reasonCode: "private-source", changes: { maxBodyBytes: 512, token: "private-source" } }],
+          ...(state === "settled" ? { outcome: { state: "ok", value: { format: "text", bodyBytes: 510, body: "private-source",
+            part: "body", reason: n === 1 ? "budget_exceeded" : "private-source" } },
+          hostMs: 10, commitMs: 3, afterFinishedAt: now(), afterErrors: [{ hookId: "private-source", code: "timeout" }] } : {}),
+      } }],
+    }, call);
+    await write(1);
+    await write(2, "started");
+    let pages = 0;
+    const urls = await Promise.all([a, b].map(async ({ stateStore }) => {
+      const server = createServer(createLiveDetailsHandler({
+        timelineStore: new TimelineStore({ stateStore, blobStore, now }), requestVerifier: auth.requestVerifier,
+        authorizer: { async decide(input, scoped) {
+          if (input.action === "review:read" && input.subject.externalId === "revoked" && ++pages === 2) {
+            return { effect: "deny", scopes: [], reasonCode: "revoked" };
+          }
+          return auth.authorizer.decide(input, scoped);
+        } },
+        hookAttempts: { store: stateStore, collection },
+      }));
+      servers.push(server);
+      await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+      return "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/api/admin/runs/" + runId + "/hooks";
+    }));
+    const read = (replica: number, token: string, query = "", ws = "payments", cursor?: string) =>
+      fetch(urls[replica] + query, { headers: { authorization: "Bearer " + token, "x-aicr-workspace": ws,
+        ...(cursor && { "last-event-id": cursor }) } });
+    try {
+      const first = await read(0, "admin", "?limit=1");
+      expect(first.headers.get("cache-control")).toBe("no-store");
+      const data = await first.json();
+      expect(JSON.stringify(data)).not.toContain("private-source");
+      expect(data).toMatchObject({ next: id(1), details: true, items: [{
+        attemptId: id(1), observerFailures: 1, droppedSteps: 3,
+          outcome: { value: { format: "text", part: "body", reason: "budget_exceeded" } },
+        policy: { initialLimits: { maxBodyBytes: 2048 }, steps: [{ instanceId: "policy", changes: { maxBodyBytes: 512 } }] },
+      }] });
+      const resumed = await (await read(1, "reader", "/stream", "payments", data.next)).text();
+      expect(resumed).toContain(id(2));
+      expect(resumed).not.toContain(id(1));
+      expect(resumed).not.toMatch(/policy|maxBodyBytes|revision|private-source/u);
+      await write(2);
+      const update = await (await read(1, "admin", "?cursor=" + id(1))).json();
+      expect(update.items).toMatchObject([{ attemptId: id(2), recordVersion: 2, state: "settled" }]);
+        expect(JSON.stringify(update)).not.toContain("private-source");
+      const revoked = await (await read(1, "revoked", "/stream?limit=1")).text();
+      expect(revoked).toContain(id(1));
+      expect(revoked).toContain("event: subscription.closed");
+      expect(revoked).not.toContain(id(2));
+      expect((await read(0, "reader", "", "game")).status).toBe(404);
+      expect((await read(1, "admin", "?cursor=another-run:1")).status).toBe(400);
+      clock.advance(86_400_000);
+      expect((await read(1, "admin", "/stream", "payments", data.next)).status).toBe(410);
+      expect((await read(0, "reader")).status).toBe(410);
+    } finally {
+      a.close();
+      b.close();
+    }
+  });
+
   it("serves cross-replica SSE with Last-Event-ID resume, secret-redacted content with no-store, instant revocation, 7-day 410 expiry, low-cardinality Prometheus & OTLP export (T04, T08, T94)", async () => {
     const clock = new FakeClock(Date.parse("2026-04-10T10:00:00Z"));
     const dbPath = join(testDir, "p11.sqlite");

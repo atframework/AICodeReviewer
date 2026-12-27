@@ -1,17 +1,23 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  createSdkError,
   Decision,
   definePlugin,
+  digestStructured,
   ErrorCode,
   Hook,
   Port,
+  type AfterHookEvent,
+  type Call,
   type BindingId,
   type ContributionId,
   type GenerationId,
+  type HookName,
+  type Hooks,
   type InstanceId,
   type WorkspaceId,
 } from "@aicr/plugin-sdk";
@@ -31,6 +37,9 @@ import {
   createHost,
   dispatchAuthorize,
   dispatchSelect,
+  HookRunner,
+  type HookStep,
+  type RegisteredHookEntry,
   validateLock,
 } from "@aicr/plugin-host";
 import httpOutputPlugin, { Output as HttpOutputId } from "@aicr/plugin-output-http";
@@ -66,6 +75,336 @@ function makeLock(entries: PluginLockfile["plugins"]): PluginLockfile {
 
 const VALID_DIGEST_A = `sha256:${"a".repeat(64)}`;
 const VALID_DIGEST_B = `sha256:${"b".repeat(64)}`;
+
+const reviewOperations = ["result.validate", "result.commit", "delivery.prepare", "delivery.send", "delivery.reconcile"] as const;
+
+function register<K extends HookName>(
+  runner: HookRunner, hook: K, id: string, handler: Hooks[K], options: Partial<RegisteredHookEntry> = {},
+) {
+  return runner.register({
+    id, hook, instanceId: id, workspaceId: "ws-test", version: "1.0.0",
+    order: 0, before: [], after: [], timeoutMs: 1000, required: true, composable: false,
+    handler, ...options,
+  });
+}
+
+describe("review policy subscriptions and terminal events", () => {
+  const manifest = makeManifest({
+    id: "aicr.policy.review",
+    hooks: reviewOperations.flatMap((operation) => [
+      { operation, phase: "before", order: 1, timeoutMs: 500, required: true, permissions: [] },
+      { operation, phase: "after", order: 1, timeoutMs: 500, required: false, permissions: [] },
+    ]),
+  });
+  const lock = {
+    pluginId: manifest.id, version: manifest.version, digest: VALID_DIGEST_A, trust: "in_process" as const,
+    allowedPermissions: [], allowedWorkspaces: ["ws-test", "ws-other"], allowedDestinations: [],
+  };
+
+  it("pins the effective workspace policy across generations without random IDs or exposed configuration", async () => {
+    const host = createHost();
+    const trace: string[] = [];
+    const seen: Call[] = [];
+    const observations: AfterHookEvent[] = [];
+    const plugin = definePlugin({
+      async activate(ctx) {
+        for (const op of reviewOperations) {
+          ctx.on(`${op}.before`, async (input, call) => {
+            trace.push(`${ctx.scope.workspaceId}:before`);
+            seen.push(call);
+            (input.nested as { count: number }).count = 42;
+            return { action: Decision.Pass };
+          });
+          ctx.on(`${op}.after`, async (event, call) => {
+            trace.push(`${ctx.scope.workspaceId}:after`);
+            seen.push(call);
+            observations.push(event);
+            if (event.outcome.state === "ok") {
+              const value = event.outcome.value as { receipt: { status: string } };
+              value.receipt.status = "forged";
+            }
+          });
+          ctx.on(`${op}.after`, async (event) => {
+            trace.push("next");
+            observations.push(event);
+          });
+        }
+      },
+    });
+    async function stage(generation: string, limit = 1, digest = VALID_DIGEST_A, version = manifest.version) {
+      await host.stage({
+        generation, lockfile: makeLock([{ ...lock, digest, version }]),
+        instances: ["ws-test", "ws-other"].map((workspaceId) => ({
+          workspaceId, instanceId: "policy", digest, manifest: { ...manifest, version }, plugin,
+          config: { privateValue: "secret-value", limit: workspaceId === "ws-test" ? limit : generation },
+        })),
+      });
+    }
+    await stage("gen-1");
+    await host.publish({ generation: "gen-1", expectedGeneration: null });
+    const pin = host.acquireRunPin("review-1", "ws-test");
+    const revision = host.getHookRevision("ws-test", reviewOperations);
+    expect(revision).toMatch(/^[a-f0-9]{64}$/u);
+    expect(host.getHookRevision("ws-test", ["tool.invoke"])).toBeUndefined();
+    expect(host.getHookRevision("ws-other", reviewOperations)).not.toBe(revision);
+    await stage("same-policy");
+    expect(host.getHookRevision("ws-test", [...reviewOperations].reverse(), "same-policy")).toBe(revision);
+    await stage("changed-code", 1, VALID_DIGEST_B);
+    await stage("changed-version", 1, VALID_DIGEST_A, "2.0.0");
+    await stage("changed-config", 2);
+    for (const generation of ["changed-code", "changed-version", "changed-config"]) {
+      expect(host.getHookRevision("ws-test", reviewOperations, generation)).not.toBe(revision);
+    }
+    await host.publish({ generation: "changed-config", expectedGeneration: "gen-1" });
+    expect(host.getHookRevision("ws-test", reviewOperations, pin.generation)).toBe(revision);
+    for (const operation of reviewOperations) {
+      trace.length = observations.length = seen.length = 0;
+      const steps: HookStep[] = [];
+      const call = {
+        ...createTestCall({ operationId: operation, idempotencyKey: "write-key", signal: pin.signal }),
+        queueLease: { jobId: "job", leaseId: "write-lease", holderId: "worker", fence: 1 },
+      };
+      const input = { nested: { count: 1 } };
+      const expected = { receipt: { status: "unknown" } };
+      const result = await host.runPairedOperation(operation, input, call, async (effective) => {
+        trace.push("execute");
+        return { receipt: { status: effective.nested.count === 1 ? "unknown" : "corrupted" } };
+      }, {
+        receiptRef: () => "receipt-1",
+        settle: async (event, before) => {
+          expect(before).toEqual(steps);
+          expect(event).toMatchObject({ operationId: operation, attemptId: call.attemptId, receiptRef: "receipt-1",
+            inputDigest: digestStructured(input), outcome: { state: "ok", value: expected } });
+          await Promise.resolve();
+          trace.push("commit");
+        },
+        onStep(step) {
+          steps.push(step);
+          throw new Error("metrics unavailable");
+        },
+      });
+      expect(trace).toEqual(["ws-test:before", "execute", "commit", "ws-test:after", "next"]);
+      expect(result).toMatchObject({ state: "ok", value: expected });
+      expect(input.nested.count).toBe(1);
+      expect(result.afterErrors).toHaveLength(1);
+      expect(observations[0]).not.toBe(observations[1]);
+      expect(observations[1]?.outcome).toEqual({ state: "ok", value: expected });
+      expect(steps.map((step) => [step.seq, step.decision])).toEqual([[1, "pass"], [2, "failed"], [3, "ok"]]);
+      for (const step of steps) {
+        expect(step).toMatchObject({ instanceId: "policy", version: "1.0.0", timeoutMs: 500 });
+        expect(step.elapsedMs).toBeGreaterThanOrEqual(0);
+      }
+      for (const context of seen) {
+        expect(context.scope).not.toBe(call.scope);
+        expect(context.signal).not.toBe(pin.signal);
+        expect(context.signal.aborted).toBe(true);
+        expect(context.queueLease).toBeUndefined();
+        expect(context.idempotencyKey).toBeUndefined();
+        expect(context.permissionHandle).not.toBe(call.permissionHandle);
+        expect(context.fence).toBe(0);
+      }
+    }
+    host.revokeAuthorization({ workspaceId: "ws-test", instanceId: "policy", reason: "policy revoked" });
+    const execute = vi.fn(async () => "sent");
+    const settle = vi.fn(async () => {});
+    const revoked = await host.runPairedOperation("delivery.send", {}, createTestCall(), execute, { settle });
+    expect(revoked.error?.code).toBe(ErrorCode.Denied);
+    expect(execute).not.toHaveBeenCalled();
+    expect(settle).toHaveBeenCalledTimes(1);
+    await host.releaseRunPin("review-1");
+    expect(host.getHookRevision("ws-test", reviewOperations, pin.generation)).toBeUndefined();
+    await host.dispose();
+  });
+
+  it("rejects a generation that silently dropped a required review policy", async () => {
+    const host = createHost();
+    await expect(host.stage({
+      generation: "missing", lockfile: makeLock([lock]),
+      instances: [{ workspaceId: "ws-test", instanceId: "policy", manifest, digest: VALID_DIGEST_A,
+        config: {}, plugin: definePlugin({ async activate() {} }) }],
+    })).rejects.toThrow("errors.required_hook_unavailable");
+    await host.dispose();
+  });
+
+  it("keeps a released mandatory registration fail-closed and settles a revoked caller", async () => {
+    const host = createHost();
+    let release: (() => void | Promise<void>) | undefined;
+    await host.stage({
+      generation: "gen-1", lockfile: makeLock([lock]),
+      instances: [{ workspaceId: "ws-test", instanceId: "policy", digest: VALID_DIGEST_A, config: {},
+        manifest: { ...manifest, hooks: manifest.hooks.filter((h) => h.operation === "delivery.send") },
+        plugin: definePlugin({ async activate(ctx) {
+          release = ctx.on(Hook.DeliverySendBefore, async () => ({ action: Decision.Pass }));
+        } }) }],
+    });
+    await host.publish({ generation: "gen-1", expectedGeneration: null });
+    await release!();
+    expect(host.getHookRevision("ws-test", reviewOperations)).toBeDefined();
+    const execute = vi.fn(async () => "sent");
+    const settle = vi.fn(async () => {});
+    const result = await host.runPairedOperation("delivery.send", {}, createTestCall(), execute, { settle });
+    expect(result.error?.messageKey).toBe("errors.required_hook_unavailable");
+    host.revokeAuthorization({ workspaceId: "ws-test", reason: "removed" });
+    const revoked = await host.runPairedOperation("result.validate", {}, createTestCall(), execute, { settle });
+    expect(revoked.error?.code).toBe(ErrorCode.Denied);
+    expect(settle).toHaveBeenCalledTimes(2);
+    expect(execute).not.toHaveBeenCalled();
+    await host.dispose();
+  });
+});
+
+describe("review policy decisions and isolation", () => {
+  it("sorts by workspace, preserves the last valid digest and only records accepted changes", async () => {
+    const runner = new HookRunner();
+    const steps: HookStep[] = [];
+    const input = { maxMessages: 2, formats: ["ascii", "png"] };
+    const accepted = { maxMessages: 1, formats: ["ascii", "png"] };
+    const hook = Hook.DeliveryPrepareBefore;
+    const observed: string[] = [];
+    register(runner, hook, "limit", async ({ digest }) => ({
+      action: Decision.Patch, expectedDigest: digest, changes: { maxMessages: 1 },
+    }), { before: ["format"] });
+    register(runner, hook, "format", async ({ digest }) => {
+      observed.push(digest);
+      return { action: Decision.Patch, expectedDigest: digest, changes: { formats: ["ascii"] } };
+    }, { order: 50 });
+    register(runner, hook, "limit-other", async () => ({ action: Decision.Pass }),
+      { workspaceId: "ws-other", instanceId: "limit", after: ["format"] });
+    register(runner, hook, "format-other", async () => ({ action: Decision.Pass }),
+      { workspaceId: "ws-other", instanceId: "format" });
+    expect(() => register(runner, hook, "cycle", async () => ({ action: Decision.Pass }),
+      { after: ["format"], before: ["limit"] })).toThrow(ErrorCode.DependencyCycle);
+    register(runner, hook, "stale", async (payload) => {
+      (payload.formats as string[]).push("injected");
+      return { action: Decision.Patch, expectedDigest: digestStructured(input), changes: { formats: ["png"] } };
+    }, { required: false, order: 80, after: ["limit"] });
+    register(runner, hook, "duplicate", async ({ digest }) => ({
+      action: Decision.Patch, expectedDigest: digest, changes: { maxMessages: 1 },
+    }), { required: false, after: ["format"] });
+    register(runner, hook, "wider", async ({ digest }) => ({
+      action: Decision.Patch, expectedDigest: digest, changes: { maxMessages: 2 },
+    }), { required: false, composable: true, after: ["duplicate"] });
+    const result = await runner.runPaired("delivery.prepare", input, createTestCall(), async (effective) => effective, {
+      allowedPatchFields: new Set(["maxMessages", "formats"]),
+      validatePatch: (previous, next) => {
+        if (next.maxMessages > previous.maxMessages) throw createSdkError(ErrorCode.HookInvalidPatch, "too_many");
+      },
+      onStep(step) {
+        steps.push(step);
+        if (step.changes?.formats) (step.changes.formats as string[]).push("diagnostics-only");
+      },
+      async settle(_event, before) {
+        expect(before[2]?.changes).toEqual({ formats: ["ascii"] });
+      },
+    });
+    expect(observed).toEqual([digestStructured(accepted)]);
+    expect(result.value).toEqual({ maxMessages: 1, formats: ["ascii"] });
+    expect(steps.map((step) => [step.instanceId, step.decision])).toEqual([
+      ["limit", "patch"], ["stale", "failed"], ["format", "patch"], ["duplicate", "failed"], ["wider", "failed"],
+    ]);
+    expect(steps.filter((step) => step.decision === "failed").every((step) =>
+      step.reasonCode === ErrorCode.HookInvalidPatch && !step.changes)).toBe(true);
+  });
+
+  it.each(reviewOperations)("blocks an unvalidated patch before executing %s", async (operation) => {
+    const runner = new HookRunner();
+    register(runner, `${operation}.before`, "patch", async ({ digest }) => ({
+      action: Decision.Patch, expectedDigest: digest, changes: { maxMessages: 1 },
+    }));
+    const execute = vi.fn(async () => "sent");
+    const settle = vi.fn(async () => {});
+    const result = await runner.runPaired(operation, { maxMessages: 2 }, createTestCall(), execute, {
+      settle, allowedPatchFields: new Set(["maxMessages"]),
+      ...(operation !== "delivery.prepare" && { validatePatch() {} }),
+    });
+    expect(result.error?.code).toBe(ErrorCode.HookInvalidPatch);
+    expect(execute).not.toHaveBeenCalled();
+    expect(settle).toHaveBeenCalledOnce();
+  });
+
+  it.each(["deny", "invalid", "timeout", "cancelled", "lost_lease"] as const)(
+    "stops on %s and settles once before a fresh observer context",
+    async (scenario) => {
+      const runner = new HookRunner();
+      const controller = new AbortController();
+      const trace: string[] = [];
+      const steps: HookStep[] = [];
+      const execute = vi.fn(async () => "committed");
+      const call = createTestCall({ signal: controller.signal });
+      let child: AbortSignal | undefined;
+      register(runner, Hook.ResultCommitBefore, "guard", async (_input, context) => {
+        child = context.signal;
+        switch (scenario) {
+          case "deny": return { action: Decision.Deny, reasonCode: "blocked" };
+          case "invalid": return { action: "allow" } as never;
+          case "timeout": return new Promise<never>(() => {});
+          case "cancelled": controller.abort("private-reason"); return { action: Decision.Pass };
+          case "lost_lease": throw createSdkError(ErrorCode.LostLease, "private", { args: { lease: "private" } });
+        }
+      }, { timeoutMs: scenario === "timeout" ? 5 : 500, required: scenario === "timeout" || scenario === "invalid" });
+      register(runner, Hook.ResultCommitBefore, "later", async () => {
+        trace.push("unexpected");
+        return { action: Decision.Pass };
+      });
+      register(runner, Hook.ResultCommitAfter, "audit", async (event, context) => {
+        trace.push(`after:${event.outcome.state}`);
+        expect(context.signal.aborted).toBe(false);
+        expect(JSON.stringify(event)).not.toContain("private");
+      });
+      const result = await runner.runPaired("result.commit", {}, call, execute, {
+        settle: async (event, before) => {
+          trace.push(`settle:${event.outcome.state}`);
+          expect(before).toEqual(steps);
+          expect(before[1]?.decision).toBe("skipped");
+        },
+        onStep: (step) => steps.push(step),
+      });
+      const state = { deny: "denied", invalid: "failed", timeout: "timed_out", cancelled: "cancelled", lost_lease: "failed" }[scenario];
+      expect(child?.aborted).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(result.state).toBe(state);
+      expect(result.afterErrors).toEqual([]);
+      expect(trace).toEqual([`settle:${state}`, `after:${state}`]);
+      expect(steps.map((step) => step.decision)).toEqual([scenario === "deny" ? "deny" : state, "skipped", "ok"]);
+    },
+  );
+
+  it.each([
+    [ErrorCode.UncertainSideEffect, "unknown"], [ErrorCode.Cancelled, "cancelled"],
+    [ErrorCode.Timeout, "timed_out"], [ErrorCode.InternalError, "failed"],
+  ] as const)("preserves %s across observer timeout", async (code, expected) => {
+    const runner = new HookRunner();
+    const trace: string[] = [];
+    register(runner, Hook.DeliverySendAfter, "timeout", async () => new Promise<never>(() => {}), { timeoutMs: 5 });
+    const outcome = await runner.runPaired("delivery.send", {}, createTestCall(), async () => {
+      trace.push("sent");
+      throw createSdkError(code, "adapter_failed");
+    }, {
+      settle: async (event) => { trace.push(event.outcome.state); },
+      onStep: (step) => trace.push(step.decision),
+    });
+    expect(trace).toEqual(["sent", expected, "timed_out"]);
+    expect(outcome.state).toBe(expected);
+    expect(outcome.afterErrors[0]?.failure.code).toBe(ErrorCode.Timeout);
+  });
+
+  it.each(["ok", "denied", "failed"])("propagates persistence failure once and suppresses observers on %s", async (state) => {
+    const runner = new HookRunner();
+    const execute = vi.fn(async () => "prepared");
+    const after = vi.fn(async () => {});
+    const settle = vi.fn(async () => { throw new Error("commit failed"); });
+    register(runner, Hook.DeliveryPrepareBefore, "guard", async () => {
+      if (state === "denied") return { action: Decision.Deny, reasonCode: "blocked" };
+      if (state === "failed") throw new Error("plugin unavailable");
+      return { action: Decision.Pass };
+    }, { required: state === "failed" });
+    register(runner, Hook.DeliveryPrepareAfter, "observer", after);
+    await expect(runner.runPaired("delivery.prepare", {}, createTestCall(), execute, { settle })).rejects.toThrow("commit failed");
+    expect(execute).toHaveBeenCalledTimes(state === "ok" ? 1 : 0);
+    expect(settle).toHaveBeenCalledOnce();
+    expect(after).not.toHaveBeenCalled();
+  });
+});
 
 describe("@aicr/plugin-host: lockfile, dependency graph, Cordis lifecycle, hooks, and isolated RPC", () => {
   it("validates lockfile digests, SDK/wire compatibility, permissions, and workspace boundaries", () => {

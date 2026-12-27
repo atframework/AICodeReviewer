@@ -29,6 +29,8 @@
 
 ## 路线图
 
+对照[问题卡自动诊断](../design/plugin-platform/background-budget.md#问题卡自动诊断)的同请求恢复证据与费用回执。按工作区抽查低置信度建议、重复发生率和人工纠正，核对失联接管后没有追加计费。
+
 观察发布产物分支被排除后的推送回执，按工作区核对忽略原因、正式评审与后台调用次数，并抽查同名标签和 PR 的处理。
 
 抽查长评审中包含并行工具的压缩，区分切点预检、实际摘要发送和提交，按节点核对重复发送、空摘要与溢出。遇到超过 20,000 字符的自然摘要时核对完整提交、窗口节省与后续工具调用。对照必需专项阻断、可选专项失败、缺少读取记录及已读未确认的数量和最终投递。保留历史报告原文，缺少验证明细的旧记录不补推原因。
@@ -90,7 +92,15 @@ HTTP 入口的跨主机 Git 对象留存与恢复待公网样本。Prometheus �
 
 IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 [IM 实施规范](../design/im-implementation-spec.md)，外部协议见[来源记录](sources/im-integrations.md)。
-对照自然评审的渠道交付记录，抽查飞书卡片图片位置、企微相邻原图、带引号的风险分支、C++ 长标签换行和旧格式箭头链的转换结果。按图表原因码跟踪回退频率。后续对通知变更单独核对仓库链接、工单与 PR/MR 简报、无有效链接时的全文回退，以及发布恢复后的 GitLab 评论锚点。[输出规范](../output-channels.md)
+[评审结果与投递 Hook 调度](../design/plugin-platform/result-delivery-hooks.md)已接入正式评审和投递。以[阶段记录](milestones/review-hooks-and-diagrams.md)中的双库接管用例为基线，新增媒体操作时继续核对每次写入的准备、发送、回执与对账。
+
+独立验收[执行链可视化](../design/plugin-platform/result-delivery-hooks.md#hook-执行链可视化)和[策略试运行](../design/plugin-platform/result-delivery-hooks.md#hook-策略试运行)。核对逐插件耗时、观察异常、业务回执和明细过期。试运行只抽样启用后新受理的正式评审，验证旧任务、重试和接管不补采，正式投递与配置不受候选策略影响。
+
+核对[Hook 性能基线](../design/plugin-platform/result-delivery-hooks.md#hook-性能基线)在不同副本、窗口和插件版本下的样本数、分位值和超时率。用[策略影响报告](../design/plugin-platform/result-delivery-hooks.md#策略影响报告)验证按操作与评审分开去重、不可比较样本单列、重启后只结算一次，候选策略不污染正式指标。
+
+[图表插件](../design/plugin-platform/review-diagram.md)默认开启。按[实施记录](milestones/review-hooks-and-diagrams.md)区分离线验证与外部验收。在获授权的测试目标核对飞书同租户上传和卡片、企微正文加透明 PNG 的顺序与单条 ASCII、客户端深浅色背景和缩放。复核真实平台上限、上传权限与转码。跟踪不同模型的关系字段 token 增量、证据合格率、降级次数、去重连续性及独立反馈误归属。
+
+后续对通知变更单独核对仓库链接、工单与 PR/MR 简报、无有效链接时的全文回退，以及发布恢复后的 GitLab 评论锚点。[输出规范](../output-channels.md)
 主要未完成项：
 
 - IM-11、IM-17：补原平台动作/范围目录在真实重启组合中的授权证据；命令持久 readiness 和当前授权复查已有实现。

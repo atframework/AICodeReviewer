@@ -35,6 +35,24 @@ changing configuration cannot erase an uncertain send. A journal exceeding the
 Use SQLite or Redis for restart persistence. Legacy checkpoints cannot recover
 operation IDs they never saved; stop older writers before upgrading.
 
+### Checking a Feishu webhook delivery
+
+The [Feishu custom bot guide](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot) describes the business code returned with HTTP 200. AICR confirms a send on numeric `code: 0`. Older bots can return `StatusCode: 0` and `StatusMessage: "success"` together when `code` is absent. The acknowledgement may lack the message identity needed for feedback.
+
+For a rejected delivery, check the number after `feishu_code_` in the receipt.
+
+| Code | What to check |
+| --- | --- |
+| `19021` | Signing secret and server clock |
+| `19022` | Outbound IP on the bot's allowlist |
+| `19024` | Keyword required by the group bot |
+| `9499` | Message format |
+| `11232` | Bot rate limit |
+
+For an unconfirmed HTTP 200 response, `feishu_webhook_receipt` logs only HTTP status, signed request size in bytes and a reason code. AICR checks the complete text or card request against 20,000 bytes. Missing, malformed or conflicting evidence stays `unknown`. Check the group before sending again. AICR never automatically repeats an uncertain webhook post.
+
+In runtime diagnostics, the stage identifies the cause. For example, `dispatch.feishu_code_19021` means the bot rejected the request. A `dispatch.feishu_conflicting_codes` entry stays `unknown`.
+
 ## The report tools
 
 The in-process tool registry exposes these AICR tools to the review executor:

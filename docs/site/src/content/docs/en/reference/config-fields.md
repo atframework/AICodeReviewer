@@ -21,6 +21,9 @@ are marked *—*.
 | Default language | `zh-CN`, `en` |
 | Knowledge fusion strategy | `weighted_rrf`, `primary_only`, `fallback` |
 | Channel no-problem policy | `summary_only`, `comment`, `skip` |
+| Diagram mode | `auto`, `off`, `ascii`, `mermaid` |
+| Diagram labels | `symbols`, `masked` |
+| Feishu image upload scope | `im:resource:upload`, `im:resource` |
 
 ## `plugin_platform`
 
@@ -37,6 +40,8 @@ are marked *—*.
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | Path to the deployment plugin lockfile |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | Read-only directory of unpacked plugins, stored in subdirectories named by the hex part of the approved digest. |
 | `plugin_platform.host.excluded_push_branches` | string array | empty | Exact branch names excluded from automatic push reviews across all workspaces. Restart to apply. |
+| `plugin_platform.host.issue_diagnosis.enabled` | boolean | off | Restart to analyze existing and new issue cards per workspace using the feedback classification chain. Calls may incur costs. |
+| `plugin_platform.host.issue_diagnosis.daily_cost_micros` | int ≥ 0 | unlimited | Separate daily allowance in millionths of a US dollar per workspace and UTC day. Zero defers model calls. |
 | `plugin_platform.host.tgrep_executable` | path | unset | Approved tgrep 1.2.7 binary. Relative paths are resolved from the platform configuration directory. |
 | `plugin_platform.host.local_review_operators` | map of account to settings | empty | Local accounts that can confirm manual skill invocations in approved workspaces. |
 | `plugin_platform.host.local_review_operators.<id>.password_hash_env` | string | required | Environment variable holding the operator's scrypt password hash. |
@@ -337,6 +342,13 @@ fields from `plugin_platform.defaults` while preserving all safety invariants.
 | `plugin_platform.workspaces.<id>.outputs.channels[].id` | string | — | Unique output channel binding ID within the workspace |
 | `plugin_platform.workspaces.<id>.outputs.channels[].enabled` | boolean | `true` | Enables automatic delivery of the committed report to this workspace channel |
 | `plugin_platform.workspaces.<id>.outputs.channels[].plugin_id` | string | — | Plugin ID implementing delivery for this channel |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.mode` | enum | `auto` | Select the [diagram format](/en/configuration/outputs/#review-diagrams) per supported channel. Quote `"off"` in YAML to disable diagrams. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | By channel | `symbols` for repository comments and managed issues, `masked` for chat. Applies only to diagrams. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.max_messages` | integer | By channel | Counts the main message. WeCom group webhooks allow `1` or `2` and default to `2`. Other channels allow only `1`. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | Feishu custom app ID starting with `cli_`. The app must have an enabled bot in the webhook's tenant. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | Expected Feishu `tenant_key`. The app needs `tenant:tenant:readonly` to verify it. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_secret_env` | string | — | Name of the environment variable holding the app secret, separate from the webhook signing secret. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.scope` | enum | — | Granted image upload permission. Supply all four `feishu_upload` fields together on Feishu webhooks only. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.instance_id` | string | — | Approved output plugin instance, using its key in the workspace's `plugin_instances` |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.contribution_id` | string | — | `output` contribution ID declared in the instance's plugin manifest |
 | `plugin_platform.workspaces.<id>.outputs.channels[].no_problem_policy` | enum | — | Delivery behavior when zero findings are reported (`summary_only`, `comment`, or `skip`) |

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-27
+
+### Added
+
+- Render review diagrams through the built-in output plugin. Inspect delivery hooks, performance, trials and diagram feedback in Admin.
+- Offer automatic issue diagnosis through the configured feedback chain. Track recovered requests and pending charges independently, with an optional daily spending cap.
+
+### Changed
+
+- Show file and database revisions in Config. Filter issue cards by workspace, time and status.
+- Increase the delay between consecutive resource deferrals for evaluations and shadow knowledge audits.
+
+### Fixed
+
+- Resolve concurrent branch and annotated tag pushes against the requested revision. Record authorized repository and event type on failure.
+- Distinguish Feishu webhook rejections from ambiguous receipts without resending historical notifications.
+
 ## [1.2.6] - 2026-12-27
 
 ### Added
@@ -296,7 +313,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.6...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.7...HEAD
+[1.2.7]: https://github.com/atframework/AICodeReviewer/compare/v1.2.6...v1.2.7
 [1.2.6]: https://github.com/atframework/AICodeReviewer/compare/v1.2.5...v1.2.6
 [1.2.5]: https://github.com/atframework/AICodeReviewer/compare/v1.2.4...v1.2.5
 [1.2.4]: https://github.com/atframework/AICodeReviewer/compare/v1.2.3...v1.2.4

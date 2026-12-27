@@ -5,6 +5,7 @@ export { readyReviewNodes, runReviewGraph, validateReviewGraph, type ReviewGraph
 
 export {
   createRestrictedEgress,
+  expirePreparedEgress,
   isPrivateIpAddress,
   type ApprovedDestination,
   type RestrictedEgressOptions,

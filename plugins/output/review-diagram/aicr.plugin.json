@@ -1,0 +1,15 @@
+{
+  "id": "aicr.output.review-diagram",
+  "version": "1.2.7",
+  "sdk": "^1.0.0",
+  "wire": [1],
+  "entry": "./dist/index.js",
+  "provides": [
+    {
+      "port": "report.diagram",
+      "id": "review-diagram",
+      "version": 1
+    }
+  ],
+  "permissions": []
+}

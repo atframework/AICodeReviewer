@@ -275,6 +275,47 @@ async function exerciseShadowTakeover(status: string, backend: "sqlite" | "postg
   }
 }
 
+it.each(["restored", "expired"])("backs off a zero-budget extraction shadow until %s", async (status) => {
+  let time = Date.UTC(2030, 1, 1, 12);
+  const now = () => time;
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+  try {
+    const worker = fixture(db, now, true);
+    await worker.enqueue();
+    await worker.process();
+    const scheduleBefore = await worker.row();
+    const shadow = async () => (await worker.jobs()).filter((job) => job.priority === -40);
+    const { jobId } = (await shadow())[0]!;
+    const expiresAt = time + 30 * 86_400_000;
+    expect(worker.complete).toHaveBeenCalledTimes(1);
+    for (const minutes of [1, 2, 4, 8, 16, 30]) {
+      expect(await worker.process()).toEqual({ processed: true });
+      const dueAt = time + minutes * 60_000;
+      expect(await shadow()).toMatchObject([{ jobId, status: "retrying", dueAt, lastReason: "errors.background_model_deferred" }]);
+      time = dueAt - 1;
+      expect(await worker.process()).toEqual({ processed: false });
+      time = dueAt;
+    }
+    if (status === "expired") {
+      time = expiresAt - 10_000;
+      await worker.process();
+      expect(await shadow()).toMatchObject([{ jobId, status: "retrying", dueAt: expiresAt }]);
+      time = expiresAt;
+    }
+    expect(worker.complete).toHaveBeenCalledTimes(1);
+    await new BackgroundBudgetLedger(db.stateStore, now).recordFormalSettlement({
+      workspaceUid, physicalCallId: "fixture", actualMicros: 10_000_000, currency: "USD",
+    }, call);
+    const successor = fixture(db, now, true);
+    expect(await successor.process()).toEqual({ processed: true });
+    expect(await successor.process()).toEqual({ processed: false });
+    expect(await shadow()).toMatchObject([{ jobId, status: "completed" }]);
+    expect(successor.complete).toHaveBeenCalledTimes(status === "expired" ? 0 : 1);
+    expect(await successor.budget()).toMatchObject({ backgroundSettledMicros: status === "expired" ? 0 : 20, backgroundReservedMicros: 0 });
+    expect(await worker.row()).toEqual(scheduleBefore);
+  } finally { await db.close(); }
+});
+
 it("keeps the same file eligible for a fresh sample when its authorized VCS view changes", async () => {
   let time = start;
   const now = () => time;

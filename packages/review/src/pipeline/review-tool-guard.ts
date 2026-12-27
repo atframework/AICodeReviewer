@@ -2,12 +2,14 @@ import { createSdkError, digestStructured, ErrorCode, type Call, type Ref } from
 import type { ToolEvent } from "@aicr/plugin-sdk/mcp";
 import { BuiltinTool, type ToolDescriptor, type ToolProvider } from "@aicr/plugin-sdk/contracts/tool";
 import { detectPeriodicToolLoop } from "@aicr/runtime";
+import { visibleDiff, visibleLine, type EvidenceRow } from "./review-diagram.js";
 
 type Result = Extract<ToolEvent, { kind: "result" }>;
 type Action = Parameters<typeof detectPeriodicToolLoop>[0][number];
 interface ToolGuardState {
+  readonly diffLines?: readonly EvidenceRow[];
   readonly evidence: readonly string[];
-  readonly ranges: readonly { path: string; revision: string; first: number; last: number }[];
+  readonly ranges: readonly EvidenceRow[];
   readonly recent: readonly Action[];
   readonly madeProgress: boolean;
 }
@@ -62,6 +64,7 @@ function resultEvidence(name: string, raw: string): unknown {
 }
 
 export function createReviewToolGuard(input: {
+  readonly collectImpact?: boolean;
   readonly tools: readonly ToolDescriptor[];
   readonly provider: ToolProvider;
   readonly beforeInvoke: (call: Call) => Promise<void>;
@@ -89,6 +92,7 @@ export function createReviewToolGuard(input: {
   const cache = new Map<string, Promise<Result | undefined>>();
   const seenEvidence = new Set(input.initial?.evidence);
   const ranges = [...(input.initial?.ranges ?? [])];
+  const diffLines = [...(input.initial?.diffLines ?? [])];
   const recent = [...(input.initial?.recent ?? [])];
   let madeProgress = input.initial?.madeProgress ?? false;
   const checks = new Map(input.check?.initial?.map((ref) => [ref.id, ref]));
@@ -266,15 +270,32 @@ export function createReviewToolGuard(input: {
       };
     },
     recordVisibleResult(name: string, content: string) {
+      if (input.collectImpact && name === BuiltinTool.GetReviewContext && diffLines.length < 4096) {
+        const view = JSON.parse(content) as { revision: string; baseRevision?: string; diff?: string };
+        if (view.diff) {
+          let remaining = 4096 - diffLines.reduce((count, row) => count + (row.digests?.length ?? 0), 0);
+          for (const row of visibleDiff(view.diff, view.revision, view.baseRevision)) {
+            if (diffLines.length === 4096) break;
+            const digests = row.digests?.slice(0, remaining) ?? [];
+            diffLines.push({ ...row, digests });
+            remaining -= digests.length;
+          }
+        }
+      }
       if (name !== BuiltinTool.FetchMoreContext) return;
-      const result = JSON.parse(content) as { readonly path: string; readonly revision: string; readonly startLine: number; readonly endLine: number };
+      const result = JSON.parse(content) as { path: string; revision: string; startLine: number; endLine: number; content?: string };
       if (result.startLine <= result.endLine && !ranges.some((range) => range.path === result.path &&
           range.revision === result.revision && range.first === result.startLine && range.last === result.endLine)) {
-        ranges.push({ path: result.path, revision: result.revision, first: result.startLine, last: result.endLine });
+        const room = 4096 - ranges.reduce((total, row) => total + (row.digests?.length ?? 0), 0);
+        ranges.push({ path: result.path, revision: result.revision, first: result.startLine, last: result.endLine,
+          ...(input.collectImpact && result.content && room > 0 && { digests: result.content.split(/\r?\n/u, room).map((line) => digestStructured(line)) }) });
       }
     },
     snapshot(): ToolGuardState {
-      return { evidence: [...seenEvidence], ranges, recent, madeProgress };
+      return { evidence: [...seenEvidence], ranges, recent, madeProgress, ...(diffLines.length && { diffLines }) };
+    },
+    seenForImpact(path: string, revision: string, line: number) {
+      return visibleLine(diffLines, path, revision, line) || visibleLine(ranges, path, revision, line);
     },
     hasRead,
     evidenceChecks: () => [...checks.values()],

@@ -1,18 +1,22 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, createReadStream, mkdirSync, mkdtempSync, openSync,
   readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
+import { hashApiToken } from "@aicr/plugin-auth-local";
+import type { AdminIngressEventView } from "@aicr/plugin-sdk/browser";
 import { readDiff, readSourceRange, sourceLines, streamSourceCommand, type RevisionSource } from "@aicr/plugin-sdk/contracts/source";
 import { createTestCall } from "@aicr/plugin-sdk/testing";
 import { createGitRevisionSource } from "@aicr/plugin-vcs-git";
 import { createP4RevisionSource } from "@aicr/plugin-vcs-p4";
 import { createSvnRevisionSource } from "@aicr/plugin-vcs-svn";
+import { parsePluginPlatformConfig } from "@aicr/runtime";
 
+import { createPluginPlatformServer } from "../src/bootstrap/platform-bootstrap.js";
 import { diffReader, obligationsFor } from "../src/workers/maintenance-diff.js";
 
 it("S03 distinguishes binary metadata from a complete text diff or pure rename", async () => {
@@ -100,6 +104,104 @@ it("S01 refreshes a stale origin pin, shares it without modifying local branches
     repo: "repo", target: { head: "refs/heads/v2" },
   }, call)).rejects.toThrow("errors.vcs_git_history_shallow");
 }, 90_000);
+
+it("S01 resolves simultaneous branch and annotated tag pushes despite a tracking lock", async () => {
+  const { repo, dir, base } = createRepo();
+  const local = join(dir, "cache");
+  git(dir, "clone", "-q", "--no-local", "--no-tags", repo, local);
+  git(repo, "commit", "-q", "--allow-empty", "-m", "release");
+  const head = git(repo, "rev-parse", "HEAD");
+  const tag = "refs/tags/release/v1";
+  git(repo, "tag", "-a", "release/v1", "-m", "tag object");
+  git(repo, "tag", "-a", "unrelated", "-m", "not requested");
+  const after = git(repo, "rev-parse", tag);
+  expect(after).not.toBe(head);
+  const source = createGitRevisionSource({ repositories: { repo: local } }).source;
+  const read = (target: Record<string, string>) => source.resolve({ repo: "repo", target }, createTestCall());
+  // A peer can hold the tracking lock after fetch has installed all objects.
+  const tracking = join(local, ".git", "refs", "remotes", "origin");
+  mkdirSync(tracking, { recursive: true });
+  writeFileSync(join(tracking, "main.lock"), "peer");
+  writeFileSync(join(local, ".git", "FETCH_HEAD"), "preserve");
+  writeFileSync(join(local, "old.md"), "dirty");
+  const results = await Promise.allSettled([read({ base, head }), read({ head: after, gitTagRef: tag }), read({ base, head })]);
+  expect(results.map((result) => result.status === "fulfilled" ? result.value.headRevision : result.reason.message))
+    .toEqual([head, head, head]);
+  expect(git(local, "rev-parse", "main")).toBe(base);
+  expect(git(local, "for-each-ref", "refs/tags/", "refs/aicr/incoming/")).toBe("");
+  expect(readFileSync(join(local, ".git", "FETCH_HEAD"), "utf8")).toBe("preserve");
+  expect(readFileSync(join(tracking, "main.lock"), "utf8")).toBe("peer");
+  expect(readFileSync(join(local, "old.md"), "utf8")).toBe("dirty");
+  const other = git(repo, "rev-parse", "refs/tags/unrelated");
+  await expect(read({ head: other })).rejects.toThrow();
+  await expect(read({ head: other, gitTagRef: "refs/tags/*" })).rejects.toThrow();
+  await expect(read({ head: other, gitTagRef: "refs/heads/main" })).rejects.toThrow();
+  await expect(read({ head: other, gitTagRef: tag })).rejects.toThrow();
+  expect(git(local, "for-each-ref", "refs/tags/", "refs/aicr/incoming/")).toBe("");
+}, 30_000);
+
+it("S01 admits signed sibling deliveries, replays by ID and scopes Git failures after authorization", async () => {
+  const { repo, dir, base } = createRepo();
+  const local = join(dir, "cache");
+  git(dir, "clone", "-q", "--no-local", "--no-tags", repo, local);
+  git(repo, "commit", "-q", "--allow-empty", "-m", "release");
+  git(repo, "tag", "-a", "release", "-m", "signed event");
+  const head = git(repo, "rev-parse", "HEAD");
+  const tag = "refs/tags/release";
+  const after = git(repo, "rev-parse", tag);
+  const secret = randomUUID();
+  const token = randomUUID();
+  vi.stubEnv("AICR_GIT_PUSH_TEST", secret);
+  let server: Awaited<ReturnType<typeof createPluginPlatformServer>> | undefined;
+  try {
+    server = await createPluginPlatformServer({
+      dataDir: join(dir, "service"), modelEndpoint: { baseUrl: "http://127.0.0.1:1", apiKey: "unused" },
+      platformConfig: parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
+        schema_version: "1.0.0", defaults: { knowledge: { periodic_audit: { enabled: false } } },
+        workspaces: { team: { git_repositories: { repo: local },
+          webhooks: [{ provider: "github", secret_env: "AICR_GIT_PUSH_TEST", repositories: ["repo"] }] } },
+      } })),
+      auth: { users: [], apiTokens: [{ tokenId: "team", tokenSha256: hashApiToken(token), audience: "machine-api",
+        scopes: ["review:create"], workspaces: ["team"] }] },
+    });
+    vi.spyOn(server.pipeline, "processNextJob").mockResolvedValue({ processed: false });
+    const url = server.url;
+    const post = (id: string, ref: string, sha: string, name = "repo", key = secret) => {
+      const body = JSON.stringify({ ref, before: ref === tag ? "0".repeat(40) : base, after: sha, repository: { full_name: name } });
+      return fetch(url + "/webhooks/github", { method: "POST", body, headers: {
+        "content-type": "application/json", "x-github-event": "push", "x-github-delivery": id,
+        "x-hub-signature-256": "sha256=" + createHmac("sha256", key).update(body).digest("hex"),
+      } });
+    };
+    expect((await post("forged", tag, after, "repo", "wrong")).status).toBe(401);
+    expect((await post("unlisted", tag, after, "unlisted")).status).toBe(401);
+    expect((await fetch(url + "/api/reviews", { method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + token, "x-aicr-workspace": "team" },
+      body: JSON.stringify({ intent: { sourceInstanceId: "github-webhook", sourceEventId: "api", repositoryId: "repo",
+        targetKind: "push", action: "review", branch: tag }, targetRef: { head: after, gitTagRef: tag } }),
+    })).status).toBe(403);
+    expect(spawnSync("git", ["cat-file", "-e", after], { cwd: local, windowsHide: true }).status).not.toBe(0);
+    const deliveries = await Promise.all([post("branch", "refs/heads/main", head), post("tag", tag, after)]);
+    expect(deliveries.map((item) => item.status)).toEqual([202, 202]);
+    expect((await post("tag", tag, after)).status).toBe(200);
+    expect((await post("tag", tag, head)).status).toBe(409);
+    expect((await post("missing", "refs/tags/secret-label", "a".repeat(40))).status).toBe(500);
+    expect((await post("missing-branch", "refs/heads/hidden", "b".repeat(40))).status).toBe(500);
+    const rows = await server.storage.stateStore.scan<AdminIngressEventView>({ collection: "admin_ingress_events" }, createTestCall());
+    const rejected = rows.items.map(({ value }) => value).filter((item) => item.status === "rejected");
+    expect(rejected.filter(({ httpStatus }) => httpStatus === 500)).toEqual(expect.arrayContaining(["branch", "tag"].map((kind) =>
+      expect.objectContaining({ workspaceUid: "team", repositoryId: "repo", eventType: "push:review:" + kind }))));
+    for (const row of rejected.filter(({ httpStatus }) => httpStatus === 401)) {
+      expect(row.repositoryId).toBeUndefined();
+      expect(row.eventType).toBeUndefined();
+    }
+    expect(JSON.stringify(rejected)).not.toMatch(/secret-label|hidden|unlisted/u);
+  } finally {
+    await server?.stop();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+}, 45_000);
 
 it("S03 reads 1726+ paths, an 80 MiB unbroken line, multi-byte continuation and a trailing sentinel", async () => {
   const { repo, base, dir } = createRepo();

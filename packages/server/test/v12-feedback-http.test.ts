@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 
 import { hashApiToken } from "@aicr/plugin-auth-local";
-import type { AdminFeedbackView } from "@aicr/plugin-sdk/browser";
+import type { AdminFeedbackView, DiagramFeedbackItem, DiagramFeedbackView } from "@aicr/plugin-sdk/browser";
 import { reportAnchor } from "@aicr/plugin-sdk/contracts/output";
 import { parsePluginPlatformConfig } from "@aicr/runtime";
 import { createPluginPlatformServer } from "../src/bootstrap/platform-bootstrap.js";
@@ -120,12 +120,18 @@ it("routes five verified callbacks through local HTTP, the background classifier
     const request = JSON.parse(raw);
     const classify = request.model === "classify-fixture";
     if (classify) classifierRequests.push(raw);
-    const done = request.messages.some((message: { role: string }) => message.role === "tool");
+    const count = request.messages.filter((message: { role: string }) => message.role === "tool").length;
+    const done = count > 1;
     const content = classify ? JSON.stringify({ category: "confirmed", confidence: raw.includes("uncertain") ? 0.3 : 0.95,
       reason: "feedback evidence" }) : done ? "reviewed" : "";
-    const tool_calls = [
+    const tool_calls = count === 0 ? [
+      { id: "read", type: "function", function: { name: "aicr.get_review_context", arguments: "{}" } },
+    ] : [
       { id: "finding", type: "function", function: { name: "aicr.report_problem", arguments: JSON.stringify({
         file: "state.ts", line: 1, title: "State changed", description: "Initial state changed", severity: "medium",
+        impact: { nodes: [{ id: "a", kind: "function", label: "init" }, { id: "b", kind: "data", label: "state" }],
+          edges: [{ id: "assignment", from: "a", to: "b", kind: "write", evidence: { side: "head", file: "state.ts", line: 1 } }],
+          risk: "assignment" },
       }) } },
       { id: "summary", type: "function", function: { name: "aicr.publish_summary", arguments: JSON.stringify({ summary: "one finding" }) } },
     ];
@@ -165,6 +171,7 @@ it("routes five verified callbacks through local HTTP, the background classifier
           })),
           outputs: { channels: platforms.map((name) => ({
             id: name, plugin_id: "@aicr/plugin-integration-" + name, enabled: true, allow_private_network: true,
+            ...(name === "wecom" && { diagram: { max_messages: 1 } }),
             ...(name === "feishu" || name === "wecom" ? { webhook_url_env: "AICR_FB_" + name.toUpperCase() + "_URL" }
               : { repository_id: repositoryId, endpoint: endpoint + "/" + name, token_env: "AICR_FB_TOKEN" }),
           })) },
@@ -287,6 +294,43 @@ it("routes five verified callbacks through local HTTP, the background classifier
     expect(recall.status).toBe(200);
     expect((await list()).summary).toMatchObject({ disputed: 0, confirmed: 1, sampleSize: 1 });
     expect((await list()).summary.classificationCalls).toBe(5);
+    expect(classifierRequests).toHaveLength(5);
+
+    // Use real signed replies and the original main receipt of this run.
+    const diagram = feedback + "/diagram";
+    const marker = comment(91);
+    marker.comment.body = "@review-bot 图示有误 #1 赋值位置有误 " + secret;
+    expect((await post("github", marker)).status).toBe(202);
+    const fs = structuredClone(events.feishu);
+    fs.header.event_id = "diagram";
+    fs.event.message.message_id = "diagram-fs";
+    fs.event.message.content = JSON.stringify({ text: "关系不完整 整图" });
+    expect((await post("feishu", fs)).status).toBe(200);
+    const page = async () => {
+      const response = await fetch(diagram + "?runId=" + runId, { headers: auth(admin) });
+      expect(response.status, await response.clone().text()).toBe(200);
+      return await response.json() as DiagramFeedbackView;
+    };
+    const diagrams = await page();
+    expect(diagrams.summary).toMatchObject({ active: 2, pending: 2, diagrams: 1 });
+    expect(JSON.stringify(diagrams)).not.toContain(secret);
+    const github = diagrams.items.find((item) => item.provider === "github")!;
+    expect(github).toMatchObject({ runId, reportId: "rpt-" + runId, format: "mermaid" });
+    const submit = (actor: string) => fetch(diagram, { method: "POST", headers: auth(actor), body: JSON.stringify({
+      runId, reportId: github.reportId, digest: github.digest, findingId: github.findingId, elementId: "assignment",
+      requestId: randomUUID(), category: "incomplete", text: "check transition",
+    }) });
+    expect((await submit(viewer)).status).toBe(403);
+    const created = await submit(admin);
+    expect(created.status, await created.clone().text()).toBe(200);
+    const local = await created.json() as DiagramFeedbackItem;
+    const resolveDiagram = (actor: string) => fetch(diagram + "/" + local.id + "/review", { method: "POST", headers: auth(actor),
+      body: JSON.stringify({ id: local.id, expectedVersion: local.version, action: "confirm", scope: "relation", reason: "checked" }) });
+    expect((await resolveDiagram(viewer)).status).toBe(403);
+    expect((await resolveDiagram(admin)).status).toBe(200);
+    expect((await resolveDiagram(admin)).status).toBe(409);
+    expect((await page()).summary).toMatchObject({ active: 3, confirmed: 1 });
+    expect((await list()).summary).toMatchObject({ confirmed: 1, sampleSize: 1, classificationCalls: 5 });
     expect(classifierRequests).toHaveLength(5);
   } finally {
     await server?.stop();

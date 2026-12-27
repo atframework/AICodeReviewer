@@ -1,6 +1,6 @@
 {
   "name": "@aicr/server",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -42,6 +42,7 @@
     "@aicr/plugin-model-openai-compatible": "workspace:*",
     "@aicr/plugin-model-providers": "workspace:*",
     "@aicr/plugin-output-http": "workspace:*",
+    "@aicr/plugin-output-review-diagram": "workspace:*",
     "@aicr/plugin-output-im-render": "workspace:*",
     "@aicr/plugin-output-script": "workspace:*",
     "@aicr/plugin-policy-skills": "workspace:*",

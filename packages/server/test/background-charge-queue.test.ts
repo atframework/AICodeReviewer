@@ -6,6 +6,7 @@ import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { ReviewPipeline, type ReviewPipelineOptions, type ReviewRunRecord } from "@aicr/review";
 import { BACKGROUND_MODEL_DEFERRED } from "@aicr/runtime";
 
+import { backgroundRetryAt } from "../src/workers/background-deferral.js";
 import { configureReviewEvaluation } from "../src/workers/review-evaluation.js";
 
 const unconfirmed = "errors.model_cost_unconfirmed";
@@ -38,6 +39,55 @@ it.each([
   expect(send).toHaveBeenCalledTimes(1);
   const row = await stateStore.read({ collection: "review_evaluation_receipt", key: entry.key }, call);
   expect(row?.value).toEqual({ date: "2026-03-02", ...(reason ? { unavailableReason: reason } : {}) });
+});
+
+it("gives a first budget deferral a short wait even after many unrelated claims", () => {
+  expect(backgroundRetryAt({ attempts: 1095, lastReason: "review_finishing" }, 0)).toBe(60_000);
+  expect(backgroundRetryAt({ attempts: 1095, lastReason: BACKGROUND_MODEL_DEFERRED }, 0)).toBe(30 * 60_000);
+});
+
+it.each(["restored", "expired"])("backs off the same evaluation until its input is %s", async (status) => {
+  let time = Date.UTC(2026, 2, 2, 12);
+  const now = () => time;
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+  onTestFinished(() => db.close());
+  const { queue, stateStore } = db;
+  const call = createTestCall({ scope: createTestScope({ workspaceId: "project" as WorkspaceId, workspaceUid }) });
+  const system = createTestCall({ scope: createTestScope({ workspaceId: "system" as WorkspaceId }) });
+  const run = { runId: "r", workspaceUid, status: "completed", routing: { complexity: "simple" },
+    report: { committedAt: now() } } as ReviewRunRecord;
+  let funded = false;
+  const send = vi.fn(async () => ({ content: '{"complexity":"simple","risks":[],"reason":"local change"}', finishReason: "stop" }));
+  const worker = () => configureReviewEvaluation({
+    stateStore, queue, now, skillDrafts: {}, readComparisonRun: async () => run,
+    timeline: { readPrivateArtifact: async () => {
+      if (funded && status === "expired") throw createSdkError(ErrorCode.Expired, "errors.content_expired");
+      return JSON.stringify({ request: {}, binding: "pinned" });
+    } },
+    routingModel: () => ({ complete: async () => {
+      if (!funded) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
+      return send();
+    } }),
+  } as unknown as Parameters<typeof configureReviewEvaluation>[0]);
+  const entry = worker().scheduleRouting(run);
+  await queue.enqueue(entry, call);
+  const jobs = async () => (await queue.inspect!({ workspaceUid }, call)).items;
+  const { jobId } = (await jobs())[0]!;
+  for (const minutes of [1, 2, 4, 8, 16, 30, 30]) {
+    expect(await worker().processNext("worker", system)).toEqual({ processed: true });
+    const dueAt = now() + minutes * 60_000;
+    expect(await jobs()).toMatchObject([{ jobId, dueAt, status: "retrying", lastReason: BACKGROUND_MODEL_DEFERRED }]);
+    time = dueAt - 1;
+    expect(await worker().processNext("worker", system)).toEqual({ processed: false });
+    time = dueAt;
+  }
+  expect(send).not.toHaveBeenCalled();
+  funded = true;
+  expect(await worker().processNext("successor", system)).toEqual({ processed: true });
+  expect(await jobs()).toMatchObject([{ jobId, status: "completed", attempts: 8 }]);
+  expect(send).toHaveBeenCalledTimes(status === "expired" ? 0 : 1);
+  expect((await stateStore.read({ collection: "review_evaluation_receipt", key: entry.key }, call))?.value)
+    .toEqual({ date: "2026-03-02" });
 });
 
 describe.each(["maintenance", "evaluation"] as const)("%s queue", (kind) => {

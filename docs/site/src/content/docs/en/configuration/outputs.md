@@ -106,6 +106,61 @@ URL, including the bot token. Set `telegram_chat_id` to the numeric chat ID
 as a quoted string. AICR confirms delivery only when Telegram returns the
 configured chat ID and a positive message ID. [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage)
 
+## Review diagrams
+
+New reviews on supported `plugin_platform.workspaces.<id>.outputs.channels[]` channels default to `diagram.mode: auto`. **WeCom group bots may send two messages after an upgrade.** Set `diagram.max_messages: 1` to keep one. Set `diagram.mode: "off"` to disable diagrams for a channel. Reviews accepted before the feature was enabled do not gain extra messages.
+
+AICR selects up to three findings with verified relationships, starting with the highest severity. One diagram can show separate flows, possible event sequences or state transitions. Numbers refer to findings in the report. A coverage warning still applies to the whole review. No eligible evidence means no diagram.
+
+| Destination | Automatic presentation | Alternative |
+| --- | --- | --- |
+| GitHub and GitLab comments and managed issues | Mermaid in the message | `ascii` forces a text diagram. |
+| Gitea | Text diagram | Choose `mermaid` only after checking the repository's renderer. |
+| Feishu webhook | One card with text and an image when the upload app is available | Without the app, include a text diagram in the summary. |
+| WeCom group webhook | The original PNG follows a confirmed summary | With `max_messages: 1`, include a text diagram in the summary. |
+| Slack, Discord and Telegram | One summary with a text diagram | Disable it with `"off"`. |
+
+The example below keeps WeCom to one message and enables image uploads for Feishu. Replace both example IDs with the corresponding values from the same tenant. Keep secrets in the deployment environment.
+
+```yaml
+plugin_platform:
+  workspaces:
+    payments:
+      outputs:
+        channels:
+          - id: changes
+            plugin_id: '@aicr/plugin-integration-wecom'
+            webhook_url_env: AICR_PAYMENTS_WECOM_URL
+            diagram: { max_messages: 1 }
+          - id: review
+            plugin_id: '@aicr/plugin-integration-feishu'
+            webhook_url_env: AICR_PAYMENTS_FEISHU_URL
+            diagram:
+              mode: auto
+              labels: masked
+              feishu_upload:
+                app_id: cli_example
+                tenant_id: example_tenant
+                app_secret_env: AICR_PAYMENTS_FEISHU_APP_SECRET
+                scope: im:resource:upload
+```
+
+### Authorize Feishu uploads
+
+1. Enable the [bot](https://open.feishu.cn/document/client-docs/bot-v3/obtain-bot-info.md) on a custom app in the webhook's tenant. Grant [image upload](https://open.feishu.cn/document/server-docs/im-v1/image/create.md) with `im:resource:upload` or `im:resource`. Configure the granted scope on the channel.
+2. Grant `tenant:tenant:readonly` for [tenant verification](https://open.feishu.cn/document/server-docs/tenant-v2/query.md). Use the actual `tenant_key` for `tenant_id`. AICR obtains a [tenant token](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal.md) at dispatch and checks the tenant and bot status before sending any image bytes.
+3. Keep the app secret separate from `webhook_signing_secret_env`. A confirmed upload supplies an `image_key` for the [card's image component](https://open.feishu.cn/document/feishu-cards/card-json-v2-components/content-components/image.md). The webhook sends the message. Upload permission grants no messaging or feedback rights.
+
+Feishu [limits uploads](https://open.feishu.cn/document/server-docs/im-v1/image/create.md) to 50 per second and 1,000 per minute. A PNG for a message must be nonempty, at most 10 MB and no larger than 12,000 × 12,000 pixels. The [custom bot limits](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot.md) are 5 sends per second and 100 per minute per bot and tenant. The upload and message have separate receipts.
+
+### Check a missing diagram
+
+- Check the channel's presentation settings and the [Hook execution view](/en/start/dashboard/#diagnose-hooks). Under `masked`, chat diagrams use aliases for data objects and fields. Short function names may remain visible. Repository destinations default to `symbols`. These settings do not change the accompanying report text.
+- The host protects the report reference and main text first. It can reduce the number of panels, use ASCII or omit the diagram when the renderer or budget prevents the preferred format. The local text limits are 3,000 UTF-8 bytes for Feishu and 2,048 for WeCom. The [Feishu webhook limit](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot.md) applies to the whole request. AICR allows 20,000 bytes including the signature.
+- PNGs are generated locally and limited to 1,800,000 bytes. WeCom receives Base64 and an MD5 checksum of the original PNG. Check the [WeCom bot guide](https://developer.work.weixin.qq.com/document/path/91770) and test in the target group before enabling two messages. The current provider image limit and display behavior remain unverified.
+- A later review of the same pull request can omit an unchanged attachment already confirmed at the same chat destination. The current report still includes the evidence. Check the upload, message and attachment receipts separately. A missing response never justifies resending an image or summary. If an upload is uncertain and no message has been sent, a text summary may still follow.
+- If the Feishu image upload endpoint returns HTTP 401, 403 or 429, delivery stops without a text fallback. Check the app permissions or rate limits.
+
 ## Bind an approved SDK output plugin
 
 Select an instance in `plugin_instances` approved by the deployment lockfile. Declare the `output` contribution and the `egress` dependency in the manifest. Add the channel ID to the lockfile's `allowedDestinations`. The plugin uses the channel ID to acquire `Port.Egress`, and the host builds a JSON request from the committed report and sends it to the configured destination. The plugin implements `prepare`, `send`, and optionally `reconcile`. Enable reconciliation together with a same-origin `status_endpoint`.

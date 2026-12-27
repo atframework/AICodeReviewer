@@ -77,10 +77,76 @@ export interface FeishuPluginConfig {
 
 const CORRELATION_COLLECTION = "feishu_external_correlation";
 const FEEDBACK_COLLECTION = "feishu_feedback_events";
-// Reserve space for the JSON envelope and a signature below Feishu's 20 KiB body limit.
+// Even a fully JSON-escaped notice must fit alongside the envelope and signature.
 const FEISHU_WEBHOOK_TEXT_LIMIT = 3000;
+export const FEISHU_CARD_BYTES = 20_000;
+
+export function isFeishuImageKey(key: unknown): key is string {
+  return typeof key === "string" && /^img_[A-Za-z0-9_-]{1,250}$/u.test(key);
+}
+
+/** Only host-created plain text and an acknowledged upload may enter the card. */
+export function feishuDiagramCard(text: string, imageKey: string, alt: string) {
+  if (!isFeishuImageKey(imageKey)) throw createSdkError(ErrorCode.Denied, "errors.feishu_invalid_image_key");
+  const plain = (value: string) => ({ tag: "plain_text", content: value.replaceAll("<", "＜").replaceAll(">", "＞") });
+  const body = plain(text);
+  const message = {
+    msg_type: "interactive",
+    card: { schema: "2.0", body: { elements: [
+      { tag: "div", text: body },
+      { tag: "img", img_key: imageKey, alt: plain(alt) },
+    ] } },
+  };
+  // Reserve the signature before upload. The egress checks actual bytes again after signing.
+  if (Buffer.byteLength(body.content) > FEISHU_WEBHOOK_TEXT_LIMIT ||
+      Buffer.byteLength(JSON.stringify(message)) + 96 > FEISHU_CARD_BYTES) {
+    throw createSdkError(ErrorCode.Denied, "errors.output_budget_exceeded");
+  }
+  return message;
+}
+
+type FeishuResponse = {
+  readonly code?: unknown;
+  readonly StatusCode?: unknown;
+  readonly StatusMessage?: unknown;
+  readonly data?: {
+    message_id?: unknown; chat_id?: unknown; app_id?: unknown; sender?: { sender_type?: unknown; id?: unknown };
+  };
+};
+
+function verifyFeishuResponse(status: number, body: string, kind: FeishuChannelKind) {
+  if (status !== 200) return undefined;
+  let result: FeishuResponse | null;
+  try {
+    result = JSON.parse(body) as FeishuResponse | null;
+  } catch {
+    return { unverified: true, reasonCode: "feishu_invalid_json" } as const;
+  }
+  // The custom bot API may return both current and legacy fields. A
+  // contradictory response cannot prove either a send or a rejection.
+  const code = result?.code;
+  const legacy = kind === "feishu_webhook" ? result?.StatusCode : undefined;
+  if (code === undefined && legacy === undefined) return undefined;
+  if (code !== undefined && legacy !== undefined && code !== legacy) {
+    return { unverified: true, reasonCode: "feishu_conflicting_codes" } as const;
+  }
+  const value = code === undefined ? legacy : code;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 99_999_999) {
+    return { unverified: true, reasonCode: "feishu_invalid_code" } as const;
+  }
+  if (value !== 0) return { rejected: true, reasonCode: "feishu_code_" + value } as const;
+  if (code === undefined && result?.StatusMessage !== "success") return undefined;
+  const data = result?.data;
+  const sender = data?.sender;
+  const app = sender?.sender_type === "app" ? sender.id : data?.app_id;
+  const proof = imReceiptReference("feishu", data?.message_id, app, data?.chat_id);
+  // A custom bot can acknowledge a post without returning a message ID.
+  // The application message API must identify the sent message.
+  return kind === "feishu_app" && !proof.remoteRef ? undefined : proof;
+}
 
 export const feishuIncomingWebhook = {
+  maxBodyBytes: FEISHU_WEBHOOK_TEXT_LIMIT,
   payload(text: string, notice?: DeliveryNotice) {
     return { msg_type: "text", content: {
       text: formatDeliveryNotice(text, FEISHU_WEBHOOK_TEXT_LIMIT, notice, (value) => value.replaceAll("<", "＜").replaceAll(">", "＞")),
@@ -92,15 +158,7 @@ export const feishuIncomingWebhook = {
     return JSON.stringify({ ...(JSON.parse(body) as Record<string, unknown>), timestamp, sign });
   },
   confirm(status: number, body: string) {
-    if (status !== 200) return undefined;
-    const result = JSON.parse(body) as { code?: unknown; data?: {
-      message_id?: unknown; chat_id?: unknown; app_id?: unknown; sender?: { sender_type?: unknown; id?: unknown };
-    } } | null;
-    if (result?.code !== 0) return undefined;
-    const data = result.data;
-    const sender = data?.sender;
-    const app = sender?.sender_type === "app" ? sender.id : data?.app_id;
-    return imReceiptReference("feishu", data?.message_id, app, data?.chat_id);
+    return verifyFeishuResponse(status, body, "feishu_webhook");
   },
 } as const;
 
@@ -287,13 +345,13 @@ export function createFeishuIntegration(config: FeishuPluginConfig): {
           signal: call.signal,
         });
         if (resp.status >= 200 && resp.status < 300) {
-          const parsed = await resp.json() as { readonly code?: number; readonly id?: string; readonly data?: { readonly message_id?: string } };
-          const externalId = parsed.data?.message_id ?? parsed.id;
+          const proof = verifyFeishuResponse(resp.status, await resp.text(), binding.channelKind);
           const receipt = { id: `rcpt-fs-${intent.id}`, operationId: call.operationId, at: now(), digest: intent.digest };
-          if (parsed.code !== undefined && parsed.code !== 0) {
-            return { ...receipt, state: "rejected", reasonCode: "provider_rejected" };
+          if (proof && "rejected" in proof) return { ...receipt, state: "rejected", reasonCode: proof.reasonCode };
+          if (!proof || "unverified" in proof) {
+            return { ...receipt, state: "unknown", reasonCode: proof?.reasonCode ?? "response_unverified" };
           }
-          if (parsed.code !== 0 && !externalId) return { ...receipt, state: "unknown", reasonCode: "response_unverified" };
+          const externalId = proof.remoteRef;
           if (config.stateStore && externalId) {
             await config.stateStore.commit(
               {

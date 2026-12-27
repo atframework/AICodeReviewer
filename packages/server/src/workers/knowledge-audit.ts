@@ -10,6 +10,7 @@ import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { redactSecrets, resolveBackgroundBudgetPolicy, withLeaseHeartbeat, type BackgroundBudgetLedger, type EffectiveWorkspacePlatformConfig, type ModelCapacityLedger } from "@aicr/runtime";
 
 import { compareLabels, progress, type EvaluationSample } from "./chain-evaluation.js";
+import { backgroundRetryAt } from "./background-deferral.js";
 import type { BackgroundReplies } from "./background-replies.js";
 import { BACKGROUND_MODEL_DEFERRED, createBudgetedBackgroundModel, type BackgroundModelPrice } from "./budgeted-model.js";
 import { auditDigest, auditSourceSlices } from "./knowledge-audit-slices.js";
@@ -578,15 +579,17 @@ export function configureKnowledgeAudit(input: {
         } catch (error) {
           if (call.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
           const reasonCode = error instanceof SdkError ? error.messageKey : "errors.knowledge_audit_failed";
-          if (job.shadow && error instanceof SdkError && error.code === ErrorCode.Expired && job.shadow.expiresAt <= input.now()) {
+          const now = input.now();
+          if (job.shadow && job.shadow.expiresAt <= now &&
+              (reasonCode === BACKGROUND_MODEL_DEFERRED || (error instanceof SdkError && error.code === ErrorCode.Expired))) {
             await input.queue.ack(identity, call);
           } else if (!job.shadow && /^errors\.vcs_(?:p4_|git_trusted|git_history)/u.test(reasonCode)) {
             // Preserve the schedule's pending key. A fresh timer for the same
             // unavailable source would generate another dead letter each tick.
             await input.queue.retry({ ...identity, reasonCode, nextDueAt: input.now() +
               (policyFor(job)?.knowledge.periodic_audit.interval_minutes ?? 15) * MINUTE_MS }, call);
-          } else if (job.shadow && reasonCode === BACKGROUND_MODEL_DEFERRED && job.shadow.expiresAt > input.now()) {
-            await input.queue.retry({ ...identity, reasonCode, nextDueAt: input.now() + MINUTE_MS }, call);
+          } else if (job.shadow && reasonCode === BACKGROUND_MODEL_DEFERRED) {
+            await input.queue.retry({ ...identity, reasonCode, nextDueAt: backgroundRetryAt(lease.job, now, job.shadow.expiresAt) }, call);
           } else if (lease.job.attempts >= 5 || (error instanceof SdkError && error.code === ErrorCode.Denied)) {
             if (!job.shadow) await finish(job, call);
             await input.queue.deadLetter({ ...identity, reasonCode }, call);

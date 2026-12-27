@@ -1,9 +1,12 @@
 import type { AdminControlPlaneOptions } from "@aicr/dashboard";
 import { createSdkError, ErrorCode, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { AdminAnalyticsView, AdminPoolView } from "@aicr/plugin-sdk/browser";
+import type { Authorizer } from "@aicr/plugin-sdk/contracts/auth";
 import { feedbackReviewSchema } from "@aicr/plugin-sdk/contracts/feedback";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
-import { SubscriptionPools, type EffectiveWorkspacePlatformConfig } from "@aicr/runtime";
+import { SubscriptionPools, type EffectiveWorkspacePlatformConfig, type TimelineStore } from "@aicr/runtime";
+import type { configureHookPerformance } from "./hook-performance.js";
+import type { configureHookTrials } from "./hook-trials.js";
 
 import { routingResponseSchema } from "@aicr/review";
 
@@ -21,6 +24,10 @@ function workspaceCall(call: Call, id: string): Call {
 }
 
 export function createOperations(input: {
+  hookPerformance: ReturnType<typeof configureHookPerformance>;
+  hookTrials: ReturnType<typeof configureHookTrials>;
+  timelineStore: TimelineStore;
+  authorizer: Authorizer;
   stateStore: StateStore;
   now: () => number;
   observations: ReturnType<typeof configureModelObservations>;
@@ -37,6 +44,40 @@ export function createOperations(input: {
   const subscription = new SubscriptionPools(input.stateStore, input.now);
   return async ({ path, method, query, workspace, authorizedWorkspaces, principal, payload }, call) => {
     const actor = principal.domain + ":" + principal.externalId;
+    if (path.startsWith("hooks/") || path.startsWith("feedback/diagram")) {
+      const canReadRun = async (runId: string) => {
+        const access = await input.authorizer.decide({ subject: principal, action: "review:read",
+          resource: `workspace:${workspace}/runs/${runId}` }, call);
+        if (access.effect !== "allow") return false;
+        await input.timelineStore.readTimeline({ runId, workspaceUid: workspace as WorkspaceUid, actor, limit: 1 }, call);
+        return true;
+      };
+      if (path === "feedback/diagram" && method === "GET") {
+        const cursor = query.get("cursor");
+        const runId = query.get("runId");
+        const status = query.get("status");
+        return feedback.diagram.list(workspace as WorkspaceUid, { ...(cursor && { cursor }), ...(runId && { runId }), ...(status && { status }),
+          limit: Number(query.get("limit") ?? 40) }, principal, call, canReadRun);
+      }
+      if (path === "feedback/diagram") return feedback.diagram.submit(workspace as WorkspaceUid, payload, principal, call, canReadRun);
+      if (path.startsWith("feedback/diagram/")) {
+        if (path.split("/")[2] !== payload.id) throw createSdkError(ErrorCode.InvalidContract, "errors.feedback_invalid");
+        return feedback.diagram.resolve(workspace as WorkspaceUid, payload, principal, call, canReadRun);
+      }
+      if (path === "hooks/trials/start") return input.hookTrials.start(payload, principal, call);
+      if (path === "hooks/trials/stop") {
+        if (typeof payload.batchId !== "string") throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_trial_id");
+        return input.hookTrials.stop(payload.batchId, principal, call);
+      }
+      if (path === "hooks/trials") {
+        return input.hookTrials.view(call, query.get("batchId") ?? undefined, canReadRun, query.get("runId") ?? undefined);
+      }
+      const period = query.get("window") ?? "24h";
+      if (period !== "24h" && period !== "7d" && period !== "30d") {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_window");
+      }
+      return input.hookPerformance.window(workspace, period, call, canReadRun);
+    }
     const limit = Number(query.get("limit") ?? 50);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_limit");
     const fromMs = query.has("from") ? Number(query.get("from")) : 0;
@@ -131,7 +172,7 @@ export function createOperations(input: {
         const [progress, suggestions, issues, opinions] = await Promise.all([
           input.knowledgeAudit.getProgress(workspaceUid, local),
           input.skillDrafts.list(workspaceUid, local),
-          diagnostics.listIssues({ authorizedWorkspaces: [id], status: "open", since: from, limit: 1 }, local),
+          diagnostics.listIssues({ authorizedWorkspaces: [id], status: "open", from, to, limit: 1 }, local),
           feedback.list(workspaceUid, { from, to, limit: 1 }, local),
         ]);
         const total = progress.reduce((sum, item) => sum + item.totalUnits, 0);

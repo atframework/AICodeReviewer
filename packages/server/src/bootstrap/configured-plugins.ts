@@ -10,6 +10,7 @@ import { createGitlabIntegration } from "@aicr/plugin-integration-gitlab";
 import { createSlackIntegration } from "@aicr/plugin-integration-slack";
 import { createTelegramIntegration } from "@aicr/plugin-integration-telegram";
 import { createWeComIntegration } from "@aicr/plugin-integration-wecom";
+import reviewDiagram from "@aicr/plugin-output-review-diagram";
 import { createP4HookTrigger } from "@aicr/plugin-vcs-p4";
 import { createSvnHookTrigger } from "@aicr/plugin-vcs-svn";
 import type { PluginHost } from "@aicr/plugin-host";
@@ -97,6 +98,12 @@ export async function mountConfiguredPlugins(input: {
 
   for (const [workspace, workspaceConfig] of Object.entries(input.config?.plugin_platform.workspaces ?? {})) {
     const workspaceId = workspace as WorkspaceId;
+    if (workspaceConfig.outputs?.channels.some((channel) => channel.enabled && !channel.binding && channel.diagram?.mode !== "off" &&
+        channel.plugin_id.startsWith("@aicr/plugin-integration-"))) {
+      const { manifest, digest } = registerLock("@aicr/plugin-output-review-diagram", workspace);
+      instances.push({ workspaceId, instanceId: "review-diagram" as InstanceId, manifest, digest, config: {}, plugin: reviewDiagram,
+        installationId: digestStructured(["builtin", workspace, manifest.id, manifest.version]) });
+    }
     const receiverIds = input.config && resolveWorkspacePlatformConfig(input.config, workspace).feedback.application_ids;
     for (const config of workspaceConfig.webhooks ?? []) {
       const instanceId = `${config.provider}-webhook` as InstanceId;

@@ -18,7 +18,7 @@ import type {
   Route,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, REVIEW_COMMENT_BYTES, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 import { giteaFeedback } from "./feedback.js";
@@ -98,9 +98,9 @@ export function renderGiteaReviewComment(report: Omit<DeliveryNotice, "findings"
     .map((finding) => `- **[${finding.severity.toUpperCase()}]** \`${finding.file}:${finding.line}\` — ${finding.title} (\`${finding.fingerprint}\`)`)
     .join("\n");
   if (report.issueTriage) {
-    return formatDeliveryNotice(`### ${loc["gitea.issue.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}`, 60_000, report);
+    return formatDeliveryNotice(`### ${loc["gitea.issue.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}`, REVIEW_COMMENT_BYTES, report);
   }
-  return formatDeliveryNotice(`### ${loc["gitea.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || (report.uncoveredNodes?.length ? "" : loc["gitea.review.no_issues"])}`, 60_000, report);
+  return formatDeliveryNotice(`### ${loc["gitea.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || (report.uncoveredNodes?.length ? "" : loc["gitea.review.no_issues"])}`, REVIEW_COMMENT_BYTES, report);
 }
 
 export function verifyGiteaLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {

@@ -78,6 +78,43 @@ export function renderConfigFields(ctx: OpsPanelsContext, group: string, schema:
     return message === "edit." + key ? key : message;
   }
   const labeled = (name: string, input: HTMLElement) => el("label", { class: "stack-label" }, name, input);
+  function diagramSettings(channel: Fields, path: string[]) {
+    const field = path.join(".");
+    const provider = String(channel.plugin_id ?? "").replace(/^@aicr\/plugin-integration-/u, "");
+    const current = object(channel.diagram) ? { ...channel.diagram } : {};
+    const controls = el("div", { class: "field-grid" });
+    const hint = el("p", { class: "muted", "data-testid": "diagram-policy-preview" });
+    const wecom = provider === "wecom";
+    const repo = ["github", "gitlab", "gitea"].includes(provider);
+    function preview() {
+      const automatic = provider === "github" || provider === "gitlab" ? "mermaid" :
+        wecom && current.max_messages !== 1 || provider === "feishu" && current.feishu_upload ? "png" : "ascii";
+      const format = current.mode === "off" ? "off" : current.mode === "ascii" ? "ascii" :
+        current.mode === "mermaid" ? repo ? "mermaid" : "ascii" : automatic;
+      hint.textContent = [t("diagram.expected"), t("diagram." + format),
+        format !== "off" && t("diagram." + (current.labels ?? (repo ? "symbols" : "masked"))),
+        format === "png" && wecom && t("diagram.extraMessage"),
+        provider === "feishu" && t(current.feishu_upload ? "diagram.uploadBound" : "diagram.uploadMissing")]
+        .filter(Boolean).join(" · ");
+    }
+    function setting(key: string, choices: string[]) {
+      const input = choice(title(key), [["", t("edit.unset")], ...choices.map((v) =>
+        [v, key === "max_messages" ? v : t("diagram." + v)] as const)], String(current[key] ?? ""), (v) => {
+        if (v) current[key] = key === "max_messages" ? Number(v) : v;
+        else delete current[key];
+        change(path, Object.keys(current).length ? { ...current } : undefined, false);
+        preview();
+      });
+      input.dataset.field = field + "." + key;
+      controls.append(labeled(title(key), input));
+    }
+    setting("mode", ["auto", "off", "ascii", ...(repo ? ["mermaid"] : [])]);
+    setting("labels", ["symbols", "masked"]);
+    setting("max_messages", wecom ? ["1", "2"] : ["1"]);
+    preview();
+    return el("details", { class: "config-item config-nested", "data-field": field },
+      el("summary", {}, title("diagram")), controls, hint);
+  }
   function numberField(name: string, current: unknown, onChange: (next?: number) => void, hint = "") {
     const input = el("input", { type: "number", placeholder: hint, min: "1", step: "1", "aria-label": name });
     if (typeof current === "number") input.value = String(current);
@@ -188,6 +225,12 @@ export function renderConfigFields(ctx: OpsPanelsContext, group: string, schema:
       const fields = el("div", { class: "field-grid" });
       const record = object(current) ? current : {};
       for (const [child, schema] of Object.entries(node.properties ?? {})) {
+        if (group === "outputs" && child === "diagram") {
+          if (!record.binding && /^@aicr\/plugin-integration-(?:github|gitlab|gitea|wecom|feishu|slack|discord|telegram)$/u.test(String(record.plugin_id))) {
+            fields.append(diagramSettings(record, [...path, child]));
+          }
+          continue;
+        }
         if (child.endsWith("_env")) {
           const secret = child.slice(0, -4);
           if (!secrets.has(secret)) continue;
@@ -244,6 +287,7 @@ export function renderConfigFields(ctx: OpsPanelsContext, group: string, schema:
       }
       if (current != null) input.value = String(current);
       input.oninput = () => set(!input.value ? null : numeric ? input.valueAsNumber : input.value);
+      if (group === "outputs" && path.at(-1) === "plugin_id") input.onchange = () => set(input.value, true);
       control = input;
     }
     control.dataset.field = fieldPath;

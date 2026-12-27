@@ -27,7 +27,7 @@ import type {
 } from "@aicr/plugin-sdk/contracts/source";
 
 import { parseGitChangedFiles } from "./changed-files.js";
-import { gitExitCode, trustedBranches } from "./trusted-ref.js";
+import { gitExitCode, pushFetcher, trustedBranches } from "./trusted-ref.js";
 
 const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
@@ -95,6 +95,7 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
   const runGit = (repoDir: string, args: readonly string[], signal?: AbortSignal) =>
     collectSourceBytes(gitStream(repoDir, args, signal));
   const trusted = trustedBranches(runGit, now);
+  const fetchPush = pushFetcher(runGit);
   const diffStream: NonNullable<RevisionSource["diffStream"]> = (input, call) => {
     const flags = ["--no-ext-diff", "--no-textconv", "--unified=3", "-M", "--end-of-options"];
     const args = input.base
@@ -125,32 +126,25 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       const repoDir = resolveRepoDir(input.repo, call);
       const headRef = String(input.target["head"] ?? "HEAD");
       const baseRef = typeof input.target["base"] === "string" ? input.target["base"] : undefined;
+      const tag = input.target["gitTagRef"];
+      if (tag !== undefined && (typeof tag !== "string" || !tag.startsWith("refs/tags/") || !GIT_OBJECT_ID.test(headRef) ||
+          (baseRef && !GIT_OBJECT_ID.test(baseRef)) || input.target["isFork"])) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_git_commit_required");
+      }
 
       const integrationSource = headRef.startsWith("refs/heads/") ? await trusted(repoDir, headRef, call.signal) : undefined;
       const head = integrationSource?.revision ?? headRef;
       const base = baseRef === headRef ? head : baseRef?.startsWith("refs/heads/") ?
         (await trusted(repoDir, baseRef, call.signal)).revision : baseRef;
       const refs = base ? [asCommit(head), asCommit(base)] : [asCommit(head)];
+      const readLog = () => runGit(repoDir, ["log", "--no-walk=unsorted", "--no-notes", "--no-show-signature",
+        "--format=%H%x09%ct%x09%P", "--end-of-options", ...refs, "--"], call.signal);
       let logOutput: Buffer;
       try {
-        logOutput = await runGit(repoDir, ["log", "--no-walk=unsorted", "--no-notes", "--no-show-signature",
-          "--format=%H%x09%ct%x09%P", "--end-of-options", ...refs, "--"], call.signal);
-      } catch (firstErr) {
-        // When a deployed clone does not yet have a newly pushed commit locally,
-        // fetch from origin once (without failing local-only repositories that have no remote).
-        let fetched = false;
-        try {
-          const origin = (await runGit(repoDir, ["remote", "get-url", "origin"], call.signal)).toString("utf8").trim();
-          if (origin) {
-            await runGit(repoDir, ["-c", "credential.helper=", "fetch", "--no-tags", "origin"], call.signal);
-            fetched = true;
-          }
-        } catch {
-          fetched = false;
-        }
-        if (!fetched) throw firstErr;
-        logOutput = await runGit(repoDir, ["log", "--no-walk=unsorted", "--no-notes", "--no-show-signature",
-          "--format=%H%x09%ct%x09%P", "--end-of-options", ...refs, "--"], call.signal);
+        logOutput = await readLog();
+      } catch {
+        await fetchPush(repoDir, head, tag, call.signal);
+        logOutput = await readLog();
       }
       const rows = logOutput.toString("utf8").trimEnd().split(/\r?\n/u);
       const [headSha, commitTime, parentsLine] = rows[0]?.split("\t") ?? [];

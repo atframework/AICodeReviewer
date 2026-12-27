@@ -19,6 +19,9 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | 默认语言 | `zh-CN`、`en` |
 | 知识融合策略 | `weighted_rrf`、`primary_only`、`fallback` |
 | 无问题投递策略 | `summary_only`、`comment`、`skip` |
+| 图示模式 | `auto`、`off`、`ascii`、`mermaid` |
+| 图示标签 | `symbols`、`masked` |
+| 飞书图片上传权限 | `im:resource:upload`、`im:resource` |
 
 ## `plugin_platform`
 
@@ -35,6 +38,8 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | 部署插件版本锁文件路径 |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | 已解包的只读插件目录，子目录名为批准摘要的十六进制部分。 |
 | `plugin_platform.host.excluded_push_branches` | 字符串数组 | 空 | 所有工作区跳过这些分支的自动推送评审，按完整分支名匹配，重启生效。 |
+| `plugin_platform.host.issue_diagnosis.enabled` | 布尔值 | 关闭 | 重启后按工作区分析历史和新问题卡，使用反馈分类链。开启可能产生费用。 |
+| `plugin_platform.host.issue_diagnosis.daily_cost_micros` | int ≥ 0 | 未限制 | 诊断专用额度，每个工作区每个 UTC 日按百万分之一美元计。设为 0 仅推迟付费分析。 |
 | `plugin_platform.host.tgrep_executable` | 路径 | 未设置 | 本部署审核过的 tgrep 1.2.7 可执行文件。相对路径从平台配置文件所在目录解析。 |
 | `plugin_platform.host.local_review_operators` | 账号到设置的映射 | 空 | 可在授权工作区确认手动技能调用的本地账号。 |
 | `plugin_platform.host.local_review_operators.<id>.password_hash_env` | string | 必填 | 保存操作员 scrypt 密码摘要的环境变量名。 |
@@ -333,6 +338,13 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.workspaces.<id>.outputs.channels[].id` | string | — | 工作区内唯一的输出通道绑定 ID |
 | `plugin_platform.workspaces.<id>.outputs.channels[].enabled` | boolean | `true` | 启用后将已提交的报告自动投递到该工作区通道 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].plugin_id` | string | — | 负责该通道投递的插件 ID |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.mode` | enum | `auto` | 按通道选择[评审图示](/zh-cn/configuration/outputs/#评审图示)格式。关闭时在 YAML 中写 `"off"`。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | 按通道 | 仓库评论和托管工单默认 `symbols`，群消息默认 `masked`。只影响图示。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.max_messages` | integer | 按通道 | 包含正文。企业微信群机器人可用 `1` 或 `2`，默认 `2`。其他通道只允许 `1`。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | 以 `cli_` 开头的飞书自建应用 ID。应用必须在 Webhook 所属租户启用机器人。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | 预期的飞书 `tenant_key`。应用需要 `tenant:tenant:readonly` 权限核对租户。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_secret_env` | string | — | 存放应用密钥的环境变量名。应用密钥与 Webhook 签名密钥分开保存。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.scope` | enum | — | 应用已获准的图片上传权限。仅飞书 Webhook 可以填写 `feishu_upload`，四个字段需一并提供。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.instance_id` | string | — | 工作区已审核的输出插件实例，使用 `plugin_instances` 中的键 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.contribution_id` | string | — | 该实例在插件清单中登记的 `output` 贡献 ID |
 | `plugin_platform.workspaces.<id>.outputs.channels[].no_problem_policy` | enum | — | 无问题时的投递策略（`summary_only`、`comment` 或 `skip`） |

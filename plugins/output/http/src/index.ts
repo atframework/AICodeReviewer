@@ -1,5 +1,5 @@
 import { definePlugin, Port, type BindingId } from "@aicr/plugin-sdk";
-import type { Delivery, Egress, Method } from "@aicr/plugin-sdk/contracts/output";
+import { deliveryBodyBudget, singleMessageLimits, type Delivery, type Egress, type Method } from "@aicr/plugin-sdk/contracts/output";
 
 import { Output } from "./generated/contributions.js";
 
@@ -13,12 +13,14 @@ export interface HttpOutputConfig {
 export function createHttpDelivery(
   config: HttpOutputConfig,
   egress: Egress,
+  maxBodyBytes?: number,
 ): Delivery {
   const { destination, credential, method, template } = config;
   const status = egress.status?.bind(egress);
 
   return {
-    async prepare(input, call) {
+    getPresentationLimits: () => singleMessageLimits(maxBodyBytes),
+    async prepare(input, call, stage) {
       return egress.prepare(
         {
           resultRef: input.resultRef,
@@ -26,8 +28,10 @@ export function createHttpDelivery(
           credential,
           method,
           template,
+          ...deliveryBodyBudget(input.policy),
         },
         call,
+        stage,
       );
     },
     async send(intent, call) {

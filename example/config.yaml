@@ -12,6 +12,8 @@ plugin_platform:
     lockfile: "./plugins.lock.json"
     # 可选。所有工作区忽略这些分支的自动推送评审，分支名区分大小写。
     # excluded_push_branches: ["generated-site"]
+    # 使用反馈分类模型链自动分析历史和新问题卡。可选 daily_cost_micros，默认不设诊断费用上限。
+    # issue_diagnosis: { enabled: true }
     # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
     # tgrep_executable: "/usr/local/bin/tgrep"
     # 允许在评审详情中确认手动技能的本地操作员。

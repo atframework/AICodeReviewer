@@ -108,8 +108,6 @@ export interface BudgetSnapshot {
   readonly unknownCostCalls: number;
 }
 
-const COLLECTION = "background_budget";
-const PENDING_COLLECTION = "background_budget_pending";
 const countFormalSettlements = (record: DailyBudgetRecord) => record.formalSettledCalls ??
   Object.values(record.calls).filter(({ purpose, state }) => purpose === "formal" && state === "settled").length;
 type PurposeTotals = DailyBudgetRecord["backgroundReservedByPurpose"];
@@ -279,7 +277,8 @@ export class BackgroundBudgetLedger {
   private readonly store: StateStore;
   private readonly now: () => number;
 
-  constructor(store: StateStore, now: () => number = Date.now) {
+  constructor(store: StateStore, now: () => number = Date.now,
+    private readonly collection: "background_budget" | "issue_diagnosis_budget" = "background_budget") {
     this.store = store;
     this.now = now;
   }
@@ -289,7 +288,7 @@ export class BackgroundBudgetLedger {
   }
 
   private pendingKey(workspaceUid: WorkspaceUid, currency: string) {
-    return { collection: PENDING_COLLECTION, key: `${workspaceUid}:${currency}` };
+    return { collection: this.collection + "_pending", key: `${workspaceUid}:${currency}` };
   }
 
   async getSnapshot(
@@ -300,7 +299,7 @@ export class BackgroundBudgetLedger {
   ): Promise<BudgetSnapshot> {
     const key = this.rowKey(workspaceUid, utcDate, policy.currency);
     const [row, pending] = await Promise.all([
-      this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call),
+      this.store.read<DailyBudgetRecord>({ collection: this.collection, key }, call),
       this.store.read<PendingReservations>(this.pendingKey(workspaceUid, policy.currency), call),
     ]);
     const record = row?.value ?? emptyDailyRecord(workspaceUid, utcDate, policy.currency);
@@ -315,7 +314,7 @@ export class BackgroundBudgetLedger {
     const limit = 50;
     const read = async (day: string) => {
       const key = this.rowKey(workspaceUid, day, currency);
-      return (await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call))?.value.calls ?? {};
+      return (await this.store.read<DailyBudgetRecord>({ collection: this.collection, key }, call))?.value.calls ?? {};
     };
     const list = (entries: Readonly<Record<string, { utcDate: string; purpose: BudgetPurpose }>>) =>
       Object.entries(entries).filter(([id, entry]) => entry.purpose !== "formal" && (!physicalCallId || id === physicalCallId))
@@ -344,7 +343,7 @@ export class BackgroundBudgetLedger {
     const key = this.rowKey(input.workspaceUid, utcDate, input.currency);
     const receiptRevision = input.receiptRevision ?? 1;
     validateReceipt(receiptRevision, input.actualMicros);
-    const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
+    const existing = await this.store.read<DailyBudgetRecord>({ collection: this.collection, key }, call);
     const current = existing?.value ?? emptyDailyRecord(input.workspaceUid, utcDate, input.currency);
     const prevCall = current.calls[input.physicalCallId];
     if (prevCall?.purpose && prevCall.purpose !== "formal") throw createSdkError(ErrorCode.Conflict, "errors.budget_call_purpose_conflict");
@@ -374,8 +373,8 @@ export class BackgroundBudgetLedger {
     return {
       record: nextRecord,
       update: {
-        preconditions: [{ collection: COLLECTION, key, expectedVersion: existing ? existing.version : null }],
-        mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord }],
+        preconditions: [{ collection: this.collection, key, expectedVersion: existing ? existing.version : null }],
+        mutations: [{ collection: this.collection, op: "put", key, value: nextRecord }],
       },
     };
   }
@@ -414,7 +413,7 @@ export class BackgroundBudgetLedger {
     const pendingKey = this.pendingKey(input.workspaceUid, input.policy.currency);
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
+      const existing = await this.store.read<DailyBudgetRecord>({ collection: this.collection, key }, call);
       const current = existing?.value ?? emptyDailyRecord(input.workspaceUid, utcDate, input.policy.currency);
       const pending = await this.store.read<PendingReservations>(pendingKey, call);
       const carried = carriedReservations(pending?.value, utcDate);
@@ -470,9 +469,9 @@ export class BackgroundBudgetLedger {
       try {
         await this.store.commit(
           {
-            preconditions: [{ collection: COLLECTION, key, expectedVersion: existing ? existing.version : null },
+            preconditions: [{ collection: this.collection, key, expectedVersion: existing ? existing.version : null },
               { ...pendingKey, expectedVersion: pending?.version ?? null }, ...(capacity?.preconditions ?? [])],
-            mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord },
+            mutations: [{ collection: this.collection, op: "put", key, value: nextRecord },
               { ...pendingKey, op: "put", value: hold }, ...(capacity?.mutations ?? [])],
           },
           call,
@@ -509,7 +508,7 @@ export class BackgroundBudgetLedger {
     if (input.confirmedNotSent && input.unknownCost) throw createSdkError(ErrorCode.InvalidContract, "errors.budget_receipt_conflict");
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const existing = await this.store.read<DailyBudgetRecord>({ collection: COLLECTION, key }, call);
+      const existing = await this.store.read<DailyBudgetRecord>({ collection: this.collection, key }, call);
       if (!existing) {
         throw createSdkError(ErrorCode.NotFound, "errors.budget_day_not_found", { args: { key } });
       }
@@ -558,9 +557,9 @@ export class BackgroundBudgetLedger {
       try {
         await this.store.commit(
           {
-            preconditions: [{ collection: COLLECTION, key, expectedVersion: existing.version },
+            preconditions: [{ collection: this.collection, key, expectedVersion: existing.version },
               ...(removeHold ? [{ ...pendingKey, expectedVersion: pending.version }] : [])],
-            mutations: [{ collection: COLLECTION, op: "put", key, value: nextRecord },
+            mutations: [{ collection: this.collection, op: "put", key, value: nextRecord },
               ...(nextPending ? [{ ...pendingKey, op: "put" as const, value: nextPending }] : [])],
           },
           call,

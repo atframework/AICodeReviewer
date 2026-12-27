@@ -43,6 +43,7 @@ import {
   coverageNotice,
   createMachineApiHandler,
   REVIEW_DETAIL_COLLECTIONS,
+  RESULT_OPERATIONS, DELIVERY_OPERATIONS,
   ReviewPipeline,
   WorkspaceSkillSummaryManager,
   type ReviewRunRecord,
@@ -80,6 +81,7 @@ import { createBackgroundWorker, type BackgroundWorkerHandle } from "../workers/
 import { cleanupBackgroundRetries } from "@aicr/runtime";
 import { sweepTrials, type EvaluationSample } from "../workers/chain-evaluation.js";
 import { createBudgetedBackgroundModel } from "../workers/budgeted-model.js";
+import { configureIssueDiagnosis, ISSUE_DIAGNOSIS } from "../workers/issue-diagnosis.js";
 import { configureKnowledgeAudit, type AuditRepository } from "../workers/knowledge-audit.js";
 import { configureKnowledgeRecovery } from "../workers/knowledge-recovery.js";
 import { configureKnowledgeMaintenance } from "../workers/knowledge-maintenance.js";
@@ -88,7 +90,7 @@ import { configureReviewFeedback } from "../workers/review-feedback.js";
 import { configureReviewEvaluation } from "../workers/review-evaluation.js";
 import { configureSkillDrafts } from "../workers/skill-drafts.js";
 import { configureSkillSummaryRefresh } from "../workers/skill-summary-refresh.js";
-import { configureDiagnostics } from "./diagnostics.js";
+import { appVersion, configureDiagnostics } from "./diagnostics.js";
 import { configureModelObservations } from "./model-observations.js";
 import { createOperations } from "./operations.js";
 import { createAdminObservabilityService } from "./admin-observability.js";
@@ -100,6 +102,11 @@ import { configureModelBindings, type ModelEndpointOptions } from "./model-bindi
 import { configureRevisionSources } from "./revision-sources.js";
 import { configureRepositorySearch } from "./repository-search.js";
 import { configureReviewToolHooks } from "./review-tool-hooks.js";
+import { configureResultHooks, HOOK_ATTEMPTS } from "./result-delivery-hooks.js";
+import { configureHookPerformance } from "./hook-performance.js";
+import { configureDiagramView } from "./diagram-view.js";
+import { purgeDeliveryDetails } from "./delivery-retention.js";
+import { configureHookTrials, HOOK_TRIAL_DETAILS } from "./hook-trials.js";
 import { configuredReviewOperators, createReviewOperatorConfirmation } from "./review-operator.js";
 import { mountConfiguredPlugins } from "./configured-plugins.js";
 import { loadTrustedDeploymentPlugins } from "./plugin-artifacts.js";
@@ -246,7 +253,7 @@ export async function createPluginPlatformServer(
   }, now);
   const auth = createLocalAuthBundle({ ...options.auth, users: reviewOperators, now });
   const confirmReviewOperator = createReviewOperatorConfirmation(auth, now);
-  const pluginHost = createHost({ now });
+  const pluginHost = createHost({ now, assertHookInstallation: (id, call) => installations.requireActive(id, call) });
   const rawBodyStore = new Map<string, { readonly bytes: Buffer; readonly ref: BodyRef; readonly call: Call }>();
   pluginHost.registerHostBinding({ workspaceId: "*", port: Port.RequestBodyReader, binding: HttpRequestBody.Binding, version: 1,
     impl: {
@@ -336,6 +343,8 @@ export async function createPluginPlatformServer(
   const diagnostics = configureDiagnostics({ stateStore: storage.stateStore, now });
   const observations = configureModelObservations({ store: storage.stateStore, now,
     async onFailure(row, call) {
+      // Keep usage and failures visible without recursively diagnosing the diagnostic worker.
+      if (row.dimension === ISSUE_DIAGNOSIS) return;
       await diagnostics.recordIssue({ workspaceUid: row.workspaceUid, eventId: row.physicalCallId,
         category: "model", stage: row.role, reasonCode: row.error ?? "model_failed", at: row.startedAt,
         model: row.executedModel, ...(row.runId ? { runId: row.runId } : {}) }, call);
@@ -366,7 +375,8 @@ export async function createPluginPlatformServer(
     blobStore: blobStore.blobStore,
     now,
     retentionDays: reviewRetentionDays,
-    detailCollections: REVIEW_DETAIL_COLLECTIONS,
+    detailCollections: [...REVIEW_DETAIL_COLLECTIONS, HOOK_ATTEMPTS, "review_hook_open", HOOK_TRIAL_DETAILS, "review_diagram_feedback"],
+    onPurgeRun: (meta, condition, call) => purgeDeliveryDetails(storage.stateStore, meta, condition, call),
     onSetRunScopeExpiry: (scope, exp) => blobStore.keyService.shortenScopeExpiry(scope, exp),
     onDestroyRunScope: (scope) => blobStore.keyService.revokeAndDestroyScopeKey(scope),
     authorizeContentScope: (scope, call) => skillRefresh.selection.assertAccess(scope, call),
@@ -435,6 +445,20 @@ export async function createPluginPlatformServer(
     sample, timeline: timelineStore, bindingRevision: () => modelBindings.pin(workspaceUid, []),
     workspaceUid, purpose, config: config.background_budget, workspaceConfig: config, stateStore: storage.stateStore,
     modelProvider, budgetLedger, modelCapacity, modelPrice, now, ...(beforeSend ? { beforeSend } : {}),
+  });
+  const diagnosisPolicy = loadedConfig?.plugin_platform.host.issue_diagnosis;
+  const diagnosisLedger = new BackgroundBudgetLedger(storage.stateStore, now, "issue_diagnosis_budget");
+  const diagnosis = configureIssueDiagnosis({
+    store: storage.stateStore, now, diagnostics, observations, resolveConfig: resolveWorkspaceConfig,
+    authorized: workspace => !draining && pluginHost.isAuthorized(workspace),
+    model: (workspaceUid, config, beforeSend) => createBudgetedBackgroundModel({
+      refreshConfig, backgroundReplies, beforeSend, bindingRevision: () => modelBindings.pin(workspaceUid, []),
+      workspaceUid, purpose: "maintenance", workspaceConfig: config, stateStore: storage.stateStore,
+      // Only this dedicated ledger is independent of formal spend. Keep the same shared slots.
+      config: { model_cost_ratio: 0, zero_review_extra_allowance_micros: diagnosisPolicy?.daily_cost_micros ?? Infinity,
+        concurrency_ratio: config.background_budget.concurrency_ratio, model_slots: config.background_budget.model_slots },
+      modelProvider, budgetLedger: diagnosisLedger, modelCapacity, modelPrice, now,
+    }),
   });
   const feedback = configureReviewFeedback({
     repositories: (workspaceUid) => outputChannels.feedbackRepositories.get(workspaceUid) ?? [],
@@ -584,6 +608,20 @@ export async function createPluginPlatformServer(
     isAuthorized: (workspace) => pluginHost.isAuthorized(workspace),
   });
   const toolHooks = configureReviewToolHooks(pluginHost);
+  const hookPerformance = configureHookPerformance({ store: storage.stateStore, now });
+  const hookTrials = configureHookTrials({
+    store: storage.stateStore, now,
+    revision: (workspace) => digestStructured([runtime?.generation() ?? null,
+      pluginHost.getHookRevision(workspace as WorkspaceId, [...RESULT_OPERATIONS, ...DELIVERY_OPERATIONS]) ?? null]),
+    async authorized(workspace, subject, call) {
+      if (!pluginHost.isAuthorized(workspace as WorkspaceId)) return false;
+      for (const action of ["config:write", "review:read"]) {
+        const decision = await auth.authorizer.decide({ subject, action, resource: `workspace:${workspace}/operations` }, call);
+        if (decision.effect !== "allow") return false;
+      }
+      return true;
+    },
+  });
   function configuredMcpServers(config: PluginPlatformConfig | undefined, workspace: string) {
     return Object.entries(config?.plugin_platform.workspaces[workspace]?.mcp_servers ?? {}).map(([serverId, binding]) => {
       const token = binding.token_env ? readConfigSecret(config, binding.token_env)?.trim() : undefined;
@@ -685,14 +723,16 @@ export async function createPluginPlatformServer(
     modelProvider,
     pinIndexedSearch: repositorySearch.pin,
     pinToolHooks: toolHooks.pin,
+    resultHooks: configureResultHooks(pluginHost, storage.stateStore, now, hookPerformance.record, hookTrials),
     openToolHooks: toolHooks.open,
     resolveExternalToolsRevision,
     allowManualSkill: (workspace) => reviewOperators.some(({ disabled, role, workspaces }) =>
       !disabled && (role === "platform_admin" || (role !== "workspace_viewer" && workspaces.includes(workspace)))) && pluginHost.isAuthorized(workspace),
     isWorkspaceAuthorized: (workspace) => pluginHost.isAuthorized(workspace),
-    createToolsForRun: (revisions, workspaceUid, indexedSearchBinding) => {
+    createToolsForRun: (revisions, workspaceUid, indexedSearchBinding, collectImpact = false) => {
       const source = vcs.toolsFor(revisions);
       const bundle = createPinnedFileTools({
+        collectImpact,
         source,
         revisions,
         readBody: vcs.readBody,
@@ -833,6 +873,8 @@ export async function createPluginPlatformServer(
     sweepIngressEvents: async (call) => {
       await ingressHooks.sweep?.(call);
       await backgroundReplies.sweep(call);
+      await hookPerformance.sweep(call);
+      await hookTrials.sweep(call);
       if (await observations.sweep(call)) {
         await sweepTrials(storage.stateStore, now(), call);
         await cleanupBackgroundRetries(storage.stateStore, call, now());
@@ -869,6 +911,8 @@ export async function createPluginPlatformServer(
       return work(holder);
     }, onError);
   const workers = [
+    ...(diagnosisPolicy?.enabled ? [refreshedWorker(() => diagnosis.processNext(knownWorkspaces, makeSystemCall),
+      () => console.error("issue_diagnosis_worker_failed"))] : []),
     ...Array.from({ length: reviewWorkers }, () => refreshedWorker(
       (holderId) => pipeline.processNextJob(holderId), () => console.error("review_queue_worker_failed"),
     )),
@@ -891,7 +935,10 @@ export async function createPluginPlatformServer(
   });
 
   const liveDetails = createLiveDetailsHandler({
+    getDiagram: configureDiagramView({ pipeline, vcs, store: storage.stateStore, authorizer: auth.authorizer, refreshConfig,
+      authorized: (workspace) => pluginHost.isAuthorized(workspace as WorkspaceId) }),
     timelineStore,
+    hookAttempts: { store: storage.stateStore, collection: HOOK_ATTEMPTS },
     requestVerifier: auth.requestVerifier,
     authorizer: auth.authorizer,
     authenticateRequest: (req, call) => adminSessions.authenticateRequest(req, call),
@@ -1073,6 +1120,16 @@ export async function createPluginPlatformServer(
         // Git adapters strip refs/heads/ but keep the namespace on tags.
         if (allowedRepositories && intent.targetKind === "push" && intent.action === "review" &&
             intent.branch && excludedPushBranches.has(intent.branch)) continue;
+        // Normalization strips refs/heads/. A branch can itself be named
+        // refs/tags/foo, so only the verified envelope can identify a tag.
+        const signedPush = allowedRepositories && ctx.route.authMode === "signature" &&
+          ctx.principal.authStrength === "signature" && intent.targetKind === "push" && intent.action === "review" &&
+          !intent.isFork && (!isSharedRoute || ctx.principal.scopes.includes("verified_ws:" + targetWs));
+        const raw = signedPush && rawBodyStore.get(ctx.envelope.bodyRef.id)?.bytes;
+        const ref: unknown = raw ? JSON.parse(raw.toString("utf8")).ref : undefined;
+        const tag = typeof ref === "string" && ref.startsWith("refs/tags/") && ref === intent.branch ? ref : undefined;
+        if (allowedRepositories) ctx.markAuthorized(intent, tag ? "tag" :
+          typeof ref === "string" && ref.startsWith("refs/heads/") ? "branch" : undefined);
         const workspaceUid = targetWs as unknown as WorkspaceUid;
         const principal = allowedRepositories && ctx.route.authMode !== "none"
           ? { ...ctx.principal, scopes: [...ctx.principal.scopes, "review:create", `workspace:${workspaceUid}`] }
@@ -1081,6 +1138,7 @@ export async function createPluginPlatformServer(
           workspaceUid,
           principal,
           ingress: call,
+          ...(tag ? { verifiedGitTagRef: tag } : {}),
           ...(ingressInstallation ? { ingressInstallation } : {}),
           intent: allowedRepositories && intent.operationId ? { ...intent, operationId: ctx.envelope.bodyRef.digest } : intent,
           targetRef: {
@@ -1331,7 +1389,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.2.6",
+        version: appVersion,
       })),
       ...(firstPolicy ? {
         strategyPolicy: {
@@ -1373,6 +1431,7 @@ export async function createPluginPlatformServer(
   ingressHooks.sweep = async (call) => { await adminObservability.sweepIngressEvents(call); };
 
   const operations = createOperations({
+    hookPerformance, hookTrials, timelineStore, authorizer: auth.authorizer,
     knowledgeRecovery: configureKnowledgeRecovery({ ...maintenanceOptions, queue: storage.queue }),
     stateStore: storage.stateStore, now, observations, feedback, diagnostics, resolveWorkspaceConfig, knowledgeAudit,
     skillDrafts, search: repositorySearch, repositories: (workspace) => Object.keys(loadedConfig?.plugin_platform.workspaces[workspace]?.git_repositories ?? {}),
@@ -1458,7 +1517,7 @@ export async function createPluginPlatformServer(
       settled: "$0.00",
       reserved: "$0.00",
     }),
-    getBudgetReservations: (workspaceUid, call, filter) => budgetLedger.listReservations(workspaceUid,
+    getBudgetReservations: (workspaceUid, call, filter) => (filter.account === "diagnosis" ? diagnosisLedger : budgetLedger).listReservations(workspaceUid,
       resolveBackgroundBudgetPolicy(resolveWorkspaceConfig(workspaceUid)?.background_budget).currency, call, filter),
     getRetentionSummary: (workspaceUid) => ({
       pending: 0,
@@ -1584,6 +1643,7 @@ export async function createPluginPlatformServer(
       if (server.listening) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       }
+      await hookTrials.flush();
       await pluginHost.dispose();
       await Promise.all([storage.close(), observability.shutdown()]);
     },

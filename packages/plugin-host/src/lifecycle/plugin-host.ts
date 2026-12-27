@@ -34,7 +34,7 @@ import {
   type PluginArtifactCandidate,
 } from "../catalog/lock-validator.js";
 import { createCordisGenerationScope, type GenerationScopeHandle } from "../composition/cordis-adapter.js";
-import { HookRunner, type PairedOperationResult } from "../policy/hook-runner.js";
+import { HookRunner, REVIEW_HOOK_OPERATIONS, type PairedOperationOptions, type PairedOperationResult } from "../policy/hook-runner.js";
 import { startIsolatedPlugin, type IsolatedPluginHandle } from "../transport/isolated-worker.js";
 
 export type GenerationState = "staging" | "ready" | "active" | "draining" | "disposed";
@@ -83,12 +83,13 @@ interface GenerationRecord {
   readonly isolatedHandles: IsolatedPluginHandle[];
   readonly pinnedRuns: Set<string>;
   readonly runControllers: Map<string, { readonly workspaceId: WorkspaceId; readonly controller: AbortController }>;
-  readonly installationIds: Map<string, { readonly id: string; readonly pluginId: string; readonly revision: string }>;
+  readonly installationIds: Map<string, { readonly id: string; readonly pluginId: string; readonly revision: string; readonly bound: boolean }>;
 }
 
 export interface PluginHostOptions {
   readonly now?: () => number;
   readonly sdkVersion?: string;
+  readonly assertHookInstallation?: (installationId: string, call: Call) => Promise<unknown>;
 }
 
 export interface ContributionListing<K extends keyof Ports = keyof Ports> {
@@ -119,6 +120,7 @@ export interface PluginHost {
   getActiveGeneration(): GenerationId | null;
   getGenerationState(generation: GenerationId): GenerationState | undefined;
   getHookGeneration(workspaceId: WorkspaceId, operations: readonly HookOperation[], generation?: GenerationId): GenerationId | undefined;
+  getHookRevision(workspaceId: WorkspaceId, operations: readonly HookOperation[], generation?: GenerationId): string | undefined;
   acquireRunPin(runId: string, workspaceId: WorkspaceId, generation?: GenerationId): {
     readonly generation: GenerationId;
     readonly signal: AbortSignal;
@@ -140,11 +142,7 @@ export interface PluginHost {
     input: I,
     call: Call,
     execute: (effectiveInput: I) => Promise<O>,
-    options?: {
-      readonly allowedPatchFields?: ReadonlySet<string>;
-      readonly validatePatch?: (previous: I, effective: I) => void;
-      readonly receiptRef?: (value: O) => string | undefined;
-    },
+    options?: PairedOperationOptions<I, O>,
   ): Promise<PairedOperationResult<O>>;
   revokeAuthorization(input: {
     readonly workspaceId: WorkspaceId;
@@ -268,10 +266,15 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
           const lockEntry = lockValidation.matchedEntries.get(node.nodeKey)!;
           const pluginScope = generationScope.createPluginScope(spec.instanceId);
           const installationId = spec.installationId ?? randomUUID();
-          record.installationIds.set(node.nodeKey, { id: installationId, pluginId: spec.manifest.id,
+          record.installationIds.set(node.nodeKey, { id: installationId, pluginId: spec.manifest.id, bound: !!spec.installationId,
             revision: digestStructured([installationId, spec.digest, spec.config ?? {}]) });
 
+          const requiredPolicies = spec.manifest.hooks.filter((decl) => decl.required && decl.phase === "before" &&
+            REVIEW_HOOK_OPERATIONS.has(decl.operation));
           if (lockEntry.trust === "isolated") {
+            if (requiredPolicies.length) {
+              throw createSdkError(ErrorCode.InvalidContract, "errors.isolated_hooks_not_supported_inline");
+            }
             if (!spec.entryPath) {
               throw createSdkError(ErrorCode.InvalidContract, "errors.isolated_plugin_missing_entry", {
                 args: { instanceId: spec.instanceId },
@@ -324,7 +327,7 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
           const declaredHooks = new Map(spec.manifest.hooks.map((h) => [`${h.operation}.${h.phase}`, h]));
 
           const stagedProvides: { readonly key: string; readonly impl: unknown }[] = [];
-          const stagedHooks: (() => void)[] = [];
+          let registrationSeq = 0;
 
           const pluginRunScope: Scope = {
             workspaceId: spec.workspaceId,
@@ -399,13 +402,30 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
                   args: { instanceId: spec.instanceId, hook },
                 });
               }
-              const authorize = <I, R>(invoke: (event: I, call: Call) => Promise<R>) => (event: I, call: Call) => {
+              const review = REVIEW_HOOK_OPERATIONS.has(decl.operation);
+              let released = false;
+              const authorize = <I, R>(invoke: (event: I, call: Call) => Promise<R>) => async (event: I, call: Call) => {
+                if (released) throw createSdkError(ErrorCode.InvalidContract, "errors.required_hook_unavailable");
+                if (review && spec.installationId && options.assertHookInstallation) {
+                  await options.assertHookInstallation(spec.installationId, call);
+                  call.signal.throwIfAborted();
+                }
+                if (review) checkNotRevoked(call.scope.workspaceId, call.scope.instanceId);
                 checkNotRevoked(spec.workspaceId, spec.instanceId);
                 return invoke(event, call);
               };
               const unregister = hookRunner.register({
-                id: `${spec.instanceId}:${hook}:${randomUUID()}`,
+                id: `${spec.workspaceId}:${spec.instanceId}:${hook}:${String(++registrationSeq).padStart(8, "0")}`,
                 instanceId: spec.instanceId,
+                version: spec.manifest.version,
+                // Only an explicitly bound installation survives a host restart. Exclude
+                // random activation IDs and grants for unrelated workspaces.
+                revision: digestStructured({
+                  installation: spec.installationId, config: spec.config, declaration: decl,
+                  plugin: lockEntry.pluginId, version: lockEntry.version, code: lockEntry.digest,
+                  trust: lockEntry.trust, permissions: [...lockEntry.allowedPermissions].sort(),
+                  destinations: [...lockEntry.allowedDestinations].sort(),
+                }),
                 workspaceId: spec.workspaceId,
                 hook,
                 order: decl.order,
@@ -416,12 +436,13 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
                 composable: decl.composable === true,
                 handler: decl.phase === "before" ? authorize(handler as BeforeHandler) : authorize(handler as AfterHandler),
               });
-              stagedHooks.push(unregister);
-              let released = false;
               const release: Dispose = () => {
+                // Keep a released mandatory policy visible until the generation
+                // is disposed. Its guard must fail closed even for new admissions.
+                if (!review || !decl.required || decl.phase !== "before" || record.state === "disposed" ||
+                    record.state === "staging") unregister();
                 if (released) return;
                 released = true;
-                unregister();
                 disposedLog.push(`hook:${input.generation}:${spec.instanceId}:${hook}`);
               };
               pluginScope.registerDisposer(release);
@@ -440,6 +461,12 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
           };
 
           await spec.plugin.activate(ctx);
+          for (const { operation } of requiredPolicies) {
+            if (!hookRunner.listHooks(`${operation}.before`, spec.workspaceId).some((entry) =>
+              entry.workspaceId === spec.workspaceId && entry.instanceId === spec.instanceId)) {
+              throw createSdkError(ErrorCode.InvalidContract, "errors.required_hook_unavailable", { args: { operation } });
+            }
+          }
           // Commit contributions only after activate() completes cleanly.
           for (const item of stagedProvides) {
             record.contributions.set(item.key, {
@@ -515,6 +542,17 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
       if (!record || record.state === "disposed") return undefined;
       return operations.some((operation) => record.hookRunner.listHooks(`${operation}.before`, workspaceId).length ||
         record.hookRunner.listHooks(`${operation}.after`, workspaceId).length) ? record.generation : undefined;
+    },
+
+    getHookRevision(workspaceId, operations, generation) {
+      const selected = generation ?? activeGeneration;
+      const record = selected && generations.get(selected);
+      if (!record || record.state === "disposed") return undefined;
+      const subscriptions = [...new Set(operations)].sort().flatMap((operation) => [
+        ...record.hookRunner.listHooks(`${operation}.before`, workspaceId),
+        ...record.hookRunner.listHooks(`${operation}.after`, workspaceId),
+      ]).map(({ hook, instanceId, revision }) => [hook, instanceId, revision]);
+      return subscriptions.length ? digestStructured({ workspaceId, subscriptions }) : undefined;
     },
 
     acquireRunPin(runId, workspaceId, requestedGeneration) {
@@ -608,12 +646,28 @@ export function createHost(options: PluginHostOptions = {}): PluginHost {
     },
 
     async runPairedOperation(operation, input, call, execute, opts) {
-      checkNotRevoked(call.scope.workspaceId, call.scope.instanceId);
+      const review = REVIEW_HOOK_OPERATIONS.has(operation);
+      // Review attempts have a durable started row already. Even a revocation
+      // during that write must reach settlement without exposing data to a hook.
+      if (!review) checkNotRevoked(call.scope.workspaceId, call.scope.instanceId);
       const record = generations.get(call.scope.generation);
       if (!record || record.state === "disposed") {
         throw createSdkError(ErrorCode.NotFound, "errors.generation_disposed", { args: { generation: call.scope.generation } });
       }
-      return record.hookRunner.runPaired(operation, input, call, execute, opts);
+      if (!review) return record.hookRunner.runPaired(operation, input, call, execute, opts);
+      const policies = record.hookRunner.listHooks(`${operation}.before`, call.scope.workspaceId);
+      return record.hookRunner.runPaired(operation, input, call, async (effective) => {
+        // A prior policy or the caller can lose access while another plugin is running.
+        if (options.assertHookInstallation) {
+          for (const entry of policies) {
+            const installation = record.installationIds.get(`${entry.workspaceId}/${entry.instanceId}`);
+            if (installation?.bound) await options.assertHookInstallation(installation.id, call);
+          }
+        }
+        checkNotRevoked(call.scope.workspaceId, call.scope.instanceId);
+        for (const entry of policies) checkNotRevoked(call.scope.workspaceId, entry.instanceId);
+        return execute(effective);
+      }, opts);
     },
 
     revokeAuthorization(input) {

@@ -75,6 +75,7 @@ export const Port = {
 
   // output, feedback & live
   Output: "output",
+  ReportDiagram: "report.diagram",
   Egress: "egress",
   Feedback: "feedback",
   Quality: "quality",

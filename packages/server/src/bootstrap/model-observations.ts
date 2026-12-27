@@ -26,6 +26,8 @@ export interface ModelObservation extends ModelAttribution {
   readonly error?: string;
   readonly status?: number;
   readonly usage?: CacheUsage;
+  /** Older observations did not distinguish an interrupted reply from a completed one. */
+  readonly completeResponse?: boolean;
   readonly truncated: boolean;
   readonly continuation: boolean;
 }
@@ -199,6 +201,8 @@ export function configureModelObservations(input: {
         startedAt, latencyMs: Math.max(0, now() - startedAt), success: !!response,
         ...(!response ? { error } : {}), ...(typeof status === "number" ? { status } : {}),
         ...(response?.usage ? { usage: response.usage } : {}),
+        ...(response && { completeResponse: (response.finishReason === "stop" && !!response.content.trim()) ||
+          (response.finishReason === "tool_calls" && !!response.toolCalls.length) }),
         truncated: response?.finishReason === "length", continuation: request.outputContinuation === true,
       }, call).catch(() => console.error("model_observation_record_failed"));
     }

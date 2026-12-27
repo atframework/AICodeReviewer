@@ -1676,7 +1676,9 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
         else response.writeHead(204).end();
       } else if (url.pathname === `/feishu/${feishuUrlKey}`) {
         feishu.push(body as typeof feishu[number]);
-        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ code: feishu.length === 1 ? 0 : 19021 }));
+        const reply = feishu.length === 1 ? { StatusCode: 0, StatusMessage: "success" }
+          : feishu.length === 2 ? { code: 0, StatusCode: 19021 } : { code: 19021, msg: "private-provider-detail" };
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
       } else if (url.pathname === "/wecom" && url.searchParams.get("key") === wecomSecret) {
         wecom.push(body as typeof wecom[number]);
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ errcode: wecom.length === 1 ? 0 : 93000 }));
@@ -1794,9 +1796,11 @@ plugin_platform:
       expect(telegram[0]?.text).toContain("＠everyone");
       expect(telegram[0]).not.toHaveProperty("parse_mode");
       expect([...telegram[0]!.text].length).toBeLessThanOrEqual(4096);
+      expect(confirmed["notifications-feishu"]?.receipt).not.toHaveProperty("remoteRef");
+      expect(confirmed["notifications-feishu"]?.receipt).not.toHaveProperty("proofRef");
       const second = await submit("unverified");
-      await expect.poll(async () => (await deliveries(second)).map(({ receipt }) => receipt?.reasonCode), { timeout: 10_000 })
-        .toEqual(Array(5).fill("response_unverified"));
+      await expect.poll(async () => (await deliveries(second)).map(({ receipt }) => receipt?.reasonCode).sort(), { timeout: 10_000 })
+        .toEqual(["feishu_conflicting_codes", ...Array(4).fill("response_unverified")]);
       const unknown = { "notifications-slack": "unknown", "notifications-discord": "unknown",
         "notifications-feishu": "unknown", "notifications-wecom": "unknown", "notifications-telegram": "unknown" };
       await receipts(second, unknown);
@@ -1806,6 +1810,25 @@ plugin_platform:
       for (const marker of [slackSecret, discordSecret, feishuUrlKey, feishuSigningSecret, wecomSecret, telegramSecret, feishu[0]!.sign]) {
         expect(serialized).not.toContain(marker);
       }
+      const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const rejected = await receipts(await submit("feishu-rejection"), { ...unknown, "notifications-feishu": "rejected" });
+        const failure = rejected["notifications-feishu"]?.receipt;
+        expect(failure?.reasonCode).toBe("feishu_code_19021");
+        expect(JSON.stringify(failure)).not.toContain("private-provider-detail");
+        expect(warning.mock.calls.filter(([event]) => event === "feishu_webhook_receipt")).toEqual([
+          ["feishu_webhook_receipt", { status: 200, requestBytes: Buffer.byteLength(JSON.stringify(feishu[2])), reasonCode: "feishu_code_19021" }],
+        ]);
+      } finally {
+        warning.mockRestore();
+      }
+      await expect.poll(async () => {
+        const cards = await platform!.storage.stateStore.scan<{ workspaceUid: string; stage: string; reasonCode: string }>(
+          { collection: "admin_issue_cards" }, makeCall(workspace, Date.now()));
+        return cards.items.filter(({ value }) => value.workspaceUid === workspace).map(({ value }) => [value.stage, value.reasonCode]);
+      }, { timeout: 5_000 }).toEqual(expect.arrayContaining([
+        ["dispatch.feishu_conflicting_codes", "unknown"], ["dispatch.feishu_code_19021", "rejected"], ["dispatch", "unknown"],
+      ]));
       process.env[slackEnv] = `${endpoint}/rotated-webhook`;
       process.env[feishuSigningEnv] = randomUUID();
       process.env[telegramEnv] = `${endpoint}/rotated/sendMessage`;
@@ -1819,11 +1842,11 @@ plugin_platform:
       await platform.stop();
       platform = await createPluginPlatformServer(options);
       await receipts(second, unknown);
-      expect(slack).toHaveLength(2);
-      expect(discord).toHaveLength(3);
-      expect(feishu).toHaveLength(2);
-      expect(wecom).toHaveLength(3);
-      expect(telegram).toHaveLength(2);
+      expect(slack).toHaveLength(3);
+      expect(discord).toHaveLength(4);
+      expect(feishu).toHaveLength(3);
+      expect(wecom).toHaveLength(4);
+      expect(telegram).toHaveLength(3);
       expect(rotatedRequests).toBe(0);
     } finally {
       await platform?.stop();

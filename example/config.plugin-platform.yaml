@@ -37,6 +37,8 @@ plugin_platform:
     artifact_dir: "./plugin-artifacts"
     # 可选。所有工作区忽略这些分支的自动推送评审，分支名区分大小写。
     # excluded_push_branches: ["generated-site"]
+    # 使用反馈分类模型链自动分析历史和新问题卡。可选 daily_cost_micros，默认不设诊断费用上限。
+    # issue_diagnosis: { enabled: true }
     # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
     # tgrep_executable: "/usr/local/bin/tgrep"
     # 可选的部署级模型绑定。启用后，模型链只能引用工作区获准的绑定。
@@ -444,6 +446,23 @@ plugin_platform:
             mode: "comment"
             # 无发现时仅发布摘要。设为 skip 时不发送。
             no_problem_policy: "summary_only"
+            # 缺省启用。GitHub 评论保留必要符号，改为 off 可关闭该渠道的图示。
+            diagram: { mode: auto, labels: symbols }
+          # 企微默认先发正文，确认后再发一张透明 PNG。仅允许一条时用下例。
+          # - id: payments-wecom
+          #   plugin_id: "@aicr/plugin-integration-wecom"
+          #   webhook_url_env: AICR_PAYMENTS_WECOM_URL
+          #   diagram: { max_messages: 1, labels: masked }
+          # 飞书只配 Webhook 时使用 ASCII。上传应用经授权后可发送一条图文卡片。
+          # - id: payments-feishu
+          #   plugin_id: "@aicr/plugin-integration-feishu"
+          #   webhook_url_env: AICR_PAYMENTS_FEISHU_URL
+          #   diagram:
+          #     feishu_upload:
+          #       app_id: cli_example
+          #       tenant_id: tenant_example
+          #       app_secret_env: AICR_PAYMENTS_FEISHU_APP_SECRET
+          #       scope: im:resource:upload
           # Slack 摘要通道。配置凭据后再启用。
           - id: payments-slack-summary
             # Discord 改用 @aicr/plugin-integration-discord。

@@ -8,6 +8,8 @@ import { action, el, object, table } from "./form-fields.js";
 import { mountEvalPanels } from "./eval-panels.js";
 import { mountOpsPanels } from "./ops-panels.js";
 import { mountInventory } from "./inventory-panel.js";
+import { mountHookChain } from "./hook-chain.js";
+import { mountReviewDiagram } from "./review-diagram.js";
 
 interface ReviewItem {
   readonly runId: string;
@@ -264,6 +266,7 @@ function mountDashboardApp() {
   let reportLink: { runId: string; reportId: string } | undefined;
   let loadedRuns: ReviewItem[] = [];
   let selectedRun: string | undefined;
+  let selectedHook: string | undefined;
   let selectedEvent: number | undefined;
   let latestSummary: ReviewSummaryResponse | undefined;
   let listPosition = 0;
@@ -317,7 +320,8 @@ function mountDashboardApp() {
     if (workspace) params.set("workspace", workspace);
     if (selectedRun && activeMainTab === "live") {
       params.set("run", selectedRun);
-      if (selectedEvent) params.set("event", String(selectedEvent));
+      if (selectedHook !== undefined) params.set("hook", selectedHook);
+      else if (selectedEvent) params.set("event", String(selectedEvent));
     }
     if (reportLink && activeMainTab === "live") {
       params.set("run", reportLink.runId);
@@ -692,7 +696,7 @@ function mountDashboardApp() {
   function closeDetail() {
     active?.abort();
     active = undefined;
-    selectedRun = selectedEvent = latestSummary = undefined;
+    selectedRun = selectedHook = selectedEvent = latestSummary = undefined;
     live.classList.remove("has-run", "runs-hidden");
     updateRail();
     eventFilter.value = "all";
@@ -864,10 +868,11 @@ function mountDashboardApp() {
       el("span", { class: "muted" }, t("live." + review.status)));
   }
 
-  function openRun(runId: string, selection?: HTMLButtonElement, deepSeq?: number) {
+  function openRun(runId: string, selection?: HTMLButtonElement, deepSeq?: number, hook?: string) {
     listPosition = window.scrollY;
     closeDetail();
     selectedRun = runId;
+    selectedHook = hook;
     live.classList.add("has-run");
     updateRail();
     if (narrow.matches) window.scrollTo(0, 0);
@@ -883,7 +888,19 @@ function mountDashboardApp() {
       reportLink = undefined;
     }
     updateBrowserUrl();
-    let activeTab = reportLink ? "report" : "tasks";
+    let activeTab = reportLink ? "report" : hook !== undefined ? "hooks" : "tasks";
+    const chain = mountHookChain({ workspace, runId, path, request, t, focus: hook, onDenied: showError,
+      select(id) { selectedHook = id; updateBrowserUrl(); } });
+    const diagram = mountReviewDiagram({ request, t, getWorkspace: () => workspace }, runId, path + "/diagram");
+    controller.signal.addEventListener("abort", diagram.stop, { once: true });
+    controller.signal.addEventListener("abort", chain.stop, { once: true });
+    function syncRunDetails() {
+      const visible = activeMainTab === "live" && !document.hidden && !controller.signal.aborted;
+      const stale = expired || Boolean(runSummary?.expired);
+      chain.sync(activeTab === "hooks" && visible, stale);
+      const id = reportData?.report?.reportId;
+      diagram.sync(visible && !stale && activeTab === "report" && (!reportLink || reportLink.reportId === id) ? id : undefined);
+    }
     let reportBusy = false;
     let reportError = false;
     let reportData: Pick<ReviewSummaryResponse, "report" | "deliveries" | "coverageFailure"> | undefined;
@@ -1074,6 +1091,11 @@ function mountDashboardApp() {
       detail.hidden = !isTasks;
       mobileNav.hidden = !isTasks;
       runTabPanel.hidden = isTasks;
+      if (activeTab === "hooks") {
+        if (!runTabPanel.contains(chain.root)) runTabPanel.replaceChildren(chain.root);
+        syncRunDetails();
+        return;
+      }
       if (!isTasks && runSummary) {
         runTabPanel.replaceChildren();
         const pre = document.createElement("pre");
@@ -1099,9 +1121,11 @@ function mountDashboardApp() {
             const report = reportData.report;
             const text = el("div", { class: "report-text", "data-testid": "full-report" }, report.summary);
             runTabPanel.append(el("h3", {}, t("ops.summary") + " · " + report.reportId), text,
+              diagram.root,
               el("pre", { class: "code-preview" }, JSON.stringify(report.findings, null, 2)),
               el("details", {}, el("summary", {}, t("ops.receipts")),
                 el("pre", { class: "code-preview" }, JSON.stringify(reportData.deliveries, null, 2))));
+            syncRunDetails();
             if (feedback?.items.length) runTabPanel.append(el("h3", {}, t("ops.feedback")),
               ...feedback.items.map((item) => feedbackDetails(item, t)));
             return;
@@ -1115,10 +1139,10 @@ function mountDashboardApp() {
     for (const tabBtn of runTabs.querySelectorAll<HTMLButtonElement>("[data-run-tab]")) {
       tabBtn.onclick = () => {
         activeTab = tabBtn.dataset["runTab"] ?? "tasks";
-        if (activeTab !== "report" && reportLink) {
-          reportLink = undefined;
-          updateBrowserUrl();
-        }
+        if (activeTab !== "report") reportLink = undefined;
+        selectedHook = activeTab === "hooks" ? selectedHook ?? "" : undefined;
+        updateBrowserUrl();
+        syncRunDetails();
         renderRunHeaderAndTab();
         if (activeTab === "tasks") {
           events.scrollTop = followLive ? events.scrollHeight : anchorTop;
@@ -1486,7 +1510,10 @@ function mountDashboardApp() {
       if (focus) events.querySelector<HTMLButtonElement>('[data-seq="' + focus + '"]')?.focus({ preventScroll: true });
     }
 
-    rerenderActiveRun = render;
+    rerenderActiveRun = () => {
+      render();
+      if (activeTab === "hooks") chain.render();
+    };
     planSelect.onchange = () => { selectedPlan = planSelect.value; selectNode(""); };
 
     function enqueue(event: TimelineEventHeader) {
@@ -1556,6 +1583,7 @@ function mountDashboardApp() {
       stream = undefined;
     }
     function syncStream() {
+      syncRunDetails();
       if (document.hidden || activeMainTab !== "live" || controller.signal.aborted || expired) {
         stopStream();
       } else if (!stream) {
@@ -1601,6 +1629,7 @@ function mountDashboardApp() {
         const err = errorStatus(error);
         if (err.status === 410) {
           expired = true;
+          syncRunDetails();
           expiredBanner.textContent = t("live.expired_summary_banner");
           expiredBanner.hidden = false;
           void loadRunSummary();
@@ -1612,6 +1641,7 @@ function mountDashboardApp() {
       if (!signal.aborted) poll = window.setTimeout(() => void refresh(signal), REFRESH_MS);
     }
 
+    if (activeTab === "hooks") renderRunHeaderAndTab();
     void loadRunSummary();
     void refreshInputs();
     resumeStream = syncStream;
@@ -1778,7 +1808,8 @@ function mountDashboardApp() {
       }
       updateBrowserUrl();
       loadWorkspaceData();
-      if (runId && (!urlWs || chosen === urlWs)) openRun(runId, undefined, Number(params.get("event")) || undefined);
+      if (runId && (!urlWs || chosen === urlWs)) openRun(runId, undefined, Number(params.get("event")) || undefined,
+        reportId ? undefined : params.get("hook") ?? undefined);
     })
     .catch(() => {
       loadWorkspaceData();

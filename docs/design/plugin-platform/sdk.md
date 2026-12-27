@@ -131,6 +131,62 @@ type After<O> = (event: Readonly<{
 - **与基础 SDK 的衔接**：[基础 SDK](agent-sdk.md)完整复用上述阶段。其中 `mcp.call` 嵌套在 `tool.invoke` 内部，两者共享同一份执行记录。映射到 Pi 原生事件时，同一类变换只能有一个执行者，且单轮回合结束并不等于整个会话达到可发布条件。
 - **流式进度帧**：未配对的 `message.delta`、`tool.progress`、`usage.sample`、`heartbeat` 等事件只用于通报进度，附带序号和父操作引用。典型的工具调用时序为：`tool.invoke.before → tool.progress → tool.invoke.after → tool.present.before → tool.present.after`。即使 `tool.invoke` 在前置阶段被拒（零外部调用），仍会经过 `tool.present` 向模型生成安全的错误视图。资源清理阶段，某个释放函数抛错不能阻断其余释放函数执行。
 
+### 正式评审与投递的五组钩子
+
+[评审流水线](../../../packages/review/src/pipeline/review-pipeline.ts)在受理时记录适用的工作区策略版本。[宿主](../../../packages/server/src/bootstrap/result-delivery-hooks.ts)优先使用受理时的插件代次。若只能取得新代次，相关钩子版本必须匹配。运行中撤销授权或切换到不兼容的策略时，不得绕过原检查。未选择这些钩子的工作区仍可走原有投递路径。
+
+| 操作 | 前置检查与修改范围 | 后置观察 |
+| --- | --- | --- |
+| `result.validate` | 核对报告引用、问题数与覆盖缺口数。可以拒绝，不可修改问题 | 校验结果。无效的可选关系可以单独剔除 |
+| `result.commit` | 核对结果版本及提交资格。拒绝时不提交正式报告 | 报告和各目标待投递任务的提交结果 |
+| `delivery.prepare` | 按目标检查预算。仅这里允许收紧展示限制 | 实际格式和冻结意图的摘要。每项准备只产生一个意图 |
+| `delivery.send` | 按冻结意图检查当前授权，不能更换正文或目标 | 核对 `outcome.state`，操作成功时另看 `outcome.value.receiptState` |
+| `delivery.reconcile` | 仅当原写入结果不明且插件支持对账时允许查询 | 对账后的状态。查询不能再次发送 |
+
+例如只想把企业微信的上限从两条降至一条，可以在插件的 `aicr.plugin.json` 中增加下列声明。这里的权限名是示例插件申请的名称，需要同时获得安装审批。
+
+```json
+{
+  "permissions": ["review.limit"],
+  "hooks": [
+    {
+      "operation": "delivery.prepare",
+      "phase": "before",
+      "permissions": ["review.limit"],
+      "required": true,
+      "timeoutMs": 100
+    }
+  ]
+}
+```
+
+```typescript
+import { Decision, definePlugin, Hook } from "@aicr/plugin-sdk";
+
+export default definePlugin({
+  async activate(ctx) {
+    ctx.on(Hook.DeliveryPrepareBefore, async (input) => {
+      if (input.channel !== "wecom" || input.maxMessages !== 2) {
+        return { action: Decision.Pass };
+      }
+      return { action: Decision.Patch, expectedDigest: input.digest, changes: { maxMessages: 1 } };
+    });
+  },
+});
+```
+
+- `expectedDigest` 取当前处理函数收到的 `input.digest`。`maxBodyBytes` 与 `maxMessages` 只能收紧为正整数，`maxImageBytes` 可降至 0。`formats` 是当前候选格式的不重复子集，空数组关闭图示。宿主逐步复核，禁止新增目标、正文、授权或上传地址。不要保留上次尝试的摘要再次提交。
+- 一次逻辑操作的 `operationId` 保持稳定。每次尝试使用独立的 `attemptId`。`review_hook_attempt` 先记 `started`，结算时将 `settled`、操作结果和关联业务变更一并提交。接管时会把未完成的尝试标记成 `interrupted`。`after` 观察失败只追加诊断，不撤销已提交结果。外部副作用不明时不得重发试探。
+- 调试时按工作区、运行与尝试 ID 查执行链。最多保留 96 条步骤，序列化步骤合计不超过 48 KiB。检查 `droppedSteps` 后再解释缺失记录。[策略试运行](result-delivery-hooks.md#hook-策略试运行)由宿主解释受限的候选前置规则，不会加载候选模块或调用投递、渲染端口。候选规则应覆盖整个待比较的前置策略。
+
+### 图示与外部写入的边界
+
+`@aicr/plugin-sdk/contracts/diagram` 定义 `DiagramRequest`、`DiagramArtifact` 和 `ReportDiagram`。内置包 `@aicr/plugin-output-review-diagram` 的清单 ID 为 `aicr.output.review-diagram`，贡献为 `Port.ReportDiagram`（`report.diagram`）上的 `review-diagram`。它只负责本地排版和渲染，没有上传权限。
+
+宿主先核实每条关系的源码位置，按目标过滤标签。一次 `render` 只请求一种格式。返回值为带完整代码围栏的 `mermaid`、无围栏的 `ascii`、含尺寸和原始编码字节数的 `png`，或带原因的 `none`。渲染器不接收源码、版本值、Webhook 地址或密钥。旧摘要只在新评审中尝试识别独立的短流程图或箭头链，需唯一匹配问题、风险符号和已读源码。原摘要保留在报告中。
+
+`Delivery.prepare(input, call, stage?)` 的宿主暂存回调把冻结记录合入保存意图的事务。托管输出插件通过受限出口请求当前报告，不能传入任意请求体或自行暂存写入。内置飞书上传单独冻结 multipart 请求，只有在同一租户验证机器人和上传结果后，宿主才能将图片键交给卡片。企业微信正文确认后才安排独立附图。上传键与附图回执均不授予反馈权限。详见[媒体投递与恢复](review-diagram.md#投递与恢复)和[端口实测](review-diagram-research.md#编译后插件的本地复测)。
+
 ### 钩子接入例子
 
 只读策略插件可缩小 `aicr.search_code` 的 `maxHits`，并用后置钩子观察结果。钩子可读工具名、调用 ID、参数摘要和所处阶段的上限，展示阶段还提供原始结果字节数和错误状态。正文通过原有的评审回放权限查看。用 `input.digest` 填写 `expectedDigest`，宿主按处理顺序校验，限制只能缩小。展示阶段可用同样方式缩小 `maxVisibleBytes`：

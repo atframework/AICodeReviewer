@@ -607,6 +607,10 @@ AICR 采用**两层上下文管理**，两者互补：
 
 ### 3.9 输出通道、模板与 MCP 工具
 
+当前插件平台由 [ReviewPipeline](../../packages/review/src/pipeline/review-pipeline.ts) 组装实际提示。工具目录声明 `impact` 时，正式评审可在 `aicr.report_problem` 中引用已读的固定版本行。校验后仅将关系存入独立记录，`aicr.publish_summary` 提交纯正文。所有目标关闭图表时不下发关系字段。下方旧输出模板的通道名不用于插件平台路由。
+
+正式报告按 [Hook 顺序](../design/plugin-platform/result-delivery-hooks.md#调用顺序) 校验、提交，再按目的地准备和投递。`delivery.prepare.before` 只能减少允许格式、字节或消息条数。宿主执行复核、渠道别名和去重后，经 `Port.ReportDiagram` 请求合图。飞书上传、主消息和企微附图分别冻结、派发和记账。结果未知时按原意图对账。详情、来源和独立反馈的访问要求见[关系图说明](../design/plugin-platform/review-diagram.md)。
+
 - 输出分为：PR/MR 行级评论、summary、issue、IM 通知等。
 - MCP 输出工具当前稳定集合为：
   - `aicr.report_problem`

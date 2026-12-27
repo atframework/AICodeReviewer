@@ -10,6 +10,69 @@ export function gitExitCode(error: unknown): number | undefined {
   return typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "number" ? cause.code : undefined;
 }
 
+/** Recover a missing push object without following unrelated tags. */
+export function pushFetcher(runGit: RunGit) {
+  const pending = new Map<string, { work: Promise<void>; controller: AbortController; readers: number }>();
+  const origin = ["remote", "get-url", "--all", "origin"];
+  const fetch = ["-c", "credential.helper=", "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules"];
+
+  async function load(dir: string, head: string, tag: string | undefined, signal: AbortSignal) {
+    const git = async (args: readonly string[]) => (await runGit(dir, args, signal)).toString("utf8").trim();
+    const url = await git(origin);
+    if (!url || /[\n\r]/u.test(url)) throw createSdkError(ErrorCode.Denied, "errors.vcs_git_origin_ambiguous");
+    if (!tag) {
+      // Another worker may win the tracking-ref lock after Git installs
+      // the objects. The caller still verifies the exact requested commits.
+      await git([...fetch, "origin"]).catch(() => signal.throwIfAborted());
+      return;
+    }
+    if (!tag.startsWith("refs/tags/")) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_git_commit_required");
+    await git(["check-ref-format", tag]);
+    const incoming = "refs/aicr/incoming/" + randomUUID();
+    try {
+      await git([...fetch, "--refmap=", "origin", tag + ":" + incoming]);
+      if (await git(origin) !== url) throw createSdkError(ErrorCode.Denied, "errors.vcs_git_origin_changed");
+      // Providers may report the tag object or the peeled commit. A moved
+      // tag must never substitute its current target for the signed ID.
+      const object = ["rev-parse", "--verify", "--end-of-options"];
+      if (await git([...object, incoming]) !== head && await git([...object, incoming + "^{commit}"]) !== head) {
+        throw createSdkError(ErrorCode.Conflict, "errors.vcs_git_tag_changed");
+      }
+    } finally {
+      await runGit(dir, ["update-ref", "-d", incoming], AbortSignal.timeout(1_000)).catch(() => undefined);
+    }
+  }
+
+  return async (dir: string, head: string, tag: string | undefined, signal: AbortSignal) => {
+    signal.throwIfAborted();
+    const key = digestStructured([dir, head, tag]);
+    let current = pending.get(key);
+    if (!current) {
+      const controller = new AbortController();
+      const bounded = AbortSignal.any([controller.signal, AbortSignal.timeout(6_000)]);
+      current = { work: load(dir, head, tag, bounded), controller, readers: 0 };
+      pending.set(key, current);
+    }
+    // A delivery may expire while another still needs this exact object.
+    current.readers++;
+    let abort: () => void = () => {};
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(createSdkError(ErrorCode.Cancelled, "errors.vcs_git_cancelled"));
+    });
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      await Promise.race([current.work, cancelled]);
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (--current.readers === 0) {
+        pending.delete(key);
+        current.controller.abort();
+      }
+    }
+  };
+}
+
 export function trustedBranches(runGit: RunGit, now: () => number) {
   const refreshing = new Map<string, Promise<IntegrationSource>>();
 

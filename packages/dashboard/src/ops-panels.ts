@@ -104,7 +104,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
   const queueRoot = document.querySelector<HTMLElement>("[data-queue-root]");
   const modelsRoot = document.querySelector<HTMLElement>("[data-models-root]");
   const analytics = mountAnalytics(ctx);
-  const editor = mountConfigEditor(ctx, () => void loadAll(true));
+  const editor = mountConfigEditor(ctx, () => void loadAll(true), analytics.showTrials);
   const templatesRoot = document.querySelector<HTMLElement>("[data-templates-root]");
   const kbVersionsRoot = document.querySelector<HTMLElement>("[data-kb-versions-root]");
 

@@ -80,6 +80,7 @@ const hostConfigSchema = z.object({
   lockfile: z.string().min(1).default("./plugins.lock.json"),
   artifact_dir: z.string().min(1).default("./plugin-artifacts"),
   tgrep_executable: z.string().min(1).optional(),
+  issue_diagnosis: z.strictObject({ enabled: z.boolean(), daily_cost_micros: z.number().int().nonnegative().optional() }).optional(),
   excluded_push_branches: z.array(z.string().regex(/^(?!refs\/)\S+$/u)).optional(),
   model_bindings: z.record(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/u), modelBindingSchema).optional(),
   local_review_operators: z.record(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u), z.strictObject({
@@ -387,6 +388,18 @@ const workspaceOutputChannelSchema = z.object({
   id: z.string().min(1),
   enabled: z.boolean().default(true),
   plugin_id: z.string().min(1),
+  // Resolve defaults at admission, keeping old target bindings byte-for-byte stable.
+  diagram: z.strictObject({
+    mode: z.enum(["auto", "off", "ascii", "mermaid"]).optional(),
+    labels: z.enum(["symbols", "masked"]).optional(),
+    max_messages: z.union([z.literal(1), z.literal(2)]).optional(),
+    feishu_upload: z.strictObject({
+      app_id: z.string().regex(/^cli_[A-Za-z0-9_-]{1,96}$/u),
+      tenant_id: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u),
+      app_secret_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+      scope: z.enum(["im:resource:upload", "im:resource"]),
+    }).optional(),
+  }).optional(),
   binding: z.strictObject({
     instance_id: z.string().min(1),
     contribution_id: z.string().min(1),
@@ -411,6 +424,10 @@ const workspaceOutputChannelSchema = z.object({
 }).strict().superRefine((channel, ctx) => {
   if (!channel.enabled) return;
   const isImWebhook = !channel.binding && Object.values(IM_WEBHOOK_OUTPUT_PLUGIN).some((id) => id === channel.plugin_id);
+  if (channel.diagram && ((channel.diagram.max_messages === 2 && channel.plugin_id !== IM_WEBHOOK_OUTPUT_PLUGIN.WeCom) ||
+      (channel.diagram.feishu_upload && (!isImWebhook || channel.plugin_id !== IM_WEBHOOK_OUTPUT_PLUGIN.Feishu)))) {
+    ctx.addIssue({ code: "custom", path: ["diagram"], message: "errors.invalid_diagram_channel" });
+  }
   if (isImWebhook || channel.webhook_url_env || channel.webhook_signing_secret_env || channel.telegram_chat_id) {
     if (!isImWebhook || !channel.webhook_url_env || channel.endpoint || channel.repository_id ||
         channel.token_env || channel.status_endpoint || channel.reconcile_enabled || channel.script_path || channel.sha256) {

@@ -19,66 +19,71 @@ The AICodeReviewer plugin platform defines standard ports for model providers, V
 
 ## Authoring a standalone plugin
 
-The example below installs only `@aicr/plugin-sdk` and implements an HTTP delivery plugin that also negotiates optional `reconcile` support:
+This HTTP entry point uses the restricted egress approved for one channel. Put the manifest in `aicr.plugin.json`, declare the `output` contribution `webhook` and bind `channel` to the approved channel ID. The host supplies the report, applies the current budget and freezes the request before dispatch. Expose `reconcile` only if the binding supports a status query.
 
 ```typescript
-import {
-  definePlugin,
-  Port,
-  type Delivery,
-  type DeliveryInput,
-  type StoredIntent,
-  type Call,
-} from "@aicr/plugin-sdk";
+import { definePlugin, Port, type BindingId, type ContributionId } from "@aicr/plugin-sdk";
+import type { Delivery } from "@aicr/plugin-sdk/contracts/output";
 
-export const customHttpOutputPlugin = definePlugin({
-  manifest: {
-    id: "acme.output.webhook",
-    version: "1.0.0",
-    sdkRange: "^1.0.0",
-    capabilities: [{ port: Port.Delivery, name: "webhook" }],
-    permissions: ["egress:http"],
-  },
-  setup(ctx) {
+export default definePlugin<{ channel: BindingId }>({
+  async activate(ctx) {
+    const id = ctx.config.channel;
+    const egress = ctx.use(Port.Egress, id);
     const delivery: Delivery = {
-      async prepare(input: DeliveryInput, _call: Call) {
-        return {
-          ok: true,
-          value: {
-            intentId: input.deliveryKey,
-            deliveryKey: input.deliveryKey,
-            runId: input.runId,
-            target: input.target,
-            payloadHash: input.payloadHash,
-            status: "prepared",
-          },
-        };
+      prepare(input, call) {
+        return egress.prepare({
+          resultRef: input.resultRef, destination: id, credential: id,
+          template: "review-report" as BindingId, method: "POST",
+        }, call);
       },
-      async send(intent: StoredIntent, _call: Call) {
-        return {
-          ok: true,
-          value: {
-            intentId: intent.intentId,
-            status: "delivered",
-            externalRef: `remote:${intent.deliveryKey}`,
-          },
-        };
-      },
-      async reconcile(intent: StoredIntent, _call: Call) {
-        return {
-          ok: true,
-          value: {
-            intentId: intent.intentId,
-            status: "delivered",
-            externalRef: `remote:${intent.deliveryKey}`,
-          },
-        };
+      send(intent, call) {
+        return egress.dispatch({ intentId: intent.id, digest: intent.digest }, call);
       },
     };
-    ctx.provide(Port.Delivery, "webhook", delivery);
+    const status = egress.status?.bind(egress);
+    if (status) delivery.reconcile = (intent, call) =>
+      status({ intentId: intent.id, digest: intent.digest }, call);
+    ctx.provide(Port.Output, "webhook" as ContributionId, delivery);
   },
 });
 ```
+
+## Result and delivery hooks
+
+Declare each operation and phase in the manifest's `hooks` array. Include the requested permissions in the manifest and the installation approval for that workspace. Register handlers during `activate` using the SDK's `Hook` constants. Each operation pairs a `before` check with a read-only `after` outcome.
+
+| Operation | Host action |
+| --- | --- |
+| `result.validate` | Validate the candidate report and select supported relationships. |
+| `result.commit` | Commit the report and enqueue the approved destinations together. |
+| `delivery.prepare` | Compute the presentation and freeze one intent, without sending. |
+| `delivery.send` | Dispatch the stored intent once. Uploads and separate images have their own attempts. |
+| `delivery.reconcile` | Query the original intent after an uncertain write if the destination supports it. |
+
+This separate policy plugin needs `operation: "delivery.prepare"` and `phase: "before"`. It reduces the WeCom limit without changing the destination or report.
+
+```typescript
+import { Decision, definePlugin, Hook } from "@aicr/plugin-sdk";
+
+export default definePlugin({
+  async activate(ctx) {
+    ctx.on(Hook.DeliveryPrepareBefore, async (input) => {
+      if (input.channel !== "wecom" || input.maxMessages !== 2) {
+        return { action: Decision.Pass };
+      }
+      return { action: Decision.Patch, expectedDigest: input.digest, changes: { maxMessages: 1 } };
+    });
+  },
+});
+```
+
+A `before` handler can pass or deny. Only `delivery.prepare.before` can patch these inputs. Use the current digest and lower `maxBodyBytes` or `maxMessages` to a positive integer, lower `maxImageBytes` to zero or more, or restrict `formats` to a distinct subset of the offered formats. An empty list disables diagrams. An invalid patch cannot change a frozen intent.
+
+Correlate attempts using `operationId` and `attemptId`. An observer must check `outcome.state` and, on successful dispatch execution, the returned receipt state. A provider can still report `unknown`. Observers cannot authorize a retry. [Inspect attempts or try a policy](/en/start/dashboard/#diagnose-hooks) before changing a live installation.
+
+### Local diagram renderer
+
+`@aicr/plugin-sdk/contracts/diagram` defines `ReportDiagram.render`. The built-in `aicr.output.review-diagram` plugin contributes `review-diagram` on `Port.ReportDiagram` (`report.diagram`). The host selects and filters labels first. The renderer receives no source lines, network credentials or destinations. It returns one fenced Mermaid block, plain ASCII, a transparent PNG or `none` with a reason. The host decides [how to present the result](/en/configuration/outputs/#review-diagrams). Generic HTTP, script and externally bound output plugins keep their original payload contracts.
 
 Domain scoring plugins only implement `score` on the `Scorer` port; sampling, holdout isolation, paired evaluation, and cost attribution remain managed by the host.
 

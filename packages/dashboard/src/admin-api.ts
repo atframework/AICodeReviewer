@@ -143,7 +143,7 @@ export interface AdminControlPlaneOptions {
   };
   readonly getBudgetSummary: () => DashboardRenderState["budget"];
   readonly getBudgetReservations?: (workspace: WorkspaceUid, call: Call,
-    filter: { utcDate?: string; physicalCallId?: string; offset: number }) => Promise<unknown>;
+    filter: { account?: "diagnosis"; utcDate?: string; physicalCallId?: string; offset: number }) => Promise<unknown>;
   readonly getRetentionSummary: (workspaceUid: WorkspaceUid) => DashboardRenderState["retention"];
   readonly getWorkspaceOperations?: (workspaceUid: WorkspaceUid, call: Call) => Promise<WorkspaceOperationsView>;
   readonly tokenAudience?: string;
@@ -158,9 +158,14 @@ const PLUGIN_DATA_ID = /^[a-zA-Z0-9._-]{1,128}$/u;
 export const DASHBOARD_ASSETS: ReadonlySet<string> = new Set([
   "/assets/login.js",
   "/assets/live-review.js",
+  "/assets/hook-chain.js",
   "/assets/ops-panels.js",
   "/assets/config-editor.js",
   "/assets/analytics-panels.js",
+  "/assets/hook-trials.js",
+  "/assets/review-diagram.js",
+  "/assets/diagram-feedback.js",
+  "/assets/diagram-graphics.js",
   "/assets/form-fields.js",
   "/assets/plugin-data-panel.js",
   "/assets/inventory-panel.js",
@@ -487,8 +492,8 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
 
       const path = pathname.slice("/api/admin/".length);
       if (options.operations && pathname.startsWith("/api/admin/") &&
-          ((method === "GET" && /^(?:models\/telemetry|global\/analytics|search-status|audit|improvements(?:\/[\w.-]+)?|feedback(?:\/access)?|routing-labels)$/u.test(path)) ||
-           (method === "POST" && /^(?:improvements\/[\w.-]+\/(?:withdraw|close|resolve)|knowledge\/recovery|feedback\/access|feedback\/[\w.-]+\/review|routing-labels\/[\w.-]+)$/u.test(path)))) {
+          ((method === "GET" && /^(?:hooks\/(?:performance|trials)|models\/telemetry|global\/analytics|search-status|audit|improvements(?:\/[\w.-]+)?|feedback(?:\/(?:access|diagram))?|routing-labels)$/u.test(path)) ||
+           (method === "POST" && /^(?:hooks\/trials\/(?:start|stop)|improvements\/[\w.-]+\/(?:withdraw|close|resolve)|knowledge\/recovery|feedback\/diagram(?:\/[a-f0-9]{64}\/review)?|feedback\/access|feedback\/[\w.-]+\/review|routing-labels\/[\w.-]+)$/u.test(path)))) {
         const target = parsed.searchParams.get("workspace") ?? workspaceUid;
         const global = target === "all" && method === "GET" &&
           ["global/analytics", "models/telemetry", "audit", "improvements"].includes(path);
@@ -500,9 +505,10 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         const authorized: string[] = [];
         for (const id of workspaces) {
           const allowed = await options.authorizer.decide({ subject: principal,
-            action: method === "POST" || path === "feedback/access" ? "config:write" : "config:read", resource: `workspace:${id}/operations` }, call);
+            action: path === "feedback/diagram" ? (method === "POST" ? "feedback:write" : "review:read") :
+              method === "POST" || path === "feedback/access" ? "config:write" : "config:read", resource: `workspace:${id}/operations` }, call);
           if (allowed.effect !== "allow") continue;
-          if (path === "knowledge/recovery" || path.startsWith("feedback") || path.startsWith("routing-labels") || path.startsWith("improvements/")) {
+          if (path.startsWith("hooks/") || path === "knowledge/recovery" || path.startsWith("feedback") || path.startsWith("routing-labels") || path.startsWith("improvements/")) {
             const read = await options.authorizer.decide({ subject: principal, action: "review:read", resource: `workspace:${id}/reviews` }, call);
             if (read.effect !== "allow") continue;
           }
@@ -660,15 +666,20 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         const { principal, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/operations`);
         const read = await options.authorizer.decide({ subject: principal, action: "review:read",
           resource: `workspace:${workspaceUid}/reviews` }, call);
-        if (read.effect !== "allow") throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+        if (read.effect !== "allow" || parsed.searchParams.getAll("workspace").some((id) => id !== workspaceUid)) {
+          throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+        }
+        const accounts = parsed.searchParams.getAll("account");
         const utcDate = parsed.searchParams.get("utcDate");
         const physicalCallId = parsed.searchParams.get("physicalCallId");
         const offset = Number(parsed.searchParams.get("offset") ?? 0);
-        if (utcDate && !/^\d{4}-\d{2}-\d{2}$/u.test(utcDate) || !Number.isSafeInteger(offset) || offset < 0) {
+        if (accounts.length > 1 || accounts.length === 1 && accounts[0] !== "diagnosis" ||
+            utcDate && !/^\d{4}-\d{2}-\d{2}$/u.test(utcDate) || !Number.isSafeInteger(offset) || offset < 0) {
           throw createSdkError(ErrorCode.InvalidContract, "errors.budget_query_invalid");
         }
         sendJson(res, 200, await options.getBudgetReservations(workspaceUid, call,
-          { offset, ...(utcDate ? { utcDate } : {}), ...(physicalCallId ? { physicalCallId } : {}) }));
+          { offset, ...(accounts.length ? { account: "diagnosis" as const } : {}),
+            ...(utcDate ? { utcDate } : {}), ...(physicalCallId ? { physicalCallId } : {}) }));
         return;
       }
 

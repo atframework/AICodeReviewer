@@ -1,16 +1,62 @@
 import type {
   AdminAnalyticsView, AdminAuditEntry, AdminDiagnosticsPage, AdminFeedbackItem,
-  AdminFeedbackSummary, AdminFeedbackView, AdminIssueCard, AdminSearchView, FeedbackCategory,
+  AdminFeedbackSummary, AdminFeedbackView, AdminIssueCard, AdminIssueStatus, AdminSearchView, FeedbackCategory,
+  HookPerformancePeriod, HookPerformanceView,
 } from "@aicr/plugin-sdk/browser";
 
 import { renderAccess } from "./feedback-access.js";
+import { mountDiagramFeedback } from "./diagram-feedback.js";
 import { action, choice, el, object, table, valueText } from "./form-fields.js";
+import { renderHookTrials } from "./hook-trials.js";
 import type { OpsPanelsContext } from "./ops-panels.js";
 
 const percent = (value: number | null) => value === null ? "—" : (value * 100).toFixed(1) + "%";
 const number = (value: number | null) => value === null ? "—" : value.toLocaleString(document.documentElement.lang);
 const when = (at: number) => el("time", { datetime: new Date(at).toISOString() }, new Date(at).toLocaleString(document.documentElement.lang));
 const categories: FeedbackCategory[] = ["confirmed", "false_positive", "duplicate", "missed", "fixed", "harmful", "comment"];
+const issueFilters = ["open", "all", "observing", "resolved", "closed", "withdrawn"] as const;
+
+export function issueQuery(workspace: string, period: Pick<AdminAnalyticsView, "from" | "to">,
+  status: AdminIssueStatus | "all", cursor = "") {
+  return new URLSearchParams({ workspace, from: String(period.from), to: String(period.to), status, ...(cursor ? { cursor } : {}) });
+}
+
+export function issueReason(reason: string, t: OpsPanelsContext["t"]) {
+  const key = "issue.reason." + reason;
+  const translated = t(key);
+  return translated === key ? reason : translated;
+}
+
+function issueAnalysis(card: AdminIssueCard, t: OpsPanelsContext["t"]) {
+  const result = card.analysis;
+  const view = el("div", { class: "issue-analysis" });
+  if (card.status === "observing") view.append(el("p", { class: "muted" }, t("issue.observing_hint")));
+  const unknownDelivery = card.category === "delivery" && card.reasonCode === "unknown";
+  if (unknownDelivery) {
+    view.append(el("p", { class: "pill-amber" }, t("issue.delivery_unknown")));
+  }
+  if (!result) {
+    view.append(el("p", { class: "muted" }, t("issue.not_analyzed")));
+    return view;
+  }
+  const outcome = unknownDelivery && result.outcome === "recovered" ? "uncertain" : result.outcome;
+  const facts = el("div", { class: "inline-form" }, el("strong", {}, t("issue.outcome." + outcome)),
+    t("issue.source." + result.source), when(result.at));
+  if (result.confidence !== undefined) facts.append(el("span", {}, t("ops.confidence") + " " + percent(result.confidence)));
+  // A retry can succeed while its earlier send still awaits reconciliation.
+  if (!unknownDelivery && result.recovered) facts.append(el("span", {}, t("issue.recovered") + " " + number(result.recovered)));
+  view.append(facts);
+  if (result.pendingCost) view.append(el("p", { class: "pill-amber" },
+    t("issue.pending") + " " + number(result.pendingCost) + " · " + t("issue.pending_hint")));
+  for (const key of ["reason", "note", "nextStep"] as const) {
+    const text = result[key];
+    if (!text) continue;
+    const value = el("span");
+    value.textContent = key === "reason" ? issueReason(text, t) : text;
+    view.append(el("p", {}, el("strong", {}, t("issue." + key)), " ", value));
+  }
+  return view;
+}
 
 export function feedbackDetails(item: AdminFeedbackItem, t: OpsPanelsContext["t"]) {
   const header = el("div", { class: "inline-form" }, el("strong", {}, item.provider), when(item.at),
@@ -41,6 +87,7 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
   let auditFrom = "";
   let auditTo = "";
   let section = "results";
+  let issueStatus: AdminIssueStatus | "all" = "open";
   let onlyReview = false;
   let controller: AbortController | undefined;
   let timer: number | undefined;
@@ -63,6 +110,60 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
   function group(root: HTMLElement, title: string, headers: string[], rows: (Node | string)[][], key: string) {
     root.append(el("div", { class: "sub-panel" }, el("h3", {}, title),
       rows.length ? table(headers, rows, key) : el("p", { class: "muted" }, label("empty"))));
+  }
+
+  function renderHooks(data: HookPerformanceView, root: HTMLElement) {
+    const h = (key: string) => t("hookPerf." + key);
+    const signed = (value: number | null, unit = "") => value === null ? "—" :
+      (value > 0 ? "+" : "") + number(value) + unit;
+    const period = (name: string, p: HookPerformancePeriod | null) => {
+      const quantile = (key: "p50" | "p95" | "p99") => p?.overflow.includes(key)
+        ? "> " + number(data.maxBucketMs) : number(p?.[`${key}Ms`] ?? null);
+      return [h(name), number(p?.calls ?? null), number(p?.samples ?? null), percent(p?.timeoutRate ?? null), quantile("p50"), quantile("p95"),
+        quantile("p99"), number(p?.successes ?? null), number(p?.denials ?? null), number(p?.failures ?? null),
+        number(p?.timeouts ?? null), number(p?.cancellations ?? null), number(p?.unknown ?? null), number(p?.missingTimings ?? null)];
+    };
+    root.append(el("p", { class: "muted" }, h("estimates")),
+      el("div", { class: "inline-form" }, h("previous"), when(data.previousFrom), "–", when(data.from),
+        h("current"), when(data.from), "–", when(data.to)));
+    if (data.truncated) root.append(el("p", { role: "status" }, h("incomplete")));
+    if (!data.rows.length) { root.append(el("p", { class: "muted" }, label("empty"))); return; }
+    const list = el("div", { class: "stats-group", "data-hook-performance": "" });
+    const query = el("input", { type: "search", "aria-label": h("filter"), placeholder: h("filter") });
+    function update() {
+      const match = query.value.trim().toLowerCase();
+      list.replaceChildren();
+      for (const row of data.rows) {
+        const op = row.operation + "." + row.phase;
+        const title = [op, row.instanceId, row.version, row.channel].filter(Boolean).join(" · ");
+        if (!(title + " " + row.revision).toLowerCase().includes(match)) continue;
+        const { delta, sample } = row;
+        const block = el("article", { class: "sub-panel" }, el("h3", {}, title),
+          el("p", { class: "muted" }, h("policy") + " " + row.revision.slice(0, 12) + " · " +
+            h("limit") + " " + number(row.timeoutMs) + " ms · " + h("histogram") + " " + row.histogramVersion),
+          table([label("window"), h("calls"), label("samples"), h("rate"), "P50 ms", "P95 ms", "P99 ms",
+            ...["pass", "deny", "failed", "timedOut", "cancelled", "unknown", "missing"].map(h)], [
+            period("current", row.current), period("previous", row.previous),
+            [h("delta"), "—", "—", signed(delta.timeoutRatePoints, h("points")), signed(delta.p50Ms), signed(delta.p95Ms),
+              signed(delta.p99Ms), ...Array<string>(7).fill("—")],
+          ], "hook-performance-row"));
+        for (const key of ["current", "previous"] as const) {
+          const span = row[key];
+          if (span) block.append(el("div", { class: "inline-form muted" }, h(key) + " · " + h("coverage"),
+            when(span.firstAt), "–", when(span.lastAt)));
+        }
+        if (row.reasons.length) block.append(el("p", { class: "muted" }, row.reasons.map(h).join(" · ")));
+        if (sample) {
+          const params = new URLSearchParams({ locale: document.documentElement.lang, workspace: ctx.getWorkspace(), run: sample.runId, hook: sample.attemptId });
+          block.append(el("a", { href: "/admin?" + params + "#live" }, h("chain")));
+        }
+        list.append(block);
+      }
+      if (!list.childElementCount) list.append(el("p", { role: "status" }, label("empty")));
+    }
+    query.oninput = update;
+    root.append(query, list);
+    update();
   }
 
   function renderModels(data: AdminAnalyticsView, root: HTMLElement) {
@@ -205,16 +306,22 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     root.append(button);
   }
 
-  async function issues(root: HTMLElement, signal: AbortSignal, cursor = "") {
-    const res = await request<AdminDiagnosticsPage<AdminIssueCard>>("improvements?" +
-      new URLSearchParams({ workspace: workspace(), cursor }), signal);
-    if (!cursor) root.replaceChildren(el("h3", {}, label("issues") + " · " + res.total));
+  async function issues(root: HTMLElement, data: AdminAnalyticsView, signal: AbortSignal, cursor = "") {
+    const query = issueQuery(workspace(), data, issueStatus, cursor);
+    const res = await request<AdminDiagnosticsPage<AdminIssueCard>>("improvements?" + query, signal);
+    if (!cursor) {
+      root.replaceChildren(el("div", { class: "panel-bar" }, el("h3", { "data-testid": "issue-count" },
+        t("issue.cards") + " · " + number(res.total)), el("span", { class: "muted" }, t("issue.window"))));
+      if (!res.items.length) root.append(el("p", { class: "muted" }, label("empty")));
+    }
     for (const card of res.items) {
       const block = el("article", { class: "sub-panel", "data-card-id": card.cardId },
         el("div", { class: "panel-bar" }, el("strong", {}, card.reasonCode),
-          el("span", { class: "pill" }, t("issue." + card.status) + " × " + card.count)),
+          el("span", {}, t("issue.occurrences") + " " + number(card.count)),
+          el("span", { class: "pill" }, t("issue." + card.status))),
         el("p", { class: "muted" }, [card.workspaceUid, card.category, card.stage, card.buildVersion, ...card.models].join(" · ")),
         el("div", { class: "inline-form" }, when(card.firstAt), "—", when(card.lastAt)),
+        issueAnalysis(card, t),
         el("details", {}, el("summary", {}, label("history")), ...card.history.map((item) =>
           el("p", {}, when(item.at), " · ", [t("ops." + item.action), item.actor, item.note, item.verification, item.verifiedVersion].filter(Boolean).join(" · ")))));
       if (ctx.canWrite() && card.workspaceUid === ctx.getWorkspace()) {
@@ -236,11 +343,12 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
             } catch (e) { if (!signal.aborted) error(status, e); }
           }));
         }
-        block.append(form, status);
+        block.append(el("details", { "data-testid": "issue-manual" }, el("summary", {}, t("issue.manual")),
+          el("p", { class: "muted" }, t("issue.resolve_hint")), form, status));
       }
       root.append(block);
     }
-    more(root, res.next, (next) => issues(root, signal, next));
+    more(root, res.next, (next) => issues(root, data, signal, next));
   }
 
   async function audit(root: HTMLElement, signal: AbortSignal, cursor = "") {
@@ -285,12 +393,18 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
         (next) => { global = next === "all"; show(tab); }));
     if (tab !== "audit") filters.append(choice(label("window"), periodOptions.map((key) => [key, label(key)]), period,
       (value) => { period = value; show(tab); }));
+    if (tab === "analytics" && section === "issues") {
+      const status = choice(t("issue.filter"), issueFilters.map((key) => [key, t("issue." + key)]), issueStatus,
+        (value) => { issueStatus = value as typeof issueStatus; show(tab); });
+      status.dataset.testid = "issue-filter";
+      filters.append(status);
+    }
     filters.append(action(t("app.refresh"), () => show(tab)));
     const content = el("div", { class: "stats-group" });
     root.replaceChildren(filters, content);
     if (tab === "analytics") {
       const nav = el("div", { class: "sub-tabs" });
-      const sections = ["results", "feedback", "review", "issues", ...(ctx.canWrite() ? ["access"] : [])];
+      const sections = ["results", "hooks", "trials", "feedback", "diagrams", "review", "issues", ...(ctx.canWrite() ? ["access"] : [])];
       if (!sections.includes(section)) section = "results";
       for (const name of sections) {
         const button = action(name === "access" ? t("access.title") : label(name), () => {
@@ -302,6 +416,21 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
         nav.append(button);
       }
       root.prepend(nav);
+      if (section === "diagrams") {
+        filters.remove();
+        mountDiagramFeedback(content, ctx, signal);
+        return;
+      }
+      if (section === "trials") {
+        filters.remove();
+        renderHookTrials(content, ctx, signal);
+        return;
+      }
+      if (section === "hooks") {
+        void request<HookPerformanceView>("hooks/performance?" + new URLSearchParams({ window: period, workspace: ctx.getWorkspace() }), signal)
+          .then((data) => renderHooks(data, content)).catch((e) => { if (!signal.aborted) error(content, e); });
+        return;
+      }
       if (section === "access") {
         filters.remove();
         void renderAccess(content, ctx, signal);
@@ -338,7 +467,7 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
         } else if (tab === "analytics" && section === "issues") {
           const cards = el("section", { class: "stats-group", "data-issues": "" });
           content.append(cards);
-          await issues(cards, signal);
+          await issues(cards, data, signal);
         } else {
           renderAggregates(data, content, tab === "analytics");
           if (tab === "analytics") {
@@ -358,6 +487,7 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     auditSearch = auditType = auditFrom = auditTo = "";
     global = false;
     section = "results";
+    issueStatus = "open";
     onlyReview = false;
     controller?.abort();
     clearTimeout(timer);
@@ -369,5 +499,5 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     auditSearch = id;
     ctx.navigate("audit");
   }
-  return { clear, show, inspect };
+  return { clear, show, inspect, showTrials() { section = "trials"; ctx.navigate("analytics"); } };
 }

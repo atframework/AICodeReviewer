@@ -12,6 +12,20 @@
 [工作区数据与资源管理](docs/design/plugin-platform/plan.md#变更知识后台预算与插件数据)按变更隔离未合并知识，统一限制后台费用与并发。插件升级时验证数据迁移，卸载后由宿主按期限自动清理。
 新平台采用空库全新部署，旧数据归档后按需导入知识与历史记录。下方继续独立跟踪现行版本的未完成验收项。
 
+## 评审结果与投递 Hook
+
+[通用 Hook 调度](docs/design/plugin-platform/result-delivery-hooks.md)已接通 `result.validate`、`result.commit`、`delivery.prepare`、`delivery.send` 和 `delivery.reconcile`。阶段 0 已在 SQLite 和 PostgreSQL 验证无订阅、拒绝、收紧、观察异常、崩溃恢复与对账。[阶段记录](docs/ai/milestones/review-hooks-and-diagrams.md)列出了调度、图表、管理端与双库验收证据。
+
+在管理端提供[Hook 执行链](docs/design/plugin-platform/result-delivery-hooks.md#hook-执行链可视化)，按目标和尝试查看各插件的决策、耗时、限制变化及最终回执。[策略试运行](docs/design/plugin-platform/result-delivery-hooks.md#hook-策略试运行)默认关闭，仅抽样开启后新受理的正式评审。在隔离环境中比较候选策略，不回放历史记录，不产生实际投递或自动发布。
+
+[Hook 性能基线](docs/design/plugin-platform/result-delivery-hooks.md#hook-性能基线)按插件和阶段比较 P50、P95、P99 与超时率。试运行结束后生成[策略影响报告](docs/design/plugin-platform/result-delivery-hooks.md#策略影响报告)，列出预计新增拦截和解除拦截的比例、受影响渠道、限制变化和样本缺口。两者沿用执行链与试运行记录，和图表插件分开验收。
+
+## Review 问题关系图
+
+按[关系图插件说明](docs/design/plugin-platform/review-diagram.md)默认开启图示。每份报告最多一张图，按证据和风险选最多 3 个问题，无关路径分区展示。按致因选择流程图、时序图或状态图，支持新旧对比和风险高亮。复用评审证据，按渠道脱敏，在管理端提供交互和源码定位。按[布局与压缩试验](docs/design/plugin-platform/review-diagram-research.md)验证透明 PNG、原生图表和 ASCII。企微默认允许正文加原图两条，受限时回退单条 ASCII。上线前按授权渠道核对转码、显示效果和速率。
+
+同一 PR/MR 的 IM 通知[省略重复附图](docs/design/plugin-platform/review-diagram.md#跨轮次图表去重)，有空间时提示“图示未变”。[图表反馈](docs/design/plugin-platform/review-diagram.md#图表独立反馈)单独统计，维护者确认有误后暂停复用，修正并核验后重新附图。通知正文沿用现有脱敏规则。
+
 ## 评审效率与质量专项
 
 按表中顺序交付，每阶段记录入口、真实调用链、回归和待验项，最终按[仓库门禁](docs/ai/AGENTS.repository-baseline.md)复验。基线为 93e707b8 加本地 047、模板与质量视图。公网原始汇总只放在本地分析报告，公开文档仅使用合成或脱敏样例。

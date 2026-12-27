@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-sdk",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "description": "Standalone SDK for building, validating, and testing AICodeReviewer plugins.",
   "license": "MIT",
   "type": "module",
@@ -79,9 +79,25 @@
       "types": "./dist/contracts/evaluation.d.ts",
       "default": "./dist/contracts/evaluation.js"
     },
+    "./contracts/diagram-feedback": {
+      "types": "./dist/contracts/diagram-feedback.d.ts",
+      "default": "./dist/contracts/diagram-feedback.js"
+    },
+    "./contracts/diagram": {
+      "types": "./dist/contracts/diagram.d.ts",
+      "default": "./dist/contracts/diagram.js"
+    },
+    "./contracts/hook-trials": {
+      "types": "./dist/contracts/hook-trials.d.ts",
+      "default": "./dist/contracts/hook-trials.js"
+    },
     "./contracts/output": {
       "types": "./dist/contracts/output.d.ts",
       "default": "./dist/contracts/output.js"
+    },
+    "./contracts/admin-diagnostics": {
+      "types": "./dist/contracts/admin-diagnostics.d.ts",
+      "default": "./dist/contracts/admin-diagnostics.js"
     },
     "./contracts/feedback": {
       "types": "./dist/contracts/feedback.d.ts",

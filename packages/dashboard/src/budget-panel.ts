@@ -1,4 +1,4 @@
-import { action, el, table } from "./form-fields.js";
+import { action, choice, el, table } from "./form-fields.js";
 import type { OpsPanelsContext } from "./ops-panels.js";
 
 interface Reservation {
@@ -31,7 +31,15 @@ export function mountBudgetReceipts({ request, t }: Pick<OpsPanelsContext, "requ
     const call = el("input", { type: "search", placeholder: t("budget.physicalId"), "aria-label": t("budget.physicalId") });
     const find = el("button", { type: "submit" }, t("budget.trace"));
     const output = el("div", { role: "status", "data-testid": "budget-results" });
+    const note = el("p", { class: "muted" }, t("budget.diagnosisNote"));
+    const account = choice(t("budget.account"), [
+      ["background", t("budget.background")], ["diagnosis", t("budget.diagnosis")],
+    ], "background", () => {
+      call.value = "";
+      void load();
+    });
     const filters = el("form", { class: "inline-form" },
+      el("label", { class: "stack-label" }, t("budget.account"), account),
       el("label", { class: "stack-label" }, t("budget.receiptDay"), day), call, find,
       action(t("budget.list"), () => {
         day.value = call.value = "";
@@ -44,6 +52,8 @@ export function mountBudgetReceipts({ request, t }: Pick<OpsPanelsContext, "requ
       current?.abort();
       const controller = current = new AbortController();
       const query = new URLSearchParams({ offset: String(offset), utcDate: day.value, physicalCallId: call.value.trim() });
+      if (account.value === "diagnosis") query.set("account", "diagnosis");
+      note.hidden = account.value !== "diagnosis";
       output.replaceChildren(el("p", {}, t("live.loading")));
       try {
         const response = await request("/api/admin/budget/reservations?" + query, controller.signal);
@@ -63,7 +73,7 @@ export function mountBudgetReceipts({ request, t }: Pick<OpsPanelsContext, "requ
               call.value = item.physicalCallId;
               void load();
             }), el("code", {}, item.operationId ?? "—"), el("code", {}, item.physicalCallId),
-            item.purpose, amount(item.estimatedMicros),
+            account.value === "diagnosis" ? t("budget.diagnosis") : item.purpose, amount(item.estimatedMicros),
             item.unknownCost || item.state === "unknown" ? t("models.unknown") :
               item.state === "settled" && item.settledMicros !== undefined ? amount(item.settledMicros) : t("budget." + item.state),
             String(item.receiptRevision ?? "—"),
@@ -74,7 +84,7 @@ export function mountBudgetReceipts({ request, t }: Pick<OpsPanelsContext, "requ
         if (!controller.signal.aborted) output.textContent = t((error as { status?: number }).status === 403 ? "status.denied" : "ops.failed");
       }
     }
-    body.replaceChildren(filters, output);
+    body.replaceChildren(filters, note, output);
     root.ontoggle = () => { if (root.open) void load(); else current?.abort(); };
     if (root.open) void load();
   }

@@ -6,6 +6,10 @@
 
 ## 默认原消息反馈
 
+图示意见使用[独立的反馈与复核流程](plugin-platform/review-diagram.md#图表独立反馈)。在可核对的原主消息下以“图示有误 #2”或“关系不完整 整图”开头，或登录报告页选择分区和元素。没有原始送达依据的回复不归到最近一次评审。图示意见不触发问题分类，不修改问题统计或工单。维护者确认后停用对应关系或渠道排版，核验更正或撤销决定后重新按当前证据发布。
+
+管理端查询和提交使用 `/api/admin/feedback/diagram`，复核使用 `POST /api/admin/feedback/diagram/:id/review`。复核须提供当前版本和理由。`confirm` 还须指定 `relation` 或 `layout`，`correct` 指向已经核实的更正运行。权限、来源和版本均由服务端复查。
+
 配置 `plugin_platform.defaults.feedback` 或 `plugin_platform.workspaces.<id>.feedback`。只有平台身份、仓库授权、原始投递回执和成员映射都能核对时，才可以送模。单向群机器人只返回成功码时，原报告可以送达，但不能据此给回复归属。
 
 | 配置 | 作用 |

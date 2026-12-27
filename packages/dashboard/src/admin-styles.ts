@@ -55,6 +55,56 @@ export const ADMIN_CSS = `
   #review-header summary { padding:0; }
   #review-tabs { gap:4px; margin:6px 0; padding-bottom:4px; }
   #review-tabs button { padding:4px 8px; }
+  .hook-chain { display:grid; gap:8px; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
+  .review-diagram { min-width:0; margin-block:1rem; overflow-wrap:anywhere; }
+  .review-diagram:empty, .diagram-detail:empty { display:none; }
+  .review-diagram :is(input,textarea,select,button), [data-testid=diagram-review] > * { max-width:100%; }
+  .review-diagram button { white-space:normal; }
+  .diagram-viewport { max-width:100%; max-height:min(64vh,680px); overflow:auto; overscroll-behavior:contain;
+    cursor:grab; border:1px solid #425a75; border-radius:10px; margin-block:10px; background:#091221; }
+  .diagram-viewport:active { cursor:grabbing; }
+  .diagram-viewport svg { display:block; margin:auto; user-select:none; }
+  .diagram-viewport text { fill:#e1edfa; font:14px system-ui,sans-serif; }
+  .diagram-viewport .diagram-caption { font-weight:700; fill:#93d8fe; }
+  .diagram-viewport .diagram-bg { fill:#0e1b2e; stroke:#334a66; }
+  .diagram-viewport path { fill:none; stroke:#96bddd; stroke-width:2; }
+  .diagram-viewport .diagram-life { stroke:#57718e; stroke-dasharray:5 6; }
+  .diagram-viewport [role=button] { cursor:pointer; }
+  .diagram-viewport [role=button] rect { fill:#172d45; stroke:#537596; }
+  .diagram-viewport [data-risk=true] :is(rect,path) { stroke:#ffae68; stroke-width:3; }
+  .diagram-viewport [data-risk=true] rect { fill:#452a20; }
+  .diagram-viewport [role=button]:is([aria-pressed=true],:hover,:focus-visible) rect { stroke:#88e8ff; stroke-width:3; }
+  .diagram-viewport [role=button]:focus-visible { outline:2px solid #fff; outline-offset:3px; }
+  .diagram-detail { padding:8px 12px; border-inline-start:3px solid #68c9f5; background:#13243b; }
+  .diagram-detail button { margin-inline-start:8px; }
+  [data-testid=diagram-channel] img { display:block; max-width:100%; height:auto; }
+  [data-testid=diagram-source] mark { background:#ffda98; color:#192337; }
+  [data-testid=diagram-feedback] :is(p,h4) { overflow-wrap:anywhere; }
+  .hook-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(138px,100%),1fr)); gap:8px; }
+  .hook-filters label { display:grid; gap:4px; min-width:0; color:#a5b8cf; font-size:.81rem; }
+  .hook-filters :is(select,input) { width:100%; min-width:0; }
+  .hook-tree { margin-top:14px; font-size:.88rem; }
+  .hook-target { border-inline-start:2px solid #385875; padding:2px 0 2px 12px; margin:12px 0; }
+  .hook-target h4 { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  .hook-target > details { padding:5px 8px; border-top:1px solid #293c55; }
+  .hook-target > details[open] { background:#0b1628; }
+  .hook-target summary:focus-visible { outline:2px solid #7dd3fc; outline-offset:2px; }
+  .hook-state, .hook-alert { margin-inline-start:12px; }
+  .hook-alert, [data-warning=true] > summary :is(.hook-state,strong) { color:#ffd187; }
+  .hook-step > summary { display:grid; align-items:center; gap:8px; padding:6px 3px;
+    grid-template-columns:minmax(0,.8fr) minmax(0,2fr) minmax(0,2fr) minmax(0,1fr) minmax(0,1.1fr); }
+  .hook-step > summary:hover { background:#14253d; }
+  .hook-step > summary > span:nth-of-type(3) { text-align:end; font-variant-numeric:tabular-nums; }
+  .hook-step meter { width:100%; min-width:0; height:14px; }
+  .hook-step meter::-webkit-meter-optimum-value { background:#67c9ef; }
+  .hook-step[data-warning=true] meter::-webkit-meter-optimum-value { background:#efb45c; }
+  .hook-step > div { padding-inline-start:8px; border-inline-start:2px solid #3d718e; }
+  @media(max-width:860px) {
+    .hook-target { padding-inline-start:5px; }
+    .hook-step > summary { grid-template-columns:1fr 1.4fr 1fr; font-size:.8rem; }
+    .hook-step meter { grid-column:1/3; grid-row:2; }
+    .hook-step strong { grid-row:1; grid-column:3; }
+  }
   #live .review-columns { gap:8px; grid-template-columns:minmax(165px, .9fr) minmax(0, 2.8fr); }
   #live .review-columns section { min-width:0; overflow-wrap:anywhere; padding:9px; }
   #live .review-columns:not([data-mobile-step=body]) [data-pane=body] { display:none; }
@@ -83,8 +133,21 @@ export const ADMIN_CSS = `
     #review-detail[data-mobile-step=body] [data-pane=body] .panel-bar { position:sticky; top:-9px; z-index:1; background:#101a2b; padding-block:6px; }
   }
   .stats-group, [data-models-root] { display:grid; gap:10px; min-width:0; }
+  [data-issues] { grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
+  [data-issues] :is(p, .inline-form) { margin:6px 0; }
+  [data-issues] details { margin-top:6px; }
+  .issue-analysis { border-inline-start:2px solid #4e7398; padding-inline-start:10px; margin:10px 0; }
+  .issue-analysis p { white-space:pre-wrap; }
+  [data-testid=trial-form] fieldset { min-width:0; border:1px solid #334a66; border-radius:8px; }
+  [data-testid=trial-form] :is(input, select) { max-width:100%; }
+  [data-testid=trial-comparisons] { overflow-wrap:anywhere; min-width:0; }
+  [data-testid=trial-comparisons] tr td:first-child { white-space:normal; }
   [data-models-root] { grid-template-columns:minmax(0,1fr); }
   #tab-overview .kpi-card, #budget .kpi-card { padding:10px; }
+  .config-summary { display:flex; flex-wrap:wrap; gap:6px 20px; margin:6px 0 12px; font-size:.86rem; }
+  .config-summary > div { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; min-width:0; }
+  .config-summary dt { color:#a3b7cf; }
+  .config-summary dd { margin:0; min-width:0; overflow-wrap:anywhere; }
   [data-config-controls] .sub-tabs button { border-color:#334a66; }
   [data-config-effective] td button { display:block; margin-top:4px; padding:1px 6px; font-size:.76rem; }
   [data-config-effective] td:nth-child(1) { max-width:38vw; white-space:normal; }
@@ -110,8 +173,8 @@ export const ADMIN_CSS = `
     header.topbar { padding:6px 10px; gap:5px; }
     .topbar-brand { width:100%; justify-content:space-between; }
     .topbar-brand h1 { font-size:.94rem; }
-    .topbar-brand .pill, .topbar-controls [data-testid=current-user] { display:none; }
-    header:has(+ #nav-toggle[aria-expanded=true]) :is(.topbar-brand .pill,[data-testid=current-user]) {
+    .topbar-controls [data-testid=current-user] { display:none; }
+    header:has(+ #nav-toggle[aria-expanded=true]) [data-testid=current-user] {
       display:block; white-space:normal; overflow-wrap:anywhere; grid-row:2; grid-column:1/-1;
     }
     .topbar-controls { display:grid; width:100%; gap:5px; grid-template-columns:minmax(0,1fr) auto auto auto; }

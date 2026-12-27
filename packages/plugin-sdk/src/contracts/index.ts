@@ -13,6 +13,7 @@ import type { Embedding, Extractor, FusionPolicy, Inspection, Judge, KnowledgeIn
 import type { LiveAction, LiveAdvisor, LiveObserver, LiveProjection } from "./live.js";
 import type { ChainPolicy, CredentialSource, ModelCatalog, ModelProvider } from "./model.js";
 import type { Delivery, Egress } from "./output.js";
+import type { ReportDiagram } from "./diagram.js";
 import type { PromptPatch, PromptSource } from "./prompt.js";
 import type { Joiner, Planner, RoutePolicy, Specialist } from "./routing.js";
 import type { Indexer, RevisionSource, Sandbox, Search, SourceLease } from "./source.js";
@@ -88,6 +89,7 @@ export interface Ports {
   readonly [Port.Scorer]: Scorer;
 
   readonly [Port.Output]: Delivery;
+  readonly [Port.ReportDiagram]: ReportDiagram;
   readonly [Port.Egress]: Egress;
   readonly [Port.Feedback]: Feedback;
   readonly [Port.Quality]: Quality;
@@ -152,6 +154,7 @@ export * from "./knowledge.js";
 export * from "./live.js";
 export * from "./model.js";
 export * from "./output.js";
+export * from "./diagram.js";
 export * from "./prompt.js";
 export * from "./routing.js";
 export * from "./source.js";

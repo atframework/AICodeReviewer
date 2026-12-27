@@ -64,6 +64,7 @@ const FEEDBACK_COLLECTION = "slack_feedback_events";
 const SLACK_WEBHOOK_TEXT_LIMIT = 4000;
 
 export const slackIncomingWebhook = {
+  maxBodyBytes: SLACK_WEBHOOK_TEXT_LIMIT,
   payload(text: string, notice?: DeliveryNotice) {
     const safe = formatDeliveryNotice(text, SLACK_WEBHOOK_TEXT_LIMIT, notice,
       (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"));

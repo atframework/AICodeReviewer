@@ -224,6 +224,9 @@ const enumConceptPaths = [
   "plugin_platform.defaults.language",
   "plugin_platform.defaults.knowledge.fusion.strategy",
   "plugin_platform.workspaces.<id>.outputs.channels[].no_problem_policy",
+  "plugin_platform.workspaces.<id>.outputs.channels[].diagram.mode",
+  "plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels",
+  "plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.scope",
 ];
 
 const violations = [];

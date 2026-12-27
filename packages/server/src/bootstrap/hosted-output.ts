@@ -2,12 +2,13 @@ import { once } from "node:events";
 
 import type { PluginHost, PluginInstanceSpec } from "@aicr/plugin-host";
 import { createSdkError, digestStructured, ErrorCode, Port, type BindingId, type Call, type ContributionId, type Receipt } from "@aicr/plugin-sdk";
-import type { Delivery, Egress, Intent, StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { deliveryBodyBudget, singleMessageLimits, type Delivery, type Egress, type Intent, type StagePreparation, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { PluginLockEntry } from "@aicr/plugin-sdk/manifest";
 
 type Installed = PluginInstanceSpec & { readonly installationId: string };
 type OutputOperation =
-  | { readonly phase: "prepare"; readonly resultRef: string; prepared?: string; used?: boolean }
+  | { readonly phase: "prepare"; readonly resultRef: string; readonly maxBodyBytes?: number;
+      readonly stage: StagePreparation | undefined; prepared?: Intent; used?: boolean }
   | { readonly phase: "send" | "reconcile"; readonly intent: StoredIntent; receipt?: Receipt; used?: boolean };
 
 export function mountHostedOutput(options: {
@@ -53,9 +54,13 @@ export function mountHostedOutput(options: {
       const grant = claim(call);
       if (grant.phase !== "prepare" || grant.resultRef !== input.resultRef || input.destination !== binding ||
           input.credential !== binding || input.body !== undefined) throw denied();
-      const intent = await egress.prepare({ ...input, destination, credential: destination }, call);
-      grant.prepared = digestStructured(intent);
-      return intent;
+      // Only the host can supply the narrowed budget or stage writes in the delivery transaction.
+      const intent = await egress.prepare({
+        resultRef: grant.resultRef, method: input.method, template: input.template, destination, credential: destination,
+        ...(grant.maxBodyBytes !== undefined ? { maxBodyBytes: grant.maxBodyBytes } : {}),
+      }, call, grant.stage);
+      grant.prepared = intent;
+      return structuredClone(intent);
     },
     dispatch: (key, call) => finish("send", key, call),
     ...(egress.status ? { status: (key: Parameters<Egress["dispatch"]>[0], call: Call) => finish("reconcile", key, call) } : {}),
@@ -96,11 +101,12 @@ export function mountHostedOutput(options: {
       return grant.receipt;
     }
     const delivery: Delivery = {
-      async prepare(input, call): Promise<Intent> {
-        const grant: OutputOperation = { phase: "prepare", resultRef: input.resultRef };
-        const intent = await invoke(call, grant, (scoped) => impl.prepare(input, scoped));
-        if (grant.prepared !== digestStructured(intent)) throw denied();
-        return intent;
+      getPresentationLimits: () => singleMessageLimits(),
+      async prepare(input, call, stage): Promise<Intent> {
+        const grant: OutputOperation = { phase: "prepare", resultRef: input.resultRef, ...deliveryBodyBudget(input.policy), stage };
+        const intent = await invoke(call, grant, (scoped) => impl.prepare(structuredClone(input), scoped));
+        if (!grant.prepared || digestStructured(grant.prepared) !== digestStructured(intent)) throw denied();
+        return grant.prepared;
       },
       send: (intent, call) => execute("send", intent, call),
       ...(egress.status && impl.reconcile ? { reconcile: (intent: StoredIntent, call: Call) => execute("reconcile", intent, call) } : {}),

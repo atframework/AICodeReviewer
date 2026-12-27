@@ -18,16 +18,25 @@ import {
 } from "@aicr/plugin-sdk";
 import type { Authorizer } from "@aicr/plugin-sdk/contracts/auth";
 import type { Principal, RequestVerifier } from "@aicr/plugin-sdk/contracts/ingress";
+import {
+  liveHookAttemptSchema, liveHookPolicySchema, liveHookStepSchema,
+  type LiveHookAttempt, type LiveHookPage, type LiveHookStep,
+} from "@aicr/plugin-sdk/contracts/live";
+import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
-import type { TimelineStore } from "../timeline/timeline-store.js";
+import { redactSecrets, type TimelineStore } from "../timeline/timeline-store.js";
 
 const STREAM_WINDOW_MS = 15_000;
 const STREAM_POLL_MS = 500;
 const STREAM_HEARTBEAT_MS = 5_000;
 const INPUT_BODY_LIMIT_BYTES = 200_000;
+const HOOK_PAGE_SIZE = 20;
 
 export interface LiveDetailsServerOptions {
+  readonly getDiagram?: (runId: string, workspaceUid: WorkspaceUid, principal: Principal, call: Call,
+    source?: { findingId: string; edge: string }) => Promise<unknown>;
   readonly timelineStore: TimelineStore;
+  readonly hookAttempts?: { readonly store: StateStore; readonly collection: string };
   readonly requestVerifier: RequestVerifier;
   readonly authorizer: Authorizer;
   readonly authenticateRequest?: (req: IncomingMessage, call: Call) => Promise<{
@@ -48,6 +57,34 @@ export interface LiveDetailsServerOptions {
     command: unknown, confirmation: unknown, call: Call) => Promise<unknown>;
   readonly renderPrometheusMetrics?: () => string | Promise<string>;
   readonly tokenAudience?: string;
+}
+
+function projectAttempt(raw: Record<string, unknown>, recordVersion: number, details: boolean): LiveHookAttempt | undefined {
+  const parsed = liveHookAttemptSchema.safeParse(raw);
+  if (!parsed.success) return;
+  const attempt = parsed.data;
+  if (attempt.destination) attempt.destination = redactSecrets(attempt.destination).redacted;
+  if (attempt.channel) attempt.channel = redactSecrets(attempt.channel).redacted;
+  const errors = raw["afterErrors"];
+  const summary = { ...attempt, recordVersion, observerFailures: Array.isArray(errors) ? errors.length : 0 };
+  if (!details) return summary;
+  const policy = liveHookPolicySchema.safeParse(raw);
+  const rows = raw["steps"];
+  if (!policy.success || !Array.isArray(rows)) return summary;
+  const steps = new Map<number, LiveHookStep>();
+  let droppedSteps = (attempt.droppedSteps ?? 0) + Math.max(0, rows.length - 96);
+  for (const rawStep of rows.slice(0, 96)) {
+    const step = liveHookStepSchema.safeParse(rawStep);
+    if (!step.success) {
+      droppedSteps++;
+      continue;
+    }
+    const data = step.data;
+    data.instanceId = redactSecrets(data.instanceId).redacted;
+    if (attempt.operation !== "delivery.prepare" || data.phase !== "before" || data.decision !== "patch") delete data.changes;
+    if (!steps.has(data.seq)) steps.set(data.seq, data);
+  }
+  return { ...summary, droppedSteps, policy: { ...policy.data, steps: [...steps.values()].sort((a, b) => a.seq - b.seq) } };
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -169,6 +206,40 @@ export function createLiveDetailsHandler(options: LiveDetailsServerOptions) {
     return principal;
   }
 
+  async function hookPage(req: IncomingMessage, workspaceUid: WorkspaceUid, runId: string, cursor: string | undefined,
+    limit: number, source: NonNullable<LiveDetailsServerOptions["hookAttempts"]>): Promise<LiveHookPage> {
+    const principal = await authenticateAndAuthorize(req, workspaceUid, runId);
+    const call = makeCall(workspaceUid);
+    if (cursor !== undefined && !liveHookAttemptSchema.shape.attemptId.safeParse(cursor).success) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.hook_cursor_invalid");
+    }
+    // This checks run ownership and the same immutable expiry as the timeline, even after analysis ends.
+    await options.timelineStore.readTimeline({
+      runId, workspaceUid, actor: principal.domain + ":" + principal.externalId,
+      afterSeq: Number.MAX_SAFE_INTEGER, limit: 1, continuation: cursor !== undefined,
+    }, call);
+    const details = (await options.authorizer.decide({
+      subject: principal, action: "config:read", resource: "workspace:" + workspaceUid + "/runs/" + runId,
+    }, call)).effect === "allow";
+    const prefix = runId + ":";
+    const rows = await source.store.scan<Record<string, unknown>>({
+      collection: source.collection, prefix, limit, ...(cursor && { cursor: prefix + cursor }),
+    }, call);
+    const items: LiveHookAttempt[] = [];
+    let missing = 0;
+    for (const { key, value, version } of rows.items) {
+      if (value?.["runId"] !== runId || value["workspaceUid"] !== workspaceUid) continue;
+      const item = projectAttempt(value, version, details);
+      if (item && key === prefix + item.attemptId) items.push(item);
+      else missing++;
+    }
+    const next = rows.next?.slice(prefix.length);
+    if (rows.next && (!rows.next.startsWith(prefix) || !liveHookAttemptSchema.shape.attemptId.safeParse(next).success || next === cursor)) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.hook_cursor_invalid");
+    }
+    return { runId, details, items, missing, ...(next && { next }) };
+  }
+
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? "GET";
     const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -183,7 +254,66 @@ export function createLiveDetailsHandler(options: LiveDetailsServerOptions) {
 
     const workspaceUid = ((req.headers["x-aicr-workspace"] as string | undefined) ?? parsed.searchParams.get("workspace") ?? "default") as WorkspaceUid;
 
+    const hooks = /^\/api\/admin\/runs\/([^/]+)\/hooks(\/stream)?$/u.exec(pathname);
+    if (method === "GET" && hooks && options.hookAttempts) {
+      // An attempt can acquire its outcome or observer diagnostics after its first page.
+      // Resume a broken traversal by ID. A completed traversal resets the cursor so the
+      // next snapshot also picks up those changes and out-of-order inserts on other replicas.
+      const stop = new AbortController();
+      const close = () => stop.abort();
+      res.once("close", close);
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(STREAM_WINDOW_MS)]);
+      try {
+        const runId = decodeURIComponent(hooks[1]!);
+        const limit = Number(parsed.searchParams.get("limit"));
+        const size = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, HOOK_PAGE_SIZE) : HOOK_PAGE_SIZE;
+        let cursor = (req.headers["last-event-id"] as string | undefined) ?? parsed.searchParams.get("cursor") ?? undefined;
+        do {
+          const page = await hookPage(req, workspaceUid, runId, cursor, size, options.hookAttempts);
+          signal.throwIfAborted();
+          if (!hooks[2]) return sendJson(res, 200, page);
+          if (!res.headersSent) res.writeHead(200, {
+            "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-accel-buffering": "no",
+          });
+          cursor = page.next;
+          if (!res.write(`id: ${cursor ?? ""}\nevent: hooks.page\ndata: ${JSON.stringify(page)}\n\n`)) await once(res, "drain", { signal });
+        } while (cursor && !signal.aborted);
+      } catch (error) {
+        if (!res.destroyed) {
+          const { status, code } = mapStatus(error);
+          if (!res.headersSent) return sendJson(res, status, { code });
+          res.write(`event: subscription.closed\ndata: ${JSON.stringify({ status, code })}\n\n`);
+        }
+      } finally {
+        res.off("close", close);
+      }
+      if (!res.destroyed) res.end();
+      return;
+    }
+
     try {
+      const diagram = /^\/api\/admin\/runs\/([^/]+)\/diagram(\/source)?$/u.exec(pathname);
+      if (method === "GET" && diagram && options.getDiagram) {
+        const runId = decodeURIComponent(diagram[1]!);
+        const principal = await authenticateAndAuthorize(req, workspaceUid, runId);
+        if (diagram[2] && ([...parsed.searchParams.keys()].some((key) => !["workspace", "findingId", "edge"].includes(key)) ||
+            ["findingId", "edge"].some((key) => parsed.searchParams.getAll(key).length !== 1))) {
+          throw createSdkError(ErrorCode.InvalidContract, "errors.diagram_source_invalid");
+        }
+        const call = makeCall(workspaceUid);
+        const actor = principal.domain + ":" + principal.externalId;
+        await options.timelineStore.readTimeline({
+          runId, workspaceUid, actor,
+          afterSeq: Number.MAX_SAFE_INTEGER, limit: 1, continuation: true,
+        }, call);
+        const view = await options.getDiagram(runId, workspaceUid, principal, call, diagram[2] ? {
+          findingId: parsed.searchParams.get("findingId") ?? "", edge: parsed.searchParams.get("edge") ?? "",
+        } : undefined);
+        // Recheck retention after loading the view. Audit only a fixed reference, never paths or source text.
+        await options.timelineStore.recordPrivateExport(runId, diagram[2] ? "diagram-source" : "diagram", actor, call);
+        sendJson(res, 200, view);
+        return;
+      }
       if (method === "GET" && pathname === "/api/admin/runs" && options.listRuns) {
         const principal = await authenticateAndAuthorize(req, workspaceUid, "");
         const page = await options.listRuns(workspaceUid, principal, parsed.searchParams.get("cursor") ?? undefined);

@@ -5,9 +5,14 @@
  */
 
 export type LocaleCode = "zh-CN" | "en";
+export type * from "../contracts/hook-trials.js";
+export type * from "../contracts/diagram-feedback.js";
+export type * from "../contracts/diagram-view.js";
+export type { DiagramKind, DiagramFormat, DiagramPanel, DiagramEdge, DiagramNode } from "../contracts/diagram.js";
+export type { HookPerformanceView, HookPerformanceRow, HookPerformancePeriod } from "../contracts/hook-performance.js";
 export type {
   AdminAuditEntry, AdminAuditInput, AdminAuditType, AdminDiagnosticsPage, AdminDiagnosticsQuery,
-  AdminIssueCard, AdminIssueCategory, AdminIssueDisposition, AdminIssueLookup, AdminIssueSignal, AdminIssueStatus, AdminIssueUpdate,
+  AdminIssueAnalysis, AdminIssueCard, AdminIssueCategory, AdminIssueDisposition, AdminIssueLookup, AdminIssueSignal, AdminIssueStatus, AdminIssueUpdate,
 } from "../contracts/admin-diagnostics.js";
 
 export type {

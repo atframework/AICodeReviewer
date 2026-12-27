@@ -60,6 +60,7 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
     const apiTokens = [
       { tokenId: "adm-bearer", tokenSha256: hashApiToken(bearerToken), audience: "admin-api", workspaces: ["default", "payments", "docs"], scopes: ["platform_admin"] },
       { tokenId: "operator", tokenSha256: hashApiToken("tok_operator"), audience: "admin-api", workspaces: ["payments"], scopes: ["review_operator"] },
+      { tokenId: "config", tokenSha256: hashApiToken("tok_config"), audience: "admin-api", workspaces: ["payments"], scopes: ["config:read"] },
       { tokenId: "view", tokenSha256: hashApiToken("tok_view"), audience: "admin-api", workspaces: ["payments"], scopes: ["workspace_viewer"] },
       { tokenId: "pay-bearer", tokenSha256: hashApiToken(scopedBearer), audience: "admin-api", workspaces: ["payments"], scopes: ["workspace_admin"] },
     ];
@@ -203,7 +204,12 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
       const list = (path: string) => fetch(inst1.url + "/api/admin/" + path + "?limit=20", { headers: { cookie: cookieHeader } });
       expect(await (await list("plugins")).json()).toMatchObject({ plugins: [{ pluginId: "secret.internal.plugin" }] });
       expect(await (await list("routes")).json()).toMatchObject({ routes: [{ path: "/webhooks/github" }] });
-      expect(dashHtml).toContain("文件配置基线 (v1.0.0)");
+      const header = dashHtml.slice(dashHtml.indexOf("<header"), dashHtml.indexOf("</header>"));
+      expect(header).toContain("AICodeReviewer 管理后台");
+      expect(header).not.toMatch(/基线|active-generation|v1\.0\.0/u);
+      const config = dashHtml.slice(dashHtml.indexOf('id="tab-config"'));
+      expect(config).toContain('data-testid="config-file-baseline">v1.0.0</dd>');
+      expect(config).toContain('data-testid="active-generation">无生效版本</dd>');
       expect(dashHtml).not.toContain("uninitialized");
 
       // 6. Cookie-authenticated mutating requests MUST pass CSRF check!
@@ -333,6 +339,20 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
         expect((await fetch(inst1.url + "/api/admin/" + path, { headers: operator })).status, path).toBe(403);
       }
       const viewer = { authorization: "Bearer tok_view", "x-aicr-workspace": "payments" };
+      const receipts = inst1.url + "/api/admin/budget/reservations";
+      const diagnosis = receipts + "?account=diagnosis";
+      expect(await (await fetch(receipts, { headers: viewer })).json()).toEqual({ workspaceUid: "payments", offset: 0 });
+      expect(await (await fetch(diagnosis + "&utcDate=2026-03-02&physicalCallId=call1&offset=50", { headers: viewer })).json())
+        .toEqual({ account: "diagnosis", workspaceUid: "payments", utcDate: "2026-03-02", physicalCallId: "call1", offset: 50 });
+      for (const query of ["account=", "account=other", "account=diagnosis&account=diagnosis", "account=diagnosis&offset=-1"]) {
+        expect((await fetch(receipts + "?" + query, { headers: viewer })).status, query).toBe(400);
+      }
+      expect((await fetch(diagnosis, { headers: operator })).status).toBe(403);
+      expect((await fetch(diagnosis, { headers: { ...viewer, authorization: "Bearer tok_config" } })).status).toBe(403);
+      expect((await fetch(diagnosis + "&workspace=docs", { headers: { cookie: scopedCookie } })).status).toBe(403);
+      expect((await fetch(diagnosis + "&workspace=docs", { headers: viewer })).status).toBe(403);
+      expect(await (await fetch(diagnosis + "&workspace=payments", { headers: { cookie: scopedCookie } })).json())
+        .toEqual({ account: "diagnosis", workspaceUid: "payments", offset: 0 });
       const plugins = await (await fetch(inst1.url + "/api/admin/plugins?workspace=all&limit=20", { headers: viewer }))
         .json() as { total: number; plugins: { key: string }[] };
       expect(plugins).toMatchObject({ total: 1, plugins: [{ status: "registered" }] });

@@ -1,6 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
-import type { AdminFeedbackView, WorkspaceOperationsView } from "@aicr/plugin-sdk/browser";
+import type {
+  AdminFeedbackView, AdminIssueCard, DiagramFeedbackItem, DiagramFeedbackView, DiagramView, HookPerformanceView, HookTrialView, WorkspaceOperationsView,
+} from "@aicr/plugin-sdk/browser";
 
 const ADMIN_TOKEN = "tok_pw_plugin_platform_admin";
 const API_TOKEN = "tok_pw_plugin_platform_api";
@@ -99,9 +101,10 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       initialLocale === "zh-CN" ? "AICodeReviewer 管理后台" : "AICodeReviewer Admin Console",
     );
     await expect(page.getByTestId("current-user")).toContainText(ADMIN_USER);
-    await expect(page.getByTestId("active-generation")).not.toContainText(/uninitialized/iu);
+    await expect(page.locator("header.topbar")).not.toContainText(/基线|File baseline|v1\.0\.0/iu);
+    await expect(page.locator("header.topbar").getByTestId("active-generation")).toHaveCount(0);
     if (info.project.name === "desktop") {
-      await expect(page.getByTestId("active-generation")).toContainText("File baseline (v1.0.0)");
+      await expect(page.getByTestId("active-generation")).toHaveText("None active");
     }
 
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -138,6 +141,13 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       await expect(page).toHaveTitle(lang === "zh" ? "AICodeReviewer 管理后台" : "AICodeReviewer Admin Console");
       for (const tab of ALL_MAIN_TABS) {
         await switchTab(page, tab);
+        if (tab === "config") {
+          const summary = page.getByTestId("config-summary");
+          await expect(summary).toBeVisible();
+          await expect(summary).toContainText(lang === "zh" ? "文件基线" : "File baseline");
+          await expect(summary.getByTestId("config-file-baseline")).toHaveText("v1.0.0");
+          await expect(summary.getByTestId("config-field-sources")).toContainText(/\(\d+\)/u);
+        }
         if (info.project.name === "narrow") {
           const top = await page.locator("#tab-" + tab).evaluate((panel) => panel.getBoundingClientRect().top + scrollY);
           expect(top, tab + " " + lang).toBeLessThanOrEqual(160);
@@ -268,6 +278,44 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     expect(await receipt.json()).toMatchObject({ state: "uninstalled", datasets: [{ id: "browser-data", purgeAt: expect.any(Number) }] });
     expect([403, 404]).toContain((await request.get(`/integration/${workspace}`)).status());
     await expect(preview).toHaveCount(0);
+  });
+
+  test("pages issue diagnosis receipts separately on desktop and narrow viewport", async ({ page }, info) => {
+    const zh = info.project.name === "narrow";
+    await loginAsAdmin(page, { locale: zh ? "zh-CN" : "en", workspace: "default", tab: "budget" });
+    const panel = page.locator("[data-budget-receipts]");
+    const ledger = panel.getByRole("combobox", { name: zh ? "账本" : "Ledger" });
+    await panel.locator("summary").click();
+    await expect(ledger).toHaveValue("background");
+    const diagnosis = page.waitForResponse((r) => r.url().includes("/budget/reservations?") &&
+      new URL(r.url()).searchParams.get("account") === "diagnosis");
+    await ledger.selectOption("diagnosis");
+    expect((await diagnosis).status()).toBe(200);
+    await expect(panel).toContainText(zh ? "占用后台维护并发名额" : "uses background maintenance slots");
+
+    const utcDate = "2026-03-02";
+    await page.route("**/api/admin/budget/reservations?*", (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const offset = Number(query.get("offset"));
+      const id = query.get("physicalCallId");
+      const physicalCallId = query.get("account") === "diagnosis" ? id || "sample-" + offset : "background";
+      return route.fulfill({ json: { total: id ? 1 : 51, limit: 50, items: [
+        { utcDate, physicalCallId, purpose: "maintenance", state: "reserved", estimatedMicros: 10 },
+      ] } });
+    });
+    await panel.locator("input[type=date]").fill(utcDate);
+    await panel.getByRole("button", { name: zh ? "查询结算" : "Find settlement" }).click();
+    const results = panel.getByTestId("budget-results");
+    await expect(results).toContainText("sample-0");
+    await results.getByRole("button", { name: zh ? "下一页" : "Next" }).click();
+    await expect(results).toContainText("sample-50");
+    await results.getByRole("button", { name: utcDate }).click();
+    await expect(panel.getByRole("searchbox")).toHaveValue("sample-50");
+    await expect(results).toContainText("sample-50");
+    await ledger.selectOption("background");
+    await expect(panel.getByRole("searchbox")).toHaveValue("");
+    await expect(results).toContainText("background");
+    await expect(results).not.toContainText("sample-50");
   });
 
   test("opens execution details from the workspace review list and reads an audited event", async ({ page, request }, info) => {
@@ -497,6 +545,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await loginAsAdmin(page, { locale: "en", workspace: "payments-core", tab: "config" });
     await page.locator("[data-config-draft] details > summary").last().click();
     await page.getByTestId("config-draft-input").fill(JSON.stringify({ skills: { model_routing_ratio: 0.76 } }, null, 2));
+    await expect(page.getByTestId("config-unsaved")).toBeVisible();
     await page.getByTestId("config-preview-btn").click();
     await expect(page.getByTestId("config-action-status")).toContainText("cand-");
     const stale = await page.context().newPage();
@@ -509,10 +558,14 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(page.getByTestId("config-action-status")).toContainText("gen-");
     await expect(page.getByTestId("config-history-table")).toContainText("gen-");
     await expect(page.getByTestId("active-generation")).toContainText("gen-");
+    await expect(page.getByTestId("config-unsaved")).toBeHidden();
+    await expect(page.getByTestId("config-field-sources")).toContainText("DB Published");
+    await expect(page.locator("header.topbar")).not.toContainText("gen-");
     const rejected = stale.waitForResponse((r) => r.url().includes("/config/publish"));
     await stale.getByTestId("config-publish-btn").click();
     expect((await rejected).status()).toBe(409);
     await expect(stale.getByTestId("config-action-status")).toContainText("409");
+    await expect(stale.getByTestId("config-unsaved")).toBeVisible();
     await expect(stale.getByTestId("config-publish-btn")).toBeDisabled();
     await stale.close();
 
@@ -1170,6 +1223,405 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await page.keyboard.press("Enter");
     await expect(page.locator("#tab-overview")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  });
+
+  test("filters diagnostic cards and distinguishes recoveries from charges on desktop and narrow viewport", async ({ page }, info) => {
+    const zh = info.project.name === "narrow";
+    const workspace = "payments-core";
+    await loginAsAdmin(page, { workspace, locale: zh ? "zh-CN" : "en", tab: "analytics" });
+    const root = page.locator("[data-analytics-root]");
+    await expect(root.getByTestId("analytics-issues")).toBeVisible();
+    const to = Date.UTC(2026, 10, 15);
+    const day = 86_400_000;
+    const base: AdminIssueCard = {
+      cardId: "open-card", workspaceUid: workspace, category: "delivery", reasonCode: "unknown", stage: "delivery.send",
+      count: 23, models: [], runIds: [], firstAt: to - 8 * day, lastAt: to - 60_000, buildVersion: "1.2.7",
+      status: "open", version: 4, history: [],
+    };
+    const cards: AdminIssueCard[] = [{
+      ...base, analysis: { outcome: "deferred", source: "system", recovered: 0, pendingCost: 0, at: to, reason: "budget_or_capacity" },
+    }, {
+      ...base, cardId: "pending", category: "model", reasonCode: "timeout", stage: "primary",
+      analysis: { outcome: "investigate", source: "model", recovered: 4, pendingCost: 2, at: to, confidence: 0.95,
+        note: "<b>plain text</b>", nextStep: "Check receipt", reason: "<b>unknown reason</b>" },
+    }, {
+      ...base, cardId: "watch", category: "model", reasonCode: "timeout", stage: "primary", status: "observing",
+      analysis: { outcome: "recovered", source: "evidence", recovered: 23, pendingCost: 0, at: to },
+    }, {
+      ...base, cardId: "old", status: "resolved",
+      history: [{ action: "resolve", actor: "admin", at: to, verification: "checked receipt" }],
+    }];
+    await page.route("**/api/admin/global/analytics?*", (route) => {
+      const days = new URL(route.request().url()).searchParams.get("window") === "7d" ? 7 : 1;
+      return route.fulfill({ json: { from: to - days * day, to } });
+    });
+    const queries: URLSearchParams[] = [];
+    await page.route("**/api/admin/improvements?*", (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      queries.push(query);
+      const status = query.get("status");
+      const items = cards.filter((card) => status === "all" || status === card.status);
+      return route.fulfill({ json: { items, total: items.length } });
+    });
+    await root.getByTestId("analytics-issues").click();
+    const filter = root.getByTestId("issue-filter");
+    const count = root.getByTestId("issue-count");
+    await expect(filter).toHaveValue("open");
+    await expect(count).toHaveText((zh ? "问题卡片数" : "Issue cards") + " · 2");
+    expect(Object.fromEntries(queries.at(-1)!)).toMatchObject({ workspace, status: "open", from: String(to - day), to: String(to) });
+    await expect(root.locator("[data-card-id=open-card]")).toContainText((zh ? "累计发生次数" : "Lifetime occurrences") + " 23");
+    await expect(root).toContainText(zh ? "投递结果不明" : "Delivery is unconfirmed");
+    await expect(root).toContainText(zh ? "稍后重试" : "retry later");
+    const pending = root.locator("[data-card-id=pending]");
+    await expect(pending).toContainText(zh ? "恢复次数 4" : "Recoveries 4");
+    await expect(pending).toContainText(zh ? "费用待核次数 2" : "Calls awaiting cost reconciliation 2");
+    await expect(pending).toContainText(zh ? "尚未确认是否扣费" : "Charges are still unconfirmed");
+    await expect(pending).toContainText("<b>plain text</b>");
+    await expect(pending).toContainText("<b>unknown reason</b>");
+    await expect(pending.locator("b")).toHaveCount(0);
+    await expect(pending).toContainText("Check receipt");
+    await root.getByLabel(zh ? "时间范围" : "Time range").selectOption("7d");
+    await expect.poll(() => queries.at(-1)?.get("from")).toBe(String(to - 7 * day));
+    await filter.selectOption("observing");
+    const watch = root.locator("[data-card-id=watch]");
+    await expect(watch).toContainText(zh ? "尚未人工关闭" : "No one has closed it manually");
+    await expect(watch).toContainText(zh ? "恢复次数 23" : "Recoveries 23");
+    const manual = watch.getByTestId("issue-manual");
+    await expect(manual.locator("button").first()).toBeHidden();
+    await manual.locator("summary").click();
+    await expect(manual.locator("button:visible")).toHaveCount(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await filter.selectOption("all");
+    await expect(root.locator("[data-card-id]")).toHaveCount(4);
+    await filter.selectOption("resolved");
+    await expect(root.locator("[data-card-id]")).toHaveCount(1);
+    const old = root.locator("[data-card-id=old]");
+    await expect(old).toContainText(zh ? "暂无自动分析结果" : "No automated analysis yet");
+    await old.locator("summary").first().click();
+    await expect(old.getByText(/checked receipt/u)).toBeVisible();
+  });
+
+  test("edits finding diagram settings in a channel preview on desktop and narrow viewport", async ({ page }, info) => {
+    const zh = info.project.name === "narrow";
+    await loginAsAdmin(page, { workspace: "browser-feedback", locale: zh ? "zh-CN" : "en", tab: "config" });
+    await page.getByTestId("config-group").selectOption("outputs");
+    await page.locator('details[data-field="outputs.channels.0"] > summary').click();
+    await page.locator('details[data-field="outputs.channels.0.diagram"] > summary').click();
+    const preview = page.getByTestId("diagram-policy-preview");
+    await expect(preview).toContainText("Mermaid");
+    await page.locator('select[data-field="outputs.channels.0.diagram.mode"]').selectOption("ascii");
+    await page.locator('select[data-field="outputs.channels.0.diagram.labels"]').selectOption("masked");
+    await expect(preview).toContainText("ASCII");
+    const draft = page.getByTestId("config-draft-input");
+    await expect(draft).not.toHaveValue(/token_env|app_secret_env/u);
+    const result = page.waitForResponse((response) => response.url().includes("/admin/config/preview"));
+    await page.getByTestId("config-preview-btn").click();
+    expect((await result).status()).toBe(200);
+    await expect(page.getByTestId("config-diff-table")).toContainText("ascii");
+    const plugin = page.locator('input[data-field="outputs.channels.0.plugin_id"]');
+    await plugin.fill("@aicr/plugin-integration-wecom");
+    await plugin.press("Tab");
+    const mode = page.locator('select[data-field="outputs.channels.0.diagram.mode"]');
+    await mode.selectOption("auto");
+    await expect(preview).toContainText(zh ? "另发一条" : "separate image");
+    await page.locator('select[data-field="outputs.channels.0.diagram.max_messages"]').selectOption("1");
+    await expect(preview).toContainText("ASCII");
+    expect(JSON.parse(await draft.inputValue()).outputs.channels[0].diagram.max_messages).toBe(1);
+    await expect(page.getByTestId("config-publish-btn")).toBeDisabled();
+  });
+
+  test("opens finding diagrams, pins evidence and reviews feedback on desktop and narrow viewport", async ({ page }, info) => {
+    const zh = info.project.name === "narrow";
+    const runId = "diagram-" + info.project.name;
+    const reportId = "report-" + runId;
+    const findingId = "a".repeat(16);
+    const run = { runId, workspaceUid: "default", targetId: "sample", repositoryId: "browser/review",
+      createdAt: 1, updatedAt: 2, status: "completed" };
+    const panel = { findingId, number: 2, severity: "high", kind: "flow", risk: "new", title: "Retry path",
+      nodes: [{ id: "retry", kind: "function", label: "retry()" }, { id: "charge", kind: "function", label: "charge()" }],
+      edges: [{ id: "old", from: "retry", to: "charge", kind: "call", version: "base", label: "checked" },
+        { id: "new", from: "retry", to: "charge", kind: "call", version: "head", label: "unchecked" }] } as const;
+    const graph: DiagramView = { runId, reportId, version: "1", digest: "b".repeat(64), incomplete: true, totalFindings: 4,
+      panels: [panel, { ...panel, findingId: "c".repeat(16), number: 3, kind: "sequence", title: "Race",
+        edges: panel.edges.map((edge, index) => ({ ...edge, kind: "message", step: index + 1, version: "head" })) },
+      { ...panel, findingId: "d".repeat(16), number: 4, kind: "state", title: "Late event", constraint: "No overwrite",
+        edges: [{ ...panel.edges[1], kind: "transition" }] }],
+      channels: [{ channel: "wecom", destination: "team", format: "png", messages: 2, panelIds: [findingId],
+        receiptState: "confirmed", body: "Masked notification", imageState: "rejected", imageBytes: 68,
+        pngBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" },
+      { channel: "github", destination: "repo", format: "ascii", messages: 1, panelIds: [findingId],
+        suspended: true, diagramText: "[risk] retry -> charge", body: "Repo notice" }] };
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    const reads: string[] = [];
+    let sourceStatus = 200;
+    let missing = false;
+    await page.route("**/api/admin/runs**", (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname.endsWith("/runs")) return route.fulfill({ json: { items: [run] } });
+      if (pathname.endsWith("/report")) return route.fulfill({ json: { report: { reportId, summary: "Independent report",
+        findings: [{ title: "Retry path", severity: "high", file: "new.ts", line: 11 }] }, deliveries: [] } });
+      if (pathname.endsWith("/diagram/source")) {
+        reads.push(searchParams.toString());
+        const base = searchParams.get("edge") === "old";
+        return route.fulfill({ status: sourceStatus, json: sourceStatus !== 200 ? { code: "denied" } :
+          { side: base ? "base" : "head", file: base ? "before.ts" : "new.ts", revision: base ? "pinned-base" : "pinned-head",
+            firstLine: 10, line: 11, text: "read()\ncharge()" } });
+      }
+      if (pathname.endsWith("/diagram")) return route.fulfill({ status: missing ? 404 : 200, json: missing ? {} : graph });
+      if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+      if (pathname.endsWith(runId)) return route.fulfill({ json: run });
+      return route.fulfill({ json: { allowed: [], targets: [] } });
+    });
+    let canSubmit = true;
+    let canReview = false;
+    let item: DiagramFeedbackItem | undefined;
+    const writes: object[] = [];
+    await page.route("**/api/admin/feedback/diagram**", (route) => {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        writes.push(body);
+        item = item ? { ...item, status: "confirmed", scope: "relation", reason: body.reason, version: 2 } :
+          { id: "c".repeat(64), version: 1, at: 1234, runId, reportId, provider: "local", category: "incorrect", text: body.text,
+            digest: graph.digest, panelIds: [findingId], findingId, elementId: body.elementId, format: "report", status: "pending" };
+        return route.fulfill({ json: item });
+      }
+      return route.fulfill({ json: { canSubmit, canReview, items: item ? [item] : [], summary: {
+        active: item ? 1 : 0, pending: item?.status === "pending" ? 1 : 0, diagrams: item ? 1 : 0, confirmed: item?.status === "confirmed" ? 1 : 0,
+        unresolved: 0, unresolvedReasons: {}, revoked: 0, corrected: 0, dismissed: 0 } } satisfies DiagramFeedbackView });
+    });
+    await loginAsAdmin(page, { workspace: "default" });
+    const query = new URLSearchParams({ workspace: "default", locale: zh ? "zh-CN" : "en", run: runId, report: reportId });
+    await page.goto("/admin?" + query + "#live");
+    const diagram = page.getByTestId("review-diagram");
+    const svg = diagram.locator("svg");
+    await expect(svg.locator("[data-panel]")).toHaveCount(3);
+    await expect(diagram).toContainText(zh ? "覆盖不完整" : "Coverage is incomplete");
+    const width = Number(await svg.getAttribute("width"));
+    await page.getByTestId("diagram-plus").click();
+    expect(Number(await svg.getAttribute("width"))).toBeGreaterThan(width);
+    await diagram.getByRole("button", { name: "#2 · Retry path" }).click();
+    await expect(svg.locator("[data-panel]")).toHaveCount(1);
+    const sides = diagram.getByLabel(zh ? "版本" : "Revision", { exact: true });
+    await sides.selectOption("base");
+    await expect(svg.locator('[data-element="new"]')).toHaveCount(0);
+    const old = svg.locator('[data-element="old"]');
+    await old.hover();
+    await expect(page.getByTestId("diagram-selection")).toContainText("checked");
+    await old.focus();
+    await old.press("Enter");
+    const source = page.getByTestId("diagram-source");
+    await expect(source).toContainText("before.ts:11");
+    await expect(source).toContainText("pinned-base");
+    await expect(source.locator("mark")).toContainText("charge()");
+    await sides.selectOption("head");
+    const edge = svg.locator('[data-element="new"]');
+    await edge.click();
+    await expect(source).toContainText("pinned-head");
+    expect(reads).toEqual(["findingId=" + findingId + "&edge=old", "findingId=" + findingId + "&edge=new"]);
+    const previews = page.getByTestId("diagram-previews");
+    await previews.locator("summary").click();
+    await expect(previews.locator("img")).toBeVisible();
+    await previews.locator("select").selectOption("1");
+    await expect(previews).toContainText("retry -> charge");
+    await expect(previews).not.toContainText("Masked notification");
+    await expect(previews).toContainText(zh ? "暂停复用" : "Reuse suspended");
+    await page.getByTestId("diagram-submit").locator("textarea").fill("Revisit this condition");
+    await page.getByTestId("diagram-submit-button").click();
+    await expect(page.getByTestId("diagram-feedback")).toContainText("Revisit this condition");
+    expect(writes[0]).toMatchObject({ runId, reportId, digest: graph.digest, category: "incorrect",
+      findingId, elementId: "new", text: "Revisit this condition", requestId: expect.any(String) });
+    await expect(page.getByTestId("diagram-review")).toHaveCount(0);
+    sourceStatus = 403;
+    await edge.click();
+    await expect(source).toContainText(zh ? "没有该修订" : "do not have permission");
+    await expect(source).not.toContainText("charge()");
+    await expect(diagram.locator("button[data-edge=new]")).toBeDisabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    canReview = true;
+    canSubmit = false;
+    await switchTab(page, "analytics");
+    await page.getByTestId("analytics-diagrams").click();
+    const review = page.getByTestId("diagram-review");
+    await review.locator("textarea").fill("Invalid path");
+    await review.locator("button").click();
+    await expect(page.locator("[data-analytics-root]")).toContainText("Invalid path");
+    expect(writes[1]).toEqual({ id: "c".repeat(64), action: "confirm", scope: "relation", expectedVersion: 1, reason: "Invalid path" });
+    await switchTab(page, "live");
+    await expect(page.getByTestId("diagram-review")).toBeVisible();
+    await expect(page.getByTestId("diagram-submit")).toHaveCount(0);
+    missing = true;
+    await page.reload();
+    await expect(page.getByTestId("full-report")).toHaveText("Independent report");
+    await expect(diagram.locator("svg")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("starts and stops a Hook trial from preview on desktop and narrow viewport", async ({ page }, info) => {
+    const workspace = "plugins-" + info.project.name;
+    const zh = info.project.name === "narrow";
+    const posts: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && /\/api\/admin\/(?:hooks|config)\//u.test(request.url())) posts.push(request.url());
+    });
+    await loginAsAdmin(page, { workspace, locale: zh ? "zh-CN" : "en", tab: "config" });
+    await page.getByTestId("config-hook-trials").click();
+    await expect(page.getByTestId("analytics-trials")).toHaveAttribute("aria-pressed", "true");
+    const version = page.getByTestId("trial-version");
+    await version.fill("preview-v1");
+    await page.getByTestId("trial-add").click();
+    await page.getByTestId("trial-form").getByLabel(zh ? "候选决策" : "Candidate decision").selectOption("patch");
+    await page.getByTestId("trial-form").getByLabel(zh ? "消息上限" : "Message limit").fill("1");
+    await page.getByTestId("trial-preview").click();
+    await expect(page.getByTestId("trial-start")).toBeVisible();
+    await version.fill("preview-v2");
+    await expect(page.getByTestId("trial-start")).toHaveCount(0);
+    await page.getByTestId("trial-preview").click();
+    expect(posts).toHaveLength(0);
+    const starting = page.waitForResponse((response) => response.url().endsWith("/hooks/trials/start"));
+    await page.getByTestId("trial-start").click();
+    const started = await starting;
+    expect(started.status()).toBe(200);
+    expect(started.request().postDataJSON()).toMatchObject({ candidateVersion: "preview-v2", sampleRate: 0.1, maxReviews: 50,
+      operations: ["delivery.prepare"], channels: [], rules: [{ action: "patch", limits: { maxMessages: 1 } }] });
+    await expect(page.getByTestId("trial-impact")).toContainText(zh ? "暂计影响报告" : "Provisional impact report");
+    await expect(page.getByTestId("trial-decisions")).toContainText(zh ? "暂无可比样本" : "No comparable samples");
+    const stopping = page.waitForResponse((response) => response.url().endsWith("/hooks/trials/stop"));
+    await page.getByTestId("trial-stop").click();
+    const stopped = await stopping;
+    expect(stopped.status()).toBe(200);
+    const view = await stopped.json() as HookTrialView;
+    expect(view.report?.endReason).toBe("stopped");
+    await expect(page.getByTestId("trial-impact")).toContainText(zh ? "最终影响报告" : "Final impact report");
+    expect(posts).toHaveLength(2);
+
+    // Populate an authorized history response with comparative facts without creating any real sends.
+    const totals = { ...view.report!.totals, comparable: 4, formalAllowed: 4, candidateAllowed: 3, candidateDenied: 1,
+      addedDenials: 1, addedDenialRate: 0.25, limitChanges: 1, changedMessages: 1, affectedOperations: 2, affectedReviews: 1 };
+    let access = "full";
+    await page.route("**/api/admin/hooks/trials?*", (route) => {
+      if (access === "revoked") return route.fulfill({ status: 403, json: { code: "denied" } });
+      return route.fulfill({ json: { ...view, report: { ...view.report!, totals, sampled: 1, completed: 1, eligible: 1,
+        rows: [{ ...totals, operation: "delivery.prepare", channel: "wecom" }] },
+        details: access === "expired" ? [] : [{ runId: "sample", operationId: "prepare", attemptId: "first",
+          operation: "delivery.prepare", channel: "wecom", formal: "allow", candidate: "allow", decision: "limits_changed",
+          firstDifference: "policy-1", formalLimits: { maxMessages: 2 }, candidateLimits: { maxMessages: 1 } }] } satisfies HookTrialView });
+    });
+    await page.getByTestId("trial-refresh").click();
+    await expect(page.getByTestId("trial-decisions")).toContainText("1/4 · 25%");
+    await expect(page.getByTestId("trial-differences")).toContainText("policy-1");
+    await expect(page.getByTestId("trial-differences").getByRole("link")).toHaveAttribute("href", /run=sample&hook=first#live/u);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    access = "expired";
+    await page.getByTestId("trial-refresh").click();
+    await expect(page.getByTestId("trial-differences")).toHaveCount(0);
+    await expect(page.getByTestId("trial-impact")).toContainText("preview-v2");
+    access = "revoked";
+    await page.getByTestId("trial-refresh").click();
+    await expect(page.getByTestId("trial-impact")).toHaveCount(0);
+    await expect(page.locator("[data-analytics-root]")).toContainText(zh ? "无权限" : "Denied");
+    await expect(page.getByTestId("trial-form")).toHaveCount(0);
+  });
+
+  test("resumes the Hook chain and keeps observer failures separate on desktop and narrow viewport", async ({ page }, info) => {
+    const runId = "hook-" + info.project.name;
+    const run = { runId, workspaceUid: "default", targetId: "preview", repositoryId: "test/project",
+      createdAt: 1, updatedAt: 2, status: "completed" };
+    const step = { seq: 1, phase: "before", instanceId: "size-policy", version: "1.0.0", decision: "patch",
+      changes: { maxBodyBytes: 512 }, elapsedMs: 3, timeoutMs: 20, required: true };
+    const base = { startedAt: 3, state: "settled", hostMs: 5, commitMs: 1, observerFailures: 0,
+      recordVersion: 3, channel: "wecom", destination: "team-chat", afterFinishedAt: 20,
+      policy: { revision: "a".repeat(64), steps: [] } };
+    const prepare = { ...base, operation: "delivery.prepare", operationId: "prepare", attemptId: "first",
+      policy: { revision: "a".repeat(64), initialLimits: { maxBodyBytes: 2048 }, steps: [step] },
+      outcome: { state: "ok", value: { format: "text", bodyBytes: 509, reason: "budget_exceeded" } } };
+    const send = { ...base, operation: "delivery.send", operationId: "send", attemptId: "sent", parentId: "prepare",
+      outcome: { state: "ok", value: { receiptState: "unknown" } }, observerFailures: 1,
+      policy: { revision: "b".repeat(64), steps: [{ ...step, phase: "after", elapsedMs: 20,
+        instanceId: "slow-observer", decision: "timed_out", reasonCode: "timeout", changes: undefined }] } };
+    const reconcile = { ...base, operation: "delivery.reconcile", operationId: "query", attemptId: "confirmed", parentId: "send",
+      outcome: { state: "ok", value: { receiptState: "confirmed" } } };
+    const image = { ...base, operation: "delivery.send", operationId: "picture", attemptId: "image", part: "image",
+      outcome: { state: "ok", value: { receiptState: "rejected" } } };
+    let mode = "unknown";
+    let pages = 0;
+    let resumed = false;
+    await page.route("**/api/admin/hooks/trials?*", (route) => {
+      const id = new URL(route.request().url()).searchParams.get("runId");
+      return route.fulfill({ json: { history: [], details: id === runId ? [{ runId, operationId: "prepare", attemptId: "first",
+        operation: "delivery.prepare", channel: "wecom", formal: "allow", candidate: "deny",
+        decision: "added_denial", firstDifference: "candidate-policy" }] : [] } });
+    });
+    await page.route("**/api/admin/runs**", async (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname.endsWith("/runs")) return route.fulfill({ json: { items: [run] } });
+      if (pathname.endsWith("/hooks/stream")) {
+        if (mode === "expired") return route.fulfill({ status: 410, json: { code: "expired" } });
+        const first = ++pages === 1;
+        resumed ||= searchParams.get("cursor") === "first";
+        const items = first ? [prepare] : mode === "unknown" ? [prepare, send] : [image, reconcile, send, prepare];
+        const data = { runId, missing: 0, details: mode !== "limited", next: first ? "first" : undefined,
+          items: mode === "limited" ? items.map((item) => ({ ...item, policy: undefined })) : items };
+        return route.fulfill({ contentType: "text/event-stream", body: "event: hooks.page\ndata: " + JSON.stringify(data) + "\n\n" });
+      }
+      if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
+      if (pathname.endsWith(runId)) return route.fulfill({ json: run });
+      return route.fulfill({ json: { allowed: [], targets: [] } });
+    });
+    await loginAsAdmin(page, { workspace: "default", tab: "analytics" });
+    const liveBaseline = page.waitForResponse((response) => response.url().includes("/hooks/performance?"));
+    await page.getByTestId("analytics-hooks").click();
+    expect((await liveBaseline).status()).toBe(200);
+    const current = { calls: 101, successes: 99, denials: 0, failures: 0, timeouts: 1, cancellations: 1, unknown: 0,
+      missingTimings: 0, samples: 100, timeoutRate: 0.01, p50Ms: 1, p95Ms: 5, p99Ms: 20, overflow: [], firstAt: 11, lastAt: 18 };
+    await page.route("**/api/admin/hooks/performance?*", (route) => route.fulfill({ json: {
+      period: "24h", previousFrom: 0, from: 10, to: 20, maxBucketMs: 100, truncated: false,
+      rows: [{ instanceId: "size-policy", operation: "delivery.prepare", phase: "before", version: "1.0.0", channel: "wecom",
+        revision: "a".repeat(64), timeoutMs: 20, histogramVersion: 1, current, previous: null,
+        delta: { p50Ms: null, p95Ms: null, p99Ms: null, timeoutRatePoints: null }, reasons: ["no_baseline"],
+        sample: { runId, attemptId: "first" } }],
+    } satisfies HookPerformanceView }));
+    const analytics = page.locator("[data-analytics-root]");
+    await analytics.getByRole("button", { name: "Refresh", exact: true }).click();
+    const perf = page.getByTestId("hook-performance-row");
+    await expect(perf.locator("tbody tr").first().locator("td")).toHaveText([
+      "Current", "101", "100", "1.0%", "1", "5", "20", "99", "0", "0", "1", "1", "0", "0",
+    ]);
+    await expect(analytics).toContainText("No baseline");
+    await analytics.getByRole("searchbox").fill("absent");
+    await expect(perf).toHaveCount(0);
+    await analytics.getByRole("searchbox").fill("wecom");
+    await analytics.getByRole("link", { name: "View execution chain" }).click();
+    const chain = page.getByTestId("hook-chain");
+    await expect(page.locator('[data-run-tab="hooks"]')).toHaveAttribute("aria-selected", "true");
+    await expect(chain.locator("[data-attempt]")).toHaveCount(2);
+    expect(resumed).toBe(true);
+    await expect(chain).toContainText("2048 → 512");
+    await expect(chain).toContainText("Presentation limit exceeded");
+    await expect(chain.getByTestId("trial-differences")).toContainText("candidate-policy");
+    const first = chain.locator('[data-attempt="first"] > summary');
+    await expect(first).toBeFocused();
+    await first.press("Enter");
+    await expect(chain.locator('[data-attempt="first"]')).not.toHaveAttribute("open");
+    mode = "confirmed";
+    await expect(chain.locator("h4")).toContainText("Body · Delivered");
+    await expect(chain.locator("h4")).toContainText("Image · Delivery rejected");
+    await expect(chain.locator('[data-attempt="confirmed"]')).toContainText("Original send attempt sent");
+    await expect(chain.locator('[data-attempt="sent"]')).toContainText("Unknown");
+    await expect(chain.locator('[data-attempt="sent"]')).toContainText("Timed out");
+    await chain.getByLabel("Plugin instance").selectOption("slow-observer");
+    await expect(chain.locator("[data-attempt]")).toHaveCount(1);
+    await page.getByTestId("lang-zh").click();
+    await expect(chain).toContainText("观察异常");
+    await expect(chain.locator("[data-attempt]")).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    mode = "limited";
+    await expect(chain).toContainText("config:read");
+    await expect(chain).not.toContainText("slow-observer");
+    await expect(chain.getByTestId("trial-differences")).toHaveCount(0);
+    mode = "expired";
+    await expect(chain).toContainText("已过期");
+    await expect(chain.locator("[data-attempt]")).toHaveCount(0);
   });
 
   test("keeps 10,000 events contiguous with out-of-order SSE and bounded DOM on desktop and narrow viewport", async ({ page }, info) => {

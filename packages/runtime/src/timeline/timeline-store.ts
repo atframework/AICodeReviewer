@@ -8,7 +8,7 @@ import {
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
 import type { ReusedAttemptOrigin, TimelineEventHeader, TimelineNodeState } from "@aicr/plugin-sdk/contracts/live";
-import type { BlobStore, StateCommit, StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { BlobStore, StateCommit, StatePrecondition, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
 const RUN_TIMELINE_META = "timeline_run_meta";
 const TIMELINE_EVENTS = "timeline_events";
@@ -88,6 +88,8 @@ export interface TimelineRunMeta {
   readonly privateVersions?: Readonly<Record<string, string>>;
 }
 
+type PurgeRun = (meta: TimelineRunMeta, condition: StatePrecondition, call: Call) => Promise<void>;
+
 export interface TimelineAccessAuditRecord {
   readonly auditId: string;
   readonly runId: string;
@@ -115,6 +117,7 @@ export class TimelineStore {
   private readonly now: () => number;
   private readonly retentionDays: (workspaceUid: WorkspaceUid) => number;
   private readonly detailCollections: readonly string[];
+  private readonly onPurgeRun: PurgeRun | undefined;
   private readonly onSetRunScopeExpiry?: (scope: string, expiresAt: number) => void | Promise<unknown>;
   private readonly onDestroyRunScope?: (scope: string) => void | Promise<unknown>;
   private readonly authorizeContentScope?: (scope: string, call: Call) => Promise<void>;
@@ -125,6 +128,8 @@ export class TimelineStore {
     readonly now?: () => number;
     readonly retentionDays?: (workspaceUid: WorkspaceUid) => number;
     readonly detailCollections?: readonly string[];
+    /** Conditional cleanup for associated rows which cannot be deleted solely by prefix. */
+    readonly onPurgeRun?: PurgeRun;
     readonly onSetRunScopeExpiry?: (scope: string, expiresAt: number) => void | Promise<unknown>;
     readonly onDestroyRunScope?: (scope: string) => void | Promise<unknown>;
     readonly authorizeContentScope?: (scope: string, call: Call) => Promise<void>;
@@ -134,6 +139,7 @@ export class TimelineStore {
     this.now = options.now ?? Date.now;
     this.retentionDays = options.retentionDays ?? (() => 7);
     this.detailCollections = options.detailCollections ?? [];
+    this.onPurgeRun = options.onPurgeRun;
     if (options.onSetRunScopeExpiry) {
       this.onSetRunScopeExpiry = options.onSetRunScopeExpiry;
     }
@@ -563,6 +569,7 @@ export class TimelineStore {
               if (!rows.next) break;
             }
           }
+          await this.onPurgeRun?.(meta, condition, call);
           // Earlier batches are safe to delete again after a crash. Only the final batch marks completion.
           for (;;) {
             const events = await this.stateStore.scan<TimelineEventHeader>(

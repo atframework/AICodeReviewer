@@ -12,6 +12,8 @@ Slack、Discord 和 Telegram 支持 Bot API 报告和四种授权审查命令，
 [Telegram](/zh-cn/integrations/telegram/) 指南。连接统一配置在 `im.connections`，
 目的地显式指定，命令通过 HTTP callback 接收。
 
+在 `plugin_platform.workspaces.<id>.outputs.channels[]` 下配置的通道请参阅[评审图示](/zh-cn/configuration/outputs/#评审图示)。这类通道用 `diagram.feishu_upload` 配置飞书图片上传，用 `diagram.max_messages` 限制企业微信消息条数。下文示例使用单独的 `outputs` 和 `im.connections` 配置。
+
 ## 飞书
 
 ### 1. 创建自定义机器人

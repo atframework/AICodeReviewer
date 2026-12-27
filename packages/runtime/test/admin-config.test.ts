@@ -46,6 +46,39 @@ afterEach(() => {
 });
 
 describe("B3 managed revisions", () => {
+  it("retains an approved diagram uploader only on its original Feishu webhook across channel edits", async () => {
+    const db = createSqliteStorageBundle({ dbPath: ":memory:" });
+    after.push(() => db.close());
+    const channel = { id: "notify", plugin_id: "@aicr/plugin-integration-feishu" };
+    const binding = { app_id: "cli_review", tenant_id: "team", scope: "im:resource:upload" };
+    const approved = { ...binding, app_secret_env: "APPROVED_UPLOAD_SECRET" };
+    const baseline = pluginPlatformConfigSchema.parse({ plugin_platform: {
+      schema_version: "1.0.0", defaults: {}, workspaces: { a: { outputs: { channels: [{
+        ...channel, webhook_url_env: "TEAM_WEBHOOK", diagram: { feishu_upload: approved },
+      }] } } },
+    } });
+    const runtime = createRuntimeConfig({ baseline, store: db.configStore });
+    const run = request(runtime);
+    const preview = (diagram: object, overrides = {}) => run("preview", {
+      payload: { outputs: { channels: [{ ...channel, ...overrides, diagram }] } },
+    });
+    for (const mode of ["off", "auto"]) {
+      const candidate = await preview({ mode, ...(mode === "auto" && { feishu_upload: binding }) });
+      expect(JSON.stringify(candidate)).not.toContain("APPROVED_UPLOAD_SECRET");
+      await run("publish", candidate);
+      expect(runtime.current().plugin_platform.workspaces.a?.outputs?.channels[0]).toMatchObject({
+        ...channel, webhook_url_env: "TEAM_WEBHOOK", diagram: { mode, feishu_upload: approved },
+      });
+    }
+    for (const change of [{ tenant_id: "other" }, { scope: "im:resource" }, { app_id: "cli_other" },
+      { app_secret_env: "OTHER_SECRET" }]) {
+      await expect(preview({ feishu_upload: { ...binding, ...change } })).rejects.toMatchObject({ code: ErrorCode.Denied });
+    }
+    await expect(preview({ feishu_upload: binding }, { id: "other" })).rejects.toMatchObject({ code: ErrorCode.Denied });
+    await expect(preview({ feishu_upload: binding }, { webhook_url: "https://example.org/new" }))
+      .rejects.toMatchObject({ code: ErrorCode.Denied });
+  });
+
   it("C01 restores a v1.2 head under its exact prior defaults until an admin confirms the migration", async () => {
     const { runtime, db, run } = sqlite();
     const prior = structuredClone(baseline);

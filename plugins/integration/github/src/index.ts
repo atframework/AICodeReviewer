@@ -18,7 +18,7 @@ import type {
   Route,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, REVIEW_COMMENT_BYTES, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 import { githubFeedback } from "./feedback.js";
@@ -91,7 +91,7 @@ export function renderGithubReviewComment(report: Omit<DeliveryNotice, "findings
   const findings = report.findings
     .map((finding) => `- **[${finding.severity.toUpperCase()}]** \`${finding.file}:${finding.line}\` — ${finding.title} (\`${finding.fingerprint}\`)`)
     .join("\n");
-  return formatDeliveryNotice(`### ${loc["github.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || (report.uncoveredNodes?.length ? "" : loc["github.review.no_issues"])}`, 60_000, report);
+  return formatDeliveryNotice(`### ${loc["github.review.header"]} (${report.revision.slice(0, 12)})\n\n${report.summary}\n\n${findings || (report.uncoveredNodes?.length ? "" : loc["github.review.no_issues"])}`, REVIEW_COMMENT_BYTES, report);
 }
 
 export function verifyGithubLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {

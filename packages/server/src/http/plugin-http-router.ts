@@ -108,6 +108,8 @@ export interface PluginHttpRouterOptions {
       readonly route: MountedRouteSummary;
       readonly envelope: Envelope;
       readonly principal: Principal;
+      /** Host-only, after resolving the verified workspace and repository. */
+      readonly markAuthorized: (intent: ReviewIntent, refKind?: "branch" | "tag") => void;
     },
     call: Call,
   ) => Promise<Receipt>;
@@ -447,6 +449,7 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         return true;
       }
       const pinId = `plugin-http-${randomUUID()}`;
+      let authorized: Pick<IngressEventReport, "workspaceId" | "instanceId" | "repositoryId" | "eventType"> | undefined;
 
       try {
         const pin = options.pluginHost.acquireRunPin(pinId, route.workspaceId, route.generation);
@@ -527,7 +530,18 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
 
         const intents = await paired("ingress.normalize", () => route.trigger.normalize({ envelope, principal }, call));
         const receipt = await paired("ingress.accept",
-          () => options.onIntents(intents, { route: toSummary(route), envelope, principal }, call),
+          () => options.onIntents(intents, {
+            route: toSummary(route), envelope, principal,
+            markAuthorized(intent, refKind) {
+              if (route.authMode === "none" || intents.length !== 1 || intents[0] !== intent) return;
+              authorized = {
+                workspaceId: intent.workspaceId as WorkspaceId,
+                instanceId: intent.sourceInstanceId as InstanceId,
+                repositoryId: intent.repositoryId,
+                eventType: `${intent.targetKind}:${intent.action}` + (refKind ? ":" + refKind : ""),
+              };
+            },
+          }, call),
           (accepted) => accepted.id,
         );
         const reply = await dispatch(() => route.trigger.ack(receipt, call));
@@ -565,8 +579,12 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
           const code = err instanceof SdkError ? err.code : ErrorCode.InternalError;
           const httpStatus = ROUTE_FAILURE_STATUS[code] ?? 500;
           const reasonCode = err instanceof SdkError ? err.messageKey : "plugin_route_failed";
+          const target = authorized && code !== ErrorCode.Denied && code !== ErrorCode.HookDenied &&
+            route.generation === options.pluginHost.getActiveGeneration() &&
+            options.pluginHost.isAuthorized(authorized.workspaceId, authorized.instanceId) ? authorized : undefined;
           await reportIngress({
             at: now(), workspaceId: route.workspaceId, instanceId: route.instanceId, contributionId: route.contributionId,
+            ...target,
             method, path: rawPath, status: "rejected", reasonCode, httpStatus,
           });
           sendJson(res, httpStatus, { code, message: reasonCode });

@@ -19,7 +19,7 @@ import type {
   Route,
   Trigger,
 } from "@aicr/plugin-sdk/contracts/ingress";
-import { formatDeliveryNotice, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
+import { formatDeliveryNotice, REVIEW_COMMENT_BYTES, type Delivery, type DeliveryNotice, type Intent, type StoredIntent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { validateBilingualParity } from "@aicr/plugin-sdk/resources";
 import { gitlabFeedback } from "./feedback.js";
@@ -94,7 +94,7 @@ export function renderGitlabReviewNote(report: Omit<DeliveryNotice, "findings"> 
   const body = [`### ${heading} (${report.revision.slice(0, 12)})`, report.summary, details].filter(Boolean).join("\n\n")
     // GitLab treats slash lines in notes as commands. Review text must stay text.
     .replace(/(^|\r?\n)([\t ]*)\//gu, "$1$2\\/");
-  return formatDeliveryNotice(body, 60_000, report);
+  return formatDeliveryNotice(body, REVIEW_COMMENT_BYTES, report);
 }
 
 export function verifyGitlabLocales(): { readonly ok: boolean; readonly missing: readonly string[] } {

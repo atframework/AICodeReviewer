@@ -56,6 +56,7 @@ const TELEGRAM_TEXT_CHARS = 4096;
 
 export function telegramBotOutput(chatId: string) {
   return {
+    maxBodyBytes: TELEGRAM_TEXT_CHARS,
     payload(text: string, notice?: DeliveryNotice) {
       // Plain text can still turn an @username into a mention.
       const safeText = formatDeliveryNotice(text, TELEGRAM_TEXT_CHARS, notice, (value) => value.replace(/@(?=[a-z][a-z0-9_]{4,}\b)/giu, "＠"));

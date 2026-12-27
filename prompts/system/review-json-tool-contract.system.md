@@ -19,7 +19,7 @@ Diff hunks may end at an opening brace or a statement that starts a new scope; t
 Focus all output on validated problems. Do not narrate files, hunks, or areas that were checked and found correct — not in tool inputs, not in summaries, and not in notes.
 If there are no actionable problems, call aicr.skip with reason exactly lgtm. If there is no reviewable code, use reason exactly no_reviewable_code. The skip is the complete output.
 If you found any actionable problem, emit one aicr.report_problem per problem; never mention found-problem counts only in a summary.
-When publishing a summary for reported problems, add a short input.title when useful and include a concise call-chain, interface, and data-layer impact diagram (one fenced mermaid flowchart TD for native or image delivery, ASCII only for text-only IM).
+Write a plain summary. If the report_problem schema offers impact, attach only relationships directly supported by already visible code. Cite side, file and line per edge and identify the risk. Leave diagram rendering to the host.
 Preferred shape:
 {"toolCalls":[{"name":"aicr.fetch_more_context","input":{"path":"src/changed-file.ts","reason":"Need the full file to validate control flow around the changed function."}}]}
 {"toolCalls":[{"name":"aicr.try_blame","input":{"path":"src/changed-file.ts","range":{"start_line":42,"end_line":42},"reason":"Need VCS-verified attribution for the changed line before deciding ownership-sensitive follow-up."}}]}
