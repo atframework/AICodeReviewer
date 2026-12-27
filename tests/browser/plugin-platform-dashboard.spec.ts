@@ -499,7 +499,9 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       expect(response.ok()).toBe(true);
       const data = await response.json() as WorkspaceOperationsView;
       const counts = { comparable: 1, unavailable: 0, baselineOnly: 0, candidateOnly: 0, shared: 0, elapsedMs: 0 };
-      const study: WorkspaceOperationsView = { ...data, skillEvaluationSamples: { reviews: 20, pinnedChanges: 1, verifiedChecks: 1 }, evaluation: [
+      const study: WorkspaceOperationsView = { ...data,
+        budget: { ...data.budget, availableForPurposeMicros: { maintenance: 0 } },
+        skillEvaluationSamples: { reviews: 20, pinnedChanges: 1, verifiedChecks: 1 }, evaluation: [
         { ...counts, kind: "skill_improvement", arm: "candidate_filtered", independentObservations: 1 },
         { ...counts, kind: "skill_common_audit", arm: "both_empty", auditedObligations: 2, missedByBoth: 2,
           noGuidance: 1, filteredGuidance: 1, unresolvedObligations: 0 },
@@ -508,9 +510,12 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
         { ...counts, kind: "knowledge_agreement_audit", arm: "codegraph", auditedObligations: 3, missedByBoth: 2,
           unresolvedObligations: 1, packingChecks: 2, packingOmissions: 2 },
         { ...counts, kind: "knowledge_packing_trial", arm: "0", candidateOnly: 2 },
-      ], audits: [{ repository: "payments", revision: "1234567890abcdef", unitCoverage: 0.5,
-        verifiedUnits: 1, totalUnits: 2, blockedBudgetUnits: 1, sourceCheckedUnits: 1,
-        verifiedBytes: 20, totalBytes: 40, verifiedPartitions: 1, totalPartitions: 2,
+      ], audits: [{ repository: "payments", revision: "1234567890abcdef", unitCoverage: 1 / 52,
+        verifiedUnits: 1, totalUnits: 52, blockedBudgetUnits: 51, sourceCheckedUnits: 52,
+        verified: [{ unitId: "ok", path: "src/payments.ts", facts: 1 }],
+        failures: Array.from({ length: 51 }, (_, i) => ({ unitId: "waiting-" + i, path: "src/unit-" + i,
+          state: "blocked_budget", reason: "blocked_budget" })),
+        verifiedBytes: 20, totalBytes: 1040, verifiedPartitions: 1, totalPartitions: 2,
         obligationsChecked: 1, obligationsTotal: 2 }] };
       await route.fulfill({ response, json: study });
     });
@@ -537,9 +542,18 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       "aria-label",
       locale === "en" ? "Retrieval after knowledge updates" : "知识更新后的检索效果",
     );
-    await expect(page.locator("[data-knowledge-audits]")).toContainText(
-      locale === "en" ? "Verified 1/2 units" : "已核验 1/2 个单元",
-    );
+    const audits = page.locator("[data-knowledge-audits]");
+    await expect(audits).toContainText(locale === "en" ? "Verified 1/52 units" : "已核验 1/52 个单元");
+    await expect(audits).toContainText(locale === "en" ? "maintenance budget is exhausted" : "当前知识维护可用预算为零");
+    await expect(audits.locator("tbody")).toHaveCount(0);
+    await audits.locator("summary").first().click();
+    await expect(audits.getByTestId("audit-verified")).toContainText("src/payments.ts");
+    await audits.locator("summary").last().click();
+    const units = audits.getByTestId("audit-units");
+    await expect(units.locator("tbody tr")).toHaveCount(50);
+    await audits.getByRole("button", { name: locale === "en" ? "Next" : "下一页" }).click();
+    await expect(units.locator("tbody tr")).toHaveCount(1);
+    await expect(units).toContainText("src/unit-50");
     await expect(page.locator('[data-evaluation-kind="knowledge_external_score"]')).toContainText(
       locale === "en" ? "fixture.knowledge.scorer · 1 / 2, 1 comparable" : "fixture.knowledge.scorer · 1 / 2，1 次可比",
     );

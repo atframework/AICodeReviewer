@@ -34,6 +34,30 @@ it("K01 normalizes equivalent line endings and rejects conflicting facts for the
   await expect(extract("false")).rejects.toThrow(/audit_extraction_evidence_invalid/u);
 });
 
+it("K01 accepts line copies only when the entire pinned quote and its citation agree", async () => {
+  const extract = (quote: unknown) => extractWikiAuditObligations({
+    modelRef: "fixture", source, text: "  a\r\n\r\n\tb", firstLine: 17,
+    model: model({ facts: [{ question: "rule", fact: "true", quote, lineStart: 17, lineEnd: 19 }] }),
+  }, call);
+  const exact = await extract("  a\n\n\tb");
+  expect(await extract(["  a", "", "\tb"])).toEqual(exact);
+  for (const bad of [["  a", "\tb"], ["a", "", "\tb"], ["  a\n", "\tb"], ["  a", null, "\tb"]]) {
+    await expect(extract(bad)).rejects.toThrow(/evidence_invalid/u);
+  }
+});
+
+it("K01 binds a fact reference to one verified obligation and rejects conflicting text", async () => {
+  const add = { action: "add", title: "Rule", useExpectedFact: true, evidenceId: "e" };
+  const decide = (item: unknown, verified = true) =>
+    createLlmWikiJudge({ scope: "s", purpose: "formal", provider: model({ decisions: [item] }), patch: "x", modelRef: "fixture" })
+      .evaluateDelta({ entries: [], obligations: [{ id: "e", sourceRefs: [source], question: "q", relationType: "rule",
+        ...(verified ? { expectedFact: "exact" } : {}) }] }, call);
+  expect(await decide(add)).toEqual(await decide({ action: "add", title: "Rule", fact: "exact", evidenceId: "e" }));
+  await expect(decide(add, false)).rejects.toThrow(/wiki_judge_evidence_invalid/u);
+  await expect(decide({ ...add, fact: "wrong" })).rejects.toThrow(/wiki_judge_evidence_invalid/u);
+  await expect(decide({ ...add, evidenceId: "unrelated" })).rejects.toThrow(/wiki_judge_evidence_invalid/u);
+});
+
 it("K01 rejects contradictory actions, including unchanged updates, and unrelated evidence before publishing", async () => {
   const add = { action: "add", title: "Rule", fact: "true", evidenceId: "e" };
   const update = { ...add, action: "update", entryId: "prior" };

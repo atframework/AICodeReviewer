@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -294,6 +294,43 @@ describe("P03 — SQLite storage, encrypted filesystem blobs, local auth, native
         call,
       ),
     ).rejects.toThrow(ErrorCode.Denied);
+  });
+
+  it("keeps replay bytes and ranges across restarts for compressed checkpoints and legacy objects", async () => {
+    const rootDir = join(testDir, "snapshots");
+    const { blobStore } = createFilesystemBlobStore({ rootDir });
+    const call = makeCall();
+    const body = Buffer.from("检查点\n" + "a".repeat(8192) + "\n结束");
+    const digest = createHash("sha256").update(body).digest("hex");
+    for (const mediaType of ["application/json", "text/plain; charset=utf-8", "application/octet-stream"]) {
+      const { uploadId } = await blobStore.begin({ scope: "timeline:ws:run", mediaType }, call);
+      const { partRef } = await blobStore.part({ uploadId, index: 1, digest, body }, call);
+      const { version } = await blobStore.complete({ uploadId, parts: [partRef] }, call);
+      const dir = join(rootDir, "objects", version);
+      const file = join(dir, "record.json");
+      const meta = JSON.parse(readFileSync(file, "utf8"));
+      const stored = readFileSync(join(dir, "body.enc")).length;
+      const reader = createFilesystemBlobStore({ rootDir }).blobStore;
+      const read = async (range?: { start: number; end: number; unit: "bytes" | "lines" }) => {
+        const chunks = [];
+        for await (const part of reader.read({ version, ...(range ? { range } : {}) }, call)) chunks.push(part);
+        return Buffer.concat(chunks);
+      };
+      expect(await reader.head(version, call)).toMatchObject({ digest, byteLength: body.length, mediaType });
+      expect(await read()).toEqual(body);
+      expect(await read({ start: 2, end: 12, unit: "bytes" })).toEqual(body.subarray(2, 12));
+      expect((await read({ start: 3, end: 3, unit: "lines" })).toString()).toBe("结束");
+      if (mediaType === "application/octet-stream") {
+        expect(meta.compression).toBeUndefined();
+        expect(stored).toBe(body.length);
+      } else {
+        expect(stored).toBeLessThan(body.length / 4);
+        for (const invalid of [{ byteLength: 2 }, { byteLength: body.length + 1 }, { compression: "unknown" }]) {
+          writeFileSync(file, JSON.stringify({ ...meta, ...invalid }));
+          await expect(read()).rejects.toMatchObject({ messageKey: "errors.blob_corrupted" });
+        }
+      }
+    }
   });
 
   it("Encrypted Filesystem BlobStore & LocalKeyAndDeletionService (T19, T95): AES-256-GCM, range reads, expiry denial & backup-restore deletion replay", async () => {

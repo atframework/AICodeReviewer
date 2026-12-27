@@ -65,6 +65,13 @@ and late replies in `v12-retry-takeover.test.ts`.
 
 ## Background model calls
 
+A completed audit tick can contain only source checks. Compare the current
+schedule's cycle ID, verified receipts and per-purpose budget with carried
+reservations before claiming coverage. Preserve whitespace and the pinned
+line interval when accepting line arrays. Reject a copied fact without its
+matching obligation. See `v121-knowledge-conflicts.test.ts` and
+`v122-knowledge-audit.test.ts`.
+
 With zero evaluation budget, a fixed one-minute retry led to hundreds of
 claims per job without a provider call. For `review.evaluate` and extraction
 shadows only, use `backgroundRetryAt` on the same job. Its first delay is

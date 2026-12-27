@@ -32,6 +32,12 @@ On a small screen, expand **Menu** to view your account and role. Switching work
 12. **Improvements & global evaluation** brings together evaluations, feedback and issues from authorized projects.
 13. **Audit log** lists administrative events by type.
 
+## Why an audit can finish without adding entries
+
+In Knowledge, check the repository revision and cycle. A worker can finish a queue job after checking only the source. A unit counts as verified when model verification succeeds. It may contain no new facts or match an existing entry.
+
+Expand **Verified units in this cycle** for paths, fact counts and unit IDs. **Unverified units** shows reasons for blocked or failed work. Both tables show 50 rows per page. If the available budget is zero, check today's settled review costs, the maintenance allowance and outstanding reservations from earlier days. Reconcile uncertain charges before retrying.
+
 ## Find plugins and routes
 
 Switch between **Plugins** and **Routes**. Each page has 20 entries by default, with options for 50 or 100. Search by name, instance or path. Filter by type, method, status and workspace. Select a plugin name to see its full contributions, instance and available actions. Select the route count to open linked routes, then select a route owner to find its plugin. Use browser Back to return to the source page. Inventory or permission changes can reset the list to the first authorized page.

@@ -653,7 +653,30 @@ function mountDashboardApp() {
       }));
       element(`[data-evaluation-empty=${kind}]`).hidden = counts.length > 0;
     }
-    audits.replaceChildren(...(data.audits ?? []).map(({ unitCoverage: _coverage, failures, ...audit }) => {
+    // A single depot can have thousands of blocked units. Materialize one page only on expansion.
+    function unitTable<T>(title: string, id: string, headers: string[], rows: readonly T[], cells: (row: T) => string[]) {
+      const details = el("details", {}, el("summary", {}, title + " · " + rows.length));
+      const panel = el("div");
+      details.append(panel);
+      let start = 0;
+      const size = 50;
+      function show() {
+        panel.replaceChildren();
+        if (!details.open) return;
+        if (rows.length > size) {
+          const previous = action(t("inventory.previous"), () => { start -= size; show(); });
+          const next = action(t("inventory.next"), () => { start += size; show(); });
+          previous.disabled = start === 0;
+          next.disabled = start + size >= rows.length;
+          panel.append(el("div", { class: "pill-row" }, previous,
+            (start + 1) + "–" + Math.min(start + size, rows.length) + " / " + rows.length, next));
+        }
+        panel.append(table(headers, rows.slice(start, start + size).map(cells), id));
+      }
+      details.ontoggle = show;
+      return details;
+    }
+    audits.replaceChildren(...(data.audits ?? []).map(({ unitCoverage: _coverage, verified, failures, ...audit }) => {
       const item = el("li", { class: "sub-panel" }, el("h3", {}, audit.repository),
         el("p", { class: "muted" }, [audit.trustedRef, audit.revision, audit.cycleId,
           audit.updatedAt && formatUtcDateTime(audit.updatedAt)].filter(Boolean).join(" · ")),
@@ -666,9 +689,16 @@ function mountDashboardApp() {
         el("span", { class: "pill " + (total && ["failed", "blocked"].includes(key) ? "pill-amber" : "") },
           t("knowledge." + key) + " " + (total ?? "—")))));
       if (audit.nextDueAt) item.append(el("p", { class: "muted" }, t("knowledge.next") + " · " + formatUtcDateTime(audit.nextDueAt)));
-      if (failures?.length) item.append(el("details", {}, el("summary", {}, t("knowledge.failures") + " · " + failures.length),
-        table(["ID", t("routes.col.path"), t("ops.status"), t("ops.reason")],
-          failures.map((row) => [row.unitId, row.path, row.state, row.reason]), "audit-units")));
+      item.append(el("p", { class: "muted" }, t("knowledge.scope")));
+      if (audit.blockedBudgetUnits && data.budget.availableForPurposeMicros?.maintenance === 0) {
+        item.append(el("p", {}, t("knowledge.waitingBudget")));
+      }
+      if (verified?.length) item.append(unitTable(t("knowledge.verified"), "audit-verified",
+        [t("routes.col.path"), t("knowledge.facts"), "ID"], verified,
+        row => [row.path, String(row.facts), row.unitId]));
+      if (failures?.length) item.append(unitTable(t("knowledge.failures"), "audit-units",
+        [t("routes.col.path"), t("ops.status"), t("ops.reason"), "ID"], failures,
+        row => [row.path, row.state, row.reason, row.unitId]));
       item.append(action(t("events.queueFilter"), () => switchMainTab("events")),
         action(t("kb.versions"), () => switchKnowledge("versions")));
       return item;

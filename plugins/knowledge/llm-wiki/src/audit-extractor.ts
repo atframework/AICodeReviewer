@@ -24,16 +24,20 @@ interface ExtractedFact {
 
 function parseFact(value: unknown, lines: readonly string[], firstLine: number): ExtractedFact {
   if (!value || typeof value !== "object") throw createSdkError(ErrorCode.InvalidContract, "errors.audit_extraction_invalid");
-  const fact = value as Partial<ExtractedFact>;
+  const fact = value as Partial<Omit<ExtractedFact, "quote">> & { quote?: unknown };
+  // A model may copy numbered source one line at a time. Preserve every
+  // character (including indentation) and keep the original citation identity.
+  const quote = Array.isArray(fact.quote) && fact.quote.every(line => typeof line === "string" && !/[\r\n]/u.test(line))
+    ? fact.quote.join("\n") : fact.quote;
   if (typeof fact.question !== "string" || !fact.question.trim() || fact.question.length > 400 ||
     typeof fact.fact !== "string" || !fact.fact.trim() || fact.fact.length > 4_096 ||
     typeof fact.lineStart !== "number" || !Number.isSafeInteger(fact.lineStart) || fact.lineStart < firstLine ||
     typeof fact.lineEnd !== "number" || !Number.isSafeInteger(fact.lineEnd) || fact.lineEnd < fact.lineStart || fact.lineEnd >= firstLine + lines.length ||
-    typeof fact.quote !== "string" || !fact.quote.trim() ||
-    lines.slice(fact.lineStart - firstLine, fact.lineEnd - firstLine + 1).join("\n") !== fact.quote.replace(/\r\n/gu, "\n")) {
+    typeof quote !== "string" || !quote.trim() ||
+    lines.slice(fact.lineStart - firstLine, fact.lineEnd - firstLine + 1).join("\n") !== quote.replace(/\r\n/gu, "\n")) {
     throw createSdkError(ErrorCode.InvalidContract, "errors.audit_extraction_evidence_invalid");
   }
-  return fact as ExtractedFact;
+  return { question: fact.question, fact: fact.fact, lineStart: fact.lineStart, lineEnd: fact.lineEnd, quote };
 }
 
 export async function extractWikiAuditObligations(input: {

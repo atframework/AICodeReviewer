@@ -55,6 +55,10 @@ The container exposes port `8080` (`-p 8080:8080`) and serves `/healthz` for
 health checks. The Compose file wires that into a `healthcheck` block; for a
 plain `docker run`, point your own probe at `http://localhost:8080/healthz`.
 
+Use `/readyz` before routing traffic. It returns HTTP 503 with `storage_unavailable` when the data filesystem reports no available blocks, runs out of reported inodes or cannot be inspected. Liveness can still succeed. Check both `df -h` and `df -i` on the data mount. Monitor free space separately, since the probe cannot predict the size of the next write.
+
+From v1.2.10 the filesystem store compresses large text and JSON objects before encryption when this saves space. Existing data stays readable and retains its original expiry. Earlier readers cannot decode new compressed objects. Keep a compatible reader when rolling back after new writes.
+
 ## Runtime image baseline
 
 The image intentionally uses `debian:trixie-slim` as the distro base and copies

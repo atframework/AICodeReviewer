@@ -281,6 +281,7 @@ export interface WorkspaceOperationsView {
     readonly pendingUnits?: number;
     readonly blockedDeniedUnits?: number;
     readonly emptyUnits?: number;
+    readonly verified?: readonly { readonly unitId: string; readonly path: string; readonly facts: number }[];
     readonly failures?: readonly { readonly unitId: string; readonly path: string; readonly state: string; readonly reason: string }[];
     readonly sourceCheckedUnits: number;
     readonly verifiedBytes: number;

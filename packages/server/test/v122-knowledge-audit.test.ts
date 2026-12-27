@@ -153,7 +153,8 @@ it.each(["changed", "unchanged", "settled", "partial", "missing version", "expir
         : scenario === "missing version" ? "errors.review_node_checkpoint_missing"
         : scenario === "tombstone" ? "audit_evidence_unconfirmed"
         : scenario === "expired" ? "errors.content_expired" : undefined;
-      expect(await second.progress()).toMatchObject([{ failures: reason ? [{ reason }] : [], pendingUnits: 1 }]);
+      expect(await second.progress()).toMatchObject([{ failures: reason ? [{ reason }] : [], pendingUnits: 1,
+        verified: reason ? [] : [{ path: "a.ts", facts: 2, unitId: expect.any(String) }] }]);
       if (scenario === "tombstone") {
         expect(await second.wiki.store.readLatest({ scope, id: target }, call)).toMatchObject({ version: 2, status: "tombstoned" });
       }

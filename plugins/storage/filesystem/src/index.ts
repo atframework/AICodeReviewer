@@ -2,6 +2,8 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+import { deflateRaw, inflateRawSync } from "node:zlib";
 
 import {
   createSdkError,
@@ -229,6 +231,7 @@ interface StoredBlobEnvelope {
   readonly mediaType: string;
   readonly digest: string;
   readonly byteLength: number;
+  readonly compression?: "deflate-raw";
   readonly ivHex: string;
   readonly authTagHex: string;
   readonly createdAt: number;
@@ -249,6 +252,7 @@ export interface FilesystemBlobStoreHandle {
 const BLOB_METADATA_FILE = "record.json";
 const BLOB_CIPHERTEXT_FILE = "body.enc";
 const UPLOAD_STAGING_AGE_MS = 300_000;
+const compress = promisify(deflateRaw);
 
 export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): FilesystemBlobStoreHandle {
   const rootDir = resolve(config.rootDir);
@@ -335,10 +339,15 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         throw createSdkError(ErrorCode.Conflict, "errors.blob_already_exists", { args: { version } });
       }
 
+      // Session snapshots repeatedly include history. Compress each text object independently
+      // before encryption, keeping IDs, digests and ranges in original byte coordinates.
+      const text = upload.meta.mediaType.startsWith("text/") || upload.meta.mediaType === "application/json";
+      const packed = text && plaintext.length >= 4096 ? await compress(plaintext, { level: 1 }) : undefined;
+      const compressed = packed && packed.length < plaintext.length ? packed : undefined;
       const key = await keyService.getOrCreateScopeKey(upload.meta.scope, upload.meta.expiresAt);
       const iv = randomBytes(12);
       const cipher = createCipheriv("aes-256-gcm", key, iv);
-      const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+      const encrypted = Buffer.concat([cipher.update(compressed ?? plaintext), cipher.final()]);
       const authTag = cipher.getAuthTag();
 
       const envelope: StoredBlobEnvelope = {
@@ -347,6 +356,7 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         mediaType: upload.meta.mediaType,
         digest,
         byteLength: plaintext.byteLength,
+        ...(compressed ? { compression: "deflate-raw" } : {}),
         ivHex: iv.toString("hex"),
         authTagHex: authTag.toString("hex"),
         createdAt: now(),
@@ -414,9 +424,20 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
       const encrypted = readFileSync(join(objectDir, BLOB_CIPHERTEXT_FILE));
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(meta.ivHex, "hex"));
       decipher.setAuthTag(Buffer.from(meta.authTagHex, "hex"));
-      const plaintext = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+      const payload = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+      let plaintext = payload;
+      if (meta.compression !== undefined) {
+        try {
+          if (meta.compression !== "deflate-raw" || !Number.isSafeInteger(meta.byteLength) || meta.byteLength <= 0) {
+            throw new Error("Invalid compressed blob metadata");
+          }
+          plaintext = inflateRawSync(payload, { maxOutputLength: meta.byteLength });
+        } catch (cause) {
+          throw createSdkError(ErrorCode.InternalError, "errors.blob_corrupted", { args: { version: safeVer }, cause });
+        }
+      }
       const actualDigest = createHash("sha256").update(plaintext).digest("hex");
-      if (actualDigest !== meta.digest) {
+      if (actualDigest !== meta.digest || plaintext.length !== meta.byteLength) {
         throw createSdkError(ErrorCode.InternalError, "errors.blob_corrupted", { args: { version: safeVer } });
       }
       if (input.range) {

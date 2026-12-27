@@ -4,6 +4,16 @@ Read for Prompt Manager, orchestration, context/repair, or sandbox changes.
 Adapter-specific details live in [agent adapters](AGENTS.agent-adapters.md).
 Links to retired modules point to the last revision before their migration.
 
+## Long review storage
+
+Repeated session snapshots and model requests can fill the disk before
+retention expires. A successful liveness probe can coincide with failed
+writes. Check the data mount's available blocks and inodes and the
+`/readyz` response. Keep the original byte length, digest, range semantics and
+expiry across compression. Test the filesystem reader after restart against
+both formats in `p03-storage-auth-sandbox-egress.test.ts` and check recovery
+in `storage-readiness.test.ts`.
+
 ## Discovery and materialization
 
 Sources: `packages/core/src/prompt-manager.ts`,

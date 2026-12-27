@@ -83,15 +83,19 @@ export function createLlmWikiJudge(input: {
             decisions.add({ action: "tombstone", targetEntryId: prior.id, reasonCode: "source_invalidated", citations });
             continue;
           }
-          if (typeof item.title !== "string" || typeof item.fact !== "string" ||
-              !item.title.trim() || !item.fact.trim() || item.title.length > 256 || item.fact.length > 4_096) throw invalid();
-          if (obligation?.expectedFact !== undefined && obligation.expectedFact !== item.fact.trim()) throw invalid();
+          // Reuse only the fact bound to this exact evidence ID. Never replace
+          // conflicting model text or infer a fact from an ordinary diff.
+          if (item.useExpectedFact === true && Object.hasOwn(item, "fact")) throw invalid();
+          const fact = item.useExpectedFact === true ? obligation?.expectedFact : item.fact;
+          if (typeof item.title !== "string" || typeof fact !== "string" ||
+              !item.title.trim() || !fact.trim() || item.title.length > 256 || fact.length > 4_096) throw invalid();
+          if (obligation?.expectedFact !== undefined && obligation.expectedFact !== fact.trim()) throw invalid();
           // Identity is scoped and derived from the evidence and concept. The model
           // cannot choose an unrelated entry ID for a new fact.
           const id = prior?.id ?? digestStructured([input.scope, item.title.trim().toLowerCase(), citations.map(({ path }) => path)]);
           const proposedEntry: KnowledgeEntry = {
             id, scope: input.scope, purpose: input.purpose, version: 0, createdAt: 0, status: "active",
-            title: item.title.trim(), fact: item.fact.trim(), citations,
+            title: item.title.trim(), fact: fact.trim(), citations,
           };
           // Keep an unchanged judgment until all fragments agree. Dropping it
           // here could let another fragment invalidate the same entry.

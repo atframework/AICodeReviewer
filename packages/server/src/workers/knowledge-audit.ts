@@ -486,6 +486,9 @@ export function configureKnowledgeAudit(input: {
           pendingUnits: receipts.filter(({ state }) => state === "pending").length,
           blockedDeniedUnits: receipts.filter(({ state }) => state === "blocked_denied").length,
           emptyUnits: receipts.filter((unit) => unit.state === "verified" && unit.obligationsTotal === 0).length,
+          verified: receipts.filter((unit) => unit.state === "verified").map((unit) => ({
+            unitId: unit.unitId, path: cycle.units[unit.unitId]!.path, facts: unit.obligationsChecked,
+          })),
           failures: receipts.filter((unit) => unit.state !== "verified" && (unit.reason || unit.state !== "pending"))
             .map((unit) => ({ unitId: unit.unitId, path: cycle.units[unit.unitId]!.path, state: unit.state, reason: unit.reason ?? unit.state })),
         });

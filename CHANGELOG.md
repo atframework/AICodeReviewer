@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.10] - 2026-12-28
+
+### Fixed
+
+- Compress large text and JSON objects before encryption when smaller. Existing objects retain their expiry and remain readable. Use a compatible storage reader on rollback after new writes.
+- Report unavailable data storage through the readiness probe when free blocks or inodes run out.
+- Show verified audit units and budget waits in Knowledge, with paginated details for large repositories.
+- Accept exact line arrays during evidence correction and allow a verified fact to be reused by its matching evidence ID.
+
 ## [1.2.9] - 2026-12-28
 
 ### Changed
@@ -335,7 +344,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.9...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.10...HEAD
+[1.2.10]: https://github.com/atframework/AICodeReviewer/compare/v1.2.9...v1.2.10
 [1.2.9]: https://github.com/atframework/AICodeReviewer/compare/v1.2.8...v1.2.9
 [1.2.8]: https://github.com/atframework/AICodeReviewer/compare/v1.2.7...v1.2.8
 [1.2.7]: https://github.com/atframework/AICodeReviewer/compare/v1.2.6...v1.2.7

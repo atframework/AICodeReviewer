@@ -1545,6 +1545,7 @@ export async function createPluginPlatformServer(
   });
 
   const handleHealth = createHealthHandler({
+    dataDir: options.dataDir,
     schemaVersion: "platform-v1",
     configLoaded: () => loadedConfig !== undefined,
     configuredWorkspaces: () => (loadedConfig ? Object.keys(loadedConfig.plugin_platform.workspaces) : []),
@@ -1557,7 +1558,7 @@ export async function createPluginPlatformServer(
     const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = parsed.pathname;
 
-    if (req.method === "GET" && pathname === "/healthz" && handleHealth(pathname, res)) {
+    if (req.method === "GET" && pathname === "/healthz" && await handleHealth(pathname, res)) {
       return;
     }
 
@@ -1568,7 +1569,7 @@ export async function createPluginPlatformServer(
       return;
     }
 
-    if (req.method === "GET" && pathname === "/readyz" && handleHealth(pathname, res)) return;
+    if (req.method === "GET" && pathname === "/readyz" && await handleHealth(pathname, res)) return;
 
     // All external platform webhooks, IM callbacks & VCS hooks are dynamically mounted by plugins:
     if (await pluginRouter.handle(req, res)) {
