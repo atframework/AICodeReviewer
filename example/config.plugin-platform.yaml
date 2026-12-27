@@ -38,6 +38,7 @@ plugin_platform:
     # 可选。所有工作区忽略这些分支的自动推送评审，分支名区分大小写。
     # excluded_push_branches: ["generated-site"]
     # 使用反馈分类模型链自动分析历史和新问题卡。可选 daily_cost_micros，默认不设诊断费用上限。
+    # 对可核验的历史诊断复用原回执，不为兼容旧格式再次请求模型。
     # issue_diagnosis: { enabled: true }
     # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
     # tgrep_executable: "/usr/local/bin/tgrep"
@@ -335,6 +336,7 @@ plugin_platform:
       # daily_cost_micros: 20000000
 
     # 完整执行详情与插件数据生命周期
+    # 临时知识对账与本地保留清理独立调度，无需单独设置。
     retention:
       # 执行详情从分析结束起算默认保留 7 天，到期返回 410 并自动清理
       execution_details_days: 7

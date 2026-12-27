@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -35,6 +34,7 @@ import {
   TimelineStore,
 } from "@aicr/runtime";
 
+import { listenHttp as listen } from "../../server/src/bootstrap/listen-http.js";
 import { createMachineApiHandler } from "../src/api/machine-api.js";
 import { ReviewPipeline } from "../src/pipeline/review-pipeline.js";
 
@@ -87,11 +87,6 @@ function createFixtureGitRepo(repoDir: string): { readonly baseSha: string; read
   const headSha = git(repoDir, ["rev-parse", "HEAD"]);
 
   return { baseSha, headSha };
-}
-
-async function listen(server: Server): Promise<number> {
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return (server.address() as AddressInfo).port;
 }
 
 async function closeServer(server: Server): Promise<void> {

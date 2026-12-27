@@ -449,7 +449,7 @@ export async function createPluginPlatformServer(
   const diagnosisPolicy = loadedConfig?.plugin_platform.host.issue_diagnosis;
   const diagnosisLedger = new BackgroundBudgetLedger(storage.stateStore, now, "issue_diagnosis_budget");
   const diagnosis = configureIssueDiagnosis({
-    store: storage.stateStore, now, diagnostics, observations, resolveConfig: resolveWorkspaceConfig,
+    store: storage.stateStore, now, diagnostics, observations, backgroundReplies, resolveConfig: resolveWorkspaceConfig,
     authorized: workspace => !draining && pluginHost.isAuthorized(workspace),
     model: (workspaceUid, config, beforeSend) => createBudgetedBackgroundModel({
       refreshConfig, backgroundReplies, beforeSend, bindingRevision: () => modelBindings.pin(workspaceUid, []),

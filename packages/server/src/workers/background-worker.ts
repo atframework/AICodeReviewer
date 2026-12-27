@@ -34,9 +34,28 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
   const intervalMs = options.intervalMs ?? 60_000;
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<{ readonly timelinesSwept: number; readonly pluginDataSwept: number }> | undefined;
+  let temporary: Promise<void> | undefined;
   let stopped = false;
 
-  async function runOnce(): Promise<{ readonly timelinesSwept: number; readonly pluginDataSwept: number }> {
+  // Reconciliation can wait on several VCS processes. A slow repository must
+  // not postpone the next retention pass or create another reconciliation.
+  function startSweeps() {
+    const local = sweepLocal();
+    if (options.sweepTemporaryKnowledge && !temporary) {
+      temporary = sweepTemporary().finally(() => { temporary = undefined; });
+    }
+    return [local, temporary] as const;
+  }
+
+  async function sweepTemporary() {
+    try {
+      await options.sweepTemporaryKnowledge?.(options.makeSystemCall());
+    } catch {
+      // Sealed scopes remain inaccessible while purge is retried.
+    }
+  }
+
+  function sweepLocal() {
     if (inflight) return inflight;
     inflight = (async () => {
       const call = options.makeSystemCall();
@@ -80,11 +99,6 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
         // The next sweep checks the durable schedule again.
       }
       try {
-        await options.sweepTemporaryKnowledge?.(call);
-      } catch {
-        // Sealed scopes remain inaccessible while purge is retried.
-      }
-      try {
         await options.sweepPluginInstallations?.();
       } catch {
         // Durable authorization still blocks revoked routes until reload succeeds.
@@ -110,20 +124,21 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
     start() {
       if (timer || stopped) return;
       timer = setInterval(() => {
-        if (!stopped) void runOnce();
+        if (!stopped) void startSweeps();
       }, intervalMs);
       timer.unref();
     },
-    runOnce,
+    async runOnce() {
+      const [result] = await Promise.all(startSweeps());
+      return result;
+    },
     async stop() {
       stopped = true;
       if (timer) {
         clearInterval(timer);
         timer = undefined;
       }
-      if (inflight) {
-        await inflight.catch(() => {});
-      }
+      await Promise.allSettled([inflight, temporary]);
     },
   };
 }

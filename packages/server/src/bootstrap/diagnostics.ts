@@ -207,7 +207,7 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
     } while (cursor);
   }
 
-  async function saveAnalysis(card: AdminIssueCard, result: AdminIssueAnalysis, call: Call) {
+  function analysisMutations(card: AdminIssueCard, result: AdminIssueAnalysis, call: Call): StateMutation[] {
     if (card.workspaceUid !== call.scope.workspaceUid || card.status !== "open") denied();
     const analysis = { ...result, ...(result.note && { note: clean(result.note, 1024) }),
       ...(result.nextStep && { nextStep: clean(result.nextStep, 1024) }) };
@@ -215,17 +215,26 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
       ((card.category === "model" && analysis.outcome === "recovered" && analysis.recovered === card.count) ||
         (analysis.outcome === "monitor" && analysis.source === "model"));
     const value: AdminIssueCard = { ...card, analysis, version: card.version + 1, status: observe ? "observing" : "open" };
+    return [
+      { collection: CARDS, op: "put", key: card.cardId, value, expectedVersion: card.version },
+      auditMutation({ workspaceUid: card.workspaceUid, actor: analysis.source === "model" ? "model" : "system",
+        type: "improvement", action: "diagnosis." + analysis.outcome, target: card.cardId,
+        eventId: card.cardId + ":" + value.version }, analysis.at, call.operationId),
+    ];
+  }
+
+  async function saveAnalyses(batch: { card: AdminIssueCard; result: AdminIssueAnalysis }[], call: Call) {
+    const mutations = batch.flatMap(({ card, result }) => analysisMutations(card, result, call));
     try {
-      await stateStore.commit({ preconditions: [], mutations: [
-        { collection: CARDS, op: "put", key: card.cardId, value, expectedVersion: card.version },
-        auditMutation({ workspaceUid: card.workspaceUid, actor: analysis.source === "model" ? "model" : "system",
-          type: "improvement", action: "diagnosis." + analysis.outcome, target: card.cardId,
-          eventId: card.cardId + ":" + value.version }, analysis.at, call.operationId),
-      ] }, call);
+      await stateStore.commit({ preconditions: [], mutations }, call);
     } catch (error) {
       // New signals and manual dispositions always win over a stale reply.
       if (!conflict(error)) throw error;
     }
+  }
+
+  function saveAnalysis(card: AdminIssueCard, result: AdminIssueAnalysis, call: Call) {
+    return saveAnalyses([{ card, result }], call);
   }
 
   async function eventCard(workspaceUid: string, physicalCallId: string, call: Call) {
@@ -297,7 +306,7 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
   }
 
   return {
-    recordIssue, audit, issueDetail, updateIssue, saveAnalysis, eventCard,
+    recordIssue, audit, issueDetail, updateIssue, saveAnalysis, saveAnalyses, eventCard,
     listIssues: (query: AdminDiagnosticsQuery, call: Call) => list(query, issues(query, call)),
     listAudit: (query: AdminDiagnosticsQuery, call: Call) => list<AdminAuditEntry>(query, audits(query, call)),
   };

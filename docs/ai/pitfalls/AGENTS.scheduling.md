@@ -3,6 +3,23 @@
 Read only the relevant section when changing server reception, retries,
 automatic commit batches, PR windows, or deferrals.
 
+## Temporary knowledge and retention
+
+If P13 T58 denies expired access but still lacks `purgedAt`, check whether
+serial VCS status lookups occupied an entire sweep interval. Keep temporary
+knowledge reconciliation independent of local retention. The
+[worker tests](../../../packages/server/test/background-worker.test.ts) block
+each task in turn and verify that shutdown waits for both.
+
+## Diagnosis batch recovery
+
+A classifier may mirror the input array even when asked to wrap it in `items`.
+A successful request can then appear unavailable. Validate both envelopes and
+every index before accepting any row. Recover only an exact ordered batch from
+its existing private receipt. Save the entire batch and its audits atomically
+so a restart cannot lose the association. See
+[the diagnosis regression tests](../../../packages/server/test/issue-diagnosis.test.ts).
+
 ## Immediate queue claims in tests
 
 A worker that claims a job immediately after enqueue can occasionally see an empty
@@ -108,9 +125,10 @@ See `retention-key-cutoff.test.ts` for SQLite and PostgreSQL.
 ## Reception and credentials
 
 Windows can assign an HTTP server a port that Node Fetch rejects before
-opening a connection. The P13 client then reports `bad port`, or the mock
-provider sees no calls. Use `listenHttp` for both endpoints. Test restricted
-assignments with the P13 address sequence and keep explicit ports unchanged.
+opening a connection. The P04 or P13 client then reports `bad port`, or the
+mock provider sees no calls. Use `listenHttp` for the API, mock model and
+delivery receiver. Test restricted assignments with the P13 address sequence
+and keep explicit ports unchanged.
 
 Sources: `packages/server/src/webhook-common.ts`, `bootstrap.ts`, `index.ts`,
 `review-deduplicator.ts`, `github-app-token.ts`, and matching tests.

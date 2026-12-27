@@ -61,6 +61,8 @@ To opt in, add `issue_diagnosis: { enabled: true }` under `plugin_platform.host`
 
 Diagnostics share background slots and have separate accounting with no default spending cap. Set `issue_diagnosis.daily_cost_micros` to limit spending. A monitoring recommendation must meet `feedback.confidence_threshold`. Pending charges, delivery incidents and interruptions stay open. A new event reopens a monitored card. A manual decision takes precedence over an outstanding model reply.
 
+If v1.2.7 rejected a complete array reply, the worker can read the original receipt for seven days without calling the model again. It updates the batch only when the ordered cards, event counts and priced reply match. A new event or manual action on any card prevents recovery of the original batch.
+
 Choose **Automatic monitoring** to see issues the system continues to track. Monitoring leaves the card open for further action. Check the analysis source, time and suggested action. A successful retry can leave the cost of an earlier request unconfirmed. Pending calls do not establish how much was charged. If delivery is uncertain, check the platform receipt before resending.
 
 If the diagnostic budget or available slots run out, the system retries later. It does not automatically resend an interrupted diagnosis or one with unconfirmed costs. If a model chain is missing, check the chain configured for feedback classification.
@@ -112,6 +114,8 @@ A workspace or platform administrator checks the finding, evidence and delivery 
 ## Costs and data retention
 
 **Budget & Retention** shows the workspace's current UTC day, formal review spend, background limit, settled usage, open reservations, and calls with unknown cost. The capacity line shows active model requests by purpose and formal requests waiting for a slot. The same view lists plugin datasets pending purge, datasets whose purge was verified, and the retention period after plugin uninstall. Viewing these figures requires configuration read access.
+
+Temporary knowledge checks may wait for the repository to report whether a change was integrated. Timeline and private draft expiry checks continue separately. Each task runs at most once at a time, and shutdown waits for both.
 
 Expand **Holds and settlements** to see open calls across UTC days. You need both configuration and review read access in the selected workspace. **Ledger** defaults to **Background tasks**. Choose **Issue diagnosis** to inspect its separate charges. Diagnosis uses background maintenance slots and leaves the background budget above unchanged.
 

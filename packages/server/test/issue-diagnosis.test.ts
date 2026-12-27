@@ -6,7 +6,7 @@ import type { ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import { createTestCall } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import {
-  BackgroundBudgetLedger, ModelCapacityLedger, parsePluginPlatformConfig,
+  BackgroundBudgetLedger, ModelCapacityLedger, parsePluginPlatformConfig, replyKey,
   resolveBackgroundBudgetPolicy, resolveWorkspacePlatformConfig,
 } from "@aicr/runtime";
 
@@ -31,9 +31,9 @@ function fixture() {
   const diagnostics = configureDiagnostics({ stateStore: store, now });
   const observations = configureModelObservations({ store, now });
   const state = {
-    advance() { time += 301_000; }, beforeSend: async () => {},
+    advance() { time += 301_000; }, beforeSend: async () => {}, onRead: async () => {},
     allowed: true, cap: Infinity, reply: "", failure: "", requests: [] as ModelRequest[], afterSend: async () => {},
-    confidence: 0.95, outcome: "monitor",
+    confidence: 0.95, outcome: "monitor", saved: "", reads: [] as string[],
   };
   const cfg = parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
     schema_version: "1.0.0", defaults: { feedback: { classification_chain: "diagnose" } },
@@ -43,6 +43,14 @@ function fixture() {
   const ledger = new BackgroundBudgetLedger(store, now, "issue_diagnosis_budget");
   const worker = () => configureIssueDiagnosis({
     now, store, diagnostics, observations, authorized: () => state.allowed, resolveConfig: () => config,
+    backgroundReplies: { forCall: (workspace, logical) => ({
+      async saveReply() { throw new Error("recovery must not write a reply"); },
+      async readReply(key) {
+        state.reads.push([workspace, logical, key].join(":"));
+        await state.onRead();
+        return state.saved || undefined;
+      },
+    }) },
     model: (workspaceUid, workspaceConfig, check) => createBudgetedBackgroundModel({
       stateStore: store, now, purpose: "maintenance", workspaceUid, workspaceConfig, beforeSend: async active => { await state.beforeSend(); await check(active); }, budgetLedger: ledger,
       config: { ...config.background_budget, zero_review_extra_allowance_micros: state.cap },
@@ -117,6 +125,78 @@ it("batches only this workspace, avoids repeated billing across replicas, and ke
   expect((await new BackgroundBudgetLedger(f.store).getSnapshot(uid, policy, call)).backgroundSettledMicros).toBe(0);
   expect((await f.ledger.getSnapshot(uid, policy, call)).backgroundSettledMicros).toBe(10);
 });
+
+const diagnosis = { index: 0, outcome: "monitor", confidence: 0.99, note: "watch", nextStep: "check" };
+
+it.each([
+  { name: "bare array", items: [diagnosis], accepted: true },
+  { name: "duplicate", items: [diagnosis, diagnosis], accepted: false },
+  { name: "wrong index", items: [{ ...diagnosis, index: 1 }], accepted: false },
+  { name: "additional field", items: [{ ...diagnosis, action: "resolve" }], accepted: false },
+  { name: "empty array", items: [], accepted: false },
+])("checks the complete $name without retrying", async ({ name, items, accepted }) => {
+  const f = fixture();
+  const a = await f.signal("one", { category: "tool" });
+  if (name === "duplicate") await f.signal("two", { category: "tool", stage: "extractor" });
+  f.state.reply = JSON.stringify(items);
+  await f.run();
+  await f.run();
+  expect(f.state.requests).toHaveLength(1);
+  expect((await f.get(a.cardId)).analysis?.outcome).toBe(accepted ? "monitor" : "unavailable");
+});
+
+it.each(["valid", "wrong batch", "duplicate success", "unpriced", "expired", "changed", "truncated", "malformed",
+  "revoked", "concurrent close", "concurrent event"])(
+  "checks a cached diagnosis on restart without a second send (%s)", async scenario => {
+    const f = fixture();
+    const first = await f.signal("one", { category: "tool" });
+    const second = await f.signal("two", { category: "delivery", at: first.lastAt + 1 });
+    f.state.reply = "{}";
+    await f.run();
+    const failed = await f.get(first.cardId);
+    expect(failed.analysis?.reason).toBe("invalid_or_failed_diagnosis");
+    const request = f.state.requests[0]!.attribution!;
+    const receipt = { ...request, startedAt: first.lastAt + 2, truncated: scenario === "truncated",
+      sampleId: scenario === "wrong batch" ? "different" : request.sampleId,
+      ...(scenario === "unpriced" ? { usage: {} } : {}) };
+    await f.row("background-sent", true, receipt);
+    if (scenario === "duplicate success") await f.row("background-repeat", true, receipt);
+    if (scenario === "changed") await f.updateIssue({ ...scope, cardId: first.cardId, version: failed.version,
+      actor: "admin", action: "close" }, call);
+    f.state.onRead = async () => {
+      if (scenario === "revoked") f.state.allowed = false;
+      if (scenario === "concurrent close") await f.updateIssue({ ...scope, cardId: second.cardId, version: failed.version,
+        actor: "admin", action: "close" }, call);
+      if (scenario === "concurrent event") await f.signal("new", { category: "delivery", at: failed.analysis!.at });
+    };
+    const items = [{ ...diagnosis, index: 1, note: "second" }, diagnosis];
+    if (scenario !== "expired") f.state.saved = JSON.stringify({ visible: { finishReason: "stop", toolCalls: [],
+      content: scenario === "malformed" ? "invalid" : JSON.stringify(items) } });
+    const restart = f.worker();
+    await restart.analyze(uid, call);
+    await restart.analyze(uid, call);
+    expect(f.state.requests).toHaveLength(1);
+    expect(f.state.reads).toEqual(["valid", "expired", "malformed", "revoked", "concurrent close", "concurrent event"].includes(scenario)
+      ? [[uid, request.logicalCallId, replyKey("sent")].join(":")]
+      : []);
+    if (scenario === "valid") {
+      expect(await f.get(first.cardId)).toMatchObject({ status: "observing", analysis: { source: "model", note: "watch" } });
+      expect(await f.get(second.cardId)).toMatchObject({ status: "open", analysis: { source: "model", note: "second" } });
+    } else {
+      expect((await f.get(first.cardId)).analysis?.reason).toBe("invalid_or_failed_diagnosis");
+      if (scenario === "concurrent event") {
+        f.state.advance();
+        await restart.analyze(uid, call);
+        expect(f.state.requests).toHaveLength(2);
+        expect(JSON.parse(f.state.requests[1]!.messages[1]!.content!)).toEqual([expect.objectContaining({ count: 1 })]);
+      } else if (scenario === "concurrent close") {
+        expect((await f.get(second.cardId)).status).toBe("closed");
+      } else {
+        expect((await f.get(second.cardId)).analysis?.reason).toBe("invalid_or_failed_diagnosis");
+      }
+      if (scenario === "changed") expect((await f.get(first.cardId)).status).toBe("closed");
+    }
+  });
 
 it("matches the run, timestamp, full response and physical receipt before crediting recovery", async () => {
   const f = fixture();

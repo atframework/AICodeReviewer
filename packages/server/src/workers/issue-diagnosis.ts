@@ -2,15 +2,16 @@ import { BUILTIN_SPECIALIST_ROLES, TARGETED_SUBAGENT_ROLES } from "@aicr/plugin-
 import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { AdminIssueAnalysis, AdminIssueCard } from "@aicr/plugin-sdk/browser";
 import { issueDiagnosisSchema } from "@aicr/plugin-sdk/contracts/admin-diagnostics";
-import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
+import type { ModelProvider, ModelReply } from "@aicr/plugin-sdk/contracts/model";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import {
-  BACKGROUND_MODEL_DEFERRED, backgroundModelJobWindow, rejectedBeforeGeneration,
+  BACKGROUND_MODEL_DEFERRED, backgroundModelJobWindow, decodeReply, rejectedBeforeGeneration, replyKey,
   resolveBackgroundBudgetPolicy, type EffectiveWorkspacePlatformConfig,
 } from "@aicr/runtime";
 
 import { CARDS, type configureDiagnostics } from "../bootstrap/diagnostics.js";
 import type { configureModelObservations, ModelObservation } from "../bootstrap/model-observations.js";
+import type { BackgroundReplies } from "./background-replies.js";
 
 export const ISSUE_DIAGNOSIS = "issue_diagnosis";
 const INTERVAL = 5 * 60_000;
@@ -85,16 +86,84 @@ function summary({ card, fresh, count }: Item, index: number) {
     missing: card.category === "model" ? count - fresh.seen : 0, unverified: fresh.unverified, recovered: fresh.recovered, pendingCost: fresh.pendingCost };
 }
 
+function batchId(uid: string, items: Pick<Item, "card">[]) {
+  return ISSUE_DIAGNOSIS + "-" + digestStructured([uid, items.map(({ card }) => [card.cardId, card.count])]);
+}
+
+function interpret(response: ModelReply, items: Item[], threshold: number, at: number): AdminIssueAnalysis[] {
+  if (response.finishReason !== "stop" || response.toolCalls.length) throw new Error("invalid_diagnosis");
+  const payload: unknown = JSON.parse(response.content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1"));
+  // Some classifiers mirror the input array. Only the envelope may vary.
+  const parsed = issueDiagnosisSchema.safeParse(Array.isArray(payload) ? { items: payload } : payload);
+  if (!parsed.success || parsed.data.items.length !== items.length) throw new Error("invalid_diagnosis");
+  const byIndex = new Map(parsed.data.items.map(item => [item.index, item]));
+  return items.map(({ facts, missing }, i) => {
+    const row = byIndex.get(i);
+    if (!row) throw new Error("invalid_diagnosis");
+    const { confidence, note, nextStep, outcome } = row;
+    return { ...facts, source: "model", at, confidence, note, nextStep,
+      outcome: missing > 0 || confidence < threshold ? "uncertain" : outcome };
+  });
+}
+
 export function configureIssueDiagnosis(input: {
   store: StateStore;
   now: () => number;
   diagnostics: Diagnostics;
   observations: Pick<ReturnType<typeof configureModelObservations>, "window">;
+  backgroundReplies?: Pick<BackgroundReplies, "forCall">;
   resolveConfig: (workspace: string) => EffectiveWorkspacePlatformConfig | undefined;
   authorized: (workspace: WorkspaceId) => boolean;
   model: (uid: WorkspaceUid, config: EffectiveWorkspacePlatformConfig, check: (call: Call) => Promise<void>) => Pick<ModelProvider, "complete">;
 }) {
   const { diagnostics, now, store } = input;
+
+  // v1.2.7 rejected bare arrays after settling the request. The private store
+  // retains the reply for seven days. Rebuild only untouched first batches and
+  // require the original ordered card IDs and event counts to match exactly.
+  // If any card changed, skip its whole batch rather than realigning indices.
+  async function recover(uid: WorkspaceUid, candidates: Item[], rows: ModelObservation[],
+    feedback: EffectiveWorkspacePlatformConfig["feedback"], call: Call) {
+    const replies = input.backgroundReplies;
+    if (!replies || !candidates.length) return;
+    const permitted = () => {
+      const current = input.resolveConfig(uid)?.feedback;
+      return input.authorized(call.scope.workspaceId) && current?.classification_chain === feedback.classification_chain &&
+        current?.confidence_threshold === feedback.confidence_threshold;
+    };
+    const byBatch = new Map<string, ModelObservation | null>();
+    for (const row of rows) {
+      if (row.workspaceUid !== uid || row.dimension !== ISSUE_DIAGNOSIS || row.role !== ISSUE_DIAGNOSIS ||
+          !row.success || !row.sampleId) continue;
+      byBatch.set(row.sampleId, byBatch.has(row.sampleId) ? null : row);
+    }
+    for (let start = 0; start < candidates.length; start++) {
+      for (let size = 1; size <= BATCH_SIZE && start + size <= candidates.length; size++) {
+        const group = candidates.slice(start, start + size);
+        const row = byBatch.get(batchId(uid, group));
+        if (!row?.completeResponse || row.requestedChain !== feedback.classification_chain ||
+            row.truncated || row.usage?.costMicros === undefined || row.usage.usageMissing ||
+            !row.physicalCallId.startsWith("background-") || !row.logicalCallId) continue;
+        if (!permitted()) return;
+        let results: AdminIssueAnalysis[];
+        try {
+          const key = replyKey(row.physicalCallId.slice("background-".length));
+          const saved = await replies.forCall(uid, row.logicalCallId).readReply(key, call);
+          if (!saved) break;
+          results = interpret(decodeReply(saved), group, feedback.confidence_threshold, now());
+        } catch {
+          // Missing, revoked or still-invalid replies must never cause a send.
+          call.signal.throwIfAborted();
+          break;
+        }
+        // A partial commit would destroy the batch identity needed on restart.
+        if (!permitted()) return;
+        await diagnostics.saveAnalyses(group.map(({ card }, i) => ({ card, result: results[i]! })), call);
+        start += size - 1;
+        break;
+      }
+    }
+  }
 
   const recheck = new Map<string, number>();
   async function analyze(workspace: string, base: Call) {
@@ -134,10 +203,19 @@ export function configureIssueDiagnosis(input: {
     const chain = config.feedback.classification_chain;
     const open: AdminIssueCard[] = [];
     const refreshPending = (recheck.get(workspace) ?? 0) <= now();
+    const restore = new Set<string>();
     let cursor: string | undefined;
     do {
       const page = await diagnostics.listIssues({ authorizedWorkspaces, status: "open", limit: 200, ...(cursor && { cursor }) }, call);
       for (const card of page.items) {
+        if (refreshPending && input.backgroundReplies && chain && card.analysis?.reason === "invalid_or_failed_diagnosis" &&
+            card.analysis.source === "system" && card.analysis.outcome === "unavailable" &&
+            card.analysis.at > now() - 7 * 86_400_000 && card.version === card.count + 1 &&
+            !card.history.length && through[card.cardId]?.count === card.count) {
+          restore.add(card.cardId);
+          open.push(card);
+          continue;
+        }
         const lastAttempt = through[card.cardId]?.at ?? card.firstAt;
         if (card.lastAt > now() - INTERVAL && lastAttempt > now() - 3 * INTERVAL) continue;
         if (!card.analysis || card.analysis.outcome === "deferred" ||
@@ -149,11 +227,12 @@ export function configureIssueDiagnosis(input: {
     } while (cursor);
     if (!open.length) return;
     const models = open.filter(card => card.category === "model");
-    const from = models.reduce((min, card) => Math.min(min, card.firstAt), now());
-    const evidence = models.length ? await collectFacts(await input.observations.window([uid], from, now(), call),
-      models, through, diagnostics, call) : undefined;
+    const from = open.reduce((min, card) => Math.min(min, card.firstAt), now());
+    const rows = models.length || restore.size ? await input.observations.window([uid], from, now(), call) : [];
+    const evidence = models.length ? await collectFacts(rows, models, through, diagnostics, call) : undefined;
     if (refreshPending) recheck.set(workspace, now() + 3_600_000);
     const items: Item[] = [];
+    const previous: Item[] = [];
     // Fresh cards must progress even when an older batch has no available capacity.
     for (const card of open.reverse().sort((a, b) => Number(!!a.analysis) - Number(!!b.analysis))) {
       const old = card.analysis;
@@ -172,6 +251,8 @@ export function configureIssueDiagnosis(input: {
       } else if (old && old.outcome !== "deferred" && old.reason !== "classification_unconfigured") {
         if (old.recovered !== facts.recovered || old.pendingCost !== facts.pendingCost) {
           await diagnostics.saveAnalysis(card, { ...old, ...facts, at: now() }, call);
+        } else if (restore.has(card.cardId)) {
+          previous.push({ card, facts, missing, count, fresh: empty });
         }
       } else if (!chain) {
         if (old?.reason !== "classification_unconfigured") await diagnostics.saveAnalysis(card, {
@@ -181,6 +262,7 @@ export function configureIssueDiagnosis(input: {
         items.push({ card, facts, missing, count, fresh: counts?.fresh ?? empty });
       }
     }
+    await recover(uid, previous, rows, config.feedback, call);
     if (!items.length || !chain) return;
     const claim: Claim = { through, items: items.map(({ card: { cardId, version, count }, facts }) => ({ cardId, version, count, facts })),
       expiresAt: call.deadlineMs };
@@ -225,18 +307,8 @@ export function configureIssueDiagnosis(input: {
           ].join("\n") },
           { role: "user", content: JSON.stringify(items.map(summary)) },
         ],
-      }, { ...call, operationId: ISSUE_DIAGNOSIS + "-" + digestStructured([uid, items.map(({ card }) => [card.cardId, card.count])]) });
-      const parsed = response.finishReason === "stop" && !response.toolCalls.length &&
-        issueDiagnosisSchema.safeParse(JSON.parse(response.content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, "$1")));
-      if (!parsed || !parsed.success || parsed.data.items.length !== items.length) throw new Error("invalid_diagnosis");
-      const byIndex = new Map(parsed.data.items.map(item => [item.index, item]));
-      results = items.map(({ facts, missing }, i) => {
-        const row = byIndex.get(i);
-        if (!row) throw new Error("invalid_diagnosis");
-        const { confidence, note, nextStep, outcome } = row;
-        return { ...facts, source: "model", at: now(), confidence, note, nextStep,
-          outcome: missing > 0 || confidence < config.feedback.confidence_threshold ? "uncertain" : outcome };
-      });
+      }, { ...call, operationId: batchId(uid, items) });
+      results = interpret(response, items, config.feedback.confidence_threshold, now());
     } catch (error) {
       if (stale) {
         await release(claim, expectedVersion, true);
