@@ -11,6 +11,18 @@ import { maxBackgroundSlots } from "./model-capacity.js";
 
 export type BudgetPurpose = "formal" | "maintenance" | "evaluation" | "experiment";
 export const BACKGROUND_MODEL_DEFERRED = "errors.background_model_deferred";
+export const MODEL_REQUEST_TIMEOUT_MS = 300_000;
+
+// A lease bounds takeover latency. An evaluation or maintenance attempt
+// needs time for a full request, one correction and durable settlement.
+export function backgroundModelJobWindow(now: number) {
+  const durationMs = 2 * MODEL_REQUEST_TIMEOUT_MS + 30_000;
+  return {
+    deadlineMs: now + durationMs,
+    signal: AbortSignal.timeout(durationMs),
+    backgroundModelTimeoutMs: MODEL_REQUEST_TIMEOUT_MS,
+  };
+}
 
 export interface BudgetLedgerEntry {
   readonly physicalCallId: string;

@@ -9,7 +9,7 @@ import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
 import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
-import { BackgroundBudgetLedger, ModelCapacityLedger, parsePluginPlatformConfig, resolveBackgroundBudgetPolicy, resolveWorkspacePlatformConfig } from "@aicr/runtime";
+import { BackgroundBudgetLedger, backgroundModelJobWindow, ModelCapacityLedger, parsePluginPlatformConfig, resolveBackgroundBudgetPolicy, resolveWorkspacePlatformConfig } from "@aicr/runtime";
 
 import { configureModelBindings } from "../src/bootstrap/model-bindings.js";
 import { configureBackgroundReplies } from "../src/workers/background-replies.js";
@@ -46,6 +46,106 @@ function fixture() {
   }
   return { open, call, now, rootDir, dbPath, advance(ms: number) { time += ms; }, remove() { rmSync(dir, { recursive: true, force: true }); } };
 }
+
+it.each(["fits", "defer", "late admission"])("separates the job window from a slow model request and its correction (%s)", async (scenario) => {
+  const f = fixture();
+  const server = f.open();
+  const ledger = new BackgroundBudgetLedger(server.stateStore, f.now);
+  const sent: number[] = [];
+  function job(): Call {
+    const window = backgroundModelJobWindow(f.now());
+    const base = f.call();
+    return { ...base, ...window, scope: { ...base.scope, deadlineMs: window.deadlineMs, signal: window.signal } };
+  }
+  try {
+    let late = scenario === "late admission";
+    const model = createBudgetedBackgroundModel({
+      stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: settings,
+      now: f.now, purpose: "maintenance", operationKey: "pinned-window", backgroundReplies: server.replies,
+      budgetLedger: ledger, modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now),
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 10000 }),
+      beforeSend() { if (late) { late = false; f.advance(321_000); } },
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, async complete(req, call) {
+        expect(call.deadlineMs - f.now()).toBe(300_000);
+        expect(call.scope.deadlineMs).toBe(call.deadlineMs);
+        expect(call.scope.signal).toBe(call.signal);
+        sent.push(req.messages.length);
+        f.advance(sent.length === 1 ? 210_000 : 120_000);
+        return { requestId: String(sent.length), toolCalls: [], content: sent.length === 1 ? "" : '{"decisions":[]}',
+          finishReason: "stop", usage: { costMicros: 11 } };
+      } },
+    });
+    const judge = createLlmWikiJudge({ provider: model, modelRef: "judge", scope: "s", purpose: "formal", patch: "a" });
+    const run = (call: Call) => judge.evaluateDelta({ obligations: [], entries: [] }, call);
+    const first = job();
+    if (scenario === "defer") f.advance(111_000);
+    if (scenario !== "fits") {
+      await expect(run(first)).rejects.toThrow("background_model_deferred");
+      expect(sent).toEqual(scenario === "defer" ? [2] : []);
+      expect(await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), job()))
+        .toMatchObject({ backgroundReservedMicros: 0, unknownCostCalls: 0 });
+    }
+    await expect(run(scenario === "fits" ? first : job())).resolves.toEqual([]);
+    const replay = job();
+    f.advance(325_000);
+    await expect(run(replay)).resolves.toEqual([]);
+    expect(sent).toEqual([2, 3]);
+    expect(await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), job()))
+      .toMatchObject({ backgroundReservedMicros: 0, unknownCostCalls: 0, backgroundSettledMicros: 22 });
+  } finally {
+    await server.close();
+    f.remove();
+  }
+});
+
+it.each([false, true])("records only real sends if the window closes while saving an assignment (prior send %s)", async (prior) => {
+  const f = fixture();
+  const server = f.open();
+  const store = server.stateStore;
+  const ledger = new BackgroundBudgetLedger(store, f.now);
+  const sample = { dimension: "review_routing" as const, role: "routing", sampleId: "pinned" };
+  const workspaceConfig = { ...settings,
+    review_routing: { ...settings.review_routing, eval_candidates: [{ id: "candidate", weight: 1, chain: "route" }] },
+    resolvedChains: { ...settings.resolvedChains, route: { requestedChain: "route", primary: "extract", fallbacks: [], maxAttempts: 3, candidates: [{ binding: "extract" }] } },
+  };
+  let sends = 0;
+  let late = false;
+  const stateStore: StateStore = { ...store, async commit(change, call) {
+    const receipt = await store.commit(change, call);
+    if (late && change.mutations.some((m) => m.collection === "chain_evaluation" && (m.value as { sent?: boolean }).sent)) {
+      f.advance(2);
+    }
+    return receipt;
+  } };
+  try {
+    await ledger.recordFormalSettlement({ workspaceUid, physicalCallId: "formal", actualMicros: 1_000_000, currency: "USD" }, f.call());
+    const model = createBudgetedBackgroundModel({
+      stateStore, workspaceUid, config: settings.background_budget, workspaceConfig, sample,
+      now: f.now, purpose: "evaluation", backgroundReplies: server.replies,
+      budgetLedger: ledger, modelCapacity: new ModelCapacityLedger(store, 12, f.now),
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 100 }),
+      beforeSend() { if (late) f.advance(319_999); },
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, async complete() {
+        sends++;
+        return { requestId: "r", toolCalls: [], content: "{}", finishReason: "stop", usage: { costMicros: 11 } };
+      } },
+    });
+    if (prior) await model.complete({ ...request, purpose: "prior" }, f.call());
+    late = true;
+    const base = f.call();
+    const window = backgroundModelJobWindow(f.now());
+    await expect(model.complete(request, { ...base, ...window, scope: { ...base.scope,
+      deadlineMs: window.deadlineMs, signal: window.signal } })).rejects.toThrow("background_model_deferred");
+    const [assignment] = (await store.scan({ collection: "chain_evaluation" }, f.call())).items;
+    expect(assignment?.value).toMatchObject({ admitted: true, sent: prior, deferred: true });
+    expect(sends).toBe(Number(prior));
+    expect(await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), f.call()))
+      .toMatchObject({ backgroundReservedMicros: 0, unknownCostCalls: 0, backgroundSettledMicros: prior ? 11 : 0 });
+  } finally {
+    await server.close();
+    f.remove();
+  }
+});
 
 it("does not resolve an alias against a catalog swapped during the last lease check", async () => {
   const f = fixture();
@@ -163,6 +263,46 @@ it("rejects an encrypted blob pointer substituted from a different job", async (
       mutations: [{ collection, key: first.key, op: "put", value: second.value }],
     }, f.call());
     await expect(owned.readReply("send", f.call())).rejects.toThrow(/checkpoint_binding_changed/u);
+  } finally {
+    await server.close();
+    f.remove();
+  }
+});
+
+it("keeps a maintenance part bound to its first request when takeover observes a changed wiki", async () => {
+  const f = fixture();
+  const server = f.open();
+  const ledger = new BackgroundBudgetLedger(server.stateStore, f.now);
+  let part = 0;
+  let sends = 0;
+  const first = new AbortController();
+  try {
+    const model = createBudgetedBackgroundModel({
+      stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: settings,
+      purpose: "maintenance", now: f.now, operationKey: "takeover", maintenancePart: () => ({ deltaKey: "delta", index: part }),
+      backgroundReplies: server.replies, budgetLedger: ledger, modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now),
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 1000 }),
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, async complete() {
+        if (++sends === 1) {
+          first.abort(createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease"));
+          throw first.signal.reason;
+        }
+        return { requestId: "second", content: "{}", toolCalls: [], finishReason: "stop", usage: { costMicros: 11 } };
+      } },
+    });
+    const run = (version: number, call: Call) => model.complete({ ...request, purpose: "knowledge_maintenance",
+      messages: [{ role: "user", content: JSON.stringify({ entries: [{ version }] }) }] }, call);
+    const base = f.call();
+    await expect(run(1, { ...base, signal: first.signal, scope: { ...base.scope, signal: first.signal } })).rejects.toThrow();
+    f.advance(360_000);
+    await expect(run(2, f.call())).rejects.toThrow("checkpoint_binding_changed");
+    await expect(run(1, f.call())).rejects.toThrow("cost_unconfirmed");
+    expect(sends).toBe(1);
+    part++;
+    await expect(run(2, f.call())).resolves.toMatchObject({ requestId: "second" });
+    expect(sends).toBe(2);
+    expect(await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), f.call()))
+      .toMatchObject({ unknownCostCalls: 1, backgroundSettledMicros: 11 });
   } finally {
     await server.close();
     f.remove();

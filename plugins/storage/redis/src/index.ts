@@ -218,7 +218,8 @@ export function createRedisStorageBundle(config: RedisStorageConfig = {}): Redis
       const leaseId = `redis-lease-${randomUUID()}`;
       const nextFence = pick.r.fence + 1;
       const expiresAt = ts + input.ttlMs;
-      const nextJob: QueueJob = { ...pick.r.job, attempts: pick.r.job.attempts + 1 };
+      const nextJob: QueueJob = { ...pick.r.job, attempts: pick.r.job.attempts + 1,
+        ...(pick.r.reasonCode ? { lastReason: pick.r.reasonCode } : {}) };
       const updated: StoredQueueRecord = {
         workspace: pick.r.workspace,
         job: nextJob,

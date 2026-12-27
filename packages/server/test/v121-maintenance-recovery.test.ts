@@ -14,7 +14,7 @@ import { createPostgresStorageBundle } from "@aicr/plugin-storage-postgres";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { createGitRevisionSource } from "@aicr/plugin-vcs-git";
 import type { ReviewRunRecord } from "@aicr/review";
-import { BackgroundBudgetLedger, ModelCapacityLedger, parsePluginPlatformConfig, resolveWorkspacePlatformConfig } from "@aicr/runtime";
+import { BackgroundBudgetLedger, ModelCapacityLedger, parsePluginPlatformConfig, resolveBackgroundBudgetPolicy, resolveWorkspacePlatformConfig } from "@aicr/runtime";
 
 import { configureModelBindings } from "../src/bootstrap/model-bindings.js";
 import { configureBackgroundReplies } from "../src/workers/background-replies.js";
@@ -24,10 +24,70 @@ import { configureKnowledgeRecovery, coverageKey, progressKey, type KnowledgeCov
 const workspaceUid = "ws" as WorkspaceUid;
 const repositoryId = "fixture";
 const runId = "review-1";
-const call = createTestCall({ fence: 0, scope: createTestScope({ workspaceUid, workspaceId: "ws" as WorkspaceId }) });
 const now = Date.now;
 
+it.each(["disabled", "rebound", "budget", "during pin"])("defers a maintenance send after a policy change (%s)", async (change) => {
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+  try {
+    const call = createTestCall({ scope: createTestScope({ workspaceUid, workspaceId: "ws" as WorkspaceId }) });
+    const binding = { provider: "openai_compatible", model: "fixture", endpoint: "https://model.invalid", workspaces: ["ws"],
+      input_per_mtok_micros: 100, output_per_mtok_micros: 100 };
+    const config = (mode?: string) => resolveWorkspacePlatformConfig(parsePluginPlatformConfig(JSON.stringify({
+      plugin_platform: { schema_version: "1.0.0", host: { model_bindings: { judge: binding, other: binding } }, workspaces: { ws: {} }, defaults: {
+        model_chains: { maintenance: [mode === "rebound" ? "other" : "judge"] },
+        knowledge: mode === "disabled" ? {} : { maintenance_chain: "maintenance" },
+        background_budget: { zero_review_extra_allowance_micros: mode === "budget" ? 0 : 1_000_000 },
+      } },
+    })), workspaceUid);
+    const original = config();
+    let current = original;
+    let changing = true;
+    const stateStore: StateStore = { ...db.stateStore, async commit(update, scope) {
+      const receipt = await db.stateStore.commit(update, scope);
+      if (changing && change === "during pin" && update.mutations.some((item) => item.collection === "review_knowledge_request")) {
+        current = config("disabled");
+      }
+      return receipt;
+    } };
+    const run = { workspaceUid, runId, status: "completed", createdAt: now(),
+      revisions: { kind: "git", repositoryId, viewDigest: "view", headRevision: "head" },
+      intent: { sourceInstanceId: "git", repositoryId, targetKind: "commit", targetId: "head" },
+    } as ReviewRunRecord;
+    const ledger = new BackgroundBudgetLedger(stateStore, now);
+    const sent: string[] = [];
+    const maintain = configureKnowledgeMaintenance({
+      stateStore, now, wiki: createLlmWikiBundle({ stateStore, now }), readBody: () => undefined,
+      authorize: () => "binding", modelRevision: () => "same-catalog", resolveConfig: () => current,
+      async refreshConfig() { current = config(changing ? change : undefined); },
+      source: {
+        ...createGitRevisionSource({ repositories: {} }).source,
+        async changeStatus() { return { state: "integrated" }; },
+        async listChanges() { return { items: [{ path: "x", status: "added", binary: false }], snapshot: "head", truncated: false }; },
+        async *diffStream() { yield Buffer.from("diff --git a/x b/x\n+fact\n"); },
+      },
+      budgetLedger: ledger, modelCapacity: new ModelCapacityLedger(stateStore, 8, now),
+      modelPrice: () => ({ inputPerMTokMicros: 100, outputPerMTokMicros: 100, contextWindow: 180000, maxOutputTokens: 8192 }),
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, async complete(request) {
+        sent.push(request.modelRef);
+        return { content: '{"decisions":[]}', requestId: "r", toolCalls: [], finishReason: "stop", usage: { costMicros: 10 } };
+      } },
+    });
+    const job = { run, changedPaths: ["x"] };
+    expect(await maintain(job, call)).toBe("deferred_budget");
+    expect(sent).toEqual([]);
+    expect(await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(original.background_budget), call))
+      .toMatchObject({ backgroundReservedMicros: 0, unknownCostCalls: 0, backgroundSettledMicros: 0 });
+    changing = false;
+    current = original;
+    expect(await maintain(job, call)).toBe("completed");
+    expect(sent).toEqual(["judge"]);
+  } finally { db.close(); }
+});
+
 async function exercise(db: { stateStore: StateStore; queue: Queue }, interruptedFormal = false) {
+  // Each recovery has its own 60-second deadline. A module-scoped call
+  // would charge earlier SQLite scenarios against the PostgreSQL case.
+  const call = createTestCall({ fence: 0, scope: createTestScope({ workspaceUid, workspaceId: "ws" as WorkspaceId }) });
   const root = resolve("build/tmp/v121-source");
   mkdirSync(root, { recursive: true });
   const dir = mkdtempSync(join(root, "maintenance-"));
@@ -143,5 +203,8 @@ it("S01/S03 SQLite recovery requires a source-bound preview, resumes with no dup
 
 it.skipIf(!process.env.AICR_PG_TEST_URL)("S01/S03 PostgreSQL recovery verifies the same authorization and receipt boundaries", async () => {
   const db = createPostgresStorageBundle({ connectionString: process.env.AICR_PG_TEST_URL!, namespace: "v121-source-" + randomUUID(), now });
-  try { await exercise(db); } finally { await db.close(); }
+  try {
+    await db.ensureSchema();
+    await exercise(db);
+  } finally { await db.close(); }
 }, 60_000);

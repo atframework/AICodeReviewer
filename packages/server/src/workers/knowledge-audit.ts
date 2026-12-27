@@ -124,6 +124,11 @@ interface Schedule {
   readonly cycle?: { readonly id: string; readonly revisions: RevisionSet; readonly binding: string; readonly profile: string };
 }
 
+interface AuditJudgeInput {
+  readonly missing: readonly string[];
+  readonly entries: readonly { readonly id: string; readonly version: number }[];
+}
+
 interface AuditJob extends AuditRepository {
   readonly modelRevision?: string | undefined;
   readonly shadow?: {
@@ -277,9 +282,12 @@ export function configureKnowledgeAudit(input: {
       state: unit.sourceIssue === "audit_sensitive" ? "blocked_denied" as const : "failed" as const };
     const { extractor_chain: extractor } = policy.knowledge.periodic_audit;
     const judgeBinding = policy.knowledge.maintenance_chain;
+    const operationKey = digestStructured([cycleId, binding, unit.unitId]);
     const model = extractor && judgeBinding ? createBudgetedBackgroundModel({
       ...input, workspaceUid: job.workspaceUid, purpose: "maintenance", config: policy.background_budget, workspaceConfig: policy, beforeSend: authorize,
-      operationKey: digestStructured([cycleId, binding, unit.unitId]),
+      // Each unit has one judge request. Bind it at admission, even if the
+      // worker loses its lease before it can record an uncertain charge.
+      operationKey, maintenancePart: () => ({ deltaKey: cycleId, index: 0 }),
     }) : undefined;
     const budget = model ? await input.budgetLedger.getSnapshot(job.workspaceUid, resolveBackgroundBudgetPolicy(policy.background_budget), call) : undefined;
     if (!model || !extractor || !judgeBinding || !budget?.availableForPurposeMicros.maintenance || !policy.background_budget.concurrency_ratio) {
@@ -336,8 +344,34 @@ export function configureKnowledgeAudit(input: {
     }
     const missing = new Map(obligations.filter(({ expectedFact }) => !facts.has(expectedFact ?? "")).map((check) => [check.id, check]));
     if (!missing.size) return { ...empty, sourceChecked: true, obligationsTotal: obligations.length, obligationsChecked: obligations.length };
+    // Our own first write can change both the entries and the missing facts.
+    // Rebuild the original input to replay its protected model receipt, but
+    // apply the verdict only to facts still missing from the current wiki.
+    const receipts = input.backgroundReplies?.forCall(job.workspaceUid, operationKey);
+    const saved = await receipts?.readReply("audit-judge-input-v1", call);
+    let requested = [...missing.values()];
+    let entries = existing;
+    if (saved) {
+      const original = JSON.parse(saved) as AuditJudgeInput;
+      const ids = new Set(original.missing);
+      requested = obligations.filter(({ id }) => ids.has(id));
+      if (requested.length !== ids.size) throw createSdkError(ErrorCode.Conflict, "errors.review_node_checkpoint_binding_changed");
+      const restored = [];
+      for (const ref of original.entries) {
+        const entry = await input.wiki.store.readVersion({ scope, id: ref.id, version: ref.version }, call);
+        if (!entry) throw createSdkError(ErrorCode.NotFound, "errors.review_node_checkpoint_missing");
+        restored.push(entry);
+      }
+      entries = restored;
+    }
     const judge = createLlmWikiJudge({ provider: model, modelRef: judgeBinding, scope, purpose: "formal", patch: text });
-    const decisions = await judge.evaluateDelta({ obligations: [...missing.values()], entries: existing }, call);
+    const decisions = await judge.evaluateDelta({ obligations: requested, entries }, call);
+    if (receipts && !saved && decisions.some((decision) => decision.proposedEntry)) {
+      authorize(call);
+      await receipts.saveReply("audit-judge-input-v1", JSON.stringify({
+        missing: requested.map(({ id }) => id), entries: entries.map(({ id, version }) => ({ id, version })),
+      } satisfies AuditJudgeInput), call);
+    }
     let gaps = 0;
     for (const decision of decisions) {
       const candidate = decision.proposedEntry;
@@ -350,7 +384,10 @@ export function configureKnowledgeAudit(input: {
         throw createSdkError(ErrorCode.Conflict, "errors.audit_revision_superseded");
       }
       const prior = await input.wiki.store.readLatest({ scope, id: candidate.id }, call);
-      if (decision.action === "add" && prior?.status === "active") continue;
+      // A new or tombstoned head is not permission to restore an old verdict.
+      if (decision.action === "add" && prior) continue;
+      if (decision.action === "update" && (prior?.status !== "active" ||
+          prior.version !== entries.find(({ id }) => id === candidate.id)?.version)) continue;
       const entry = { ...candidate, createdAt: latest.headTimestampMs ?? input.now() };
       authorize(call);
       await input.wiki.store.commit({

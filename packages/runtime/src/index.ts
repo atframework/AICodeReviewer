@@ -12,6 +12,8 @@ export {
 
 export {
   BACKGROUND_MODEL_DEFERRED,
+  backgroundModelJobWindow,
+  MODEL_REQUEST_TIMEOUT_MS,
   BackgroundBudgetLedger,
   computeDailyBudgetLimits,
   ConcurrencyArbiter,

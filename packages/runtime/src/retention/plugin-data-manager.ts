@@ -634,10 +634,22 @@ export class PluginDataManager {
     else await this.onShortenKeyExpiry?.(owner.keyScope, row.value.purgeAt);
     const { keyCutoffPending: _pending, ...confirmed } = row.value;
     const key = { collection: PURGE_COLLECTION, key: row.key };
-    await this.store.commit({
-      preconditions: [{ ...key, expectedVersion: row.version }],
-      mutations: [{ ...key, op: "put", value: confirmed }],
-    }, call);
+    try {
+      await this.store.commit({
+        preconditions: [{ ...key, expectedVersion: row.version }],
+        mutations: [{ ...key, op: "put", value: confirmed }],
+      }, call);
+    } catch (error) {
+      if (!(error instanceof SdkError && error.code === ErrorCode.Conflict)) throw error;
+      // An unattended sweep can confirm the same cutoff during the key call.
+      // Keep its latest backend progress and reject any other revocation.
+      const winner = await this.store.read<PurgeJobRecord>(key, call);
+      if (!winner || winner.version <= row.version || winner.value.keyCutoffPending !== undefined ||
+          winner.value.jobId !== confirmed.jobId || winner.value.workspaceUid !== confirmed.workspaceUid ||
+          winner.value.ownershipKey !== confirmed.ownershipKey || winner.value.installationId !== confirmed.installationId ||
+          winner.value.revocationSeq !== confirmed.revocationSeq || winner.value.purgeAt !== confirmed.purgeAt) throw error;
+      return winner;
+    }
     const next = await this.store.read<PurgeJobRecord>(key, call);
     if (!next) throw createSdkError(ErrorCode.NotFound, "errors.dataset_purge_job_missing");
     return next;

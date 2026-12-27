@@ -3,7 +3,64 @@
 Read only the relevant section when changing server reception, retries,
 automatic commit batches, PR windows, or deferrals.
 
+## Background model calls
+
+Repeat processing of an invalid routing reply replays the same bytes. Parse
+only the returned body inside the syntax error handler and record the
+unavailable reason on the evaluation receipt. Keep provider failures, lease
+loss and storage errors on their own recovery paths. Check the four response
+cases in `background-charge-queue.test.ts`.
+
+Renewing a queue lease does not reset a job's cancellation signal. Tying that
+signal to the initial lease cancelled slow shadow reviews after 90 seconds
+and interrupted knowledge corrections after 270 seconds. Pass the queue
+clock to `withLeaseHeartbeat` and keep the execution deadline independent.
+Before a physical send, check the remaining time again after admission.
+Replay confirmed receipts only. Uncertain charges still require reconciliation.
+See `lease-heartbeat.test.ts` and `v12-background-replies.test.ts`.
+
+An updated wiki entry can change the prompt and therefore the logical call
+ID between queue claims. On `errors.model_cost_unconfirmed`, dead-letter
+maintenance and evaluation jobs. Check the previous reason on claim before
+rebuilding the prompt for pre-upgrade retries. Budget or capacity deferrals
+remain eligible for retry. See `background-charge-queue.test.ts` and the
+queue contracts for SQLite, PostgreSQL and Redis.
+
+Periodic audits read the wiki after extracting facts from a pinned source.
+When an entry changes during a disconnected correction, the new prompt
+can bypass the old receipt. Bind the judge to the cycle, source binding and
+unit before sending. Exercise a lease loss with a changed entry in
+`v122-knowledge-audit.test.ts` and check the physical send count and ledger.
+For a saved add, require an absent target. Treating a tombstone as a new
+entry can restore content deleted after the verdict. For an update, check
+the active version captured before the original decision.
+
+Lease loss during a send can leave no queue reason. Bind each maintenance
+manifest part to its admitted logical call before dispatch. Include the delta
+key because one caller can maintain multiple reviews. Reject a changed
+request on takeover and retain the old ledger. The takeover case in
+`v12-background-replies.test.ts` covers drift and distinct parts. Check
+`v121-knowledge-conflicts.test.ts` with both stores. PostgreSQL recovery
+fixtures must call `ensureSchema()` even when a sibling suite usually
+creates the tables first.
+Create a fresh test call inside each recovery case. Reusing the module's
+60-second deadline can expire the last case before its first model decision
+when earlier Git operations are slow on Windows.
+
+## Plugin cleanup receipts
+
+An uninstall and a cleanup sweep can both shorten a key's lifetime before
+the caller saves its receipt. On a version conflict, read the winning record.
+Accept only a newer confirmation for the same job, workspace, owner,
+installation, revocation sequence and deadline. Preserve later cleanup progress.
+See `retention-key-cutoff.test.ts` for SQLite and PostgreSQL.
+
 ## Reception and credentials
+
+Windows can assign an HTTP server a port that Node Fetch rejects before
+opening a connection. The P13 client then reports `bad port`, or the mock
+provider sees no calls. Use `listenHttp` for both endpoints. Test restricted
+assignments with the P13 address sequence and keep explicit ports unchanged.
 
 Sources: `packages/server/src/webhook-common.ts`, `bootstrap.ts`, `index.ts`,
 `review-deduplicator.ts`, `github-app-token.ts`, and matching tests.

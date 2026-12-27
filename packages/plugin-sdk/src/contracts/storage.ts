@@ -143,6 +143,8 @@ export interface ConfigStore {
 
 export interface QueueJob {
   readonly jobId: string;
+  /** Last persisted retry reason, when available, including pre-upgrade jobs. */
+  readonly lastReason?: string;
   readonly topic: string;
   readonly key: string;
   readonly payload: unknown;

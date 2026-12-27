@@ -9,7 +9,7 @@ import type { OutboxEntry, Queue, StateStore } from "@aicr/plugin-sdk/contracts/
 import { reportFindingId, routingResponseSchema, stagedFindingKey, groupedFindingKey, normalizedKnowledgeTextKey, projectSkillSelection, runSingleModelSpecialist, skillSelectionShadowArtifact, wikiUpdateComparisonArtifact,
   type KnowledgeRetrievalObservation, type ReviewKnowledgePlan, type ReviewKnowledgeComparison, type ReviewPipeline, type ReviewPipelineOptions,
   type ReviewRunRecord, type ReviewShadowCase, type SharedSkillSelection, type SkillSelectionEvaluationCase, type WikiUpdateComparison } from "@aicr/review";
-import { evaluationFamilyGroup, redactSecrets, toUtcDateString, withLeaseHeartbeat, type TimelineStore } from "@aicr/runtime";
+import { backgroundModelJobWindow, evaluationFamilyGroup, redactSecrets, toUtcDateString, withLeaseHeartbeat, type TimelineStore } from "@aicr/runtime";
 
 import { compareLabels, progress, type EvaluationSample } from "./chain-evaluation.js";
 import { readEvaluationPatchKey, selectReviewAuditSource } from "./knowledge-audit.js";
@@ -247,9 +247,18 @@ export function configureReviewEvaluation(input: {
     const model = input.routingModel(run, study.binding, sample);
     if (!model) return;
     const reply = await model.complete(study.request, call);
-    if (reply.finishReason === "length") return;
-    const result = routingResponseSchema.safeParse(JSON.parse(reply.content));
-    if (!result.success) return;
+    // A settled, malformed reply is replayed verbatim on takeover. Retrying
+    // the job cannot repair it. Keep model and storage errors outside this catch.
+    if (reply.finishReason === "length") return "truncated";
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(reply.content);
+    } catch (error) {
+      if (error instanceof SyntaxError) return "invalid_response";
+      throw error;
+    }
+    const result = routingResponseSchema.safeParse(decoded);
+    if (!result.success) return "invalid_response";
     // The routing signal and the roles it selected share the same evidence.
     // Keep the prediction blinded until an authorized reviewer labels this run.
     await progress(input.stateStore, sample, { completed: true,
@@ -816,6 +825,7 @@ export function configureReviewEvaluation(input: {
 
   async function commit(job: EvaluationJob, results: readonly EvaluatedArm[], call: Call,
     extra: { readonly outbox?: readonly OutboxEntry[]; readonly study?: UpdateStudyOutcome;
+      readonly unavailableReason?: string;
       readonly signals?: SkillAuditOutcome["signals"]; readonly verifiedSample?: SkillAuditOutcome["verifiedSample"] } = {}) {
     const receipt = { collection: RECEIPTS, key: evaluationKey(job) };
     const { outbox = [], study, signals = [], verifiedSample } = extra;
@@ -888,7 +898,8 @@ export function configureReviewEvaluation(input: {
         await input.stateStore.commit({
           preconditions: [{ ...receipt, expectedVersion: null }, ...(paired?.preconditions ?? []),
             ...tallies.map(({ key, prior }) => ({ ...key, expectedVersion: prior?.version ?? null }))],
-          mutations: [{ ...receipt, op: "put", value: { date: job.date } },
+          mutations: [{ ...receipt, op: "put", value: { date: job.date,
+            ...(extra.unavailableReason ? { unavailableReason: extra.unavailableReason } : {}) } },
             ...(recordSamples ? [{ ...samplesKey, op: "put" as const, expectedVersion: sampleRow?.version ?? null, value: {
               reviews: samples.reviews + Number(job.kind === "skill_selection"),
               pinnedChanges: samples.pinnedChanges + Number(newChange !== undefined),
@@ -943,19 +954,25 @@ export function configureReviewEvaluation(input: {
       if (!lease) return { processed: false };
       const job = lease.job.payload as EvaluationJob;
       const identity = { leaseId: lease.leaseId, fence: lease.fence };
-      const signal = AbortSignal.timeout(TTL_MS);
+      const window = backgroundModelJobWindow(input.now());
       const baseCall: Call = {
-        ...systemCall, signal, deadlineMs: lease.expiresAt, fence: lease.fence,
-        scope: { ...scope, workspaceUid: job.workspaceUid, workspaceId: job.workspaceUid as unknown as WorkspaceId, deadlineMs: lease.expiresAt, signal },
+        ...systemCall, ...window, fence: lease.fence,
+        scope: { ...scope, workspaceUid: job.workspaceUid, workspaceId: job.workspaceUid as unknown as WorkspaceId,
+          deadlineMs: window.deadlineMs, signal: window.signal },
         queueLease: { ...identity, holderId, jobId: lease.job.jobId },
       };
-      return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: TTL_MS, call: baseCall }, async (call) => {
+      return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: TTL_MS, call: baseCall, now: input.now }, async (call) => {
+        if (call.signal.aborted) return { processed: true };
+        if (lease.job.lastReason === "errors.model_cost_unconfirmed") {
+          await input.queue.deadLetter({ ...identity, reasonCode: lease.job.lastReason }, call);
+          return { processed: true };
+        }
         try {
           const receipt = await input.stateStore.read({ collection: RECEIPTS, key: evaluationKey(job) }, call);
           if (!receipt) {
             if (job.kind === "routing_shadow") {
-              await runRouting(job, call);
-              await commit(job, [], call);
+              const unavailableReason = await runRouting(job, call);
+              await commit(job, [], call, unavailableReason ? { unavailableReason } : {});
             } else if (job.kind === "knowledge_retrieval") {
               const { results, outbox } = await runRetrieval(job, call);
               await commit(job, results, call, { outbox });
@@ -989,8 +1006,9 @@ export function configureReviewEvaluation(input: {
           } else if (reasonCode === BACKGROUND_MODEL_DEFERRED) {
             // Budget/slot deferral retries without dead-lettering premature attempts.
             await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);
-          } else if (lease.job.attempts >= 4) await input.queue.deadLetter({ ...identity, reasonCode }, call);
-          else await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);
+          } else if (reasonCode === "errors.model_cost_unconfirmed" || lease.job.attempts >= 4) {
+            await input.queue.deadLetter({ ...identity, reasonCode }, call);
+          } else await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);
         }
         return { processed: true };
       });

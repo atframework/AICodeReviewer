@@ -34,6 +34,11 @@ it.skipIf(!supportsBillionContextIsolation())("validates an exact ACP cut in a s
     directMessageIds: old, summary: input.summary, active: true,
   }] });
   expect(sidecar.blocks[0]!.effectiveMessageIds).not.toContain(current);
+  // A completed summary can exceed ACP's 20,000-character default even
+  // when the source range is longer and the model has ample room.
+  const summary = "Verified evidence. ".repeat(1_060) + "Final citation retained.";
+  const long = await prepareBillionContextCandidate({ ...input, summary }, signal);
+  expect(long.blocks[0]).toMatchObject({ summary, directMessageIds: old, effectiveMessageIds: old });
   const firstKept = manager.getBranch()[old.length]!.id;
   const leaf = manager.appendCompaction(input.summary, firstKept, 10_000, { billionContext: sidecar }, true);
   let revoked = false;
@@ -67,25 +72,28 @@ it.skipIf(!supportsBillionContextIsolation())("validates an exact ACP cut in a s
   });
 }, 25_000);
 
-it.skipIf(!supportsBillionContextIsolation())("validates split tool IDs, then recalls and revokes whole Pi entries", async () => {
+it.skipIf(!supportsBillionContextIsolation()).each([1, 2])("validates batches of %i, then recalls and revokes whole Pi entries", async (count) => {
   const manager = SessionManager.inMemory();
   const timestamp = Date.now();
   const user = (content: string) => manager.appendMessage({ role: "user", content, timestamp });
   const request = user("Read both files.");
   const calls = ["one#part", "two"].map((id) => ({ type: "toolCall" as const, id, name: "read", arguments: { id } }));
-  const batch = manager.appendMessage({
-    role: "assistant", content: calls, api: "openai-completions", provider: "fixture", model: "fixture",
-    stopReason: "toolUse", timestamp, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-  });
-  const results = calls.map(({ id, name }) => manager.appendMessage({
-    role: "toolResult", toolCallId: id, toolName: name, isError: false, timestamp,
-    content: [{ type: "text", text: `Pinned evidence from ${id}. `.repeat(600) }],
-  }));
+  const cutIds = [request];
+  for (let i = 0; i < calls.length; i += count) {
+    const batch = calls.slice(i, i + count);
+    cutIds.push(manager.appendMessage({
+      role: "assistant", content: batch, api: "openai-completions", provider: "fixture", model: "fixture",
+      stopReason: "toolUse", timestamp, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    }));
+    for (const { id, name } of batch) cutIds.push(manager.appendMessage({
+      role: "toolResult", toolCallId: id, toolName: name, isError: false, timestamp,
+      content: [{ type: "text", text: `Pinned evidence from ${id}. `.repeat(600) }],
+    }));
+  }
   const firstKept = user("Retain new instructions.");
   for (let i = 0; i < 6; i++) user(`Protected tail ${i}. `.repeat(500));
   const messages = manager.getBranch().filter((entry): entry is SessionMessageEntry => entry.type === "message");
-  const cutIds = [request, batch, ...results];
   const input = { messages, cutIds, contextWindow: 128_000, summary: "Both files were read together and the pinned evidence was checked." };
   const signal = AbortSignal.timeout(20_000);
   const sidecar = await prepareBillionContextCandidate(input, signal);
@@ -103,6 +111,6 @@ it.skipIf(!supportsBillionContextIsolation())("validates split tool IDs, then re
   const tool = await provider.resolve({ toolId: BillionContextTool.Decompress, version: "1" }, call);
   const read = () => Array.fromAsync(tool.invoke({ blockId: `${leaf}/${sidecar.blocks[0]!.blockId}` }, call));
   expect(JSON.stringify(await read())).toContain("Pinned evidence from one#part.");
-  manager.appendContextEdit(batch, null);
+  manager.appendContextEdit(cutIds[1]!, null);
   await expect(read()).rejects.toMatchObject({ code: ErrorCode.NotFound });
 }, 25_000);

@@ -253,6 +253,8 @@ Summary requests count toward review model usage. The host saves completed tool 
 checkpoint before sending again. Review details in Admin record compaction start, commit and rejection events.
 With BillionContext enabled, a local check protects recent messages and complete tool batches before paying for a summary.
 It checks parallel calls individually and uses the original session entries for recall.
+The host passes the full summary to the kernel, including summaries longer than 20,000 characters.
+It commits a checkpoint only when the rebuilt context fits the input window and uses fewer tokens.
 An empty or invalid summary leaves the history intact. Automatic compaction waits for context growth before trying again.
 Each execution generates a summary at most once for the same cut.
 
@@ -273,7 +275,30 @@ Use `specialists.role_overrides` to set `extra_paths`, `mode` and `chain` by rol
 Incomplete required checks block publication. Open the Report tab in Admin replay for the failed nodes and reasons.
 If an optional check fails, the report identifies the coverage gap. Only confirmed candidates appear in the findings.
 The verifier counts missing reads of cited or root-cause lines separately from candidates that lacked confirmation after those reads.
+If the verifier adds a cause to a unique candidate, it must read both locations. The report keeps the original candidate.
+Feedback follows the original reviewer even in a primary-only review. Managed issues track each cause across revisions, so a second cause at the same location keeps the original issue history intact.
+If a report has coverage gaps or the primary reviewer explicitly skips the review, earlier findings that were absent from that report stay open until a complete review can resolve them.
 It checks distinct causes separately even when the location and title match. A blank reply without staged results or an authorized skip blocks the primary review or flags a gap in a parallel check. Recorded usage still counts toward the review even when a check fails. Shadow checks use the background budget.
+
+The queue renews leases for review evaluations (90 seconds) and knowledge maintenance (300 seconds).
+Each attempt can run for up to 630 seconds while it holds the lease. A new model call needs 300 seconds for the request
+and 10 seconds to record the result. With less time left, the worker defers the call. It can reuse a verified reply
+on the next attempt. A request with an uncertain charge still needs reconciliation before another send.
+
+Evaluation and maintenance jobs that report `errors.model_cost_unconfirmed` go to the dead-letter queue.
+This also applies to jobs previously queued for that reason. Check the original provider receipt and charge
+before deciding whether to retry. A budget or capacity delay alone does not require manual intervention.
+If a worker loses its lease during a send, a replacement must match the request saved for that maintenance
+part. A changed wiki entry can trigger a binding conflict. Check the earlier charge before retrying.
+
+Periodic knowledge audits track each source unit separately within a cycle. If the wiki changes while a
+request is in flight, the next worker cannot start a new paid decision for that unit while the original
+charge is uncertain. Check the original receipt before retrying. When resuming a partial write, the audit
+preserves later edits and deletions.
+
+If an administrator disables or changes the maintenance chain while a job is waiting, the worker checks the
+current settings before sending. A malformed or truncated shadow routing reply is recorded as unavailable.
+It contributes no prediction and does not trigger another attempt to process the same reply.
 
 ## Repository text search
 

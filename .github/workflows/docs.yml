@@ -53,6 +53,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build packages for documentation validators
+        run: pnpm build
+
       - name: Build documentation site
         run: pnpm docs:build
 

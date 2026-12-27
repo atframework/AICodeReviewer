@@ -1,6 +1,5 @@
 import { statfs } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 
 import { createAdminControlPlaneHandler, createAdminSessionManager, DASHBOARD_ASSETS } from "@aicr/dashboard";
@@ -107,6 +106,7 @@ import { loadTrustedDeploymentPlugins } from "./plugin-artifacts.js";
 import { mountDatasetBlobs } from "./plugin-dataset-blobs.js";
 import { createPluginInventory } from "./builtin-plugins.js";
 import { createPluginInstallations } from "./plugin-installations.js";
+import { listenHttp } from "./listen-http.js";
 
 /**
  * Unified Thin Plugin Platform Server Bootstrap.
@@ -1326,7 +1326,7 @@ export async function createPluginPlatformServer(
       instances: enabledKbs.map((id) => ({
         backendId: id.includes("codegraph") ? "codegraph" : "llm-wiki",
         status: "active",
-        version: "1.2.4",
+        version: "1.2.5",
       })),
       ...(firstPolicy ? {
         strategyPolicy: {
@@ -1538,22 +1538,7 @@ export async function createPluginPlatformServer(
   });
 
   const bindHost = options.host ?? "127.0.0.1";
-  const bindPort = options.port ?? 0;
-  let port: number;
-  for (;;) {
-    await new Promise<void>((resolveListen, rejectListen) => {
-      server.once("error", rejectListen);
-      server.listen(bindPort, bindHost, () => {
-        server.removeListener("error", rejectListen);
-        resolveListen();
-      });
-    });
-    port = (server.address() as AddressInfo).port;
-    // Windows can allocate ephemeral ports that browsers and Node fetch block.
-    // Preserve explicit operator choices and retry only an OS-assigned port.
-    if (bindPort || ![2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080].includes(port)) break;
-    await new Promise<void>((done) => server.close(() => done()));
-  }
+  const port = await listenHttp(server, bindHost, options.port);
   const url = `http://${bindHost}:${port}`;
   backgroundWorker.start();
   for (const worker of workers) worker.start();

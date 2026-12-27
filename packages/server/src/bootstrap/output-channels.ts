@@ -18,7 +18,7 @@ import type { Delivery, DeliveryNotice } from "@aicr/plugin-sdk/contracts/output
 import type { PluginLockEntry } from "@aicr/plugin-sdk/manifest";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import {
-  reconcileManagedFindings,
+  reconcileManagedReport,
   reportFindingId,
   type ManagedFindingLedgerEntry,
   type ReviewOutputTarget,
@@ -44,6 +44,7 @@ const MANAGED_ISSUE_LEDGER_COLLECTION = "output_managed_issue_ledger";
 
 interface ManagedIssueLedgerRecord {
   readonly scopeKey: string;
+  readonly causeKeys?: true;
   readonly entries: readonly ManagedFindingLedgerEntry[];
   readonly remoteIssueRef?: string;
   readonly state: "open" | "closed";
@@ -109,7 +110,7 @@ export function configureOutputChannels(input: {
   const hostedChannels: ((instances: readonly Installed[], lock: ReadonlyMap<string, PluginLockEntry>) => ReturnType<typeof mountHostedOutput>)[] = [];
   const payload = async (resultRef: string, call: Call) => JSON.stringify(await input.readReport(resultRef, call));
 
-  // Both the feedback lookup and the managed issue ledger use these stable IDs.
+  // Notices use the published report IDs. The managed issue ledger tracks causes across reports.
   function reportNotice(report: ReviewReportRecord, workspaceUid: string, locale: "zh-CN" | "en") {
     const publicBaseUrl = input.config?.plugin_platform.admin?.public_base_url;
     return {
@@ -313,15 +314,11 @@ export function configureOutputChannels(input: {
                     { collection: MANAGED_ISSUE_LEDGER_COLLECTION, key: scopeKey },
                     call,
                   );
-                  const reconciled = reconcileManagedFindings({
+                  const reconciled = reconcileManagedReport({
                     previous: priorRow?.value.entries ?? [],
-                    current: report.findings.map((finding, index) => ({
-                      fingerprint: reportFindingId(report, index),
-                      file: finding.file,
-                      line: finding.line,
-                      severity: finding.severity,
-                      title: finding.title,
-                    })),
+                    legacy: !priorRow?.value.causeKeys,
+                    findings: report.findings,
+                    partial: Boolean(report.skippedReason || report.coverageGaps?.length || report.uncoveredNodes?.length),
                     revision: report.revision,
                     scopeKey,
                   });
@@ -334,6 +331,7 @@ export function configureOutputChannels(input: {
                       key: scopeKey,
                       value: {
                         scopeKey,
+                        causeKeys: true,
                         entries: reconciled.entries,
                         ...(priorRow?.value.remoteIssueRef ? { remoteIssueRef: priorRow.value.remoteIssueRef } : {}),
                         state: nextState,

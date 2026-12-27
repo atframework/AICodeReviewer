@@ -53,6 +53,8 @@ export interface Call {
   readonly fence: number;
   /** Host-only lease identity used by transactional storage for worker writes. */
   readonly queueLease?: QueueLeaseGuard;
+  /** A renewable background job must fit a full request before its own deadline. */
+  readonly backgroundModelTimeoutMs?: number;
   readonly deadlineMs: number;
   readonly signal: AbortSignal;
   readonly idempotencyKey?: string;

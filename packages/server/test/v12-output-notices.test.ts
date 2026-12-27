@@ -94,6 +94,67 @@ it("keeps the full report behind login while delivering bounded notices and prov
   }
 });
 
+it("keeps the managed issue open through incomplete and skipped reports until a complete review clears it", async () => {
+  const received: { state: string; body: string }[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: 9 }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const endpoint = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  const db = createSqliteStorageBundle({ dbPath: ":memory:" });
+  try {
+    vi.stubEnv("AICR_ISSUE_VCS", "fixture");
+    const config = parsePluginPlatformConfig(JSON.stringify({
+      plugin_platform: {
+        schema_version: "1.0.0", storage: { backend: "sqlite" }, defaults: {},
+        workspaces: { team: { outputs: { channels: [{
+          id: "managed", plugin_id: "@aicr/plugin-integration-github", mode: "problem_issue", repository_id: "org/repo",
+          token_env: "AICR_ISSUE_VCS", endpoint, allow_private_network: true,
+        }] } } },
+      },
+    }));
+    const findings = [{ file: "a.ts", line: 2, title: "Risk", description: "Detail", severity: "high" as const }];
+    const reviews = [
+      { findings },
+      { findings: [], coverageGaps: [{ nodeId: "verify", reasonCode: "errors.review_verification_partial" as const }] },
+      { findings: [], uncoveredNodes: ["specialist"] },
+      { findings: [], skippedReason: "No applicable changes" },
+      { findings: [], uncoveredNodes: [], coverageGaps: [] },
+    ];
+    const { resolution } = configureOutputChannels({
+      config, configDir: ".", host: createHost(), stateStore: db.stateStore,
+      assertInstalled: async () => {}, now: Date.now,
+      readReport: async (id) => ({
+        ...reviews[Number(id)]!, runId: "run-" + id, reportId: id, revision: "revision-" + id, summary: "Review",
+        totalInputTokens: 0, totalOutputTokens: 0, totalCostMicros: 0, currency: "USD", committedAt: 1,
+      }),
+    });
+    const [target] = resolution.resolveOutputTargets!("team", {
+      workspaceId: "team", repositoryId: "org/repo", sourceInstanceId: "fixture", sourceEventId: "evt",
+      targetKind: "pull_request", targetId: "2", action: "review", headRef: "revision", payloadDigest: "digest",
+    });
+    const plugin = resolution.resolveOutputPlugin!("team", target!)!;
+    const call = createTestCall({ scope: createTestScope({ workspaceUid: "team", workspaceId: "team" }) });
+    for (const index of reviews.keys()) {
+      const intent = await plugin.prepare({
+        resultRef: String(index), resultVersion: "1", target: target!.destination, action: "send", policy: {},
+      }, call);
+      const receipt = await plugin.send({ ...intent, storedAt: Date.now(), attempts: 0, lastState: "pending" }, call);
+      expect(receipt.state).toBe("confirmed");
+    }
+    expect(received.map(({ state }) => state)).toEqual(["open", "open", "open", "open", "closed"]);
+    expect(received.at(-1)!.body).toContain("resolved=1");
+  } finally {
+    db.close();
+    vi.unstubAllEnvs();
+    await new Promise<void>((done) => server.close(() => done()));
+  }
+});
+
 it("uses a relative admin path without an approved public base and never fabricates receipt IDs", () => {
   const notice = { runId: "A&B", workspaceUid: "team", findings: [], publicBaseUrl: "https://user:pass@untrusted.invalid" };
   const text = formatDeliveryNotice("检查".repeat(1800), 2048, notice);

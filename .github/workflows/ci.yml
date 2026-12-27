@@ -37,6 +37,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Subversion for local repository tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends subversion
+          svnadmin --version --quiet
+
       - name: Run CI verification
         run: pnpm run ci
 
@@ -94,6 +100,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build packages for documentation validators
+        run: pnpm build
 
       - name: Build documentation site
         run: pnpm docs:build

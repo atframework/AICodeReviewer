@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 
+import { findingFingerprint, managedFindingFingerprint } from "../pipeline/review-finding-join.js";
+import type { ReviewFindingRecord } from "../pipeline/review-pipeline.js";
+
 export type ManagedFindingState = "open" | "resolved" | "reopened";
 
 export interface ManagedFindingInput {
@@ -12,6 +15,7 @@ export interface ManagedFindingInput {
 
 export interface ManagedFindingLedgerEntry {
   readonly fingerprint: string;
+  readonly pendingLegacyKey?: true;
   readonly state: ManagedFindingState;
   readonly firstSeenRevision: string;
   readonly lastSeenRevision: string;
@@ -37,15 +41,53 @@ export function formatPublicationMarker(publicationId: string): string {
   return `<!-- aicr:publication=${publicationId} -->`;
 }
 
+// Public report IDs disambiguate collisions within one report. Issue keys
+// must survive a sibling cause appearing or disappearing in later reports.
+export function reconcileManagedReport(input: {
+  readonly previous: readonly ManagedFindingLedgerEntry[];
+  readonly legacy: boolean;
+  readonly findings: readonly ReviewFindingRecord[];
+  readonly partial?: boolean;
+  readonly revision: string;
+  readonly scopeKey: string;
+}) {
+  const current = input.findings.map((finding) => ({
+    fingerprint: managedFindingFingerprint(finding), file: finding.file, line: finding.line,
+    severity: finding.severity, title: finding.title,
+  }));
+  let previous = input.previous;
+  if (previous.length && (input.legacy || previous.some((entry) => entry.pendingLegacyKey))) {
+    // An old literal ID doesn't identify a cause in a collision. Never
+    // guess a match or overwrite a prior cause-specific ledger entry.
+    const existing = new Set(previous.map((entry) => entry.fingerprint));
+    const aliases = new Map<string, string | undefined>();
+    input.findings.forEach((finding, i) => {
+      const id = findingFingerprint(finding);
+      aliases.set(id, aliases.has(id) ? undefined : current[i]!.fingerprint);
+    });
+    previous = previous.map((entry) => {
+      if (!entry.pendingLegacyKey && !(input.legacy && entry.fingerprint === findingFingerprint(entry))) return entry;
+      // An absent legacy finding can return after the initial upgrade.
+      // Keep this marker only until its first observed match or ambiguity.
+      if (!aliases.has(entry.fingerprint)) return { ...entry, pendingLegacyKey: true };
+      const { pendingLegacyKey: _pending, ...prior } = entry;
+      const fingerprint = aliases.get(entry.fingerprint);
+      return fingerprint && !existing.has(fingerprint) ? { ...prior, fingerprint } : prior;
+    });
+  }
+  return reconcileManagedFindings({ previous, current, partial: input.partial ?? false, revision: input.revision, scopeKey: input.scopeKey });
+}
+
 /**
  * Reconciles findings across consecutive commits / pushes for a managed problem issue:
  * - New fingerprint -> `open`
- * - Previously `open`/`reopened` missing from current commit -> `resolved`
+ * - Previously `open`/`reopened` missing from a complete review -> `resolved`
  * - Previously `resolved` reappearing -> `reopened` (`reopenedCount + 1`)
  */
 export function reconcileManagedFindings(input: {
   readonly previous: readonly ManagedFindingLedgerEntry[];
   readonly current: readonly ManagedFindingInput[];
+  readonly partial?: boolean;
   readonly revision: string;
   readonly scopeKey: string;
 }): ManagedIssueReconciliation {
@@ -100,7 +142,9 @@ export function reconcileManagedFindings(input: {
 
   for (const [fp, prior] of prevMap) {
     if (currMap.has(fp)) continue;
-    if (prior.state !== "resolved") {
+    // A missing verification read or a skipped specialist can hide a real
+    // finding. Keep its last observation until a complete review supersedes it.
+    if (!input.partial && prior.state !== "resolved") {
       resolved.push(fp);
       nextEntries.push({
         ...prior,

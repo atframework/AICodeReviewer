@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { ErrorCode, SdkError, type Call } from "@aicr/plugin-sdk";
+import { createSdkError, ErrorCode, SdkError, type Call } from "@aicr/plugin-sdk";
 import type { Queue, QueueLease } from "@aicr/plugin-sdk/contracts/storage";
 
 /**
@@ -15,6 +15,8 @@ export async function withLeaseHeartbeat<T>(
     readonly ttlMs: number;
     readonly call: Call;
     readonly intervalMs?: number;
+    /** Use the queue's clock to enforce the last confirmed expiry across renewals. */
+    readonly now?: () => number;
   },
   run: (scopedCall: Call) => Promise<T>,
 ): Promise<T> {
@@ -27,6 +29,8 @@ export async function withLeaseHeartbeat<T>(
   }
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let expiresAt = input.lease.expiresAt;
   const interval = input.intervalMs ?? Math.max(1_000, Math.floor(input.ttlMs / 3));
 
   const renewCall: Call = {
@@ -35,37 +39,60 @@ export async function withLeaseHeartbeat<T>(
     scope: { ...input.call.scope, signal: controller.signal },
   };
 
-  function scheduleRenew() {
-    if (stopped || controller.signal.aborted) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (stopped || controller.signal.aborted) return;
-      void input.queue
-        .renew({ leaseId: input.lease.leaseId, fence: input.lease.fence, ttlMs: input.ttlMs }, renewCall)
-        .then(() => {
-          if (stopped) return;
-          scheduleRenew();
-        })
-        .catch((error: unknown) => {
-          if (stopped) return;
-          if (error instanceof SdkError && error.code === ErrorCode.LostLease) {
-            controller.abort(error);
-            return;
-          }
-          // Transient renewal error: retry sooner while lease still has margin.
-          if (!controller.signal.aborted) {
-            timer = setTimeout(scheduleRenew, Math.min(interval, 1_000)).unref();
-          }
-        });
-    }, interval).unref();
+  function expire() {
+    controller.abort(createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease"));
   }
 
+  function active() {
+    if (stopped || controller.signal.aborted) return false;
+    if (input.now && input.now() >= expiresAt) expire();
+    return !controller.signal.aborted;
+  }
+
+  // Keep the old expiry armed while renew is pending. A late response must
+  // never revive an expired worker, even if its timer has not run yet.
+  function confirm(lease: QueueLease) {
+    if (!input.now) return;
+    clearTimeout(watchdog);
+    expiresAt = lease.expiresAt;
+    const remaining = Math.min(input.ttlMs, expiresAt - input.now());
+    if (!Number.isFinite(expiresAt) || !(remaining > 0)) return expire();
+    watchdog = setTimeout(expire, remaining).unref();
+  }
+
+  function scheduleRenew(delay = interval) {
+    if (active()) timer = setTimeout(() => { void renew(); }, delay).unref();
+  }
+
+  async function renew() {
+    if (!active()) return;
+    try {
+      const lease = await input.queue.renew(
+        { leaseId: input.lease.leaseId, fence: input.lease.fence, ttlMs: input.ttlMs }, renewCall,
+      );
+      if (!active()) return;
+      if (lease.leaseId !== input.lease.leaseId || lease.fence !== input.lease.fence ||
+          lease.holderId !== input.lease.holderId || lease.job.jobId !== input.lease.job.jobId) return expire();
+      confirm(lease);
+      scheduleRenew();
+    } catch (error) {
+      if (stopped || controller.signal.aborted) return;
+      if (error instanceof SdkError && error.code === ErrorCode.LostLease) {
+        controller.abort(error);
+        return;
+      }
+      scheduleRenew(Math.min(interval, 1_000));
+    }
+  }
+
+  confirm(input.lease);
   scheduleRenew();
   try {
     return await run(renewCall);
   } finally {
     stopped = true;
     clearTimeout(timer);
+    clearTimeout(watchdog);
     input.call.signal.removeEventListener("abort", forwardAbort);
   }
 }

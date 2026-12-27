@@ -30,7 +30,7 @@ function contract(description: string, open: (
 ) => Promise<void>, skip = false): void {
   describe.skipIf(skip)(description, () => {
     it("makes only committed outbox jobs claimable and isolates queues by workspace and topic", async () => {
-      const now = 10_000;
+      let now = 10_000;
       await open(() => now, async (a, b) => {
         const payments = scope("payments");
         const other = scope("other");
@@ -69,6 +69,10 @@ function contract(description: string, open: (
         expect(claims.filter((lease) => lease !== null)).toHaveLength(1);
         await b.queue.retry({ ...winner!, nextDueAt: now + 1, reasonCode: "backoff" }, payments);
         expect(await a.queue.claim(audit, payments)).toBeNull();
+        now++;
+        const resumed = await a.queue.claim(audit, payments);
+        expect(resumed?.job.lastReason).toBe("backoff");
+        await a.queue.ack(resumed!, payments);
         const attempts = await Promise.allSettled([a, b].map(({ stateStore }, index) => stateStore.commit({
           preconditions: [{ collection: "reviews", key: "race", expectedVersion: null }],
           mutations: [{ collection: "reviews", key: "race", op: "put", value: index }],

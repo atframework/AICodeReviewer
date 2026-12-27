@@ -15,6 +15,17 @@ import { coverageKey, deltaKeyFor, maintenanceBlockBytes, maintenancePaths, prog
 import { knowledgeChangeIdentity, temporaryKnowledgeIdentity, temporaryKnowledgeWindow } from "./knowledge-scopes.js";
 import { diffReader, obligationsFor } from "./maintenance-diff.js";
 
+function maintenancePolicy(config: EffectiveWorkspacePlatformConfig | undefined) {
+  const name = config?.knowledge.maintenance_chain;
+  if (!config || !name) return undefined;
+  const chain = config.resolvedChains[name];
+  const pools = chain?.candidates.map(({ binding }) => {
+    const pool = config.model_chain.rate_limit_pools[binding];
+    return pool && [pool, config.rate_limit_pool_policies[pool]];
+  });
+  return digestStructured([name, chain, pools, config.loop_guard.max_logical_decision_attempts, config.background_budget]);
+}
+
 export function configureKnowledgeMaintenance(input: {
   readonly resolveConfig: (workspace: string) => EffectiveWorkspacePlatformConfig | undefined;
   readonly stateStore: StateStore;
@@ -36,6 +47,7 @@ export function configureKnowledgeMaintenance(input: {
     const binding = input.authorize(run, call);
     const workspaceUid = run.workspaceUid;
     const config = input.resolveConfig(workspaceUid);
+    const policy = maintenancePolicy(config);
     const repository = {
       repo: run.revisions.repositoryId,
       ...(run.revisions.repositoryPath ? { repositoryPath: run.revisions.repositoryPath } : {}),
@@ -118,14 +130,23 @@ export function configureKnowledgeMaintenance(input: {
     if (prior && digestStructured(prior.value.obligations) !== digestStructured(obligations)) {
       throw createSdkError(ErrorCode.InvalidContract, "errors.knowledge_coverage_migration_required");
     }
-    const provider = config?.knowledge.maintenance_chain
-      ? createBudgetedBackgroundModel({ ...input, workspaceUid, purpose: "maintenance", config: config.background_budget, workspaceConfig: config,
-        operationKey,
-        beforeSend: (scope) => { input.authorize(run, scope); } })
-      : { async complete() { throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED); } };
     const evaluateDelta: NonNullable<Judge["evaluateDelta"]> = async ({ entries }, job) => {
+      if (!config?.knowledge.maintenance_chain) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
       const decisions = createWikiDecisionSet();
       let index = 0;
+      const provider = createBudgetedBackgroundModel({
+        ...input, workspaceUid, purpose: "maintenance", config: config.background_budget, workspaceConfig: config,
+        operationKey, maintenancePart: () => ({ deltaKey: key, index }),
+        beforeSend: (scope) => { input.authorize(run, scope); },
+        bindingRevision() {
+          // A refresh can disable the chain or lower the budget without changing
+          // the model catalog. Recheck after admission and the final part write.
+          if (maintenancePolicy(input.resolveConfig(workspaceUid)) !== policy) {
+            throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
+          }
+          return input.modelRevision?.(workspaceUid);
+        },
+      });
       for await (const { part, buffer } of reader.parts(job)) {
         const expected = manifest.parts[index];
         if (!expected || digestStructured(expected) !== digestStructured(part)) {
@@ -134,7 +155,7 @@ export function configureKnowledgeMaintenance(input: {
         const inScope = (path: string) => part.paths.includes(path);
         const selected = manifest.parts.length === 1 ? entries : entries.filter((entry) =>
           entry.applicablePaths?.some(inScope) || entry.citations.some((ref) => ref.path && inScope(ref.path)));
-        const judge = createLlmWikiJudge({ modelRef: config?.knowledge.maintenance_chain ?? "", provider, scope, purpose,
+        const judge = createLlmWikiJudge({ modelRef: config.knowledge.maintenance_chain, provider, scope, purpose,
           patch: buffer.toString("utf8") });
         // The JSON envelope is part of the durable receipt identity. Reuse
         // the validated historical field order when resuming an old delta.

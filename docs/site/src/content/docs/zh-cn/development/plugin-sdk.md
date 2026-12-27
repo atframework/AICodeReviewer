@@ -101,7 +101,11 @@ node node_modules/vitest/vitest.mjs run packages/plugin-sdk/test packages/plugin
 
 在管理端加载工作区后，可预览并卸载已审核且没有私有数据集、钩子和依赖方的触发实例。`/api/admin/workspaces/{id}/plugin-data` 下的接口保存卸载回执并阻止原实例继续受理回调。卸载需要 `plugin-data:uninstall`，读取回执需要 `plugin-data:read`。
 
+卸载和后台清理可能同时缩短密钥有效期。若后台已确认同一任务、同一安装和同一次撤销的相同截止时间，卸载会复用该回执。归属、撤销记录或截止时间不一致时仍返回冲突。
+
 ## 新增后端协议验证样例
+
+本地验证时可让平台自动分配 HTTP 端口。若系统分配了浏览器或 Node Fetch 禁用的端口，平台会重新申请。显式指定的端口保持不变。
 
 针对首版暂不作为生产完整实现的 9 类新增后端，`plugins/samples/protocol-samples` 提供符合 SDK 契约且可运行的协议验证样例，用于核验接口形态、权限边界、错误语义与隔离要求：
 

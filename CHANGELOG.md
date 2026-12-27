@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-27
+
+### Fixed
+
+- Allow a complete BillionContext summary to exceed the kernel's default 20,000 characters. Keep the minimum length, evidence checks and final session window checks.
+- Match a verifier's extra root cause to a unique candidate only after reading both anchors. Preserve feedback attribution for reviews with only a primary reviewer.
+- Keep managed issue history stable when another cause shares a finding's title and location. Preserve published feedback IDs.
+- Keep earlier findings open when a partial or skipped review lacks evidence to resolve them.
+- Record malformed or truncated shadow routing responses as unavailable. Avoid retrying the same unusable reply.
+- Give queued review evaluations and knowledge maintenance a bounded execution window independent of lease renewal. Defer new calls when a full request and settlement no longer fit.
+- Stop automatic evaluation and maintenance retries on uncertain charges, including jobs queued before the upgrade. Keep deferred calls out of first-send metrics.
+- Bind a periodic knowledge audit decision to its cycle and source unit. A wiki change during takeover cannot turn an unresolved send into a fresh charge. Replaying a decision preserves later edits and deletions.
+- Recheck maintenance configuration before sending a request after an administrator changes the active settings.
+- Install Subversion for CI repository tests and build workspace packages before validating the documentation on a fresh runner.
+- Accept a matching plugin key cutoff confirmed concurrently by a cleanup worker.
+- Retry OS-assigned HTTP ports blocked by Fetch on Windows, including 1719, 1720 and 1723.
+
 ## [1.2.4] - 2026-12-27
 
 ### Fixed
@@ -267,7 +284,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.4...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.5...HEAD
+[1.2.5]: https://github.com/atframework/AICodeReviewer/compare/v1.2.4...v1.2.5
 [1.2.4]: https://github.com/atframework/AICodeReviewer/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/atframework/AICodeReviewer/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/atframework/AICodeReviewer/compare/v1.2.1...v1.2.2

@@ -75,16 +75,19 @@ export async function allocate(store: StateStore, config: EffectiveWorkspacePlat
 }
 
 type Progress = Partial<Pick<Assignment, "admitted" | "sent" | "deferred" | "completed" | "comparison" | "findingIds" | "prediction">>;
-export async function progress(store: StateStore, sample: EvaluationSample, changes: Progress, call: Call) {
+export async function progress(store: StateStore, sample: EvaluationSample, changes: Progress, call: Call, onlyVersion?: number) {
   const key = location(call.scope.workspaceUid!, sample);
   for (let attempt = 0; attempt < 6; attempt++) {
     const row = await store.read<Assignment>(key, call);
     if (!row || row.value.completed && !changes.comparison) return;
+    if (onlyVersion !== undefined && row.version !== onlyVersion) return;
     const value: Assignment = { ...row.value, ...changes };
     if (changes.completed) value.deferred = false;
     try {
       await store.commit({ preconditions: [{ ...key, expectedVersion: row.version }], mutations: [{ ...key, op: "put", value }] }, call);
-      return;
+      // A caller can withdraw its first send marker only if no other
+      // attempt or worker has touched the assignment since this write.
+      return changes.sent && !row.value.sent ? row.version + 1 : undefined;
     } catch (error) {
       if (!(error instanceof SdkError && error.code === ErrorCode.Conflict)) throw error;
     }

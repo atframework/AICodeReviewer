@@ -101,7 +101,11 @@ node node_modules/vitest/vitest.mjs run packages/plugin-sdk/test packages/plugin
 
 In Admin, load a workspace to preview and uninstall an approved trigger without private datasets, hooks, or dependent instances. The API under `/api/admin/workspaces/{id}/plugin-data` stores the receipt and blocks any further callback admission for that installation. Uninstall requires `plugin-data:uninstall`; reading the receipt requires `plugin-data:read`.
 
+Uninstall and background cleanup can shorten a key's lifetime concurrently. Uninstall reuses a receipt only when cleanup has confirmed the same deadline for the same job, installation and revocation. Changes to ownership, revocation or deadline still raise a conflict.
+
 ## Protocol verification samples
+
+For local checks, you can let the platform request an HTTP port from the OS. It retries if the OS assigns a port that browsers or Node Fetch block. An explicit port stays unchanged.
 
 For the nine additional backends scoped as protocol verification samples in the first release, `plugins/samples/protocol-samples` provides runnable SDK implementations covering contract shape, permission boundaries, error semantics, and isolation behavior:
 

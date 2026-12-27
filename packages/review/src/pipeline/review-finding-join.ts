@@ -13,8 +13,13 @@ export const groupedFindingKey = (revision: string, finding: ReviewFindingRecord
 // Existing issue and feedback receipts use the literal location and title.
 // Extend that ID only for collisions in a newly reviewed set. Persist the
 // aligned IDs so later deliveries and reindexing never reinterpret old reports.
-export function findingFingerprint({ file, line, title }: ReviewFindingRecord): string {
+export function findingFingerprint({ file, line, title }: Pick<ReviewFindingRecord, "file" | "line" | "title">): string {
   return digestStructured({ file, line, title }).slice(0, 16);
+}
+
+export function managedFindingFingerprint(finding: ReviewFindingRecord, id = findingFingerprint(finding)) {
+  const { cause } = finding;
+  return cause ? digestStructured([id, cause.file, cause.line, cause.mechanism]).slice(0, 16) : id;
 }
 
 export function distinctFindingIds(findings: readonly ReviewFindingRecord[]) {
@@ -26,15 +31,20 @@ export function distinctFindingIds(findings: readonly ReviewFindingRecord[]) {
     seen.add(id);
   }
   if (!duplicates.size) return undefined;
-  return ids.map((id, i) => {
-    const cause = findings[i]!.cause;
-    return duplicates.has(id) && cause
-      ? digestStructured([id, cause.file, cause.line, cause.mechanism]).slice(0, 16) : id;
-  });
+  return ids.map((id, i) => duplicates.has(id) ? managedFindingFingerprint(findings[i]!, id) : id);
 }
 
 export function reportFindingId(report: Pick<ReviewReportRecord, "findings" | "findingIds">, index: number) {
   return report.findingIds?.[index] ?? findingFingerprint(report.findings[index]!);
+}
+
+export function sourceFindingId(
+  ids: ReadonlyMap<string, string>, finding: ReviewFindingRecord, changedFiles: ReadonlySet<string>,
+) {
+  // Main-only reports keep the original cause. Only the join step strips
+  // causes outside the diff, so first match the exact published finding.
+  return ids.get(stagedFindingKey(finding)) ??
+    (finding.cause && !changedFiles.has(finding.cause.file) ? ids.get(findingKey(finding)) : undefined);
 }
 
 export function mergeStagedFindings(restored: readonly ReviewFindingRecord[], staged: readonly ReviewFindingRecord[]) {

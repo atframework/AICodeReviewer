@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -70,6 +69,7 @@ import {
 } from "@aicr/runtime/migration";
 
 import { createPluginPlatformServer as startPlatform, type PluginPlatformServerOptions } from "../src/index.js";
+import { listenHttp as listen } from "../src/bootstrap/listen-http.js";
 import { configureRevisionSources } from "../src/bootstrap/revision-sources.js";
 import { knowledgeStrategyAuthorization } from "../src/workers/knowledge-read.js";
 import { temporaryKnowledgeIdentity, temporaryKnowledgeWindow } from "../src/workers/knowledge-scopes.js";
@@ -143,10 +143,19 @@ async function gitKnowledgeBinding(repositoryId: string, path: string, call: Cal
   return vcs.bindingDigest(revisions, call);
 }
 
-async function listen(server: Server): Promise<number> {
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return (server.address() as AddressInfo).port;
-}
+it("replaces restricted OS-assigned ports for both HTTP fixtures and the platform", async () => {
+  const server = createServer();
+  const address = vi.spyOn(server, "address");
+  for (const port of [1719, 1720, 1723, 6666, 10080, 18200]) {
+    address.mockReturnValueOnce({ port, address: "127.0.0.1", family: "IPv4" });
+  }
+  try {
+    await expect(listen(server)).resolves.toBe(18200);
+  } finally {
+    address.mockRestore();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
 describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Import, Rollback & Post-Refactor Benchmark", () => {
   let testDir: string;

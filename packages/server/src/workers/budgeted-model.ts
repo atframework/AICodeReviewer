@@ -20,6 +20,7 @@ export function createBudgetedBackgroundModel(input: {
   readonly workspaceConfig?: EffectiveWorkspacePlatformConfig;
   readonly sample?: EvaluationSample | undefined;
   readonly operationKey?: string;
+  readonly maintenancePart?: () => { deltaKey: string; index: number };
   readonly timeline?: Pick<TimelineStore, "readPrivateArtifact" | "savePrivateArtifact">;
   readonly backgroundReplies?: BackgroundReplies;
   readonly modelRevision?: (workspace: WorkspaceUid) => string | undefined;
@@ -58,6 +59,18 @@ export function createBudgetedBackgroundModel(input: {
       const chain = assignment?.chain ?? workspace.resolvedChains[key];
       const logicalCallId = digestStructured([input.workspaceUid, input.operationKey ?? call.queueLease?.jobId ?? call.operationId,
         sample ?? null, key, request.purpose, request.messages, request.tools ?? null, request.outputSchema ?? null]);
+      // The worker may lose its lease before recording an uncertain charge.
+      // A new wiki version must not turn takeover of that same manifest part
+      // into a different paid decision. Keep the historical reply key intact.
+      // A single caller may process multiple deltas with the same operation ID.
+      const pin = input.operationKey && input.purpose === "maintenance" && request.purpose === "knowledge_maintenance" &&
+        (input.maintenancePart || call.backgroundModelTimeoutMs !== undefined)
+        ? { collection: "review_knowledge_request", key: digestStructured([input.workspaceUid, input.operationKey, input.maintenancePart?.() ?? 0]) }
+        : undefined;
+      const pinned = pin && await input.stateStore.read<string>(pin, call);
+      if (pinned && pinned.value !== logicalCallId) {
+        throw createSdkError(ErrorCode.Conflict, "errors.review_node_checkpoint_binding_changed");
+      }
       // Accept an existing v1.2 receipt only if the complete request differs
       // solely by its former injected output cap. Never send these old caps.
       const oldLimit = request.purpose === "knowledge_maintenance" ? 2048 :
@@ -99,7 +112,7 @@ export function createBudgetedBackgroundModel(input: {
               ...(assignment ? { ...sample, requestedChain: key, logicalCallId, candidateId: assignment.candidateId,
                 weight: assignment.weight } : {}),
               fallbackDepth: depth, fallbackFrom: chain?.candidates[depth - 1]?.binding,
-          } }, candidate, call, sendId, assignment, replyPolicy),
+          } }, candidate, call, sendId, assignment, replyPolicy, pin && !pinned ? { ...pin, logicalCallId } : undefined),
         });
       } catch (error) {
         if (assignment && error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED) {
@@ -110,8 +123,19 @@ export function createBudgetedBackgroundModel(input: {
     },
   };
 
-  async function physical(original: ModelRequest, candidate: ModelCandidate, call: Call, sendId: string, assignment?: Assignment, replyPolicy?: ModelReplyPolicy) {
+  async function physical(original: ModelRequest, candidate: ModelCandidate, call: Call, sendId: string, assignment?: Assignment,
+    replyPolicy?: ModelReplyPolicy, pin?: { collection: string; key: string; logicalCallId: string }) {
     if (!policy.concurrency_ratio) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
+    const timeout = call.backgroundModelTimeoutMs;
+    function checkWindow() {
+      call.signal.throwIfAborted();
+      if (timeout !== undefined && input.now() + timeout + SETTLEMENT_TIMEOUT_MS > call.deadlineMs) {
+        throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED, { args: { reasonCode: "request_window" } });
+      }
+    }
+    // Already settled replies can still be replayed. Only a new physical
+    // send needs a complete timeout plus room to persist the receipt.
+    checkWindow();
     const price = input.modelPrice(input.workspaceUid, candidate.binding);
     const physicalCallId = `background-${sendId}`;
     const utcDate = toUtcDateString(input.now());
@@ -145,24 +169,42 @@ export function createBudgetedBackgroundModel(input: {
     }, call));
     if (!permitted.reserved) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
     let sent = false;
+    let firstSendVersion: number | undefined;
     let reply: Awaited<ReturnType<ModelProvider["complete"]>>;
     try {
       call.signal.throwIfAborted();
       await input.refreshConfig?.();
       await input.beforeSend?.(call);
       assertCurrentBinding();
+      checkWindow();
       if (assignment) {
         await progress(input.stateStore, assignment, { admitted: true }, call);
+      } else if (pin) {
+        // Wait until budget and capacity admission. Corrections and fallback
+        // sends share the first pin and may only reuse the exact request.
+        const { collection, key, logicalCallId } = pin;
+        const current = await input.stateStore.read<string>({ collection, key }, call);
+        if (current && current.value !== logicalCallId) throw createSdkError(ErrorCode.Conflict, "errors.review_node_checkpoint_binding_changed");
+        await input.stateStore.commit({
+          preconditions: [{ collection, key, expectedVersion: current?.version ?? null }],
+          mutations: current ? [] : [{ collection, key, op: "put", value: logicalCallId }],
+        }, call);
       } else await input.stateStore.commit({ preconditions: [], mutations: [] }, call);
       call.signal.throwIfAborted();
       if (utcDate !== toUtcDateString(input.now())) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
-      if (assignment) await progress(input.stateStore, assignment, { sent: true, deferred: false }, call);
+      if (assignment) firstSendVersion = await progress(input.stateStore, assignment, { sent: true, deferred: false }, call);
       call.signal.throwIfAborted();
       // Publishing may have swapped an alias while the lease or assignment
       // commit was pending. No await between this check and provider capture.
       assertCurrentBinding();
+      checkWindow();
+      const signal = timeout === undefined ? call.signal : AbortSignal.any([call.signal, AbortSignal.timeout(timeout)]);
+      const deadlineMs = timeout === undefined ? call.deadlineMs : input.now() + timeout;
       sent = true;
-      reply = await input.modelProvider.complete(request, { ...call, callId: physicalCallId });
+      reply = await input.modelProvider.complete(request, {
+        ...call, callId: physicalCallId, signal, deadlineMs,
+        scope: timeout === undefined ? call.scope : { ...call.scope, signal, deadlineMs },
+      });
     } catch (error) {
       // A malformed tool response can share the bad-request key with an HTTP rejection.
       // Only the latter proves the request was declined before generation.
@@ -173,6 +215,9 @@ export function createBudgetedBackgroundModel(input: {
       await input.budgetLedger.settleBackground({
         ...account, actualMicros: 0, ...(!sent ? { confirmedNotSent: true } : uncertain ? { unknownCost: true } : {}),
       }, settlementCall(call));
+      if (!sent && assignment && firstSendVersion !== undefined && !call.signal.aborted) {
+        await progress(input.stateStore, assignment, { sent: false }, call, firstSendVersion);
+      }
       if (uncertain) {
         // A disconnected provider may already have generated a billable
         // completion. Reconcile it before creating an independent charge.

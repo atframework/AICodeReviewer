@@ -152,6 +152,7 @@ describe("C03 — PostgreSQL Storage, Redis Storage & Container Sandbox Plugins"
     clock += 600;
     const l2 = await redisBundle.queue.claim({ holderId: "w2", ttlMs: 1000 }, call);
     expect(l2?.fence).toBe(3);
+    expect(l2?.job.lastReason).toBe("transient");
     const dlq = await redisBundle.queue.deadLetter({ leaseId: l2!.leaseId, fence: 3, reasonCode: "exhausted" }, call);
     expect(dlq.state).toBe("confirmed");
   });

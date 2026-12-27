@@ -17,7 +17,18 @@ export function verifyCandidates(
   staged: readonly ReviewFindingRecord[],
   hasRead: (file: string, line: number) => boolean,
 ) {
-  const submitted = new Set(staged.map(stagedFindingKey));
+  const submitted = new Set<string>();
+  const addedCauses = new Map<string, ReviewFindingRecord["cause"]>();
+  for (const finding of staged) {
+    const id = stagedFindingKey(finding);
+    if (submitted.has(id)) continue;
+    submitted.add(id);
+    if (finding.cause) {
+      const key = findingKey(finding);
+      // Two different additions cannot identify a single confirmation.
+      addedCauses.set(key, addedCauses.has(key) ? undefined : finding.cause);
+    }
+  }
   const counts = new Map<string, number>();
   const symptoms = candidates.map(findingKey);
   for (const key of symptoms) counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -33,12 +44,20 @@ export function verifyCandidates(
     // Older verifiers may omit cause. A location and title alone can identify
     // a claim only when no other candidate shares that symptom.
     const key = symptoms[index]!;
-    const exactCause = finding.cause && submitted.has(stagedFindingKey(finding));
-    if (!exactCause && !(counts.get(key) === 1 && submitted.has(key))) {
-      unconfirmed++;
-      return false;
+    if (finding.cause && submitted.has(stagedFindingKey(finding))) return true;
+    // A verifier can supply an extra anchor for a unique symptom. Require
+    // evidence for it, but publish only the original candidate.
+    if (counts.get(key) === 1) {
+      if (submitted.has(key)) return true;
+      const added = !finding.cause && addedCauses.get(key);
+      if (added) {
+        if (hasRead(added.file, added.line)) return true;
+        missingReads++;
+        return false;
+      }
     }
-    return true;
+    unconfirmed++;
+    return false;
   });
   return { findings, verification: { candidates: candidates.length, confirmed: findings.length, missingReads, unconfirmed } };
 }

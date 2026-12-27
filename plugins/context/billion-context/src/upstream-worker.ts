@@ -48,14 +48,16 @@ async function compact(input: BillionContextCandidate): Promise<void> {
     process.stdout.write(JSON.stringify("range_rejected"));
     return;
   }
+  // ACP's default character limit can reject a complete, budgeted reply.
+  // Allow this exact summary. Pi still checks the rebuilt window and savings.
   const applied = runtime.core.applyCompression({
-    ranges: [{ startRef, endRef, summary: input.summary }], state: turn.state, messages: turn.messages, config,
+    ranges: [{ startRef, endRef, summary: input.summary, summaryMaxChars: input.summary.length }],
+    state: turn.state, messages: turn.messages, config,
   });
   if (applied.result.blocksCreated !== 1) {
     // Do not forward arbitrary kernel diagnostics across the isolation boundary.
     const length = input.summary.trim().length;
-    const { minSummaryLength, maxSummaryLength } = config.compress;
-    process.stdout.write(JSON.stringify(!length || length < minSummaryLength || (maxSummaryLength > 0 && length > maxSummaryLength)
+    process.stdout.write(JSON.stringify(!length || length < config.compress.minSummaryLength
       ? "summary_length" : "range_rejected"));
     return;
   }

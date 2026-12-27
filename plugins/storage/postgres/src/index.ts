@@ -128,6 +128,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS aicr_queue_lease ON aicr_queue_jobs (lease_id)
 
 type JobRow = {
   readonly job_id: string;
+  readonly reason_code: string | null;
   readonly topic: string;
   readonly job_key: string;
   readonly payload_json: unknown;
@@ -536,6 +537,7 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     return {
       job: {
         jobId: row.job_id, topic: row.topic, key: row.job_key, payload: row.payload_json,
+        ...(row.reason_code ? { lastReason: row.reason_code } : {}),
         dueAt: Number(row.due_at), priority: row.priority, attempts,
       },
       leaseId, holderId, fence, expiresAt,

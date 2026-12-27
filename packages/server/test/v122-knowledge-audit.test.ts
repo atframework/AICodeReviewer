@@ -4,9 +4,11 @@ import { join, resolve } from "node:path";
 
 import { expect, it, vi } from "vitest";
 
+import { buildKnowledgeScopeKey } from "@aicr/knowledge";
 import { createLlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
 import { loadBundledModelCatalog } from "@aicr/plugin-model-providers";
 import { createSdkError, digestStructured, ErrorCode, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
+import type { ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
 import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
@@ -20,7 +22,7 @@ import { configureBackgroundReplies, type BackgroundReplies } from "../src/worke
 import { configureKnowledgeAudit } from "../src/workers/knowledge-audit.js";
 
 const workspaceUid = "work" as WorkspaceUid;
-const host = createTestCall({ scope: createTestScope({ workspaceId: "system" as WorkspaceId }) });
+const host = createTestCall({ fence: 0, scope: createTestScope({ workspaceId: "system" as WorkspaceId }) });
 const call = createTestCall({ scope: createTestScope({ workspaceId: "work" as WorkspaceId, workspaceUid }) });
 const schedule = { collection: "knowledge_audit_schedule", key: "work:repo" };
 const start = Date.now();
@@ -51,9 +53,10 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
   const refreshConfig = vi.fn(async () => {});
   const resolve = vi.fn(async () => ({ kind: "git" as const, repositoryId: "repo", headRevision: "head", viewDigest: "view" }));
   const body = Buffer.from("const test = 1;");
-  const complete = vi.fn(async () => ({ content: '{"facts":[]}', requestId: "request", toolCalls: [],
+  const complete = vi.fn(async (_request?: ModelRequest) => ({ content: '{"facts":[]}', requestId: "request", toolCalls: [],
     finishReason: "stop" as const, usage: { costMicros: 10 } }));
   const budgetLedger = new BackgroundBudgetLedger(stateStore, now);
+  const wiki = createLlmWikiBundle({ stateStore, now });
   const worker = configureKnowledgeAudit({
     stateStore, queue, now, refreshConfig, ...(backgroundReplies ? { backgroundReplies } : {}),
     repositories: [{ workspaceUid, repo: "repo", kind: "git" }],
@@ -70,17 +73,108 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
           mediaType: "text/plain", byteLength: body.length };
       },
     },
-    readBody: () => body, wiki: createLlmWikiBundle({ stateStore, now }),
+    readBody: () => body, wiki,
     budgetLedger, modelCapacity: new ModelCapacityLedger(stateStore, 8, now),
     modelPrice: bindings.modelPrice, modelProvider: { ...bindings.modelProvider, complete },
   });
-  return { state, current, complete, resolve, refreshConfig, enqueue: () => worker.enqueueDue(host),
+  return { state, current, complete, resolve, refreshConfig, wiki, enqueue: () => worker.enqueueDue(host),
     progress: () => worker.getProgress(workspaceUid, call),
     process: () => worker.processNext("worker", host),
     jobs: async () => (await queue.inspect!({ workspaceUid }, call)).items,
     budget: () => budgetLedger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), call),
     row: async () => (await stateStore.read<{ cycle?: { id: string }; nextAt: number; pending?: string }>(schedule, call))?.value };
 }
+
+it.each(["changed", "unchanged", "settled", "partial", "missing version", "expired", "tombstone"])(
+  "fences a paid periodic judge across lease takeover (%s)", async (scenario) => {
+    const root = resolve("build/tmp");
+    mkdirSync(root, { recursive: true });
+    const rootDir = mkdtempSync(join(root, "audit-judge-"));
+    let time = Date.UTC(2030, 1, 1, 12);
+    const now = () => time;
+    const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+    try {
+      const { blobStore, keyService } = createFilesystemBlobStore({ rootDir, now });
+      const replies = configureBackgroundReplies({ store: db.stateStore, blobs: blobStore, now,
+        destroyScope: (scope) => keyService.revokeAndDestroyScopeKey(scope) });
+      const first = fixture(db, now, false, replies);
+      const scope = buildKnowledgeScopeKey({ workspaceUid, purpose: "formal", repositoryId: "repo", permissionDomain: "vcs" });
+      async function seed(version: number, id = "other") {
+        const payload = { id, scope, version, title: "Other", fact: "Unrelated", applicablePaths: ["a.ts"],
+          status: "active" as const, purpose: "formal" as const, createdAt: now(), citations: [] };
+        await first.wiki.store.commit({ operationId: "seed-" + id + "-" + version, inputDigest: digestStructured(payload),
+          expectedVersion: version || null, payload }, call);
+      }
+      await seed(0);
+      const uncertain = scenario === "changed" || scenario === "unchanged";
+      const reply = first.complete.getMockImplementation()!;
+      const respond = async (request?: ModelRequest) => {
+        const base = await reply();
+        if (request!.purpose === "knowledge_audit_extraction") {
+          const facts = ["One", "Two"].map((fact) => ({ question: fact + "?", fact, quote: "const test = 1;", lineStart: 1, lineEnd: 1 }));
+          return { ...base, content: JSON.stringify({ facts }) };
+        }
+        if (uncertain && first.complete.mock.calls.length === 3 && request!.messages.length === 3) {
+          time += 180_001;
+          throw new Error("disconnected during correction");
+        }
+        const { obligations } = JSON.parse(String(request!.messages[1]!.content)) as { obligations: { id: string; expectedFact: string }[] };
+        const decisions = obligations.map(({ id, expectedFact }) => ({ action: "add", title: expectedFact, evidenceId: id,
+          fact: uncertain && first.complete.mock.calls.length === 2 ? "paraphrase" : expectedFact }));
+        return { ...base, content: JSON.stringify({ decisions }) };
+      };
+      first.complete.mockImplementation(respond);
+      const commit = first.wiki.store.commit.bind(first.wiki.store);
+      if (!uncertain) vi.spyOn(first.wiki.store, "commit").mockImplementationOnce(async (change, current) => {
+        if (scenario !== "settled" && scenario !== "tombstone") await commit(change, current);
+        throw createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease");
+      });
+      await first.enqueue();
+      await first.process();
+      expect(first.complete).toHaveBeenCalledTimes(uncertain ? 3 : 2);
+      expect(await first.jobs()).toMatchObject([{ status: "running", attempts: 1 }]);
+      const cycle = (await first.row())!.cycle!.id;
+      if (scenario === "changed") await seed(1);
+      const target = digestStructured([scope, "one", ["a.ts"]]);
+      if (scenario === "tombstone") {
+        await seed(0, target);
+        const payload = { scope, id: target, reasonCode: "removed" };
+        await first.wiki.store.tombstone({ operationId: "remove", expectedVersion: 1, inputDigest: digestStructured(payload), payload }, call);
+      }
+      if (!uncertain) time += scenario === "expired" ? 8 * 86_400_000 : 180_001;
+      const second = fixture(db, now, false, replies);
+      second.complete.mockImplementation(respond);
+      if (scenario === "missing version") vi.spyOn(second.wiki.store, "readVersion").mockResolvedValue(null);
+      await second.process();
+      expect(second.complete).not.toHaveBeenCalled();
+      expect(await second.budget()).toMatchObject({ unknownCostCalls: uncertain ? 1 : 0 });
+      const reason = scenario === "changed" ? "errors.review_node_checkpoint_binding_changed"
+        : scenario === "unchanged" ? "errors.model_cost_unconfirmed"
+        : scenario === "missing version" ? "errors.review_node_checkpoint_missing"
+        : scenario === "tombstone" ? "audit_evidence_unconfirmed"
+        : scenario === "expired" ? "errors.content_expired" : undefined;
+      expect(await second.progress()).toMatchObject([{ failures: reason ? [{ reason }] : [], pendingUnits: 1 }]);
+      if (scenario === "tombstone") {
+        expect(await second.wiki.store.readLatest({ scope, id: target }, call)).toMatchObject({ version: 2, status: "tombstoned" });
+      }
+      if (!reason) expect((await second.wiki.findBySourcePath(scope, "a.ts", call)).map((entry) => entry.fact).sort())
+        .toEqual(["One", "Two", "Unrelated"]);
+      if (scenario === "changed") {
+        await second.enqueue();
+        await second.process();
+        expect(second.complete).toHaveBeenCalledTimes(2);
+        expect((await second.row())!.cycle!.id).toBe(cycle);
+        time += 31 * 86_400_000;
+        await second.enqueue();
+        await second.process();
+        expect((await second.row())!.cycle!.id).not.toBe(cycle);
+        expect(second.complete).toHaveBeenCalledTimes(4);
+      }
+    } finally {
+      await db.close();
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 
 it.each([undefined, baseline()])("releases a pre-catalog timer before discovery and reauthorizes its successor (%s)", async (saved) => {
   const db = createSqliteStorageBundle({ dbPath: ":memory:", now: fixedClock });

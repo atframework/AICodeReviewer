@@ -23,7 +23,15 @@ records describe historical releases.
   summary and authorized skip before accepting an empty turn. Test the
   publication decision in `v12-specialist-coverage.test.ts`. Distinct causes
   can share a title and location. Require an explicit cause for ambiguous
-  confirmations and retain separate receipt IDs in T02/T102.
+  confirmations and retain separate receipt IDs in T02/T102. The verifier
+  can add an anchor for a unique candidate. Check both reads before matching.
+  Main-only reports can retain an anchor stripped by the joiner. Look up the
+  exact feedback source first. Test managed issue history across changing
+  collision sets and delayed legacy reopens in `v124-coverage.test.ts`.
+- A successful summary response can still exceed ACP's default 20,000
+  characters. Set `summaryMaxChars` on that range to its actual string length.
+  Keep the minimum, exact block equality and Pi's final projection checks.
+  Exercise a long response through the worker in `upstream-context.test.ts`.
 - Check both the equality boundary and output reserve for compaction.
   Test the actual worker and resumed leaf in `review-orchestrator.test.ts`.
   Use the committed checkpoint only after successful settlement and exit.

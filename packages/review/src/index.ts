@@ -186,6 +186,7 @@ export {
 export {
   formatPublicationMarker,
   reconcileManagedFindings,
+  reconcileManagedReport,
   validatePublicationTargetScope,
   type ManagedFindingInput,
   type ManagedFindingLedgerEntry,

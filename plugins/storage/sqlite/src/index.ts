@@ -124,6 +124,7 @@ export interface SqliteStorageBundle {
 
 interface JobRow {
   readonly job_id: string;
+  readonly last_reason: string | null;
   readonly topic: string;
   readonly dedup_key: string;
   readonly payload_json: string;
@@ -498,6 +499,7 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
   function toLease(row: JobRow, leaseId: string, holderId: string, fence: number, expiresAt: number, attempts = row.attempts): QueueLease {
     const job: QueueJob = {
       jobId: row.job_id,
+      ...(row.last_reason ? { lastReason: row.last_reason } : {}),
       topic: row.topic,
       key: row.dedup_key,
       payload: JSON.parse(row.payload_json),

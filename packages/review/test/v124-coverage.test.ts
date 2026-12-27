@@ -9,9 +9,10 @@ import { BuiltinTool } from "@aicr/plugin-sdk/contracts/tool";
 import { createTestCall } from "@aicr/plugin-sdk/testing";
 
 import { coverageNotice, describeCoverage, specialistFailure, verifyCandidates } from "../src/pipeline/review-coverage.js";
-import { groupReviewFindings, mergeStagedFindings } from "../src/pipeline/review-finding-join.js";
+import { distinctFindingIds, findingFingerprint, groupReviewFindings, mergeStagedFindings, sourceFindingId, stagedFindingKey } from "../src/pipeline/review-finding-join.js";
 import type { ReviewFindingRecord } from "../src/pipeline/review-pipeline.js";
 import { offerSpecialists, takeSpecialists, type SpecialistChoice } from "../src/pipeline/specialist-selection.js";
+import { reconcileManagedReport } from "../src/publication/managed-issue-lifecycle.js";
 
 const plan: ReviewPlan = {
   planVersion: 1, skippedRoles: [],
@@ -48,6 +49,68 @@ it("matches each joined root cause independently across a verifier checkpoint", 
   expect(verifyCandidates(findings, staged, (file, line) => file !== "worker" || line !== 10).findings).toEqual([second, fourth]);
   expect(verifyCandidates([first], [symptom], () => true).findings).toEqual([first]);
   expect(verifyCandidates([first], [second], () => true).findings).toEqual([]);
+});
+
+it("keeps a unique symptom when a verifier reads and supplies one extra cause", () => {
+  const symptom: ReviewFindingRecord = { file: "entry", line: 5, title: "Risk", description: "original", severity: "high" };
+  const first = { ...symptom, cause: { file: "worker", line: 1, mechanism: "timeout" } };
+  const second = { ...first, cause: { ...first.cause, line: 2 } };
+  expect(verifyCandidates([symptom], [first, first], () => true).findings).toEqual([symptom]);
+  expect(verifyCandidates([symptom], [first], (path) => path !== "worker").verification.missingReads).toBe(1);
+  expect(verifyCandidates([symptom], [first, second], () => true).findings).toEqual([]);
+  expect(verifyCandidates([symptom, first], [first], () => true).findings).toEqual([first]);
+  const published = new Map([[stagedFindingKey(symptom), "joined"], [stagedFindingKey(first), "main"]]);
+  expect(sourceFindingId(published, first, new Set(["entry"]))).toBe("main");
+  expect(sourceFindingId(published, second, new Set(["entry", "worker"]))).toBeUndefined();
+  expect(sourceFindingId(published, second, new Set(["entry"]))).toBe("joined");
+});
+
+it("keeps managed issue history stable when a second cause appears and disappears", () => {
+  const first: ReviewFindingRecord = { file: "entry", line: 1, title: "Risk", description: "original", severity: "high",
+    cause: { file: "worker", line: 1, mechanism: "timeout" } };
+  const second = { ...first, cause: { file: "worker", line: 2, mechanism: "timeout" } };
+  const base = { previous: [], legacy: false, scopeKey: "repo", revision: "a", findings: [first] };
+  const a = reconcileManagedReport(base);
+  const b = reconcileManagedReport({ ...base, previous: a.entries, revision: "b", findings: [first, second] });
+  const c = reconcileManagedReport({ ...base, previous: b.entries, revision: "c" });
+  expect(b).toMatchObject({ persistentOpen: a.opened, resolved: [], reopened: [] });
+  expect(b.opened).toHaveLength(1);
+  expect(c).toMatchObject({ persistentOpen: a.opened, resolved: b.opened, reopened: [], opened: [] });
+  expect(distinctFindingIds([first])).toBeUndefined();
+  expect(distinctFindingIds([first, second])).toEqual([...a.opened, ...b.opened]);
+  const previous = [{ ...a.entries[0]!, fingerprint: findingFingerprint(first) }];
+  const legacy = { ...base, legacy: true, previous, revision: "b" };
+  expect(reconcileManagedReport(legacy)).toMatchObject({ persistentOpen: a.opened, opened: [], resolved: [],
+    entries: [{ firstSeenRevision: "a", lastSeenRevision: "b" }] });
+  expect(reconcileManagedReport({ ...legacy, findings: [first, second] }).persistentOpen).toEqual([]);
+  expect(reconcileManagedReport({ ...legacy, previous: [...previous, ...a.entries] }).entries).toHaveLength(2);
+  const absent = reconcileManagedReport({ ...legacy, findings: [] });
+  expect(reconcileManagedReport({ ...base, previous: absent.entries, revision: "c" })).toMatchObject({
+    reopened: a.opened, opened: [], entries: [{ firstSeenRevision: "a", reopenedCount: 1 }],
+  });
+  const newIssue = reconcileManagedReport({ ...base, previous, revision: "b" });
+  expect(newIssue.opened).toEqual(a.opened);
+});
+
+it("only resolves missing managed findings after a complete review", () => {
+  const first: ReviewFindingRecord = { file: "entry", line: 1, title: "Risk", description: "first", severity: "high" };
+  const second = { ...first, line: 2 };
+  const third = { ...first, line: 3 };
+  const base = { previous: [], legacy: false, scopeKey: "repo", revision: "a", findings: [first, second] };
+  const a = reconcileManagedReport(base);
+  const b = reconcileManagedReport({ ...base, previous: a.entries, revision: "b", findings: [first] });
+  const partial = { ...base, partial: true, previous: b.entries, revision: "c" };
+  const empty = reconcileManagedReport({ ...partial, findings: [] });
+  expect(empty).toMatchObject({ entries: b.entries, resolved: [], allResolved: false });
+  const mixed = reconcileManagedReport({ ...partial, findings: [second, third] });
+  expect(mixed).toMatchObject({ reopened: b.resolved, opened: [findingFingerprint(third)], resolved: [] });
+  expect(mixed.entries).toContainEqual(b.entries[0]);
+  const missed = reconcileManagedReport({ ...partial, previous: mixed.entries, revision: "d", findings: [] });
+  expect(missed).toMatchObject({ entries: mixed.entries, resolved: [], allResolved: false });
+  const complete = reconcileManagedReport({ ...base, previous: missed.entries, revision: "e", findings: [] });
+  expect(complete.allResolved).toBe(true);
+  expect(complete.resolved).toHaveLength(3);
+  expect(complete.entries.every((entry) => entry.resolvedAtRevision === "e")).toBe(true);
 });
 
 it("counts candidates once and requires a matching submission and reads of both anchors", () => {
