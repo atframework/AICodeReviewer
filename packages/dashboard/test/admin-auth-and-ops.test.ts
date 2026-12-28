@@ -340,19 +340,22 @@ describe("Stage A1 — Admin Login Gate, Persistent Sessions, CSRF, Workspace Sc
       }
       const viewer = { authorization: "Bearer tok_view", "x-aicr-workspace": "payments" };
       const receipts = inst1.url + "/api/admin/budget/reservations";
-      const diagnosis = receipts + "?account=diagnosis";
       expect(await (await fetch(receipts, { headers: viewer })).json()).toEqual({ workspaceUid: "payments", offset: 0 });
-      expect(await (await fetch(diagnosis + "&utcDate=2026-03-02&physicalCallId=call1&offset=50", { headers: viewer })).json())
-        .toEqual({ account: "diagnosis", workspaceUid: "payments", utcDate: "2026-03-02", physicalCallId: "call1", offset: 50 });
-      for (const query of ["account=", "account=other", "account=diagnosis&account=diagnosis", "account=diagnosis&offset=-1"]) {
+      for (const query of ["account=", "account=other", "account=diagnosis&account=diagnosis", "account=diagnosis&offset=-1",
+        "account=knowledge&account=diagnosis", "account=knowledge&offset=-1"]) {
         expect((await fetch(receipts + "?" + query, { headers: viewer })).status, query).toBe(400);
       }
-      expect((await fetch(diagnosis, { headers: operator })).status).toBe(403);
-      expect((await fetch(diagnosis, { headers: { ...viewer, authorization: "Bearer tok_config" } })).status).toBe(403);
-      expect((await fetch(diagnosis + "&workspace=docs", { headers: { cookie: scopedCookie } })).status).toBe(403);
-      expect((await fetch(diagnosis + "&workspace=docs", { headers: viewer })).status).toBe(403);
-      expect(await (await fetch(diagnosis + "&workspace=payments", { headers: { cookie: scopedCookie } })).json())
-        .toEqual({ account: "diagnosis", workspaceUid: "payments", offset: 0 });
+      for (const account of ["diagnosis", "knowledge"]) {
+        const url = receipts + "?account=" + account;
+        expect(await (await fetch(url + "&utcDate=2026-03-02&physicalCallId=call1&offset=50", { headers: viewer })).json())
+          .toEqual({ account, workspaceUid: "payments", utcDate: "2026-03-02", physicalCallId: "call1", offset: 50 });
+        expect((await fetch(url, { headers: operator })).status).toBe(403);
+        expect((await fetch(url, { headers: { ...viewer, authorization: "Bearer tok_config" } })).status).toBe(403);
+        expect((await fetch(url + "&workspace=docs", { headers: { cookie: scopedCookie } })).status).toBe(403);
+        expect((await fetch(url + "&workspace=docs", { headers: viewer })).status).toBe(403);
+        expect(await (await fetch(url + "&workspace=payments", { headers: { cookie: scopedCookie } })).json())
+          .toEqual({ account, workspaceUid: "payments", offset: 0 });
+      }
       const plugins = await (await fetch(inst1.url + "/api/admin/plugins?workspace=all&limit=20", { headers: viewer }))
         .json() as { total: number; plugins: { key: string }[] };
       expect(plugins).toMatchObject({ total: 1, plugins: [{ status: "registered" }] });

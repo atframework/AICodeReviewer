@@ -238,6 +238,7 @@ export interface KnowledgeComparisonDashboardView {
 }
 
 export interface WorkspaceOperationsView {
+  readonly knowledgeBudgetMode?: "unlimited" | "shared";
   readonly disk?: { readonly totalBytes: number; readonly availableBytes: number };
   readonly skillEvaluationSamples?: EvaluationSampleCounts;
   readonly skillRouting?: SkillRoutingDashboardView;

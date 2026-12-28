@@ -266,6 +266,9 @@ plugin_platform:
 
     # 知识主库（默认 LLM Wiki）与多库融合（正式 CodeGraph）
     knowledge:
+      # 默认独立记账且不限金额。设为 shared 可让知识任务遵守 background_budget 的费用限制。
+      # 两种模式均使用后台并发名额，保留供应商限流和费用待核记录。
+      budget_mode: unlimited
       primary_kb: "@aicr/plugin-knowledge-llm-wiki"
       # 配置知识核查专用模型后，后台按预算评估评审涉及的事实。
       # maintenance_chain: "wiki-maintenance"
@@ -332,7 +335,7 @@ plugin_platform:
       concurrency_ratio: 0.25
       # 无正式费用时，只给维护任务使用的每日费用额度。
       zero_review_extra_allowance_micros: 0
-      # 可选的 UTC 日总费用上限，单位为百万分之一美元。省略时仍执行比例和用途限额。
+      # 共享账本可选的 UTC 日总费用上限，单位为百万分之一美元。省略时仍执行比例和用途限额。
       # daily_cost_micros: 20000000
 
     # 完整执行详情与插件数据生命周期

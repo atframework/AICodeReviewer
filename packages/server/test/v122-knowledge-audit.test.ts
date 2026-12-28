@@ -36,11 +36,12 @@ const binding = { provider: "openai_compatible", model: entry.modelId, endpoint:
 const baseline = (patch = {}) => digestStructured([["test", digestStructured({ ...binding, ...patch })]]);
 
 function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }, now: () => number, shadow = false,
-  backgroundReplies?: BackgroundReplies) {
+  backgroundReplies?: BackgroundReplies, mode?: "shared" | "disabled" | "maintenance-only") {
   const config = parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
     schema_version: "1.0.0", host: { model_bindings: { test: binding } }, workspaces: { work: {} },
-    defaults: { background_budget: { zero_review_extra_allowance_micros: 1_000_000 },
-      knowledge: { maintenance_chain: ["test"], periodic_audit: {
+    defaults: { background_budget: mode === "maintenance-only" ? { zero_review_extra_allowance_micros: 1_000_000 }
+      : { daily_cost_micros: 0, ...(mode === "disabled" ? { concurrency_ratio: 0 } : {}) },
+      knowledge: { ...(mode === "shared" || mode === "maintenance-only" ? { budget_mode: "shared" } : {}), maintenance_chain: ["test"], periodic_audit: {
         interval_minutes: 1, units_per_tick: 1, extractor_chain: ["test"],
         ...(shadow ? { eval_candidates: [{ id: "comparison", chain: ["test"], weight: 1 }] } : {}),
       } } },
@@ -63,6 +64,7 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
     isAuthorized: () => state.authorized, resolveConfig: () => settings, bindingDigest: () => state.vcs,
     modelRevision: () => state.revision, assertBindingRevision: bindings.assertRevision,
     source: { ...createGitRevisionSource({ repositories: {} }).source, resolve,
+      async statMany() { return []; },
       async listTree() {
         return { snapshot: "head", truncated: false, items: ["a.ts", "b.ts"].map((path) => ({
           type: "file" as const, objectId: path, path, size: body.length,
@@ -81,9 +83,40 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
     progress: () => worker.getProgress(workspaceUid, call),
     process: () => worker.processNext("worker", host),
     jobs: async () => (await queue.inspect!({ workspaceUid }, call)).items,
-    budget: () => budgetLedger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), call),
+    shared: () => budgetLedger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), call),
+    budget: () => budgetLedger.forKnowledge(settings.knowledge.budget_mode).getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), call),
     row: async () => (await stateStore.read<{ cycle?: { id: string }; nextAt: number; pending?: string }>(schedule, call))?.value };
 }
+
+it.each([undefined, "shared", "disabled"] as const)("keeps knowledge spending separate from a zero shared cap (%s)", async (mode) => {
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now: fixedClock });
+  try {
+    const f = fixture(db, fixedClock, true, undefined, mode);
+    await f.enqueue();
+    await f.process();
+    if (mode === undefined) {
+      await f.process();
+      expect(f.complete).toHaveBeenCalledTimes(2);
+      expect(await f.budget()).toMatchObject({ backgroundSettledMicros: 20, backgroundReservedMicros: 0 });
+    } else {
+      expect(f.complete).not.toHaveBeenCalled();
+      expect(await f.progress()).toMatchObject([{ blockedBudgetUnits: 1 }]);
+    }
+    expect(await f.shared()).toMatchObject({ backgroundSettledMicros: 0, backgroundReservedMicros: 0 });
+  } finally { await db.close(); }
+});
+
+it("inherits the deployment knowledge account and validates workspace overrides", () => {
+  const parse = (budget_mode: string) => parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
+    schema_version: "1.0.0", defaults: { knowledge: { budget_mode: "shared" } },
+    workspaces: { inherited: {}, special: { knowledge: { budget_mode } } },
+  } }));
+  expect(resolveWorkspacePlatformConfig(parse("unlimited"), "inherited").knowledge.budget_mode).toBe("shared");
+  const config = resolveWorkspacePlatformConfig(parse("unlimited"), "special");
+  expect(config.knowledge.budget_mode).toBe("unlimited");
+  expect(config.sources["knowledge.budget_mode"]).toBe("workspace");
+  expect(() => parse("other")).toThrow();
+});
 
 it.each(["changed", "unchanged", "settled", "partial", "missing version", "expired", "tombstone"])(
   "fences a paid periodic judge across lease takeover (%s)", async (scenario) => {
@@ -281,7 +314,7 @@ it.each(["restored", "expired"])("backs off a zero-budget extraction shadow unti
   const now = () => time;
   const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
   try {
-    const worker = fixture(db, now, true);
+    const worker = fixture(db, now, true, undefined, "maintenance-only");
     await worker.enqueue();
     await worker.process();
     const scheduleBefore = await worker.row();
@@ -307,7 +340,7 @@ it.each(["restored", "expired"])("backs off a zero-budget extraction shadow unti
     await new BackgroundBudgetLedger(db.stateStore, now).recordFormalSettlement({
       workspaceUid, physicalCallId: "fixture", actualMicros: 10_000_000, currency: "USD",
     }, call);
-    const successor = fixture(db, now, true);
+    const successor = fixture(db, now, true, undefined, "maintenance-only");
     expect(await successor.process()).toEqual({ processed: true });
     expect(await successor.process()).toEqual({ processed: false });
     expect(await shadow()).toMatchObject([{ jobId, status: "completed" }]);

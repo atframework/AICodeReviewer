@@ -125,6 +125,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.skills.optimization.allow_auto_apply` | 字面量 | `false` | 固定为 `false`，禁止系统自动应用技能修改 |
 | `plugin_platform.defaults.skills.optimization.allow_auto_commit` | 字面量 | `false` | 固定为 `false`，禁止系统自动提交代码或创建合并请求 |
 | `plugin_platform.defaults.skills.optimization.allow_auto_rollout` | 字面量 | `false` | 固定为 `false`，禁止系统自动灰度发布技能变更 |
+| `plugin_platform.defaults.knowledge.budget_mode`、`plugin_platform.workspaces.<id>.knowledge.budget_mode` | `unlimited` 或 `shared` | `unlimited` | 知识审计、维护与知识对照默认单独记账，不限金额。选 `shared` 时使用后台共享费用额度。两者均受并发和供应商限流约束。 |
 | `plugin_platform.defaults.knowledge.primary_kb` | string | `"@aicr/plugin-knowledge-llm-wiki"` | 默认知识主库插件 ID |
 | `plugin_platform.defaults.knowledge.enabled_kbs` | string[] | `["@aicr/plugin-knowledge-llm-wiki"]` | 参与并行检索与融合的知识库插件列表 |
 | `plugin_platform.defaults.knowledge.evaluation.shadow_kbs`、`plugin_platform.workspaces.<id>.knowledge.evaluation.shadow_kbs` | string[] | `[]` | 允许做单库影子检索的已启用绑定。列表为空时不运行对照 |
@@ -157,7 +158,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.background_budget.concurrency_ratio` | number 0..1 | `0.25` | 后台调用可使用的有效工作区模型名额比例。设为 0 时暂停后台模型调用。 |
 | `plugin_platform.defaults.background_budget.model_slots`、`plugin_platform.workspaces.<id>.background_budget.model_slots` | int ≥ 1 | `64` | 工作区正式评审与后台调用可并发的模型请求数，同时受部署上限约束。 |
 | `plugin_platform.defaults.background_budget.zero_review_extra_allowance_micros` | int ≥ 0 | `0` | 无正式评审费用时的额外后台维护额度（微美元） |
-| `plugin_platform.defaults.background_budget.daily_cost_micros`, `plugin_platform.workspaces.<id>.background_budget.daily_cost_micros` | int ≥ 0 | 未设置 | 可选的 UTC 日总费用上限，单位为百万分之一美元。设为 0 时暂停后台付费模型调用。 |
+| `plugin_platform.defaults.background_budget.daily_cost_micros`, `plugin_platform.workspaces.<id>.background_budget.daily_cost_micros` | int ≥ 0 | 未设置 | 共享账本可选的 UTC 日总费用上限，单位为百万分之一美元。设为 0 时暂停该账本的付费模型调用。 |
 | `plugin_platform.defaults.retention.execution_details_days` | int 0..365 | `7` | 完整执行详情自分析结束起算的默认保留天数 |
 | `plugin_platform.defaults.retention.plugin_uninstall_days` | int 0..30 | `7` | 插件卸载后数据在后台无人值守清理前的保留天数。设为 0 时立即封锁访问并开始清理。工作区可覆盖 |
 

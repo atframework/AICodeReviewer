@@ -31,9 +31,9 @@ export function mountBudgetReceipts({ request, t }: Pick<OpsPanelsContext, "requ
     const call = el("input", { type: "search", placeholder: t("budget.physicalId"), "aria-label": t("budget.physicalId") });
     const find = el("button", { type: "submit" }, t("budget.trace"));
     const output = el("div", { role: "status", "data-testid": "budget-results" });
-    const note = el("p", { class: "muted" }, t("budget.diagnosisNote"));
+    const note = el("p", { class: "muted" });
     const account = choice(t("budget.account"), [
-      ["background", t("budget.background")], ["diagnosis", t("budget.diagnosis")],
+      ["background", t("budget.background")], ["knowledge", t("budget.knowledge")], ["diagnosis", t("budget.diagnosis")],
     ], "background", () => {
       call.value = "";
       void load();
@@ -52,8 +52,10 @@ export function mountBudgetReceipts({ request, t }: Pick<OpsPanelsContext, "requ
       current?.abort();
       const controller = current = new AbortController();
       const query = new URLSearchParams({ offset: String(offset), utcDate: day.value, physicalCallId: call.value.trim() });
-      if (account.value === "diagnosis") query.set("account", "diagnosis");
-      note.hidden = account.value !== "diagnosis";
+      const ledger = account.value;
+      if (ledger !== "background") query.set("account", ledger);
+      note.hidden = ledger === "background";
+      note.textContent = note.hidden ? "" : t("budget." + ledger + "Note");
       output.replaceChildren(el("p", {}, t("live.loading")));
       try {
         const response = await request("/api/admin/budget/reservations?" + query, controller.signal);
@@ -73,8 +75,8 @@ export function mountBudgetReceipts({ request, t }: Pick<OpsPanelsContext, "requ
               call.value = item.physicalCallId;
               void load();
             }), el("code", {}, item.operationId ?? "—"), el("code", {}, item.physicalCallId),
-            account.value === "diagnosis" ? t("budget.diagnosis") : item.purpose, amount(item.estimatedMicros),
-            item.unknownCost || item.state === "unknown" ? t("models.unknown") :
+            ledger === "background" ? item.purpose : t("budget." + ledger), amount(item.estimatedMicros),
+            item.unknownCost || item.state === "unknown" ? t("budget.pendingCost") :
               item.state === "settled" && item.settledMicros !== undefined ? amount(item.settledMicros) : t("budget." + item.state),
             String(item.receiptRevision ?? "—"),
           ]), "budget-receipts"));

@@ -143,7 +143,7 @@ export interface AdminControlPlaneOptions {
   };
   readonly getBudgetSummary: () => DashboardRenderState["budget"];
   readonly getBudgetReservations?: (workspace: WorkspaceUid, call: Call,
-    filter: { account?: "diagnosis"; utcDate?: string; physicalCallId?: string; offset: number }) => Promise<unknown>;
+    filter: { account?: "diagnosis" | "knowledge"; utcDate?: string; physicalCallId?: string; offset: number }) => Promise<unknown>;
   readonly getRetentionSummary: (workspaceUid: WorkspaceUid) => DashboardRenderState["retention"];
   readonly getWorkspaceOperations?: (workspaceUid: WorkspaceUid, call: Call) => Promise<WorkspaceOperationsView>;
   readonly tokenAudience?: string;
@@ -670,15 +670,16 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
           throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
         }
         const accounts = parsed.searchParams.getAll("account");
+        const account = accounts[0];
         const utcDate = parsed.searchParams.get("utcDate");
         const physicalCallId = parsed.searchParams.get("physicalCallId");
         const offset = Number(parsed.searchParams.get("offset") ?? 0);
-        if (accounts.length > 1 || accounts.length === 1 && accounts[0] !== "diagnosis" ||
+        if (accounts.length > 1 || account !== undefined && account !== "diagnosis" && account !== "knowledge" ||
             utcDate && !/^\d{4}-\d{2}-\d{2}$/u.test(utcDate) || !Number.isSafeInteger(offset) || offset < 0) {
           throw createSdkError(ErrorCode.InvalidContract, "errors.budget_query_invalid");
         }
         sendJson(res, 200, await options.getBudgetReservations(workspaceUid, call,
-          { offset, ...(accounts.length ? { account: "diagnosis" as const } : {}),
+          { offset, ...(account ? { account } : {}),
             ...(utcDate ? { utcDate } : {}), ...(physicalCallId ? { physicalCallId } : {}) }));
         return;
       }

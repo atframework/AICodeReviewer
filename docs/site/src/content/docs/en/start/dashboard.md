@@ -36,7 +36,7 @@ On a small screen, expand **Menu** to view your account and role. Switching work
 
 In Knowledge, check the repository revision and cycle. A worker can finish a queue job after checking only the source. A unit counts as verified when model verification succeeds. It may contain no new facts or match an existing entry.
 
-Expand **Verified units in this cycle** for paths, fact counts and unit IDs. **Unverified units** shows reasons for blocked or failed work. Both tables show 50 rows per page. If the available budget is zero, check today's settled review costs, the maintenance allowance and outstanding reservations from earlier days. Reconcile uncertain charges before retrying.
+Expand **Verified units in this cycle** for paths, fact counts and unit IDs. **Unverified units** shows reasons for blocked or failed work. Both tables show 50 rows per page. Knowledge jobs use a separate ledger by default and can incur charges even when the shared balance is zero. Earlier holds remain on the original ledger. In `shared` mode, if the available balance is zero, check today's settled review costs, the maintenance allowance and outstanding reservations from earlier days. Reconcile uncertain charges before retrying.
 
 ## Find plugins and routes
 
@@ -123,7 +123,7 @@ A workspace or platform administrator checks the finding, evidence and delivery 
 
 Temporary knowledge checks may wait for the repository to report whether a change was integrated. Timeline and private draft expiry checks continue separately. Each task runs at most once at a time, and shutdown waits for both.
 
-Expand **Holds and settlements** to see open calls across UTC days. You need both configuration and review read access in the selected workspace. **Ledger** defaults to **Background tasks**. Choose **Issue diagnosis** to inspect its separate charges. Diagnosis uses background maintenance slots and leaves the background budget above unchanged.
+Expand **Holds and settlements** to see open calls across UTC days. You need both configuration and review read access in the selected workspace. **Ledger** defaults to **Background tasks**. Choose **Knowledge tasks** or **Issue diagnosis** to inspect their separate charges. Diagnosis uses background maintenance slots and leaves the background budget above unchanged.
 
 Select a date or enter the original UTC date and physical call ID to check a settlement. Paging and **All open holds** stay within the selected ledger. Switching ledgers clears the call ID and returns to the first page for the selected date. Calls with unknown costs still need reconciliation. Reclaimable space remains unknown if the dataset provides no size estimate.
 
@@ -190,7 +190,7 @@ Every `/api/admin/*` endpoint accepts both a signed-in session cookie (with Same
 | `GET /api/admin/improvements/<cardId>` | Read one card and its disposition history |
 | `POST /api/admin/improvements/<cardId>/<action>` | Submit `version` with `resolve`, `withdraw` or `close` |
 | `GET /api/admin/audit` | Filter by `type`, `query`, `from` and `to` with millisecond timestamps. Page with `cursor` and `limit` |
-| `GET /api/admin/budget/reservations` | Query background receipts by default or add `account=diagnosis` for issue diagnosis. Filter by `utcDate`, `physicalCallId` and `offset`. Omit the date for open holds |
+| `GET /api/admin/budget/reservations` | Query background receipts by default or add `account=knowledge` for the independent knowledge ledger or `account=diagnosis` for issue diagnosis. Filter by `utcDate`, `physicalCallId` and `offset`. Omit the date for open holds |
 | `POST /api/admin/knowledge/recovery` | Preview a maintenance delta. To confirm, submit the returned `previewId` as `confirm` |
 | `GET /api/admin/feedback/access` | Applications, reader exceptions and visible account bindings for the workspace |
 | `POST /api/admin/feedback/access` | Grant or revoke exceptions, start a two-channel challenge or unlink an account |

@@ -129,6 +129,26 @@ describe("B1/B2 durable formal node decisions", () => {
   }, 60_000);
 
   it.each([
+    ["comparison_in_flight", [88, 0], "primary"],
+    ["comparison_timeout", [0], "primary"],
+    ["comparison_unconfirmed", [0], "configuration"],
+  ] as const)("does not repeat an uncertain comparison request after %s", (scenario, exits, affectedRole) => {
+    const events = run("sqlite", scenario, [...exits]);
+    // Only one formal and one comparison send, including across a real worker exit.
+    expect(events.filter(({ role }) => role === affectedRole).map(({ phase, model }) => [phase, model]))
+      .toEqual([["0", "a"], ["0", "a"]]);
+    expect(events.at(-1).result.status).toBe("failed");
+    expect(events.at(-1).error).toContain("errors.model_cost_unconfirmed");
+    expect(events.filter(({ calls }) => calls).map(({ calls }) => calls)).toEqual([1, 2, 3]);
+  }, 60_000);
+
+  it("reuses a saved comparison reply after process loss without another primary call", () => {
+    const events = run("sqlite", "comparison_replay", [89, 0]);
+    expect(events.filter(({ role }) => role === "primary").map(({ phase }) => phase)).toEqual(["0", "0"]);
+    expect(events.at(-1).result).toMatchObject({ status: "completed", fence: 2 });
+  }, 60_000);
+
+  it.each([
     ["default", 3, "failed"],
     ["fourth", 4, "completed"],
     ["all_failed", 4, "failed"],

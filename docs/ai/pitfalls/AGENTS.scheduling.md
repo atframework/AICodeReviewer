@@ -65,6 +65,13 @@ and late replies in `v12-retry-takeover.test.ts`.
 
 ## Background model calls
 
+Check `knowledge.budget_mode` before diagnosing a stalled audit from the
+shared budget. The dedicated account grants both maintenance and evaluation
+admission. Recheck the account after config refresh and retain old holds.
+A comparison with a sending journal and no reply can already be billable.
+Stop on uncertain cost and reuse saved bodies. See
+`v12-retry-takeover.test.ts` and `v122-knowledge-audit.test.ts`.
+
 A completed audit tick can contain only source checks. Compare the current
 schedule's cycle ID, verified receipts and per-purpose budget with carried
 reservations before claiming coverage. Preserve whitespace and the pinned

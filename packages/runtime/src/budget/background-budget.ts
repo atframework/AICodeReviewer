@@ -278,9 +278,23 @@ export class BackgroundBudgetLedger {
   private readonly now: () => number;
 
   constructor(store: StateStore, now: () => number = Date.now,
-    private readonly collection: "background_budget" | "issue_diagnosis_budget" = "background_budget") {
+    private readonly collection: "background_budget" | "issue_diagnosis_budget" | "knowledge_budget" = "background_budget") {
     this.store = store;
     this.now = now;
+  }
+
+  // Select the account at the worker boundary, never from a model-supplied
+  // purpose. Old holds remain in their original account when policy changes.
+  forKnowledge(mode: "unlimited" | "shared"): BackgroundBudgetLedger {
+    return mode === "unlimited" ? new BackgroundBudgetLedger(this.store, this.now, "knowledge_budget") : this;
+  }
+
+  private limits(record: DailyBudgetRecord, policy: BackgroundBudgetConfig, carried: PurposeTotals): BudgetSnapshot {
+    const snapshot = computeDailyBudgetLimits(record, policy, carried);
+    if (this.collection !== "knowledge_budget") return snapshot;
+    // Infinity is local to admission. Persist only the finite usage and holds.
+    return { ...snapshot, totalBackgroundLimitMicros: Infinity, evalAndExperimentLimitMicros: Infinity,
+      availableForPurposeMicros: { maintenance: Infinity, evaluation: Infinity, experiment: Infinity } };
   }
 
   private rowKey(workspaceUid: WorkspaceUid, utcDate: string, currency: string): string {
@@ -303,7 +317,7 @@ export class BackgroundBudgetLedger {
       this.store.read<PendingReservations>(this.pendingKey(workspaceUid, policy.currency), call),
     ]);
     const record = row?.value ?? emptyDailyRecord(workspaceUid, utcDate, policy.currency);
-    return computeDailyBudgetLimits(record, policy, carriedReservations(pending?.value, utcDate));
+    return this.limits(record, policy, carriedReservations(pending?.value, utcDate));
   }
 
   /** Open holds can predate today. Once settled, the receipt stays with
@@ -417,7 +431,7 @@ export class BackgroundBudgetLedger {
       const current = existing?.value ?? emptyDailyRecord(input.workspaceUid, utcDate, input.policy.currency);
       const pending = await this.store.read<PendingReservations>(pendingKey, call);
       const carried = carriedReservations(pending?.value, utcDate);
-      const snap = computeDailyBudgetLimits(current, input.policy, carried);
+      const snap = this.limits(current, input.policy, carried);
 
       // Idempotent check for same physicalCallId
       const existingEntry = current.calls[input.physicalCallId];
@@ -476,7 +490,7 @@ export class BackgroundBudgetLedger {
           },
           call,
         );
-        const afterSnap = computeDailyBudgetLimits(nextRecord, input.policy, carried);
+        const afterSnap = this.limits(nextRecord, input.policy, carried);
         return { reserved: true, remainingMicros: afterSnap.availableForPurposeMicros[input.purpose] };
       } catch (error) {
         if (error instanceof Error && error.message.includes(ErrorCode.Conflict)) continue;

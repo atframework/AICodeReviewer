@@ -26,7 +26,7 @@ const repositoryId = "fixture";
 const runId = "review-1";
 const now = Date.now;
 
-it.each(["disabled", "rebound", "budget", "during pin"])("defers a maintenance send after a policy change (%s)", async (change) => {
+it.each(["disabled", "rebound", "budget", "account", "during pin"])("defers a maintenance send after a policy change (%s)", async (change) => {
   const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
   try {
     const call = createTestCall({ scope: createTestScope({ workspaceUid, workspaceId: "ws" as WorkspaceId }) });
@@ -35,7 +35,7 @@ it.each(["disabled", "rebound", "budget", "during pin"])("defers a maintenance s
     const config = (mode?: string) => resolveWorkspacePlatformConfig(parsePluginPlatformConfig(JSON.stringify({
       plugin_platform: { schema_version: "1.0.0", host: { model_bindings: { judge: binding, other: binding } }, workspaces: { ws: {} }, defaults: {
         model_chains: { maintenance: [mode === "rebound" ? "other" : "judge"] },
-        knowledge: mode === "disabled" ? {} : { maintenance_chain: "maintenance" },
+        knowledge: mode === "disabled" ? {} : { maintenance_chain: "maintenance", ...(mode === "account" ? { budget_mode: "shared" } : {}) },
         background_budget: { zero_review_extra_allowance_micros: mode === "budget" ? 0 : 1_000_000 },
       } },
     })), workspaceUid);
@@ -81,6 +81,9 @@ it.each(["disabled", "rebound", "budget", "during pin"])("defers a maintenance s
     current = original;
     expect(await maintain(job, call)).toBe("completed");
     expect(sent).toEqual(["judge"]);
+    const policy = resolveBackgroundBudgetPolicy(original.background_budget);
+    expect((await ledger.forKnowledge("unlimited").getSnapshot(workspaceUid, policy, call)).backgroundSettledMicros).toBe(10);
+    expect((await ledger.getSnapshot(workspaceUid, policy, call)).backgroundSettledMicros).toBe(0);
   } finally { db.close(); }
 });
 
@@ -116,7 +119,7 @@ async function exercise(db: { stateStore: StateStore; queue: Queue }, interrupte
       return resolveWorkspacePlatformConfig(parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
         schema_version: "1.0.0", host: {}, workspaces: { ws: {} },
         defaults: { knowledge: active ? { maintenance_chain: ["judge"] } : {}, background_budget: {
-          zero_review_extra_allowance_micros: 1_000_000,
+          daily_cost_micros: 0,
         } },
       } })), workspaceUid);
     }

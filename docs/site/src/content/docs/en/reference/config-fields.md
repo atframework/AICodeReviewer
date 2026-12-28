@@ -128,6 +128,7 @@ Global defaults inherited by every workspace unless overridden under
 | `plugin_platform.defaults.skills.optimization.allow_auto_apply` | literal | `false` | Fixed to `false`; the platform never auto-applies skill edits |
 | `plugin_platform.defaults.skills.optimization.allow_auto_commit` | literal | `false` | Fixed to `false`; the platform never commits skill edits or opens PRs |
 | `plugin_platform.defaults.skills.optimization.allow_auto_rollout` | literal | `false` | Fixed to `false`; the platform never auto-rolls out skill changes |
+| `plugin_platform.defaults.knowledge.budget_mode`, `plugin_platform.workspaces.<id>.knowledge.budget_mode` | `unlimited` or `shared` | `unlimited` | Knowledge audits, maintenance and knowledge comparisons use a separate ledger without a spending cap. Choose `shared` to use the background allowance. Both modes respect concurrency and provider limits. |
 | `plugin_platform.defaults.knowledge.primary_kb` | string | `"@aicr/plugin-knowledge-llm-wiki"` | Default primary knowledge base plugin ID |
 | `plugin_platform.defaults.knowledge.enabled_kbs` | string[] | `["@aicr/plugin-knowledge-llm-wiki"]` | Enabled knowledge base plugins for parallel retrieval and fusion |
 | `plugin_platform.defaults.knowledge.evaluation.shadow_kbs`, `plugin_platform.workspaces.<id>.knowledge.evaluation.shadow_kbs` | string[] | `[]` | Enabled knowledge bindings eligible for single-backend shadow retrieval. An empty list disables these comparisons. |
@@ -160,7 +161,7 @@ Global defaults inherited by every workspace unless overridden under
 | `plugin_platform.defaults.background_budget.concurrency_ratio` | number 0..1 | `0.25` | Share of the effective workspace model slots available to background calls. Zero pauses background model calls. |
 | `plugin_platform.defaults.background_budget.model_slots`, `plugin_platform.workspaces.<id>.background_budget.model_slots` | int ≥ 1 | `64` | Maximum combined formal and background model requests for the workspace. The deployment cap also applies. |
 | `plugin_platform.defaults.background_budget.zero_review_extra_allowance_micros` | int ≥ 0 | `0` | Extra background allowance in micro-USD when formal review spend is zero |
-| `plugin_platform.defaults.background_budget.daily_cost_micros`, `plugin_platform.workspaces.<id>.background_budget.daily_cost_micros` | int ≥ 0 | unset | Optional UTC daily ceiling in micro-USD on all paid background model calls. Zero pauses paid calls. |
+| `plugin_platform.defaults.background_budget.daily_cost_micros`, `plugin_platform.workspaces.<id>.background_budget.daily_cost_micros` | int ≥ 0 | unset | Optional UTC daily ceiling in micro-USD on the shared ledger. Zero pauses paid calls on this ledger. |
 | `plugin_platform.defaults.retention.execution_details_days` | int 0..365 | `7` | Retention window in days for execution timelines measured from analysis end |
 | `plugin_platform.defaults.retention.plugin_uninstall_days` | int 0..30 | `7` | Days before unattended purge of uninstalled plugin datasets. Set to 0 to block access and start cleanup immediately. Workspaces may override the default |
 

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.11] - 2026-12-28
+
+### Changed
+
+- Knowledge maintenance, audits and knowledge comparison runs now use a separate
+  ledger without a default monetary ceiling. Set `knowledge.budget_mode` to
+  `shared` to apply the background spending limits. Model slots, provider
+  limits and existing holds still apply. Admin shows the mode and receipts.
+
+### Fixed
+
+- Stop comparison requests with an uncertain charge after a lost worker or
+  timeout. Reuse a saved reply when available without issuing a second request.
+
 ## [1.2.10] - 2026-12-28
 
 ### Fixed
@@ -344,7 +358,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.10...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.11...HEAD
+[1.2.11]: https://github.com/atframework/AICodeReviewer/compare/v1.2.10...v1.2.11
 [1.2.10]: https://github.com/atframework/AICodeReviewer/compare/v1.2.9...v1.2.10
 [1.2.9]: https://github.com/atframework/AICodeReviewer/compare/v1.2.8...v1.2.9
 [1.2.8]: https://github.com/atframework/AICodeReviewer/compare/v1.2.7...v1.2.8

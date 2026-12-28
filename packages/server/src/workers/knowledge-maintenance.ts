@@ -23,7 +23,7 @@ function maintenancePolicy(config: EffectiveWorkspacePlatformConfig | undefined)
     const pool = config.model_chain.rate_limit_pools[binding];
     return pool && [pool, config.rate_limit_pool_policies[pool]];
   });
-  return digestStructured([name, chain, pools, config.loop_guard.max_logical_decision_attempts, config.background_budget]);
+  return digestStructured([name, chain, pools, config.loop_guard.max_logical_decision_attempts, config.knowledge.budget_mode, config.background_budget]);
 }
 
 export function configureKnowledgeMaintenance(input: {
@@ -136,6 +136,7 @@ export function configureKnowledgeMaintenance(input: {
       let index = 0;
       const provider = createBudgetedBackgroundModel({
         ...input, workspaceUid, purpose: "maintenance", config: config.background_budget, workspaceConfig: config,
+        budgetLedger: input.budgetLedger.forKnowledge(config.knowledge.budget_mode),
         operationKey, maintenancePart: () => ({ deltaKey: key, index }),
         beforeSend: (scope) => { input.authorize(run, scope); },
         bindingRevision() {

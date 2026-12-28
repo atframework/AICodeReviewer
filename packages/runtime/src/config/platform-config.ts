@@ -267,6 +267,7 @@ const unmergedIsolationOverridesSchema = z.strictObject({
 });
 
 const knowledgeSchema = z.object({
+  budget_mode: z.enum(["unlimited", "shared"]).default("unlimited"),
   primary_kb: z.string().min(1).default("@aicr/plugin-knowledge-llm-wiki"),
   enabled_kbs: z.array(z.string().min(1)).min(1).default(["@aicr/plugin-knowledge-llm-wiki"]),
   maintenance_chain: chainReferenceSchema.optional(),
@@ -355,6 +356,7 @@ const defaultsSchema = z.object({
     },
   }),
   knowledge: knowledgeSchema.default({
+    budget_mode: "unlimited",
     primary_kb: "@aicr/plugin-knowledge-llm-wiki",
     enabled_kbs: ["@aicr/plugin-knowledge-llm-wiki"],
     evaluation: defaultKnowledgeEvaluation,
@@ -573,6 +575,7 @@ const workspaceOverrideSchema = z.object({
     .optional(),
   knowledge: z
     .object({
+      budget_mode: knowledgeSchema.shape.budget_mode.unwrap().optional(),
       primary_kb: z.string().min(1).optional(),
       enabled_kbs: z.array(z.string().min(1)).min(1).optional(),
       maintenance_chain: knowledgeSchema.shape.maintenance_chain,
@@ -713,6 +716,7 @@ export function resolveWorkspacePlatformConfig(
     "skills.optimization.draft_missing": ov?.skills?.optimization?.draft_missing !== undefined ? "workspace" : "default",
     "skills.optimization.model_chain": ov?.skills?.optimization?.model_chain !== undefined ? "workspace" : "default",
     "skills.full_paired_eval_ratio": ov?.skills?.full_paired_eval_ratio !== undefined ? "workspace" : "default",
+    "knowledge.budget_mode": ov?.knowledge?.budget_mode !== undefined ? "workspace" : "default",
     "knowledge.enabled_kbs": ov?.knowledge?.enabled_kbs !== undefined ? "workspace" : "default",
     "knowledge.maintenance_chain": ov?.knowledge?.maintenance_chain !== undefined ? "workspace" : "default",
     "knowledge.trusted_integration_ref": ov?.knowledge?.trusted_integration_ref !== undefined ? "workspace" : "default",
@@ -826,6 +830,7 @@ export function resolveWorkspacePlatformConfig(
     },
     knowledge: {
       ...defaults.knowledge,
+      budget_mode: ov?.knowledge?.budget_mode ?? defaults.knowledge.budget_mode,
       ...(ov?.knowledge?.primary_kb !== undefined ? { primary_kb: ov.knowledge.primary_kb } : {}),
       ...(ov?.knowledge?.enabled_kbs !== undefined ? { enabled_kbs: ov.knowledge.enabled_kbs } : {}),
       maintenance_chain: optional(ov?.knowledge?.maintenance_chain ?? defaults.knowledge.maintenance_chain, "knowledge.maintenance_chain"),

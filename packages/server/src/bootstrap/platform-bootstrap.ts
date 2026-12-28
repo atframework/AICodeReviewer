@@ -440,11 +440,17 @@ export async function createPluginPlatformServer(
   });
   const evaluationModel = (workspaceUid: WorkspaceUid, config: EffectiveWorkspacePlatformConfig,
     beforeSend?: (call: Call) => void | Promise<void>, purpose: "evaluation" | "experiment" = "evaluation",
-    sample?: EvaluationSample) => createBudgetedBackgroundModel({
+    sample?: EvaluationSample, account?: "knowledge") => createBudgetedBackgroundModel({
     refreshConfig, backgroundReplies,
-    sample, timeline: timelineStore, bindingRevision: () => modelBindings.pin(workspaceUid, []),
+    sample, timeline: timelineStore, bindingRevision: () => {
+      if (account && resolveWorkspaceConfig(workspaceUid)?.knowledge.budget_mode !== config.knowledge.budget_mode) {
+        throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+      }
+      return modelBindings.pin(workspaceUid, []);
+    },
     workspaceUid, purpose, config: config.background_budget, workspaceConfig: config, stateStore: storage.stateStore,
-    modelProvider, budgetLedger, modelCapacity, modelPrice, now, ...(beforeSend ? { beforeSend } : {}),
+    modelProvider, budgetLedger: account ? budgetLedger.forKnowledge(config.knowledge.budget_mode) : budgetLedger,
+    modelCapacity, modelPrice, now, ...(beforeSend ? { beforeSend } : {}),
   });
   const diagnosisPolicy = loadedConfig?.plugin_platform.host.issue_diagnosis;
   const diagnosisLedger = new BackgroundBudgetLedger(storage.stateStore, now, "issue_diagnosis_budget");
@@ -454,7 +460,7 @@ export async function createPluginPlatformServer(
     model: (workspaceUid, config, beforeSend) => createBudgetedBackgroundModel({
       refreshConfig, backgroundReplies, beforeSend, bindingRevision: () => modelBindings.pin(workspaceUid, []),
       workspaceUid, purpose: "maintenance", workspaceConfig: config, stateStore: storage.stateStore,
-      // Only this dedicated ledger is independent of formal spend. Keep the same shared slots.
+      // The diagnosis account also uses the shared model slots.
       config: { model_cost_ratio: 0, zero_review_extra_allowance_micros: diagnosisPolicy?.daily_cost_micros ?? Infinity,
         concurrency_ratio: config.background_budget.concurrency_ratio, model_slots: config.background_budget.model_slots },
       modelProvider, budgetLedger: diagnosisLedger, modelCapacity, modelPrice, now,
@@ -575,7 +581,7 @@ export async function createPluginPlatformServer(
       return evaluationModel(workspaceUid, config, (call) => {
         modelBindings.assertRevision(workspaceUid, revision);
         authorize(call);
-      }, "evaluation", sample);
+      }, "evaluation", sample, "knowledge");
     },
   });
   const loopGuard = new LoopGuardLedger(storage.stateStore);
@@ -714,7 +720,8 @@ export async function createPluginPlatformServer(
     skillEvaluation: reviewEvaluation.skills,
     comparisonModel(run) {
       const config = resolveWorkspaceConfig(run.workspaceUid);
-      return config ? evaluationModel(run.workspaceUid, config) : undefined;
+      return config ? evaluationModel(run.workspaceUid, config, undefined, "evaluation", undefined,
+        run.comparison?.knowledge ? "knowledge" : undefined) : undefined;
     },
     scheduleComparisonResult: reviewEvaluation.scheduleComparisonResult,
     scheduleUnavailableComparison: reviewEvaluation.scheduleUnavailableComparison,
@@ -1517,8 +1524,12 @@ export async function createPluginPlatformServer(
       settled: "$0.00",
       reserved: "$0.00",
     }),
-    getBudgetReservations: (workspaceUid, call, filter) => (filter.account === "diagnosis" ? diagnosisLedger : budgetLedger).listReservations(workspaceUid,
-      resolveBackgroundBudgetPolicy(resolveWorkspaceConfig(workspaceUid)?.background_budget).currency, call, filter),
+    getBudgetReservations: (workspaceUid, call, filter) => {
+      const ledger = filter.account === "diagnosis" ? diagnosisLedger :
+        filter.account === "knowledge" ? budgetLedger.forKnowledge("unlimited") : budgetLedger;
+      return ledger.listReservations(workspaceUid,
+        resolveBackgroundBudgetPolicy(resolveWorkspaceConfig(workspaceUid)?.background_budget).currency, call, filter);
+    },
     getRetentionSummary: (workspaceUid) => ({
       pending: 0,
       verified: 0,
@@ -1537,7 +1548,7 @@ export async function createPluginPlatformServer(
         buildKnowledgeComparisonSummary(workspaceUid, call),
       ]);
       const disk = await statfs(options.dataDir).catch(() => undefined);
-      return { budget, ...(disk ? { disk: { totalBytes: disk.blocks * disk.bsize, availableBytes: disk.bavail * disk.bsize } } : {}),
+      return { budget, knowledgeBudgetMode: config?.knowledge.budget_mode ?? "unlimited", ...(disk ? { disk: { totalBytes: disk.blocks * disk.bsize, availableBytes: disk.bavail * disk.bsize } } : {}),
         retention: { ...purge, days: config?.retention.plugin_uninstall_days ?? 7 }, evaluation, audits,
         modelCapacity: capacity, skillEvaluationSamples, skillRouting, knowledgeComparison };
     },

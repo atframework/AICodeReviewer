@@ -360,7 +360,7 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
     writeFileSync(join(testDir, "deliver.mjs"), script);
     platformConfig.plugin_platform.workspaces[workspace] = {
       git_repositories: { "org/payments": "./repo-payments" }, retention: { plugin_uninstall_days: 1 },
-      knowledge: { maintenance_chain: "wiki-maintenance-fixture" },
+      knowledge: { maintenance_chain: "wiki-maintenance-fixture", budget_mode: "shared" },
       background_budget: { zero_review_extra_allowance_micros: 200_000, daily_cost_micros: 80_000 },
       outputs: { channels: [
         { id: "webhook-sink", plugin_id: "@aicr/plugin-output-http", enabled: true, allow_private_network: true,
@@ -854,6 +854,7 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
   defaults:
     model_chain: { primary: review-model }
     knowledge:
+      budget_mode: shared
       enabled_kbs: ["@aicr/plugin-knowledge-llm-wiki", "@aicr/plugin-knowledge-codegraph"]
       # Explicitly exercise packing omissions without limiting the review model.
       fusion: { strategy: weighted_rrf, auto_optimize_authorized: true, max_tokens: 16384 }
@@ -1904,6 +1905,7 @@ plugin_platform:
     backend: ${backend}${backend === "postgres" ? "\n    connection_env: AICR_PG_TEST_URL" : ""}
   defaults:
     knowledge:
+      budget_mode: shared
       evaluation:
         review_shadow_percent: 0
   workspaces:
@@ -2190,6 +2192,7 @@ plugin_platform:
       git_repositories:
         pay: ./repo-payments
       knowledge:
+        budget_mode: shared
         maintenance_chain: fixture-audit-judge
         periodic_audit:
           interval_minutes: 1

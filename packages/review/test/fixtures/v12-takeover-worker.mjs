@@ -56,6 +56,7 @@ if (busy) {
   }
 }
 const interrupted = scenario === "interrupted";
+const comparison = scenario.startsWith("comparison_");
 const roles = resolveBuiltinSpecialistRoles(["configuration", "reliability", "compatibility"], {
   configuration: { mode: "required" },
 });
@@ -115,6 +116,7 @@ const opts = {
     return { provider: tools.provider, getStagedFindings: () => tools.stagedFindings,
       getStagedSummary: () => tools.stagedSummaries[0], getSkipReason: () => tools.skipReasons[0] };
   },
+  ...(comparison ? { comparisonModel: () => opts.modelProvider } : {}),
   modelProvider: {
     async complete(request) {
       const role = request.attribution.role;
@@ -132,9 +134,19 @@ const opts = {
         });
       }
       if (busy && role === "primary") return reply("Finished.");
+      if (scenario === "comparison_unconfirmed" && request.attribution.dimension === "comparison" && role === "configuration") {
+        throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", { retryClass: RetryClass.Permanent });
+      }
       if (role === "configuration") return reply(JSON.stringify({ summary: "Configuration examined.", findings: [] }));
       if (role === "compatibility") return reply(JSON.stringify({ summary: "Compatibility examined.", findings: [] }));
       if (role === "reliability") return reply("Recovery examined.");
+      if (comparison) {
+        if (request.attribution.dimension === "comparison") {
+          if (scenario === "comparison_in_flight" && phase === "0") process.exit(88);
+          if (scenario === "comparison_timeout") throw createSdkError(ErrorCode.Timeout, "errors.model_request_timeout");
+        }
+        return reply("Finished.");
+      }
       if (scenario === "late_reply") {
         await pipeline.cancelReview({ runId: request.attribution.runId, workspaceUid, principal, reason: "cancelled" });
         return reply("A late reply must be charged once but must not publish a report.");
@@ -157,7 +169,8 @@ const opts = {
         { retryClass: RetryClass.Transient, args: { reasonCode: "model_unavailable" } });
     },
   },
-  async onPhaseCheckpoint(name) {
+  async onPhaseCheckpoint(name, runId) {
+    if (scenario === "comparison_replay" && phase === "0" && runId.startsWith("comparison-") && name === "after_first_model_call") process.exit(89);
     if (interrupted && phase === "0" && name === "after_first_model_call") process.exit(80);
   },
 };
@@ -169,11 +182,19 @@ try {
       intent: { sourceInstanceId: "api", sourceEventId: "retry", repositoryId: "demo", targetKind: "commit", targetId: head, action: "review" },
     });
     writeFileSync(join(dir, "run"), runId);
+    if (comparison) {
+      const call = createTestCall({ fence: 0, deadlineMs: now() + 5_000, scope: createTestScope({ workspaceId: workspaceUid, workspaceUid }) });
+      const formal = await pipeline.processNextJob("formal");
+      if (formal.status !== "completed") throw Error("missing formal report");
+      const update = await pipeline.prepareSharedSkillComparison(runId, call);
+      await stateStore.commit(update, call);
+      writeFileSync(join(dir, "run"), update.outbox[0].key);
+    }
   }
   if (phase === "1" && scenario === "cancel_after_receipt") {
     await pipeline.cancelReview({ runId: readFileSync(join(dir, "run"), "utf8"), workspaceUid, principal, reason: "cancelled" });
   }
-  const result = await pipeline.processNextJob("worker-" + phase);
+  const result = await pipeline.processNextJob("worker-" + phase, comparison ? "comparison" : "review");
   const { run } = await pipeline.getRun(readFileSync(join(dir, "run"), "utf8"), workspaceUid, principal);
   log({ result, report: run.report, routing: run.routing, selection: run.specialistSelection, error: run.errorCode });
 } finally {

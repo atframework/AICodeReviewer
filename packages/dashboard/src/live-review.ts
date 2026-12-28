@@ -591,6 +591,10 @@ function mountDashboardApp() {
       carried: money.format(data.budget.carriedBackgroundReservedMicros / 1_000_000),
       unknown: data.budget.unknownCostCalls,
     });
+    const unlimitedKnowledge = data.knowledgeBudgetMode === "unlimited";
+    if (data.knowledgeBudgetMode) {
+      budget.append(el("br"), t(unlimitedKnowledge ? "budget.knowledgeUnlimited" : "budget.knowledgeShared"));
+    }
     const amount = (value: number) => money.format(value / 1_000_000);
     receipts.setup(amount);
     const metric = (key: string, value: string) => el("div", { class: "kpi-card" },
@@ -682,7 +686,8 @@ function mountDashboardApp() {
           audit.updatedAt && formatUtcDateTime(audit.updatedAt)].filter(Boolean).join(" · ")),
         el("p", {}, summarize("knowledge.audit_progress", { ...audit, revision: audit.revision.slice(0, 12) })));
       const counts = [
-        ["pending", audit.pendingUnits], ["failed", audit.failedUnits], ["budget", audit.blockedBudgetUnits],
+        ["pending", audit.pendingUnits], ["failed", audit.failedUnits],
+        [unlimitedKnowledge ? "lastBudgetBlocks" : "budget", audit.blockedBudgetUnits],
         ["blocked", audit.blockedDeniedUnits], ["empty", audit.emptyUnits],
       ] as const;
       item.append(el("div", { class: "pill-row" }, ...counts.map(([key, total]) =>
@@ -690,8 +695,10 @@ function mountDashboardApp() {
           t("knowledge." + key) + " " + (total ?? "—")))));
       if (audit.nextDueAt) item.append(el("p", { class: "muted" }, t("knowledge.next") + " · " + formatUtcDateTime(audit.nextDueAt)));
       item.append(el("p", { class: "muted" }, t("knowledge.scope")));
-      if (audit.blockedBudgetUnits && data.budget.availableForPurposeMicros?.maintenance === 0) {
-        item.append(el("p", {}, t("knowledge.waitingBudget")));
+      if (audit.blockedBudgetUnits) {
+        // An earlier audit can still carry blocked_budget after the workspace switches ledgers.
+        if (unlimitedKnowledge) item.append(el("p", {}, t("budget.knowledgeUnlimited")));
+        else if (data.budget.availableForPurposeMicros?.maintenance === 0) item.append(el("p", {}, t("knowledge.waitingBudget")));
       }
       if (verified?.length) item.append(unitTable(t("knowledge.verified"), "audit-verified",
         [t("routes.col.path"), t("knowledge.facts"), "ID"], verified,

@@ -2330,6 +2330,11 @@ export class ReviewPipeline {
                     }
                     if (!settled) {
                       let notBefore = saved.notBeforeMs;
+                      // The background ledger may already hold or have settled this send.
+                      // Keep its checkpoint for reconciliation instead of starting a second charge.
+                      if (comparison && saved.status === "sending") {
+                        throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", { retryClass: RetryClass.Permanent });
+                      }
                       if (saved.status === "sending" && saved.sendId && saved.sentAt !== undefined) {
                         await recordUse({ workspaceUid, physicalCallId: saved.sendId, actualMicros: 0, currency: "USD",
                           unknownCost: true, utcDate: new Date(saved.sentAt).toISOString().slice(0, 10) });
@@ -2504,6 +2509,13 @@ export class ReviewPipeline {
                         failure = isModelRequestTimeout(error, requestTimeout)
                           ? createSdkError(ErrorCode.Timeout, "errors.model_request_timeout", { cause: error })
                           : error;
+                        if (comparison && failure instanceof SdkError) {
+                          // Preserve the ledger's reason. A timed-out send is not proof of rejection.
+                          if (failure.messageKey === "errors.model_cost_unconfirmed") throw failure;
+                          if (failure.code === ErrorCode.Timeout) {
+                            throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", { retryClass: RetryClass.Permanent, cause: failure });
+                          }
+                        }
                       }
                       const receipt = sendReceipt(sendId, sentAt, settled?.reply.usage, failure);
                       if (settled && !modelCall.signal.aborted) {
@@ -2701,7 +2713,8 @@ export class ReviewPipeline {
                 return { state: "waiting_retry", notBeforeMs: error.notBeforeMs, reason: error.reasonCode };
               }
               if (comparison && error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED) throw error;
-              if (node.kind === "specialist" && !parent && !ac.signal.aborted && !graphAbort.signal.aborted &&
+              const unconfirmed = comparison && error instanceof SdkError && error.messageKey === "errors.model_cost_unconfirmed";
+              if (!unconfirmed && node.kind === "specialist" && !parent && !ac.signal.aborted && !graphAbort.signal.aborted &&
                   !(error instanceof SdkError && (error.code === ErrorCode.LostLease || error.code === ErrorCode.Denied))) {
                 // Keep the node result so the graph can record blocked dependents.
                 // Losing the run lease or access still stops all execution.

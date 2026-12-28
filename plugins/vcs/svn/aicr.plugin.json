@@ -1,6 +1,6 @@
 {
   "id": "aicr.vcs.svn",
-  "version": "1.2.10",
+  "version": "1.2.11",
   "sdk": "^1.0.0",
   "wire": [
     1

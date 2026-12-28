@@ -298,7 +298,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(preview).toHaveCount(0);
   });
 
-  test("pages issue diagnosis receipts separately on desktop and narrow viewport", async ({ page }, info) => {
+  test("pages issue diagnosis and knowledge receipts separately on desktop and narrow viewport", async ({ page }, info) => {
     const zh = info.project.name === "narrow";
     await loginAsAdmin(page, { locale: zh ? "zh-CN" : "en", workspace: "default", tab: "budget" });
     const panel = page.locator("[data-budget-receipts]");
@@ -310,12 +310,23 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await ledger.selectOption("diagnosis");
     expect((await diagnosis).status()).toBe(200);
     await expect(panel).toContainText(zh ? "占用后台维护并发名额" : "uses background maintenance slots");
+    const knowledge = page.waitForResponse((r) => r.url().includes("/budget/reservations?") &&
+      new URL(r.url()).searchParams.get("account") === "knowledge");
+    await ledger.selectOption("knowledge");
+    expect((await knowledge).status()).toBe(200);
+    await expect(panel).toContainText(zh ? "仍在原账本中" : "stay in their original ledger");
 
     const utcDate = "2026-03-02";
     await page.route("**/api/admin/budget/reservations?*", (route) => {
       const query = new URL(route.request().url()).searchParams;
       const offset = Number(query.get("offset"));
       const id = query.get("physicalCallId");
+      if (query.get("account") === "knowledge") {
+        return route.fulfill({ json: { total: id ? 1 : 51, limit: 50, items: [
+          { utcDate, physicalCallId: id || "wiki-" + offset, purpose: "maintenance", state: "reserved",
+            estimatedMicros: 250_000, unknownCost: !!(id || offset) },
+        ] } });
+      }
       const physicalCallId = query.get("account") === "diagnosis" ? id || "sample-" + offset : "background";
       return route.fulfill({ json: { total: id ? 1 : 51, limit: 50, items: [
         { utcDate, physicalCallId, purpose: "maintenance", state: "reserved", estimatedMicros: 10 },
@@ -324,6 +335,17 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await panel.locator("input[type=date]").fill(utcDate);
     await panel.getByRole("button", { name: zh ? "查询结算" : "Find settlement" }).click();
     const results = panel.getByTestId("budget-results");
+    await expect(results).toContainText("wiki-0");
+    await expect(results).toContainText(zh ? "知识任务" : "Knowledge tasks");
+    await expect(results).toContainText("0.25");
+    await results.getByRole("button", { name: zh ? "下一页" : "Next" }).click();
+    await expect(results).toContainText("wiki-50");
+    await expect(results).toContainText(zh ? "费用待核" : "Cost pending confirmation");
+    await results.getByRole("button", { name: utcDate }).click();
+    await expect(panel.getByRole("searchbox")).toHaveValue("wiki-50");
+    await expect(results).toContainText("wiki-50");
+    await ledger.selectOption("diagnosis");
+    await expect(panel.getByRole("searchbox")).toHaveValue("");
     await expect(results).toContainText("sample-0");
     await results.getByRole("button", { name: zh ? "下一页" : "Next" }).click();
     await expect(results).toContainText("sample-50");
@@ -494,12 +516,13 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
 
   test("renders skill improvement counts and knowledge coverage on desktop and narrow viewport", async ({ page }, info) => {
     const locale = info.project.name === "narrow" ? "zh-CN" : "en";
+    let knowledgeBudgetMode: "shared" | "unlimited" = "shared";
     await page.route("**/api/admin/operations", async (route) => {
       const response = await route.fetch();
       expect(response.ok()).toBe(true);
       const data = await response.json() as WorkspaceOperationsView;
       const counts = { comparable: 1, unavailable: 0, baselineOnly: 0, candidateOnly: 0, shared: 0, elapsedMs: 0 };
-      const study: WorkspaceOperationsView = { ...data,
+      const study: WorkspaceOperationsView = { ...data, knowledgeBudgetMode,
         budget: { ...data.budget, availableForPurposeMicros: { maintenance: 0 } },
         skillEvaluationSamples: { reviews: 20, pinnedChanges: 1, verifiedChecks: 1 }, evaluation: [
         { ...counts, kind: "skill_improvement", arm: "candidate_filtered", independentObservations: 1 },
@@ -545,6 +568,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     const audits = page.locator("[data-knowledge-audits]");
     await expect(audits).toContainText(locale === "en" ? "Verified 1/52 units" : "已核验 1/52 个单元");
     await expect(audits).toContainText(locale === "en" ? "maintenance budget is exhausted" : "当前知识维护可用预算为零");
+    await expect(page.getByTestId("budget-summary")).toContainText(locale === "en" ? "shared background budget" : "共享后台预算");
     await expect(audits.locator("tbody")).toHaveCount(0);
     await audits.locator("summary").first().click();
     await expect(audits.getByTestId("audit-verified")).toContainText("src/payments.ts");
@@ -564,6 +588,13 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       locale === "en" ? "The candidate delivered 2 additional facts" : "候选多送达 2 项",
     );
 
+    knowledgeBudgetMode = "unlimited";
+    await page.reload();
+    await expect(audits).toContainText(locale === "en" ? "Budget blocks at last check 51" : "上次因预算暂停 51");
+    await expect(audits).not.toContainText(locale === "en" ? "maintenance budget is exhausted" : "当前知识维护可用预算为零");
+    await expect(audits).toContainText(locale === "en" ? "no spending cap" : "不限金额");
+    await switchTab(page, "budget");
+    await expect(page.getByTestId("budget-summary")).toContainText(locale === "en" ? "model rate limits still apply" : "后台并发和模型限流仍然生效");
     await switchTab(page, "templates");
     await expect(page.locator('[data-template="aicr.policy.skills/audit-coverage"]')).toHaveCount(1);
     await expect(page.locator('[data-template="aicr.policy.skills/description-evidence"]')).toHaveCount(1);

@@ -241,7 +241,8 @@ export function configureKnowledgeAudit(input: {
       return input.modelRevision(job.workspaceUid);
     };
     const beforeSend = (current: Call) => {
-      if (!input.isAuthorized(current.scope.workspaceId) || input.bindingDigest(revisions, current) !== binding ||
+      if (policyFor(job)?.knowledge.budget_mode !== config.knowledge.budget_mode ||
+          !input.isAuthorized(current.scope.workspaceId) || input.bindingDigest(revisions, current) !== binding ||
           job.modelRevision !== data.revision || bindingRevision() !== data.revision) {
         throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
       }
@@ -254,6 +255,7 @@ export function configureKnowledgeAudit(input: {
     if (evidence.state !== "available") return;
     const sample: EvaluationSample = { dimension: "knowledge_extraction", role: "extractor", sampleId: job.key };
     const model = createBudgetedBackgroundModel({ ...input, sample, workspaceUid: job.workspaceUid, purpose: "evaluation",
+      budgetLedger: input.budgetLedger.forKnowledge(config.knowledge.budget_mode),
       config: config.background_budget, workspaceConfig: config, beforeSend, bindingRevision });
     const checks = await extractWikiAuditObligations({ model, modelRef: policy.extractor_chain, source: evidence.source, text: evidence.text, firstLine: unit.slice?.firstLine }, call);
     const first = unit.slice?.firstOwnedLine;
@@ -272,7 +274,8 @@ export function configureKnowledgeAudit(input: {
     readSource: (unit: AuditSourceUnit) => Promise<ReturnType<typeof checkedAuditText>>,
   ) {
     function authorize(scope: Call) {
-      if (!input.isAuthorized(scope.scope.workspaceId) || input.bindingDigest(revisions, scope) !== binding ||
+      if (policyFor(job)?.knowledge.budget_mode !== policy.knowledge.budget_mode ||
+          !input.isAuthorized(scope.scope.workspaceId) || input.bindingDigest(revisions, scope) !== binding ||
           job.modelRevision !== input.modelRevision(job.workspaceUid)) {
         throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
       }
@@ -284,13 +287,14 @@ export function configureKnowledgeAudit(input: {
     const { extractor_chain: extractor } = policy.knowledge.periodic_audit;
     const judgeBinding = policy.knowledge.maintenance_chain;
     const operationKey = digestStructured([cycleId, binding, unit.unitId]);
+    const budgetLedger = input.budgetLedger.forKnowledge(policy.knowledge.budget_mode);
     const model = extractor && judgeBinding ? createBudgetedBackgroundModel({
-      ...input, workspaceUid: job.workspaceUid, purpose: "maintenance", config: policy.background_budget, workspaceConfig: policy, beforeSend: authorize,
+      ...input, budgetLedger, workspaceUid: job.workspaceUid, purpose: "maintenance", config: policy.background_budget, workspaceConfig: policy, beforeSend: authorize,
       // Each unit has one judge request. Bind it at admission, even if the
       // worker loses its lease before it can record an uncertain charge.
       operationKey, maintenancePart: () => ({ deltaKey: cycleId, index: 0 }),
     }) : undefined;
-    const budget = model ? await input.budgetLedger.getSnapshot(job.workspaceUid, resolveBackgroundBudgetPolicy(policy.background_budget), call) : undefined;
+    const budget = model ? await budgetLedger.getSnapshot(job.workspaceUid, resolveBackgroundBudgetPolicy(policy.background_budget), call) : undefined;
     if (!model || !extractor || !judgeBinding || !budget?.availableForPurposeMicros.maintenance || !policy.background_budget.concurrency_ratio) {
       let sourceChecked = false;
       if (policy.knowledge.periodic_audit.run_free_checks_on_zero_budget) {
