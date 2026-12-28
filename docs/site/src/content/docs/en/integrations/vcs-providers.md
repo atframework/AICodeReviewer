@@ -298,6 +298,10 @@ limits, the hook returns HTTP 200 with `state: ignored` and
 `reasonCode: p4_outside_view`. No review is queued. A redelivered notification
 for a previously accepted submission keeps its original review ID.
 
+For a submitted change with no explicit base, AICR checks the preceding 128
+CL numbers on the same depot path first. If none match, it searches the full
+prior range. This keeps the same baseline for streams with infrequent changes.
+
 To check for missing submissions, add `polling: { interval_seconds: 300 }` under
 the repository. Omit it to use triggers alone. The first check records the latest
 submitted CL without reviewing older changes. For a new binding, use `start_after`

@@ -269,10 +269,16 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
           throw createSdkError(ErrorCode.Denied, "errors.vcs_p4_base_unverified");
         }
       } else if (isShelved || Number(headCl) > 1) {
-        const range = isShelved ? "" : `@1,${Number(headCl) - 1}`;
-        const changesOut = (await runP4(stream, ["changes", "-m", "1", "-s", "submitted", `${stream.depotPrefix}/...${range}`], call.signal)).toString("utf8");
-        const m = /Change\s+(\d+)/u.exec(changesOut);
-        baseCl = m?.[1];
+        // P4D can scan the full history even with -m 1. A hit in the newest
+        // interval is also the global predecessor. Sparse streams need the full query.
+        const previous = async (start: number) => {
+          const range = isShelved ? "" : `@${start},${Number(headCl) - 1}`;
+          const output = await runP4(stream, ["changes", "-m", "1", "-s", "submitted", `${stream.depotPrefix}/...${range}`], call.signal);
+          return /Change\s+(\d+)/u.exec(output.toString("utf8"))?.[1];
+        };
+        const start = isShelved ? 1 : Math.max(1, Number(headCl) - 128);
+        baseCl = await previous(start);
+        if (!baseCl && start > 1) baseCl = await previous(1);
       }
 
       let headRevision = `@${headCl}`;

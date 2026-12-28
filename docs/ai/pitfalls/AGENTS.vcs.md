@@ -3,6 +3,14 @@
 Read for Git/SVN/P4 context, attribution, or diff changes. Sources and tests:
 `packages/vcs/src/{git,svn,p4}.ts`, `packages/vcs/test/`, and orchestrator context tests.
 
+## Perforce submission latency
+
+When an authorized hook times out but polling picks up the same CL, time
+the preceding submitted CL query separately from `describe`. Even with
+`-m 1`, a range starting at CL 1 can scan years of history. Try the newest
+interval first and keep a full lookup on a miss. Never assume the previous
+number belongs to the stream. See `plugins/vcs/p4/test/inventory.test.ts`.
+
 ## Auxiliary SVN exports
 
 `materializeContextRepositories` creates the alias directory before invoking

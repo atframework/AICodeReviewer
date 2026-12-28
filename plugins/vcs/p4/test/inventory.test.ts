@@ -46,6 +46,32 @@ it("bounds P4 tree downloads, keeps byte ceilings and drains writers before clea
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+it("finds the previous submitted CL in a bounded range and falls back for sparse history", async () => {
+  const ranges: string[] = [];
+  let previous: number | undefined = 9991;
+  const { source } = createP4RevisionSource({ repositories: { repo }, runCommand: async (args) => {
+    if (args.includes("describe")) return Buffer.from(JSON.stringify({
+      status: "submitted", change: "10000", user: "author", depotFile0: main + "/file",
+    }));
+    expect(args.slice(0, -1)).toEqual(["changes", "-m", "1", "-s", "submitted"]);
+    const spec = args.at(-1)!;
+    ranges.push(spec);
+    const from = Number(spec.split("@")[1]!.split(",")[0]);
+    return Buffer.from(previous && previous >= from ? "Change " + previous + " by user" : "");
+  } });
+  const pin = () => source.resolve({ repo: "repo", target: { head: "@10000" } }, createTestCall());
+  const recent = main + "/...@9872,9999";
+  const full = main + "/...@1,9999";
+  await expect(pin()).resolves.toMatchObject({ baseRevision: "@9991", diffBaseRevision: "@9991" });
+  expect(ranges.splice(0)).toEqual([recent]);
+  previous = 77;
+  await expect(pin()).resolves.toMatchObject({ baseRevision: "@77", diffBaseRevision: "@77" });
+  expect(ranges.splice(0)).toEqual([recent, full]);
+  previous = undefined;
+  expect((await pin()).baseRevision).toBeUndefined();
+  expect(ranges).toEqual([recent, full]);
+});
+
 it("distinguishes verified out-of-view submissions from unreadable or pending P4 changes", async () => {
   const submitted = { status: "submitted", change: "1", user: "author", depotFile0: "//depot/other/readme" };
   const rows = [JSON.stringify(submitted), JSON.stringify({ ...submitted, status: "pending" }),

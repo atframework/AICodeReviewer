@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Look up the preceding Perforce submission in a recent range before searching the full history. Sparse streams retain their original baseline.
 - Space out repeated rate limits without a provider recovery time. Workers sharing a subscription now persist the same pause across retries without increasing the send budget.
 - Limit direct Perforce directory searches to the requested subtree, including paths ending in a slash. Overlap up to four independent reads when staging a submitted revision for CodeGraph.
 - Share in-flight page reads across concurrent searches of the same submitted P4 snapshot and scope. Release cancelled batches without retaining partial file bodies.

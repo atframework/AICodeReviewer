@@ -408,6 +408,7 @@ plugin_platform:
       #     depot_prefix: "//depot/payments"
       #     # 固定视图对应的 stream 名称。
       #     stream_name: "//depot/payments"
+      #     # 自动选基线时先查此前 128 个 CL 编号，未命中再查完整历史，不影响轮询范围。
       #     # 可选。每次检查已提交的 CL，首次默认从当前最新提交开始跟踪。
       #     polling:
       #       interval_seconds: 300
