@@ -172,6 +172,7 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
       continue;
     }
     let ticket: Awaited<ReturnType<SubscriptionPools["acquire"]>> | undefined;
+    let poolPausedUntil = 0;
     let failure: unknown;
     let release = await options.acquireSlot?.();
     try {
@@ -237,7 +238,7 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
       }
     } finally {
       await release?.().catch(() => {});
-      if (ticket && !ticket.blocked) await ticket.finish(failure);
+      if (ticket && !ticket.blocked) poolPausedUntil = await ticket.finish(failure);
     }
     call.signal.throwIfAborted();
     if (failure instanceof SdkError && failure.messageKey === "errors.model_cost_unconfirmed") throw failure;
@@ -253,7 +254,9 @@ export async function dispatchChain(request: ModelRequest, call: Call, options: 
       await persist("failed");
       throw failure;
     }
-    if (reason !== "model_unavailable") await retry.rememberCooldown(key, call, SubscriptionPools.retryDelay(failure));
+    if (reason !== "model_unavailable") {
+      await retry.rememberCooldown(key, call, Math.max(SubscriptionPools.retryDelay(failure), poolPausedUntil - now()));
+    }
     if (attempts >= limit || correction) break;
     if (reason === "model_unavailable" || reason === "quota_exhausted" ||
         ((reason === "rate_limit" || reason === "concurrency_limit") && independent >= 0)) {

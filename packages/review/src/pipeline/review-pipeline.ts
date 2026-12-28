@@ -2437,6 +2437,7 @@ export class ReviewPipeline {
                     // A formal slot can take longer to acquire than a pool
                     // ticket stays valid. Recheck shared state after the wait.
                     let ticket: Awaited<ReturnType<SubscriptionPools["acquire"]>> | undefined;
+                    let poolPausedUntil = 0;
                     let releaseSlot = await acquireSlot(modelCall);
                     let failure: unknown;
                     let dispatched = false;
@@ -2592,7 +2593,7 @@ export class ReviewPipeline {
                       }
                     } finally {
                       await releaseSlot?.().catch(() => {});
-                      if (ticket && !ticket.blocked) await ticket.finish(failure);
+                      if (ticket && !ticket.blocked) poolPausedUntil = await ticket.finish(failure);
                     }
                     if (modelCall.signal.aborted) throw modelCall.signal.reason;
                     if (comparison && failure instanceof SdkError && failure.messageKey === BACKGROUND_MODEL_DEFERRED) {
@@ -2616,7 +2617,8 @@ export class ReviewPipeline {
                     }
                     if (failure instanceof SdkError && (modelFault || reason === "rate_limit" || reason === "concurrency_limit" ||
                         failure.retryClass === RetryClass.Quota)) {
-                      if (!modelFault) await this.retryBudget.rememberCooldown(rateLimitKey(targetModel), call, SubscriptionPools.retryDelay(failure));
+                      if (!modelFault) await this.retryBudget.rememberCooldown(rateLimitKey(targetModel), call,
+                        Math.max(SubscriptionPools.retryDelay(failure), poolPausedUntil - this.now()));
                       if (attempt < maxAttempts && fallback >= 0) {
                         await advanceModel(fallback, String(reason ?? failure.code), attempt);
                         continue;

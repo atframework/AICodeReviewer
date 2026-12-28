@@ -152,6 +152,7 @@ plugin_platform:
     #     - { id: control, weight: 80, chain: quick }
     #     - { id: reverse, weight: 20, chain: [{ binding: anthropic-claude, reasoning_effort: normal, max_output_tokens: 24000 }, { binding: openai-compatible-backup, reasoning_effort: brief }] }
     # 将同一账户的所有绑定映射到 model_chain.rate_limit_pools 中同一池名。
+    # 连续限流且无有效恢复时间时，同一池共享 1、4、16、60 秒冷却。发送次数上限不变。
     # rate_limit_pool_policies:
     #   subscription:
     #     max_parallel: 2

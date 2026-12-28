@@ -17,6 +17,7 @@ interface Ticket {
 interface PoolState {
   tickets: Ticket[];
   pausedUntil: number;
+  rateLimitDelayMs?: number;
   reason?: string;
   probeRequired?: boolean;
   deferrals: Record<string, number>;
@@ -125,7 +126,7 @@ export class SubscriptionPools {
       if (!decision.waiting) return {
         blocked: false as const,
         finish: async (failure?: unknown) => {
-          await this.update(pool, cleanupCall(), (state, now) => {
+          return this.update(pool, cleanupCall(), (state, now) => {
             const ticket = state.tickets.find((item) => item.id === id);
             state.tickets = state.tickets.filter((item) => item.id !== id);
             const reason = failure instanceof SdkError ? failure.args["reasonCode"] : undefined;
@@ -133,15 +134,27 @@ export class SubscriptionPools {
             if (reason === "quota_exhausted" || reason === "rate_limit" || reason === "concurrency_limit" ||
                 (ticket?.probe && failure !== undefined)) {
               const quota = reason === "quota_exhausted" || ticket?.probe;
-              const until = now + (quota ? recovery || PROBE_DELAY : SubscriptionPools.retryDelay(failure as SdkError));
+              const unhinted = !quota && !recovery && reason === "rate_limit";
+              let wait = quota ? recovery || PROBE_DELAY : SubscriptionPools.retryDelay(failure as SdkError);
+              if (unhinted && state.reason === "rate_limit") {
+                // Concurrent rejections during one pause are a single burst. Escalate
+                // only if the next window also rejects without a provider deadline.
+                if (now < state.pausedUntil) return state.pausedUntil;
+                if (state.rateLimitDelayMs && now - state.pausedUntil <= 60_000) {
+                  wait = Math.min(60_000, state.rateLimitDelayMs * 4);
+                }
+              }
+              const until = now + wait;
               if (until >= state.pausedUntil || (quota && state.reason !== "quota_exhausted")) {
                 state.pausedUntil = Math.max(until, state.pausedUntil);
                 state.reason = quota ? "quota_exhausted" : String(reason);
+                state.rateLimitDelayMs = unhinted ? wait : 0;
                 state.probeRequired = !!quota && !recovery;
               }
             } else if (ticket?.probe && !failure && state.pausedUntil <= now) {
               state.probeRequired = false;
             }
+            return state.pausedUntil;
           });
         },
       };

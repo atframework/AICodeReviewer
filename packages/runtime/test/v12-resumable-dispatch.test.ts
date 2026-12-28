@@ -30,6 +30,68 @@ function onStatus(store: StateStore, notify: (status: string, when: number) => v
 }
 
 describe("short decision retry journal", () => {
+  it("spaces repeated unhinted rate limits across workers and ignores duplicate responses from a burst", async () => {
+    let time = 10_000;
+    const now = () => time;
+    const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+    const call = createTestCall({ deadlineMs: time + 600_000 });
+    const limited = (retryAfterMs?: number) => createSdkError(ErrorCode.RateLimited, "limited", {
+      args: { reasonCode: "rate_limit", status: 429 }, retryClass: RetryClass.Transient,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    });
+    const acquire = async () => {
+      const ticket = await new SubscriptionPools(db.stateStore, now).acquire("one", undefined, demand, call);
+      if (ticket.blocked) throw new Error("unexpected pause");
+      return ticket;
+    };
+    try {
+      const pool = new SubscriptionPools(db.stateStore, now);
+      for (const delay of [1_000, 4_000, 16_000, 60_000, 60_000]) {
+        const current = await acquire();
+        const concurrent = await acquire();
+        await current.finish(limited());
+        await concurrent.finish(limited());
+        expect(await pool.snapshot("one", call)).toMatchObject({ paused: true, resumeAt: time + delay });
+        expect((await pool.snapshot("two", call)).paused).toBe(false);
+        time += delay;
+      }
+      time += 60_001;
+      await (await acquire()).finish(limited());
+      expect((await pool.snapshot("one", call)).resumeAt).toBe(time + 1_000);
+      time += 1_000;
+      await (await acquire()).finish(limited(2_500));
+      expect((await pool.snapshot("one", call)).resumeAt).toBe(time + 2_500);
+    } finally { await db.close(); }
+  });
+
+  it("stores the shared pause in the retry journal without extra sends", async () => {
+    let time = 10_000;
+    const now = () => time;
+    const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+    const waits: number[] = [];
+    const send = vi.fn(async () => {
+      if (waits.length === 2) return reply;
+      throw createSdkError(ErrorCode.RateLimited, "limited", {
+        args: { reasonCode: "rate_limit", status: 429 }, retryClass: RetryClass.Transient,
+      });
+    });
+    try {
+      await dispatchChain(request, createTestCall({ deadlineMs: time + 60_000 }), {
+        config: settings(["a"]), demand, send, now, resume,
+        stateStore: onStatus(db.stateStore, (status, when) => {
+          if (status === "waiting_retry") {
+            waits.push(when - time);
+            time = when;
+          }
+        }),
+      });
+      expect(waits).toHaveLength(2);
+      expect(waits[0]).toBeGreaterThanOrEqual(1_000);
+      expect(waits[1]).toBeGreaterThanOrEqual(4_000);
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally { await db.close(); }
+  });
+
   it("keeps the first deadline across pool contention, cooldown and two takeovers", async () => {
     let time = 10_000;
     const now = () => time;

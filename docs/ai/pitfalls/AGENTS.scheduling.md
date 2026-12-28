@@ -3,6 +3,14 @@
 Read only the relevant section when changing server reception, retries,
 automatic commit batches, PR windows, or deferrals.
 
+## Repeated provider rate limits
+
+When a decision exhausts its attempts seconds apart, check the provider delay,
+pool state and retry journal together. Without a positive recovery delay, a
+fixed pause can consume the whole budget in one burst. Share the escalating
+pause across workers and persist its deadline before jitter. Keep independent
+pools eligible. See `packages/runtime/test/v12-resumable-dispatch.test.ts`.
+
 ## CodeGraph timeouts
 
 If an index job returns to the queue after its lease expires with no failure
