@@ -308,7 +308,9 @@ plugin_platform:
 
 通过独立渠道核验 P4 服务器的 SSL 指纹，为服务账号配置 [P4TRUST](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_trust.html)。服务遇到未知指纹或指纹轮换时停止访问。部署脚本保留 `/app/data/p4trust`，并将 `P4TICKETS` 指向 `/app/data/private/p4tickets`。
 
-票据文件仅允许运行身份访问。需要应用代管续期时，设置与上例一致的 `AICR_P4_LOGIN_PORT` 和 `AICR_P4_LOGIN_USER`。将 `AICR_P4_LOGIN_PASSWORD_FILE` 指向受保护的绝对路径。首次接入后按同一运行身份检查 `p4 info -s`、[p4 login -s](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_login.html)、最新提交以及固定视图内的文件。日志和命令行中禁止出现密码或票据。
+仓库的 `user` 通过 `p4 -u` 指定，优先于进程的 `P4USER`。票据文件仅允许运行身份访问。需要应用代管续期时，设置与仓库一致的 `AICR_P4_LOGIN_PORT` 和 `AICR_P4_LOGIN_USER`。优先将 `AICR_P4_LOGIN_PASSWORD_FILE` 指向受保护的绝对路径。未配置密码文件时仍可用 `P4PASSWORD`，服务仅在续期时通过标准输入传递密码。首次接入后按同一运行身份检查 `p4 info -s`、[p4 login -s](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_login.html)、最新提交以及固定视图内的文件。日志和命令行中禁止出现密码或票据。
+
+搜索大仓库时，尽量提供 `pathPrefix`。直接绑定的仓库会在服务端限定目录，末尾可带 `/`。有导入或重映射的固定视图仍按完整映射过滤。同一节点和权限范围内的并发查询可以共用正在读取的同一页已提交文件，各自计算命中，读取结束后不保留该页。CodeGraph 准备已提交版本时，每棵树最多并行读取四个文件。搁置变更和有总字节上限的读取仍顺序执行。
 
 用 `p4 triggers` 注册：
 

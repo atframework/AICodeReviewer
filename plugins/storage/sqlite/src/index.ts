@@ -535,7 +535,7 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
   }
 
   function finishLease(
-    input: { readonly leaseId: string; readonly fence: number },
+    input: { readonly leaseId: string; readonly fence: number; readonly defer?: boolean },
     call: Call,
     status: "completed" | "queued" | "dead_letter",
     nextDueAt?: number,
@@ -545,8 +545,8 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
       const at = queueNow();
       const row = activeLease(input, workspaceKey(call), at);
       db.prepare(
-        "UPDATE queue_jobs SET status = ?, due_at = ?, last_reason = ?, lease_id = NULL, holder_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE job_id = ?",
-      ).run(status, nextDueAt ?? row.due_at, reasonCode ?? null, at, row.job_id);
+        "UPDATE queue_jobs SET status = ?, due_at = ?, last_reason = ?, attempts = attempts - ?, lease_id = NULL, holder_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE job_id = ?",
+      ).run(status, nextDueAt ?? row.due_at, reasonCode ?? null, status === "queued" && input.defer ? 1 : 0, at, row.job_id);
       return { id: input.leaseId, operationId: call.operationId, state: "confirmed" as const, at, digest: digestStructured(input) };
     }).immediate();
   }
@@ -620,13 +620,17 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
         ...(input.jobIds && { jobIds: JSON.stringify(input.jobIds) }) };
       const status = `CASE WHEN status = 'dead_letter' THEN 'dead'
         WHEN status IN ('completed','cancelled','running') THEN status
-        WHEN attempts > 0 THEN 'retrying' ELSE 'queued' END`;
+        WHEN attempts > 0 OR last_reason IS NOT NULL THEN 'retrying' ELSE 'queued' END`;
       const summary = { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 };
       const group = input.summaryOnly ? "workspace, " : "";
-      const counts = db.prepare(`SELECT ${group}${status} AS phase, count(*) AS n FROM queue_jobs ${scope} GROUP BY ${group}phase`)
-        .all(scopeArgs) as { workspace: string; phase: keyof typeof summary | "cancelled"; n: number }[];
+      const waiting = input.summaryOnly && input.waitingReason;
+      const extra = waiting ? ", count(*) FILTER (WHERE status = 'queued' AND last_reason = @reason) AS waiting" : "";
+      const counts = db.prepare(`SELECT ${group}${status} AS phase, count(*) AS n${extra} FROM queue_jobs ${scope} GROUP BY ${group}phase`)
+        .all({ ...scopeArgs, ...(waiting && { reason: waiting }) }) as { workspace: string; phase: keyof typeof summary | "cancelled"; n: number; waiting?: number }[];
       for (const { phase, n } of counts) if (phase !== "cancelled") summary[phase] += n;
-      if (input.summaryOnly) return { summary, items: [], deadByWorkspace: counts
+      if (input.summaryOnly) return { summary, items: [],
+        ...(waiting && { waitingByWorkspace: counts.flatMap(row => row.waiting ? [{ workspace: row.workspace, count: row.waiting }] : []) }),
+        deadByWorkspace: counts
         .filter(({ phase }) => phase === "dead").map(({ workspace, n }) => ({ workspace, count: n })) };
 
       // Keep the payload in SQLite. Sorting and matching a review must precede the page boundary.

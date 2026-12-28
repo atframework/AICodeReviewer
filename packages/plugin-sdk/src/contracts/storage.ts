@@ -186,6 +186,7 @@ export interface QueueJobInspection {
 export interface QueueInspectionResult {
   readonly total?: number;
   readonly deadByWorkspace?: readonly { readonly workspace: string; readonly count: number }[];
+  readonly waitingByWorkspace?: readonly { readonly workspace: string; readonly count: number }[];
   readonly summary: {
     readonly queued: number;
     readonly leased: number;
@@ -203,11 +204,14 @@ export interface Queue {
   claim(input: { readonly topics?: readonly string[]; readonly holderId: string; readonly ttlMs: number; readonly allWorkspaces?: boolean }, call: Call): Promise<QueueLease | null>;
   renew(input: { readonly leaseId: string; readonly fence: number; readonly ttlMs: number }, call: Call): Promise<QueueLease>;
   ack(input: { readonly leaseId: string; readonly fence: number }, call: Call): Promise<Receipt>;
-  retry(input: { readonly leaseId: string; readonly fence: number; readonly nextDueAt: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
+  /** Deferral returns the current attempt to the budget. The lease fence always advances on reclaim. */
+  retry(input: { readonly leaseId: string; readonly fence: number; readonly nextDueAt: number; readonly reasonCode: string; readonly defer?: boolean }, call: Call): Promise<Receipt>;
   deadLetter(input: { readonly leaseId: string; readonly fence: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
   inspect?(input: {
     /** Read phase totals and dead-letter counts per workspace without inspecting payloads. */
     readonly summaryOnly?: boolean;
+    /** In summary mode also count queued jobs waiting for this reason, per authorized workspace. */
+    readonly waitingReason?: string;
     readonly workspaceUid?: string;
     readonly workspaces?: readonly string[];
     readonly status?: string;

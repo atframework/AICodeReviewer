@@ -281,6 +281,7 @@ plugin_platform:
       # 默认只查 Wiki。取消 CodeGraph 行的注释后，后台会为固定 Base 建图。
       enabled_kbs:
         - "@aicr/plugin-knowledge-llm-wiki"
+        # 索引卷空间不足时暂停新建图，每 30 分钟复查，评审继续。
         # - "@aicr/plugin-knowledge-codegraph"
       evaluation:
         # 可用来做单库影子检索的已启用知识库。
@@ -400,7 +401,7 @@ plugin_platform:
       #   org/payments-p4:
       #     # 已授权的 P4 服务地址。
       #     port: "ssl:p4.internal.example:1666"
-      #     # 服务端读取已登录 P4 账号的凭据。
+      #     # 显式指定账号。代管续期时须与 AICR_P4_LOGIN_USER 一致，P4USER 不覆盖此字段。
       #     user: "aicr-review"
       #     # 工作区可见的 depot 路径前缀。
       #     depot_prefix: "//depot/payments"

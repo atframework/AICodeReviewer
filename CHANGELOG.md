@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.13] - 2026-12-28
+
+### Added
+
+- Defer new CodeGraph builds when disk space is tight. Admin shows waiting jobs by workspace. Capacity checks resume automatically without consuming the retry allowance.
+
+### Fixed
+
+- Limit direct Perforce directory searches to the requested subtree, including paths ending in a slash. Overlap up to four independent reads when staging a submitted revision for CodeGraph.
+- Share in-flight page reads across concurrent searches of the same submitted P4 snapshot and scope. Release cancelled batches without retaining partial file bodies.
+- Account for CodeGraph timeouts under the existing retry limit and reject results returned after the deadline. Preserve the Perforce command failure code in background issue cards.
+
 ## [1.2.12] - 2026-12-28
 
 ### Added

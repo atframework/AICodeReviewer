@@ -27,6 +27,12 @@ Cookie 会话默认有效期为 `28800` 秒（8 小时）。可将 `plugin_platf
 
 部署含封存凭据的配置时，每个副本都要设置相同的 `AICR_CONFIG_SECRETS_KEY`。单独备份密钥，并为每个可回滚的配置版本保留对应密钥。换用其他密钥后无法解密旧快照。避免在命令参数、日志或版本库中写入凭据。
 
+## CodeGraph 磁盘告警
+
+Admin 出现 `codegraph_storage_low` 时，打开对应工作区的重试队列，检查数据卷可用空间和空闲 inode。服务根据源码大小、上一份索引的实测大小估计暂存副本、新索引和写入日志的空间，并预留卷容量的 10%，最多预留 8 GiB。首次建图大小和并发写入量无法精确预测。
+
+正常评审继续运行，保留已有索引。等待空间的任务每 30 分钟自动复查，等待不消耗重试次数。建图超时记录为 `errors.codegraph_build_timeout`，计入六次尝试上限。
+
 ## Prometheus metrics
 
 服务端暴露了一个 Prometheus 兼容的 `/metrics` 端点。在你现有的 Prometheus/Grafana 技术栈中，把它与

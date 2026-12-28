@@ -308,7 +308,7 @@ it("backfills dead letters without paid calls, respects workspace scope and cred
   expect(cards.items.every(item => item.count === 1)).toBe(true);
   expect(JSON.stringify(cards)).not.toContain("private-content");
   const card = cards.items.find(item => item.jobIds?.includes(id))!;
-  expect(card).toMatchObject({ category: "queue", stage: "knowledge.audit", runIds: ["run-ops"],
+  expect(card).toMatchObject({ category: "queue", stage: "knowledge.audit", reasonCode: "errors.vcs_p4_command_failed", runIds: ["run-ops"],
     assessment: { repairEnabled: true, source: "knowledge" }, analysis: { reason: "queue_failed" } });
   const charges = cards.items.find(item => item.jobIds?.includes(paid))!;
   expect(charges).toMatchObject({ status: "open", assessment: { repairEnabled: false, source: "evaluation" },

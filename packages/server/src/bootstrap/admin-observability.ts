@@ -22,7 +22,7 @@ import type {
   AdminWorkspaceSummaryView,
 } from "@aicr/plugin-sdk/browser";
 import type { Principal } from "@aicr/plugin-sdk/contracts/ingress";
-import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { Queue, QueueInspectionResult, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import type { ReviewPipeline, ReviewRunRecord } from "@aicr/review";
 import {
   DEFAULT_WORKSPACE_MODEL_SLOTS,
@@ -37,6 +37,7 @@ import {
 } from "@aicr/runtime";
 
 import type { IngressEventReport } from "../http/plugin-http-router.js";
+import { CODEGRAPH_STORAGE_LOW } from "../workers/knowledge-read.js";
 
 import type { createPluginInventory } from "./builtin-plugins.js";
 import { resolveModelCapabilities } from "./model-capabilities.js";
@@ -210,6 +211,12 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
   }
 
   type Alert = AdminOverviewView["alerts"][number];
+  function indexAlerts(queue?: QueueInspectionResult): Alert[] {
+    return (queue?.waitingByWorkspace ?? []).map(({ workspace, count }) => ({
+      workspaceUid: workspace, level: "warn", code: "codegraph_storage_low", count,
+      detail: `${count} CodeGraph build(s) waiting for disk space. Rechecking every 30 minutes.`,
+    }));
+  }
   async function pollAlerts(workspaces: readonly string[], sampledAt: number, call: Call): Promise<Alert[]> {
     const rows = await workspacePolls(deps.stateStore, deps.platformConfig, workspaces, sampledAt, call, deps.configuredAt);
     return rows.flatMap(({ workspace, poll }) => poll.reason ? [{
@@ -241,7 +248,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     const sampledAt = now();
     const [activeGeneration, runs, queue, routes, billing, polling] = await Promise.all([
       deps.getActiveGeneration(call), deps.overviewRuns(scope.reviews, sampledAt, call),
-      deps.queue.inspect?.({ workspaces: scope.queue, summaryOnly: true }, call),
+      deps.queue.inspect?.({ workspaces: scope.queue, summaryOnly: true, waitingReason: CODEGRAPH_STORAGE_LOW }, call),
       deps.listMountedRoutes(workspaceUid, call, { scope: "all", authorizedWorkspaces: scope.routes }),
       dailySpend(scope.operations, sampledAt, call), pollAlerts(scope.operations, sampledAt, call),
     ]);
@@ -251,7 +258,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
       alerts.push({ workspaceUid: workspace, level: "error", code: "dead_letter_jobs", count,
         detail: `${count} dead-letter job(s) in queue.` });
     }
-    alerts.push(...polling, ...billing.alerts);
+    alerts.push(...polling, ...billing.alerts, ...indexAlerts(queue));
     return {
       scope: "all", activeGeneration, configBaselineVersion: deps.platformConfig?.plugin_platform.schema_version ?? "1.0.0",
       health: health(routes.length, scope.workspaces.length), runs, costs: billing.costs, alerts,
@@ -271,7 +278,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
       deps.budgetLedger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(config?.background_budget), call),
       deps.modelCapacity.getSnapshot(workspaceUid, config?.background_budget.model_slots ?? DEFAULT_WORKSPACE_MODEL_SLOTS, call),
       deps.queue.inspect
-        ? deps.queue.inspect({ workspaceUid, summaryOnly: true }, call)
+        ? deps.queue.inspect({ workspaceUid, summaryOnly: true, waitingReason: CODEGRAPH_STORAGE_LOW }, call)
         : Promise.resolve({ summary: { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 }, items: [] }),
       loadRecentRunsForWorkspace(workspaceUid, principal, 30),
       deps.listMountedRoutes(workspaceUid, call, { scope: "all", authorizedWorkspaces }),
@@ -305,7 +312,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     if (budget.unknownCostCalls > 0) {
       alerts.push({ level: "warn", code: "pending_cost_calls", count: budget.unknownCostCalls, detail: `${budget.unknownCostCalls} call(s) awaiting billing confirmation.` });
     }
-    alerts.push(...polling);
+    alerts.push(...polling, ...indexAlerts(queueInfo));
 
     return {
       workspaceUid,

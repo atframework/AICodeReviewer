@@ -27,6 +27,7 @@ const LATEST_COLLECTION = "knowledge_codegraph_previous";
 const MAX_QUERY_MS = 10_000;
 const QUERY_LIMIT = { currency: "USD", maxCalls: 48 };
 const INDEX_TTL_MS = DEFAULT_AGENT_RESOURCES_LIMITS.deadline_ms;
+export const CODEGRAPH_STORAGE_LOW = "errors.codegraph_storage_low";
 const DAY_MS = 86_400_000;
 
 interface BuildRequest {
@@ -548,23 +549,28 @@ export function configureKnowledgeRead(input: {
     if (!lease) return { processed: false };
     const request = lease.job.payload as BuildRequest;
     const identity = { leaseId: lease.leaseId, fence: lease.fence };
-    const signal = AbortSignal.timeout(INDEX_TTL_MS);
+    const timeout = AbortSignal.timeout(INDEX_TTL_MS);
     const baseCall: Call = {
-      ...systemCall, fence: lease.fence, signal, deadlineMs: lease.expiresAt,
-      scope: { ...systemCall.scope, workspaceUid: request.workspaceUid, workspaceId: request.workspaceUid as string as WorkspaceId, signal, deadlineMs: lease.expiresAt },
+      ...systemCall, fence: lease.fence, deadlineMs: lease.expiresAt,
+      scope: { ...systemCall.scope, workspaceUid: request.workspaceUid, workspaceId: request.workspaceUid as string as WorkspaceId, deadlineMs: lease.expiresAt },
       queueLease: { ...identity, holderId, jobId: lease.job.jobId },
     };
     const indexKey = { collection: INDEX_COLLECTION, key: keyFor(request.scope, request.revision) };
     const priorKey = { collection: LATEST_COLLECTION, key: digestStructured(request.scope) };
     const legacy = lease.job.key === indexKey.key;
     function authorize(call: Call) {
+      call.signal.throwIfAborted();
       if (!input.isAuthorized(call.scope.workspaceId)) throw createSdkError(ErrorCode.Denied, "codegraph_binding_changed");
       const current = policy(request.workspaceUid);
       if ((!current.plan.members.includes(GRAPH) && !current.shadow.includes(GRAPH)) || input.bindingDigest(request.revisions, call) !== request.binding) {
         throw createSdkError(ErrorCode.Denied, "codegraph_binding_changed");
       }
     }
-    return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: INDEX_TTL_MS, call: baseCall, now: input.now }, async (call) => {
+    return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: INDEX_TTL_MS, call: baseCall, now: input.now }, async (leaseCall) => {
+      // A build timeout still owns its renewed lease. Settle it explicitly so
+      // expiry cannot bypass the retry limit. Losing the lease still fences writes.
+      const signal = AbortSignal.any([leaseCall.signal, timeout]);
+      const call = { ...leaseCall, signal, scope: { ...leaseCall.scope, signal } };
       try {
         if (!request.revisions || typeof request.revision !== "string" || !request.revision ||
             request.revision.startsWith("@=") || request.revisions.baseRevision !== request.revision) {
@@ -599,11 +605,24 @@ export function configureKnowledgeRead(input: {
               scope: request.scope, byteLength: 0, mediaType: "application/json",
             },
           };
+          const previous = await input.stateStore.read<IndexRef>(priorKey, call);
+          const indexBytes = previous ? (await input.graph.indexer.stats(previous.value, call)).bytes : 0;
           const paths = new Set<string>();
+          let sourceBytes = 0;
+          // Keep room for reviews and rollback. While building, two source trees,
+          // the new database and its journal can coexist with the old index.
+          async function checkStorage(copies: number) {
+            const disk = await input.graph.storage();
+            const reserve = Math.min(disk.total / 10, 8 * 1024 ** 3);
+            if (disk.available <= reserve + 2 * indexBytes + copies * sourceBytes ||
+                (disk.freeFiles !== undefined && disk.freeFiles <= copies * paths.size)) {
+              throw createSdkError(ErrorCode.QuotaExceeded, CODEGRAPH_STORAGE_LOW);
+            }
+          }
+          await checkStorage(2);
           const cursors = new Set<string>();
           let cursor: string | undefined;
           do {
-            call.signal.throwIfAborted();
             authorize(call);
             const page = await input.source.listTree({
               pin, root: ".", ...(cursor ? { cursor } : {}),
@@ -615,12 +634,13 @@ export function configureKnowledgeRead(input: {
             for (const entry of page.items) {
               if (entry.type !== "file" || !input.graph.supportsPath(entry.path) || paths.has(entry.path)) continue;
               paths.add(entry.path);
+              sourceBytes += entry.size ?? 0;
             }
             cursor = page.next;
             if (cursor && cursors.has(cursor)) throw createSdkError(ErrorCode.Conflict, "errors.resource_tree_cursor_repeated");
             if (cursor) cursors.add(cursor);
           } while (cursor);
-          const previous = await input.stateStore.read<IndexRef>(priorKey, call);
+          await checkStorage(2);
           authorize(call);
           const tree = await input.source.materialize({
             ...repository, snapshot: request.revision, paths: [...paths],
@@ -629,6 +649,7 @@ export function configureKnowledgeRead(input: {
           let published = false;
           try {
             await input.stateStore.commit({ preconditions: [], mutations: [] }, call);
+            await checkStorage(1);
             authorize(call);
             index = previous
               ? await input.graph.indexer.incremental({ previous: previous.value, tree, deltaRef: pin.proof }, call)
@@ -649,19 +670,25 @@ export function configureKnowledgeRead(input: {
             void input.telemetry.trace([{ name: ReviewSpan.KnowledgeIndex, startedAt, endedAt: input.now(), status: "indexed" }], call).catch(() => {});
           } finally {
             try {
-              if (index && !published) await input.graph.indexer.expire(index, call);
+              if (index && !published) await input.graph.indexer.expire(index, leaseCall);
             } finally {
-              await input.source.release(tree, call);
+              await input.source.release(tree, leaseCall);
             }
           }
         }
-        await input.queue.ack(identity, call);
+        await input.queue.ack(identity, leaseCall);
       } catch (error) {
-        if (call.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
-        const reasonCode = error instanceof SdkError ? error.messageKey : "errors.codegraph_build_failed";
+        if (leaseCall.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
+        if ((error instanceof SdkError && error.messageKey === CODEGRAPH_STORAGE_LOW) ||
+            (error instanceof Error && "code" in error && error.code === "ENOSPC")) {
+          await input.queue.retry({ ...identity, defer: true, nextDueAt: input.now() + 30 * 60_000, reasonCode: CODEGRAPH_STORAGE_LOW }, leaseCall);
+          return { processed: true };
+        }
+        const reasonCode = timeout.aborted ? "errors.codegraph_build_timeout"
+          : error instanceof SdkError ? error.messageKey : "errors.codegraph_build_failed";
         if (lease.job.attempts >= 6 || (error instanceof SdkError && error.code === ErrorCode.Denied)) {
-          await input.queue.deadLetter({ ...identity, reasonCode }, call);
-        } else await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, call);
+          await input.queue.deadLetter({ ...identity, reasonCode }, leaseCall);
+        } else await input.queue.retry({ ...identity, nextDueAt: input.now() + 60_000, reasonCode }, leaseCall);
       }
       return { processed: true };
     });

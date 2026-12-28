@@ -25,7 +25,7 @@ const topic = "knowledge.build_codegraph";
 const git: RevisionSet = { kind: "git", repositoryId: "repo", baseRevision: "a".repeat(40),
   headRevision: "b".repeat(40), viewDigest: "view-b", headTimestampMs: 1, parentRevisions: ["old"] };
 
-function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }) {
+function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }, now = () => time) {
   const config = parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
     schema_version: "1.0.0", host: {}, defaults: { knowledge: {
       enabled_kbs: ["@aicr/plugin-knowledge-llm-wiki", "@aicr/plugin-knowledge-codegraph"], fusion: { strategy: "weighted_rrf" },
@@ -61,13 +61,46 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
     preconditions: [], mutations: [{ collection: "review_run", key: id, op: "put", value: { runId: id } }],
     outbox: [{ topic: "review.execute", key: "exec:" + id, payload: { workspaceUid, runId: id }, dueAt: now() }, ...outbox],
   }, call);
-  return { access, listTree, materialize, release, build, expire, admit,
+  return { access, graph, listTree, materialize, release, build, expire, admit,
     pin: (revisions: RevisionSet) => worker.pin(revisions, call, revisions.headRevision),
     process: () => worker.processNext(randomUUID(), host), jobs: async () => (await queue.inspect!({ workspaceUid }, call)).items };
 }
 
 const pg = process.env["AICR_PG_TEST_URL"];
 for (const backend of ["sqlite", "postgres"] as const) {
+  it.skipIf(backend === "postgres" && !pg)("defers low-disk indexes without charging attempts on " + backend, async () => {
+    let clock = time;
+    const db = backend === "sqlite" ? createSqliteStorageBundle({ dbPath: ":memory:", now: () => clock })
+      : createPostgresStorageBundle({ connectionString: pg!, namespace: "graph-" + randomUUID(), now: () => clock });
+    try {
+      if ("ensureSchema" in db) await db.ensureSchema();
+      const f = fixture(db, () => clock);
+      const disk = vi.spyOn(f.graph, "storage").mockResolvedValue({ total: 10_000, available: 900 });
+      const inspect = () => db.queue.inspect!({ workspaces: [workspaceUid], summaryOnly: true,
+        waitingReason: "errors.codegraph_storage_low" }, call);
+      await f.admit("one", (await f.pin(git)).outbox);
+      for (let attempt = 0; attempt < 7; attempt++) {
+        await f.process();
+        expect(await f.process()).toEqual({ processed: false });
+        expect(await inspect()).toMatchObject({ summary: { queued: 1, retrying: 1, dead: 0 },
+          waitingByWorkspace: [{ workspace: "work", count: 1 }] });
+        expect((await f.jobs()).find(job => job.topic === topic)).toMatchObject({ attempts: 0, lastReason: "errors.codegraph_storage_low" });
+        clock += 1_800_000;
+      }
+      expect(f.listTree).not.toHaveBeenCalled();
+      disk.mockResolvedValue({ total: 10_000, available: 3_000 });
+      await f.process();
+      expect(f.build).toHaveBeenCalledOnce();
+      expect((await inspect()).waitingByWorkspace).toEqual([]);
+      expect((await f.jobs()).find(job => job.topic === topic)).toMatchObject({ attempts: 1, status: "completed" });
+      vi.spyOn(f.graph.indexer, "stats").mockResolvedValue({ files: 1, bytes: 1_200, builtAt: time });
+      await f.admit("two", (await f.pin({ ...git, baseRevision: "c".repeat(40) })).outbox);
+      await f.process();
+      expect(f.materialize).toHaveBeenCalledOnce();
+      expect((await inspect()).waitingByWorkspace).toHaveLength(1);
+    } finally { await db.close(); }
+  });
+
   it.skipIf(backend === "postgres" && !pg)("admits different heads alongside an older Base build exactly once on " + backend, async () => {
     const db = backend === "sqlite" ? createSqliteStorageBundle({ dbPath: ":memory:", now })
       : createPostgresStorageBundle({ connectionString: pg!, namespace: "graph-" + randomUUID(), now });
@@ -102,6 +135,56 @@ for (const backend of ["sqlite", "postgres"] as const) {
     } finally { await db.close(); }
   });
 }
+
+it("checks storage again after listing and staging, then releases the tree on a capacity change", async () => {
+  let clock = time;
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now: () => clock });
+  const f = fixture(db, () => clock);
+  try {
+    await f.admit("check", (await f.pin(git)).outbox);
+    f.listTree.mockImplementation(async ({ pin }) => ({ snapshot: pin.version, truncated: false,
+      items: [{ path: "file.ts", type: "file", size: 400, objectId: "pinned" }] }));
+    const disk = vi.spyOn(f.graph, "storage").mockResolvedValue({ total: 10_000, available: 1_500 });
+    await f.process();
+    expect(f.materialize).not.toHaveBeenCalled();
+    clock += 1_800_000;
+    disk.mockResolvedValueOnce({ total: 10_000, available: 3_000 })
+      .mockResolvedValueOnce({ total: 10_000, available: 3_000 })
+      .mockResolvedValueOnce({ total: 10_000, available: 1_100 });
+    await f.process();
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.build).not.toHaveBeenCalled();
+    expect((await f.jobs()).find(job => job.topic === topic)).toMatchObject({ attempts: 0, lastReason: "errors.codegraph_storage_low" });
+  } finally { await db.close(); }
+});
+
+it("accounts for a CodeGraph deadline without publishing late work or looping on lease expiry", async () => {
+  let clock = time;
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now: () => clock });
+  const controller = new AbortController();
+  const f = fixture(db, () => clock);
+  try {
+    await f.admit("timeout", (await f.pin(git)).outbox);
+    const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    const build = f.build.getMockImplementation()!;
+    f.build.mockImplementation(async (...args) => {
+      controller.abort(new DOMException("deadline", "TimeoutError"));
+      return build(...args);
+    });
+    try {
+      for (let i = 1; i <= 6; i++) {
+        await f.process();
+        expect((await f.jobs()).find((job) => job.topic === topic)).toMatchObject({
+          status: i < 6 ? "retrying" : "dead", lastReason: "errors.codegraph_build_timeout", attempts: i,
+        });
+        clock += 60_000;
+      }
+      expect(f.expire).toHaveBeenCalledOnce();
+      expect(f.release).toHaveBeenCalledOnce();
+      expect((await db.stateStore.scan({ collection: "knowledge_codegraph_index" }, call)).items).toEqual([]);
+    } finally { timer.mockRestore(); }
+  } finally { await db.close(); }
+});
 
 it("forwards a lone pre-upgrade job to the Base queue without another review", async () => {
   const db = createSqliteStorageBundle({ dbPath: ":memory:", now });

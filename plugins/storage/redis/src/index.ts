@@ -279,7 +279,7 @@ export function createRedisStorageBundle(config: RedisStorageConfig = {}): Redis
               leaseId: undefined,
               holderId: undefined,
               expiresAt: undefined,
-              job: { ...rec.job, dueAt: input.nextDueAt },
+              job: { ...rec.job, dueAt: input.nextDueAt, attempts: rec.job.attempts - (input.defer ? 1 : 0) },
               reasonCode: input.reasonCode,
             }),
           );

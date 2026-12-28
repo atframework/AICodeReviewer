@@ -45,38 +45,91 @@ export interface CodeSearchToolOptions {
 const SEARCH_FILE_PAGE_SIZE = 256;
 const SEARCH_PAGE_BYTES = 16 * 1024 * 1024;
 
-async function scanFiles(options: CodeSearchToolOptions, pin: SourcePin, entries: readonly Entry[], query: string, maxHits: number, call: Call) {
+async function readFiles(options: CodeSearchToolOptions, pin: SourcePin, entries: readonly Entry[], call: Call) {
   const readRes = await options.source.readMany(
     { pin, items: entries.map(({ path, objectId }) => ({ path, objectId })), limit: { currency: "USD", maxBytes: SEARCH_PAGE_BYTES } },
     call,
   );
+  // Body references are consumable. Drain the whole page once, including
+  // on a late cancellation or a mismatched response.
+  const files = readRes.map(item => ({ path: item.path, bytes: item.state === "ok" ? options.readBody(item.value.id) : undefined }));
   call.signal.throwIfAborted();
-  const hits: { readonly path: string; readonly line: number; readonly preview: string }[] = [];
-  const needle = query.toLowerCase();
   const remainingPaths = new Set(entries.map(({ path }) => path));
-  let filesExamined = 0;
-  let fileReadGaps = 0;
   for (const item of readRes) {
-    const bytes = item.state === "ok" ? options.readBody(item.value.id) : undefined;
     if (!remainingPaths.delete(item.path) || (item.state === "ok" &&
         ((item.value.path !== undefined && item.value.path !== item.path) ||
         (item.value.revision !== undefined && item.value.revision !== pin.version)))) {
       throw createSdkError(ErrorCode.Conflict, "errors.search_unexpected_read_scope");
     }
-    if (!bytes) { fileReadGaps++; continue; }
-    // Drain body references even if the match limit is reached.
-    if (hits.length >= maxHits || bytes.includes(0)) continue;
+  }
+  return { files, fileReadGaps: remainingPaths.size + files.filter(file => !file.bytes).length };
+}
+
+function scanFiles({ files, fileReadGaps }: Awaited<ReturnType<typeof readFiles>>, query: string, maxHits: number) {
+  const hits: { readonly path: string; readonly line: number; readonly preview: string }[] = [];
+  const needle = query.toLowerCase();
+  let filesExamined = 0;
+  for (const { path, bytes } of files) {
+    if (hits.length >= maxHits) break;
+    if (!bytes || bytes.includes(0)) continue;
     filesExamined++;
     const lines = bytes.toString("utf8").split(/\r?\n/u);
     for (let i = 0; i < lines.length && hits.length < maxHits; i += 1) {
-      if (lines[i]!.toLowerCase().includes(needle)) hits.push({ path: item.path, line: i + 1, preview: lines[i]!.slice(0, 200) });
+      if (lines[i]!.toLowerCase().includes(needle)) hits.push({ path, line: i + 1, preview: lines[i]!.slice(0, 200) });
     }
   }
-  return { hits, filesExamined, fileReadGaps: fileReadGaps + remainingPaths.size };
+  return { hits, filesExamined, fileReadGaps };
 }
 
 export function createPinnedCodeSearchTool(options: CodeSearchToolOptions): ToolDefinition {
   const maxBytes = options.maxResultBytes ?? 64 * 1024;
+  async function readPage(pin: SourcePin, root: string, cursor: string | undefined, call: Call) {
+    const tree = await options.source.listTree({ pin, root, ...(cursor !== undefined ? { cursor } : {}),
+      limit: { currency: "USD", maxCalls: SEARCH_FILE_PAGE_SIZE },
+    }, call);
+    if (tree.snapshot !== pin.version) throw createSdkError(ErrorCode.Conflict, "errors.search_revision_changed");
+    const page = await readFiles(options, pin, tree.items.filter(entry => entry.type === "file"), call);
+    return { ...page, truncated: tree.truncated, next: tree.next };
+  }
+
+  // Several searches in one agent turn often differ only in the needle. Share
+  // just the in-flight submitted P4 page, never a shelf or a completed read.
+  type Flight = { page: ReturnType<typeof readPage>; controller: AbortController; readers: number };
+  const pending = new Map<string, Flight>();
+  async function pageFor(pin: SourcePin, root: string, cursor: string | undefined, call: Call) {
+    call.signal.throwIfAborted();
+    if (pin.kind !== "p4" || !/^@[1-9]\d*$/u.test(pin.version)) return readPage(pin, root, cursor, call);
+    const { signal: parent, ...scope } = call.scope;
+    const reader = parent === call.signal ? parent : AbortSignal.any([parent, call.signal]);
+    reader.throwIfAborted();
+    const key = digestStructured([pin, root, cursor, scope, call.permissionHandle, call.fence, call.queueLease, call.attemptId, call.deadlineMs]);
+    let flight = pending.get(key);
+    if (!flight) {
+      const controller = new AbortController();
+      const signal = controller.signal;
+      const page = readPage(pin, root, cursor, { ...call, signal, scope: { ...scope, signal } }).finally(() => {
+        if (pending.get(key)?.controller === controller) pending.delete(key);
+      });
+      flight = { page, controller, readers: 0 };
+      pending.set(key, flight);
+    }
+    flight.readers++;
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => { abort = () => reject(reader.reason); });
+    if (reader.aborted) abort();
+    else reader.addEventListener("abort", abort, { once: true });
+    try {
+      const page = await Promise.race([flight.page, cancelled]);
+      reader.throwIfAborted();
+      return page;
+    } finally {
+      reader.removeEventListener("abort", abort);
+      if (--flight.readers === 0 && pending.get(key) === flight) {
+        pending.delete(key);
+        flight.controller.abort();
+      }
+    }
+  }
   const descriptor: ToolDescriptor = {
     name: BuiltinTool.SearchCode,
     version: "1.0.0",
@@ -125,7 +178,7 @@ export function createPinnedCodeSearchTool(options: CodeSearchToolOptions): Tool
         proof: { id: "search-pin", kind: "vcs_pin", digest: pinDigest, byteLength: 0, mediaType: "application/json", scope: "search" },
       } as const;
 
-      let indexed: Awaited<ReturnType<typeof scanFiles>> | undefined;
+      let indexed: ReturnType<typeof scanFiles> | undefined;
       if (options.index && req.cursor === undefined) {
         const paths = await options.index.findCandidates({
           query: req.query, maxHits, ...(req.pathPrefix !== undefined ? { pathPrefix: req.pathPrefix } : {}),
@@ -134,20 +187,17 @@ export function createPinnedCodeSearchTool(options: CodeSearchToolOptions): Tool
           const stats = await options.index.statMany({ pin, paths, limit: { currency: "USD", maxCalls: maxHits } }, call);
           const entries = stats.flatMap((item) =>
             item.state === "ok" && item.value.type === "file" && item.value.path === item.path && paths.includes(item.path) ? [item.value] : []);
-          indexed = await scanFiles(options, pin, entries, req.query, maxHits, call);
+          indexed = scanFiles(await readFiles(options, pin, entries, call), req.query, maxHits);
         }
       }
       // Git archives can intentionally exclude paths. A positive candidate is a
       // shortcut and the cursor starts the authoritative VCS search.
-      let result: Awaited<ReturnType<typeof scanFiles>> & { backend: string; truncated: boolean; nextCursor?: string };
+      let result: ReturnType<typeof scanFiles> & { backend: string; truncated: boolean; nextCursor?: string };
       if (indexed?.hits.length) {
         result = { ...indexed, backend: "tgrep", truncated: true, nextCursor: "0" };
       } else {
-        const tree = await options.source.listTree({ pin, root: req.pathPrefix ?? ".", ...(req.cursor !== undefined ? { cursor: req.cursor } : {}),
-          limit: { currency: "USD", maxCalls: SEARCH_FILE_PAGE_SIZE },
-        }, call);
-        if (tree.snapshot !== pin.version) throw createSdkError(ErrorCode.Conflict, "errors.search_revision_changed");
-        const scan = await scanFiles(options, pin, tree.items.filter((entry) => entry.type === "file"), req.query, maxHits, call);
+        const tree = await pageFor(pin, req.pathPrefix ?? ".", req.cursor, call);
+        const scan = scanFiles(tree, req.query, maxHits);
         result = { ...scan, backend: "vcs", truncated: tree.truncated || scan.fileReadGaps > 0 || scan.hits.length >= maxHits,
           ...(tree.next !== undefined ? { nextCursor: tree.next } : {}) };
       }

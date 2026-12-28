@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { statfs } from "node:fs/promises";
 import { cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, toNamespacedPath } from "node:path";
@@ -311,6 +312,12 @@ export function createCodeGraphPlugin(config: CodeGraphConfig) {
 
   return {
     indexer, retriever, inspection,
+    async storage() {
+      mkdirSync(root, { recursive: true, mode: 0o700 });
+      const disk = await statfs(root);
+      return { total: disk.blocks * disk.bsize, available: disk.bavail * disk.bsize,
+        ...(disk.files > 0 ? { freeFiles: disk.ffree } : {}) };
+    },
     supportsPath(path: string) {
       if (path.split("/").some((segment) => EXCLUDED.has(segment.toLowerCase()))) return false;
       const library = nativeLibrary();

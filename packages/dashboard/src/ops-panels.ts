@@ -207,6 +207,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
               if (!ctx.onSwitchWorkspace(ws, true)) return;
               if (a.repositoryId) { projects.focus(ws); ctx.navigate("projects"); }
               else if (a.code === "dead_letter_jobs") openQueue("dead");
+              else if (a.code === "codegraph_storage_low") openQueue("retrying");
               else ctx.navigate("budget");
             });
             source.className = "link-btn";

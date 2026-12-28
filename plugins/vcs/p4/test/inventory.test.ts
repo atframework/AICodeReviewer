@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
 import { expect, it } from "vitest";
 
 import type { Entry, TreeQuery } from "@aicr/plugin-sdk/agent-resources";
@@ -7,6 +11,40 @@ import { createP4RevisionSource } from "../src/index.js";
 
 const main = "//depot/main";
 const repo = { depotPrefix: main, streamName: main, viewMappings: ["share ..."] };
+
+it("bounds P4 tree downloads, keeps byte ceilings and drains writers before cleanup", async () => {
+  const root = resolve("build/tmp");
+  mkdirSync(root, { recursive: true });
+  const dir = mkdtempSync(join(root, "p4-index-"));
+  let active = 0;
+  let peak = 0;
+  let fail = false;
+  const { source } = createP4RevisionSource({ repositories: { repo }, materializeRootDir: dir, runCommand: async (args, signal) => {
+    const spec = args.at(-1)!;
+    peak = Math.max(peak, ++active);
+    try {
+      if (fail && spec.endsWith("0.ts@9")) throw new Error("read failed");
+      await delay(4);
+      signal?.throwIfAborted();
+      return Buffer.from(spec);
+    } finally { active--; }
+  } });
+  const input = { repo: "repo", snapshot: "@9", paths: Array.from({ length: 20 }, (_, i) => "src/" + i + ".ts") };
+  const call = createTestCall();
+  try {
+    const tree = await source.materialize(input, call);
+    expect(peak).toBe(4);
+    for (const path of input.paths) expect(readFileSync(join(tree.rootRef, path), "utf8")).toBe(main + "/" + path + "@9");
+    await source.release(tree, call);
+    peak = 0;
+    await expect(source.materialize({ ...input, maxBytes: 32 }, call)).rejects.toThrow("errors.vcs_materialize_bytes_exceeded");
+    expect(peak).toBe(1);
+    fail = true;
+    await expect(source.materialize(input, call)).rejects.toThrow("read failed");
+    expect(active).toBe(0);
+    expect(readdirSync(dir)).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 it("distinguishes verified out-of-view submissions from unreadable or pending P4 changes", async () => {
   const submitted = { status: "submitted", change: "1", user: "author", depotFile0: "//depot/other/readme" };
@@ -24,6 +62,19 @@ const listing: TreeQuery = { root: ".", limit: { currency: "USD", maxCalls: 67 }
 const file = (name: string, bytes: number, overrides: Record<string, unknown> = {}) => JSON.stringify({
   depotFile: main + "/" + name, headChange: "9", headRev: "2", headAction: "edit",
   fileSize: String(bytes), headType: "text", ...overrides,
+});
+
+it("restricts P4 directory searches at the depot for simple views and filters the returned rows", async () => {
+  const requests: string[] = [];
+  const { source } = createP4RevisionSource({ repositories: { repo }, runCommand: async (args) => {
+    requests.push(args.at(-1)!);
+    return Buffer.from([file("src/file", 1), file("src2/file", 2), file("lib%40v/file", 3)].join("\n"));
+  } });
+  const list = async (root: string) => (await source.listTree({ ...listing, root }, createTestCall())).items.map(item => item.path);
+  expect(await list("src/")).toEqual(["src/file"]);
+  expect(await list("lib@v")).toEqual(["lib@v/file"]);
+  expect(await list(".")).toHaveLength(3);
+  expect(requests).toEqual([main + "/src/...@9", main + "/lib%40v/...@9", main + "/...@9"]);
 });
 
 it("S02 inventories a large fixed CL once per traversal and batches exact stats without any print", async () => {

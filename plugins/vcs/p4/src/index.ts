@@ -77,6 +77,12 @@ function localPath(path: string): string {
   return path.replace(/%(23|40|2a|25)/giu, (_match, suffix: string) => String.fromCharCode(Number.parseInt(suffix, 16)));
 }
 
+function escapeP4Path(path: string) {
+  const escaped = path.replace(/[%@#*]/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  if (escaped.includes("...")) throw createSdkError(ErrorCode.Denied, "errors.vcs_p4_file_wildcard_denied");
+  return escaped;
+}
+
 /**
  * Perforce (P4) RevisionSource supporting:
  * - Committed baseline (`@<baseCl>`) vs shelved changelist (`@=<shelvedCl>`) pinning (T45)
@@ -116,9 +122,7 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
 
   function fileSpec(stream: P4StreamConfig, path: string, version: string): string {
     const view = viewFor(stream);
-    const escaped = path.replace(/[%@#*]/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-    if (escaped.includes("...")) throw createSdkError(ErrorCode.Denied, "errors.vcs_p4_file_wildcard_denied");
-    const depot = view.candidates(escaped)[0];
+    const depot = view.candidates(escapeP4Path(path))[0];
     if (!depot) throw createSdkError(ErrorCode.Denied, "errors.vcs_p4_path_not_in_view", { args: { path } });
     const pin = shelfPin(version);
     const num = Number(pin?.change ?? version.replace(/^@/u, ""));
@@ -335,14 +339,18 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
       const { pin } = input;
       const stream = getStream(pin.repository, call);
       const view = viewFor(stream);
-      const root = cleanRelPath(input.root);
+      const root = cleanRelPath(input.root).replace(/\/$/u, "");
       return treePage(call, [pin, root], pin.version, input.cursor, input.limit.maxCalls, async () => {
         const shelf = await verifyShelf(stream, pin.version, call);
         const cl = shelf?.pin.change ?? pin.version.replace(/^@/u, "");
         if (!P4_CHANGELIST.test(cl)) throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_p4_missing_changelist");
         const requested = Number(cl);
         const specs = new Set<string>();
-        for (const spec of view.sourceSpecs) {
+        // A direct binding maps directories one-to-one. Fixed views can have
+        // imports or overlays, so keep their full mapping and ChangeView checks.
+        const targets = root && !stream.fixedView
+          ? [`${stream.depotPrefix}/${escapeP4Path(root)}/...`] : view.sourceSpecs;
+        for (const spec of targets) {
           const at = view.changeLimit(spec, requested);
           if (at !== undefined && (!shelf || at !== requested)) specs.add(spec + "@" + at);
         }
@@ -415,7 +423,7 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
     async readMany(input, call): Promise<readonly Item<BodyRef>[]> {
       const stream = getStream(input.pin.repository, call);
       const shelf = await verifyShelf(stream, input.pin.version, call);
-      const out: Item<BodyRef>[] = [];
+      const out: Item<Buffer>[] = [];
       let used = 0;
       for (const req of input.items) {
         const clean = cleanRelPath(req.path);
@@ -427,18 +435,18 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
             continue;
           }
           used += buf.byteLength;
-          out.push({
-            path: clean,
-            state: "ok",
-            value: storeBody(buf, "text/plain; charset=utf-8", `vcs:p4:${call.scope.workspaceUid}`, input.pin.version, clean),
-          });
+          out.push({ path: clean, state: "ok", value: buf });
         } catch (error) {
           call.signal.throwIfAborted();
           if (!(error instanceof SdkError) || error.code !== ErrorCode.NotFound) throw error;
           out.push({ path: clean, state: "missing", reasonCode: "p4_print_failed" });
         }
       }
-      return out;
+      // A cancelled batch has no consumer to release partially staged bodies.
+      call.signal.throwIfAborted();
+      return out.map(item => item.state !== "ok" ? item : {
+        ...item, value: storeBody(item.value, "text/plain; charset=utf-8", `vcs:p4:${call.scope.workspaceUid}`, input.pin.version, item.path),
+      });
     },
 
     async *fileStream(input, call) {
@@ -463,14 +471,33 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
       try {
         const stream = getStream(input.repo, call);
         const shelf = await verifyShelf(stream, input.snapshot, call);
+        const paths = input.paths.map((raw) => cleanRelPath(raw));
+        // Overlap independent pinned prints on remote depots. Shelves, aliases and
+        // shared byte budgets still require ordered reads.
+        const ordered = shelf || input.maxBytes !== undefined ||
+          new Set(paths.map((path) => path.toLowerCase())).size !== paths.length;
+        const stop = new AbortController();
+        const signal = AbortSignal.any([call.signal, stop.signal]);
+        const reader = { ...call, signal, scope: { ...call.scope, signal } };
         let bytes = 0;
-        for (const raw of input.paths) {
-          const clean = cleanRelPath(raw);
-          const full = join(dir, clean);
-          mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
-          bytes += await writeSourceFile(full, readFile(stream, clean, input.snapshot, call, shelf),
-            input.maxBytes === undefined ? undefined : input.maxBytes - bytes);
+        let next = 0;
+        async function download() {
+          try {
+            while (!signal.aborted && next < paths.length) {
+              const clean = paths[next++]!;
+              const full = join(dir, clean);
+              mkdirSync(dirname(full), { recursive: true, mode: 0o700 });
+              const size = await writeSourceFile(full, readFile(stream, clean, input.snapshot, reader, shelf),
+                input.maxBytes === undefined ? undefined : input.maxBytes - bytes);
+              bytes += size;
+            }
+          } catch (error) {
+            // Stop siblings, but drain all writers before removing the directory.
+            stop.abort(error);
+          }
         }
+        await Promise.all(Array.from({ length: Math.min(ordered ? 1 : 4, paths.length) }, download));
+        signal.throwIfAborted();
       } catch (error) {
         rmSync(dir, { recursive: true, force: true });
         throw error;

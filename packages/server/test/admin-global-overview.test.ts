@@ -105,6 +105,18 @@ it("scopes recent reviews, daily spend, P4 and dead letters without reading each
       { ...pollKey("two", "streams", binding), op: "put", value: { at: now } },
     ] }, callFor("two"));
     expect((await (await get("two")).json() as AdminGlobalOverview).alerts).toHaveLength(3);
+    for (const ws of ["two", "hidden"]) {
+      const call = callFor(ws);
+      await queue.enqueue({ topic: "hold", key: "storage-" + ws, dueAt: 0, payload: {} }, call);
+      const { leaseId, fence } = (await queue.claim({ holderId: ws, topics: ["hold"], ttlMs: 60_000 }, call))!;
+      await queue.retry({ leaseId, fence, defer: true, reasonCode: "errors.codegraph_storage_low", nextDueAt: now + 60_000 }, call);
+    }
+    for (const page of [await get("one"), await get("two", false)]) {
+      const overview = await page.json() as AdminOverviewView;
+      expect(overview.alerts.filter(alert => alert.code === "codegraph_storage_low")).toEqual([
+        expect.objectContaining({ workspaceUid: "two", count: 1, level: "warn" }),
+      ]);
+    }
   } finally {
     await server.stop();
     rmSync(dataDir, { recursive: true, force: true });

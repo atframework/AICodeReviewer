@@ -3,6 +3,14 @@
 Read only the relevant section when changing server reception, retries,
 automatic commit batches, PR windows, or deferrals.
 
+## CodeGraph timeouts
+
+If an index job returns to the queue after its lease expires with no failure
+reason, check whether the build deadline also cancelled the heartbeat. Keep
+the settlement call alive while the lease is valid and discard late results.
+The [admission tests](../../../packages/server/test/v123-codegraph-admission.test.ts)
+cover the retry limit and cleanup after a late return.
+
 ## Temporary knowledge and retention
 
 If P13 T58 denies expired access but still lacks `purgedAt`, check whether

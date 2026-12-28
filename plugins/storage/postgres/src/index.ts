@@ -571,7 +571,7 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
   }
 
   async function finishLease(
-    input: { readonly leaseId: string; readonly fence: number },
+    input: { readonly leaseId: string; readonly fence: number; readonly defer?: boolean },
     call: Call,
     status: "acked" | "queued" | "dead_letter",
     nextDueAt?: number,
@@ -580,9 +580,9 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     return withTx(async (client) => {
       const { row, at } = await lockLease(client, input, call);
       await client.query(
-        `UPDATE aicr_queue_jobs SET status = $3, due_at = $4, reason_code = $5, lease_id = NULL, holder_id = NULL, expires_at = NULL
+        `UPDATE aicr_queue_jobs SET status = $3, due_at = $4, reason_code = $5, attempts = attempts - $6, lease_id = NULL, holder_id = NULL, expires_at = NULL
          WHERE namespace = $1 AND job_id = $2`,
-        [ns, row.job_id, status, nextDueAt ?? row.due_at, reasonCode ?? null],
+        [ns, row.job_id, status, nextDueAt ?? row.due_at, reasonCode ?? null, status === "queued" && input.defer ? 1 : 0],
       );
       return { id: input.leaseId, operationId: call.operationId, state: "confirmed", at, digest: digestStructured(input) };
     });
@@ -656,14 +656,18 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
       const where = "namespace = $1 AND ($2::text[] IS NULL OR workspace = ANY($2::text[]))";
       const status = `CASE WHEN status = 'dead_letter' THEN 'dead' WHEN status = 'acked' THEN 'completed'
         WHEN status IN ('cancelled','leased') THEN status
-        WHEN attempts > 0 THEN 'retrying' ELSE 'queued' END`;
+        WHEN attempts > 0 OR reason_code IS NOT NULL THEN 'retrying' ELSE 'queued' END`;
       const summary = { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 };
       const group = input.summaryOnly ? "workspace, " : "";
-      const counts = await pool.query<{ workspace: string; phase: keyof typeof summary | "cancelled"; n: string }>(
-        `SELECT ${group}${status} AS phase, count(*) AS n FROM aicr_queue_jobs WHERE ${where}
-          AND ($3::text[] IS NULL OR job_id = ANY($3::text[])) GROUP BY ${group}phase`, [...scope, input.jobIds ?? null]);
+      const waiting = input.summaryOnly && input.waitingReason;
+      const extra = waiting ? ", count(*) FILTER (WHERE status = 'queued' AND reason_code = $4) AS waiting" : "";
+      const counts = await pool.query<{ workspace: string; phase: keyof typeof summary | "cancelled"; n: string; waiting?: string }>(
+        `SELECT ${group}${status} AS phase, count(*) AS n${extra} FROM aicr_queue_jobs WHERE ${where}
+          AND ($3::text[] IS NULL OR job_id = ANY($3::text[])) GROUP BY ${group}phase`, [...scope, input.jobIds ?? null, ...(waiting ? [waiting] : [])]);
       for (const { phase, n } of counts.rows) if (phase !== "cancelled") summary[phase] += Number(n);
-      if (input.summaryOnly) return { summary, items: [], deadByWorkspace: counts.rows
+      if (input.summaryOnly) return { summary, items: [],
+        ...(waiting && { waitingByWorkspace: counts.rows.flatMap(row => Number(row.waiting) > 0 ? [{ workspace: row.workspace, count: Number(row.waiting) }] : []) }),
+        deadByWorkspace: counts.rows
         .filter(({ phase }) => phase === "dead").map(({ workspace, n }) => ({ workspace, count: Number(n) })) };
 
       const { rows } = await pool.query<{

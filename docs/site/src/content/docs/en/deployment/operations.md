@@ -29,6 +29,12 @@ The default cookie session lifetime is `28800` seconds (8 hours). Set `plugin_pl
 
 When deploying configuration with sealed credentials, provide the same `AICR_CONFIG_SECRETS_KEY` to every replica. Back up the key separately and retain the matching key for each restorable revision. A different key cannot decrypt a previous snapshot. Keep credentials out of command arguments, logs and source control.
 
+## CodeGraph storage alerts
+
+If Admin shows `codegraph_storage_low`, open the workspace's retry queue. Check available space and free inodes on the data volume. The worker budgets for source staging, a new index and its journal using the previous index size when available. It leaves 10% of the volume free, up to 8 GiB. This estimate cannot guarantee the size of a first build or account for concurrent writers.
+
+Reviews continue and existing indexes stay available. Waiting jobs recheck capacity every 30 minutes without using up their retry allowance. A build that times out records `errors.codegraph_build_timeout` and counts toward the six-attempt limit.
+
 ## Prometheus metrics
 
 The server exposes a Prometheus-compatible `/metrics` endpoint. Scrape it from

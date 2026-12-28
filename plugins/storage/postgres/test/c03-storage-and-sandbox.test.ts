@@ -190,6 +190,15 @@ describe("C03 — PostgreSQL Storage, Redis Storage & Container Sandbox Plugins"
       const reclaimed = await realRedis.queue.claim({ holderId: "rw2", ttlMs: 500 }, call);
       expect(reclaimed?.fence).toBe(2);
       await realRedis.queue.ack({ leaseId: reclaimed!.leaseId, fence: 2 }, call);
+      await realRedis.queue.enqueue({ topic: "hold", key: "wait", payload: {}, dueAt: clock }, call);
+      const held = (await realRedis.queue.claim({ holderId: "a", ttlMs: 500, topics: ["hold"] }, call))!;
+      await realRedis.queue.retry({ ...held, reasonCode: "wait", defer: true, nextDueAt: clock + 1 }, call);
+      clock++;
+      const resumed = (await realRedis.queue.claim({ holderId: "b", ttlMs: 500, topics: ["hold"] }, call))!;
+      expect(resumed.job.attempts).toBe(1);
+      expect(resumed.fence).toBeGreaterThan(held.fence);
+      await expect(realRedis.queue.ack(held, call)).rejects.toMatchObject({ code: ErrorCode.LostLease });
+      await realRedis.queue.ack(resumed, call);
     } finally {
       await realRedis.close();
     }
