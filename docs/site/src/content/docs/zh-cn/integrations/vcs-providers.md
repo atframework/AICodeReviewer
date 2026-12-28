@@ -314,6 +314,8 @@ plugin_platform:
 
 仓库的 `user` 通过 `p4 -u` 指定，优先于进程的 `P4USER`。票据文件仅允许运行身份访问。需要应用代管续期时，设置与仓库一致的 `AICR_P4_LOGIN_PORT` 和 `AICR_P4_LOGIN_USER`。优先将 `AICR_P4_LOGIN_PASSWORD_FILE` 指向受保护的绝对路径。未配置密码文件时仍可用 `P4PASSWORD`，服务仅在续期时通过标准输入传递密码。首次接入后按同一运行身份检查 `p4 info -s`、[p4 login -s](https://help.perforce.com/helix-core/server-apps/cmdref/current/Content/CmdRef/p4_login.html)、最新提交以及固定视图内的文件。日志和命令行中禁止出现密码或票据。
 
+新问题卡会区分网络失败（`errors.vcs_p4_network`）和续期锁冲突（`errors.vcs_p4_ticket_lock`）。在提供 `/usr/bin/flock` 的 Linux 上，票据私有目录需支持文件锁和硬链接。续期进程退出后，服务取得锁并确认残留标记属于同一锁文件才会接管。请保留 `.renew.guard`。遇到旧标记或其他平台的锁冲突，先核实是否有进程正在续期，不能仅根据文件时间解锁。
+
 搜索大仓库时，尽量提供 `pathPrefix`。直接绑定的仓库会在服务端限定目录，末尾可带 `/`。有导入或重映射的固定视图仍按完整映射过滤。同一节点和权限范围内的并发查询可以共用正在读取的同一页已提交文件，各自计算命中，读取结束后不保留该页。CodeGraph 准备已提交版本时，每棵树最多并行读取四个文件。搁置变更和有总字节上限的读取仍顺序执行。
 
 用 `p4 triggers` 注册：

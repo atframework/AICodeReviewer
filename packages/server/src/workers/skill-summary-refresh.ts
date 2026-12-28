@@ -10,6 +10,7 @@ import { redactSecrets, withLeaseHeartbeat, type BackgroundBudgetLedger, type Ef
 
 import type { BackgroundReplies } from "./background-replies.js";
 import { BACKGROUND_MODEL_DEFERRED, createBudgetedBackgroundModel, type BackgroundModelPrice } from "./budgeted-model.js";
+import { publicationTarget } from "./knowledge-scopes.js";
 
 const TOPIC = "skills.refresh_summaries";
 const INVENTORY = "skill_summary_publication";
@@ -177,7 +178,7 @@ export function configureSkillSummaryRefresh(input: {
       return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: JOB_WINDOW_MS, call: baseCall, now: input.now }, async (call) => {
         try {
           const policy = resolvePolicy(job.workspaceUid);
-          if (!policy || policy.profile !== job.profile || !input.isAuthorized(call.scope.workspaceId) ||
+          if (!policy || policy.profile !== job.profile || policy.ref !== job.ref || !input.isAuthorized(call.scope.workspaceId) ||
               input.bindingDigest(job.revisions, call) !== job.binding) {
             await input.queue.deadLetter({ ...identity, reasonCode: "skill_summary_binding_changed" }, call);
             return { processed: true };
@@ -189,9 +190,12 @@ export function configureSkillSummaryRefresh(input: {
           const resolveAuthority = async (scope: Call) => {
             const latest = await input.source.resolve({
               repo: job.revisions.repositoryId,
-              target: { head: job.ref, ...(job.revisions.repositoryPath ? { subpath: job.revisions.repositoryPath } : {}) },
+              target: {
+                ...publicationTarget(job.revisions.kind, policy.ref, policy.config.skills.summary_generation.trusted_ref),
+                ...(job.revisions.repositoryPath ? { subpath: job.revisions.repositoryPath } : {}),
+              },
             }, scope);
-            if (latest.headRevision.startsWith("@=") || !input.isAuthorized(scope.scope.workspaceId) ||
+            if (latest.kind !== job.revisions.kind || latest.headRevision.startsWith("@=") || !input.isAuthorized(scope.scope.workspaceId) ||
                 input.bindingDigest(latest, scope) !== job.binding || resolvePolicy(job.workspaceUid)?.profile !== job.profile) {
               throw createSdkError(ErrorCode.Denied, "errors.skill_summary_source_denied");
             }

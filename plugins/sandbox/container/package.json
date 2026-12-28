@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-sandbox-container",
-  "version": "1.2.13",
+  "version": "1.2.14",
   "description": "AICR Docker/Podman container isolation sandbox plugin.",
   "license": "MIT",
   "type": "module",

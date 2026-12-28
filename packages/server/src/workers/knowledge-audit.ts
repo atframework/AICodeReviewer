@@ -14,6 +14,7 @@ import { backgroundRetryAt } from "./background-deferral.js";
 import type { BackgroundReplies } from "./background-replies.js";
 import { BACKGROUND_MODEL_DEFERRED, createBudgetedBackgroundModel, type BackgroundModelPrice } from "./budgeted-model.js";
 import { auditDigest, auditSourceSlices } from "./knowledge-audit-slices.js";
+import { publicationTarget } from "./knowledge-scopes.js";
 
 const SCHEDULE = "knowledge_audit_schedule";
 const TOPIC = "knowledge.audit";
@@ -173,8 +174,7 @@ export function configureKnowledgeAudit(input: {
   });
 
   async function currentRevision(repo: AuditRepository, policy: EffectiveWorkspacePlatformConfig, call: Call) {
-    const target = repo.kind === "git" ? { head: policy.knowledge.trusted_integration_ref }
-      : repo.kind === "svn" ? { head: "HEAD" } : { latestSubmitted: true };
+    const target = publicationTarget(repo.kind, policy.knowledge.trusted_integration_ref);
     const revisions = await input.source.resolve({ repo: repo.repo, target }, call);
     if (revisions.kind !== repo.kind || revisions.headRevision.startsWith("@=")) {
       throw createSdkError(ErrorCode.Denied, "errors.audit_trusted_revision_required");

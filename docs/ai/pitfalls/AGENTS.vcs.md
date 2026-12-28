@@ -153,6 +153,16 @@ cannot change only the reported revision. Keep the network regression in
   the reviewer used) under `build/tmp/`, and record the version in gate
   evidence instead of claiming "p4d works".
 
+- A killed ticket renewer can leave a marker indefinitely. On Linux the kernel
+  lease and a matching hard link prove ownership. Age alone cannot establish
+  this. Keep the digit in `vcs_p4_` when classifying failures. Verify network
+  and lock failures separately in `service-ticket.test.ts`,
+  `p04-first-e2e-pipeline.test.ts` and `issue-diagnosis.test.ts`.
+
+- Passing an inherited Git ref to a P4 skill refresh yields a missing changelist.
+  Use the same publication target as knowledge audits unless the skill policy
+  specifies a revision. See `v122-knowledge-audit.test.ts` for all three sources.
+
 ## P4 batch endpoints
 
 - List and diff use the same base/head endpoint enumeration:

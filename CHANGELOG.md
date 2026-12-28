@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.14] - 2026-12-29
+
+### Fixed
+
+- Keep Perforce network and ticket failures distinct in review and background issue cards.
+- Check the latest submitted Perforce changelist or Subversion HEAD before refreshing skill summaries. Keep explicit trusted revisions and skip stale snapshots before model calls.
+- Recover a terminated Linux ticket renewer after acquiring its file lock and verifying the marker identity. Other writers retain exclusive access.
+
 ## [1.2.13] - 2026-12-28
 
 ### Added

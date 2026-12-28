@@ -644,6 +644,7 @@ describe("P04 — First Complete End-to-End Review Pipeline (Machine API -> Git 
       scopes: ["workspace_admin", "workspace:payments"],
     };
 
+    const failureCodes: string[] = [];
     const buildPipeline = (
       sqlite: ReturnType<typeof createSqliteStorageBundle>,
       onPhaseCheckpoint?: NonNullable<ConstructorParameters<typeof ReviewPipeline>[0]["onPhaseCheckpoint"]>,
@@ -674,6 +675,7 @@ describe("P04 — First Complete End-to-End Review Pipeline (Machine API -> Git 
         budgetLedger: new BackgroundBudgetLedger(sqlite.stateStore, () => clock.now()),
         loopGuard: new LoopGuardLedger(sqlite.stateStore),
         ...(guardConfig ? { resolveGuardConfig: () => guardConfig } : {}),
+        recordIssue: async issue => failureCodes.push(issue.reasonCode),
         leaseTtlMs: 5_000,
         now: () => clock.now(),
         ...(onPhaseCheckpoint ? { onPhaseCheckpoint } : {}),
@@ -783,6 +785,19 @@ describe("P04 — First Complete End-to-End Review Pipeline (Machine API -> Git 
       // The worker can have a different current configuration from the process that accepted the run.
       expect(await p2.processNextJob("worker-expired")).toMatchObject({ runId: expiring.runId, status: "failed" });
       expect((await p2.getRun(expiring.runId, ws, adminPrincipal)).run.errorCode).toBe("timeout:errors.review_total_deadline_exceeded");
+      const unavailable = buildPipeline(sqlite2, async phase => {
+        if (phase === "snapshot_committed") throw Error("transport_error:errors.vcs_p4_network");
+      });
+      const lost = await unavailable.submitReview({
+        workspaceUid: ws, principal: adminPrincipal,
+        intent: {
+          sourceInstanceId: "api", sourceEventId: "evt-source", operationId: "source-test", repositoryId: "org/payments",
+          targetKind: "commit", targetId: headSha, action: "rereview",
+        },
+        targetRef: { base: baseSha, head: headSha }, modelRef: "gpt-4o-mini",
+      });
+      expect(await unavailable.processNextJob("worker-source")).toMatchObject({ runId: lost.runId, status: "failed" });
+      expect(failureCodes.slice(-2)).toEqual(["errors.review_total_deadline_exceeded", "errors.vcs_p4_network"]);
       expect(modelCalls).toBe(1);
     } finally {
       sqlite2.close();

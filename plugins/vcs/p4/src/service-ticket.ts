@@ -1,5 +1,8 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { constants, existsSync } from "node:fs";
+import { chmod, copyFile, link, lstat, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -43,6 +46,41 @@ export function p4Environment() {
   const env = { ...process.env };
   delete env.P4PASSWORD;
   return env;
+}
+
+async function claimRenewal(lock: string): Promise<(() => Promise<void>) | undefined> {
+  if (process.platform !== "linux" || !existsSync("/usr/bin/flock")) {
+    const marker = await open(lock, "wx", 0o600);
+    await marker.close();
+    return () => rm(lock, { force: true });
+  }
+  // A stable inode keeps the kernel lease until the last descriptor closes,
+  // even across SIGKILL. The hard link also excludes older O_EXCL writers.
+  const guard = lock + ".guard";
+  const fd = await open(guard, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
+  let owned = false;
+  try {
+    const inode = await fd.stat({ bigint: true });
+    if (!inode.isFile() || (inode.mode & 0o077n) !== 0n) throw createSdkError(ErrorCode.Denied, "errors.vcs_p4_ticket_permissions");
+    const child = spawn("/usr/bin/flock", ["-n", "3"], {
+      env: {}, stdio: ["ignore", "ignore", "ignore", fd.fd], timeout: 2_000,
+    });
+    const [exit] = await once(child, "close");
+    if (exit === 1) return undefined;
+    if (exit !== 0) throw createSdkError(ErrorCode.TransportError, "errors.vcs_p4_ticket_lock");
+    try {
+      await link(guard, lock);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Only a previous kernel lease can have left this same inode behind.
+      const marker = await lstat(lock, { bigint: true });
+      if (marker.dev !== inode.dev || marker.ino !== inode.ino) return undefined;
+    }
+    owned = true;
+    return () => rm(lock, { force: true }).finally(() => fd.close());
+  } finally {
+    if (!owned) await fd.close();
+  }
 }
 
 /** Share a renewal only for the explicitly bound service account and port. */
@@ -92,17 +130,17 @@ export function serviceTickets(binary: string, now: () => number) {
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });
       // Contention across processes retries the status check without prompting.
       // Never steal another process's lock on a slow or unreachable server.
+      let release;
       for (let attempt = 0; ; attempt++) {
         try {
-          const lease = await open(lock, "wx", 0o600);
-          await lease.close();
-          break;
+          release = await claimRenewal(lock);
+          if (release) break;
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt >= 100) {
-            throw createSdkError(ErrorCode.TransportError, "errors.vcs_p4_ticket_lock");
-          }
-          await delay(100, undefined, signal ? { signal } : {});
+          if (error instanceof SdkError) throw error;
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw createSdkError(ErrorCode.TransportError, "errors.vcs_p4_ticket_lock");
         }
+        if (attempt >= 100) throw createSdkError(ErrorCode.TransportError, "errors.vcs_p4_ticket_lock");
+        await delay(100, undefined, signal ? { signal } : {});
       }
       try {
         let remaining = await probe(file);
@@ -135,8 +173,7 @@ export function serviceTickets(binary: string, now: () => number) {
         await record(error instanceof SdkError ? error.messageKey : "errors.vcs_p4_ticket_unavailable").catch(() => undefined);
         throw error;
       } finally {
-        await rm(staging, { force: true });
-        await rm(lock, { force: true });
+        await rm(staging, { force: true }).finally(release);
       }
     }
     active = renew(tickets).finally(() => { active = undefined; });

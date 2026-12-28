@@ -251,7 +251,7 @@ plugin_platform:
         workspace_isolated: true
         # 配置获准的后台模型后，才生成工作区私有摘要。
         # model_chain: "skills-maintenance"
-        # 正式发布引用。未填时使用知识库的可信集成引用。
+        # 正式发布引用。未填时，Git 使用知识库集成分支，P4 查最新已提交变更，SVN 查 HEAD。
         # trusted_ref: "refs/heads/main"
       # 技能自循环仅允许产出修改建议和新技能草稿，严禁系统自动应用、提交或灰度发布
       optimization:
@@ -404,6 +404,7 @@ plugin_platform:
       #     # 已授权的 P4 服务地址。
       #     port: "ssl:p4.internal.example:1666"
       #     # 显式指定账号。代管续期时须与 AICR_P4_LOGIN_USER 一致，P4USER 不覆盖此字段。
+      #     # Linux 使用 flock 时，票据私有目录须支持硬链接。保留 .renew.guard 锁文件。
       #     user: "aicr-review"
       #     # 工作区可见的 depot 路径前缀。
       #     depot_prefix: "//depot/payments"

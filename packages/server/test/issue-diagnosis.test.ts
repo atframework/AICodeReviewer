@@ -285,6 +285,9 @@ it("backfills dead letters without paid calls, respects workspace scope and cred
     return lease!.job.jobId;
   };
   const id = await dead("failed", "knowledge.audit", "errors.vcs_p4_command_failed");
+  const network = await dead("network", "knowledge.build_codegraph", "errors.vcs_p4_network");
+  const blocked = await dead("blocked", "knowledge.build_codegraph", "errors.vcs_p4_ticket_lock");
+  const unknown = await dead("opaque", "knowledge.build_codegraph", "errors.vcs_p4_network_123456");
   const paid = await dead("paid", "review.evaluate", "errors.model_cost_unconfirmed");
   await dead("other", "review.execute", "errors.review_failed");
   await dead("feedback", "review.feedback.classify", "errors.review_feedback_failed");
@@ -299,7 +302,11 @@ it("backfills dead letters without paid calls, respects workspace scope and cred
   await f.run();
   await f.run();
   const cards = await f.listIssues(scope, call, true);
-  expect(cards.total).toBe(6);
+  expect(cards.total).toBe(9);
+  for (const [job, code] of [[network, "errors.vcs_p4_network"], [blocked, "errors.vcs_p4_ticket_lock"],
+    [unknown, "background_failed"]] as const) {
+    expect(cards.items.find(item => item.jobIds?.includes(job))?.reasonCode).toBe(code);
+  }
   for (const stage of ["review.deliver", "review.execute", "review.execute_comparison"]) {
     expect(cards.items.find(item => item.stage === stage)).toMatchObject({ status: "open",
       assessment: { repairEnabled: false }, analysis: { reason: "insufficient_evidence" } });

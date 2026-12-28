@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -60,6 +60,43 @@ it("S02 never passes a password to arbitrary repository processes or silently wr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.runIf(process.platform === "linux" && existsSync("/usr/bin/flock"))(
+  "S02 recovers a killed Linux renewer without taking a live or legacy marker", async () => {
+    const root = resolve("build/tmp/v121-source");
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, "renew-"));
+    const path = join(dir, "ticket");
+    const lock = path + ".renew";
+    const guard = lock + ".guard";
+    const p4Port = "127.0.0.1:1";
+    const repo = { p4Port, p4User: "tester", depotPrefix: "//depot/one", streamName: "//depot/one", viewMappings: ["share ..."] };
+    vi.stubEnv("P4TICKETS", path).stubEnv("AICR_P4_LOGIN_PASSWORD_FILE", undefined).stubEnv("P4PASSWORD", undefined)
+      .stubEnv("AICR_P4_LOGIN_PORT", p4Port).stubEnv("AICR_P4_LOGIN_USER", "tester");
+    writeFileSync(guard, "", { mode: 0o600 });
+    const holder = spawn("/usr/bin/flock", ["--no-fork", guard, process.execPath, "-e",
+      "process.stdout.write('ready');setInterval(()=>{},1000)"], { env: {} });
+    const exited = once(holder, "close");
+    try {
+      await once(holder.stdout, "data");
+      linkSync(guard, lock);
+      const ensure = () => serviceTickets("unused", Date.now).ensure(repo, AbortSignal.timeout(500));
+      await expect(ensure()).rejects.toMatchObject({ name: "AbortError" });
+      expect(statSync(lock).ino).toBe(statSync(guard).ino);
+      holder.kill("SIGKILL");
+      await exited;
+      // Getting as far as the credential check proves that no live lock remains.
+      await expect(ensure()).rejects.toThrow("errors.vcs_p4_auth_required");
+      expect(existsSync(lock)).toBe(false);
+      writeFileSync(lock, "", { mode: 0o600 });
+      await expect(ensure()).rejects.toMatchObject({ name: "AbortError" });
+      expect(statSync(lock).ino).not.toBe(statSync(guard).ino);
+    } finally {
+      holder.kill("SIGKILL");
+      await exited;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
 const p4d = process.env.AICR_P4D_TEST_EXECUTABLE;
 it.skipIf(!p4d)("S02 isolated p4d login, shared renewal, restart and a fixed submitted view", async () => {

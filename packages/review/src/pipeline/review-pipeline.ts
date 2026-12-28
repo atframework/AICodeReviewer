@@ -3244,7 +3244,8 @@ export class ReviewPipeline {
         }
         const failed: ReviewRunRecord = { ...latestRow.value, status: "failed", errorCode: msg.slice(0, 120), updatedAt: this.now(),
           ...(failedCoverage?.length ? { coverageGaps: failedCoverage } : {}) };
-        const code = msg.match(/errors\.[a-z_]+/u)?.[0] ?? "review_failed";
+        // The digit belongs to the P4 provider name. Never group a truncated prefix as a failure.
+        const code = msg.match(/errors\.(?:vcs_p4_[a-z_]{1,89}|[a-z_]{1,96})\b/u)?.[0] ?? "review_failed";
         await this.opts.recordIssue?.({ workspaceUid, eventId: runId + ":failed", stage: "review", runId,
           category: /loop_guard|no_progress/u.test(code) ? "loop_guard" : /tool/u.test(code) ? "tool"
             : /cancel|deadline|timeout|interrupted/u.test(code) ? "interruption" : "agent", reasonCode: code }, call).catch(() => {});

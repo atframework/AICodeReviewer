@@ -117,7 +117,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.skills.summary_generation.enabled`, `plugin_platform.workspaces.<id>.skills.summary_generation.enabled` | boolean | `true` | 允许获准的摘要模型处理工作区的可信技能发布 |
 | `plugin_platform.defaults.skills.summary_generation.workspace_isolated`, `plugin_platform.workspaces.<id>.skills.summary_generation.workspace_isolated` | 字面量 | `true` | 用工作区独立的保护范围保存生成摘要 |
 | `plugin_platform.defaults.skills.summary_generation.model_chain`, `plugin_platform.workspaces.<id>.skills.summary_generation.model_chain` | string | 未设置 | 后台生成技能摘要的获准模型绑定 |
-| `plugin_platform.defaults.skills.summary_generation.trusted_ref`, `plugin_platform.workspaces.<id>.skills.summary_generation.trusted_ref` | string | 继承知识库的可信集成引用 | 确认技能换版或删除时使用的当前可信发布引用 |
+| `plugin_platform.defaults.skills.summary_generation.trusted_ref`, `plugin_platform.workspaces.<id>.skills.summary_generation.trusted_ref` | string | Git 集成分支、P4 最新已提交变更或 SVN HEAD | 显式指定的可信修订优先。更新技能摘要前核对当前发布版本，跳过过期快照。 |
 | `plugin_platform.defaults.skills.optimization.mode` | 字面量 | `"suggestion_and_draft_only"` | 技能自循环仅允许产出修改建议与新技能草稿 |
 | `plugin_platform.defaults.skills.optimization.analyze` | boolean | `true` | 归并已有核查确认的技能改进线索，工作区可以覆盖 |
 | `plugin_platform.defaults.skills.optimization.propose` | boolean | `false` | 允许查看和导出已有技能的修改建议，工作区可以覆盖 |

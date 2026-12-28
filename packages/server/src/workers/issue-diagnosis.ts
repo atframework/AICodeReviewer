@@ -142,7 +142,7 @@ export function configureIssueDiagnosis(input: {
     for (const eventId of await diagnostics.unseen(workspaceUid, [...jobs.keys()], call)) {
       if (!input.authorized(call.scope.workspaceId)) return;
       const job = jobs.get(eventId)!;
-      const reasonCode = job.lastReason && /^(?:errors\.(?:[a-z_]{1,96}|vcs_p4_command_failed)|delivery_worker_retry_limit|knowledge_review_unavailable|knowledge_access_revoked)$/u
+      const reasonCode = job.lastReason && /^(?:errors\.(?:[a-z_]{1,96}|vcs_p4_[a-z_]{1,89})|delivery_worker_retry_limit|knowledge_review_unavailable|knowledge_access_revoked)$/u
         .test(job.lastReason) ? job.lastReason : "background_failed";
       await diagnostics.recordIssue({ workspaceUid, eventId, jobId: job.jobId, category: "queue", stage: job.topic,
         reasonCode, at: job.updatedAt ?? now(), ...(job.runId && /^[\w.-]{1,160}$/u.test(job.runId) && { runId: job.runId }) }, call);

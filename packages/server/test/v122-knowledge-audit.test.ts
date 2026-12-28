@@ -20,6 +20,7 @@ import { BackgroundBudgetLedger, ModelCapacityLedger, parsePluginPlatformConfig,
 import { configureModelBindings } from "../src/bootstrap/model-bindings.js";
 import { configureBackgroundReplies, type BackgroundReplies } from "../src/workers/background-replies.js";
 import { configureKnowledgeAudit } from "../src/workers/knowledge-audit.js";
+import { configureSkillSummaryRefresh } from "../src/workers/skill-summary-refresh.js";
 
 const workspaceUid = "work" as WorkspaceUid;
 const host = createTestCall({ fence: 0, scope: createTestScope({ workspaceId: "system" as WorkspaceId }) });
@@ -87,6 +88,42 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
     budget: () => budgetLedger.forKnowledge(settings.knowledge.budget_mode).getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), call),
     row: async () => (await stateStore.read<{ cycle?: { id: string }; nextAt: number; pending?: string }>(schedule, call))?.value };
 }
+
+it.each([
+  ["p4", undefined, { latestSubmitted: true }],
+  ["svn", undefined, { head: "HEAD" }],
+  ["git", undefined, { head: "refs/heads/main" }],
+  ["p4", "@25", { head: "@25" }],
+] as const)("checks the current %s publication before using a stale skill snapshot (override %s)", async (kind, trusted_ref, target) => {
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now: fixedClock });
+  try {
+    const { state, complete, jobs } = fixture(db, fixedClock);
+    const skills = state.settings.skills;
+    const revisions = { kind, headRevision: "old", repositoryId: "repo", repositoryPath: "project", viewDigest: "view" };
+    const snapshot = { manifest: { id: "snapshot", pins: [{ repository: "repo", version: "old" }] } };
+    const resolve = vi.fn(async () => ({ ...revisions, headRevision: "new" }));
+    const access = vi.fn();
+    type Inputs = Parameters<typeof configureSkillSummaryRefresh>[0];
+    const refresh = configureSkillSummaryRefresh({
+      now: fixedClock, stateStore: db.stateStore, queue: db.queue, bindingDigest: () => "vcs", isAuthorized: () => true,
+      resolveConfig: () => ({ ...state.settings, skills: { ...skills, routing_enabled: true, model_routing_ratio: 1,
+        summary_generation: { ...skills.summary_generation, enabled: true, model_chain: "test", ...(trusted_ref && { trusted_ref }) } } }),
+      source: { ...createGitRevisionSource({ repositories: {} }).source, resolve },
+      resources: { readSnapshot: async () => snapshot, loadAssets: async () => [], assertSnapshotAccess: access } as unknown as Inputs["resources"],
+      summaries: {} as Inputs["summaries"], modelProvider: { complete } as unknown as Inputs["modelProvider"],
+      budgetLedger: new BackgroundBudgetLedger(db.stateStore, fixedClock), modelCapacity: new ModelCapacityLedger(db.stateStore, 8, fixedClock),
+      modelPrice: vi.fn(),
+    });
+    const [job] = await refresh.schedule({ workspaceUid, runId: "review", revisions,
+      resourceSnapshot: snapshot } as unknown as Parameters<typeof refresh.schedule>[0], call);
+    await db.queue.enqueue(job!, call);
+    await refresh.processNext("refresh", host);
+    expect(resolve).toHaveBeenCalledWith({ repo: "repo", target: { ...target, subpath: "project" } }, expect.anything());
+    expect(access).toHaveBeenCalledOnce();
+    expect(await jobs()).toMatchObject([{ status: "completed" }]);
+    expect(complete).not.toHaveBeenCalled();
+  } finally { db.close(); }
+});
 
 it.each([undefined, "shared", "disabled"] as const)("keeps knowledge spending separate from a zero shared cap (%s)", async (mode) => {
   const db = createSqliteStorageBundle({ dbPath: ":memory:", now: fixedClock });

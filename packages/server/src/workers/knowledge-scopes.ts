@@ -2,6 +2,13 @@ import { digestStructured } from "@aicr/plugin-sdk";
 import type { ReviewIntent } from "@aicr/plugin-sdk/contracts/ingress";
 import type { RevisionSet } from "@aicr/plugin-sdk/contracts/source";
 
+/** Only Git accepts the inherited refs/heads/... integration branch. */
+export function publicationTarget(kind: RevisionSet["kind"], gitRef: string, override?: string) {
+  if (override) return { head: override };
+  if (kind === "p4") return { latestSubmitted: true };
+  return { head: kind === "svn" ? "HEAD" : gitRef };
+}
+
 export function knowledgeChangeIdentity(intent: Pick<ReviewIntent,
   "sourceInstanceId" | "repositoryId" | "sourceRepositoryId" | "targetKind" | "targetId" | "targetBranch">): string {
   return digestStructured([

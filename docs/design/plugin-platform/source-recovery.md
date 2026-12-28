@@ -31,6 +31,8 @@
 3. [服务身份检查](../../../plugins/vcs/p4/src/service-ticket.ts)在命令执行前验证票据。存在续期凭据时，剩余 10 分钟内尝试续期。在同目录暂存并验证后原子替换，多个进程互斥更新。只把结果、检查时间和可取得的到期时间写入同目录的 `.status.json` 文件。遇到锁超时检查是否存在运行中的续期者，禁止无证据抢占。
 4. 在同一运行身份下依次核对 `p4 info -s`、`p4 login -s`、受限 depot 内的 `p4 changes -m 1 -s submitted`，再读取固定修订、固定视图内的文件。区分 `trust_required`、`auth_required`、`ticket_permissions`、`access_denied`、`view_empty` 和 `network`。不得打印原始账号凭据、票据及进程环境。
 
+Linux 有 `/usr/bin/flock` 时，服务在私有票据目录保留空的 `.renew.guard` 文件。持有其内核锁的进程创建 `.renew` 硬链接，旧进程仍通过独占创建同一标记参与互斥。只有拿到锁并验证标记与锁文件属于同一设备和 inode 才能接管。进程被终止时内核释放锁，未验证的临时票据不会被后续续期采用。其他平台仍使用独占创建。旧标记和不同文件保留给管理员核实。
+
 ## 证据与恢复
 
 [SDK](../../../packages/plugin-sdk/src/contracts/source.ts)提供 `diffStream`、`fileStream` 和兼容旧插件的 `readDiff`、`readSourceFile`。流式读取必须完成到 EOF，确认进程退出、文件摘要及覆盖范围后再发布。字节范围从 0 起且右端不含，行范围从 1 起且右端包含。页大小、分片工作集、显式预览长度各自独立。目录分页须取完后续游标。
