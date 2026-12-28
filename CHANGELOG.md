@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Check both eligible accounts on knowledge comparison takeover after a budget-mode change. Only one matching released reservation allows recovery (#29).
 - Keep Perforce network and ticket failures distinct in review and background issue cards.
 - Check the latest submitted Perforce changelist or Subversion HEAD before refreshing skill summaries. Keep explicit trusted revisions and skip stale snapshots before model calls.
 - Recover a terminated Linux ticket renewer after acquiring its file lock and verifying the marker identity. Other writers retain exclusive access.

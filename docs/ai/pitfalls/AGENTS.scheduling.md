@@ -6,7 +6,9 @@ automatic commit batches, PR windows, or deferrals.
 ## Interruptions after a dispatch checkpoint
 
 A sending checkpoint can precede the final authorization check. On comparison
-takeover, require the exact released reservation. A zero-cost settlement is
+takeover, require the exact released reservation. Knowledge budget switches
+can move the next admission to a different account. Probe both accounts and
+reject duplicate, held and settled receipts. A zero-cost settlement is
 insufficient. For delivery, restore the same pending intent only before
 invoking the provider and only while the fenced write succeeds. Keep an
 uncertain write for reconciliation. See `v12-retry-takeover.test.ts`,

@@ -66,14 +66,10 @@ export function createBudgetedBackgroundModel(input: {
   return {
     async comparisonNotSent(id, sentAt, call) {
       checkScope(call);
-      const physicalCallId = "background-" + id;
-      const utcDate = toUtcDateString(sentAt);
-      const { items } = await input.budgetLedger.listReservations(input.workspaceUid, policy.currency, call, {
-        physicalCallId, utcDate, offset: 0,
-      });
-      const receipt = items[0];
-      return receipt?.state === "released" && receipt.physicalCallId === physicalCallId &&
-        receipt.purpose === input.purpose && receipt.utcDate === utcDate;
+      return input.budgetLedger.comparisonReleased({
+        workspaceUid: input.workspaceUid, utcDate: toUtcDateString(sentAt), currency: policy.currency,
+        physicalCallId: "background-" + id, purpose: input.purpose, knowledge: Boolean(input.currentKnowledgeConfig),
+      }, call);
     },
     async completeComparison(request, call, onDispatch) {
       checkScope(call);

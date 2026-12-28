@@ -320,6 +320,28 @@ export class BackgroundBudgetLedger {
     return this.limits(record, policy, carriedReservations(pending?.value, utcDate));
   }
 
+  /** Knowledge comparisons may have changed accounts since the dispatch checkpoint.
+   * An ambiguous id must never grant permission for another send. */
+  async comparisonReleased(input: {
+    workspaceUid: WorkspaceUid; utcDate: string; currency: string; physicalCallId: string;
+    purpose: Exclude<BudgetPurpose, "formal">; knowledge: boolean;
+  }, call: Call): Promise<boolean> {
+    const key = this.rowKey(input.workspaceUid, input.utcDate, input.currency);
+    const accounts = input.knowledge ? ["background_budget", "knowledge_budget"] : [this.collection];
+    let released = false;
+    for (const collection of accounts) {
+      const record = (await this.store.read<DailyBudgetRecord>({ collection, key }, call))?.value;
+      if (!record) continue;
+      if (record.workspaceUid !== input.workspaceUid || record.currency !== input.currency || record.utcDate !== input.utcDate) return false;
+      const receipt = record.calls[input.physicalCallId];
+      if (!receipt) continue;
+      if (released || receipt.state !== "released" || receipt.physicalCallId !== input.physicalCallId ||
+          receipt.purpose !== input.purpose || receipt.utcDate !== input.utcDate) return false;
+      released = true;
+    }
+    return released;
+  }
+
   /** Open holds can predate today. Once settled, the receipt stays with
    * the original UTC day and no longer appears in the pending index. */
   async listReservations(workspaceUid: WorkspaceUid, currency: string, call: Call,

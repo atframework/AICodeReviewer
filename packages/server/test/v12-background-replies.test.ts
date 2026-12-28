@@ -78,6 +78,47 @@ it("recognizes only the exact released comparison reservation after an interrupt
   } finally { await server.close(); f.remove(); }
 });
 
+it.each(["unlimited", "shared"] as const)("recovers a released %s comparison after the knowledge account changes", async mode => {
+  const f = fixture();
+  const server = f.open();
+  const shared = new BackgroundBudgetLedger(server.stateStore, f.now);
+  const complete = vi.fn(async () => ({ requestId: "ok", content: "ok", toolCalls: [], finishReason: "stop" as const, usage: { costMicros: 0 } }));
+  const create = (budget_mode: typeof mode) => {
+    const config = { ...settings, knowledge: { ...settings.knowledge, budget_mode } };
+    return createBudgetedBackgroundModel({
+      stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: config,
+      now: f.now, purpose: "evaluation", budgetLedger: shared.forKnowledge(budget_mode),
+      currentKnowledgeConfig: () => config, modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now),
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 10000 }),
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, complete },
+    });
+  };
+  try {
+    await shared.recordFormalSettlement({ workspaceUid, physicalCallId: "formal", actualMicros: 1_000_000, currency: "USD" }, f.call());
+    const other = mode === "shared" ? "unlimited" : "shared";
+    const successor = create(other);
+    const at = f.now();
+    const controller = new AbortController();
+    const call = { ...f.call(), signal: controller.signal };
+    const probe = () => successor.comparisonNotSent(call.callId, at, f.call());
+    const reservation = { workspaceUid, physicalCallId: "background-" + call.callId, purpose: "evaluation" as const,
+      estimatedMicros: 1, policy: resolveBackgroundBudgetPolicy(settings.background_budget) };
+    await expect(create(mode).completeComparison({ ...request, bindingRef: "extract" }, call, async () => {
+      const { items } = await shared.forKnowledge(mode).listReservations(workspaceUid, "USD", f.call(),
+        { physicalCallId: reservation.physicalCallId, offset: 0 });
+      expect(items).toMatchObject([{ state: "reserved" }]);
+      expect(await create(mode).comparisonNotSent(call.callId, at, f.call())).toBe(false);
+      expect(await probe()).toBe(false);
+      controller.abort(createSdkError(ErrorCode.LostLease, "errors.lease_lost"));
+    })).rejects.toMatchObject({ code: ErrorCode.LostLease });
+    expect(await probe()).toBe(true);
+    // A second receipt for the same id makes the ownership ambiguous.
+    expect(await shared.forKnowledge(other).reserveBackground(reservation, f.call())).toMatchObject({ reserved: true });
+    expect(await probe()).toBe(false);
+    expect(complete).not.toHaveBeenCalled();
+  } finally { await server.close(); f.remove(); }
+});
+
 it.each(["before", "after"])("keeps the comparison ledger intact on an account switch %s dispatch", async phase => {
   const f = fixture();
   const server = f.open();
