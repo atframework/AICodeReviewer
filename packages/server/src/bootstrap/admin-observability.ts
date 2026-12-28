@@ -89,7 +89,7 @@ export function collectDynamicTemplates(): readonly AdminTemplateView[] {
 }
 
 export interface AdminObservabilityDeps {
-  readonly configuredAt: number;
+  readonly configuredAt: ReadonlyMap<string, number>;
   readonly overviewRuns: ReturnType<typeof workspaceUsage>["overviewRuns"];
   readonly stateStore: StateStore;
   readonly queue: Queue;

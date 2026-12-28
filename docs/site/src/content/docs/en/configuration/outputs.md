@@ -9,6 +9,10 @@ After a review finishes, AICodeReviewer dispatches the result to one or more
 the template engine, and the zero-problem policy that decides whether a
 clean review should notify anyone.
 
+An interruption before the provider call can return the prepared delivery to
+pending if the worker still holds its lease. A permission denial rejects the
+delivery. Once the call starts, an uncertain result requires reconciliation.
+
 ```yaml
 outputs:
   template_engine: handlebars

@@ -155,6 +155,7 @@ describe("B1/B2 durable formal node decisions", () => {
 
   it.each([
     ["comparison_admission_crash", 90, "a"],
+    ["comparison_admission_released", 91, "a"],
     ["comparison_admission_timeout", 82, "b"],
   ] as const)("resumes without a phantom charge after %s", (scenario, code, binding) => {
     const events = run("sqlite", scenario, [code, 0]);

@@ -532,6 +532,7 @@ export interface ReviewPipelineOptions {
   readonly comparisonModel?: (run: ReviewRunRecord) => (Pick<ModelProvider, "complete"> & {
     /** The budgeted provider marks dispatch only after reserving cost and capacity. */
     completeComparison?(request: ModelRequest, call: Call, onDispatch: () => Promise<void>): Promise<ModelReply>;
+    comparisonNotSent?(id: string, sentAt: number, call: Call): Promise<boolean>;
   }) | undefined;
   readonly scheduleComparisonResult?: (run: ReviewRunRecord) => OutboxEntry;
   readonly scheduleUnavailableComparison?: (run: ReviewRunRecord, formalGroup: ReviewComparison["skillGroup"],
@@ -2328,7 +2329,7 @@ export class ReviewPipeline {
                   const journal = await openDecision(this.opts.stateStore, modelCall, {
                     logicalCallId, binding: requestDigest, turn, maxAttempts, deadlineMs: nodeDeadline,
                   });
-                  const saved = journal.saved;
+                  let saved = journal.saved;
                   let poolWaits = saved?.poolWaits ?? 0;
                   const persist = (status: Parameters<typeof journal.save>[0]["status"], attempt: number, notBeforeMs = 0,
                     detail?: { sendId: string; sentAt: number } | { poolWaits: number }) =>
@@ -2366,10 +2367,16 @@ export class ReviewPipeline {
                     }
                     if (!settled) {
                       let notBefore = saved.notBeforeMs;
-                      // The background ledger may already hold or have settled this send.
-                      // Keep its checkpoint for reconciliation instead of starting a second charge.
                       if (comparison && saved.status === "sending") {
-                        throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", { retryClass: RetryClass.Permanent });
+                        // A lease can end after the checkpoint but before the provider call.
+                        // Only an explicit release on the same ledger proves it never started.
+                        if (!saved.sendId || saved.sentAt === undefined || !saved.attempt || !nodeSends ||
+                            !await comparisonProvider?.comparisonNotSent?.(saved.sendId, saved.sentAt, modelCall)) {
+                          throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", { retryClass: RetryClass.Permanent });
+                        }
+                        nodeSends--;
+                        saved = { ...saved, status: "ready", attempt: saved.attempt - 1, nodeSends };
+                        await persist("ready", saved.attempt);
                       }
                       if (saved.status === "sending" && saved.sendId && saved.sentAt !== undefined) {
                         await recordUse({ workspaceUid, physicalCallId: saved.sendId, actualMicros: 0, currency: "USD",
@@ -3527,9 +3534,12 @@ export class ReviewPipeline {
       transaction: (result, executed) => {
         if (result.state !== "ok") {
           if (guarded && !sending) {
-            // The final authorization/abort check failed before invoking the provider.
-            record = { ...record, attempts: record.attempts - 1, intent: { ...intent, lastState: "rejected" } };
-            return reject(result.error.code === ErrorCode.Denied ? result.error.messageKey : "cancelled_before_send");
+            // Only denial is terminal. Restore the same prepared intent under
+            // the existing version and lease, then propagate the interruption.
+            record = { ...record, attempts: record.attempts - 1, intent, state: "pending" };
+            if (result.error.code !== ErrorCode.Denied) return write(record);
+            record = { ...record, intent: { ...intent, lastState: "rejected" } };
+            return reject(result.error.messageKey);
           }
           if (executed && replan && !sending) {
             // No network operation has started. Re-run both policies for a

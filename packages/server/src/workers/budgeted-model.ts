@@ -36,6 +36,7 @@ export function createBudgetedBackgroundModel(input: {
   readonly now: () => number;
 }): Pick<ModelProvider, "complete"> & {
   completeComparison(request: ModelRequest, call: Call, onDispatch: () => Promise<void>): Promise<ModelReply>;
+  comparisonNotSent(id: string, sentAt: number, call: Call): Promise<boolean>;
 } {
   const policy = resolveBackgroundBudgetPolicy(input.config);
   const revision = input.bindingRevision ?? (() => input.modelRevision?.(input.workspaceUid));
@@ -63,6 +64,17 @@ export function createBudgetedBackgroundModel(input: {
       ...(typeof request.providerOptions?.["reasoning_effort"] === "string" ? { reasoning_effort: request.providerOptions["reasoning_effort"] } : {}) };
   }
   return {
+    async comparisonNotSent(id, sentAt, call) {
+      checkScope(call);
+      const physicalCallId = "background-" + id;
+      const utcDate = toUtcDateString(sentAt);
+      const { items } = await input.budgetLedger.listReservations(input.workspaceUid, policy.currency, call, {
+        physicalCallId, utcDate, offset: 0,
+      });
+      const receipt = items[0];
+      return receipt?.state === "released" && receipt.physicalCallId === physicalCallId &&
+        receipt.purpose === input.purpose && receipt.utcDate === utcDate;
+    },
     async completeComparison(request, call, onDispatch) {
       checkScope(call);
       // The comparison graph already selected the binding and owns retry.

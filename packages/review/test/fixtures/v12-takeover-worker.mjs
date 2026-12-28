@@ -132,8 +132,16 @@ const opts = {
   },
   ...(comparison ? { comparisonModel: () => scenario.startsWith("comparison_admission_") ? {
     ...opts.modelProvider,
+    async comparisonNotSent(id) {
+      return scenario === "comparison_admission_released" && readFileSync(join(dir, "released"), "utf8") === id;
+    },
     async completeComparison(request, scope, onDispatch) {
       if (request.attribution.role === "primary" && phase === "0") {
+        if (scenario === "comparison_admission_released") {
+          await onDispatch();
+          writeFileSync(join(dir, "released"), scope.callId);
+          process.exit(91);
+        }
         if (scenario === "comparison_admission_crash") process.exit(90);
         if (request.modelRef === "a") throw createSdkError(ErrorCode.Timeout, "errors.fixture_before_send", {
           retryClass: RetryClass.Transient,

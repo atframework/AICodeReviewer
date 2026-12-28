@@ -102,7 +102,7 @@ import { configureModelBindings, type ModelEndpointOptions } from "./model-bindi
 import { configureRevisionSources } from "./revision-sources.js";
 import { workspaceStorage } from "./workspace-storage.js";
 import { workspaceUsage } from "./workspace-usage.js";
-import { outsideP4View, pollP4, recoveredP4Run } from "./p4-polling.js";
+import { outsideP4View, pollActivations, pollP4, recoveredP4Run } from "./p4-polling.js";
 import { configureRepositorySearch } from "./repository-search.js";
 import { configureReviewToolHooks } from "./review-tool-hooks.js";
 import { configureResultHooks, HOOK_ATTEMPTS } from "./result-delivery-hooks.js";
@@ -182,10 +182,14 @@ export async function createPluginPlatformServer(
 ): Promise<PluginPlatformServerHandle> {
   const now = options.now ?? Date.now;
   let draining = false;
-  let configuredAt = now();
   let loadedConfig =
     options.platformConfig ??
     (options.configPath ? await loadPluginPlatformConfig(options.configPath) : undefined);
+  let configuredAt = pollActivations(loadedConfig, now());
+  function activateConfig(next: PluginPlatformConfig) {
+    configuredAt = pollActivations(next, now(), configuredAt);
+    loadedConfig = next;
+  }
   const configDir = options.configPath ? dirname(options.configPath) : process.cwd();
   const reviewOperators = [...options.auth.users, ...configuredReviewOperators(loadedConfig)];
   if (new Set(reviewOperators.map(({ username }) => username)).size !== reviewOperators.length) {
@@ -287,7 +291,7 @@ export async function createPluginPlatformServer(
     },
     async prepare(next) {
       if (activator.prepare) return activator.prepare(next);
-      return () => { loadedConfig = next; configuredAt = now(); };
+      return () => activateConfig(next);
     },
     async inFlight(affected, call) {
       let count = 0;
@@ -1291,8 +1295,7 @@ export async function createPluginPlatformServer(
         sharedWebhookRoutes = mounted.sharedRoutes;
         if (previous) void pluginHost.drain(previous).catch(() => console.error("plugin_generation_drain_failed"));
       }
-      loadedConfig = next;
-      configuredAt = now();
+      activateConfig(next);
       modelBindings = updatedModels;
       outputChannels = updatedOutputs;
       sources = updatedSources;

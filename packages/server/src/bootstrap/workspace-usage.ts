@@ -33,7 +33,7 @@ export async function* readAdminKeys<T>(store: StateStore, collection: string, k
 }
 
 export async function workspacePolls(store: StateStore, config: PluginPlatformConfig | undefined,
-  workspaces: readonly string[], sampledAt: number, call: Call, configuredAt: number) {
+  workspaces: readonly string[], sampledAt: number, call: Call, configuredAt: ReadonlyMap<string, number>) {
   const bindings = workspaces.flatMap((workspace) =>
     Object.entries(config?.plugin_platform.workspaces[workspace]?.p4_repositories ?? {}).map(([repo, binding]) =>
       ({ workspace, repo, ref: pollKey(workspace, repo, binding), interval: binding.polling?.interval_seconds ?? 0 })));
@@ -46,7 +46,7 @@ export async function workspacePolls(store: StateStore, config: PluginPlatformCo
   }
   return bindings.map(({ workspace, repo, ref, interval }) => {
     const state = states.get(ref.key);
-    const reason = pollWarning(state, interval, sampledAt, configuredAt);
+    const reason = pollWarning(state, interval, sampledAt, configuredAt.get(ref.key) ?? 0);
     return { workspace, poll: { repo, interval, discovered: 0, reviewed: 0, filtered: 0, cycles: 0, history: [], ...state,
       ...(reason && { reason }) } };
   });
@@ -68,7 +68,8 @@ function compactRun(run: ReviewRunRecord) {
     targetId: run.intent?.targetId ?? "", formal: !run.comparison && !run.issueInput, summary: summarizeReview(run) };
 }
 
-export function workspaceUsage(store: StateStore, files: ReturnType<typeof workspaceStorage>, now: () => number, configuredAt: () => number) {
+export function workspaceUsage(store: StateStore, files: ReturnType<typeof workspaceStorage>, now: () => number,
+  configuredAt: () => ReadonlyMap<string, number>) {
   const reviews = adminProjection(store, "review_run", compactRun);
   const calls = adminProjection(store, "model_physical_call", ({ startedAt, workspaceUid, usage, runId }: ModelObservation) =>
     ({ startedAt, workspaceUid, usage, runId }));

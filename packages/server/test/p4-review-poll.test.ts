@@ -5,8 +5,10 @@ import { createTestCall } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { createP4RevisionSource } from "@aicr/plugin-vcs-p4";
 import { computeSourceEventKey, type SubmitReviewInput, type SubmitReviewResult } from "@aicr/review";
+import { parsePluginPlatformConfig } from "@aicr/runtime";
 
-import { pollKey, pollP4, pollWarning, recoveredP4Run, type P4PollState } from "../src/bootstrap/p4-polling.js";
+import { pollActivations, pollKey, pollP4, pollWarning, recoveredP4Run, type P4PollState } from "../src/bootstrap/p4-polling.js";
+import { workspacePolls } from "../src/bootstrap/workspace-usage.js";
 
 function fixture(start?: number) {
   const db = createSqliteStorageBundle({ dbPath: ":memory:" });
@@ -47,6 +49,25 @@ function fixture(start?: number) {
     poll: async (advance = 60_000) => { time += advance; await pollP4(request, system); },
   };
 }
+
+it("keeps the missing-first-poll alert across unrelated reloads and gives new bindings their own grace period", async () => {
+  const f = fixture();
+  const config = (workspaces: Record<string, unknown>) => parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
+    schema_version: "1.0.0", host: {}, defaults: {}, workspaces,
+  } }));
+  const ws = { p4_repositories: { project: f.request.binding } };
+  const at = f.request.now();
+  try {
+    const first = pollActivations(config({ main: ws }), at);
+    const next = config({ main: ws, extra: ws });
+    const active = pollActivations(next, at + 180_000, first);
+    const reasons = async (times: ReadonlyMap<string, number>) =>
+      (await workspacePolls(f.store, next, ["main", "extra"], at + 181_000, f.system, times)).map(row => row.poll.reason);
+    expect(await reasons(active)).toEqual(["errors.p4_poll_stale", undefined]);
+    const removed = pollActivations(config({ extra: ws }), at + 180_001, active);
+    expect(await reasons(pollActivations(next, at + 180_002, removed))).toEqual([undefined, undefined]);
+  } finally { await f.db.close(); }
+});
 
 it("establishes the initial P4 head, respects the interval and checkpoints non-contiguous submissions oldest first", async () => {
   const f = fixture();

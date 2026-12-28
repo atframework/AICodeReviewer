@@ -50,6 +50,8 @@ When the model reaches its output limit, the reviewer can request up to two cont
 
 Map bindings sharing a subscription to one pool in `model_chain.rate_limit_pools`. Use `rate_limit_pool_policies` to specify concurrency and prioritize a purpose, role and complexity tier. The Models page shows actual calls, fallback, cooldowns and pending costs. An unavailable quota balance stays unknown.
 
+If a comparison worker stops after recording dispatch but before saving a reply, its successor checks the original budget ledger. Only an explicit release for that exact request allows the worker to resume the attempt. A zero-cost settlement alone leaves the request pending reconciliation.
+
 When a provider reports a rate limit without a positive recovery delay, the pool pauses for one second. If the provider rejects another request within 60 seconds after the pause, the next pause grows to 4 seconds, then 16 and at most 60. Concurrent rejections during a pause count once. A positive `Retry-After` sets the provider's minimum wait, even beyond 60 seconds. Attempt limits and deadlines still apply.
 
 If the first pool is rate limited and the last fallback pool is at capacity, formal reviews, routing and skill selection release their workspace slot and wait within the original deadline. Waiting consumes no send attempts. A replacement worker resumes at the same candidate and rechecks authorization, capacity and shared cooldowns. Background work defers immediately. Quota exhaustion still pauses the entire pool.

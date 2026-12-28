@@ -308,7 +308,9 @@ submitted CL without reviewing older changes. For a new binding, use `start_afte
 only after checking which submissions and costs the catch-up will include.
 Existing watermarks survive restarts and take precedence over this setting.
 Admin flags a missing first check or an overdue check after two intervals plus
-60 seconds. A failed checkpoint for one repository does not suspend the others.
+60 seconds. Each binding has its own first-check timer. Reloading unrelated
+settings keeps that timer running. A failed checkpoint for one repository does
+not suspend the others.
 
 The service processes up to four changes per cycle, oldest first. A backlog
 over 20 pauses processing. After reviewing the range, set `catch_up_through` to

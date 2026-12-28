@@ -3,6 +3,19 @@
 Read only the relevant section when changing server reception, retries,
 automatic commit batches, PR windows, or deferrals.
 
+## Interruptions after a dispatch checkpoint
+
+A sending checkpoint can precede the final authorization check. On comparison
+takeover, require the exact released reservation. A zero-cost settlement is
+insufficient. For delivery, restore the same pending intent only before
+invoking the provider and only while the fenced write succeeds. Keep an
+uncertain write for reconciliation. See `v12-retry-takeover.test.ts`,
+`v12-background-replies.test.ts` and `delivery-resilience.test.ts`.
+
+Use the same binding key for the initial P4 poll timer and the watermark.
+Resetting the service timestamp on every configuration publish can hide a
+missing first poll indefinitely. See `p4-review-poll.test.ts`.
+
 ## Repeated provider rate limits
 
 When a decision exhausts its attempts seconds apart, check the provider delay,

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recover interrupted comparison checkpoints only with proof that the corresponding reservation was released before sending. Preserve prepared deliveries on pre-send interruption and keep first-poll warning times per Perforce binding across configuration reloads (#28).
 - Look up the preceding Perforce submission in a recent range before searching the full history. Sparse streams retain their original baseline.
 - Space out repeated rate limits without a provider recovery time. Workers sharing a subscription now persist the same pause across retries without increasing the send budget.
 - Limit direct Perforce directory searches to the requested subtree, including paths ending in a slash. Overlap up to four independent reads when staging a submitted revision for CodeGraph.

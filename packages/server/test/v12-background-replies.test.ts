@@ -47,6 +47,37 @@ function fixture() {
   return { open, call, now, rootDir, dbPath, advance(ms: number) { time += ms; }, remove() { rmSync(dir, { recursive: true, force: true }); } };
 }
 
+it("recognizes only the exact released comparison reservation after an interrupted dispatch checkpoint", async () => {
+  const f = fixture();
+  const server = f.open();
+  const ledger = new BackgroundBudgetLedger(server.stateStore, f.now).forKnowledge("unlimited");
+  const complete = vi.fn(async () => ({ requestId: "ok", content: "ok", toolCalls: [], finishReason: "stop" as const, usage: { costMicros: 0 } }));
+  const create = () => createBudgetedBackgroundModel({
+    stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: settings,
+    now: f.now, purpose: "evaluation", budgetLedger: ledger, modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now),
+    modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 10000 }),
+    modelProvider: { ...configureModelBindings(undefined).modelProvider, complete },
+  });
+  try {
+    const at = f.now();
+    const controller = new AbortController();
+    const call = { ...f.call(), signal: controller.signal };
+    const outgoing = { ...request, bindingRef: "extract" };
+    await expect(create().completeComparison(outgoing, call, async () => {
+      controller.abort(createSdkError(ErrorCode.LostLease, "errors.lease_lost"));
+    })).rejects.toMatchObject({ code: ErrorCode.LostLease });
+    expect(complete).not.toHaveBeenCalled();
+    const resumed = create();
+    expect(await resumed.comparisonNotSent(call.callId, at, f.call())).toBe(true);
+    expect(await resumed.comparisonNotSent("missing", at, f.call())).toBe(false);
+    expect(await resumed.comparisonNotSent(call.callId, at - 86_400_000, f.call())).toBe(false);
+    const actual = { ...f.call(), callId: "settled" };
+    await resumed.completeComparison(outgoing, actual, async () => {});
+    expect(await resumed.comparisonNotSent(actual.callId, at, f.call())).toBe(false);
+    expect(complete).toHaveBeenCalledTimes(1);
+  } finally { await server.close(); f.remove(); }
+});
+
 it.each(["before", "after"])("keeps the comparison ledger intact on an account switch %s dispatch", async phase => {
   const f = fixture();
   const server = f.open();

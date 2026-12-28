@@ -1,7 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 
 import { createHost } from "@aicr/plugin-host";
-import { digestStructured, type Call } from "@aicr/plugin-sdk";
+import { createSdkError, digestStructured, ErrorCode, type Call } from "@aicr/plugin-sdk";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { ReviewPipeline, type DeliveryRecord, type ReviewDelivery, type ReviewPipelineOptions } from "@aicr/review";
@@ -43,7 +43,7 @@ async function fixture() {
     read: async () => (await stateStore.read<DeliveryRecord>(key, call))!.value };
 }
 
-it.each(["revoke", "abort"])("settles an unsent guarded intent when the final check fails (%s)", async (failure) => {
+it.each(["revoke", "abort", "lost lease"])("settles an unsent guarded intent when the final check fails (%s)", async (failure) => {
   const { stateStore, pipeline, send, read } = await fixture();
   let authorized = true;
   const controller = new AbortController();
@@ -53,14 +53,26 @@ it.each(["revoke", "abort"])("settles an unsent guarded intent when the final ch
     if (change.mutations.some((step) => step.key === deliveryId && step.op === "put" &&
         (step.value as DeliveryRecord).state === "unknown")) {
       if (failure === "revoke") authorized = false;
+      else if (failure === "lost lease") controller.abort(createSdkError(ErrorCode.LostLease, "errors.lease_lost"));
       else controller.abort();
     }
     return receipt;
   });
   const worker = pipeline({ isWorkspaceAuthorized: () => authorized });
-  await worker.dispatchDelivery(deliveryId, workspaceUid, { ...call, signal: controller.signal });
-  expect(await read()).toMatchObject({ state: "rejected", attempts: 0, intent: { attempts: 0, lastState: "rejected" } });
+  const result = worker.dispatchDelivery(deliveryId, workspaceUid, { ...call, signal: controller.signal });
+  if (failure === "revoke") {
+    await result;
+    expect(await read()).toMatchObject({ state: "rejected", attempts: 0, intent: { attempts: 0, lastState: "rejected" } });
+    expect(send).not.toHaveBeenCalled();
+    return;
+  }
+  await expect(result).rejects.toThrow();
+  expect(await read()).toMatchObject({ state: "pending", attempts: 0, intent: { attempts: 0, lastState: "pending" } });
   expect(send).not.toHaveBeenCalled();
+  await worker.dispatchDelivery(deliveryId, workspaceUid);
+  await worker.dispatchDelivery(deliveryId, workspaceUid);
+  expect(await read()).toMatchObject({ state: "confirmed", attempts: 1 });
+  expect(send).toHaveBeenCalledTimes(1);
 });
 
 it("preserves a confirmed receipt when its optional graph lookup fails and never repeats the send", async () => {

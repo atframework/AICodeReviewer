@@ -44,6 +44,19 @@ export function pollKey(workspace: string, repo: string, binding: Binding) {
   return { collection: "p4_review_poll", key: digestStructured([workspace, repo, source]) };
 }
 
+/** Keep the first-check grace period for each continuously enabled source. */
+export function pollActivations(config: PluginPlatformConfig | undefined, at: number, previous?: ReadonlyMap<string, number>) {
+  const active = new Map<string, number>();
+  for (const [workspace, ws] of Object.entries(config?.plugin_platform.workspaces ?? {})) {
+    for (const [repo, binding] of Object.entries(ws.p4_repositories ?? {})) {
+      if (!binding.polling) continue;
+      const { key } = pollKey(workspace, repo, binding);
+      active.set(key, previous?.get(key) ?? at);
+    }
+  }
+  return active;
+}
+
 async function priorAdmission(store: StateStore, intent: ReviewIntent, call: Call) {
   const prior = await readSourceAdmission(store, intent.workspaceId as WorkspaceUid, intent, call);
   if (!prior) return;
