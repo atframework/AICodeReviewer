@@ -84,6 +84,19 @@ cannot change only the reported revision. Keep the network regression in
 
 ## P4 diagnostics and recovery
 
+- Successful source reads and periodic knowledge audits do not verify review
+  admission. Compare the submitted CL times with trigger receipts, including
+  rejected shared requests. The supplied script uses a machine API key and
+  may omit its depot. Test the exact header, scoped grants, ambiguous bindings
+  and delayed delivery after checkpoint recovery in `p4-hook-admission.test.ts`
+  and `p4-review-poll.test.ts`. Never reset a production watermark to test it.
+
+- A valid CL may touch only excluded or pinned files. Checking the CL number
+  alone used to queue empty reviews. For new hook and poll admissions use the
+  tagged P4 inventory for the submitter and visible paths. Leave the cursor
+  unchanged when that inventory cannot be verified. Replay a prior receipt
+  before consulting P4. See `p4-hook-admission.test.ts`.
+
 - A numeric revision on `p4 files --streamviews` still uses the current view.
   Capture the historical `p4 client -o -S <stream> -c <change>` view. Resolve
   an automatic ChangeView label while accepting the request, since historical

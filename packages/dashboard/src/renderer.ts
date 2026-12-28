@@ -214,7 +214,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     .main-tab-btn { background: transparent; border: 1px solid transparent; color: #a5b8cf; padding: 6px 11px; font-size: 0.9rem; border-radius: 6px; }
     .main-tab-btn:hover { background: #14253d; color: #edf4fc; }
     .main-tab-btn[aria-selected="true"] { border-color: #7dd3fc; background: #14344a; color: #7dd3fc; font-weight: 600; }
-    main.shell-main { max-width: 1380px; width: 100%; margin: 0 auto; padding: 16px; display: grid; gap: 16px; min-width: 0; }
+    main.shell-main { width: 100%; margin: 0 auto; padding: clamp(10px, 1.1vw, 32px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
     .tab-panel { display: none; min-width: 0; }
     .tab-panel.active { display: grid; gap: 16px; min-width: 0; }
     section.panel-card { background: #111d31; border: 1px solid #293c55; border-radius: 9px; padding: 16px; min-width: 0; overflow: hidden; }
@@ -227,7 +227,16 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
     th, td { padding: 7px 8px; border-bottom: 1px solid #20324b; text-align: left; vertical-align: top; }
     th { color: #a5b8cf; font-weight: 500; font-size: 0.83rem; }
     code { background: #101a2b; padding: 2px 6px; border-radius: 4px; font-size: 0.85em; }
-    .table-scroll { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; }
+    .table-scroll { overflow: auto; max-width: 100%; min-width: 0; -webkit-overflow-scrolling: touch; }
+    @media (min-width: 861px) {
+      .table-scroll:has(tbody tr:nth-child(16)) { max-height: max(26rem, 72dvh); }
+      .table-scroll thead th { position: sticky; top: 0; background: #152338; z-index: 1; }
+      .table-scroll tbody tr:hover { background: #14273e; }
+      .table-scroll :is(td,th) { overflow-wrap: anywhere; }
+      .table-scroll :is(td,th):first-child { min-width: 7rem; }
+      .table-scroll :is(td,th):last-child { min-width: 5rem; }
+      #global-workspace-select { max-width: min(32vw, 32rem); }
+    }
     .table-scroll table { min-width: 520px; width: 100%; }
     .code-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; background: #0b1220; padding: 10px; border-radius: 6px; border: 1px solid #20324b; font-size: 0.84rem; margin: 0; }
     .clean-list { margin: 8px 0; padding: 0; list-style: none; display: grid; gap: 6px; }
@@ -361,6 +370,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
       ${tabButtonsHtml}
   </nav>
   <main class="shell-main" id="dashboard-root" data-messages="${currentMessages}" data-locales="${allLocales}">
+    <div class="panel-bar" id="workspace-scope-hint" hidden></div>
     <!-- 1. Overview -->
     <div class="tab-panel active" id="tab-overview" data-tab-panel="overview" role="tabpanel">
       <section class="panel-card">
@@ -438,18 +448,34 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
               <ul id="review-shadow-nodes"></ul>
             </div>
             <form id="review-input" hidden>
-              <label><span data-i18n="live.input_target">${t("live.input_target")}</span><select name="node" required></select></label>
-              <label><span data-i18n="live.input_kind">${t("live.input_kind")}</span><select name="kind" required></select></label>
+              <button type="button" id="review-input-open" aria-haspopup="dialog" class="primary-action" data-i18n="live.controls">${t("live.controls")}</button>
+              <dialog id="review-input-modal" aria-labelledby="review-input-title">
+              <div class="panel-bar">
+                <strong id="review-input-title" data-i18n="live.controls">${t("live.controls")}</strong>
+                <button type="button" id="review-input-close" data-i18n="inventory.close">${t("inventory.close")}</button>
+              </div>
+              <div class="field-grid">
+                <label><span data-i18n="live.input_target">${t("live.input_target")}</span><select name="node" required></select></label>
+                <label><span data-i18n="live.input_kind">${t("live.input_kind")}</span><select name="kind" required></select></label>
+              </div>
               <label><span data-i18n="live.input_text">${t("live.input_text")}</span><textarea name="text" maxlength="32768" rows="3" required></textarea></label>
               <fieldset id="review-manual-skill" hidden disabled>
                 <legend data-i18n="live.input_manualSkill">${t("live.input_manualSkill")}</legend>
-                <label><span data-i18n="live.skill_versions">${t("live.skill_versions")}</span><select name="skills" multiple size="4"></select></label>
-                <label><span data-i18n="live.operator_name">${t("live.operator_name")}</span><input name="operator" autocomplete="username" maxlength="128" required /></label>
-                <label><span data-i18n="live.operator_password">${t("live.operator_password")}</span><input name="operator-password" type="password" autocomplete="current-password" required /></label>
+                <div id="review-skill-picker">
+                  <label><span data-i18n="live.skill_search">${t("live.skill_search")}</span><input type="search" id="review-skill-search" autocomplete="off"></label>
+                  <small class="muted" data-i18n="live.skill_versions">${t("live.skill_versions")}</small>
+                  <div id="review-skill-selected" class="event-controls" aria-live="polite"></div>
+                  <div id="review-skill-list"></div>
+                </div>
+                <div class="field-grid">
+                  <label><span data-i18n="live.operator_name">${t("live.operator_name")}</span><input name="operator" autocomplete="username" maxlength="128" required /></label>
+                  <label><span data-i18n="live.operator_password">${t("live.operator_password")}</span><input name="operator-password" type="password" autocomplete="current-password" required /></label>
+                </div>
                 <p id="review-skill-status" role="status"></p>
               </fieldset>
-              <button type="submit" data-i18n="live.input_send">${t("live.input_send")}</button>
+              <button type="submit" class="primary-action" data-i18n="live.input_send">${t("live.input_send")}</button>
               <p id="review-input-status" role="status"></p>
+              </dialog>
             </form>
             <ul id="review-input-receipts" hidden></ul>
           </section>
@@ -463,7 +489,10 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
                   <option value="model" data-i18n="live.filter_model">${t("live.filter_model")}</option>
                   <option value="tool" data-i18n="live.filter_tool">${t("live.filter_tool")}</option>
                   <option value="plan" data-i18n="live.filter_plan">${t("live.filter_plan")}</option>
+                  <option value="context" data-i18n="live.filter_context">${t("live.filter_context")}</option>
                 </select>
+                <select id="review-agent-filter" aria-label="${t("live.agents")}"></select>
+                <select id="review-state-filter" aria-label="${t("live.states")}"></select>
                 <button type="button" id="review-follow-toggle" data-live-follow-toggle data-i18n="live.pause_follow">${t("live.pause_follow")}</button>
               </div>
             </div>
@@ -474,6 +503,7 @@ export function renderDashboardHtml(state: DashboardRenderState): string {
               <button type="button" id="event-latest" hidden data-i18n="live.latest">${t("live.latest")}</button>
               <span id="event-count" class="muted" aria-live="polite"></span>
             </div>
+            <div id="review-context"></div>
             <ul id="review-events" tabindex="0"></ul>
           </section>
           <section data-pane="body">

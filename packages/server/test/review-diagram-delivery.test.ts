@@ -8,10 +8,11 @@ import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { hashApiToken } from "@aicr/plugin-auth-local";
+import { reportDiagram } from "@aicr/plugin-output-review-diagram";
 import { digestStructured } from "@aicr/plugin-sdk";
 import type { DiagramFeedbackItem } from "@aicr/plugin-sdk/contracts/diagram-feedback";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
-import { DIAGRAM_COLLECTION, type ReviewDiagram, type ReviewRunRecord } from "@aicr/review";
+import { DELIVERY_MEDIA, DIAGRAM_COLLECTION, type DeliveryRecord, type ReviewDiagram, type ReviewRunRecord } from "@aicr/review";
 import { parsePluginPlatformConfig } from "@aicr/runtime";
 
 import { listenHttp } from "../src/bootstrap/listen-http.js";
@@ -55,6 +56,15 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
   const admin = randomUUID();
   const uploads: Request[] = [];
   let rateLimited = false;
+  let busy = true;
+  const render = reportDiagram.render;
+  const renderer = vi.spyOn(reportDiagram, "render").mockImplementation(async (input, call) => {
+    if (input.format === "png" && busy) {
+      busy = false;
+      return { format: "none", reason: "busy" };
+    }
+    return render(input, call);
+  });
   const writes: { url: string; json: Record<string, unknown> }[] = [];
   const prompts: string[] = [];
   const http = createServer(async (req, res) => {
@@ -97,7 +107,7 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
       if (pathname.endsWith("/info")) return Response.json({ code: 0, bot: { activate_status: 2 } });
       if (!pathname.endsWith("/images")) throw new Error("unexpected upload path");
       uploads.push(request);
-      if (rateLimited) return Response.json({}, { status: 429, headers: { "retry-after": "60" } });
+      if (rateLimited) return Response.json({}, { status: 429, headers: { "retry-after": "2" } });
       return Response.json({ code: 0, data: { image_key: "img_v3_fixture" } });
     });
     deployPolicy(dir, [workspace]);
@@ -148,6 +158,8 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
     expect(graph?.value.panels[0]?.sources[0]).toEqual({ ...evidence, revision: targetRef.head, edge: "w",
       digest: digestStructured("function pay() { charges.order_id = 1; }") });
     await expect.poll(() => writes.length, { timeout: 15_000 }).toBe(7);
+    expect(busy).toBe(false);
+    expect(renderer.mock.calls.filter(([input]) => input.format === "png")).toHaveLength(3);
     expect(uploads).toHaveLength(1);
     expect(uploads[0]?.headers.get("content-type")).toMatch(/^multipart\/form-data/u);
     expect((await uploads[0]!.formData()).get("image_type")).toBe("message");
@@ -232,11 +244,24 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
       rateLimited = true;
       writes.length = 0;
       const limited = await review(commit("function pay() { charges.order_id = 3; }"), "card");
-      await expect.poll(async () => (await platform!.storage.stateStore.read<{ state: string }>({
-        collection: "review_delivery", key: limited + ":card",
-      }, call))?.value.state, { timeout: 12_000 }).toBe("rejected");
+      const deliveryId = limited + ":card";
+      const readCard = async () => (await platform!.storage.stateStore.read<DeliveryRecord>({
+        collection: "review_delivery", key: deliveryId,
+      }, call))?.value;
+      await expect.poll(async () => (await platform!.storage.stateStore.read<DeliveryRecord>({
+        collection: DELIVERY_MEDIA, key: deliveryId + ":upload",
+      }, call))?.value, { timeout: 12_000 }).toMatchObject({
+        state: "rejected", receipt: { reasonCode: "rate_limited_429", retryAfterMs: 2000 },
+      });
+      const card = await platform.pipeline.dispatchDelivery(deliveryId, workspace);
+      expect(card).toMatchObject({ state: "pending", uploaded: true, retryAt: card.updatedAt + 2000 });
       expect(uploads).toHaveLength(4);
       expect(writes).toHaveLength(0);
+      await expect.poll(readCard, { timeout: 10_000 }).toMatchObject({ state: "confirmed", attempts: 1 });
+      expect((await readCard())!.updatedAt).toBeGreaterThanOrEqual(card.retryAt!);
+      expect(uploads).toHaveLength(4);
+      expect(writes.map(({ url }) => url)).toEqual(["/im/card"]);
+      expect(JSON.stringify(writes)).not.toContain("img_v3_fixture");
       const primary = prompts.slice(0, 3);
       for (const destination of ["single", "off"]) {
         const start = prompts.length;
@@ -251,6 +276,7 @@ for (const backend of ["sqlite", "postgres"]) it.skipIf(backend === "postgres" &
       }
     }
   } finally {
+    renderer.mockRestore();
     await platform?.stop();
     await new Promise<void>((done) => http.close(() => done()));
     vi.unstubAllEnvs();

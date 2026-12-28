@@ -3,20 +3,24 @@ import { createRequire } from "node:module";
 import { createSdkError, digestStructured, ErrorCode, SdkError, type Call } from "@aicr/plugin-sdk";
 import type {
   AdminAuditEntry, AdminAuditInput, AdminDiagnosticsPage, AdminDiagnosticsQuery, AdminIssueAnalysis, AdminIssueCard,
-  AdminIssueDisposition, AdminIssueLookup, AdminIssueSignal, AdminIssueStatus, AdminIssueUpdate,
+  AdminIssueDisposition, AdminIssueLookup, AdminIssueSignal, AdminIssueStatus, AdminIssueSummary, AdminIssueUpdate,
 } from "@aicr/plugin-sdk/browser";
 import type { StateMutation, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { redactSecrets } from "@aicr/runtime";
+import { assessIssue, diagnosisHold, manualReview, type DiagnosisPolicy } from "./issue-workflow.js";
 
 export const appVersion = (createRequire(import.meta.url)("../../package.json") as { version: string }).version;
 export const CARDS = "admin_issue_cards";
 const SIGNALS = "admin_issue_events";
 const AUDIT = "admin_audit_events";
-const categories = ["agent", "model", "tool", "delivery", "loop_guard", "interruption"];
+const categories = ["agent", "model", "tool", "delivery", "loop_guard", "interruption", "queue"];
 const auditTypes = ["auth", "timeline", "config", "improvement", "feedback", "knowledge"];
-const statuses: Record<AdminIssueUpdate["action"], AdminIssueStatus> = {
-  resolve: "resolved", withdraw: "withdrawn", close: "closed",
+const statuses: Record<AdminIssueUpdate["action"], AdminIssueStatus | null> = {
+  resolve: "resolved", withdraw: "withdrawn", close: "closed", reopen: "open", observe: "observing",
+  reply: null, task: null, recheck: null, repair: null,
 };
+
+const guidance = ["code_fix", "verify_recovery", "check_receipt", "retry_later", "no_action"] as const;
 
 function invalid(): never {
   throw createSdkError(ErrorCode.InvalidContract, "errors.diagnostics_invalid");
@@ -36,6 +40,11 @@ function clean(value: unknown, max = 256): string {
 function identifier(value: unknown): string {
   const code = clean(value, 160);
   return /^[\w.:/@+-]+$/u.test(code) ? code : invalid();
+}
+
+export function cleanAnalysis(result: AdminIssueAnalysis): AdminIssueAnalysis {
+  return { ...result, ...(result.note && { note: clean(result.note, 1024).slice(0, 1024) }),
+    ...(result.nextStep && { nextStep: clean(result.nextStep, 1024).slice(0, 1024) }) };
 }
 
 // Compare numeric components numerically, and prerelease identifiers according
@@ -97,7 +106,7 @@ interface TimelineAudit {
   at: number;
 }
 
-export function configureDiagnostics({ stateStore, now }: { stateStore: StateStore; now: () => number }) {
+export function configureDiagnostics({ stateStore, now, policy }: { stateStore: StateStore; now: () => number; policy?: DiagnosisPolicy }) {
   async function audit(input: AdminAuditInput, call: Call) {
     const mutation = auditMutation(input, input.at ?? now(), call.operationId);
     try {
@@ -130,9 +139,12 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
       const row = await stateStore.read<AdminIssueCard>(cardRef, call);
       const last = row?.value;
       // Observation has no verified fix. Even a same-build recurrence needs a fresh analysis.
+      const autoRecovered = last?.status === "resolved" &&
+        last.history.findLast(item => item.action === "resolve" || item.action === "recover")?.action === "recover";
       const reopen = last && last.status !== "open" &&
-        (last.status === "observing" || newer(buildVersion, last.verifiedVersion ?? last.buildVersion));
+        (autoRecovered || last.status === "observing" || newer(buildVersion, last.verifiedVersion ?? last.buildVersion));
       const history: AdminIssueDisposition[] = [...last?.history ?? []];
+      const hold = last && (last.status === "open" || last.status === "observing") && diagnosisHold(last);
       if (reopen) history.push({ actor: "system", action: "reopen", at, verifiedVersion: buildVersion });
       const value: AdminIssueCard = {
         cardId, workspaceUid, category, stage, reasonCode, history,
@@ -140,12 +152,16 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
         buildVersion: last && !newer(buildVersion, last.buildVersion) ? last.buildVersion : buildVersion,
         models: distinct(last?.models, input.model ? clean(input.model) : undefined),
         runIds: distinct(last?.runIds, input.runId ? identifier(input.runId) : undefined),
+        ...(input.jobId && { jobIds: distinct(last?.jobIds, identifier(input.jobId)) }),
         count: (last?.count ?? 0) + 1, version: (row?.version ?? 0) + 1,
         status: reopen ? "open" : last?.status ?? "open",
+        ...(hold && { diagnosisHold: hold }),
         ...(last?.verifiedVersion ? { verifiedVersion: last.verifiedVersion } : {}),
       };
       const mutations: StateMutation[] = [
-        { ...dedup, op: "put", value: { cardId, at, buildVersion, sequence: value.count }, expectedVersion: null },
+        { ...dedup, op: "put", value: { cardId, at, buildVersion, sequence: value.count,
+          ...(input.runId && { runId: value.runIds[0] }), ...(input.model && { model: value.models[0] }),
+          ...(input.jobId && { jobId: value.jobIds?.[0] }) }, expectedVersion: null },
         { ...cardRef, op: "put", value, expectedVersion: row?.version ?? null },
       ];
       if (reopen) mutations.push(auditMutation({
@@ -168,34 +184,61 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
     return row.value;
   }
 
-  async function updateIssue(input: AdminIssueUpdate, call: Call): Promise<AdminIssueCard> {
+  function mutation(card: AdminIssueCard, value: AdminIssueCard, disposition: AdminIssueDisposition, call: Call): StateMutation[] {
+    return [
+      { collection: CARDS, key: card.cardId, op: "put", value, expectedVersion: card.version },
+      auditMutation({
+        workspaceUid: card.workspaceUid, actor: disposition.actor, action: disposition.action, target: card.cardId,
+        type: "improvement", eventId: card.cardId + ":" + value.version,
+      }, disposition.at, call.operationId),
+    ];
+  }
+
+  async function prepareUpdate(input: AdminIssueUpdate, call: Call) {
     const card = await issueDetail(input, call);
-    const { action, cardId } = input;
+    const { action } = input;
     if (!Object.hasOwn(statuses, action) || !Number.isSafeInteger(input.version)) invalid();
-    if (input.version !== card.version || card.status === statuses[action]) {
+    const check = action === "recheck" || action === "repair";
+    const active = card.status === "open" || card.status === "observing";
+    const assessment = assessIssue(card, policy);
+    if (input.version !== card.version || card.status === statuses[action] || check && card.check ||
+        action === "task" && assessment.task) {
       throw createSdkError(ErrorCode.Conflict, "errors.diagnostics_version_conflict");
     }
+    if (!active && (check || action === "task" || action === "observe") ||
+        check && !policy?.enabled || action === "repair" && !assessment.repairEnabled) invalid();
+    const hint = guidance.find(item => item === input.guidance);
+    if (input.guidance !== undefined && (!hint || action !== "reply" || !active)) invalid();
     const actor = clean(input.actor);
     const at = now();
     const verifiedVersion = action === "resolve" ? version(input.verifiedVersion)
       : action === "close" && card.status === "resolved" && card.verifiedVersion ? card.verifiedVersion : card.buildVersion;
+    const final = action === "resolve" || action === "close" || action === "withdraw";
     const disposition: AdminIssueDisposition = {
-      actor, action, at, verifiedVersion,
-      ...(action === "resolve" || input.note ? { note: clean(input.note, 2048) } : {}),
+      actor, action, at, ...(final && { verifiedVersion }), ...(hint && { guidance: hint }),
+      ...(action === "resolve" || action === "reply" || action === "task" || input.note ? { note: clean(input.note, 2048) } : {}),
       ...(action === "resolve" ? { verification: clean(input.verification, 2048) } : {}),
     };
-    const value = { ...card, status: statuses[action], verifiedVersion, version: card.version + 1, history: [...card.history, disposition] };
-    await stateStore.commit({
-      preconditions: [],
-      mutations: [
-        { collection: CARDS, key: cardId, op: "put", value, expectedVersion: card.version },
-        auditMutation({
-          workspaceUid: card.workspaceUid, actor, action, target: cardId, type: "improvement",
-          eventId: cardId + ":" + value.version,
-        }, at, call.operationId),
-      ],
-    }, { ...call, fence: 0 });
-    return value;
+    // A manual disposition supersedes a queued check. A reply can request a fresh
+    // receipt check, but can never authorize an additional paid request.
+    const { check: _previous, ...base } = card;
+    const value: AdminIssueCard = { ...base, status: action === "task" || hint === "code_fix" ? "open" : statuses[action] ?? card.status,
+      ...(final && { verifiedVersion }), ...(check && { check: action }),
+      ...(hint === "verify_recovery" && policy?.enabled && { check: "recheck" }),
+      version: card.version + 1, history: [...card.history, disposition] };
+    return { value, mutations: mutation(card, value, disposition, call) };
+  }
+
+  async function updateIssues(inputs: AdminIssueUpdate[], call: Call) {
+    if (!inputs.length || inputs.length > 20 || new Set(inputs.map(item => item.cardId)).size !== inputs.length) invalid();
+    const updates = await Promise.all(inputs.map(input => prepareUpdate(input, call)));
+    if (new Set(updates.map(item => item.value.workspaceUid)).size > 1) denied();
+    await stateStore.commit({ preconditions: [], mutations: updates.flatMap(item => item.mutations) }, { ...call, fence: 0 });
+    return updates.map(item => item.value);
+  }
+
+  async function updateIssue(input: AdminIssueUpdate, call: Call): Promise<AdminIssueCard> {
+    return (await updateIssues([input], call))[0]!;
   }
 
   async function* rows<T>(collection: string, prefix: string, call: Call) {
@@ -208,13 +251,17 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
   }
 
   function analysisMutations(card: AdminIssueCard, result: AdminIssueAnalysis, call: Call): StateMutation[] {
-    if (card.workspaceUid !== call.scope.workspaceUid || card.status !== "open") denied();
-    const analysis = { ...result, ...(result.note && { note: clean(result.note, 1024) }),
-      ...(result.nextStep && { nextStep: clean(result.nextStep, 1024) }) };
-    const observe = !analysis.pendingCost && card.category !== "delivery" && card.category !== "interruption" &&
+    if (card.workspaceUid !== call.scope.workspaceUid || card.status !== "open" && !(card.status === "observing" && card.check)) denied();
+    const analysis = cleanAnalysis(result);
+    const assessment = assessIssue(card, policy);
+    const hold = diagnosisHold(card);
+    const observe = !analysis.pendingCost && !hold && !assessment.task && !manualReview(card) &&
+      card.category !== "delivery" && card.category !== "interruption" &&
       ((card.category === "model" && analysis.outcome === "recovered" && analysis.recovered === card.count) ||
         (analysis.outcome === "monitor" && analysis.source === "model"));
-    const value: AdminIssueCard = { ...card, analysis, version: card.version + 1, status: observe ? "observing" : "open" };
+    const { check: _check, ...base } = card;
+    const value: AdminIssueCard = { ...base, analysis, ...(hold && { diagnosisHold: hold }),
+      version: card.version + 1, status: observe ? "observing" : card.status };
     return [
       { collection: CARDS, op: "put", key: card.cardId, value, expectedVersion: card.version },
       auditMutation({ workspaceUid: card.workspaceUid, actor: analysis.source === "model" ? "model" : "system",
@@ -237,6 +284,25 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
     return saveAnalyses([{ card, result }], call);
   }
 
+  async function recoverIssue(card: AdminIssueCard, evidence: AdminIssueAnalysis, call: Call) {
+    if (card.workspaceUid !== call.scope.workspaceUid || !assessIssue(card, policy).repairEnabled ||
+        card.status !== "open" && card.status !== "observing" || evidence.source !== "evidence" ||
+        evidence.outcome !== "recovered" || evidence.recovered !== card.count || evidence.pendingCost ||
+        evidence.missing || evidence.unverified) denied();
+    const disposition: AdminIssueDisposition = {
+      actor: "system", action: "recover", at: evidence.at, verifiedVersion: appVersion,
+      verification: card.category + "_receipts " + evidence.recovered + "/" + card.count,
+    };
+    const { check: _check, ...base } = card;
+    const value: AdminIssueCard = { ...base, analysis: evidence, status: "resolved", verifiedVersion: appVersion,
+      history: [...card.history, disposition], version: card.version + 1 };
+    try {
+      await stateStore.commit({ preconditions: [], mutations: mutation(card, value, disposition, call) }, call);
+    } catch (error) {
+      if (!conflict(error)) throw error;
+    }
+  }
+
   async function eventCard(workspaceUid: string, physicalCallId: string, call: Call) {
     const row = await stateStore.read<{ cardId: string; sequence?: number }>({
       collection: SIGNALS, key: partition(workspaceUid) + digestStructured(physicalCallId),
@@ -244,8 +310,33 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
     return row?.value;
   }
 
+  async function unseen(workspace: string, ids: string[], call: Call) {
+    const keys = ids.map(id => partition(workspace) + digestStructured(id));
+    if (!keys.length || !stateStore.readMany) return ids;
+    const seen = new Set((await stateStore.readMany({ collection: SIGNALS, keys }, call)).map(row => row.key));
+    return ids.filter((_id, i) => !seen.has(keys[i]!));
+  }
+
+  type Signal = Pick<AdminIssueSignal, "at" | "buildVersion" | "runId" | "model" | "jobId"> & { sequence?: number; cardId: string };
+  async function* issueSignals(card: AdminIssueCard, call: Call) {
+    if (call.scope.workspaceUid !== card.workspaceUid) denied();
+    for await (const event of rows<Signal>(SIGNALS, partition(card.workspaceUid), call)) {
+      if (event.cardId === card.cardId && (event.sequence ?? 0) <= card.count) yield event;
+    }
+  }
+
+  async function issueReceipts(card: AdminIssueCard, call: Call) {
+    const recent: Signal[] = [];
+    for await (const event of issueSignals(card, call)) {
+      recent.push(event);
+      recent.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+      if (recent.length > 10) recent.pop();
+    }
+    return recent.map(({ at, buildVersion, runId, model, sequence, jobId }) => ({ at, buildVersion, runId, model, sequence, jobId }));
+  }
+
   async function list<T extends AdminIssueCard | AdminAuditEntry>(
-    query: AdminDiagnosticsQuery, source: AsyncIterable<T>,
+    query: AdminDiagnosticsQuery, source: AsyncIterable<T>, summary?: AdminIssueSummary,
   ): Promise<AdminDiagnosticsPage<T>> {
     const limit = query.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 ||
@@ -255,6 +346,25 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
     for await (const row of source) {
       const at = "cardId" in row ? row.lastAt : row.at;
       if (at < (query.since ?? query.from ?? 0) || at > (query.to ?? Number.MAX_SAFE_INTEGER)) continue;
+      // Compute rates across the whole authorized result set before applying the status tab.
+      if ("cardId" in row) {
+        if (summary) {
+          summary.total++;
+          if (row.status === "open") {
+            summary.open++;
+            summary.oldestOpenAt = Math.min(summary.oldestOpenAt ?? Infinity,
+              row.history.findLast(entry => entry.action === "reopen")?.at ?? row.firstAt);
+          }
+          if (row.history.some(entry => entry.action === "recover")) summary.autoRecovered++;
+          if (row.history.some(entry => entry.action === "reopen" && entry.actor === "system")) summary.recurred++;
+          const reason = diagnosisHold(row) ?? row.analysis?.reason ??
+            (row.analysis?.outcome === "uncertain" ? "insufficient_evidence" : undefined);
+          if (row.status === "open" && reason) {
+            summary.failures[reason] = (summary.failures[reason] ?? 0) + 1;
+          }
+        }
+        if (query.status && query.status !== "all" && row.status !== query.status) continue;
+      }
       total++;
       const key = String(at).padStart(16, "0") + ":" + digestStructured("cardId" in row ? row.cardId : row.eventId);
       if (query.cursor && key >= query.cursor) continue;
@@ -264,19 +374,23 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
       matches.splice(index < 0 ? matches.length : index, 0, { key, row });
       if (matches.length > limit + 1) matches.pop();
     }
-    return { total, items: matches.slice(0, limit).map(({ row }) => row),
+    return { total, items: matches.slice(0, limit).map(({ row }) => row), ...(summary && { summary }),
       ...(matches.length > limit ? { next: matches[limit - 1]!.key } : {}) };
   }
 
-  async function* issues(query: AdminDiagnosticsQuery, call: Call) {
+  async function* issues(query: AdminDiagnosticsQuery, call: Call, assess: boolean) {
     const search = query.query?.trim().toLowerCase();
     for (const ws of visible(query)) {
       for await (const card of rows<AdminIssueCard>(CARDS, partition(ws), call)) {
-        if (card.workspaceUid !== ws || query.status && query.status !== "all" && card.status !== query.status ||
-            query.category && query.category !== "all" && card.category !== query.category) continue;
-        if (search && ![card.stage, card.reasonCode, card.cardId, ...card.models, ...card.runIds]
-          .some((item) => item.toLowerCase().includes(search))) continue;
-        yield card;
+        if (card.workspaceUid !== ws || query.category && query.category !== "all" && card.category !== query.category) continue;
+        const assessment = assess || query.source || query.severity ? assessIssue(card, policy) : undefined;
+        if (query.source && query.source !== "all" && query.source !== assessment?.source ||
+            query.severity && query.severity !== "all" && query.severity !== assessment?.severity) continue;
+        if (search && ![card.stage, card.reasonCode, card.cardId, ws, card.analysis?.note, card.analysis?.nextStep,
+          assessment?.task?.id, ...card.models, ...card.runIds, ...card.jobIds ?? []].some(item => item?.toLowerCase().includes(search)) &&
+          !card.history.some(entry => [entry.actor, entry.note, entry.verification, entry.verifiedVersion]
+            .some(item => item?.toLowerCase().includes(search)))) continue;
+        yield assess ? { ...card, assessment: assessment! } : card;
       }
     }
   }
@@ -306,8 +420,10 @@ export function configureDiagnostics({ stateStore, now }: { stateStore: StateSto
   }
 
   return {
-    recordIssue, audit, issueDetail, updateIssue, saveAnalysis, saveAnalyses, eventCard,
-    listIssues: (query: AdminDiagnosticsQuery, call: Call) => list(query, issues(query, call)),
+    recordIssue, audit, issueDetail, issueReceipts, issueSignals, updateIssue, updateIssues, saveAnalysis, saveAnalyses, recoverIssue, eventCard, unseen,
+    assess: (card: AdminIssueCard) => assessIssue(card, policy),
+    listIssues: (query: AdminDiagnosticsQuery, call: Call, summary = false) => list(query, issues(query, call, summary),
+      summary ? { total: 0, open: 0, autoRecovered: 0, recurred: 0, failures: Object.create(null) } : undefined),
     listAudit: (query: AdminDiagnosticsQuery, call: Call) => list<AdminAuditEntry>(query, audits(query, call)),
   };
 }

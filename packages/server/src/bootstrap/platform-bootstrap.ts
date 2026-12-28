@@ -100,6 +100,9 @@ import { registeredModelProtocols } from "@aicr/plugin-model-providers";
 import { resolveModelCapabilities } from "./model-capabilities.js";
 import { configureModelBindings, type ModelEndpointOptions } from "./model-bindings.js";
 import { configureRevisionSources } from "./revision-sources.js";
+import { workspaceStorage } from "./workspace-storage.js";
+import { workspaceUsage } from "./workspace-usage.js";
+import { outsideP4View, pollP4, recoveredP4Run } from "./p4-polling.js";
 import { configureRepositorySearch } from "./repository-search.js";
 import { configureReviewToolHooks } from "./review-tool-hooks.js";
 import { configureResultHooks, HOOK_ATTEMPTS } from "./result-delivery-hooks.js";
@@ -179,6 +182,7 @@ export async function createPluginPlatformServer(
 ): Promise<PluginPlatformServerHandle> {
   const now = options.now ?? Date.now;
   let draining = false;
+  let configuredAt = now();
   let loadedConfig =
     options.platformConfig ??
     (options.configPath ? await loadPluginPlatformConfig(options.configPath) : undefined);
@@ -283,7 +287,7 @@ export async function createPluginPlatformServer(
     },
     async prepare(next) {
       if (activator.prepare) return activator.prepare(next);
-      return () => { loadedConfig = next; };
+      return () => { loadedConfig = next; configuredAt = now(); };
     },
     async inFlight(affected, call) {
       let count = 0;
@@ -319,6 +323,7 @@ export async function createPluginPlatformServer(
 
   let sources = makeSources(loadedConfig);
   const vcs: typeof sources = {
+    submittedChanges: (...args) => sources.submittedChanges(...args),
     bindingDigest: (...args) => sources.bindingDigest(...args),
     readBody: (...args) => sources.readBody(...args),
     gitRoot: (...args) => sources.gitRoot(...args),
@@ -340,7 +345,8 @@ export async function createPluginPlatformServer(
   };
   let modelBindings = configureModelBindings(loadedConfig, options.modelEndpoint);
   const modelPrice: typeof modelBindings.modelPrice = (...args) => modelBindings.modelPrice(...args);
-  const diagnostics = configureDiagnostics({ stateStore: storage.stateStore, now });
+  const diagnosisPolicy = loadedConfig?.plugin_platform.host.issue_diagnosis;
+  const diagnostics = configureDiagnostics({ stateStore: storage.stateStore, now, policy: diagnosisPolicy });
   const observations = configureModelObservations({ store: storage.stateStore, now,
     async onFailure(row, call) {
       // Keep usage and failures visible without recursively diagnosing the diagnostic worker.
@@ -442,20 +448,15 @@ export async function createPluginPlatformServer(
     beforeSend?: (call: Call) => void | Promise<void>, purpose: "evaluation" | "experiment" = "evaluation",
     sample?: EvaluationSample, account?: "knowledge") => createBudgetedBackgroundModel({
     refreshConfig, backgroundReplies,
-    sample, timeline: timelineStore, bindingRevision: () => {
-      if (account && resolveWorkspaceConfig(workspaceUid)?.knowledge.budget_mode !== config.knowledge.budget_mode) {
-        throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
-      }
-      return modelBindings.pin(workspaceUid, []);
-    },
+    sample, timeline: timelineStore, bindingRevision: () => modelBindings.pin(workspaceUid, []),
+    ...(account && { currentKnowledgeConfig: () => resolveWorkspaceConfig(workspaceUid) }),
     workspaceUid, purpose, config: config.background_budget, workspaceConfig: config, stateStore: storage.stateStore,
     modelProvider, budgetLedger: account ? budgetLedger.forKnowledge(config.knowledge.budget_mode) : budgetLedger,
     modelCapacity, modelPrice, now, ...(beforeSend ? { beforeSend } : {}),
   });
-  const diagnosisPolicy = loadedConfig?.plugin_platform.host.issue_diagnosis;
   const diagnosisLedger = new BackgroundBudgetLedger(storage.stateStore, now, "issue_diagnosis_budget");
   const diagnosis = configureIssueDiagnosis({
-    store: storage.stateStore, now, diagnostics, observations, backgroundReplies, resolveConfig: resolveWorkspaceConfig,
+    store: storage.stateStore, queue: storage.queue, now, diagnostics, observations, backgroundReplies, resolveConfig: resolveWorkspaceConfig,
     authorized: workspace => !draining && pluginHost.isAuthorized(workspace),
     model: (workspaceUid, config, beforeSend) => createBudgetedBackgroundModel({
       refreshConfig, backgroundReplies, beforeSend, bindingRevision: () => modelBindings.pin(workspaceUid, []),
@@ -730,7 +731,7 @@ export async function createPluginPlatformServer(
     modelProvider,
     pinIndexedSearch: repositorySearch.pin,
     pinToolHooks: toolHooks.pin,
-    resultHooks: configureResultHooks(pluginHost, storage.stateStore, now, hookPerformance.record, hookTrials),
+    resultHooks: configureResultHooks(pluginHost, storage.stateStore, now, hookPerformance.record, hookTrials, storage.queue),
     openToolHooks: toolHooks.open,
     resolveExternalToolsRevision,
     allowManualSkill: (workspace) => reviewOperators.some(({ disabled, role, workspaces }) =>
@@ -865,6 +866,24 @@ export async function createPluginPlatformServer(
     record?: (event: Parameters<NonNullable<Parameters<typeof createPluginHttpRouter>[0]["onIngressEvent"]>>[0]) => Promise<void>;
   } = {};
   const backgroundWorker = createBackgroundWorker({
+    async pollSources() {
+      await refreshConfig();
+      const config = loadedConfig;
+      for (const [workspace, ws] of Object.entries(config?.plugin_platform.workspaces ?? {})) {
+        for (const [repo, binding] of Object.entries(ws.p4_repositories ?? {})) {
+          if (!binding.polling) continue;
+          await pollP4({
+            store: storage.stateStore, vcs, workspace, repo, binding, now, pipeline,
+            active: () => !draining && loadedConfig === config && pluginHost.isAuthorized(workspace as WorkspaceId, "p4-hook" as InstanceId),
+            async record(event) { await ingressHooks.record?.(event); },
+          }, makeSystemCall()).catch(() => {
+            // State reads and competing checkpoints can fail outside a cycle.
+            // Keep polling the remaining repositories independently.
+            console.error("source_poll_checkpoint_failed");
+          });
+        }
+      }
+    },
     timelineStore,
     pluginDataManager,
     blobStore: blobStore.blobStore,
@@ -1061,6 +1080,11 @@ export async function createPluginPlatformServer(
     storeRawBody: (id, bytes, ref, call) => rawBodyStore.set(id, { bytes, ref, call }),
     deleteRawBody: (id) => rawBodyStore.delete(id),
     defaultVerifier: auth.requestVerifier,
+    acceptsMachineKey: (route) => {
+      const key = route.workspaceId + "/" + route.instanceId;
+      return (route.contributionId === "p4" || route.contributionId === "svn") &&
+        (configuredWebhooks.has(key) || sharedWebhookRoutes.has(key));
+    },
     onIngressEvent: (event) => ingressHooks.record?.(event),
     onIntents: async (intents, ctx, call): Promise<Receipt> => {
       if (draining) {
@@ -1138,7 +1162,14 @@ export async function createPluginPlatformServer(
         if (allowedRepositories) ctx.markAuthorized(intent, tag ? "tag" :
           typeof ref === "string" && ref.startsWith("refs/heads/") ? "branch" : undefined);
         const workspaceUid = targetWs as unknown as WorkspaceUid;
-        const principal = allowedRepositories && ctx.route.authMode !== "none"
+        if (allowedRepositories && ctx.route.contributionId === "p4") {
+          const recovered = await recoveredP4Run(storage.stateStore, intent, call);
+          if (recovered) {
+            runIds.push(recovered);
+            continue;
+          }
+        }
+        const principal = allowedRepositories && !ctx.machineKey && ctx.route.authMode !== "none"
           ? { ...ctx.principal, scopes: [...ctx.principal.scopes, "review:create", `workspace:${workspaceUid}`] }
           : ctx.principal;
         const res = await pipeline.submitReview({
@@ -1153,7 +1184,10 @@ export async function createPluginPlatformServer(
             head: intent.headRef,
             ...(intent.isFork !== undefined ? { isFork: intent.isFork } : {}),
           },
+        }).catch((error: unknown) => {
+          if (ctx.route.contributionId !== "p4" || !outsideP4View(error)) throw error;
         });
+        if (!res) continue;
         runIds.push(res.runId);
         if (!res.deduplicated) deduplicatedAll = false;
       }
@@ -1163,7 +1197,8 @@ export async function createPluginPlatformServer(
         state: "confirmed",
         at: now(),
         digest: digestStructured({ runIds }),
-        ...(!runIds.length ? { reasonCode: "excluded_push_branch" } : deduplicatedAll ? { reasonCode: "deduplicated" } : {}),
+        ...(!runIds.length ? { reasonCode: ctx.route.contributionId === "p4" ? "p4_outside_view" : "excluded_push_branch" }
+          : deduplicatedAll ? { reasonCode: "deduplicated" } : {}),
       };
     },
     now,
@@ -1257,6 +1292,7 @@ export async function createPluginPlatformServer(
         if (previous) void pluginHost.drain(previous).catch(() => console.error("plugin_generation_drain_failed"));
       }
       loadedConfig = next;
+      configuredAt = now();
       modelBindings = updatedModels;
       outputChannels = updatedOutputs;
       sources = updatedSources;
@@ -1418,8 +1454,16 @@ export async function createPluginPlatformServer(
     };
   }
 
+  const workspaceFiles = workspaceStorage({
+    accounting: { stateStore: storage.stateStore, configStore: storage.configStore, systemCall: makeSystemCall },
+    dataDir: options.dataDir, configDir, scopeUsage: blobStore.scopeUsage, now,
+    ...(options.configPath && { configPath: options.configPath }),
+  });
+  const usage = workspaceUsage(storage.stateStore, workspaceFiles, now, () => configuredAt);
   const adminObservability = createAdminObservabilityService({
     stateStore: storage.stateStore,
+    overviewRuns: usage.overviewRuns,
+    get configuredAt() { return configuredAt; },
     queue: storage.queue,
     pipeline,
     budgetLedger,
@@ -1461,20 +1505,21 @@ export async function createPluginPlatformServer(
     listKnownWorkspaces: () => knownWorkspaces,
     requestVerifier: auth.requestVerifier,
     authorizer: auth.authorizer,
-    getOverview: (ws, principal, authWs, call) => adminObservability.getOverview(ws, principal, authWs, call),
+    getOverview: adminObservability.getOverview,
+    getGlobalOverview: adminObservability.getGlobalOverview,
     listWorkspaces: (authWs, principal) => adminObservability.listWorkspaces(authWs, principal),
+    workspaceRuns: usage.listRuns,
+    workspacePage: async (allowed, principal, query, call) => {
+      const config = loadedConfig;
+      const summaries = await adminObservability.listWorkspaces(allowed, principal, false);
+      const global = principal.scopes.includes("platform_admin") &&
+        Object.keys(config?.plugin_platform.workspaces ?? {}).every((id) => allowed.includes(id));
+      return usage.page(summaries, config, query, global, call);
+    },
     getModels: (ws, authWs) => adminObservability.getModelsView(ws, authWs),
-    listEvents: (input, call) => adminObservability.listIngressEvents({
-      workspaceUid: input.workspaceUid,
-      includeAllWorkspaces: input.workspaceUid === "default",
-      allowedWorkspaces: input.authorizedWorkspaces,
-      ...(input.status ? { status: input.status } : {}),
-      ...(input.limit ? { limit: input.limit } : {}),
-      ...(input.cursor ? { cursor: input.cursor } : {}),
-    }, call),
+    listEvents: adminObservability.listIngressEvents,
     queueOps: {
-      inspect: ({ workspaceUid, canManage, status, limit }, call) =>
-        adminObservability.getQueueView(workspaceUid, canManage, status, limit, call),
+      inspect: adminObservability.getQueueView,
       ...(storage.queue.retryDeadJob ? { retryDeadJob: (input, call) => storage.queue.retryDeadJob!(input, call) } : {}),
       ...(storage.queue.cancelJob ? { cancelJob: (input, call) => storage.queue.cancelJob!(input, call) } : {}),
     },
@@ -1656,6 +1701,7 @@ export async function createPluginPlatformServer(
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
       }
       await hookTrials.flush();
+      await workspaceFiles.stop();
       await pluginHost.dispose();
       await Promise.all([storage.close(), observability.shutdown()]);
     },

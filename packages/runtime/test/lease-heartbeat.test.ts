@@ -5,7 +5,7 @@ import type { QueueLease } from "@aicr/plugin-sdk/contracts/storage";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 
-import { withLeaseHeartbeat } from "../src/jobs/queue-worker.js";
+import { startLeaseHeartbeat, withLeaseHeartbeat } from "../src/jobs/queue-worker.js";
 
 async function claim(ttlMs = 90_000) {
   vi.useFakeTimers();
@@ -27,6 +27,22 @@ afterEach(() => {
 });
 
 describe("lease heartbeat", () => {
+  it("keeps the formal review controller alive through transient renewal and aborts on lease loss", async () => {
+    const input = await claim();
+    const controller = new AbortController();
+    const call = { ...input.call, signal: controller.signal, scope: { ...input.call.scope, signal: controller.signal } };
+    input.renew.mockRejectedValueOnce(new Error("transient"));
+    const heartbeat = startLeaseHeartbeat({ ...input, call }, controller);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(input.renew).toHaveBeenCalledTimes(2);
+    expect(controller.signal.aborted).toBe(false);
+    input.renew.mockRejectedValueOnce(createSdkError(ErrorCode.LostLease, "errors.queue_stale_lease"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(controller.signal.reason).toMatchObject({ code: ErrorCode.LostLease });
+    heartbeat.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([90_000, 300_000])("allows work across a renewed %i ms lease without extending the job deadline", async (ttlMs) => {
     const input = await claim(ttlMs);
     await withLeaseHeartbeat(input, async (call) => {

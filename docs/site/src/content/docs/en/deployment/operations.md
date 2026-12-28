@@ -10,58 +10,24 @@ threat model, backups, and upgrade / rollback.
 
 ## Admin dashboard
 
-Set `admin.username_env` plus either `admin.password_env` or
-`admin.password_hash_env` to enable the built-in dashboard. The dashboard is a
-separate super-admin surface — it does **not** reuse webhook HMAC or trigger
-API keys (see [Authentication & secrets](/en/configuration/authentication/)).
-It pairs observability (statistics, live runs, events) with configuration
-management (the **Config** tab).
+Open `/` or `/admin`. Use the [Admin dashboard and review details](/en/start/dashboard/) to inspect reviews, check budgets and manage configuration.
 
 | Route | Method | Purpose |
 | --- | --- | --- |
-| `/dashboard` and `/` | GET | Serve the embedded SPA |
-| `/api/admin/login` | POST | Returns a Bearer session token |
-| `/api/admin/stats` | GET | All-time, today, this-week, this-month statistics, plus project / provider / recent-run data |
+| `/admin` and `/` | GET | Show the sign-in page or the authorized dashboard |
+| `/api/admin/login` | POST | Validate a username and password, return session details and set the session cookie |
+| `/api/admin/session` | GET | Check the account, permissions and expiry |
+| `/api/admin/overview` | GET | Review workspace activity, health and budget usage |
 
 ### Admin auth
 
-Prefer `password_hash_env` (format `sha256:<hex>`) in production; a raw password
-env is allowed for small internal deployments but is compared with a
-constant-time digest check, rate-limited, and never logged.
+Set `AICR_ADMIN_USERNAME` and either `AICR_ADMIN_PASSWORD_HASH` (preferred) or `AICR_ADMIN_PASSWORD` in the service environment. For scripts, configure a separate `AICR_PLATFORM_ADMIN_TOKEN` and send it as an Admin API bearer token. See [Authentication & secrets](/en/configuration/authentication/).
+
+The default cookie session lifetime is `28800` seconds (8 hours). Set `plugin_platform.admin.session_ttl_seconds` to an integer from `60` to `2592000`. If the whole `plugin_platform.admin` section is absent, the server checks `AICR_ADMIN_SESSION_TTL_SECONDS` before using the default.
 
 ### Config secret sealing
 
-Literal credentials published to the database configuration source (the
-`api_key`/`token`/`webhook_url`/… siblings of the `*_env` fields) are sealed
-with AES-256-GCM before they are written — revisions, runtime snapshots and
-their backups hold only ciphertext. Set `AICR_CONFIG_SECRETS_KEY` (32 bytes,
-hex or base64) on every replica that publishes or activates such configuration;
-publishing a literal without it fails closed (`secrets_key_missing`), and a
-replica missing the key refuses to activate sealed configuration
-(`config_unavailable` / 503 until fixed). Env-reference-only deployments need
-no key. To rotate: generate a new key into `AICR_CONFIG_SECRETS_KEY` and move
-the old one to `AICR_CONFIG_SECRETS_KEY_PREVIOUS` (comma-separated,
-decrypt-only); new writes use the new key, historical revisions keep working.
-Store backups are safe to copy off-host but still protect the unsealed
-remainder; the sealing key itself never enters the store.
-
-Generate a key:
-
-```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-```
-
-:::caution[Session TTL is in seconds]
-The admin session TTL field is `session_ttl_seconds` (default `86400` = 24 hours).
-A field named `session_ttl_minutes` is **ignored**. If you copy an older example
-that uses minutes, your sessions will not expire at the interval you expect.
-:::
-
-Generate a sha256 password hash:
-
-```bash
-node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(process.argv[1]).digest('hex'))" 'your-password'
-```
+When deploying configuration with sealed credentials, provide the same `AICR_CONFIG_SECRETS_KEY` to every replica. Back up the key separately and retain the matching key for each restorable revision. A different key cannot decrypt a previous snapshot. Keep credentials out of command arguments, logs and source control.
 
 ## Prometheus metrics
 
@@ -101,9 +67,16 @@ plugin_platform:
     connection_env: AICR_DATABASE_URL
 ```
 
-Both backends use the same review and job execution logic. Replicas sharing
-PostgreSQL also need access to the same authorized content storage and keys.
-Set the connection string in the service environment. [Storage](/en/configuration/storage/)
+The server reads the connection string from the service environment. At startup, it takes a PostgreSQL transaction lock and creates missing platform tables and indexes. The database role needs permission to perform that initialization. A connection or schema error stops startup. Test upgrades on a restored copy first. Creating missing objects does not upgrade incompatible existing columns.
+
+Changing the backend leaves the contents of `platform.sqlite` behind. Before switching:
+
+1. Pause incoming events, drain queued reviews, deliveries and background jobs, then stop all writers. Reconcile outstanding receipts.
+2. Back up the transaction store, configuration, content and keys together. Keep the original SQLite database available for rollback.
+3. For continuity, verify the offline transfer of the state, configuration generations, jobs and deduplication records to the target store. If there is no tested transfer plan, keep the existing backend or plan a fresh start with an explicit event boundary.
+4. Start one replica. Check its active generation, review history, queue and access to the shared content before resuming ingress and starting the other replicas.
+
+The local `aicr migrate` command only inspects or initializes SQLite. See [Storage](/en/configuration/storage/).
 
 ## Secret scrubber
 
@@ -163,11 +136,11 @@ over the system Docker socket when possible.
 
 ## Data directory backup
 
-Back up the three mounted data volumes. They contain everything AICR persists:
+Verify the actual mounts before taking a backup. If you use PostgreSQL, take a consistent database backup in addition to these volumes. Restore the matching content, configuration and keys with that backup.
 
 | Volume | Container path | What it holds |
 | --- | --- | --- |
-| `aicr-data` | `/app/data` | SQLite store, run history, queue state |
+| `aicr-data` | `/app/data` | Content blobs, indexes and, on SQLite, `platform.sqlite` with the review and queue state |
 | `aicr-workspaces` | `/app/workspaces` | Cloned repo / checkout caches |
 | `aicr-logs` | `/app/logs` | Application log files |
 
@@ -182,9 +155,7 @@ docker run --rm -v aicr-data:/data -v "$PWD/backup:/backup" alpine \
 those up separately. They are not part of the named volumes.
 
 :::tip[Restore order]
-Stop the container, restore the three volumes, then start the container again.
-The SQLite store carries run state, so restoring it while the server is running
-will produce a torn state.
+Stop all writers. Restore the volumes and the database to a consistent point before starting the service.
 :::
 
 ## Upgrade and rollback
@@ -203,8 +174,56 @@ Restart for config-only changes:
 docker restart aicr
 ```
 
-Rollback works the same way in reverse: keep the previous image tag around, and
-`docker run` the old image against the same volumes. Because state lives in the
-volumes (not the image), an image rollback does not lose run history as long as
-the SQLite schema has not migrated forward irreversibly — so before deploying a
-new image that ships a schema migration, snapshot the `aicr-data` volume.
+Keep a compatible image and a consistent backup. Check the database, report
+format, configuration and object format separately before rolling back.
+The standard image embeds its filesystem reader. Prefer v1.2.10 or later for
+volumes that contain compressed objects.
+
+If the target is v1.2.9 and the other formats are compatible, use the current
+image's [offline export](/en/reference/cli/#export-blobs) before switching.
+
+1. Drain the queue, stop every writer and take a consistent backup. Mount
+   the current data volume at `/app/data`. Run
+   `docker run --rm -v aicr-data:/app/data "$CURRENT_IMAGE" export-blobs --data-dir /app/data --preview`
+   with your actual volume name and current image tag.
+2. If `compressed` is zero, skip the export. Otherwise allow for
+   `expandedBytes` plus metadata, directories and free inodes. Unchanged files
+   use hard links where possible. Reserve `unchangedBytes` too if the volume
+   requires copies. Replace `--preview` with `--apply`. The command omits
+   deleted, revoked and expired objects. A corrupt object or missing live key
+   stops publication.
+3. With writers still stopped, rename `blobs/objects` to an unused backup
+   name and `blobs/objects-v1.2.9` to `blobs/objects`. Keep the current
+   `keys` and `deletion-ledger`. Verify a replay on an isolated copy before
+   starting the old image. If the switch fails before any writes, restore the
+   original directory name.
+4. Once a writer resumes, every inactive tree is stale. Never switch back to
+   it. The current image can read both formats. Retire the obsolete tree
+   according to the backup and deletion policy.
+
+## Podman release retention
+
+For deployments using `deploy.sh`, Podman overlay storage, SQLite and a
+Quadlet service, run retention as a separate, post-verification step. It
+requires Python 3 and `flock` on the host. Verify the public endpoint,
+configuration and business behavior first. Keep the version tags and test
+the two rollback paths, including object format compatibility.
+
+Run from the deployment root with the same `AICR_*` settings as the rollout.
+The first command only previews the plan. Supply the verified release ID and
+the reviewed `planId` to apply it.
+
+```bash
+bash deploy.sh retain
+bash deploy.sh retain --verified-release "$RELEASE_ID" --plan-id "$PLAN_ID" --apply
+```
+
+Check `keep`, `rollbackBackups`, `removeDirectories`, `removeImages` and
+`skipped`. The script keeps the active release and the two newest verified
+historical releases with complete backup sets. It rechecks local health,
+readiness, container mounts, image references and file identities. A changed
+plan needs a new preview. It leaves unrecognized directories, nonempty
+staging data, containers, volumes and shared images alone. It removes only
+the listed image IDs with [Podman’s `--no-prune` option](https://docs.podman.io/en/v5.4.2/markdown/podman-rmi.1.html#no-prune).
+Record the actual retained versions and `freeDelta`, the change in free
+bytes on the deployment filesystem. Other writes can affect that measurement.

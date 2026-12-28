@@ -13,9 +13,7 @@ API keys are never combined on the same request.
 | Server API key | Global | `/triggers/*` routes (P4, SVN, custom scripts) | `server.auth.api_key_env` |
 | Workspace API key | Per-workspace | Same as server key, but workspace-scoped | `workspaces.instances.<id>.auth.api_key_env` |
 
-The admin dashboard (observability and configuration management) has a
-**separate** super-admin login (`admin.*`) and does not reuse webhook HMAC or
-trigger API keys.
+The [Admin dashboard](/en/start/dashboard/) uses a separate administrator account configured in the service environment.
 
 :::caution[Endpoint mapping]
 `/webhooks/*` (Gitea, Forgejo, GitHub, GitLab) are protected **only by HMAC**.
@@ -100,12 +98,12 @@ Configure `AICR_ADMIN_USERNAME` together with `AICR_ADMIN_PASSWORD_HASH` (recomm
 - Unauthenticated requests to `GET /` and `GET /admin` render only the bilingual sign-in view (`#login-view`) and expose no plugin lists, mounted routes, template names, workspace names, config generations, or runtime data.
 - `POST /api/admin/login` verifies credentials with failure throttling and redacted audit logging, stores only the SHA-256 digest of the session ID in the transactional `admin_sessions` collection, and issues an `HttpOnly; SameSite=Lax; Path=/` cookie (automatically adding `Secure` over HTTPS or `X-Forwarded-Proto: https`).
 - `POST /api/admin/logout` revokes the session and clears the cookie; `GET /api/admin/session` returns the signed-in principal, role, authorized workspaces, and expiry (HTTP 401 when unauthenticated).
-- Cookie-authenticated mutating requests (`POST`/`PUT`/`DELETE`/`PATCH`) enforce Same-Origin/CSRF checks. Every `/api/admin/*` endpoint enforces workspace authorization and accepts both session cookies and `Authorization: Bearer <token>`.
+- Cookie-authenticated changes require same-origin CSRF checks. Workspace operations also require permission in the selected workspace, whether the request uses a cookie or an administrator token.
 
 Prefer `AICR_ADMIN_PASSWORD_HASH` (`scrypt:<salt>:<hex>` or `sha256:<hex>`, verified with constant-time comparison) in production; repeated failures trigger per-IP/account throttling (HTTP 429), and raw passwords or session IDs are never written to logs or storage.
 
 :::note[Session TTL]
-The persisted admin session TTL is configured via `plugin_platform.admin.session_ttl_seconds` (default `28800` seconds = 8 hours, range `60..2592000`), and falls back to `AICR_ADMIN_SESSION_TTL_SECONDS` when omitted from `config.yaml`.
+Set `plugin_platform.admin.session_ttl_seconds` to `60`–`2592000` seconds. If the `admin` section exists but omits this field, the default is `28800` seconds (8 hours). Only when the whole `plugin_platform.admin` section is absent does the service check `AICR_ADMIN_SESSION_TTL_SECONDS` before applying the default.
 :::
 
 ## Secrets: `.env` vs `config.yaml`
@@ -124,9 +122,9 @@ Literals are the right tool for the **database configuration source**: values
 published there are sealed with AES-256-GCM before they are written, so
 revisions and runtime snapshots hold only ciphertext. Sealing uses the
 deployment-owned `AICR_CONFIG_SECRETS_KEY` env var (32 bytes, hex or base64);
-publishing a literal without it fails closed with `secrets_key_missing`, and
-`AICR_CONFIG_SECRETS_KEY_PREVIOUS` keeps retired keys decryptable during
-rotation. Literals in a private file configuration work too but stay
+publishing a literal requires a valid key. Keep each previous key separately
+for its matching backups. The service uses only the active key.
+Literals in a private file configuration work too but stay
 plaintext in that file — your own operational risk, same as a `.env`.
 
 ```text

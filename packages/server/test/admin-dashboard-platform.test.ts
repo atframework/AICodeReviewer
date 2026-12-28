@@ -366,6 +366,10 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       const cards = await (await api("improvements?workspace=all&category=tool")).json();
       expect(cards).toMatchObject({ total: 1, items: [{ cardId: visible.cardId }] });
       expect(JSON.stringify(cards)).not.toContain(hidden.cardId);
+      const empty = await (await api("improvements?workspace=all&project=docs-sandbox")).json();
+      expect(empty).toMatchObject({ items: [], total: 0, summary: { total: 0, open: 0, recurred: 0 } });
+      expect((await api("improvements/" + visible.cardId + "/resolve?workspace=all", { version: 1 })).status).toBe(403);
+      expect((await api("improvements?workspace=docs-sandbox")).status).toBe(403);
       expect((await api("improvements/" + hidden.cardId + "?workspace=payments-core")).status).toBe(403);
       const fix = { note: "fixed", verification: "replayed", verifiedVersion: "1.2.0", version: 1 };
       const resolve = (card: string) => api("improvements/" + card + "/resolve?workspace=payments-core", fix);
@@ -374,6 +378,25 @@ describe("Stage A1+A2 — Full Platform Admin Control Plane, Redacted Ops APIs, 
       expect((await resolve(visible.cardId)).status).toBe(409);
       const log = await (await api("audit?workspace=all&type=improvement")).json();
       expect(log).toMatchObject({ total: 1, items: [{ target: visible.cardId, action: "resolve" }] });
+      const active = await (await api("improvements/" + visible.cardId + "/reopen?workspace=payments-core", { version: 2 })).json() as { version: number };
+      expect(active.version).toBe(3);
+      const batch = (items: { cardId: string; version: number }[]) => api("improvements/batch/reply?workspace=payments-core", {
+        items, note: "contacted maintainer, password=must-not-surface",
+      });
+      const item = { cardId: visible.cardId, version: 3 };
+      expect((await batch([item, { cardId: hidden.cardId, version: 1 }])).status).toBe(403);
+      expect((await batch([item, item])).status).toBe(400);
+      expect(await (await batch([item])).json()).toEqual({ updated: 1 });
+      expect((await batch([item])).status).toBe(409);
+      const matched = await (await api("improvements?workspace=all&source=tools&category=tool&severity=medium&query=maintainer")).json();
+      expect(matched).toMatchObject({ total: 1, summary: { total: 1, open: 1 }, items: [{ version: 4 }] });
+      expect(JSON.stringify(matched)).not.toContain("must-not-surface");
+      const evidence = await (await api("improvements/" + visible.cardId + "?workspace=payments-core")).json();
+      expect(evidence).toMatchObject({ receipts: [{ sequence: 1 }], records: [] });
+      expect(await (await api("improvements/" + visible.cardId + "/task?workspace=payments-core", { version: 4, note: "fix parser" })).json())
+        .toMatchObject({ version: 5 });
+      const task = await (await api("improvements/" + visible.cardId + "?workspace=payments-core")).json();
+      expect(task).toMatchObject({ assessment: { task: { state: "pending" } } });
       expect((await api("audit?workspace=docs-sandbox")).status).toBe(403);
       expect(await (await api("audit?workspace=all&type=config")).json()).toMatchObject({
         items: expect.arrayContaining([expect.objectContaining({ action: "publish", target: "gen-1" })]),

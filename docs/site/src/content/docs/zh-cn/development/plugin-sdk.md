@@ -17,6 +17,10 @@ AICodeReviewer 新插件平台将模型、代码仓、触发入口、评审策�
 | `@aicr/plugin-sdk/resources` | 双语语言包一致性校验 `validateBilingualParity` 与单遍安全模板渲染 `renderSafeSinglePass` |
 | `@aicr/plugin-sdk/testing` | 独立插件测试宿主工具，用于在空白项目中校验插件声明、权限边界与协议契约 |
 
+源码接口的 `RevisionSet.headAuthor` 和 `RevisionSet.hasVisibleChanges` 均为可选字段。
+仅在可以从源端核实作者和授权视图内的变更文件时填写。P4 适配器从已提交的 CL 读取这两项。
+省略字段时沿用原有行为。
+
 ## 编写独立插件
 
 下例的 HTTP 入口只使用为当前通道批准的受限出口。在 `aicr.plugin.json` 中声明 `output` 端口的 `webhook` 贡献，把 `channel` 绑定到获准的通道 ID。宿主提供报告、应用当前预算，在发送前冻结请求。仅当绑定支持状态查询时才公开 `reconcile`。
@@ -47,6 +51,14 @@ export default definePlugin<{ channel: BindingId }>({
   },
 });
 ```
+
+## 模型端点
+
+直接挂载 `aicr.model.providers` 时，每种协议只注册一个 `modelProvider` 端口 ID。
+如果 `providers` 中多条记录的 `kind` 相同，请为每条记录指定不同的 `bindingRef`。
+调用 `capabilities` 时传入此别名，校验、流式请求和普通请求通过 `ModelRequest.bindingRef`
+传入别名，`modelRef` 保留上游模型 ID。缺少别名或别名未知时，插件会在发送请求前拒绝调用。
+每种协议只有一个端点时仍可省略别名。
 
 ## 评审结果与投递钩子
 

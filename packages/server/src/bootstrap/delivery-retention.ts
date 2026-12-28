@@ -34,9 +34,9 @@ export async function purgeDeliveryDetails(
         }
         if (collection === DELIVERY_MEDIA && state !== "unknown") {
           mutations.push({ ...owner, op: "delete" });
-        } else if (state === "pending" && cleanup && intent) {
+        } else if (state === "pending") {
           // A queued but never dispatched payload cannot be reconstructed after its cutoff.
-          mutations.push({ ...owner, op: "put", value: { ...delivery, intent: { ...intent, lastState: "rejected" },
+          mutations.push({ ...owner, op: "put", value: { ...delivery, ...(intent && { intent: { ...intent, lastState: "rejected" } }),
             state: "rejected", reasonCode: "details_expired" } });
         }
         if (mutations.length) await store.commit({ preconditions: [guard, owner], mutations }, call);

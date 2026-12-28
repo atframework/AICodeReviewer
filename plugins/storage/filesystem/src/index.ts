@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as yieldToIo, setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { deflateRaw, inflateRawSync } from "node:zlib";
 
@@ -11,6 +11,7 @@ import {
   digestStructured,
   ErrorCode,
   Port,
+  SdkError,
   type BodyRef,
   type ContributionId,
   type Receipt,
@@ -84,14 +85,18 @@ export class LocalKeyAndDeletionService {
   private readonly keyDir: string;
   private readonly ledgerDir: string;
   private readonly now: () => number;
+  private readonly inspectOnly: boolean;
   private seq = 0;
 
-  constructor(options: { readonly keyStoreDir: string; readonly deletionLedgerDir: string; readonly now?: () => number }) {
+  constructor(options: { readonly keyStoreDir: string; readonly deletionLedgerDir: string; readonly now?: () => number; readonly inspectOnly?: boolean }) {
     this.keyDir = options.keyStoreDir;
     this.ledgerDir = options.deletionLedgerDir;
+    this.now = options.now ?? Date.now;
+    this.inspectOnly = options.inspectOnly === true;
+    // An offline export must honor the ledger without replaying it into the source.
+    if (this.inspectOnly) return;
     mkdirSync(this.keyDir, { recursive: true });
     mkdirSync(this.ledgerDir, { recursive: true });
-    this.now = options.now ?? Date.now;
     this.replayDeletionLedger();
   }
 
@@ -197,7 +202,7 @@ export class LocalKeyAndDeletionService {
   private assertLedgerAllowsScope(scope: string, currentMs: number): void {
     const dir = this.ledgerPath(scope, "scope");
     if (existsSync(join(dir, "revoked.json"))) {
-      rmSync(this.keyPath(scope), { recursive: true, force: true });
+      if (!this.inspectOnly) rmSync(this.keyPath(scope), { recursive: true, force: true });
       throw createSdkError(ErrorCode.Denied, "errors.key_revoked", { args: { scope } });
     }
     if (currentMs >= this.scopeCutoff(dir)) {
@@ -240,6 +245,7 @@ interface StoredBlobEnvelope {
 
 export interface FilesystemBlobStoreHandle {
   readonly blobStore: BlobStore;
+  scopeUsage(): { at: number; bytes: ReadonlyMap<string, number>; partial?: boolean } | undefined;
   readonly keyService: LocalKeyAndDeletionService;
   getUploadScope(uploadId: string): string | undefined;
   readonly purgeAdapter: {
@@ -254,6 +260,130 @@ const BLOB_CIPHERTEXT_FILE = "body.enc";
 const UPLOAD_STAGING_AGE_MS = 300_000;
 const compress = promisify(deflateRaw);
 
+function encryptPayload(payload: Buffer, key: Buffer) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(payload), cipher.final()]);
+  return { encrypted, ivHex: iv.toString("hex"), authTagHex: cipher.getAuthTag().toString("hex") };
+}
+
+function readPayload(objectDir: string, meta: StoredBlobEnvelope, key: Buffer) {
+  const encrypted = readFileSync(join(objectDir, BLOB_CIPHERTEXT_FILE));
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(meta.ivHex, "hex"));
+  decipher.setAuthTag(Buffer.from(meta.authTagHex, "hex"));
+  const payload = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  let plaintext = payload;
+  if (meta.compression !== undefined) {
+    try {
+      if (meta.compression !== "deflate-raw" || !Number.isSafeInteger(meta.byteLength) || meta.byteLength <= 0) {
+        throw new Error("Invalid compressed blob metadata");
+      }
+      plaintext = inflateRawSync(payload, { maxOutputLength: meta.byteLength });
+    } catch (cause) {
+      throw createSdkError(ErrorCode.InternalError, "errors.blob_corrupted", { args: { version: meta.version }, cause });
+    }
+  }
+  const actualDigest = createHash("sha256").update(plaintext).digest("hex");
+  if (actualDigest !== meta.digest || plaintext.length !== meta.byteLength) {
+    throw createSdkError(ErrorCode.InternalError, "errors.blob_corrupted", { args: { version: meta.version } });
+  }
+  return plaintext;
+}
+
+function safeVersionName(version: string): string {
+  if (!/^v-[a-f0-9]+(?:-[a-f0-9]+)*$/u.test(version)) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.blob_invalid_version", { args: { version } });
+  }
+  return version;
+}
+
+/**
+ * Offline only, with every writer stopped. Stage an alternate object tree for
+ * the v1.2.9 reader. Keep the current keys, deletion ledger and DB in place.
+ */
+export async function exportRollbackObjects(rootDir: string, apply = false) {
+  const objects = join(rootDir, "objects");
+  const keyStoreDir = join(rootDir, "keys");
+  const deletionLedgerDir = join(rootDir, "deletion-ledger");
+  const destination = join(rootDir, "objects-v1.2.9");
+  for (const dir of [objects, keyStoreDir, deletionLedgerDir]) {
+    if (!lstatSync(dir).isDirectory()) throw new Error("invalid_blob_directory");
+  }
+  if (apply && lstatSync(destination, { throwIfNoEntry: false })) throw new Error("rollback_export_exists");
+  const before = lstatSync(objects, { bigint: true });
+  const keys = new LocalKeyAndDeletionService({ keyStoreDir, deletionLedgerDir, inspectOnly: true });
+  const staging = apply ? mkdtempSync(join(rootDir, ".export-")) : undefined;
+  const totals = { compressed: 0, unchanged: 0, excluded: 0, expandedBytes: 0, unchangedBytes: 0, copiedBytes: 0 };
+  try {
+    for (const entry of readdirSync(objects, { withFileTypes: true })) {
+      const version = safeVersionName(entry.name);
+      const dir = join(objects, version);
+      if (!entry.isDirectory()) throw new Error("invalid_blob_directory");
+      if (keys.isVersionDeleted(version)) { totals.excluded++; continue; }
+      if (!lstatSync(join(dir, BLOB_METADATA_FILE)).isFile()) throw new Error("invalid_blob_metadata");
+      const meta = readJsonFile<StoredBlobEnvelope>(dir);
+      if (!meta || meta.version !== version) throw new Error("invalid_blob_metadata");
+      if (meta.expiresAt !== undefined && meta.expiresAt <= Date.now()) { totals.excluded++; continue; }
+      let key: Buffer;
+      try {
+        key = keys.resolveDecryptKey(meta.scope);
+      } catch (error) {
+        if (error instanceof SdkError && (error.code === ErrorCode.Expired || error.messageKey === "errors.key_revoked")) {
+          totals.excluded++;
+          continue;
+        }
+        throw error;
+      }
+      if (!lstatSync(join(dir, BLOB_CIPHERTEXT_FILE)).isFile()) throw new Error("invalid_blob_body");
+      const plaintext = readPayload(dir, meta, key);
+      if (meta.compression) {
+        totals.compressed++;
+        totals.expandedBytes += plaintext.byteLength;
+      } else {
+        totals.unchanged++;
+        totals.unchangedBytes += plaintext.byteLength;
+      }
+      if (!staging) continue;
+      const target = join(staging, version);
+      mkdirSync(target, { mode: 0o700 });
+      if (!meta.compression) {
+        // Published files are immutable. Two links survive removal of either tree.
+        for (const file of [BLOB_METADATA_FILE, BLOB_CIPHERTEXT_FILE]) {
+          const source = join(dir, file);
+          const dest = join(target, file);
+          try {
+            linkSync(source, dest);
+          } catch (error) {
+            // Some shared volumes and Windows sandboxes disable hard links.
+            if (!["EPERM", "EXDEV", "EMLINK", "ENOSYS", "ENOTSUP", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+            copyFileSync(source, dest, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+            totals.copiedBytes += lstatSync(dest).size;
+          }
+        }
+        continue;
+      }
+      const { encrypted, ivHex, authTagHex } = encryptPayload(plaintext, key);
+      const legacy = { ...meta, ivHex, authTagHex };
+      delete legacy.compression;
+      writeFileSync(join(target, BLOB_CIPHERTEXT_FILE), encrypted, { mode: 0o600, flush: true });
+      writeFileSync(join(target, BLOB_METADATA_FILE), JSON.stringify(legacy), { mode: 0o600, flush: true });
+      readPayload(target, legacy, key);
+    }
+    if (staging) {
+      // This catches an accidental publication or purge during the walk. The
+      // operator must still keep all writers stopped through the switch.
+      const after = lstatSync(objects, { bigint: true });
+      if (before.ino !== after.ino || before.mtimeNs !== after.mtimeNs) throw new Error("rollback_source_changed");
+      if (!await renamePublishedDirectory(staging, destination, () => existsSync(destination))) {
+        throw new Error("rollback_export_exists");
+      }
+    }
+    return { destination, ...totals };
+  } finally {
+    if (staging) rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): FilesystemBlobStoreHandle {
   const rootDir = resolve(config.rootDir);
   const uploadsDir = join(rootDir, "uploads");
@@ -262,6 +392,7 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
   mkdirSync(objectsDir, { recursive: true });
 
   const now = config.now ?? Date.now;
+  let measured: ReturnType<FilesystemBlobStoreHandle["scopeUsage"]>;
   const keyService = new LocalKeyAndDeletionService({
     keyStoreDir: config.keyStoreDir ?? join(rootDir, "keys"),
     deletionLedgerDir: config.deletionLedgerDir ?? join(rootDir, "deletion-ledger"),
@@ -269,13 +400,6 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
   });
 
   const activeUploads = new Map<string, { readonly meta: BlobUpload; readonly createdAt: number; readonly parts: Map<number, { readonly ref: string; readonly body: Uint8Array; readonly digest: string }> }>();
-
-  function safeVersionName(version: string): string {
-    if (!/^v-[a-f0-9]+(?:-[a-f0-9]+)*$/u.test(version)) {
-      throw createSdkError(ErrorCode.InvalidContract, "errors.blob_invalid_version", { args: { version } });
-    }
-    return version;
-  }
 
   async function deleteObject(version: string): Promise<void> {
     const safeVersion = safeVersionName(version);
@@ -345,10 +469,7 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
       const packed = text && plaintext.length >= 4096 ? await compress(plaintext, { level: 1 }) : undefined;
       const compressed = packed && packed.length < plaintext.length ? packed : undefined;
       const key = await keyService.getOrCreateScopeKey(upload.meta.scope, upload.meta.expiresAt);
-      const iv = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", key, iv);
-      const encrypted = Buffer.concat([cipher.update(compressed ?? plaintext), cipher.final()]);
-      const authTag = cipher.getAuthTag();
+      const { encrypted, ivHex, authTagHex } = encryptPayload(compressed ?? plaintext, key);
 
       const envelope: StoredBlobEnvelope = {
         version,
@@ -357,8 +478,8 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         digest,
         byteLength: plaintext.byteLength,
         ...(compressed ? { compression: "deflate-raw" } : {}),
-        ivHex: iv.toString("hex"),
-        authTagHex: authTag.toString("hex"),
+        ivHex,
+        authTagHex,
         createdAt: now(),
         ...(upload.meta.expiresAt !== undefined ? { expiresAt: upload.meta.expiresAt } : {}),
       };
@@ -421,25 +542,7 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
         throw createSdkError(ErrorCode.Expired, "errors.blob_expired", { args: { version: safeVer } });
       }
       const key = keyService.resolveDecryptKey(meta.scope);
-      const encrypted = readFileSync(join(objectDir, BLOB_CIPHERTEXT_FILE));
-      const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(meta.ivHex, "hex"));
-      decipher.setAuthTag(Buffer.from(meta.authTagHex, "hex"));
-      const payload = Buffer.concat([decipher.update(encrypted), decipher.final()]);
-      let plaintext = payload;
-      if (meta.compression !== undefined) {
-        try {
-          if (meta.compression !== "deflate-raw" || !Number.isSafeInteger(meta.byteLength) || meta.byteLength <= 0) {
-            throw new Error("Invalid compressed blob metadata");
-          }
-          plaintext = inflateRawSync(payload, { maxOutputLength: meta.byteLength });
-        } catch (cause) {
-          throw createSdkError(ErrorCode.InternalError, "errors.blob_corrupted", { args: { version: safeVer }, cause });
-        }
-      }
-      const actualDigest = createHash("sha256").update(plaintext).digest("hex");
-      if (actualDigest !== meta.digest || plaintext.length !== meta.byteLength) {
-        throw createSdkError(ErrorCode.InternalError, "errors.blob_corrupted", { args: { version: safeVer } });
-      }
+      const plaintext = readPayload(objectDir, meta, key);
       if (input.range) {
         if (input.range.unit === "lines") {
           const lines = plaintext.toString("utf8").split(/\r?\n/u);
@@ -481,16 +584,35 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
 
     async sweep(beforeMs, call): Promise<Receipt> {
       let sweptCount = 0;
+      let visited = 0;
+      let partial = false;
+      // Reuse the retention walk. Ciphertext size reflects compression, unlike
+      // byteLength, and no plaintext or key needs to be read for accounting.
+      const bytes = !measured || now() - measured.at >= 900_000 ? new Map<string, number>() : undefined;
       // 1. Clean expired objects and replayed deletions
       for (const { version, meta } of storedObjects()) {
+        if (++visited % 256 === 0) await yieldToIo();
         const shouldRemove =
           keyService.isVersionDeleted(version) ||
           (meta.expiresAt !== undefined && meta.expiresAt <= beforeMs);
         if (shouldRemove) {
           await deleteObject(version);
           sweptCount += 1;
+        } else if (bytes) {
+          const dir = join(objectsDir, version);
+          try {
+            const body = lstatSync(join(dir, BLOB_CIPHERTEXT_FILE), { throwIfNoEntry: false });
+            const record = lstatSync(join(dir, BLOB_METADATA_FILE), { throwIfNoEntry: false });
+            if (body?.isFile() && record?.isFile()) {
+              bytes.set(meta.scope, (bytes.get(meta.scope) ?? 0) + body.size + record.size);
+            } else partial = true;
+          } catch {
+            // Accounting errors must not interrupt data expiry.
+            partial = true;
+          }
         }
       }
+      if (bytes) measured = { at: now(), bytes, partial };
       // 2. Clean orphaned incomplete uploads older than beforeMs
       for (const [uploadId, entry] of activeUploads.entries()) {
         if (entry.createdAt + UPLOAD_STAGING_AGE_MS <= beforeMs) {
@@ -532,6 +654,7 @@ export function createFilesystemBlobStore(config: FilesystemBlobStoreConfig): Fi
 
   return {
     blobStore, keyService,
+    scopeUsage: () => measured,
     getUploadScope: (id) => activeUploads.get(id)?.meta.scope,
     purgeAdapter: {
       backendId: "filesystem",

@@ -10,6 +10,7 @@ import { digestStructured } from "@aicr/plugin-sdk";
 import { formatDeliveryNotice, reportAnchor } from "@aicr/plugin-sdk/contracts/output";
 import { createTestCall, createTestScope } from "@aicr/plugin-sdk/testing";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
+import { shouldDeliverReview } from "@aicr/review";
 import { parsePluginPlatformConfig } from "@aicr/runtime";
 
 import { configureOutputChannels } from "../src/bootstrap/output-channels.js";
@@ -139,6 +140,11 @@ it("keeps the managed issue open through incomplete and skipped reports until a 
     });
     const plugin = resolution.resolveOutputPlugin!("team", target!)!;
     const call = createTestCall({ scope: createTestScope({ workspaceUid: "team", workspaceId: "team" }) });
+    const skip = { ...target!, skipWithoutFindings: true };
+    expect(skip.managedIssue).toBe(true);
+    expect(shouldDeliverReview(skip, { findings: [], uncoveredNodes: ["verify"] })).toBe(false);
+    expect(shouldDeliverReview(skip, { findings, uncoveredNodes: ["verify"] })).toBe(true);
+    expect(shouldDeliverReview({ ...skip, managedIssue: false }, { findings: [], uncoveredNodes: ["verify"] })).toBe(true);
     for (const index of reviews.keys()) {
       const intent = await plugin.prepare({
         resultRef: String(index), resultVersion: "1", target: target!.destination, action: "send", policy: {},

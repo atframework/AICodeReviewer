@@ -107,6 +107,36 @@ export interface ReusedAttemptOrigin {
   readonly seq?: number;
 }
 
+/** Bounded, redacted facts for list views. Payloads and access-scoped
+ * projections stay behind the audited content endpoint. */
+export interface TimelineSummary {
+  readonly tool?: string;
+  readonly callKey?: string;
+  readonly target?: string;
+  readonly failed?: boolean;
+  readonly skipped?: boolean;
+  readonly truncated?: boolean;
+  readonly bytes?: number;
+  readonly exitCode?: number;
+  readonly matches?: number;
+  readonly packed?: number;
+  readonly count?: number;
+  readonly model?: string;
+  readonly phase?: string;
+  readonly elapsedMs?: number;
+  readonly input?: number;
+  readonly output?: number;
+  readonly cacheRead?: number;
+  readonly cacheWrite?: number;
+  readonly estimate?: number;
+  readonly window?: number;
+  readonly inputLimit?: number;
+  readonly before?: number;
+  readonly after?: number;
+  readonly parts?: Partial<Record<"system" | "tools" | "files" | "skills" | "knowledge" | "results" | "history", number>>;
+  readonly includedCalls?: readonly string[];
+}
+
 export interface TimelineEventHeader {
   readonly runId: string;
   readonly seq: number;
@@ -124,6 +154,7 @@ export interface TimelineEventHeader {
   readonly bodyRef?: string;
   readonly digest?: string;
   readonly redactions?: readonly string[];
+  readonly summary?: TimelineSummary;
 }
 
 export interface LiveObserver {

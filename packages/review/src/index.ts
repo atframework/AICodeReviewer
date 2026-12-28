@@ -1,5 +1,7 @@
 export {
   checkSourceEventConflict,
+  computeSourceEventKey,
+  readSourceAdmission,
   computeAdmissionKeys,
   type AdmissionKeys,
   type SourceEventAdmissionRecord,
@@ -16,6 +18,7 @@ export {
 export {
   REVIEW_DETAIL_COLLECTIONS,
   ReviewPipeline,
+  shouldDeliverReview,
   normalizedKnowledgeTextKey,
   type DeliveryRecord,
   type ReviewFindingRecord,

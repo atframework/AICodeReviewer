@@ -44,6 +44,8 @@ export interface ReviewOperationRequest {
 }
 
 export interface ReviewOperationHooks {
+  /** Retain the admitted result policy across model execution and both result gates. */
+  pinResult?(snapshot: ReviewHookSnapshot, call: Call): { snapshot: ReviewHookSnapshot; release(): Promise<void> };
   commitAdmission?(runId: string, change: StateCommit, call: Call): Promise<void>;
   observe?(request: Pick<ReviewOperationRequest, "operation" | "input"> &
     { outcome: Outcome<ReviewHookResult>; executed: boolean }, call: Call): void;

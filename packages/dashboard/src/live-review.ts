@@ -10,8 +10,10 @@ import { mountOpsPanels } from "./ops-panels.js";
 import { mountInventory } from "./inventory-panel.js";
 import { mountHookChain } from "./hook-chain.js";
 import { mountReviewDiagram } from "./review-diagram.js";
+import { contextEvent, contextStrip, createLiveIndex, eventIcons, eventInspector, eventLabel, foldable, stateOf } from "./live-timeline.js";
 
 interface ReviewItem {
+  readonly workspaceUid?: string;
   readonly runId: string;
   readonly status: string;
   readonly repositoryId: string;
@@ -218,6 +220,9 @@ function mountDashboardApp() {
   const shadowWrap = element("#review-shadow-wrap");
   const shadowNodes = element("#review-shadow-nodes");
   const eventFilter = element<HTMLSelectElement>("#review-event-filter");
+  const agentFilter = element<HTMLSelectElement>("#review-agent-filter");
+  const stateFilter = element<HTMLSelectElement>("#review-state-filter");
+  const contextPanel = element("#review-context");
   const followToggle = element<HTMLButtonElement>("#review-follow-toggle");
   const events = element("#review-events");
   const eventSearch = element<HTMLInputElement>("#event-search");
@@ -232,11 +237,17 @@ function mountDashboardApp() {
   const inputNode = element<HTMLSelectElement>("#review-input [name=node]");
   const inputKind = element<HTMLSelectElement>("#review-input [name=kind]");
   const inputText = element<HTMLTextAreaElement>("#review-input [name=text]");
-  const inputButton = element<HTMLButtonElement>("#review-input button");
+  const inputButton = element<HTMLButtonElement>("#review-input button[type=submit]");
+  const inputModal = element<HTMLDialogElement>("#review-input-modal");
+  const openInput = element<HTMLButtonElement>("#review-input-open");
+  element("#review-input-close").onclick = () => inputModal.close();
   const inputStatus = element("#review-input-status");
   const inputReceipts = element("#review-input-receipts");
   const manualForm = element<HTMLFieldSetElement>("#review-manual-skill");
-  const manualSelect = element<HTMLSelectElement>("#review-manual-skill [name=skills]");
+  const skillPicker = element("#review-skill-picker");
+  const skillSearch = element<HTMLInputElement>("#review-skill-search");
+  const skillList = element("#review-skill-list");
+  const selectedSkills = element("#review-skill-selected");
   const operator = element<HTMLInputElement>("#review-manual-skill [name=operator]");
   const password = element<HTMLInputElement>("#review-manual-skill [name=operator-password]");
   const skillStatus = element("#review-skill-status");
@@ -259,6 +270,15 @@ function mountDashboardApp() {
   const skillSuggestionStatus = element("[data-skill-suggestion-status]");
 
   let workspace = workspaceSelect.value || document.body.dataset["selectedWorkspace"] || "default";
+  const allWorkspaces = () => document.body.dataset["workspaceScope"] === "all";
+  const scopeHint = element("#workspace-scope-hint");
+  function describeScope() {
+    scopeHint.hidden = !allWorkspaces() || ["overview", "projects", "live", "events", "analytics", "audit", "plugins"].includes(activeMainTab);
+    if (!scopeHint.hidden) {
+      scopeHint.replaceChildren(el("span", {}, t("projects.local") + " · " + workspace),
+        action(t("projects.switch"), () => selectWorkspace(workspace)));
+    }
+  }
   let activeGeneration: string | null = document.body.dataset["activeGeneration"] || null;
   let baselineVersion = document.body.dataset["baselineVersion"] || "1.0.0";
   let activeMainTab = "overview";
@@ -318,6 +338,7 @@ function mountDashboardApp() {
     const params = new URLSearchParams();
     params.set("locale", currentLocale);
     if (workspace) params.set("workspace", workspace);
+    if (allWorkspaces()) params.set("scope", "all");
     if (selectedRun && activeMainTab === "live") {
       params.set("run", selectedRun);
       if (selectedHook !== undefined) params.set("hook", selectedHook);
@@ -339,6 +360,7 @@ function mountDashboardApp() {
     if (target !== activeMainTab) positions.set(workspace + "/" + activeMainTab, window.scrollY);
     const changed = target !== activeMainTab;
     activeMainTab = target;
+    describeScope();
     menu.setAttribute("aria-expanded", "false");
     title.textContent = t("nav." + target);
     title.dataset["i18n"] = "nav." + target;
@@ -379,18 +401,24 @@ function mountDashboardApp() {
   window.history.scrollRestoration = "manual";
 
   // pushState can change both query and hash, in which case Chromium emits
-  // popstate without hashchange. Keep the active authenticated scope on back.
+  // popstate without hashchange. Only restore an authorized selector option.
   window.addEventListener("popstate", () => {
     const nextHash = window.location.hash.replace(/^#/u, "");
-    const view = new URLSearchParams(location.search).get("inventory");
+    const params = new URLSearchParams(location.search);
+    const view = params.get("inventory");
+    const scope = params.get("scope") === "all" ? "" : params.get("workspace");
+    if (currentRole && scope !== null && scope !== workspaceSelect.value && !selectWorkspace(scope, false)) {
+      updateBrowserUrl();
+      return;
+    }
     switchMainTab(nextHash, false, view === "routes" ? "routes" : "plugins");
     updateBrowserUrl();
   });
 
-  async function request(path: string, signal: AbortSignal, data?: object, method = "POST"): Promise<Response> {
+  async function request(path: string, signal: AbortSignal, data?: object, method = "POST", requestedWorkspace = workspace): Promise<Response> {
     const effectiveMethod = data ? method : "GET";
     const headers: Record<string, string> = {
-      [workspaceHeader]: workspace,
+      [workspaceHeader]: requestedWorkspace,
       ...(data ? { "content-type": "application/json", "x-aicr-csrf": "1" } : {}),
     };
     const result = await fetch(path, {
@@ -456,15 +484,13 @@ function mountDashboardApp() {
     getTab: () => activeMainTab,
     getRole: () => currentRole,
     getAudits: () => lastOperationsData?.audits ?? [],
-    canWrite: () => currentRole === "platform_admin" || currentRole === "workspace_admin",
+    canWrite: () => !allWorkspaces() && (currentRole === "platform_admin" || currentRole === "workspace_admin"),
     isPlatformAdmin: () => currentRole === "platform_admin",
     navigate: switchMainTab,
-    onSwitchWorkspace: (nextWs) => {
-      if (nextWs && nextWs !== workspace) {
-        selectWorkspace(nextWs);
-      }
-    },
-    onOpenRun: (runId) => {
+    onSwitchWorkspace: (nextWs, openingTab) =>
+      !!nextWs && ((nextWs === workspace && !allWorkspaces()) || selectWorkspace(nextWs, !openingTab)),
+    onOpenRun: (runId, target) => {
+      if (target && (target !== workspace || allWorkspaces()) && !selectWorkspace(target, activeMainTab === "live")) return;
       switchMainTab("live");
       const btn = runButtonMap.get(runId);
       if (btn) openRun(runId, btn);
@@ -484,6 +510,7 @@ function mountDashboardApp() {
     if (!dict) return;
     currentLocale = locale;
     messages = dict;
+    describeScope();
     document.documentElement.lang = locale;
     document.title = t("app.title");
     for (const node of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
@@ -737,6 +764,13 @@ function mountDashboardApp() {
     live.classList.remove("has-run", "runs-hidden");
     updateRail();
     eventFilter.value = "all";
+    eventFilter.querySelector("optgroup")?.remove();
+    delete eventFilter.dataset["types"];
+    delete agentFilter.dataset["labels"];
+    delete stateFilter.dataset["labels"];
+    agentFilter.replaceChildren();
+    stateFilter.replaceChildren();
+    contextPanel.replaceChildren();
     eventSearch.value = "";
     eventCount.textContent = "";
     events.onscroll = null;
@@ -762,6 +796,10 @@ function mountDashboardApp() {
     planSelect.replaceChildren();
     planSelect.onchange = null;
     inputForm.hidden = true;
+    inputModal.close();
+    skillStatus.textContent = "";
+    skillList.replaceChildren();
+    selectedSkills.replaceChildren();
     inputForm.onsubmit = null;
     inputNode.onchange = null;
     inputKind.onchange = null;
@@ -804,8 +842,7 @@ function mountDashboardApp() {
     status.textContent = codeNum === 410 ? t("status.expired") : codeNum === 403 ? t("status.denied") : t("live.load_error");
   }
 
-  function renderStructuredInspector(event: TimelineEventHeader, rawText: string) {
-    inspector.replaceChildren();
+  function renderStructuredInspector(event: TimelineEventHeader, rawText: string, nextSeq?: number) {
     let parsed: Record<string, unknown> | undefined;
     try {
       const v: unknown = JSON.parse(rawText);
@@ -858,9 +895,9 @@ function mountDashboardApp() {
       card.className = "inspector-card";
       card.dataset["testid"] = "tool-three-stage-inspector";
       const stages: readonly [string, string][] = [
-        [t("live.tool.raw"), String(parsed["rawSummary"] ?? parsed["toolName"] ?? event.type)],
-        [t("live.tool.visible"), String(parsed["visibleSummary"] ?? parsed["summary"] ?? "—")],
-        [t("live.tool.next_input"), String(parsed["nextModelInputRef"] ?? `turn ${(Number(parsed["turn"] ?? 0) || 1) + 1}`)],
+        [t("live.tool.raw"), String(parsed["rawSummary"] ?? parsed["toolName"] ?? parsed["name"] ?? event.type)],
+        [t("live.tool.visible"), String(parsed["visibleSummary"] ?? parsed["summary"] ?? parsed["text"] ?? "—").slice(0, 400)],
+        [t("live.tool.next_input"), String(parsed["nextModelInputRef"] ?? (nextSeq ? "#" + nextSeq : "—"))],
       ];
       for (const [title, desc] of stages) {
         const box = document.createElement("div");
@@ -885,7 +922,7 @@ function mountDashboardApp() {
       h4.textContent = t("live.compaction.title");
       const p = document.createElement("p");
       p.className = "muted";
-      p.textContent = `${String(parsed["beforeTokens"] ?? "?")} → ${String(parsed["afterTokens"] ?? "?")} tokens`;
+      p.textContent = `${String(parsed["tokensBefore"] ?? parsed["beforeTokens"] ?? "?")} → ${String(parsed["tokensAfter"] ?? parsed["afterTokens"] ?? "?")} tokens`;
       card.append(h4, p);
       if (typeof parsed["summaryPreview"] === "string") {
         const prev = document.createElement("pre");
@@ -901,7 +938,8 @@ function mountDashboardApp() {
     item.dataset["run"] = review.runId;
     item.setAttribute("aria-pressed", String(review.runId === selectedRun));
     item.replaceChildren(el("span", { class: "run-label" },
-      el("strong", {}, review.targetId), review.repositoryId),
+      el("strong", {}, review.targetId), allWorkspaces() && review.workspaceUid
+        ? review.workspaceUid + " · " + review.repositoryId : review.repositoryId),
       el("span", { class: "muted" }, t("live." + review.status)));
   }
 
@@ -918,6 +956,8 @@ function mountDashboardApp() {
     active = controller;
     const path = `${runsPath}/${encodeURIComponent(runId)}`;
     const timeline: TimelineEventHeader[] = [];
+    const eventIndex = createLiveIndex();
+    const unfolded = new Set<number>();
     const bufferedOutOfOrder = new Map<number, TimelineEventHeader>();
     const plans = new Map<string, { readonly plan: ReviewPlan; readonly seq: number }>();
     let runSummary: ReviewSummaryResponse | undefined;
@@ -1029,7 +1069,8 @@ function mountDashboardApp() {
     }
     before.onclick = () => changePage(-pageSize);
     after.onclick = () => changePage(pageSize);
-    eventFilter.onchange = eventSearch.oninput = () => {
+    agentFilter.onchange = stateFilter.onchange = eventFilter.onchange = eventSearch.oninput = () => {
+      if (agentFilter.value) selectedNode = "";
       pageStart = anchorTop = 0;
       anchorSeq = undefined;
       render();
@@ -1207,13 +1248,66 @@ function mountDashboardApp() {
         if (index >= 0) loadedRuns[index] = data;
         const item = runButtonMap.get(runId);
         if (item) renderRunButton(item, data);
-        if (runSummary?.status !== data.status && reportData && !reportData.report) reportData = undefined;
+        const changed = runSummary?.status !== data.status;
+        if (changed && reportData && !reportData.report) reportData = undefined;
         runSummary = data;
-        renderRunHeaderAndTab();
+        // A terminal summary may arrive after the final SSE frame. Unpaired
+        // calls then lack a result even if there is no further event to render.
+        if (changed && followLive && lastSeq > 0 && !["running", "queued"].includes(data.status)) render();
+        else renderRunHeaderAndTab();
       } catch (error) {
         if (!controller.signal.aborted && [401, 403].includes(errorStatus(error).status)) showError(error);
       }
     }
+
+    const selected = new Set<string>();
+    function updateSelected() {
+      const items = skillMenu?.items ?? [];
+      selectedSkills.replaceChildren(el("span", { class: "muted" }, t("live.selected") + " " + selected.size));
+      for (const skill of items) if (selected.has(skill.id)) {
+        selectedSkills.append(action(skill.name + " ×", () => {
+          selected.delete(skill.id);
+          renderChoices();
+          skillSearch.focus();
+        }));
+      }
+    }
+    function renderChoices() {
+      updateSelected();
+      const items = skillMenu?.items ?? [];
+      const query = skillSearch.value.trim().toLowerCase();
+      const focused = skillList.contains(document.activeElement) ? (document.activeElement as HTMLInputElement).value : undefined;
+      const choices = items.filter(({ name, id, digest, requires }) =>
+        !query || [name, id, digest, ...requires].some((term) => term.toLowerCase().includes(query)));
+      const checks = choices.map(({ name, id, digest, requires }) => {
+        const check = el("input", { type: "checkbox", name: "skills", value: id });
+        check.checked = selected.has(id);
+        check.onchange = () => {
+          if (check.checked) selected.add(id);
+          else selected.delete(id);
+          updateSelected();
+        };
+        const label = el("label", {}, check, el("strong", {}, name), el("code", { title: digest }, digest.slice(-12)));
+        if (requires.length) label.append(el("small", { class: "muted" }, t("live.requires") + " · " + requires.join(", ")));
+        return label;
+      });
+      skillList.replaceChildren(...(checks.length ? checks : [el("span", { class: "muted" }, t("live.no_skills"))]));
+      if (focused) [...skillList.querySelectorAll("input")].find((entry) => entry.value === focused)?.focus({ preventScroll: true });
+    }
+    openInput.onclick = () => {
+      if (inputTargets.some(({ nodeId }) => nodeId === selectedNode)) inputNode.value = selectedNode;
+      revocation = undefined;
+      inputStatus.textContent = skillStatus.textContent = "";
+      inputModal.showModal();
+      void refreshInputMode();
+    };
+    inputModal.onclose = () => {
+      operator.value = password.value = "";
+      revocation = undefined;
+      menuKey = undefined;
+    };
+    skillSearch.oninput = renderChoices;
+    skillSearch.onkeydown = (event) => { if (event.key === "Enter") event.preventDefault(); };
 
     async function refreshInputMode() {
       const manual = inputKind.value === manualSkill;
@@ -1221,27 +1315,28 @@ function mountDashboardApp() {
       inputText.disabled = manual;
       inputText.closest("label")!.hidden = manual;
       const revoke = manual && revocation?.nodeId === inputNode.value;
-      manualSelect.disabled = revoke;
-      manualSelect.required = manual && !revoke;
-      manualSelect.closest("label")!.hidden = revoke;
+      skillPicker.hidden = revoke;
       inputButton.textContent = t(revoke ? "live.skill_revoke" : "live.input_send");
       const target = inputTargets.find(({ nodeId }) => nodeId === inputNode.value);
-      if (!manual || !target) return;
+      if (!manual || !target || !inputModal.open) return;
       const query = new URLSearchParams({ nodeId: target.nodeId, planVersion: String(target.planVersion), expectedLeaf: target.leaf });
       const key = query.toString();
       if (menuKey === key) return;
       menuKey = key;
       skillMenu = undefined;
       password.value = "";
-      manualSelect.replaceChildren();
-      skillStatus.textContent = "";
+      skillSearch.value = "";
+      selected.clear();
+      selectedSkills.replaceChildren();
+      skillList.replaceChildren();
+      skillStatus.textContent = t("live.loading");
       try {
         const response = await request(`${path}/skills?${key}`, controller.signal);
         const menu = await response.json() as ManualMenu;
         if (controller.signal.aborted || menuKey !== key) return;
         skillMenu = menu;
-        manualSelect.replaceChildren(...menu.items.map(({ id, name, digest, requires }) =>
-          new Option([name, digest.slice(-12), ...requires].join(" · "), id)));
+        skillStatus.textContent = "";
+        renderChoices();
       } catch {
         if (controller.signal.aborted || menuKey !== key) return;
         menuKey = undefined;
@@ -1268,6 +1363,7 @@ function mountDashboardApp() {
         if (inputTargets.some(({ nodeId }) => nodeId === previousNode)) inputNode.value = previousNode;
         if (view.allowed.includes(previousKind)) inputKind.value = previousKind;
         inputForm.hidden = !view.allowed.length || !inputTargets.length;
+        if (inputForm.hidden) inputModal.close();
         await refreshInputMode();
         if (controller.signal.aborted || current !== inputRefresh) return;
         const items = view.targets.flatMap(({ nodeId, entries, open }) => entries.map(({ actor, kind, state, operationId }) => {
@@ -1281,6 +1377,7 @@ function mountDashboardApp() {
               revocation = { nodeId, operationId };
               inputNode.value = nodeId;
               inputKind.value = manualSkill;
+              inputModal.showModal();
               void refreshInputMode();
               operator.focus();
             };
@@ -1303,10 +1400,13 @@ function mountDashboardApp() {
       if (inputKind.value === manualSkill) {
         const menu = skillMenu;
         if (!menu || !operator.value || !password.value) return;
-        const selected = new Set([...manualSelect.selectedOptions].map(({ value }) => value));
         const selections = menu.items.filter(({ id }) => selected.has(id)).map(({ id, digest }) => ({ id, digest, args: {} }));
         const revoke = revocation?.nodeId === target.nodeId ? revocation.operationId : undefined;
-        if (!revoke && !selections.length) return;
+        if (!revoke && !selections.length) {
+          skillStatus.textContent = t("live.pick_skill");
+          skillSearch.focus();
+          return;
+        }
         const scoped = { nodeId: target.nodeId, planVersion: target.planVersion, executionId: menu.executionId };
         const confirmation = { username: operator.value, password: password.value };
         password.value = "";
@@ -1318,6 +1418,7 @@ function mountDashboardApp() {
         void request(endpoint, controller.signal, { command, confirmation }, revoke ? "DELETE" : "POST").then(() => {
           if (controller.signal.aborted) return;
           skillStatus.textContent = t(revoke ? "live.input_discarded" : "live.input_accepted");
+          inputModal.close();
           revocation = undefined;
           pendingSubmission = undefined;
         }).catch((error: unknown) => {
@@ -1345,6 +1446,7 @@ function mountDashboardApp() {
         if (inputText.value === data.text) inputText.value = "";
         pendingSubmission = undefined;
         inputStatus.textContent = t("live.input_accepted");
+        inputModal.close();
       }).catch((error: unknown) => {
         if (controller.signal.aborted) return;
         const { status: s } = errorStatus(error);
@@ -1360,6 +1462,7 @@ function mountDashboardApp() {
 
     function selectNode(nodeId: string, advanceMobile = false) {
       selectedNode = nodeId;
+      agentFilter.value = "";
       selectedEvent = undefined;
       pageStart = anchorTop = 0;
       anchorSeq = undefined;
@@ -1371,21 +1474,36 @@ function mountDashboardApp() {
       if (advanceMobile) updateMobileStep("events");
     }
 
-    function isFailure(event: TimelineEventHeader) {
-      return event.nodeState === "failed" || /\.(?:failed|error|incomplete|rejected|cancelled|aborted)$/u.test(event.type);
+    function jump(seq: number) {
+      pendingLink = seq;
+      eventFilter.value = "all";
+      stateFilter.value = agentFilter.value = eventSearch.value = "";
+      selectedNode = "";
+      anchorTop = 0;
+      render();
+    }
+
+    function state(event: TimelineEventHeader) {
+      const ended = runSummary && !["running", "queued"].includes(runSummary.status);
+      return stateOf(event, eventIndex.get(event), Boolean(ended));
     }
 
     function matchesFilter(event: TimelineEventHeader): boolean {
       const eventType = event.type;
       const term = eventSearch.value.trim().toLowerCase();
-      if (term && ![String(event.seq), event.type, event.nodeId, event.attemptId].some((v) => v.toLowerCase().includes(term))) return false;
-      if (eventFilter.value === "failure") return isFailure(event);
+      if (term) {
+        const { title, text } = eventLabel(event, eventIndex.get(event), t);
+        if (![String(event.seq), event.type, event.nodeId, event.attemptId, text, title].some((v) => v.toLowerCase().includes(term))) return false;
+      }
+      if (stateFilter.value && stateFilter.value !== state(event)) return false;
+      if (eventFilter.value === "failure") return state(event) === "failed";
       const f = eventFilter.value;
       if (f === "all") return true;
+      if (f === "context") return contextEvent(event);
       if (f === "model") return eventType.startsWith("model.") || eventType.startsWith("context.");
       if (f === "tool") return eventType.startsWith("tool.");
       if (f === "plan") return eventType.startsWith("plan.") || eventType.startsWith("node.") || eventType.startsWith("run.");
-      return true;
+      return f === eventType;
     }
 
     function render() {
@@ -1461,10 +1579,35 @@ function mountDashboardApp() {
           button(nodes, `${t("live.delegation")} · ${nodeId.slice(-12)}`, () => selectNode(nodeId, true), selectedNode === nodeId);
         }
       }
+      const agents = new Map(version?.plan.nodes.map(({ nodeId, roleId }) => [nodeId, roleId]));
+      const agent = (event: TimelineEventHeader) => agents.get(event.nodeId) || event.nodeId;
+      const roles = [...new Set(visible.map(agent))];
+      function filters(select: HTMLSelectElement, label: string, values: string[], prefix: string) {
+        const chosen = select.value;
+        select.setAttribute("aria-label", label);
+        if (select.dataset["labels"] === JSON.stringify([currentLocale, values])) return;
+        select.dataset["labels"] = JSON.stringify([currentLocale, values]);
+        select.replaceChildren(new Option(label, ""), ...values.map((key) => new Option(prefix ? t(prefix + key) : key, key)));
+        if (values.includes(chosen)) select.value = chosen;
+      }
+      filters(agentFilter, t("live.agents"), roles, "");
+      filters(stateFilter, t("live.states"), Object.keys(eventIcons), "live.");
+      eventFilter.setAttribute("aria-label", t("live.filter_all"));
+      const types = [...new Set(visible.map((ev) => ev.type))].sort();
+      if (eventFilter.dataset["types"] !== JSON.stringify(types)) {
+        const chosen = eventFilter.value;
+        eventFilter.dataset["types"] = JSON.stringify(types);
+        eventFilter.querySelector("optgroup")?.remove();
+        const group = el("optgroup", { label: t("live.events") });
+        group.append(...types.map((type) => new Option(type, type)));
+        eventFilter.append(group);
+        eventFilter.value = types.includes(chosen) || !chosen.includes(".") ? chosen : "all";
+      }
       eventSearch.placeholder = t("live.search");
       eventSearch.setAttribute("aria-label", t("live.search"));
       followToggle.textContent = t(followLive ? "live.pause_follow" : "live.resume_follow");
-      const filtered = visible.filter((event) => (!selectedNode || selectedNode === event.nodeId) && matchesFilter(event));
+      const inScope = (event: TimelineEventHeader) => (!selectedNode || selectedNode === event.nodeId) && (!agentFilter.value || agent(event) === agentFilter.value);
+      const filtered = visible.filter((event) => inScope(event) && matchesFilter(event));
       if (pendingLink && lastSeq >= pendingLink) {
         setFollow(false);
         pageStart = Math.max(0, filtered.findIndex((ev) => ev.seq === pendingLink));
@@ -1476,6 +1619,14 @@ function mountDashboardApp() {
         if (index >= 0) pageStart = index;
       }
       const page = filtered.slice(pageStart, pageStart + pageSize);
+      contextPanel.replaceChildren();
+      const upTo = page.at(-1)?.seq;
+      const lastRequest = upTo && visible.findLast((event) => event.seq <= upTo && event.type === "model.request" && event.summary && inScope(event));
+      if (lastRequest) {
+        const strip = contextStrip(lastRequest, eventIndex.get(lastRequest), t);
+        strip.prepend(action("#" + lastRequest.seq + " · " + lastRequest.nodeId, () => jump(lastRequest.seq)));
+        contextPanel.append(strip);
+      }
       anchorSeq = page[0]?.seq;
       before.hidden = pageStart === 0;
       after.hidden = pageStart + page.length >= filtered.length;
@@ -1485,16 +1636,44 @@ function mountDashboardApp() {
       latest.textContent = t("live.latest");
       const focus = events.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset["seq"] : undefined;
       events.replaceChildren();
-      for (const event of page) {
+      let groupEnd = 0;
+      let target = events;
+      for (const [i, event] of page.entries()) {
+        if (i >= groupEnd) {
+          target = events;
+          if (foldable(event) && !event.summary?.failed) {
+            groupEnd = i + 1;
+            while (page[groupEnd]?.type === event.type && page[groupEnd]?.nodeId === event.nodeId &&
+              page[groupEnd]?.attemptId === event.attemptId && !page[groupEnd]?.summary?.failed &&
+              page[groupEnd]?.seq === event.seq + groupEnd - i) groupEnd++;
+            if (groupEnd - i > 2) {
+              const fold = el("details", {}, el("summary", {}, event.nodeId + " · " + event.type + " × " + (groupEnd - i)));
+              fold.open = unfolded.has(event.seq) || page.slice(i, groupEnd).some(({ seq }) => seq === pendingLink || seq === selectedEvent);
+              fold.ontoggle = () => {
+                if (fold.isConnected) {
+                  if (fold.open) unfolded.add(event.seq);
+                  else unfolded.delete(event.seq);
+                }
+              };
+              target = el("ul");
+              fold.append(target);
+              events.append(el("li", {}, fold));
+            }
+          }
+        }
         const ts = formatUtcTime(event.at);
-        const label = [event.seq, ts, event.nodeId, event.attemptId, event.type].join(" · ");
-        const row = button(events, "", () => {
+        const related = eventIndex.get(event);
+        const { title, text } = eventLabel(event, related, t);
+        const statusKey = state(event);
+        const statusLabel = t("live." + statusKey);
+        const label = [...new Set([event.seq, ts, event.nodeId, event.attemptId, event.type, title, statusLabel, text])].filter(Boolean).join(" · ");
+        const row = button(target, "", () => {
           selectedEvent = event.seq;
           setFollow(false);
           updateBrowserUrl();
           for (const btn of events.querySelectorAll("button")) btn.setAttribute("aria-pressed", String(btn === row));
           const versionNum = ++bodyVersion;
-          inspector.replaceChildren();
+          inspector.replaceChildren(eventInspector(event, related, t, jump));
           body.textContent = event.bodyRef ? t("live.loading") : "";
           updateMobileStep("body");
           dismiss.focus();
@@ -1505,7 +1684,7 @@ function mountDashboardApp() {
           void request(`${path}/content/${encodeURIComponent(event.bodyRef)}`, controller.signal).then((result) => result.text())
             .then((content) => {
               if (!controller.signal.aborted && versionNum === bodyVersion) {
-                renderStructuredInspector(event, content);
+                renderStructuredInspector(event, content, related?.nextInput?.seq);
                 body.textContent = content;
               }
             })
@@ -1533,10 +1712,14 @@ function mountDashboardApp() {
         }, selectedEvent === event.seq);
         row.title = label;
         row.dataset["seq"] = String(event.seq);
-        row.dataset["error"] = String(isFailure(event));
+        row.dataset["error"] = String(statusKey === "failed");
+        row.dataset["state"] = statusKey;
         row.setAttribute("aria-label", label);
-        row.replaceChildren(el("span", {}, String(event.seq)), el("time", {}, ts),
-          el("span", { class: "accent-cyan" }, event.nodeId), el("span", {}, event.type));
+        row.replaceChildren(el("span", { class: "live-seq" }, String(event.seq)), el("time", {}, ts),
+          el("span", { class: "accent-cyan" }, event.nodeId), el("span", { class: "live-title" }, title),
+          el("span", { class: "live-state" }, eventIcons[statusKey] + " " + statusLabel));
+        if (text || event.summary?.tool) row.append(el("span", { class: "live-meta" },
+          [event.summary?.tool ? event.type : "", text].filter(Boolean).join(" · ")));
         if (event.seq === pendingLink) {
           pendingLink = undefined;
           row.click();
@@ -1549,6 +1732,7 @@ function mountDashboardApp() {
 
     rerenderActiveRun = () => {
       render();
+      if (skillMenu) renderChoices();
       if (activeTab === "hooks") chain.render();
     };
     planSelect.onchange = () => { selectedPlan = planSelect.value; selectNode(""); };
@@ -1588,6 +1772,7 @@ function mountDashboardApp() {
           }
         }
         timeline.push(ev);
+        eventIndex.add(ev);
         bufferedOutOfOrder.delete(ev.seq);
         lastSeq = ev.seq;
       }
@@ -1630,6 +1815,7 @@ function mountDashboardApp() {
     }
 
     async function refresh(signal: AbortSignal) {
+      const initial = lastSeq;
       try {
         const response = await request(`${path}/stream?afterSeq=${lastSeq}`, signal);
         if (!response.body) throw Error("stream_body_missing");
@@ -1673,6 +1859,9 @@ function mountDashboardApp() {
           showError(error, { preserveRunOnExpired: true });
           return;
         }
+        // A failed gap fill can follow a valid prefix in the same frame.
+        // Render the prefix even if the next stream has no additional data.
+        if (initial !== lastSeq && err.status !== 401 && err.status !== 403) onEvents();
         showError(error);
       }
       if (!signal.aborted) poll = window.setTimeout(() => void refresh(signal), REFRESH_MS);
@@ -1691,7 +1880,9 @@ function mountDashboardApp() {
     listing?.abort();
     const controller = new AbortController();
     listing = controller;
-    const path = cursor ? `${runsPath}?cursor=${encodeURIComponent(cursor)}` : runsPath;
+    const path = allWorkspaces()
+      ? "/api/admin/workspaces?view=runs" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")
+      : cursor ? `${runsPath}?cursor=${encodeURIComponent(cursor)}` : runsPath;
     try {
       const response = await request(path, controller.signal);
       const page = await response.json() as { readonly items: readonly ReviewItem[]; readonly next?: string };
@@ -1709,7 +1900,11 @@ function mountDashboardApp() {
         if (runButtonMap.has(review.runId)) continue;
         const record = latestSummary?.runId === review.runId ? latestSummary : review;
         loadedRuns.push(record);
-        const rowBtn = button(reviews, "", (item) => openRun(review.runId, item));
+        const rowBtn = button(reviews, "", (item) => {
+          if (allWorkspaces()) {
+            if (review.workspaceUid && selectWorkspace(review.workspaceUid)) openRun(review.runId);
+          } else openRun(review.runId, item);
+        });
         renderRunButton(rowBtn, record);
         runButtonMap.set(review.runId, rowBtn);
       }
@@ -1766,6 +1961,7 @@ function mountDashboardApp() {
   }
 
   function loadWorkspaceData() {
+    describeScope();
     closeDetail();
     clearOperations();
     reviews.replaceChildren();
@@ -1781,21 +1977,21 @@ function mountDashboardApp() {
     void opsPanels.loadAll();
   }
 
-  function selectWorkspace(nextWs: string) {
-    if (!opsPanels.canDiscard()) {
-      workspaceSelect.value = workspace;
-      return;
+  function selectWorkspace(nextWs: string, push = true) {
+    if (![...workspaceSelect.options].some((option) => option.value === nextWs) || !opsPanels.canDiscard()) {
+      workspaceSelect.value = allWorkspaces() ? "" : workspace;
+      return false;
     }
     closeDetail();
-    workspace = nextWs;
+    document.body.dataset["workspaceScope"] = nextWs ? "workspace" : "all";
+    if (nextWs) workspace = nextWs;
     reportLink = undefined;
     positions.clear();
     window.scrollTo(0, 0);
-    if ([...workspaceSelect.options].some((o) => o.value === nextWs)) {
-      workspaceSelect.value = nextWs;
-    }
-    updateBrowserUrl();
+    workspaceSelect.value = nextWs;
+    if (push) updateBrowserUrl(true);
     loadWorkspaceData();
+    return true;
   }
 
   workspaceSelect.addEventListener("change", () => {
@@ -1834,7 +2030,11 @@ function mountDashboardApp() {
       const chosen = urlWs && listWs.includes(urlWs) ? urlWs
         : listWs.includes(workspace) ? workspace
           : listWs[0]!;
-      workspaceSelect.replaceChildren(...listWs.map((ws) => new Option(ws, ws, false, ws === chosen)));
+      const all = new URLSearchParams(location.search).get("scope") === "all" && !new URLSearchParams(location.search).has("run");
+      const option = new Option(t("inventory.all"), "", false, all);
+      option.dataset["i18n"] = "inventory.all";
+      document.body.dataset["workspaceScope"] = all ? "all" : "workspace";
+      workspaceSelect.replaceChildren(...listWs.map((ws) => new Option(ws, ws, false, !all && ws === chosen)), option);
       workspace = chosen;
       const params = new URLSearchParams(window.location.search);
       const runId = params.get("run");

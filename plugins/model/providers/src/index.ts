@@ -1168,17 +1168,54 @@ export {
   type CatalogModelStatus,
 } from "./model-catalog.js";
 
+type ConfiguredProvider = ProviderEndpointConfig & { readonly bindingRef?: string };
+
+// The manifest has one contribution per protocol. Endpoint aliases select
+// accounts within that contribution and never replace the wire model ID.
+function providerContribution(kind: ProviderKind, endpoints: readonly ConfiguredProvider[]): ModelProvider {
+  if (endpoints.length === 1) return createModelProviderForKind(endpoints[0]!);
+  const providers = new Map<string, ModelProvider>();
+  for (const endpoint of endpoints) {
+    const alias = endpoint.bindingRef;
+    if (typeof alias !== "string" || !alias || alias !== alias.trim() || providers.has(alias)) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.unique_provider_binding_required", { args: { kind } });
+    }
+    providers.set(alias, createModelProviderForKind(endpoint));
+  }
+  function choose(alias?: string) {
+    const provider = alias && providers.get(alias);
+    if (!provider) throw createSdkError(ErrorCode.Denied, "errors.review_model_binding_denied");
+    return provider;
+  }
+  return {
+    // Standalone classification and usage normalization have no binding.
+    // Keep them free of per-account credentials and prices.
+    ...createModelProviderForKind({ kind }),
+    async capabilities(alias, call) { return choose(alias).capabilities(alias, call); },
+    async validate(request, call) { return choose(request.bindingRef).validate(request, call); },
+    async complete(request, call, policy) { return choose(request.bindingRef).complete(request, call, policy); },
+    async *stream(request, call) { yield* choose(request.bindingRef).stream(request, call); },
+  };
+}
+
 export default definePlugin<{
   readonly descriptors?: readonly ModelDescriptor[];
-  readonly providers?: readonly ProviderEndpointConfig[];
+  readonly providers?: readonly ConfiguredProvider[];
   readonly chains?: ChainPolicyConfig["chains"];
 }>({
   async activate(ctx) {
     const catalog = createModelCatalog(ctx.config.descriptors);
     ctx.provide(Port.ModelCatalog, "builtin" as ContributionId, catalog);
-    for (const p of ctx.config.providers ?? []) {
-      const id = p.kind.replaceAll("_", "-") as ContributionId;
-      ctx.provide(Port.ModelProvider, id, createModelProviderForKind(p));
+    const groups = new Map<ProviderKind, ConfiguredProvider[]>();
+    for (const endpoint of ctx.config.providers ?? []) {
+      const kind = registeredProtocol(endpoint.kind);
+      const group = groups.get(kind) ?? [];
+      group.push(endpoint);
+      groups.set(kind, group);
+    }
+    for (const [kind, endpoints] of groups) {
+      const id = kind.replaceAll("_", "-") as ContributionId;
+      ctx.provide(Port.ModelProvider, id, providerContribution(kind, endpoints));
     }
     if (ctx.config.chains) {
       ctx.provide(Port.ChainPolicy, "default" as ContributionId, createChainPolicy({ chains: ctx.config.chains, catalog }));

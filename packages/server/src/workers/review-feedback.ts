@@ -535,7 +535,7 @@ export function configureReviewFeedback(input: {
       scope: { ...scope, workspaceUid, workspaceId: workspaceUid as unknown as WorkspaceId, deadlineMs: lease.expiresAt, signal },
       queueLease: { ...identity, holderId, jobId: lease.job.jobId },
     };
-    return withLeaseHeartbeat({ queue, lease, ttlMs: TTL_MS, call: baseCall }, async (call) => {
+    return withLeaseHeartbeat({ queue, lease, ttlMs: TTL_MS, call: baseCall, now: input.now }, async (call) => {
       const key = { collection: MESSAGES, key: prefix(workspaceUid) + id };
       try {
         const row = await stateStore.read<Statement>(key, call);

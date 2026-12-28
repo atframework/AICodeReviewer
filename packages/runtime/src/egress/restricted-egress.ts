@@ -10,6 +10,7 @@ import {
   type Call,
   type Receipt,
 } from "@aicr/plugin-sdk";
+import { parseRetryAfterMs } from "@aicr/plugin-sdk/contracts/model";
 import type { Egress, Intent } from "@aicr/plugin-sdk/contracts/output";
 import type { StateCommit, StateMutation, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
@@ -398,16 +399,16 @@ export function createRestrictedEgress(
           };
         }
         if (resp.status === 429) {
-          const retryAfter = resp.headers.get("retry-after");
-          const seconds = retryAfter ? Number.parseInt(retryAfter, 10) : NaN;
+          const at = now();
+          const retryAfterMs = parseRetryAfterMs(resp.headers.get("retry-after"), at);
           return {
             id: `rcpt-429-${record.intent.id}`,
             operationId: call.operationId,
             state: "rejected",
-            at: now(),
+            at,
             digest: record.intent.digest,
             reasonCode: "rate_limited_429",
-            ...(Number.isFinite(seconds) && seconds > 0 ? { retryAfterMs: seconds * 1000 } : {}),
+            ...(retryAfterMs !== undefined && { retryAfterMs }),
           };
         }
         if (resp.status >= 400 && resp.status < 500 && resp.status !== 408) {

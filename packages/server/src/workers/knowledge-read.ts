@@ -564,7 +564,7 @@ export function configureKnowledgeRead(input: {
         throw createSdkError(ErrorCode.Denied, "codegraph_binding_changed");
       }
     }
-    return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: INDEX_TTL_MS, call: baseCall }, async (call) => {
+    return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: INDEX_TTL_MS, call: baseCall, now: input.now }, async (call) => {
       try {
         if (!request.revisions || typeof request.revision !== "string" || !request.revision ||
             request.revision.startsWith("@=") || request.revisions.baseRevision !== request.revision) {

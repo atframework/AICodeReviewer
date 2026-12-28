@@ -7,19 +7,13 @@ description: 选择插件平台的事务库，并辨认归档配置中的旧存�
 
 带 `plugin_platform` 的配置通过 `plugin_platform.storage` 选择事务库。单机默认使用数据目录中的 `platform.sqlite`，可以自行领取评审和投递作业。配置 `backend: postgres` 时，服务从 `connection_env` 指定的环境变量读取连接串。缺少该变量会中止启动。多个实例共享事务库时还需要共用受权的正文存储与密钥服务。
 
+管理会话、配置、评审记录、预算和队列回执均保存在该事务库中，正文和索引单独存放。PostgreSQL 启动检查会在事务锁保护下创建缺失的表和索引。切换 `backend` 前，请按[后端切换流程](/zh-cn/deployment/operations/)准备数据。启动检查不会转移 SQLite 数据。当前 [CLI](/zh-cn/reference/cli/#migrate) 仅检查或初始化本地 `platform.sqlite` 文件。
+
 ## 归档的存储配置
 
-以下章节记录旧版 AICR 配置中的存储字段，供离线迁移时核对数据来源。
+如果部署中仍有旧版服务在运行，请根据顶层 `storage` 查找数据库、缓存、对象存储和保留策略。旧库可能保存历史评审、模型元数据、反思记忆和配置版本，停用旧服务前需要备份。当前插件平台仅通过 `plugin_platform.storage` 选择事务库。
 
-`storage` 命名空间配置三个相互独立的后端——数据库、缓存和对象存储——外加一项保留
-策略。它们支撑可观测性看板、模型元数据目录和反思记忆。当配置了 admin 鉴权、
-`llm.model_catalog` 使用 SQLite 后端、启用反思记忆，或启用数据库配置源
-（`config_sources.database.enabled: true`）时，数据库会自动创建。
-
-:::note[各后端的接入程度不同]
-`sqlite` 与 `postgres` 都已接入运行时数据库（仪表盘统计、模型目录、反思记忆、评审延期、webhook 事件）。缓存的 `redis` 已接入，供模型目录的 Redis 后端使用。
-对象存储的 `s3` 字段是预留——能通过校验，但运行时还没有消费它们。
-:::
+以下字段、默认值和升级说明仅适用于旧版服务。
 
 ```yaml
 storage:
@@ -55,12 +49,7 @@ storage:
 | `postgres.url_env` | string | – | 存放 Postgres 连接 URL 的环境变量名。 |
 | `migrate` | enum | `auto` | 启动 schema 模式：`auto` 应用待执行步骤；`verify` 在 schema 缺失、落后、漂移或版本过高时拒绝启动，不执行迁移。 |
 
-SQLite 数据库按需自动创建，存放可观测性统计、带键的 `model_catalog` 表（当目录使用
-SQLite 后端时）、反思记忆、延期审查、webhook 事件与配置版本/session。
-PostgreSQL 支持相同业务行为约定。配置表和 PostgreSQL 业务表使用带 checksum 的
-`schema_migrations`；SQLite 业务表保留历史名称账本 `_migrations`。
-`aicr migrate --status|--check|--apply` 在两个后端均检查或升级 `config` 与
-`store` 命名空间，无需启动服务，见 [CLI 参考](/zh-cn/reference/cli/)。
+核对旧备份时，配置库和 PostgreSQL 业务库可查 `schema_migrations`，旧版 SQLite 业务库可查 `_migrations`。
 
 SQLite WAL 数据库应放在同一主机进程共享的本地文件系统。WAL 不支持网络文件系统；
 WSL 数据库测试应使用 Linux 文件系统，避免 Windows 盘挂载。参见
@@ -74,10 +63,7 @@ PostgreSQL 必须按上述停机顺序升级，旧程序会拒绝重新打开 sc
 既有键和 JSON 格式，两版本均可读写 v1/v2 文档，并由 CAS 保护冲突。其他版本组合
 需要各自的兼容性测试。
 
-SQL 账本记录最低 reader/writer 协议和事务模式，当前读写协议均为 1，缺少字段的
-历史记录按协议 1 解释。仅支持原子 SQL 迁移。PostgreSQL 迁移锁最多等待 5 秒，
-迁移语句最多执行 30 秒。`migrate --status` 报告兼容状态；`--check`/`--apply`
-拒绝不兼容要求。数据库文档/有效配置读写范围为 v1–v2；原始配置文件仍使用 v1。
+旧版服务的 SQL 升级步骤请查阅相应版本的迁移工具说明。当前 `aicr migrate` 命令无法核对旧版数据库的迁移账本。
 
 ## `storage.cache`
 
@@ -147,7 +133,7 @@ Projects、Providers、每日汇总和检查点去重仍计入旧运行。Events
 2000/2000/1000 条不会把全部历史加载到浏览器。SQL 使用时间/ID 索引，Redis 使用状态
 有序集合；升级后的首次启动会为既有 Redis 批次回填索引。
 
-## 后端一览
+## 旧版后端一览
 
 | 后端 | 已接入运行时 | 预留 | 说明 |
 | --- | --- | --- | --- |

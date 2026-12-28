@@ -255,28 +255,13 @@ image, so they only reload on container restart.
 **Fix:** `docker compose restart` (or restart your local `serve` process). A
 full image rebuild is only needed for code changes.
 
-## Dashboard shows setup-required / admin not configured
+## Admin sign-in fails
 
-**Symptom:** `/dashboard` returns a setup-required page, or
-`POST /api/admin/login` returns 401.
+Open `/` or `/admin`. Seeing a sign-in page before authentication is expected.
 
-**Diagnosis:** the observability dashboard has a **separate** super-admin
-login (`admin.*`) that is independent of webhook HMAC and trigger API keys.
-If `admin.username_env` plus `admin.password_env` (or
-`admin.password_hash_env`) are not set in `config.yaml`, or the referenced
-env vars are empty, the dashboard is disabled.
+If `POST /api/admin/login` returns `401`, check that the running service received `AICR_ADMIN_USERNAME` and either `AICR_ADMIN_PASSWORD_HASH` or `AICR_ADMIN_PASSWORD`. The hash takes precedence. After changing the environment, recreate or restart the service with the updated settings. For `429`, wait for the indicated retry interval.
 
-**Fix:** set the three admin env vars and reference them in `config.yaml`:
-
-```yaml
-admin:
-  username_env: AICR_ADMIN_USERNAME
-  password_hash_env: AICR_ADMIN_PASSWORD_HASH   # sha256:<hex>, preferred
-  session_ttl_seconds: 86400                      # 24 hours; the unit is seconds, not minutes
-```
-
-Restart the container after editing. Prefer `password_hash_env`
-(`sha256:<hex>`) over raw `password_env` for production.
+After signing in, check `GET /api/admin/session` in the same browser. If the session expires early, verify the cookie and `plugin_platform.admin.session_ttl_seconds` (default `28800` seconds). See [Authentication & secrets](/en/configuration/authentication/).
 
 ## GitHub issue/comment write-back fails with 403 / 404
 

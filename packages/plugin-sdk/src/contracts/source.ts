@@ -49,6 +49,9 @@ export interface RevisionSet {
   readonly baseRevision?: string;
   readonly diffBaseRevision?: string;
   readonly headRevision: string;
+  /** Verified at the source, when the provider returns a submitted file inventory. */
+  readonly headAuthor?: string;
+  readonly hasVisibleChanges?: boolean;
   readonly headTimestampMs?: number;
   readonly parentRevisions?: readonly string[];
   readonly repositoryUuid?: string;

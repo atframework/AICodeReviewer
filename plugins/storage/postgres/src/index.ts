@@ -220,6 +220,32 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
   }
 
   const stateStore: StateStore = {
+    async scanSizes({ collection, cursor, limit }) {
+      const { rows } = await pool.query<{ key: string; bytes: number; workspace: string | null }>(
+        `SELECT row_key AS key, octet_length(value_json::text) AS bytes, value_json->>'workspaceUid' AS workspace
+         FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key > $3 ORDER BY row_key LIMIT $4`,
+        [ns, collection, cursor ?? "", Math.min(Math.max(limit, 1), 200)]);
+      return rows;
+    },
+
+    async scanVersions({ collection, cursor, limit }) {
+      const { rows } = await pool.query<{ row_key: string; version: number; updated_at: string | number }>(
+        "SELECT row_key, version, updated_at FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key > $3 ORDER BY row_key LIMIT $4",
+        [ns, collection, cursor ?? "", Math.min(Math.max(limit, 1), 1000)],
+      );
+      return rows.map((r) => ({ key: r.row_key, version: Number(r.version), updatedAt: Number(r.updated_at) }));
+    },
+
+    async readMany<T = unknown>({ collection, keys }: { collection: string; keys: readonly string[] }) {
+      const { rows } = await pool.query<{ row_key: string; version: number; fence: number; value_json: T; updated_at: string | number }>(
+        "SELECT row_key, version, fence, value_json, updated_at FROM aicr_state_rows WHERE namespace = $1 AND collection = $2 AND row_key = ANY($3::text[])",
+        [ns, collection, keys],
+      );
+      return rows.map((r) => ({
+        key: r.row_key, version: Number(r.version), fence: Number(r.fence), value: r.value_json, updatedAt: Number(r.updated_at),
+      }));
+    },
+
     async read<T = unknown>(input: { readonly collection: string; readonly key: string; readonly version?: number }): Promise<StateRow<T> | null> {
       const res = await pool.query<{
         row_key: string;
@@ -626,61 +652,50 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
     },
 
     async inspect(input): Promise<QueueInspectionResult> {
-      const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
-      const res = await pool.query<{
-        readonly job_id: string;
-        readonly topic: string;
-        readonly workspace: string;
-        readonly job_key: string;
-        readonly payload_json: unknown;
-        readonly due_at: string | number;
-        readonly priority: number;
-        readonly attempts: number;
-        readonly status: string;
-        readonly expires_at: string | number | null;
-        readonly reason_code: string | null;
-      }>(
-        `SELECT job_id, topic, workspace, job_key, payload_json, due_at, priority, attempts, status, expires_at, reason_code
-         FROM aicr_queue_jobs WHERE namespace = $1 AND ($2::text IS NULL OR workspace = $2)
-         ORDER BY due_at DESC, job_id DESC`,
-        [ns, input.workspaceUid ?? null],
-      );
+      const scope = [ns, input.workspaceUid ? [input.workspaceUid] : input.workspaces ?? null];
+      const where = "namespace = $1 AND ($2::text[] IS NULL OR workspace = ANY($2::text[]))";
+      const status = `CASE WHEN status = 'dead_letter' THEN 'dead' WHEN status = 'acked' THEN 'completed'
+        WHEN status IN ('cancelled','leased') THEN status
+        WHEN attempts > 0 THEN 'retrying' ELSE 'queued' END`;
       const summary = { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 };
-      const items: QueueJobInspection[] = [];
-      for (const row of res.rows) {
-        const normalized: QueueJobInspection["status"] =
-          row.status === "dead_letter" ? "dead"
-            : row.status === "acked" ? "completed"
-              : row.status === "cancelled" ? "cancelled"
-                : row.status === "leased" ? "leased"
-                  : row.attempts > 0 ? "retrying" : "queued";
-        if (normalized === "queued") summary.queued += 1;
-        else if (normalized === "retrying") summary.retrying += 1;
-        else if (normalized === "leased") summary.leased += 1;
-        else if (normalized === "dead") summary.dead += 1;
-        else if (normalized === "completed") summary.completed += 1;
+      const group = input.summaryOnly ? "workspace, " : "";
+      const counts = await pool.query<{ workspace: string; phase: keyof typeof summary | "cancelled"; n: string }>(
+        `SELECT ${group}${status} AS phase, count(*) AS n FROM aicr_queue_jobs WHERE ${where}
+          AND ($3::text[] IS NULL OR job_id = ANY($3::text[])) GROUP BY ${group}phase`, [...scope, input.jobIds ?? null]);
+      for (const { phase, n } of counts.rows) if (phase !== "cancelled") summary[phase] += Number(n);
+      if (input.summaryOnly) return { summary, items: [], deadByWorkspace: counts.rows
+        .filter(({ phase }) => phase === "dead").map(({ workspace, n }) => ({ workspace, count: Number(n) })) };
 
-        if (input.status && input.status !== "all" && normalized !== input.status) continue;
-        if (items.length >= limit) continue;
-        const payloadObj = row.payload_json && typeof row.payload_json === "object" ? row.payload_json as { readonly runId?: unknown } : null;
-        const runId = typeof payloadObj?.runId === "string" ? payloadObj.runId : undefined;
-        items.push({
-          jobId: row.job_id,
-          topic: row.topic,
-          workspace: row.workspace,
-          key: row.job_key,
-          status: normalized,
-          attempts: row.attempts,
-          priority: row.priority,
-          dueAt: Number(row.due_at),
-          leaseExpiresAt: row.expires_at !== null ? Number(row.expires_at) : null,
-          lastReason: row.reason_code,
-          ...(runId ? { runId } : {}),
-        });
-      }
-      return { summary, items };
+      const { rows } = await pool.query<{
+        job_id: string; topic: string; workspace: string; job_key: string; due_at: string | number; priority: number;
+        attempts: number; phase: QueueJobInspection["status"]; expires_at: string | number | null;
+        reason_code: string | null; run_id: string | null; total: string;
+      }>(`WITH jobs AS (
+          SELECT job_id, topic, workspace, job_key, due_at, priority, attempts, expires_at, reason_code,
+            ${status} AS phase, CASE
+              WHEN jsonb_typeof(payload_json->'runId') = 'string' THEN payload_json->>'runId'
+              WHEN topic = 'review.deliver' AND strpos(job_key, ':') > 1 THEN split_part(job_key, ':', 1)
+            END AS run_id
+          FROM aicr_queue_jobs WHERE ${where} AND ($9::text[] IS NULL OR job_id = ANY($9::text[]))
+        )
+        SELECT jobs.*, count(*) OVER () AS total FROM jobs
+          LEFT JOIN jsonb_to_recordset($3::jsonb) AS r(workspace text, "runId" text, rank int)
+            ON r.workspace = jobs.workspace AND r."runId" = run_id
+        WHERE ($4::boolean OR r.rank IS NOT NULL) AND ($5 = 'all' OR phase = $5)
+          AND ($6 = '' OR strpos(lower(concat_ws(' ', jobs.workspace, job_id, topic, job_key, phase, run_id, reason_code)), $6) > 0)
+        ORDER BY r.rank NULLS LAST, due_at DESC, job_id DESC LIMIT $7 OFFSET $8`,
+      [...scope, JSON.stringify(input.runs ?? []), !input.onlyRuns, input.status || "all", input.query?.toLowerCase() ?? "",
+        Math.min(Math.max(input.limit ?? 50, 1), 200), Math.max(0, input.offset ?? 0), input.jobIds ?? null]);
+      return {
+        summary, total: Number(rows[0]?.total ?? 0),
+        items: rows.map((row) => ({
+          jobId: row.job_id, topic: row.topic, workspace: row.workspace, key: row.job_key,
+          status: row.phase, attempts: row.attempts, priority: row.priority, dueAt: Number(row.due_at),
+          leaseExpiresAt: row.expires_at !== null ? Number(row.expires_at) : null, lastReason: row.reason_code,
+          ...(row.run_id && { runId: row.run_id }),
+        })),
+      };
     },
-
     async retryDeadJob(input, call): Promise<Receipt> {
       return withTx(async (client) => {
         const at = await queueNow(client);

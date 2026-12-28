@@ -7,25 +7,13 @@ description: Choose the plugin platform transaction store and identify archived 
 
 In a configuration with `plugin_platform`, set `plugin_platform.storage` to select the transaction store. A single instance defaults to `platform.sqlite` in its data directory, where it claims review and delivery jobs. With `backend: postgres`, the service reads the connection string from the environment variable named by `connection_env`. Startup fails if that variable is missing. Replicas sharing a transaction store also need shared, authorized content storage and key access.
 
+Admin sessions, settings, review runs, budgets and queue receipts live in this transaction store. Content blobs and indexes are separate. The PostgreSQL startup check creates missing tables and indexes under a transaction lock. It cannot transfer SQLite data. Follow the [backend change procedure](/en/deployment/operations/) before changing `backend`. The current [CLI](/en/reference/cli/#migrate) checks or initializes only the local `platform.sqlite` file.
+
 ## Archived storage configuration
 
-The remaining sections describe the storage fields found in legacy AICR configurations. Refer to them when identifying data for an offline migration.
+For deployments that still run the earlier service, locate the database, cache, object store and retention settings under the top-level `storage` key. Back up those databases before retiring the old service. They can contain historical reviews, model metadata, reflection memory and configuration revisions. The current plugin platform selects its transaction store exclusively through `plugin_platform.storage`.
 
-The `storage` namespace configures three independent backends — a database, a
-cache, and an object store — plus a retention policy. These back the
-observability dashboard, the model metadata catalog, and reflection memory. The
-database is created automatically when admin auth is configured, when
-`llm.model_catalog` uses the SQLite backend, when reflection memory is
-enabled, or when the database configuration source is enabled
-(`config_sources.database.enabled: true`).
-
-:::note[Backends are wired in to different degrees]
-Both `sqlite` and `postgres` are wired into the runtime database (dashboard
-stats, model catalog, reflection memory, review deferrals, webhook events).
-The `redis` cache is wired in and used by the model catalog's Redis backend.
-The `s3` object-store fields are reserved — they validate but nothing consumes
-them yet.
-:::
+The following fields, defaults and upgrade notes apply to the earlier service only.
 
 ```yaml
 storage:
@@ -61,16 +49,7 @@ storage:
 | `postgres.url_env` | string | – | Name of the env var holding the Postgres connection URL. |
 | `migrate` | enum | `auto` | Startup schema mode: `auto` applies pending steps; `verify` refuses a missing, pending, drifted or newer schema without applying migrations. |
 
-The SQLite database is created automatically when needed. It stores the
-observability stats, the keyed `model_catalog` table (when the catalog uses
-the SQLite backend), reflection memory entries, deferred reviews, received
-webhook events, and the dynamic-config revision/session tables. The Postgres
-backend serves the same contracts through a dedicated schema. Schema upgrades
-use `schema_migrations` for config and PostgreSQL business tables; SQLite
-business tables retain their historical name-only `_migrations` ledger.
-`aicr migrate --status|--check|--apply` inspects or upgrades both `config` and
-`store` namespaces on SQLite and PostgreSQL without starting the server (see
-[CLI Reference](/en/reference/cli/)).
+When identifying an older backup, look for `schema_migrations` in the configuration and PostgreSQL business databases. Historical SQLite business tables used `_migrations`.
 
 Keep SQLite WAL databases on a local filesystem shared by processes on the
 same host. WAL does not support network filesystems; use the Linux filesystem
@@ -87,13 +66,7 @@ sequence, and the old program refuses to reopen schema 2. Redis keeps its
 existing keys and JSON shape; both versions can read/write v1/v2 documents with
 CAS conflict protection. Other version pairs need their own compatibility test.
 
-The SQL ledger records minimum reader/writer protocols and transaction mode.
-Both protocols are currently 1; historical rows without those fields mean 1.
-Only atomic SQL migrations are supported. PostgreSQL migration lock waits are
-bounded to 5 seconds, and migration statements to 30 seconds. `migrate --status`
-reports compatibility; `--check`/`--apply` reject incompatible requirements.
-Database document/effective-config readers and writers accept formats 1–2;
-raw configuration files continue to use format 1.
+For those earlier releases, consult the release-specific migration tooling before applying SQL changes. The current `aicr migrate` command does not inspect the older schema ledgers.
 
 ## `storage.cache`
 
@@ -174,7 +147,7 @@ page from server-side indexed queries, so retaining the default 2000/2000/1000
 records does not load the full history into the browser. SQL uses time/ID indexes;
 Redis uses status sorted sets, backfilled on first startup after upgrade.
 
-## Backends at a glance
+## Legacy backends at a glance
 
 | Backend | Wired in | Reserved | Notes |
 | --- | --- | --- | --- |

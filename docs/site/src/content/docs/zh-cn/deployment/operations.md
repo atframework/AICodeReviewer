@@ -8,51 +8,24 @@ secret scrubber、沙箱安全模型、Podman/Docker socket 威胁模型、备�
 
 ## 管理后台 dashboard
 
-设置 `admin.username_env` 加上 `admin.password_env` 或 `admin.password_hash_env` 之一，即可启用内置
-dashboard。该 dashboard 是独立的超级管理员界面 — 它**不**复用 webhook HMAC 或 trigger API key
-（参见 [身份认证与密钥](/zh-cn/configuration/authentication/)）。页面同时提供可观测性
-（统计、实时 run、事件）与配置管理（**Config** 标签）。
+访问 `/` 或 `/admin`，在[管理面板与评审详情](/zh-cn/start/dashboard/)中查看评审、核对预算和管理配置。
 
 | 路由 | 方法 | 用途 |
 | --- | --- | --- |
-| `/dashboard` 与 `/` | GET | 提供内嵌的 SPA |
-| `/api/admin/login` | POST | 返回 Bearer 会话令牌 |
-| `/api/admin/stats` | GET | 全部时间、今天、本周、本月的统计，外加项目 / provider / 最近运行数据 |
+| `/admin` 与 `/` | GET | 显示登录页或已获授权的管理面板 |
+| `/api/admin/login` | POST | 校验用户名和密码，返回会话信息并下发会话 Cookie |
+| `/api/admin/session` | GET | 查询账号、权限和过期时间 |
+| `/api/admin/overview` | GET | 查看工作区活动、健康状况与预算使用情况 |
 
 ### 管理员认证
 
-生产环境优先使用 `password_hash_env`（格式 `sha256:<hex>`）；小型内部部署允许使用原始密码 env，但会
-以常数时间摘要比较、限流，并且绝不记录日志。
+在服务环境中设置 `AICR_ADMIN_USERNAME`，再设置 `AICR_ADMIN_PASSWORD_HASH`（推荐）或 `AICR_ADMIN_PASSWORD`。脚本可单独配置 `AICR_PLATFORM_ADMIN_TOKEN`，作为管理 API 的 Bearer 令牌。详见[身份认证与密钥](/zh-cn/configuration/authentication/)。
+
+Cookie 会话默认有效期为 `28800` 秒（8 小时）。可将 `plugin_platform.admin.session_ttl_seconds` 设为 `60` 到 `2592000` 之间的整数。只有省略整个 `plugin_platform.admin` 段时，服务才会在使用默认值前读取 `AICR_ADMIN_SESSION_TTL_SECONDS`。
 
 ### 配置密钥封存
 
-发布到数据库配置源的明文凭据（各 `*_env` 字段的同名明文字段
-`api_key`/`token`/`webhook_url` 等）在写入前以 AES-256-GCM 封存——revision、
-运行时快照及其备份只存密文。每个需要发布或激活此类配置的副本都必须设置
-`AICR_CONFIG_SECRETS_KEY`（32 字节，hex 或 base64）；未配置密钥时发布明文以
-`secrets_key_missing` fail-closed，缺少密钥的副本拒绝激活含密文的配置
-（`config_unavailable` / 503，修复后恢复）。只使用 env 引用的部署无需密钥。
-轮换：生成新密钥写入 `AICR_CONFIG_SECRETS_KEY`，旧密钥移入
-`AICR_CONFIG_SECRETS_KEY_PREVIOUS`（逗号分隔、仅解密）；新写入使用新密钥，
-历史 revision 保持可解。存储备份可安全拷出，但未加密的其余内容仍需保护；
-封存密钥本身绝不入库。
-
-生成密钥：
-
-```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-```
-
-:::caution[会话 TTL 单位是秒]
-管理员会话 TTL 字段是 `session_ttl_seconds`（默认 `86400` = 24 小时）。名为 `session_ttl_minutes`
-的字段会被**忽略**。如果你复制了使用分钟的旧示例，会话不会按你期望的间隔过期。
-:::
-
-生成 sha256 密码哈希：
-
-```bash
-node -e "console.log('sha256:' + require('crypto').createHash('sha256').update(process.argv[1]).digest('hex'))" 'your-password'
-```
+部署含封存凭据的配置时，每个副本都要设置相同的 `AICR_CONFIG_SECRETS_KEY`。单独备份密钥，并为每个可回滚的配置版本保留对应密钥。换用其他密钥后无法解密旧快照。避免在命令参数、日志或版本库中写入凭据。
 
 ## Prometheus metrics
 
@@ -89,8 +62,16 @@ plugin_platform:
     connection_env: AICR_DATABASE_URL
 ```
 
-两种后端共用评审和作业执行流程。多个实例共享 PostgreSQL 时，还需访问同一套获准的正文存储和密钥。
-将连接串放入服务环境变量。[存储](/zh-cn/configuration/storage/)
+服务从环境变量读取连接串。启动时，服务在 PostgreSQL 事务内加锁并创建缺失的平台表和索引。数据库账号需要相应的初始化权限。连接或建表失败会阻止服务启动。升级前先在备份还原的副本上测试。创建缺失的表和索引无法自动修正已有表中不兼容的列。
+
+切换后端不会自动转移 `platform.sqlite` 中的数据。切换时按以下顺序操作。
+
+1. 暂停新事件，排空评审、投递和后台队列，再停止所有写入进程。核对未结回执。
+2. 一并备份事务库、配置、正文和密钥。保留原 SQLite 数据库以便回滚。
+3. 需要延续历史时，离线转移并核对运行状态、配置世代、队列和去重记录。没有经过验证的转移方案时，继续使用原后端，或明确划定事件起点后再启用空库。
+4. 先启动一个副本，核对生效配置、评审历史、队列和共享正文的访问权限，再恢复事件入口并启动其他副本。
+
+本地 `aicr migrate` 仅检查或初始化 SQLite。详见[存储](/zh-cn/configuration/storage/)。
 
 ## Secret scrubber
 
@@ -139,12 +120,12 @@ scrubber 用于捕获意外泄露；它无法撤销被故意放进 prompt 或提
 
 ## 数据目录备份
 
-备份三个挂载的数据卷即可。它们包含了 AICR 持久化的全部内容：
+备份前先核对实际挂载。启用 PostgreSQL 时，还要单独备份该数据库，并在恢复时配套还原相同时间点的正文、配置和密钥。
 
 | 卷 | 容器路径 | 内容 |
 | --- | --- | --- |
-| `aicr-data` | `/app/data` | SQLite 存储、运行历史、队列状态 |
-| `aicr-workspaces` | `/app/workspaces` | 克隆仓库 / 检出缓存 |
+| `aicr-data` | `/app/data` | 正文、索引，以及 SQLite 部署中保存评审和队列状态的 `platform.sqlite` |
+| `aicr-workspaces` | `/app/workspaces` | 克隆仓库和检出缓存 |
 | `aicr-logs` | `/app/logs` | 应用日志文件 |
 
 一个最小的离线备份：
@@ -157,8 +138,7 @@ docker run --rm -v aicr-data:/data -v "$PWD/backup:/backup" alpine \
 `config.yaml` 和 `.env` 在宿主上（通常在 `example/` 下）— 请单独备份。它们不属于命名卷。
 
 :::tip[恢复顺序]
-先停止容器，恢复三个卷，再启动容器。SQLite 存储承载了运行状态，因此在服务端运行期间恢复它会造成
-状态撕裂。
+停止所有写入进程。将数据卷和数据库还原到一致的时间点，再启动服务。
 :::
 
 ## 升级与回滚
@@ -176,6 +156,41 @@ docker run --rm -v aicr-data:/data -v "$PWD/backup:/backup" alpine \
 docker restart aicr
 ```
 
-回滚按相反顺序同理操作：保留上一版本的镜像标签，对相同的卷 `docker run` 旧镜像即可。因为状态位于
-卷中（而非镜像中），只要 SQLite schema 没有发生不可逆的前向迁移，镜像回滚不会丢失运行历史 — 因此
-在部署会带来 schema 迁移的新镜像之前，先对 `aicr-data` 卷做一次快照。
+保留兼容镜像和一致性备份。回滚前分别核对数据库、报告格式、配置和对象格式。
+标准镜像内置文件存储读取器，数据卷含压缩对象时优先使用 v1.2.10 或更新版本。
+
+若目标版本为 v1.2.9 且其他格式均兼容，切换前使用当前镜像的[离线导出命令](/zh-cn/reference/cli/#export-blobs)。
+
+1. 排空队列，停止所有写入进程，做一致性备份。把当前数据卷挂载到 `/app/data`，
+   将命令中的卷名和当前镜像标签替换为实际值后执行
+   `docker run --rm -v aicr-data:/app/data "$CURRENT_IMAGE" export-blobs --data-dir /app/data --preview`。
+2. 若 `compressed` 为零，可跳过导出。否则至少为 `expandedBytes`、元数据和目录预留空间，
+   并确认可用 inode 充足。未压缩文件优先用硬链接，无法使用硬链接时还需预留 `unchangedBytes`。
+   把 `--preview` 替换成 `--apply` 再执行。命令跳过已删除、已撤销和过期对象，
+   遇到内容损坏或有效对象缺少密钥会停止发布。
+3. 保持停写，将 `blobs/objects` 改为未占用的备份目录名，再将 `blobs/objects-v1.2.9`
+   改为 `blobs/objects`，继续使用当前的 `keys` 和 `deletion-ledger`。
+   在隔离副本验证回放后再启动旧镜像。若切换失败且尚无写入，恢复原目录名。
+4. 一旦恢复写入，其他目录就已过时，禁止再次切回。当前镜像能读取两种格式。
+   按备份和删除策略清理过时目录。
+
+## Podman 发布产物保留
+
+使用 `deploy.sh`、Podman overlay 存储、SQLite 和 Quadlet 服务的部署，可把保留清理设为
+验收成功后的独立步骤。宿主机需安装 Python 3 和 `flock`。先验证公网入口、配置和业务行为，
+保留版本标签，并验证两条回滚路径，包括文件对象格式兼容性。
+
+在部署根目录使用与发布时一致的 `AICR_*` 参数执行。第一条命令只预览。
+核对清单后，传入已验收的发布 ID 和本次 `planId` 再执行清理。
+
+```bash
+bash deploy.sh retain
+bash deploy.sh retain --verified-release "$RELEASE_ID" --plan-id "$PLAN_ID" --apply
+```
+
+核对 `keep`、`rollbackBackups`、`removeDirectories`、`removeImages` 和 `skipped`。
+脚本保留当前版本和最近两个已验证且具备完整备份的历史版本，再次检查本机健康与就绪状态、
+容器挂载、镜像引用和文件标识。清单发生变化后需重新预览。未识别的目录、含数据文件的
+暂存目录、容器、持久卷和共享镜像均保留。删除镜像只使用清单中的完整 ID，配合
+[Podman 的 `--no-prune` 选项](https://docs.podman.io/en/v5.4.2/markdown/podman-rmi.1.html#no-prune)。
+记录实际保留版本及 `freeDelta`，该值是部署所在文件系统的可用字节数变化，可能受并发写入影响。

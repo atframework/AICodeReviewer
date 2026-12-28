@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { createLlmWikiJudge } from "@aicr/plugin-knowledge-llm-wiki";
 import { createSdkError, ErrorCode, RetryClass, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
@@ -46,6 +46,44 @@ function fixture() {
   }
   return { open, call, now, rootDir, dbPath, advance(ms: number) { time += ms; }, remove() { rmSync(dir, { recursive: true, force: true }); } };
 }
+
+it.each(["before", "after"])("keeps the comparison ledger intact on an account switch %s dispatch", async phase => {
+  const f = fixture();
+  const server = f.open();
+  const shared = new BackgroundBudgetLedger(server.stateStore, f.now);
+  const separate = shared.forKnowledge("unlimited");
+  const policy = resolveBackgroundBudgetPolicy(settings.background_budget);
+  const changed = { ...settings, knowledge: { ...settings.knowledge, budget_mode: "shared" as const } };
+  let current = settings;
+  const complete = vi.fn(async () => {
+    current = changed;
+    return { requestId: "test", content: "ok", toolCalls: [], finishReason: "stop" as const, usage: { costMicros: 11 } };
+  });
+  try {
+    const model = createBudgetedBackgroundModel({
+      stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: settings,
+      now: f.now, purpose: "evaluation", budgetLedger: separate, modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now),
+      currentKnowledgeConfig: () => current,
+      async refreshConfig() { if (phase === "before") current = changed; },
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 10000 }),
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, complete },
+    });
+    const mark = vi.fn(async () => {
+      const balance = await separate.getSnapshot(workspaceUid, policy, f.call());
+      expect(balance.backgroundReservedMicros).toBeGreaterThan(0);
+      expect(complete).not.toHaveBeenCalled();
+    });
+    const reply = model.completeComparison({ ...request, bindingRef: "extract" }, f.call(), mark);
+    if (phase === "before") await expect(reply).rejects.toMatchObject({ messageKey: "errors.background_model_deferred" });
+    else await expect(reply).resolves.toMatchObject({ content: "ok" });
+    expect(complete).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+    expect(mark).toHaveBeenCalledTimes(phase === "before" ? 0 : 1);
+    expect(await separate.getSnapshot(workspaceUid, policy, f.call())).toMatchObject({
+      backgroundReservedMicros: 0, unknownCostCalls: 0, backgroundSettledMicros: phase === "before" ? 0 : 11,
+    });
+    expect(await shared.getSnapshot(workspaceUid, policy, f.call())).toMatchObject({ backgroundReservedMicros: 0, backgroundSettledMicros: 0 });
+  } finally { await server.close(); f.remove(); }
+});
 
 it.each(["fits", "defer", "late admission"])("separates the job window from a slow model request and its correction (%s)", async (scenario) => {
   const f = fixture();
@@ -333,6 +371,41 @@ it.each([
     const budget = await ledger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(settings.background_budget), f.call());
     expect(budget).toMatchObject({ unknownCostCalls: Number(pending), backgroundSettledMicros: 0 });
     expect(budget.backgroundReservedMicros > 0).toBe(pending);
+  } finally {
+    await server.close();
+    f.remove();
+  }
+});
+
+it.each(["charged", "disconnected", "recovered"])("limits retries to receipt settlement after a possible send (%s)", async (scenario) => {
+  const f = fixture();
+  const server = f.open();
+  const ledger = new BackgroundBudgetLedger(server.stateStore, f.now);
+  try {
+    const failure = createSdkError(ErrorCode.TransportError, "errors.temporary_store_failure", { retryClass: RetryClass.Transient });
+    const settlement = vi.spyOn(ledger, "settleBackground").mockRejectedValueOnce(failure);
+    if (scenario !== "recovered") settlement.mockRejectedValue(failure);
+    let sends = 0;
+    const model = createBudgetedBackgroundModel({
+      stateStore: server.stateStore, workspaceUid, config: settings.background_budget, workspaceConfig: settings,
+      purpose: "maintenance", now: f.now, operationKey: "settle", backgroundReplies: server.replies,
+      modelCapacity: new ModelCapacityLedger(server.stateStore, 12, f.now), budgetLedger: ledger,
+      modelPrice: () => ({ inputPerMTokMicros: 0, outputPerMTokMicros: 1_000_000, maxOutputTokens: 10000 }),
+      modelProvider: { ...configureModelBindings(undefined).modelProvider, async complete() {
+        sends++;
+        if (scenario === "disconnected") throw failure;
+        return { requestId: "settle", content: "done", toolCalls: [], finishReason: "stop", usage: { costMicros: 11 } };
+      } },
+    });
+    for (let i = 0; i < 2; i++) {
+      const outcome = model.complete(request, f.call());
+      if (scenario === "recovered") await expect(outcome).resolves.toMatchObject({ content: "done" });
+      else await expect(outcome).rejects.toThrow("cost_unconfirmed");
+    }
+    expect(sends).toBe(1);
+    expect(settlement).toHaveBeenCalledTimes(2);
+    expect(settlement.mock.calls[0]![1].deadlineMs).toBe(f.now() + 10_000);
+    expect(settlement.mock.calls[0]![0]).toEqual(settlement.mock.calls[1]![0]);
   } finally {
     await server.close();
     f.remove();

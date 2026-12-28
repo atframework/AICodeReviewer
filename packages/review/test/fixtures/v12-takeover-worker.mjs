@@ -43,7 +43,11 @@ const plan = {
   routing: { enabled: true, chain: "route", timeout_ms: 5_000, fallback_tier: "medium", eval_candidates: [],
     tier_chains: { simple: "quick", medium: "elevated", high: "elevated" } },
 };
-const busy = scenario === "pool_busy";
+const sustained = scenario === "pool_stays_busy";
+const busy = scenario === "pool_busy" || sustained;
+let releaseHeld;
+let checks = 0;
+let waiting = false;
 if (busy) {
   plan.policies.two = { max_parallel: 1 };
   if (phase === "0") {
@@ -53,6 +57,7 @@ if (busy) {
         fence: 0, deadlineMs: now() + 5_000, scope: createTestScope({ workspaceId: workspaceUid, workspaceUid }),
       }));
     if (held.blocked) throw Error("missing test capacity");
+    if (sustained) releaseHeld = held.finish;
   }
 }
 const interrupted = scenario === "interrupted";
@@ -63,6 +68,13 @@ const roles = resolveBuiltinSpecialistRoles(["configuration", "reliability", "co
 let injectConflict = scenario === "receipt_conflict";
 const stateStore = {
   ...db.stateStore,
+  async read(key, call) {
+    if (sustained && waiting && key.collection === "model_subscription_pool") {
+      log({ capacityCheck: ++checks });
+      if (checks === 3) await releaseHeld();
+    }
+    return db.stateStore.read(key, call);
+  },
   async commit(input, call) {
     const primaryReceipt = phase === "0" && input.mutations.some(({ collection, value }) =>
       collection === "background_budget" && value.formalSettledCalls === 3);
@@ -84,7 +96,8 @@ const stateStore = {
       log({ status, modelIndex, attempt, notBeforeMs, deadlineMs, history, logicalCallId });
       if (scenario === "route" && phase === "0" && status === "settled" && logicalCallId.includes(":short:")) process.exit(84);
       if (interrupted && phase === "1" && status === "waiting_retry") process.exit(81);
-      if (busy && phase === "0" && status === "waiting_retry") process.exit(85);
+      if (sustained && status === "waiting_retry") waiting = true;
+      if (busy && !sustained && phase === "0" && status === "waiting_retry") process.exit(85);
       if (!interrupted && !busy && phase === "0" && status === "ready" && modelIndex === 1) process.exit(82);
     }
     return receipt;
@@ -107,6 +120,7 @@ const opts = {
   createAgentEngine: (options) => createPiAgentEngine({
     ...options,
     recordEvent(event) {
+      if (sustained && event.type === "model.request") log({ request: true });
       if (event.type === "tool.completed") log({ tool: event.payload.name, failed: event.payload.failed });
       return options.recordEvent(event);
     },
@@ -116,7 +130,19 @@ const opts = {
     return { provider: tools.provider, getStagedFindings: () => tools.stagedFindings,
       getStagedSummary: () => tools.stagedSummaries[0], getSkipReason: () => tools.skipReasons[0] };
   },
-  ...(comparison ? { comparisonModel: () => opts.modelProvider } : {}),
+  ...(comparison ? { comparisonModel: () => scenario.startsWith("comparison_admission_") ? {
+    ...opts.modelProvider,
+    async completeComparison(request, scope, onDispatch) {
+      if (request.attribution.role === "primary" && phase === "0") {
+        if (scenario === "comparison_admission_crash") process.exit(90);
+        if (request.modelRef === "a") throw createSdkError(ErrorCode.Timeout, "errors.fixture_before_send", {
+          retryClass: RetryClass.Transient,
+        });
+      }
+      await onDispatch();
+      return opts.modelProvider.complete(request, scope);
+    },
+  } : opts.modelProvider } : {}),
   modelProvider: {
     async complete(request) {
       const role = request.attribution.role;

@@ -7,6 +7,17 @@ import { createP4RevisionSource } from "../src/index.js";
 
 const main = "//depot/main";
 const repo = { depotPrefix: main, streamName: main, viewMappings: ["share ..."] };
+
+it("distinguishes verified out-of-view submissions from unreadable or pending P4 changes", async () => {
+  const submitted = { status: "submitted", change: "1", user: "author", depotFile0: "//depot/other/readme" };
+  const rows = [JSON.stringify(submitted), JSON.stringify({ ...submitted, status: "pending" }),
+    JSON.stringify({ ...submitted, user: undefined }), JSON.stringify({ ...submitted, change: "2" }), "broken"];
+  const { source } = createP4RevisionSource({ repositories: { repo }, runCommand: async () => Buffer.from(rows.shift()!) });
+  const resolve = () => source.resolve({ repo: "repo", target: { head: "@1" } }, createTestCall());
+  await expect(resolve()).resolves.toMatchObject({ headAuthor: "author", hasVisibleChanges: false });
+  while (rows.length) await expect(resolve()).rejects.toThrow("errors.vcs_p4_revision_unresolved");
+});
+
 const listing: TreeQuery = { root: ".", limit: { currency: "USD", maxCalls: 67 },
   pin: { binding: "source", kind: "p4", repository: "repo", version: "@9", viewDigest: "view",
     proof: { id: "proof", kind: "pin", digest: "digest", byteLength: 0, mediaType: "application/json", scope: "test" } } };

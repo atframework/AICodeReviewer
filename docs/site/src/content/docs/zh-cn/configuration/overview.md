@@ -217,9 +217,9 @@ P4/SVN profile 先持久化路由回执，再由后台对照验证过的变更�
 AES-256-GCM 封存——revision 与运行时快照只存
 密文——密钥来自部署侧 `AICR_CONFIG_SECRETS_KEY`（32 字节，hex 或 base64；可用
 `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` 生成）。
-未配置该密钥时发布明文以 `secrets_key_missing` fail-closed；只使用 env 引用的配置
-无需密钥。`AICR_CONFIG_SECRETS_KEY_PREVIOUS` 以逗号分隔退役密钥（仅解密），轮换
-不影响历史 revision。带凭据 URL、`private_key_path` 与未注册的 credentia 命名键
+没有有效密钥就无法发布明文。仅使用环境变量引用的配置无需密钥。
+服务只使用当前密钥，请单独备份历史密钥，以便恢复相应版本。
+带凭据的 URL、`private_key_path` 与未注册的凭据字段
 仍被拒绝。脱敏字段编辑时不动即保留原值（省略字段保留，显式 `null` 清除）。
 校验与恢复在提交前认证存量密文；相同操作重试复用原 revision 和快照。继承自文件
 的明文凭据不能转向不同路径或目的地，变更目的地时须提供对应凭据。读取视图

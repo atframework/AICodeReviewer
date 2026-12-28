@@ -15,6 +15,13 @@ Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`
 - Feishu 19007 is a rejected delivery. If the diagnosis stage falls back to
   `other`, check the safe stage list in `issue-diagnosis.ts` and retain only
   the code. Verify the prompt in `issue-diagnosis.test.ts`.
+- Keep the Feishu upload and first card separate. An upload 429 delays the
+  first card until `Retry-After`. It never authorizes another image POST.
+  Verify both request counts in `review-diagram-delivery.test.ts`.
+- A stored `unknown` guard can precede the final authorization check. Only
+  clear it when the provider was never invoked or supplied a receipt. Pin
+  cleanup and optional diagram metadata failures cannot undo confirmation.
+  See `delivery-resilience.test.ts` and `result-delivery-hooks.test.ts`.
 - In a resumed dispatch, confirming a managed issue creation can change the
   publisher's next branch from create to update. Reuse the restored receipt for
   that exact issue and let independent issues continue. Verify both POST and

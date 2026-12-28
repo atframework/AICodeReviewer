@@ -263,6 +263,10 @@ IM 只能发一条文字时，保留风险和各区的语义。下面的示例�
 
 保持 `runId:destination` 作为正文投递 ID。新增媒体操作记录，由宿主按工作区、主投递 ID 和操作类型唯一定位，保存绑定、图摘要、不可变内容引用、状态及回执。相同操作内容不同应报冲突。每次外部写入只对应一个意图。不能在一次 `Delivery.send` 中隐藏多次 POST，也不能仅设置 `partIndex` 就假定流水线会分片恢复。 具体顺序见[多次外部写入](result-delivery-hooks.md#多次外部写入)。
 
+- [本地渲染](../../../packages/server/src/bootstrap/present-review.ts)遇到 PNG 工作者繁忙时，在同一渲染时限内依次等待 100、250、500 毫秒再试。最长仍为 8 秒。持续繁忙时保留正文并记录 `renderer_busy`。
+- 飞书上传拒绝时保留独立回执。HTTP 401、403 终止投递。HTTP 429 将首条文字卡片的发送时间推至 `Retry-After` 指定的时刻，无法解析时等待 60 秒。手工调度遵循同一时间，上传不重试，正文仍需重新核对策略和绑定。见[渠道回归](../../../packages/server/test/review-diagram-delivery.test.ts)。
+- [明细过期](../../../packages/server/src/bootstrap/delivery-retention.ts)时，待发正文即使尚未产生意图，也按版本置为 `rejected` 并记录 `details_expired`。保留结果未知的对账依据，禁止根据已清理的正文重新准备投递。
+
 | 时点 | 宿主动作 | 中断或失败后的处理 |
 | --- | --- | --- |
 | 写入前 | 校验目标、授权、租约、速率和预算。固定选图与实际载荷，发送前用版本条件写入 `unknown` | 确认未发出才能重新规划。离线渲染超时、字体缺失或插件不可用时使用安全 ASCII 或原正文，不影响其他渠道 |

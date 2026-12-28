@@ -4,10 +4,10 @@ import type { HookStep, PluginHost } from "@aicr/plugin-host";
 import {
   createSdkError, digestStructured, ErrorCode, type AttemptId, type Call, type Outcome, type RunId,
 } from "@aicr/plugin-sdk";
-import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import type { PresentationLimits } from "@aicr/plugin-sdk/contracts/output";
 import {
-  DELIVERY_OPERATIONS, RESULT_OPERATIONS, type ReviewHookInput, type ReviewHookResult,
+  DELIVERY_OPERATIONS, RESULT_OPERATIONS, type ReviewHookInput, type ReviewHookResult, type ReviewHookSnapshot,
   type ReviewOperation, type ReviewOperationHooks,
 } from "@aicr/review";
 
@@ -102,7 +102,33 @@ export function configureResultHooks(
     observe: (event: Parameters<NonNullable<ReviewOperationHooks["observe"]>>[0] &
       { steps?: readonly HookStep[]; operationId?: string; attemptId?: string; parentId?: string; startedAt?: number }, call: Call) => void;
   },
+  queue?: Queue,
 ): ReviewOperationHooks {
+  // Generation IDs are process local. Only the same subscription graph can be rebound on restart.
+  function resolveGeneration(snapshot: ReviewHookSnapshot, operations: readonly ReviewOperation[], call: Call) {
+    const { workspaceId, workspaceUid } = call.scope;
+    const matches = (generation: typeof snapshot.generation) =>
+      host.getHookRevision(workspaceId, operations, generation) === snapshot.revision;
+    const generation = matches(snapshot.generation) ? snapshot.generation : host.getActiveGeneration();
+    if (!workspaceUid || !generation || !matches(generation)) {
+      throw createSdkError(ErrorCode.Denied, "errors.review_hook_generation_unavailable");
+    }
+    return { workspaceId, workspaceUid, generation };
+  }
+
+  async function deadDelivery(runId: string, job: string, call: Call) {
+    const { workspaceUid } = call.scope;
+    if (!workspaceUid || !queue?.inspect) return false;
+    let offset = 0;
+    for (;;) {
+      const page = await queue.inspect({ workspaceUid, status: "dead", query: runId, limit: 200, offset }, call);
+      if (page.items.some((item) => item.workspace === workspaceUid && item.topic === "review.deliver" &&
+          item.status === "dead" && item.key.startsWith(runId + ":") && digestStructured(item.jobId) === job)) return true;
+      offset += page.items.length;
+      if (!page.items.length || offset >= (page.total ?? offset)) return false;
+    }
+  }
+
   return {
     ...(trials && { commitAdmission: trials.commitAdmission, observe: trials.observe }),
     snapshot(workspace, operations, generation) {
@@ -111,17 +137,28 @@ export function configureResultHooks(
       const revision = host.getHookRevision(workspace, operations, selected);
       return revision ? { generation: selected, revision } : undefined;
     },
+    pinResult(snapshot, call) {
+      const { generation } = resolveGeneration(snapshot, RESULT_OPERATIONS, call);
+      const key = "result-" + randomUUID();
+      host.acquireRunPin(key, call.scope.workspaceId, generation);
+      return { snapshot: { ...snapshot, generation }, release: () => host.releaseRunPin(key) };
+    },
 
     async recover(runId, destination, call) {
-      // Only a new owner of this exact job may close its predecessor's attempt.
+      // A manual caller must prove this exact job was dead-lettered. Both writes below
+      // are version-guarded against a concurrent admin retry taking over the lane.
       const key = lane(runId, destination);
       const open = await store.read<{ key: string; job: string }>({ collection: OPEN, key }, call);
       if (!open) return;
-      if (!call.queueLease || digestStructured(call.queueLease.jobId) !== open.value.job || call.fence <= (open.fence ?? 0)) {
+      const takeover = call.queueLease
+        ? digestStructured(call.queueLease.jobId) === open.value.job && call.fence > (open.fence ?? 0)
+        : destination && await deadDelivery(runId, open.value.job, call);
+      if (!takeover) {
         throw createSdkError(ErrorCode.Conflict, "errors.hook_attempt_in_progress");
       }
       const attempt = await store.read<ReviewHookAttempt>({ collection: HOOK_ATTEMPTS, key: open.value.key }, call);
-      if (attempt?.value.state !== "started" || attempt.value.workspaceUid !== call.scope.workspaceUid) {
+      if (attempt?.value.state !== "started" || attempt.value.workspaceUid !== call.scope.workspaceUid ||
+          attempt.value.runId !== runId || attempt.value.destination !== destination) {
         throw createSdkError(ErrorCode.Conflict, "errors.hook_attempt_invalid");
       }
       const unknown = attempt.value.operation === "delivery.send" || attempt.value.operation === "delivery.reconcile";
@@ -139,15 +176,8 @@ export function configureResultHooks(
     async run(request, snapshot) {
       const { input, operation, call } = request;
       const { runId, channel, destination, formats, maxBodyBytes, maxImageBytes, maxMessages } = input;
-      const { workspaceId, workspaceUid } = call.scope;
       const operations = operation.startsWith("result.") ? RESULT_OPERATIONS : DELIVERY_OPERATIONS;
-      // A generation ID is process local. A restart can only rebind an identical subscription graph.
-      const matches = (generation: typeof snapshot.generation) =>
-        host.getHookRevision(workspaceId, operations, generation) === snapshot.revision;
-      const generation = matches(snapshot.generation) ? snapshot.generation : host.getActiveGeneration();
-      if (!workspaceUid || !generation || !matches(generation)) {
-        throw createSdkError(ErrorCode.Denied, "errors.review_hook_generation_unavailable");
-      }
+      const { workspaceId, workspaceUid, generation } = resolveGeneration(snapshot, operations, call);
       const operationId = reference(runId, operation, destination, input.part);
       const parent = parentId(input, operation);
       const attemptId = randomUUID() as AttemptId;
@@ -226,7 +256,8 @@ export function configureResultHooks(
         }
         return result.state === "ok" ? terminal.outcome : { state: result.state, error: result.error! };
       } finally {
-        await host.releaseRunPin(key);
+        // Disposing the drained generation can fail after the business transaction settled.
+        await host.releaseRunPin(key).catch(() => {});
       }
     },
   };

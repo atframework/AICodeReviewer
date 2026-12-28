@@ -110,7 +110,14 @@ export interface StateRow<T = unknown> {
 }
 
 export interface StateStore {
+  /** Background accounting only. Return serialized value sizes without transferring potentially large document bodies. */
+  scanSizes?(input: { collection: string; cursor?: string; limit: number }, call: Call): Promise<readonly {
+    key: string; bytes: number; workspace: string | null;
+  }[]>;
   read<T = unknown>(input: { readonly collection: string; readonly key: string; readonly version?: number }, call: Call): Promise<StateRow<T> | null>;
+  /** Optional batch reads for projections. Resolve changed keys in the same collection under the caller's namespace. */
+  scanVersions?(input: { readonly collection: string; readonly cursor?: string; readonly limit: number }, call: Call): Promise<readonly Pick<StateRow, "key" | "version" | "updatedAt">[]>;
+  readMany?<T = unknown>(input: { readonly collection: string; readonly keys: readonly string[] }, call: Call): Promise<readonly StateRow<T>[]>;
   scan<T = unknown>(input: { readonly collection: string; readonly prefix?: string; readonly cursor?: string; readonly limit?: number }, call: Call): Promise<Page<StateRow<T>>>;
   commit(input: StateCommit, call: Call): Promise<Receipt>;
   migrate(input: { readonly schema: string; readonly expected: number }, call: Call): Promise<{ readonly revision: number }>;
@@ -177,6 +184,8 @@ export interface QueueJobInspection {
 }
 
 export interface QueueInspectionResult {
+  readonly total?: number;
+  readonly deadByWorkspace?: readonly { readonly workspace: string; readonly count: number }[];
   readonly summary: {
     readonly queued: number;
     readonly leased: number;
@@ -196,7 +205,21 @@ export interface Queue {
   ack(input: { readonly leaseId: string; readonly fence: number }, call: Call): Promise<Receipt>;
   retry(input: { readonly leaseId: string; readonly fence: number; readonly nextDueAt: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
   deadLetter(input: { readonly leaseId: string; readonly fence: number; readonly reasonCode: string }, call: Call): Promise<Receipt>;
-  inspect?(input: { readonly workspaceUid?: string; readonly status?: string; readonly limit?: number }, call: Call): Promise<QueueInspectionResult>;
+  inspect?(input: {
+    /** Read phase totals and dead-letter counts per workspace without inspecting payloads. */
+    readonly summaryOnly?: boolean;
+    readonly workspaceUid?: string;
+    readonly workspaces?: readonly string[];
+    readonly status?: string;
+    readonly limit?: number;
+    readonly offset?: number;
+    readonly query?: string;
+    /** When present, select jobs in the given review order, before pagination. */
+    readonly runs?: readonly { readonly workspace: string; readonly runId: string; readonly rank: number }[];
+    readonly onlyRuns?: boolean;
+    /** Select exact job IDs for local receipt checks. Never selects outside the supplied workspace scope. */
+    readonly jobIds?: readonly string[];
+  }, call: Call): Promise<QueueInspectionResult>;
   retryDeadJob?(input: { readonly jobId: string; readonly workspaceUid: string }, call: Call): Promise<Receipt>;
   cancelJob?(input: { readonly jobId: string; readonly workspaceUid: string }, call: Call): Promise<Receipt>;
 }

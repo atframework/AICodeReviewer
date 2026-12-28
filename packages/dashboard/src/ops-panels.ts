@@ -6,21 +6,23 @@
  * and Knowledge Entry Version Restore.
  */
 import type {
+  AdminGlobalOverview,
   AdminIngressEventView,
   AdminModelsView,
   AdminOverviewView,
   AdminQueueView,
   AdminTemplateView,
-  AdminWorkspaceSummaryView,
   WorkspaceOperationsView,
 } from "@aicr/plugin-sdk/browser";
 
 import { mountAnalytics } from "./analytics-panels.js";
 import { mountConfigEditor } from "./config-editor.js";
+import { mountWorkspacePanel } from "./workspace-panel.js";
 import { action, choice, table } from "./form-fields.js";
+import { activityFilters, reviewCells } from "./review-verdict.js";
 
 export interface OpsPanelsContext {
-  readonly request: (path: string, signal: AbortSignal, data?: object, method?: string) => Promise<Response>;
+  readonly request: (path: string, signal: AbortSignal, data?: object, method?: string, workspace?: string) => Promise<Response>;
   readonly t: (key: string) => string;
   readonly summarize: (key: string, data: Readonly<Record<string, string | number>>) => string;
   readonly getWorkspace: () => string;
@@ -30,8 +32,8 @@ export interface OpsPanelsContext {
   readonly canWrite: () => boolean;
   readonly isPlatformAdmin: () => boolean;
   readonly navigate: (tab: string) => void;
-  readonly onSwitchWorkspace: (workspaceId: string) => void;
-  readonly onOpenRun: (runId: string) => void;
+  readonly onSwitchWorkspace: (workspaceId: string, openingTab?: boolean) => boolean;
+  readonly onOpenRun: (runId: string, workspace?: string) => void;
   readonly onGenerationChanged: (generation: string | null, baselineVersion?: string) => void;
 }
 
@@ -70,23 +72,30 @@ function statusPillClass(status: string): string {
 
 export function mountOpsPanels(ctx: OpsPanelsContext) {
   let controller: AbortController | undefined;
-  let overviewData: AdminOverviewView | undefined;
-  let workspacesData: readonly AdminWorkspaceSummaryView[] = [];
+  let overviewData: AdminOverviewView | AdminGlobalOverview | undefined;
+  let alertOffset = 0;
   let eventsData: readonly AdminIngressEventView[] = [];
+  let eventsTotal = 0;
   let queueData: AdminQueueView | undefined;
   let modelsData: AdminModelsView | undefined;
   let templatesData: readonly AdminTemplateView[] = [];
   let templateRequest: AbortController | undefined;
   let selectedTemplateKey = "";
-  let projectFilter = "";
   let eventSearch = "";
   let templateSearch = "";
   let mismatchOnly = false;
   let templateLocale = "";
   const operationFilter = document.querySelector<HTMLInputElement>("#operation-search")!;
-  operationFilter.oninput = () => { eventSearch = operationFilter.value.trim().toLowerCase(); renderEvents(); renderQueue(); };
-  const operationMatches = (...values: (string | undefined | null)[]) =>
-    !eventSearch || values.some((v) => v?.toLowerCase().includes(eventSearch));
+  const eventFilters = activityFilters(ctx, "events", () => void reloadEventsOnly());
+  const queueFilters = activityFilters(ctx, "queue", () => void reloadQueueOnly());
+  let searchTimer: number | undefined;
+  operationFilter.oninput = () => {
+    eventSearch = operationFilter.value.trim().toLowerCase();
+    eventFilters.first();
+    queueFilters.first();
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => { void reloadEventsOnly(); void reloadQueueOnly(); }, 250);
+  };
   function copyButton(value: string, label: string) {
     const button = action(label, () => {
       void navigator.clipboard?.writeText(value).then(() => { button.textContent = ctx.t("inventory.copied"); })
@@ -97,6 +106,22 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
   }
   let eventStatusFilter = "all";
   let queueStatusFilter = "all";
+  // Keep only controls in memory. Returning from a run always reloads authorized data.
+  const selections = new Map<string, {
+    search: string; events: ReturnType<typeof eventFilters.snapshot>; queue: ReturnType<typeof queueFilters.snapshot>;
+  }>();
+  let previousScope: string | undefined;
+  function restoreActivity() {
+    if (previousScope !== undefined) selections.set(previousScope, {
+      search: operationFilter.value, events: eventFilters.snapshot(eventStatusFilter), queue: queueFilters.snapshot(queueStatusFilter),
+    });
+    previousScope = document.body.dataset["workspaceScope"] === "all" ? "" : ctx.getWorkspace();
+    const saved = selections.get(previousScope);
+    operationFilter.value = saved?.search ?? "";
+    eventSearch = operationFilter.value.trim().toLowerCase();
+    eventStatusFilter = eventFilters.restore(saved?.events);
+    queueStatusFilter = queueFilters.restore(saved?.queue);
+  }
 
   const overviewRoot = document.querySelector<HTMLElement>("[data-overview-root]");
   const projectsRoot = document.querySelector<HTMLElement>("[data-projects-root]");
@@ -114,22 +139,33 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     if (!overviewData) return;
     const d = overviewData;
     const rateText = d.runs.successRate !== null ? `${Math.round(d.runs.successRate * 100)}%` : "—";
-    const bgActive = d.capacity.maintenance + d.capacity.evaluation + d.capacity.experiment;
+    const bgActive = d.scope === "all" ? 0 : d.capacity.maintenance + d.capacity.evaluation + d.capacity.experiment;
+    const pending = d.queue.queued + d.queue.leased + d.queue.running + d.queue.retrying;
 
     const kpis = el("div", { class: "kpi-grid", "data-testid": "overview-kpis" },
       el("div", { class: "kpi-card" },
-        el("span", { class: "kpi-label" }, ctx.t("overview.kpi.runs")),
+        el("span", { class: "kpi-label" }, ctx.t(d.scope === "all" ? "overview.global.runs" : "overview.kpi.runs")),
         el("strong", { class: "kpi-value" }, String(d.runs.total)),
         el("span", { class: "kpi-sub" }, ctx.summarize("overview.kpi.success_rate", { rate: rateText, findings: d.runs.totalFindings })),
       ),
-      el("div", { class: "kpi-card" },
+      d.scope === "all" ? el("div", { class: "kpi-card" },
+        el("span", { class: "kpi-label" }, ctx.t("overview.global.queue")),
+        el("strong", { class: "kpi-value accent-cyan" }, String(pending)),
+        el("span", { class: "kpi-sub" }, ctx.summarize("overview.global.jobs", {
+          active: d.queue.running + d.queue.leased, queued: d.queue.queued, retrying: d.queue.retrying,
+        })),
+      ) : el("div", { class: "kpi-card" },
         el("span", { class: "kpi-label" }, ctx.t("overview.kpi.capacity")),
         el("strong", { class: "kpi-value accent-cyan" }, `${d.capacity.formal + bgActive} / ${d.capacity.modelSlots}`),
         el("span", { class: "kpi-sub" }, ctx.summarize("overview.kpi.capacity_sub", {
           formal: d.capacity.formal, bg: bgActive, waiting: d.capacity.waiting, workers: d.capacity.reviewWorkers,
         })),
       ),
-      el("div", { class: "kpi-card" },
+      d.scope === "all" ? el("div", { class: "kpi-card" },
+        el("span", { class: "kpi-label" }, ctx.t("overview.global.costs")),
+        ...d.costs.map((cost) => el("strong", { class: "kpi-value accent-teal" }, formatMoney(cost.formalSettledMicros, cost.currency))),
+        el("span", { class: "kpi-sub" }, d.costs.map((cost) => cost.currency).join(" · ") || "—"),
+      ) : el("div", { class: "kpi-card" },
         el("span", { class: "kpi-label" }, ctx.t("overview.kpi.budget")),
         el("strong", { class: "kpi-value accent-teal" }, formatMoney(d.budget.formalSettledMicros, d.budget.currency)),
         el("span", { class: "kpi-sub" }, ctx.summarize("overview.kpi.budget_sub", {
@@ -147,26 +183,64 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       ),
     );
 
-    const alertsBox = el("div", { class: "sub-panel" },
+    const openQueue = (status: string) => {
+      queueStatusFilter = status;
+      queueFilters.reset();
+      operationFilter.value = eventSearch = "";
+      eventFilters.first();
+      ctx.navigate("events");
+      void reloadEventsOnly();
+      void reloadQueueOnly();
+      queueRoot?.scrollIntoView({ block: "start" });
+    };
+    const limit = 8;
+    if (d.scope === "all") alertOffset = Math.min(alertOffset, Math.floor(Math.max(0, d.alerts.length - 1) / limit) * limit);
+    const visible = d.scope === "all" ? d.alerts.slice(alertOffset, alertOffset + limit) : d.alerts;
+    const alertsBox = el("div", { class: "sub-panel", "data-testid": "overview-alerts" },
       el("h3", {}, ctx.t("overview.alerts")),
-      d.alerts.length
-        ? el("ul", { class: "clean-list" }, ...d.alerts.map((a) => el("li", { class: "notice-amber" }, `${a.code} — ${a.detail}`)))
+      visible.length
+        ? el("ul", { class: "clean-list" }, ...visible.map((a) => {
+          const row = el("li", { class: "notice-amber", "data-alert-code": a.code });
+          const ws = a.workspaceUid;
+          if (ws) {
+            const source = action([ws, a.repositoryId].filter(Boolean).join(" · "), () => {
+              if (!ctx.onSwitchWorkspace(ws, true)) return;
+              if (a.repositoryId) { projects.focus(ws); ctx.navigate("projects"); }
+              else if (a.code === "dead_letter_jobs") openQueue("dead");
+              else ctx.navigate("budget");
+            });
+            source.className = "link-btn";
+            row.append(source, " · ");
+          }
+          row.append(a.repositoryId ? "P4 · " + ctx.t("projects.pollFailure") + " · " + a.code
+            : ctx.summarize("overview.alert." + a.code, { count: a.count ?? 0 }));
+          return row;
+        }))
         : el("p", { class: "muted" }, ctx.t("overview.alerts_empty")),
     );
+    if (d.scope === "all" && d.alerts.length > limit) {
+      const prev = action(ctx.t("trial.prev"), () => { alertOffset -= limit; renderOverview(); }, "alerts-prev");
+      const next = action(ctx.t("trial.next"), () => { alertOffset += limit; renderOverview(); }, "alerts-next");
+      prev.disabled = !alertOffset;
+      next.disabled = alertOffset + limit >= d.alerts.length;
+      alertsBox.append(el("div", { class: "event-pager" }, prev, ctx.summarize("events.page", {
+        start: alertOffset + 1, end: alertOffset + visible.length, total: d.alerts.length,
+      }), next));
+    }
 
     const recentPanel = el("div", { class: "sub-panel" },
       el("h3", {}, ctx.t("overview.recent_runs")),
     );
     if (!d.runs.recent.length) {
-      recentPanel.append(el("p", { class: "muted" }, ctx.t("overview.recent_empty")));
+      recentPanel.append(el("p", { class: "muted" }, ctx.t(d.scope === "all" ? "overview.global.empty" : "overview.recent_empty")));
     } else {
       const tbody = el("tbody");
       for (const r of d.runs.recent) {
         const openBtn = el("button", { type: "button", class: "link-btn" }, ctx.t("overview.open_run"));
-        openBtn.onclick = () => ctx.onOpenRun(r.runId);
+        openBtn.onclick = () => ctx.onOpenRun(r.runId, r.workspaceUid);
         tbody.append(el("tr", {},
           el("td", {}, el("code", {}, r.runId.slice(0, 14))),
-          el("td", {}, `${r.repositoryId} · ${r.targetId}`),
+          el("td", {}, r.workspaceUid ? el("strong", {}, r.workspaceUid) : "", el("div", {}, `${r.repositoryId} · ${r.targetId}`)),
           el("td", {}, el("span", { class: statusPillClass(r.status) }, ctx.t(`live.${r.status}`))),
           el("td", {}, String(r.findingsCount)),
           el("td", {}, formatUtc(r.updatedAt)),
@@ -187,105 +261,19 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     }
 
     const shortcuts = el("div", { class: "btn-row" },
-      action(ctx.t("events.dead") + " " + (d.queue.dead + d.queue.retrying), () => {
-        queueStatusFilter = d.queue.dead ? "dead" : d.queue.retrying ? "retrying" : "all";
-        ctx.navigate("events");
-        void reloadQueueOnly();
-        queueRoot?.scrollIntoView({ block: "start" });
-      }), action(ctx.t("events.pending") + " · " + ctx.t("budget.unsettled") + " " + d.budget.unknownCostCalls, () => ctx.navigate("budget")),
-      action(ctx.t("kb.health"), () => ctx.navigate("knowledge")),
+      action(ctx.t("events.dead") + " " + (d.queue.dead + d.queue.retrying),
+        () => openQueue(d.queue.dead ? "dead" : d.queue.retrying ? "retrying" : "all")),
+      ...(d.scope === "all" ? [action(ctx.t("nav.live"), () => ctx.navigate("live"))] : [
+        action(ctx.t("events.pending") + " · " + ctx.t("budget.unsettled") + " " + d.budget.unknownCostCalls, () => ctx.navigate("budget")),
+        action(ctx.t("kb.health"), () => ctx.navigate("knowledge")),
+      ]),
       action(ctx.t("events.auth"), () => ctx.navigate("projects")));
     alertsBox.append(shortcuts);
     overviewRoot.append(alertsBox, kpis, recentPanel);
   }
 
-  function renderProjects() {
-    if (!projectsRoot) return;
-    projectsRoot.replaceChildren();
-    const activeWs = ctx.getWorkspace();
-    const filterInput = el("input", {
-      type: "search",
-      value: projectFilter,
-      placeholder: ctx.t("projects.search_placeholder"),
-      "aria-label": ctx.t("projects.search_placeholder"),
-      "data-testid": "projects-filter",
-    });
-    filterInput.oninput = () => {
-      projectFilter = filterInput.value;
-      renderProjectsList(listHost);
-    };
-    const toolbar = el("div", { class: "panel-bar" }, filterInput);
-    const listHost = el("div", { class: "table-scroll" });
-    projectsRoot.append(toolbar, listHost);
-    renderProjectsList(listHost);
-
-    function renderProjectsList(target: HTMLElement) {
-      target.replaceChildren();
-      const q = projectFilter.trim().toLowerCase();
-      const filtered = workspacesData.filter((ws) =>
-        !q || ws.workspaceId.toLowerCase().includes(q) || ws.repositories.some((r) => r.id.toLowerCase().includes(q)),
-      );
-      if (!filtered.length) {
-        target.append(el("p", { class: "muted" }, ctx.t("projects.empty")));
-        return;
-      }
-      const tbody = el("tbody");
-      for (const ws of filtered) {
-        const isCurrent = ws.workspaceId === activeWs;
-        const switchBtn = el("button", {
-          type: "button",
-          class: isCurrent ? "pill pill-cyan" : "",
-          "data-select-workspace": ws.workspaceId,
-        }, isCurrent ? ctx.t("projects.current") : ctx.t("projects.switch"));
-        switchBtn.disabled = isCurrent;
-        switchBtn.onclick = () => ctx.onSwitchWorkspace(ws.workspaceId);
-
-        const repoText = ws.repositories.length
-          ? ws.repositories.map((r) => `[${r.kind}] ${r.id}`).join(", ")
-          : ctx.t("projects.no_repos");
-        const sources = ws.repositories.map((repo) => {
-          const audit = isCurrent ? ctx.getAudits().find(({ repository }) => repository === repo.id) : undefined;
-          const name = el("div", {}, el("code", {}, repo.id), " · " + repo.kind, copyButton(repo.id, ctx.t("projects.copy")));
-          if (audit) name.append(el("p", {}, ctx.t("projects.pin") + " · " + audit.revision,
-            copyButton(audit.revision, ctx.t("inventory.copy"))),
-            el("p", {}, ctx.t("projects.refresh") + " · " + formatUtc("refreshedAt" in audit ? Number(audit.refreshedAt) : undefined)),
-            el("p", {}, ctx.t("projects.checked") + " · " + formatUtc(audit.updatedAt)),
-            action(ctx.t("kb.health") + " · " + audit.verifiedUnits + "/" + audit.totalUnits, () => ctx.navigate("knowledge")));
-          return name;
-        });
-        const modelText = [ws.modelChain.primary, ...ws.modelChain.fallbacks].join(" → ");
-        const lastRunText = ws.lastRun
-          ? `${ws.lastRun.repositoryId} · ${ctx.t(`live.${ws.lastRun.status}`)}`
-          : ctx.t("projects.no_run");
-        tbody.append(el("tr", { "data-workspace-row": ws.workspaceId },
-          el("td", {}, el("strong", {}, ws.workspaceId)),
-          el("td", {}, el("div", { class: "inventory-summary" }, repoText), el("details", {},
-            el("summary", {}, ctx.t("projects.details")),
-            el("p", {}, ctx.t("projects.trusted") + " · " + (ws.trustedIntegrationRef ?? "—")),
-            el("p", {}, ctx.t("projects.permission") + " · " + ctx.getRole()), ...sources)),
-          el("td", {}, ws.language),
-          el("td", {}, modelText),
-          el("td", {}, ws.enabledKbs.map((k) => k.replace("@aicr/plugin-knowledge-", "")).join(", ")),
-          el("td", {}, `${ws.enabledOutputChannelCount}/${ws.outputChannelCount}`),
-          el("td", {}, lastRunText, ws.lastRun ? el("p", { class: "muted" }, formatUtc(ws.lastRun.updatedAt)) : ""),
-          el("td", {}, switchBtn),
-        ));
-      }
-      target.append(el("table", { "data-testid": "projects-table" },
-        el("thead", {}, el("tr", {},
-          el("th", {}, ctx.t("projects.col.workspace")),
-          el("th", {}, ctx.t("projects.col.repos")),
-          el("th", {}, ctx.t("projects.col.language")),
-          el("th", {}, ctx.t("projects.col.models")),
-          el("th", {}, ctx.t("projects.col.kbs")),
-          el("th", {}, ctx.t("projects.col.channels")),
-          el("th", {}, ctx.t("projects.col.last_run")),
-          el("th", {}, ctx.t("projects.col.action")),
-        )),
-        tbody,
-      ));
-    }
-  }
+  const projects = mountWorkspacePanel(ctx, copyButton);
+  const renderProjects = projects.render;
 
   function renderEvents() {
     if (!eventsRoot) return;
@@ -296,10 +284,11 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     }
     filter.onchange = () => {
       eventStatusFilter = filter.value;
+      eventFilters.first();
       void reloadEventsOnly();
     };
     const header = el("div", { class: "panel-bar" }, el("h3", {}, ctx.t("events.ingress_title")), filter);
-    eventsRoot.append(header);
+    eventsRoot.append(header, eventFilters.controls(), eventFilters.pagination(eventsTotal));
 
     if (!eventsData.length) {
       eventsRoot.append(el("p", { class: "muted", "data-testid": "events-empty" }, ctx.t("events.empty")));
@@ -307,11 +296,10 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     }
     const tbody = el("tbody");
     for (const ev of eventsData) {
-      if (!operationMatches(ev.runId, ev.repositoryId, ev.status, ev.eventType, ev.reasonCode, ev.eventId, ev.path)) continue;
       const runCell = el("td");
       if (ev.runId) {
         const btn = el("button", { type: "button", class: "link-btn" }, ev.runId.slice(0, 14));
-        btn.onclick = () => ctx.onOpenRun(ev.runId!);
+        btn.onclick = () => ctx.onOpenRun(ev.runId!, ev.workspaceUid);
         runCell.append(btn);
       } else {
         runCell.textContent = "—";
@@ -321,9 +309,10 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
           ev.durationMs === undefined ? "" : el("small", { class: "muted" }, `${ev.durationMs} ms`)),
         el("td", {}, el("code", {}, `${ev.method} ${ev.path}`)),
         el("td", {}, el("span", { class: ev.scope === "shared" ? "pill pill-purple" : "pill pill-cyan" }, ctx.t(ev.scope === "shared" ? "routes.scope.shared" : "routes.scope.local"))),
-        el("td", {}, ev.repositoryId ?? "—"),
+        el("td", {}, el("strong", {}, ev.workspaceUid || "—"), el("div", {}, ev.repositoryId ?? "—")),
         el("td", {}, ev.eventType ?? ev.provider),
         el("td", {}, el("span", { class: statusPillClass(ev.status) }, ctx.t(`events.filter.${ev.status}`)), ev.reasonCode ? ` (${ev.reasonCode})` : ""),
+        ...reviewCells(ctx, controller!.signal, ev.workspaceUid, ev.runId, ev.review),
         runCell,
       ));
     }
@@ -335,6 +324,8 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         el("th", {}, ctx.t("events.col.repo")),
         el("th", {}, ctx.t("events.col.type")),
         el("th", {}, ctx.t("events.col.status")),
+        el("th", {}, ctx.t("events.col.verdict")),
+        el("th", {}, ctx.t("events.col.delivery")),
         el("th", {}, ctx.t("events.col.run")),
       )),
       tbody,
@@ -346,11 +337,12 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     queueRoot.replaceChildren();
     const filter = el("select", { "aria-label": ctx.t("events.queue_title"), "data-testid": "queue-status-filter" });
     filter.add(new Option(ctx.t("events.filter.all"), "all", false, queueStatusFilter === "all"));
-    for (const s of ["queued", "leased", "running", "retrying", "dead", "completed"] as const) {
+    for (const s of ["queued", "leased", "running", "retrying", "dead", "completed", "cancelled"] as const) {
       filter.add(new Option(ctx.t(`queue.status.${s}`), s, false, queueStatusFilter === s));
     }
     filter.onchange = () => {
       queueStatusFilter = filter.value;
+      queueFilters.first();
       void reloadQueueOnly();
     };
     const statusMsg = el("p", { class: "muted", role: "status", "data-testid": "queue-action-status" });
@@ -365,7 +357,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       el("span", { class: "pill pill-danger" }, `${ctx.t("queue.status.dead")}: ${s.dead}`),
       el("span", { class: "pill pill-teal" }, `${ctx.t("queue.status.completed")}: ${s.completed}`),
     );
-    queueRoot.append(summaryBar, statusMsg);
+    queueRoot.append(summaryBar, queueFilters.controls(), queueFilters.pagination(queueData.total ?? queueData.items.length), statusMsg);
 
     if (!queueData.items.length) {
       queueRoot.append(el("p", { class: "muted", "data-testid": "queue-empty" }, ctx.t("queue.empty")));
@@ -374,9 +366,8 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
 
     const tbody = el("tbody");
     for (const job of queueData.items) {
-      if (!operationMatches(job.jobId, job.runId, job.topic, job.key, job.status, job.lastReason)) continue;
       const actionCell = el("td");
-      if (queueData.canManage && job.status === "dead") {
+      if (queueData.canManage && ctx.canWrite() && job.status === "dead") {
         const retryBtn = el("button", { type: "button", "data-queue-retry": job.jobId }, ctx.t("queue.retry"));
         retryBtn.onclick = async () => {
           if (!window.confirm(ctx.t("events.confirm") + "\n" + job.topic + " · " + job.jobId)) return;
@@ -391,7 +382,7 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
           }
         };
         actionCell.append(retryBtn);
-      } else if (queueData.canManage && (job.status === "queued" || job.status === "running" || job.status === "leased" || job.status === "retrying")) {
+      } else if (queueData.canManage && ctx.canWrite() && (job.status === "queued" || job.status === "running" || job.status === "leased" || job.status === "retrying")) {
         const cancelBtn = el("button", { type: "button", "data-queue-cancel": job.jobId }, ctx.t("queue.cancel"));
         cancelBtn.onclick = async () => {
           if (!window.confirm(ctx.t("events.confirm") + "\n" + job.topic + " · " + job.jobId)) return;
@@ -413,10 +404,11 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
       tbody.append(el("tr", { "data-queue-job": job.jobId },
         el("td", {}, el("details", {}, el("summary", {}, job.jobId.slice(0, 14)),
           el("code", {}, job.jobId), el("p", {}, job.key),
-          job.runId ? action(ctx.t("events.actions"), () => ctx.onOpenRun(job.runId!)) : "",
+          job.runId ? action(ctx.t("events.actions"), () => ctx.onOpenRun(job.runId!, job.workspace)) : "",
           action(ctx.t("events.audit"), () => analytics.inspect(job.jobId)))),
-        el("td", {}, job.topic),
+        el("td", {}, el("strong", {}, job.workspace), el("div", {}, job.topic)),
         el("td", {}, el("span", { class: statusPillClass(job.status) }, ctx.t(`queue.status.${job.status}`))),
+        ...reviewCells(ctx, controller!.signal, job.workspace, job.runId, job.review),
         el("td", {}, String(job.attempts)),
         el("td", {}, formatUtc(job.dueAt)),
         el("td", {}, job.lastReason ?? "—"),
@@ -428,6 +420,8 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
         el("th", {}, ctx.t("queue.col.job")),
         el("th", {}, ctx.t("queue.col.topic")),
         el("th", {}, ctx.t("queue.col.status")),
+        el("th", {}, ctx.t("events.col.verdict")),
+        el("th", {}, ctx.t("events.col.delivery")),
         el("th", {}, ctx.t("queue.col.attempts")),
         el("th", {}, ctx.t("queue.col.due")),
         el("th", {}, ctx.t("queue.col.reason")),
@@ -733,39 +727,52 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     kbVersionsRoot.append(el("h3", {}, ctx.t("kb.versions.title")), form, status, list);
   }
 
+  let eventRequest = 0;
+  let queueRequest = 0;
+
   async function reloadEventsOnly() {
     if (!controller) return;
     const { signal } = controller;
-    const filter = eventStatusFilter;
+    const revision = ++eventRequest;
     try {
-      const res = await ctx.request(`/api/admin/events?status=${encodeURIComponent(filter)}&limit=50`, signal);
-      const data = await res.json() as { readonly items: readonly AdminIngressEventView[] };
-      if (!signal.aborted && eventStatusFilter === filter) {
+      const res = await ctx.request(eventFilters.path(eventStatusFilter, eventSearch), signal);
+      const data = await res.json() as { readonly items: readonly AdminIngressEventView[]; readonly total?: number };
+      if (!signal.aborted && revision === eventRequest) {
         eventsData = data.items;
+        eventsTotal = data.total ?? eventsData.length;
         renderEvents();
       }
     } catch {
-      // non-fatal
+      if (!signal.aborted && revision === eventRequest) {
+        eventsData = [];
+        eventsTotal = 0;
+        renderEvents();
+        eventsRoot?.querySelector("[data-testid=events-empty]")?.replaceChildren(ctx.t("ops.failed"));
+      }
     }
   }
 
   async function reloadQueueOnly() {
     if (!controller) return;
     const { signal } = controller;
-    const filter = queueStatusFilter;
+    const revision = ++queueRequest;
     try {
-      const res = await ctx.request(`/api/admin/queue?status=${encodeURIComponent(filter)}&limit=50`, signal);
+      const res = await ctx.request(queueFilters.path(queueStatusFilter, eventSearch), signal);
       const data = await res.json() as AdminQueueView;
-      if (!signal.aborted && queueStatusFilter === filter) {
+      if (!signal.aborted && revision === queueRequest) {
         queueData = data;
         renderQueue();
       }
     } catch {
-      // non-fatal
+      if (!signal.aborted && revision === queueRequest) {
+        queueData = undefined;
+        renderQueue();
+        queueRoot?.append(el("p", { role: "status" }, ctx.t("ops.failed")));
+      }
     }
   }
-
   async function loadAll(preserveEditor = false) {
+    window.clearTimeout(searchTimer);
     controller?.abort();
     analytics.clear();
     templateRequest?.abort();
@@ -773,10 +780,10 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     analytics.show(ctx.getTab());
     if (!preserveEditor) {
       overviewData = undefined;
-      operationFilter.value = eventSearch = projectFilter = templateSearch = templateLocale = selectedTemplateKey = "";
+      templateSearch = templateLocale = selectedTemplateKey = "";
       mismatchOnly = false;
-      eventStatusFilter = queueStatusFilter = "all";
-      workspacesData = [];
+      restoreActivity();
+      eventsTotal = 0;
       modelsData = undefined;
       eventsData = [];
       queueData = undefined;
@@ -788,17 +795,14 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
     const { signal } = current;
 
     await Promise.allSettled([
-      ctx.request("/api/admin/overview", signal).then((r) => r.json() as Promise<AdminOverviewView>).then((d) => {
+      ctx.request("/api/admin/overview" + (previousScope === "" ? "?scope=all" : ""), signal)
+        .then((r) => r.json() as Promise<AdminOverviewView | AdminGlobalOverview>).then((d) => {
         if (signal.aborted) return;
         overviewData = d;
         ctx.onGenerationChanged(d.activeGeneration, d.configBaselineVersion);
         renderOverview();
       }),
-      ctx.request("/api/admin/workspaces", signal).then((r) => r.json() as Promise<{ readonly workspaces: readonly AdminWorkspaceSummaryView[] }>).then((d) => {
-        if (signal.aborted) return;
-        workspacesData = d.workspaces;
-        renderProjects();
-      }),
+      projects.load(),
       reloadEventsOnly(),
       reloadQueueOnly(),
       ctx.request("/api/admin/models", signal).then((r) => r.json() as Promise<AdminModelsView>).then((d) => {
@@ -828,6 +832,8 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
   }
 
   function clear() {
+    projects.clear();
+    window.clearTimeout(searchTimer);
     controller?.abort();
     templateRequest?.abort();
     editor.clear();
@@ -836,6 +842,8 @@ export function mountOpsPanels(ctx: OpsPanelsContext) {
 
   function show(tab: string) {
     analytics.show(tab);
+    if (tab === "projects") void projects.load();
+    else projects.clear();
     if (tab === "templates") void loadTemplates();
     else templateRequest?.abort();
   }

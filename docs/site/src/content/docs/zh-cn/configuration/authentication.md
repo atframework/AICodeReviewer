@@ -12,8 +12,7 @@ AICodeReviewer 使用**三层相互独立**的认证。它们保护不同的端�
 | 服务端 API key | 全局 | `/triggers/*` 路由（P4、SVN、自定义脚本） | `server.auth.api_key_env` |
 | Workspace API key | 按 workspace | 同服务端 key，但限定 workspace | `workspaces.instances.<id>.auth.api_key_env` |
 
-管理后台（可观测性与配置管理）有**独立**的超级管理员登录（`admin.*`），不复用 webhook
-HMAC 或 trigger API key。
+[管理面板](/zh-cn/start/dashboard/)使用部署环境中单独配置的管理员账号。
 
 :::caution[端点对应关系]
 `/webhooks/*`（Gitea、Forgejo、GitHub、GitLab）**仅**由 HMAC 保护。
@@ -94,12 +93,12 @@ workspaces:
 - 未登录访问 `GET /` 与 `GET /admin` 仅返回双语登录页（`#login-view`），不返回任何插件清单、动态路由、模板名、工作区名、配置世代或运行统计。
 - `POST /api/admin/login` 校验凭据并限流审计，成功后在事务库 `admin_sessions` 仅持久化 Session ID 的 SHA-256 摘要，并下发 `HttpOnly; SameSite=Lax; Path=/` Cookie（HTTPS 或 `X-Forwarded-Proto: https` 时自动附加 `Secure`）。
 - `POST /api/admin/logout` 吊销当前会话并清除 Cookie；`GET /api/admin/session` 返回当前主体、角色、已授权工作区与过期时间（未登录返回 HTTP 401）。
-- 所有通过 Cookie 鉴权的 `POST`/`PUT`/`DELETE`/`PATCH` 管理端写请求都会执行同源与 CSRF 防护校验；所有 `/api/admin/*` 接口均按工作区权限校验，同时兼容会话 Cookie 与 `Authorization: Bearer <token>`。
+- 通过 Cookie 鉴权的管理端写请求需要通过同源校验，以防跨站请求伪造。使用 Cookie 或管理员令牌操作工作区时，还需要具备该工作区的相应权限。
 
 生产环境优先使用 `AICR_ADMIN_PASSWORD_HASH`（支持 `scrypt:<salt>:<hex>` 与 `sha256:<hex>`，定长比较）；登录失败触发按 IP 与账号维度的节流（HTTP 429），密码与会话原文绝不写入日志或数据库。
 
 :::note[Session TTL]
-管理端持久化会话的有效期由 `plugin_platform.admin.session_ttl_seconds` 控制（默认 `28800` 秒 = 8 小时，范围 `60..2592000`），未在配置中设置时可由环境变量 `AICR_ADMIN_SESSION_TTL_SECONDS` 覆盖。
+将 `plugin_platform.admin.session_ttl_seconds` 设为 `60` 到 `2592000` 之间的整数，单位为秒。已有 `admin` 段且省略此字段时，默认值为 `28800` 秒（8 小时）。只有省略整个 `plugin_platform.admin` 段时，服务才会在使用默认值前读取 `AICR_ADMIN_SESSION_TTL_SECONDS`。
 :::
 
 ## 密钥：`.env` 与 `config.yaml`
@@ -114,9 +113,9 @@ workspaces:
 同时设置会校验失败；存储连接 URL 等部署字段保持原有环境变量配置。
 明文适用于**数据库配置源**：发布到数据库的值在写入前经
 AES-256-GCM 封存，revision 与运行时快照只存密文。封存密钥来自部署侧
-`AICR_CONFIG_SECRETS_KEY`（32 字节，hex 或 base64）；未配置该密钥时发布明文以
-`secrets_key_missing` fail-closed，`AICR_CONFIG_SECRETS_KEY_PREVIOUS` 以逗号
-分隔退役密钥供轮换期解密。私有文件配置里写明文同样可用，但值以明文留在该
+`AICR_CONFIG_SECRETS_KEY`（32 字节，hex 或 base64）。没有有效密钥就无法发布明文。
+服务只使用当前密钥，请为每份备份单独保留对应的历史密钥。
+私有文件配置里写明文同样可用，但值以明文留在该
 文件中——与 `.env` 一样属于运维自有风险。
 
 ```text

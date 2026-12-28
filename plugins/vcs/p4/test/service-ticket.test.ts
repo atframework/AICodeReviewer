@@ -136,6 +136,11 @@ it.skipIf(!p4d)("S02 isolated p4d login, shared renewal, restart and a fixed sub
     command(["submit", "-d", "replace"]);
     const newer = await handle.source.resolve({ repo: "depot", target: { latestSubmitted: true } }, createTestCall());
     const call = createTestCall();
+    const firstCl = Number(pin.headRevision.slice(1));
+    const latest = Number(newer.headRevision.slice(1));
+    expect(await handle.submittedChanges("depot", undefined, 1, call)).toEqual([latest]);
+    expect(await handle.submittedChanges("depot", 0, 21, call)).toEqual([firstCl, latest]);
+    expect(await handle.submittedChanges("depot", firstCl, 21, call)).toEqual([latest]);
     const listing = { root: ".", limit: { currency: "USD", maxCalls: 1 },
       pin: { binding: "source", kind: "p4" as const, repository: "depot", version: pin.headRevision, viewDigest: pin.viewDigest,
         proof: { id: "proof", kind: "pin", digest: "digest", byteLength: 0, mediaType: "application/json", scope: "test" } } };

@@ -61,6 +61,7 @@ export interface P4RevisionSourceConfig {
 
 export interface P4RevisionSourceHandle {
   readonly source: RevisionSource;
+  submittedChanges(repo: string, after: number | undefined, limit: number, call: Call): Promise<readonly number[]>;
   readCachedBody(bodyId: string, consume?: boolean): Buffer | undefined;
 }
 
@@ -175,6 +176,26 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
       (depot) => view.pathsFor(depot).length > 0 && view.changeLimit(depot, Number(change)) === Number(change));
   }
 
+  async function readSubmitted(stream: P4StreamConfig, change: string, call: Call) {
+    // The hook may omit its files and author. Use the same server inventory
+    // for the hook and the poller, including exclusions and pinned imports.
+    const view = viewFor(stream);
+    const output = await runP4(stream, ["-Mj", "-ztag", "describe", "-s", change], call.signal);
+    try {
+      const record = JSON.parse(output.toString("utf8")) as Record<string, unknown>;
+      const headAuthor = record["user"];
+      if (record["change"] !== change || record["status"] !== "submitted" || typeof headAuthor !== "string" || !headAuthor) {
+        throw new Error("invalid_submission");
+      }
+      const hasVisibleChanges = Object.entries(record).some(([field, depot]) =>
+        /^depotFile\d+$/u.test(field) && typeof depot === "string" && view.pathsFor(depot).length > 0 &&
+        view.changeLimit(depot, Number(change)) === Number(change));
+      return { headAuthor, hasVisibleChanges };
+    } catch (cause) {
+      throw createSdkError(ErrorCode.NotFound, "errors.vcs_p4_revision_unresolved", { cause });
+    }
+  }
+
   function shelfChanged() {
     return createSdkError(ErrorCode.Conflict, "errors.vcs_p4_shelf_changed");
   }
@@ -251,6 +272,7 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
       }
 
       let headRevision = `@${headCl}`;
+      const submitted = isShelved ? undefined : await readSubmitted(stream, headCl, call);
       const baseRevision = baseCl ? `@${baseCl}` : undefined;
       if (isShelved) {
         const inventory = await readShelf(stream, headCl, call);
@@ -261,11 +283,6 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
         if ((await readShelf(stream, headCl, call)).digest !== inventory.digest) throw shelfChanged();
         headRevision = fixedShelfRevision(headCl, inventory.digest, patchDigest);
         if (requestedShelf && headRevision !== headInput) throw shelfChanged();
-      } else {
-        const description = (await runP4(stream, ["describe", "-s", headCl], call.signal)).toString("utf8");
-        if (!description.startsWith(`Change ${headCl} by `) || description.includes("*pending*")) {
-          throw createSdkError(ErrorCode.NotFound, "errors.vcs_p4_revision_unresolved");
-        }
       }
 
       const viewDigest = digestStructured({
@@ -280,6 +297,7 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
         kind: "p4",
         repositoryId: input.repo,
         streamName: stream.streamName,
+        ...submitted,
         viewDigest,
         ...(baseRevision ? { baseRevision, diffBaseRevision: baseRevision } : {}),
         headRevision,
@@ -490,6 +508,25 @@ export function createP4RevisionSource(config: P4RevisionSourceConfig): P4Revisi
 
   return {
     source,
+    async submittedChanges(repo, after, limit, call) {
+      const stream = getStream(repo, call);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+          (after !== undefined && (!Number.isSafeInteger(after) || after < 0))) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_p4_range_invalid");
+      }
+      // -r and a depot range page oldest first, so the cursor never leaps over
+      // earlier changes when more than one page arrived while the service was down.
+      const range = after === undefined ? "" : `@${after + 1},#head`;
+      const out = await runP4(stream, ["-ztag", "-F", "%change%", "changes",
+        ...(after === undefined ? [] : ["-r"]), "-s", "submitted", "-m", String(limit), stream.depotPrefix + "/..." + range], call.signal);
+      const lines = out.toString("utf8").trim().split(/\r?\n/u).filter(Boolean);
+      const changes = lines.map(Number);
+      if (changes.length > limit || changes.some((n, i) => !P4_CHANGELIST.test(lines[i]!) || !Number.isSafeInteger(n) ||
+          (after === undefined ? n >= (changes[i - 1] ?? Infinity) : n <= (changes[i - 1] ?? after)))) {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.vcs_p4_invalid_changes");
+      }
+      return changes;
+    },
     readCachedBody(id, consume) {
       const body = bodies.get(id);
       if (consume) bodies.delete(id);

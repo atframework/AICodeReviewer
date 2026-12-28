@@ -108,7 +108,7 @@ function resolveTarget(entry: Channel, intent: ReviewIntent): ReviewOutputTarget
   // The host supplies the admitted repository, not the caller's requested output fields.
   if ("forWebhook" in entry) return { ...entry.target, externalId: intent.repositoryId };
   if ("forManagedIssue" in entry) {
-    return intent.repositoryId === entry.repository ? { ...entry.target, externalId: entry.repository } : undefined;
+    return intent.repositoryId === entry.repository ? { ...entry.target, externalId: entry.repository, managedIssue: true } : undefined;
   }
   if (intent.repositoryId !== entry.repository || (intent.targetKind !== "pull_request" && intent.targetKind !== "issue") ||
       !isCommentTarget(intent.targetId)) return undefined;

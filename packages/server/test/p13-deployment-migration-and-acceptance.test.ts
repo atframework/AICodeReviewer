@@ -1433,9 +1433,14 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
       }),
     });
     try {
-      const first = await submit("original");
-      expect(first.status).toBe(202);
-      const { runId } = await first.json() as { runId: string };
+      // Distinct delivery IDs can race to admit the same business action.
+      // Both receipts must survive even when their target ref disappears.
+      const admissions = await Promise.all([submit("original"), submit("racing-delivery")]);
+      expect(admissions.map(({ status }) => status).sort()).toEqual([200, 202]);
+      const { runId } = await admissions.find(({ status }) => status === 202)!.json() as { runId: string };
+      expect(await admissions.find(({ status }) => status === 200)!.json()).toMatchObject({
+        runId, deduplicated: true, reasonCode: "business_deduplicated",
+      });
       await expect.poll(async () => {
         const { run } = await (await fetch(`${platform.url}/api/reviews/${runId}`, { headers })).json() as { run: { status: string } };
         return run.status;
@@ -1450,7 +1455,7 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
       await platform.stop();
       git(repo, ["branch", "-D", "temporary-review"]);
       platform = await createPluginPlatformServer(settings);
-      for (const key of ["original", "same-business-change"]) {
+      for (const key of ["original", "racing-delivery", "same-business-change"]) {
         const replay = await submit(key);
         expect(replay.status).toBe(200);
         expect(await replay.json()).toMatchObject({ runId, reasonCode: "source_event_redelivery", run: { revisions: { headRevision: headSha } } });
@@ -1480,9 +1485,9 @@ describe("P13 — Empty-DB Deployment, Independent Legacy Archive, Selective Imp
     }
   }
 
-  it("T88/T89 (SQLite): replays both admission receipts after the original Git ref is removed",
+  it("T88/T89 (SQLite): deduplicates concurrent deliveries and replays admission receipts after the original Git ref is removed",
     () => verifyAdmissionReplayAfterRefRemoval("sqlite"), 30_000);
-  it.skipIf(!process.env["AICR_PG_TEST_URL"])("T88/T89 (PostgreSQL): replays both admission receipts after the original Git ref is removed",
+  it.skipIf(!process.env["AICR_PG_TEST_URL"])("T88/T89 (PostgreSQL): deduplicates concurrent deliveries and replays admission receipts after the original Git ref is removed",
     () => verifyAdmissionReplayAfterRefRemoval("postgres"), 30_000);
 
   async function verifyTemporaryWikiReuse(backend: "sqlite" | "postgres") {

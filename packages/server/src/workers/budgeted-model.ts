@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createSdkError, digestStructured, ErrorCode, RetryClass, SdkError, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
-import type { ModelProvider, ModelReplyPolicy, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
+import type { ModelProvider, ModelReply, ModelReplyPolicy, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import { DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
 import { BACKGROUND_MODEL_DEFERRED, dispatchChain, isModelRequestRejected, measureModelInput, prepareModelRequest, type ModelCandidate, type ModelLimits, resolveBackgroundBudgetPolicy, toUtcDateString, type BackgroundBudgetLedger, type BudgetPurpose, type EffectiveWorkspacePlatformConfig, type ModelCapacityLedger, type TimelineStore } from "@aicr/runtime";
@@ -18,6 +18,7 @@ export function createBudgetedBackgroundModel(input: {
   readonly purpose: Exclude<BudgetPurpose, "formal">;
   readonly config: EffectiveWorkspacePlatformConfig["background_budget"];
   readonly workspaceConfig?: EffectiveWorkspacePlatformConfig;
+  readonly currentKnowledgeConfig?: () => EffectiveWorkspacePlatformConfig | undefined;
   readonly sample?: EvaluationSample | undefined;
   readonly operationKey?: string;
   readonly maintenancePart?: () => { deltaKey: string; index: number };
@@ -33,23 +34,44 @@ export function createBudgetedBackgroundModel(input: {
   readonly modelCapacity: ModelCapacityLedger;
   readonly modelPrice: BackgroundModelPrice;
   readonly now: () => number;
-}): Pick<ModelProvider, "complete"> {
+}): Pick<ModelProvider, "complete"> & {
+  completeComparison(request: ModelRequest, call: Call, onDispatch: () => Promise<void>): Promise<ModelReply>;
+} {
   const policy = resolveBackgroundBudgetPolicy(input.config);
   const revision = input.bindingRevision ?? (() => input.modelRevision?.(input.workspaceUid));
   const expectedRevision = revision();
   function assertCurrentBinding() {
     if (revision() !== expectedRevision) throw createSdkError(ErrorCode.Denied, "errors.review_model_bindings_changed");
+    // A quota change is reversible. Release an unsent reservation on its
+    // original ledger and let the next admission select the current one.
+    if (input.currentKnowledgeConfig) {
+      const current = input.currentKnowledgeConfig();
+      if (!current) throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+      if (current.knowledge.budget_mode !== input.workspaceConfig?.knowledge.budget_mode) {
+        throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
+      }
+    }
+  }
+  function checkScope(call: Call) {
+    if (String(input.workspaceUid) !== call.scope.workspaceId || (call.scope.workspaceUid && input.workspaceUid !== call.scope.workspaceUid)) {
+      throw createSdkError(ErrorCode.Denied, "errors.review_model_binding_denied");
+    }
+    assertCurrentBinding();
+  }
+  function boundCandidate(request: ModelRequest) {
+    return { binding: request.modelRef,
+      ...(typeof request.providerOptions?.["reasoning_effort"] === "string" ? { reasoning_effort: request.providerOptions["reasoning_effort"] } : {}) };
   }
   return {
+    async completeComparison(request, call, onDispatch) {
+      checkScope(call);
+      // The comparison graph already selected the binding and owns retry.
+      return physical(request, boundCandidate(request), call, call.callId, { onDispatch });
+    },
     async complete(request, call, replyPolicy) {
-      if (String(input.workspaceUid) !== call.scope.workspaceId || (call.scope.workspaceUid && input.workspaceUid !== call.scope.workspaceUid)) {
-        throw createSdkError(ErrorCode.Denied, "errors.review_model_binding_denied");
-      }
-      assertCurrentBinding();
+      checkScope(call);
       const workspace = input.workspaceConfig;
-      // Graph comparisons already use the formal graph's single retry scheduler.
-      if (!workspace || request.bindingRef) return physical(request, { binding: request.modelRef,
-        ...(typeof request.providerOptions?.["reasoning_effort"] === "string" ? { reasoning_effort: request.providerOptions["reasoning_effort"] } : {}) }, call, randomUUID(), undefined, replyPolicy);
+      if (!workspace || request.bindingRef) return physical(request, boundCandidate(request), call, randomUUID(), { replyPolicy });
       const sample = input.sample;
       const assignment = sample ? await allocate(input.stateStore, workspace, sample, expectedRevision, input.now(), call) : undefined;
       if (assignment && assignment.bindingRevision !== expectedRevision) {
@@ -112,7 +134,7 @@ export function createBudgetedBackgroundModel(input: {
               ...(assignment ? { ...sample, requestedChain: key, logicalCallId, candidateId: assignment.candidateId,
                 weight: assignment.weight } : {}),
               fallbackDepth: depth, fallbackFrom: chain?.candidates[depth - 1]?.binding,
-          } }, candidate, call, sendId, assignment, replyPolicy, pin && !pinned ? { ...pin, logicalCallId } : undefined),
+          } }, candidate, call, sendId, { assignment, replyPolicy, pin: pin && !pinned ? { ...pin, logicalCallId } : undefined }),
         });
       } catch (error) {
         if (assignment && error instanceof SdkError && error.messageKey === BACKGROUND_MODEL_DEFERRED) {
@@ -123,8 +145,13 @@ export function createBudgetedBackgroundModel(input: {
     },
   };
 
-  async function physical(original: ModelRequest, candidate: ModelCandidate, call: Call, sendId: string, assignment?: Assignment,
-    replyPolicy?: ModelReplyPolicy, pin?: { collection: string; key: string; logicalCallId: string }) {
+  async function physical(original: ModelRequest, candidate: ModelCandidate, call: Call, sendId: string,
+    { assignment, replyPolicy, pin, onDispatch }: {
+      assignment?: Assignment | undefined;
+      replyPolicy?: ModelReplyPolicy | undefined;
+      pin?: { collection: string; key: string; logicalCallId: string } | undefined;
+      onDispatch?: () => Promise<void>;
+    }) {
     if (!policy.concurrency_ratio) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
     const timeout = call.backgroundModelTimeoutMs;
     function checkWindow() {
@@ -189,7 +216,8 @@ export function createBudgetedBackgroundModel(input: {
           preconditions: [{ collection, key, expectedVersion: current?.version ?? null }],
           mutations: current ? [] : [{ collection, key, op: "put", value: logicalCallId }],
         }, call);
-      } else await input.stateStore.commit({ preconditions: [], mutations: [] }, call);
+      } else if (onDispatch) await onDispatch();
+      else await input.stateStore.commit({ preconditions: [], mutations: [] }, call);
       call.signal.throwIfAborted();
       if (utcDate !== toUtcDateString(input.now())) throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
       if (assignment) firstSendVersion = await progress(input.stateStore, assignment, { sent: true, deferred: false }, call);
@@ -207,9 +235,9 @@ export function createBudgetedBackgroundModel(input: {
       });
     } catch (error) {
       const uncertain = sent && !isModelRequestRejected(error);
-      await input.budgetLedger.settleBackground({
+      await settle({
         ...account, actualMicros: 0, ...(!sent ? { confirmedNotSent: true } : uncertain ? { unknownCost: true } : {}),
-      }, settlementCall(call));
+      }, call, uncertain);
       if (!sent && assignment && firstSendVersion !== undefined && !call.signal.aborted) {
         await progress(input.stateStore, assignment, { sent: false }, call, firstSendVersion);
       }
@@ -225,19 +253,37 @@ export function createBudgetedBackgroundModel(input: {
       await input.modelCapacity.release(physicalCallId, call).catch(() => {});
     }
     const actualMicros = reply.usage?.costMicros;
-    await input.budgetLedger.settleBackground({
+    await settle({
       ...account, actualMicros: actualMicros ?? 0,
       ...(actualMicros === undefined || reply.usage?.usageMissing ? { unknownCost: true } : {}),
-    }, settlementCall(call));
+    }, call, true);
     return reply;
+  }
+
+  async function settle(receipt: Parameters<BackgroundBudgetLedger["settleBackground"]>[0], call: Call, billable: boolean) {
+    const scope = settlementCall(call, input.now());
+    // Only the idempotent ledger write can be retried. If a charge is
+    // possible, preserve the sending journal through retry and takeover.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await input.budgetLedger.settleBackground(receipt, scope);
+        return;
+      } catch (error) {
+        if (!attempt && !scope.signal.aborted && error instanceof SdkError && error.retryClass === RetryClass.Transient) continue;
+        if (!billable) throw error;
+        throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", {
+          retryClass: RetryClass.Permanent, args: { physicalCallId: receipt.physicalCallId }, cause: error,
+        });
+      }
+    }
   }
 }
 
 // The worker lease governs dispatch and business writes. A receipt can still
 // settle an existing reservation if the worker lost its lease after sending.
-function settlementCall(call: Call): Call {
+function settlementCall(call: Call, now: number): Call {
   const { queueLease: _queueLease, ...base } = call;
   const signal = AbortSignal.timeout(SETTLEMENT_TIMEOUT_MS);
-  const deadlineMs = Date.now() + SETTLEMENT_TIMEOUT_MS;
+  const deadlineMs = now + SETTLEMENT_TIMEOUT_MS;
   return { ...base, fence: 0, signal, deadlineMs, scope: { ...base.scope, signal, deadlineMs } };
 }

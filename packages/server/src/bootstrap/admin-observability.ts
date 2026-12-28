@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import type { ActivityInput, OverviewScope } from "@aicr/dashboard";
 import { listLlmWikiTemplates } from "@aicr/plugin-knowledge-llm-wiki";
 import { listImRenderTemplates } from "@aicr/plugin-output-im-render";
 import { listSkillPolicyTemplates } from "@aicr/plugin-policy-skills";
@@ -12,6 +13,7 @@ import {
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
 import type {
+  AdminGlobalOverview,
   AdminIngressEventView,
   AdminModelsView,
   AdminOverviewView,
@@ -26,7 +28,9 @@ import {
   DEFAULT_WORKSPACE_MODEL_SLOTS,
   readConfigSecret,
   resolveBackgroundBudgetPolicy,
+  toUtcDateString,
   type BackgroundBudgetLedger,
+  type DailyBudgetRecord,
   type EffectiveWorkspacePlatformConfig,
   type ModelCapacityLedger,
   type PluginPlatformConfig,
@@ -36,6 +40,8 @@ import type { IngressEventReport } from "../http/plugin-http-router.js";
 
 import type { createPluginInventory } from "./builtin-plugins.js";
 import { resolveModelCapabilities } from "./model-capabilities.js";
+import { compareReview, createReviewIndex, matchesReview, scanAdminRows } from "./review-verdict.js";
+import { readAdminKeys, workspacePolls, type workspaceUsage } from "./workspace-usage.js";
 
 export const INGRESS_EVENTS_COLLECTION = "admin_ingress_events";
 export const INGRESS_EVENT_RETENTION_MS = 7 * 86_400_000;
@@ -82,6 +88,8 @@ export function collectDynamicTemplates(): readonly AdminTemplateView[] {
 }
 
 export interface AdminObservabilityDeps {
+  readonly configuredAt: number;
+  readonly overviewRuns: ReturnType<typeof workspaceUsage>["overviewRuns"];
   readonly stateStore: StateStore;
   readonly queue: Queue;
   readonly pipeline: ReviewPipeline;
@@ -100,9 +108,11 @@ export interface AdminObservabilityDeps {
 
 export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
   const now = deps.now;
+  const reviewIndex = createReviewIndex(deps.stateStore);
 
   async function recordIngressEvent(report: IngressEventReport, call: Call): Promise<void> {
-    const eventId = `evt-${randomUUID()}`;
+    const eventId = report.method === "POLL" && report.instanceId === "p4-hook" && report.runId
+      ? `evt-poll-${report.runId}` : `evt-${randomUUID()}`;
     const routeKey = `${report.workspaceId}/${report.instanceId}`;
     const isShared = deps.sharedWebhookRoutes.has(routeKey);
     const workspaceUid = String(report.workspaceId);
@@ -152,34 +162,27 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     return deleted;
   }
 
-  async function listIngressEvents(
-    input: {
-      readonly workspaceUid: WorkspaceUid;
-      readonly includeAllWorkspaces?: boolean;
-      readonly allowedWorkspaces?: readonly string[];
-      readonly status?: string;
-      readonly limit?: number;
-      readonly cursor?: string;
-    },
-    call: Call,
-  ): Promise<{ readonly items: readonly AdminIngressEventView[]; readonly next?: string }> {
+  async function listIngressEvents(input: ActivityInput, call: Call) {
     const cutoff = now() - INGRESS_EVENT_RETENTION_MS;
-    const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
-    const allowedSet = input.allowedWorkspaces ? new Set(input.allowedWorkspaces) : undefined;
+    const { limit, offset = 0, query, status } = input;
+    const allowed = new Set(input.authorizedWorkspaces);
     const prefix = input.includeAllWorkspaces ? "" : `${encodeURIComponent(input.workspaceUid)}:`;
-    const scanned = await deps.stateStore.scan<AdminIngressEventView>(
-      { collection: INGRESS_EVENTS_COLLECTION, prefix, ...(input.cursor ? { cursor: input.cursor } : {}), limit: 200 },
-      call,
-    );
-    const filtered = scanned.items
-      .map((row) => row.value)
-      .filter((ev) => ev.at >= cutoff)
-      .filter((ev) => !allowedSet || allowedSet.has(ev.workspaceUid) || ev.scope === "shared")
-      .filter((ev) => !input.status || input.status === "all" || ev.status === input.status)
-      .sort((a, b) => b.at - a.at);
+    const reviews = await reviewIndex(input.reviewWorkspaces, call);
+    const items: AdminIngressEventView[] = [];
+    // Keys are workspace-prefixed. A single 200-row scan followed by slice() both loses rows and
+    // returns the wrong newest events for cross-workspace views. Apply all filters before paging.
+    for await (const ev of scanAdminRows<AdminIngressEventView>(deps.stateStore, INGRESS_EVENTS_COLLECTION, call, prefix)) {
+      if (ev.at < cutoff || !allowed.has(ev.workspaceUid) || (status !== "all" && status !== ev.status)) continue;
+      if (query && ![ev.workspaceUid, ev.runId, ev.repositoryId, ev.status, ev.eventType, ev.reasonCode, ev.eventId, ev.path]
+        .some((v) => v?.toLowerCase().includes(query))) continue;
+      const run = ev.runId ? reviews.get(ev.runId) : undefined;
+      const review = run?.workspace === ev.workspaceUid ? run.review : undefined;
+      if (matchesReview(review, input)) items.push({ ...ev, ...(review && { review }) });
+    }
+    items.sort((a, b) => compareReview(a.review, b.review, input.sort) || b.at - a.at || a.eventId.localeCompare(b.eventId));
     return {
-      items: filtered.slice(0, limit),
-      ...(scanned.next ? { next: scanned.next } : {}),
+      items: items.slice(offset, offset + limit), total: items.length,
+      ...(items.length > offset + limit && { next: String(offset + limit) }),
     };
   }
 
@@ -201,6 +204,61 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     }
   }
 
+  function health(mountedRouteCount: number, authorizedWorkspaceCount: number): AdminOverviewView["health"] {
+    return { status: deps.isDraining() ? "draining" : "ok", schemaVersion: "platform-v1",
+      configLoaded: deps.platformConfig !== undefined, storageBackend: deps.storageBackend, mountedRouteCount, authorizedWorkspaceCount };
+  }
+
+  type Alert = AdminOverviewView["alerts"][number];
+  async function pollAlerts(workspaces: readonly string[], sampledAt: number, call: Call): Promise<Alert[]> {
+    const rows = await workspacePolls(deps.stateStore, deps.platformConfig, workspaces, sampledAt, call, deps.configuredAt);
+    return rows.flatMap(({ workspace, poll }) => poll.reason ? [{
+      workspaceUid: workspace, repositoryId: poll.repo, level: "warn" as const, code: poll.reason, detail: "Check P4 polling.",
+    }] : []);
+  }
+
+  async function dailySpend(workspaces: readonly string[], sampledAt: number, call: Call) {
+    const day = toUtcDateString(sampledAt);
+    const amounts = new Map<string, number>();
+    const alerts: Alert[] = [];
+    const keys = workspaces.map((workspace) => {
+      const { currency } = resolveBackgroundBudgetPolicy(deps.resolveWorkspaceConfig(workspace)?.background_budget);
+      amounts.set(currency, 0);
+      return `${workspace}:${day}:${currency}`;
+    });
+    // Today’s settled formal charges do not include holds. Never add unlike currencies.
+    for await (const { key, value } of readAdminKeys<DailyBudgetRecord>(deps.stateStore, "background_budget", keys, call)) {
+      const { workspaceUid, currency, formalSettledMicros, unknownCostCalls } = value;
+      if (key !== `${workspaceUid}:${day}:${currency}` || value.utcDate !== day || !amounts.has(currency)) continue;
+      amounts.set(currency, amounts.get(currency)! + formalSettledMicros);
+      if (unknownCostCalls > 0) alerts.push({ workspaceUid, level: "warn", code: "pending_cost_calls", count: unknownCostCalls,
+        detail: `${unknownCostCalls} call(s) awaiting billing confirmation.` });
+    }
+    return { costs: [...amounts].map(([currency, formalSettledMicros]) => ({ currency, formalSettledMicros })), alerts };
+  }
+
+  async function getGlobalOverview(workspaceUid: WorkspaceUid, scope: OverviewScope, call: Call): Promise<AdminGlobalOverview> {
+    const sampledAt = now();
+    const [activeGeneration, runs, queue, routes, billing, polling] = await Promise.all([
+      deps.getActiveGeneration(call), deps.overviewRuns(scope.reviews, sampledAt, call),
+      deps.queue.inspect?.({ workspaces: scope.queue, summaryOnly: true }, call),
+      deps.listMountedRoutes(workspaceUid, call, { scope: "all", authorizedWorkspaces: scope.routes }),
+      dailySpend(scope.operations, sampledAt, call), pollAlerts(scope.operations, sampledAt, call),
+    ]);
+    const alerts: Alert[] = [];
+    if (deps.isDraining()) alerts.push({ level: "warn", code: "host_draining", detail: "Service is draining active tasks." });
+    for (const { workspace, count } of queue?.deadByWorkspace ?? []) {
+      alerts.push({ workspaceUid: workspace, level: "error", code: "dead_letter_jobs", count,
+        detail: `${count} dead-letter job(s) in queue.` });
+    }
+    alerts.push(...polling, ...billing.alerts);
+    return {
+      scope: "all", activeGeneration, configBaselineVersion: deps.platformConfig?.plugin_platform.schema_version ?? "1.0.0",
+      health: health(routes.length, scope.workspaces.length), runs, costs: billing.costs, alerts,
+      queue: queue?.summary ?? { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 },
+    };
+  }
+
   async function getOverview(
     workspaceUid: WorkspaceUid,
     principal: Principal,
@@ -208,15 +266,16 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     call: Call,
   ): Promise<AdminOverviewView> {
     const config = deps.resolveWorkspaceConfig(workspaceUid);
-    const [activeGeneration, budget, capacity, queueInfo, recentRuns, routes] = await Promise.all([
+    const [activeGeneration, budget, capacity, queueInfo, recentRuns, routes, polling] = await Promise.all([
       deps.getActiveGeneration(call),
       deps.budgetLedger.getSnapshot(workspaceUid, resolveBackgroundBudgetPolicy(config?.background_budget), call),
       deps.modelCapacity.getSnapshot(workspaceUid, config?.background_budget.model_slots ?? DEFAULT_WORKSPACE_MODEL_SLOTS, call),
       deps.queue.inspect
-        ? deps.queue.inspect({ workspaceUid, limit: 50 }, call)
+        ? deps.queue.inspect({ workspaceUid, summaryOnly: true }, call)
         : Promise.resolve({ summary: { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 }, items: [] }),
       loadRecentRunsForWorkspace(workspaceUid, principal, 30),
       deps.listMountedRoutes(workspaceUid, call, { scope: "all", authorizedWorkspaces }),
+      pollAlerts([workspaceUid], now(), call),
     ]);
 
     let queued = 0;
@@ -236,29 +295,23 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     const terminalCount = completed + failed;
     const successRate = terminalCount > 0 ? Number((completed / terminalCount).toFixed(4)) : null;
 
-    const alerts: { readonly level: "info" | "warn" | "error"; readonly code: string; readonly detail: string }[] = [];
+    const alerts: Alert[] = [];
     if (deps.isDraining()) {
       alerts.push({ level: "warn", code: "host_draining", detail: "Service is draining active tasks." });
     }
     if (queueInfo.summary.dead > 0) {
-      alerts.push({ level: "error", code: "dead_letter_jobs", detail: `${queueInfo.summary.dead} dead-letter job(s) in queue.` });
+      alerts.push({ level: "error", code: "dead_letter_jobs", count: queueInfo.summary.dead, detail: `${queueInfo.summary.dead} dead-letter job(s) in queue.` });
     }
     if (budget.unknownCostCalls > 0) {
-      alerts.push({ level: "warn", code: "pending_cost_calls", detail: `${budget.unknownCostCalls} call(s) awaiting billing confirmation.` });
+      alerts.push({ level: "warn", code: "pending_cost_calls", count: budget.unknownCostCalls, detail: `${budget.unknownCostCalls} call(s) awaiting billing confirmation.` });
     }
+    alerts.push(...polling);
 
     return {
       workspaceUid,
       activeGeneration,
       configBaselineVersion: deps.platformConfig?.plugin_platform.schema_version ?? "1.0.0",
-      health: {
-        status: deps.isDraining() ? "draining" : "ok",
-        schemaVersion: "platform-v1",
-        configLoaded: deps.platformConfig !== undefined,
-        storageBackend: deps.storageBackend,
-        mountedRouteCount: routes.length,
-        authorizedWorkspaceCount: authorizedWorkspaces.length,
-      },
+      health: health(routes.length, authorizedWorkspaces.length),
       runs: {
         total: recentRuns.length,
         queued,
@@ -299,6 +352,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
   async function listWorkspaces(
     authorizedWorkspaces: readonly string[],
     principal: Principal,
+    includeLastRun = true,
   ): Promise<readonly AdminWorkspaceSummaryView[]> {
     const rawWorkspaces = deps.platformConfig?.plugin_platform.workspaces ?? {};
     return Promise.all(authorizedWorkspaces.map(async (wsId): Promise<AdminWorkspaceSummaryView> => {
@@ -310,7 +364,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
         ...Object.keys(raw?.p4_repositories ?? {}).map((id) => ({ kind: "p4" as const, id })),
       ];
       const channels = effective?.outputChannels ?? [];
-      const [first] = await loadRecentRunsForWorkspace(wsId as WorkspaceUid, principal, 1);
+      const [first] = includeLastRun ? await loadRecentRunsForWorkspace(wsId as WorkspaceUid, principal, 1) : [];
       const lastRun = first ? {
         runId: first.runId,
         status: first.status,
@@ -460,22 +514,32 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     }) };
   }
 
-  async function getQueueView(
-    workspaceUid: WorkspaceUid,
-    canManage: boolean,
-    status: string | undefined,
-    limit: number | undefined,
-    call: Call,
-  ): Promise<AdminQueueView> {
+  async function getQueueView(input: ActivityInput & { readonly canManage: boolean }, call: Call): Promise<AdminQueueView> {
+    const { workspaceUid, canManage, status, limit, offset, query, sort } = input;
+    const reviews = await reviewIndex(input.reviewWorkspaces, call);
+    const onlyRuns = !!(input.verdict || input.severity || input.minIssues !== undefined || input.maxIssues !== undefined);
+    const order = sort && sort !== "recent";
+    const ranked = onlyRuns || order ? Array.from(reviews, ([runId, value]) => ({ ...value, runId }))
+      .filter(({ review }) => matchesReview(review, input)).sort((a, b) => compareReview(a.review, b.review, sort)) : [];
+    let rank = 0;
+    const runs = ranked.map(({ workspace, runId, review }, i) => {
+      if (i && compareReview(ranked[i - 1]!.review, review, sort)) rank++;
+      return { workspace, runId, rank };
+    });
     const inspected = deps.queue.inspect
-      ? await deps.queue.inspect({ workspaceUid, ...(status ? { status } : {}), ...(limit ? { limit } : {}) }, call)
+      ? await deps.queue.inspect({
+        ...(input.includeAllWorkspaces ? { workspaces: input.authorizedWorkspaces } : { workspaceUid }),
+        status, limit, runs, onlyRuns, ...(offset && { offset }), ...(query && { query }),
+      }, call)
       : { summary: { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 }, items: [] };
-    return {
-      workspaceUid,
-      summary: inspected.summary,
-      items: inspected.items,
-      canManage,
-    };
+    const allowed = new Set(input.authorizedWorkspaces);
+    const items = inspected.items.flatMap((job) => {
+      if (!allowed.has(job.workspace)) return [];
+      const run = job.runId ? reviews.get(job.runId) : undefined;
+      const review = run?.workspace === job.workspace ? run.review : undefined;
+      return matchesReview(review, input) ? [{ ...job, ...(review && { review }) }] : [];
+    });
+    return { workspaceUid, ...inspected, items, canManage };
   }
 
   return {
@@ -483,6 +547,7 @@ export function createAdminObservabilityService(deps: AdminObservabilityDeps) {
     sweepIngressEvents,
     listIngressEvents,
     getOverview,
+    getGlobalOverview,
     listWorkspaces,
     getModelsView,
     getQueueView,

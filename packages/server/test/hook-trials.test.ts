@@ -65,6 +65,16 @@ function setup(store?: StateStore) {
 }
 
 describe("prospective hook trials", () => {
+  it("skips only the current trial sample on a transient authorization failure", async () => {
+    const { store, options, trials, submit, view } = setup();
+    await trials.start(config(), owner, call);
+    const offline = configureHookTrials({ ...options, authorized: async () => { throw new Error("offline"); } });
+    await offline.commitAdmission("first", admission("first"), call);
+    expect(await store.read({ collection: "review_run", key: "first" }, call)).not.toBeNull();
+    await submit("second");
+    expect((await view()).report).toMatchObject({ final: false, sampled: 1, eligible: 1 });
+  });
+
   it("samples at admission only and never revisits old, retried, stopped or foreign runs", async () => {
     const { trials, state, submit, store, view, options } = setup();
     await submit("old");

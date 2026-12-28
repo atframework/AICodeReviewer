@@ -25,6 +25,7 @@ Show usage at any time with `--help` / `-h`.
 | [`inspect-plugin`](#inspect-plugin) | Read a plugin manifest and compute its package digest |
 | [`doctor`](#doctor) | Print runtime, tool, and configuration diagnostics |
 | [`import-legacy`](#import-legacy) | Preview or selectively import from an offline legacy archive |
+| [`export-blobs`](#export-blobs) | Prepare filesystem objects for an offline rollback to v1.2.9 |
 | [`migrate`](#migrate) | Inspect or initialize the `platform-v1` SQLite schema |
 | [`replay`](#replay) | Inspect a stored review execution timeline |
 | [`memory`](#memory) | Inspect LLM Wiki knowledge entries for a workspace |
@@ -150,15 +151,47 @@ into a workspace. Online `serve` processes never load the migration module.
 ```bash
 node packages/cli/dist/index.js import-legacy \
   --archive ./legacy-archive \
+  --data-dir ./data \
   --workspace payments \
   --preview
+
+node packages/cli/dist/index.js import-legacy \
+  --archive ./legacy-archive --data-dir ./data --workspace payments --apply
+
+node packages/cli/dist/index.js import-legacy \
+  --data-dir ./data --workspace payments --list
 ```
 
 | Flag | Description |
 | --- | --- |
 | `--archive <path>` | Path to the offline legacy archive directory |
+| `--data-dir <path>` | SQLite data directory. Defaults to `build/tmp/plugin-platform-data`. |
+| `--workspace <id>` | Import only the matching legacy workspace into the same ID. Defaults to `default`. |
 | `--preview` | Preview selective import without writing state |
 | `--apply` | Execute verified selective import |
+| `--list` | Read up to 100 saved records without opening the archive. |
+| `--cursor <key>` | Continue `--list` using the previous page’s `next` value. |
+
+Check the preview before applying. Each workspace deduplicates by archive ID,
+source ID and version. A single transaction writes knowledge and review history
+to `legacy_import_entries` in `platform.sqlite`. Knowledge without a source
+citation stays `pending_verification`. The records are for offline queries only.
+Import leaves the live Wiki, jobs and delivery queue unchanged.
+
+## export-blobs
+
+Stop all writers before using this command on the standard filesystem store.
+The required `--data-dir` is the parent of `blobs`. The default preview validates
+readable objects and reports counts and byte estimates. With `--apply`, it
+publishes a separate `blobs/objects-v1.2.9` directory and refuses to overwrite
+an existing export. It leaves the active directory, keys and deletion ledger
+in place. See [upgrade and rollback](/en/deployment/operations/#upgrade-and-rollback)
+for the disk requirements and directory switch.
+
+```bash
+node packages/cli/dist/index.js export-blobs --data-dir ./data --preview
+node packages/cli/dist/index.js export-blobs --data-dir ./data --apply
+```
 
 ## migrate
 

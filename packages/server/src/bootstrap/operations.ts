@@ -8,7 +8,7 @@ import { SubscriptionPools, type EffectiveWorkspacePlatformConfig, type Timeline
 import type { configureHookPerformance } from "./hook-performance.js";
 import type { configureHookTrials } from "./hook-trials.js";
 
-import { routingResponseSchema } from "@aicr/review";
+import { routingResponseSchema, type ReviewRunRecord } from "@aicr/review";
 
 import { adjudicateRouting, assignmentsInWindow, compareLabels, summarizeAssignments, type Assignment } from "../workers/chain-evaluation.js";
 import type { configureKnowledgeRecovery } from "../workers/knowledge-recovery.js";
@@ -90,14 +90,55 @@ export function createOperations(input: {
     const scope = { ...filters, authorizedWorkspaces, workspace: query.get("workspace") ?? workspace };
     if (path === "search-status") return input.search.status(workspace, input.repositories(workspace));
     if (path === "audit") return diagnostics.listAudit(scope, call);
-    if (path === "improvements") return diagnostics.listIssues(scope, call);
+    if (path === "improvements") {
+      const project = query.get("project")?.trim().toLowerCase();
+      const source = query.get("source");
+      const severity = query.get("severity");
+      // Project filtering never widens the session's workspace scope.
+      const match = (id: string) => !project || [id, ...input.repositories(id)].some(name => name.toLowerCase().includes(project));
+      const candidates = authorizedWorkspaces.filter(id => (scope.workspace === "all" || scope.workspace === id) && match(id));
+      return diagnostics.listIssues({ ...filters, authorizedWorkspaces: candidates,
+        ...(source && { source }), ...(severity && { severity }) }, call, true);
+    }
     if (path.startsWith("improvements/")) {
       const [, cardId, action] = path.split("/");
       if (!cardId) throw createSdkError(ErrorCode.InvalidContract, "errors.diagnostics_invalid");
-      if (method === "GET") return diagnostics.issueDetail({ cardId, authorizedWorkspaces }, call);
-      if (action !== "resolve" && action !== "withdraw" && action !== "close") throw createSdkError(ErrorCode.InvalidContract, "errors.diagnostics_invalid");
+      if (method === "GET") {
+        const card = await diagnostics.issueDetail({ cardId, authorizedWorkspaces }, call);
+        const keys: string[] = [];
+        for (const id of card.runIds.slice(0, 10)) {
+          const access = await input.authorizer.decide({ subject: principal, action: "review:read",
+            resource: `workspace:${workspace}/runs/${id}` }, call);
+          if (access.effect === "allow") keys.push(id);
+        }
+        const store = input.stateStore;
+        const runs = !keys.length ? [] : store.readMany ? await store.readMany<ReviewRunRecord>({ collection: "review_run", keys }, call) :
+          await Promise.all(keys.map(key => store.read<ReviewRunRecord>({ collection: "review_run", key }, call)));
+        const records = runs.flatMap(row => {
+          const run = row?.value;
+          return run?.workspaceUid === workspace && keys.includes(run.runId) ? [{ id: run.runId, status: run.status,
+            project: run.intent.repositoryId, configVersion: run.configVersion, updatedAt: run.updatedAt }] : [];
+        });
+        return { ...card, assessment: diagnostics.assess(card), records, receipts: await diagnostics.issueReceipts(card, call) };
+      }
+      if (action !== "resolve" && action !== "withdraw" && action !== "close" && action !== "reply" && action !== "reopen" &&
+          action !== "observe" && action !== "recheck" && action !== "repair" && action !== "task") {
+        throw createSdkError(ErrorCode.InvalidContract, "errors.diagnostics_invalid");
+      }
+      if (cardId === "batch") {
+        if (action !== "observe" && action !== "reply" && action !== "recheck" ||
+            !Array.isArray(payload.items) || payload.items.length > 20) {
+          throw createSdkError(ErrorCode.InvalidContract, "errors.diagnostics_invalid");
+        }
+        const updates = await diagnostics.updateIssues(payload.items.map(item => {
+          if (!item || typeof item.cardId !== "string") throw createSdkError(ErrorCode.InvalidContract, "errors.diagnostics_invalid");
+          return { cardId: item.cardId, authorizedWorkspaces, actor, action, version: item.version, note: payload.note };
+        }), call);
+        return { updated: updates.length };
+      }
       return diagnostics.updateIssue({ cardId, authorizedWorkspaces, actor, action,
-        version: payload.version, verification: payload.verification, verifiedVersion: payload.verifiedVersion, note: payload.note }, call);
+        version: payload.version, verification: payload.verification, verifiedVersion: payload.verifiedVersion,
+        note: payload.note, guidance: payload.guidance }, call);
     }
     if (path === "routing-labels") {
       const pending = (await assignmentsInWindow(input.stateStore, workspace, fromMs, toMs, call))
@@ -136,6 +177,7 @@ export function createOperations(input: {
     if (period !== "24h" && period !== "7d" && period !== "30d") throw createSdkError(ErrorCode.InvalidContract, "errors.invalid_window");
     const to = input.now();
     const from = to - (period === "24h" ? 1 : period === "7d" ? 7 : 30) * 86_400_000;
+    if (path === "global/analytics" && query.get("rangeOnly") === "1") return { from, to };
     const events = await input.observations.window(authorizedWorkspaces, from, to, call);
     const trials: Assignment[] = [];
     const labels = [];

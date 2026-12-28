@@ -24,6 +24,7 @@ node packages/cli/dist/index.js <command> [options]
 | [`inspect-plugin`](#inspect-plugin) | 读取插件清单并计算完整包摘要 |
 | [`doctor`](#doctor) | 打印运行环境、工具与配置诊断信息 |
 | [`import-legacy`](#import-legacy) | 离线预览并选择性导入历史归档数据 |
+| [`export-blobs`](#export-blobs) | 为离线回滚至 v1.2.9 准备兼容的文件对象 |
 | [`migrate`](#migrate) | 检查或初始化 `platform-v1` SQLite 数据库结构 |
 | [`replay`](#replay) | 查看本地存储的评审执行时间线 |
 | [`memory`](#memory) | 查看指定工作区的 LLM Wiki 知识记录 |
@@ -140,15 +141,42 @@ SHA-256 完整性并预览或执行只读选择性导入。线上 `serve` 进程
 ```bash
 node packages/cli/dist/index.js import-legacy \
   --archive ./legacy-archive \
+  --data-dir ./data \
   --workspace payments \
   --preview
+
+node packages/cli/dist/index.js import-legacy \
+  --archive ./legacy-archive --data-dir ./data --workspace payments --apply
+
+node packages/cli/dist/index.js import-legacy \
+  --data-dir ./data --workspace payments --list
 ```
 
 | 参数 | 说明 |
 | --- | --- |
 | `--archive <path>` | 离线历史归档目录路径 |
+| `--data-dir <path>` | SQLite 数据目录，默认值为 `build/tmp/plugin-platform-data`。 |
+| `--workspace <id>` | 只导入与该 ID 相同的旧工作区记录，目标工作区沿用此 ID。默认值为 `default`。 |
 | `--preview` | 仅预览选择性导入结果，不写入状态库 |
 | `--apply` | 执行校验通过的选择性导入 |
+| `--list` | 无需打开原归档，直接读取已保存记录，每页最多 100 条。 |
+| `--cursor <key>` | 使用上一页的 `next` 值继续执行 `--list`。 |
+
+核对预览后再导入。每个工作区按归档 ID、来源 ID 和版本去重。知识与评审历史在同一事务中写入
+`platform.sqlite` 的 `legacy_import_entries` 集合，缺少可核验来源的知识标为 `pending_verification`。
+记录仅供离线查询，不写入在线 Wiki，不恢复任务或触发投递。
+
+## export-blobs
+
+使用标准文件存储时，先停止所有写入进程。必填的 `--data-dir` 指向 `blobs` 的上级目录。
+默认预览会校验可读对象，报告数量和预计字节数。`--apply` 将兼容对象发布到独立的
+`blobs/objects-v1.2.9` 目录，拒绝覆盖已有的导出目录。当前对象目录、密钥和删除账本保持原状。
+磁盘要求和切换方法见[升级与回滚](/zh-cn/deployment/operations/#升级与回滚)。
+
+```bash
+node packages/cli/dist/index.js export-blobs --data-dir ./data --preview
+node packages/cli/dist/index.js export-blobs --data-dir ./data --apply
+```
 
 ## migrate
 

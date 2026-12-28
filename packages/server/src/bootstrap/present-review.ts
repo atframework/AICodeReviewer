@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { PluginHost } from "@aicr/plugin-host";
 import { createSdkError, digestStructured, ErrorCode, Port, SdkError, type Call, type WorkspaceUid } from "@aicr/plugin-sdk";
@@ -317,7 +318,16 @@ export function presentReview(options: Options): ReviewDelivery {
               { imageKey: saved.receipt.remoteRef, alt: note });
           }
           // The renderer already retries a large PNG at its readable lower resolution.
-          const artifact = await render(format, shown);
+          let artifact = await render(format, shown);
+          // Back off only while the local worker pool is full, before staging any external write.
+          if (format === "png") {
+            for (const waitMs of [100, 250, 500]) {
+              if (artifact.format !== "none" || artifact.reason !== "busy" || Date.now() + waitMs >= deadlineMs) break;
+              await delay(waitMs, undefined, { signal: call.signal });
+              artifact = await render(format, shown);
+            }
+            if (artifact.format === "none" && artifact.reason === "busy") return fallback("renderer_busy");
+          }
           if (artifact.format === "none" || artifact.format !== format) {
             if (format === "png" && (artifact.format !== "none" || artifact.reason !== "too_large")) break;
             continue;

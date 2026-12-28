@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.12] - 2026-12-28
+
+### Added
+
+- Admin now compares authorized workspace and project activity, tokens and storage. Live and replay timelines link tools, results and context changes. Event and queue rows separate execution, verified findings and delivery.
+- Operators can search and reply to issue cards, review evidence in batches and enable automatic reconciliation by receipt type.
+- Perforce bindings can check submitted changes with a durable watermark, bounded catch-up and admission shared with change hooks.
+- Deployment retention has a preview and a verified cleanup step. Offline blob export supports recovery with an older reader.
+
+### Fixed
+
+- Defer unsent knowledge audits and comparisons when the budget account changes. Keep in-flight charges on the original ledger.
+- Start comparison dispatch checkpoints after budget admission so an earlier exit or timeout can recover without reporting an uncertain charge.
+- Protect leases, paid replies and event sequence gaps during retries. Check busy pool capacity before restoring large sessions and avoid repeated audit jobs on source failures.
+- Keep delivery receipts consistent across policy changes, interrupted diagram uploads and retries. A partial review without findings no longer opens an empty managed ticket under the skip policy.
+- Persist legacy imports, honor explicit model bindings and accept the supplied P4 trigger's machine key within its authorized workspaces.
+
 ## [1.2.11] - 2026-12-28
 
 ### Changed
@@ -358,7 +375,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Review deduplication and async queue support (in-memory, Redis).
 - Structured logging with pino and secret scrubber.
 
-[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.11...HEAD
+[Unreleased]: https://github.com/atframework/AICodeReviewer/compare/v1.2.12...HEAD
+[1.2.12]: https://github.com/atframework/AICodeReviewer/compare/v1.2.11...v1.2.12
 [1.2.11]: https://github.com/atframework/AICodeReviewer/compare/v1.2.10...v1.2.11
 [1.2.10]: https://github.com/atframework/AICodeReviewer/compare/v1.2.9...v1.2.10
 [1.2.9]: https://github.com/atframework/AICodeReviewer/compare/v1.2.8...v1.2.9

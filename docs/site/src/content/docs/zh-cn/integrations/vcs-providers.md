@@ -268,6 +268,27 @@ POST 到 AICR，AICR 用**自己**配置的凭据拉取 diff。hook 端点由服
 
 ### Perforce (P4)
 
+P4 服务账号负责读取源码。变更通知可发送到 `/triggers/p4` 或 `/triggers/<workspace>/p4`。
+示例脚本使用有目标工作区访问权和 `review:create` 权限的机器 API 密钥。未指定仓库时，
+路由必须只匹配一个绑定。匹配多个绑定时请指定 `AICR_DEPOT_PATH`。
+
+首次受理提交时，AICR 从 P4 核实作者和变更文件。应用映射、排除项和 CL 限制后没有可见文件时，
+触发器返回 HTTP 200、`state: ignored` 和 `reasonCode: p4_outside_view`，不创建评审任务。
+重复通知已受理的提交时，沿用原评审 ID。
+
+如需核查漏掉的提交，在对应仓库下添加 `polling: { interval_seconds: 300 }`。
+省略该配置时只使用触发器。首次检查默认从最新已提交的 CL 开始跟踪，历史提交不产生评审费用。
+如果已核对遗漏范围和预计费用，可在首次启用前设置 `start_after`，补评该 CL 之后的变更。
+已有水位优先，重启或修改起点不会倒退。
+首次检查迟迟没有记录，或距上次检查超过两个轮询间隔再加 60 秒时，Admin 会告警。
+单个仓库写入水位失败时，其他仓库仍继续检查。
+
+系统每轮按从旧到新的顺序处理至多 4 条变更。积压超过 20 条时暂停。
+确认范围后将 `catch_up_through` 设为本次允许评审的最后一个已提交 CL，不能超过当前最新 CL。
+验证上一批后再扩大范围，追平后移除该设置。在「工作区与项目」展开 P4 状态，
+可查看最近检查时间、成功时间、水位、失败原因和过滤数量，按 CL 查询最近 64 次处理决定并打开关联评审。
+空轮询只能验证连接，还需在真实变更上核对评审和投递回执。
+
 ```yaml
 plugin_platform:
   schema_version: "1.0.0"
@@ -304,8 +325,8 @@ aicr-review change-commit //depot/main/... "/path/to/p4-trigger.sh %change% %use
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `AICR_URL` | 是 | AICR 服务地址，如 `http://10.64.8.2:8090` |
-| `AICR_API_KEY` | 是 | 必须与 `config.yaml` 中 `server.auth.api_key_env` 一致 |
-| `AICR_DEPOT_PATH` | 否 | depot 路径覆盖。留空则使用 `config.yaml` 中的服务端 `depot_path`。 |
+| `AICR_API_KEY` | 是 | 有权在目标工作区创建评审的机器 API 密钥。 |
+| `AICR_DEPOT_PATH` | 否 | 已配置的 depot 前缀、stream 名或仓库 ID。路由有歧义时必填。 |
 | `AICR_P4_COLLECT_FILES` | 否 | 默认 `0`。保持禁用，这样 p4d trigger 不运行 `p4 describe`，也不需要本地 `p4 trust`。 |
 | `AICR_P4PORT` | 否 | 仅当 `AICR_P4_COLLECT_FILES=1` 时必填；必须显式指定，如 `ssl:p4.example.com:1666`。 |
 | `AICR_P4USER` | 否 | 可选采集模式用户覆盖；否则脚本用 trigger `%user%`，再退到 `P4USER`（绝不隐式用 OS `root`）。 |

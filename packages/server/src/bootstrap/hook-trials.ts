@@ -216,7 +216,10 @@ export function configureHookTrials({ store, now, revision, authorized }: Option
       }
       const active = head?.value.active;
       const mutations: StateMutation[] = [];
-      const reason = active && await ended(active, call).catch(() => "revoked" as const);
+      // Failure to check authorization excludes this sample. Only an explicit
+      // denial can permanently stop the trial for all subsequent reviews.
+      const reason = active && await ended(active, call).catch(() => "unavailable" as const);
+      if (reason === "unavailable") break;
       let selected = false;
       if (active && reason && !active.stop) {
         // Latch revocation and version changes even if the next periodic

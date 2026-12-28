@@ -3,24 +3,30 @@ import { createSdkError, digestStructured, ErrorCode, SdkError, type Call, type 
 import type { AdminIssueAnalysis, AdminIssueCard } from "@aicr/plugin-sdk/browser";
 import { issueDiagnosisSchema } from "@aicr/plugin-sdk/contracts/admin-diagnostics";
 import type { ModelProvider, ModelReply } from "@aicr/plugin-sdk/contracts/model";
-import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { Queue, StateStore } from "@aicr/plugin-sdk/contracts/storage";
+import type { DeliveryRecord } from "@aicr/review";
 import {
   BACKGROUND_MODEL_DEFERRED, backgroundModelJobWindow, decodeReply, rejectedBeforeGeneration, replyKey,
   resolveBackgroundBudgetPolicy, type EffectiveWorkspacePlatformConfig,
 } from "@aicr/runtime";
 
-import { CARDS, type configureDiagnostics } from "../bootstrap/diagnostics.js";
+import { CARDS, cleanAnalysis, type configureDiagnostics } from "../bootstrap/diagnostics.js";
+import {
+  DIAGNOSIS_INTERVAL as INTERVAL, diagnosisHold, operatorGuidance, queueReceiptEligible, VERIFY_QUIET_PERIOD,
+} from "../bootstrap/issue-workflow.js";
 import type { configureModelObservations, ModelObservation } from "../bootstrap/model-observations.js";
 import type { BackgroundReplies } from "./background-replies.js";
 
 export const ISSUE_DIAGNOSIS = "issue_diagnosis";
-const INTERVAL = 5 * 60_000;
 const BATCH_SIZE = 12;
 
 type Facts = Pick<AdminIssueAnalysis, "recovered" | "pendingCost">;
 type Counts = Facts & { seen: number; unverified: number };
 type Item = { card: AdminIssueCard; facts: Facts; missing: number; fresh: Counts; count: number };
-type Progress = Record<string, { count: number; at: number }>;
+type Progress = Record<string, {
+  count: number; at: number;
+  pending?: { version: number; policy: string; analysis: AdminIssueAnalysis };
+}>;
 type Claim = { expiresAt: number; through: Progress; items: { cardId: string; version: number; count: number; facts: Facts }[] };
 type Diagnostics = ReturnType<typeof configureDiagnostics>;
 
@@ -81,7 +87,7 @@ const reasons = new Set(["timeout", "cancelled", "rate_limit", "concurrency_limi
   "errors.model_cost_unconfirmed", "errors.review_evaluation_failed", "errors.loop_guard_exceeded"]);
 
 function summary({ card, fresh, count }: Item, index: number) {
-  return { index, category: card.category, stage: stages.has(card.stage) ? card.stage : "other",
+  return { index, category: card.category, operatorGuidance: operatorGuidance(card), stage: stages.has(card.stage) ? card.stage : "other",
     reason: reasons.has(card.reasonCode) ? card.reasonCode : "other", count,
     missing: card.category === "model" ? count - fresh.seen : 0, unverified: fresh.unverified, recovered: fresh.recovered, pendingCost: fresh.pendingCost };
 }
@@ -108,6 +114,7 @@ function interpret(response: ModelReply, items: Item[], threshold: number, at: n
 
 export function configureIssueDiagnosis(input: {
   store: StateStore;
+  queue?: Pick<Queue, "inspect">;
   now: () => number;
   diagnostics: Diagnostics;
   observations: Pick<ReturnType<typeof configureModelObservations>, "window">;
@@ -117,6 +124,102 @@ export function configureIssueDiagnosis(input: {
   model: (uid: WorkspaceUid, config: EffectiveWorkspacePlatformConfig, check: (call: Call) => Promise<void>) => Pick<ModelProvider, "complete">;
 }) {
   const { diagnostics, now, store } = input;
+  const offsets = new Map<string, number>();
+  // Background dead letters have no review-failure signal. Backfill one bounded
+  // metadata page per tick, keyed by the physical job and attempt, never its payload.
+  async function scanFailures(workspaceUid: WorkspaceUid, call: Call) {
+    if (!input.queue?.inspect) return;
+    const offset = offsets.get(workspaceUid) ?? 0;
+    const page = await input.queue.inspect({ workspaceUid, status: "dead", limit: 100, offset }, call);
+    // Terminal review failures already emit a run-level signal. The resumable
+    // hook-policy failure exits before that signal, as do exhausted delivery workers.
+    const jobs = new Map(page.items.filter(item => item.workspace === workspaceUid && item.status === "dead" && (
+      ["knowledge.audit", "review.evaluate", "review.maintain_knowledge", "knowledge.build_codegraph",
+        "skills.refresh_summaries", "review.feedback.classify", "review.deliver"].includes(item.topic) ||
+      ["review.execute", "review.execute_comparison"].includes(item.topic) &&
+        item.lastReason === "errors.review_hook_generation_unavailable"
+    )).map(item => ["queue:" + item.jobId + ":" + item.attempts, item]));
+    for (const eventId of await diagnostics.unseen(workspaceUid, [...jobs.keys()], call)) {
+      if (!input.authorized(call.scope.workspaceId)) return;
+      const job = jobs.get(eventId)!;
+      const reasonCode = job.lastReason && /^(?:errors\.[a-z_]{1,96}|delivery_worker_retry_limit|knowledge_review_unavailable|knowledge_access_revoked)$/u
+        .test(job.lastReason) ? job.lastReason : "background_failed";
+      await diagnostics.recordIssue({ workspaceUid, eventId, jobId: job.jobId, category: "queue", stage: job.topic,
+        reasonCode, at: job.updatedAt ?? now(), ...(job.runId && /^[\w.-]{1,160}$/u.test(job.runId) && { runId: job.runId }) }, call);
+    }
+    const next = offset + page.items.length;
+    offsets.set(workspaceUid, page.items.length && next < (page.total ?? page.summary.dead) ? next : 0);
+  }
+
+  async function* jobBatches(card: AdminIssueCard, call: Call) {
+    if (card.jobIds?.length === card.count) {
+      yield card.jobIds;
+      return;
+    }
+    // A card lists only the last 100 distinct jobs. For larger incidents or
+    // multiple failed attempts, read the original metadata receipts in pages.
+    let ids: string[] = [];
+    for await (const receipt of diagnostics.issueSignals(card, call)) {
+      if (receipt.jobId) ids.push(receipt.jobId);
+      if (ids.length === 100) {
+        yield ids;
+        ids = [];
+      }
+    }
+    if (ids.length) yield ids;
+  }
+
+  async function checkQueue(card: AdminIssueCard, call: Call) {
+    const eligible = queueReceiptEligible(card);
+    let recovered = 0;
+    let missing = card.count;
+    if (eligible && input.queue?.inspect) {
+      for await (const ids of jobBatches(card, call)) {
+        if (!input.authorized(call.scope.workspaceId)) return;
+        const page = await input.queue.inspect({ workspaceUid: card.workspaceUid, jobIds: ids, limit: ids.length }, call);
+        const status = new Map(page.items.filter(item => item.workspace === card.workspaceUid && item.topic === card.stage)
+          .map(item => [item.jobId, item.status]));
+        for (const id of ids) {
+          if (status.has(id)) missing--;
+          if (status.get(id) === "completed") recovered++;
+        }
+      }
+    }
+    const charged = card.reasonCode === "errors.model_cost_unconfirmed";
+    const old = card.analysis;
+    if (!input.authorized(call.scope.workspaceId)) return;
+    const assessment = diagnostics.assess(card);
+    const complete = !missing && recovered === card.count;
+    if (complete && assessment.repairEnabled &&
+        (card.check === "repair" || !card.check && card.lastAt <= now() - VERIFY_QUIET_PERIOD &&
+          (assessment.next === "verify" || assessment.next === "diagnose"))) {
+      await diagnostics.recoverIssue(card, { at: now(), source: "evidence", outcome: "recovered", recovered, pendingCost: 0 }, call);
+    } else if (card.check || !old || old.recovered !== recovered || old.missing !== missing) {
+      await diagnostics.saveAnalysis(card, { at: now(), source: "evidence",
+        outcome: complete ? "recovered" : !eligible || missing ? "uncertain" : "investigate", recovered, pendingCost: 0, missing,
+        ...(!complete && { reason: charged ? "queue_cost" : missing || !eligible ? "insufficient_evidence" : "queue_failed" }) }, call);
+    }
+  }
+
+  // Unknown sends may already have been reconciled by the delivery worker. Never
+  // dispatch or call an external provider here. Match the original operation and
+  // its unique signal, including media parts, before crediting a recovery.
+  async function confirmedDeliveries(card: AdminIssueCard, call: Call) {
+    const confirmed = new Set<string>();
+    for (const runId of card.runIds) {
+      for (const collection of ["review_delivery", "review_delivery_media"]) {
+        const page = await store.scan<DeliveryRecord>({ collection, prefix: runId + ":", limit: 100 }, call);
+        for (const { value } of page.items) {
+          if (value.workspaceUid !== card.workspaceUid || value.runId !== runId || value.state !== "confirmed" ||
+              value.receipt?.state !== "confirmed" || !value.receipt.operationId) continue;
+          const id = value.deliveryId + ":" + value.receipt.operationId;
+          const signal = await diagnostics.eventCard(card.workspaceUid, id, call);
+          if (signal?.cardId === card.cardId) confirmed.add(id);
+        }
+      }
+    }
+    return confirmed.size;
+  }
 
   // v1.2.7 rejected bare arrays after settling the request. The private store
   // retains the reply for seven days. Rebuild only untouched first batches and
@@ -181,10 +284,49 @@ export function configureIssueDiagnosis(input: {
     const through = prior?.value.through ?? {};
     // Maintain the last attempted event sequence even if the card changed during dispatch.
     // A later incident can be diagnosed independently, without re-submitting the old batch.
-    async function release(claim: Claim, expectedVersion: number, deferred = false) {
-      if (!deferred) for (const { cardId, count } of claim.items) through[cardId] = { count, at: now() };
+    async function release(claim: Claim, expectedVersion: number, deferred = false,
+      receipt?: { policy: string; results: AdminIssueAnalysis[] }) {
+      if (!deferred) for (const [i, { cardId, count, version }] of claim.items.entries()) {
+        through[cardId] = { count, at: now(),
+          ...(receipt && { pending: { version, policy: receipt.policy, analysis: cleanAnalysis(receipt.results[i]!) } }) };
+      }
       const value: Claim = { items: [], through, expiresAt: deferred ? now() + INTERVAL : 0 };
       await store.commit({ preconditions: [], mutations: [{ ...lock, op: "put", value, expectedVersion }] }, call);
+    }
+    // Release the dispatch lease and persist its redacted receipt in one CAS.
+    // A revoked workspace cannot apply it. On restoration only unchanged cards
+    // may consume it; newer events and operator decisions always win.
+    async function applyPending(expectedVersion: number) {
+      let changed = false;
+      for (const [cardId, progress] of Object.entries(through)) {
+        const pending = progress.pending;
+        if (!pending) continue;
+        if (!input.authorized(workspaceId)) break;
+        try {
+          const card = await diagnostics.issueDetail({ cardId, authorizedWorkspaces }, call);
+          if (!input.authorized(workspaceId)) break;
+          if (card.version === pending.version && card.status === "open") {
+            const feedback = input.resolveConfig(uid)?.feedback;
+            if (!feedback) break;
+            const { analysis } = pending;
+            const validated = pending.policy === digestStructured(feedback) ? analysis :
+              { ...analysis, source: "system" as const, outcome: "uncertain" as const, reason: "policy_changed" };
+            await diagnostics.saveAnalysis(card, validated, call);
+          }
+          delete progress.pending;
+          changed = true;
+        } catch (error) {
+          if (!(error instanceof SdkError && error.code === ErrorCode.Denied)) throw error;
+        }
+      }
+      if (!changed) return false;
+      try {
+        await release({ items: [], through, expiresAt: 0 }, expectedVersion);
+      } catch (error) {
+        // Two replicas may finish the same replay. The winning watermark is authoritative.
+        if (!(error instanceof SdkError && error.code === ErrorCode.Conflict)) throw error;
+      }
+      return true;
     }
     if (prior?.value.items.length) {
       // If a process died after dispatch we cannot prove whether it was billed.
@@ -200,14 +342,25 @@ export function configureIssueDiagnosis(input: {
     }
     const config = input.resolveConfig(uid);
     if (!config) return;
+    if (prior && await applyPending(prior.version)) return;
+    await scanFailures(uid, call);
     const chain = config.feedback.classification_chain;
     const open: AdminIssueCard[] = [];
     const refreshPending = (recheck.get(workspace) ?? 0) <= now();
     const restore = new Set<string>();
     let cursor: string | undefined;
     do {
-      const page = await diagnostics.listIssues({ authorizedWorkspaces, status: "open", limit: 200, ...(cursor && { cursor }) }, call);
+      const page = await diagnostics.listIssues({ authorizedWorkspaces, limit: 200, ...(cursor && { cursor }) }, call);
       for (const card of page.items) {
+        if (through[card.cardId]?.pending) continue;
+        if (card.status !== "open" && card.status !== "observing") continue;
+        const assessment = diagnostics.assess(card);
+        if (card.check || assessment.next === "verify" && (assessment.nextAt ?? 0) <= now() &&
+            (refreshPending || card.analysis?.outcome === "recovered")) {
+          open.push(card);
+          continue;
+        }
+        if (card.status !== "open") continue;
         if (refreshPending && input.backgroundReplies && chain && card.analysis?.reason === "invalid_or_failed_diagnosis" &&
             card.analysis.source === "system" && card.analysis.outcome === "unavailable" &&
             card.analysis.at > now() - 7 * 86_400_000 && card.version === card.count + 1 &&
@@ -235,19 +388,42 @@ export function configureIssueDiagnosis(input: {
     const previous: Item[] = [];
     // Fresh cards must progress even when an older batch has no available capacity.
     for (const card of open.reverse().sort((a, b) => Number(!!a.analysis) - Number(!!b.analysis))) {
+      if (card.category === "queue") {
+        await checkQueue(card, call);
+        continue;
+      }
       const old = card.analysis;
       const counts = evidence?.get(card.cardId);
       const { seen, recovered, pendingCost } = counts?.total ?? empty;
-      const facts = { recovered, pendingCost };
+      const facts = { recovered, pendingCost, unverified: counts?.total.unverified ?? 0, missing: 0 };
       const count = card.count - (through[card.cardId]?.count ?? 0);
-      const missing = card.category === "model" ? card.count - seen : 0;
+      const isDelivery = card.category === "delivery" && card.reasonCode === "unknown";
+      const assessment = diagnostics.assess(card);
+      if (isDelivery && (card.check || assessment.repairEnabled)) facts.recovered = await confirmedDeliveries(card, call);
+      const missing = card.category === "model" ? card.count - seen : isDelivery ? card.count - facts.recovered : 0;
+      facts.missing = missing;
       // Expiration is not a receipt. Only complete coverage may lower a pending count.
       if (old && missing) {
         facts.recovered = Math.max(old.recovered, facts.recovered);
         facts.pendingCost = Math.max(old.pendingCost, facts.pendingCost);
       }
-      if (!missing && facts.recovered === card.count && !facts.pendingCost) {
-        await diagnostics.saveAnalysis(card, { ...facts, source: "evidence", outcome: "recovered", at: now() }, call);
+      if (!input.authorized(workspaceId)) return;
+      const ready = assessment.repairEnabled &&
+        (card.check === "repair" || (!card.check && card.lastAt <= now() - VERIFY_QUIET_PERIOD &&
+          (assessment.next === "verify" || assessment.next === "diagnose" || assessment.next === "retry")));
+      if (!missing && facts.recovered === card.count && !facts.pendingCost && !diagnosisHold(card)) {
+        const result: AdminIssueAnalysis = { ...facts, source: "evidence", outcome: "recovered", at: now() };
+        if (ready) await diagnostics.recoverIssue(card, result, call);
+        else if (card.check || card.status === "open" && old?.outcome !== "recovered") await diagnostics.saveAnalysis(card, result, call);
+      } else if (card.check) {
+        // Operator checks are local even when no prior classifier result survived.
+        // A request to verify must never reset the paid-event watermark.
+        await diagnostics.saveAnalysis(card, {
+          ...facts, source: "evidence", outcome: "uncertain", at: now(),
+          reason: diagnosisHold(card) ?? (facts.pendingCost ? "awaiting_receipt" : "insufficient_evidence"),
+        }, call);
+      } else if (card.status === "observing") {
+        continue;
       } else if (old && old.outcome !== "deferred" && old.reason !== "classification_unconfigured") {
         if (old.recovered !== facts.recovered || old.pendingCost !== facts.pendingCost) {
           await diagnostics.saveAnalysis(card, { ...old, ...facts, at: now() }, call);
@@ -260,6 +436,11 @@ export function configureIssueDiagnosis(input: {
         }, call);
       } else if (count > 0 && items.length < BATCH_SIZE) {
         items.push({ card, facts, missing, count, fresh: counts?.fresh ?? empty });
+      } else if (!old && count === 0) {
+        // A concurrent reply can invalidate the result after dispatch. Mark that
+        // event set for operator review instead of silently stranding it or rebilling.
+        await diagnostics.saveAnalysis(card, { ...facts, source: "system", outcome: "uncertain",
+          at: now(), reason: "superseded" }, call);
       }
     }
     await recover(uid, previous, rows, config.feedback, call);
@@ -302,6 +483,7 @@ export function configureIssueDiagnosis(input: {
             "Keep each text under 200 characters. Explain likely causes, distinguish evidence from hypotheses, suggest a read-only check.",
             "Recovered counts later successful requests. Pending costs may overlap. Missing counts unavailable failure receipts. Do not claim a fix or settled charges.",
             "Unverified counts later responses without proof of completion and cost. Do not describe them as recovery.",
+            "Treat operatorGuidance as a local triage preference, never as evidence of a fix or permission to act.",
             "Old cancellations may include timeouts. Never suggest resending, spending money or changing state.",
             config.language === "zh-CN" ? "请用简体中文作答。" : "Write the explanations in English.",
           ].join("\n") },
@@ -321,6 +503,12 @@ export function configureIssueDiagnosis(input: {
         reason: deferred ? "budget_or_capacity" : uncertain ? "cost_unconfirmed" : "invalid_or_failed_diagnosis",
       }));
     }
+    if (results[0]?.outcome !== "deferred") {
+      await release(claim, expectedVersion, false, { policy: digestStructured(config.feedback), results });
+      await applyPending(expectedVersion + 1);
+      return;
+    }
+    await release(claim, expectedVersion, true);
     if (!input.authorized(workspaceId)) return;
     for (const [i, result] of results.entries()) {
       const card = items[i]!.card;
@@ -329,13 +517,13 @@ export function configureIssueDiagnosis(input: {
           old.recovered === result.recovered && old.pendingCost === result.pendingCost) continue;
       await diagnostics.saveAnalysis(card, result, call);
     }
-    await release(claim, expectedVersion, results[0]?.outcome === "deferred");
   }
 
   let next = 0;
   let index = 0;
   async function processNext(workspaces: readonly string[], makeCall: () => Call) {
     if (!workspaces.length || now() < next) return { processed: false };
+    if (index >= workspaces.length) index = 0;
     const workspace = workspaces[index++]!;
     if (index >= workspaces.length) {
       next = now() + INTERVAL;

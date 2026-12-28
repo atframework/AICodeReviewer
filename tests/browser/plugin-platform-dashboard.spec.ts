@@ -54,6 +54,141 @@ async function switchTab(page: Page, tab: (typeof ALL_MAIN_TABS)[number]) {
 }
 
 test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E)", () => {
+  test("restores the global overview after opening a P4 alert, dead letter and recent run on desktop and narrow viewport", async ({ page }, info) => {
+    const workspaceUid = "payments-core";
+    await page.route("**/api/admin/overview?scope=all", (route) => route.fulfill({ json: {
+      scope: "all", activeGeneration: null, configBaselineVersion: "1.0.0",
+      health: { status: "ok", mountedRouteCount: 5, authorizedWorkspaceCount: 2, storageBackend: "sqlite" },
+      runs: { total: 3, totalFindings: 4, successRate: 1, recent: [{ workspaceUid, runId: "run-alert",
+        repositoryId: "org/payments", targetId: "91", status: "completed", findingsCount: 4, updatedAt: Date.now() }] },
+      queue: { queued: 1, leased: 0, running: 2, retrying: 0, dead: 2 },
+      costs: [{ currency: "USD", formalSettledMicros: 200_000 }],
+      alerts: [{ workspaceUid, code: "dead_letter_jobs", count: 2 },
+        ...Array.from({ length: 8 }, (_, i) => ({ workspaceUid, repositoryId: "depot-" + i, code: "errors.p4_poll_stale" }))],
+    } }));
+    await loginAsAdmin(page, { workspace: "default", locale: info.project.name === "narrow" ? "zh-CN" : "en" });
+    const select = page.getByTestId("workspace-select");
+    await select.selectOption("");
+    await expect(page.getByTestId("overview-kpis")).toContainText(/近 7 天|last 7 days/u);
+    await expect(page.locator("#workspace-scope-hint")).toBeHidden();
+    await page.getByTestId("alerts-next").click();
+    const alert = page.getByTestId("overview-alerts").getByRole("button", { name: /depot-7/u });
+    await alert.click();
+    await expect(page).toHaveURL(/workspace=payments-core#projects/u);
+    await expect(page.getByTestId("projects-filter")).toHaveValue(workspaceUid);
+    await page.goBack();
+    await expect(page).toHaveURL(/scope=all#overview/u);
+    await expect(alert).toBeVisible();
+    await page.getByTestId("alerts-prev").click();
+    await page.locator("[data-alert-code=dead_letter_jobs] button").click();
+    await expect(page).toHaveURL(/workspace=payments-core#events/u);
+    await expect(page.getByTestId("queue-status-filter")).toHaveValue("dead");
+    await page.goBack();
+    const row = page.locator("#tab-overview tbody tr").filter({ hasText: "org/payments" });
+    await expect(row).toContainText(workspaceUid);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    await row.getByRole("button").click();
+    await expect(page).toHaveURL(/workspace=payments-core&run=run-alert#live/u);
+    await page.goBack();
+    await expect(select).toHaveValue("");
+    await expect(row).toBeVisible();
+  });
+
+  test("restores all workspaces and filtered resource statistics on return, including a narrow viewport", async ({ page }) => {
+    await loginAsAdmin(page, { tab: "projects", workspace: "default" });
+    const select = page.getByTestId("workspace-select");
+    await select.selectOption("");
+    await expect(page).toHaveURL(/scope=all/u);
+    const search = page.getByTestId("projects-filter");
+    await search.fill("payments");
+    const rows = page.locator("[data-workspace-row]");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveAttribute("data-workspace-row", "payments-core");
+    await expect(rows).toContainText("LGTM");
+    await rows.locator("[data-select-workspace]").click();
+    await expect(select).toHaveValue("payments-core");
+    await expect(page).not.toHaveURL(/scope=all/u);
+    await page.goBack();
+    await expect(select).toHaveValue("");
+    await expect(search).toHaveValue("payments");
+    await expect(rows).toHaveCount(1);
+    await search.fill("");
+    await expect(rows).not.toHaveCount(1);
+    await switchTab(page, "live");
+    await expect(select).toHaveValue("");
+    await expect(page).toHaveURL(/scope=all#live/u);
+    await switchTab(page, "events");
+    await expect(select).toHaveValue("");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  });
+
+  test("opens scoped review details and pages filtered verdicts independently of delivery on desktop and narrow viewport", async ({ page }, info) => {
+    const workspaceUid = "payments-core";
+    const runId = "round-2";
+    const reportId = "rpt-round-2";
+    const common = { at: Date.now(), method: "POST", path: "/webhooks/github", scope: "workspace", workspaceUid,
+      repositoryId: "org/payments", eventType: "pull_request", status: "accepted", httpStatus: 200 };
+    const review = { verdict: "findings", total: 2, status: "completed", delivery: "partial", reportId, round: 2,
+      changes: { added: 1, retained: 1, absent: 0 }, severity: { critical: 1, high: 0, medium: 1, low: 0 } };
+    await page.route("**/api/admin/events?*", (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      const filtered = query.get("severity") === "critical";
+      const next = query.get("offset") === "25";
+      return route.fulfill({ json: { total: filtered ? 1 : 26, items: [
+        { ...common, runId, eventId: "review", review: next ? { ...review, verdict: "lgtm", delivery: "failed",
+          total: 0, severity: { critical: 0, high: 0, medium: 0, low: 0 } } : review },
+      ] } });
+    });
+    await page.route("**/api/admin/runs/round-2/report", (route) => {
+      expect(route.request().headers()["x-aicr-workspace"]).toBe(workspaceUid);
+      return route.fulfill({ json: { runId, report: { reportId, revision: "8dceab", summary: "Coverage complete",
+        findings: [{ file: "core.ts", line: 24, title: "Ordering", severity: "critical", description: "Event dispatched out of order." },
+          { file: "lib.ts", line: 1, title: "Cache", severity: "medium", description: "Stale projection." }] },
+        deliveries: [{ state: "confirmed", target: { destination: "repo" }, receipt: { remoteRef: "javascript:alert(1)" } }] } });
+    });
+    await loginAsAdmin(page, { locale: info.project.name === "narrow" ? "zh-CN" : "en", workspace: "default" });
+    const select = page.getByTestId("workspace-select");
+    await select.selectOption("");
+    await expect(page).toHaveURL(/scope=all/u);
+    await switchTab(page, "events");
+    const row = page.getByTestId("events-table").locator("tbody tr");
+    await expect(row).toContainText(/部分发布|Partly published/u);
+    await row.locator("[data-verdict=findings]").click();
+    const details = page.locator("dialog.event-report");
+    await expect(details).toContainText("core.ts:24");
+    await expect(details).toContainText("Stale projection.");
+    await expect(details.locator("a")).toHaveCount(1);
+    await expect(details.locator("a")).toHaveAttribute("href", /workspace=payments-core&run=round-2&report=rpt-round-2/u);
+    await page.keyboard.press("Escape");
+    const search = page.locator("#operation-search");
+    await page.getByTestId("events-status-filter").selectOption("accepted");
+    await page.getByTestId("queue-status-filter").selectOption("dead");
+    await page.getByTestId("events-sort").selectOption("count-desc");
+    await Promise.all([
+      page.waitForResponse(/\/api\/admin\/events\?.*q=payments/u),
+      search.fill("Payments"),
+    ]);
+    await page.getByTestId("events-next").click();
+    await expect(row).toContainText("LGTM");
+    await expect(row).toContainText(/投递失败|Failed/u);
+    await row.getByRole("button", { name: runId }).click();
+    await expect(page).toHaveURL(/workspace=payments-core&run=round-2#live/u);
+    await expect(select).toHaveValue(workspaceUid);
+    await page.goBack();
+    await expect(page).toHaveURL(/scope=all#events/u);
+    await expect(select).toHaveValue("");
+    await expect(search).toHaveValue("Payments");
+    await expect(page.getByTestId("events-status-filter")).toHaveValue("accepted");
+    await expect(page.getByTestId("queue-status-filter")).toHaveValue("dead");
+    await expect(page.getByTestId("events-sort")).toHaveValue("count-desc");
+    await expect(row).toContainText("LGTM");
+    await expect(page.getByTestId("events-prev")).toBeEnabled();
+    await page.getByTestId("events-severity").selectOption("critical");
+    await expect(row.locator("[data-verdict=findings]")).toBeVisible();
+    await expect(page.getByTestId("events-next")).toBeDisabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+  });
+
   test("shows ingress time only for measured events on desktop and narrow viewport", async ({ page }, info) => {
     const event = { at: Date.now(), method: "POST", path: "/webhooks/github", scope: "shared", repositoryId: "repo",
       eventType: "push:review:branch", status: "rejected", httpStatus: 504, reasonCode: "errors.vcs_git_fetch_timeout" };
@@ -466,6 +601,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     if (zh) await page.locator("#review-back-tasks").click();
     const input = page.locator("#review-input");
     await expect(input).toBeVisible();
+    await input.locator("#review-input-open").click();
     await input.getByLabel(zh ? "输入类型" : "Input type").selectOption("followUp");
     await input.getByLabel(zh ? "输入内容" : "Message").fill("Verify the greeting output.");
     await input.getByRole("button", { name: zh ? "发送" : "Send" }).click();
@@ -494,12 +630,16 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await page.locator("#review-runs").getByRole("button", { name: new RegExp(targetId, "u") }).click();
     if (zh) await page.locator("#review-back-tasks").click();
     const input = page.locator("#review-input");
+    await input.locator("#review-input-open").click();
     await input.getByLabel(zh ? "输入类型" : "Input type").selectOption("manualSkill");
     const manual = page.locator("#review-manual-skill");
-    const picker = manual.locator("[name=skills]");
-    const entry = picker.locator("option").filter({ hasText: "greeting-policy" });
+    const picker = manual.locator("#review-skill-search");
+    const entry = manual.getByRole("checkbox", { name: /greeting-policy/u });
+    await picker.fill("greeting");
     await expect(entry).toHaveCount(1);
-    await picker.selectOption(await entry.getAttribute("value") ?? "");
+    await entry.check();
+    await picker.fill("no-such-skill");
+    await expect(manual.locator("#review-skill-selected")).toContainText("greeting-policy");
     await manual.getByLabel(zh ? "操作员账号" : "Operator account").fill("browser-operator");
     const password = manual.getByLabel(zh ? "密码确认" : "Confirm with password");
     await password.fill("browser-review-fixture");
@@ -1305,6 +1445,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       ...base, analysis: { outcome: "deferred", source: "system", recovered: 0, pendingCost: 0, at: to, reason: "budget_or_capacity" },
     }, {
       ...base, cardId: "pending", category: "model", reasonCode: "timeout", stage: "primary",
+      assessment: { source: "review", severity: "high", next: "audit", repairEnabled: false },
       analysis: { outcome: "investigate", source: "model", recovered: 4, pendingCost: 2, at: to, confidence: 0.95,
         note: "<b>plain text</b>", nextStep: "Check receipt", reason: "<b>unknown reason</b>" },
     }, {
@@ -1319,12 +1460,24 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       return route.fulfill({ json: { from: to - days * day, to } });
     });
     const queries: URLSearchParams[] = [];
+    const posted: Array<{ path: string; workspace: string | null; data: unknown }> = [];
+    await page.route("**/api/admin/improvements/*/reply?*", route => {
+      const url = new URL(route.request().url());
+      posted.push({ path: url.pathname, workspace: url.searchParams.get("workspace"), data: route.request().postDataJSON() });
+      return route.fulfill({ json: { updated: 1 } });
+    });
+    await page.route("**/api/admin/improvements/pending?*", route => route.fulfill({ json: {
+      receipts: [{ at: to, buildVersion: "1.2.7", sequence: 23, runId: "related-run" }],
+      records: [{ id: "related-run", project: "browser/repo", configVersion: "config-123", status: "failed", updatedAt: to }],
+    } }));
     await page.route("**/api/admin/improvements?*", (route) => {
       const query = new URL(route.request().url()).searchParams;
       queries.push(query);
       const status = query.get("status");
       const items = cards.filter((card) => status === "all" || status === card.status);
-      return route.fulfill({ json: { items, total: items.length } });
+      return route.fulfill({ json: { items, total: items.length, summary: {
+        total: 4, open: 2, recurred: 2, autoRecovered: 1, oldestOpenAt: base.firstAt, failures: { budget_or_capacity: 1 },
+      } } });
     });
     await root.getByTestId("analytics-issues").click();
     const filter = root.getByTestId("issue-filter");
@@ -1343,6 +1496,35 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(pending).toContainText("<b>unknown reason</b>");
     await expect(pending.locator("b")).toHaveCount(0);
     await expect(pending).toContainText("Check receipt");
+    await expect(root.getByTestId("issue-stats")).toContainText("25.0% · 1/4");
+    await pending.getByTestId("issue-evidence").locator("summary").click();
+    await expect(pending.getByTestId("issue-evidence")).toContainText("config-123");
+    const reply = pending.getByTestId("issue-manual");
+    await reply.locator("summary").click();
+    await reply.locator("textarea").fill("Check order");
+    await reply.locator("select").first().selectOption("check_receipt");
+    await reply.getByRole("button", { name: zh ? "回复" : "Reply", exact: true }).click();
+    await expect.poll(() => posted[0]).toEqual({ path: "/api/admin/improvements/pending/reply", workspace,
+      data: { version: 4, note: "Check order", guidance: "check_receipt" } });
+    await expect(reply.locator("textarea")).toBeHidden();
+    await pending.getByRole("checkbox").check();
+    await root.locator("[data-card-id=open-card]").getByRole("checkbox").check();
+    const batch = root.getByTestId("issue-batch");
+    await batch.locator("textarea").fill("Awaiting receipts");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await batch.getByRole("button").click();
+    await expect.poll(() => posted[1]).toEqual({ path: "/api/admin/improvements/batch/reply", workspace,
+      data: { items: [{ cardId: "pending", version: 4 }, { cardId: "open-card", version: 4 }], note: "Awaiting receipts" } });
+    await expect(batch).toBeHidden();
+    await root.getByLabel(zh ? "统计范围" : "Scope", { exact: true }).selectOption("all");
+    await expect.poll(() => queries.at(-1)?.get("workspace")).toBe("all");
+    await expect(pending.getByTestId("issue-manual")).toHaveCount(0);
+    await expect(pending.getByRole("checkbox")).toHaveCount(0);
+    await pending.getByRole("button", { name: (zh ? "切换工作区" : "Switch workspace") + " · " + workspace }).click();
+    await expect.poll(() => queries.at(-1)?.get("workspace")).toBe(workspace);
+    await expect(pending.getByTestId("issue-manual")).toBeVisible();
+    await root.getByLabel(zh ? "时间范围" : "Time range").selectOption("all");
+    await expect.poll(() => queries.at(-1)?.get("from")).toBe("0");
     await root.getByLabel(zh ? "时间范围" : "Time range").selectOption("7d");
     await expect.poll(() => queries.at(-1)?.get("from")).toBe(String(to - 7 * day));
     await filter.selectOption("observing");
@@ -1691,12 +1873,72 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(chain.locator("[data-attempt]")).toHaveCount(0);
   });
 
+  test("links tools to measured context on desktop and narrow viewport without preloading bodies", async ({ page }) => {
+    const run = { runId: "context-review", workspaceUid: "default", targetId: "PR 22", repositoryId: "demo",
+      createdAt: 10, updatedAt: 20, status: "completed" };
+    const tool = { tool: "aicr.search_code", callKey: "search-1" };
+    const events = [
+      { type: "model.request", summary: { estimate: 100, parts: { history: 100 } } },
+      { type: "model.response", summary: { input: 100, output: 30 } },
+      { type: "tool.call", summary: { ...tool, target: "parseMessage · src" } },
+      { type: "tool.completed", summary: { ...tool, failed: false, matches: 4 }, bodyRef: "result" },
+      { type: "model.request", summary: { estimate: 900, parts: { history: 160, results: 740 }, includedCalls: ["search-1"] } },
+      { type: "model.dispatched", summary: { window: 1000 } },
+      { type: "model.settled" },
+      { type: "model.response", summary: { input: 920, output: 80, cacheRead: 90 } },
+      { type: "tool.call", nodeId: "secondary", summary: tool },
+      ...Array.from({ length: 3 }, () => ({ type: "session.checkpoint_saved" })),
+    ].map((event, i) => ({ runId: run.runId, nodeId: "primary", executionId: "demo", attemptId: "a",
+      eventId: "event-" + i, seq: i + 1, at: 10 * i, ...event }));
+    let bodyReads = 0;
+    await page.route("**/api/admin/runs**", async (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      if (pathname.endsWith("/runs")) return route.fulfill({ json: { items: [run] } });
+      if (pathname.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream",
+        body: events.slice(Number(searchParams.get("afterSeq"))).map((ev) => "data: " + JSON.stringify(ev) + "\n\n").join("") });
+      if (pathname.endsWith("/result")) {
+        bodyReads++;
+        return route.fulfill({ json: { visibleSummary: "matched" } });
+      }
+      if (pathname.endsWith(run.runId)) return route.fulfill({ json: run });
+      return route.fulfill({ json: { allowed: [], targets: [] } });
+    });
+    await loginAsAdmin(page, { locale: "en", workspace: "default", tab: "live" });
+    await page.locator("#review-runs button").first().click();
+    const rows = page.locator("#review-events button");
+    await expect(page.locator("#review-context")).toContainText("92%");
+    await expect(page.locator("#review-events summary")).toContainText("× 3");
+    await page.locator("#review-state-filter").selectOption("missing");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("secondary");
+    await page.locator("#review-state-filter").selectOption("completed");
+    await page.locator("#review-agent-filter").selectOption("primary");
+    await page.locator("#review-event-filter").selectOption("tool.call");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("parseMessage · src");
+    await expect(rows).toContainText("10 ms");
+    await rows.click();
+    const inspector = page.locator("#review-inspector");
+    expect(bodyReads).toBe(0);
+    await inspector.getByRole("button", { name: "#4 tool.completed" }).click();
+    await expect(inspector).toContainText("matched");
+    expect(bodyReads).toBe(1);
+    await inspector.getByRole("button", { name: "#5 model.request" }).click();
+    await expect(inspector).toContainText("Δ +820");
+    await expect(inspector).toContainText("Near limit");
+    await expect(inspector).toContainText("Cache read 90");
+    await expect(inspector).toContainText("≈740");
+    await expect(page).toHaveURL(/event=5/u);
+  });
+
   test("keeps 10,000 events contiguous with out-of-order SSE and bounded DOM on desktop and narrow viewport", async ({ page }, info) => {
     const id = "long-" + info.project.name;
     const run = { runId: id, workspaceUid: "default", targetId: "long-project-integration-review",
       repositoryId: "browser/review", createdAt: 10, updatedAt: 20, status: "completed" };
     let streams = 0;
     let recovered = 0;
+    let failedBackfill = false;
+    const cursors: string[] = [];
     const event = (seq: number) => ({ runId: id, seq, nodeId: "primary", eventId: "evt-" + seq,
       executionId: "fixture", attemptId: "x", at: seq, type: seq === 333 ? "model.failed" : "model.response" });
     const frame = (seq: number) => "data: " + JSON.stringify(event(seq)) + "\n\n";
@@ -1709,12 +1951,18 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
       }
       if (pathname.endsWith("/stream")) {
         streams++;
+        cursors.push(searchParams.get("afterSeq") ?? "");
         if (streams === 1) return route.fulfill({ contentType: "text/event-stream", body: frame(1) + frame(10_000) + frame(1) });
         if (streams === 2) return route.abort();
+        if (streams === 3) return route.fulfill({ contentType: "text/event-stream", body: frame(10_000) });
         return route.fulfill({ contentType: "text/event-stream", body: frame(10_000) + frame(10_001) });
       }
       if (pathname.endsWith("/timeline")) {
         const after = Number(searchParams.get("afterSeq"));
+        if (!failedBackfill) {
+          failedBackfill = true;
+          return route.fulfill({ status: 503, json: {} });
+        }
         const size = Math.min(500, 10_000 - after);
         recovered += size;
         return route.fulfill({ json: { events: Array.from({ length: size }, (_, i) => event(after + i + 1)) } });
@@ -1725,13 +1973,15 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await loginAsAdmin(page, { tab: "live", workspace: "default" });
     await page.locator("#review-runs button").first().click();
     const rows = page.locator("#review-events button");
+    await expect(rows.first()).toHaveAttribute("data-seq", "1");
     await expect(rows).toHaveCount(100);
+    expect(cursors.slice(0, 3)).toEqual(["0", "1", "1"]);
     expect(recovered).toBe(9_999);
     await expect(page.locator("#review-gap-banner")).toBeHidden();
     await expect(page.locator("#review-runs button").first()).toContainText("Completed");
     await page.locator("#event-before").click();
     const first = await rows.first().getAttribute("data-seq");
-    await expect.poll(() => streams).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => streams).toBeGreaterThanOrEqual(4);
     expect(await rows.first().getAttribute("data-seq")).toBe(first);
     await page.locator("#event-latest").click();
     await expect(rows.last()).toHaveAttribute("data-seq", "10001");

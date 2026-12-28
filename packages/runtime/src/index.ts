@@ -1,5 +1,5 @@
 export { MAX_CONTINUATIONS, mergeOutput, nextOutputPrompt } from "./budget/continuation.js";
-export { createQueueWorker, withLeaseHeartbeat } from "./jobs/queue-worker.js";
+export { createQueueWorker, startLeaseHeartbeat, withLeaseHeartbeat } from "./jobs/queue-worker.js";
 export { evaluationFamilyGroup, splitSamplesByFamily, type FamilySample } from "./evaluation/case-sampling.js";
 export { readyReviewNodes, runReviewGraph, validateReviewGraph, type ReviewGraphScope, type ReviewNodeOutcome, type ReviewNodeResult } from "./graph/review-graph.js";
 

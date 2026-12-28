@@ -17,6 +17,11 @@ The AICodeReviewer plugin platform defines standard ports for model providers, V
 | `@aicr/plugin-sdk/resources` | Bilingual locale parity check `validateBilingualParity` and single-pass safe template renderer `renderSafeSinglePass` |
 | `@aicr/plugin-sdk/testing` | Standalone plugin test harness helpers for verifying manifests, permissions, and port contracts in blank projects |
 
+The source contract exposes optional `RevisionSet.headAuthor` and
+`RevisionSet.hasVisibleChanges`. Supply these fields only when the source can
+verify the author and the affected files in the authorized view. The P4 adapter
+uses the submitted changelist. Omitting these fields preserves existing behavior.
+
 ## Authoring a standalone plugin
 
 This HTTP entry point uses the restricted egress approved for one channel. Put the manifest in `aicr.plugin.json`, declare the `output` contribution `webhook` and bind `channel` to the approved channel ID. The host supplies the report, applies the current budget and freezes the request before dispatch. Expose `reconcile` only if the binding supports a status query.
@@ -47,6 +52,15 @@ export default definePlugin<{ channel: BindingId }>({
   },
 });
 ```
+
+## Model endpoints
+
+When mounting `aicr.model.providers` directly, each protocol contributes one
+`modelProvider` port ID. If multiple `providers` entries share a `kind`, give each
+a distinct `bindingRef`. Pass this alias to `capabilities` and in
+`ModelRequest.bindingRef` for validation, streaming and completion. Keep
+`modelRef` set to the upstream model ID. Missing or unknown aliases fail before
+any request is sent. A single endpoint per protocol still works without an alias.
 
 ## Result and delivery hooks
 

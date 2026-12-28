@@ -12,7 +12,8 @@ export type { DiagramKind, DiagramFormat, DiagramPanel, DiagramEdge, DiagramNode
 export type { HookPerformanceView, HookPerformanceRow, HookPerformancePeriod } from "../contracts/hook-performance.js";
 export type {
   AdminAuditEntry, AdminAuditInput, AdminAuditType, AdminDiagnosticsPage, AdminDiagnosticsQuery,
-  AdminIssueAnalysis, AdminIssueCard, AdminIssueCategory, AdminIssueDisposition, AdminIssueLookup, AdminIssueSignal, AdminIssueStatus, AdminIssueUpdate,
+  AdminIssueAnalysis, AdminIssueAssessment, AdminIssueCard, AdminIssueCategory, AdminIssueDisposition, AdminIssueLookup,
+  AdminIssueSignal, AdminIssueStatus, AdminIssueSummary, AdminIssueUpdate,
 } from "../contracts/admin-diagnostics.js";
 
 export type {
@@ -333,6 +334,7 @@ export interface AdminTemplateView {
 }
 
 export interface AdminOverviewView {
+  readonly scope?: "workspace";
   readonly workspaceUid: string;
   readonly activeGeneration: string | null;
   readonly configBaselineVersion: string;
@@ -355,6 +357,7 @@ export interface AdminOverviewView {
     readonly totalFindings: number;
     readonly recent: readonly {
       readonly runId: string;
+      readonly workspaceUid?: string;
       readonly repositoryId: string;
       readonly targetId: string;
       readonly status: string;
@@ -393,10 +396,54 @@ export interface AdminOverviewView {
     readonly level: "info" | "warn" | "error";
     readonly code: string;
     readonly detail: string;
+    readonly workspaceUid?: string;
+    readonly repositoryId?: string;
+    readonly count?: number;
   }[];
 }
 
+export interface AdminGlobalOverview extends Omit<AdminOverviewView, "scope" | "workspaceUid" | "capacity" | "budget"> {
+  readonly scope: "all";
+  readonly costs: readonly { readonly currency: string; readonly formalSettledMicros: number }[];
+}
+
+export interface WorkspaceFootprint {
+  at: number;
+  partial: boolean;
+  bytes: Record<"repository" | "knowledge" | "config" | "improvement" | "artifacts" | "replay" | "logs" | "cache" | "other", number>;
+  total: number;
+  previous?: number;
+  history?: { at: number; bytes: number }[];
+  logical?: { knowledge: number; improvement: number; config: number };
+  repositories?: { id: string; bytes: number }[];
+}
+
+export interface WorkspaceUsage {
+  projects?: { id: string; runs: WorkspaceUsage["runs"]; tokens: WorkspaceUsage["tokens"]; last?: { at: number; status: string } }[];
+  runs: { total: number; completed: number; failed: number; running: number; queued: number; cancelled: number;
+    lgtm: number; findings: number; durationMs: number; timed: number; severity: Record<"critical" | "high" | "medium" | "low", number> };
+  tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; missing: number;
+    costMicros: Record<string, number>; unknownCost: number };
+  trend: { runs: number; tokens: number }[];
+  storage?: WorkspaceFootprint;
+  polls: { repo: string; interval: number; at?: number; lastSuccess?: number; latest?: number; cursor?: number; reason?: string;
+    discovered: number; reviewed: number; filtered: number; cycles: number;
+    history: { change: number; status: string; runId?: string }[] }[];
+}
+
+export interface WorkspacePage {
+  workspaces: readonly AdminWorkspaceSummaryView[];
+  total: number;
+  page: number;
+  pages: number;
+  sampledAt: number;
+  totals: { runs: number; tokens: number; bytes: number; measured: number };
+  sharedBytes?: number;
+  measuring: boolean;
+}
+
 export interface AdminWorkspaceSummaryView {
+  readonly usage?: WorkspaceUsage;
   readonly trustedIntegrationRef?: string;
   readonly workspaceId: string;
   readonly language: LocaleCode;
@@ -466,7 +513,29 @@ export interface AdminModelsView {
   }[];
 }
 
+export interface AdminReviewSummary {
+  readonly status?: "queued" | "running" | "completed" | "cancelled" | "failed";
+  readonly verdict: "lgtm" | "findings" | "partial" | "failed" | "cancelled" | "skipped" | "unavailable" | "pending";
+  readonly total: number;
+  readonly severity: Readonly<Record<"critical" | "high" | "medium" | "low", number>>;
+  readonly reportId?: string;
+  readonly delivery?: "pending" | "published" | "partial" | "failed" | "unknown" | "none";
+  readonly round?: number;
+  readonly changes?: { readonly added: number; readonly retained: number; readonly absent: number };
+}
+
+export interface AdminReviewFilter {
+  readonly verdict?: string;
+  readonly severity?: string;
+  readonly minIssues?: number;
+  readonly maxIssues?: number;
+  readonly sort?: string;
+  readonly query?: string;
+  readonly offset?: number;
+}
+
 export interface AdminIngressEventView {
+  readonly review?: AdminReviewSummary;
   readonly eventId: string;
   readonly at: number;
   /** Time from route match to the ingress decision. Older events omit this field. */
@@ -486,6 +555,7 @@ export interface AdminIngressEventView {
 }
 
 export interface AdminQueueJobView {
+  readonly review?: AdminReviewSummary;
   readonly jobId: string;
   readonly topic: string;
   readonly workspace: string;
@@ -502,6 +572,7 @@ export interface AdminQueueJobView {
 
 export interface AdminQueueView {
   readonly workspaceUid: string;
+  readonly total?: number;
   readonly summary: {
     readonly queued: number;
     readonly leased: number;

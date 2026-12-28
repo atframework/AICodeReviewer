@@ -82,6 +82,17 @@ describe("B1/B2 durable formal node decisions", () => {
     expect(events.at(-1).result).toMatchObject({ status: "completed", fence: 2 });
   }, 60_000);
 
+  it("checks a locally full pool without restoring the same session and writing repeated requests", () => {
+    const events = run("sqlite", "pool_stays_busy", [0]);
+    const wait = events.findIndex(({ status }) => status === "waiting_retry");
+    const free = events.findIndex(({ capacityCheck }) => capacityCheck === 3);
+    expect(wait).toBeGreaterThan(0);
+    expect(free).toBeGreaterThan(wait);
+    expect(events.slice(wait, free).filter((event) => event.request)).toHaveLength(0);
+    expect(events.filter(({ role }) => role === "configuration").map(({ model }) => model)).toEqual(["a", "d"]);
+    expect(events.at(-1).result.status).toBe("completed");
+  }, 60_000);
+
   it("settles an authorized physical reply after cancellation without publishing a report", () => {
     const events = run("sqlite", "late_reply", [0]);
     expect(events.filter((e) => e.settled !== undefined).map(({ settled, calls, detached }) => [settled, calls, detached]))
@@ -140,6 +151,16 @@ describe("B1/B2 durable formal node decisions", () => {
     expect(events.at(-1).result.status).toBe("failed");
     expect(events.at(-1).error).toContain("errors.model_cost_unconfirmed");
     expect(events.filter(({ calls }) => calls).map(({ calls }) => calls)).toEqual([1, 2, 3]);
+  }, 60_000);
+
+  it.each([
+    ["comparison_admission_crash", 90, "a"],
+    ["comparison_admission_timeout", 82, "b"],
+  ] as const)("resumes without a phantom charge after %s", (scenario, code, binding) => {
+    const events = run("sqlite", scenario, [code, 0]);
+    expect(events.filter(({ role }) => role === "primary").map(({ phase, model }) => [phase, model]))
+      .toEqual([["0", "a"], ["1", binding]]);
+    expect(events.at(-1).result).toMatchObject({ status: "completed", fence: 2 });
   }, 60_000);
 
   it("reuses a saved comparison reply after process loss without another primary call", () => {

@@ -51,6 +51,16 @@ unchanged replay keys in `v121-source.test.ts`.
 
 ## Review retries and receipts
 
+- Under prolonged local pool contention, repeatedly resuming Pi recreated
+  full transcripts before sending anything. Release the graph slot, check
+  capacity before restoring the session, and still acquire an actual ticket
+  before dispatch. See the sustained contention and separate process cases
+  in `packages/review/test/v12-retry-takeover.test.ts`.
+- A transient ledger write failure after dispatch must never authorize a
+  fresh send. Retry the same receipt within its deadline, then preserve the
+  uncertain charge and journal for reconciliation. See
+  `packages/server/test/v12-background-replies.test.ts`.
+
 Repeated timeouts on one binding can use most of a chain's attempts.
 Advance to the next eligible candidate after a request timeout. Preserve
 the previous send in the attempt count and keep its unknown cost pending.
@@ -67,8 +77,11 @@ and late replies in `v12-retry-takeover.test.ts`.
 
 Check `knowledge.budget_mode` before diagnosing a stalled audit from the
 shared budget. The dedicated account grants both maintenance and evaluation
-admission. Recheck the account after config refresh and retain old holds.
-A comparison with a sending journal and no reply can already be billable.
+admission. A change of account during admission must defer an unsent
+request. Treating it as a revoked binding dead-letters audit work and
+discards comparisons. Keep the original ledger for in-flight charges.
+Mark a comparison as sending only after the provider has secured its
+reservation. A sending journal without a reply can already be billable.
 Stop on uncertain cost and reuse saved bodies. See
 `v12-retry-takeover.test.ts` and `v122-knowledge-audit.test.ts`.
 

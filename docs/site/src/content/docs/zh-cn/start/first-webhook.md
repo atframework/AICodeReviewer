@@ -115,7 +115,7 @@ docker compose logs -f | grep -E "reviewRun|dispatchCount"
 
 ## 5. 检查 run（可选）
 
-如果启用了 dashboard，访问 `http://<aicr-host>:8080/dashboard` 在最近运行列表中查看该 run，或读取 `/metrics` 获取进程级计数器。run 快照位于 `workspaces/<workspace_id>/runs/<run_id>/`——参见 [Dashboard 与日志](/zh-cn/start/dashboard/)。
+访问 `/admin`，登录后选择工作区。在**事件与队列**中找到该事件，再打开**实时评审与回放**查看时间线和评审详情。进程指标可通过 `/metrics` 查询。详见[管理面板与评审详情](/zh-cn/start/dashboard/)。
 
 ## 下一步
 

@@ -86,6 +86,7 @@ export function configureRevisionSources(input: {
   };
   return {
     source,
+    submittedChanges: p4.submittedChanges,
     gitRoot,
     bindingDigest(revisions: RevisionSet, call: Call) {
       const workspace = call.scope.workspaceUid ?? call.scope.workspaceId;

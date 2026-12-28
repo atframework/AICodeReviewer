@@ -3,28 +3,22 @@ import { randomUUID } from "node:crypto";
 import { createSdkError, ErrorCode, SdkError, type Call } from "@aicr/plugin-sdk";
 import type { Queue, QueueLease } from "@aicr/plugin-sdk/contracts/storage";
 
-/**
- * Periodically renew a queue lease while a long-running background job executes.
- * Aborts the returned signal immediately if renewal fails with `LostLease`,
- * preventing an expired worker from issuing new writes or external calls.
- */
-export async function withLeaseHeartbeat<T>(
-  input: {
-    readonly queue: Queue;
-    readonly lease: QueueLease;
-    readonly ttlMs: number;
-    readonly call: Call;
-    readonly intervalMs?: number;
-    /** Use the queue's clock to enforce the last confirmed expiry across renewals. */
-    readonly now?: () => number;
-  },
-  run: (scopedCall: Call) => Promise<T>,
-): Promise<T> {
-  const controller = new AbortController();
+interface HeartbeatOptions {
+  readonly queue: Queue;
+  readonly lease: QueueLease;
+  readonly ttlMs: number;
+  readonly call: Call;
+  readonly intervalMs?: number;
+  /** Use the queue's clock to enforce the last confirmed expiry across renewals. */
+  readonly now?: () => number;
+}
+
+/** Share the same cancellation controller with long-lived formal reviews. */
+export function startLeaseHeartbeat(input: HeartbeatOptions, controller: AbortController) {
   const forwardAbort = () => controller.abort(input.call.signal.reason);
   if (input.call.signal.aborted) {
     controller.abort(input.call.signal.reason);
-  } else {
+  } else if (input.call.signal !== controller.signal) {
     input.call.signal.addEventListener("abort", forwardAbort, { once: true });
   }
   let stopped = false;
@@ -87,13 +81,21 @@ export async function withLeaseHeartbeat<T>(
 
   confirm(input.lease);
   scheduleRenew();
-  try {
-    return await run(renewCall);
-  } finally {
+  function stop() {
     stopped = true;
     clearTimeout(timer);
     clearTimeout(watchdog);
     input.call.signal.removeEventListener("abort", forwardAbort);
+  }
+  return { call: renewCall, stop };
+}
+
+export async function withLeaseHeartbeat<T>(input: HeartbeatOptions, run: (scopedCall: Call) => Promise<T>): Promise<T> {
+  const heartbeat = startLeaseHeartbeat(input, new AbortController());
+  try {
+    return await run(heartbeat.call);
+  } finally {
+    heartbeat.stop();
   }
 }
 

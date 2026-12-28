@@ -50,7 +50,7 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
   const bindings = configureModelBindings(config);
   const current = bindings.pin(workspaceUid, ["test"])!;
   expect(current).not.toBe(baseline());
-  const state = { revision: baseline() as string | undefined, authorized: true, vcs: "vcs" };
+  const state = { revision: baseline() as string | undefined, authorized: true, vcs: "vcs", settings };
   const refreshConfig = vi.fn(async () => {});
   const resolve = vi.fn(async () => ({ kind: "git" as const, repositoryId: "repo", headRevision: "head", viewDigest: "view" }));
   const body = Buffer.from("const test = 1;");
@@ -61,7 +61,7 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
   const worker = configureKnowledgeAudit({
     stateStore, queue, now, refreshConfig, ...(backgroundReplies ? { backgroundReplies } : {}),
     repositories: [{ workspaceUid, repo: "repo", kind: "git" }],
-    isAuthorized: () => state.authorized, resolveConfig: () => settings, bindingDigest: () => state.vcs,
+    isAuthorized: () => state.authorized, resolveConfig: () => state.settings, bindingDigest: () => state.vcs,
     modelRevision: () => state.revision, assertBindingRevision: bindings.assertRevision,
     source: { ...createGitRevisionSource({ repositories: {} }).source, resolve,
       async statMany() { return []; },
@@ -103,6 +103,38 @@ it.each([undefined, "shared", "disabled"] as const)("keeps knowledge spending se
       expect(await f.progress()).toMatchObject([{ blockedBudgetUnits: 1 }]);
     }
     expect(await f.shared()).toMatchObject({ backgroundSettledMicros: 0, backgroundReservedMicros: 0 });
+  } finally { await db.close(); }
+});
+
+it.each(["periodic", "shadow"])("defers an unsent %s extraction when the knowledge account changes", async kind => {
+  let time = start;
+  const now = () => time;
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+  try {
+    const f = fixture(db, now, true);
+    await f.enqueue();
+    const shadow = kind === "shadow";
+    if (shadow) await f.process();
+    const original = f.state.settings;
+    f.refreshConfig.mockImplementationOnce(async () => {
+      f.state.settings = { ...original, knowledge: { ...original.knowledge, budget_mode: "shared" } };
+    });
+    expect(await f.process()).toEqual({ processed: true });
+    expect(f.complete).toHaveBeenCalledTimes(shadow ? 1 : 0);
+    expect(await f.budget()).toMatchObject({ backgroundSettledMicros: shadow ? 10 : 0, backgroundReservedMicros: 0 });
+    expect(await f.shared()).toMatchObject({ backgroundSettledMicros: 0, backgroundReservedMicros: 0 });
+    expect(await f.jobs()).not.toContainEqual(expect.objectContaining({ status: "dead" }));
+    if (shadow) {
+      const sample = (await f.jobs()).find(job => job.priority === -40)!;
+      expect(sample).toMatchObject({ status: "retrying", lastReason: "errors.background_model_deferred" });
+      time = sample.dueAt;
+      f.state.settings = original;
+      await f.process();
+      expect(f.complete).toHaveBeenCalledTimes(2);
+      expect(await f.jobs()).toContainEqual(expect.objectContaining({ jobId: sample.jobId, status: "completed" }));
+    } else {
+      expect(await f.progress()).toMatchObject([{ blockedBudgetUnits: 1 }]);
+    }
   } finally { await db.close(); }
 });
 
@@ -231,6 +263,27 @@ it.each([undefined, baseline()])("releases a pre-catalog timer before discovery 
     expect(lease?.job.payload).toMatchObject({ modelRevision: f.current, key: (await f.row())!.pending });
   } finally { await db.close(); }
 });
+
+it.each(["errors.vcs_git_command_failed", "errors.vcs_p4_command_failed", "errors.denied"])(
+  "does not create a new timer for every sweep after delayed failure %s", async (reason) => {
+    let time = start;
+    const now = () => time;
+    const db = createSqliteStorageBundle({ dbPath: ":memory:", now });
+    try {
+      const f = fixture(db, now);
+      f.state.revision = f.current;
+      f.resolve.mockRejectedValue(createSdkError(ErrorCode.Denied, reason));
+      await f.enqueue();
+      time += 75_000;
+      await f.process();
+      await f.enqueue();
+      expect(f.resolve).toHaveBeenCalledOnce();
+      expect(await f.jobs()).toHaveLength(1);
+      if (reason === "errors.denied") expect(await f.row()).toEqual({ nextAt: time + 60_000 });
+      else expect((await f.row())?.pending).toBeTruthy();
+      expect(f.complete).not.toHaveBeenCalled();
+    } finally { await db.close(); }
+  });
 
 const pg = process.env["AICR_PG_TEST_URL"];
 for (const backend of ["sqlite", "postgres"] as const) {

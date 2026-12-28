@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { hashApiToken } from "@aicr/plugin-auth-local";
 import { digestStructured, ErrorCode, type AfterHookEvent } from "@aicr/plugin-sdk";
@@ -177,6 +177,15 @@ for (const backend of ["sqlite", "postgres"]) {
     it("delivers the committed report once with and without a workspace subscription", async () => {
       const f = await fixture(backend, { plain: ["ok"], team: ["ok"] });
       const platform = await f.start();
+      const release = platform.pluginHost.releaseRunPin.bind(platform.pluginHost);
+      let disposalFailures = 0;
+      vi.spyOn(platform.pluginHost, "releaseRunPin").mockImplementation(async (key) => {
+        await release(key);
+        if (/^run-[a-f0-9-]+:[a-f0-9-]+$/u.test(key)) {
+          disposalFailures++;
+          throw new Error("draining plugin failed to dispose");
+        }
+      });
       for (const workspace of ["plain", "team"]) {
         const runId = await f.submit(platform.url, workspace);
         await expect.poll(() => f.details(platform, workspace, runId), { timeout: 15_000 }).toMatchObject({
@@ -190,6 +199,7 @@ for (const backend of ["sqlite", "postgres"]) {
         checkPairs(f.trace(), records, workspace, runId);
         expect(f.writes).toHaveLength(workspace === "plain" ? 1 : 2);
       }
+      await expect.poll(() => disposalFailures).toBe(4);
     }, 40_000);
 
     it("stops a rejected validation or commit before publication", async () => {
@@ -260,9 +270,19 @@ for (const backend of ["sqlite", "postgres"]) {
       await expect(missing.pipeline.reconcileDelivery(pending!.deliveryId, "team")).rejects.toMatchObject({
         code: ErrorCode.Denied, messageKey: "errors.review_hook_generation_unavailable",
       });
+      f.clock.advance(1000);
+      const call = createTestCall({ scope: createTestScope({ workspaceUid: "team", workspaceId: "team" }) });
+      const parked = async () => (await missing.storage.queue.inspect!({
+        workspaceUid: "team", status: "dead", query: runId,
+      }, call)).items.find(({ topic }) => topic === "review.deliver");
+      await expect.poll(parked, { timeout: 10_000 }).toMatchObject({
+        lastReason: "errors.review_hook_generation_unavailable", attempts: 2,
+      });
+      const jobId = (await parked())!.jobId;
       await missing.stop();
       expect(f.queries).toEqual([]);
       const next = await f.start();
+      await next.storage.queue.retryDeadJob!({ jobId, workspaceUid: "team" }, call);
       f.clock.advance(1000);
       await expect.poll(() => f.details(next, "team", runId), { timeout: 10_000 }).toMatchObject({
         deliveries: [{ attempts: 1, state: "confirmed", receipt: { remoteRef } }],

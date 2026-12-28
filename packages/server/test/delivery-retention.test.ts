@@ -69,7 +69,9 @@ for (const backend of ["sqlite", "postgres"]) {
         const current = { collection: "review_diagram_confirmed", key: "scope:4" };
         const previous = { ...current, key: "scope:3" };
         const png = { collection: DIAGRAM_ASSETS, key: sent.key.key + ":png" };
+        const queued = { collection: "review_delivery", key: runId + ":queued" };
         await store.commit({ preconditions: [], mutations: [
+          { ...queued, op: "put", value: { runId, workspaceUid, deliveryId: queued.key, state: "pending" } },
           { ...current, op: "put", value: { round: 4, digest: "png", runId: "origin" } },
           { ...previous, op: "put", value: { round: 3, digest: "png", runId: "origin" } },
           { ...png, op: "put", value: { png: "opaque" } },
@@ -85,6 +87,8 @@ for (const backend of ["sqlite", "postgres"]) {
         }
         for (const key of [sent.key, previous, unrelated.lookup]) expect(await store.read(key, call)).not.toBeNull();
         expect((await store.read(pending.key, call))?.value).toMatchObject({ state: "rejected", reasonCode: "details_expired" });
+        expect((await store.read(queued, call))?.value).toEqual({ runId, workspaceUid, deliveryId: queued.key,
+          state: "rejected", reasonCode: "details_expired" });
         const restored = makeEgress();
         for (const item of [uncertain, uncertainMedia]) {
           expect((await store.read(item.key, call))?.value).toMatchObject({ state: "unknown" });

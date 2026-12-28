@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -84,7 +84,7 @@ describe("C04 — Plugin Platform CLI Commands", () => {
 
     // Offline import-legacy preview & apply
     const archiveDir = join(tmpDir, "legacy-archive");
-    await createLegacyArchive(
+    const manifest = await createLegacyArchive(
       {
         archiveId: "arch-c04",
         legacySchemaVersion: "0.7.0",
@@ -101,6 +101,9 @@ describe("C04 — Plugin Platform CLI Commands", () => {
             sourceRevision: "abc123",
             sourcePath: "src/auth.ts",
           },
+          { sourceId: "k1", version: "1", legacyWorkspaceId: "payments", title: "Repeat", content: "Duplicate" },
+          { sourceId: "k2", version: "1", legacyWorkspaceId: "payments", title: "Uncited", content: "Pending" },
+          { sourceId: "k3", version: "1", legacyWorkspaceId: "__proto__", title: "Unmapped", content: "Rejected" },
         ],
         reviewHistoryEntries: [
           {
@@ -119,18 +122,50 @@ describe("C04 — Plugin Platform CLI Commands", () => {
       archiveDir,
     );
 
+    const importDir = join(tmpDir, "offline");
+    const cmd = ["import-legacy", "--data-dir", importDir, "--workspace", "payments"];
+    const manifestPath = join(archiveDir, "manifest.json");
+    writeFileSync(manifestPath, JSON.stringify({
+      ...manifest, files: manifest.files.filter((file) => file.relativePath !== "knowledge.json"),
+    }));
+    const invalid = captureIo();
+    expect(await runCli([...cmd, "--archive", archiveDir, "--apply"], invalid.io)).toBe(1);
+    expect(invalid.getStderr()).toContain("missing_digest: knowledge.json");
+    expect(existsSync(importDir)).toBe(false);
+    writeFileSync(manifestPath, JSON.stringify(manifest));
     const prev = captureIo();
-    expect(await runCli(["import-legacy", "--archive", archiveDir, "--workspace", "payments", "--preview"], prev.io)).toBe(0);
+    expect(await runCli([...cmd, "--archive", archiveDir, "--preview"], prev.io)).toBe(0);
+    expect(existsSync(importDir)).toBe(false);
     const prevJson = JSON.parse(prev.getStdout()) as { mode: string; acceptedKnowledge: unknown[]; acceptedHistory: unknown[] };
     expect(prevJson.mode).toBe("preview");
-    expect(prevJson.acceptedKnowledge).toHaveLength(1);
+    expect(prevJson.acceptedKnowledge).toHaveLength(2);
     expect(prevJson.acceptedHistory).toHaveLength(1);
 
     const app = captureIo();
-    expect(await runCli(["import-legacy", "--archive", archiveDir, "--workspace", "payments", "--apply"], app.io)).toBe(0);
-    const appJson = JSON.parse(app.getStdout()) as { mode: string; importedKnowledgeCount: number; importedHistoryCount: number };
-    expect(appJson.mode).toBe("applied");
-    expect(appJson.importedKnowledgeCount).toBe(1);
-    expect(appJson.importedHistoryCount).toBe(1);
+    expect(await runCli([...cmd, "--archive", archiveDir, "--apply"], app.io)).toBe(0);
+    expect(JSON.parse(app.getStdout())).toMatchObject({
+      mode: "applied", importedKnowledgeCount: 2, importedHistoryCount: 1, skippedDuplicateCount: 1, rejectedCount: 1,
+    });
+
+    const rerun = captureIo();
+    expect(await runCli([...cmd, "--archive", archiveDir, "--apply"], rerun.io)).toBe(0);
+    expect(JSON.parse(rerun.getStdout())).toMatchObject({
+      mode: "applied", importedKnowledgeCount: 0, importedHistoryCount: 0, skippedDuplicateCount: 4,
+    });
+    const again = captureIo();
+    expect(await runCli([...cmd, "--archive", archiveDir, "--preview"], again.io)).toBe(0);
+    expect(JSON.parse(again.getStdout())).toMatchObject({ acceptedKnowledge: [], acceptedHistory: [] });
+
+    rmSync(archiveDir, { recursive: true });
+    const saved = captureIo();
+    expect(await runCli([...cmd, "--list"], saved.io)).toBe(0);
+    expect(JSON.parse(saved.getStdout())).toMatchObject({ mode: "list", entries: [
+      { sourceId: "k1", content: "Verify token", verificationStatus: "verified" },
+      { sourceId: "k2", verificationStatus: "pending_verification" },
+      { sourceId: "r1", summary: "Clean", readOnlyHistory: true, canPublish: false, canReplay: false, canLearnKnowledge: false },
+    ] });
+    const other = captureIo();
+    expect(await runCli(["import-legacy", "--data-dir", importDir, "--workspace", "other", "--list"], other.io)).toBe(0);
+    expect(JSON.parse(other.getStdout())).toMatchObject({ entries: [] });
   });
 });

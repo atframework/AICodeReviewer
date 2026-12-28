@@ -53,10 +53,10 @@
 
 | 标签页 | 核心展示与交互能力 | 对应后端只读/写接口（脱敏、零凭据原文） |
 | --- | --- | --- |
-| **概览（Overview）** | 全局与当前工作区汇总卡片（评审总数/成功率/发现数、活跃 Worker 与模型槽位占用、今日费用与后台预算使用率、服务健康与挂载路由数、最近评审与告警速览） | `GET /api/admin/overview`（汇总 `runs`、`queue`、`budget`、`capacity`、`mountedRoutes`） |
+| **概览（Overview）** | 单工作区显示评审、Worker、模型槽位、今日费用、后台预算与服务健康。全部工作区复用授权范围内的 7 天正式评审摘要，单次分组查询队列，批读当日账单与 P4 轮询状态。死信、待核价和轮询告警可按来源进入工作区 | `GET /api/admin/overview`，跨工作区使用 `?scope=all`。汇总分别校验评审、队列、运维和路由权限，验证见[概览回归](../../../packages/server/test/admin-global-overview.test.ts) |
 | **工作区与项目（Projects）** | 全部已授权工作区列表（仓库来源 GitHub/Gitea/P4/SVN、报告语言、主模型与专项模型链、启用知识库、输出渠道数、最近一次评审状态），点击行一键切换当前工作区 | `GET /api/admin/workspaces` |
 | **实时评审与回放（Live）** | 延续现有三栏实时详情与历史回放（DAG 任务图、计划版本 v1/v2 切换与复用跳转、影子任务、事件流筛选/跟随/暂停/断线续传、原始/可见/送模正文检查器、人工纠偏与 `manualSkill` 二次确认、7 天到期保留摘要） | 复用既有 `/api/admin/runs*` + SSE 流 |
-| **事件与队列（Events & Queue）** | Webhook / Trigger 受理与去重/拒绝记录（时间、入口路径、仓库、事件类型、结果状态、关联 `runId`）；队列任务状态（`queued`/`leased`/`running`/`retrying`/`dead`/`completed`），支持授权管理员重试死信或取消运行中任务 | `GET /api/admin/events`、`GET /api/admin/queue`、`POST /api/admin/queue/:jobId/retry` |
+| **事件与队列（Events & Queue）** | 分列展示入口受理、任务状态、评审结论与报告投递。按工作区和 `runId` 关联，入口和队列分别筛选、排序、分页。全部工作区视图只读，重试死信与取消任务须在所属工作区授权 | `GET /api/admin/events`、`GET /api/admin/queue`、`POST /api/admin/queue/:jobId/retry` |
 | **模型与模型链（Models）** | 只读脱敏展示部署级 `model_bindings`（提供方、Endpoint、模型 ID、限流池、参考费率、环境变量名及已注入状态 boolean，**不返回 API Key**）以及当前工作区各槽位模型链分配表（主审 / 专项 / 技能路由 / 技能核查 / 知识提取 / 知识裁决，标注复杂/简单模型） | `GET /api/admin/models` |
 | **插件与动态路由（Plugins & Routes）** | 已安装内置与托管插件列表（版本、状态、配置字段、安全卸载预览与执行）；完整列出当前工作区及全局共享的动态挂载 HTTP 路由（方法、路径、所属插件、鉴权方式，修复 39 条路由展示） | 复用 `GET /api/admin/plugins`、`GET /api/admin/routes`（支持 `scope=all\|workspace`）与 `plugin-data` 接口 |
 | **技能评估（Skills）** | 完整保留并衔接 `skill-comparison.svg` 面板（正式分流、选择对照、完整评审、消融实验、修改建议与缺失草稿导出、人工修改后复核），保持禁止自动应用（`/apply` 返回 `405`） | 复用既有 `/api/admin/workspaces/:ws/skills/*` 与 `/api/admin/skills/optimizations*` |
@@ -75,6 +75,8 @@
    - `GET /api/admin/routes` 支持返回当前工作区专属路由 + 全局共享路由（如 `/webhooks/github`、`/webhooks/gitea`、`/triggers/p4`），并标明作用域（`shared` vs `workspace`）。
 3. **补齐事件受理记录持久化**：
    - 在 `pluginRouter` / `ReviewPipeline` 受理路径记录脱敏后的入站事件摘要（不包含原始签名、Headers 或请求体敏感字段），供 `GET /api/admin/events` 分页查询并按 7 天保留策略自动清理。
+   - 对允许读取评审的工作区，[结果摘要](../../../packages/server/src/bootstrap/review-verdict.ts)读取最终报告的去重结果。仅完整、未跳过且有效问题为零的正式评审可显示 LGTM。任务状态与投递回执互不推导。跨轮比较沿用合并请求的工作区、来源、仓库、目标和打开序号，以相邻完整报告中的问题标识计算差集。
+   - 列表仅缓存行版本及派生摘要，按批读取变更行。工作区权限、结论、问题数和严重程度筛选均在分页前执行。两表的筛选与页码按工作区范围在页面内存中保存，返回时重新鉴权读取数据。完整报告按需请求，见[双表回归](../../../packages/server/test/admin-review-verdict.test.ts)。
 4. **保持既有架构红线不变**：
    - `packages/server` 保持薄宿主，零平台 URL 硬编码。
    - `packages/dashboard` 浏览器打包/导出代码零 `node:*` 导入，仅引用 `@aicr/plugin-sdk/browser`。

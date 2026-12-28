@@ -6,7 +6,7 @@ export const issueDiagnosisSchema = z.strictObject({ items: z.array(z.strictObje
   nextStep: z.string().trim().min(1).max(1024),
 })) });
 
-export type AdminIssueCategory = "agent" | "model" | "tool" | "delivery" | "loop_guard" | "interruption";
+export type AdminIssueCategory = "agent" | "model" | "tool" | "delivery" | "loop_guard" | "interruption" | "queue";
 export type AdminIssueStatus = "open" | "observing" | "resolved" | "withdrawn" | "closed";
 export type AdminAuditType = "auth" | "timeline" | "config" | "improvement" | "feedback" | "knowledge";
 
@@ -17,13 +17,16 @@ export interface AdminIssueSignal {
   readonly stage: string;
   readonly reasonCode: string;
   readonly runId?: string;
+  readonly jobId?: string;
   readonly model?: string;
   readonly at?: number;
   readonly buildVersion?: string;
 }
 
 export interface AdminIssueDisposition {
-  readonly action: "resolve" | "withdraw" | "close" | "reopen";
+  readonly action: "resolve" | "withdraw" | "close" | "reopen" | "reply" | "observe" | "task" | "recheck" | "repair" | "recover";
+  /** Only this enum, never operator prose, may enter the classifier. */
+  readonly guidance?: "code_fix" | "verify_recovery" | "check_receipt" | "retry_later" | "no_action";
   readonly actor: string;
   readonly at: number;
   readonly note?: string;
@@ -38,10 +41,30 @@ export interface AdminIssueAnalysis {
   /** Recovered requests and unconfirmed costs can overlap. */
   readonly recovered: number;
   readonly pendingCost: number;
+  readonly missing?: number;
+  readonly unverified?: number;
   readonly note?: string;
   readonly nextStep?: string;
   readonly reason?: string;
   readonly confidence?: number;
+}
+
+export interface AdminIssueAssessment {
+  readonly source: "review" | "knowledge" | "evaluation" | "delivery" | "tools";
+  readonly severity: "high" | "medium" | "low";
+  readonly next: "disabled" | "review" | "verify" | "audit" | "watch" | "task" | "complete" | "diagnose" | "retry";
+  readonly nextAt?: number;
+  readonly repairEnabled: boolean;
+  readonly task?: { readonly id: string; readonly createdAt: number; readonly state: "pending" | "resolved" | "closed" };
+}
+
+export interface AdminIssueSummary {
+  total: number;
+  open: number;
+  oldestOpenAt?: number;
+  autoRecovered: number;
+  recurred: number;
+  failures: Record<string, number>;
 }
 
 export interface AdminIssueCard {
@@ -53,11 +76,16 @@ export interface AdminIssueCard {
   readonly count: number;
   readonly models: readonly string[];
   readonly runIds: readonly string[];
+  readonly jobIds?: readonly string[];
   readonly firstAt: number;
   readonly lastAt: number;
   readonly buildVersion: string;
   readonly status: AdminIssueStatus;
   readonly analysis?: AdminIssueAnalysis;
+  /** A new occurrence cannot settle a potentially billed diagnosis of an older one. */
+  readonly diagnosisHold?: "cost_unconfirmed" | "interrupted";
+  readonly check?: "recheck" | "repair";
+  readonly assessment?: AdminIssueAssessment;
   readonly version: number;
   readonly verifiedVersion?: string;
   readonly history: readonly AdminIssueDisposition[];
@@ -70,7 +98,8 @@ export interface AdminIssueLookup {
 
 export interface AdminIssueUpdate extends AdminIssueLookup {
   readonly actor: string;
-  readonly action: "resolve" | "withdraw" | "close";
+  readonly action: Exclude<AdminIssueDisposition["action"], "recover">;
+  readonly guidance?: unknown;
   readonly version: unknown;
   readonly note?: unknown;
   readonly verification?: unknown;
@@ -96,6 +125,8 @@ export interface AdminDiagnosticsQuery {
   readonly authorizedWorkspaces: readonly string[];
   readonly workspace?: string;
   readonly category?: string;
+  readonly source?: string;
+  readonly severity?: string;
   readonly status?: string;
   readonly type?: string;
   readonly query?: string;
@@ -110,4 +141,5 @@ export interface AdminDiagnosticsPage<T> {
   readonly items: readonly T[];
   readonly total: number;
   readonly next?: string;
+  readonly summary?: AdminIssueSummary;
 }

@@ -78,7 +78,7 @@ export async function mountConfiguredPlugins(input: {
   const authorized = new Map<string, ReadonlySet<string>>();
   const sharedRoutes = new Set<string>();
   const sharedByProvider = new Map<keyof typeof packages, SharedProviderEntry[]>();
-  const sharedP4Entries: { readonly workspaceId: WorkspaceId; readonly instanceId: InstanceId; readonly repositories: ReadonlySet<string>; readonly trigger: Trigger }[] = [];
+  const sharedP4Entries: { workspace: string; id: string; stream: string; depot: string }[] = [];
 
   function registerLock(packageName: string, workspace: string) {
     const packageEntry = require.resolve(packageName);
@@ -172,13 +172,15 @@ export async function mountConfiguredPlugins(input: {
       authorized.set(key, new Set(svnRepos));
     }
 
-    const p4Repos = Object.keys(workspaceConfig.p4_repositories ?? {});
+    const p4Repos = Object.entries(workspaceConfig.p4_repositories ?? {}).map(([id, repo]) =>
+      ({ workspace, id, stream: repo.stream_name, depot: repo.depot_prefix }));
     if (p4Repos.length > 0) {
       const instanceId = "p4-hook" as InstanceId;
       const key = `${workspaceId}/${instanceId}`;
       const trigger = createP4HookTrigger({
         hookPath: `/triggers/${encodeURIComponent(workspace)}/p4`,
         defaultWorkspaceId: workspace,
+        repositories: p4Repos,
         readEnvelopeBody: input.readBody,
       });
       const { manifest, digest } = registerLock("@aicr/plugin-vcs-p4", workspace);
@@ -190,9 +192,8 @@ export async function mountConfiguredPlugins(input: {
           },
         }),
       });
-      const p4Set = new Set(p4Repos);
-      authorized.set(key, p4Set);
-      sharedP4Entries.push({ workspaceId, instanceId, repositories: p4Set, trigger });
+      authorized.set(key, new Set(p4Repos.map((repo) => repo.id)));
+      sharedP4Entries.push(...p4Repos);
     }
   }
 
@@ -288,23 +289,14 @@ export async function mountConfiguredPlugins(input: {
     const { manifest, digest } = registerLock("@aicr/plugin-vcs-p4", sharedWorkspace);
     const defaultP4Trigger = createP4HookTrigger({
       defaultWorkspaceId: sharedWorkspace,
+      repositories: sharedP4Entries,
       readEnvelopeBody: input.readBody,
     });
     const sharedTrigger: Trigger = {
       routes: (call) => defaultP4Trigger.routes(call),
       async normalize(normInput, call) {
         const rawIntents = await defaultP4Trigger.normalize(normInput, call);
-        return rawIntents.map((intent) => {
-          const match =
-            sharedP4Entries.find((e) => e.repositories.has(intent.repositoryId)) ??
-            (sharedP4Entries.length === 1 ? sharedP4Entries[0] : undefined);
-          if (!match) {
-            throw createSdkError(ErrorCode.Denied, "errors.webhook_repository_not_authorized", {
-              args: { repositoryId: intent.repositoryId },
-            });
-          }
-          return { ...intent, workspaceId: match.workspaceId, sourceInstanceId: match.instanceId };
-        });
+        return rawIntents.map((intent) => ({ ...intent, sourceInstanceId: "p4-hook" }));
       },
       ack: (ackIn, call) => defaultP4Trigger.ack(ackIn, call),
     };

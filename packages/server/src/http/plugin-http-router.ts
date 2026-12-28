@@ -102,6 +102,8 @@ export interface PluginHttpRouterOptions {
   readonly deleteRawBody?: (bodyId: string) => void;
   /** Platform token verifier for token routes that do not declare their own. */
   readonly defaultVerifier?: RequestVerifier;
+  /** Only host-configured VCS receivers may accept the legacy CLI machine key. */
+  readonly acceptsMachineKey?: (route: MountedRouteSummary) => boolean;
   /** Called for each normalized `ReviewIntent` produced by a trigger plugin. */
   readonly onIntents: (
     intents: readonly ReviewIntent[],
@@ -109,6 +111,7 @@ export interface PluginHttpRouterOptions {
       readonly route: MountedRouteSummary;
       readonly envelope: Envelope;
       readonly principal: Principal;
+      readonly machineKey: boolean;
       /** Host-only, after resolving the verified workspace and repository. */
       readonly markAuthorized: (intent: ReviewIntent, refKind?: "branch" | "tag") => void;
     },
@@ -503,6 +506,7 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         }
 
         // 1. Authenticate / verify signature BEFORE invoking plugin `normalize()`
+        let machineKey = false;
         const principal = await paired<Principal>("ingress.verify", async () => {
           if (route.authMode === "none") {
             return { domain: "public", externalId: req.socket.remoteAddress ?? "anonymous", authStrength: "signature", scopes: ["trigger:invoke"] };
@@ -513,10 +517,13 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
           }
           const authHeader = headers["authorization"] ?? "";
           const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-          const tokenHandle =
-            bearer || headers["x-gitlab-token"] || headers["x-aicr-token"] || "";
+          const token = bearer || headers["x-gitlab-token"] || headers["x-aicr-token"];
+          machineKey = !token && Boolean(headers["x-api-key"]) && route.verifier === options.defaultVerifier &&
+            options.acceptsMachineKey?.(toSummary(route)) === true;
+          const tokenHandle = token || (machineKey && headers["x-api-key"]);
           if (!tokenHandle || !route.verifier?.verifyToken) throw createSdkError(ErrorCode.Denied, "errors.missing_or_invalid_token");
-          return route.verifier.verifyToken({ tokenHandle, audience: route.instanceId }, call);
+          if (machineKey) delete headers["x-api-key"];
+          return route.verifier.verifyToken({ tokenHandle, audience: machineKey ? "machine-api" : route.instanceId }, call);
         });
 
         // 2. Construct immutable Envelope & call plugin `normalize()`
@@ -531,9 +538,15 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         };
 
         const intents = await paired("ingress.normalize", () => route.trigger.normalize({ envelope, principal }, call));
+        // A machine key carries explicit grants. A shared trigger cannot grant it
+        // additional workspaces just because the submitted repository exists.
+        if (machineKey && (!principal.scopes.includes("review:create") ||
+          intents.some((intent) => !principal.scopes.includes("workspace:*") && !principal.scopes.includes("workspace:" + intent.workspaceId)))) {
+          throw createSdkError(ErrorCode.Denied, "errors.review_create_denied");
+        }
         const receipt = await paired("ingress.accept",
           () => options.onIntents(intents, {
-            route: toSummary(route), envelope, principal,
+            route: toSummary(route), envelope, principal, machineKey,
             markAuthorized(intent, refKind) {
               if (route.authMode === "none" || intents.length !== 1 || intents[0] !== intent) return;
               authorized = {
@@ -550,7 +563,7 @@ export function createPluginHttpRouter(options: PluginHttpRouterOptions): Plugin
         const firstIntent = intents[0];
         const eventStatus: IngressEventReport["status"] =
           receipt.state === "rejected" ? "rejected"
-            : intents.length === 0 || receipt.reasonCode === "excluded_push_branch" ? "ignored"
+            : intents.length === 0 || receipt.reasonCode === "excluded_push_branch" || receipt.reasonCode === "p4_outside_view" ? "ignored"
               : receipt.reasonCode === "deduplicated" ? "deduplicated"
                 : "accepted";
         await reportIngress({

@@ -38,12 +38,13 @@ import { BuiltinTool, findingImpactInputSchema, type FindingCause, type FindingI
 import { admitRetry, backgroundModelJobWindow, decodeReply, dispatchChain, encodeReply, isModelRequestRejected, isModelRequestTimeout, MODEL_REQUEST_TIMEOUT_MS, nodeWindow, openDecision, poolKey, prepareModelRequest, replyKey,
   REVIEW_RETRY_COLLECTION, SubscriptionPools, type ChainDispatch, type EffectiveWorkspacePlatformConfig,
   type ModelLimits, type ReviewComplexity } from "@aicr/runtime";
-import { BACKGROUND_MODEL_DEFERRED, computeRetryDelayMs, redactSecrets, runReviewGraph, SharedRetryBudget, validateReviewGraph, withLeaseHeartbeat, type BackgroundBudgetLedger, type LoopGuardLedger, type ReviewNodeOutcome, type ReviewNodeResult, type TimelineStore } from "@aicr/runtime";
+import { BACKGROUND_MODEL_DEFERRED, computeRetryDelayMs, redactSecrets, runReviewGraph, SharedRetryBudget, startLeaseHeartbeat, validateReviewGraph, withLeaseHeartbeat, type BackgroundBudgetLedger, type LoopGuardLedger, type ReviewNodeOutcome, type ReviewNodeResult, type TimelineStore } from "@aicr/runtime";
 
 import {
   checkSourceEventConflict,
   computeAdmissionKeys,
   computeSourceEventKey,
+  readSourceAdmission,
   type SourceEventAdmissionRecord,
 } from "../admission/index.js";
 import { AgentResourceManager, type CommittedResourceSnapshot } from "../resources/agent-resource-manager.js";
@@ -305,11 +306,19 @@ export interface ReviewOutputTarget {
   readonly feedbackAppDigest?: string;
   readonly binding?: string;
   readonly skipWithoutFindings?: boolean;
+  readonly managedIssue?: boolean;
+}
+
+export function shouldDeliverReview(target: ReviewOutputTarget, report: Pick<ReviewReportRecord, "findings" | "uncoveredNodes">) {
+  // A coverage warning still belongs in notifications. It cannot open a
+  // problem ticket without a finding or prove that prior issues are fixed.
+  return !target.skipWithoutFindings || report.findings.length > 0 || (!target.managedIssue && !!report.uncoveredNodes?.length);
 }
 
 export interface DeliveryRecord {
   readonly presentation?: DeliveryPresentation;
   readonly uploaded?: boolean;
+  readonly retryAt?: number;
   readonly deliveryId: string;
   readonly runId: string;
   readonly workspaceUid: WorkspaceUid;
@@ -520,7 +529,10 @@ export interface ReviewPipelineOptions {
   readonly outputResultStore?: Map<string, string>;
   readonly timelineStore: TimelineStore;
   readonly budgetLedger: BackgroundBudgetLedger;
-  readonly comparisonModel?: (run: ReviewRunRecord) => Pick<ModelProvider, "complete"> | undefined;
+  readonly comparisonModel?: (run: ReviewRunRecord) => (Pick<ModelProvider, "complete"> & {
+    /** The budgeted provider marks dispatch only after reserving cost and capacity. */
+    completeComparison?(request: ModelRequest, call: Call, onDispatch: () => Promise<void>): Promise<ModelReply>;
+  }) | undefined;
   readonly scheduleComparisonResult?: (run: ReviewRunRecord) => OutboxEntry;
   readonly scheduleUnavailableComparison?: (run: ReviewRunRecord, formalGroup: ReviewComparison["skillGroup"],
     reason: "interactive" | "tool_policy" | "deadline", knowledge?: ReviewKnowledgeComparison) => OutboxEntry;
@@ -735,7 +747,7 @@ export class ReviewPipeline {
 
     // A replay belongs to the original admission even after the source ref
     // moves or is removed. Check the authenticated request before VCS access.
-    const existingEvent = await this.opts.stateStore.read<SourceEventAdmissionRecord>(sourceRecord, call);
+    const existingEvent = await readSourceAdmission(this.opts.stateStore, input.workspaceUid, input.intent, call);
     if (existingEvent) {
       checkSourceEventConflict(existingEvent.value, payloadDigest);
       const existingRun = await this.opts.stateStore.read<ReviewRunRecord>(
@@ -763,6 +775,13 @@ export class ReviewPipeline {
       { repo: storedIntent.repositoryId, target: trustedIssueRef ? { base: trustedIssueRef, head: trustedIssueRef } : target },
       call,
     );
+    // A redelivery has already returned its original receipt above. Only new
+    // change-commit notifications need to intersect the current P4 view.
+    const p4Submission = revisions.kind === "p4" && storedIntent.sourceInstanceId === "p4-hook" &&
+      storedIntent.targetKind === "commit" && !revisions.headRevision.startsWith("@=");
+    if (p4Submission && revisions.hasVisibleChanges === false) {
+      throw createSdkError(ErrorCode.NotFound, "errors.vcs_p4_outside_view");
+    }
     const outputTargets = this.opts.resolveOutputTargets?.(input.workspaceUid, input.intent, input.outputTarget) ??
       (input.outputTarget ? [input.outputTarget] : []);
     const keys = computeAdmissionKeys({
@@ -871,7 +890,8 @@ export class ReviewPipeline {
     const toolHookGeneration = this.opts.pinToolHooks?.(call.scope.workspaceId, input.ingress?.scope?.generation);
     const resultHooks = this.opts.resultHooks?.snapshot(call.scope.workspaceId, RESULT_OPERATIONS, input.ingress?.scope?.generation);
     const deliveryHooks = this.opts.resultHooks?.snapshot(call.scope.workspaceId, DELIVERY_OPERATIONS, input.ingress?.scope?.generation);
-    const intent = { ...storedIntent, operator: input.principal };
+    const intent = { ...storedIntent, operator: input.principal,
+      ...(p4Submission && revisions.headAuthor ? { committer: { username: revisions.headAuthor } } : {}) };
     const knowledge = await this.opts.knowledgeRead?.pin(revisions, call, runId, intent);
     const run: ReviewRunRecord = {
       runId,
@@ -1186,9 +1206,6 @@ export class ReviewPipeline {
       ...this.makeCall(workspaceUid, lease.fence, ac.signal, deadlineAt),
       queueLease: { jobId: lease.job.jobId, leaseId: lease.leaseId, holderId: lease.holderId, fence: lease.fence },
     };
-    let heartbeat: ReturnType<typeof setTimeout>;
-    let finished = false;
-    let leaseLost = false;
     const deadlineError = createSdkError(ErrorCode.Timeout, "errors.review_total_deadline_exceeded");
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const armDeadline = () => {
@@ -1197,18 +1214,9 @@ export class ReviewPipeline {
       else deadlineTimer = setTimeout(armDeadline, Math.min(remaining, 2_147_483_647)).unref();
     };
     armDeadline();
-    const scheduleHeartbeat = () => setTimeout(() => {
-      void this.opts.queue.renew({ leaseId: lease.leaseId, fence: lease.fence, ttlMs }, call).then(
-        () => { if (!finished && !ac.signal.aborted) heartbeat = scheduleHeartbeat(); },
-        (err: unknown) => {
-          if (!finished) {
-            leaseLost = true;
-            ac.abort(err);
-          }
-        },
-      );
-    }, Math.max(1, Math.floor(ttlMs / 3))).unref();
-    heartbeat = scheduleHeartbeat();
+    const heartbeat = startLeaseHeartbeat({
+      queue: this.opts.queue, lease, ttlMs, call, now: () => this.now(), intervalMs: Math.max(1, Math.floor(ttlMs / 3)),
+    }, ac);
 
     let localSeq = 0;
     const producerId = `${holderId}:f${lease.fence}`;
@@ -1241,6 +1249,7 @@ export class ReviewPipeline {
     };
 
     let toolHooks: ReturnType<NonNullable<ReviewPipelineOptions["openToolHooks"]>> | undefined;
+    let resultPin: ReturnType<NonNullable<ReviewOperationHooks["pinResult"]>> | undefined;
     let failedCoverage: readonly ReviewCoverageGap[] | undefined;
     const assertNotCancelled = async (): Promise<ReviewRunRecord> => {
       if (this.now() >= deadlineAt) throw deadlineError;
@@ -1282,7 +1291,8 @@ export class ReviewPipeline {
         await this.opts.queue.ack({ leaseId: lease.leaseId, fence: lease.fence }, call);
         return { processed: true, runId, status: runRow.value.status, fence: lease.fence };
       }
-      const model = comparison ? this.opts.comparisonModel?.(runRow.value) : this.opts.modelProvider;
+      const comparisonProvider = comparison ? this.opts.comparisonModel?.(runRow.value) : undefined;
+      const model = comparison ? comparisonProvider : this.opts.modelProvider;
       if (!model) throw createSdkError(ErrorCode.Denied, "errors.review_comparison_unavailable");
       const recordUse = (usage: Parameters<BackgroundBudgetLedger["recordFormalSettlement"]>[0]) => {
         if (comparison) return;
@@ -1302,6 +1312,11 @@ export class ReviewPipeline {
           writeTimeline(() => this.opts.timelineStore.savePrivateArtifact(runId, key, body, scope)),
       });
       if (this.now() >= deadlineAt) throw deadlineError;
+      if (!comparison && runRow.value.resultHooks) {
+        // Check before spending model budget and keep the result policy alive through a reload.
+        if (!this.opts.resultHooks) throw createSdkError(ErrorCode.Denied, "errors.review_hook_generation_unavailable");
+        resultPin = this.opts.resultHooks.pinResult?.(runRow.value.resultHooks, call);
+      }
       if (runRow.value.toolHookGeneration) {
         if (!this.opts.openToolHooks) throw createSdkError(ErrorCode.Denied, "errors.tool_hook_generation_unavailable");
         toolHooks = this.opts.openToolHooks(runId, call.scope.workspaceId, runRow.value.toolHookGeneration, lease.fence);
@@ -1485,8 +1500,9 @@ export class ReviewPipeline {
               acquireSlot: () => this.opts.acquireFormalModelSlot?.(workspaceUid, routing.timeout_ms + MODEL_SLOT_SETTLEMENT_GRACE_MS, scope),
               config: modelPolicy, stateStore: this.opts.stateStore, now: this.now, demand: { purpose: "formal_review", role: "routing" },
               send: async (candidate, attempt, depth) => {
-                const outgoing = prepareModelRequest(request, candidate, currentRun.contextConfig ?? DEFAULT_CONTEXT_EXECUTION_CONFIG,
-                  this.opts.modelLimits?.(workspaceUid, candidate.binding));
+                const limits = this.opts.modelLimits?.(workspaceUid, candidate.binding);
+                const context = currentRun.contextConfig ?? DEFAULT_CONTEXT_EXECUTION_CONFIG;
+                const outgoing = prepareModelRequest(request, candidate, context, limits);
                 await assertNotCancelled();
                 const approved = await this.opts.loopGuard.charge({ runId, nodeId: "routing", dimension: "run_model_sends", amount: 1,
                   operationId: `routing:${runId}:${attempt}`, config: currentRun.guardConfig }, scope);
@@ -1495,6 +1511,7 @@ export class ReviewPipeline {
                 const utcDate = new Date(this.now()).toISOString().slice(0, 10);
                 await emitEvent("model.dispatched", "routing", JSON.stringify({
                   physicalCallId, logicalCallId: runId + ":routing", requestedChain: routing.chain, executedBinding: candidate.binding,
+                  contextWindow: Math.min(limits?.contextWindow ?? Infinity, context.model_window_tokens ?? Infinity),
                   reasoningEffort: candidate.reasoning_effort, maxOutputTokens: outgoing.limits.maxTokens, fallbackDepth: depth, attempt,
                 }));
                 await this.opts.refreshConfig?.();
@@ -1621,6 +1638,7 @@ export class ReviewPipeline {
             ...(knowledgeComparison ? { comparison: knowledgeComparison } : {}),
             ...(knowledgeComparison?.mode === "before_wiki_update" ? { reused: true } : {}),
             hitCount: hits.length,
+            packedCount: hits.length + temporaryHits.length,
             ...(temporaryHits.length ? { temporaryHitCount: temporaryHits.length } : {}),
             ...(strategyUse ? { strategyUse } : {}),
             degraded, elapsedMs,
@@ -1650,7 +1668,7 @@ export class ReviewPipeline {
           await emitEvent(
             "knowledge.retrieved",
             "knowledge",
-            JSON.stringify({ scope: formalScope, hitCount: hits.items.length, entryIds: hits.items.map((h) => h.entryId) }),
+            JSON.stringify({ scope: formalScope, hitCount: hits.items.length, packedCount: hits.items.length, entryIds: hits.items.map((h) => h.entryId) }),
           );
         }
       }
@@ -1706,6 +1724,10 @@ export class ReviewPipeline {
       const executePlan = async (plan: ReviewPlan, allowEarlyReplan = true) => {
         const planVersion = plan.planVersion;
         const formalCount = plan.nodes.filter((n) => n.mode !== "shadow").length;
+        // A final candidate can be locally full for minutes. Keep yielding
+        // the graph slot without restoring Pi and writing the same transcript
+        // on every capacity check. The journal remains authoritative on takeover.
+        const busyPools = new Map<string, { pool: string; waits: number }>();
         const plannedEvidenceIds = new Set(plan.nodes.flatMap((n) => n.evidenceRef ? [n.evidenceRef.id] : []));
         const graphAbort = new AbortController();
         const prior = new Map<string, ReviewNodeResult<ReviewDraft>>();
@@ -1850,6 +1872,20 @@ export class ReviewPipeline {
             if (this.now() >= nodeDeadline) {
               if (role && !parent) return { state: "failed", reason: "errors.specialist_timeout" };
               throw deadlineError;
+            }
+            const busy = busyPools.get(nodeId);
+            if (busy) {
+              await assertNotCancelled();
+              const snapshot = await this.pools.snapshot(busy.pool, call);
+              const policy = currentRun.modelPolicy?.policies[busy.pool];
+              // Only non-priority callers yield pool_busy. A paused pool
+              // must re-enter the dispatcher for fallback and probe policy.
+              const capacity = policy?.max_parallel ?? (policy?.priority ? 1 : Infinity);
+              if (!snapshot.paused && (snapshot.active >= capacity || snapshot.priorityWaiting)) {
+                const next = SubscriptionPools.busyRetryAt(this.now(), ++busy.waits);
+                if (next < nodeDeadline) return { state: "waiting_retry", notBeforeMs: next, reason: "pool_busy" };
+              }
+              busyPools.delete(nodeId);
             }
             const nodeSignal = AbortSignal.any([call.signal, graphAbort.signal,
               ...(parent ? [parent.call.signal] : []),
@@ -2403,6 +2439,7 @@ export class ReviewPipeline {
                     let ticket: Awaited<ReturnType<SubscriptionPools["acquire"]>> | undefined;
                     let releaseSlot = await acquireSlot(modelCall);
                     let failure: unknown;
+                    let dispatched = false;
                     try {
                       await assertNotCancelled();
                       await checkSelectedScope(modelCall);
@@ -2432,6 +2469,10 @@ export class ReviewPipeline {
                               await releaseSlot?.().catch(() => {});
                               releaseSlot = undefined;
                               await persist("waiting_retry", attempt - 1, until, { poolWaits });
+                              if (pool && formalCount > 1 && !parent && !summarizing && this.now() < until) {
+                                busyPools.set(nodeId, { pool, waits: poolWaits });
+                                throw new GraphRetryYieldError(until, ticket.reason);
+                              }
                               await waitUntil(until, ticket.reason);
                               attempt--;
                               continue;
@@ -2475,29 +2516,40 @@ export class ReviewPipeline {
                         await persist("failed", attempt - 1);
                         throw createSdkError(ErrorCode.QuotaExceeded, "errors.review_model_retry_unavailable");
                       }
-                      await charge("run_model_sends", 1, attempt, decisionId);
                       sendId = `model-${randomUUID()}`;
                       sentAt = this.now();
-                      nodeSends++;
-                      await persist("sending", attempt, 0, { sendId, sentAt });
-                      await emitEvent("model.dispatched", nodeId, JSON.stringify({
-                        turn, attempt, sendId, logicalCallId, physicalCallId: sendId, modelRef: targetModel,
-                        requestedChain: chainKey ?? selectedBinding, executedBinding: targetModel, executedProvider: limits?.provider,
-                        requestedModel: limits?.model, capabilityVersion: limits?.capabilityVersion, reasoningEffort: candidate.reasoning_effort, maxOutputTokens: outgoing.limits.maxTokens,
-                        fallbackDepth: modelIndex, fallbackFrom: modelCandidates[modelIndex - 1],
-                        purpose: request.purpose, ...(outgoing.tools?.length ? {} : { tools: [] }),
-                      }));
-                      const requestTimeout = AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS);
-                      // Authorization may have changed during the durable dispatch writes.
-                      this.opts.assertModelBindings?.(workspaceUid, currentRun.modelBindingsRevision);
-                      try {
+                      const markSending = async () => {
                         modelCall.signal.throwIfAborted();
                         if (this.now() >= nodeDeadline) throw deadlineError;
-                        const sent = await model.complete(outgoing, {
+                        await charge("run_model_sends", 1, attempt, decisionId);
+                        nodeSends++;
+                        await persist("sending", attempt, 0, { sendId, sentAt });
+                        await emitEvent("model.dispatched", nodeId, JSON.stringify({
+                          turn, attempt, sendId, logicalCallId, modelRef: targetModel,
+                          physicalCallId: comparisonProvider?.completeComparison ? "background-" + sendId : sendId,
+                          contextWindow: Math.min(limits?.contextWindow ?? Infinity, configuredContext.model_window_tokens ?? Infinity),
+                          requestedChain: chainKey ?? selectedBinding, executedBinding: targetModel, executedProvider: limits?.provider,
+                          requestedModel: limits?.model, capabilityVersion: limits?.capabilityVersion, reasoningEffort: candidate.reasoning_effort, maxOutputTokens: outgoing.limits.maxTokens,
+                          fallbackDepth: modelIndex, fallbackFrom: modelCandidates[modelIndex - 1],
+                          purpose: request.purpose, ...(outgoing.tools?.length ? {} : { tools: [] }),
+                        }));
+                        // Authorization or the deadline can change during the durable writes.
+                        this.opts.assertModelBindings?.(workspaceUid, currentRun.modelBindingsRevision);
+                        modelCall.signal.throwIfAborted();
+                        if (this.now() >= nodeDeadline) throw deadlineError;
+                        dispatched = true;
+                      };
+                      if (!comparisonProvider?.completeComparison) await markSending();
+                      const requestTimeout = AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS);
+                      try {
+                        const dispatchCall = {
                           ...modelCall, callId: sendId,
                           deadlineMs: Math.min(nodeDeadline, sentAt + MODEL_REQUEST_TIMEOUT_MS),
                           signal: AbortSignal.any([modelCall.signal, requestTimeout]),
-                        });
+                        };
+                        const sent = comparisonProvider?.completeComparison
+                          ? await comparisonProvider.completeComparison(outgoing, dispatchCall, markSending)
+                          : await model.complete(outgoing, dispatchCall);
                         void this.opts.telemetry?.trace([{
                           name: ReviewSpan.ModelCall, startedAt: sentAt, endedAt: this.now(), status: "completed",
                         }], modelCall).catch(() => {});
@@ -2506,13 +2558,15 @@ export class ReviewPipeline {
                         void this.opts.telemetry?.trace([{
                           name: ReviewSpan.ModelCall, startedAt: sentAt, endedAt: this.now(), status: "failed",
                         }], modelCall).catch(() => {});
+                        if (error === deadlineError) throw error;
                         failure = isModelRequestTimeout(error, requestTimeout)
                           ? createSdkError(ErrorCode.Timeout, "errors.model_request_timeout", { cause: error })
                           : error;
                         if (comparison && failure instanceof SdkError) {
-                          // Preserve the ledger's reason. A timed-out send is not proof of rejection.
+                          // The budgeted provider distinguishes unsent timeouts from
+                          // uncertain charges. A bare provider cannot make that guarantee.
                           if (failure.messageKey === "errors.model_cost_unconfirmed") throw failure;
-                          if (failure.code === ErrorCode.Timeout) {
+                          if (!comparisonProvider?.completeComparison && dispatched && failure.code === ErrorCode.Timeout) {
                             throw createSdkError(ErrorCode.Conflict, "errors.model_cost_unconfirmed", { retryClass: RetryClass.Permanent, cause: failure });
                           }
                         }
@@ -2543,7 +2597,7 @@ export class ReviewPipeline {
                     if (modelCall.signal.aborted) throw modelCall.signal.reason;
                     if (comparison && failure instanceof SdkError && failure.messageKey === BACKGROUND_MODEL_DEFERRED) {
                       // The background budget gate runs before the actual send.
-                      nodeSends--;
+                      if (dispatched) nodeSends--;
                       await persist("ready", attempt - 1);
                       throw failure;
                     }
@@ -2964,7 +3018,7 @@ export class ReviewPipeline {
 
       const metadata = reportMetadata(report);
       let diagram: ReviewDiagram | undefined;
-      const resultHooks = !comparison && latestRunRow.value.resultHooks;
+      const resultHooks = !comparison && (resultPin?.snapshot ?? latestRunRow.value.resultHooks);
       const guardedVersion = { collection: RUN_COLLECTION, key: runId, expectedVersion: latestRunRow.version, expectedFence: lease.fence };
       const gate = async (operation: "result.validate" | "result.commit", transaction?: StateCommit) => {
         const targetCount = transaction?.outbox?.filter(({ topic }) => topic === DELIVERY_TOPIC).length;
@@ -3083,7 +3137,7 @@ export class ReviewPipeline {
       const round = diagramRound(completedRun);
       if (round) mutations.push({ ...round, op: "put", value: { runId } });
       for (const target of completedRun.outputTargets) {
-        if (target.skipWithoutFindings && report.findings.length === 0 && !report.uncoveredNodes?.length) continue;
+        if (!shouldDeliverReview(target, report)) continue;
         const deliveryId = `${runId}:${target.destination}`;
         const deliveryRec: DeliveryRecord = {
           deliveryId,
@@ -3143,7 +3197,7 @@ export class ReviewPipeline {
     } catch (err) {
       const timedOut = err === deadlineError || ac.signal.reason === deadlineError;
       const msg = timedOut ? deadlineError.message : err instanceof Error ? err.message : String(err);
-      if (leaseLost || msg.includes(ErrorCode.LostLease)) {
+      if ((ac.signal.reason instanceof SdkError && ac.signal.reason.code === ErrorCode.LostLease) || msg.includes(ErrorCode.LostLease)) {
         return { processed: true, runId, fence: lease.fence };
       }
       if (!timedOut && (ac.signal.aborted || msg.includes(ErrorCode.Cancelled))) {
@@ -3153,6 +3207,11 @@ export class ReviewPipeline {
           // lease may already have expired
         }
         return { processed: true, runId, status: "cancelled", fence: lease.fence };
+      }
+      if (!timedOut && err instanceof SdkError && err.messageKey === "errors.review_hook_generation_unavailable") {
+        // Leave the run resumable via admin retry after restoring its admitted policy.
+        await this.opts.queue.deadLetter({ leaseId: lease.leaseId, fence: lease.fence, reasonCode: err.messageKey }, call);
+        return { processed: true, runId, fence: lease.fence };
       }
       // Retryable upstream/network errors re-queue cleanly via Queue.retry; terminal errors mark failed
       if (work === "comparison" && !timedOut && err instanceof SdkError && err.messageKey === BACKGROUND_MODEL_DEFERRED &&
@@ -3200,10 +3259,10 @@ export class ReviewPipeline {
       await this.opts.queue.deadLetter({ leaseId: lease.leaseId, fence: lease.fence, reasonCode: msg.slice(0, 120) }, call);
       return { processed: true, runId, status: "failed", fence: lease.fence };
     } finally {
-      finished = true;
-      clearTimeout(heartbeat);
+      heartbeat.stop();
       clearTimeout(deadlineTimer);
       if (this.activeAbortControllers.get(runId) === ac) this.activeAbortControllers.delete(runId);
+      await resultPin?.release().catch(() => {});
       await toolHooks?.close();
     }
   }
@@ -3222,7 +3281,7 @@ export class ReviewPipeline {
       queueLease: { jobId: lease.job.jobId, leaseId: lease.leaseId, holderId: lease.holderId, fence: lease.fence },
     };
     const identity = { leaseId: lease.leaseId, fence: lease.fence };
-    return withLeaseHeartbeat({ queue: this.opts.queue, lease, ttlMs, call: baseCall }, async (call) => {
+    return withLeaseHeartbeat({ queue: this.opts.queue, lease, ttlMs, call: baseCall, now: () => this.now() }, async (call) => {
       try {
         const delivery = await this.transfer(deliveryId, workspaceUid, call, false, image);
         if (delivery.state === "unknown" && this.outputFor(workspaceUid, delivery.target)?.reconcile && lease.job.attempts < DELIVERY_RETRY_LIMIT) {
@@ -3233,7 +3292,9 @@ export class ReviewPipeline {
         }
       } catch (error) {
         if (call.signal.aborted || (error instanceof SdkError && error.code === ErrorCode.LostLease)) return { processed: true };
-        if (lease.job.attempts < DELIVERY_RETRY_LIMIT) {
+        if (error instanceof SdkError && error.messageKey === "errors.review_hook_generation_unavailable") {
+          await this.opts.queue.deadLetter({ ...identity, reasonCode: error.messageKey }, call);
+        } else if (lease.job.attempts < DELIVERY_RETRY_LIMIT) {
           await this.opts.queue.retry({ ...identity, nextDueAt: this.now() + 60_000, reasonCode: "delivery_worker_failure" }, call);
         } else {
           await this.opts.queue.deadLetter({ ...identity, reasonCode: "delivery_worker_retry_limit" }, call);
@@ -3318,6 +3379,12 @@ export class ReviewPipeline {
     const { runId, target } = record;
     const reconcile = record.state === "unknown";
     if (record.state === "confirmed" || record.state === "rejected" || (reconcileOnly && !reconcile)) return record;
+    if (record.retryAt !== undefined) {
+      // Manual dispatch must observe the same provider backoff as the queued card.
+      if (this.now() < record.retryAt) return record;
+      const { retryAt: _retryAt, ...ready } = record;
+      record = ready;
+    }
     if (target.diagram || record.hooks) await this.opts.refreshConfig?.();
     const safeId = (id: string) => /^[a-zA-Z0-9_.-]{1,128}$/u.test(id) ? id : digestStructured(id);
     const destination = safeId(target.destination);
@@ -3411,6 +3478,8 @@ export class ReviewPipeline {
     let receipt: Receipt | undefined;
     const upload = record.presentation?.part === "upload";
     let confirmation: StateCommit | undefined;
+    let metadataFailed = false;
+    let guarded = false;
     let sending = false;
     let replan = false;
     const outcome = await operation({
@@ -3432,8 +3501,9 @@ export class ReviewPipeline {
           record = { ...record, intent: sendingIntent, state: "unknown", attempts: record.attempts + 1, updatedAt: this.now() };
           await store.commit(write(record, guard ? [guard] : []), scoped);
           version++;
-          sending = true;
+          guarded = true;
           stillAuthorized(scoped);
+          sending = true;
           receipt = await current.send(sendingIntent, scoped);
         } else {
           await store.commit({ preconditions: [{ ...key, expectedVersion: version }], mutations: [] }, scoped);
@@ -3441,13 +3511,24 @@ export class ReviewPipeline {
           receipt = await plugin.reconcile!(intent, scoped);
         }
         if (receipt.state === "confirmed") {
-          confirmation = await plugin.onReceipt?.({ ...record, receipt, state: "confirmed" }, scoped);
+          try {
+            confirmation = await plugin.onReceipt?.({ ...record, receipt, state: "confirmed" }, scoped);
+          } catch {
+            // Optional diagram bookkeeping cannot invalidate a remote confirmation.
+            metadataFailed = true;
+          }
         }
         return { receiptState: receipt.state, receiptRef: digestStructured(receipt.operationId),
+          ...(metadataFailed && { reason: "receipt_metadata_failed" }),
           ...(record.presentation?.pendingImage && receipt.state === "confirmed" && { pendingImage: true }) };
       },
       transaction: (result, executed) => {
         if (result.state !== "ok") {
+          if (guarded && !sending) {
+            // The final authorization/abort check failed before invoking the provider.
+            record = { ...record, attempts: record.attempts - 1, intent: { ...intent, lastState: "rejected" } };
+            return reject(result.error.code === ErrorCode.Denied ? result.error.messageKey : "cancelled_before_send");
+          }
           if (executed && replan && !sending) {
             // No network operation has started. Re-run both policies for a
             // single text delivery without reopening any previous budget.
@@ -3465,7 +3546,8 @@ export class ReviewPipeline {
           return;
         }
         const state = receipt!.state === "confirmed" ? "confirmed" : receipt!.state === "rejected" ? "rejected" : "unknown";
-        record = { ...record, receipt: receipt!, intent: { ...record.intent!, lastState: state }, state, updatedAt: this.now() };
+        record = { ...record, receipt: receipt!, intent: { ...record.intent!, lastState: state }, state, updatedAt: this.now(),
+          ...(metadataFailed && { reasonCode: "receipt_metadata_failed" }) };
         const follow = (part: "image" | "card"): OutboxEntry => ({
           topic: DELIVERY_TOPIC, key: deliveryId + ":" + part, payload: { deliveryId, workspaceUid, image: part === "image" }, dueAt: this.now(),
         });
@@ -3474,11 +3556,17 @@ export class ReviewPipeline {
           // Upload receipts are never main-message feedback credentials.
           const { receipt: _receipt, intent: _intent, ...base } = record;
           const media = record;
-          // Restricted egress records a 429 separately to retain Retry-After.
-          const retryText = !["http_401", "http_403", "http_429", "rate_limited_429"].includes(receipt!.reasonCode ?? "");
-          record = { ...base, uploaded: true, attempts: 0, state: state === "confirmed" || retryText ? "pending" : "rejected" };
+          // Never repeat the upload. A 429 delays the first text card, not the media request.
+          const reason = receipt!.reasonCode ?? "";
+          const retryText = !["http_401", "http_403"].includes(reason);
+          const limited = state === "rejected" && ["http_429", "rate_limited_429"].includes(reason);
+          const delay = receipt!.retryAfterMs ?? 60_000;
+          const retryAt = limited ? record.updatedAt + (delay >= 0 && Number.isSafeInteger(record.updatedAt + delay) ? delay : 60_000) : undefined;
+          record = { ...base, uploaded: true, attempts: 0, state: state === "confirmed" || retryText ? "pending" : "rejected",
+            ...(retryAt !== undefined && { retryAt }) };
           steps.push({ preconditions: [], mutations: [{ collection: DELIVERY_MEDIA, key: deliveryId + ":upload",
-            op: "put", value: media, expectedVersion: null }], outbox: record.state === "pending" ? [follow("card")] : [] });
+            op: "put", value: media, expectedVersion: null }],
+            outbox: record.state === "pending" ? [{ ...follow("card"), dueAt: retryAt ?? record.updatedAt }] : [] });
         } else if (!image && state === "confirmed" && record.presentation?.pendingImage) {
           const { receipt: _receipt, intent: _intent, ...base } = record;
           const attachment: DeliveryRecord = { ...base, state: "pending", attempts: 0,

@@ -174,7 +174,7 @@ export function configureSkillSummaryRefresh(input: {
           deadlineMs: lease.expiresAt - 30_000 },
         queueLease: { ...identity, holderId, jobId: lease.job.jobId },
       };
-      return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: JOB_WINDOW_MS, call: baseCall }, async (call) => {
+      return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: JOB_WINDOW_MS, call: baseCall, now: input.now }, async (call) => {
         try {
           const policy = resolvePolicy(job.workspaceUid);
           if (!policy || policy.profile !== job.profile || !input.isAuthorized(call.scope.workspaceId) ||

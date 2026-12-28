@@ -13,6 +13,7 @@ export interface BackgroundWorkerOptions {
   readonly sweepCodeGraph?: () => Promise<void>;
   readonly scheduleKnowledgeAudits?: (call: Call) => Promise<void>;
   readonly sweepTemporaryKnowledge?: (call: Call) => Promise<void>;
+  readonly pollSources?: () => Promise<void>;
   readonly sweepPluginInstallations?: () => Promise<void>;
   readonly sweepAdminSessions?: (call: Call) => Promise<void>;
   readonly sweepIngressEvents?: (call: Call) => Promise<void>;
@@ -35,6 +36,7 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<{ readonly timelinesSwept: number; readonly pluginDataSwept: number }> | undefined;
   let temporary: Promise<void> | undefined;
+  let polling: Promise<void> | undefined;
   let stopped = false;
 
   // Reconciliation can wait on several VCS processes. A slow repository must
@@ -44,7 +46,11 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
     if (options.sweepTemporaryKnowledge && !temporary) {
       temporary = sweepTemporary().finally(() => { temporary = undefined; });
     }
-    return [local, temporary] as const;
+    if (options.pollSources && !polling) {
+      polling = options.pollSources().catch(() => { console.error("source_poll_failed"); })
+        .finally(() => { polling = undefined; });
+    }
+    return [local, temporary, polling] as const;
   }
 
   async function sweepTemporary() {
@@ -138,7 +144,7 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
         clearInterval(timer);
         timer = undefined;
       }
-      await Promise.allSettled([inflight, temporary]);
+      await Promise.allSettled([inflight, temporary, polling]);
     },
   };
 }

@@ -2,17 +2,18 @@ import { createHmac } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createOpenAiCompatibleProvider } from "@aicr/plugin-model-openai-compatible";
-import { createModelProviderForKind } from "@aicr/plugin-model-providers";
+import providerPlugin, { createModelProviderForKind } from "@aicr/plugin-model-providers";
 import { hashPassword } from "@aicr/plugin-auth-local";
 import { createCodeGraphPlugin } from "@aicr/plugin-knowledge-codegraph";
-import type { AttemptId, Call, GenerationId, InstanceId, PermissionHandle, WorkspaceId, WorkspaceUid } from "@aicr/plugin-sdk";
+import { Port, type AttemptId, type Call, type ContributionId, type GenerationId, type InstanceId, type PermissionHandle, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
+import { TestHost } from "@aicr/plugin-sdk/testing";
 import type { ModelFrame, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import { BuiltinTool } from "@aicr/plugin-sdk/contracts/tool";
 import { parsePluginPlatformConfig } from "@aicr/runtime";
@@ -121,6 +122,42 @@ async function startHttpServer(
 }
 
 describe("P18: SSE streaming, 8 model providers, dynamic IM/VCS triggers, managed problem issues & CodeGraph GC", () => {
+  it("mounts one declared contribution per protocol and keeps same-kind accounts distinct", async () => {
+    const manifest: unknown = JSON.parse(readFileSync("plugins/model/providers/aicr.plugin.json", "utf8"));
+    const host = new TestHost();
+    const sent: string[] = [];
+    const endpoint = (bindingRef: string) => ({
+      kind: "openai_compatible" as const, bindingRef,
+      fetchImpl: async (_url: unknown, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as { model: string };
+        expect(body.model).toBe("wire-model");
+        expect(body).not.toHaveProperty("bindingRef");
+        sent.push(bindingRef);
+        return Response.json({ id: "response", choices: [{ message: { content: bindingRef }, finish_reason: "stop" }] });
+      },
+    });
+    const mount = (aliases: string[]) => host.mount({
+      manifest, plugin: providerPlugin, config: { providers: aliases.map(endpoint) },
+    });
+    await expect(mount(["a", "a"])).rejects.toThrow("unique_provider_binding_required");
+    await expect(mount(["", "b"])).rejects.toThrow("unique_provider_binding_required");
+    const mounted = await mount(["a", "b"]);
+    const provider = host.resolve(Port.ModelProvider, "openai-compatible" as ContributionId);
+    const request: ModelRequest = {
+      modelRef: "wire-model", purpose: "review", messages: [{ role: "user", content: "Review" }], limits: { currency: "USD" },
+    };
+    await expect(provider.complete(request, makeCall())).rejects.toThrow("review_model_binding_denied");
+    await expect(provider.validate({ ...request, bindingRef: "unknown" }, makeCall())).rejects.toThrow("review_model_binding_denied");
+    expect(await provider.complete({ ...request, bindingRef: "b" }, makeCall())).toMatchObject({ content: "b" });
+    await collectFrames(provider.stream({ ...request, bindingRef: "a" }, makeCall()));
+    expect(sent).toEqual(["b", "a"]);
+    await mounted.dispose();
+    const single = await mount(["a"]);
+    expect(await host.resolve(Port.ModelProvider, "openai-compatible" as ContributionId).complete(request, makeCall()))
+      .toMatchObject({ content: "a" });
+    await single.dispose();
+  });
+
   it("parses real incremental SSE frames across OpenAI-compatible, Anthropic, and Gemini providers", async () => {
     const req: ModelRequest = {
       modelRef: "test-model",
@@ -131,7 +168,7 @@ describe("P18: SSE streaming, 8 model providers, dynamic IM/VCS triggers, manage
       ],
       tools: [{ name: "read_file", description: "Read file", inputSchema: { type: "object", properties: { path: { type: "string" } } } }],
       cacheHint: { stablePrefixSegments: 3 },
-      limits: { maxTokens: 512 },
+      limits: { maxTokens: 512, currency: "USD" },
     };
 
     // 1. OpenAI-compatible SSE stream
@@ -193,7 +230,7 @@ describe("P18: SSE streaming, 8 model providers, dynamic IM/VCS triggers, manage
         expect(String(url)).toContain("/projects/my-proj/locations/us-central1/publishers/google/models/test-model:streamGenerateContent?alt=sse");
         const payload = JSON.parse(String(init?.body)) as { tools?: { functionDeclarations: { name: string }[] }[]; contents: { parts: Record<string, unknown>[] }[] };
         expect(payload.tools?.[0]?.functionDeclarations?.[0]?.name).toBe("read_file");
-        expect(payload.contents.some((c) => c.parts.some((p) => "functionResponse" in p))).toBe(true);
+        expect(payload.contents.at(-1)?.parts).toContainEqual({ functionResponse: { name: "read_file", response: { ok: true } } });
         return makeSseResponse([
           `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "Gemini ok" }] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 15, cachedContentTokenCount: 150 } })}\n\n`,
         ]);
@@ -238,10 +275,12 @@ describe("P18: SSE streaming, 8 model providers, dynamic IM/VCS triggers, manage
       messages: [
         { role: "system", content: "System instructions" },
         { role: "user", content: "Review change" },
+        { role: "assistant", content: "", toolCalls: [{ id: "previous", name: "read_file", args: { path: "src/auth.ts" } }] },
+        { role: "tool", content: "file contents", toolCallId: "previous" },
       ],
       tools: [{ name: "read_file", description: "Read file", inputSchema: { type: "object" } }],
       cacheHint: { stablePrefixSegments: 3 },
-      limits: { maxTokens: 1024 },
+      limits: { maxTokens: 1024, currency: "USD" },
     }, makeCall());
 
     expect(capturedHeaders["authorization"]).toMatch(/^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/us-west-2\/bedrock\/aws4_request, SignedHeaders=.*, Signature=[0-9a-f]{64}$/u);
@@ -249,6 +288,9 @@ describe("P18: SSE streaming, 8 model providers, dynamic IM/VCS triggers, manage
     expect(capturedHeaders["x-amz-security-token"]).toBe("IQoJb3JpZ2luX2VjECSession");
     expect((capturedBody["system"] as Record<string, unknown>[]).some((b) => "cachePoint" in b)).toBe(true);
     expect((capturedBody["toolConfig"] as { tools: { toolSpec: { name: string } }[] }).tools[0]?.toolSpec.name).toBe("read_file");
+    expect((capturedBody["messages"] as unknown[]).at(-1)).toMatchObject({
+      role: "user", content: [{ toolResult: { toolUseId: "previous", content: [{ text: "file contents" }] } }],
+    });
     expect(reply.toolCalls[0]).toMatchObject({ id: "bdr-tu-1", name: "read_file" });
     expect(reply.usage?.cacheReadTokens).toBe(200);
     expect(reply.usage?.cacheWriteTokens).toBe(50);
@@ -390,16 +432,14 @@ plugin_platform:
       dataDir,
       platformConfig,
       auth: {
-        tokenSecret: "p18-token-secret",
         users: [{
-          userId: "u-admin",
           username: "admin",
           passwordHash: hashPassword("pass123456"),
           workspaces: ["team-p18"],
-          scopes: ["review:create", "review:read", "admin:read"],
+          role: "workspace_admin",
         }],
       },
-      modelEndpoint: { baseUrl: modelServer.url, modelRef: "gpt-4o-mini" },
+      modelEndpoint: { baseUrl: modelServer.url, apiKey: "loopback" },
     });
     cleanups.push(() => server.stop());
 

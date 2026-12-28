@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,16 @@ function readRepoFile(relativePath: string): string {
 }
 
 describe("deploy assets", () => {
+  it.each(["exact_retirement", "stale_or_unverified", "foreign_data", "image_and_container_guards", "root_and_manifest", "engine_arguments"])(
+    "checks release retention with an isolated Podman fixture: %s", (scenario) => {
+      const script = readRepoFile("deploy/deploy.sh");
+      expect(script).toContain("exec python3 -I -B deploy/retain.py");
+      expect(script.indexOf("exec python3 -I -B deploy/retain.py")).toBeLessThan(script.indexOf("ensure_writable_tree()"));
+      execFileSync(process.platform === "win32" ? "python" : "python3",
+        ["-I", "-B", "packages/cli/test/deploy-retention.py", "Retention.test_" + scenario], { cwd: repoRoot, stdio: "pipe" });
+    },
+  );
+
   it("scopes Podman storage-driver arguments away from Docker engine runs", () => {
     const script = readRepoFile("deploy/deploy.sh");
 

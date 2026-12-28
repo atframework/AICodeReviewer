@@ -25,13 +25,16 @@ import {
   type AdminIngressEventView,
   type AdminModelsView,
   type AdminMountedRouteView,
+  type AdminGlobalOverview,
   type AdminOverviewView,
   type AdminPluginDataOperation,
   type AdminPluginDataPreview,
   type AdminPluginDataRequest,
   type AdminQueueView,
+  type AdminReviewFilter,
   type AdminTemplateView,
   type AdminWorkspaceSummaryView,
+  type WorkspacePage,
   type KnowledgeComparisonDashboardView,
   type LocaleCode,
   type SkillRoutingDashboardView,
@@ -52,6 +55,23 @@ import {
   renderLoginHtml,
   type DashboardRenderState,
 } from "./renderer.js";
+
+export interface ActivityInput extends AdminReviewFilter {
+  readonly workspaceUid: WorkspaceUid;
+  readonly authorizedWorkspaces: readonly string[];
+  readonly reviewWorkspaces: readonly string[];
+  readonly includeAllWorkspaces: boolean;
+  readonly status: string;
+  readonly limit: number;
+}
+
+export interface OverviewScope {
+  readonly workspaces: readonly string[];
+  readonly reviews: readonly string[];
+  readonly routes: readonly string[];
+  readonly queue: readonly string[];
+  readonly operations: readonly string[];
+}
 
 export interface AdminControlPlaneOptions {
   readonly configStore: ConfigStore;
@@ -93,29 +113,27 @@ export interface AdminControlPlaneOptions {
     authorizedWorkspaces: readonly string[],
     call: Call,
   ) => Promise<AdminOverviewView>;
+  readonly getGlobalOverview?: (workspaceUid: WorkspaceUid, scope: OverviewScope, call: Call) => Promise<AdminGlobalOverview>;
   readonly listWorkspaces?: (
     authorizedWorkspaces: readonly string[],
     principal: Principal,
     call: Call,
   ) => Promise<readonly AdminWorkspaceSummaryView[]>;
+  readonly workspacePage?: (authorized: readonly string[], principal: Principal, query: URLSearchParams,
+    call: Call) => Promise<WorkspacePage>;
+  readonly workspaceRuns?: (authorized: readonly string[], cursor: string | null, call: Call) => Promise<unknown>;
   readonly getModels?: (
     workspaceUid: WorkspaceUid,
     authorizedWorkspaces: readonly string[],
     call: Call,
   ) => AdminModelsView | Promise<AdminModelsView>;
   readonly listEvents?: (
-    input: {
-      readonly workspaceUid: WorkspaceUid;
-      readonly authorizedWorkspaces: readonly string[];
-      readonly status?: string;
-      readonly limit?: number;
-      readonly cursor?: string;
-    },
+    input: ActivityInput,
     call: Call,
-  ) => Promise<{ readonly items: readonly AdminIngressEventView[]; readonly next?: string }>;
+  ) => Promise<{ readonly items: readonly AdminIngressEventView[]; readonly next?: string; readonly total?: number }>;
   readonly queueOps?: {
     inspect(
-      input: { readonly workspaceUid: WorkspaceUid; readonly canManage: boolean; readonly status?: string; readonly limit?: number },
+      input: ActivityInput & { readonly canManage: boolean },
       call: Call,
     ): Promise<AdminQueueView>;
     retryDeadJob?(input: { readonly jobId: string; readonly workspaceUid: WorkspaceUid }, call: Call): Promise<unknown>;
@@ -158,10 +176,14 @@ const PLUGIN_DATA_ID = /^[a-zA-Z0-9._-]{1,128}$/u;
 export const DASHBOARD_ASSETS: ReadonlySet<string> = new Set([
   "/assets/login.js",
   "/assets/live-review.js",
+  "/assets/live-timeline.js",
   "/assets/hook-chain.js",
   "/assets/ops-panels.js",
+  "/assets/workspace-panel.js",
+  "/assets/review-verdict.js",
   "/assets/config-editor.js",
   "/assets/analytics-panels.js",
+  "/assets/issue-panel.js",
   "/assets/hook-trials.js",
   "/assets/review-diagram.js",
   "/assets/diagram-feedback.js",
@@ -289,10 +311,10 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
 
   // A session also includes review-only workspaces. Authorize the actual
   // resource before handing a scope to an aggregate or computing counts.
-  async function readableWorkspaces(principal: Principal, candidates: readonly string[], resource: string) {
+  async function readableWorkspaces(principal: Principal, candidates: readonly string[], resource: string, action = "config:read") {
     const allowed: string[] = [];
     for (const id of candidates) {
-      const decision = await options.authorizer.decide({ subject: principal, action: "config:read",
+      const decision = await options.authorizer.decide({ subject: principal, action,
         resource: `workspace:${id}/${resource}` }, makeCall(id as WorkspaceUid));
       if (decision.effect === "allow") allowed.push(id);
     }
@@ -440,6 +462,17 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
       if (method === "GET" && pathname === "/api/admin/overview") {
         const { auth, principal, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/overview`);
         const sessionInfo = await sessionManager.buildSessionInfo(auth, call);
+        if (parsed.searchParams.get("scope") === "all" && options.getGlobalOverview) {
+          const workspaces = await readableWorkspaces(principal, sessionInfo.workspaces, "overview");
+          const [reviews, routes, queue, operations] = await Promise.all([
+            readableWorkspaces(principal, workspaces, "reviews", "review:read"),
+            readableWorkspaces(principal, workspaces, "routes"),
+            readableWorkspaces(principal, workspaces, "queue"),
+            readableWorkspaces(principal, workspaces, "operations"),
+          ]);
+          sendJson(res, 200, await options.getGlobalOverview(workspaceUid, { workspaces, reviews, routes, queue, operations }, call));
+          return;
+        }
         const visible = await readableWorkspaces(principal, sessionInfo.workspaces, "routes");
         if (options.getOverview) {
           sendJson(res, 200, await options.getOverview(workspaceUid, principal, visible, call));
@@ -470,8 +503,20 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
       if (method === "GET" && pathname === "/api/admin/workspaces") {
         const { auth, principal, call } = await requireAuthenticated(req, workspaceUid);
         const sessionInfo = await sessionManager.buildSessionInfo(auth, call);
+        if (parsed.searchParams.get("view") === "runs" && options.workspaceRuns) {
+          const allowed = await readableWorkspaces(principal, sessionInfo.workspaces, "reviews", "review:read");
+          if (!allowed.length) throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+          sendJson(res, 200, await options.workspaceRuns(allowed, parsed.searchParams.get("cursor"), call));
+          return;
+        }
         const visible = await readableWorkspaces(principal, sessionInfo.workspaces, "workspaces");
         if (!visible.length) throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+        if (parsed.searchParams.get("view") === "usage" && options.workspacePage) {
+          const allowed = await readableWorkspaces(principal, visible, "reviews", "review:read");
+          if (!allowed.length) throw createSdkError(ErrorCode.Denied, "errors.workspace_denied");
+          sendJson(res, 200, await options.workspacePage(allowed, principal, parsed.searchParams, call));
+          return;
+        }
         const workspaces = options.listWorkspaces
           ? await options.listWorkspaces(visible, principal, call)
           : visible.map((ws) => ({
@@ -493,7 +538,7 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
       const path = pathname.slice("/api/admin/".length);
       if (options.operations && pathname.startsWith("/api/admin/") &&
           ((method === "GET" && /^(?:hooks\/(?:performance|trials)|models\/telemetry|global\/analytics|search-status|audit|improvements(?:\/[\w.-]+)?|feedback(?:\/(?:access|diagram))?|routing-labels)$/u.test(path)) ||
-           (method === "POST" && /^(?:hooks\/trials\/(?:start|stop)|improvements\/[\w.-]+\/(?:withdraw|close|resolve)|knowledge\/recovery|feedback\/diagram(?:\/[a-f0-9]{64}\/review)?|feedback\/access|feedback\/[\w.-]+\/review|routing-labels\/[\w.-]+)$/u.test(path)))) {
+           (method === "POST" && /^(?:hooks\/trials\/(?:start|stop)|improvements\/[\w.-]+\/(?:withdraw|close|resolve|reply|observe|reopen|task|recheck|repair)|knowledge\/recovery|feedback\/diagram(?:\/[a-f0-9]{64}\/review)?|feedback\/access|feedback\/[\w.-]+\/review|routing-labels\/[\w.-]+)$/u.test(path)))) {
         const target = parsed.searchParams.get("workspace") ?? workspaceUid;
         const global = target === "all" && method === "GET" &&
           ["global/analytics", "models/telemetry", "audit", "improvements"].includes(path);
@@ -508,7 +553,7 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
             action: path === "feedback/diagram" ? (method === "POST" ? "feedback:write" : "review:read") :
               method === "POST" || path === "feedback/access" ? "config:write" : "config:read", resource: `workspace:${id}/operations` }, call);
           if (allowed.effect !== "allow") continue;
-          if (path.startsWith("hooks/") || path === "knowledge/recovery" || path.startsWith("feedback") || path.startsWith("routing-labels") || path.startsWith("improvements/")) {
+          if (path.startsWith("hooks/") || path === "knowledge/recovery" || path.startsWith("feedback") || path.startsWith("routing-labels") || path.startsWith("improvements")) {
             const read = await options.authorizer.decide({ subject: principal, action: "review:read", resource: `workspace:${id}/reviews` }, call);
             if (read.effect !== "allow") continue;
           }
@@ -532,47 +577,43 @@ export function createAdminControlPlaneHandler(options: AdminControlPlaneOptions
         return;
       }
 
-      if (method === "GET" && pathname === "/api/admin/events") {
-        const { auth, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/events`);
-        const sessionInfo = await sessionManager.buildSessionInfo(auth, call);
-        const statusFilter = parsed.searchParams.get("status") ?? undefined;
-        const limitRaw = Number.parseInt(parsed.searchParams.get("limit") ?? "50", 10);
-        const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50;
-        const cursor = parsed.searchParams.get("cursor") ?? undefined;
-        const result = options.listEvents
-          ? await options.listEvents({
-              workspaceUid,
-              authorizedWorkspaces: await readableWorkspaces(auth.principal, sessionInfo.workspaces, "events"),
-              ...(statusFilter ? { status: statusFilter } : {}),
-              limit,
-              ...(cursor ? { cursor } : {}),
-            }, call)
-          : { items: [] };
-        sendJson(res, 200, result);
+      if (method === "GET" && (pathname === "/api/admin/events" || pathname === "/api/admin/queue")) {
+        const { auth, principal, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/${path}`);
+        const params = parsed.searchParams;
+        const scope = params.get("scope");
+        const includeAllWorkspaces = scope === "all" || (!scope && path === "events" && workspaceUid === "default");
+        const authorizedWorkspaces = includeAllWorkspaces
+          ? await readableWorkspaces(principal, (await sessionManager.buildSessionInfo(auth, call)).workspaces, path)
+          : [workspaceUid];
+        const reviewWorkspaces: string[] = [];
+        for (const id of authorizedWorkspaces) {
+          const access = await options.authorizer.decide({ subject: principal, action: "review:read",
+            resource: `workspace:${id}/reviews` }, makeCall(id as WorkspaceUid));
+          if (access.effect === "allow") reviewWorkspaces.push(id);
+        }
+        const number = (key: string, fallback: number) => {
+          const value = params.get(key);
+          return value && /^\d{1,9}$/u.test(value) ? Number(value) : fallback;
+        };
+        const input: ActivityInput = {
+          workspaceUid, authorizedWorkspaces, reviewWorkspaces, includeAllWorkspaces, status: params.get("status") || "all",
+          limit: Math.min(number("limit", 50) || 50, 200), offset: number("offset", number("cursor", 0)),
+          verdict: params.get("verdict") ?? "", severity: params.get("severity") ?? "",
+          ...(params.get("minIssues") && { minIssues: number("minIssues", 0) }),
+          ...(params.get("maxIssues") && { maxIssues: number("maxIssues", 999999999) }),
+          sort: params.get("sort") ?? "recent", query: params.get("q")?.trim().toLowerCase().slice(0, 200) ?? "",
+        };
+        if (path === "events") {
+          sendJson(res, 200, options.listEvents ? await options.listEvents(input, call) : { items: [] });
+          return;
+        }
+        const canManage = !includeAllWorkspaces && (await options.authorizer.decide(
+          { subject: principal, action: "config:write", resource: `workspace:${workspaceUid}/queue` }, call,
+        )).effect === "allow";
+        sendJson(res, 200, options.queueOps ? await options.queueOps.inspect({ ...input, canManage }, call)
+          : { workspaceUid, summary: { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 }, items: [], canManage });
         return;
       }
-
-      if (method === "GET" && pathname === "/api/admin/queue") {
-        const { principal, call } = await requireAuth(req, workspaceUid, "config:read", `workspace:${workspaceUid}/queue`);
-        const writeDecision = await options.authorizer.decide(
-          { subject: principal, action: "config:write", resource: `workspace:${workspaceUid}/queue` },
-          call,
-        );
-        const statusFilter = parsed.searchParams.get("status") ?? undefined;
-        const limitRaw = Number.parseInt(parsed.searchParams.get("limit") ?? "50", 10);
-        const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 50;
-        const result = options.queueOps
-          ? await options.queueOps.inspect({
-              workspaceUid,
-              canManage: writeDecision.effect === "allow",
-              ...(statusFilter ? { status: statusFilter } : {}),
-              limit,
-            }, call)
-          : { workspaceUid, summary: { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 }, items: [], canManage: writeDecision.effect === "allow" };
-        sendJson(res, 200, result);
-        return;
-      }
-
       const queueActionMatch = method === "POST" ? QUEUE_ACTION_PATH.exec(pathname) : null;
       if (queueActionMatch && options.queueOps) {
         const jobId = decodeURIComponent(queueActionMatch[1]!);

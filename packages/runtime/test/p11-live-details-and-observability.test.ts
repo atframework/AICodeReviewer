@@ -225,7 +225,10 @@ describe("P11 — Live Execution Details SSE/Reconnect/Replay, Audit, Expiry 410
     // Emit 3 timeline events on Replica A (including a leaked secret that MUST be redacted!)
     await tlA.initRun({ runId: "run-live-1", workspaceUid: ws, retentionDays: 7 }, call);
     const e1 = await tlA.appendEvent({ runId: "run-live-1", workspaceUid: ws, producerId: "w1", localSeq: 1, executionId: "ex1", attemptId: "a1", nodeId: "primary", type: "model.request", content: "Prompt with AKIAIOSFODNN7EXAMPLE" }, call);
-    await tlA.appendEvent({ runId: "run-live-1", workspaceUid: ws, producerId: "w1", localSeq: 2, executionId: "ex1", attemptId: "a1", nodeId: "spec:migration", parentId: "primary", type: "tool.call", content: "Inspect migration" }, call);
+    const callEvent = await tlA.appendEvent({ runId: "run-live-1", workspaceUid: ws, producerId: "w1", localSeq: 2, executionId: "ex1", attemptId: "a1", nodeId: "spec:migration", parentId: "primary", type: "tool.call",
+      content: JSON.stringify({ name: "aicr.fetch_more_context", toolCallId: "private-id", args: {
+        path: "src/entry.ts", startLine: 20, endLine: 30, extra: "PRIVATE_CONTENT",
+      } }) }, call);
     await tlA.appendEvent({ runId: "run-live-1", workspaceUid: ws, producerId: "w1", localSeq: 3, executionId: "ex1", attemptId: "a1", nodeId: "primary", type: "run.completed", content: "Finished" }, call);
     await tlA.markAnalysisFinished("run-live-1", call);
 
@@ -270,6 +273,12 @@ describe("P11 — Live Execution Details SSE/Reconnect/Replay, Audit, Expiry 410
       expect(sseText).not.toContain("id: 1\n");
       expect(sseText).toContain("id: 2\n");
       expect(sseText).toContain("id: 3\n");
+      expect(sseText).toContain("src/entry.ts:20–30");
+      expect(sseText).not.toMatch(/PRIVATE_CONTENT|private-id/u);
+      const page = await fetch(`http://127.0.0.1:${portA}/api/admin/runs/run-live-1/timeline?afterSeq=1&limit=1`, {
+        headers: { authorization: `Bearer ${viewerToken}`, "x-aicr-workspace": "payments" },
+      });
+      expect(await page.json()).toMatchObject({ events: [{ seq: 2, summary: callEvent.summary }] });
 
       // Subscribe on B before A publishes. Revocation closes the already open stream before the next batch.
       await tlA.initRun({ runId: "run-live-2", workspaceUid: ws, retentionDays: 7 }, call);

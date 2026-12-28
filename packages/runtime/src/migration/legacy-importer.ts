@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import type { Call } from "@aicr/plugin-sdk";
+import type { StateMutation, StateStore } from "@aicr/plugin-sdk/contracts/storage";
+
 /**
  * Standalone offline legacy archive, selective read-only importer, and cutover/rollback
  * coordinator (P13, plan.md "全新部署与归档").
@@ -139,9 +142,41 @@ export interface SelectiveImportPreview {
 }
 
 export interface SelectiveImportTargetStore {
-  hasImportKey(importKey: string): boolean;
+  hasImportKey(importKey: string): boolean | Promise<boolean>;
   saveImportedKnowledge(entry: ImportedKnowledgeEntry): void;
   saveImportedReviewHistory(record: ImportedReadOnlyReviewRecord): void;
+  commit?(): Promise<void>;
+}
+
+// Keep historical evidence separate from live review runs, delivery jobs and
+// Wiki entries. No live worker may interpret an imported row as executable.
+export function createLegacyImportStore(state: StateStore, call: Call) {
+  const collection = "legacy_import_entries";
+  const workspace = call.scope.workspaceUid ?? call.scope.workspaceId;
+  const prefix = `ws:${encodeURIComponent(workspace)}:`;
+  const mutations: StateMutation[] = [];
+  function stage(value: ImportedKnowledgeEntry | ImportedReadOnlyReviewRecord) {
+    if (value.targetWorkspaceUid !== workspace) throw new Error("legacy_import_workspace_mismatch");
+    mutations.push({ collection, key: prefix + value.importKey, op: "put", expectedVersion: null, value });
+  }
+  return {
+    async hasImportKey(importKey: string) {
+      return (await state.read({ collection, key: prefix + importKey }, call)) !== null;
+    },
+    saveImportedKnowledge: stage,
+    saveImportedReviewHistory: stage,
+    async commit() {
+      if (!mutations.length) return;
+      await state.commit({ preconditions: [], mutations }, call);
+      mutations.length = 0;
+    },
+    async list(cursor?: string) {
+      const page = await state.scan<ImportedKnowledgeEntry | ImportedReadOnlyReviewRecord>(
+        { collection, prefix, limit: 100, ...(cursor ? { cursor } : {}) }, call,
+      );
+      return { entries: page.items.map((row) => row.value), next: page.next };
+    },
+  };
 }
 
 export class InMemorySelectiveImportStore implements SelectiveImportTargetStore {
@@ -211,7 +246,7 @@ function sha256Hex(buf: Buffer | string): string {
 }
 
 function buildImportKey(archiveId: string, sourceId: string, version: string): string {
-  return `${archiveId}:${sourceId}:${version}`;
+  return [archiveId, sourceId, version].map(encodeURIComponent).join(":");
 }
 
 /**
@@ -278,6 +313,13 @@ export async function createLegacyArchive(
 export async function verifyLegacyArchive(
   archiveDir: string,
 ): Promise<{ readonly valid: boolean; readonly manifest?: LegacyArchiveManifest; readonly errors: readonly string[] }> {
+  return readLegacyArchive(archiveDir);
+}
+
+async function readLegacyArchive(
+  archiveDir: string,
+  sections?: Map<string, string>,
+): Promise<{ readonly valid: boolean; readonly manifest?: LegacyArchiveManifest; readonly errors: readonly string[] }> {
   const errors: string[] = [];
   let manifest: LegacyArchiveManifest;
   try {
@@ -291,7 +333,13 @@ export async function verifyLegacyArchive(
     errors.push(`unsupported_format_version: ${String(manifest.formatVersion)}`);
   }
 
+  const required = new Set(["config.yaml", "knowledge.json", "reviews.json", "receipts.json", "excluded-audit.json"]);
+  if (!Array.isArray(manifest.files) || !manifest.archiveId) return { valid: false, errors: ["invalid_manifest"] };
   for (const entry of manifest.files) {
+    if (!required.delete(entry.relativePath)) {
+      errors.push(`unexpected_file: ${entry.relativePath}`);
+      continue;
+    }
     try {
       const data = await readFile(join(archiveDir, entry.relativePath));
       const actualSha = sha256Hex(data);
@@ -301,11 +349,13 @@ export async function verifyLegacyArchive(
       if (data.byteLength !== entry.bytes) {
         errors.push(`size_mismatch: ${entry.relativePath}`);
       }
+      if (entry.relativePath !== "config.yaml") sections?.set(entry.relativePath, data.toString("utf8"));
     } catch {
       errors.push(`missing_file: ${entry.relativePath}`);
     }
   }
 
+  for (const path of required) errors.push(`missing_digest: ${path}`);
   return errors.length === 0 ? { valid: true, manifest, errors: [] } : { valid: false, manifest, errors };
 }
 
@@ -321,19 +371,31 @@ export async function previewSelectiveImport(
     readonly includeReviewHistory?: boolean;
   },
 ): Promise<SelectiveImportPreview> {
-  const verified = await verifyLegacyArchive(archiveDir);
+  // Import the exact bytes checked against the manifest, even if the source
+  // directory changes between verification and the storage transaction.
+  const sections = new Map<string, string>();
+  const verified = await readLegacyArchive(archiveDir, sections);
   if (!verified.valid || !verified.manifest) {
     throw new Error(`legacy_archive_corrupted: ${verified.errors.join(", ")}`);
   }
   const archiveId = verified.manifest.archiveId;
-  const knowledgeRaw = JSON.parse(await readFile(join(archiveDir, "knowledge.json"), "utf8")) as LegacyKnowledgeRecord[];
-  const reviewsRaw = JSON.parse(await readFile(join(archiveDir, "reviews.json"), "utf8")) as LegacyReviewHistoryRecord[];
-  const receiptsRaw = JSON.parse(await readFile(join(archiveDir, "receipts.json"), "utf8")) as LegacyDeliveryReceiptRecord[];
-  const excludedRaw = JSON.parse(await readFile(join(archiveDir, "excluded-audit.json"), "utf8")) as LegacyForbiddenRecord[];
+  const knowledgeRaw = JSON.parse(sections.get("knowledge.json")!) as LegacyKnowledgeRecord[];
+  const reviewsRaw = JSON.parse(sections.get("reviews.json")!) as LegacyReviewHistoryRecord[];
+  const receiptsRaw = JSON.parse(sections.get("receipts.json")!) as LegacyDeliveryReceiptRecord[];
+  const excludedRaw = JSON.parse(sections.get("excluded-audit.json")!) as LegacyForbiddenRecord[];
 
   const acceptedKnowledge: ImportedKnowledgeEntry[] = [];
   const acceptedHistory: ImportedReadOnlyReviewRecord[] = [];
   const duplicateKeys: string[] = [];
+  const seen = new Set<string>();
+  async function duplicate(key: string) {
+    if (seen.has(key) || await options.targetStore.hasImportKey(key)) {
+      duplicateKeys.push(key);
+      return true;
+    }
+    seen.add(key);
+    return false;
+  }
   const rejected: RejectedImportItem[] = [];
   let estimatedBytes = 0;
 
@@ -360,7 +422,7 @@ export async function previewSelectiveImport(
   if (options.includeKnowledge !== false) {
     for (const k of knowledgeRaw) {
       const targetWorkspaceUid = options.workspaceMap[k.legacyWorkspaceId];
-      if (!targetWorkspaceUid) {
+      if (!Object.hasOwn(options.workspaceMap, k.legacyWorkspaceId) || !targetWorkspaceUid) {
         rejected.push({
           kind: "unmapped_workspace",
           sourceId: k.sourceId,
@@ -370,10 +432,7 @@ export async function previewSelectiveImport(
         continue;
       }
       const importKey = buildImportKey(archiveId, k.sourceId, k.version);
-      if (options.targetStore.hasImportKey(importKey)) {
-        duplicateKeys.push(importKey);
-        continue;
-      }
+      if (await duplicate(importKey)) continue;
       const hasCitation = Boolean(k.sourceRepo && k.sourceRevision && k.sourcePath);
       const entry: ImportedKnowledgeEntry = {
         importKey,
@@ -402,7 +461,7 @@ export async function previewSelectiveImport(
   if (options.includeReviewHistory !== false) {
     for (const r of reviewsRaw) {
       const targetWorkspaceUid = options.workspaceMap[r.legacyWorkspaceId];
-      if (!targetWorkspaceUid) {
+      if (!Object.hasOwn(options.workspaceMap, r.legacyWorkspaceId) || !targetWorkspaceUid) {
         rejected.push({
           kind: "unmapped_workspace",
           sourceId: r.sourceId,
@@ -412,10 +471,7 @@ export async function previewSelectiveImport(
         continue;
       }
       const importKey = buildImportKey(archiveId, r.sourceId, r.version);
-      if (options.targetStore.hasImportKey(importKey)) {
-        duplicateKeys.push(importKey);
-        continue;
-      }
+      if (await duplicate(importKey)) continue;
       const record: ImportedReadOnlyReviewRecord = {
         importKey,
         archiveId,
@@ -472,6 +528,7 @@ export async function executeSelectiveImport(
   for (const record of preview.acceptedHistory) {
     options.targetStore.saveImportedReviewHistory(record);
   }
+  await options.targetStore.commit?.();
   return {
     importedKnowledgeCount: preview.acceptedKnowledge.length,
     importedHistoryCount: preview.acceptedHistory.length,

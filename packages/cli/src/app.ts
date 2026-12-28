@@ -27,7 +27,7 @@ import {
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
 import { renderSafeSinglePass } from "@aicr/plugin-sdk/resources";
-import { createFilesystemBlobStore } from "@aicr/plugin-storage-filesystem";
+import { createFilesystemBlobStore, exportRollbackObjects } from "@aicr/plugin-storage-filesystem";
 import { createSqliteStorageBundle } from "@aicr/plugin-storage-sqlite";
 import { estimatePromptTokenCount } from "@aicr/review";
 import {
@@ -53,6 +53,7 @@ Commands:
   inspect-plugin  Print the manifest and content digest of an unpacked plugin
   doctor         Print runtime, tool, and configuration diagnostics
   import-legacy  Offline archive preview and selective import from legacy exports
+  export-blobs   Prepare encrypted objects for v1.2.9 offline (--data-dir, preview unless --apply)
   migrate        Inspect or initialize the platform-v1 storage schema
   replay         Inspect a stored review execution timeline from local storage
   memory         Inspect LLM Wiki knowledge records for a workspace
@@ -78,11 +79,13 @@ Options:
   --quality-manifest       List fixture fingerprints for a quality pilot
   --routing-captures <f>   Compare recorded routing captures with eval fixtures
   --template <path>        Template file to validate with safe single-pass rendering
-  --archive <path>         Path to legacy archive JSON file for import-legacy
-  --preview                Preview selective import without writing state
+  --archive <path>         Legacy archive directory for import-legacy
+  --list                   List imported knowledge and read-only history
+  --cursor <key>           Continue import-legacy --list from the previous next key
+  --preview                Preview an offline import or blob export without writing
   --status                 Report current platform schema ledger status
   --check                  Verify schema readiness and fail if uninitialized
-  --apply                  Apply schema initialization or selective import
+  --apply                  Apply schema initialization, selective import or blob export
   --run-id <id>            Run ID for replay command
   --session-file <path>    Local Pi JSONL session file path for session command
   --json                   Output structured JSON
@@ -204,6 +207,8 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
         "routing-captures": { type: "string" },
         template: { type: "string" },
         archive: { type: "string" },
+        list: { type: "boolean" },
+        cursor: { type: "string" },
         preview: { type: "boolean" },
         status: { type: "boolean" },
         check: { type: "boolean" },
@@ -486,35 +491,52 @@ export async function runCli(argv: readonly string[], io: CliIo = defaultIo): Pr
     return configOk === false ? 1 : 0;
   }
 
+  if (command === "export-blobs") {
+    if (typeof values["data-dir"] !== "string" || !values["data-dir"].trim()) {
+      io.stderr.write("export-blobs requires --data-dir <path> with all writers stopped\n");
+      return 2;
+    }
+    const apply = values["apply"] === true && values["preview"] !== true;
+    const result = await exportRollbackObjects(resolve(values["data-dir"], "blobs"), apply);
+    io.stdout.write(`${JSON.stringify({ mode: apply ? "exported" : "preview", ...result }, null, 2)}\n`);
+    return 0;
+  }
+
   if (command === "import-legacy") {
-    if (typeof values["archive"] !== "string") {
-      io.stderr.write("import-legacy requires --archive <dir>\n");
+    const list = values["list"] === true;
+    const archiveDir = typeof values["archive"] === "string" ? resolve(values["archive"]) : undefined;
+    if (list ? (archiveDir || values["apply"] || values["preview"]) : (!archiveDir || values["cursor"])) {
+      io.stderr.write("import-legacy requires --archive <dir> [--preview|--apply] or --list [--cursor <key>]\n");
       return 2;
     }
     // Dynamically load isolated offline migration subpath ONLY on explicit CLI invocation.
     const migration = await import("@aicr/runtime/migration");
-    const archiveDir = resolve(values["archive"]);
-    const verified = await migration.verifyLegacyArchive(archiveDir);
-    if (!verified.valid) {
-      io.stderr.write(`Legacy archive integrity verification failed: ${verified.errors.join(", ")}\n`);
-      return 1;
+    if (archiveDir) {
+      const verified = await migration.verifyLegacyArchive(archiveDir);
+      if (!verified.valid) {
+        io.stderr.write(`Legacy archive integrity verification failed: ${verified.errors.join(", ")}\n`);
+        return 1;
+      }
     }
     const workspace = typeof values["workspace"] === "string" ? values["workspace"] : "default";
-    const targetStore = new migration.InMemorySelectiveImportStore();
-    const opts = {
-      workspaceMap: { [workspace]: workspace },
-      targetStore,
-      includeKnowledge: true,
-      includeReviewHistory: true,
-    };
-    if (values["apply"] === true && values["preview"] !== true) {
-      const applied = await migration.executeSelectiveImport(archiveDir, opts);
-      io.stdout.write(`${JSON.stringify({ mode: "applied", ...applied }, null, 2)}\n`);
+    const dataDir = resolve(typeof values["data-dir"] === "string" ? values["data-dir"] : "build/tmp/plugin-platform-data");
+    const dbPath = join(dataDir, "platform.sqlite");
+    const apply = values["apply"] === true && values["preview"] !== true;
+    // An initial preview must leave even the destination directory untouched.
+    const storage = createSqliteStorageBundle(!apply && !existsSync(dbPath) ? { dbPath: ":memory:" } : { dbPath, readOnly: !apply });
+    try {
+      const targetStore = migration.createLegacyImportStore(storage.stateStore, makeCliCall(workspace));
+      const opts = { workspaceMap: { [workspace]: workspace }, targetStore };
+      const result = !archiveDir
+        ? { mode: "list", ...await targetStore.list(typeof values["cursor"] === "string" ? values["cursor"] : undefined) }
+        : apply
+          ? { mode: "applied", ...await migration.executeSelectiveImport(archiveDir, opts) }
+          : { mode: "preview", ...await migration.previewSelectiveImport(archiveDir, opts) };
+      io.stdout.write(`${JSON.stringify({ dbPath, workspace, ...result }, null, 2)}\n`);
       return 0;
+    } finally {
+      storage.close();
     }
-    const preview = await migration.previewSelectiveImport(archiveDir, opts);
-    io.stdout.write(`${JSON.stringify({ mode: "preview", ...preview }, null, 2)}\n`);
-    return 0;
   }
 
   if (command === "migrate") {

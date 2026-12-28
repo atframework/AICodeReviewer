@@ -138,10 +138,7 @@ through `aicr.fetch_more_context` and AICR reran the final pass. See
 
 ## 5. Inspect a run (optional)
 
-If you enabled the dashboard, visit `http://<aicr-host>:8080/dashboard` to
-see the run in the recent-runs list, or read `/metrics` for process-level
-counters. Run snapshots live under `workspaces/<workspace_id>/runs/<run_id>/`
-— see [Dashboard and logs](/en/start/dashboard/).
+Open `/admin`, sign in and select the workspace. Find the event in **Events & queue**, then open **Live & Replay** for its timeline and review details. For process counters, check `/metrics`. See [Admin dashboard and review details](/en/start/dashboard/).
 
 ## Next steps
 

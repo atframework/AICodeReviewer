@@ -170,5 +170,5 @@ RESPONSE="$(curl "${CURL_ARGS[@]}" -d "$BODY" 2>&1)" || {
   exit 0
 }
 
-log "CL $CHANGE queued for AICR: $RESPONSE"
+log "AICR response for CL $CHANGE: $RESPONSE"
 exit 0

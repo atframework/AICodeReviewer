@@ -150,25 +150,13 @@ export default defineConfig({
 
 **修复：** `docker compose restart`（或重启本地 `serve` 进程）。只有代码变更才需要完整重建镜像。
 
-## Dashboard 显示需要配置 / admin 未配置
+## 管理员无法登录
 
-**症状：** `/dashboard` 返回需要配置的页面，或 `POST /api/admin/login` 返回 401。
+访问 `/` 或 `/admin`。未登录时显示登录页属于正常行为。
 
-**诊断：** 管理后台有**独立**的超级管理员登录（`admin.*`），与 webhook HMAC
-和 trigger API key 无关。如果 `config.yaml` 中未设置 `admin.username_env` 加
-`admin.password_env`（或 `admin.password_hash_env`），或引用的环境变量为空，dashboard
-会被禁用。
+如果 `POST /api/admin/login` 返回 `401`，检查运行中的服务是否收到了 `AICR_ADMIN_USERNAME` 以及 `AICR_ADMIN_PASSWORD_HASH` 或 `AICR_ADMIN_PASSWORD`。两者同时配置时优先用密码摘要。修改环境变量后，以新环境重建或重启服务。如果返回 `429`，等待响应指定的时间后再试。
 
-**修复：** 设置三个 admin 环境变量并在 `config.yaml` 中引用：
-
-```yaml
-admin:
-  username_env: AICR_ADMIN_USERNAME
-  password_hash_env: AICR_ADMIN_PASSWORD_HASH   # sha256:<hex>，推荐
-  session_ttl_seconds: 86400                      # 24 小时；单位是秒，不是分钟
-```
-
-修改后重启容器。生产环境优先用 `password_hash_env`（`sha256:<hex>`），而非 raw `password_env`。
+登录后用同一浏览器访问 `GET /api/admin/session`。如果会话提前过期，请检查 Cookie 和 `plugin_platform.admin.session_ttl_seconds`（默认 `28800` 秒）。详见[身份认证与密钥](/zh-cn/configuration/authentication/)。
 
 ## GitHub issue/评论写回失败（403 / 404）
 

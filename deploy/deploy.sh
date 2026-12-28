@@ -39,6 +39,24 @@ fi
 
 cd "$DEPLOY_DIR"
 
+# Retention runs separately, after the operator has verified business behavior.
+# Serialize it with ordinary rollouts and exit before any build or restart.
+if command -v flock >/dev/null 2>&1; then
+  exec 9<.
+  flock -n 9 || { echo "Another AICR deployment or retention task is active." >&2; exit 1; }
+elif [ "${1:-}" = retain ]; then
+  echo "Retention requires flock." >&2
+  exit 1
+fi
+if [ "${1:-}" = retain ]; then
+  shift
+  if [ "$ENGINE_BASENAME" != podman ]; then
+    echo "Manifest-based retention requires Podman." >&2
+    exit 1
+  fi
+  exec python3 -I -B deploy/retain.py "$ENGINE_CMD" "$IMAGE_NAME" "$CONTAINER_NAME" "$HOST_PORT" "$@"
+fi
+
 ensure_writable_tree() {
   local path="$1"
 

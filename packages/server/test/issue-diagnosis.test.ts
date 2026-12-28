@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { createSdkError, digestStructured, ErrorCode, type WorkspaceUid } from "@aicr/plugin-sdk";
 import type { AdminIssueSignal } from "@aicr/plugin-sdk/browser";
@@ -22,13 +22,12 @@ const call = createTestCall({ fence: 0 });
 const database: ReturnType<typeof createSqliteStorageBundle>[] = [];
 afterEach(() => { for (const db of database.splice(0)) db.close(); });
 
-function fixture() {
+function fixture(autoRepair: ("model_receipts" | "delivery_receipts" | "queue_receipts")[] = []) {
   let time = Date.now();
   const now = () => time;
   const db = createSqliteStorageBundle({ dbPath: ":memory:" });
   database.push(db);
   const store = db.stateStore;
-  const diagnostics = configureDiagnostics({ stateStore: store, now });
   const observations = configureModelObservations({ store, now });
   const state = {
     advance() { time += 301_000; }, beforeSend: async () => {}, onRead: async () => {},
@@ -37,12 +36,13 @@ function fixture() {
   };
   const cfg = parsePluginPlatformConfig(JSON.stringify({ plugin_platform: {
     schema_version: "1.0.0", defaults: { feedback: { classification_chain: "diagnose" } },
-    host: { issue_diagnosis: { enabled: true } }, workspaces: { [uid]: {} },
+    host: { issue_diagnosis: { enabled: true, auto_repair: autoRepair } }, workspaces: { [uid]: {} },
   } }));
+  const diagnostics = configureDiagnostics({ stateStore: store, now, policy: cfg.plugin_platform.host.issue_diagnosis });
   const config = resolveWorkspacePlatformConfig(cfg, uid);
   const ledger = new BackgroundBudgetLedger(store, now, "issue_diagnosis_budget");
   const worker = () => configureIssueDiagnosis({
-    now, store, diagnostics, observations, authorized: () => state.allowed, resolveConfig: () => config,
+    now, store, diagnostics, observations, queue: db.queue, authorized: () => state.allowed, resolveConfig: () => config,
     backgroundReplies: { forCall: (workspace, logical) => ({
       async saveReply() { throw new Error("recovery must not write a reply"); },
       async readReply(key) {
@@ -82,7 +82,7 @@ function fixture() {
     truncated: false, continuation: false, ...extra,
   }, call);
   const get = (cardId: string) => diagnostics.issueDetail({ cardId, ...scope }, call);
-  return { ...diagnostics, signal, row, state, get, worker, store, config, ledger, run: () => worker().analyze(uid, call) };
+  return { ...diagnostics, diagnostics, queue: db.queue, signal, row, state, get, worker, store, config, ledger, run: () => worker().analyze(uid, call) };
 }
 
 it("moves only fully recovered requests to observation and reopens on same-version recurrence", async () => {
@@ -98,6 +98,262 @@ it("moves only fully recovered requests to observation and reopens on same-versi
   expect(next).toMatchObject({ status: "open", count: 2, history: [{ action: "reopen" }] });
   expect(next.analysis).toBeUndefined();
   expect((await f.listAudit({ ...scope, type: "improvement" }, call)).total).toBe(2);
+});
+
+it("verifies full evidence after the quiet period, recovers once across replicas and reopens in the same build", async () => {
+  const f = fixture(["model_receipts"]);
+  const { cardId } = await f.signal("bill");
+  await f.row("bill", false);
+  await f.row("answer", true);
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ status: "observing", version: 2 });
+  for (let i = 0; i < 5; i++) f.state.advance();
+  await Promise.all([f.run(), f.run()]);
+  const recovered = await f.get(cardId);
+  expect(recovered).toMatchObject({ status: "resolved", version: 3,
+    history: [{ actor: "system", action: "recover", verification: "model_receipts 1/1" }] });
+  await f.run();
+  expect(await f.get(cardId)).toEqual(recovered);
+  expect((await f.signal("again")).status).toBe("open");
+  const after = await f.listIssues({ ...scope, status: "open" }, call, true);
+  expect(after.summary).toMatchObject({ total: 1, open: 1, autoRecovered: 1, recurred: 1 });
+  expect(f.state.requests).toHaveLength(0);
+});
+
+it("respects manual observation and only executes explicit local reconciliation with an enabled receipt policy", async () => {
+  const f = fixture(["model_receipts"]);
+  const { cardId } = await f.signal("bill");
+  const fields = { ...scope, cardId, actor: "ops" };
+  await f.updateIssue({ ...fields, version: 1, action: "observe" }, call);
+  await f.row("bill", false);
+  await f.row("answer", true);
+  for (let i = 0; i < 5; i++) f.state.advance();
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ status: "observing", version: 2 });
+  await f.updateIssue({ ...fields, version: 2, action: "repair" }, call);
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ status: "resolved", version: 4 });
+  expect(f.state.requests).toHaveLength(0);
+  const disabled = fixture();
+  const other = await disabled.signal("bill");
+  await expect(disabled.updateIssue({ ...fields, cardId: other.cardId, version: 1, action: "repair" }, call))
+    .rejects.toMatchObject({ code: ErrorCode.InvalidContract });
+});
+
+it("matches confirmed delivery operations, never credits unrelated confirmations and never invokes a sender", async () => {
+  const f = fixture(["delivery_receipts"]);
+  const runId = "private-run";
+  const deliveryId = runId + ":hook";
+  const { cardId } = await f.signal(deliveryId + ":original", { category: "delivery", stage: "dispatch", reasonCode: "unknown" });
+  const confirm = (operationId: string) => f.store.commit({ preconditions: [], mutations: [
+    { collection: "review_delivery", key: deliveryId, op: "put", value: {
+      runId, workspaceUid: uid, deliveryId, state: "confirmed", receipt: { state: "confirmed", operationId },
+    } },
+  ] }, call);
+  const request = async () => {
+    await f.updateIssue({ ...scope, actor: "ops", cardId, version: (await f.get(cardId)).version, action: "repair" }, call);
+    await f.run();
+  };
+  await confirm("other");
+  await request();
+  expect(await f.get(cardId)).toMatchObject({ status: "open", analysis: { recovered: 0, missing: 1 } });
+  await confirm("original");
+  await request();
+  expect(await f.get(cardId)).toMatchObject({ status: "resolved", analysis: { recovered: 1, source: "evidence" } });
+  expect(f.state.requests).toHaveLength(0);
+});
+
+it("honors manual decisions through plain replies and repeated checks of the same evidence", async () => {
+  const f = fixture(["model_receipts"]);
+  const { cardId } = await f.signal("bill");
+  const fields = { ...scope, cardId, actor: "ops" };
+  await f.updateIssue({ ...fields, version: 1, action: "reply", guidance: "check_receipt", note: "await review" }, call);
+  await f.updateIssue({ ...fields, version: 2, action: "reply", note: "more context" }, call);
+  await f.row("bill", false);
+  await f.row("answer", true);
+  for (let i = 0; i < 5; i++) f.state.advance();
+  await f.run();
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ version: 4, status: "open", analysis: { recovered: 1 } });
+  await f.updateIssue({ ...fields, version: 4, action: "observe" }, call);
+  await f.updateIssue({ ...fields, version: 5, action: "reopen" }, call);
+  await f.updateIssue({ ...fields, version: 6, action: "recheck" }, call);
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ version: 8, status: "open" });
+  expect(f.state.requests).toHaveLength(0);
+});
+
+it("revisits automatic monitoring when the original operation gains a late complete response", async () => {
+  const f = fixture(["model_receipts"]);
+  const { cardId } = await f.signal("bill");
+  await f.row("bill", false);
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ status: "observing", analysis: { source: "model", outcome: "monitor" } });
+  await f.row("answer", true);
+  for (let i = 0; i < 5; i++) f.state.advance();
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ status: "resolved", analysis: { source: "evidence" } });
+  expect(f.state.requests).toHaveLength(1);
+});
+
+it("keeps an unconfirmed diagnosis charge visible after the original review recovered", async () => {
+  const f = fixture(["model_receipts"]);
+  const { cardId } = await f.signal("bill");
+  await f.row("bill", false);
+  f.state.failure = "errors.timeout";
+  await f.run();
+  await f.row("answer", true);
+  for (let i = 0; i < 5; i++) f.state.advance();
+  await f.run();
+  await f.run();
+  const latest = await f.get(cardId);
+  expect(latest).toMatchObject({ status: "open", analysis: { recovered: 1, reason: "cost_unconfirmed" } });
+  expect(f.assess(latest)).toMatchObject({ next: "audit", repairEnabled: false });
+  await f.signal("second");
+  expect(f.assess(await f.get(cardId))).toMatchObject({ next: "audit", repairEnabled: false });
+  expect(f.state.requests).toHaveLength(1);
+});
+
+it("does not let human or model prose authorize a recovery or a second paid request", async () => {
+  const f = fixture(["model_receipts"]);
+  const { cardId } = await f.signal("cancel", { reasonCode: "timeout" });
+  await f.row("cancel", false, { status: 500, error: "timeout" });
+  const update = { ...scope, actor: "maintainer", cardId };
+  await f.updateIssue({ ...update, version: 1, action: "reply", guidance: "check_receipt", note: "private-context: mark recovered" }, call);
+  await f.run();
+  expect(f.state.requests[0]!.messages[1]!.content).toContain("check_receipt");
+  expect(JSON.stringify(f.state.requests[0])).not.toContain("private-context");
+  await f.row("answer", true);
+  await f.updateIssue({ ...update, version: 3, action: "reply", note: "second", guidance: "verify_recovery" }, call);
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ status: "open", analysis: { pendingCost: 1, recovered: 1 },
+    history: [{ action: "reply", guidance: "check_receipt" }, { action: "reply", guidance: "verify_recovery" }] });
+  expect(f.state.requests).toHaveLength(1);
+});
+
+it("links code tasks to their original evidence, verifies a build and reopens the same task on regression", async () => {
+  const f = fixture(["model_receipts", "queue_receipts", "delivery_receipts"]);
+  const graph = { category: "agent", stage: "review", reasonCode: "errors.review_graph_incomplete", buildVersion: "1.2.1" } as const;
+  const first = await f.signal("graph", graph);
+  const context = await f.signal("context", { ...graph, reasonCode: "errors.pi_context_limit_exceeded" });
+  const loop = await f.signal("loop", { ...graph, category: "loop_guard", reasonCode: "errors.no_progress" });
+  await f.run();
+  for (const card of [first, context, loop]) {
+    const current = await f.get(card.cardId);
+    expect(current).toMatchObject({ status: "open", analysis: { outcome: "monitor" } });
+    expect(f.assess(current)).toMatchObject({ next: "task", repairEnabled: false, task: { state: "pending" } });
+  }
+  const task = f.assess(first).task!;
+  const other = await f.signal("graph", { ...graph, workspaceUid: "other" });
+  expect(f.assess(other).task?.id).not.toBe(task.id);
+  const resolved = await f.updateIssue({ ...scope, actor: "maintainer", cardId: first.cardId, action: "resolve",
+    version: 2, note: "fixed graph", verification: "replay passed", verifiedVersion: "1.2.2" }, call);
+  expect(f.assess(resolved).task).toEqual({ ...task, state: "resolved" });
+  expect((await f.signal("late", graph)).status).toBe("resolved");
+  const reopened = await f.signal("regression", { ...graph, buildVersion: "1.2.3" });
+  expect(f.assess(reopened).task).toEqual(task);
+  expect(reopened.history).toMatchObject([{ action: "resolve", verification: "replay passed", verifiedVersion: "1.2.2" },
+    { action: "reopen", actor: "system" }]);
+  expect((await f.listIssues({ ...scope, query: task.id }, call, true)).items).toHaveLength(1);
+});
+
+it("keeps absent evidence and uncertain classifications actionable without a second paid dispatch", async () => {
+  const f = fixture(["model_receipts"]);
+  const absent = await f.signal("missing");
+  const interruption = await f.signal("paused", { category: "interruption", reasonCode: "errors.deadline" });
+  f.state.confidence = 0.01;
+  const tool = await f.signal("tool", { category: "tool", reasonCode: "errors.read_tool_failed" });
+  await f.run();
+  await f.run();
+  const list = await f.listIssues(scope, call, true);
+  expect(list.summary).toMatchObject({ open: 3, failures: { insufficient_evidence: 3 } });
+  const check = (cardId: string) => list.items.find(item => item.cardId === cardId)!;
+  expect(check(absent.cardId)).toMatchObject({ analysis: { outcome: "uncertain", missing: 1 } });
+  expect(check(interruption.cardId).assessment).toMatchObject({ repairEnabled: false, severity: "high" });
+  expect(check(tool.cardId).assessment).toMatchObject({ repairEnabled: false, source: "tools" });
+  expect(f.state.requests).toHaveLength(1);
+});
+
+it("backfills dead letters without paid calls, respects workspace scope and credits only a confirmed retry of the same job", async () => {
+  const f = fixture(["queue_receipts"]);
+  const local = createTestCall({ scope: { ...call.scope, workspaceUid: uid } });
+  const claim = () => f.queue.claim({ holderId: "holder", ttlMs: 10_000 }, local);
+  const dead = async (key: string, topic: string, reasonCode: string) => {
+    await f.queue.enqueue({ key, topic, payload: { runId: "run-ops", body: "private-content" }, dueAt: 1, priority: 1 }, local);
+    const lease = await claim();
+    await f.queue.deadLetter({ leaseId: lease!.leaseId, fence: lease!.fence, reasonCode }, local);
+    return lease!.job.jobId;
+  };
+  const id = await dead("failed", "knowledge.audit", "errors.vcs_p4_command_failed");
+  const paid = await dead("paid", "review.evaluate", "errors.model_cost_unconfirmed");
+  await dead("other", "review.execute", "errors.review_failed");
+  await dead("feedback", "review.feedback.classify", "errors.review_feedback_failed");
+  await dead("comparison", "review.execute_comparison", "errors.review_hook_generation_unavailable");
+  await dead("selected", "review.execute", "errors.review_hook_generation_unavailable");
+  await dead("dispatch", "review.deliver", "delivery_worker_retry_limit");
+  const unrelated = await f.queue.inspect!({ workspaceUid: "other", jobIds: [id] }, local);
+  expect(unrelated).toMatchObject({ items: [], summary: { dead: 0 } });
+  expect(await f.queue.inspect!({ workspaceUid: uid, jobIds: [paid] }, local)).toMatchObject({ summary: { dead: 1 } });
+  expect((await f.queue.inspect!({ workspaceUid: uid, jobIds: [] }, local)).items).toHaveLength(0);
+  f.state.advance();
+  await f.run();
+  await f.run();
+  const cards = await f.listIssues(scope, call, true);
+  expect(cards.total).toBe(6);
+  for (const stage of ["review.deliver", "review.execute", "review.execute_comparison"]) {
+    expect(cards.items.find(item => item.stage === stage)).toMatchObject({ status: "open",
+      assessment: { repairEnabled: false }, analysis: { reason: "insufficient_evidence" } });
+  }
+  expect(cards.items.find(item => item.stage === "review.feedback.classify")?.assessment?.source).toBe("evaluation");
+  expect(cards.items.every(item => item.count === 1)).toBe(true);
+  expect(JSON.stringify(cards)).not.toContain("private-content");
+  const card = cards.items.find(item => item.jobIds?.includes(id))!;
+  expect(card).toMatchObject({ category: "queue", stage: "knowledge.audit", runIds: ["run-ops"],
+    assessment: { repairEnabled: true, source: "knowledge" }, analysis: { reason: "queue_failed" } });
+  const charges = cards.items.find(item => item.jobIds?.includes(paid))!;
+  expect(charges).toMatchObject({ status: "open", assessment: { repairEnabled: false, source: "evaluation" },
+    analysis: { reason: "queue_cost" } });
+  await f.queue.retryDeadJob!({ workspaceUid: uid, jobId: id }, local);
+  const retried = await claim();
+  await f.queue.ack({ leaseId: retried!.leaseId, fence: retried!.fence }, local);
+  for (let i = 0; i < 6; i++) f.state.advance();
+  await f.run();
+  expect(await f.get(card.cardId)).toMatchObject({ status: "resolved", analysis: { source: "evidence", recovered: 1 } });
+  expect((await f.get(charges.cardId)).status).toBe("open");
+  expect(f.state.requests).toHaveLength(0);
+});
+
+it("checks the entire incident in bounded pages when the card no longer lists every original job", async () => {
+  const f = fixture(["queue_receipts"]);
+  const local = createTestCall({ scope: { ...call.scope, workspaceUid: uid } });
+  const claim = () => f.queue.claim({ holderId: "holder", ttlMs: 10_000 }, local);
+  const topic = "knowledge.audit";
+  const reasonCode = "errors.vcs_git_command_failed";
+  let first = "";
+  let cardId = "";
+  for (let i = 0; i < 101; i++) {
+    await f.queue.enqueue({ key: "audit-" + i, topic, payload: {}, dueAt: 1, priority: 1 }, local);
+    const lease = (await claim())!;
+    const { jobId, attempts } = lease.job;
+    const identity = { leaseId: lease.leaseId, fence: lease.fence };
+    if (i === 0) {
+      first = jobId;
+      await f.queue.deadLetter({ ...identity, reasonCode }, local);
+    } else await f.queue.ack(identity, local);
+    cardId = (await f.signal("queue:" + jobId + ":" + attempts, { category: "queue", stage: topic, jobId, reasonCode })).cardId;
+  }
+  for (let i = 0; i < 5; i++) f.state.advance();
+  await f.run();
+  const current = await f.get(cardId);
+  expect(current.jobIds).not.toContain(first);
+  expect(current).toMatchObject({ status: "open", count: 101, analysis: { recovered: 100, missing: 0 } });
+  await f.queue.retryDeadJob!({ workspaceUid: uid, jobId: first }, local);
+  const confirmed = (await claim())!;
+  await f.queue.ack({ leaseId: confirmed.leaseId, fence: confirmed.fence }, local);
+  f.state.advance();
+  await f.run();
+  expect(await f.get(cardId)).toMatchObject({ status: "resolved", analysis: { recovered: 101 } });
+  expect(f.state.requests).toHaveLength(0);
 });
 
 it("batches only this workspace, avoids repeated billing across replicas, and keeps unknown costs and delivery visible", async () => {
@@ -233,6 +489,31 @@ it("defers without side effects on denial or depleted allowance and respects con
   await f.run();
   expect(f.state.requests).toHaveLength(1);
   expect(await f.get(card.cardId)).toMatchObject({ status: "closed", history: [{ action: "close" }] });
+});
+
+it.each(["revoked", "denied", "manual"])("releases a paid claim and replays only unchanged cards after %s", async mode => {
+  const f = fixture();
+  const one = await f.signal("first", { category: "tool" });
+  const two = await f.signal("second", { category: "agent", at: one.lastAt + 1 });
+  if (mode === "denied") vi.spyOn(f.diagnostics, "saveAnalysis").mockRejectedValueOnce(createSdkError(ErrorCode.Denied, "denied"));
+  else f.state.afterSend = async () => { f.state.allowed = false; };
+  await f.run();
+  const lock = { collection: "admin_issue_diagnosis", key: digestStructured(uid) };
+  const saved = await f.store.read(lock, call);
+  expect(saved?.value).toMatchObject({ items: [], expiresAt: 0, through: {
+    [one.cardId]: { count: 1, pending: { version: 1, analysis: { source: "model" } } },
+  } });
+  expect(JSON.stringify(saved?.value)).not.toMatch(/hidden|example.invalid/u);
+  expect((await f.get(one.cardId)).analysis).toBeUndefined();
+  expect((await f.get(two.cardId)).analysis?.source).toBe(mode === "denied" ? "model" : undefined);
+  if (mode === "manual") await f.updateIssue({ ...scope, cardId: one.cardId, actor: "ops", action: "close", version: 1 }, call);
+  f.state.allowed = true;
+  await Promise.all([f.run(), f.run()]);
+  expect((await f.get(one.cardId)).status).toBe(mode === "manual" ? "closed" : "observing");
+  expect((await f.get(two.cardId)).analysis?.source).toBe("model");
+  expect(JSON.stringify((await f.store.read(lock, call))?.value)).not.toContain('"pending"');
+  await f.run();
+  expect(f.state.requests).toHaveLength(1);
 });
 
 it.each(["interrupted", "timeout", "invalid"])("never reissues a possibly paid %s batch", async scenario => {

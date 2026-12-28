@@ -10,7 +10,9 @@ Before starting the service, configure administrator credentials in the deployme
 - `AICR_ADMIN_USERNAME` and `AICR_ADMIN_PASSWORD_HASH` (recommended, `scrypt:<salt>:<hex>` or `sha256:<hex>`) or `AICR_ADMIN_PASSWORD` for browser sign-in.
 - `AICR_PLATFORM_ADMIN_TOKEN`: optional Admin API bearer token for scripts and automation calling `/api/admin/*`. A machine API token (`AICR_PLATFORM_API_TOKEN`) is scoped to machine review endpoints.
 
-After sign-in, the server persists only the SHA-256 digest of the session ID in the transactional `admin_sessions` collection (default TTL `28800` seconds, configurable via `plugin_platform.admin.session_ttl_seconds` or `AICR_ADMIN_SESSION_TTL_SECONDS`) and sets an `HttpOnly; SameSite=Lax; Path=/` cookie (automatically adding `Secure` over HTTPS or `X-Forwarded-Proto: https`). Cookie-authenticated `POST`/`PUT`/`DELETE`/`PATCH` requests enforce Same-Origin and CSRF checks.
+The session cookie is `HttpOnly`, uses `SameSite=Lax` and applies to `Path=/`. HTTPS or `X-Forwarded-Proto: https` adds `Secure`. The transaction store keeps a SHA-256 digest of the session ID in `admin_sessions`. Cookie-authenticated writes require same-origin and CSRF checks.
+
+Sessions last `28800` seconds (8 hours) by default. Use `plugin_platform.admin.session_ttl_seconds` to change the lifetime. Only deployments without a `plugin_platform.admin` section use the `AICR_ADMIN_SESSION_TTL_SECONDS` fallback.
 
 ## Switch workspaces and views
 
@@ -18,10 +20,10 @@ After you sign in, the top bar shows the application name, workspace, account an
 
 On a small screen, expand **Menu** to view your account and role. Switching workspaces resets the selection, cancels outstanding requests and refreshes the panels. The dashboard has 13 tabs.
 
-1. **Overview**: workspace review totals, success rate and findings count, active workers and model slot usage, daily spend and background budget, service health and mounted route count, operational alerts, and recent reviews.
+1. **Overview** shows recent reviews, service health, spending and operational alerts. Select a workspace for worker counts, model slot usage and background budget.
 2. **Projects**: every workspace authorized for the current user, including Git/SVN/P4 repository bindings, language, model chain, knowledge bases, enabled output channels, and latest review, with search filtering and one-click workspace switching.
 3. **Live & Replay**: task dependencies, plan version switcher, live SSE stream and an on-demand body inspector, with steering/follow-up input and operator-confirmed manual skill loading.
-4. **Events & Queue**: redacted webhook/trigger admission, deduplication, ignore, and rejection logs filtered by status (7-day retention sweep), plus queue summaries and authorized dead-letter retry or cancellation.
+4. **Events & Queue** shows seven days of redacted ingress records, queue jobs, review verdicts and report delivery status.
 5. **Models**: redacted deployment `model_bindings` (provider, endpoint, model, rate-limit pool, reference pricing, credential env var name, and injected status — never secret values) alongside the workspace's complex and fast slot chains.
 6. **Plugins & Routes**: built-in and managed workspace plugins, authorized uninstall preview with durable receipts, and all mounted `shared` and `workspace` dynamic routes.
 7. **Skills**: routing rollout, weighted miss-selection (26% estimate), paired review, ablation, and suggestion/draft export views; auto-apply endpoints always return HTTP 405.
@@ -31,6 +33,32 @@ On a small screen, expand **Menu** to view your account and role. Switching work
 11. **Budget & Retention**: available background funds under the current policy, model slot usage, free disk space and plugin cleanup progress.
 12. **Improvements & global evaluation** brings together evaluations, feedback and issues from authorized projects.
 13. **Audit log** lists administrative events by type.
+
+## Compare project activity and storage
+
+In **Projects**, search for a workspace or repository. Choose 24 hours, 7 days or 30 days and sort by activity, failures, findings, tokens, storage or last review. Totals cover all authorized matches across pages. Expand the repository list for individual project counts and averages.
+
+Reviews use creation time. Duration covers completed formal reviews. Token and cost totals use physical request time, include background work and keep currencies separate. Cache reads may already be included in input. Project totals include only calls linked to that project's reviews. Unknown prices and missing usage have separate counters.
+
+The twelve trend intervals run from oldest to newest. Files are sampled in the background on demand, with a 15-minute cache. Expand the storage breakdown to check the sample time, changes and partial results. Storage history starts on first observation and resets on restart or configuration reload. File totals use byte lengths, skip symbolic links and count hard links once. The shared database, logs and shared repositories stay separate. Attributed knowledge, evaluation and configuration records show logical database bytes separately. They do not increase file totals.
+
+## Overview and alerts across workspaces
+
+Select all workspaces to summarize authorized formal reviews from the last seven days. **Overview** lists the ten most recently updated reviews. The success rate uses completed and failed reviews as its denominator. The queue shows jobs currently waiting, running or retrying. Today's settled review fees use the UTC day and appear separately for each currency.
+
+Alerts appear eight per page. Select the source workspace to inspect dead letters or calls awaiting billing confirmation. P4 alerts include the repository and reason code. Select the source to check its polling history. After opening a run or alert, use the browser's Back button to return to the same page of alerts. The combined view is read-only. Actions require access to the destination workspace.
+
+## Review verdicts and delivery
+
+In **Events & Queue**, the ingress status tells you whether AICR accepted a request. The queue status tracks the job. Check **Review verdict** for code findings and **Delivery** for notification receipts. For example, a review can have an LGTM verdict even if delivery failed.
+
+- **LGTM** requires a complete review with no findings in its final report. Skipped, incomplete, failed, cancelled and unavailable reviews have separate labels. A dash marks an entry without a linked run.
+- **Findings** and **Incomplete** show the final count and severity breakdown when the report contains findings. Click the verdict for files, line numbers, descriptions and suggestions. Open **Full report and receipts** or choose **Run and receipts** to inspect Live & Replay. A confirmed receipt with a usable HTTPS URL also links to the published report.
+- When two consecutive rounds of the same pull request are complete, AICR compares finding IDs to show new, retained and no longer reported findings. Check the code or issue history to verify a fix.
+
+Filter and sort each table independently by verdict, finding count or severity. The tables share a search box and display 25 rows per page. Choose all workspaces to see authorized records together. After opening a run, use the browser's Back button to restore the filters and page.
+
+To retry a dead letter or cancel a job, select its workspace and use an authorized administrator account. For `errors.review_hook_generation_unavailable`, restore the hook subscriptions and revisions in effect at admission before retrying within the job deadline. An uncertain send permits only a receipt check.
 
 ## Why an audit can finish without adding entries
 
@@ -61,19 +89,27 @@ Before entering webhook secrets or tokens, set the same deployment variable `AIC
 
 ## Resolve issues and inspect the audit log
 
-Open **Issues & dispositions** under **Improvements & global evaluation**. The list defaults to open cards. Select the workspace and time range to filter cards by their last occurrence. The heading counts matching cards. Each card groups events by workspace, category, reason code and stage. Its lifetime count includes events before the selected range. Duplicate events count once. Late events from older builds still count.
+In **Improvements & global evaluation**, open **Issues & dispositions**. The list starts with open cards. Filter by authorized workspace, project, time range, source, category or estimated severity. Search reason codes, run and job IDs, replies or fix tasks. The time range applies to the last occurrence. Select **All time** to include the oldest backlog. Duplicate events count once. Lifetime counts include earlier occurrences.
 
-To opt in, add `issue_diagnosis: { enabled: true }` under `plugin_platform.host` in the file and restart. Every five minutes the worker checks new and existing cards with no new event in the last five minutes. Recurring incidents also qualify 15 minutes after the first event or last attempt. Later batches include only new events. Older responses without completion evidence provide context only. It moves a card to monitoring when each failure has a later complete response for the same logical request and all charges are accounted for. It groups the remaining cards by workspace and sends up to 12 at a time to `feedback.classification_chain`. The model sees categories, known stages, reason codes and counts. It cannot modify repositories or configuration, resend messages or settle charges.
+The summary counts all statuses matching the other filters. The oldest open age starts at the most recent reopening or the first event. Automatic recovery and recurrence rates count the share of cards with a verified system recovery or an automatic reopening. Expand **Event receipts and linked reviews** for recent evidence, configuration versions and the review timeline. For a background failure, look up its job ID in **Events & Queue**.
 
-Diagnostics share background slots and have separate accounting with no default spending cap. Set `issue_diagnosis.daily_cost_micros` to limit spending. A monitoring recommendation must meet `feedback.confidence_threshold`. Pending charges, delivery incidents and interruptions stay open. A new event reopens a monitored card. A manual decision takes precedence over an outstanding model reply.
+To enable diagnosis, add `issue_diagnosis: { enabled: true }` under `plugin_platform.host` and restart. Every five minutes the worker checks new and existing cards. It allows five quiet minutes after an event. Recurring incidents also qualify after 15 minutes from the first event or previous attempt. It groups at most 12 cards per workspace for `feedback.classification_chain`. Only known categories, stages, reasons, counts and structured operator guidance enter the request. Later batches include only new events. Background dead letters use local records without sending model requests.
 
-If v1.2.7 rejected a complete array reply, the worker can read the original receipt for seven days without calling the model again. It updates the batch only when the ordered cards, event counts and priced reply match. A new event or manual action on any card prevents recovery of the original batch.
+Set `issue_diagnosis.daily_cost_micros` to cap daily diagnosis costs per workspace. The default has no cap. Diagnostics share background slots. Insufficient budget or capacity postpones a request. An interrupted diagnosis or unconfirmed charge never triggers an automatic resend. After a permission change, the system can apply saved results to unchanged cards once authorization returns. The worker can also recheck matching v1.2.7 array replies for seven days without another model call.
 
-Choose **Automatic monitoring** to see issues the system continues to track. Monitoring leaves the card open for further action. Check the analysis source, time and suggested action. A successful retry can leave the cost of an earlier request unconfirmed. Pending calls do not establish how much was charged. If delivery is uncertain, check the platform receipt before resending.
+**Automatic monitoring** tracks future occurrences. A model recommendation needs `feedback.confidence_threshold` and cannot mark an issue as fixed. A later full response for every original model request can establish recovery once costs are known. A successful retry alone does not settle previous charges.
 
-If the diagnostic budget or available slots run out, the system retries later. It does not automatically resend an interrupted diagnosis or one with unconfirmed costs. If a model chain is missing, check the chain configured for feedback classification.
+For automatic verification, add one or more entries to `issue_diagnosis.auto_repair`. The default is empty.
 
-Choose **All statuses** or a specific status to find earlier cards. Older cards may have no automated analysis. To act manually, switch to the card's workspace and expand **Manual action (optional)**. Resolving an issue requires a note, verification evidence and the verified version. You can also close or withdraw a card. The first recurrence in a later build reopens the card and retains its disposition history. On `409`, refresh and check the latest state before retrying.
+- `model_receipts` requires a later complete, priced response for each failed logical request.
+- `delivery_receipts` checks previously unknown sends against confirmed receipts for the original operations.
+- `queue_receipts` requires completion of each exact failed background job. Unconfirmed billing requires manual review. Acknowledging a review or delivery job cannot establish review success or message delivery.
+
+After at least 30 minutes without new events, verified cards can move to **Resolved**. A new event reopens an automatically recovered card even on the same build. No repair resends a delivery, runs a job again, settles charges or changes configuration. Remove a type and restart to disable that automatic recovery path.
+
+Switch to the card's workspace and expand **Manual action (optional)**. Replies stay local. Select guidance to inform future analysis. **Recheck** reads stored evidence. **Verify and recover** requests the enabled receipt check without waiting for the quiet period. You can also monitor, reopen, close, withdraw or create a fix task. A fix task shares the card's evidence and history. To resolve it, supply the fix, verification evidence and verified version. The first recurrence on a later build reopens a manually resolved card.
+
+Select up to 20 open cards in the current workspace to reply, monitor or recheck together. A stale version rejects the entire batch. On `409`, refresh and review the new evidence before resubmitting.
 
 Members with review read access and configuration write access can label routing decisions for the selected workspace. Open the report, select the complexity and mark confirmed high risks before submitting the final label. The shadow prediction stays hidden. Only labeled tasks contribute to comparisons. Tier errors count tasks, while missed high risks count individual risks. Quality results produced jointly by several models appear under `mixed_fallback`. Calls, usage and cost remain with the models that ran.
 
@@ -119,6 +155,8 @@ A workspace or platform administrator checks the finding, evidence and delivery 
 
 ## Costs and data retention
 
+For a comparison request, look up the physical call ID in the background ledger. A restart before budget admission can resume without recording a charge. If an earlier send has no confirmed receipt, check it with the provider before retrying.
+
 **Budget & Retention** shows the workspace's current UTC day, formal review spend, background limit, settled usage, open reservations, and calls with unknown cost. The capacity line shows active model requests by purpose and formal requests waiting for a slot. The same view lists plugin datasets pending purge, datasets whose purge was verified, and the retention period after plugin uninstall. Viewing these figures requires configuration read access.
 
 Temporary knowledge checks may wait for the repository to report whether a change was integrated. Timeline and private draft expiry checks continue separately. Each task runs at most once at a time, and shutdown waits for both.
@@ -161,7 +199,7 @@ use in the affected session.
 
 ## API and monitoring
 
-Every `/api/admin/*` endpoint accepts both a signed-in session cookie (with Same-Origin and CSRF validation on mutating requests) and an Admin bearer token via `Authorization: Bearer …`. Pass the workspace ID via `X-AICR-Workspace` (or the `workspace` query parameter).
+For protected Admin operations, send a session cookie or an Admin API token via `Authorization: Bearer …`. Cookie-authenticated writes require same-origin and CSRF checks. Specify the workspace with `X-AICR-Workspace` or the `workspace` query parameter.
 
 | Endpoint | What it returns |
 | --- | --- |
@@ -186,9 +224,10 @@ Every `/api/admin/*` endpoint accepts both a signed-in session cookie (with Same
 | `POST /api/admin/config/reset-baseline` | Confirm restoration of the file baseline for the selected layer |
 | `GET /api/admin/config/history` | Cursor-paginated legacy records and managed revisions |
 | `GET /api/admin/config/export.yaml` | Export redacted YAML for the selected layer |
-| `GET /api/admin/improvements` | Filter issue cards by `workspace`, `status`, `from` and `to`. Supports `workspace=all` and `status=observing`. |
-| `GET /api/admin/improvements/<cardId>` | Read one card and its disposition history |
-| `POST /api/admin/improvements/<cardId>/<action>` | Submit `version` with `resolve`, `withdraw` or `close` |
+| `GET /api/admin/improvements` | Filter by `workspace`, `status`, `source`, `category`, `severity`, `project`, `query`, `from` and `to`. Page with `cursor` and `limit`. Supports `workspace=all`. |
+| `GET /api/admin/improvements/<cardId>` | Return disposition history, recent event receipts and linked reviews |
+| `POST /api/admin/improvements/<cardId>/<action>` | Submit `version` with `reply`, `observe`, `recheck`, `repair`, `task`, `resolve`, `withdraw`, `close` or `reopen` |
+| `POST /api/admin/improvements/batch/<action>` | Submit `items` containing `cardId` and `version` per card, plus a shared `note`, for `reply`, `observe` or `recheck` |
 | `GET /api/admin/audit` | Filter by `type`, `query`, `from` and `to` with millisecond timestamps. Page with `cursor` and `limit` |
 | `GET /api/admin/budget/reservations` | Query background receipts by default or add `account=knowledge` for the independent knowledge ledger or `account=diagnosis` for issue diagnosis. Filter by `utcDate`, `physicalCallId` and `offset`. Omit the date for open holds |
 | `POST /api/admin/knowledge/recovery` | Preview a maintenance delta. To confirm, submit the returned `previewId` as `confirm` |

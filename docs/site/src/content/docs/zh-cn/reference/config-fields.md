@@ -34,12 +34,13 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.storage.connection_env` | 字符串 | — | 存放连接串的环境变量名。选择 `postgres` 时必须填写。 |
 | `plugin_platform.telemetry.otlp_traces_endpoint` | URL | 未设置 | 部署管理员批准的 OTLP/HTTP JSON 链路接收地址。使用 HTTPS 或回环 HTTP，未填路径时使用 `/v1/traces`。 |
 | `plugin_platform.telemetry.token_env` | 字符串 | 未设置 | 可选的链路接收端 Bearer 令牌环境变量 |
-| `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | 管理端登录 Cookie 会话默认有效期（秒，默认 8 小时）；未配置时可由环境变量 `AICR_ADMIN_SESSION_TTL_SECONDS` 覆盖。 |
+| `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | 管理会话有效期，单位为秒。只有省略整个 `plugin_platform.admin` 段时才读取后备环境变量 `AICR_ADMIN_SESSION_TTL_SECONDS`。 |
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | 部署插件版本锁文件路径 |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | 已解包的只读插件目录，子目录名为批准摘要的十六进制部分。 |
 | `plugin_platform.host.excluded_push_branches` | 字符串数组 | 空 | 所有工作区跳过这些分支的自动推送评审，按完整分支名匹配，重启生效。 |
 | `plugin_platform.host.issue_diagnosis.enabled` | 布尔值 | 关闭 | 重启后按工作区分析历史和新问题卡，使用反馈分类链。开启可能产生费用。 |
 | `plugin_platform.host.issue_diagnosis.daily_cost_micros` | int ≥ 0 | 未限制 | 诊断专用额度，每个工作区每个 UTC 日按百万分之一美元计。设为 0 仅推迟付费分析。 |
+| `plugin_platform.host.issue_diagnosis.auto_repair` | 字符串数组 | 空 | 开启诊断后可选择 `model_receipts`、`delivery_receipts` 或 `queue_receipts`。只在本地核对已存回执，不重跑作业或发送消息。重启生效。 |
 | `plugin_platform.host.tgrep_executable` | 路径 | 未设置 | 本部署审核过的 tgrep 1.2.7 可执行文件。相对路径从平台配置文件所在目录解析。 |
 | `plugin_platform.host.local_review_operators` | 账号到设置的映射 | 空 | 可在授权工作区确认手动技能调用的本地账号。 |
 | `plugin_platform.host.local_review_operators.<id>.password_hash_env` | string | 必填 | 保存操作员 scrypt 密码摘要的环境变量名。 |
@@ -125,7 +126,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.skills.optimization.allow_auto_apply` | 字面量 | `false` | 固定为 `false`，禁止系统自动应用技能修改 |
 | `plugin_platform.defaults.skills.optimization.allow_auto_commit` | 字面量 | `false` | 固定为 `false`，禁止系统自动提交代码或创建合并请求 |
 | `plugin_platform.defaults.skills.optimization.allow_auto_rollout` | 字面量 | `false` | 固定为 `false`，禁止系统自动灰度发布技能变更 |
-| `plugin_platform.defaults.knowledge.budget_mode`、`plugin_platform.workspaces.<id>.knowledge.budget_mode` | `unlimited` 或 `shared` | `unlimited` | 知识审计、维护与知识对照默认单独记账，不限金额。选 `shared` 时使用后台共享费用额度。两者均受并发和供应商限流约束。 |
+| `plugin_platform.defaults.knowledge.budget_mode`、`plugin_platform.workspaces.<id>.knowledge.budget_mode` | `unlimited` 或 `shared` | `unlimited` | 知识审计、维护与知识对照默认单独记账，不限金额。选 `shared` 时使用后台共享费用额度。两者均受并发和供应商限流约束。发送前切换账本时，待发请求延期。已发请求在原账本结算。 |
 | `plugin_platform.defaults.knowledge.primary_kb` | string | `"@aicr/plugin-knowledge-llm-wiki"` | 默认知识主库插件 ID |
 | `plugin_platform.defaults.knowledge.enabled_kbs` | string[] | `["@aicr/plugin-knowledge-llm-wiki"]` | 参与并行检索与融合的知识库插件列表 |
 | `plugin_platform.defaults.knowledge.evaluation.shadow_kbs`、`plugin_platform.workspaces.<id>.knowledge.evaluation.shadow_kbs` | string[] | `[]` | 允许做单库影子检索的已启用绑定。列表为空时不运行对照 |
@@ -307,6 +308,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.workspaces.<id>.tgrep_enabled` | boolean | 继承 | 设为 `false` 时，此工作区的 Git 搜索从固定版本的 VCS 扫描开始。 |
 | `plugin_platform.workspaces.<id>.svn_repositories` | 仓库 ID 到 URL 的映射 | 空 | 本工作区可用的 SVN 仓库，评审请求可指定数字基线版本和仓库相对子路径 |
 | `plugin_platform.workspaces.<id>.p4_repositories` | 仓库 ID 到配置的映射 | 空 | 本工作区可用的 P4 仓库，填写服务地址 `port`、已鉴权用户 `user`、`depot_prefix` 和 `stream_name` |
+| `plugin_platform.workspaces.<id>.p4_repositories.<repo>.polling` | object | 关闭 | 开启后按 `interval_seconds` 检查已提交的 CL，默认 300 秒，范围 60 至 86400 秒。首次跟踪可以用 `start_after` 指定不包含在补评范围内的起点。超过 20 条的积压需要用 `catch_up_through` 批准处理上限。 |
 | `plugin_platform.workspaces.<id>.p4_repositories.<repo>.fixed_view` | object | depot 前缀 | 可选固定视图。包含 `aicr-fixed-*` 形式的 `client`、`mappings`、大小写设置 `insensitive` 和可选的路径及 changelist 限制 `limits` |
 | `plugin_platform.workspaces.<id>.webhooks[].provider` | enum | — | 使用 `github`、`gitea`、`gitlab`、`wecom`、`feishu`、`slack`、`discord` 或 `telegram`。请求路径为 `/webhooks/<workspace>/<provider>`。 |
 | `plugin_platform.workspaces.<id>.webhooks[].secret_env` | string | — | 启动前配置凭据环境变量。GitLab 签名令牌保留 `whsec_` 前缀。 |

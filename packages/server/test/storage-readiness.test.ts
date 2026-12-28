@@ -20,16 +20,22 @@ it("keeps liveness while storage is exhausted, and becomes ready again after rec
     expect((await fetch(base + "/healthz")).status).toBe(200);
     expect(statfs).not.toHaveBeenCalled();
     const probe = vi.mocked(statfs);
-    probe.mockRejectedValueOnce(new Error("unavailable"));
-    for (const fs of [{ bavail: 0, files: 12, ffree: 1 }, { bavail: 1, files: 12, ffree: 0 }, { bavail: 1, files: 0, ffree: 0 }]) {
-      probe.mockResolvedValueOnce(fs as StatsFs);
-    }
-    for (let i = 0; i < 3; i++) {
+    for (const fs of [undefined, { bavail: 0, files: 12, ffree: 1 }, { bavail: 1, files: 12, ffree: 0 }]) {
+      if (fs) probe.mockResolvedValueOnce(fs as StatsFs);
+      else probe.mockRejectedValueOnce(new Error("unavailable"));
       const response = await fetch(base + "/readyz");
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({ ready: false, code: "storage_unavailable" });
     }
-    expect((await fetch(base + "/readyz")).status).toBe(200);
+    // Some filesystems report no inode totals. Exercise that case separately
+    // from a full recovery with both blocks and inodes available.
+    for (const fs of [{ bavail: 1, files: 0, ffree: 0 }, { bavail: 1, files: 12, ffree: 1 }]) {
+      probe.mockResolvedValueOnce(fs as StatsFs);
+      const response = await fetch(base + "/readyz");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ ready: true });
+    }
+    expect(probe).toHaveBeenCalledTimes(5);
     expect(probe).toHaveBeenCalledWith("/data");
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));

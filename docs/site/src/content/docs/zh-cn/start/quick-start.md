@@ -72,12 +72,9 @@ node packages/cli/dist/index.js serve --config example/config.yaml --port 8080
 
 ```bash
 curl http://localhost:8080/healthz
-# ok
 ```
 
-`/healthz` 返回纯文本 `ok`，是标准的存活探针（也是 Compose 健康检查使用的端点）。
-如果启用了管理后台（config 中的 `admin.*`），访问
-`http://localhost:8080/dashboard`。
+检查 JSON 响应是否包含 `"ok":true`。要登录[管理面板](/zh-cn/start/dashboard/)，请在服务启动前设置环境变量 `AICR_ADMIN_USERNAME` 以及 `AICR_ADMIN_PASSWORD_HASH` 或 `AICR_ADMIN_PASSWORD`，然后访问 `http://localhost:8080/admin`。
 
 ## Dry-run 评审
 

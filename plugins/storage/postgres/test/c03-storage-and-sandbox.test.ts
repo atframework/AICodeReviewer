@@ -101,6 +101,20 @@ describe("C03 — PostgreSQL Storage, Redis Storage & Container Sandbox Plugins"
       await expect(pgBundle.queue.ack({ leaseId: lease!.leaseId, fence: 999 }, call)).rejects.toMatchObject({ code: ErrorCode.LostLease });
       const acked = await pgBundle.queue.ack({ leaseId: lease!.leaseId, fence: lease!.fence }, call);
       expect(acked.state).toBe("confirmed");
+      expect(await pgBundle.stateStore.scanVersions!({ collection: "runs", limit: 100 }, call)).toMatchObject([{ key: "r1", version: 1 }]);
+      expect(await pgBundle.stateStore.readMany!({ collection: "runs", keys: ["r1", "nonexistent"] }, call))
+        .toMatchObject([{ key: "r1", value: { status: "running" } }]);
+      await pgBundle.queue.enqueue({ topic: "review.deliver", key: "r1:chat", payload: { deliveryId: "r1:chat" }, dueAt: Date.now() }, call);
+      const inspection = await pgBundle.queue.inspect!({
+        workspaces: ["payments"], query: "chat", runs: [{ workspace: "payments", runId: "r1", rank: 0 }], onlyRuns: true, limit: 1,
+      }, call);
+      expect(inspection).toMatchObject({ summary: { completed: 1, queued: 1 }, total: 1, items: [{ runId: "r1", status: "queued" }] });
+      const dead = (await pgBundle.queue.claim({ holderId: "w1", ttlMs: 30_000 }, call))!;
+      await pgBundle.queue.deadLetter({ leaseId: dead.leaseId, fence: dead.fence, reasonCode: "fixture" }, call);
+      expect(await pgBundle.queue.inspect!({ workspaces: ["payments"], summaryOnly: true }, call)).toMatchObject({
+        summary: { completed: 1, dead: 1 }, items: [], deadByWorkspace: [{ workspace: "payments", count: 1 }],
+      });
+      expect(await pgBundle.queue.inspect!({ workspaces: [] }, call)).toMatchObject({ total: 0, items: [], summary: { queued: 0 } });
     } finally {
       await pgBundle.close();
     }

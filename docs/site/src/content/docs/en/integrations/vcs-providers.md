@@ -287,6 +287,34 @@ endpoint is authenticated by the server API key (`X-API-Key` header), not HMAC.
 
 ### Perforce (P4)
 
+Use the signed-in service account for source reads. Send change notifications to
+`/triggers/p4` or `/triggers/<workspace>/p4`. The supplied script uses a machine API
+key with `review:create` and access to the selected workspace. A request without a
+repository must have exactly one matching binding. Set `AICR_DEPOT_PATH` if several match.
+
+For a new submission, AICR reads the author and affected files from P4. If no
+file is visible after applying the configured mappings, exclusions and change
+limits, the hook returns HTTP 200 with `state: ignored` and
+`reasonCode: p4_outside_view`. No review is queued. A redelivered notification
+for a previously accepted submission keeps its original review ID.
+
+To check for missing submissions, add `polling: { interval_seconds: 300 }` under
+the repository. Omit it to use triggers alone. The first check records the latest
+submitted CL without reviewing older changes. For a new binding, use `start_after`
+only after checking which submissions and costs the catch-up will include.
+Existing watermarks survive restarts and take precedence over this setting.
+Admin flags a missing first check or an overdue check after two intervals plus
+60 seconds. A failed checkpoint for one repository does not suspend the others.
+
+The service processes up to four changes per cycle, oldest first. A backlog
+over 20 pauses processing. After reviewing the range, set `catch_up_through` to
+the last approved submitted CL, at or below the observed head. Extend it only
+after verifying the previous batch. Remove the approval once caught up.
+In **Projects**, expand the P4 indicator to see the watermark, recent checks,
+errors, admissions and filtered CLs. The last 64 decisions link to available reviews.
+An empty poll establishes connectivity only. Check an actual reviewed change and
+its delivery receipts before concluding that the workflow has recovered.
+
 ```yaml
 plugin_platform:
   schema_version: "1.0.0"
@@ -325,8 +353,8 @@ make it executable (`chmod +x`), and set these environment variables there:
 | Variable | Required | Description |
 | --- | --- | --- |
 | `AICR_URL` | Yes | AICR server address, e.g. `http://10.64.8.2:8090` |
-| `AICR_API_KEY` | Yes | Must match `server.auth.api_key_env` in `config.yaml` |
-| `AICR_DEPOT_PATH` | No | Depot path override. Leave unset to use the server-side `depot_path` from `config.yaml`. |
+| `AICR_API_KEY` | Yes | Machine API key authorized for review creation in the target workspace. |
+| `AICR_DEPOT_PATH` | No | Exact configured depot prefix, stream or repository ID. Required when the route is ambiguous. |
 | `AICR_P4_COLLECT_FILES` | No | Default `0`. Keep disabled so the p4d trigger does not run `p4 describe` and does not require local `p4 trust`. |
 | `AICR_P4PORT` | No | Required only when `AICR_P4_COLLECT_FILES=1`; must be explicit, e.g. `ssl:p4.example.com:1666`. |
 | `AICR_P4USER` | No | Optional user override for the opt-in collect mode; otherwise the script uses trigger `%user%`, then `P4USER` (never implicit OS `root`). |

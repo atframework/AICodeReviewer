@@ -39,7 +39,10 @@ plugin_platform:
     # excluded_push_branches: ["generated-site"]
     # 使用反馈分类模型链自动分析历史和新问题卡。可选 daily_cost_micros，默认不设诊断费用上限。
     # 对可核验的历史诊断复用原回执，不为兼容旧格式再次请求模型。
-    # issue_diagnosis: { enabled: true }
+    # 自动恢复默认关闭。按需核对同一模型请求、投递操作或后台作业的回执，不发起重试。
+    # issue_diagnosis:
+    #   enabled: true
+    #   auto_repair: [model_receipts, delivery_receipts, queue_receipts]
     # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
     # tgrep_executable: "/usr/local/bin/tgrep"
     # 可选的部署级模型绑定。启用后，模型链只能引用工作区获准的绑定。
@@ -268,6 +271,7 @@ plugin_platform:
     knowledge:
       # 默认独立记账且不限金额。设为 shared 可让知识任务遵守 background_budget 的费用限制。
       # 两种模式均使用后台并发名额，保留供应商限流和费用待核记录。
+      # 切换时，待发送的知识请求延期，已发送的费用仍在原账本结算。
       budget_mode: unlimited
       primary_kb: "@aicr/plugin-knowledge-llm-wiki"
       # 配置知识核查专用模型后，后台按预算评估评审涉及的事实。
@@ -402,6 +406,13 @@ plugin_platform:
       #     depot_prefix: "//depot/payments"
       #     # 固定视图对应的 stream 名称。
       #     stream_name: "//depot/payments"
+      #     # 可选。每次检查已提交的 CL，首次默认从当前最新提交开始跟踪。
+      #     polling:
+      #       interval_seconds: 300
+      #       # 仅初次启用时可指定已经处理完的 CL，先核对范围和成本。
+      #       # start_after: 12345
+      #       # 积压超过 20 条时，明确本次批准补评的最大 CL。
+      #       # catch_up_through: 12349
       # 为工作区启用经过验签的平台回调。
       # webhooks:
       #   # 平台类型决定插件及回调路径，支持 github、gitea、gitlab、wecom、feishu、slack、discord 或 telegram。

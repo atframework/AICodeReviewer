@@ -33,6 +33,8 @@ import type {
 
 export interface SqliteStorageConfig {
   readonly dbPath: string;
+  /** Open an existing store without bootstrapping or migrating it (offline previews). */
+  readonly readOnly?: boolean;
   readonly now?: () => number;
   readonly capabilityOverrides?: Partial<StorageCapabilityReport>;
 }
@@ -136,21 +138,21 @@ interface JobRow {
 }
 
 export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteStorageBundle {
-  if (config.dbPath !== ":memory:") {
+  if (!config.readOnly && config.dbPath !== ":memory:") {
     mkdirSync(dirname(config.dbPath), { recursive: true });
   }
-  const db = new Database(config.dbPath);
-  db.pragma("journal_mode = WAL");
+  const db = new Database(config.dbPath, { readonly: config.readOnly === true });
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
-  db.exec(SCHEMA_SQL);
-
   const now = config.now ?? Date.now;
-
-  // Initialize core schema revision if absent.
-  db.prepare(
-    "INSERT OR IGNORE INTO platform_schema_migrations (schema_name, revision, applied_at) VALUES (?, ?, ?)",
-  ).run("platform_core", 1, now());
+  if (!config.readOnly) {
+    db.pragma("journal_mode = WAL");
+    db.exec(SCHEMA_SQL);
+    // Initialize core schema revision if absent.
+    db.prepare(
+      "INSERT OR IGNORE INTO platform_schema_migrations (schema_name, revision, applied_at) VALUES (?, ?, ?)",
+    ).run("platform_core", 1, now());
+  }
 
   const readStmt = db.prepare(
     "SELECT row_key, version, fence, value_json, updated_at FROM state_rows WHERE collection = ? AND row_key = ?",
@@ -274,6 +276,28 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
   });
 
   const stateStore: StateStore = {
+    async scanSizes({ collection, cursor, limit }) {
+      return db.prepare(`SELECT row_key AS key, length(CAST(value_json AS BLOB)) AS bytes,
+        json_extract(value_json, '$.workspaceUid') AS workspace FROM state_rows
+        WHERE collection = ? AND row_key > ? ORDER BY row_key LIMIT ?`)
+        .all(collection, cursor ?? "", Math.min(Math.max(limit, 1), 200)) as { key: string; bytes: number; workspace: string | null }[];
+    },
+
+    async scanVersions({ collection, cursor, limit }) {
+      return db.prepare(
+        "SELECT row_key AS key, version, updated_at AS updatedAt FROM state_rows WHERE collection = ? AND row_key > ? ORDER BY row_key LIMIT ?",
+      ).all(collection, cursor ?? "", Math.min(Math.max(limit, 1), 1000)) as Pick<StateRow, "key" | "version" | "updatedAt">[];
+    },
+
+    async readMany<T = unknown>({ collection, keys }: { collection: string; keys: readonly string[] }) {
+      const rows = db.prepare(
+        "SELECT row_key, version, fence, value_json, updated_at FROM state_rows WHERE collection = ? AND row_key IN (SELECT value FROM json_each(?))",
+      ).all(collection, JSON.stringify(keys)) as { row_key: string; version: number; fence: number; value_json: string; updated_at: number }[];
+      return rows.map((r) => ({
+        key: r.row_key, version: r.version, fence: r.fence, value: JSON.parse(r.value_json) as T, updatedAt: r.updated_at,
+      }));
+    },
+
     async read<T = unknown>(input: { readonly collection: string; readonly key: string; readonly version?: number }): Promise<StateRow<T> | null> {
       const row = readStmt.get(input.collection, input.key) as
         | { readonly row_key: string; readonly version: number; readonly fence: number; readonly value_json: string; readonly updated_at: number }
@@ -586,69 +610,61 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
     },
 
     async inspect(input): Promise<QueueInspectionResult> {
-      const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
-      const workspaceFilter = input.workspaceUid ? "WHERE workspace = ?" : "";
-      const params: unknown[] = input.workspaceUid ? [input.workspaceUid] : [];
-      const rows = db.prepare(
-        `SELECT job_id, topic, workspace, dedup_key, payload_json, due_at, priority, attempts, status, lease_expires_at, last_reason, updated_at
-         FROM queue_jobs ${workspaceFilter} ORDER BY updated_at DESC, job_id DESC`,
-      ).all(...params) as {
-        readonly job_id: string;
-        readonly topic: string;
-        readonly workspace: string;
-        readonly dedup_key: string;
-        readonly payload_json: string;
-        readonly due_at: number;
-        readonly priority: number;
-        readonly attempts: number;
-        readonly status: string;
-        readonly lease_expires_at: number | null;
-        readonly last_reason: string | null;
-        readonly updated_at: number;
-      }[];
-
+      const workspaces = input.workspaceUid ? [input.workspaceUid] : input.workspaces;
+      const filters = [
+        workspaces && "workspace IN (SELECT value FROM json_each(@workspaces))",
+        input.jobIds && "job_id IN (SELECT value FROM json_each(@jobIds))",
+      ].filter(Boolean);
+      const scope = filters.length ? "WHERE " + filters.join(" AND ") : "";
+      const scopeArgs = { ...(workspaces && { workspaces: JSON.stringify(workspaces) }),
+        ...(input.jobIds && { jobIds: JSON.stringify(input.jobIds) }) };
+      const status = `CASE WHEN status = 'dead_letter' THEN 'dead'
+        WHEN status IN ('completed','cancelled','running') THEN status
+        WHEN attempts > 0 THEN 'retrying' ELSE 'queued' END`;
       const summary = { queued: 0, leased: 0, running: 0, retrying: 0, dead: 0, completed: 0 };
-      const items: QueueJobInspection[] = [];
-      for (const row of rows) {
-        const normalized: QueueJobInspection["status"] =
-          row.status === "dead_letter" ? "dead"
-            : row.status === "completed" ? "completed"
-              : row.status === "cancelled" ? "cancelled"
-                : row.status === "running" ? "running"
-                  : row.attempts > 0 ? "retrying" : "queued";
-        if (normalized === "queued") summary.queued += 1;
-        else if (normalized === "retrying") summary.retrying += 1;
-        else if (normalized === "running") summary.running += 1;
-        else if (normalized === "dead") summary.dead += 1;
-        else if (normalized === "completed") summary.completed += 1;
+      const group = input.summaryOnly ? "workspace, " : "";
+      const counts = db.prepare(`SELECT ${group}${status} AS phase, count(*) AS n FROM queue_jobs ${scope} GROUP BY ${group}phase`)
+        .all(scopeArgs) as { workspace: string; phase: keyof typeof summary | "cancelled"; n: number }[];
+      for (const { phase, n } of counts) if (phase !== "cancelled") summary[phase] += n;
+      if (input.summaryOnly) return { summary, items: [], deadByWorkspace: counts
+        .filter(({ phase }) => phase === "dead").map(({ workspace, n }) => ({ workspace, count: n })) };
 
-        if (input.status && input.status !== "all" && normalized !== input.status) continue;
-        if (items.length >= limit) continue;
-        let runId: string | undefined;
-        try {
-          const parsed = JSON.parse(row.payload_json) as { readonly runId?: unknown } | null;
-          if (parsed && typeof parsed === "object" && typeof parsed.runId === "string") runId = parsed.runId;
-        } catch {
-          // ignore malformed payload
-        }
-        items.push({
-          jobId: row.job_id,
-          topic: row.topic,
-          workspace: row.workspace,
-          key: row.dedup_key,
-          status: normalized,
-          attempts: row.attempts,
-          priority: row.priority,
-          dueAt: row.due_at,
-          leaseExpiresAt: row.lease_expires_at,
-          lastReason: row.last_reason,
-          updatedAt: row.updated_at,
-          ...(runId ? { runId } : {}),
-        });
-      }
-      return { summary, items };
+      // Keep the payload in SQLite. Sorting and matching a review must precede the page boundary.
+      const rows = db.prepare(`
+        WITH jobs AS (
+          SELECT job_id, topic, workspace, dedup_key, due_at, priority, attempts, lease_expires_at, last_reason, updated_at,
+            ${status} AS phase, CASE WHEN json_valid(payload_json) THEN CASE
+              WHEN json_type(payload_json, '$.runId') = 'text' THEN json_extract(payload_json, '$.runId')
+              WHEN topic = 'review.deliver' AND instr(dedup_key, ':') > 1 THEN substr(dedup_key, 1, instr(dedup_key, ':') - 1)
+            END END AS run_id
+          FROM queue_jobs ${scope}
+        ), ranks AS MATERIALIZED (
+          SELECT json_extract(value, '$.workspace') AS ws, json_extract(value, '$.runId') AS rid,
+                 json_extract(value, '$.rank') AS pos FROM json_each(@runs)
+        )
+        SELECT jobs.*, count(*) OVER () AS total FROM jobs LEFT JOIN ranks ON ws = workspace AND rid = run_id
+        WHERE (@all = 1 OR pos IS NOT NULL) AND (@status = 'all' OR phase = @status)
+          AND (@query = '' OR instr(lower(workspace || ' ' || job_id || ' ' || topic || ' ' || dedup_key || ' ' ||
+            phase || ' ' || ifnull(run_id, '') || ' ' || ifnull(last_reason, '')), @query) > 0)
+        ORDER BY pos IS NULL, pos, updated_at DESC, job_id DESC LIMIT @limit OFFSET @offset`).all({
+        ...scopeArgs, runs: JSON.stringify(input.runs ?? []), all: input.onlyRuns ? 0 : 1,
+        status: input.status || "all", query: input.query?.toLowerCase() ?? "",
+        limit: Math.min(Math.max(input.limit ?? 50, 1), 200), offset: Math.max(0, input.offset ?? 0),
+      }) as {
+        job_id: string; topic: string; workspace: string; dedup_key: string; due_at: number; priority: number;
+        attempts: number; phase: QueueJobInspection["status"]; lease_expires_at: number | null;
+        last_reason: string | null; updated_at: number; run_id: string | null; total: number;
+      }[];
+      return {
+        summary, total: rows[0]?.total ?? 0,
+        items: rows.map((row) => ({
+          jobId: row.job_id, topic: row.topic, workspace: row.workspace, key: row.dedup_key,
+          status: row.phase, attempts: row.attempts, priority: row.priority, dueAt: row.due_at,
+          leaseExpiresAt: row.lease_expires_at, lastReason: row.last_reason, updatedAt: row.updated_at,
+          ...(row.run_id && { runId: row.run_id }),
+        })),
+      };
     },
-
     async retryDeadJob(input, call): Promise<Receipt> {
       return db.transaction(() => {
         const at = queueNow();

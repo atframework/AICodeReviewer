@@ -76,12 +76,9 @@ Once the server is up, confirm it answers the health endpoint:
 
 ```bash
 curl http://localhost:8080/healthz
-# ok
 ```
 
-The `/healthz` endpoint returns a plain-text `ok` and is the canonical liveness
-probe (also used by the Compose health check). If you enabled the admin
-dashboard (`admin.*` in config), visit `http://localhost:8080/dashboard`.
+Check for `"ok":true` in the JSON response. To sign in to the [Admin dashboard](/en/start/dashboard/), open `http://localhost:8080/admin`. Configure `AICR_ADMIN_USERNAME` and either `AICR_ADMIN_PASSWORD_HASH` or `AICR_ADMIN_PASSWORD` in the service environment before starting it.
 
 ## Dry-run a review
 

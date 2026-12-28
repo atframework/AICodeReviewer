@@ -14,7 +14,10 @@ plugin_platform:
     # excluded_push_branches: ["generated-site"]
     # 使用反馈分类模型链自动分析历史和新问题卡。可选 daily_cost_micros，默认不设诊断费用上限。
     # 对可核验的历史诊断复用原回执，不为兼容旧格式再次请求模型。
-    # issue_diagnosis: { enabled: true }
+    # 自动恢复默认关闭。按需核对同一模型请求、投递操作或后台作业的回执，不发起重试。
+    # issue_diagnosis:
+    #   enabled: true
+    #   auto_repair: [model_receipts, delivery_receipts, queue_receipts]
     # 本部署审核过的 tgrep 1.2.7 路径。省略时使用固定版本的 VCS 搜索。
     # tgrep_executable: "/usr/local/bin/tgrep"
     # 允许在评审详情中确认手动技能的本地操作员。

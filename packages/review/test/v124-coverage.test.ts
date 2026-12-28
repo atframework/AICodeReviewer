@@ -9,7 +9,7 @@ import { BuiltinTool } from "@aicr/plugin-sdk/contracts/tool";
 import { createTestCall } from "@aicr/plugin-sdk/testing";
 
 import { coverageNotice, describeCoverage, specialistFailure, verifyCandidates } from "../src/pipeline/review-coverage.js";
-import { distinctFindingIds, findingFingerprint, groupReviewFindings, mergeStagedFindings, sourceFindingId, stagedFindingKey } from "../src/pipeline/review-finding-join.js";
+import { distinctFindingIds, findingFingerprint, groupReviewFindings, mergeStagedFindings, reportFindingId, sourceFindingId, stagedFindingKey } from "../src/pipeline/review-finding-join.js";
 import type { ReviewFindingRecord } from "../src/pipeline/review-pipeline.js";
 import { offerSpecialists, takeSpecialists, type SpecialistChoice } from "../src/pipeline/specialist-selection.js";
 import { reconcileManagedReport } from "../src/publication/managed-issue-lifecycle.js";
@@ -65,6 +65,23 @@ it("keeps a unique symptom when a verifier reads and supplies one extra cause", 
   expect(sourceFindingId(published, second, new Set(["entry"]))).toBe("joined");
 });
 
+it("matches a read confirmation after the joiner removed an out-of-diff cause", async () => {
+  const symptom: ReviewFindingRecord = { file: "updated", line: 5, severity: "high", title: "Risk", description: "original" };
+  const observed = { ...symptom, cause: { file: "unchanged", line: 9, mechanism: "timeout" } };
+  const changedFiles = new Set(["updated"]);
+  const { findings } = await groupReviewFindings({
+    joiner: createRootCauseJoiner(), revision: "head", changedFiles,
+    sources: [{ nodeId: "primary", roleId: "primary", findings: [observed] }],
+  }, createTestCall());
+  expect(findings).toEqual([symptom]);
+  const verified = verifyCandidates(findings, [observed], () => true);
+  expect(verified.findings).toEqual(findings);
+  expect(verified.verification.unconfirmed).toBe(0);
+  expect(sourceFindingId(new Map([[stagedFindingKey(symptom), "joined"]]), observed, changedFiles)).toBe("joined");
+  expect(verifyCandidates(findings, [observed], (path) => changedFiles.has(path)).verification)
+    .toMatchObject({ missingReads: 1, unconfirmed: 0 });
+});
+
 it("keeps managed issue history stable when a second cause appears and disappears", () => {
   const first: ReviewFindingRecord = { file: "entry", line: 1, title: "Risk", description: "original", severity: "high",
     cause: { file: "worker", line: 1, mechanism: "timeout" } };
@@ -78,6 +95,12 @@ it("keeps managed issue history stable when a second cause appears and disappear
   expect(c).toMatchObject({ persistentOpen: a.opened, resolved: b.opened, reopened: [], opened: [] });
   expect(distinctFindingIds([first])).toBeUndefined();
   expect(distinctFindingIds([first, second])).toEqual([...a.opened, ...b.opened]);
+  const findings = [first, second];
+  const saved = JSON.parse(JSON.stringify({ findings, findingIds: distinctFindingIds(findings) }));
+  expect(findings.map((_, i) => reportFindingId(saved, i))).toEqual([...a.opened, ...b.opened]);
+  // A reader that only supports the legacy ID cannot distinguish the two.
+  // Never let it reindex collision-bearing reports during rollback.
+  expect(reportFindingId({ findings }, 0)).toBe(reportFindingId({ findings }, 1));
   const previous = [{ ...a.entries[0]!, fingerprint: findingFingerprint(first) }];
   const legacy = { ...base, legacy: true, previous, revision: "b" };
   expect(reconcileManagedReport(legacy)).toMatchObject({ persistentOpen: a.opened, opened: [], resolved: [],

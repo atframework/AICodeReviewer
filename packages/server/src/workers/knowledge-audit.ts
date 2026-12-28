@@ -241,8 +241,7 @@ export function configureKnowledgeAudit(input: {
       return input.modelRevision(job.workspaceUid);
     };
     const beforeSend = (current: Call) => {
-      if (policyFor(job)?.knowledge.budget_mode !== config.knowledge.budget_mode ||
-          !input.isAuthorized(current.scope.workspaceId) || input.bindingDigest(revisions, current) !== binding ||
+      if (!policyFor(job) || !input.isAuthorized(current.scope.workspaceId) || input.bindingDigest(revisions, current) !== binding ||
           job.modelRevision !== data.revision || bindingRevision() !== data.revision) {
         throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
       }
@@ -256,7 +255,7 @@ export function configureKnowledgeAudit(input: {
     const sample: EvaluationSample = { dimension: "knowledge_extraction", role: "extractor", sampleId: job.key };
     const model = createBudgetedBackgroundModel({ ...input, sample, workspaceUid: job.workspaceUid, purpose: "evaluation",
       budgetLedger: input.budgetLedger.forKnowledge(config.knowledge.budget_mode),
-      config: config.background_budget, workspaceConfig: config, beforeSend, bindingRevision });
+      config: config.background_budget, workspaceConfig: config, currentKnowledgeConfig: () => policyFor(job), beforeSend, bindingRevision });
     const checks = await extractWikiAuditObligations({ model, modelRef: policy.extractor_chain, source: evidence.source, text: evidence.text, firstLine: unit.slice?.firstLine }, call);
     const first = unit.slice?.firstOwnedLine;
     const ids = checks.filter((check) => unit.slice?.fragment || first === undefined || check.sourceRefs.some(({ range }) =>
@@ -274,8 +273,7 @@ export function configureKnowledgeAudit(input: {
     readSource: (unit: AuditSourceUnit) => Promise<ReturnType<typeof checkedAuditText>>,
   ) {
     function authorize(scope: Call) {
-      if (policyFor(job)?.knowledge.budget_mode !== policy.knowledge.budget_mode ||
-          !input.isAuthorized(scope.scope.workspaceId) || input.bindingDigest(revisions, scope) !== binding ||
+      if (!policyFor(job) || !input.isAuthorized(scope.scope.workspaceId) || input.bindingDigest(revisions, scope) !== binding ||
           job.modelRevision !== input.modelRevision(job.workspaceUid)) {
         throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
       }
@@ -290,6 +288,7 @@ export function configureKnowledgeAudit(input: {
     const budgetLedger = input.budgetLedger.forKnowledge(policy.knowledge.budget_mode);
     const model = extractor && judgeBinding ? createBudgetedBackgroundModel({
       ...input, budgetLedger, workspaceUid: job.workspaceUid, purpose: "maintenance", config: policy.background_budget, workspaceConfig: policy, beforeSend: authorize,
+      currentKnowledgeConfig: () => policyFor(job),
       // Each unit has one judge request. Bind it at admission, even if the
       // worker loses its lease before it can record an uncertain charge.
       operationKey, maintenancePart: () => ({ deltaKey: cycleId, index: 0 }),
@@ -511,7 +510,7 @@ export function configureKnowledgeAudit(input: {
         scope: { ...base.scope, signal, deadlineMs: lease.expiresAt },
         queueLease: { ...identity, holderId, jobId: lease.job.jobId },
       });
-      return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: LEASE_MS, call: baseCall }, async (call) => {
+      return withLeaseHeartbeat({ queue: input.queue, lease, ttlMs: LEASE_MS, call: baseCall, now: input.now }, async (call) => {
         try {
           if (!input.isAuthorized(call.scope.workspaceId)) throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
           const row = await input.stateStore.read<Schedule>(scheduleKey(job), call);
@@ -590,7 +589,7 @@ export function configureKnowledgeAudit(input: {
           if (job.shadow && job.shadow.expiresAt <= now &&
               (reasonCode === BACKGROUND_MODEL_DEFERRED || (error instanceof SdkError && error.code === ErrorCode.Expired))) {
             await input.queue.ack(identity, call);
-          } else if (!job.shadow && /^errors\.vcs_(?:p4_|git_trusted|git_history)/u.test(reasonCode)) {
+          } else if (!job.shadow && /^errors\.vcs_(?:p4_|git_trusted|git_history|git_command_failed$)/u.test(reasonCode)) {
             // Preserve the schedule's pending key. A fresh timer for the same
             // unavailable source would generate another dead letter each tick.
             await input.queue.retry({ ...identity, reasonCode, nextDueAt: input.now() +
@@ -598,7 +597,10 @@ export function configureKnowledgeAudit(input: {
           } else if (job.shadow && reasonCode === BACKGROUND_MODEL_DEFERRED) {
             await input.queue.retry({ ...identity, reasonCode, nextDueAt: backgroundRetryAt(lease.job, now, job.shadow.expiresAt) }, call);
           } else if (lease.job.attempts >= 5 || (error instanceof SdkError && error.code === ErrorCode.Denied)) {
-            if (!job.shadow) await finish(job, call);
+            // The original timer may already be overdue after retries. A
+            // terminal failure starts a fresh interval, not an immediate loop.
+            if (!job.shadow) await finish(job, call, undefined,
+              now + (policyFor(job)?.knowledge.periodic_audit.interval_minutes ?? 15) * MINUTE_MS);
             await input.queue.deadLetter({ ...identity, reasonCode }, call);
           } else {
             await input.queue.retry({ ...identity, reasonCode, nextDueAt: input.now() + MINUTE_MS }, call);

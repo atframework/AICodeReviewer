@@ -1,8 +1,12 @@
+import { createSdkError, ErrorCode } from "@aicr/plugin-sdk";
 import type { ProtocolReply, ReviewIntent, Route, Trigger } from "@aicr/plugin-sdk/contracts/ingress";
 
 export interface P4HookTriggerConfig {
   readonly hookPath?: string;
   readonly defaultWorkspaceId?: string;
+  readonly repositories?: readonly {
+    readonly workspace: string; readonly id: string; readonly stream: string; readonly depot: string;
+  }[];
   readonly readEnvelopeBody: (bodyRefId: string) => Buffer | undefined;
 }
 
@@ -31,12 +35,23 @@ export function createP4HookTrigger(config: P4HookTriggerConfig): Trigger {
       const cl = String(payload["changelist"] ?? payload["change"] ?? payload["cl"] ?? "");
       if (!cl) return [];
       const shelved = Boolean(payload["shelved"]);
+      const workspace = payload["workspaceId"] ?? envelope.headers["x-aicr-workspace"];
+      const stream = payload["stream"] ?? payload["depot"];
+      const depot = payload["depot_path"];
+      // The shipped change-commit script normally sends no repository. Only
+      // infer one when the configured route has exactly one matching binding.
+      const matches = config.repositories?.filter((repo) =>
+        (workspace === undefined || workspace === repo.workspace) &&
+        [stream, depot, payload["depot"]].every((hint) =>
+          hint === undefined || hint === repo.id || hint === repo.stream || hint === repo.depot));
+      if (matches && matches.length !== 1) throw createSdkError(ErrorCode.Denied, "errors.webhook_repository_not_authorized");
+      const binding = matches?.[0];
       return [
         {
           sourceInstanceId: envelope.sourceInstanceId,
           sourceEventId: `p4:${cl}:${shelved ? "shelved" : "committed"}`,
-          workspaceId: String(payload["workspaceId"] ?? envelope.headers["x-aicr-workspace"] ?? defaultWs),
-          repositoryId: String(payload["stream"] ?? payload["depot"] ?? "//depot/main"),
+          workspaceId: binding?.workspace ?? String(workspace ?? defaultWs),
+          repositoryId: binding?.id ?? String(stream ?? depot ?? "//depot/main"),
           targetKind: "commit",
           targetId: cl,
           ...(typeof payload["baseCl"] === "string" ? { baseRef: payload["baseCl"] } : {}),
@@ -49,6 +64,9 @@ export function createP4HookTrigger(config: P4HookTriggerConfig): Trigger {
       ];
     },
     async ack(receipt): Promise<ProtocolReply> {
+      if (receipt.reasonCode === "p4_outside_view") {
+        return { status: 200, body: { accepted: false, provider: "p4", state: "ignored", reasonCode: receipt.reasonCode } };
+      }
       return {
         status: receipt.reasonCode === "deduplicated" ? 200 : 202,
         body: { accepted: true, provider: "p4", receiptId: receipt.id, state: receipt.state },

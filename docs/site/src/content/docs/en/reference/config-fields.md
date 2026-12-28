@@ -36,12 +36,13 @@ are marked *—*.
 | `plugin_platform.storage.connection_env` | string | — | Name of the environment variable containing the connection string. Required for `postgres`. |
 | `plugin_platform.telemetry.otlp_traces_endpoint` | URL | unset | Deployment-approved OTLP/HTTP JSON trace destination. Use HTTPS or loopback HTTP. A URL with no path uses `/v1/traces`. |
 | `plugin_platform.telemetry.token_env` | string | unset | Optional environment variable containing the collector bearer token |
-| `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | Default TTL in seconds for persisted Admin Dashboard cookie sessions (8 hours by default); overridden by `AICR_ADMIN_SESSION_TTL_SECONDS` when unset. |
+| `plugin_platform.admin.session_ttl_seconds` | int 60..2592000 | `28800` | Admin session lifetime in seconds. The `AICR_ADMIN_SESSION_TTL_SECONDS` fallback applies only if the entire `plugin_platform.admin` section is absent. |
 | `plugin_platform.host.lockfile` | string | `"./plugins.lock.json"` | Path to the deployment plugin lockfile |
 | `plugin_platform.host.artifact_dir` | string | `"./plugin-artifacts"` | Read-only directory of unpacked plugins, stored in subdirectories named by the hex part of the approved digest. |
 | `plugin_platform.host.excluded_push_branches` | string array | empty | Exact branch names excluded from automatic push reviews across all workspaces. Restart to apply. |
 | `plugin_platform.host.issue_diagnosis.enabled` | boolean | off | Restart to analyze existing and new issue cards per workspace using the feedback classification chain. Calls may incur costs. |
 | `plugin_platform.host.issue_diagnosis.daily_cost_micros` | int ≥ 0 | unlimited | Separate daily allowance in millionths of a US dollar per workspace and UTC day. Zero defers model calls. |
+| `plugin_platform.host.issue_diagnosis.auto_repair` | string array | empty | Opt in to `model_receipts`, `delivery_receipts` or `queue_receipts` with diagnosis enabled. Verify saved receipts locally without retrying a job or sending a message. Restart to apply. |
 | `plugin_platform.host.tgrep_executable` | path | unset | Approved tgrep 1.2.7 binary. Relative paths are resolved from the platform configuration directory. |
 | `plugin_platform.host.local_review_operators` | map of account to settings | empty | Local accounts that can confirm manual skill invocations in approved workspaces. |
 | `plugin_platform.host.local_review_operators.<id>.password_hash_env` | string | required | Environment variable holding the operator's scrypt password hash. |
@@ -128,7 +129,7 @@ Global defaults inherited by every workspace unless overridden under
 | `plugin_platform.defaults.skills.optimization.allow_auto_apply` | literal | `false` | Fixed to `false`; the platform never auto-applies skill edits |
 | `plugin_platform.defaults.skills.optimization.allow_auto_commit` | literal | `false` | Fixed to `false`; the platform never commits skill edits or opens PRs |
 | `plugin_platform.defaults.skills.optimization.allow_auto_rollout` | literal | `false` | Fixed to `false`; the platform never auto-rolls out skill changes |
-| `plugin_platform.defaults.knowledge.budget_mode`, `plugin_platform.workspaces.<id>.knowledge.budget_mode` | `unlimited` or `shared` | `unlimited` | Knowledge audits, maintenance and knowledge comparisons use a separate ledger without a spending cap. Choose `shared` to use the background allowance. Both modes respect concurrency and provider limits. |
+| `plugin_platform.defaults.knowledge.budget_mode`, `plugin_platform.workspaces.<id>.knowledge.budget_mode` | `unlimited` or `shared` | `unlimited` | Knowledge audits, maintenance and knowledge comparisons use a separate ledger without a spending cap. Choose `shared` to use the background allowance. Both modes respect concurrency and provider limits. If the account changes before dispatch, the job defers. Sent requests settle on the original ledger. |
 | `plugin_platform.defaults.knowledge.primary_kb` | string | `"@aicr/plugin-knowledge-llm-wiki"` | Default primary knowledge base plugin ID |
 | `plugin_platform.defaults.knowledge.enabled_kbs` | string[] | `["@aicr/plugin-knowledge-llm-wiki"]` | Enabled knowledge base plugins for parallel retrieval and fusion |
 | `plugin_platform.defaults.knowledge.evaluation.shadow_kbs`, `plugin_platform.workspaces.<id>.knowledge.evaluation.shadow_kbs` | string[] | `[]` | Enabled knowledge bindings eligible for single-backend shadow retrieval. An empty list disables these comparisons. |
@@ -311,6 +312,7 @@ fields from `plugin_platform.defaults` while preserving all safety invariants.
 | `plugin_platform.workspaces.<id>.tgrep_enabled` | boolean | inherited | Set to `false` to start this workspace's Git searches with the pinned VCS scan. |
 | `plugin_platform.workspaces.<id>.svn_repositories` | map of repository ID to URL | empty | SVN repositories available to this workspace. Review requests may supply a numeric base revision and an optional repository-relative subpath. |
 | `plugin_platform.workspaces.<id>.p4_repositories` | map of repository ID to settings | empty | Approved P4 bindings. A binding supplies the server `port`, authenticated `user`, `depot_prefix`, and `stream_name`. |
+| `plugin_platform.workspaces.<id>.p4_repositories.<repo>.polling` | object | off | Check submitted changes every `interval_seconds` (60 to 86400, default 300). Optional `start_after` sets the exclusive initial baseline. Backlogs over 20 changes require explicit approval up to `catch_up_through`. |
 | `plugin_platform.workspaces.<id>.p4_repositories.<repo>.fixed_view` | object | depot prefix | Optional fixed view with an `aicr-fixed-*` client name, `mappings`, case handling in `insensitive`, and optional `limits` for imported paths and changelists. |
 | `plugin_platform.workspaces.<id>.webhooks[].provider` | enum | — | Use `github`, `gitea`, `gitlab`, `wecom`, `feishu`, `slack`, `discord`, or `telegram`. The route is `/webhooks/<workspace>/<provider>`. |
 | `plugin_platform.workspaces.<id>.webhooks[].secret_env` | string | — | Environment variable for the startup credential. For GitLab signatures, keep the `whsec_` prefix on the token. |

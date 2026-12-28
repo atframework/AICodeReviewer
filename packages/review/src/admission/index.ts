@@ -2,9 +2,11 @@ import {
   createSdkError,
   digestStructured,
   ErrorCode,
+  type Call,
   type WorkspaceUid,
 } from "@aicr/plugin-sdk";
 import type { ReviewIntent } from "@aicr/plugin-sdk/contracts/ingress";
+import type { StateStore } from "@aicr/plugin-sdk/contracts/storage";
 import type { RevisionSet } from "@aicr/plugin-sdk/contracts/source";
 
 export interface AdmissionKeys {
@@ -13,7 +15,24 @@ export interface AdmissionKeys {
 }
 
 export function computeSourceEventKey(workspaceUid: WorkspaceUid, intent: ReviewIntent): string {
-  return digestStructured([workspaceUid, intent.sourceInstanceId, intent.sourceEventId]);
+  const key = [workspaceUid, intent.sourceInstanceId, intent.sourceEventId];
+  // A submitted changelist can legitimately touch two configured projects.
+  if (intent.sourceInstanceId === "p4-hook") key.push(intent.repositoryId);
+  return digestStructured(key);
+}
+
+export async function readSourceAdmission(store: StateStore, workspace: WorkspaceUid, intent: ReviewIntent,
+  call: Call) {
+  const collection = "admission_source_event";
+  const current = await store.read<SourceEventAdmissionRecord>({ collection, key: computeSourceEventKey(workspace, intent) }, call);
+  if (current || intent.sourceInstanceId !== "p4-hook") return current;
+  // Pre-upgrade P4 receipts omitted the repository. Retain their payload
+  // conflict checks for the original project, without blocking a second one.
+  const key = digestStructured([workspace, intent.sourceInstanceId, intent.sourceEventId]);
+  const legacy = await store.read<SourceEventAdmissionRecord>({ collection, key }, call);
+  if (!legacy) return null;
+  const run = await store.read<{ intent: ReviewIntent }>({ collection: "review_run", key: legacy.value.runId }, call);
+  return run && run.value.intent.repositoryId !== intent.repositoryId ? null : legacy;
 }
 
 /**

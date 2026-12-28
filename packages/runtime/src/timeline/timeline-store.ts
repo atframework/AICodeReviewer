@@ -10,6 +10,8 @@ import {
 import type { ReusedAttemptOrigin, TimelineEventHeader, TimelineNodeState } from "@aicr/plugin-sdk/contracts/live";
 import type { BlobStore, StateCommit, StatePrecondition, StateStore } from "@aicr/plugin-sdk/contracts/storage";
 
+import { timelineSummary } from "./event-summary.js";
+
 const RUN_TIMELINE_META = "timeline_run_meta";
 const TIMELINE_EVENTS = "timeline_events";
 const TIMELINE_AUDIT = "timeline_access_audit";
@@ -255,6 +257,7 @@ export class TimelineStore {
     let bodyRef: string | undefined;
     let digest: string | undefined;
     let redactions: readonly string[] | undefined;
+    let summary: TimelineEventHeader["summary"];
     const contentVersions = [...latestMeta.contentVersions];
     const contentScopes = new Set(latestMeta.contentScopes);
 
@@ -268,6 +271,8 @@ export class TimelineStore {
         contentScopes.add(input.bodyScope);
       }
       const scrubbed = redactSecrets(input.content);
+      // A scoped body can be revoked independently of the enclosing run.
+      if (!input.bodyScope) summary = timelineSummary(input.type, scrubbed.redacted);
       const buf = Buffer.from(scrubbed.redacted, "utf8");
       digest = createHash("sha256").update(buf).digest("hex");
       const upload = await this.blobStore.begin(
@@ -303,6 +308,7 @@ export class TimelineStore {
       ...(bodyRef ? { bodyRef } : {}),
       ...(digest ? { digest } : {}),
       ...(redactions ? { redactions } : {}),
+      ...(summary ? { summary } : {}),
     };
 
     const eventKey = eventKeyFor(input.runId, nextSeq);

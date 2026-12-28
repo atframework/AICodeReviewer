@@ -8,6 +8,7 @@ import { renderAccess } from "./feedback-access.js";
 import { mountDiagramFeedback } from "./diagram-feedback.js";
 import { action, choice, el, object, table, valueText } from "./form-fields.js";
 import { renderHookTrials } from "./hook-trials.js";
+import { issueControls, issueMetrics } from "./issue-panel.js";
 import type { OpsPanelsContext } from "./ops-panels.js";
 
 const percent = (value: number | null) => value === null ? "—" : (value * 100).toFixed(1) + "%";
@@ -31,7 +32,8 @@ function issueAnalysis(card: AdminIssueCard, t: OpsPanelsContext["t"]) {
   const result = card.analysis;
   const view = el("div", { class: "issue-analysis" });
   if (card.status === "observing") view.append(el("p", { class: "muted" }, t("issue.observing_hint")));
-  const unknownDelivery = card.category === "delivery" && card.reasonCode === "unknown";
+  const unknownDelivery = card.category === "delivery" && card.reasonCode === "unknown" &&
+    !(result?.source === "evidence" && result.outcome === "recovered" && result.recovered === card.count);
   if (unknownDelivery) {
     view.append(el("p", { class: "pill-amber" }, t("issue.delivery_unknown")));
   }
@@ -45,6 +47,8 @@ function issueAnalysis(card: AdminIssueCard, t: OpsPanelsContext["t"]) {
   if (result.confidence !== undefined) facts.append(el("span", {}, t("ops.confidence") + " " + percent(result.confidence)));
   // A retry can succeed while its earlier send still awaits reconciliation.
   if (!unknownDelivery && result.recovered) facts.append(el("span", {}, t("issue.recovered") + " " + number(result.recovered)));
+  if (result.missing) facts.append(el("span", {}, t("issue.missing") + " " + number(result.missing)));
+  if (result.unverified) facts.append(el("span", {}, t("issue.unverified") + " " + number(result.unverified)));
   view.append(facts);
   if (result.pendingCost) view.append(el("p", { class: "pill-amber" },
     t("issue.pending") + " " + number(result.pendingCost) + " · " + t("issue.pending_hint")));
@@ -81,13 +85,15 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
   const search = document.querySelector<HTMLElement>("[data-search-status]")!;
   const periodOptions = ["24h", "7d", "30d"];
   let period = "24h";
-  let global = false;
+  let global = document.body.dataset.workspaceScope === "all";
   let auditType = "";
   let auditSearch = "";
   let auditFrom = "";
   let auditTo = "";
   let section = "results";
   let issueStatus: AdminIssueStatus | "all" = "open";
+  let wholeHistory = false;
+  const issueFilter = { source: "", severity: "", category: "", project: "", query: "" };
   let onlyReview = false;
   let controller: AbortController | undefined;
   let timer: number | undefined;
@@ -306,12 +312,17 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     root.append(button);
   }
 
-  async function issues(root: HTMLElement, data: AdminAnalyticsView, signal: AbortSignal, cursor = "") {
+  async function issues(root: HTMLElement, data: AdminAnalyticsView, signal: AbortSignal, cursor = "",
+    controls = issueControls(ctx, signal, global, () => { global = false; show("analytics"); })) {
     const query = issueQuery(workspace(), data, issueStatus, cursor);
+    if (wholeHistory) query.set("from", "0");
+    for (const [key, value] of Object.entries(issueFilter)) if (value) query.set(key, value);
     const res = await request<AdminDiagnosticsPage<AdminIssueCard>>("improvements?" + query, signal);
     if (!cursor) {
       root.replaceChildren(el("div", { class: "panel-bar" }, el("h3", { "data-testid": "issue-count" },
         t("issue.cards") + " · " + number(res.total)), el("span", { class: "muted" }, t("issue.window"))));
+      if (res.summary) root.append(issueMetrics(res.summary, Date.now(), t, reason => issueReason(reason, t)));
+      root.append(controls.batch);
       if (!res.items.length) root.append(el("p", { class: "muted" }, label("empty")));
     }
     for (const card of res.items) {
@@ -323,32 +334,12 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
         el("div", { class: "inline-form" }, when(card.firstAt), "—", when(card.lastAt)),
         issueAnalysis(card, t),
         el("details", {}, el("summary", {}, label("history")), ...card.history.map((item) =>
-          el("p", {}, when(item.at), " · ", [t("ops." + item.action), item.actor, item.note, item.verification, item.verifiedVersion].filter(Boolean).join(" · ")))));
-      if (ctx.canWrite() && card.workspaceUid === ctx.getWorkspace()) {
-        const [note, verification, version] = ["note", "verification", "verifiedVersion"].map((key) =>
-          el("input", { placeholder: label(key), "aria-label": label(key) }));
-        const status = el("span", { role: "status" });
-        const form = el("div", { class: "inline-form" }, note!, verification!, version!);
-        const actions = { resolve: "resolved", withdraw: "withdrawn", close: "closed" };
-        for (const [operation, statusAfter] of Object.entries(actions)) {
-          if (card.status === statusAfter) continue;
-          form.append(action(label(operation), async () => {
-            try {
-              await request("improvements/" + encodeURIComponent(card.cardId) + "/" + operation, signal, {
-                version: card.version, note: note!.value, ...(operation === "resolve" ? {
-                  verification: verification!.value, verifiedVersion: version!.value,
-                } : {}),
-              });
-              show("analytics");
-            } catch (e) { if (!signal.aborted) error(status, e); }
-          }));
-        }
-        block.append(el("details", { "data-testid": "issue-manual" }, el("summary", {}, t("issue.manual")),
-          el("p", { class: "muted" }, t("issue.resolve_hint")), form, status));
-      }
+          el("p", {}, when(item.at), " · ", [t("ops." + item.action), item.actor, item.guidance && t("issue.hint." + item.guidance),
+            item.note, item.verification, item.verifiedVersion].filter(Boolean).join(" · ")))));
+      controls.attach(block, card);
       root.append(block);
     }
-    more(root, res.next, (next) => issues(root, data, signal, next));
+    more(root, res.next, (next) => issues(root, data, signal, next, controls));
   }
 
   async function audit(root: HTMLElement, signal: AbortSignal, cursor = "") {
@@ -391,13 +382,44 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
     if (tab !== "overview" && (tab !== "analytics" || section === "results" || section === "issues")) filters.append(
       choice(label("scope"), [["local", ctx.getWorkspace()], ["all", label("all")]], global ? "all" : "local",
         (next) => { global = next === "all"; show(tab); }));
-    if (tab !== "audit") filters.append(choice(label("window"), periodOptions.map((key) => [key, label(key)]), period,
-      (value) => { period = value; show(tab); }));
+    if (tab !== "audit") {
+      const available = periodOptions.map(key => [key, label(key)] as const);
+      const issues = tab === "analytics" && section === "issues";
+      if (issues) available.push(["all", t("issue.allTime")]);
+      filters.append(choice(label("window"), available, issues && wholeHistory ? "all" : period, value => {
+        if (issues) wholeHistory = value === "all";
+        if (value !== "all") period = value;
+        show(tab);
+      }));
+    }
     if (tab === "analytics" && section === "issues") {
       const status = choice(t("issue.filter"), issueFilters.map((key) => [key, t("issue." + key)]), issueStatus,
         (value) => { issueStatus = value as typeof issueStatus; show(tab); });
       status.dataset.testid = "issue-filter";
       filters.append(status);
+      for (const [key, values, prefix] of [
+        ["source", ["review", "tools", "knowledge", "evaluation", "delivery"], "origin"],
+        ["category", ["model", "agent", "tool", "delivery", "loop_guard", "interruption", "queue"], "category"],
+        ["severity", ["high", "medium", "low"], "severity"],
+      ] as const) {
+        const name = t("issue." + key + "Filter");
+        filters.append(choice(name, [["", name], ...values.map(id => [id, t("issue." + prefix + "." + id)] as const)],
+          issueFilter[key], value => { issueFilter[key] = value; show(tab); }));
+      }
+      const inputs = (["project", "query"] as const).map(key => {
+        const name = t("issue." + key);
+        const input = el("input", { type: "search", placeholder: name, "aria-label": name, maxlength: "256" });
+        input.value = issueFilter[key];
+        return input;
+      });
+      const form = el("form", { class: "inline-form" }, ...inputs, el("button", { type: "submit" }, label("auditApply")));
+      form.onsubmit = e => {
+        e.preventDefault();
+        issueFilter.project = inputs[0]!.value.trim();
+        issueFilter.query = inputs[1]!.value.trim();
+        show(tab);
+      };
+      filters.append(form);
     }
     filters.append(action(t("app.refresh"), () => show(tab)));
     const content = el("div", { class: "stats-group" });
@@ -454,7 +476,8 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
         const endpoint = tab === "models" ? "models/telemetry" : "global/analytics";
         const local = tab === "overview" || tab === "analytics" && ["feedback", "review"].includes(section);
         const data = await request<AdminAnalyticsView>(endpoint + "?" + new URLSearchParams({
-          workspace: local ? ctx.getWorkspace() : workspace(), window: period }), signal);
+          workspace: local ? ctx.getWorkspace() : workspace(), window: period,
+          ...(tab === "analytics" && section === "issues" && { rangeOnly: "1" }) }), signal);
         content.replaceChildren();
         if (tab === "models") {
           filters.querySelector("time")?.remove();
@@ -485,9 +508,11 @@ export function mountAnalytics(ctx: OpsPanelsContext) {
 
   function clear() {
     auditSearch = auditType = auditFrom = auditTo = "";
-    global = false;
+    global = document.body.dataset.workspaceScope === "all";
     section = "results";
     issueStatus = "open";
+    wholeHistory = false;
+    Object.assign(issueFilter, { source: "", severity: "", category: "", project: "", query: "" });
     onlyReview = false;
     controller?.abort();
     clearTimeout(timer);

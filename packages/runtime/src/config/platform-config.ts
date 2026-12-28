@@ -80,7 +80,11 @@ const hostConfigSchema = z.object({
   lockfile: z.string().min(1).default("./plugins.lock.json"),
   artifact_dir: z.string().min(1).default("./plugin-artifacts"),
   tgrep_executable: z.string().min(1).optional(),
-  issue_diagnosis: z.strictObject({ enabled: z.boolean(), daily_cost_micros: z.number().int().nonnegative().optional() }).optional(),
+  issue_diagnosis: z.strictObject({
+    enabled: z.boolean(),
+    daily_cost_micros: z.number().int().nonnegative().optional(),
+    auto_repair: z.array(z.enum(["model_receipts", "delivery_receipts", "queue_receipts"])).optional(),
+  }).optional(),
   excluded_push_branches: z.array(z.string().regex(/^(?!refs\/)\S+$/u)).optional(),
   model_bindings: z.record(z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/u), modelBindingSchema).optional(),
   local_review_operators: z.record(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u), z.strictObject({
@@ -500,6 +504,11 @@ const workspaceOverrideSchema = z.object({
     user: z.string().min(1),
     depot_prefix: z.string().regex(/^\/\/[^\s#@*%]+$/u),
     stream_name: z.string().min(1),
+    polling: z.strictObject({
+      interval_seconds: z.number().int().min(60).max(86400).default(300),
+      start_after: z.number().int().nonnegative().max(2147483647).optional(),
+      catch_up_through: z.number().int().positive().max(2147483647).optional(),
+    }).optional(),
     fixed_view: z.strictObject({
       client: z.string().regex(/^aicr-fixed-[a-z0-9]+$/u),
       insensitive: z.boolean().default(false),

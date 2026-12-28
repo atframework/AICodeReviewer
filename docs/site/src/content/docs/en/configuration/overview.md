@@ -254,9 +254,9 @@ published to the database are sealed with AES-256-GCM before they are persisted 
 revisions and runtime snapshots only ever hold ciphertext — using the deployment-owned
 `AICR_CONFIG_SECRETS_KEY` (32 bytes, hex or base64; generate one with
 `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`).
-Publishing a literal without that key fails closed with `secrets_key_missing`;
-configurations that only use env references need no key. `AICR_CONFIG_SECRETS_KEY_PREVIOUS`
-lists retired keys (decrypt-only) so rotation never strands historical revisions.
+Publishing a literal requires a valid key. Configurations that only use env references
+need no key. The service uses only the active key. Back up each previous key
+separately so that you can restore matching revisions.
 Credential-bearing URLs, `private_key_path` and unregistered credential-named keys are
 still rejected. Masked fields survive edits untouched (omitting a masked field keeps the
 stored value; an explicit `null` clears it). Validation and restore authenticate
