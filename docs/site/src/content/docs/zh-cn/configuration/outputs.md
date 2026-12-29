@@ -100,7 +100,7 @@ AICR 按风险从高到低选择最多三个有可核实关系的问题。一张
 | --- | --- | --- |
 | GitHub 和 GitLab 评论及托管工单 | 在正文中嵌入 Mermaid | 选 `ascii` 强制使用文字图。 |
 | Gitea | 文字图 | 确认仓库支持渲染后可选 `mermaid`。 |
-| 飞书 Webhook | 上传应用可用时发一条图文卡片 | 未配置应用时在摘要内附文字图。 |
+| 飞书应用或 Webhook | 上传应用可用时发一条图文卡片 | 未配置应用时在摘要内附文字图。 |
 | 企业微信群机器人 | 正文确认后再发 PNG 原图 | 设置 `max_messages: 1` 后在摘要内附文字图。 |
 | Slack、Discord 和 Telegram | 一条摘要内附文字图 | 选 `"off"` 关闭。 |
 
@@ -130,6 +130,10 @@ plugin_platform:
 ```
 
 ### 授权飞书上传
+
+使用应用机器人时，将示例的 `webhook_url_env` 和可能配置的签名密钥替换为 `feishu_app`。其中 `app_id`、`app_secret_env` 和 `tenant_id` 与上传应用一致，`chat_id` 填写已核实的内部群 ID。应用需要发消息、读取群信息、确认入群状态及上传图片的权限。此方式直接核对内部群。
+
+使用群自定义机器人 Webhook 配合独立上传应用时，按以下步骤授权。
 
 1. 在 Webhook 所属租户为自建应用启用[机器人](https://open.feishu.cn/document/client-docs/bot-v3/obtain-bot-info.md)。给应用授予[图片上传](https://open.feishu.cn/document/server-docs/im-v1/image/create.md)权限 `im:resource:upload` 或 `im:resource`，在通道中填写已获准的权限。
 2. 授予 `tenant:tenant:readonly` 权限以[查询租户](https://open.feishu.cn/document/server-docs/tenant-v2/query.md)，在 `tenant_id` 填写实际的 `tenant_key`。AICR 在发送时获取[租户令牌](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal.md)，核对租户和机器人状态后才会上传图片。

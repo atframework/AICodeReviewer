@@ -391,6 +391,12 @@ export const IM_WEBHOOK_OUTPUT_PLUGIN = {
   WeCom: "@aicr/plugin-integration-wecom",
 } as const;
 
+const feishuIdentity = {
+  app_id: z.string().regex(/^cli_[A-Za-z0-9_-]{1,96}$/u),
+  tenant_id: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u),
+  app_secret_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+};
+
 const workspaceOutputChannelSchema = z.object({
   id: z.string().min(1),
   enabled: z.boolean().default(true),
@@ -401,9 +407,7 @@ const workspaceOutputChannelSchema = z.object({
     labels: z.enum(["symbols", "masked"]).optional(),
     max_messages: z.union([z.literal(1), z.literal(2)]).optional(),
     feishu_upload: z.strictObject({
-      app_id: z.string().regex(/^cli_[A-Za-z0-9_-]{1,96}$/u),
-      tenant_id: z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/u),
-      app_secret_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+      ...feishuIdentity,
       scope: z.enum(["im:resource:upload", "im:resource"]),
     }).optional(),
   }).optional(),
@@ -416,6 +420,10 @@ const workspaceOutputChannelSchema = z.object({
   endpoint: z.string().url().optional(),
   webhook_url_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
   webhook_signing_secret_env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/u).optional(),
+  feishu_app: z.strictObject({
+    ...feishuIdentity,
+    chat_id: z.string().regex(/^oc_[A-Za-z0-9_-]{1,96}$/u),
+  }).optional(),
   telegram_chat_id: z.string().regex(/^-?[1-9][0-9]{0,15}$/u)
     .refine((id) => Math.abs(Number(id)) < 2 ** 52, "errors.output_im_webhook_channel_invalid").optional(),
   repository_id: z.string().regex(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/u).optional(),
@@ -434,6 +442,18 @@ const workspaceOutputChannelSchema = z.object({
   if (channel.diagram && ((channel.diagram.max_messages === 2 && channel.plugin_id !== IM_WEBHOOK_OUTPUT_PLUGIN.WeCom) ||
       (channel.diagram.feishu_upload && (!isImWebhook || channel.plugin_id !== IM_WEBHOOK_OUTPUT_PLUGIN.Feishu)))) {
     ctx.addIssue({ code: "custom", path: ["diagram"], message: "errors.invalid_diagram_channel" });
+  }
+  if (channel.feishu_app) {
+    const app = channel.feishu_app;
+    const upload = channel.diagram?.feishu_upload;
+    if (!isImWebhook || channel.plugin_id !== IM_WEBHOOK_OUTPUT_PLUGIN.Feishu || channel.webhook_url_env ||
+        channel.webhook_signing_secret_env || channel.telegram_chat_id || channel.endpoint || channel.mode ||
+        channel.repository_id || channel.token_env || channel.status_endpoint || channel.reconcile_enabled ||
+        channel.app_id || channel.private_key_env || channel.allow_private_network || channel.script_path || channel.sha256 ||
+        (upload && (upload.app_id !== app.app_id || upload.tenant_id !== app.tenant_id || upload.app_secret_env !== app.app_secret_env))) {
+      ctx.addIssue({ code: "custom", path: ["feishu_app"], message: "errors.output_im_webhook_channel_invalid" });
+    }
+    return;
   }
   if (isImWebhook || channel.webhook_url_env || channel.webhook_signing_secret_env || channel.telegram_chat_id) {
     if (!isImWebhook || !channel.webhook_url_env || channel.endpoint || channel.repository_id ||

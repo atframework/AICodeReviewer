@@ -2218,6 +2218,11 @@ plugin_platform:
         });
         expect(response.status).toBe(200);
         const body = await response.json() as { audits: readonly Record<string, unknown>[] };
+        // Unit receipts precede the scheduler commit and queue ack. Moving
+        // the fake clock by 31 days between them expires the worker's lease.
+        const active = await platform.storage.queue.inspect!({ workspaceUid: workspace, status: "running" },
+          makeCall(workspace, clock.now()));
+        if (active.items.some((job) => job.topic === "knowledge.audit")) return undefined;
         return body.audits[0];
       };
       await expect.poll(getProgress, { timeout: 7_000 }).toEqual(expect.objectContaining({
@@ -3618,7 +3623,7 @@ ${fullPair ? `      outputs:
         return runId;
       }
       async function summaryVersions() {
-        if (reverse && !fullPair) await advanceFirstDeferral();
+        if (reverse && !fullPair) await advanceBackgroundDeferral();
         const { items } = await platform.storage.stateStore.scan<{
           readonly workspaceUid: string; readonly blobVersion: string; readonly sourceGeneration: number; readonly scopeUid: string; readonly skillUid: string;
         }>({
@@ -3690,13 +3695,15 @@ ${fullPair ? `      outputs:
         expect(independentAudits[0]).not.toContain("Private scope");
         return;
       }
-      // Summary generation can occupy background capacity while the seed
-      // is admitted. Only the fixture clock can make a deferred job due.
-      async function advanceFirstDeferral() {
+      // Summary generation can still own capacity at the first retry.
+      // Advance the frozen clock to the earliest actual model deferral,
+      // including later attempts, without advancing unrelated retries.
+      async function advanceBackgroundDeferral() {
         const queue = await platform.storage.queue.inspect!({ workspaceUid: workspace, status: "retrying" }, call);
-        const deferred = queue.items.find((job) => job.attempts === 1 && job.lastReason === BACKGROUND_MODEL_DEFERRED &&
-          (job.topic === "review.evaluate" || job.topic === "review.execute_comparison" || job.topic === "skills.refresh_summaries"));
-        if (deferred) reviewClock = Math.max(reviewClock, deferred.dueAt);
+        const due = queue.items.filter((job) => job.lastReason === BACKGROUND_MODEL_DEFERRED &&
+          (job.topic === "review.evaluate" || job.topic === "review.execute_comparison" || job.topic === "skills.refresh_summaries"))
+          .map((job) => job.dueAt);
+        if (due.length) reviewClock = Math.max(reviewClock, Math.min(...due));
       }
       if (fullPair) {
         const day = "2026-06-01";
@@ -3713,7 +3720,7 @@ ${fullPair ? `      outputs:
         })] : [];
         if (reverse) {
           await expect.poll(async () => {
-            await advanceFirstDeferral();
+            await advanceBackgroundDeferral();
             return (await operations()).evaluation.filter(({ kind }) => kind === "skill_full_review");
           }, { timeout: 8_000 }).toEqual(seedEvaluation);
         }
@@ -3778,7 +3785,7 @@ ${fullPair ? `      outputs:
           if (!text.includes('"group":"rules"')) continue;
           expect(events.some(({ type }) => type === "skills.selection_request")).toBe(false);
           await expect.poll(async () => {
-            await advanceFirstDeferral();
+            await advanceBackgroundDeferral();
             const response = await fetch(`${platform.url}/api/admin/operations`, { headers: adminHeaders });
             const { evaluation } = await response.json() as { evaluation: readonly Record<string, unknown>[] };
             return evaluation;
@@ -3799,7 +3806,7 @@ ${fullPair ? `      outputs:
           };
           await review(firstVersion, "revoked-shadow-snapshot");
           await expect.poll(async () => {
-            await advanceFirstDeferral();
+            await advanceBackgroundDeferral();
             const { evaluation } = await (await fetch(`${platform.url}/api/admin/operations`, { headers: adminHeaders })).json() as {
               evaluation: readonly { arm: string; unavailable: number }[];
             };

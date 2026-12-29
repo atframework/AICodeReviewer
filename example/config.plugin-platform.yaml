@@ -486,6 +486,20 @@ plugin_platform:
           #       tenant_id: tenant_example
           #       app_secret_env: AICR_PAYMENTS_FEISHU_APP_SECRET
           #       scope: im:resource:upload
+          # 飞书应用方式与上面的 Webhook 方式二选一。tenant_id 取已核实的内部群租户标识。
+          # - id: payments-feishu-app
+          #   plugin_id: "@aicr/plugin-integration-feishu"
+          #   feishu_app:
+          #     app_id: cli_example
+          #     tenant_id: tenant_example
+          #     chat_id: oc_example
+          #     app_secret_env: AICR_PAYMENTS_FEISHU_APP_SECRET
+          #   diagram:
+          #     feishu_upload:
+          #       app_id: cli_example
+          #       tenant_id: tenant_example
+          #       app_secret_env: AICR_PAYMENTS_FEISHU_APP_SECRET
+          #       scope: im:resource:upload
           # Slack 摘要通道。配置凭据后再启用。
           - id: payments-slack-summary
             # Discord 改用 @aicr/plugin-integration-discord。

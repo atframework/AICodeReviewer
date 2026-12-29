@@ -12,6 +12,14 @@ WeCom sends text followed by a transparent PNG after confirmation. Use `diagram.
 
 Only a previously confirmed image for the same PR, channel and binding can be omitted. Text still goes out each round. Uncertain writes are never repeated to obtain a different format. Use the [report view](design/plugin-platform/review-diagram.md) to inspect the delivered format, evidence at a fixed revision, and separate diagram feedback.
 
+### Feishu application and custom bot delivery
+
+Select one Feishu transport per channel in `plugin_platform.workspaces.<workspace>.outputs.channels`. For a custom bot, set `webhook_url_env` and optionally `webhook_signing_secret_env`. For an application, set `feishu_app` with `app_id`, `app_secret_env`, `tenant_id` (the internal chat's tenant key) and `chat_id` (an `oc_` ID). Keep the secret in the named environment variable. The app needs permission to send messages, read the chat and check membership.
+
+Before each upload or [message](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/create), AICR checks that the group is internal, belongs to the pinned tenant and includes the active bot. This route does not query enterprise details. A confirmed send needs a successful business response with the expected chat and a message ID. To send image cards, add `diagram.feishu_upload` with the same app, tenant and secret reference plus the granted upload scope. Webhook delivery with a separate upload app still checks its tenant via enterprise details.
+
+WeCom, Slack and Discord have built-in webhook outputs. Telegram accepts a Bot API send URL and `telegram_chat_id`. A webhook binding alone does not restore legacy application senders, persistent bot connections, command subscriptions or directory synchronization. Verify inbound and outbound support independently.
+
 ### Feishu custom bot receipts
 
 The [Feishu webhook protocol](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot) uses a numeric business code inside HTTP 200. AICR accepts `code: 0` or, when `code` is absent, the legacy pair `StatusCode: 0` and `StatusMessage: "success"`. Acknowledgement alone does not identify a message for reply matching. The application message API also requires `data.message_id`.

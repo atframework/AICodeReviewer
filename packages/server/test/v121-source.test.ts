@@ -183,7 +183,12 @@ it("S01 admits signed sibling deliveries, replays by ID and scopes Git failures 
     })).status).toBe(403);
     expect(spawnSync("git", ["cat-file", "-e", after], { cwd: local, windowsHide: true }).status).not.toBe(0);
     const deliveries = await Promise.all([post("branch", "refs/heads/main", head), post("tag", tag, after)]);
-    expect(deliveries.map((item) => item.status)).toEqual([202, 202]);
+    expect(deliveries.map((item) => item.status).sort()).toEqual([200, 202]);
+    const admissions = await server.storage.stateStore.scan<{ runId: string; pushRef: string }>(
+      { collection: "admission_source_event" }, createTestCall());
+    expect(admissions.items.map(({ value }) => value.pushRef).sort()).toEqual(["refs/heads/main", tag]);
+    expect(new Set(admissions.items.map(({ value }) => value.runId)).size).toBe(1);
+    expect((await server.storage.stateStore.scan({ collection: "review_run" }, createTestCall())).items).toHaveLength(1);
     expect((await post("tag", tag, after)).status).toBe(200);
     expect((await post("tag", tag, head)).status).toBe(409);
     const fetched = vi.spyOn(AbortSignal, "timeout");

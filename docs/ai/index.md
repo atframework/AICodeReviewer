@@ -104,6 +104,8 @@ HTTP 入口的跨主机 Git 对象留存与恢复待公网样本。Prometheus �
 
 企业微信、飞书及 Slack、Discord、Telegram 的既定真实平台验收已由用户确认完成。[企业微信与飞书记录](milestones/M38.md) · [Slack、Discord 和 Telegram 记录](milestones/M39.md#用户确认的真实平台验收)
 
+下一轮按[工单详情与 IM 通知](../../Plan.md#工单详情与-im-通知)核对工单去重、摘要链接、单份报告授权和飞书业务回执。
+继续核对插件平台与旧版的企业微信应用和智能机器人、Slack 应用及 Socket Mode、Discord Bot、Telegram 收发与目录能力。按通道分别验证真实回执、图片和入站命令。跟踪同提交多引用的评审次数与增量验证的证据命中和遗漏情况。
 IM 任务进度和验收条件见 [Plan.md](../../Plan.md)，接口边界见
 [IM 实施规范](../design/im-implementation-spec.md)，外部协议见[来源记录](sources/im-integrations.md)。
 [评审结果与投递 Hook 调度](../design/plugin-platform/result-delivery-hooks.md)已接入正式评审和投递。以[阶段记录](milestones/review-hooks-and-diagrams.md)中的双库接管用例为基线，新增媒体操作时继续核对每次写入的准备、发送、回执与对账。

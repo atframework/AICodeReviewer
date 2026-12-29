@@ -47,6 +47,8 @@ export function computeAdmissionKeys(input: {
   readonly intent: ReviewIntent;
   readonly revisions: RevisionSet;
   readonly outputScopeDigest?: string;
+  /** Only signed automatic Git pushes can share a resolved commit across refs. */
+  readonly pushScope?: string;
 }): AdmissionKeys {
   const { workspaceUid, authScopeDigest, intent, revisions } = input;
   const sourceEventKey = computeSourceEventKey(workspaceUid, intent);
@@ -59,7 +61,11 @@ export function computeAdmissionKeys(input: {
     sourceRepo: intent.sourceRepositoryId ?? intent.repositoryId,
     viewDigest: revisions.viewDigest,
     targetKind: intent.targetKind,
-    targetId: intent.targetId,
+    // A signed tag's targetId can be the annotated tag object. Resolve it
+    // before comparing changes. Independent delivery IDs retain their own receipts.
+    targetId: input.pushScope && !isExplicitRereview && revisions.kind === "git" &&
+      intent.targetKind === "push" && intent.action === "review" && !intent.isFork && !revisions.isFork
+      ? { pushScope: input.pushScope } : intent.targetId,
     changeOpenSeq: intent.changeOpenSeq ?? 1,
     baseRevision: revisions.baseRevision ?? "",
     headRevision: revisions.headRevision,
@@ -74,6 +80,7 @@ export function computeAdmissionKeys(input: {
 
 export interface SourceEventAdmissionRecord {
   readonly sourceEventKey: string;
+  readonly pushRef?: string;
   readonly payloadDigest: string;
   readonly runId: string;
   readonly acceptedAt: number;

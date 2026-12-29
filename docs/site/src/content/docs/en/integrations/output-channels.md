@@ -9,6 +9,12 @@ through AICR's tools, never through free-form agent stdout. The same reported
 problem renders cleanly as a VCS line comment, an issue entry, or an IM summary
 card.
 
+## Feishu application and custom bot delivery
+
+Select one Feishu transport per channel in `plugin_platform.workspaces.<workspace>.outputs.channels`. For a custom bot, set `webhook_url_env` and optionally `webhook_signing_secret_env`. For an application, set `feishu_app` with `app_id`, `app_secret_env`, `tenant_id` (the internal chat's tenant key) and `chat_id` (an `oc_` ID). Keep the secret in the named environment variable. The app needs permission to send messages, read the chat and check membership.
+
+Before each upload or [message](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/create), AICR checks that the group is internal, belongs to the pinned tenant and includes the active bot. This route does not query enterprise details. A confirmed send needs a successful business response with the expected chat and a message ID. To send image cards, add `diagram.feishu_upload` with the same app, tenant and secret reference plus the granted upload scope. Webhook delivery with a separate upload app still checks its tenant via enterprise details.
+
 ## Automatic batch recovery
 
 Automatic commit batches persist analysis results and per-channel receipts.

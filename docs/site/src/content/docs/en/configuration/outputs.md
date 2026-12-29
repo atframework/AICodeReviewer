@@ -120,7 +120,7 @@ AICR selects up to three findings with verified relationships, starting with the
 | --- | --- | --- |
 | GitHub and GitLab comments and managed issues | Mermaid in the message | `ascii` forces a text diagram. |
 | Gitea | Text diagram | Choose `mermaid` only after checking the repository's renderer. |
-| Feishu webhook | One card with text and an image when the upload app is available | Without the app, include a text diagram in the summary. |
+| Feishu application or webhook | One card with text and an image when the upload app is available | Without the app, include a text diagram in the summary. |
 | WeCom group webhook | The original PNG follows a confirmed summary | With `max_messages: 1`, include a text diagram in the summary. |
 | Slack, Discord and Telegram | One summary with a text diagram | Disable it with `"off"`. |
 
@@ -150,6 +150,10 @@ plugin_platform:
 ```
 
 ### Authorize Feishu uploads
+
+For an application bot, replace `webhook_url_env` and any signing key with `feishu_app`. Set `app_id`, `app_secret_env` and `tenant_id` to the upload application's values and add the verified internal group as `chat_id`. The bot needs permission to send messages, read the group, check membership and upload the image. This mode checks the internal group directly.
+
+For a custom bot webhook with a separate upload application, follow these steps.
 
 1. Enable the [bot](https://open.feishu.cn/document/client-docs/bot-v3/obtain-bot-info.md) on a custom app in the webhook's tenant. Grant [image upload](https://open.feishu.cn/document/server-docs/im-v1/image/create.md) with `im:resource:upload` or `im:resource`. Configure the granted scope on the channel.
 2. Grant `tenant:tenant:readonly` for [tenant verification](https://open.feishu.cn/document/server-docs/tenant-v2/query.md). Use the actual `tenant_key` for `tenant_id`. AICR obtains a [tenant token](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal.md) at dispatch and checks the tenant and bot status before sending any image bytes.

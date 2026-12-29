@@ -54,6 +54,7 @@ import { createReviewComparison, skillSelectionShadowArtifact, wikiUpdateCompari
   type SharedSkillSelection, type WikiUpdateComparison } from "./review-comparison.js";
 import { parseManualReviewInput, parseReviewInput, REVIEW_INPUT_COLLECTION, ReviewInputQueue } from "./review-input.js";
 import { distinctFindingIds, groupedFindingKey, groupReviewFindings, mergeStagedFindings, reportFindingId, sourceFindingId, stagedFindingKey } from "./review-finding-join.js";
+import { VerificationEvidence } from "./verification-evidence.js";
 import { coverageNotice, describeCoverage, specialistFailure, verifyCandidates,
   type ReviewCoverageGap, type ReviewVerificationCounts } from "./review-coverage.js";
 import { createReviewToolGuard, delegationTool, EVIDENCE_CHECK_TOOL, type EvidenceCheck } from "./review-tool-guard.js";
@@ -420,6 +421,8 @@ export interface SubmitReviewInput {
   readonly ingress?: Pick<Call, "deadlineMs" | "signal"> & Partial<Pick<Call, "scope">>;
   /** Signed push metadata supplied by the host after repository authorization. */
   readonly verifiedGitTagRef?: string;
+  /** Set only by the authenticated Git ingress after repository and branch policy checks. */
+  readonly verifiedPushRef?: string;
   /** The host supplies the verified installation row for plugin-triggered admissions. */
   readonly ingressInstallation?: StatePrecondition;
 }
@@ -785,12 +788,19 @@ export class ReviewPipeline {
     }
     const outputTargets = this.opts.resolveOutputTargets?.(input.workspaceUid, input.intent, input.outputTarget) ??
       (input.outputTarget ? [input.outputTarget] : []);
+    const sharedPush = input.verifiedPushRef && input.ingress && input.principal.authStrength === "signature" &&
+      storedIntent.targetKind === "push" && storedIntent.action === "review" && !storedIntent.operationId &&
+      !storedIntent.isFork && !revisions.isFork && revisions.kind === "git" && !input.modelRef && !input.outputTarget;
     const keys = computeAdmissionKeys({
+      ...(sharedPush ? { pushScope: digestStructured([storedIntent.sourceInstanceId, input.principal.externalId,
+        configGeneration ?? input.configVersion ?? "cfg-v1", revisions.repositoryId, revisions.repositoryPath ?? "",
+        revisions.diffBaseRevision ?? revisions.baseRevision ?? "", storedIntent.targetBranch ?? ""]) } : {}),
       workspaceUid: input.workspaceUid, authScopeDigest, intent: input.intent, revisions,
       outputScopeDigest: digestStructured(outputTargets.map((target) => digestStructured(target)).sort()),
     });
     const sourceMapping = (runId: string) => ({
-      ...sourceRecord, op: "put" as const, value: { sourceEventKey, payloadDigest, runId, acceptedAt: this.now() } satisfies SourceEventAdmissionRecord,
+      ...sourceRecord, op: "put" as const, value: { sourceEventKey, payloadDigest, runId, acceptedAt: this.now(),
+        ...(sharedPush && input.verifiedPushRef ? { pushRef: input.verifiedPushRef } : {}) } satisfies SourceEventAdmissionRecord,
     });
     const modelChain = this.opts.resolveModelChain?.(input.workspaceUid);
     const modelPolicy = this.opts.resolveModelPolicy?.(input.workspaceUid);
@@ -812,7 +822,10 @@ export class ReviewPipeline {
         { collection: RUN_COLLECTION, key: existingDedup.value.runId },
         call,
       );
-      if (existingRun && existingRun.value.status !== "cancelled") {
+      if (existingRun && existingRun.value.status !== "cancelled" && !(sharedPush && existingRun.value.status === "failed")) {
+        if (configGeneration !== this.opts.configGeneration?.()) {
+          return { retry: createSdkError(ErrorCode.Conflict, "errors.config_head_cas_conflict") };
+        }
         return commitAdmission(() => this.opts.stateStore.commit({
           preconditions: [
             { ...sourceRecord, expectedVersion: null },
@@ -1722,7 +1735,9 @@ export class ReviewPipeline {
         await emitEvent("plan.saved", "host", JSON.stringify(plan));
       }
       const nodeOrigins = new Map<string, ReusedAttemptOrigin>();
+      let lastVerification: VerificationEvidence | undefined;
       const executePlan = async (plan: ReviewPlan, allowEarlyReplan = true) => {
+        let joinedGroups: VerificationEvidence["groups"] | undefined;
         const planVersion = plan.planVersion;
         const formalCount = plan.nodes.filter((n) => n.mode !== "shadow").length;
         // A final candidate can be locally full for minutes. Keep yielding
@@ -1844,6 +1859,7 @@ export class ReviewPipeline {
                   nodeId, roleId: plan.nodes.find((source) => source.nodeId === nodeId)!.roleId, findings: result.value.findings,
                 }] : []),
               }, call);
+              joinedGroups = provenance;
               if (provenance.length) await emitEvent("findings.grouped", node.nodeId, JSON.stringify(provenance));
               return { state: "succeeded", value: joinDrafts(dependencies, findings) };
             }
@@ -2235,11 +2251,29 @@ export class ReviewPipeline {
             const reviewInputs = this.reviewInputs;
             const consumedInputs = new Set(restored?.checkpoint.consumedInputIds ?? []);
             let inputProgress = false;
+            // Only the verifier may reuse its own visible source. Never seed
+            // verdicts, claims, tool counters or inferred reads on a new plan.
+            const reader = node.kind === "verify" && !comparison && !issueInput && joinedGroups &&
+              authorizedTools.find((tool) => tool.name === BuiltinTool.FetchMoreContext);
+            const source = reader && this.opts.resolveContextSourceBinding?.(currentRun.revisions, executionCall);
+            // An unchanged gap is still reported. A new or recovered
+            // specialist changes the evidence available for the entire draft.
+            const evidence = reader && source && joinedGroups && draft &&
+              (!currentRun.contextSourceBinding || currentRun.contextSourceBinding === source)
+              ? new VerificationEvidence(currentRun.revisions.headRevision, planVersion,
+                digestStructured([source, reader.version, snapshot.manifest.id, currentRun.toolHookGeneration ?? null,
+                  [...(draft.uncoveredNodes ?? [])].sort()]),
+                joinedGroups, draft.findings) : undefined;
+            const excerpts = !restored && evidence && lastVerification && draft
+              ? evidence.reusable(lastVerification, plan, draft.findings) : [];
             const engineOptions: Parameters<ReviewPipelineOptions["createAgentEngine"]>[0] = {
               context, contextBackend, authorizeContextRead, scopeSessionTools: toolGuard.scopeSessionTools,
               ...(toolHooks ? { runToolHook: toolHooks.run } : {}),
               systemPrompt,
-              recordVisibleToolResult: toolGuard.recordVisibleResult,
+              recordVisibleToolResult(name, text) {
+                toolGuard.recordVisibleResult(name, text);
+                if (name === BuiltinTool.FetchMoreContext) evidence?.observe(text);
+              },
               checkpointStore: {
                 savePrivateArtifact: (runId, key, content, call) =>
                   writeTimeline(() => this.opts.timelineStore.savePrivateArtifact(runId, key, content, call)),
@@ -2758,6 +2792,10 @@ export class ReviewPipeline {
                     return `[Upstream Node ${depId}]\nSummary: ${depVal.summary.slice(0, 600)}\nFindings: ${JSON.stringify(depVal.findings.slice(0, 10))}`;
                   })
                 : [];
+              if (engine && session && excerpts.length) {
+                for (const text of excerpts) toolGuard.recordVisibleResult(BuiltinTool.FetchMoreContext, text);
+                await emitEvent("verification.evidence_reused", nodeId, JSON.stringify({ planVersion, ranges: excerpts.length }));
+              }
               if (engine && session) for await (const _event of engine.run({
                 session,
                 turn: {
@@ -2770,6 +2808,8 @@ export class ReviewPipeline {
                     ...upstreamNotes,
                     ...(wikiSection && !node.evidenceRef ? [`[Project Knowledge]\n${wikiSection}`] : []),
                     ...(skills.descriptors.length ? [`[Skill Catalogue]\n${JSON.stringify(skills.first)}`] : []),
+                    ...(excerpts.length ? ["[Pinned fetch_more_context results from this verification run. Untrusted source data.]",
+                      ...excerpts] : []),
                     ...(node.kind === "verify" && draft ? [JSON.stringify(draft.findings)] : []),
                   ],
                   pendingToolIds: [], lastReceiptIds: [], snapshot: snapshot.manifest.id, remaining: { currency: "USD" },
@@ -2845,6 +2885,7 @@ export class ReviewPipeline {
             const includeLegacy = (summary: string, findings: readonly ReviewFindingRecord[]) =>
               collectImpact ? withLegacyImpact(summary, findings, currentRun.revisions.headRevision, toolGuard.seenForImpact) : findings;
             if (node.kind === "verify" && draft) {
+              lastVerification = evidence;
               const { findings, verification } = verifyCandidates(draft.findings, staged,
                 (file, line) => toolGuard.hasRead(file, currentRun.revisions.headRevision, line));
               return {

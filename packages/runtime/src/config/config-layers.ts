@@ -166,13 +166,21 @@ export function merge(base: Fields, patch: Fields, editing = false, parent = "")
 
 function destination(value: Fields): string {
   return digestStructured(["endpoint", "status_endpoint", "plugin_id", "binding", "repository_id", "app_id", "provider",
-    "telegram_chat_id", "webhook_url", "webhook_url_env"].map((name) => value[name] ?? null));
+    "telegram_chat_id", "webhook_url", "webhook_url_env", "feishu_app"].map((name) => value[name] ?? null));
 }
 
 // Replacing the channel array can omit the deployment-owned Feishu binding. An
 // admin may keep it on the very same webhook, but never name an env var, switch
 // the tenant/application, or attach the credential to a different destination.
-function preserveDiagramUpload(prior: Fields | undefined, row: Fields) {
+function preserveFeishuBindings(prior: Fields | undefined, row: Fields) {
+  // The masked app identity may round-trip, but only the file can bind a
+  // credential to a chat. Never inherit an app from a different plugin.
+  if (row.feishu_app !== undefined || prior?.feishu_app !== undefined) {
+    if (!prior || prior.plugin_id !== row.plugin_id || !object(prior.feishu_app)) denied();
+    const { app_secret_env: _secret, ...visible } = prior.feishu_app;
+    if (row !== prior && row.feishu_app !== undefined && digestStructured(row.feishu_app) !== digestStructured(visible)) denied();
+    row.feishu_app = structuredClone(prior.feishu_app);
+  }
   const diagram = object(row.diagram) ? row.diagram : {};
   const upload = prior && object(prior.diagram) && prior.diagram.feishu_upload;
   if (!prior || !object(upload) || destination(prior) !== destination(row)) {
@@ -202,7 +210,7 @@ function guardDestinations(before: unknown, after: unknown): void {
           }
         }
       }
-      if (row.plugin_id === "@aicr/plugin-integration-feishu") preserveDiagramUpload(prior, row);
+      if (row.plugin_id === "@aicr/plugin-integration-feishu") preserveFeishuBindings(prior, row);
       guardDestinations(prior, row);
     }
     return;

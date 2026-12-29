@@ -345,10 +345,14 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.mode` | enum | `auto` | 按通道选择[评审图示](/zh-cn/configuration/outputs/#评审图示)格式。关闭时在 YAML 中写 `"off"`。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | `symbols` | 群消息、仓库评论和工单图示保留代码标识符。选 `masked` 可用别名代替表和字段，缩短函数名。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.max_messages` | integer | 按通道 | 包含正文。企业微信群机器人可用 `1` 或 `2`，默认 `2`。其他通道只允许 `1`。 |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | 以 `cli_` 开头的飞书自建应用 ID。应用必须在 Webhook 所属租户启用机器人。 |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | 预期的飞书 `tenant_key`。应用需要 `tenant:tenant:readonly` 权限核对租户。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.app_id` | string | — | 以 `cli_` 开头的飞书应用 ID。应用通道不配置 Webhook 凭据。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.tenant_id` | string | — | 内部群核实过的 `tenant_key`，发送前会再次校验。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.app_secret_env` | string | — | 存放应用密钥的部署环境变量名，图片上传使用相同绑定。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.chat_id` | string | — | 以 `oc_` 开头的内部群 ID。机器人必须已启用且在群内。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | 以 `cli_` 开头的飞书自建应用 ID。应用必须在目标租户启用机器人。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | 预期的飞书 `tenant_key`。Webhook 上传需要 `tenant:tenant:readonly`，应用通道直接核对内部群。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_secret_env` | string | — | 存放应用密钥的环境变量名。应用密钥与 Webhook 签名密钥分开保存。 |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.scope` | enum | — | 应用已获准的图片上传权限。仅飞书 Webhook 可以填写 `feishu_upload`，四个字段需一并提供。 |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.scope` | enum | — | 应用已获准的图片上传权限。需一并提供 `feishu_upload` 的四个字段。应用方式的身份信息必须与 `feishu_app` 一致。 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.instance_id` | string | — | 工作区已审核的输出插件实例，使用 `plugin_instances` 中的键 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.contribution_id` | string | — | 该实例在插件清单中登记的 `output` 贡献 ID |
 | `plugin_platform.workspaces.<id>.outputs.channels[].no_problem_policy` | enum | — | 无问题时的投递策略（`summary_only`、`comment` 或 `skip`） |

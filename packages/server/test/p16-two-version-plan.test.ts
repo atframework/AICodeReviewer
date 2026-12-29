@@ -51,6 +51,11 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
     const callCounts = { primary: 0, migration: 0, recovery: 0, verifyV1: 0, verifyV2: 0, compatibility: 0 };
     let recoveryFailedOnce = false;
     let verifierRequestedReplan = false;
+    let secondPrompt = "";
+    const independent = { file: "rollback.sql", line: 1, severity: "medium", title: "Missing guard", description: "Rollback has no guard" };
+    const claim = (id: string) => ({ id, type: "function" as const, function: {
+      name: BuiltinTool.ReportProblem, arguments: JSON.stringify(independent),
+    } });
 
     model = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -96,6 +101,7 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
           callCounts.verifyV1++;
           if (toolResults === 0) {
             respond({ tool_calls: [
+              { id: "tc-v1-other", type: "function", function: { name: BuiltinTool.FetchMoreContext, arguments: JSON.stringify({ path: "rollback.sql", startLine: 1, endLine: 2 }) } },
               { id: "tc-v1-1", type: "function", function: { name: BuiltinTool.FetchMoreContext, arguments: JSON.stringify({ path: "migrations/001_drop_col.sql", startLine: 1, endLine: 2 }) } },
               { id: "tc-v1-2", type: "function", function: { name: BuiltinTool.FetchMoreContext, arguments: JSON.stringify({ path: "src/legacy/read.ts", startLine: 1, endLine: 3 }) } },
             ] });
@@ -105,6 +111,7 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
             verifierRequestedReplan = true;
             respond({ tool_calls: [
               { id: "tc-v1-replan", type: "function", function: { name: BuiltinTool.RequestEvidenceCheck, arguments: JSON.stringify({ path: "src/legacy/read.ts", line: 2, roleId: "compatibility", dependsOn: ["spec:migration"] }) } },
+              claim("tc-v1-other-confirm"),
               { id: "tc-v1-confirm", type: "function", function: { name: BuiltinTool.ReportProblem, arguments: JSON.stringify({ file: "migrations/001_drop_col.sql", line: 1, severity: "high", title: "Drop column breaks rollback", description: "Rollback SQL does not restore legacy_col" }) } },
             ] });
             return;
@@ -114,6 +121,7 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
         }
         // V2 verifies both migration + new C compatibility finding
         callCounts.verifyV2++;
+        secondPrompt = userText;
         if (toolResults === 0) {
           respond({ tool_calls: [
             { id: "tc-v2-1", type: "function", function: { name: BuiltinTool.FetchMoreContext, arguments: JSON.stringify({ path: "migrations/001_drop_col.sql", startLine: 1, endLine: 2 }) } },
@@ -123,6 +131,7 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
         }
         if (toolResults === 2) {
           respond({ tool_calls: [
+            claim("tc-v2-other-confirm"),
             { id: "tc-v2-c1", type: "function", function: { name: BuiltinTool.ReportProblem, arguments: JSON.stringify({ file: "migrations/001_drop_col.sql", line: 1, severity: "high", title: "Drop column breaks rollback", description: "Rollback SQL does not restore legacy_col" }) } },
             { id: "tc-v2-c2", type: "function", function: { name: BuiltinTool.ReportProblem, arguments: JSON.stringify({ file: "src/legacy/read.ts", line: 2, severity: "high", title: "Legacy reader still accesses dropped legacy_col", description: "readLegacy accesses dropped column legacy_col" }) } },
           ] });
@@ -158,7 +167,8 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
 
       // Main M
       callCounts.primary++;
-      respond({ content: "Main review finished." });
+      if (!toolResults) respond({ tool_calls: [claim("tc-main-other")] });
+      else respond({ content: "Main review finished." });
     });
     const listener = model;
     await new Promise<void>((ready) => listener.listen(0, "127.0.0.1", ready));
@@ -226,7 +236,13 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
     expect(titles).toContain("Legacy reader still accesses dropped legacy_col");
 
     // 3. M and A ran ONLY ONCE (reused in v2; B's 429 retry did NOT re-run M or A!)
-    expect(callCounts.primary).toBe(1);
+    // The independent main finding has a pinned excerpt and still needs
+    // explicit confirmation. The migration dependency must be fetched again.
+    expect(secondPrompt).toContain("-- missing column restore");
+    expect(secondPrompt).not.toContain("ALTER TABLE payments");
+    expect(secondPrompt).not.toContain("V1 discovered legacy");
+    expect(titles).toContain(independent.title);
+    expect(callCounts.primary).toBe(2); // one staged finding and one final response, both in v1
     expect(callCounts.migration).toBe(2); // 1 tool call + 1 final response in v1 only
     expect(callCounts.recovery).toBe(2); // 1x 429 + 1x success in v1 only
     expect(callCounts.compatibility).toBeGreaterThanOrEqual(1);
@@ -237,6 +253,7 @@ async function verifyTwoVersionPlan(backend: "sqlite" | "postgres") {
     const timeline = await timelineRes.json() as {
       events: { seq: number; type: string; nodeId: string; nodeState?: string; bodyRef?: string; reusedFrom?: { planVersion: number; attemptId: string } }[];
     };
+    expect(timeline.events.filter((e) => e.type === "verification.evidence_reused")).toHaveLength(1);
     const planEvents = timeline.events.filter((e) => e.type === "plan.saved");
     expect(planEvents).toHaveLength(2);
 

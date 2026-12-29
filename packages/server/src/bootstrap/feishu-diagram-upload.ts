@@ -15,6 +15,7 @@ interface UploadOptions extends Pick<RestrictedEgressOptions, "fetchImpl" | "dns
   readonly workspace: string;
   readonly appId: string;
   readonly tenantId: string;
+  readonly chatId?: string;
   readonly scope: "im:resource:upload" | "im:resource";
   readonly binding: string;
   readonly getSecret: () => string | undefined;
@@ -44,14 +45,51 @@ function checkedPng(input: unknown, maxBytes: unknown) {
 
 class UploadDenied extends Error {}
 
-/** A self-built app credential authorizes image creation only. The webhook
+function chatPath(chat: string) {
+  if (!/^oc_[A-Za-z0-9_-]{1,96}$/u.test(chat)) throw new UploadDenied();
+  return "/open-apis/im/v1/chats/" + chat;
+}
+
+export function feishuAuthRoutes(chat?: string): Record<string, "GET" | "POST"> {
+  return { [TOKEN]: "POST", [BOT]: "GET", ...(chat
+    ? { [chatPath(chat)]: "GET", [chatPath(chat) + "/members/is_in_chat"]: "GET" }
+    : { [TENANT]: "GET" }) };
+}
+
+export async function feishuAppToken(
+  request: NonNullable<Parameters<RestrictedEgressOptions["resolveCredential"]>[3]>,
+  appId: string, tenantId: string, secret: string, chatId?: string,
+) {
+  const token = JSON.parse(await request(TOKEN, { json: JSON.stringify({ app_id: appId, app_secret: secret }) }));
+  if (token?.code !== 0 || typeof token.tenant_access_token !== "string" ||
+      !/^[A-Za-z0-9._~-]{1,2048}$/u.test(token.tenant_access_token) || !Number.isSafeInteger(token.expire) ||
+      token.expire < 1 || (token.tenant_key !== undefined && token.tenant_key !== tenantId)) throw new UploadDenied();
+  const bearer: string = token.tenant_access_token;
+  // App sends have a pinned internal group. Verify its tenant and bot
+  // membership directly. A webhook upload has no chat ID to check.
+  if (chatId) {
+    const path = chatPath(chatId);
+    const chat = JSON.parse(await request(path, { bearer }));
+    if (chat?.code !== 0 || chat.data?.external !== false || chat.data?.tenant_key !== tenantId) throw new UploadDenied();
+    const member = JSON.parse(await request(path + "/members/is_in_chat", { bearer }));
+    if (member?.code !== 0 || member.data?.is_in_chat !== true) throw new UploadDenied();
+  } else {
+    const tenant = JSON.parse(await request(TENANT, { bearer }));
+    if (tenant?.code !== 0 || tenant.data?.tenant?.tenant_key !== tenantId) throw new UploadDenied();
+  }
+  const bot = JSON.parse(await request(BOT, { bearer }));
+  if (bot?.code !== 0 || bot.bot?.activate_status !== 2) throw new UploadDenied();
+  return bearer;
+}
+
+/** This operation authorizes image creation only. The message
  * delivery remains independent, with its own destination and receipt. */
 export function createFeishuDiagramUpload(opts: UploadOptions): Delivery {
   const { workspace, appId, tenantId, scope, binding } = opts;
   const id = ("feishu-upload-" + digestStructured([workspace, binding, appId, tenantId, scope])) as BindingId;
   const destination: ApprovedDestination = {
     id, url: "https://open.feishu.cn/open-apis/im/v1/images", allowedMethods: ["POST"],
-    multipart: "message-png", credentialRoutes: { [TOKEN]: "POST", [TENANT]: "GET", [BOT]: "GET" },
+    multipart: "message-png", credentialRoutes: feishuAuthRoutes(opts.chatId),
   };
 
   function restricted(png?: Uint8Array) {
@@ -80,17 +118,7 @@ export function createFeishuDiagramUpload(opts: UploadOptions): Delivery {
           const secret = opts.getSecret()?.trim();
           if (!request || !secret || target !== id || credential !== id || purpose !== "delivery.upload") throw new UploadDenied();
           secretDigest = digestStructured(secret);
-          const token = JSON.parse(await request(TOKEN, { json: JSON.stringify({ app_id: appId, app_secret: secret }) }));
-          if (token?.code !== 0 || typeof token.tenant_access_token !== "string" ||
-              !/^[A-Za-z0-9._~-]{1,2048}$/u.test(token.tenant_access_token) || !Number.isSafeInteger(token.expire) ||
-              token.expire < 1 || (token.tenant_key !== undefined && token.tenant_key !== tenantId)) throw new UploadDenied();
-          const bearer: string = token.tenant_access_token;
-          // The internal token response doesn't attest the tenant. Query it
-          // with the same token before disclosing any part of the review.
-          const tenant = JSON.parse(await request(TENANT, { bearer }));
-          if (tenant?.code !== 0 || tenant.data?.tenant?.tenant_key !== tenantId) throw new UploadDenied();
-          const bot = JSON.parse(await request(BOT, { bearer }));
-          if (bot?.code !== 0 || bot.bot?.activate_status !== 2) throw new UploadDenied();
+          const bearer = await feishuAppToken(request, appId, tenantId, secret, opts.chatId);
           return { authorization: "Bearer " + bearer };
         } catch {
           // Don't propagate a token response, request body or provider error.

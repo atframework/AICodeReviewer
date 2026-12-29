@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 
 import { discordIncomingWebhook } from "@aicr/plugin-integration-discord";
-import { FEISHU_CARD_BYTES, feishuDiagramCard, feishuIncomingWebhook } from "@aicr/plugin-integration-feishu";
+import { confirmFeishuApp, FEISHU_CARD_BYTES, feishuDiagramCard, feishuIncomingWebhook } from "@aicr/plugin-integration-feishu";
 import { renderGiteaReviewComment } from "@aicr/plugin-integration-gitea";
 import { decodePrivateKey, GithubAppTokenService, renderGithubReviewComment } from "@aicr/plugin-integration-github";
 import { renderGitlabReviewNote } from "@aicr/plugin-integration-gitlab";
@@ -35,7 +35,7 @@ import { createRestrictedEgress, IM_WEBHOOK_OUTPUT_PLUGIN, readConfigSecret, red
 
 import { mountHostedOutput } from "./hosted-output.js";
 import { feedbackRepository } from "./feedback-repositories.js";
-import { createFeishuDiagramUpload } from "./feishu-diagram-upload.js";
+import { createFeishuDiagramUpload, feishuAppToken, feishuAuthRoutes } from "./feishu-diagram-upload.js";
 import { presentReview, type NoticeExtra } from "./present-review.js";
 
 type CommentKind = NonNullable<ReviewOutputTarget["commentTargetKind"]>;
@@ -123,6 +123,7 @@ export function configureOutputChannels(input: {
   readonly assertInstalled: (installationId: string, call: Call) => Promise<unknown>;
   readonly readReport: (resultRef: string, call: Call) => Promise<ReviewReportRecord>;
   readonly injectedDestination?: ApprovedDestination;
+  readonly transport?: Pick<RestrictedEgressOptions, "fetchImpl" | "dnsLookup">;
   readonly now: () => number;
 }) {
   const workspaces = new Map<string, Map<string, Channel>>();
@@ -150,6 +151,7 @@ export function configureOutputChannels(input: {
     readonly maxBodyBytes: number;
     readonly renderPayload: RestrictedEgressOptions["renderPayload"];
     readonly resolveToken?: () => Promise<string>;
+    readonly resolveCredential?: RestrictedEgressOptions["resolveCredential"];
     readonly authorization?: "Bearer" | "token" | "private-token";
     readonly accept?: string;
     readonly confirmResponse?: NonNullable<RestrictedEgressOptions["confirmResponse"]>;
@@ -157,6 +159,7 @@ export function configureOutputChannels(input: {
     readonly assertCurrentDestination?: () => void;
   }) {
     return createRestrictedEgress({
+      ...input.transport,
       destinations: new Map([[destination.id, destination]]),
       ...(options?.maxRequestBytes && { maxRequestBytes: options.maxRequestBytes }),
       checkAuthorized(call) {
@@ -165,7 +168,8 @@ export function configureOutputChannels(input: {
         }
         options?.assertCurrentDestination?.();
       },
-      async resolveCredential(): Promise<Record<string, string>> {
+      async resolveCredential(credential, purpose, id, request): Promise<Record<string, string>> {
+        if (options?.resolveCredential) return options.resolveCredential(credential, purpose, id, request);
         let token: string | undefined;
         if (options?.resolveToken) {
           token = await options.resolveToken();
@@ -214,7 +218,11 @@ export function configureOutputChannels(input: {
         ...(upload && { uploadBinding: digestStructured([workspace, upload]) }),
       } : undefined;
       const id = channel.id;
+      const app = channel.feishu_app;
       const application = feedback?.application_ids?.[provider];
+      if (app && ((tenant && tenant !== app.tenant_id) || (application && application !== app.app_id))) {
+        throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
+      }
       const target = {
         destination: id, channel: channel.plugin_id, externalId: id, binding,
         ...(diagram && { diagram }),
@@ -223,9 +231,18 @@ export function configureOutputChannels(input: {
       };
       const webhook = channel.plugin_id === IM_WEBHOOK_OUTPUT_PLUGIN.Telegram && channel.telegram_chat_id
         ? telegramBotOutput(channel.telegram_chat_id) : webhookFormats.get(channel.plugin_id);
-      if (webhook && channel.webhook_url_env) {
+      if (webhook && (channel.webhook_url_env || app)) {
         const environment = channel.webhook_url_env;
-        const configured = readConfigSecret(input.config, environment)?.trim();
+        const configured = app ? "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id"
+          : readConfigSecret(input.config, environment!)?.trim();
+        const appSecret = app && readConfigSecret(input.config, app.app_secret_env)?.trim();
+        if (app && !appSecret) throw createSdkError(ErrorCode.Denied, "errors.output_credential_missing", { args: { workspace, id } });
+        function assertDestination() {
+          if ((environment && readConfigSecret(input.config, environment)?.trim() !== configured) ||
+              (app && readConfigSecret(input.config, app.app_secret_env)?.trim() !== appSecret)) {
+            throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
+          }
+        }
         const signingEnv = channel.webhook_signing_secret_env;
         const signingSecret = signingEnv ? readConfigSecret(input.config, signingEnv)?.trim() : undefined;
         if (!configured || (signingEnv && !signingSecret)) {
@@ -242,30 +259,41 @@ export function configureOutputChannels(input: {
           throw createSdkError(ErrorCode.InvalidContract, "errors.egress_invalid_url", { args: { destination: id } });
         }
         const webhookBinding = digestStructured(signingSecret ? [binding, url.href, signingSecret] : [binding, url.href]);
-        const destination = httpDestination(url.href, webhookBinding);
+        const destination = { ...httpDestination(url.href, webhookBinding), ...(app && { credentialRoutes: feishuAuthRoutes(app.chat_id) }) };
         const locale = config.language ?? input.config?.plugin_platform.defaults.language ?? "zh-CN";
         const uploader = upload && input.config && readConfigSecret(input.config, upload.app_secret_env)?.trim() && (!tenant || tenant === upload.tenant_id)
           ? createFeishuDiagramUpload({
             workspace, appId: upload.app_id, tenantId: upload.tenant_id, scope: upload.scope,
+            ...(app && { chatId: app.chat_id }),
             getSecret: () => readConfigSecret(input.config, upload.app_secret_env)?.trim(),
             store: input.stateStore, now: input.now, binding: digestStructured([webhookBinding, diagram?.uploadBinding]),
-            assertCurrentDestination() {
-              if (readConfigSecret(input.config, environment)?.trim() !== configured) {
-                throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
-              }
-            },
+            ...input.transport,
+            assertCurrentDestination: assertDestination,
           }) : undefined;
-        channels.set(id, { target: { ...target, binding: webhookBinding }, rateKey: digestStructured([provider, url.href]),
+        channels.set(id, { target: { ...target, binding: webhookBinding }, rateKey: digestStructured(app ? [provider, app.app_id, app.chat_id] : [provider, url.href]),
           ...(uploader && upload && { upload: uploader, uploadRateKey: digestStructured([provider, upload.tenant_id, upload.app_id]) }),
           forWebhook(repository, extra) {
           return http(destination, workspace, undefined, {
+            ...(app && appSecret && {
+              async resolveCredential(_credential, purpose, targetId, request) {
+                if (!request || purpose !== "delivery.send" || targetId !== destination.id) {
+                  throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
+                }
+                try {
+                  return { authorization: "Bearer " + await feishuAppToken(request, app.app_id, app.tenant_id, appSecret, app.chat_id) };
+                } catch {
+                  throw createSdkError(ErrorCode.Denied, "errors.egress_invalid_credential");
+                }
+              },
+            }),
             assertCurrentDestination() {
-              if (readConfigSecret(input.config, environment)?.trim() !== configured ||
-                  (signingEnv && readConfigSecret(input.config, signingEnv)?.trim() !== signingSecret)) {
+              assertDestination();
+              if (signingEnv && readConfigSecret(input.config, signingEnv)?.trim() !== signingSecret) {
                 throw createSdkError(ErrorCode.Denied, "errors.egress_destination_not_approved");
               }
             },
             confirmResponse(status, response, requestBytes) {
+              if (app) return confirmFeishuApp(status, response, app.app_id, app.chat_id);
               const proof = webhook.confirm(status, response, requestBytes);
               if (provider === "feishu" && (!proof || "rejected" in proof || "unverified" in proof)) {
                 // Never log the URL, signature, report, or provider's free-form error message.
@@ -298,7 +326,14 @@ export function configureOutputChannels(input: {
               const full = extra?.imageKey ? feishuDiagramCard(body, extra.imageKey, extra.alt ?? "AICR") :
                 "text" in message ? { ...message, text: typeof message.text === "string" ? body : { ...message.text, content: body } }
                   : { ...message, content: typeof message.content === "string" ? body : { ...message.content, text: body } };
-              const serializedBody = JSON.stringify(full);
+              // App messages use a stringified content field and a fixed chat.
+              // The provider's dedup ID must survive a restart of the same dispatch.
+              const serializedBody = JSON.stringify(app ? {
+                receive_id: app.chat_id,
+                uuid: digestStructured([workspace, id, report.reportId, webhookBinding]).slice(0, 48),
+                msg_type: "card" in full ? "interactive" : "text",
+                content: JSON.stringify("card" in full ? full.card : { text: body }),
+              } : full);
               if (provider === "feishu" && Buffer.byteLength(signingSecret
                 ? feishuIncomingWebhook.sign(serializedBody, signingSecret, input.now()) : serializedBody) > FEISHU_CARD_BYTES) {
                 throw createSdkError(ErrorCode.Denied, "errors.diagram_budget_exceeded");

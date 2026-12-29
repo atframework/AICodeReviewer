@@ -61,6 +61,22 @@ for (const backend of ["sqlite", "postgres"]) {
     });
     afterEach(async () => { await db.close(); });
 
+    it("checks the app's internal chat and membership before uploading without enterprise lookup", async () => {
+      const chatId = "oc_group";
+      const chat = "/open-apis/im/v1/chats/" + chatId;
+      const { options, requests } = fixture(store, (index) => {
+        if (index !== -1) return;
+        const path = new URL(requests.at(-1)!.url).pathname;
+        return Response.json({ code: 0, data: path === chat ? { tenant_key: "team-1", external: false } : { is_in_chat: true } });
+      });
+      const delivery = createFeishuDiagramUpload({ ...options, chatId });
+      const stages: StateCommit[] = [];
+      const intent = await delivery.prepare(input, call(), (tx) => stages.push(tx));
+      await store.commit(stages[0]!, call());
+      expect(await delivery.send(stored(intent), call())).toMatchObject({ state: "confirmed", remoteRef: "img_v3_fixture" });
+      expect(requests.map((r) => new URL(r.url).pathname)).toEqual([paths[0], chat, chat + "/members/is_in_chat", paths[2], paths[3]]);
+    });
+
     it("stages a frozen upload and authorizes its exact multipart body after restart", async () => {
       const { options, delivery, requests } = fixture(store);
       const png = Buffer.from(image);

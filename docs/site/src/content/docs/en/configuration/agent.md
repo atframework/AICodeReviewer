@@ -40,6 +40,12 @@ review:
         - { min_score: 0, model_chain: default }
 ```
 
+## Repeat notifications and verification
+
+After signature and repository checks, automatic Git pushes use the resolved commit and comparison base for deduplication. A branch and annotated tag for the same change keep separate receipts and share one review when workspace, source, authorization, view, configuration and output targets match. A fresh notification can retry a failed or cancelled run. Explicit re-reviews, pull requests and forks remain separate.
+
+When a plan adds an evidence check in the same run, the verifier can reuse complete source excerpts it saw in the preceding plan. New or changed candidates, dependencies and files invalidate connected evidence. Changes to revision, tools, resource bindings or coverage gaps require fresh reads, as do worker takeover and insufficient evidence. Every candidate still needs a new decision. The `verification.evidence_reused` event records the plan version and range count.
+
 ## Review waits and verification
 
 Searches of a pinned Git revision can share a pending page with the same authority and deadline. Each query matches independently. After a timeout, if a busy alternate pool would send the next attempt back to the same pool, a formal review yields its slot briefly and checks the alternate once more. Waiting consumes no send attempt. A specialist may return one complete fenced JSON object. Field and changed-file validation still apply. The verifier checks every candidate again after a new evidence pass.

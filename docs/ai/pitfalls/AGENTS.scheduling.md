@@ -151,8 +151,15 @@ rebuilding the prompt for pre-upgrade retries. Budget or capacity deferrals
 remain eligible for retry. See `background-charge-queue.test.ts` and the
 queue contracts for SQLite, PostgreSQL and Redis.
 
+In T07/T93, an audit receipt can be visible before the worker commits the
+next schedule and acknowledges its lease. Wait for the audit job to leave
+the running state before advancing the fixture clock into the next cycle.
+
 A frozen test clock can strand an evaluation behind a summary refresh.
-Follow the queue's first deferred due time in T52 and T53. In T74 the
+In T52 and T53 advance to the earliest pending model deferral on each
+poll. A busy first retry can defer the job again for two minutes. Filtering
+on the first attempt strands the second retry even after capacity returns.
+Keep the evaluation counts and real test timeout unchanged. In T74 the
 persisted trial UUID seeds assignment. Use fixed trial IDs to check exact
 cohort counts without changing the production percentage or test bounds.
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.17] - 2026-12-29
+
+- Restore Feishu application delivery to a verified internal chat alongside custom bot webhooks. Recheck membership and tenant for image uploads and messages.
+- Share a review across signed branch and tag pushes for the same resolved change and scope. Preserve each source receipt.
+- Reuse independent pinned source reads across verification plans while checking every finding again.
+
 ## [1.2.16] - 2026-12-29
 
 - Batch pinned Git reads and share concurrent search pages. Give a busy alternate pool one brief retry after a timeout. Keep the full candidate verification and coverage checks.

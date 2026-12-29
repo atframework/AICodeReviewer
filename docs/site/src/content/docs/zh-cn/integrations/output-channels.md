@@ -7,6 +7,12 @@ AICR 把 agent 的职责（代码推理）与自身的职责（报告格式、�
 所有正式评审结果都通过 AICR 工具产出，绝不通过 agent 的自由文本 stdout。同一个
 problem 可以干净地渲染为 VCS 行内评论、issue 条目或 IM 摘要卡片。
 
+## 飞书应用与群自定义机器人
+
+每个飞书通道在 `plugin_platform.workspaces.<workspace>.outputs.channels` 中选择一种发送方式。群自定义机器人使用 `webhook_url_env` 和可选的 `webhook_signing_secret_env`。应用机器人使用 `feishu_app`，填写 `app_id`、`app_secret_env`、`tenant_id`（内部群返回的租户标识）和 `chat_id`（以 `oc_` 开头）。密钥放入指定环境变量。应用需要发消息、读取群信息和确认入群状态的权限。
+
+每次上传或[发送消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/create)前，AICR 校验群属于指定租户且为内部群、机器人在群内且已启用。应用模式无需读取企业详情。确认投递需要业务成功、群 ID 一致且返回消息 ID。要发送图文卡片，在 `diagram.feishu_upload` 中填写相同的应用、租户、密钥环境变量及已授权的上传范围。群 Webhook 配合独立上传应用时，仍会读取企业详情核对租户。
+
 ## 自动批次恢复
 
 自动提交批次保存分析产物和逐渠道回执。恢复跳过分析与已确认发送，每次远端报告写入都在

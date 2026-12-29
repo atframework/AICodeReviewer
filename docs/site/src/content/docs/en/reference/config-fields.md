@@ -349,10 +349,14 @@ fields from `plugin_platform.defaults` while preserving all safety invariants.
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.mode` | enum | `auto` | Select the [diagram format](/en/configuration/outputs/#review-diagrams) per supported channel. Quote `"off"` in YAML to disable diagrams. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.labels` | enum | `symbols` | Keep code identifiers on chat, comment and issue diagrams. Choose `masked` for table and field aliases and shorter function names. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.max_messages` | integer | By channel | Counts the main message. WeCom group webhooks allow `1` or `2` and default to `2`. Other channels allow only `1`. |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | Feishu custom app ID starting with `cli_`. The app must have an enabled bot in the webhook's tenant. |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | Expected Feishu `tenant_key`. The app needs `tenant:tenant:readonly` to verify it. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.app_id` | string | — | Feishu application ID starting with `cli_`. Use this channel without webhook credentials. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.tenant_id` | string | — | The internal chat's verified `tenant_key`. AICR checks this value before sending. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.app_secret_env` | string | — | Deployment environment variable containing the app secret. Use the same binding for image uploads. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].feishu_app.chat_id` | string | — | Internal group ID starting with `oc_`. The active bot must be a member. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_id` | string | — | Feishu custom app ID starting with `cli_`. Enable the bot in the target tenant. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.tenant_id` | string | — | Expected Feishu `tenant_key`. Webhook uploads use `tenant:tenant:readonly`. Application channels check the internal chat directly. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.app_secret_env` | string | — | Name of the environment variable holding the app secret, separate from the webhook signing secret. |
-| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.scope` | enum | — | Granted image upload permission. Supply all four `feishu_upload` fields together on Feishu webhooks only. |
+| `plugin_platform.workspaces.<id>.outputs.channels[].diagram.feishu_upload.scope` | enum | — | Granted image upload permission. Supply all four `feishu_upload` fields together. For application delivery, match the `feishu_app` identity. |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.instance_id` | string | — | Approved output plugin instance, using its key in the workspace's `plugin_instances` |
 | `plugin_platform.workspaces.<id>.outputs.channels[].binding.contribution_id` | string | — | `output` contribution ID declared in the instance's plugin manifest |
 | `plugin_platform.workspaces.<id>.outputs.channels[].no_problem_policy` | enum | — | Delivery behavior when zero findings are reported (`summary_only`, `comment`, or `skip`) |

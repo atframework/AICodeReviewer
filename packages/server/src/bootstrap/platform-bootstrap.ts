@@ -1183,6 +1183,7 @@ export async function createPluginPlatformServer(
           workspaceUid,
           principal,
           ingress: call,
+          ...(signedPush && typeof ref === "string" && (tag || ref.startsWith("refs/heads/")) ? { verifiedPushRef: ref } : {}),
           ...(tag ? { verifiedGitTagRef: tag } : {}),
           ...(ingressInstallation ? { ingressInstallation } : {}),
           intent: allowedRepositories && intent.operationId ? { ...intent, operationId: ctx.envelope.bodyRef.digest } : intent,

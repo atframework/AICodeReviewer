@@ -4,6 +4,17 @@ Read for publication, templates, Markdown repair, or lifecycle changes. Follow
 only the matching references in the
 [output skill](../../../.agents/skills/output-channel-contracts/SKILL.md).
 
+A Windows handle on the delivery policy test fixture can cause EPERM
+while renaming its freshly inspected directory. Copy the fixture to the
+digest path before writing the lock and starting the host. This ordering
+is specific to `deploy-delivery-policy.ts`.
+
+When Feishu stops after a migration, compare the former channel kind with the
+active binding before changing bot permissions. Replacing an app with a webhook
+changes the sender and receipt protocol. Restore the verified app and internal
+chat together. Check the business code, chat, message ID and image receipt with
+`feishu-app-delivery.test.ts` and `feishu-diagram-upload.test.ts`.
+
 Sources: `packages/outputs/src/index.ts`, `template-engine.ts`, `im-markdown.ts`,
 `packages/core/src/markdown-fixer.ts`, server bootstrap/orchestrator, and tests.
 

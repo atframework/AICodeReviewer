@@ -145,6 +145,17 @@ function verifyFeishuResponse(status: number, body: string, kind: FeishuChannelK
   return kind === "feishu_app" && !proof.remoteRef ? undefined : proof;
 }
 
+export function confirmFeishuApp(status: number, body: string, appId: string, chatId: string) {
+  const proof = verifyFeishuResponse(status, body, "feishu_app");
+  if (!proof || !("remoteRef" in proof)) return proof;
+  const { data } = JSON.parse(body) as FeishuResponse;
+  if (data?.chat_id !== chatId || (data.app_id !== undefined && data.app_id !== appId) ||
+      (data.sender && (data.sender.sender_type !== "app" || data.sender.id !== appId))) {
+    return { unverified: true, reasonCode: "feishu_destination_mismatch" } as const;
+  }
+  return proof;
+}
+
 export const feishuIncomingWebhook = {
   maxBodyBytes: FEISHU_WEBHOOK_TEXT_LIMIT,
   payload(text: string, notice?: DeliveryNotice) {

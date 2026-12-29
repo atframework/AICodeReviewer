@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { readPluginArtifact } from "@aicr/plugin-host";
@@ -23,7 +23,9 @@ export function deployPolicy(dir: string, allowedWorkspaces: string[]) {
   }));
   copyFileSync(new URL("./result-delivery-hooks-policy.mjs", import.meta.url), join(staging, "entry.mjs"));
   const { digest } = readPluginArtifact(staging);
-  renameSync(staging, join(artifacts, digest.slice("sha256:".length)));
+  // Windows can still hold the freshly read directory open. The fixture
+  // only starts its host after publishing the lock, so copying is safe here.
+  cpSync(staging, join(artifacts, digest.slice("sha256:".length)), { recursive: true, force: false, errorOnExist: true });
   writeFileSync(join(dir, "plugins.lock.json"), JSON.stringify({ lockVersion: 1, sdkVersion: SDK_VERSION, plugins: [{
     pluginId: policyId, version: "1.0.0", digest, trust: "in_process", allowedPermissions: permissions, allowedWorkspaces,
   }] }));

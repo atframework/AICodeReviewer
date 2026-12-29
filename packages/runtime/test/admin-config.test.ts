@@ -46,6 +46,30 @@ afterEach(() => {
 });
 
 describe("B3 managed revisions", () => {
+  it("retains file-owned Feishu app credentials only for the pinned internal group", async () => {
+    const db = createSqliteStorageBundle({ dbPath: ":memory:" });
+    after.push(() => db.close());
+    const channel = { id: "notify", plugin_id: "@aicr/plugin-integration-feishu" };
+    const app = { app_id: "cli_review", tenant_id: "team", chat_id: "oc_review" };
+    const approved = { ...app, app_secret_env: "APPROVED_APP_SECRET" };
+    const baseline = pluginPlatformConfigSchema.parse({ plugin_platform: {
+      schema_version: "1.0.0", defaults: {}, workspaces: { a: { outputs: { channels: [{ ...channel, feishu_app: approved }] } } },
+    } });
+    const runtime = createRuntimeConfig({ baseline, store: db.configStore });
+    const run = request(runtime);
+    const preview = (patch = {}) => run("preview", {
+      payload: { outputs: { channels: [{ ...channel, feishu_app: { ...app, ...patch }, diagram: { mode: "off" } }] } },
+    });
+    const candidate = await preview();
+    expect(JSON.stringify(candidate)).not.toContain("APPROVED_APP_SECRET");
+    await run("publish", candidate);
+    expect(runtime.current().plugin_platform.workspaces.a?.outputs?.channels[0]?.feishu_app).toEqual(approved);
+    for (const change of [{ tenant_id: "other" }, { chat_id: "oc_other" }, { app_id: "cli_other" },
+      { app_secret_env: "OTHER_SECRET" }]) {
+      await expect(preview(change)).rejects.toMatchObject({ code: ErrorCode.Denied });
+    }
+  });
+
   it("retains an approved diagram uploader only on its original Feishu webhook across channel edits", async () => {
     const db = createSqliteStorageBundle({ dbPath: ":memory:" });
     after.push(() => db.close());
