@@ -119,6 +119,12 @@ export function createBackgroundWorker(options: BackgroundWorkerOptions): Backgr
       } catch {
         // Ingress event retention sweep retries on next cycle.
       }
+      try {
+        await options.timelineStore.compactFinishedRuns(call, 15_000);
+      } catch {
+        // A pending batch and its cursor survive restarts.
+        console.error("timeline_compaction_failed");
+      }
       return { timelinesSwept, pluginDataSwept };
     })().finally(() => {
       inflight = undefined;

@@ -313,6 +313,7 @@ export function resolveBackgroundBudgetPolicy(config?: z.infer<typeof background
 }
 
 const retentionSchema = z.object({
+  compact_finished: z.boolean().optional(),
   execution_details_days: z.number().int().min(0).max(365).default(7),
   plugin_uninstall_days: pluginDataConfigSchema.shape.uninstall_retention_days,
 });
@@ -607,6 +608,7 @@ const workspaceOverrideSchema = z.object({
     .optional(),
   retention: z
     .object({
+      compact_finished: retentionSchema.shape.compact_finished,
       execution_details_days: z.number().int().min(0).max(365).optional(),
       plugin_uninstall_days: retentionSchema.shape.plugin_uninstall_days.unwrap().optional(),
     })
@@ -733,6 +735,7 @@ export function resolveWorkspacePlatformConfig(
     "background_budget.concurrency_ratio": ov?.background_budget?.concurrency_ratio !== undefined ? "workspace" : "default",
     "background_budget.model_slots": ov?.background_budget?.model_slots !== undefined ? "workspace" : "default",
     "background_budget.daily_cost_micros": ov?.background_budget?.daily_cost_micros !== undefined ? "workspace" : "default",
+    "retention.compact_finished": ov?.retention?.compact_finished !== undefined ? "workspace" : "default",
     "retention.execution_details_days": ov?.retention?.execution_details_days !== undefined ? "workspace" : "default",
     "retention.plugin_uninstall_days": ov?.retention?.plugin_uninstall_days !== undefined ? "workspace" : "default",
   };

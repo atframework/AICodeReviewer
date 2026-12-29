@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.15] - 2026-12-29
+
+- Show elapsed time per review node, distinguish shadow work, and label failed queue jobs that need attention.
+- Add opt-in finished-run compaction with resumable deletion. Backfill historical tool names and outcomes before dropping raw payloads. Keep reports, usage, recent activity, and background evidence.
+
 ## [1.2.14] - 2026-12-29
 
 ### Fixed

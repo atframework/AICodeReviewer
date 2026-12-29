@@ -385,6 +385,7 @@ export async function createPluginPlatformServer(
     blobStore: blobStore.blobStore,
     now,
     retentionDays: reviewRetentionDays,
+    compactFinished: (workspace) => resolveWorkspaceConfig(workspace)?.retention.compact_finished === true,
     detailCollections: [...REVIEW_DETAIL_COLLECTIONS, HOOK_ATTEMPTS, "review_hook_open", HOOK_TRIAL_DETAILS, "review_diagram_feedback"],
     onPurgeRun: (meta, condition, call) => purgeDeliveryDetails(storage.stateStore, meta, condition, call),
     onSetRunScopeExpiry: (scope, exp) => blobStore.keyService.shortenScopeExpiry(scope, exp),
@@ -976,8 +977,9 @@ export async function createPluginPlatformServer(
     listRuns: (workspaceUid, principal, cursor) => pipeline.listRuns(workspaceUid, principal, cursor),
     async getRunSummary(runId, workspaceUid, principal, call) {
       const { run, deliveries } = await pipeline.getRun(runId, workspaceUid, principal);
-      const finishedAt = run.report?.committedAt;
-      const expiresAt = finishedAt ? await timelineStore.retentionCutoff(runId, finishedAt, call) : undefined;
+      const finishedAt = run.report?.committedAt ?? (["failed", "cancelled"].includes(run.status) ? run.updatedAt : undefined);
+      const retention = finishedAt !== undefined ? await timelineStore.retentionInfo(runId, finishedAt, call) : undefined;
+      const expiresAt = retention?.expiresAt;
       const expired = expiresAt !== undefined && now() >= expiresAt;
       return {
         runId: run.runId,
@@ -1001,7 +1003,8 @@ export async function createPluginPlatformServer(
           currency: run.report?.currency ?? "USD",
           pricingStatus: run.report ? "exact" : "pending",
         },
-        snapshot: run.resourceSnapshot ? {
+        ...(retention?.compact && { compact: true }),
+        snapshot: !retention?.compact && run.resourceSnapshot ? {
           manifestId: run.resourceSnapshot.manifest.id,
           pins: run.resourceSnapshot.manifest.pins,
           assetCount: run.resourceSnapshot.assets.length,

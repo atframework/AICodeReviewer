@@ -163,6 +163,7 @@ Global defaults inherited by every workspace unless overridden under
 | `plugin_platform.defaults.background_budget.model_slots`, `plugin_platform.workspaces.<id>.background_budget.model_slots` | int ≥ 1 | `64` | Maximum combined formal and background model requests for the workspace. The deployment cap also applies. |
 | `plugin_platform.defaults.background_budget.zero_review_extra_allowance_micros` | int ≥ 0 | `0` | Extra background allowance in micro-USD when formal review spend is zero |
 | `plugin_platform.defaults.background_budget.daily_cost_micros`, `plugin_platform.workspaces.<id>.background_budget.daily_cost_micros` | int ≥ 0 | unset | Optional UTC daily ceiling in micro-USD on the shared ledger. Zero pauses paid calls on this ledger. |
+| `plugin_platform.defaults.retention.compact_finished` | boolean | `false` | Irreversibly remove replay payloads and resume checkpoints from existing and future finished reviews |
 | `plugin_platform.defaults.retention.execution_details_days` | int 0..365 | `7` | Retention window in days for execution timelines measured from analysis end |
 | `plugin_platform.defaults.retention.plugin_uninstall_days` | int 0..30 | `7` | Days before unattended purge of uninstalled plugin datasets. Set to 0 to block access and start cleanup immediately. Workspaces may override the default |
 
@@ -341,7 +342,7 @@ fields from `plugin_platform.defaults` while preserving all safety invariants.
 | `plugin_platform.defaults.knowledge.maintenance_chain` | string | unset | Model binding for post-review checks of affected knowledge and gaps. A workspace can override this binding. |
 | `plugin_platform.defaults.knowledge.trusted_integration_ref` | string | `refs/heads/main` | Git ref used to verify membership before writing formal Wiki knowledge. A workspace can override this ref. |
 | `plugin_platform.workspaces.<id>.background_budget` | object | inherit | Partial override for `model_cost_ratio`, `concurrency_ratio`, and `zero_review_extra_allowance_micros` |
-| `plugin_platform.workspaces.<id>.retention` | object | inherit | Partial override for `execution_details_days` and `plugin_uninstall_days` |
+| `plugin_platform.workspaces.<id>.retention` | object | inherit | Partial override for `compact_finished`, `execution_details_days` and `plugin_uninstall_days` |
 | `plugin_platform.workspaces.<id>.outputs.channels[].id` | string | — | Unique output channel binding ID within the workspace |
 | `plugin_platform.workspaces.<id>.outputs.channels[].enabled` | boolean | `true` | Enables automatic delivery of the committed report to this workspace channel |
 | `plugin_platform.workspaces.<id>.outputs.channels[].plugin_id` | string | — | Plugin ID implementing delivery for this channel |

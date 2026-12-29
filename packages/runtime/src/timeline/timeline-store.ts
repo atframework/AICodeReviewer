@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setImmediate } from "node:timers/promises";
 
 import {
   createSdkError,
+  digestStructured,
   ErrorCode,
   SdkError,
   type Call,
@@ -83,6 +85,8 @@ export interface TimelineRunMeta {
   readonly expiresAt?: number;
   readonly expiresBy?: number;
   readonly purgedAt?: number;
+  readonly compactedAt?: number;
+  readonly compaction?: { readonly afterSeq: number; readonly pendingDeletes: readonly string[] };
   readonly producerSeqs: Readonly<Record<string, number>>;
   readonly contentVersions: readonly string[];
   readonly contentScopes?: readonly string[];
@@ -97,7 +101,7 @@ export interface TimelineAccessAuditRecord {
   readonly runId: string;
   readonly workspaceUid: string;
   readonly actor: string;
-  readonly action: "list_timeline" | "read_content" | "stream_subscribe" | "export";
+  readonly action: "compact" | "list_timeline" | "read_content" | "stream_subscribe" | "export";
   readonly targetRef?: string;
   readonly allowed: boolean;
   readonly reasonCode: string;
@@ -118,6 +122,7 @@ export class TimelineStore {
   private readonly blobStore: BlobStore;
   private readonly now: () => number;
   private readonly retentionDays: (workspaceUid: WorkspaceUid) => number;
+  private readonly compactFinished: (workspaceUid: WorkspaceUid) => boolean;
   private readonly detailCollections: readonly string[];
   private readonly onPurgeRun: PurgeRun | undefined;
   private readonly onSetRunScopeExpiry?: (scope: string, expiresAt: number) => void | Promise<unknown>;
@@ -129,6 +134,7 @@ export class TimelineStore {
     readonly blobStore: BlobStore;
     readonly now?: () => number;
     readonly retentionDays?: (workspaceUid: WorkspaceUid) => number;
+    readonly compactFinished?: (workspaceUid: WorkspaceUid) => boolean;
     readonly detailCollections?: readonly string[];
     /** Conditional cleanup for associated rows which cannot be deleted solely by prefix. */
     readonly onPurgeRun?: PurgeRun;
@@ -140,6 +146,7 @@ export class TimelineStore {
     this.blobStore = options.blobStore;
     this.now = options.now ?? Date.now;
     this.retentionDays = options.retentionDays ?? (() => 7);
+    this.compactFinished = options.compactFinished ?? (() => false);
     this.detailCollections = options.detailCollections ?? [];
     this.onPurgeRun = options.onPurgeRun;
     if (options.onSetRunScopeExpiry) {
@@ -194,11 +201,18 @@ export class TimelineStore {
   }
 
   async retentionCutoff(runId: string, finishedAt: number, call: Call): Promise<number> {
+    return (await this.retentionInfo(runId, finishedAt, call)).expiresAt;
+  }
+
+  async retentionInfo(runId: string, finishedAt: number, call: Call) {
     const row = await this.stateStore.read<TimelineRunMeta>({ collection: RUN_TIMELINE_META, key: runId }, call);
     if (!row || row.value.workspaceUid !== (call.scope.workspaceUid ?? call.scope.workspaceId)) {
       throw createSdkError(ErrorCode.NotFound, "errors.timeline_not_found");
     }
-    return row.value.expiresAt ?? Math.min(row.value.expiresBy ?? Infinity, finishedAt + row.value.retentionDays * 86_400_000);
+    return {
+      expiresAt: row.value.expiresAt ?? Math.min(row.value.expiresBy ?? Infinity, finishedAt + row.value.retentionDays * 86_400_000),
+      compact: row.value.compactedAt !== undefined || row.value.compaction !== undefined,
+    };
   }
 
   async initRun(input: Parameters<TimelineStore["prepareNewRun"]>[0], call: Call): Promise<TimelineRunMeta> {
@@ -275,18 +289,23 @@ export class TimelineStore {
       if (!input.bodyScope) summary = timelineSummary(input.type, scrubbed.redacted);
       const buf = Buffer.from(scrubbed.redacted, "utf8");
       digest = createHash("sha256").update(buf).digest("hex");
-      const upload = await this.blobStore.begin(
-        {
-          scope: input.bodyScope ?? baseScope,
-          mediaType: input.mediaType ?? "text/plain; charset=utf-8",
-          ...(expiresAt !== undefined ? { expiresAt } : {}),
-        },
-        call,
-      );
-      const part = await this.blobStore.part({ uploadId: upload.uploadId, index: 1, digest, body: buf }, call);
-      const completed = await this.blobStore.complete({ uploadId: upload.uploadId, parts: [part.partRef] }, call);
-      bodyRef = completed.version;
-      contentVersions.push(completed.version);
+      // A deferred shadow can wake many times after the formal report is committed.
+      // Keep its progress but never rebuild a compacted transcript.
+      if (latestMeta.analysisFinishedAt === undefined ||
+          (!latestMeta.compaction && latestMeta.compactedAt === undefined && !this.compactFinished(latestMeta.workspaceUid))) {
+        const upload = await this.blobStore.begin(
+          {
+            scope: input.bodyScope ?? baseScope,
+            mediaType: input.mediaType ?? "text/plain; charset=utf-8",
+            ...(expiresAt !== undefined ? { expiresAt } : {}),
+          },
+          call,
+        );
+        const part = await this.blobStore.part({ uploadId: upload.uploadId, index: 1, digest, body: buf }, call);
+        const completed = await this.blobStore.complete({ uploadId: upload.uploadId, parts: [part.partRef] }, call);
+        bodyRef = completed.version;
+        contentVersions.push(completed.version);
+      }
       if (scrubbed.classes.length > 0) redactions = scrubbed.classes;
     }
 
@@ -539,6 +558,99 @@ export class TimelineStore {
     return Buffer.concat(chunks).toString("utf8");
   }
 
+  // Pre-summary releases stored the tool name only in the encrypted event.
+  // Never copy revocable content or raw arguments into a public header.
+  private async legacyTool(meta: TimelineRunMeta, event: TimelineEventHeader, call: Call) {
+    if (event.summary?.tool || !event.bodyRef || (event.type !== "tool.call" && event.type !== "tool.completed")) return event.summary;
+    const blob = await this.blobStore.head(event.bodyRef, call);
+    if (!blob || blob.scope !== this.blobScopeForRun(meta.workspaceUid, meta.runId) || blob.byteLength > 8 * 1024 * 1024) return event.summary;
+    const chunks: Buffer[] = [];
+    for await (const chunk of this.blobStore.read({ version: event.bodyRef }, call)) chunks.push(Buffer.from(chunk));
+    const data = timelineSummary(event.type, Buffer.concat(chunks).toString("utf8"));
+    if (!data?.tool) return event.summary;
+    const { tool, callKey, failed, skipped } = data;
+    return { ...event.summary, tool, ...(callKey && { callKey }), ...(failed !== undefined && { failed }), ...(skipped && { skipped }) };
+  }
+
+  /** Keep recent activity, plans, model answers and downstream work. The original expiry still applies. */
+  async compactFinishedRuns(call: Call, budgetMs = Infinity): Promise<string[]> {
+    const completed: string[] = [];
+    const until = Date.now() + budgetMs;
+    let cursor: string | undefined;
+    do {
+      const page = await this.stateStore.scan<TimelineRunMeta>({
+        collection: RUN_TIMELINE_META, ...(cursor && { cursor }), limit: 50,
+      }, call);
+      cursor = page.next;
+      for (const item of page.items) {
+        const params = { collection: RUN_TIMELINE_META, key: item.key };
+        let row = item;
+        for (;;) {
+          const { compaction, ...meta } = row.value;
+          const expires = meta.expiresAt ?? meta.expiresBy;
+          if (meta.analysisFinishedAt === undefined || meta.purgedAt !== undefined || meta.compactedAt !== undefined ||
+              (expires !== undefined && expires <= this.now()) || (!compaction && !this.compactFinished(meta.workspaceUid))) break;
+          if (Date.now() >= until) return completed;
+          call.signal.throwIfAborted();
+          if (!compaction) await this.recordAudit(meta.runId, meta.workspaceUid, "retention", "compact", undefined, true, "finished", call);
+          // Persist removal of references and the deletion list in one CAS. A crash
+          // or a simultaneous shadow append can only repeat idempotent deletes.
+          for (const version of compaction?.pendingDeletes ?? []) await this.blobStore.delete(version, call);
+          const removed = new Set<string>();
+          let afterSeq = compaction?.afterSeq ?? 0;
+          const mutations: StateCommit["mutations"][number][] = [];
+          if (afterSeq < meta.lastSeq) {
+            const events = await this.stateStore.scan<TimelineEventHeader>({
+              collection: TIMELINE_EVENTS, prefix: meta.runId + ":", cursor: eventKeyFor(meta.runId, afterSeq), limit: 400,
+            }, call);
+            const owned = new Set(meta.contentVersions);
+            for (const { key, value: event } of events.items) {
+              afterSeq = event.seq;
+              if (!event.bodyRef || !owned.has(event.bodyRef) || event.type === "plan.saved" || event.type === "model.response") continue;
+              const summary = await this.legacyTool(meta, event, call);
+              const { bodyRef, ...header } = event;
+              removed.add(bodyRef);
+              mutations.push({ collection: TIMELINE_EVENTS, key, op: "put", value: { ...header, ...(summary && { summary }) } });
+            }
+            if (!events.next) afterSeq = meta.lastSeq;
+          }
+          const privateVersions = { ...meta.privateVersions };
+          if (afterSeq >= meta.lastSeq) {
+            // Pi saves the session under its digest and the pipeline saves the
+            // resume record under the paired key. Other hashes include paid
+            // replies and evidence still required by asynchronous consumers.
+            for (const key of Object.keys(privateVersions)) {
+              if (removed.size >= 400) break;
+              if (!/^[a-f0-9]{64}$/u.test(key)) continue;
+              const pair = digestStructured(["node", key]);
+              if (!privateVersions[pair]) continue;
+              removed.add(privateVersions[key]!);
+              removed.add(privateVersions[pair]);
+              delete privateVersions[key];
+              delete privateVersions[pair];
+            }
+          }
+          const done = afterSeq >= meta.lastSeq && !removed.size;
+          const next: TimelineRunMeta = {
+            ...meta, privateVersions, contentVersions: meta.contentVersions.filter(v => !removed.has(v)),
+            ...(done ? { compactedAt: this.now() } : { compaction: { afterSeq, pendingDeletes: [...removed] } }),
+          };
+          mutations.push({ ...params, op: "put", value: next });
+          await this.stateStore.commit({ preconditions: [{ ...params, expectedVersion: row.version }], mutations }, call);
+          if (done) {
+            completed.push(meta.runId);
+            break;
+          }
+          await setImmediate();
+          const current = await this.stateStore.read<TimelineRunMeta>(params, call);
+          if (!current) break;
+          row = current;
+        }
+      }
+    } while (cursor);
+    return completed;
+  }
+
   /**
    * Purge expired runs: destroys per-run data encryption key, deletes all blobs
    * and event rows, and records `purgedAt` while retaining audit records.
@@ -558,7 +670,7 @@ export class TimelineStore {
         if (meta.purgedAt !== undefined || expiresAt === undefined || currentMs < expiresAt) continue;
         await this.onDestroyRunScope?.(this.blobScopeForRun(meta.workspaceUid, meta.runId));
         for (const scope of meta.contentScopes ?? []) await this.onDestroyRunScope?.(scope);
-        for (const blobVersion of [...meta.contentVersions, ...Object.values(meta.privateVersions ?? {})]) {
+        for (const blobVersion of [...meta.contentVersions, ...Object.values(meta.privateVersions ?? {}), ...(meta.compaction?.pendingDeletes ?? [])]) {
           await this.blobStore.delete(blobVersion, call);
         }
         try {
@@ -587,7 +699,7 @@ export class TimelineStore {
                 ...events.items.map((ev) => ({ collection: TIMELINE_EVENTS, op: "delete" as const, key: ev.key })),
                 ...(events.next ? [] : [{
                   collection: RUN_TIMELINE_META, op: "put" as const, key: meta.runId,
-                  value: { ...meta, contentVersions: [], privateVersions: {}, purgedAt: currentMs },
+                  value: { ...meta, compaction: undefined, contentVersions: [], privateVersions: {}, purgedAt: currentMs },
                 }]),
               ],
             }, call);

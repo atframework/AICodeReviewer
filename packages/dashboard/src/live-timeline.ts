@@ -13,6 +13,43 @@ interface Related {
   interrupted?: boolean;
 }
 
+interface Activity {
+  start?: number;
+  end?: number;
+  estimated?: boolean;
+}
+
+export function nodeActivity(events: readonly Event[], shadow = false) {
+  const byNode = new Map<string, Activity>();
+  for (const event of events) {
+    const { nodeId, type, at } = event;
+    if (Boolean(event.attemptId?.startsWith("shadow-")) !== shadow) continue;
+    const activity: Activity = byNode.get(nodeId) ?? {};
+    if (!shadow && activity.end !== undefined) continue;
+    byNode.set(nodeId, activity);
+    if (event.nodeState || event.reusedFrom || type.startsWith("specialist.shadow_") || /^(?:node\.(?:accepted|restored|failed)|delegation\.(?:completed|failed))$/u.test(type)) {
+      activity.end = at;
+    } else if ((activity.estimated && type === "node.started") || (activity.start === undefined && !/^(?:plan|run)\./u.test(type))) {
+      activity.start = at;
+      activity.estimated = type !== "node.started" && type !== "delegation.started";
+    }
+  }
+  return byNode;
+}
+
+export function nodeElapsed(activity: Activity | undefined, now?: number): string {
+  const end = activity?.end ?? now;
+  if (activity?.start === undefined || end === undefined || end < activity.start) return "—";
+  const ms = end - activity.start;
+  const prefix = activity.estimated ? "≈" : "";
+  if (ms < 1000) return prefix + ms + " ms";
+  const seconds = Math.floor(ms / 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const minutes = Math.floor(seconds / 60);
+  const clock = minutes < 60 ? String(minutes) : Math.floor(minutes / 60) + ":" + pad(minutes % 60);
+  return prefix + clock + ":" + pad(seconds % 60);
+}
+
 export const eventIcons = {
   completed: "✓", running: "◷", failed: "×", skipped: "↷", retrying: "↻", warning: "!", missing: "?", recorded: "·",
 };

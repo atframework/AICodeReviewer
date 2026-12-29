@@ -154,6 +154,10 @@ export const ADMIN_CSS = `
     font-size:var(--row-size); padding:var(--row-pad) 5px; font-variant-numeric:tabular-nums; }
   #live #review-events button[aria-pressed=true], #live #review-events button:hover { background:#14344a; border-color:#39769b; }
   #review-events span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  #live .timed-node { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; align-items:baseline; overflow-wrap:anywhere; }
+  #live .node-elapsed { color:#a6e4fc; font-variant-numeric:tabular-nums; white-space:nowrap; font-size:.9em; }
+  #live .node-dependencies { grid-column:1 / -1; color:#acbfd5; }
+  #review-events .live-title { white-space:normal; overflow-wrap:anywhere; }
   #review-events time, #review-events .live-seq { color:#a5b8cf; font-family:ui-monospace,monospace; font-size:.94em; }
   #review-events .live-meta { grid-column:3 / -1; color:#b4c8df; font-size:.94em; white-space:normal; overflow-wrap:anywhere; }
   #review-events .live-state { font-size:.93em; color:#b9cddd; }

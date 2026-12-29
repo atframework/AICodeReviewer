@@ -571,6 +571,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(nodes.getByRole("button", { name: /^primary\b/u })).toContainText(reused);
     const specialist = nodes.getByRole("button", { name: /^recheck:/u });
     await expect(specialist).toContainText("← primary");
+    await expect(specialist.locator(".node-elapsed")).toHaveCount(1);
     await expect(specialist).toContainText(completed);
     await expect.poll(() => reconnected).toBe(true);
     await version.selectOption("1");
@@ -1874,7 +1875,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
   });
 
   test("links tools to measured context on desktop and narrow viewport without preloading bodies", async ({ page }) => {
-    const run = { runId: "context-review", workspaceUid: "default", targetId: "PR 22", repositoryId: "demo",
+    const run = { runId: "context-review", compact: true, workspaceUid: "default", targetId: "PR 22", repositoryId: "demo",
       createdAt: 10, updatedAt: 20, status: "completed" };
     const tool = { tool: "aicr.search_code", callKey: "search-1" };
     const events = [
@@ -1906,6 +1907,8 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await loginAsAdmin(page, { locale: "en", workspace: "default", tab: "live" });
     await page.locator("#review-runs button").first().click();
     const rows = page.locator("#review-events button");
+    await expect(page.locator('[data-run-tab="snapshot"]')).toBeHidden();
+    await expect(rows.locator(".live-title").filter({ hasText: "aicr.search_code" })).toHaveCount(3);
     await expect(page.locator("#review-context")).toContainText("92%");
     await expect(page.locator("#review-events summary")).toContainText("× 3");
     await page.locator("#review-state-filter").selectOption("missing");

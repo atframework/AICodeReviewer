@@ -1,13 +1,32 @@
 import type { TimelineEventHeader, TimelineSummary } from "@aicr/plugin-sdk/contracts/live";
 import { describe, expect, it } from "vitest";
 
-import { createLiveIndex, eventLabel, foldable, stateOf } from "../src/live-timeline.js";
+import { createLiveIndex, eventLabel, foldable, nodeActivity, nodeElapsed, stateOf } from "../src/live-timeline.js";
 
 function row(seq: number, type: string, summary: TimelineSummary = {}, nodeId = "reviewer", attemptId = "a"): TimelineEventHeader {
   return { runId: "run", executionId: "exec", attemptId, eventId: "evt" + seq, nodeId, seq, at: seq * 20, type, summary };
 }
 
 describe("Live and replay share the contiguous event projection", () => {
+  it("times each node through its own terminal event, independent of retries and later background work", () => {
+    const activity = nodeActivity([
+      row(1, "node.started"), row(2, "model.retry_scheduled"), row(3, "node.started", {}, "reviewer", "b"),
+      { ...row(4, "node.accepted"), nodeState: "succeeded" },
+      row(5, "specialists.selected"), row(6, "model.request", {}, "reviewer", "shadow-1"),
+      row(7, "node.started", {}, "other"), row(8, "node.restored", {}, "cached"),
+      row(9, "node.accepted", {}, "old-compose"), row(10, "model.request", {}, "legacy"),
+      row(11, "node.accepted", {}, "legacy"), row(12, "model.request", {}, "shadow", "shadow-2"),
+    ]);
+    expect(nodeElapsed(activity.get("reviewer"), 999)).toBe("60 ms");
+    expect(nodeElapsed(activity.get("other"), 3_661_140)).toBe("1:01:01");
+    expect(nodeElapsed(activity.get("other"), undefined)).toBe("—");
+    expect(nodeElapsed(activity.get("cached"), 999)).toBe("—");
+    expect(nodeElapsed(activity.get("old-compose"), 999)).toBe("—");
+    expect(nodeElapsed(activity.get("legacy"), undefined)).toBe("≈20 ms");
+    expect(nodeElapsed(activity.get("shadow"), 999)).toBe("—");
+    expect(nodeElapsed(undefined, 999)).toBe("—");
+  });
+
   it("pairs concurrent tools by execution, node and attempt and links only confirmed tool inputs", () => {
     const index = createLiveIndex();
     const call = { tool: "aicr.search_code", callKey: "id1" };

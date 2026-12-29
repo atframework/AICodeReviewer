@@ -1,6 +1,6 @@
 ---
 title: 队列与重试
-description: 配置内存或持久化 SQLite 队列、worker 并发、限流，以及重试/死信策略。
+description: 配置内存或持久化 SQLite 队列、worker 并发、限流，以及重试与失败处理策略。
 ---
 
 `queue` 命名空间决定评审任务在哪里排队、同时跑多少个、对每个 provider 的调用多快、

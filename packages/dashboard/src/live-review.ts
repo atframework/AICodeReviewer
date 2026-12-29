@@ -10,7 +10,7 @@ import { mountOpsPanels } from "./ops-panels.js";
 import { mountInventory } from "./inventory-panel.js";
 import { mountHookChain } from "./hook-chain.js";
 import { mountReviewDiagram } from "./review-diagram.js";
-import { contextEvent, contextStrip, createLiveIndex, eventIcons, eventInspector, eventLabel, foldable, stateOf } from "./live-timeline.js";
+import { contextEvent, contextStrip, createLiveIndex, eventIcons, eventInspector, eventLabel, foldable, nodeActivity, nodeElapsed, stateOf } from "./live-timeline.js";
 
 interface ReviewItem {
   readonly workspaceUid?: string;
@@ -40,6 +40,7 @@ interface ReviewSummaryResponse {
     readonly currency: string;
     readonly pricingStatus: string;
   };
+  readonly compact?: boolean;
   readonly snapshot?: {
     readonly manifestId: string;
     readonly pins: readonly { readonly repository: string; readonly version: string }[];
@@ -1151,7 +1152,7 @@ function mountDashboardApp() {
         const tokens = runSummary.usage ? runSummary.usage.totalInputTokens + runSummary.usage.totalOutputTokens : undefined;
         runHeaderTitle.title = runHeaderTitle.textContent;
         element("#review-progress").textContent = [
-          t(runSummary.status === "running" || runSummary.status === "queued" ? "live.live" : "live.replay"),
+          t(runSummary.status === "running" || runSummary.status === "queued" ? "live.live" : runSummary.compact ? "live.activity_summary" : "live.replay"),
           runSummary.headRevision?.slice(0, 12), summarize("live.elapsed", { seconds: Math.max(0, Math.round((end - runSummary.createdAt) / 1000)) }),
           tokens === undefined ? "" : String(tokens) + " tokens",
         ].filter(Boolean).join(" · ");
@@ -1162,7 +1163,9 @@ function mountDashboardApp() {
           expiredBanner.hidden = false;
         }
       }
+      if (runSummary?.compact && activeTab === "snapshot") activeTab = "tasks";
       for (const tabBtn of runTabs.querySelectorAll<HTMLButtonElement>("[data-run-tab]")) {
+        tabBtn.hidden = Boolean(runSummary?.compact && tabBtn.dataset["runTab"] === "snapshot");
         tabBtn.setAttribute("aria-selected", String(tabBtn.dataset["runTab"] === activeTab));
       }
       const isTasks = activeTab === "tasks";
@@ -1180,7 +1183,7 @@ function mountDashboardApp() {
         pre.style.whiteSpace = "pre-wrap";
         pre.style.overflowWrap = "anywhere";
         if (activeTab === "models") {
-          renderReplay();
+          if (!runSummary.compact) renderReplay();
           pre.textContent = JSON.stringify(runSummary.usage ?? {}, null, 2);
         }
         else if (activeTab === "snapshot") pre.textContent = JSON.stringify(runSummary.snapshot ?? {}, null, 2);
@@ -1506,7 +1509,15 @@ function mountDashboardApp() {
       return f === eventType;
     }
 
+    let refreshElapsed: number | undefined;
+    function stopElapsed() {
+      if (refreshElapsed !== undefined) window.clearInterval(refreshElapsed);
+      refreshElapsed = undefined;
+    }
+    controller.signal.addEventListener("abort", stopElapsed, { once: true });
+
     function render() {
+      stopElapsed();
       renderRunHeaderAndTab();
       const orderedPlans = [...plans.entries()];
       if (pendingLink && lastSeq >= pendingLink) {
@@ -1524,9 +1535,28 @@ function mountDashboardApp() {
       nodes.replaceChildren();
       shadowNodes.replaceChildren();
       button(nodes, t("live.all_nodes"), () => selectNode("", true), !selectedNode);
+      const activity = nodeActivity(visible);
+      const shadowActivity = nodeActivity(visible, true);
+      const ticking: (() => void)[] = [];
+      function showTime(item: HTMLButtonElement, id: string, shadow = false) {
+        const span = el("span", { class: "node-elapsed", title: t("live.elapsed_node") });
+        const timing = (shadow ? shadowActivity : activity).get(id);
+        const live = !nextVersion && !expired && runSummary?.status === "running";
+        const update = () => { span.textContent = nodeElapsed(timing, live ? Date.now() : undefined); };
+        update();
+        if (live && timing?.start !== undefined && timing.end === undefined) ticking.push(update);
+        item.classList.add("timed-node");
+        item.replaceChildren(el("span", {}, item.textContent ?? ""), span);
+      }
       const nodeStates = new Map<string, string>();
+      const shadowStates = new Map<string, string>();
       const reusedFromByNode = new Map<string, number>();
       for (const event of visible) {
+        if (event.attemptId?.startsWith("shadow-")) {
+          shadowStates.set(event.nodeId, event.type === "specialist.shadow_completed" ? "completed"
+            : event.type === "specialist.shadow_unavailable" ? "failed" : "running");
+          continue;
+        }
         if (event.reusedFrom) reusedFromByNode.set(event.nodeId, event.reusedFrom.planVersion);
         if (event.nodeState) nodeStates.set(event.nodeId, event.nodeState === "succeeded" ? "completed" : event.nodeState);
         else if (event.type === "node.accepted") nodeStates.set(event.nodeId, "result_recorded");
@@ -1539,21 +1569,24 @@ function mountDashboardApp() {
       let hasShadow = false;
       for (const node of outline) {
         const dependencies = node.dependsOn.length ? ` ← ${node.dependsOn.join(", ")}` : "";
-        const rawState = nodeStates.get(node.nodeId) ?? "waiting";
+        const rawState = (node.mode === "shadow" ? shadowStates.get(node.nodeId) : undefined) ?? nodeStates.get(node.nodeId) ?? "waiting";
         const reusedVer = reusedFromByNode.get(node.nodeId);
         const stateText = reusedVer !== undefined
           ? `${t(`live.${rawState}`)} · ${summarize("live.reused_from", { version: reusedVer })}`
           : t(`live.${rawState}`);
         if (node.mode === "shadow") {
           hasShadow = true;
-          button(shadowNodes, `${node.nodeId}${dependencies} (${t("live.shadow")} · ${stateText})`, () => selectNode(node.nodeId, true), selectedNode === node.nodeId);
+          const item = button(shadowNodes, `${node.nodeId}${dependencies} (${t("live.shadow")} · ${stateText})`, () => selectNode(node.nodeId, true), selectedNode === node.nodeId);
+          showTime(item, node.nodeId, shadowActivity.has(node.nodeId));
           continue;
         }
         const row = document.createElement("li");
         if (node.dependsOn.length) row.style.paddingLeft = "14px";
         const item = document.createElement("button");
         item.type = "button";
-        item.textContent = `${node.nodeId}${dependencies} (${stateText})`;
+        item.textContent = `${node.nodeId} (${stateText})`;
+        showTime(item, node.nodeId);
+        if (dependencies) item.append(el("small", { class: "node-dependencies" }, dependencies));
         item.setAttribute("aria-pressed", String(selectedNode === node.nodeId));
         item.onclick = () => selectNode(node.nodeId, true);
         row.append(item);
@@ -1576,9 +1609,11 @@ function mountDashboardApp() {
       if (version) {
         const delegated = new Set(visible.filter(({ type }) => type === "delegation.started").map(({ nodeId }) => nodeId));
         for (const nodeId of delegated) {
-          button(nodes, `${t("live.delegation")} · ${nodeId.slice(-12)}`, () => selectNode(nodeId, true), selectedNode === nodeId);
+          const item = button(nodes, `${t("live.delegation")} · ${nodeId.slice(-12)}`, () => selectNode(nodeId, true), selectedNode === nodeId);
+          showTime(item, nodeId);
         }
       }
+      if (ticking.length) refreshElapsed = window.setInterval(() => ticking.forEach(update => update()), 1000);
       const agents = new Map(version?.plan.nodes.map(({ nodeId, roleId }) => [nodeId, roleId]));
       const agent = (event: TimelineEventHeader) => agents.get(event.nodeId) || event.nodeId;
       const roles = [...new Set(visible.map(agent))];
@@ -1691,6 +1726,10 @@ function mountDashboardApp() {
             .catch((error: unknown) => {
               if (controller.signal.aborted || versionNum !== bodyVersion) return;
               const err = errorStatus(error);
+              if (err.status === 404 && event.digest) {
+                body.textContent = label;
+                return;
+              }
               if (err.status === 410 && err.code === "CONTENT_SCOPE_REVOKED") {
                 const notice = document.createElement("p");
                 notice.className = "notice-amber";

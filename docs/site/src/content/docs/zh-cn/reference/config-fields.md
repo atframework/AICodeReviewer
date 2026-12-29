@@ -160,6 +160,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.background_budget.model_slots`、`plugin_platform.workspaces.<id>.background_budget.model_slots` | int ≥ 1 | `64` | 工作区正式评审与后台调用可并发的模型请求数，同时受部署上限约束。 |
 | `plugin_platform.defaults.background_budget.zero_review_extra_allowance_micros` | int ≥ 0 | `0` | 无正式评审费用时的额外后台维护额度（微美元） |
 | `plugin_platform.defaults.background_budget.daily_cost_micros`, `plugin_platform.workspaces.<id>.background_budget.daily_cost_micros` | int ≥ 0 | 未设置 | 共享账本可选的 UTC 日总费用上限，单位为百万分之一美元。设为 0 时暂停该账本的付费模型调用。 |
+| `plugin_platform.defaults.retention.compact_finished` | boolean | `false` | 开启后精简已有和后续已结束的评审，移除完整回放和恢复检查点，无法撤销 |
 | `plugin_platform.defaults.retention.execution_details_days` | int 0..365 | `7` | 完整执行详情自分析结束起算的默认保留天数 |
 | `plugin_platform.defaults.retention.plugin_uninstall_days` | int 0..30 | `7` | 插件卸载后数据在后台无人值守清理前的保留天数。设为 0 时立即封锁访问并开始清理。工作区可覆盖 |
 
@@ -337,7 +338,7 @@ description: 插件平台 config.yaml 全量字段参考，按命名空间组织
 | `plugin_platform.defaults.knowledge.maintenance_chain` | string | 未设置 | 评审后检查相关知识及遗漏的模型绑定，支持工作区覆盖 |
 | `plugin_platform.defaults.knowledge.trusted_integration_ref` | string | `refs/heads/main` | 写入正式 Wiki 前用于确认 Git 评审版本已合入的可信分支，支持工作区覆盖 |
 | `plugin_platform.workspaces.<id>.background_budget` | object | 继承 | 覆盖 `model_cost_ratio`、`concurrency_ratio` 与 `zero_review_extra_allowance_micros` |
-| `plugin_platform.workspaces.<id>.retention` | object | 继承 | 覆盖 `execution_details_days` 与 `plugin_uninstall_days` |
+| `plugin_platform.workspaces.<id>.retention` | object | 继承 | 覆盖 `compact_finished`、`execution_details_days` 与 `plugin_uninstall_days` |
 | `plugin_platform.workspaces.<id>.outputs.channels[].id` | string | — | 工作区内唯一的输出通道绑定 ID |
 | `plugin_platform.workspaces.<id>.outputs.channels[].enabled` | boolean | `true` | 启用后将已提交的报告自动投递到该工作区通道 |
 | `plugin_platform.workspaces.<id>.outputs.channels[].plugin_id` | string | — | 负责该通道投递的插件 ID |

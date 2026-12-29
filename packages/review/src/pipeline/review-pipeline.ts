@@ -1729,6 +1729,7 @@ export class ReviewPipeline {
         // the graph slot without restoring Pi and writing the same transcript
         // on every capacity check. The journal remains authoritative on takeover.
         const busyPools = new Map<string, { pool: string; waits: number }>();
+        const startedNodes = new Set<string>();
         const plannedEvidenceIds = new Set(plan.nodes.flatMap((n) => n.evidenceRef ? [n.evidenceRef.id] : []));
         const graphAbort = new AbortController();
         const prior = new Map<string, ReviewNodeResult<ReviewDraft>>();
@@ -1830,6 +1831,11 @@ export class ReviewPipeline {
                 (res.value.evidenceChecks ?? []).some((req) => !plannedEvidenceIds.has(req.id))),
           } : {}),
           execute: executeNode = async (node, dependencies, parent?: { readonly call: Call; readonly question: string }) => {
+            // A capacity retry re-enters execute. Keep the original start and include the wait.
+            if (!parent && !startedNodes.has(node.nodeId)) {
+              startedNodes.add(node.nodeId);
+              await emitEvent("node.started", node.nodeId);
+            }
             if (node.kind === "join") {
               if (!specialistPolicy) throw createSdkError(ErrorCode.InvalidContract, "errors.graph_dependency_invalid");
               const { findings, provenance } = await groupReviewFindings({

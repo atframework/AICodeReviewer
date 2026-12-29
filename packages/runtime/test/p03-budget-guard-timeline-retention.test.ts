@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  digestStructured,
   ErrorCode,
   type Call,
   type InstanceId,
@@ -387,6 +388,70 @@ describe("P03 — Background Budget, Loop Guard, Timeline Retention & Plugin Dat
       expect(await concurrent.retentionCutoff(runId, clock.now(), call)).toBe(clock.now() + 7 * 86_400_000);
     } finally {
       bundle.close();
+    }
+  });
+
+  it("compacts only finished runs, backfills safe tool headers and resumes interrupted deletion", async () => {
+    const clock = new FakeClock(Date.now());
+    const sqlite = createSqliteStorageBundle({ dbPath: join(testDir, "old-tools.sqlite") });
+    const { blobStore } = createFilesystemBlobStore({ rootDir: join(testDir, "old-tools") });
+    const call = makeCall();
+    const workspaceUid = "ws-payments" as WorkspaceUid;
+    let interrupted = true;
+    let enabled = false;
+    const timeline = new TimelineStore({ stateStore: sqlite.stateStore, blobStore: { ...blobStore,
+      async delete(version, ctx) {
+        if (interrupted) { interrupted = false; throw new Error("offline"); }
+        return blobStore.delete(version, ctx);
+      },
+    }, now: () => clock.now(), retentionDays: () => 1, compactFinished: ws => enabled && ws === workspaceUid,
+    authorizeContentScope: async () => {} });
+    const input = { runId: "legacy", workspaceUid, actor: "alice", producerId: "pi", executionId: "exe", attemptId: "att", nodeId: "primary" };
+    try {
+      await timeline.initRun(input, call);
+      const checkpoint = digestStructured(["checkpoint"]);
+      const other = digestStructured(["shadow-input"]);
+      for (const key of [checkpoint, digestStructured(["node", checkpoint]), other]) {
+        await timeline.savePrivateArtifact(input.runId, key, "private", call);
+      }
+      const refs: string[] = [];
+      for (const [index, type] of ["tool.call", "tool.completed", "model.request", "plan.saved", "model.response", "tool.call"].entries()) {
+        const event = await timeline.appendEvent({ ...input, type, localSeq: index + 1,
+          ...(index === 5 && { bodyScope: "timeline:ws-payments:legacy:revocable" }),
+          content: JSON.stringify({ name: "aicr.fetch_more_context", toolCallId: "abc", result: "hidden", ...(index === 1 && { failed: false }) }) }, call);
+        refs.push(event.bodyRef!);
+        const { summary: _summary, ...legacy } = event;
+        await sqlite.stateStore.commit({ preconditions: [], mutations: [{ collection: "timeline_events",
+          key: "legacy:" + String(index + 1).padStart(10, "0"), op: "put", value: legacy }] }, call);
+      }
+      enabled = true;
+      expect(await timeline.compactFinishedRuns(call)).toEqual([]);
+      const finished = await timeline.markAnalysisFinished(input.runId, call);
+      enabled = false;
+      expect(await timeline.compactFinishedRuns(call)).toEqual([]);
+      enabled = true;
+      await expect(timeline.compactFinishedRuns(call)).rejects.toThrow("offline");
+      const late = await timeline.appendEvent({ ...input, localSeq: 7, type: "model.request", content: '{"inputTokens":100}' }, call);
+      expect(late.bodyRef).toBeUndefined();
+      expect(late.summary?.estimate).toBe(100);
+      expect(await timeline.compactFinishedRuns(call)).toEqual(["legacy"]);
+      expect(await timeline.compactFinishedRuns(call)).toEqual([]);
+      expect((await timeline.retentionInfo(input.runId, clock.now(), call)).compact).toBe(true);
+      const { events, expiresAt } = await timeline.readTimeline(input, call);
+      expect(expiresAt).toBe(finished.expiresAt);
+      expect(events.map(e => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(events.filter(e => e.bodyRef).map(e => e.bodyRef)).toEqual(refs.slice(3, 5));
+      expect(events[0]?.summary?.tool).toBe("aicr.fetch_more_context");
+      expect(events[1]?.summary).toMatchObject({ tool: "aicr.fetch_more_context", failed: false, callKey: events[0]?.summary?.callKey });
+      expect(events[5]?.summary).toBeUndefined();
+      expect(JSON.stringify(events)).not.toContain("hidden");
+      expect(await blobStore.head(refs[0]!, call)).toBeFalsy();
+      expect(await timeline.readPrivateArtifact(input.runId, checkpoint, call)).toBeUndefined();
+      expect(await timeline.readPrivateArtifact(input.runId, other, call)).toBe("private");
+      clock.advance(86_400_000);
+      expect((await timeline.purgeExpired(call)).purgedRunIds).toEqual(["legacy"]);
+    } finally {
+      sqlite.close();
     }
   });
 

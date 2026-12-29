@@ -145,6 +145,7 @@ plugin_platform:
     retention:
       # 执行详情从分析结束起算默认保留 7 天，到期返回 410 并自动清理
       execution_details_days: 7
+      compact_finished: false  # true irreversibly removes replay payloads for existing and future finished runs
       # 插件卸载后数据默认保留 7 天，到期由后台无人值守自动清理
       plugin_uninstall_days: 7
 

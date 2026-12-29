@@ -46,7 +46,7 @@ The twelve trend intervals run from oldest to newest. Files are sampled in the b
 
 Select all workspaces to summarize authorized formal reviews from the last seven days. **Overview** lists the ten most recently updated reviews. The success rate uses completed and failed reviews as its denominator. The queue shows jobs currently waiting, running or retrying. Today's settled review fees use the UTC day and appear separately for each currency.
 
-Alerts appear eight per page. Select the source workspace to inspect dead letters or calls awaiting billing confirmation. P4 alerts include the repository and reason code. Select the source to check its polling history. After opening a run or alert, use the browser's Back button to return to the same page of alerts. The combined view is read-only. Actions require access to the destination workspace.
+Alerts appear eight per page. Select the source workspace to inspect failed jobs or calls awaiting billing confirmation. P4 alerts include the repository and reason code. Select the source to check its polling history. After opening a run or alert, use the browser's Back button to return to the same page of alerts. The combined view is read-only. Actions require access to the destination workspace.
 
 ## Review verdicts and delivery
 
@@ -58,7 +58,7 @@ In **Events & Queue**, the ingress status tells you whether AICR accepted a requ
 
 Filter and sort each table independently by verdict, finding count or severity. The tables share a search box and display 25 rows per page. Choose all workspaces to see authorized records together. After opening a run, use the browser's Back button to restore the filters and page.
 
-To retry a dead letter or cancel a job, select its workspace and use an authorized administrator account. For `errors.review_hook_generation_unavailable`, restore the hook subscriptions and revisions in effect at admission before retrying within the job deadline. An uncertain send permits only a receipt check.
+To retry a failed job or cancel a job, select its workspace and use an authorized administrator account. For `errors.review_hook_generation_unavailable`, restore the hook subscriptions and revisions in effect at admission before retrying within the job deadline. An uncertain send permits only a receipt check.
 
 ## Why an audit can finish without adding entries
 
@@ -93,7 +93,7 @@ In **Improvements & global evaluation**, open **Issues & dispositions**. The lis
 
 The summary counts all statuses matching the other filters. The oldest open age starts at the most recent reopening or the first event. Automatic recovery and recurrence rates count the share of cards with a verified system recovery or an automatic reopening. Expand **Event receipts and linked reviews** for recent evidence, configuration versions and the review timeline. For a background failure, look up its job ID in **Events & Queue**.
 
-To enable diagnosis, add `issue_diagnosis: { enabled: true }` under `plugin_platform.host` and restart. Every five minutes the worker checks new and existing cards. It allows five quiet minutes after an event. Recurring incidents also qualify after 15 minutes from the first event or previous attempt. It groups at most 12 cards per workspace for `feedback.classification_chain`. Only known categories, stages, reasons, counts and structured operator guidance enter the request. Later batches include only new events. Background dead letters use local records without sending model requests.
+To enable diagnosis, add `issue_diagnosis: { enabled: true }` under `plugin_platform.host` and restart. Every five minutes the worker checks new and existing cards. It allows five quiet minutes after an event. Recurring incidents also qualify after 15 minutes from the first event or previous attempt. It groups at most 12 cards per workspace for `feedback.classification_chain`. Only known categories, stages, reasons, counts and structured operator guidance enter the request. Later batches include only new events. Failed background jobs use local records without sending model requests.
 
 Set `issue_diagnosis.daily_cost_micros` to cap daily diagnosis costs per workspace. The default has no cap. Diagnostics share background slots. Insufficient budget or capacity postpones a request. An interrupted diagnosis or unconfirmed charge never triggers an automatic resend. After a permission change, the system can apply saved results to unchanged cards once authorization returns. The worker can also recheck matching v1.2.7 array replies for seven days without another model call.
 
@@ -122,6 +122,10 @@ Filter the **Audit log** by sign-in activity, sensitive content access, configur
 ## Live review details
 
 In **Live & Replay**, select a review, then select a plan version, node, and event. The event body shows the material recorded for that step, including the model input and output, tool calls and results, and checkpoints where available. The host applies secret masking and audits access to each body.
+
+Each node shows elapsed time including capacity waits and retries. Parallel nodes overlap. On older runs, ≈ indicates a first-activity estimate and — means no independent timing. Events show known tool names for both `tool.call` and `tool.completed`. “Failed · needs attention” means automatic retries have stopped.
+
+Set `retention.compact_finished` globally or per workspace to `true` to compact all finished reviews, including existing history. **This is irreversible.** The activity summary keeps nodes, tool outcomes, plans and model replies. Maintenance removes model inputs, raw tool payloads and paired resume checkpoints. The dashboard hides the snapshot tab and full replay. Reports, usage, delivery receipts, audit and evidence needed by background jobs remain available. Active reviews and the original expiry are unchanged.
 
 Review diagrams mask detected secrets in titles and labels. With `source:read` access, select an edge to inspect the code at the reviewed revision. Removed edges show the old file at the diff base. Audit records for diagram and source views omit file paths and source text.
 
@@ -211,7 +215,7 @@ For protected Admin operations, send a session cookie or an Admin API token via 
 | `GET /api/admin/models` | Redacted deployment `model_bindings` (never secret values) and workspace slot model chains |
 | `GET /api/admin/events` | Redacted webhook/trigger admission, deduplication, and rejection records (7-day retention sweep) |
 | `GET /api/admin/queue` | Queue status counts and job list |
-| `POST /api/admin/queue/<jobId>/retry` | Authorized dead-letter job retry (requires workspace admin permission) |
+| `POST /api/admin/queue/<jobId>/retry` | Authorized failed job retry (requires workspace admin permission) |
 | `POST /api/admin/queue/<jobId>/cancel` | Authorized queued/active job cancellation (requires workspace admin permission) |
 | `GET /api/admin/routes` | Use `workspace=all` for authorized routes or specify one workspace to include its own and shared routes |
 | `GET /api/admin/plugins` | Built-in and hosted plugins. Both inventories accept `workspace=all`, `limit`, `cursor`, `q`, `type`, `status` and `owner`. Use a plugin row’s `key` as `detail` for its details. Stale cursors return `409` |
