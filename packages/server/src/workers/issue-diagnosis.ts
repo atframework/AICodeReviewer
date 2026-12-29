@@ -173,15 +173,18 @@ export function configureIssueDiagnosis(input: {
     const eligible = queueReceiptEligible(card);
     let recovered = 0;
     let missing = card.count;
+    let unlabelled = 0;
     if (eligible && input.queue?.inspect) {
       for await (const ids of jobBatches(card, call)) {
         if (!input.authorized(call.scope.workspaceId)) return;
         const page = await input.queue.inspect({ workspaceUid: card.workspaceUid, jobIds: ids, limit: ids.length }, call);
         const status = new Map(page.items.filter(item => item.workspace === card.workspaceUid && item.topic === card.stage)
-          .map(item => [item.jobId, item.status]));
+          .map(item => [item.jobId, item]));
         for (const id of ids) {
           if (status.has(id)) missing--;
-          if (status.get(id) === "completed") recovered++;
+          const item = status.get(id);
+          if (item?.status === "completed") recovered++;
+          if (item?.status === "dead" && item.unlabelledKnowledgeShadow && item.lastReason === card.reasonCode) unlabelled++;
         }
       }
     }
@@ -190,7 +193,15 @@ export function configureIssueDiagnosis(input: {
     if (!input.authorized(call.scope.workspaceId)) return;
     const assessment = diagnostics.assess(card);
     const complete = !missing && recovered === card.count;
-    if (complete && assessment.repairEnabled &&
+    // A failed comparison with no reference facts was never scorable.
+    // Keep the failed jobs and do not credit a recovery or clear a cost hold.
+    if (unlabelled === card.count && card.count > 0 && !missing && !card.check && card.status === "open" &&
+        assessment.repairEnabled && (assessment.next === "verify" || assessment.next === "diagnose") &&
+        card.stage === "knowledge.audit" && ["errors.audit_extraction_evidence_invalid", "errors.audit_extraction_invalid"].includes(card.reasonCode) &&
+        card.lastAt <= now() - VERIFY_QUIET_PERIOD) {
+      await diagnostics.saveAnalysis(card, { at: now(), source: "evidence", outcome: "monitor",
+        reason: "unlabelled_shadow", recovered: 0, pendingCost: 0, missing: 0 }, call);
+    } else if (complete && assessment.repairEnabled &&
         (card.check === "repair" || !card.check && card.lastAt <= now() - VERIFY_QUIET_PERIOD &&
           (assessment.next === "verify" || assessment.next === "diagnose"))) {
       await diagnostics.recoverIssue(card, { at: now(), source: "evidence", outcome: "recovered", recovered, pendingCost: 0 }, call);

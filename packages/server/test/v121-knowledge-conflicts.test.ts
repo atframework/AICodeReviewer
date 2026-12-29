@@ -130,3 +130,24 @@ for (const db of ["sqlite", "postgres"] as const) {
     } finally { await storage.close(); }
   });
 }
+
+it("checks every source-bound row ID and derives exactly the same citation as a verbatim quote", async () => {
+  const fact = { question: "why", fact: "rule", lineStart: 14, lineEnd: 16 };
+  const text = "  a\r\n\r\n\tb";
+  const input = { modelRef: "fixture", source, text, firstLine: 14, anchored: true };
+  const exact = await extractWikiAuditObligations({ ...input, model: model({ facts: [{ ...fact, quote: text }] }) }, call);
+  let lineIds: string[] = [];
+  const checked = await extractWikiAuditObligations({ ...input, model: {
+    async complete(req) {
+      const { lines } = JSON.parse(String(req.messages[1]!.content)) as { lines: [number, string, string][] };
+      lineIds = lines.map(row => row[2]);
+      return model({ facts: [{ ...fact, lineIds }] }).complete();
+    },
+  } }, call);
+  expect(checked).toEqual(exact);
+  const replay = (extra: object, revision = source.revision) => extractWikiAuditObligations({ ...input, source: { ...source, revision },
+    model: model({ facts: [{ ...fact, lineIds, ...extra }] }) }, call);
+  for (const bad of [{ lineIds: lineIds.slice(1) }, { lineIds: [...lineIds].reverse() }, { lineIds: [lineIds[0], "", lineIds[2]] },
+    { quote: "a" }, { lineStart: 15 }, { path: "other" }]) await expect(replay(bad)).rejects.toThrow(/evidence_invalid/u);
+  await expect(replay({}, "other")).rejects.toThrow(/evidence_invalid/u);
+});

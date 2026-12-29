@@ -44,7 +44,8 @@ const plan = {
     tier_chains: { simple: "quick", medium: "elevated", high: "elevated" } },
 };
 const sustained = scenario === "pool_stays_busy";
-const busy = scenario === "pool_busy" || sustained;
+const timedBusy = scenario === "timeout_busy";
+const busy = scenario === "pool_busy" || sustained || timedBusy;
 let releaseHeld;
 let checks = 0;
 let waiting = false;
@@ -163,6 +164,7 @@ const opts = {
         finishReason: toolCalls.length ? "tool_calls" : "stop", usage: { inputTokens: 10, outputTokens: 2, costMicros: 3 } });
       if (role === "routing") return reply(JSON.stringify({ complexity: "simple", risks: ["configuration"], reason: "one setting" }));
       if (busy && role === "configuration" && request.modelRef === "a") {
+        if (timedBusy) throw createSdkError(ErrorCode.Timeout, "errors.model_request_timeout");
         throw createSdkError(ErrorCode.RateLimited, "errors.limited", {
           retryClass: RetryClass.Transient, retryAfterMs: 60_000, args: { reasonCode: "rate_limit" },
         });

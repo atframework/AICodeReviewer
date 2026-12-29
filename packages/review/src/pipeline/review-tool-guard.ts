@@ -20,7 +20,7 @@ export type EvidenceCheck = Ref & { readonly line: number; readonly roleId?: str
 export const EVIDENCE_CHECK_TOOL: ToolDescriptor = {
   name: BuiltinTool.RequestEvidenceCheck,
   version: "1.0.0",
-  description: "Request an independent check of a specific line already read in the pinned changed code.",
+  description: "Request an independent check only for a concrete unresolved question after reading the changed line. This schedules a new review pass. Use fetch_more_context for ordinary verification.",
   inputSchema: {
     type: "object",
     properties: {

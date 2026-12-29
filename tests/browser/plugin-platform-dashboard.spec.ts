@@ -1445,7 +1445,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     const cards: AdminIssueCard[] = [{
       ...base, analysis: { outcome: "deferred", source: "system", recovered: 0, pendingCost: 0, at: to, reason: "budget_or_capacity" },
     }, {
-      ...base, cardId: "pending", category: "model", reasonCode: "timeout", stage: "primary",
+      ...base, cardId: "pending", count: 4, category: "model", reasonCode: "timeout", stage: "primary",
       assessment: { source: "review", severity: "high", next: "audit", repairEnabled: false },
       analysis: { outcome: "investigate", source: "model", recovered: 4, pendingCost: 2, at: to, confidence: 0.95,
         note: "<b>plain text</b>", nextStep: "Check receipt", reason: "<b>unknown reason</b>" },
@@ -1490,6 +1490,7 @@ test.describe("Plugin Platform Bilingual Dashboard & Control Plane (Chromium E2E
     await expect(root).toContainText(zh ? "投递结果不明" : "Delivery is unconfirmed");
     await expect(root).toContainText(zh ? "稍后重试" : "retry later");
     const pending = root.locator("[data-card-id=pending]");
+    await expect(pending).toContainText(zh ? "无需重发请求" : "without resending requests");
     await expect(pending).toContainText(zh ? "恢复次数 4" : "Recoveries 4");
     await expect(pending).toContainText(zh ? "费用待核次数 2" : "Calls awaiting cost reconciliation 2");
     await expect(pending).toContainText(zh ? "尚未确认是否扣费" : "Charges are still unconfirmed");

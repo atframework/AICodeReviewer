@@ -3618,6 +3618,7 @@ ${fullPair ? `      outputs:
         return runId;
       }
       async function summaryVersions() {
+        if (reverse && !fullPair) await advanceFirstDeferral();
         const { items } = await platform.storage.stateStore.scan<{
           readonly workspaceUid: string; readonly blobVersion: string; readonly sourceGeneration: number; readonly scopeUid: string; readonly skillUid: string;
         }>({
@@ -3626,6 +3627,12 @@ ${fullPair ? `      outputs:
         expect(JSON.stringify(items)).not.toContain("Private scope");
         return items.flatMap(({ value }) => value.workspaceUid === workspace ? [value] : []);
       }
+      // T52 compares pinned selectors, including a revoked one. Fund both the
+      // cache warm-up and the shadow before they can race for a small allowance.
+      if (reverse && !fullPair) await new BackgroundBudgetLedger(platform.storage.stateStore).recordFormalSettlement({
+        workspaceUid: workspace as WorkspaceUid, physicalCallId: "selector-fixture-funding", actualMicros: 1_000_000,
+        currency: "USD", utcDate: "2026-06-01",
+      }, call);
       const seedRun = await review(firstVersion, "first");
       if (authorOnly) {
         expect(calls).toEqual([]);
@@ -3683,6 +3690,14 @@ ${fullPair ? `      outputs:
         expect(independentAudits[0]).not.toContain("Private scope");
         return;
       }
+      // Summary generation can occupy background capacity while the seed
+      // is admitted. Only the fixture clock can make a deferred job due.
+      async function advanceFirstDeferral() {
+        const queue = await platform.storage.queue.inspect!({ workspaceUid: workspace, status: "retrying" }, call);
+        const deferred = queue.items.find((job) => job.attempts === 1 && job.lastReason === BACKGROUND_MODEL_DEFERRED &&
+          (job.topic === "review.evaluate" || job.topic === "review.execute_comparison" || job.topic === "skills.refresh_summaries"));
+        if (deferred) reviewClock = Math.max(reviewClock, deferred.dueAt);
+      }
       if (fullPair) {
         const day = "2026-06-01";
         const fundedMicros = 1_000_000;
@@ -3698,12 +3713,7 @@ ${fullPair ? `      outputs:
         })] : [];
         if (reverse) {
           await expect.poll(async () => {
-            // The seed job can race summary generation and the fixture funding
-            // above. Real time cannot advance this clock past its first deferral.
-            const queue = await platform.storage.queue.inspect!({ workspaceUid: workspace, status: "retrying" }, call);
-            const deferred = queue.items.find((job) => job.attempts === 1 && job.lastReason === BACKGROUND_MODEL_DEFERRED &&
-              (job.topic === "review.evaluate" || job.topic === "review.execute_comparison"));
-            if (deferred) reviewClock = Math.max(reviewClock, deferred.dueAt);
+            await advanceFirstDeferral();
             return (await operations()).evaluation.filter(({ kind }) => kind === "skill_full_review");
           }, { timeout: 8_000 }).toEqual(seedEvaluation);
         }
@@ -3768,6 +3778,7 @@ ${fullPair ? `      outputs:
           if (!text.includes('"group":"rules"')) continue;
           expect(events.some(({ type }) => type === "skills.selection_request")).toBe(false);
           await expect.poll(async () => {
+            await advanceFirstDeferral();
             const response = await fetch(`${platform.url}/api/admin/operations`, { headers: adminHeaders });
             const { evaluation } = await response.json() as { evaluation: readonly Record<string, unknown>[] };
             return evaluation;
@@ -3788,6 +3799,7 @@ ${fullPair ? `      outputs:
           };
           await review(firstVersion, "revoked-shadow-snapshot");
           await expect.poll(async () => {
+            await advanceFirstDeferral();
             const { evaluation } = await (await fetch(`${platform.url}/api/admin/operations`, { headers: adminHeaders })).json() as {
               evaluation: readonly { arm: string; unavailable: number }[];
             };

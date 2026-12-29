@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 
 import { createRootCauseJoiner } from "@aicr/plugin-policy-specialists";
 import { createSdkError, ErrorCode } from "@aicr/plugin-sdk";
-import { CONTEXT_SUMMARY_PURPOSE } from "@aicr/plugin-sdk/context";
+import { CONTEXT_SUMMARY_PURPOSE, DEFAULT_CONTEXT_EXECUTION_CONFIG } from "@aicr/plugin-sdk/context";
 import type { ModelReply, ModelRequest } from "@aicr/plugin-sdk/contracts/model";
 import type { ReviewPlan } from "@aicr/plugin-sdk/contracts/routing";
 import { BuiltinTool } from "@aicr/plugin-sdk/contracts/tool";
@@ -11,6 +11,7 @@ import { createTestCall } from "@aicr/plugin-sdk/testing";
 import { coverageNotice, describeCoverage, specialistFailure, verifyCandidates } from "../src/pipeline/review-coverage.js";
 import { distinctFindingIds, findingFingerprint, groupReviewFindings, mergeStagedFindings, reportFindingId, sourceFindingId, stagedFindingKey } from "../src/pipeline/review-finding-join.js";
 import type { ReviewFindingRecord } from "../src/pipeline/review-pipeline.js";
+import { runSingleModelSpecialist } from "../src/pipeline/single-model-specialist.js";
 import { offerSpecialists, takeSpecialists, type SpecialistChoice } from "../src/pipeline/specialist-selection.js";
 import { reconcileManagedReport } from "../src/publication/managed-issue-lifecycle.js";
 
@@ -229,4 +230,19 @@ it.each([
   expect(offer.request.tools).toEqual([]);
   expect(takeSpecialists(reply, offer.roles, selections)).toBe(reply);
   expect(selections.size).toBe(0);
+});
+
+it("unwraps only one complete specialist JSON block and still validates the changed file", async () => {
+  const run = (content: string) => runSingleModelSpecialist({
+    roleId: "configuration", modelRef: "model", systemPrompt: "test", knowledge: "", revision: "head",
+    changedFiles: new Set(["a"]), incompleteChanges: false, context: DEFAULT_CONTEXT_EXECUTION_CONFIG,
+    limits: { currency: "USD" }, readDiff: async () => Buffer.from("diff"), emit: async () => {},
+    model: { async complete() { return { content, finishReason: "stop", requestId: "reply", toolCalls: [] }; } },
+  }, createTestCall());
+  const answer = '\x60\x60\x60json\n{"summary":"checked","findings":[]}\n\x60\x60\x60';
+  await expect(run(answer)).resolves.toMatchObject({ summary: "checked", findings: [] });
+  for (const invalid of ["prefix " + answer, answer + answer, answer.slice(0, -1),
+    answer.replace("[]", '[{"file":"other","line":1,"severity":"high","title":"t","description":"d"}]')]) {
+    await expect(run(invalid)).rejects.toThrow(/specialist_invalid_response/u);
+  }
 });

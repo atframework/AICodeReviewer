@@ -181,6 +181,8 @@ export interface QueueJobInspection {
   readonly lastReason?: string | null;
   readonly updatedAt?: number;
   readonly runId?: string;
+  /** Positive proof of an empty reference set, without exposing the job payload. */
+  readonly unlabelledKnowledgeShadow?: true;
 }
 
 export interface QueueInspectionResult {

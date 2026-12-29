@@ -64,6 +64,10 @@ To retry a failed job or cancel a job, select its workspace and use an authorize
 
 In Knowledge, check the repository revision and cycle. A worker can finish a queue job after checking only the source. A unit counts as verified when model verification succeeds. It may contain no new facts or match an existing entry.
 
+Periodic audits check each cited line ID and read the exact text from the pinned revision. Slices over 1,024 lines use verbatim quotes. Extraction trials require a reference fact from an existing Wiki match or a verified read after a write. Without one, recall cannot be measured. If the model chain exhausts correction, the failed citation remains visible and the queue stops replaying that reply.
+
+With queue receipt checks enabled, a card moves to observation after the quiet period if every failure is an older extraction trial without reference facts. The failed jobs remain visible. A successful follow-up can still leave earlier charges unconfirmed. Reconcile those costs using the original call IDs.
+
 Expand **Verified units in this cycle** for paths, fact counts and unit IDs. **Unverified units** shows reasons for blocked or failed work. Both tables show 50 rows per page. Knowledge jobs use a separate ledger by default and can incur charges even when the shared balance is zero. Earlier holds remain on the original ledger. In `shared` mode, if the available balance is zero, check today's settled review costs, the maintenance allowance and outstanding reservations from earlier days. Reconcile uncertain charges before retrying.
 
 ## Find plugins and routes

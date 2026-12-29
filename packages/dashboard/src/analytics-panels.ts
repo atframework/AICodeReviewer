@@ -50,6 +50,9 @@ function issueAnalysis(card: AdminIssueCard, t: OpsPanelsContext["t"]) {
   if (result.missing) facts.append(el("span", {}, t("issue.missing") + " " + number(result.missing)));
   if (result.unverified) facts.append(el("span", {}, t("issue.unverified") + " " + number(result.unverified)));
   view.append(facts);
+  if (card.category === "model" && result.pendingCost && result.recovered === card.count && !result.missing && !result.unverified) {
+    view.append(el("p", {}, t("issue.cost_only")));
+  }
   if (result.pendingCost) view.append(el("p", { class: "pill-amber" },
     t("issue.pending") + " " + number(result.pendingCost) + " · " + t("issue.pending_hint")));
   for (const key of ["reason", "note", "nextStep"] as const) {

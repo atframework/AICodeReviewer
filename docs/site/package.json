@@ -1,6 +1,6 @@
 {
   "name": "@aicr/docs-site",
-  "version": "1.2.15",
+  "version": "1.2.16",
   "private": true,
   "type": "module",
   "description": "AICodeReviewer user documentation.",

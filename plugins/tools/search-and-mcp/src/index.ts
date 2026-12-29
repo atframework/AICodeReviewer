@@ -93,12 +93,14 @@ export function createPinnedCodeSearchTool(options: CodeSearchToolOptions): Tool
   }
 
   // Several searches in one agent turn often differ only in the needle. Share
-  // just the in-flight submitted P4 page, never a shelf or a completed read.
+  // only in-flight pages of immutable Git commits and submitted P4 changes.
   type Flight = { page: ReturnType<typeof readPage>; controller: AbortController; readers: number };
   const pending = new Map<string, Flight>();
   async function pageFor(pin: SourcePin, root: string, cursor: string | undefined, call: Call) {
     call.signal.throwIfAborted();
-    if (pin.kind !== "p4" || !/^@[1-9]\d*$/u.test(pin.version)) return readPage(pin, root, cursor, call);
+    const fixed = pin.kind === "p4" && /^@[1-9]\d*$/u.test(pin.version) ||
+      pin.kind === "git" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(pin.version);
+    if (!fixed) return readPage(pin, root, cursor, call);
     const { signal: parent, ...scope } = call.scope;
     const reader = parent === call.signal ? parent : AbortSignal.any([parent, call.signal]);
     reader.throwIfAborted();

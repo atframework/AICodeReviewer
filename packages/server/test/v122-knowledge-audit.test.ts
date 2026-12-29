@@ -59,6 +59,14 @@ function fixture({ stateStore, queue }: { stateStore: StateStore; queue: Queue }
     finishReason: "stop" as const, usage: { costMicros: 10 } }));
   const budgetLedger = new BackgroundBudgetLedger(stateStore, now);
   const wiki = createLlmWikiBundle({ stateStore, now });
+  if (shadow) {
+    complete.mockImplementation(async () => ({ requestId: "request", toolCalls: [], finishReason: "stop", usage: { costMicros: 10 },
+      content: JSON.stringify({ facts: [{ question: "test?", fact: "test is one", lineStart: 1, lineEnd: 1, quote: body.toString() }] }) }));
+    vi.spyOn(wiki, "findBySourcePath").mockImplementation(async (scope, path) => [{
+      id: "known", scope, version: 1, title: "Test", fact: "test is one", applicablePaths: [path],
+      status: "active", purpose: "formal", createdAt: now(), citations: [],
+    }]);
+  }
   const worker = configureKnowledgeAudit({
     stateStore, queue, now, refreshConfig, ...(backgroundReplies ? { backgroundReplies } : {}),
     repositories: [{ workspaceUid, repo: "repo", kind: "git" }],
@@ -569,4 +577,30 @@ it("never re-pins an existing shadow sample against a newly published catalog", 
     expect(f.complete).toHaveBeenCalledTimes(1);
     expect(await f.budget()).toMatchObject({ backgroundSettledMicros: 10, backgroundReservedMicros: 0 });
   } finally { await db.close(); }
+});
+
+it("keeps an empty formal audit but spends nothing on an unscorable shadow", async () => {
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now: fixedClock });
+  try {
+    const f = fixture(db, fixedClock, true);
+    f.complete.mockResolvedValueOnce({ content: '{"facts":[]}', requestId: "empty", toolCalls: [], finishReason: "stop", usage: { costMicros: 10 } });
+    await f.enqueue();
+    await f.process();
+    expect(await f.progress()).toMatchObject([{ emptyUnits: 1, failedUnits: 0 }]);
+    expect(await f.jobs()).toHaveLength(1);
+    expect(f.complete).toHaveBeenCalledTimes(1);
+  } finally { db.close(); }
+});
+
+it("retains a shadow validation failure after bounded model correction without queue replays", async () => {
+  const db = createSqliteStorageBundle({ dbPath: ":memory:", now: fixedClock });
+  try {
+    const f = fixture(db, fixedClock, true);
+    await f.enqueue();
+    await f.process();
+    f.complete.mockResolvedValue({ content: '{"facts":[{}]}', requestId: "bad", toolCalls: [], finishReason: "stop", usage: { costMicros: 10 } });
+    await f.process();
+    expect(await f.jobs()).toContainEqual(expect.objectContaining({ status: "dead", attempts: 1, lastReason: "errors.audit_extraction_evidence_invalid" }));
+    expect(f.complete.mock.calls.length).toBeLessThanOrEqual(3);
+  } finally { db.close(); }
 });

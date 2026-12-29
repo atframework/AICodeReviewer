@@ -8,6 +8,8 @@ import { decodeObject, structuredReply } from "./structured-reply.js";
 
 const SYSTEM_PROMPT = readFileSync(new URL("../templates/audit-extraction.system.md", import.meta.url), "utf8");
 const COVERAGE_PROMPT = readFileSync(new URL("../templates/audit-coverage.system.md", import.meta.url), "utf8");
+const ANCHORED_PROMPT = readFileSync(new URL("../templates/audit-extraction-anchored.system.md", import.meta.url), "utf8");
+export const ANCHORED_EXTRACTOR_VERSION = digestStructured(ANCHORED_PROMPT);
 export const AUDIT_EXTRACTOR_VERSION = digestStructured(SYSTEM_PROMPT);
 export const AUDIT_COVERAGE_VERSION = digestStructured(COVERAGE_PROMPT);
 export const AUDIT_MAX_SOURCE_BYTES = 64 * 1024;
@@ -22,19 +24,30 @@ interface ExtractedFact {
   readonly quote: string;
 }
 
-function parseFact(value: unknown, lines: readonly string[], firstLine: number): ExtractedFact {
+function parseFact(value: unknown, lines: readonly string[], firstLine: number, ids?: string[]): ExtractedFact {
   if (!value || typeof value !== "object") throw createSdkError(ErrorCode.InvalidContract, "errors.audit_extraction_invalid");
-  const fact = value as Partial<Omit<ExtractedFact, "quote">> & { quote?: unknown };
+  const fact = value as Partial<Omit<ExtractedFact, "quote">> & { quote?: unknown; lineIds?: unknown };
   // A model may copy numbered source one line at a time. Preserve every
   // character (including indentation) and keep the original citation identity.
-  const quote = Array.isArray(fact.quote) && fact.quote.every(line => typeof line === "string" && !/[\r\n]/u.test(line))
+  let quote = Array.isArray(fact.quote) && fact.quote.every(line => typeof line === "string" && !/[\r\n]/u.test(line))
     ? fact.quote.join("\n") : fact.quote;
   if (typeof fact.question !== "string" || !fact.question.trim() || fact.question.length > 400 ||
     typeof fact.fact !== "string" || !fact.fact.trim() || fact.fact.length > 4_096 ||
     typeof fact.lineStart !== "number" || !Number.isSafeInteger(fact.lineStart) || fact.lineStart < firstLine ||
-    typeof fact.lineEnd !== "number" || !Number.isSafeInteger(fact.lineEnd) || fact.lineEnd < fact.lineStart || fact.lineEnd >= firstLine + lines.length ||
-    typeof quote !== "string" || !quote.trim() ||
-    lines.slice(fact.lineStart - firstLine, fact.lineEnd - firstLine + 1).join("\n") !== quote.replace(/\r\n/gu, "\n")) {
+    typeof fact.lineEnd !== "number" || !Number.isSafeInteger(fact.lineEnd) || fact.lineEnd < fact.lineStart || fact.lineEnd >= firstLine + lines.length) {
+    throw createSdkError(ErrorCode.InvalidContract, "errors.audit_extraction_evidence_invalid");
+  }
+  const start = fact.lineStart - firstLine;
+  const end = fact.lineEnd - firstLine + 1;
+  const exact = lines.slice(start, end).join("\n");
+  if (fact.lineIds !== undefined) {
+    if (!ids || !Array.isArray(fact.lineIds) || fact.lineIds.length !== end - start ||
+        fact.lineIds.some((id, i) => id !== ids[start + i])) {
+      throw createSdkError(ErrorCode.InvalidContract, "errors.audit_extraction_evidence_invalid");
+    }
+    if (fact.quote === undefined) quote = exact;
+  }
+  if (typeof quote !== "string" || !quote.trim() || exact !== quote.replace(/\r\n/gu, "\n")) {
     throw createSdkError(ErrorCode.InvalidContract, "errors.audit_extraction_evidence_invalid");
   }
   return { question: fact.question, fact: fact.fact, lineStart: fact.lineStart, lineEnd: fact.lineEnd, quote };
@@ -46,6 +59,7 @@ export async function extractWikiAuditObligations(input: {
   readonly source: Ref;
   readonly text: string;
   readonly firstLine?: number | undefined;
+  readonly anchored?: boolean;
 }, call: Call): Promise<readonly KnowledgeObligation[]> {
   if (Buffer.byteLength(input.text) > AUDIT_MAX_SOURCE_BYTES) {
     throw createSdkError(ErrorCode.QuotaExceeded, "errors.audit_source_limit");
@@ -59,14 +73,20 @@ export async function extractWikiAuditObligations(input: {
   }
   if (!Number.isSafeInteger(firstLine) || firstLine < 1 || (input.source.range?.unit === "lines" &&
       input.source.range.end !== firstLine + lines.length - 1)) throw createSdkError(ErrorCode.InvalidContract, "errors.audit_source_range_invalid");
+  // Bind every line to this exact source slice, including blank lines. Keep
+  // the original prompt for existing receipts and exceptionally dense inputs.
+  const pin = input.anchored && lines.length <= 1024
+    ? digestStructured([input.source.path, input.source.revision, input.source.range, firstLine, input.text]) : undefined;
+  const ids = pin ? lines.map((_, i) => digestStructured([pin, i]).slice(0, 12)) : undefined;
   return structuredReply(input.model, {
     purpose: "knowledge_audit_extraction", modelRef: input.modelRef, tools: [],
     messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: JSON.stringify({ path: input.source.path, ...(fragment ? { lineFragment: fragment } : {}), lines: lines.map((line, index) => [index + firstLine, line]) }) },
+      { role: "system", content: ids ? ANCHORED_PROMPT : SYSTEM_PROMPT },
+      { role: "user", content: JSON.stringify({ path: input.source.path, ...(fragment ? { lineFragment: fragment } : {}), lines: lines.map((line, index) => [index + firstLine, line, ...(ids ? [ids[index]] : [])]) }) },
     ],
     limits: { currency: "USD" },
-  }, call, "{\"facts\":[{\"question\":\"...\",\"fact\":\"...\",\"lineStart\":1,\"lineEnd\":1,\"quote\":\"...\"}]}", (reply) => {
+  }, call, ids ? '{"facts":[{"question":"...","fact":"...","lineStart":1,"lineEnd":1,"lineIds":["..."]}]}' :
+    "{\"facts\":[{\"question\":\"...\",\"fact\":\"...\",\"lineStart\":1,\"lineEnd\":1,\"quote\":\"...\"}]}", (reply) => {
     if (reply.finishReason !== "stop" || reply.toolCalls.length) {
       throw createSdkError(ErrorCode.InvalidContract, reply.finishReason === "length" ?
         "errors.audit_extraction_truncated" : "errors.audit_extraction_invalid");
@@ -80,7 +100,7 @@ export async function extractWikiAuditObligations(input: {
           (candidate.revision !== undefined && candidate.revision !== input.source.revision))) {
         throw createSdkError(ErrorCode.InvalidContract, "errors.audit_extraction_evidence_invalid");
       }
-      const { fact, question, lineStart, lineEnd, quote } = parseFact(candidate, lines, firstLine);
+      const { fact, question, lineStart, lineEnd, quote } = parseFact(candidate, lines, firstLine, ids);
       const id = digestStructured([input.source.path, input.source.revision, question.trim(), lineStart, lineEnd, ...(fragment ? [fragment] : []), quote.replace(/\r\n/gu, "\n")]);
       const prior = checks.get(id);
       if (prior && prior.expectedFact !== fact.trim()) {

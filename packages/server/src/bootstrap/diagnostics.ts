@@ -258,7 +258,8 @@ export function configureDiagnostics({ stateStore, now, policy }: { stateStore: 
     const observe = !analysis.pendingCost && !hold && !assessment.task && !manualReview(card) &&
       card.category !== "delivery" && card.category !== "interruption" &&
       ((card.category === "model" && analysis.outcome === "recovered" && analysis.recovered === card.count) ||
-        (analysis.outcome === "monitor" && analysis.source === "model"));
+        (analysis.outcome === "monitor" && (analysis.source === "model" ||
+          analysis.source === "evidence" && card.category === "queue" && analysis.reason === "unlabelled_shadow")));
     const { check: _check, ...base } = card;
     const value: AdminIssueCard = { ...base, analysis, ...(hold && { diagnosisHold: hold }),
       version: card.version + 1, status: observe ? "observing" : card.status };

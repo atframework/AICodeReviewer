@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { buildKnowledgeScopeKey, computeAuditCoverageMetrics, PeriodicPartitionedAuditScheduler, type AuditSourceSlice, type AuditSourceUnit } from "@aicr/knowledge";
-import { AUDIT_EXTRACTOR_VERSION, AUDIT_MAX_SOURCE_BYTES, createLlmWikiJudge, extractWikiAuditObligations, type LlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
+import { ANCHORED_EXTRACTOR_VERSION, AUDIT_MAX_SOURCE_BYTES, createLlmWikiJudge, extractWikiAuditObligations, type LlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
 import { createSdkError, digestStructured, ErrorCode, RetryClass, SdkError, type Call, type WorkspaceId, type WorkspaceUid } from "@aicr/plugin-sdk";
 import { DEFAULT_AGENT_RESOURCES_LIMITS, type SourcePin } from "@aicr/plugin-sdk/agent-resources";
 import type { ModelProvider } from "@aicr/plugin-sdk/contracts/model";
@@ -131,6 +131,13 @@ interface AuditJudgeInput {
   readonly entries: readonly { readonly id: string; readonly version: number }[];
 }
 
+// The model chain has already handled its bounded correction. Reclaiming
+// the same job can only replay its settled response.
+function extractionFailure(reason: string) {
+  return ["errors.audit_extraction_evidence_invalid", "errors.audit_extraction_invalid",
+    "errors.audit_extraction_truncated"].includes(reason);
+}
+
 interface AuditJob extends AuditRepository {
   readonly modelRevision?: string | undefined;
   readonly shadow?: {
@@ -140,6 +147,7 @@ interface AuditJob extends AuditRepository {
     readonly revision?: string | undefined;
     readonly scope: string;
     readonly labels: readonly string[];
+    readonly extractorVersion?: string;
     readonly expiresAt: number;
   };
   readonly key: string;
@@ -234,6 +242,9 @@ export function configureKnowledgeAudit(input: {
     const policy = config.knowledge.periodic_audit;
     if (!data || !policy.enabled || !policy.eval_candidates.length || !policy.extractor_chain || data.expiresAt <= input.now()) return;
     const { unit, revisions, binding, scope, labels } = data;
+    if (data.extractorVersion !== undefined && data.extractorVersion !== ANCHORED_EXTRACTOR_VERSION) {
+      throw createSdkError(ErrorCode.Denied, "errors.knowledge_binding_changed");
+    }
     // Admission may wait past the original deadline. The budgeted model checks
     // this pin again immediately before capturing the provider or replaying.
     const bindingRevision = () => {
@@ -256,7 +267,7 @@ export function configureKnowledgeAudit(input: {
     const model = createBudgetedBackgroundModel({ ...input, sample, workspaceUid: job.workspaceUid, purpose: "evaluation",
       budgetLedger: input.budgetLedger.forKnowledge(config.knowledge.budget_mode),
       config: config.background_budget, workspaceConfig: config, currentKnowledgeConfig: () => policyFor(job), beforeSend, bindingRevision });
-    const checks = await extractWikiAuditObligations({ model, modelRef: policy.extractor_chain, source: evidence.source, text: evidence.text, firstLine: unit.slice?.firstLine }, call);
+    const checks = await extractWikiAuditObligations({ model, modelRef: policy.extractor_chain, source: evidence.source, text: evidence.text, firstLine: unit.slice?.firstLine, anchored: !!data.extractorVersion }, call);
     const first = unit.slice?.firstOwnedLine;
     const ids = checks.filter((check) => unit.slice?.fragment || first === undefined || check.sourceRefs.some(({ range }) =>
       range?.unit === "lines" && range.end >= first)).map((check) => digestStructured(check.expectedFact?.trim() ?? ""));
@@ -314,27 +325,91 @@ export function configureKnowledgeAudit(input: {
     const evidence = await readSource(unit);
     if (evidence.state !== "available") return { ...empty, state: evidence.state };
     const { text, source } = evidence;
-    const extracted = await extractWikiAuditObligations({ model, modelRef: extractor, source, text, firstLine: unit.slice?.firstLine }, call);
+    const extracted = await extractWikiAuditObligations({ model, modelRef: extractor, source, text, firstLine: unit.slice?.firstLine, anchored: true }, call);
     const firstOwnedLine = unit.slice?.firstOwnedLine;
     const obligations = unit.slice?.fragment || firstOwnedLine === undefined ? extracted :
       extracted.filter(({ sourceRefs }) => sourceRefs.some(({ range }) => range?.unit === "lines" && range.end >= firstOwnedLine));
-    if (!obligations.length && !policy.knowledge.periodic_audit.eval_candidates.length) return { ...empty, sourceChecked: true };
+    if (!obligations.length) return { ...empty, sourceChecked: true };
 
     // Extraction finishes before reading Wiki so a missing entry cannot
     // suppress its own check. Exact matches are already verified.
     const existing = await input.wiki.findBySourcePath(scope, unit.path, call);
     const facts = new Set(existing.map(({ fact }) => fact.trim()));
-    if (policy.knowledge.periodic_audit.eval_candidates.length) {
+    const missing = new Map(obligations.filter(({ expectedFact }) => !facts.has(expectedFact ?? "")).map((check) => [check.id, check]));
+    let gaps = 0;
+    if (missing.size) {
+      // Our own first write can change both the entries and the missing facts.
+      // Rebuild the original input to replay its protected model receipt, but
+      // apply the verdict only to facts still missing from the current wiki.
+      const receipts = input.backgroundReplies?.forCall(job.workspaceUid, operationKey);
+      const saved = await receipts?.readReply("audit-judge-input-v1", call);
+      let requested = [...missing.values()];
+      let entries = existing;
+      if (saved) {
+        const original = JSON.parse(saved) as AuditJudgeInput;
+        const ids = new Set(original.missing);
+        requested = obligations.filter(({ id }) => ids.has(id));
+        if (requested.length !== ids.size) throw createSdkError(ErrorCode.Conflict, "errors.review_node_checkpoint_binding_changed");
+        const restored = [];
+        for (const ref of original.entries) {
+          const entry = await input.wiki.store.readVersion({ scope, id: ref.id, version: ref.version }, call);
+          if (!entry) throw createSdkError(ErrorCode.NotFound, "errors.review_node_checkpoint_missing");
+          restored.push(entry);
+        }
+        entries = restored;
+      }
+      const judge = createLlmWikiJudge({ provider: model, modelRef: judgeBinding, scope, purpose: "formal", patch: text });
+      const decisions = await judge.evaluateDelta({ obligations: requested, entries }, call);
+      if (receipts && !saved && decisions.some((decision) => decision.proposedEntry)) {
+        authorize(call);
+        await receipts.saveReply("audit-judge-input-v1", JSON.stringify({
+          missing: requested.map(({ id }) => id), entries: entries.map(({ id, version }) => ({ id, version })),
+        } satisfies AuditJudgeInput), call);
+      }
+      for (const decision of decisions) {
+        const candidate = decision.proposedEntry;
+        if (!candidate || redactSecrets(`${candidate.title}\n${candidate.fact}`).classes.length) continue;
+        const supported = decision.citations.map((ref) => missing.get(ref.id)).filter((item) => item !== undefined);
+        const first = supported[0];
+        if (!first || supported.length !== decision.citations.length || supported.some((item) => item.expectedFact !== candidate.fact)) continue;
+        const latest = await currentRevision(job, policy, call);
+        if (latest.headRevision !== revisions.headRevision || input.bindingDigest(latest, call) !== binding) {
+          throw createSdkError(ErrorCode.Conflict, "errors.audit_revision_superseded");
+        }
+        const prior = await input.wiki.store.readLatest({ scope, id: candidate.id }, call);
+        // A new or tombstoned head is not permission to restore an old verdict.
+        if (decision.action === "add" && prior) continue;
+        if (decision.action === "update" && (prior?.status !== "active" ||
+            prior.version !== entries.find(({ id }) => id === candidate.id)?.version)) continue;
+        const entry = { ...candidate, createdAt: latest.headTimestampMs ?? input.now() };
+        authorize(call);
+        await input.wiki.store.commit({
+          operationId: digestStructured(["audit-knowledge", scope, first.id, entry.id]),
+          expectedVersion: prior?.version ?? null, inputDigest: digestStructured(entry), payload: entry,
+        }, call);
+        const snapshot = await input.wiki.retriever.pin({ scope, revision: revisions.headRevision }, call);
+        for (const check of supported) {
+          const confirmed = await input.wiki.inspection.probe({ snapshot, exactEntryId: entry.id, obligationId: check.id, query: check.question }, call);
+          if (confirmed.state === "present") {
+            if (decision.action === "add") gaps += 1;
+            missing.delete(check.id);
+          }
+        }
+      }
+    }
+    // A shadow cannot measure agreement without an independent Wiki label.
+    // Include newly published facts only after their exact-entry probe succeeds.
+    if (policy.knowledge.periodic_audit.eval_candidates.length && missing.size < obligations.length) {
       // The queue carries only a pin and label digests. Re-read under current
       // authorization. A deferred trial never stalls the maintenance cycle.
       const key = digestStructured(["extract-shadow", binding, unit.unitId, unit.contentDigest, cycleId]);
-      const verified = obligations.flatMap(({ expectedFact }) =>
-        expectedFact && facts.has(expectedFact.trim()) ? [digestStructured(expectedFact.trim())] : []);
+      const verified = obligations.flatMap(({ id, expectedFact }) =>
+        expectedFact && !missing.has(id) ? [digestStructured(expectedFact.trim())] : []);
       // An in-flight sample cannot inherit a catalog published after extraction.
       const createdAt = input.now();
       const payload: AuditJob = { ...job, key, shadow: { unit, revisions, binding, scope, revision: job.modelRevision,
         expiresAt: createdAt + policy.knowledge.periodic_audit.cycle_days * DAY_MS,
-        labels: [...new Set(verified)] } };
+        labels: [...new Set(verified)], extractorVersion: ANCHORED_EXTRACTOR_VERSION } };
       try {
         await input.stateStore.commit({ preconditions: [], mutations: [], outbox: [
           { topic: TOPIC, key, dueAt: createdAt, priority: -40, payload },
@@ -344,67 +419,6 @@ export function configureKnowledgeAudit(input: {
         // sample for the same VCS binding, cycle and unit can own this key.
         // A retry after publication must keep its original labels, pin and TTL.
         if (!(error instanceof SdkError && error.code === ErrorCode.Conflict && error.messageKey === "errors.queue_key_conflict")) throw error;
-      }
-    }
-    const missing = new Map(obligations.filter(({ expectedFact }) => !facts.has(expectedFact ?? "")).map((check) => [check.id, check]));
-    if (!missing.size) return { ...empty, sourceChecked: true, obligationsTotal: obligations.length, obligationsChecked: obligations.length };
-    // Our own first write can change both the entries and the missing facts.
-    // Rebuild the original input to replay its protected model receipt, but
-    // apply the verdict only to facts still missing from the current wiki.
-    const receipts = input.backgroundReplies?.forCall(job.workspaceUid, operationKey);
-    const saved = await receipts?.readReply("audit-judge-input-v1", call);
-    let requested = [...missing.values()];
-    let entries = existing;
-    if (saved) {
-      const original = JSON.parse(saved) as AuditJudgeInput;
-      const ids = new Set(original.missing);
-      requested = obligations.filter(({ id }) => ids.has(id));
-      if (requested.length !== ids.size) throw createSdkError(ErrorCode.Conflict, "errors.review_node_checkpoint_binding_changed");
-      const restored = [];
-      for (const ref of original.entries) {
-        const entry = await input.wiki.store.readVersion({ scope, id: ref.id, version: ref.version }, call);
-        if (!entry) throw createSdkError(ErrorCode.NotFound, "errors.review_node_checkpoint_missing");
-        restored.push(entry);
-      }
-      entries = restored;
-    }
-    const judge = createLlmWikiJudge({ provider: model, modelRef: judgeBinding, scope, purpose: "formal", patch: text });
-    const decisions = await judge.evaluateDelta({ obligations: requested, entries }, call);
-    if (receipts && !saved && decisions.some((decision) => decision.proposedEntry)) {
-      authorize(call);
-      await receipts.saveReply("audit-judge-input-v1", JSON.stringify({
-        missing: requested.map(({ id }) => id), entries: entries.map(({ id, version }) => ({ id, version })),
-      } satisfies AuditJudgeInput), call);
-    }
-    let gaps = 0;
-    for (const decision of decisions) {
-      const candidate = decision.proposedEntry;
-      if (!candidate || redactSecrets(`${candidate.title}\n${candidate.fact}`).classes.length) continue;
-      const supported = decision.citations.map((ref) => missing.get(ref.id)).filter((item) => item !== undefined);
-      const first = supported[0];
-      if (!first || supported.length !== decision.citations.length || supported.some((item) => item.expectedFact !== candidate.fact)) continue;
-      const latest = await currentRevision(job, policy, call);
-      if (latest.headRevision !== revisions.headRevision || input.bindingDigest(latest, call) !== binding) {
-        throw createSdkError(ErrorCode.Conflict, "errors.audit_revision_superseded");
-      }
-      const prior = await input.wiki.store.readLatest({ scope, id: candidate.id }, call);
-      // A new or tombstoned head is not permission to restore an old verdict.
-      if (decision.action === "add" && prior) continue;
-      if (decision.action === "update" && (prior?.status !== "active" ||
-          prior.version !== entries.find(({ id }) => id === candidate.id)?.version)) continue;
-      const entry = { ...candidate, createdAt: latest.headTimestampMs ?? input.now() };
-      authorize(call);
-      await input.wiki.store.commit({
-        operationId: digestStructured(["audit-knowledge", scope, first.id, entry.id]),
-        expectedVersion: prior?.version ?? null, inputDigest: digestStructured(entry), payload: entry,
-      }, call);
-      const snapshot = await input.wiki.retriever.pin({ scope, revision: revisions.headRevision }, call);
-      for (const check of supported) {
-        const confirmed = await input.wiki.inspection.probe({ snapshot, exactEntryId: entry.id, obligationId: check.id, query: check.question }, call);
-        if (confirmed.state === "present") {
-          if (decision.action === "add") gaps += 1;
-          missing.delete(check.id);
-        }
       }
     }
     return {
@@ -516,7 +530,14 @@ export function configureKnowledgeAudit(input: {
           const row = await input.stateStore.read<Schedule>(scheduleKey(job), call);
           const config = policyFor(job);
           if (job.shadow) {
-            if (config) await evaluateExtraction(job, config, call);
+            // Older unlabeled samples may already have a terminal validation
+            // failure. Keep its history without replaying the same paid reply.
+            if (lease.job.lastReason === "errors.model_cost_unconfirmed" ||
+                (!job.shadow.labels.length && lease.job.lastReason && extractionFailure(lease.job.lastReason))) {
+              await input.queue.deadLetter({ ...identity, reasonCode: lease.job.lastReason }, call);
+              return { processed: true };
+            }
+            if (config && job.shadow.labels.length) await evaluateExtraction(job, config, call);
           } else if (row?.value.pending === job.key && needsFreshTimer(job)) {
             // Preserve the cycle and its receipts. Only a newly authorized
             // timer may read source or spend against the current catalog.
@@ -526,7 +547,7 @@ export function configureKnowledgeAudit(input: {
             const scopeFor = (binding: string) => buildKnowledgeScopeKey({
               workspaceUid: job.workspaceUid, purpose: "formal", permissionDomain: binding, repositoryId: job.repo,
             });
-            const profile = digestStructured(["manifest-v2", job.kind, config.knowledge.trusted_integration_ref, AUDIT_EXTRACTOR_VERSION,
+            const profile = digestStructured(["manifest-v2", job.kind, config.knowledge.trusted_integration_ref, ANCHORED_EXTRACTOR_VERSION,
               policy.extractor_chain, policy.max_file_read_bytes]);
             let record = row.value.cycle;
             let cycle = record && record.profile === profile ? await scheduler.getCycle(record.id, call) : undefined;
@@ -596,7 +617,7 @@ export function configureKnowledgeAudit(input: {
               (policyFor(job)?.knowledge.periodic_audit.interval_minutes ?? 15) * MINUTE_MS }, call);
           } else if (job.shadow && reasonCode === BACKGROUND_MODEL_DEFERRED) {
             await input.queue.retry({ ...identity, reasonCode, nextDueAt: backgroundRetryAt(lease.job, now, job.shadow.expiresAt) }, call);
-          } else if (lease.job.attempts >= 5 || (error instanceof SdkError && error.code === ErrorCode.Denied)) {
+          } else if ((job.shadow && extractionFailure(reasonCode)) || lease.job.attempts >= 5 || (error instanceof SdkError && error.code === ErrorCode.Denied)) {
             // The original timer may already be overdue after retries. A
             // terminal failure starts a fresh interval, not an immediate loop.
             if (!job.shadow) await finish(job, call, undefined,

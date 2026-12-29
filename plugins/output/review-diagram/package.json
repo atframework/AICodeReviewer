@@ -1,6 +1,6 @@
 {
   "name": "@aicr/plugin-output-review-diagram",
-  "version": "1.2.15",
+  "version": "1.2.16",
   "description": "Offline AICR report diagrams for repository and chat deliveries.",
   "private": true,
   "license": "MIT",

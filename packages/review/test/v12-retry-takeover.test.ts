@@ -122,6 +122,13 @@ describe("B1/B2 durable formal node decisions", () => {
       } else expect(events.at(-1)).toMatchObject({ result: { status: "completed" }, report: { totalCostMicros: 9 } });
     }, 60_000);
 
+  it("gives a busy alternate pool one chance before returning to the timed out pool", () => {
+    const events = run("sqlite", "timeout_busy", [85, 0]);
+    expect(events.find(({ status }) => status === "waiting_retry")).toMatchObject({ modelIndex: 1, attempt: 1 });
+    expect(events.filter(({ role }) => role === "configuration").map(({ model }) => model)).toEqual(["a", "b"]);
+    expect(events.at(-1).result).toMatchObject({ status: "completed" });
+  }, 60_000);
+
   it("switches binding after the first request timeout and preserves that decision across restart", () => {
     const events = run("sqlite", "timeout", [82, 0]);
     expect(events.filter(({ role }) => role === "primary").map(({ model, phase }) => [model, phase]))

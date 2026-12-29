@@ -151,6 +151,18 @@ rebuilding the prompt for pre-upgrade retries. Budget or capacity deferrals
 remain eligible for retry. See `background-charge-queue.test.ts` and the
 queue contracts for SQLite, PostgreSQL and Redis.
 
+A frozen test clock can strand an evaluation behind a summary refresh.
+Follow the queue's first deferred due time in T52 and T53. In T74 the
+persisted trial UUID seeds assignment. Use fixed trial IDs to check exact
+cohort counts without changing the production percentage or test bounds.
+
+A shadow queued before the Wiki probe may have no labels. A paid response
+then cannot produce a comparison. Enqueue after verification and keep the
+original labels on takeover. Once the chain has exhausted correction,
+reclaiming the job replays the same invalid receipt. Keep that failure visible.
+Exercise empty samples and takeover in `v122-knowledge-audit.test.ts`, and
+mixed labelled and unlabelled failures in `issue-diagnosis.test.ts`.
+
 Periodic audits read the wiki after extracting facts from a pinned source.
 When an entry changes during a disconnected correction, the new prompt
 can bypass the old receipt. Bind the judge to the cycle, source binding and

@@ -2132,6 +2132,9 @@ export class ReviewPipeline {
                 ? "结合变更和已完成专项判断是否追加正式专项。在提交摘要时用 additionalSpecialists 指出角色、理由及具体依据，可选零个或多个。"
                 : "Use the diff and completed checks to choose any additional formal reviews. Supply zero or more additionalSpecialists with a reason and concrete evidence when staging your summary."] : []),
               ...(role && specialistPolicy ? [specialistPolicy.promptFor(role.roleId, currentRun.modelPolicy?.locale)] : []),
+              ...(!singleModel && !parent && !issueInput && !node.evidenceRef ? [
+                "Group independent reads in a turn. Reuse visible evidence for the same revision and range. Fetch precise lines when needed. Follow incomplete searches and check relevant callers and guards before concluding.",
+              ] : []),
               ...(node.kind === "verify" && specialistPolicy ? [specialistPolicy.promptFor("verifier", currentRun.modelPolicy?.locale)] : []),
               ...(node.evidenceRef && specialistPolicy ? [specialistPolicy.promptFor(EVIDENCE_ROLE, currentRun.modelPolicy?.locale)] : []),
               ...(!parent ? loadedInstructions.map((li) => `[Trusted Instruction: ${li.asset.path}@${li.asset.revision}]\n${li.content}`) : []),
@@ -2337,6 +2340,8 @@ export class ReviewPipeline {
                   });
                   let saved = journal.saved;
                   let poolWaits = saved?.poolWaits ?? 0;
+                  const lastFailure = saved?.history.findLast(event => event.status === "failed");
+                  let timeoutPool = lastFailure?.reason === ErrorCode.Timeout ? poolFor(modelCandidates[lastFailure.modelIndex]!) : undefined;
                   const persist = (status: Parameters<typeof journal.save>[0]["status"], attempt: number, notBeforeMs = 0,
                     detail?: { sendId: string; sentAt: number } | { poolWaits: number }) =>
                     journal.save({ status, attempt, modelIndex, nodeSends, notBeforeMs, ...detail });
@@ -2474,6 +2479,21 @@ export class ReviewPipeline {
                       if (ticket?.blocked) {
                         if (comparison && ticket.reason === "pool_busy") throw createSdkError(ErrorCode.QuotaExceeded, BACKGROUND_MODEL_DEFERRED);
                         const next = nextCandidate();
+                        // A brief local contention spike should not immediately send the
+                        // same request back to a pool that just timed out. Yield once,
+                        // preserving chain order and the unsent attempt across takeover.
+                        if (next >= 0 && ticket.reason === "pool_busy" && timeoutPool && !poolWaits &&
+                            poolFor(modelCandidates[next]!) === timeoutPool && pool !== timeoutPool) {
+                          const until = SubscriptionPools.busyRetryAt(this.now(), 4);
+                          if (until < nodeDeadline) {
+                            await releaseSlot?.();
+                            releaseSlot = undefined;
+                            await persist("waiting_retry", attempt - 1, until, { poolWaits: ++poolWaits });
+                            await waitUntil(until, ticket.reason);
+                            attempt--;
+                            continue;
+                          }
+                        }
                         if (next < 0) {
                           // Keep the final candidate and the unsent attempt across
                           // graph yields and worker takeover during local contention.
@@ -2621,6 +2641,7 @@ export class ReviewPipeline {
                     const modelFault = reason === "model_unavailable";
                     const timedOut = failure instanceof SdkError && failure.code === ErrorCode.Timeout &&
                       failure.retryClass === RetryClass.Transient;
+                    timeoutPool = timedOut ? pool : undefined;
                     const fallback = nextCandidate(modelFault || timedOut);
                     // A full timeout can already represent billable work. Prefer another binding
                     // without marking the whole subscription as rate limited.

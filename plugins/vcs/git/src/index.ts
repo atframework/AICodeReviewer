@@ -87,9 +87,9 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
     return dir;
   }
 
-  function gitStream(repoDir: string, args: readonly string[], signal?: AbortSignal) {
+  function gitStream(repoDir: string, args: readonly string[], signal?: AbortSignal, stdin?: Buffer) {
     return streamSourceCommand(gitBin, ["-c", "safe.directory=" + resolve(repoDir).replaceAll("\\", "/"), "--literal-pathspecs", "--no-replace-objects", ...args],
-      { cwd: repoDir, signal, vcs: "git", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+      { cwd: repoDir, signal, ...(stdin && { stdin }), vcs: "git", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   }
 
   const runGit = (repoDir: string, args: readonly string[], signal?: AbortSignal) =>
@@ -119,6 +119,63 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
       ...(revision ? { revision } : {}),
       ...(path ? { path } : {}),
     };
+  }
+
+  // A search page can contain 256 paths. Resolve every path against the
+  // immutable tree first so a caller-supplied object ID never authorizes a read.
+  // Unusual paths, missing objects and old Git implementations use the original
+  // per-file path. Publish no body references until the whole frame is checked.
+  async function batchRead(repoDir: string, input: Parameters<RevisionSource["readMany"]>[0], call: Call) {
+    const { items, pin, limit } = input;
+    if (!GIT_OBJECT_ID.test(pin.version) || items.length < 2 || items.length > 256 ||
+        limit.maxBytes === undefined || !Number.isSafeInteger(limit.maxBytes) ||
+        limit.maxBytes < 0 || limit.maxBytes > 16 * 1024 * 1024) return;
+    const paths = items.map(item => sanitizeRepoPath(item.path));
+    if (paths.some(path => /[\r\n\0]/u.test(path) || Buffer.byteLength(path) > 4096)) return;
+    const batch = (mode: string, lines: string[], bytes: number) => collectSourceBytes(
+      gitStream(repoDir, ["cat-file", mode], call.signal, Buffer.from(lines.join("\n") + "\n")), bytes + 1);
+    const headers = (await batch("--batch-check", paths.map(path => pin.version + ":" + path), items.length * 96))
+      .toString("utf8").split("\n");
+    if (headers.length !== items.length + 1 || headers.pop() !== "") return;
+    const ids: string[] = [];
+    const sizes: number[] = [];
+    let remaining = limit.maxBytes;
+    let expected = 0;
+    for (const [i, header] of headers.entries()) {
+      const [id, type, raw] = header.split(" ");
+      const size = Number(raw);
+      if (!id || !GIT_OBJECT_ID.test(id) || type !== "blob" || !Number.isSafeInteger(size) || size < 0 ||
+          header !== id + " blob " + size) return;
+      const requested = items[i]!.objectId;
+      if (requested && requested !== id) sizes.push(-1);
+      else if (size > remaining) sizes.push(-2);
+      else {
+        remaining -= size;
+        expected += header.length + size + 2;
+        sizes.push(size);
+        ids.push(id);
+      }
+    }
+    const bytes = ids.length ? await batch("--batch", ids, expected) : Buffer.alloc(0);
+    if (bytes.length !== expected) return;
+    let offset = 0;
+    const bodiesByPath = new Map<number, Buffer>();
+    for (const [i, size] of sizes.entries()) {
+      if (size < 0) continue;
+      const header = headers[i]! + "\n";
+      if (bytes.toString("utf8", offset, offset + header.length) !== header) return;
+      offset += header.length;
+      if (bytes[offset + size] !== 10) return;
+      bodiesByPath.set(i, bytes.subarray(offset, offset + size));
+      offset += size + 1;
+    }
+    call.signal.throwIfAborted();
+    return paths.map((path, i): Item<BodyRef> => {
+      if (sizes[i] === -1) return { path, state: "changed", reasonCode: "object_id_mismatch" };
+      if (sizes[i] === -2) return { path, state: "over_limit", reasonCode: "read_batch_byte_limit" };
+      return { path, state: "ok", value: storeBody(Buffer.from(bodiesByPath.get(i)!), "text/plain; charset=utf-8",
+        `vcs:git:${call.scope.workspaceUid}`, pin.version, path) };
+    });
   }
 
   const source: RevisionSource = {
@@ -307,6 +364,12 @@ export function createGitRevisionSource(config: GitRevisionSourceConfig): GitRev
 
     async readMany(input, call): Promise<readonly Item<BodyRef>[]> {
       const repoDir = resolveRepoDir(input.pin.repository, call);
+      try {
+        const page = await batchRead(repoDir, input, call);
+        if (page) return page;
+      } catch (error) {
+        if (call.signal.aborted || !(error instanceof SdkError && error.messageKey === "errors.vcs_git_command_failed")) throw error;
+      }
       const results: Item<BodyRef>[] = [];
       let usedBytes = 0;
       for (const req of input.items) {

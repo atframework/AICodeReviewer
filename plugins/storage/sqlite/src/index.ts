@@ -640,7 +640,10 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
             ${status} AS phase, CASE WHEN json_valid(payload_json) THEN CASE
               WHEN json_type(payload_json, '$.runId') = 'text' THEN json_extract(payload_json, '$.runId')
               WHEN topic = 'review.deliver' AND instr(dedup_key, ':') > 1 THEN substr(dedup_key, 1, instr(dedup_key, ':') - 1)
-            END END AS run_id
+            END END AS run_id,
+            CASE WHEN topic = 'knowledge.audit' AND json_valid(payload_json)
+              THEN json_type(payload_json, '$.shadow.labels') = 'array' AND json_array_length(payload_json, '$.shadow.labels') = 0
+            END AS unlabelled
           FROM queue_jobs ${scope}
         ), ranks AS MATERIALIZED (
           SELECT json_extract(value, '$.workspace') AS ws, json_extract(value, '$.runId') AS rid,
@@ -657,7 +660,7 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
       }) as {
         job_id: string; topic: string; workspace: string; dedup_key: string; due_at: number; priority: number;
         attempts: number; phase: QueueJobInspection["status"]; lease_expires_at: number | null;
-        last_reason: string | null; updated_at: number; run_id: string | null; total: number;
+        last_reason: string | null; updated_at: number; run_id: string | null; unlabelled: number | null; total: number;
       }[];
       return {
         summary, total: rows[0]?.total ?? 0,
@@ -666,6 +669,7 @@ export function createSqliteStorageBundle(config: SqliteStorageConfig): SqliteSt
           status: row.phase, attempts: row.attempts, priority: row.priority, dueAt: row.due_at,
           leaseExpiresAt: row.lease_expires_at, lastReason: row.last_reason, updatedAt: row.updated_at,
           ...(row.run_id && { runId: row.run_id }),
+          ...(row.unlabelled === 1 && { unlabelledKnowledgeShadow: true as const }),
         })),
       };
     },

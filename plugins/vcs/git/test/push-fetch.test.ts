@@ -106,3 +106,28 @@ it("keeps a shared fetch alive until the final reader leaves", async () => {
   await fetch("local", head, undefined, new AbortController().signal);
   expect(sends).toBe(2);
 });
+
+it("batches only verified pinned blobs, preserving order, byte limits and binary framing", async () => {
+  const handle = createGitRevisionSource({ repositories: { repo: "." } });
+  const pin = { repository: "repo", version: headId } as Parameters<typeof handle.source.readMany>[0]["pin"];
+  const paths = ["a b", "wrong", "large", "empty", "last"];
+  const header = (size: number) => baseId + " blob " + size + "\n";
+  const git = vi.mocked(streamSourceCommand).mockImplementation(async function* (_git, args, { stdin }) {
+    if (args.includes("--batch-check")) {
+      expect(stdin?.toString()).toBe(paths.map(path => headId + ":" + path + "\n").join(""));
+      yield Buffer.from([3, 1, 2, 0, 1].map(header).join(""));
+    } else {
+      expect(args).toContain("--batch");
+      expect(stdin?.toString()).toBe((baseId + "\n").repeat(3));
+      yield Buffer.from(header(3) + "\0\n");
+      yield Buffer.from("x\n" + header(0) + "\n" + header(1) + "z\n");
+    }
+  });
+  const results = await handle.source.readMany({ pin, items: paths.map(path => ({
+    path, objectId: path === "wrong" ? headId : baseId,
+  })), limit: { currency: "USD", maxBytes: 4 } }, createTestCall());
+  expect(git).toHaveBeenCalledTimes(2);
+  expect(results.map(row => row.state)).toEqual(["ok", "changed", "over_limit", "ok", "ok"]);
+  expect(results.flatMap(row => row.state === "ok" ? [handle.readCachedBody(row.value.id)?.toString()] : []))
+    .toEqual(["\0\nx", "", "z"]);
+});

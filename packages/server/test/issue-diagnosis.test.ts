@@ -622,3 +622,23 @@ it("does not starve a card that keeps receiving incidents within the quiet perio
   await f.run();
   expect(f.state.requests).toHaveLength(1);
 });
+
+it.each([true, false])("observes only wholly unlabelled shadow failures, retaining failed receipts (all empty %s)", async allEmpty => {
+  const f = fixture(["queue_receipts"]);
+  const local = createTestCall({ scope: { ...call.scope, workspaceUid: uid } });
+  for (const key of ["first", "second"]) {
+    const labels = allEmpty || key === "first" ? [] : ["private-label"];
+    await f.queue.enqueue({ key, topic: "knowledge.audit", payload: { shadow: { labels } }, dueAt: 1, priority: -40 }, local);
+    const lease = await f.queue.claim({ holderId: "worker", ttlMs: 10_000 }, local);
+    await f.queue.deadLetter({ leaseId: lease!.leaseId, fence: lease!.fence, reasonCode: "errors.audit_extraction_evidence_invalid" }, local);
+  }
+  for (let i = 0; i < 7; i++) f.state.advance();
+  await f.run();
+  await f.run();
+  const list = await f.listIssues(scope, call, true);
+  expect(list.items).toMatchObject([{ status: allEmpty ? "observing" : "open", count: 2,
+    analysis: { recovered: 0, reason: allEmpty ? "unlabelled_shadow" : "queue_failed" } }]);
+  expect((await f.queue.inspect!({ workspaceUid: uid }, local)).summary.dead).toBe(2);
+  expect(JSON.stringify(list)).not.toContain("private-label");
+  expect(f.state.requests).toHaveLength(0);
+});

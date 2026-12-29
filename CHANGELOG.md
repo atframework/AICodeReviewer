@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.16] - 2026-12-29
+
+- Batch pinned Git reads and share concurrent search pages. Give a busy alternate pool one brief retry after a timeout. Keep the full candidate verification and coverage checks.
+- Check periodic audit citations against source-bound line IDs. Compare extraction results only with verified Wiki facts and stop replaying invalid settled shadow responses.
+- Distinguish unscorable shadow failures and outstanding charges in issue triage. Preserve all failed jobs and unconfirmed costs.
+
 ## [1.2.15] - 2026-12-29
 
 - Show elapsed time per review node, distinguish shadow work, and label failed queue jobs that need attention.

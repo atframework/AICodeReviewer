@@ -20,6 +20,15 @@ unpinned HEAD before export, then export that revision so a concurrent commit
 cannot change only the reported revision. Keep the network regression in
 `svn-context-live.test.ts` and partial-export retry checks in `context-repos.test.ts`.
 
+## Concurrent pinned searches
+
+A 256-file Git search page can start two processes per file. Use batch
+metadata to resolve each pinned path before reading bounded blobs. Check
+the frame and byte limit for each item, including empty and binary files.
+Share pending reads only within the same authority and deadline. Test
+`push-fetch.test.ts` and `pinned-search-coverage.test.ts` for framing,
+cancellation and independence of search results.
+
 ## Git and attribution
 
 - A branch fetch can time out while a sibling push installs the same commits.

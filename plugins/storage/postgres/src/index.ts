@@ -673,13 +673,14 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
       const { rows } = await pool.query<{
         job_id: string; topic: string; workspace: string; job_key: string; due_at: string | number; priority: number;
         attempts: number; phase: QueueJobInspection["status"]; expires_at: string | number | null;
-        reason_code: string | null; run_id: string | null; total: string;
+        reason_code: string | null; run_id: string | null; unlabelled: boolean | null; total: string;
       }>(`WITH jobs AS (
           SELECT job_id, topic, workspace, job_key, due_at, priority, attempts, expires_at, reason_code,
             ${status} AS phase, CASE
               WHEN jsonb_typeof(payload_json->'runId') = 'string' THEN payload_json->>'runId'
               WHEN topic = 'review.deliver' AND strpos(job_key, ':') > 1 THEN split_part(job_key, ':', 1)
-            END AS run_id
+            END AS run_id,
+            (topic = 'knowledge.audit' AND payload_json->'shadow'->'labels' = '[]'::jsonb) AS unlabelled
           FROM aicr_queue_jobs WHERE ${where} AND ($9::text[] IS NULL OR job_id = ANY($9::text[]))
         )
         SELECT jobs.*, count(*) OVER () AS total FROM jobs
@@ -697,6 +698,7 @@ export function createPostgresStorageBundle(config: PostgresStorageConfig): Post
           status: row.phase, attempts: row.attempts, priority: row.priority, dueAt: Number(row.due_at),
           leaseExpiresAt: row.expires_at !== null ? Number(row.expires_at) : null, lastReason: row.reason_code,
           ...(row.run_id && { runId: row.run_id }),
+          ...(row.unlabelled && { unlabelledKnowledgeShadow: true as const }),
         })),
       };
     },

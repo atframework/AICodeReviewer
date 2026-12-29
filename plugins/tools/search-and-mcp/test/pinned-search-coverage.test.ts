@@ -29,14 +29,15 @@ it("stops a pending source page after the last P4 search cancels", async () => {
   expect(stopped).toHaveBeenCalledOnce();
 });
 
-it("shares only pending submitted P4 pages within a permission scope and scans each query independently", async () => {
+it.each([["p4", "@12"], ["git", "a".repeat(40)]] as const)(
+  "shares only pending immutable %s pages within a permission scope and scans each query independently", async (kind, headRevision) => {
   const body = Buffer.from("red\nblue\nred");
   let reads = 0;
   let resume!: () => void;
   const gate = new Promise<void>(resolve => { resume = resolve; });
   const listed = vi.fn();
   const tool = createPinnedCodeSearchTool({
-    revisions: { kind: "p4", repositoryId: "project", headRevision: "@12", viewDigest: "view" },
+    revisions: { kind, repositoryId: "project", headRevision, viewDigest: "view" },
     source: {
       async listTree({ pin }, call) {
         listed();
@@ -46,7 +47,7 @@ it("shares only pending submitted P4 pages within a permission scope and scans e
       },
       async readMany() {
         reads++;
-        return [{ path: "a", state: "ok", value: { id: "id", kind: "file", path: "a", revision: "@12",
+        return [{ path: "a", state: "ok", value: { id: "id", kind: "file", path: "a", revision: headRevision,
           digest: "digest", scope: "fixture", byteLength: body.length, mediaType: "text/plain" } }];
       },
     },

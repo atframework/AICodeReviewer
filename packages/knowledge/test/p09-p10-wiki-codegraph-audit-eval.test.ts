@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createCodeGraphPlugin } from "@aicr/plugin-knowledge-codegraph";
 import { createLlmWikiBundle } from "@aicr/plugin-knowledge-llm-wiki";
@@ -41,6 +41,11 @@ import {
 } from "../src/index.js";
 
 const TMP_ROOT = resolve("build/tmp/p09-p10-knowledge");
+
+vi.mock(import("node:crypto"), async load => {
+  const crypto = await load();
+  return { ...crypto, randomUUID: vi.fn(crypto.randomUUID) };
+});
 
 function makeCall(ws: WorkspaceUid = "payments" as WorkspaceUid): Call {
   const signal = new AbortController().signal;
@@ -703,10 +708,13 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
       await expect(optimizer.startCanary({ ...start, bounds: { ...bounds, allowedTargets: ["fusion"] } }, call))
         .rejects.toThrow(ErrorCode.InvalidContract);
 
+      // The trial ID seeds the 200 assignments. Fresh random IDs can put
+      // 40 or more in the 10% cohort even with correct deterministic routing.
+      vi.mocked(randomUUID).mockReturnValueOnce("00000000-0000-4000-8000-000000000001");
       const trial = await optimizer.startCanary(start, call);
       expect(trial).toMatchObject({ percent: 10, candidate: start.candidate });
       expect((await read())?.value).toMatchObject({ ...stable, status: "canary", trial });
-      const sample = async () => {
+      const sample = async (expected: number) => {
         const selected = [];
         for (let index = 0; index < 200; index++) {
           const pick = await optimizer.selectForReview(scopeKey, start.authorization, "review-" + index, 10, call);
@@ -714,9 +722,10 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
         }
         expect(selected.length).toBeGreaterThan(4);
         expect(selected.length).toBeLessThan(40);
+        expect(selected).toHaveLength(expected);
         return selected[0]!;
       };
-      const selected = await sample();
+      const selected = await sample(13);
       expect(await optimizer.parametersForReview(selected, call)).toEqual(start.candidate);
       expect(await optimizer.selectForReview(scopeKey, "generation-2", "review-1", 10, call)).toBeUndefined();
       expect(await optimizer.startCanary({ ...start, candidate: { ...stable, rrfK: 70 } }, call)).toBeUndefined();
@@ -731,8 +740,9 @@ describe("P09 & P10 — LLM Wiki Maintenance, Unmerged Isolation, CodeGraph, Wei
       expect(await restarted.parametersForReview(selected, call)).toEqual(start.candidate);
       expect(await restarted.startCanary(start, call)).toBeUndefined();
       const retry = { ...start, expectedPolicyVersion: 2, candidate: { ...stable, rrfK: 50 } };
+      vi.mocked(randomUUID).mockReturnValueOnce("00000000-0000-4000-8000-000000000002");
       const second = await restarted.startCanary(retry, call);
-      const rejected = await sample();
+      const rejected = await sample(18);
       expect(await restarted.settleCanary({ ...settle, trialId: trial!.id }, call)).toBe("stale");
       expect(await restarted.settleCanary({ ...settle, trialId: second!.id,
         metrics: { ...metrics, severeRegression: true, sufficientSamples: false, completeUsage: false } }, call)).toBe("rolled_back");
