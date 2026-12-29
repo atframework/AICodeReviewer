@@ -1,0 +1,2070 @@
+<!DOCTYPE html><html lang="zh-CN" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-oi2fmrbc><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>配置字段参考 | AICodeReviewer</title><link rel="canonical" href="https://aicr.atframe.work/zh-cn/reference/config-fields/"/><link rel="alternate" hreflang="en" href="https://aicr.atframe.work/en/reference/config-fields/"/><link rel="alternate" hreflang="zh-CN" href="https://aicr.atframe.work/zh-cn/reference/config-fields/"/><link rel="alternate" hreflang="x-default" href="https://aicr.atframe.work/en/reference/config-fields/"/><link rel="sitemap" href="/sitemap-index.xml"/><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"/><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"/><link rel="shortcut icon" href="/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.4.14"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="配置字段参考"/><meta property="og:type" content="article"/><meta property="og:url" content="https://aicr.atframe.work/zh-cn/reference/config-fields/"/><meta property="og:locale" content="zh-CN"/><meta property="og:description" content="插件平台 config.yaml 全量字段参考，按命名空间组织并以运行时 Zod schema 自动审计。"/><meta property="og:site_name" content="AICodeReviewer"/><meta name="twitter:card" content="summary_large_image"/><meta name="description" content="插件平台 config.yaml 全量字段参考，按命名空间组织并以运行时 Zod schema 自动审计。"/><meta property="og:image" content="https://aicr.atframe.work/og-image.png"/><meta property="og:image:width" content="1200"/><meta property="og:image:height" content="630"/><meta property="og:image:alt" content="AICodeReviewer — self-hosted AI code review orchestration service"/><meta name="twitter:image" content="https://aicr.atframe.work/og-image.png"/><meta name="twitter:image:alt" content="AICodeReviewer — self-hosted AI code review orchestration service"/><link rel="preconnect" href="https://fontsapi.zeoseven.com" crossorigin><link rel="preconnect" href="https://fontsapi-storage.zeoseven.com" crossorigin><link rel="preload" as="style" href="https://fontsapi.zeoseven.com/161/main/result.css" crossorigin onload="this.onload=null;this.rel='stylesheet'"><link rel="preload" as="style" href="https://fontsapi.zeoseven.com/442/main/result.css" crossorigin onload="this.onload=null;this.rel='stylesheet'"><noscript><link rel="stylesheet" href="https://fontsapi.zeoseven.com/161/main/result.css"><link rel="stylesheet" href="https://fontsapi.zeoseven.com/442/main/result.css"></noscript><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/_astro/common.DLE57vvj.css"><style>@layer starlight.components.icon{svg[data-astro-cid-5dhsebvn]{color:var(--sl-icon-color);font-size:var(--sl-icon-size,1em);width:1em;height:1em;overflow:visible}}
+</style><script type="module" src="/_astro/page.C6o8Clg4.js"></script></head><body data-astro-cid-oi2fmrbc><a class="sl-skip-link" href="#_top" data-astro-cid-lkuhrr2u>跳至内容</a><div class="page sl-flex" data-astro-cid-brqpu6mx><header class="header" data-astro-cid-brqpu6mx><div class="header" data-astro-cid-sx55u6eq><div class="title-wrapper sl-flex" data-astro-cid-sx55u6eq><a href="/zh-cn" class="site-title sl-flex" data-astro-cid-plmg5m73><img alt src="/_astro/brand-mark.DYH7ADD4.svg" width="128" height="128" data-astro-cid-plmg5m73><span translate="no" data-astro-cid-plmg5m73>AICodeReviewer</span></a></div><div class="sl-flex print:hidden" data-astro-cid-sx55u6eq><site-search data-translations="{&quot;placeholder&quot;:&quot;搜索&quot;}" data-astro-cid-sdg7d2cv="true"><button data-open-modal disabled aria-label="搜索" aria-keyshortcuts="Control+K" data-astro-cid-sdg7d2cv><svg data-astro-cid-sdg7d2cv="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-sdg7d2cv>搜索</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-sdg7d2cv><kbd data-astro-cid-sdg7d2cv>Ctrl</kbd><kbd data-astro-cid-sdg7d2cv>K</kbd></kbd></button><dialog style="padding: 0" aria-label="搜索" data-astro-cid-sdg7d2cv><div class="dialog-frame sl-flex" data-astro-cid-sdg7d2cv><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-sdg7d2cv>取消</button><div class="search-container" data-astro-cid-sdg7d2cv><div id="starlight__search" data-astro-cid-sdg7d2cv></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/_astro/Search.astro_astro_type_script_index_0_lang.DSV-4Nlh.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group" data-astro-cid-sx55u6eq><div class="sl-flex social-icons" data-astro-cid-sx55u6eq><a href="https://github.com/atframework/AICodeReviewer" rel="me" class="sl-flex" data-astro-cid-cxn3i5ao><span class="sr-only" data-astro-cid-cxn3i5ao>GitHub</span><svg data-astro-cid-cxn3i5ao="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-5ouo6oka="true"><label style="--sl-select-width: 6.25em" data-astro-cid-oiamsf7z><span class="sr-only" data-astro-cid-oiamsf7z>选择主题</span><span class="icon label-icon" data-astro-cid-oiamsf7z><svg class="sl-theme-icon-dark" data-astro-cid-5ouo6oka="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-5ouo6oka="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-5ouo6oka="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-oiamsf7z><option value="dark" data-astro-cid-oiamsf7z>深色</option><option value="light" data-astro-cid-oiamsf7z>浅色</option><option value="auto" selected data-astro-cid-oiamsf7z>系统</option></select><svg class="icon caret" data-astro-cid-oiamsf7z="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script><starlight-lang-select><label style="--sl-select-width: 7em" data-astro-cid-oiamsf7z><span class="sr-only" data-astro-cid-oiamsf7z>选择语言</span><span class="icon label-icon" data-astro-cid-oiamsf7z><svg data-astro-cid-oiamsf7z="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path fill-rule="evenodd" d="M8.516 3a.94.94 0 0 0-.941.94v1.15H2.94a.94.94 0 1 0 0 1.882h7.362a7.422 7.422 0 0 1-1.787 3.958 7.42 7.42 0 0 1-1.422-2.425.94.94 0 1 0-1.774.627 9.303 9.303 0 0 0 1.785 3.043 7.422 7.422 0 0 1-4.164 1.278.94.94 0 1 0 0 1.881 9.303 9.303 0 0 0 5.575-1.855 9.303 9.303 0 0 0 4.11 1.74l-.763 1.525a.968.968 0 0 0-.016.034l-1.385 2.77a.94.94 0 1 0 1.683.841l1.133-2.267h5.806l1.134 2.267a.94.94 0 0 0 1.683-.841l-1.385-2.769a.95.95 0 0 0-.018-.036l-3.476-6.951a.94.94 0 0 0-1.682 0l-1.82 3.639a7.423 7.423 0 0 1-3.593-1.256 9.303 9.303 0 0 0 2.27-5.203h1.894a.94.94 0 0 0 0-1.881H9.456V3.94A.94.94 0 0 0 8.516 3Zm6.426 11.794a1.068 1.068 0 0 1-.02.039l-.703 1.407h3.924l-1.962-3.924-1.24 2.478Z" clip-rule="evenodd"/></svg></span><select autocomplete="off" data-astro-cid-oiamsf7z><option value="/en/reference/config-fields/" data-astro-cid-oiamsf7z>English</option><option value="/zh-cn/reference/config-fields/" selected data-astro-cid-oiamsf7z>简体中文</option></select><svg class="icon caret" data-astro-cid-oiamsf7z="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-lang-select><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden" aria-label="主要" data-astro-cid-brqpu6mx><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-6bmkxm6t><svg class="open-menu" data-astro-cid-6bmkxm6t="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-6bmkxm6t="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-6bmkxm6t>菜单</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-brqpu6mx="true"><div class="sidebar-content sl-flex" data-astro-cid-brqpu6mx><sl-sidebar-state-persist data-hash="13sw9p6" data-astro-cid-atwovjsw="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><details open data-astro-cid-plqn7jm7><summary data-astro-cid-plqn7jm7><span class="group-label" data-astro-cid-plqn7jm7><span class="large" data-astro-cid-plqn7jm7>快速上手</span></span><svg class="caret" data-astro-cid-plqn7jm7="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><a href="/zh-cn/start/quick-start/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>快速上手</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/start/docker-compose/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Docker Compose 部署</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/start/first-webhook/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>第一个 Webhook 评审</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/start/dry-run/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Dry-run 评审</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/start/dashboard/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Dashboard 与日志</span></a></li></ul></details></li><li data-astro-cid-plqn7jm7><details open data-astro-cid-plqn7jm7><summary data-astro-cid-plqn7jm7><span class="group-label" data-astro-cid-plqn7jm7><span class="large" data-astro-cid-plqn7jm7>配置</span></span><svg class="caret" data-astro-cid-plqn7jm7="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><a href="/zh-cn/configuration/overview/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>配置总览</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/configuration/authentication/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>认证与密钥</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/configuration/llm/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>LLM 提供商与模型</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/configuration/agent/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Agent 与沙箱</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/configuration/outputs/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>输出通道与路由</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/configuration/storage/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>存储</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/configuration/queue/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>队列与重试</span></a></li></ul></details></li><li data-astro-cid-plqn7jm7><details open data-astro-cid-plqn7jm7><summary data-astro-cid-plqn7jm7><span class="group-label" data-astro-cid-plqn7jm7><span class="large" data-astro-cid-plqn7jm7>部署</span></span><svg class="caret" data-astro-cid-plqn7jm7="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><a href="/zh-cn/deployment/docker/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Docker 部署</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/deployment/podman/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Podman / Rootless</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/deployment/operations/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>运维与安全</span></a></li></ul></details></li><li data-astro-cid-plqn7jm7><details open data-astro-cid-plqn7jm7><summary data-astro-cid-plqn7jm7><span class="group-label" data-astro-cid-plqn7jm7><span class="large" data-astro-cid-plqn7jm7>集成</span></span><svg class="caret" data-astro-cid-plqn7jm7="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="3"></sl-sidebar-restore><ul data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/slack/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Slack</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/discord/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Discord</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/telegram/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>Telegram</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/vcs-providers/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>VCS 提供商</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/agent-adapters/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>迁移旧 Agent</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/output-channels/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>输出通道</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/im-bots/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>IM 机器人</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/integrations/mcp-tools/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>MCP 工具</span></a></li></ul></details></li><li data-astro-cid-plqn7jm7><details open data-astro-cid-plqn7jm7><summary data-astro-cid-plqn7jm7><span class="group-label" data-astro-cid-plqn7jm7><span class="large" data-astro-cid-plqn7jm7>参考</span></span><svg class="caret" data-astro-cid-plqn7jm7="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="4"></sl-sidebar-restore><ul data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><a href="/zh-cn/reference/cli/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>CLI 命令</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/reference/config-fields/" aria-current="page" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>配置字段参考</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/reference/template-variables/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>模板变量</span></a></li></ul></details></li><li data-astro-cid-plqn7jm7><details open data-astro-cid-plqn7jm7><summary data-astro-cid-plqn7jm7><span class="group-label" data-astro-cid-plqn7jm7><span class="large" data-astro-cid-plqn7jm7>排障</span></span><svg class="caret" data-astro-cid-plqn7jm7="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="5"></sl-sidebar-restore><ul data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><a href="/zh-cn/troubleshooting/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>常见问题</span></a></li></ul></details></li><li data-astro-cid-plqn7jm7><details open data-astro-cid-plqn7jm7><summary data-astro-cid-plqn7jm7><span class="group-label" data-astro-cid-plqn7jm7><span class="large" data-astro-cid-plqn7jm7>开发</span></span><svg class="caret" data-astro-cid-plqn7jm7="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="6"></sl-sidebar-restore><ul data-astro-cid-plqn7jm7><li data-astro-cid-plqn7jm7><a href="/zh-cn/development/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>贡献指南</span></a></li><li data-astro-cid-plqn7jm7><a href="/zh-cn/development/plugin-sdk/" data-astro-cid-plqn7jm7><span data-astro-cid-plqn7jm7>插件 SDK 与平台架构</span></a></li></ul></details></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex" data-astro-cid-n7s5473r><div class="social-icons" data-astro-cid-n7s5473r><a href="https://github.com/atframework/AICodeReviewer" rel="me" class="sl-flex" data-astro-cid-cxn3i5ao><span class="sr-only" data-astro-cid-cxn3i5ao>GitHub</span><svg data-astro-cid-cxn3i5ao="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-5ouo6oka="true"><label style="--sl-select-width: 6.25em" data-astro-cid-oiamsf7z><span class="sr-only" data-astro-cid-oiamsf7z>选择主题</span><span class="icon label-icon" data-astro-cid-oiamsf7z><svg class="sl-theme-icon-dark" data-astro-cid-5ouo6oka="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-5ouo6oka="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-5ouo6oka="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-oiamsf7z><option value="dark" data-astro-cid-oiamsf7z>深色</option><option value="light" data-astro-cid-oiamsf7z>浅色</option><option value="auto" selected data-astro-cid-oiamsf7z>系统</option></select><svg class="icon caret" data-astro-cid-oiamsf7z="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><starlight-lang-select><label style="--sl-select-width: 7em" data-astro-cid-oiamsf7z><span class="sr-only" data-astro-cid-oiamsf7z>选择语言</span><span class="icon label-icon" data-astro-cid-oiamsf7z><svg data-astro-cid-oiamsf7z="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path fill-rule="evenodd" d="M8.516 3a.94.94 0 0 0-.941.94v1.15H2.94a.94.94 0 1 0 0 1.882h7.362a7.422 7.422 0 0 1-1.787 3.958 7.42 7.42 0 0 1-1.422-2.425.94.94 0 1 0-1.774.627 9.303 9.303 0 0 0 1.785 3.043 7.422 7.422 0 0 1-4.164 1.278.94.94 0 1 0 0 1.881 9.303 9.303 0 0 0 5.575-1.855 9.303 9.303 0 0 0 4.11 1.74l-.763 1.525a.968.968 0 0 0-.016.034l-1.385 2.77a.94.94 0 1 0 1.683.841l1.133-2.267h5.806l1.134 2.267a.94.94 0 0 0 1.683-.841l-1.385-2.769a.95.95 0 0 0-.018-.036l-3.476-6.951a.94.94 0 0 0-1.682 0l-1.82 3.639a7.423 7.423 0 0 1-3.593-1.256 9.303 9.303 0 0 0 2.27-5.203h1.894a.94.94 0 0 0 0-1.881H9.456V3.94A.94.94 0 0 0 8.516 3Zm6.426 11.794a1.068 1.068 0 0 1-.02.039l-.703 1.407h3.924l-1.962-3.924-1.24 2.478Z" clip-rule="evenodd"/></svg></span><select autocomplete="off" data-astro-cid-oiamsf7z><option value="/en/reference/config-fields/" data-astro-cid-oiamsf7z>English</option><option value="/zh-cn/reference/config-fields/" selected data-astro-cid-oiamsf7z>简体中文</option></select><svg class="icon caret" data-astro-cid-oiamsf7z="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-5dhsebvn><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-lang-select></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-brqpu6mx><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-k4znshr2><aside class="right-sidebar-container print:hidden" data-astro-cid-k4znshr2><div class="right-sidebar" data-astro-cid-k4znshr2><div class="lg:sl-hidden" data-astro-cid-7d5rmssv><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-33q2puwv="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-33q2puwv><details id="starlight__mobile-toc" data-astro-cid-33q2puwv><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-33q2puwv><span class="toggle sl-flex" data-astro-cid-33q2puwv>本页内容<svg class="caret" data-astro-cid-33q2puwv="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-5dhsebvn><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-33q2puwv></span></summary><div class="dropdown" data-astro-cid-33q2puwv><ul class="isMobile" style="--depth: 0;" data-astro-cid-cer5mdz2><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#_top" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>概述</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#枚举参考" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>枚举参考</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#plugin_platform" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>plugin_platform</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#defaults" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>defaults</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#模型链路由与反馈" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>模型链、路由与反馈</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#workspaces" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>workspaces</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.C3fM4Kra.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-7d5rmssv><div class="sl-container" data-astro-cid-7d5rmssv><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">本页内容</h2><ul style="--depth: 0;" data-astro-cid-cer5mdz2><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#_top" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>概述</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#枚举参考" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>枚举参考</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#plugin_platform" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>plugin_platform</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#defaults" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>defaults</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#模型链路由与反馈" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>模型链、路由与反馈</span></a></li><li style="--depth: 0;" data-astro-cid-cer5mdz2><a href="#workspaces" style="--depth: 0;" data-astro-cid-cer5mdz2><span style="--depth: 0;" data-astro-cid-cer5mdz2>workspaces</span></a></li></ul></nav></starlight-toc><script type="module" src="/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-k4znshr2><main data-pagefind-body lang="zh-CN" dir="ltr" data-astro-cid-oi2fmrbc><div class="content-panel" data-astro-cid-hiq45nut><div class="sl-container" data-astro-cid-hiq45nut><h1 id="_top" data-astro-cid-43qjal47>配置字段参考</h1></div></div><div class="content-panel" data-astro-cid-hiq45nut><div class="sl-container" data-astro-cid-hiq45nut><div class="sl-markdown-content"><p>本页是插件平台 <code dir="auto">config.yaml</code> 的字段参考。代码真源是
+<code dir="auto">packages/runtime/src/config/platform-config.ts</code> 中的 <code dir="auto">pluginPlatformConfigSchema</code>。
+每次执行 <code dir="auto">pnpm docs:check</code> 都会自动核对所有叶子字段与枚举；若文档与 schema 不一致，
+<strong>以 schema 为准</strong>。</p>
+<p>全局默认值位于 <code dir="auto">plugin_platform.defaults</code>，工作区独立覆盖位于
+<code dir="auto">plugin_platform.workspaces.&lt;id&gt;</code>。无默认值的可选字段在“默认值”列标记为 <em>—</em>。</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="枚举参考">枚举参考</h2><a class="sl-anchor-link" href="#枚举参考"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “枚举参考”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>概念</th>
+<th>枚举值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>进程内运行信任级别</td>
+<td><code dir="auto">builtin</code>、<code dir="auto">admin_reviewed</code></td>
+</tr>
+<tr>
+<td>默认语言</td>
+<td><code dir="auto">zh-CN</code>、<code dir="auto">en</code></td>
+</tr>
+<tr>
+<td>知识融合策略</td>
+<td><code dir="auto">weighted_rrf</code>、<code dir="auto">primary_only</code>、<code dir="auto">fallback</code></td>
+</tr>
+<tr>
+<td>无问题投递策略</td>
+<td><code dir="auto">summary_only</code>、<code dir="auto">comment</code>、<code dir="auto">skip</code></td>
+</tr>
+<tr>
+<td>图示模式</td>
+<td><code dir="auto">auto</code>、<code dir="auto">off</code>、<code dir="auto">ascii</code>、<code dir="auto">mermaid</code></td>
+</tr>
+<tr>
+<td>图示标签</td>
+<td><code dir="auto">symbols</code>、<code dir="auto">masked</code></td>
+</tr>
+<tr>
+<td>飞书图片上传权限</td>
+<td><code dir="auto">im:resource:upload</code>、<code dir="auto">im:resource</code></td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h2"><h2 id="plugin_platform"><code dir="auto">plugin_platform</code></h2><a class="sl-anchor-link" href="#plugin_platform"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “plugin_platform”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>默认值</th>
+<th>描述</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">plugin_platform.schema_version</code></td>
+<td>字面量</td>
+<td><code dir="auto">"1.0.0"</code></td>
+<td>配置 schema 版本号（固定为 <code dir="auto">1.0.0</code>）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.model_slots</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">256</code></td>
+<td>共用部署数据库的所有实例和工作区合计可并发的模型请求数。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.review_workers</code></td>
+<td>integer 1..256</td>
+<td><code dir="auto">4</code></td>
+<td>每个服务进程同时领取的正式评审任务数。模型请求仍需取得部署和工作区的并发名额。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.storage.backend</code></td>
+<td>字符串</td>
+<td><code dir="auto">sqlite</code></td>
+<td>全服务共用的事务库。选择 <code dir="auto">postgres</code> 时各实例连接同一个 PostgreSQL 数据库。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.storage.connection_env</code></td>
+<td>字符串</td>
+<td>—</td>
+<td>存放连接串的环境变量名。选择 <code dir="auto">postgres</code> 时必须填写。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.telemetry.otlp_traces_endpoint</code></td>
+<td>URL</td>
+<td>未设置</td>
+<td>部署管理员批准的 OTLP/HTTP JSON 链路接收地址。使用 HTTPS 或回环 HTTP，未填路径时使用 <code dir="auto">/v1/traces</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.telemetry.token_env</code></td>
+<td>字符串</td>
+<td>未设置</td>
+<td>可选的链路接收端 Bearer 令牌环境变量</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.admin.session_ttl_seconds</code></td>
+<td>int 60..2592000</td>
+<td><code dir="auto">28800</code></td>
+<td>管理会话有效期，单位为秒。只有省略整个 <code dir="auto">plugin_platform.admin</code> 段时才读取后备环境变量 <code dir="auto">AICR_ADMIN_SESSION_TTL_SECONDS</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.lockfile</code></td>
+<td>string</td>
+<td><code dir="auto">"./plugins.lock.json"</code></td>
+<td>部署插件版本锁文件路径</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.artifact_dir</code></td>
+<td>string</td>
+<td><code dir="auto">"./plugin-artifacts"</code></td>
+<td>已解包的只读插件目录，子目录名为批准摘要的十六进制部分。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.excluded_push_branches</code></td>
+<td>字符串数组</td>
+<td>空</td>
+<td>所有工作区跳过这些分支的自动推送评审，按完整分支名匹配，重启生效。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.issue_diagnosis.enabled</code></td>
+<td>布尔值</td>
+<td>关闭</td>
+<td>重启后按工作区分析历史和新问题卡，使用反馈分类链。开启可能产生费用。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.issue_diagnosis.daily_cost_micros</code></td>
+<td>int ≥ 0</td>
+<td>未限制</td>
+<td>诊断专用额度，每个工作区每个 UTC 日按百万分之一美元计。设为 0 仅推迟付费分析。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.issue_diagnosis.auto_repair</code></td>
+<td>字符串数组</td>
+<td>空</td>
+<td>开启诊断后可选择 <code dir="auto">model_receipts</code>、<code dir="auto">delivery_receipts</code> 或 <code dir="auto">queue_receipts</code>。只在本地核对已存回执，不重跑作业或发送消息。重启生效。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.tgrep_executable</code></td>
+<td>路径</td>
+<td>未设置</td>
+<td>本部署审核过的 tgrep 1.2.7 可执行文件。相对路径从平台配置文件所在目录解析。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.local_review_operators</code></td>
+<td>账号到设置的映射</td>
+<td>空</td>
+<td>可在授权工作区确认手动技能调用的本地账号。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.local_review_operators.&lt;id&gt;.password_hash_env</code></td>
+<td>string</td>
+<td>必填</td>
+<td>保存操作员 scrypt 密码摘要的环境变量名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.local_review_operators.&lt;id&gt;.workspaces</code></td>
+<td>string[]</td>
+<td>必填</td>
+<td>操作员可确认或撤销技能调用的工作区。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings</code></td>
+<td>绑定名到设置的映射</td>
+<td>省略</td>
+<td>启用后，模型请求只使用这里登记且对工作区授权的绑定。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.provider</code></td>
+<td>enum</td>
+<td>必填</td>
+<td>使用 <code dir="auto">openai_compatible</code>、<code dir="auto">ollama</code>、<code dir="auto">azure_openai</code>、<code dir="auto">anthropic</code>、<code dir="auto">google_ai_studio</code>、<code dir="auto">vertex_ai</code>、<code dir="auto">bedrock</code> 或 <code dir="auto">copilot</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.endpoint</code></td>
+<td>URL</td>
+<td>必填</td>
+<td>请求发往此 API 基础地址。支持 HTTPS 和本机回环 HTTP。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.model</code></td>
+<td>string</td>
+<td>必填</td>
+<td>实际发送给网关的模型 ID。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.api_key_env</code></td>
+<td>string</td>
+<td>省略</td>
+<td>密钥环境变量名。Anthropic 绑定必填。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.api_version</code></td>
+<td>string</td>
+<td>省略</td>
+<td>可选的提供方接口版本参数（例如 Azure OpenAI 的 <code dir="auto">2024-06-01</code>）。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.vertex_project</code></td>
+<td>string</td>
+<td>省略</td>
+<td>可选的 Google Cloud 项目 ID，用于 <code dir="auto">vertex_ai</code> 绑定。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.vertex_location</code></td>
+<td>string</td>
+<td>省略</td>
+<td>可选的 Google Cloud 区域，用于 <code dir="auto">vertex_ai</code> 绑定（默认 <code dir="auto">us-central1</code>）。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.aws_region</code></td>
+<td>string</td>
+<td>省略</td>
+<td>可选的 AWS 区域，用于 <code dir="auto">bedrock</code> 绑定（默认 <code dir="auto">us-east-1</code>）。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.workspaces</code></td>
+<td>string[]</td>
+<td>必填</td>
+<td>可以使用绑定的工作区。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.input_per_mtok_micros</code></td>
+<td>int ≥ 0</td>
+<td>必填</td>
+<td>每百万普通输入 token 的美元微元费率。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.output_per_mtok_micros</code></td>
+<td>int ≥ 0</td>
+<td>必填</td>
+<td>每百万输出 token 的美元微元费率。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.cache_read_per_mtok_micros</code></td>
+<td>int ≥ 0</td>
+<td>普通输入费率</td>
+<td>每百万缓存读取 token 的美元微元费率。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.cache_write_per_mtok_micros</code></td>
+<td>int ≥ 0</td>
+<td>普通输入费率</td>
+<td>仅 Anthropic 与 Bedrock。每百万缓存写入 token 的美元微元费率。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.allow_in_process_trust</code></td>
+<td>enum[]</td>
+<td><code dir="auto">["builtin", "admin_reviewed"]</code></td>
+<td>宿主允许进程内运行的信任级别。配置中的外部插件须经管理员批准并在锁文件中标记为 <code dir="auto">in_process</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.default_isolated_executor</code></td>
+<td>string</td>
+<td><code dir="auto">"wire-v1-subprocess"</code></td>
+<td>隔离插件默认使用的跨进程执行器协议</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.plugin_instances.&lt;instance&gt;.plugin_id</code></td>
+<td>字符串</td>
+<td>—</td>
+<td>部署锁文件中的插件 ID，实例须获得工作区授权。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.plugin_instances.&lt;instance&gt;.version</code></td>
+<td>字符串</td>
+<td>—</td>
+<td>部署锁文件中的确切版本。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.plugin_instances.&lt;instance&gt;.config.&lt;field&gt;</code></td>
+<td>由插件指定</td>
+<td>配置对象默认为 <code dir="auto">{}</code></td>
+<td>由插件声明的 JSON Schema 校验的实例参数。</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h2"><h2 id="defaults"><code dir="auto">defaults</code></h2><a class="sl-anchor-link" href="#defaults"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “defaults”</span></a></div>
+<p>全局默认配置；工作区未单独覆盖时按字段继承。</p>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>默认值</th>
+<th>描述</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.language</code></td>
+<td>enum</td>
+<td><code dir="auto">"zh-CN"</code></td>
+<td>默认评审输出与界面语言（<code dir="auto">zh-CN</code> 或 <code dir="auto">en</code>）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.tgrep_enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>部署配置了 tgrep 时，允许 Git 评审优先查询固定版本索引。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.primary</code></td>
+<td>绑定或链</td>
+<td>省略</td>
+<td>关闭分层路由时的主链。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.fallbacks[]</code></td>
+<td>候选</td>
+<td><code dir="auto">[]</code></td>
+<td>按序回退的备用模型提供方绑定 ID 列表</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.rate_limit_pools</code>、<code dir="auto">plugin_platform.defaults.model_chain.rate_limit_pools.&lt;id&gt;</code></td>
+<td>字符串映射</td>
+<td><code dir="auto">{}</code></td>
+<td>模型绑定对应的限流池。同一网关默认共享冷却。工作区不能重命名已配置的共享池。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.retry.max_attempts</code></td>
+<td>int 1..10</td>
+<td><code dir="auto">3</code></td>
+<td>由宿主统一重试调度器管理的单次模型调用最大尝试次数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.retry.pi_native_retry_enabled</code></td>
+<td>字面量</td>
+<td><code dir="auto">false</code></td>
+<td>固定为 <code dir="auto">false</code>，禁止 Pi 启动第二套重叠重试循环</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.engine.plugin_id</code></td>
+<td>string</td>
+<td><code dir="auto">"@aicr/plugin-engine-pi"</code></td>
+<td>当前启用的评审执行引擎插件 ID</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.engine.session_context_plugin</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.engine.session_context_plugin</code></td>
+<td>string</td>
+<td><code dir="auto">"@aicr/plugin-engine-pi"</code></td>
+<td>默认用 Pi 压缩。设为 <code dir="auto">@aicr/plugin-context-billion-context</code> 后由隔离的 ACP 进程核验压缩候选。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.engine.delegate</code></td>
+<td>字面量</td>
+<td><code dir="auto">false</code></td>
+<td>上下文插件压缩会话时由宿主管理委派</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.engine.allow_delegation</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.engine.allow_delegation</code></td>
+<td>boolean</td>
+<td><code dir="auto">false</code></td>
+<td>允许主审把已读代码行的核查交给受控子会话</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.engine.max_delegations</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.engine.max_delegations</code></td>
+<td>integer 0..128</td>
+<td><code dir="auto">24</code></td>
+<td>每次评审可受理的不同临时核查数量</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.model_window_tokens</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.model_window_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>按候选能力计算，显式值可收窄窗口。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.max_input_tokens</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.max_input_tokens</code></td>
+<td>int ≥ 1</td>
+<td>未设置</td>
+<td>提供方额外规定的输入上限。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.reserve.output_tokens</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.reserve.output_tokens</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">4096</code></td>
+<td>用于规划压缩时机，实际生成上限另行计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.reserve.tool_tokens</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.reserve.tool_tokens</code></td>
+<td>int ≥ 0</td>
+<td><code dir="auto">2048</code></td>
+<td>计算压缩目标时为下一批工具回包预留的 token 数。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.reserve.safety_tokens</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.reserve.safety_tokens</code></td>
+<td>int ≥ 0</td>
+<td><code dir="auto">1024</code></td>
+<td>为 token 估算误差预留的空间。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.compaction.auto</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.compaction.auto</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>允许 Pi 自动执行会话压缩。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.compaction.trigger_tokens</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.compaction.trigger_tokens</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">1048576</code></td>
+<td>主动压缩阈值，同时受模型窗口比例和硬上限约束。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.compaction.threshold_percent</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.compaction.threshold_percent</code></td>
+<td>number (0–100]</td>
+<td><code dir="auto">75</code></td>
+<td>计算阈值所使用的模型窗口比例。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.compaction.target_ratio</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.compaction.target_ratio</code></td>
+<td>number (0–1]</td>
+<td><code dir="auto">0.75</code></td>
+<td>按生效阈值的比例规划摘要输出空间。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.context.compaction.max_summary_calls</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.context.compaction.max_summary_calls</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">16</code></td>
+<td>一次压缩可以发起的摘要请求数量上限。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.max_node_turns</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">512</code></td>
+<td>每个评审节点的常规模型轮次上限</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.enabled_roles</code></td>
+<td>字符串数组</td>
+<td><code dir="auto">[]</code></td>
+<td>管理员批准的单次模型或多轮专项。空列表只运行主审。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.max_parallel</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">8</code></td>
+<td>单次评审可并发运行的任务数，包含主审。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.chain_models</code>、<code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;</code></td>
+<td>字符串映射</td>
+<td><code dir="auto">{}</code></td>
+<td>将专项声明的模型链名绑定到模型。缺少绑定时沿用主审模型。工作区可覆盖指定键。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.max_model_requests</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">2048</code></td>
+<td>整次评审的常规模型发送上限</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.max_tool_intents</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">8192</code></td>
+<td>整次评审的常规工具意图上限</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.max_replans</code></td>
+<td>int ≥ 0</td>
+<td><code dir="auto">24</code></td>
+<td>整次评审的常规重规划上限。恢复时先逐项安排已知补查，再统一核验。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.total_timeout_ms</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">28800000</code></td>
+<td>从受理开始计时的总期限，包含排队时间</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.stall_warn_turns</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">3</code></td>
+<td>连续无进展多少轮后由循环保护策略提醒</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.stall_stop_turns</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">5</code></td>
+<td>连续无进展多少轮后由循环保护策略停止探索</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.max_logical_decision_attempts</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">3</code></td>
+<td>策略允许为同一个模型决策尝试的次数上限</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.loop_guard.redundancy_reserve_ratio</code></td>
+<td>number 0..1</td>
+<td><code dir="auto">0.2</code></td>
+<td>循环保护额外冗余预留比例（向上取整 <code dir="auto">ceil(20%)</code>）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>正式评审是否默认启用技能路由</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.force_skills</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills.force_skills</code></td>
+<td>string[]</td>
+<td><code dir="auto">[]</code></td>
+<td>每次评审必需的技能 ID 或唯一名称。技能须允许自动加载并通过工具和依赖校验。工作区可替换整份清单。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.model_routing_ratio</code></td>
+<td>number 0..1</td>
+<td><code dir="auto">0.75</code></td>
+<td>正式评审中采用模型选技能的比例</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_chain</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills.routing_chain</code></td>
+<td>string</td>
+<td>未设置</td>
+<td>用于读取合规说明和当前工作区摘要的获准模型绑定。没有绑定或可用摘要时，由评审模型按作者说明选技能。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.audit_chain</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills.audit_chain</code></td>
+<td>string</td>
+<td>未设置</td>
+<td>独立核对技能选择遗漏使用的获准模型绑定。先以固定源码列出检查项，再核对可自动使用的技能说明。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.shadow_selection_ratio</code></td>
+<td>number 0..1</td>
+<td><code dir="auto">0.2</code></td>
+<td>执行影子选技能对照的抽样比例</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.full_paired_eval_ratio</code></td>
+<td>number 0..1</td>
+<td><code dir="auto">0.05</code></td>
+<td>执行完整配对评审评估的抽样比例</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.consistent_spot_check_ratio</code></td>
+<td>number 0..1</td>
+<td><code dir="auto">0.1</code></td>
+<td>选技能一致样本中抽查共同遗漏的比例</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.progressive_disclosure</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>启用渐进式披露：先提供作者说明与获准摘要，按需加载正文</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.enabled</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills.summary_generation.enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>允许获准的摘要模型处理工作区的可信技能发布</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.workspace_isolated</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills.summary_generation.workspace_isolated</code></td>
+<td>字面量</td>
+<td><code dir="auto">true</code></td>
+<td>用工作区独立的保护范围保存生成摘要</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills.summary_generation.model_chain</code></td>
+<td>string</td>
+<td>未设置</td>
+<td>后台生成技能摘要的获准模型绑定</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.trusted_ref</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills.summary_generation.trusted_ref</code></td>
+<td>string</td>
+<td>Git 集成分支、P4 最新已提交变更或 SVN HEAD</td>
+<td>显式指定的可信修订优先。更新技能摘要前核对当前发布版本，跳过过期快照。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.mode</code></td>
+<td>字面量</td>
+<td><code dir="auto">"suggestion_and_draft_only"</code></td>
+<td>技能自循环仅允许产出修改建议与新技能草稿</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.analyze</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>归并已有核查确认的技能改进线索，工作区可以覆盖</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.propose</code></td>
+<td>boolean</td>
+<td><code dir="auto">false</code></td>
+<td>允许查看和导出已有技能的修改建议，工作区可以覆盖</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.draft_missing</code></td>
+<td>boolean</td>
+<td><code dir="auto">false</code></td>
+<td>两处独立改动证实同一项检查缺少技能时，允许生成私有草稿，工作区可以覆盖</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.model_chain</code></td>
+<td>string</td>
+<td>未设置</td>
+<td>建议和草稿使用的授权模型链，启用任一项时须指定</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.allow_auto_apply</code></td>
+<td>字面量</td>
+<td><code dir="auto">false</code></td>
+<td>固定为 <code dir="auto">false</code>，禁止系统自动应用技能修改</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.allow_auto_commit</code></td>
+<td>字面量</td>
+<td><code dir="auto">false</code></td>
+<td>固定为 <code dir="auto">false</code>，禁止系统自动提交代码或创建合并请求</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.allow_auto_rollout</code></td>
+<td>字面量</td>
+<td><code dir="auto">false</code></td>
+<td>固定为 <code dir="auto">false</code>，禁止系统自动灰度发布技能变更</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.budget_mode</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.budget_mode</code></td>
+<td><code dir="auto">unlimited</code> 或 <code dir="auto">shared</code></td>
+<td><code dir="auto">unlimited</code></td>
+<td>知识审计、维护与知识对照默认单独记账，不限金额。选 <code dir="auto">shared</code> 时使用后台共享费用额度。两者均受并发和供应商限流约束。发送前切换账本时，待发请求延期。已发请求在原账本结算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.primary_kb</code></td>
+<td>string</td>
+<td><code dir="auto">"@aicr/plugin-knowledge-llm-wiki"</code></td>
+<td>默认知识主库插件 ID</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.enabled_kbs</code></td>
+<td>string[]</td>
+<td><code dir="auto">["@aicr/plugin-knowledge-llm-wiki"]</code></td>
+<td>参与并行检索与融合的知识库插件列表</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.shadow_kbs</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.shadow_kbs</code></td>
+<td>string[]</td>
+<td><code dir="auto">[]</code></td>
+<td>允许做单库影子检索的已启用绑定。列表为空时不运行对照</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.retrieval_shadow_percent</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.retrieval_shadow_percent</code></td>
+<td>number 0..100</td>
+<td><code dir="auto">20</code></td>
+<td>从有对照配置的评审中抽取查询的百分比，最多保留两位小数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.review_shadow_percent</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.review_shadow_percent</code></td>
+<td>number 0..100</td>
+<td><code dir="auto">5</code></td>
+<td>独立抽取完整评审对照的百分比，最多保留两位小数。有获准的影子库或启用了融合成员移除时生效。设为 0 停止派发对照评审。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.agreement_audit_percent</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.agreement_audit_percent</code></td>
+<td>number 0..100</td>
+<td><code dir="auto">10</code></td>
+<td>从可比且文本结果一致的样本中抽查的比例。包括双侧均为空或返回相同证据的样本，核查以固定 Base 为准。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.update_gain_percent</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.update_gain_percent</code></td>
+<td>number 0..100</td>
+<td><code dir="auto">10</code></td>
+<td>从有独立对照机会的后续评审中抽样。当前支持 Git 上 Wiki 单项新增的检索对照和完整评审。设为 0 停止该工作区的跟踪与抽样。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.audit_chain</code></td>
+<td>string</td>
+<td>省略</td>
+<td>用固定源码核对遗漏所用的独立模型绑定。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.compare_member_removal</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.compare_member_removal</code></td>
+<td>boolean</td>
+<td><code dir="auto">false</code></td>
+<td>对抽中的固定查询，逐一移除融合方案中的一个成员后再次检索。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.fusion.strategy</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.fusion.strategy</code></td>
+<td>enum</td>
+<td><code dir="auto">"weighted_rrf"</code></td>
+<td><code dir="auto">primary_only</code> 只查 LLM Wiki。 <code dir="auto">fallback</code> 在 Wiki 无结果或失败时继续查其他启用库。 <code dir="auto">weighted_rrf</code> 合并已有固定版本的结果。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.fusion.auto_optimize_authorized</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.fusion.auto_optimize_authorized</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>是否允许在授权评估条件下自动灰度、发布与回退检索融合策略</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.fusion.max_tokens</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.fusion.max_tokens</code></td>
+<td>integer</td>
+<td>—</td>
+<td>显式指定知识证据打包上限。缺省时不额外限制，已有模型窗口和输入预算仍生效。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.optimization.enabled</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.optimization.enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>是否允许适用评审选用经过验证的检索策略</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.optimization.canary_percent</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.optimization.canary_percent</code></td>
+<td>number</td>
+<td><code dir="auto">10</code></td>
+<td>使用候选策略的评审比例上限。设为 <code dir="auto">0</code> 后停止向候选策略分配新评审</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.optimization.targets</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.optimization.targets</code></td>
+<td>list</td>
+<td><code dir="auto">[ranking, fusion]</code></td>
+<td>准备候选策略时允许调整的范围</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.scorers[].instance_id</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.scorers[].instance_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>已获准参与知识评分的插件实例。默认列表为空，工作区列表整组覆盖默认值。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.scorers[].contribution_id</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.evaluation.scorers[].contribution_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>所选插件实例声明的评分能力编号。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.unmerged_isolation.enabled</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.unmerged_isolation.enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>独立保存未合并知识。关闭后停止登记新的临时知识</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.unmerged_isolation.reverify_on_merge</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>代码实际合入后是否按最终代码重新核实未合并知识</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.unmerged_isolation.same_repo_pr_reuse</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.unmerged_isolation.same_repo_pr_reuse</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>同仓 Git PR 重评可读取相同固定版本、同一鉴权身份且尚未到期的临时知识</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.unmerged_isolation.ttl_days</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.unmerged_isolation.ttl_days</code></td>
+<td>integer 0..30</td>
+<td><code dir="auto">7</code></td>
+<td>临时知识从该版本首次登记起保留的天数。到期即停止读取。后台按原记录清理，即使工作区配置已移除</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>是否启用定期分区知识轮检</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.run_free_checks_on_zero_budget</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>付费后台预算为 0 时是否继续执行免费结构检查</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.interval_minutes</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.periodic_audit.interval_minutes</code></td>
+<td>integer</td>
+<td><code dir="auto">15</code></td>
+<td>同一仓库两次轮转之间的最短间隔，单位为分钟</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.cycle_days</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.periodic_audit.cycle_days</code></td>
+<td>integer</td>
+<td><code dir="auto">30</code></td>
+<td>相邻两个轮检周期开启时间的最短间隔，单位为天</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.units_per_tick</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.periodic_audit.units_per_tick</code></td>
+<td>integer</td>
+<td><code dir="auto">64</code></td>
+<td>单次轮转最多核查的文件或片段数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.max_file_read_bytes</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.periodic_audit.max_file_read_bytes</code></td>
+<td>integer</td>
+<td>省略</td>
+<td>可选单文件字节上限。超出时标明覆盖缺口。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge.periodic_audit.extractor_chain</code></td>
+<td>string</td>
+<td>未设置</td>
+<td>从可信源码独立提取检查项的获准模型绑定。新增和更新还需设置 <code dir="auto">knowledge.maintenance_chain</code> 以便裁决</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.background_budget.model_cost_ratio</code></td>
+<td>number 0..1</td>
+<td><code dir="auto">0.3</code></td>
+<td>后台任务模型费用上限占正式评审费用的比例</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.background_budget.concurrency_ratio</code></td>
+<td>number 0..1</td>
+<td><code dir="auto">0.25</code></td>
+<td>后台调用可使用的有效工作区模型名额比例。设为 0 时暂停后台模型调用。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.background_budget.model_slots</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.background_budget.model_slots</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">64</code></td>
+<td>工作区正式评审与后台调用可并发的模型请求数，同时受部署上限约束。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.background_budget.zero_review_extra_allowance_micros</code></td>
+<td>int ≥ 0</td>
+<td><code dir="auto">0</code></td>
+<td>无正式评审费用时的额外后台维护额度（微美元）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.background_budget.daily_cost_micros</code>, <code dir="auto">plugin_platform.workspaces.&lt;id&gt;.background_budget.daily_cost_micros</code></td>
+<td>int ≥ 0</td>
+<td>未设置</td>
+<td>共享账本可选的 UTC 日总费用上限，单位为百万分之一美元。设为 0 时暂停该账本的付费模型调用。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.retention.compact_finished</code></td>
+<td>boolean</td>
+<td><code dir="auto">false</code></td>
+<td>开启后精简已有和后续已结束的评审，移除完整回放和恢复检查点，无法撤销</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.retention.execution_details_days</code></td>
+<td>int 0..365</td>
+<td><code dir="auto">7</code></td>
+<td>完整执行详情自分析结束起算的默认保留天数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.retention.plugin_uninstall_days</code></td>
+<td>int 0..30</td>
+<td><code dir="auto">7</code></td>
+<td>插件卸载后数据在后台无人值守清理前的保留天数。设为 0 时立即封锁访问并开始清理。工作区可覆盖</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h2"><h2 id="模型链路由与反馈">模型链、路由与反馈</h2><a class="sl-anchor-link" href="#模型链路由与反馈"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “模型链、路由与反馈”</span></a></div>
+<p>使用 <code dir="auto">defaults.model_chains</code> 定义共享链。工作区整体替换同名链，其余设置继续继承。槽位可引用链名、单个绑定，或内联有序数组及 <code dir="auto">primary</code> 与 <code dir="auto">fallbacks</code> 对象。候选可简写为绑定别名。所有内联位置沿用相同字段。</p>
+<details>
+<summary>按配置位置查看完整字段路径、类型及默认值</summary>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>默认</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">plugin_platform.admin.public_base_url</code></td>
+<td>URL</td>
+<td>省略</td>
+<td>部署的管理页面根地址，用于需登录的长报告链接。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.supported_reasoning_efforts</code></td>
+<td>string[]</td>
+<td>省略</td>
+<td>仅列出此模型和协议均支持的值。为空时不显示选择器。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.context_window_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定实际支持的输入与输出总窗口。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.max_input_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>可选的独立输入上限。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.catalog_provider</code></td>
+<td>string</td>
+<td>省略</td>
+<td>限定离线目录中的提供方标识。仍须匹配端点与模型。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.supports_json_object</code></td>
+<td>boolean</td>
+<td>省略</td>
+<td>仅在网关支持 JSON 对象模式时开启，知识任务仍校验证据。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.provider</code></td>
+<td>string</td>
+<td>省略</td>
+<td>已核验缓存对应的协议。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.model</code></td>
+<td>string</td>
+<td>省略</td>
+<td>实际请求中的模型标识。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.endpoint</code></td>
+<td>URL</td>
+<td>省略</td>
+<td>缓存所对应的完整网关地址。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.api_key_env</code></td>
+<td>string</td>
+<td>省略</td>
+<td>对应账号的凭据引用，须与绑定一致。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.api_version</code></td>
+<td>string</td>
+<td>省略</td>
+<td>绑定使用的 API 版本。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.vertex_project</code></td>
+<td>string</td>
+<td>省略</td>
+<td>导入记录的 Vertex 项目</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.vertex_location</code></td>
+<td>string</td>
+<td>省略</td>
+<td>导入记录的 Vertex 区域</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.aws_region</code></td>
+<td>string</td>
+<td>省略</td>
+<td>导入记录的 AWS 区域</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.version</code></td>
+<td>string</td>
+<td>省略</td>
+<td>管理员导入的能力快照版本。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.fetched_at</code></td>
+<td>integer</td>
+<td>省略</td>
+<td>获取时间，Unix 毫秒。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.expires_at</code></td>
+<td>integer</td>
+<td>省略</td>
+<td>失效时间，Unix 毫秒，必须晚于获取时间。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.context_window_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>共享输入与输出窗口。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.max_input_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>已核验的最大输入量。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.capability_cache.max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>已核验的最大输出量。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.host.model_bindings.&lt;id&gt;.supports_tools</code></td>
+<td>boolean</td>
+<td>省略</td>
+<td>模型是否接受工具定义及回包。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;[].binding</code>、<code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;.primary.binding</code>、<code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;.fallbacks[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;.primary.binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;.fallbacks[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;.fallbacks[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chains.&lt;id&gt;.retry.max_attempts</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chains.&lt;id&gt;.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.rate_limit_pool_policies.&lt;id&gt;.max_parallel</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>同一订阅池跨工作区和副本的并发上限。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.rate_limit_pool_policies.&lt;id&gt;.priority.purpose</code></td>
+<td>string</td>
+<td>省略</td>
+<td>优先请求的用途。三个条件均匹配时生效。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.rate_limit_pool_policies.&lt;id&gt;.priority.role</code></td>
+<td>string</td>
+<td>省略</td>
+<td>优先请求的角色。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.rate_limit_pool_policies.&lt;id&gt;.priority.complexity</code></td>
+<td>string</td>
+<td>省略</td>
+<td>优先请求的复杂度。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.enabled</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">false</code></td>
+<td>启用分类和按档路由。需要分类链及全部三档映射。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.chain[].binding</code>、<code dir="auto">plugin_platform.defaults.review_routing.chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.review_routing.chain.fallbacks[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain.primary.binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.review_routing.chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.review_routing.chain.fallbacks[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.review_routing.chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.review_routing.chain.fallbacks[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.chain.retry.max_attempts</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;[].binding</code>、<code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;.primary.binding</code>、<code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;.fallbacks[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;.primary.binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;.fallbacks[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;.fallbacks[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.tier_chains.&lt;id&gt;.retry.max_attempts</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.tier_chains.&lt;id&gt;.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.fallback_tier</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.fallback_tier</code></td>
+<td>string</td>
+<td><code dir="auto">medium</code></td>
+<td>分类失败时的最低档位，可选 <code dir="auto">medium</code> 或 <code dir="auto">high</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.timeout_ms</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.timeout_ms</code></td>
+<td>1–120000</td>
+<td><code dir="auto">15000</code></td>
+<td>分类调用超时，单位毫秒。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].id</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].id</code></td>
+<td>string</td>
+<td>必填</td>
+<td>本评估维度内唯一的候选组 ID。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain[].binding</code>、<code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain.fallbacks[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain.primary.binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain.fallbacks[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain.fallbacks[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].chain.retry.max_attempts</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.review_routing.eval_candidates[].weight</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.review_routing.eval_candidates[].weight</code></td>
+<td>number ≥ 0</td>
+<td>必填</td>
+<td>零权重不参与新抽样。同一维度权重之和必须为正。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.classification_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.feedback.classification_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.feedback.classification_chain.fallbacks[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain.primary.binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.classification_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.feedback.classification_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.feedback.classification_chain.fallbacks[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.classification_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.feedback.classification_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.feedback.classification_chain.fallbacks[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.classification_chain.retry.max_attempts</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.classification_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.confidence_threshold</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.confidence_threshold</code></td>
+<td>0–1</td>
+<td><code dir="auto">0.8</code></td>
+<td>低于阈值的自然语言判读送人工复核。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.authorized_members.&lt;id&gt;.&lt;id&gt;</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.authorized_members.&lt;id&gt;.&lt;id&gt;</code></td>
+<td>map</td>
+<td>省略</td>
+<td>旧成员映射仅供迁移核对。反馈权限由目标仓库和有效例外决定。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.tenant_ids.&lt;id&gt;</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.tenant_ids.&lt;id&gt;</code></td>
+<td>map</td>
+<td>省略</td>
+<td>飞书或企业微信的受信租户标识，用于核对账号绑定和回调。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.feedback.application_ids.&lt;id&gt;</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.feedback.application_ids.&lt;id&gt;</code></td>
+<td>map</td>
+<td>省略</td>
+<td>各平台应用身份，用于识别提及。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.model_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.model_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.model_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.model_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.engine.delegation_complexity_tiers</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.engine.delegation_complexity_tiers</code></td>
+<td>string[]</td>
+<td>省略</td>
+<td>限制临时委派的档位，独立于追加专项。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.max_per_review</code></td>
+<td>int ≥ 1</td>
+<td><code dir="auto">6</code></td>
+<td>按正式角色去重的软上限。高危及必需项保留。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].id</code></td>
+<td>string</td>
+<td>必填</td>
+<td>本评估维度内唯一的候选组 ID。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain[].binding</code>、<code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.eval_candidates[].weight</code></td>
+<td>number ≥ 0</td>
+<td>必填</td>
+<td>零权重不参与新抽样。同一维度权重之和必须为正。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.role_overrides.&lt;id&gt;.extra_paths</code></td>
+<td>string[]</td>
+<td>省略</td>
+<td>同时匹配重命名前后的仓库路径。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.role_overrides.&lt;id&gt;.mode</code></td>
+<td>string</td>
+<td>省略</td>
+<td>角色执行模式，可选 <code dir="auto">required</code>、<code dir="auto">parallel</code> 或 <code dir="auto">shadow</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.role_overrides.&lt;id&gt;.chain</code></td>
+<td>string</td>
+<td>省略</td>
+<td>引用 <code dir="auto">chain_models</code> 中的组。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;[].binding</code>、<code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;.primary.binding</code>、<code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.specialists.chain_models.&lt;id&gt;.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].id</code></td>
+<td>string</td>
+<td>必填</td>
+<td>本评估维度内唯一的候选组 ID。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain[].binding</code>、<code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_eval_candidates[].weight</code></td>
+<td>number ≥ 0</td>
+<td>必填</td>
+<td>零权重不参与新抽样。同一维度权重之和必须为正。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.skills.routing_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.skills.routing_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.routing_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.routing_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.routing_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.routing_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.routing_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.audit_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.skills.audit_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.skills.audit_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.audit_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.audit_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.audit_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.audit_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.audit_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.audit_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.audit_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.summary_generation.model_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.model_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.skills.optimization.model_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.skills.optimization.model_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.model_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.optimization.model_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.skills.optimization.model_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.model_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.optimization.model_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.skills.optimization.model_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.skills.optimization.model_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].id</code></td>
+<td>string</td>
+<td>必填</td>
+<td>本评估维度内唯一的候选组 ID。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain[].binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.eval_candidates[].weight</code></td>
+<td>number ≥ 0</td>
+<td>必填</td>
+<td>零权重不参与新抽样。同一维度权重之和必须为正。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.evaluation.audit_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].id</code></td>
+<td>string</td>
+<td>必填</td>
+<td>本评估维度内唯一的候选组 ID。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain[].binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.eval_candidates[].weight</code></td>
+<td>number ≥ 0</td>
+<td>必填</td>
+<td>零权重不参与新抽样。同一维度权重之和必须为正。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain[].binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.primary.binding</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.fallbacks[].binding</code></td>
+<td>string</td>
+<td>必填</td>
+<td>已授权的模型绑定别名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain[].reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.primary.reasoning_effort</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.fallbacks[].reasoning_effort</code></td>
+<td>string</td>
+<td>省略</td>
+<td>此候选独立的思考强度。省略时不发送。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain[].max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.primary.max_output_tokens</code>、<code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.fallbacks[].max_output_tokens</code></td>
+<td>int ≥ 1</td>
+<td>省略</td>
+<td>绑定声明模型上限，候选可进一步收紧。省略时按实际剩余容量计算。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.periodic_audit.extractor_chain.retry.max_attempts</code></td>
+<td>1–10</td>
+<td><code dir="auto">3</code></td>
+<td>包括首次发送，受循环守卫进一步限制。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.webhooks[].encrypt_key_env</code></td>
+<td>string</td>
+<td>省略</td>
+<td>应用回调加密密钥的环境变量名。</td>
+</tr>
+</tbody>
+</table>
+</details>
+<div class="sl-heading-wrapper level-h2"><h2 id="workspaces">workspaces</h2><a class="sl-anchor-link" href="#workspaces"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “workspaces”</span></a></div>
+<p><code dir="auto">plugin_platform.workspaces.&lt;id&gt;</code> 下的工作区配置可按需覆盖 <code dir="auto">defaults</code> 中的对应字段，同时继续受安全不变量约束。</p>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>默认值</th>
+<th>描述</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.language</code></td>
+<td>enum</td>
+<td>继承</td>
+<td>工作区语言覆盖（<code dir="auto">zh-CN</code> 或 <code dir="auto">en</code>）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.model_chain</code></td>
+<td>object</td>
+<td>继承</td>
+<td>覆盖 <code dir="auto">primary</code>、<code dir="auto">fallbacks</code> 及 <code dir="auto">retry</code>（<code dir="auto">pi_native_retry_enabled</code> 固定为 <code dir="auto">false</code>）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.loop_guard</code></td>
+<td>object</td>
+<td>继承</td>
+<td>按字段覆盖 <code dir="auto">plugin_platform.defaults.loop_guard</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.git_repositories</code></td>
+<td>仓库 ID 到路径的映射</td>
+<td>空</td>
+<td>本工作区可使用的本地 Git 仓库。可填写绝对路径或相对于配置文件的路径。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.tgrep_enabled</code></td>
+<td>boolean</td>
+<td>继承</td>
+<td>设为 <code dir="auto">false</code> 时，此工作区的 Git 搜索从固定版本的 VCS 扫描开始。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.svn_repositories</code></td>
+<td>仓库 ID 到 URL 的映射</td>
+<td>空</td>
+<td>本工作区可用的 SVN 仓库，评审请求可指定数字基线版本和仓库相对子路径</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.p4_repositories</code></td>
+<td>仓库 ID 到配置的映射</td>
+<td>空</td>
+<td>本工作区可用的 P4 仓库，填写服务地址 <code dir="auto">port</code>、已鉴权用户 <code dir="auto">user</code>、<code dir="auto">depot_prefix</code> 和 <code dir="auto">stream_name</code></td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.p4_repositories.&lt;repo&gt;.polling</code></td>
+<td>object</td>
+<td>关闭</td>
+<td>开启后按 <code dir="auto">interval_seconds</code> 检查已提交的 CL，默认 300 秒，范围 60 至 86400 秒。首次跟踪可以用 <code dir="auto">start_after</code> 指定不包含在补评范围内的起点。超过 20 条的积压需要用 <code dir="auto">catch_up_through</code> 批准处理上限。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.p4_repositories.&lt;repo&gt;.fixed_view</code></td>
+<td>object</td>
+<td>depot 前缀</td>
+<td>可选固定视图。包含 <code dir="auto">aicr-fixed-*</code> 形式的 <code dir="auto">client</code>、<code dir="auto">mappings</code>、大小写设置 <code dir="auto">insensitive</code> 和可选的路径及 changelist 限制 <code dir="auto">limits</code></td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.webhooks[].provider</code></td>
+<td>enum</td>
+<td>—</td>
+<td>使用 <code dir="auto">github</code>、<code dir="auto">gitea</code>、<code dir="auto">gitlab</code>、<code dir="auto">wecom</code>、<code dir="auto">feishu</code>、<code dir="auto">slack</code>、<code dir="auto">discord</code> 或 <code dir="auto">telegram</code>。请求路径为 <code dir="auto">/webhooks/&lt;workspace&gt;/&lt;provider&gt;</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.webhooks[].secret_env</code></td>
+<td>string</td>
+<td>—</td>
+<td>启动前配置凭据环境变量。GitLab 签名令牌保留 <code dir="auto">whsec_</code> 前缀。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.webhooks[].repositories</code></td>
+<td>string[]</td>
+<td>—</td>
+<td>该回调验签或验证令牌后可以提交的仓库 ID。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.mcp_servers</code></td>
+<td>服务 ID 到配置的映射</td>
+<td>空</td>
+<td>工作区只读 MCP 服务。填写 Streamable HTTP <code dir="auto">endpoint</code> 和审批通过的 <code dir="auto">tools</code>，可指定凭据环境变量 <code dir="auto">token_env</code>，单响应默认上限为 1 MiB，可通过 <code dir="auto">max_response_bytes</code> 调整</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.mcp_servers.&lt;id&gt;.endpoint</code></td>
+<td>URL</td>
+<td>—</td>
+<td>经授权的 Streamable HTTP 服务地址</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.mcp_servers.&lt;id&gt;.token_env</code></td>
+<td>string</td>
+<td>未设置</td>
+<td>存放访问令牌的环境变量，仅通过 HTTPS 或回环地址发送</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.mcp_servers.&lt;id&gt;.tools</code></td>
+<td>string[]</td>
+<td>—</td>
+<td>审批通过的只读工具名称</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.mcp_servers.&lt;id&gt;.max_response_bytes</code></td>
+<td>integer</td>
+<td>1048576</td>
+<td>单个 HTTP 响应的最大字节数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.web_search.searxng_base_url</code></td>
+<td>URL</td>
+<td>未设置</td>
+<td>工作区获准的 SearXNG 查询地址，使用 HTTPS 或显式回环地址</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.enabled_providers</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.enabled_providers</code></td>
+<td>string[]</td>
+<td>内置列表</td>
+<td>资源准备阶段启用的提供方</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.source.mode</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.source.mode</code></td>
+<td>enum</td>
+<td><code dir="auto">base</code></td>
+<td>选择 Base、固定可信引用或已核验的 Head。配置 <code dir="auto">shadow_head</code> 时正式评审仍使用 Base。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.source.binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.source.binding</code></td>
+<td>string</td>
+<td>—</td>
+<td><code dir="auto">trusted_ref</code> 使用的工作区仓库绑定，<code dir="auto">primary-vcs</code> 指待审仓库</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.source.ref</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.source.ref</code></td>
+<td>string</td>
+<td>—</td>
+<td>受理时解析并保存版本的可信引用</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.extra_sources[].binding</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.extra_sources[].binding</code></td>
+<td>string</td>
+<td>—</td>
+<td>已授权的附加资源仓库</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.extra_sources[].ref</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.extra_sources[].ref</code></td>
+<td>string</td>
+<td>—</td>
+<td>附加资源仓库使用的固定引用</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.extra_sources[].namespace</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.extra_sources[].namespace</code></td>
+<td>string</td>
+<td>—</td>
+<td>区分附加资源 ID 的命名空间</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.required</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.required</code></td>
+<td>string[]</td>
+<td>空</td>
+<td>缺失时阻止评审继续的资源 ID</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.limits.max_entries</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.limits.max_entries</code></td>
+<td>integer</td>
+<td>省略</td>
+<td>资源发现阶段所有来源合计扫描的最大树条目数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.limits.max_bytes</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.limits.max_bytes</code></td>
+<td>integer</td>
+<td>省略</td>
+<td>所有来源合计允许新增传输的字节数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.limits.page_size</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.limits.page_size</code></td>
+<td>integer</td>
+<td>2048</td>
+<td>每个发现请求最多读取的条目数</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.agent_resources.limits.deadline_ms</code>、<code dir="auto">plugin_platform.workspaces.&lt;id&gt;.agent_resources.limits.deadline_ms</code></td>
+<td>integer</td>
+<td>1800000</td>
+<td>资源准备时间上限，单位毫秒，同时受评审总期限约束</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.specialists</code></td>
+<td>object</td>
+<td>继承</td>
+<td>覆盖启用的专项角色与单次评审的并发上限。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.skills</code></td>
+<td>object</td>
+<td>继承</td>
+<td>覆盖技能路由与抽样评估比例（<code dir="auto">optimization</code> 自动应用开关固定为 <code dir="auto">false</code>）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.knowledge</code></td>
+<td>object</td>
+<td>继承</td>
+<td>覆盖 <code dir="auto">primary_kb</code> 与 <code dir="auto">enabled_kbs</code></td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.maintenance_chain</code></td>
+<td>string</td>
+<td>未设置</td>
+<td>评审后检查相关知识及遗漏的模型绑定，支持工作区覆盖</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.defaults.knowledge.trusted_integration_ref</code></td>
+<td>string</td>
+<td><code dir="auto">refs/heads/main</code></td>
+<td>写入正式 Wiki 前用于确认 Git 评审版本已合入的可信分支，支持工作区覆盖</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.background_budget</code></td>
+<td>object</td>
+<td>继承</td>
+<td>覆盖 <code dir="auto">model_cost_ratio</code>、<code dir="auto">concurrency_ratio</code> 与 <code dir="auto">zero_review_extra_allowance_micros</code></td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.retention</code></td>
+<td>object</td>
+<td>继承</td>
+<td>覆盖 <code dir="auto">compact_finished</code>、<code dir="auto">execution_details_days</code> 与 <code dir="auto">plugin_uninstall_days</code></td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].id</code></td>
+<td>string</td>
+<td>—</td>
+<td>工作区内唯一的输出通道绑定 ID</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].enabled</code></td>
+<td>boolean</td>
+<td><code dir="auto">true</code></td>
+<td>启用后将已提交的报告自动投递到该工作区通道</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].plugin_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>负责该通道投递的插件 ID</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].diagram.mode</code></td>
+<td>enum</td>
+<td><code dir="auto">auto</code></td>
+<td>按通道选择<a href="/zh-cn/configuration/outputs/#%E8%AF%84%E5%AE%A1%E5%9B%BE%E7%A4%BA">评审图示</a>格式。关闭时在 YAML 中写 <code dir="auto">"off"</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].diagram.labels</code></td>
+<td>enum</td>
+<td><code dir="auto">symbols</code></td>
+<td>群消息、仓库评论和工单图示保留代码标识符。选 <code dir="auto">masked</code> 可用别名代替表和字段，缩短函数名。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].diagram.max_messages</code></td>
+<td>integer</td>
+<td>按通道</td>
+<td>包含正文。企业微信群机器人可用 <code dir="auto">1</code> 或 <code dir="auto">2</code>，默认 <code dir="auto">2</code>。其他通道只允许 <code dir="auto">1</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].feishu_app.app_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>以 <code dir="auto">cli_</code> 开头的飞书应用 ID。应用通道不配置 Webhook 凭据。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].feishu_app.tenant_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>内部群核实过的 <code dir="auto">tenant_key</code>，发送前会再次校验。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].feishu_app.app_secret_env</code></td>
+<td>string</td>
+<td>—</td>
+<td>存放应用密钥的部署环境变量名，图片上传使用相同绑定。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].feishu_app.chat_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>以 <code dir="auto">oc_</code> 开头的内部群 ID。机器人必须已启用且在群内。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].diagram.feishu_upload.app_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>以 <code dir="auto">cli_</code> 开头的飞书自建应用 ID。应用必须在目标租户启用机器人。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].diagram.feishu_upload.tenant_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>预期的飞书 <code dir="auto">tenant_key</code>。Webhook 上传需要 <code dir="auto">tenant:tenant:readonly</code>，应用通道直接核对内部群。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].diagram.feishu_upload.app_secret_env</code></td>
+<td>string</td>
+<td>—</td>
+<td>存放应用密钥的环境变量名。应用密钥与 Webhook 签名密钥分开保存。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].diagram.feishu_upload.scope</code></td>
+<td>enum</td>
+<td>—</td>
+<td>应用已获准的图片上传权限。需一并提供 <code dir="auto">feishu_upload</code> 的四个字段。应用方式的身份信息必须与 <code dir="auto">feishu_app</code> 一致。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].binding.instance_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>工作区已审核的输出插件实例，使用 <code dir="auto">plugin_instances</code> 中的键</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].binding.contribution_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>该实例在插件清单中登记的 <code dir="auto">output</code> 贡献 ID</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].no_problem_policy</code></td>
+<td>enum</td>
+<td>—</td>
+<td>无问题时的投递策略（<code dir="auto">summary_only</code>、<code dir="auto">comment</code> 或 <code dir="auto">skip</code>）</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].mode</code></td>
+<td>enum</td>
+<td><code dir="auto">comment</code></td>
+<td>代码托管平台输出模式（<code dir="auto">comment</code> 或 <code dir="auto">problem_issue</code>）。<code dir="auto">problem_issue</code> 会跨提交对账并维护受管问题工单。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].endpoint</code></td>
+<td>URL</td>
+<td>—</td>
+<td>审批通过的 HTTP 接收地址，或 GitHub、Gitea 评论通道的 API 基地址</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].repository_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>GitHub 或 Gitea 评论通道允许的单个仓库，格式为 <code dir="auto">owner/repo</code></td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].status_endpoint</code></td>
+<td>URL</td>
+<td>—</td>
+<td>与投递地址同源的异步回执查询接口，支持 <code dir="auto">{{intentId}}</code> 或 <code dir="auto">{{idempotencyKey}}</code></td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].token_env</code></td>
+<td>string</td>
+<td>—</td>
+<td>存放通道投递凭据的环境变量名</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].app_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>可选的 GitHub App ID，用于 <code dir="auto">@aicr/plugin-integration-github</code> 通过 RS256 JWT 动态签发安装令牌</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].private_key_env</code></td>
+<td>string</td>
+<td>—</td>
+<td>与 <code dir="auto">app_id</code> 配套的 PEM 或 base64 PEM 私钥环境变量名</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].webhook_url_env</code></td>
+<td>string</td>
+<td>—</td>
+<td>存放完整 Slack、Discord、飞书或企业微信 Webhook URL，或 Telegram 机器人的 <code dir="auto">sendMessage</code> URL 的环境变量名。使用时省略 <code dir="auto">endpoint</code> 和 <code dir="auto">token_env</code>。</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].webhook_signing_secret_env</code></td>
+<td>string</td>
+<td>—</td>
+<td>飞书启用签名校验时，存放签名密钥的环境变量名</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].telegram_chat_id</code></td>
+<td>string</td>
+<td>—</td>
+<td>Telegram 机器人输出的数字聊天 ID，使用引号</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].allow_private_network</code></td>
+<td>boolean</td>
+<td><code dir="auto">false</code></td>
+<td>允许该经过审批的 HTTP 通道访问私有地址</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].reconcile_enabled</code></td>
+<td>boolean</td>
+<td>—</td>
+<td>当插件支持时启用异步状态查询与对账</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].script_path</code></td>
+<td>string</td>
+<td>—</td>
+<td>管理员审核的 Node.js 脚本路径，相对路径以配置文件所在目录为准</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].sha256</code></td>
+<td>string</td>
+<td>—</td>
+<td>受审批输出脚本的预期 SHA-256 摘要</td>
+</tr>
+<tr>
+<td><code dir="auto">plugin_platform.workspaces.&lt;id&gt;.outputs.channels[].timeout_ms</code></td>
+<td>int &gt; 0</td>
+<td>—</td>
+<td>受控输出投递的执行超时时间（毫秒）</td>
+</tr>
+</tbody>
+</table>
+</div><footer class="sl-flex" data-astro-cid-zj2i6ktn><div class="meta sl-flex" data-astro-cid-zj2i6ktn></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-gsvmeogk><a href="/zh-cn/reference/cli/" rel="prev" data-astro-cid-gsvmeogk><svg data-astro-cid-gsvmeogk="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-5dhsebvn><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span data-astro-cid-gsvmeogk>上一页<br data-astro-cid-gsvmeogk><span class="link-title" data-astro-cid-gsvmeogk>CLI 命令</span></span></a><a href="/zh-cn/reference/template-variables/" rel="next" data-astro-cid-gsvmeogk><svg data-astro-cid-gsvmeogk="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-5dhsebvn><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span data-astro-cid-gsvmeogk>下一页<br data-astro-cid-gsvmeogk><span class="link-title" data-astro-cid-gsvmeogk>模板变量</span></span></a></div></footer></div></div></main></div></div></div></div></body></html>
